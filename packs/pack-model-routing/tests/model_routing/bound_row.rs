@@ -11,5 +11,15 @@ fn asks_first(pack: &'static str) -> Offered {
 }
 
 fn offer_row(pack: &str, wire_model: &str, outside_agent: bool) -> OfferRow {
-    OfferRow { name: offer_of(pack), model: format!("family/{pack}"), provider: pack.to_string(), wire_model: wire_model.to_string(), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent }
+    OfferRow {
+        name: offer_of(pack),
+        model: format!("family/{pack}"),
+        provider: pack.to_string(),
+        wire_model: wire_model.to_string(),
+        kinds: vec![CallKind::Generate],
+        paid: PaidBy::Free,
+        outside_agent,
+        question_prefix: String::new(),
+        document_prefix: String::new(),
+    }
 }

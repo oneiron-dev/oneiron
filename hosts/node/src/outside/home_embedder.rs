@@ -4,11 +4,16 @@
 //!
 //! WHICH ONE is the Owner's word, in one place: the role [`ROLE`] of the model routes (`model.roles`, else the season
 //! in force) names an offer. Its provider says the address (`127.0.0.1:<port>`), the base path and the codec; its
-//! model and the provider's name for it make the space of the vectors. THE PROGRAM that serves it is this machine's
-//! and stands in no row: the opener names one for each provider ([`crate::Opening::embedders`], `run --embedder`). It
-//! runs as the host's user, unconfined, as the Owner's own programs do. An offer whose provider has no program here,
-//! another address, another codec or a login is not served, and the host says why on its error output. With the role
-//! cleared, the process ends and the index answers as it did before.
+//! model, the provider's name for it and its two prefixes make the space of the vectors. THE PROGRAM that serves it
+//! is this machine's and stands in no row: the opener names one for each provider ([`crate::Opening::embedders`],
+//! `run --embedder`). It runs as the host's user, unconfined, as the Owner's own programs do. An offer whose provider
+//! has no program here, another address, another codec or a login is not served, and the host says why on its error
+//! output. With the role cleared, the process ends and the index answers as it did before.
+//!
+//! EVERY REQUEST SAYS WHAT ITS TEXTS ARE, a question or documents ([`EmbedRole`]). Neither wire has a word for that, so
+//! the offer states what goes before each: `question_prefix` and `document_prefix`, empty unless the Owner puts them
+//! (some models want `query: ` and `passage: `). Another prefix is another space: the index is filled again, and no
+//! vector made behind one is compared with a question asked behind another.
 //!
 //! WHAT IS PROVED before a word is handed over: nobody listened at the address when the process was started, the
 //! process lives, every socket that listens there is held by the process's own group, and it gives a word a vector.
@@ -34,10 +39,10 @@ use core_pack_api::{CompiledBody, FarAnswer, PortCall};
 use core_rows::scope::Place;
 use core_rows::store::View;
 use core_vault::log::{identity, log_place};
-use pack_model_routing::forms::{Bind, CallKind, Model, Offer, OfferRow, Provider, Season};
+use pack_model_routing::forms::{Bind, CallKind, Model, OfferRow, Provider, Season};
 use pack_model_routing::role_binding::{self, BindingFrom};
 use pack_model_routing::{keys, kinds};
-use pack_model_wire::embed::EmbedShape;
+use pack_model_wire::embed::{EmbedPrefixes, EmbedRole, EmbedShape};
 use pack_model_wire::{Wire, forms as slot};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
@@ -120,7 +125,20 @@ struct Route {
     address: SocketAddrV4,
     base_path: String,
     shape: EmbedShape,
+    prefixes: EmbedPrefixes,
     program: Vec<String>,
+}
+
+impl Route {
+    /// The space of the vectors it gives. The offer's prefixes are part of it, each in its own place, since a vector
+    /// made behind one says nothing beside a vector made behind another. An offer that states neither keeps the space
+    /// it had before an offer could, and its index is not filled again.
+    fn space(&self) -> Id {
+        let EmbedPrefixes { question, document } = &self.prefixes;
+        let names = [&self.model, &self.wire_model, question, document].map(|name| name.as_bytes());
+        let unprefixed = question.is_empty() && document.is_empty();
+        Id::of(PURPOSE_SPACE, &names[..if unprefixed { 2 } else { 4 }])
+    }
 }
 
 /// What the role names now. `Ok(None)`: nothing. `Err`: something this host does not serve, and why.
@@ -150,7 +168,8 @@ fn named(gate: &Gate, view: &dyn View, programs: &Programs) -> Result<Option<Rou
         let offers = offers
             .into_iter()
             .filter(|(_, (_, row))| !row.outside_agent);
-        let offers = offers.map(|(name, (_, row))| (name, row.offer())).collect();
+        let offers: BTreeMap<String, OfferRow> =
+            offers.map(|(name, (_, row))| (name, row)).collect();
         let models = nearest_rows(view, &kinds::MODEL, place, |row: &Model| row.id.clone());
         let seasons = nearest_rows(view, &kinds::SEASON, place, |row: &Season| row.name.clone());
         let from = BindingFrom {
@@ -161,7 +180,10 @@ fn named(gate: &Gate, view: &dyn View, programs: &Programs) -> Result<Option<Rou
                 .map(|(_, row)| row),
             callers_models: &[],
             prefer_local: false,
-            offers: &offers,
+            offers: &offers
+                .iter()
+                .map(|(name, row)| (name.clone(), row.clone().offer()))
+                .collect(),
             models: &models.into_iter().map(|(id, (_, row))| (id, row)).collect(),
             localities: &BTreeMap::new(),
         };
@@ -189,7 +211,7 @@ fn named(gate: &Gate, view: &dyn View, programs: &Programs) -> Result<Option<Rou
 /// The route of an offer this host serves; `Err`: why it does not. `model.local_only` stops none: what is served
 /// here never leaves the machine.
 fn route_of(
-    offer: &Offer,
+    offer: &OfferRow,
     provider: Option<&Provider>,
     programs: &Programs,
 ) -> Result<Route, String> {
@@ -234,6 +256,10 @@ fn route_of(
         address,
         base_path: provider.base_path.trim_end_matches('/').to_string(),
         shape,
+        prefixes: EmbedPrefixes {
+            question: offer.question_prefix.clone(),
+            document: offer.document_prefix.clone(),
+        },
         program: program.iter().map(filled).collect(),
     })
 }
@@ -420,9 +446,8 @@ impl Server {
             more_trusted_roots: Vec::new(),
             resolver: Resolver::Fixed(BTreeMap::new()),
         };
-        let names = [route.model.as_bytes(), route.wire_model.as_bytes()];
         let server = Arc::new(Server {
-            space: Id::of(PURPOSE_SPACE, &names),
+            space: route.space(),
             http: HttpPort::new(network),
             state: Mutex::default(),
             news: Condvar::new(),
@@ -526,8 +551,8 @@ impl Server {
     }
 
     /// The vector of a question, within `within` and [`QUESTION`]. One the model refuses is asked by its first half,
-    /// as a row's text is ([`Server::alone`]). A server that let one question wait for nothing gets no other before
-    /// it has answered something: its thread asks it.
+    /// as a row's text is ([`Server::alone`]): the question's own words are cut, never the prefix before them. A server
+    /// that let one question wait for nothing gets no other before it has answered something: its thread asks it.
     fn question(&self, question: &str, within: Duration) -> Option<Vec<f32>> {
         if self.state().silent || within < A_MOMENT {
             return None;
@@ -536,7 +561,7 @@ impl Server {
         let mut asked = question;
         loop {
             let left = until.saturating_duration_since(Instant::now());
-            if let Some(mut vectors) = self.vectors(&[asked], left) {
+            if let Some(mut vectors) = self.vectors(&[asked], EmbedRole::Question, left) {
                 return vectors.pop();
             }
             if until.saturating_duration_since(Instant::now()) < A_MOMENT {
@@ -622,7 +647,7 @@ impl Server {
         if let Some(process) = &mut self.state().process {
             process.sockets = sockets;
         }
-        if self.vectors(&[A_WORD], FILL).is_none() {
+        if self.vectors(&[A_WORD], EmbedRole::Document, FILL).is_none() {
             return Next::Soon;
         }
         let mut state = self.state();
@@ -699,7 +724,7 @@ impl Server {
         drop(state);
         let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
         if texts.is_empty() {
-            let answers = silent && self.vectors(&[A_WORD], FILL).is_some();
+            let answers = silent && self.vectors(&[A_WORD], EmbedRole::Document, FILL).is_some();
             if answers {
                 self.state().silent = false;
             }
@@ -710,7 +735,7 @@ impl Server {
             };
         }
         let began = Instant::now();
-        match self.vectors(&texts, FILL) {
+        match self.vectors(&texts, EmbedRole::Document, FILL) {
             Some(vectors) => {
                 self.answered(vectors, Some(began.elapsed()));
                 Next::Answered
@@ -725,12 +750,12 @@ impl Server {
 
     /// The text that waits first got no vector alone. When a word gets none either, the server is at fault: the text
     /// waits, whole, behind the others. Else the text is, most often too long for the model: what it begins with is
-    /// asked in its place, the half of it and again the half. One that is refused to the last is given up for as long
-    /// as this process lives, and its row stays owed.
+    /// asked in its place, the half of it and again the half, each behind the whole prefix. One that is refused to the
+    /// last is given up for as long as this process lives, and its row stays owed.
     fn alone(&self, text: &str) -> Next {
         let mut asked = text;
-        while self.vectors(&[A_WORD], FILL).is_some() {
-            if let Some(vectors) = self.vectors(&[asked], FILL) {
+        while self.vectors(&[A_WORD], EmbedRole::Document, FILL).is_some() {
+            if let Some(vectors) = self.vectors(&[asked], EmbedRole::Document, FILL) {
                 self.answered(vectors, None);
                 return Next::Answered;
             }
@@ -778,7 +803,9 @@ impl Server {
     }
 
     /// The vectors of `texts`, in their order: none when no whole answer of finite numbers comes within `within`.
-    fn vectors(&self, texts: &[&str], within: Duration) -> Option<Vec<Vec<f32>>> {
+    /// `role` says what the texts are. They are handed over as they are, and the wire puts the offer's prefix for that
+    /// role before each, on every request anew.
+    fn vectors(&self, texts: &[&str], role: EmbedRole, within: Duration) -> Option<Vec<Vec<f32>>> {
         let part = |text: &&str| slot::Part::Text {
             text: text.to_string(),
             signature: None,
@@ -809,7 +836,7 @@ impl Server {
         };
         let shape = self.route.shape;
         let document = shape
-            .documents(&asked, &self.route.wire_model)
+            .documents_as(&asked, &self.route.wire_model, role, &self.route.prefixes)
             .ok()?
             .pop()?;
         let request = WireRequest {
@@ -921,4 +948,42 @@ fn listening_at(at: SocketAddrV4) -> BTreeSet<u64> {
 #[cfg(not(target_os = "linux"))]
 fn held_by(_group: u32, _sockets: &BTreeSet<u64>) -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn space(question: &str, document: &str) -> Id {
+        let route = Route {
+            model: "fam/m".into(),
+            wire_model: "m".into(),
+            address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 1),
+            base_path: String::new(),
+            shape: EmbedShape::OpenAi,
+            prefixes: EmbedPrefixes {
+                question: question.into(),
+                document: document.into(),
+            },
+            program: Vec::new(),
+        };
+        route.space()
+    }
+
+    #[test]
+    fn a_route_with_no_prefix_has_the_space_its_model_had_before_an_offer_could_state_one() {
+        assert_eq!(space("", ""), Id::of(PURPOSE_SPACE, &[b"fam/m", b"m"]));
+    }
+
+    proptest! {
+        // Few letters, so that one prefix is often the other's, none, or the same words cut at another place.
+        #[test]
+        fn two_routes_of_one_model_share_a_space_only_when_both_prefixes_are_the_same(
+            one in ("[q ]{0,2}", "[q ]{0,2}"),
+            other in ("[q ]{0,2}", "[q ]{0,2}"),
+        ) {
+            prop_assert_eq!(space(&one.0, &one.1) == space(&other.0, &other.1), one == other);
+        }
+    }
 }

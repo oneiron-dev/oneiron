@@ -2,7 +2,7 @@
 
 mod fork;
 
-use super::{Act, bounded_name, encode, read, read_with_last_flag, text_of, unreadable};
+use super::{Act, bounded_name, encode, read, text_of, unreadable};
 use crate::cooldown::{self, HealthBounds, LimitBounds, Try};
 use crate::forms::OffersWithContexts;
 use crate::forms::{Bind, Bound, CallKind, Cooldown, CooldownWhy, Here, Locality, Model, Named, Offer, OfferAble, OfferRoute, OfferRow, OffersAsked, OffersShown, OffersShownOnRoutes, PaidBy, PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, bounds, route_name_of};
@@ -339,10 +339,10 @@ fn fault(fault: FactFault) -> Refusal {
     }
 }
 
-/// The offer a caller puts. [`OfferRow::outside_agent`] is left out of the bytes when it is not set, and a caller
-/// that writes an [`Offer`] has none: bytes that end before it read as an offer that is not marked.
+/// The offer a caller puts, in exactly one of the three lengths of an [`OfferRow`]: a caller that writes an [`Offer`]
+/// puts a row with no mark and no prefix. Bytes that end within a prefix are refused, never filled up.
 fn read_offer(bytes: &[u8]) -> Result<OfferRow, Refusal> {
-    read_with_last_flag(bytes, "the row")
+    read(bytes, "the row")
 }
 
 /// Puts one catalogue row at the act's place: the row of this name that this place wrote, and no other place's.
@@ -379,7 +379,7 @@ pub(super) fn put_or_remove(act: &Act<'_>) -> Result<Answer, Refusal> {
     match act.name {
         n if n == &verbs::PROVIDER_PUT => put::<Provider>(act, kinds::PROVIDER, as_it_is, |row| &row.name, model_facts::check_provider),
         n if n == &verbs::MODEL_PUT => put::<Model>(act, kinds::MODEL, as_it_is, |row| &row.id, model_facts::check_model),
-        n if n == &verbs::OFFER_PUT => put::<OfferRow>(act, kinds::OFFER, read_offer, |row| &row.name, |row| model_facts::check_offer(&row.clone().offer())),
+        n if n == &verbs::OFFER_PUT => put::<OfferRow>(act, kinds::OFFER, read_offer, |row| &row.name, model_facts::check_offer_row),
         n if n == &verbs::SEASON_PUT => put::<Season>(act, kinds::SEASON, as_it_is, |row| &row.name, model_facts::check_season),
         n if n == &verbs::PROVIDER_REMOVE => remove(act, kinds::PROVIDER),
         n if n == &verbs::MODEL_REMOVE => remove(act, kinds::MODEL),

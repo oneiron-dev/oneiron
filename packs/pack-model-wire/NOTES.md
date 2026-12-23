@@ -502,3 +502,13 @@ CHANGED by the seventh run: `CloneDelete` takes the offerer's `act: Id` at its e
 `.clone_delete_end`; a kind `wire_speech_hosted.clone_sent` with its effect `wire_speech_hosted.clone_sent_rows`
 (the make and the delete entry name it too); a rerank's later batch that left ends its partial `CutAfterSend`, one
 held is waited on, only one refused ends `NotSent`.
+
+## A question told from a document (`the-host-tells-an-embedder-whether-a-text-is-a-question`)
+- `EmbedShape::documents_as` takes the role of the texts (`EmbedRole`) and the offer's two prefixes (`EmbedPrefixes`).
+  `documents` stays, for a call that says no role (`model.embed`: the port's request has no field for one): documents,
+  with no prefix. Its bytes did not change.
+- Cohere is told by its own word: `input_type` is `search_query` for a question and `search_document` for a document. A
+  caller of texts alone may name the `input_type` himself, and his stands; such a call was refused before. Beside an
+  image it still is, since the word would name the image's as well.
+- `OpenAi` and `Infinity` have no word for it: the role's prefix goes before each text, also beside a media part. `Jina`
+  has it in a call of texts alone.

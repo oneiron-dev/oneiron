@@ -310,6 +310,8 @@ mod tests {
             kinds: vec![CallKind::Generate],
             paid: PaidBy::Free,
             outside_agent,
+            question_prefix: String::new(),
+            document_prefix: String::new(),
         };
         let (marked, unmarked) = (
             postcard::to_allocvec(&offer(true)).unwrap(),

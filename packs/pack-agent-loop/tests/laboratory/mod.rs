@@ -464,6 +464,8 @@ fn bind_the_house(v: &mut Vault, paid: PaidBy) {
             kinds,
             paid: paid.clone(),
             outside_agent: false,
+            question_prefix: String::new(),
+            document_prefix: String::new(),
         };
         put(routing::OFFER_PUT, &|| bytes(&offer));
     }

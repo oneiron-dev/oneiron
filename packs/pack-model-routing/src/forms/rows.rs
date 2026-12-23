@@ -6,7 +6,10 @@ use core_pack_api::rows::scope::Moment;
 pub use forms_model_call::{
     CooldownWhy, HealReport, Model, ModelAbility, Offer, PaidBy, Prices, Scored,
 };
-use serde::{Deserialize, Serialize};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 
 /// How long a provider keeps a prompt cache warm (the old vendor list of `models/ladder/cache_warmth.rs`).
@@ -45,9 +48,13 @@ pub struct Provider {
 }
 
 /// A row of `model.offer` as it is stored and as `model.offer.put` takes it: the six fields of its [`Offer`], then
-/// its mark. A row that is not marked has the bytes of its `Offer`, stored and in a put, so a caller that writes an
-/// `Offer` puts a row with no mark.
+/// its mark and its two prefixes. A row with none of the three has the bytes of its `Offer`, stored and in a put, so a
+/// caller that writes an `Offer` puts a row with no mark and no prefix.
+///
+/// Postcard reads by place, so there the row has exactly one of three lengths: its `Offer`; its `Offer` and the mark;
+/// its `Offer`, the mark and BOTH prefixes. It is read to the end of its bytes, so nothing can stand after it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct OfferRow {
     pub name: String,
     pub model: String,
@@ -56,14 +63,23 @@ pub struct OfferRow {
     pub kinds: Vec<CallKind>,
     pub paid: PaidBy,
     /// An agent outside this engine answers at this offer (a seat at an endpoint). Every walk passes it over with
-    /// [`super::Unable::OutsideAgent`]; only an attempt that names it is served by it. Left out of the bytes when not
-    /// set, so a row and a put written before the field read as not marked.
+    /// [`super::Unable::OutsideAgent`]; only an attempt that names it is served by it. Left out of the bytes when
+    /// neither it nor a prefix is set, so a row and a put written before the field read as not marked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outside_agent: bool,
+    /// What the vault's embedder at home puts before the words of a question, for a model that was trained to tell a
+    /// question from a document by such words (`query: `, `passage: `) on a wire with no word of its own for it
+    /// (`openai.embed`, `infinity.embed`). Empty, the default: the words go as they are. Both prefixes are part of the
+    /// space of the vectors. A call of `model.embed` says neither question nor document and goes without them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub question_prefix: String,
+    /// The same before a row's text.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub document_prefix: String,
 }
 
 impl OfferRow {
-    /// The offer of this row, without its mark.
+    /// The offer of this row, without its mark and its prefixes.
     pub fn offer(self) -> Offer {
         Offer {
             name: self.name,
@@ -73,6 +89,98 @@ impl OfferRow {
             kinds: self.kinds,
             paid: self.paid,
         }
+    }
+
+    /// The row whose Postcard bytes these are, whole: one of its three lengths and no byte more.
+    fn by_place(bytes: &[u8]) -> Option<OfferRow> {
+        let (offer, after) = postcard::take_from_bytes::<Offer>(bytes).ok()?;
+        let ((outside_agent, question_prefix, document_prefix), rest) = match after {
+            [] => (Default::default(), after),
+            [_] => {
+                let (mark, rest) = postcard::take_from_bytes(after).ok()?;
+                ((mark, String::new(), String::new()), rest)
+            }
+            _ => postcard::take_from_bytes(after).ok()?,
+        };
+        rest.is_empty().then_some(OfferRow {
+            name: offer.name,
+            model: offer.model,
+            provider: offer.provider,
+            wire_model: offer.wire_model,
+            kinds: offer.kinds,
+            paid: offer.paid,
+            outside_agent,
+            question_prefix,
+            document_prefix,
+        })
+    }
+}
+
+impl Serialize for OfferRow {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let prefixed = !(self.question_prefix.is_empty() && self.document_prefix.is_empty());
+        if to.is_human_readable() || !prefixed {
+            return Self::serialize(self, to);
+        }
+        // A reader by place finds a prefix only behind the mark and beside the other one, and a binary writer does not
+        // say whether it writes by place or by name: with a prefix set, both write every field.
+        let OfferRow {
+            name,
+            model,
+            provider,
+            wire_model,
+            kinds,
+            paid,
+            outside_agent,
+            question_prefix,
+            document_prefix,
+        } = self;
+        let mut row = to.serialize_struct("OfferRow", 9)?;
+        row.serialize_field("name", name)?;
+        row.serialize_field("model", model)?;
+        row.serialize_field("provider", provider)?;
+        row.serialize_field("wire_model", wire_model)?;
+        row.serialize_field("kinds", kinds)?;
+        row.serialize_field("paid", paid)?;
+        row.serialize_field("outside_agent", outside_agent)?;
+        row.serialize_field("question_prefix", question_prefix)?;
+        row.serialize_field("document_prefix", document_prefix)?;
+        row.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for OfferRow {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<OfferRow, D::Error> {
+        if from.is_human_readable() {
+            return Self::deserialize(from);
+        }
+        // The stored form names its fields and hands a map, whatever is asked for. Postcard hands as many elements as
+        // it is asked for: every byte that is left, since the length is what says which fields are there.
+        from.deserialize_tuple(usize::MAX, BinaryRow)
+    }
+}
+
+struct BinaryRow;
+
+impl<'de> Visitor<'de> for BinaryRow {
+    type Value = OfferRow;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a row of model.offer")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, fields: A) -> Result<OfferRow, A::Error> {
+        OfferRow::deserialize(MapAccessDeserializer::new(fields))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut left: A) -> Result<OfferRow, A::Error> {
+        let mut bytes = Vec::new();
+        // Any byte is a `u8`: the one fault of this read is the end of the bytes.
+        while let Ok(Some(byte)) = left.next_element::<u8>() {
+            bytes.push(byte);
+        }
+        OfferRow::by_place(&bytes)
+            .ok_or_else(|| A::Error::custom("no offer's row in one of its three lengths"))
     }
 }
 

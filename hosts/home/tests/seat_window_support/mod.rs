@@ -371,6 +371,8 @@ pub fn scripted_catalogue() -> (Provider, Model, OfferRow, Season) {
         kinds: vec![CallKind::Generate],
         paid: PaidBy::Free,
         outside_agent: false,
+        question_prefix: String::new(),
+        document_prefix: String::new(),
     };
     let season = Season {
         name: "latest".to_owned(),

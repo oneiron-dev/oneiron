@@ -56,6 +56,8 @@ fn offer(name: &str, wire_model: &str, place: Place) -> Rowed {
         kinds: all_kinds(),
         paid: PaidBy::Free,
         outside_agent: false,
+        question_prefix: String::new(),
+        document_prefix: String::new(),
     };
     row(kinds::OFFER, name, place, &offer)
 }

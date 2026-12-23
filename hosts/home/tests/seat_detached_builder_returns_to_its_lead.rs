@@ -25,7 +25,7 @@ fn company() -> (Company, Value) {
     ] {
         c.offers(name, paid, account);
     }
-    // The mark of an agent outside this engine has no word in the door's form, only in the row's bytes.
+    // An offer an agent outside this engine answers at: the mark is a field of the row.
     let outside = OfferRow {
         name: "outside".into(),
         model: "fam/outside-1".into(),
@@ -34,6 +34,8 @@ fn company() -> (Company, Value) {
         kinds: vec![CallKind::Generate],
         paid: PaidBy::Plan,
         outside_agent: true,
+        question_prefix: String::new(),
+        document_prefix: String::new(),
     };
     let put = c.ask(
         "call",

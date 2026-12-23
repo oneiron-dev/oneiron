@@ -7,7 +7,10 @@
 //! told at the notice days, once each. Replaced: the engine's own modules; the vendor name lists are rows of
 //! `model.provider`.
 
-use crate::forms::{CallKind, Chosen, Locality, Message, Model, ModelDescribed, Offer, Part, Provider, Role, Season, bounds};
+use crate::forms::{
+    CallKind, Chosen, Locality, Message, Model, ModelDescribed, Offer, OfferRow, Part, Provider,
+    Role, Season, bounds,
+};
 use std::collections::BTreeSet;
 
 
@@ -149,6 +152,21 @@ pub fn check_offer(offer: &Offer) -> Result<(), FactFault> {
     name("provider", &offer.provider)?;
     name("wire_model", &offer.wire_model)?;
     kinds("kinds", &offer.kinds)
+}
+
+/// Checks an offer's row: its offer, and that each prefix is no longer than a name. A prefix is what the model was
+/// trained on, taken as it is written: it may be empty, and a space at its end is part of it.
+pub fn check_offer_row(row: &OfferRow) -> Result<(), FactFault> {
+    check_offer(&row.clone().offer())?;
+    for (field, prefix) in [
+        ("question_prefix", &row.question_prefix),
+        ("document_prefix", &row.document_prefix),
+    ] {
+        if prefix.len() > bounds::NAME_BYTES {
+            return Err(FactFault::OverBound(field.into()));
+        }
+    }
+    Ok(())
 }
 
 /// Checks a season row (old `ModelManifest::validate`, as it bound roles).
@@ -378,6 +396,42 @@ mod tests {
         assert!(check_season(&season(vec![], None)).is_err(), "a role binds no offer");
         assert!(check_season(&season(vec!["a", "a"], None)).is_err(), "an offer twice in one role");
         assert!(check_season(&season(vec!["a"], Some("s"))).is_err(), "it replaced itself");
+    }
+
+    #[test]
+    fn a_prefix_of_an_offer_may_be_empty_and_is_no_longer_than_a_name() {
+        let row = |question: String, document: String| OfferRow {
+            name: "o".into(),
+            model: "fam/m".into(),
+            provider: "p".into(),
+            wire_model: "m".into(),
+            kinds: vec![CallKind::Embed],
+            paid: PaidBy::Free,
+            outside_agent: false,
+            question_prefix: question,
+            document_prefix: document,
+        };
+        let (longest, over) = (
+            "q".repeat(bounds::NAME_BYTES),
+            "q".repeat(bounds::NAME_BYTES + 1),
+        );
+        let instruction = "Instruct: find what answers it\nQuery: ".to_string();
+        assert_eq!(check_offer_row(&row(String::new(), longest)), Ok(()));
+        assert_eq!(check_offer_row(&row(instruction, String::new())), Ok(()));
+        let refused = |field: &str| Err(FactFault::OverBound(field.into()));
+        assert_eq!(
+            check_offer_row(&row(over.clone(), String::new())),
+            refused("question_prefix")
+        );
+        assert_eq!(
+            check_offer_row(&row(String::new(), over)),
+            refused("document_prefix")
+        );
+        let nameless = OfferRow {
+            name: String::new(),
+            ..row(String::new(), String::new())
+        };
+        assert!(check_offer_row(&nameless).is_err(), "its offer is checked");
     }
 
     #[test]

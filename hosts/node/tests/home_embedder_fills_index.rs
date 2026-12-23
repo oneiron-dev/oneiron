@@ -1,18 +1,22 @@
 //! The vault's embedder at home, on a running host: the Owner names it as the role `retrieval_embedder` of the model
 //! routes, and the host runs it, proves it, fills the index through it at its ticks and asks it what a question
 //! means. The embedder here is a stand-in for a model's server: a real process on 127.0.0.1 that speaks
-//! `openai.embed` and knows three meanings by their words. A question shares no word with the row it means.
+//! `openai.embed` and `infinity.embed`, which send texts alike, and knows three meanings by their words. A question
+//! shares no word with the row it means.
 
 use core_gate::core_body::part_a::memory::{
     PUT_RECORD, PutRecordInput, SEARCH, SearchHit, SearchQuery, VECTOR_STATUS, VectorCounts,
 };
+use core_memory::index::PURPOSE_SPACE;
 use core_memory::shapes::KIND_RECORD;
 use core_pack_api::ActInput;
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::RowKey;
+use host_node::forms::Forms;
 use host_node::outside::home_embedder::ROLE;
 use pack_model_routing::forms::{
     CacheWindows, CallKind, Locality, Model, Named, Offer, PaidBy, Prices, Provider, RowsChanged,
@@ -25,12 +29,14 @@ use proofs_host::openings::{at, plain};
 use proofs_host::program::wait_for;
 use proofs_host::{Build, Vault, decode, done, models::id};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
-/// The stand-in. It notes each text it is asked. While the file `silent` stands it answers nothing, and while the file
-/// `holds` stands, no request with a text that has one of the words in it.
+/// The stand-in. It notes each text it is asked and the body of each request. While the file `silent` stands it answers
+/// nothing, and while the file `holds` stands, no request with a text that has one of the words in it. While the file
+/// `most` stands, a text longer than the number in it is too long for its model: the request is refused.
 const STAND_IN: &str = r#"
 import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -62,10 +68,16 @@ def vector(model, text):
 
 class Embeds(BaseHTTPRequestHandler):
     def do_POST(self):
-        asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        sent = self.rfile.read(int(self.headers["Content-Length"]))
+        with open(file("bodies"), "ab") as log:
+            log.write(sent + b"\n")
+        asked = json.loads(sent)
         texts = asked["input"]
         with open(file("asked"), "a") as log:
             log.write("".join(text + "\n" for text in texts))
+        if any(len(text) > int(most) for most in words_of("most") for text in texts):
+            self.send_error(400)
+            return
         while os.path.exists(file("silent")) or any(
             word in text.split() for word in words_of("holds") for text in texts
         ):
@@ -105,6 +117,10 @@ struct Lab {
 
 impl Lab {
     fn open() -> Lab {
+        Lab::speaking("openai.embed")
+    }
+
+    fn speaking(codec: &str) -> Lab {
         let folder = tempfile::tempdir().expect("a folder for the stand-in");
         let script = folder.path().join("stand_in.py");
         std::fs::write(&script, STAND_IN).expect("the stand-in is written");
@@ -137,11 +153,11 @@ impl Lab {
             folder,
             port,
         };
-        lab.catalogue();
+        lab.catalogue(codec);
         lab
     }
 
-    fn catalogue(&mut self) {
+    fn catalogue(&mut self, codec: &str) {
         let provider = Provider {
             name: "home".into(),
             filler: Name::new("wire_embed"),
@@ -149,7 +165,7 @@ impl Lab {
             host: Some(format!("127.0.0.1:{}", self.port)),
             base_path: "/v1".into(),
             login: None,
-            codecs: BTreeMap::from([(CallKind::Embed, "openai.embed".into())]),
+            codecs: BTreeMap::from([(CallKind::Embed, codec.into())]),
             requests_a_minute: 0,
             cache: CacheWindows::default(),
             prepaid: false,
@@ -186,6 +202,34 @@ impl Lab {
 
     fn put(&mut self, verb: Name, row: &impl Serialize) {
         let _: RowsChanged = self.vault.owner(verb, row, home());
+    }
+
+    /// The Owner states the prefixes of the offer `one` as JSON at the door, an empty one by leaving it out, and the
+    /// host ticks once.
+    fn prefix(&mut self, question: &str, document: &str) {
+        let mut offer = json!({
+            "name": "one",
+            "model": "stand-in/one",
+            "provider": "home",
+            "wire_model": "one",
+            "kinds": ["Embed"],
+            "paid": "Free",
+        });
+        for (field, prefix) in [("question_prefix", question), ("document_prefix", document)] {
+            if !prefix.is_empty() {
+                offer[field] = prefix.into();
+            }
+        }
+        let core = core_gate::tables::core_decl().expect("the core's declaration");
+        let routes = [pack_model_routing::declaration()];
+        let door = Forms::of(&core, &routes, &[pack_model_routing::forms]);
+        let args = door.args(&verbs::OFFER_PUT, &offer.to_string(), None);
+        let frame = ActInput {
+            args: args.expect("the door has its form").expect("it reads"),
+            ..ActInput::default()
+        };
+        self.call(verbs::OFFER_PUT, frame);
+        self.vault.tick_after(10);
     }
 
     /// The Owner names the vault's embedder, and the host ticks once.
@@ -225,6 +269,14 @@ impl Lab {
         hits.into_iter().map(|hit| hit.key).collect()
     }
 
+    /// What a question that shares no word with a row finds by its meaning. One whose vector takes too long finds
+    /// nothing: on a busy machine it is asked again.
+    fn meant_by(&mut self, question: &str) -> Vec<RowKey> {
+        wait_for("its meaning finds the row", || {
+            Some(self.search(&words(question))).filter(|found| !found.is_empty())
+        })
+    }
+
     fn ask(&mut self, args: &AskArgs) -> Reply {
         decode(&self.call(ASK, at(home(), args)))
     }
@@ -251,7 +303,11 @@ impl Lab {
 
     /// Every text the stand-in was asked, in order.
     fn asked(&self) -> Vec<String> {
-        let log = std::fs::read_to_string(self.folder.path().join("asked")).unwrap_or_default();
+        self.noted("asked")
+    }
+
+    fn noted(&self, name: &str) -> Vec<String> {
+        let log = std::fs::read_to_string(self.folder.path().join(name)).unwrap_or_default();
         log.lines().map(str::to_string).collect()
     }
 
@@ -555,4 +611,97 @@ fn changing_embedder_space_reowes_vectors_never_compares_across_spaces_and_words
         Some(lab.search(&words(WHICH_VESSEL))).filter(|found| !found.is_empty())
     });
     assert_eq!(found, [boat]);
+}
+
+/// Every request says whether it asks a question or a document. Neither codec has a word for that, so each text goes
+/// behind the prefix the Owner stated for it; with none stated, the bytes are the ones that were sent before an offer
+/// could state one.
+#[test]
+fn a_question_and_a_row_go_behind_their_own_prefix_on_both_codecs_and_with_none_as_before() {
+    for codec in ["openai.embed", "infinity.embed"] {
+        let mut lab = Lab::speaking(codec);
+        let boat = lab.row(BOAT);
+        lab.name("one");
+        let mut seen = 0;
+        for (question, document) in [("", ""), ("query: ", "passage: ")] {
+            lab.prefix(question, document);
+            lab.filled();
+            assert_eq!(lab.meant_by(WHICH_VESSEL), [boat.clone()]);
+            let bodies = lab.noted("bodies");
+            let sent = BTreeSet::from_iter(bodies[seen..].iter().cloned());
+            seen = bodies.len();
+            let body = |prefix: &str, text: &str| {
+                format!(r#"{{"encoding_format":"float","input":["{prefix}{text}"],"model":"one"}}"#)
+            };
+            let expected = [
+                body(question, WHICH_VESSEL),
+                body(document, BOAT),
+                body(document, "ready"),
+            ];
+            assert_eq!(sent, BTreeSet::from(expected), "{codec}");
+        }
+    }
+}
+
+/// The prefixes are part of the space. When either changes, no vector from before is compared with a question asked
+/// after, and every row is embedded again; with neither, the space is the one the model had before an offer could
+/// state one.
+#[test]
+fn changing_either_prefix_of_the_bound_offer_leaves_its_space_and_fills_the_index_again() {
+    let mut lab = Lab::open();
+    let boat = lab.row(BOAT);
+    lab.row(BREAD);
+    lab.name("one");
+    let unprefixed = lab.filled().space;
+    let as_before = Id::of(PURPOSE_SPACE, &[b"stand-in/one", b"one"]);
+    assert_eq!(unprefixed, as_before);
+    let mut spaces = BTreeSet::from([unprefixed]);
+    for (question, document) in [("", "passage: "), ("query: ", "passage: ")] {
+        lab.flag("holds", "harbour oven");
+        lab.prefix(question, document);
+        let owed = lab.counts().expect("one is bound");
+        assert!(spaces.insert(owed.space), "{question:?} {document:?}");
+        assert_eq!((owed.owed, owed.standing), (2, 0), "all are owed again");
+        lab.lift("holds");
+        let filled = lab.filled();
+        assert_eq!((filled.space, filled.standing), (owed.space, 2));
+        assert_eq!(lab.meant_by(WHICH_VESSEL), [boat.clone()]);
+    }
+    lab.prefix("", "");
+    assert_eq!(lab.counts().expect("one is bound").space, unprefixed);
+}
+
+/// A text the model refuses is asked again by its first half, and again the half of that. What is cut is the text:
+/// the prefix of its role stands whole before each.
+#[test]
+fn a_question_and_a_row_too_long_for_the_model_are_cut_shorter_behind_their_whole_prefix() {
+    fn halves(text: &str) -> impl Iterator<Item = &str> {
+        (0..4).map(move |times| &text[..text.len() >> times])
+    }
+    let mut lab = Lab::open();
+    let (long_row, long_question) = ([BOAT; 20].join(" "), [WHICH_VESSEL; 30].join(" "));
+    lab.flag("most", "150");
+    lab.prefix("query: ", "passage: ");
+    let boat = lab.row(&long_row);
+    lab.name("one");
+    lab.filled();
+    assert_eq!(lab.meant_by(&long_question), [boat]);
+
+    let asked = lab.asked();
+    // Each text that was asked behind `prefix`, once, in the order they were first asked.
+    let behind = |prefix: &str| {
+        let mut texts: Vec<&str> = Vec::new();
+        for text in asked.iter().filter_map(|text| text.strip_prefix(prefix)) {
+            if !texts.contains(&text) {
+                texts.push(text);
+            }
+        }
+        texts
+    };
+    let questions: Vec<&str> = halves(&long_question).collect();
+    assert_eq!(behind("query: "), questions);
+    let documents: Vec<&str> = std::iter::once("ready").chain(halves(&long_row)).collect();
+    assert_eq!(behind("passage: "), documents);
+    let prefixed = |text: &String| text.starts_with("query: ") || text.starts_with("passage: ");
+    assert!(asked.iter().all(prefixed), "{asked:?}");
 }

@@ -1192,3 +1192,22 @@ Tests and words only; no body changed.
   starts. (4) The nearest place's list stands in place of a wider one, as for every NORMAL key: a project's or a
   machine's own list can leave out a role the vault's names. (5) An answer the Gate kept from before this change has no
   host: a walk reads it as none beside its locality, and a door shows its bytes and no text.
+
+## The two prefixes of an offer (`the-host-tells-an-embedder-whether-a-text-is-a-question`)
+- WHAT: `OfferRow` has `question_prefix` and `document_prefix` behind its mark: what the vault's embedder at home
+  (`hosts/node/src/outside/home_embedder.rs`) puts before a question and before a row's text, on a wire with no word of
+  its own for the two. Empty by default, and no longer than a name (`model_facts::check_offer_row`). `Offer` keeps its
+  six fields.
+- THE BYTES: a row with neither prefix has the bytes it had. By place (a put) a row has exactly one of three lengths:
+  its `Offer`; its `Offer` and the mark; its `Offer`, the mark and BOTH prefixes. `OfferRow` reads the three itself and
+  refuses any other end. Stored, a row with a prefix names all nine fields: a binary writer does not say whether it
+  writes by place or by name. JSON leaves out each field that is not set. The law is a property,
+  `tests::an_offers_row_reads_back_from_exactly_one_of_three_lengths_…`.
+- THE DOOR SERVES `OfferRow` under `model.form.offer`; it served the six fields of `Offer`, so that no field behind them
+  could be stated in JSON. The mark of an outside agent can be stated there now as well. The declaration names the form
+  and not its fields, so it did not change.
+- LIMITS: (1) A call of `model.embed` says no role, so its texts go as documents with no prefix. (2) `gpu-jobs` reads
+  stored rows by a strict copy of its own that has no prefix (`src/body/detached.rs`): an offer with one is missing
+  there, and no job starts at it. That path takes only offers that generate, paid by a plan. (3) `PACK.md` does not
+  name the prefixes: the page is a file of the declaration, so one word in it is an upgrade that the Owner of every
+  standing vault must accept. It goes in with the next change of the declaration.

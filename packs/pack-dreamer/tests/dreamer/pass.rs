@@ -112,7 +112,17 @@ fn vault() -> Vault {
         retires_at: None,
         abilities: Vec::new(),
     };
-    let offer = OfferRow { name: SLUG.to_string(), model: model_row.id.clone(), provider: WIRE.to_string(), wire_model: "wire-model".to_string(), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent: false };
+    let offer = OfferRow {
+        name: SLUG.to_string(),
+        model: model_row.id.clone(),
+        provider: WIRE.to_string(),
+        wire_model: "wire-model".to_string(),
+        kinds: vec![CallKind::Generate],
+        paid: PaidBy::Free,
+        outside_agent: false,
+        question_prefix: String::new(),
+        document_prefix: String::new(),
+    };
     let season = Season { name: "latest".to_string(), roles: BTreeMap::from([(model_switch::FIRST.as_str().to_string(), vec![SLUG.to_string()])]), replaced: None };
     put(&mut vault, pack_model_routing::verbs::PROVIDER_PUT, &provider);
     put(&mut vault, pack_model_routing::verbs::MODEL_PUT, &model_row);

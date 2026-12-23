@@ -254,7 +254,17 @@ fn unable_has_eleven_variants_in_the_published_order_and_an_offer_that_is_not_ma
     let before = postcard::to_allocvec(&("o", "fam/m", "p", "m", vec![CallKind::Generate], PaidBy::Free)).expect("plain data");
     // `Offer` keeps the six fields other packs write in full; the mark is the last field of the row's own form.
     assert_eq!(postcard::to_allocvec(&offer).expect("plain data"), before);
-    let row = |outside_agent| OfferRow { name: "o".into(), model: "fam/m".into(), provider: "p".into(), wire_model: "m".into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent };
+    let row = |outside_agent| OfferRow {
+        name: "o".into(),
+        model: "fam/m".into(),
+        provider: "p".into(),
+        wire_model: "m".into(),
+        kinds: vec![CallKind::Generate],
+        paid: PaidBy::Free,
+        outside_agent,
+        question_prefix: String::new(),
+        document_prefix: String::new(),
+    };
     assert_eq!(postcard::to_allocvec(&row(false)).expect("plain data"), before, "a row that is not marked has the bytes of its offer");
     let marked = postcard::to_allocvec(&row(true)).expect("plain data");
     assert_eq!(marked, [before.as_slice(), &[1]].concat());
@@ -265,6 +275,79 @@ fn unable_has_eleven_variants_in_the_published_order_and_an_offer_that_is_not_ma
     let as_its_offer = Draft::in_form(RowKey::new(crate::kinds::OFFER, b"o".to_vec()), crate::kinds::OFFER, Place::whole_world(Id::of(Purpose::new("model-routing.tests"), &[b"home"])), &offer).expect("the row").body;
     assert_eq!(stored(false), as_its_offer, "the stored bytes of a row with no mark are those of the six-field offer");
     assert_ne!(stored(true), as_its_offer);
+}
+
+/// A prefix an Owner may state on an offer: none, one a model was trained on, or any words.
+fn a_prefix(of_a_model: &'static str) -> impl Strategy<Value = String> {
+    prop_oneof![
+        Just(String::new()),
+        Just(of_a_model.to_string()),
+        "\\PC{1,12}"
+    ]
+}
+
+proptest! {
+    // The law of the bytes of an offer's row, for every mark and every two prefixes. By place it is its offer, its
+    // offer and the mark, or its offer, the mark and BOTH prefixes, so a prefix is never read as the other one or as
+    // the mark; bytes that end inside a prefix, and a byte after both, are refused. By name (stored, or as JSON) it
+    // reads back whole, and JSON leaves out each field that is not set.
+    #[test]
+    fn an_offers_row_reads_back_from_exactly_one_of_three_lengths_and_no_prefix_is_read_as_another_field(
+        outside_agent: bool,
+        question_prefix in a_prefix("query: "),
+        document_prefix in a_prefix("passage: "),
+        after: u8,
+    ) {
+        use crate::forms::{CallKind, Offer, OfferRow, PaidBy};
+        use core_pack_api::rows::form;
+        let offer = Offer {
+            name: "o".into(),
+            model: "fam/m".into(),
+            provider: "p".into(),
+            wire_model: "m".into(),
+            kinds: vec![CallKind::Embed],
+            paid: PaidBy::Free,
+        };
+        let row = OfferRow {
+            name: offer.name.clone(),
+            model: offer.model.clone(),
+            provider: offer.provider.clone(),
+            wire_model: offer.wire_model.clone(),
+            kinds: offer.kinds.clone(),
+            paid: offer.paid,
+            outside_agent,
+            question_prefix,
+            document_prefix,
+        };
+        let prefixed = !(row.question_prefix.is_empty() && row.document_prefix.is_empty());
+        let its_offer = postcard::to_allocvec(&offer).unwrap();
+        let tail = match (prefixed, outside_agent) {
+            (false, false) => Vec::new(),
+            (false, true) => vec![1],
+            (true, mark) => {
+                postcard::to_allocvec(&(mark, &row.question_prefix, &row.document_prefix)).unwrap()
+            }
+        };
+        let bytes = postcard::to_allocvec(&row).unwrap();
+        prop_assert_eq!(&bytes, &[its_offer.as_slice(), &tail].concat());
+        let read = |bytes: &[u8]| postcard::from_bytes::<OfferRow>(bytes);
+        prop_assert_eq!(&read(&bytes).unwrap(), &row);
+        if prefixed {
+            prop_assert!(read(&[bytes.as_slice(), &[after]].concat()).is_err());
+            for end in its_offer.len() + 2..bytes.len() {
+                prop_assert!(read(&bytes[..end]).is_err(), "cut to {} of {}", end, bytes.len());
+            }
+        }
+
+        let stored = form::encode(&row).unwrap();
+        prop_assert_eq!(&form::decode::<OfferRow>(&stored).unwrap(), &row);
+        let json = serde_json::to_value(&row).unwrap();
+        let named = |field| json.get(field).is_some();
+        prop_assert_eq!(named("outside_agent"), outside_agent);
+        prop_assert_eq!(named("question_prefix"), !row.question_prefix.is_empty());
+        prop_assert_eq!(named("document_prefix"), !row.document_prefix.is_empty());
+        prop_assert_eq!(&serde_json::from_value::<OfferRow>(json).unwrap(), &row);
+    }
 }
 
 // Need N4: the Gate refuses a WHOLE act whose model name is blank or over its bound (`gate.model_name_out_of_bounds`).

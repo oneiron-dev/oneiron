@@ -603,6 +603,8 @@ fn put_offers(v: &mut Vault) {
             kinds: vec![CallKind::Generate],
             paid: PaidBy::Plan,
             outside_agent: false,
+            question_prefix: String::new(),
+            document_prefix: String::new(),
         };
         let _: RowsChanged = v.owner(model_verbs::OFFER_PUT, &offer, home());
     }

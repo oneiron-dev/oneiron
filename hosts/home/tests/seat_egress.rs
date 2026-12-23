@@ -1116,6 +1116,8 @@ fn put_model_and_offers(
             kinds: vec![CallKind::Generate],
             paid: *paid,
             outside_agent: false,
+            question_prefix: String::new(),
+            document_prefix: String::new(),
         };
         let _: RowsChanged = v.owner(model_verbs::OFFER_PUT, &offer, place);
         roles_map.insert((*role).into(), Value::List(vec![Value::Text(offer.name)]));

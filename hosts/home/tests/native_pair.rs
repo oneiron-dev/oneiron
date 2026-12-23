@@ -1039,6 +1039,8 @@ impl Lab {
             kinds: vec![CallKind::Generate],
             paid: PaidBy::Plan,
             outside_agent: false,
+            question_prefix: String::new(),
+            document_prefix: String::new(),
         };
         let _: RowsChanged = self.owner_raw(at, &model::OFFER_PUT, &offer);
         let tiers = map([("build.hard", Setting::List(vec![text("orchard-alpha")]))]);

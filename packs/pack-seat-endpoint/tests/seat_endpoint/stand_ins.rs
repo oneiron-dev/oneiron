@@ -255,7 +255,17 @@ pub fn vault(setup: Setup) -> Vault {
         _ => provider("endpoint.example.com"),
     };
     let model = Model { id: "family/wire".to_string(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100_000, max_output_tokens: 1_000, prices: Prices::default(), descriptions: ["an endpoint".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
-    let offer = OfferRow { name: SLUG.to_string(), model: model.id.clone(), provider: WIRE.to_string(), wire_model: "wire-model".to_string(), kinds: vec![CallKind::Generate], paid: setup.paid, outside_agent: setup.marked };
+    let offer = OfferRow {
+        name: SLUG.to_string(),
+        model: model.id.clone(),
+        provider: WIRE.to_string(),
+        wire_model: "wire-model".to_string(),
+        kinds: vec![CallKind::Generate],
+        paid: setup.paid,
+        outside_agent: setup.marked,
+        question_prefix: String::new(),
+        document_prefix: String::new(),
+    };
     let of_another_role = OfferRow { name: SLUG_OF_ANOTHER_ROLE.to_string(), paid: PaidBy::Free, outside_agent: false, ..offer.clone() };
     let roles = BTreeMap::from([(ROLE.to_string(), vec![SLUG.to_string()]), ("chat".to_string(), vec![SLUG_OF_ANOTHER_ROLE.to_string()])]);
     let season = Season { name: "latest".to_string(), roles, replaced: None };

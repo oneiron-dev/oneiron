@@ -6,7 +6,17 @@ use pack_model_routing::forms::{CallKind, OfferRow, PaidBy, RowsChanged};
 use pack_model_routing::{verbs};
 
 fn mark(vault: &mut proofs_host::Vault, pack: &str) {
-    let marked = OfferRow { name: offer_of(pack), model: format!("family/{pack}"), provider: pack.to_string(), wire_model: model_of(pack), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent: true };
+    let marked = OfferRow {
+        name: offer_of(pack),
+        model: format!("family/{pack}"),
+        provider: pack.to_string(),
+        wire_model: model_of(pack),
+        kinds: vec![CallKind::Generate],
+        paid: PaidBy::Free,
+        outside_agent: true,
+        question_prefix: String::new(),
+        document_prefix: String::new(),
+    };
     let put: RowsChanged = vault.owner(verbs::OFFER_PUT, &marked, home());
     assert_eq!(put.put, 1);
 }

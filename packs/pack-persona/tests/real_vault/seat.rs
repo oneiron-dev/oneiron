@@ -230,15 +230,45 @@ fn campaign_vault() -> Vault {
     for (wire_model, id) in [("a", MODEL_A), ("b", MODEL_B), ("c", MODEL_C)] {
         let model = mr::Model { id: id.to_string(), kinds: vec![mr::CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100_000, max_output_tokens: 1_000, prices: mr::Prices::default(), descriptions: ["a stand-in".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
         put(&mut vault, pack_model_routing::verbs::MODEL_PUT, &model);
-        let offer = mr::OfferRow { name: format!("offer-{wire_model}"), model: id.to_string(), provider: WIRE.to_string(), wire_model: wire_model.to_string(), kinds: vec![mr::CallKind::Generate], paid: mr::PaidBy::Free, outside_agent: false };
+        let offer = mr::OfferRow {
+            name: format!("offer-{wire_model}"),
+            model: id.to_string(),
+            provider: WIRE.to_string(),
+            wire_model: wire_model.to_string(),
+            kinds: vec![mr::CallKind::Generate],
+            paid: mr::PaidBy::Free,
+            outside_agent: false,
+            question_prefix: String::new(),
+            document_prefix: String::new(),
+        };
         put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &offer);
         offers.push(offer.name);
     }
     // An offer paid by use: no free attempt may try it.
-    let paid = mr::OfferRow { name: OFFER_PAID.to_string(), model: MODEL_C.to_string(), provider: WIRE.to_string(), wire_model: "c".to_string(), kinds: vec![mr::CallKind::Generate], paid: mr::PaidBy::Use, outside_agent: false };
+    let paid = mr::OfferRow {
+        name: OFFER_PAID.to_string(),
+        model: MODEL_C.to_string(),
+        provider: WIRE.to_string(),
+        wire_model: "c".to_string(),
+        kinds: vec![mr::CallKind::Generate],
+        paid: mr::PaidBy::Use,
+        outside_agent: false,
+        question_prefix: String::new(),
+        document_prefix: String::new(),
+    };
     put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &paid);
     offers.push(paid.name);
-    let hosted = mr::OfferRow { name: "offer-far".to_string(), model: MODEL_B.to_string(), provider: "far".to_string(), wire_model: "far".to_string(), kinds: vec![mr::CallKind::Generate], paid: mr::PaidBy::Free, outside_agent: false };
+    let hosted = mr::OfferRow {
+        name: "offer-far".to_string(),
+        model: MODEL_B.to_string(),
+        provider: "far".to_string(),
+        wire_model: "far".to_string(),
+        kinds: vec![mr::CallKind::Generate],
+        paid: mr::PaidBy::Free,
+        outside_agent: false,
+        question_prefix: String::new(),
+        document_prefix: String::new(),
+    };
     put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &hosted);
     offers.push(hosted.name);
     put(&mut vault, pack_model_routing::verbs::SEASON_PUT, &mr::Season { name: "latest".to_string(), roles: BTreeMap::from([("chat".to_string(), offers)]), replaced: None });

@@ -63,7 +63,7 @@ pub mod names {
     pub const PROVIDER: Name = Name::new("model.form.provider");
     /// [`super::Model`].
     pub const MODEL: Name = Name::new("model.form.model");
-    /// [`super::Offer`].
+    /// [`super::OfferRow`]; with no mark and no prefix its bytes are a [`super::Offer`].
     pub const OFFER: Name = Name::new("model.form.offer");
     /// [`super::Season`].
     pub const SEASON: Name = Name::new("model.form.season");
@@ -87,7 +87,8 @@ pub mod names {
 
 /// The ceilings on what a caller, a filler or a catalogue row can choose. No Setting lifts them.
 pub mod bounds {
-    /// The longest name of a role, a purpose, an offer, a provider, a model or a season, in bytes.
+    /// The longest name of a role, a purpose, an offer, a provider, a model or a season, and the longest prefix of an
+    /// offer, in bytes.
     pub const NAME_BYTES: usize = 200;
     /// The most offers one role is bound to, and the most roles of one season.
     pub const LIST_ENTRIES: usize = 64;
@@ -369,7 +370,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<ChosenWithHost>(names::CHOSEN);
     w.form::<Provider>(names::PROVIDER);
     w.form::<Model>(names::MODEL);
-    w.form::<Offer>(names::OFFER);
+    w.form::<OfferRow>(names::OFFER);
     w.form::<Season>(names::SEASON);
     w.form::<Named>(names::NAMED);
     w.form::<RowsChanged>(names::ROWS_CHANGED);

@@ -8,13 +8,51 @@
 use crate::wire_common::fail;
 use crate::forms::{FailureClass, ImageContent, Part, SlotRequest, WireRequest, WireResult};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// Old `OPENAI_EMBEDDINGS_PATH` and `COHERE_EMBED_PATH`, after the route's base path.
 pub const OPENAI_PATH: &str = "/embeddings";
 pub const COHERE_PATH: &str = "/embed";
-/// The `input_type` a Cohere text goes as when the call names none (old `COHERE_DOCUMENT`).
+/// The `input_type` a Cohere text goes as when the call names none, by its role (old `COHERE_DOCUMENT`).
 const COHERE_DOCUMENT: &str = "search_document";
+const COHERE_QUERY: &str = "search_query";
+
+/// What the texts of an embedding request are: documents, which are kept and found, or the question that is compared
+/// with them. A model may be trained to embed the two apart, so each request says which it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EmbedRole {
+    #[default]
+    Document,
+    Question,
+}
+
+impl EmbedRole {
+    /// Cohere's word for the role.
+    fn input_type(self) -> &'static str {
+        match self {
+            EmbedRole::Document => COHERE_DOCUMENT,
+            EmbedRole::Question => COHERE_QUERY,
+        }
+    }
+}
+
+/// What goes before each text of a role on a wire with no word of its own for the role: the Owner states the two on
+/// the offer (`OfferRow` of the model routes). Empty, as by default, the text goes as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EmbedPrefixes {
+    pub question: String,
+    pub document: String,
+}
+
+impl EmbedPrefixes {
+    fn of(&self, role: EmbedRole) -> &str {
+        match role {
+            EmbedRole::Document => &self.document,
+            EmbedRole::Question => &self.question,
+        }
+    }
+}
 
 /// Old `embed_shape.rs` `EmbedShape`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +80,17 @@ fn jina_input(part: &Part) -> WireResult<Value> {
         Part::Text { text, .. } => Ok(json!({ "text": text })),
         Part::Image { image: ImageContent::Base64 { data }, .. } if !data.is_empty() => Ok(json!({ "image": data })),
         _ => Err(fail(FailureClass::InvalidRequest, "embed part")),
+    }
+}
+
+/// A part as it goes behind a role's prefix: a text begins with it; any other part, and a text with none, is itself.
+fn behind<'a>(prefix: &str, part: &'a Part) -> Cow<'a, Part> {
+    match part {
+        Part::Text { text, signature } if !prefix.is_empty() => Cow::Owned(Part::Text {
+            text: format!("{prefix}{text}"),
+            signature: signature.clone(),
+        }),
+        _ => Cow::Borrowed(part),
     }
 }
 
@@ -101,10 +150,27 @@ impl EmbedShape {
             _ => None,
         }
     }
+    /// The documents of a call that says no role, as `model.embed` has no field for one: its texts are documents and
+    /// go as they are ([`EmbedShape::documents_as`]).
+    pub fn documents(self, request: &SlotRequest, wire_model: &str) -> WireResult<Vec<EmbedDocument>> {
+        self.documents_as(
+            request,
+            wire_model,
+            EmbedRole::Document,
+            &EmbedPrefixes::default(),
+        )
+    }
     /// Old `prepare_embed` with `EmbedDocument::check` and `documents`: the whole call is checked before its first
     /// document is sent; texts go as one batch, a call with an image or audio part goes in its provider's own shape,
-    /// one vector per part, in order (FIX 866).
-    pub fn documents(self, request: &SlotRequest, wire_model: &str) -> WireResult<Vec<EmbedDocument>> {
+    /// one vector per part, in order (FIX 866). `role` says what the texts are: to Cohere by its own word, to any other
+    /// wire by the role's prefix before each text. Jina is given a prefix in a call of texts alone.
+    pub fn documents_as(
+        self,
+        request: &SlotRequest,
+        wire_model: &str,
+        role: EmbedRole,
+        prefixes: &EmbedPrefixes,
+    ) -> WireResult<Vec<EmbedDocument>> {
         let all: Vec<&Part> = parts(request).collect();
         if request.kind != crate::forms::CallKind::Embed || all.is_empty() {
             return Err(fail(FailureClass::InvalidRequest, "embed parts"));
@@ -115,9 +181,12 @@ impl EmbedShape {
         if self == Self::OpenAi && !texts && request.route.host.as_deref() == Some(crate::requests::hosts::OPENAI) {
             return Err(fail(FailureClass::Unsupported, "embed media"));
         }
-        // Old `check`: a param that names a fixed field, or audio to Cohere, is refused before anything is built.
+        // Old `check`: a param that names a fixed field, or audio to Cohere, is refused before anything is built. A
+        // caller of texts alone may name their `input_type`, which stands before the role's; beside an image it would
+        // name the image's as well.
         let fixed: &[&str] = match (self, texts) {
-            (Self::Cohere, _) => &["texts", "images", "input_type", "embedding_types"],
+            (Self::Cohere, true) => &["texts", "images", "embedding_types"],
+            (Self::Cohere, false) => &["texts", "images", "input_type", "embedding_types"],
             (Self::OpenAi, false) => &["messages"],
             (Self::Infinity, false) => &["input", "modality"],
             _ => &["input"],
@@ -129,10 +198,18 @@ impl EmbedShape {
         for part in &all {
             part_input(part)?;
         }
+        // Cohere has a word for the role. Any other wire is told by the prefix before each text.
+        let prefix = match self {
+            Self::Cohere => "",
+            Self::Jina if !texts => "",
+            _ => prefixes.of(role),
+        };
+        let all: Vec<Cow<'_, Part>> = all.into_iter().map(|part| behind(prefix, part)).collect();
+        let all: Vec<&Part> = all.iter().map(|part| part.as_ref()).collect();
         if texts {
             let words: Vec<&str> = all.iter().filter_map(|part| if let Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect();
             let (field, kind) = match self {
-                Self::Cohere => ("texts", json!(COHERE_DOCUMENT)),
+                Self::Cohere => ("texts", json!(role.input_type())),
                 _ => ("input", Value::Null),
             };
             return Ok(vec![self.document(request, wire_model, words.len(), field, json!(words), kind)?]);
@@ -144,7 +221,7 @@ impl EmbedShape {
         all.iter()
             .map(|part| {
                 let (field, input, kind) = match (self, part) {
-                    (Self::Cohere, Part::Text { text, .. }) => ("texts", json!([text]), json!(COHERE_DOCUMENT)),
+                    (Self::Cohere, Part::Text { text, .. }) => ("texts", json!([text]), json!(role.input_type())),
                     (Self::Cohere, _) => ("images", json!([part_input(part)?]), json!("image")),
                     (Self::Infinity, _) => ("input", json!([part_input(part)?]), json!(modality(part))),
                     (Self::OpenAi | Self::Jina, _) => ("messages", json!([{ "role": "user", "content": [embed_content(part)?] }]), Value::Null),
@@ -281,6 +358,112 @@ mod tests {
         assert_eq!((mixed.len(), mixed[0].1["texts"].clone(), mixed[1].1["images"].clone()), (2, json!(["one"]), json!(["data:image/png;base64,AAAA"])));
         let url = Part::Image { media_type: "image/png".into(), image: ImageContent::Url { url: "https://example.com/a.png".into() } };
         assert!(EmbedShape::OpenAi.documents(&request(vec![image, url]), "w").is_err());
+    }
+
+    /// Each request says whether its texts are a question or documents. A wire with no word for it has the role's own
+    /// prefix, whole, before each text and nothing else changed; for a role with no prefix, and for a call that says
+    /// no role, the bytes are the ones that were sent before there was a role.
+    #[test]
+    fn a_role_puts_its_own_prefix_before_every_text_and_with_none_the_bytes_are_as_before() {
+        let sent = |shape: EmbedShape, request: &SlotRequest, role, question: &str, document: &str| {
+            let prefixes = EmbedPrefixes {
+                question: question.into(),
+                document: document.into(),
+            };
+            let built = shape.documents_as(request, "embed-wire-name", role, &prefixes);
+            let bodies = built.expect("builds").into_iter();
+            bodies
+                .map(|document| String::from_utf8(document.request.body).expect("JSON"))
+                .collect::<Vec<_>>()
+        };
+        let batch = |one: &str, two: &str| {
+            format!(
+                r#"{{"encoding_format":"float","input":["{one}","{two}"],"model":"embed-wire-name"}}"#
+            )
+        };
+        let (document, question) = (EmbedRole::Document, EmbedRole::Question);
+        let texts = request(vec![text("one"), text("two")]);
+        for shape in [EmbedShape::OpenAi, EmbedShape::Infinity, EmbedShape::Jina] {
+            let as_before = [batch("one", "two")];
+            assert_eq!(sent(shape, &texts, document, "", ""), as_before);
+            assert_eq!(sent(shape, &texts, question, "", ""), as_before);
+            let roleless = shape.documents(&texts, "embed-wire-name").expect("builds");
+            assert_eq!(roleless[0].request.body, as_before[0].as_bytes());
+            // Each role takes its own prefix, and never the other's.
+            assert_eq!(sent(shape, &texts, document, "query: ", ""), as_before);
+            assert_eq!(sent(shape, &texts, question, "", "passage: "), as_before);
+            assert_eq!(
+                sent(shape, &texts, document, "query: ", "passage: "),
+                [batch("passage: one", "passage: two")]
+            );
+            assert_eq!(
+                sent(shape, &texts, question, "query: ", "passage: "),
+                [batch("query: one", "query: two")]
+            );
+        }
+
+        // Beside an image the text alone has the prefix; Jina's one list of a mixed call has none.
+        let image = Part::Image {
+            media_type: "image/png".into(),
+            image: ImageContent::Base64 {
+                data: "AQID".into(),
+            },
+        };
+        let mixed = request(vec![text("one"), image]);
+        for (shape, prefixed) in [
+            (EmbedShape::OpenAi, "query: one"),
+            (EmbedShape::Infinity, "query: one"),
+            (EmbedShape::Jina, "one"),
+        ] {
+            let plain = sent(shape, &mixed, question, "", "").concat();
+            assert_eq!(
+                sent(shape, &mixed, question, "query: ", "passage: ").concat(),
+                plain.replace("\"one\"", &format!("\"{prefixed}\""))
+            );
+        }
+    }
+
+    /// Cohere has a word for each role and is sent no prefix. The word a caller of texts names stands before the
+    /// role's; beside an image it is refused, since it would name the image's as well.
+    #[test]
+    fn cohere_is_told_the_role_by_its_own_word_unless_a_caller_of_texts_names_one() {
+        let prefixes = EmbedPrefixes {
+            question: "query: ".into(),
+            document: "passage: ".into(),
+        };
+        let built = |request: &SlotRequest, role| {
+            EmbedShape::Cohere.documents_as(request, "embed-wire-name", role, &prefixes)
+        };
+        let body = |request: &SlotRequest, role| {
+            let document = built(request, role).expect("builds").remove(0);
+            serde_json::from_slice::<Value>(&document.request.body).expect("JSON")
+        };
+        let mut texts = request(vec![text("one")]);
+        let mut mixed = request(vec![
+            text("one"),
+            Part::Image {
+                media_type: "image/png".into(),
+                image: ImageContent::Base64 {
+                    data: "AQID".into(),
+                },
+            },
+        ]);
+        for (role, word) in [
+            (EmbedRole::Question, "search_query"),
+            (EmbedRole::Document, "search_document"),
+        ] {
+            for request in [&texts, &mixed] {
+                let body = body(request, role);
+                assert_eq!((&body["input_type"], &body["texts"]), (&json!(word), &json!(["one"])));
+            }
+        }
+        let named = ("input_type".to_string(), "\"clustering\"".to_string());
+        texts.params.extend([named.clone()]);
+        mixed.params.extend([named]);
+        for role in [EmbedRole::Question, EmbedRole::Document] {
+            assert_eq!(body(&texts, role)["input_type"], "clustering");
+            assert!(built(&mixed, role).is_err());
+        }
     }
 
     /// The vectors come in request order by index; a count apart, an index twice or an empty vector is no answer.
