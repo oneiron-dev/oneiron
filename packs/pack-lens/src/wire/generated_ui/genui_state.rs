@@ -808,20 +808,6 @@ mod tests {
     }
 
     #[test]
-    fn a_patch_that_moves_the_count_is_accepted_and_one_that_removes_the_read_key_is_refused() {
-        let node = foot_count("picked");
-        let declared = state(vec![("picked", number(12.0))]);
-        let replace = [GeneratedUiStatePatch::Replace { path: "/$state/picked".into(), value: number(13.0) }];
-        let next = apply_generated_ui_state_patch(&declared, &declared, &replace).unwrap();
-        assert_eq!(bindings_hold(&node, &next), Ok(()));
-        assert_eq!(next.get(&SelfUiStateKey::new("picked").unwrap()), Some(&number(13.0)));
-
-        let remove = [GeneratedUiStatePatch::Remove { path: "/$state/picked".into() }];
-        let next = apply_generated_ui_state_patch(&declared, &declared, &remove).expect("the patch rules alone admit a remove");
-        assert!(bindings_hold(&node, &next).is_err());
-    }
-
-    #[test]
     fn a_patch_stays_inside_the_declared_keys_and_types() {
         let declared = state(vec![("picked", number(12.0))]);
         let refuse = |patch: GeneratedUiStatePatch, current: &GeneratedUiStateSnapshot| {

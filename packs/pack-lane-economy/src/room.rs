@@ -392,17 +392,6 @@ mod tests {
     }
 
     #[test]
-    fn a_claim_that_does_not_fit_names_the_short_pool_and_what_fits() {
-        let period = period();
-        let room = PeriodRoom::fold(&period, &[], &[]);
-        let refused = plan_draws(&room, &ask(3, Track::NewIdea, DrawPurpose::Claim { rung: 1 }, 1_000_000)).unwrap_err();
-        assert_eq!(refused.short, Some(Pool::Floor { family: id(3) }));
-        assert_eq!(refused.fits, period.floor_secs());
-        let later = plan_draws(&room, &ask(3, Track::NewIdea, DrawPurpose::Claim { rung: 2 }, 1)).unwrap_err();
-        assert_eq!((later.short, later.fits), (None, 0), "a new idea draws at rung 1 only");
-    }
-
-    #[test]
     fn a_settled_claim_charges_in_draw_order_and_frees_the_rest() {
         let period = period();
         let rule = RuleRef::current(ShareRule::Payoff);

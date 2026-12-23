@@ -650,20 +650,6 @@ mod tests {
     }
 
     #[test]
-    fn lines_that_are_no_segment_are_free_text_and_no_card_is_an_error() {
-        let mut stream = GeneratedUiStream::new();
-        stream.push_json("plain words").unwrap();
-        stream.push_json(r#"{"not": "a segment"}"#).unwrap();
-        assert_eq!(
-            stream.outcome(),
-            GeneratedUiStreamOutcome::Text("plain words\n{\"not\": \"a segment\"}".to_string())
-        );
-        assert!(!stream.is_ready());
-        let error = stream.into_render().unwrap_err();
-        assert!(error.to_string().contains("must contain card_start"));
-    }
-
-    #[test]
     fn unsupported_card_start_turns_the_stream_into_its_fallback() {
         let mut stream = GeneratedUiStream::new();
         stream

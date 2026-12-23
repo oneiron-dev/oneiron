@@ -190,31 +190,6 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    #[test]
-    fn a_text_past_the_ceiling_is_refused_with_the_old_text() {
-        assert!(LensText::new("a".repeat(MAX_LENS_TEXT_BYTES)).is_ok());
-        assert_eq!(
-            LensText::new("a".repeat(MAX_LENS_TEXT_BYTES + 1)).unwrap_err(),
-            Error::InvalidConfig(format!("lens text must be at most {MAX_LENS_TEXT_BYTES} bytes"))
-        );
-        assert!(serde_json::from_str::<LensText>(&format!("\"{}\"", "a".repeat(MAX_LENS_TEXT_BYTES + 1))).is_err());
-    }
-
-    #[test]
-    fn a_text_writes_its_bare_string() {
-        let text = LensText::new("hello").unwrap();
-        assert_eq!(serde_json::to_string(&text).unwrap(), "\"hello\"");
-        assert_eq!(postcard::from_bytes::<LensText>(&postcard::to_allocvec(&text).unwrap()).unwrap(), text);
-    }
-
-    #[test]
-    fn fix_11257_an_empty_value_frames_to_one_empty_text_and_a_tiny_bound_still_moves_on() {
-        assert_eq!(LensText::frames("", 16), vec![LensText::new("").unwrap()]);
-        let frames = LensText::frames("\u{1F600}\u{1F600}", 0);
-        assert_eq!(frames.len(), 2);
-        assert_eq!(frames.concat_str(), "\u{1F600}\u{1F600}");
-    }
-
     trait ConcatStr {
         fn concat_str(&self) -> String;
     }

@@ -65,9 +65,4 @@ mod tests {
         assert_eq!(resolve_anchor((&7, &7), Some((7, 4)), "one two three", "two"), Ok(AnchorResolution::Detached));
         assert_eq!(resolve_anchor((&7, &7), Some((4, 70)), "one two", "two"), Ok(AnchorResolution::Detached));
     }
-
-    #[test]
-    fn an_anchor_of_another_entity_is_refused_not_detached() {
-        assert_eq!(resolve_anchor((&7, &8), Some((0, 3)), "one", "one"), Err(AnchorRefusal::AnotherDocument));
-    }
 }

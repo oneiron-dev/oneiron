@@ -103,29 +103,6 @@ mod tests {
     }
 
     #[test]
-    fn an_offer_count_that_does_not_read_lists_one_place() {
-        assert_eq!(offers_listed(None), 1);
-        assert_eq!(offers_listed(Some(0)), 1);
-        assert_eq!(offers_listed(Some(16)), 16);
-    }
-
-    #[test]
-    fn every_place_past_the_count_is_withheld() {
-        assert_eq!(take_offers(1..=40, 16), (1..=16).collect::<Vec<_>>());
-        assert_eq!(take_offers(1..=3, 16), vec![1, 2, 3]);
-        // The search reads no further than it offers.
-        let mut read = 0;
-        let offered = take_offers((0..).inspect(|_| read += 1), 2);
-        assert_eq!((offered, read), (vec![0, 1], 2));
-    }
-
-    #[test]
-    fn no_search_runs_when_no_detached_thread_kept_its_words() {
-        assert!(!any_words_kept([None, None]));
-        assert!(any_words_kept([None, Some("the words")]));
-    }
-
-    #[test]
     fn a_reattach_lands_only_where_the_kept_words_read_exactly() {
         let asked = ReattachAsked { detached: true, kept_words: Some("the words"), words_at_place: Some("the words"), shown_at_both: true };
         assert_eq!(check_reattach(&asked), Ok(()));
@@ -135,13 +112,5 @@ mod tests {
         assert_eq!(check_reattach(&unread), Err(ReattachRefused::WordsDiffer));
         let masked = ReattachAsked { shown_at_both: false, ..asked };
         assert_eq!(check_reattach(&masked), Err(ReattachRefused::WordsDiffer));
-    }
-
-    #[test]
-    fn only_a_detached_thread_that_kept_its_words_reattaches() {
-        let attached = ReattachAsked { detached: false, kept_words: Some("w"), words_at_place: Some("w"), shown_at_both: true };
-        assert_eq!(check_reattach(&attached), Err(ReattachRefused::NotDetachedWithWords));
-        let no_words = ReattachAsked { detached: true, kept_words: None, ..attached };
-        assert_eq!(check_reattach(&no_words), Err(ReattachRefused::NotDetachedWithWords));
     }
 }

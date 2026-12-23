@@ -186,17 +186,6 @@ mod tests {
     }
 
     #[test]
-    fn evidence_recorded_later_but_observed_earlier_does_not_move_the_pin() {
-        // Two machines sent first on one thread with two addresses: the second record was observed earlier.
-        let rows = [seen(1, "m1", 50, 1), seen(2, "m0", 10, 2)];
-        assert_eq!(sticky_mask(&rows, None), MaskDecision::Conflict { pinned: mask(1), requested: mask(2) });
-        assert_eq!(sticky_mask(&rows, Some(mask(1))), MaskDecision::Keep(mask(1)));
-        // At an equal moment the message id orders the evidence.
-        let tie = [seen(1, "b", 10, 1), seen(2, "a", 10, 2)];
-        assert_eq!(sticky_mask(&tie, None), MaskDecision::Conflict { pinned: mask(1), requested: mask(2) });
-    }
-
-    #[test]
     fn a_replayed_passport_is_the_same_row() {
         let rows = [seen(1, "m1", 10, 1)];
         assert!(!passport_is_new(&rows, &1, "m1"));

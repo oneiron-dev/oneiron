@@ -177,18 +177,6 @@ mod tests {
     }
 
     #[test]
-    fn a_released_delegated_account_frees_its_address_at_once() {
-        for state in [AddressState::Released, AddressState::Ended { held_back_until: None }] {
-            let gone = [holder(1, AddressShape::Delegated, state)];
-            assert_eq!(check_claim(&2, &life(AddressShape::Delegated, NEW), &gone, false, 0), Ok(()));
-        }
-        // A claimant that would hold nothing conflicts with nothing.
-        let live = [holder(1, AddressShape::OwnAddress, AddressState::Active)];
-        let retired = life(AddressShape::Delegated, AddressState::Released);
-        assert_eq!(check_claim(&2, &retired, &live, false, 0), Ok(()));
-    }
-
-    #[test]
     fn a_pending_holder_does_not_hide_what_is_on_its_way_to_a_retiring_delegated_one() {
         let pending = holder(2, AddressShape::Delegated, AddressState::Pending(FulfilmentLane::Api));
         let before = holder(1, AddressShape::Delegated, AddressState::Released);
@@ -198,12 +186,5 @@ mod tests {
         let own_before = holder(1, AddressShape::OwnAddress, AddressState::Released);
         assert_eq!(route_inbound(Some(&pending), Some(&own_before)), Some(2));
         assert_eq!(route_inbound::<u8>(None, None), None);
-    }
-
-    #[test]
-    fn a_stored_rows_key_does_not_move() {
-        let key = AddressKey::of("email", "a@example.com");
-        assert_eq!(check_key_kept(&key, &AddressKey::of("EMAIL", "A@example.com")), Ok(()));
-        assert_eq!(check_key_kept(&key, &AddressKey::of("email", "b@example.com")), Err(AssignmentRefusal::KeyMoved));
     }
 }

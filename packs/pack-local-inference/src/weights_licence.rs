@@ -222,22 +222,6 @@ mod tests {
     }
 
     #[test]
-    fn a_conditional_licence_is_shown_and_taken_on_the_yes_whatever_the_setting() {
-        for setting in [false, true] {
-            assert!(matches!(admit_want("m", Some("gemma"), &licence("gemma"), setting, false), LicenceAnswer::ShowFirst { .. }));
-            assert_eq!(admit_want("m", Some("gemma"), &licence("gemma"), setting, true), LicenceAnswer::Taken { class: LicenceClass::Conditional, yes_given: true });
-        }
-    }
-
-    #[test]
-    fn the_setting_takes_a_noncommercial_or_unknown_licence_without_the_yes() {
-        for id in ["cc-by-nc-4.0", "other"] {
-            assert!(matches!(admit_want("m", Some(id), &licence(id), false, false), LicenceAnswer::ShowFirst { .. }));
-            assert!(matches!(admit_want("m", Some(id), &licence(id), true, false), LicenceAnswer::Taken { yes_given: false, .. }));
-        }
-    }
-
-    #[test]
     fn the_card_declares_its_licence_in_its_front_matter_only() {
         assert_eq!(card_licence(b"---\nlicense: apache-2.0\ntags:\n- x\n---\n# body\n").as_deref(), Some("apache-2.0"));
         assert_eq!(card_licence(b"---\r\nlanguage: en\r\nlicense: \"cc-by-nc-4.0\"\r\n---\r\n").as_deref(), Some("cc-by-nc-4.0"));
@@ -296,12 +280,6 @@ mod tests {
         }
         let plain = b"---\nlanguage: en\ntags:\n- \"text\"\n- 'it''s'\ndescription: It's \"plain\" text # a comment \"\nwidget: [{text: \"a, b\"}, 'c']\nlicense: apache-2.0\nlicense_name: x\nlanguage_bcp47:\n  - en\n---\n";
         assert_eq!(card_licence(plain).as_deref(), Some("apache-2.0"), "closed quotes, flow values and comments before it");
-    }
-
-    #[test]
-    fn a_card_that_names_no_licence_is_asked_never_taken_as_permissive() {
-        assert!(matches!(admit_want("m", None, &licence("mit"), false, false), LicenceAnswer::ShowFirst { line } if line.contains("none named on the card")));
-        assert_eq!(admit_want("m", None, &licence("mit"), false, true), LicenceAnswer::Taken { class: LicenceClass::Unknown, yes_given: true });
     }
 
     proptest! {

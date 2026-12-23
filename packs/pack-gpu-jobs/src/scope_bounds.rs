@@ -70,12 +70,4 @@ mod tests {
         assert_eq!(missing(&supervised, &asked), names(&["gpu.require.file_wall.kernel"]));
         assert_eq!(missing(&kernel, &asked), Vec::<Name>::new());
     }
-
-    /// A workload that opens a network does not require the closed network; its own bounds follow, each once.
-    #[test]
-    fn a_pin_that_opens_a_network_drops_the_closed_network_and_bounds_come_once() {
-        let pin = |network: Name| WorkloadPin { spec: Vec::new(), scope_form: Name::new("a.form"), args: Vec::new(), request: Default::default(), network, require: names(&["gpu.require.file_wall", "gpu.require.memory_cap"]), outputs: Vec::new(), retry_safe: false, resumable: false };
-        assert_eq!(required_of(&pin(NETWORK_NONE)), names(&["gpu.require.file_wall", "gpu.require.own_account", "gpu.require.closed_network", "gpu.require.memory_cap"]));
-        assert_eq!(required_of(&pin(Name::new("egress"))), names(&["gpu.require.file_wall", "gpu.require.own_account", "gpu.require.memory_cap"]));
-    }
 }

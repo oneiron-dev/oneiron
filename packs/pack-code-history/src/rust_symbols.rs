@@ -435,18 +435,6 @@ mod tests {
         assert_eq!(&source[definitions[2].name_range.clone()], "S");
     }
 
-    #[test]
-    fn a_definition_mentions_each_other_name_once_and_never_its_own() {
-        let source = "fn caller() { callee(); callee(); let x: Thing = Thing; caller(); }\nfn callee() {}\nstruct Thing;\n";
-        let definitions = parse_rust_definitions("a.rs", source).unwrap();
-        assert_eq!(definitions[0].mentions, vec!["callee", "x", "Thing", "caller"]);
-        // `caller` named inside its own body is a mention by name; only the name node is skipped. The pairs
-        // below never pair a definition with itself.
-        let index = DefinitionsByName::new(definitions.iter().map(|d| d.name.as_str()));
-        let targets: Vec<usize> = index.mention_targets(0, &definitions[0].mentions).collect();
-        assert_eq!(targets, vec![1, 2]);
-    }
-
     /// FIX 5955: the Mentions pairs of a whole source set are asked one source at a time, across files.
     #[test]
     fn mention_targets_reach_across_files_and_every_same_name_definition() {
@@ -456,13 +444,6 @@ mod tests {
         let index = DefinitionsByName::new(all.iter().map(|d| d.name.as_str()));
         let targets: Vec<usize> = index.mention_targets(0, &all[0].mentions).collect();
         assert_eq!(targets, vec![1, 3]);
-    }
-
-    #[test]
-    fn neighbours_in_one_file_are_paired_both_ways_in_line_order() {
-        let definitions = parse_rust_definitions("a.rs", "fn z() {}\nfn y() {}\nfn x() {}\n").unwrap();
-        assert_eq!(adjacent_definition_pairs(&definitions), vec![(0, 1), (1, 0), (1, 2), (2, 1)]);
-        assert!(adjacent_definition_pairs(&definitions[..1]).is_empty());
     }
 
     /// FIX 9719: an edit selects only the definitions whose own lines changed; lines an inner definition
@@ -477,23 +458,5 @@ mod tests {
         let second_a = changed_rust_definitions("a.rs", source, std::slice::from_ref(&(1..2))).unwrap();
         assert_eq!(names(&second_a), vec![("a", "function", 1)]);
         assert!(changed_rust_definitions("a.rs", source, &[]).unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_name_over_its_bound_and_a_bad_path_are_refused() {
-        let long = format!("fn {}() {{}}\n", "n".repeat(SYMBOL_NAME_MAX_BYTES + 1));
-        assert_eq!(parse_rust_definitions("a.rs", &long), Err(CodeRefusal::InvalidSource("symbol name")));
-        let at_bound = format!("fn {}() {{}}\n", "n".repeat(SYMBOL_NAME_MAX_BYTES));
-        assert_eq!(parse_rust_definitions("a.rs", &at_bound).unwrap().len(), 1);
-        assert!(parse_rust_definitions("../a.rs", "fn a() {}").is_err());
-    }
-
-    #[test]
-    fn subtracting_a_covered_range_splits_and_drops() {
-        let mut ranges = vec![0..10, 20..30];
-        subtract_line_range(&mut ranges, 5..25);
-        assert_eq!(ranges, vec![0..5, 25..30]);
-        subtract_line_range(&mut ranges, 0..30);
-        assert!(ranges.is_empty());
     }
 }

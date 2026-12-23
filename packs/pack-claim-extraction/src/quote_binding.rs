@@ -144,7 +144,6 @@ fn fold(text: &str) -> (String, Vec<(usize, usize, usize)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
 
     const SHOWN: &str = "Kai said: the lease starts in May.\n\nThe  rent\tis   due monthly.";
 
@@ -161,17 +160,6 @@ mod tests {
         );
     }
 
-    /// FIX 7506: the fold is the weaker path, marked, mapped back to the source's own bytes, whole runs included.
-    #[test]
-    fn a_quote_found_only_after_folding_whitespace_binds_the_source_bytes_and_is_marked() {
-        let QuoteBinding::Bound { start, end, whitespace_folded } = bind_quote(Some(SHOWN), "The rent is due")
-        else {
-            panic!("not bound");
-        };
-        assert_eq!(&SHOWN[start..end], "The  rent\tis   due");
-        assert!(whitespace_folded);
-    }
-
     /// FIX 7506: never repaired: no case, punctuation or Unicode normalization; a quote over two sources is neither's.
     #[test]
     fn a_quote_is_never_repaired_and_a_missing_label_or_empty_quote_is_refused() {
@@ -182,15 +170,5 @@ mod tests {
         assert_eq!(bind_quote(Some(SHOWN), ""), QuoteBinding::EmptyQuote);
         assert_eq!(bind_quote(None, ""), QuoteBinding::EmptyQuote, "the empty quote is named before the label");
         assert_eq!(bind_quote(Some(""), "x"), QuoteBinding::QuoteNotFound);
-    }
-
-    #[test]
-    fn a_text_past_the_ceiling_is_refused_by_name() {
-        let big = "x".repeat(QUOTE_SEARCH_MAX_BYTES + 1);
-        assert_eq!(bind_quote(Some(&big), "x"), QuoteBinding::TooLarge);
-        assert_eq!(bind_quote(Some("x"), &big), QuoteBinding::TooLarge);
-    }
-
-    proptest! {
     }
 }

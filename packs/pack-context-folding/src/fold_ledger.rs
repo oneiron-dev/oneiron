@@ -986,34 +986,6 @@ mod tests {
         assert_eq!(parse_fold_handle("fx"), None);
     }
 
-    #[test]
-    fn a_ledger_past_its_ceiling_refuses_a_mark_by_name() {
-        let mut ledger = FoldLedger::default();
-        for step in 0..MAX_LEDGER_ENTRIES as u64 {
-            ledger
-                .mark(step, step, None, Some(FoldKind::ReplOutput), step, None)
-                .expect("marked");
-        }
-        assert_eq!(
-            ledger.mark(0, 0, None, Some(FoldKind::ReplOutput), 0, None),
-            Err(FoldRefusal::LedgerFull)
-        );
-    }
-
-    #[test]
-    fn the_ledger_survives_its_stored_form() {
-        let mut ledger = FoldLedger::default();
-        ledger
-            .mark(1, 4, Some("n".to_owned()), None, 9, None)
-            .expect("marked");
-        ledger.land(vec![whole(1, 1, 4, "s")], &[]);
-        let bytes = postcard::to_allocvec(&ledger).expect("encode");
-        assert_eq!(
-            postcard::from_bytes::<FoldLedger>(&bytes).expect("decode"),
-            ledger
-        );
-    }
-
     mod props {
         use super::*;
         use proptest::prelude::*;

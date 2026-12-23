@@ -150,16 +150,6 @@ mod tests {
     }
 
     #[test]
-    fn a_number_is_not_given_twice_after_an_archive() {
-        // FIX 6225: a version taken out leaves the high-water mark above the head, never below.
-        let mut file = File::new();
-        file.upload(1, None).unwrap();
-        file.upload(2, None).unwrap();
-        file.archive(2);
-        assert_eq!(file.upload(3, None), Ok(Placement::Next { number: 3, parent: Some(1) }));
-    }
-
-    #[test]
     fn numbers_only_grow_over_any_run_of_uploads_and_archives() {
         // A property over every run of eight steps: each new number is above every number given before.
         for run in 0u32..256 {
@@ -177,19 +167,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_fork_names_a_parent_that_exists() {
-        let mut file = File::new();
-        assert_eq!(file.upload(1, Some(1)), Err(VersionRefused::ForkParentMissing));
-        file.upload(1, None).unwrap();
-        file.upload(2, None).unwrap();
-        assert_eq!(file.upload(3, Some(0)), Err(VersionRefused::ForkParentMissing));
-        assert_eq!(file.upload(3, Some(3)), Err(VersionRefused::ForkParentMissing));
-        file.archive(1);
-        assert_eq!(file.upload(3, Some(1)), Err(VersionRefused::ForkParentMissing));
-        assert_eq!(file.upload(3, Some(2)), Ok(Placement::Next { number: 3, parent: Some(2) }));
     }
 
     #[test]

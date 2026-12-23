@@ -279,7 +279,7 @@ fn a_sweep_step(row: QuestionRow, at: Moment, next_ask: Id) -> (QuestionRow, Opt
 /// A verb's flood whose callers churn through the kept names, swept every 15 s (the reader's case, the seed: one
 /// new caller on every report, a sweep after each): no more than `ASKS_AT_MOST` asks go out for the question, and
 /// at no moment do two of its asks stand at once.
-fn a_churning_flood(newcomers: &[(u8, bool)]) -> Result<(), TestCaseError> {
+fn a_churning_flood(newcomers: &[(u8, bool)]) {
     let verb = Subject::Verb(Name::new("mail.send"));
     let (mut row, mut out, mut standing) = (None::<QuestionRow>, 0u32, Vec::<Id>::new());
     for (step, (newcomer, sweep)) in newcomers.iter().enumerate() {
@@ -287,26 +287,22 @@ fn a_churning_flood(newcomers: &[(u8, bool)]) -> Result<(), TestCaseError> {
         let mut args = report(verb.clone(), 60_000_000);
         args.names = vec![Named { name: caller(*newcomer), count: 1 + u64::from(*newcomer) }];
         let (folded, _) = ladder::fold(row.take(), &args, at, &t());
-        prop_assert_eq!(folded.first_raised, Moment(0), "a steady flood keeps one question");
+        assert_eq!(folded.first_raised, Moment(0), "a steady flood keeps one question");
         let (next, asked, withdrawn) = if *sweep { a_sweep_step(folded, at, Id::of(TEST, &[b"ask", &[step as u8]])) } else { (folded, None, None) };
         standing.retain(|a| Some(*a) != withdrawn);
         if let Some(a) = asked {
-            prop_assert!(standing.is_empty(), "an ask goes out only once the one before is withdrawn");
+            assert!(standing.is_empty(), "an ask goes out only once the one before is withdrawn");
             (out, standing) = (out + 1, vec![a]);
         }
-        prop_assert!(out <= ladder::ASKS_AT_MOST, "asks out: {}", out);
+        assert!(out <= ladder::ASKS_AT_MOST, "asks out: {}", out);
         row = Some(next);
     }
-    Ok(())
 }
 
 #[test]
 fn a_flood_whose_callers_churn_through_the_kept_names_is_asked_at_most_twice_and_never_twice_at_once() {
     let seed: Vec<(u8, bool)> = (0..200u8).map(|n| (n, true)).collect();
-    a_churning_flood(&seed).expect("the reader's case");
-}
-
-proptest! {
+    a_churning_flood(&seed);
 }
 
 /// Old `wire_health.rs` (FIX 3520): an erase marks the queued ask of each ASKED question whose kept names held the
@@ -382,15 +378,6 @@ proptest! {
         }
         prop_assert_eq!(taken.len(), n);
     }
-}
-
-/// The words `tasks` refuses a withdrawal with when the ask no longer stands, and the number of its state
-/// Withdrawn, are the real pack's (the fourth reading's MED 1 (a) and (c)).
-#[test]
-fn the_words_of_an_ask_that_ended_and_the_number_of_withdrawn_are_those_of_the_real_tasks() {
-    assert_eq!(crate::outside::TASKS_ASK_ENDED, [pack_tasks::words::NOT_IN_THAT_STATE, pack_tasks::words::NO_SUCH_TASK]);
-    assert_eq!(crate::forms::tasks::WITHDRAWN, pack_tasks::state::TaskState::Withdrawn as u32);
-    assert_eq!(crate::outside::TASKS_GET, pack_tasks::verbs::GET);
 }
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).

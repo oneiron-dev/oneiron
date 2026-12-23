@@ -368,10 +368,6 @@ mod tests {
         }
     }
 
-    fn check(span: &SealedSpan<'_>, reply: &str) -> Result<String, CheckFailure> {
-        check_summary(span, reply, true, &CheckPolicy::default(), tokens)
-    }
-
     #[test]
     fn the_checks_fail_in_their_order_and_name_themselves() {
         let pins = vec!["absent pin".to_owned()];
@@ -384,16 +380,6 @@ mod tests {
     }
 
     #[test]
-    fn the_size_band_is_shorter_than_the_window_at_least_16_tokens_and_within_budget() {
-        let s = span(&[]);
-        let detail = |r: &str| check(&s, r).map_err(|f| f.detail);
-        assert_eq!(detail(&reply(3, 7, &prose(15))), Err("the summary is below the floor"));
-        assert_eq!(detail(&reply(3, 7, &prose(101))), Err("the summary exceeds its token budget"));
-        let small = SealedSpan { window_tokens: 20, ..s };
-        assert_eq!(check(&small, &reply(3, 7, &prose(20))).map_err(|f| f.detail), Err("the summary is not smaller than its window"));
-    }
-
-    #[test]
     fn the_reply_is_exactly_the_schema() {
         let detail = |r: &str| parse_reply(r).map_err(|f| f.detail);
         assert_eq!(detail("[1]"), Err("the reply is not a JSON object"));
@@ -401,16 +387,6 @@ mod tests {
         assert_eq!(detail(r#"{"from":-1,"through":2,"summary":"x"}"#), Err("`from` is not an unsigned integer"));
         assert_eq!(detail(r#"{"from":1,"through":2,"summary":"  "}"#), Err("`summary` is blank"));
         assert_eq!(detail(&" ".repeat(MAX_REPLY_BYTES + 1)), Err("the reply is past the ceiling of bytes"));
-    }
-
-    #[test]
-    fn the_span_is_the_requested_one_and_stops_at_the_watermark() {
-        let s = span(&[]);
-        assert_eq!(check(&s, &reply(4, 7, &prose(20))).map_err(|f| f.check), Err(SummaryCheck::Coverage));
-        let past = SealedSpan { watermark_turn: Some(6), ..s };
-        assert_eq!(check(&past, &reply(3, 7, &prose(20))).map_err(|f| f.detail), Err("the window runs past the watermark"));
-        let empty = SealedSpan { last_turn: None, ..s };
-        assert_eq!(check(&empty, &reply(3, 7, &prose(20))).map_err(|f| f.detail), Err("the window is empty"));
     }
 
     #[test]

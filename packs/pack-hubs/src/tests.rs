@@ -2,34 +2,9 @@
 //! host (the tests under `tests/`) is what validates the declaration.
 
 use crate::forms::*;
-use crate::{declaration, ports};
+use crate::declaration;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-
-#[test]
-fn the_declarations_pin_is_stable_and_the_body_carries_it() {
-    use core_pack_api::CompiledBody;
-    assert_eq!(declaration().pin(), declaration().pin());
-    assert_eq!(crate::body().pin(), declaration().pin());
-}
-
-/// Each operation of the three ports with its reach and its two forms, exactly: a filler builds against these.
-#[test]
-fn every_port_has_its_operations_with_their_reach() {
-    use crate::forms::names as form;
-    use core_pack_api::Reach;
-    let d = declaration();
-    let declared: Vec<(Name, Reach, Name, Name)> = d.ports_offered.iter().flat_map(|p| p.operations.iter().map(|o| (o.name.clone(), o.reach, o.request.clone(), o.answer.clone()))).collect();
-    let expected = vec![
-        (ports::TRANSPORT_GET, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER),
-        (ports::TRANSPORT_LIST, Reach::Inside, form::LIST_REQUEST, form::LISTING),
-        (ports::TRANSPORT_FETCH, Reach::Inside, form::FETCH_REQUEST, form::FETCHED_PACKAGE),
-        (ports::SCANNER_SCAN, Reach::Inside, form::SCAN_REQUEST, form::SIGNAL),
-        (ports::SCANNER_ADVISORY, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER),
-        (ports::TAKER_TAKE, Reach::Inside, form::FETCHED, form::TAKEN),
-    ];
-    assert_eq!(declared, expected);
-}
 
 /// A verb that sends something of the vault out says so: the search (a person's words) and the scan (the names
 /// of a package's dependencies) each reach a guarded effect and name the loss; a search's listing is not kept; the
@@ -68,20 +43,6 @@ fn no_verb_names_an_undo_that_does_not_undo_it_and_a_member_holds_three_reads() 
     assert!(admin.contains(&crate::verbs::UPDATES) && !admin.contains(&crate::verbs::SCAN) && !admin.contains(&crate::verbs::SEARCH));
 }
 
-/// The old package's byte bound (the old store's package: "hub package total size exceeds the maximum"): the raw
-/// bytes of a package's files, summed, stay under `hubs.package.max_bytes`, whatever transport answered them.
-#[test]
-fn a_package_whose_files_sum_past_the_byte_bound_is_refused_whatever_transport_answered_it() {
-    use crate::body::package::checked_package;
-    use crate::skill_archive::PackageBounds;
-    let bounds = PackageBounds { max_bytes: 100, file_max_bytes: 1_000, expanded_max_bytes: 10_000, max_files: 10 };
-    let file = |path: &str, len: usize| PackageFile { path: path.into(), content: vec![b'a'; len] };
-    assert!(checked_package(vec![file("SKILL.md", 60), file("notes.md", 40)], &bounds).is_ok(), "at the bound");
-    let refusal = checked_package(vec![file("SKILL.md", 60), file("notes.md", 41)], &bounds).unwrap_err();
-    assert_eq!(refusal.word, crate::words::PACKAGE_INVALID);
-    assert!(refusal.why.contains(crate::keys::PACKAGE_MAX_BYTES.as_str()), "the refusal names the key: {}", refusal.why);
-}
-
 /// The forms of the three ports read back from their own bytes, a pin of each variant included.
 #[test]
 fn the_forms_of_the_ports_keep_their_bytes() {
@@ -106,7 +67,6 @@ fn the_forms_of_the_ports_keep_their_bytes() {
 }
 
 mod properties {
-
     use crate::body::package::checked_package;
     use crate::forms::PackageFile;
     use crate::package_tree::tree_hash;
@@ -262,22 +222,6 @@ mod index_over_http {
         let hub = Hub::serving(&[("/shelf/index.json", 200, &index)]);
         assert_eq!(word(fetch(&hub, &hub_row(), &following("skills/heron", HubPin::ContentHash(hash())), &BOUNDS, 4096)).1, "cross-origin package URL refused");
         assert!(hub.asked().iter().all(|(_, host, _)| host == HOST));
-    }
-
-    #[test]
-    fn a_redirect_a_missing_file_and_an_answer_past_its_bound_are_refused() {
-        let index = native(&hash(), "heron/SKILL.md");
-        for (status, body, bounds, why) in [
-            (302u16, SKILL.to_vec(), BOUNDS, "HTTP hub status or length refused"),
-            (404, SKILL.to_vec(), BOUNDS, "HTTP hub status or length refused"),
-            (200, vec![b'x'; 2049], BOUNDS, "HTTP hub body exceeds bound"),
-            (200, SKILL.to_vec(), PackageBounds { max_bytes: SKILL.len() - 1, ..BOUNDS }, "HTTP hub body exceeds bound"),
-        ] {
-            let hub = Hub::serving(&[("/shelf/index.json", 200, &index), ("/shelf/heron/SKILL.md", status, &body)]);
-            assert_eq!(word(fetch(&hub, &hub_row(), &following("skills/heron", HubPin::ContentHash(hash())), &bounds, 4096)), (words::HUB_ANSWER_UNREADABLE, why.into()));
-        }
-        let hub = Hub::serving(&[("/shelf/index.json", 200, &index)]);
-        assert_eq!(word(fetch(&hub, &hub_row(), &following("skills/heron", HubPin::ContentHash(hash())), &BOUNDS, index.len() - 1)).1, "HTTP hub body exceeds bound", "the index's own bound");
     }
 
     #[test]

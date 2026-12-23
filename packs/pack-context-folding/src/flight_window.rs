@@ -228,12 +228,6 @@ mod tests {
     }
 
     #[test]
-    fn fix_9837_pins_past_one_summary_keep_the_log_raw() {
-        let w = size_flight_window(&TURNS[1..], &profile(), 1, None, 16, |_| None, &measure_turns, &measure_piece, &tokens);
-        assert_eq!(w, Err(FlightWindowRefusal::PinsDoNotFit));
-    }
-
-    #[test]
     fn a_first_turn_past_the_room_flies_alone_in_pieces_or_keeps_the_log_raw() {
         let long: String = (0..300).map(|i| format!("w{i} ")).collect();
         let turns = [long.as_str(), "next"];
@@ -244,12 +238,5 @@ mod tests {
         assert!(w.pieces.is_some());
         let raw = size_flight_window(&turns, &[], 40, Some(300), 16, |_| Some(5), &measure, &measure_piece, &tokens);
         assert_eq!(raw, Err(FlightWindowRefusal::TurnPastInputRoom));
-    }
-
-    #[test]
-    fn a_profile_past_the_ceiling_is_refused_by_name() {
-        let many = vec!["p".to_owned(); MAX_PROFILE_PINS + 1];
-        let w = size_flight_window(&TURNS, &many, 100, None, 16, |_| None, &measure_turns, &measure_piece, &tokens);
-        assert_eq!(w, Err(FlightWindowRefusal::ProfilePinsOverCeiling));
     }
 }

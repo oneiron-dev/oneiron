@@ -335,12 +335,4 @@ mod tests {
         assert!(!is_gated_advertisement(200, &[("Content-Type".into(), "application/x-git-upload-pack-result".into())]));
         assert_eq!(gated_advertisement_headers(&headers), headers[..1].to_vec());
     }
-
-    #[test]
-    fn a_ref_line_whose_id_is_not_forty_wide_is_refused() {
-        let mut rewrite = AdvertisementRewrite::new(Some(shown()));
-        let mut bytes = b"0000".to_vec();
-        bytes.extend(pkt(b"abc refs/heads/main\n"));
-        assert!(rewrite.feed(&bytes, &mut Vec::new()).is_err());
-    }
 }

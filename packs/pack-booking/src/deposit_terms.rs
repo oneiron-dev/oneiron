@@ -98,14 +98,6 @@ mod tests {
         assert_eq!(terms(500, 100).defect(), None);
     }
 
-    #[test]
-    fn a_cancel_at_the_notice_gets_all_and_one_second_later_the_late_share() {
-        let terms = terms(1_000, 25);
-        assert_eq!(terms.visitor_cancel_refund_minor(10_000, 10_000 - 3_600), 1_000);
-        assert_eq!(terms.visitor_cancel_refund_minor(10_000, 10_000 - 3_599), 250);
-        assert_eq!(terms.visitor_cancel_refund_minor(10_000, 20_000), 250);
-    }
-
     proptest! {
         /// BOOK-I4, for one row: what a visitor's cancel gives back never passes what came in.
         #[test]

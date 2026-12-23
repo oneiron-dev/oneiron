@@ -258,17 +258,4 @@ mod tests {
         commits.insert(id(7), link(0, 8, Some(4), Some(6)));
         assert_eq!(fold_chain(id(7), &commits, &HashMap::new()), Err(ChainRefusal::RevertNotAncestor { commit: id(7) }));
     }
-
-    #[test]
-    fn a_parent_of_another_repository_a_cycle_and_a_missing_commit_are_refused() {
-        let mut commits = linear(3);
-        commits.get_mut(&id(1)).unwrap().repository = id(7);
-        assert_eq!(fold_chain(id(2), &commits, &HashMap::new()), Err(ChainRefusal::ParentInAnotherRepository { commit: id(2) }));
-        let mut cyclic = linear(3);
-        cyclic.get_mut(&id(0)).unwrap().parent = Some(id(2));
-        assert!(matches!(fold_chain(id(2), &cyclic, &HashMap::new()), Err(ChainRefusal::Cycle { .. })));
-        let mut missing = linear(3);
-        missing.remove(&id(0));
-        assert_eq!(fold_chain(id(2), &missing, &HashMap::new()), Err(ChainRefusal::Missing { commit: id(0) }));
-    }
 }

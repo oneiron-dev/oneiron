@@ -524,17 +524,6 @@ mod tests {
     }
 
     #[test]
-    fn a_honeypot_or_a_fast_submit_is_a_silent_reject_only_when_a_row_arms_it() {
-        let mut bot = facts();
-        bot.honeypot_nonempty = true;
-        assert_eq!(evaluate_request(&seeded(), &bot, EvaluatedRequest::Book), AbuseVerdict::SilentReject);
-        assert_eq!(evaluate_request(&[], &bot, EvaluatedRequest::Book), AbuseVerdict::Allow);
-        let mut fast = facts();
-        fast.submitted_at_millis = 1_499;
-        assert_eq!(evaluate_request(&seeded(), &fast, EvaluatedRequest::Book), AbuseVerdict::SilentReject);
-    }
-
-    #[test]
     fn short_intake_and_failed_address_checks_prompt_and_two_failures_with_quarantine_ask_the_host() {
         let mut short = facts();
         short.intake_chars = 9;

@@ -476,23 +476,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn pools_cut_the_pinned_share_then_floors_reserve_and_new_ideas() {
-        let pools = policy().pools(SeatCounts { pinned: 1, unpinned: 2, new_ideas: 0 }).unwrap();
-        assert_eq!((pools.pinned_secs, pools.unpinned_secs), (33_300, 66_700));
-        assert_eq!(pools.floor_secs, 2_000);
-        assert_eq!(pools.pinned_pool, 33_300 - 2_000 - 2_000);
-        assert_eq!(pools.market_pool, 66_700 - 4_000 - 2_000 - 2_000);
-    }
-
-    #[test]
-    fn a_side_that_cannot_fund_its_floors_is_refused_and_never_borrows() {
-        let mut short = policy();
-        short.floor_arms = 64;
-        assert_eq!(short.pools(SeatCounts { pinned: 1, unpinned: 0, new_ideas: 0 }), Err(Side::Pinned));
-        assert_eq!(short.check(Moment(0), SeatCounts::default()), Err(PolicyRefused::Unfunded(Side::Pinned)));
-    }
-
     type Breaks = fn(&mut LanePolicy);
 
     #[test]

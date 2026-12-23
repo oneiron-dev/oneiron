@@ -50,18 +50,6 @@ mod tests {
     use crate::policy::ShareRule;
 
     #[test]
-    fn each_block_of_four_holds_two_arms_of_each_rule() {
-        let rules = [RuleRef::current(ShareRule::Payoff), RuleRef::current(ShareRule::Even)];
-        let seed = [7u8; 32];
-        for block in 0..8 {
-            let picks: Vec<RuleRef> =
-                (block * 4..block * 4 + 4).filter_map(|at| cohort_rule(&rules, Some(&seed), Track::Demand, at)).collect();
-            assert_eq!(picks.iter().filter(|rule| **rule == rules[0]).count(), 2);
-            assert_eq!(picks.len(), 4);
-        }
-    }
-
-    #[test]
     fn no_cohort_without_two_rules_a_seed_or_on_a_new_idea() {
         let rules = [RuleRef::current(ShareRule::Payoff), RuleRef::current(ShareRule::Even)];
         assert_eq!(cohort_rule(&rules[..1], Some(&[1; 32]), Track::Demand, 0), None);

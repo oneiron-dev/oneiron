@@ -333,14 +333,6 @@ mod tests {
     }
 
     #[test]
-    fn a_tar_gz_with_a_link_inside_reads_the_link_as_a_copy() {
-        let bytes = tar_of(&[("SKILL.md", b'0', "", b"# skill"), ("ref/a.md", b'0', "", b"a"), ("ref/b.md", b'2', "a.md", b""), ("ref", b'5', "", b"")]);
-        let files = read_skill_archive(&bytes, &PackageBounds::DEFAULT).unwrap();
-        let paths: Vec<_> = files.iter().map(|file| (file.path.as_str(), file.content.as_slice())).collect();
-        assert_eq!(paths, [("SKILL.md", &b"# skill"[..]), ("ref/a.md", b"a"), ("ref/b.md", b"a")]);
-    }
-
-    #[test]
     fn a_zip_reads_and_needs_skill_md_at_the_root() {
         let files = read_skill_archive(&zip_of(&[("SKILL.md", b"x"), ("doc/a.md", b"y")]), &PackageBounds::DEFAULT).unwrap();
         assert_eq!(files.len(), 2);

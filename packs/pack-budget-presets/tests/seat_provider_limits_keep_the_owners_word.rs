@@ -7,7 +7,6 @@ use core_pack_api::{
     rows::scope::{Axis, Moment, Place},
 };
 use pack_budget_presets::policy::*;
-use proptest::prelude::*;
 
 fn id(name: &str) -> Id {
     Id::of(Purpose::new("test.provider.identity"), &[name.as_bytes()])
@@ -456,4 +455,18 @@ fn matching_is_one_to_one_and_can_reassign_an_earlier_choice() {
     rejects(&mut copy, "lead", &changed, Error::Widening);
 }
 
-proptest! {}
+/// The quote rounds up, and one that no number holds is refused, never wrapped into a small one.
+#[test]
+fn a_quote_rounds_up_and_an_overflowing_one_is_refused() {
+    let mut q = query(scope());
+    q.scope.line.class = Class::ComputeSeconds;
+    (q.line_cap, q.usage) = (Some(10), vec![usage("job", &q.scope, 0, 3, 2, false)]);
+    (q.price, q.duration_ms) = (rate(5, 1000), 1);
+    let shown = show(&Snapshot::default(), &q).unwrap();
+    assert_eq!((shown.quote, shown.room, shown.allowed), (5, Some(5), true));
+    q.duration_ms = 1001;
+    let shown = show(&Snapshot::default(), &q).unwrap();
+    assert_eq!((shown.quote, shown.allowed), (10, false));
+    (q.price, q.duration_ms) = (rate(2, 1), u64::MAX);
+    assert_eq!(show(&Snapshot::default(), &q), Err(Error::Overflow));
+}

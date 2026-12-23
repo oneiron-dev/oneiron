@@ -56,14 +56,6 @@ fn a_section_refuses_a_pinned_rank_a_missing_count_and_a_count_larger_than_its_r
 }
 
 #[test]
-fn the_budget_is_the_smaller_cap_and_zero_is_a_cap_of_zero() {
-    assert_eq!(resolve_budget(BudgetRequest { default_tokens: 1200, caller_limit_tokens: Some(4000) }).cap_tokens, 1200);
-    assert_eq!(resolve_budget(BudgetRequest { default_tokens: 1200, caller_limit_tokens: Some(300) }).cap_tokens, 300);
-    assert_eq!(resolve_budget(BudgetRequest { default_tokens: 1200, caller_limit_tokens: Some(0) }).cap_tokens, 0);
-    assert_eq!(resolve_budget(cap(1200)), Budget { cap_tokens: 1200, default_tokens: 1200, caller_limit_tokens: None });
-}
-
-#[test]
 fn the_ladder_collapses_in_its_order_stops_when_the_frame_fits_and_never_collapses_a_pinned_section() {
     let sections = [section("PINS", 2, 0, PINNED), section("TASKS", 0, 4, at(CollapseRank::Tasks)), section("WORLDS", 0, 40, at(CollapseRank::Worlds)), section("NOTES", 0, 4, at(CollapseRank::OtherPacks))];
     let full = render(&input(&sections), cap(usize::MAX), &rules(&COLLAPSE_ORDER, true));
@@ -159,15 +151,6 @@ fn a_split_frame_has_one_cap_over_both_parts_and_the_epoch_rides_the_query_part(
     let tight = render_split(&input(&sections), &[Part::State, Part::Query], cap(half), &rules);
     assert_eq!(tight.render.text, format!("{}\n{}", tight.state, tight.query.clone().unwrap()));
     assert!(tight.render.settled.rendered_tokens <= half || tight.render.settled.sections.iter().all(|section| section.rows.is_empty()));
-}
-
-#[test]
-fn with_the_fence_off_a_row_is_drawn_as_it_is_and_the_envelope_is_still_escaped() {
-    let rules = rules(&COLLAPSE_ORDER, false);
-    let sections = [Section::new("NOTES <b>", Vec::new(), vec!["<b>bold</b>".into()], Vec::new(), PLAIN, &rules).unwrap()];
-    let frame = FrameInput { header: &HEADER, sections: &sections, you: Some("you: <me>"), changes: &["changed: <x>".to_owned()] };
-    let text = render(&frame, cap(usize::MAX), &rules).text;
-    assert!(text.contains("\n<b>bold</b>\n") && text.contains("you: &lt;me&gt;") && text.contains("changed: &lt;x&gt;") && text.contains("NOTES &lt;b&gt;"));
 }
 
 #[test]

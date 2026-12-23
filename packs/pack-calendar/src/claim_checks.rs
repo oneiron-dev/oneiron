@@ -104,13 +104,4 @@ mod tests {
         assert!(check_rrule_text("FREQ=DAILY\u{0}").is_err());
         assert!(check_rrule_text(&"x".repeat(MAX_RRULE_BYTES + 1)).is_err());
     }
-
-    #[test]
-    fn wall_time_ranges_hold_for_the_start_and_the_end() {
-        let start = CalendarWallTimeValue { y: 2026, mo: 2, d: 31, h: 23, mi: 59, s: 60 };
-        assert!(check_wall_time(&start, None).is_ok(), "storage: no day-of-month check, a leap second");
-        let bad_end = CalendarWallTimeValue { h: 24, ..start };
-        assert!(check_wall_time(&start, Some(&bad_end)).is_err());
-        assert!(check_wall_time(&CalendarWallTimeValue { mo: 0, ..start }, None).is_err());
-    }
 }

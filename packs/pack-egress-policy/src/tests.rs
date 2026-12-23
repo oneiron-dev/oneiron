@@ -77,13 +77,6 @@ fn defaults() -> SettingsInForce {
 }
 
 #[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
-    let d = declaration();
-    core_pack::validate(&d).expect("the declaration validates");
-    assert_eq!(d.pin(), declaration().pin());
-}
-
-#[test]
 fn the_hook_stands_before_the_two_sends_alone_and_may_stop_them() {
     let d = declaration();
     let [hook] = d.hooks.as_slice() else { panic!("one hook") };

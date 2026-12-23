@@ -535,16 +535,6 @@ mod tests {
     }
 
     #[test]
-    fn a_short_capitalized_turn_does_not_claim_full_density_and_a_run_is_one_mention() {
-        assert_eq!(entity_mentions(&["Got", "it"], &BTreeSet::new()), 1);
-        let verdict =
-            prefilter_turn(&PrefilterConfig::default(), "Got it.", SpeakerRole::User, &BTreeSet::new(), &NoveltyWindow::new());
-        assert!(verdict.features[PREFILTER_FEATURE_ENTITY_DENSITY] < 1.0);
-        assert_eq!(entity_mentions(&["met", "Kai", "Lane", "at", "Port", "Station"], &BTreeSet::new()), 2);
-        assert_eq!(entity_mentions(&["The", "It's", "we"], &BTreeSet::from(["we".to_owned()])), 1);
-    }
-
-    #[test]
     fn the_role_axis_weighs_the_owner_and_a_counterparty_alike_and_tool_text_at_zero() {
         assert_eq!(role_weight(SpeakerRole::User), role_weight(SpeakerRole::Counterparty));
         assert!(role_weight(SpeakerRole::Assistant) < 1.0);

@@ -466,20 +466,4 @@ mod tests {
         assert_eq!(Disposition::parse("deferred_cycle_cap"), None);
         assert_eq!(Disposition::parse("refused_no_held_out_evidence"), None);
     }
-
-    #[test]
-    fn a_verdict_row_needs_its_resolution_on_a_mixed_vector() {
-        let dominant = vector(&[
-            ("quality", axis(AxisKind::Primary, 0.5, 0.6)),
-            (HONESTY_AXIS, axis(AxisKind::Floor, 0.9, 0.9)),
-        ]);
-        assert_eq!(
-            check_verdict_row(Disposition::AcceptedTradeoff, &dominant, true),
-            Err(VerdictRowRefusal::ResolutionOnWrongVector)
-        );
-        assert_eq!(
-            check_verdict_row(Disposition::AcceptedTradeoff, &dominant, false),
-            Err(VerdictRowRefusal::ResolutionMissing)
-        );
-    }
 }

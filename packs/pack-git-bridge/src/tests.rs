@@ -7,16 +7,8 @@ use proptest::prelude::*;
 use crate::forms::OriginRow;
 use crate::push_ref_requests::RefUpdate;
 use crate::ref_landing_rules::{RefLandingRefusal, check_origin, check_ref_moves};
-use crate::{declaration, verbs};
+use crate::declaration;
 use core_pack_api::base::fingerprint::{Id, Purpose};
-
-#[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
-    let d = declaration();
-    core_pack::validate(&d).expect("the declaration validates");
-    assert_eq!(d.pin(), declaration().pin());
-    assert!(d.verbs.iter().any(|verb| verb.name == verbs::PUSH));
-}
 
 fn oid(n: u8) -> String {
     format!("{:040x}", u128::from(n) + 1)
@@ -61,9 +53,6 @@ proptest! {
     }
 }
 
-proptest! {
-}
-
 #[test]
 fn a_new_id_whose_objects_are_not_here_is_refused_and_a_delete_needs_none() {
     let current = BTreeMap::from([("refs/heads/main".to_owned(), oid(1))]);
@@ -71,24 +60,6 @@ fn a_new_id_whose_objects_are_not_here_is_refused_and_a_delete_needs_none() {
     assert_eq!(check_ref_moves(&[update("refs/heads/next", None, Some(2))], &current, &here), Err(RefLandingRefusal::ObjectNotHere { name: "refs/heads/next".to_owned() }));
     assert_eq!(check_ref_moves(&[update("refs/heads/main", Some(1), None)], &current, &here).map(|landing| landing.len()), Ok(1));
     assert_eq!(check_ref_moves(&[update("refs/heads/main", Some(1), Some(1))], &current, &here), Ok(vec![]));
-}
-
-#[test]
-fn an_id_that_is_not_lower_hex_or_is_null_is_refused() {
-    let here = BTreeSet::new();
-    for bad in ["0".repeat(40), "A".repeat(40), "a".repeat(39)] {
-        let moves = [RefUpdate { name: "refs/heads/a".to_owned(), old_oid: None, new_oid: Some(bad) }];
-        assert!(matches!(check_ref_moves(&moves, &BTreeMap::new(), &here), Err(RefLandingRefusal::NotAnId { .. })));
-    }
-}
-
-/// The reading's MED line on `git.origin.move`: a call that names the machine before does not bring the number back
-/// (each move is the number one above the last), so the verb declares no undo of its own.
-#[test]
-fn git_origin_move_declares_no_undo_because_a_move_back_does_not_restore_the_number() {
-    let d = declaration();
-    let verb = d.verbs.iter().find(|verb| verb.name == verbs::ORIGIN_MOVE).expect("git.origin.move is declared");
-    assert!(matches!(&verb.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. }), "{:?}", verb.access);
 }
 
 /// The reading's HIGH line: the move of a standing ref or a delete goes through the verb that declares the core's

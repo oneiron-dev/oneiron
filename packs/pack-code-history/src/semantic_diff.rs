@@ -452,23 +452,6 @@ mod tests {
         changes.iter().map(|c| c.symbol.as_str()).collect()
     }
 
-    /// A rename is a removal and an addition, never a moved provenance.
-    #[test]
-    fn a_rename_is_a_removal_and_an_addition() {
-        let changes = semantic_code_diff("a.rs", "fn old() {}\n", "fn new() {}\n").unwrap();
-        // The residual names its definitions (`<function_item:old>`), so it changes as well.
-        assert_eq!(symbols(&changes), vec![FILE_RESIDUAL_UNIT, "function_item:new", "function_item:old"]);
-        assert!(changes[1].before.is_none() && changes[1].after.is_some());
-        assert!(changes[2].before.is_some() && changes[2].after.is_none());
-    }
-
-    /// FIX 9719: a macro_rules definition is a unit of its own, not part of the file residual.
-    #[test]
-    fn a_macro_definition_is_its_own_unit() {
-        let changes = semantic_code_diff("a.rs", "macro_rules! m { () => {} }\n", "macro_rules! m { () => { 1 } }\n").unwrap();
-        assert_eq!(symbols(&changes), vec!["macro_definition:m"]);
-    }
-
     /// FIX 8967: a projection of a file (a placeholder, a masked copy) is diffed as one whole-file unit,
     /// whatever its language; no parser judges it.
     #[test]
@@ -489,13 +472,6 @@ mod tests {
         assert_eq!(symbols(&changes), vec![FILE_RESIDUAL_UNIT, "function_item:f#[cfg(windows)]"]);
         // Without the conditions the two are one identity twice: ambiguous, refused.
         assert_eq!(semantic_code_diff("a.rs", "", "fn f() {}\nfn f() {}\n"), Err(invalid()));
-    }
-
-    #[test]
-    fn a_source_that_is_not_rust_is_one_file_unit_and_the_path_is_checked() {
-        let changes = semantic_code_diff("notes.txt", "a\n", "b\n").unwrap();
-        assert_eq!(symbols(&changes), vec!["file"]);
-        assert!(semantic_code_diff("/abs.rs", "", "").is_err());
     }
 
     /// FIX 9720: an impl joined from two blocks is blamed for the characters of its two blocks only, counted

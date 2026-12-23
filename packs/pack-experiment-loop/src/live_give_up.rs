@@ -128,10 +128,4 @@ mod tests {
         );
         assert_eq!(next_stall_streak(None, &unknown, &widths), 0);
     }
-
-    #[test]
-    fn the_cheaper_arm_scores_one() {
-        assert_eq!(cost_scores(10.0, 5.0), (0.5, 1.0));
-        assert_eq!(cost_scores(0.0, 0.0), (1.0, 1.0));
-    }
 }

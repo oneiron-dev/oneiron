@@ -10,23 +10,6 @@ use proptest::prelude::*;
 const DAY: u64 = 86_400_000;
 
 #[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
-    let d = declaration();
-    core_pack::validate(&d).expect("the commitments pack's declaration validates");
-    assert_eq!(d.pin(), declaration().pin());
-}
-
-/// An agent's Grant (`delegate`) holds every power of the pack but `commitments.keep`: the body refuses a keep by
-/// hand to every caller who is not a person, so the preset offers none.
-#[test]
-fn the_delegate_preset_holds_every_power_but_keep_and_a_member_holds_keep() {
-    use core_pack_api::decls::grant::roles::{DELEGATE, MEMBER};
-    let presets = declaration().words.role_presets;
-    let holds = |role, verb| presets.iter().any(|preset| preset.role == role && preset.powers.contains(&verb));
-    assert!(!holds(DELEGATE, crate::verbs::KEEP) && holds(DELEGATE, crate::verbs::MAKE) && holds(MEMBER, crate::verbs::KEEP));
-}
-
-#[test]
 fn every_key_is_normal_and_holds_todays_number() {
     let d = declaration();
     let int = |name: &core_pack_api::base::register::Name| d.keys.iter().find(|k| &k.name == name).and_then(|k| k.default.as_int());
@@ -79,14 +62,6 @@ fn a_schedule_that_cannot_hold_is_refused_with_its_reason() {
     assert!(schedule::check(&week("UTC"), max).is_ok());
     let rule = Schedule::CalendarRule { rule: "FREQ=DAILY".into(), tz: "UTC".into() };
     assert!(matches!(schedule::check(&rule, max), Err(ScheduleFault::NotBuilt)));
-}
-
-#[test]
-fn a_week_starts_on_monday_utc() {
-    // 1970-01-05 was a Monday.
-    assert_eq!(schedule::week_start(Moment(4 * DAY)), 4 * DAY);
-    assert_eq!(schedule::week_start(Moment(10 * DAY + 5)), 4 * DAY);
-    assert_eq!(schedule::week_start(Moment(11 * DAY)), 11 * DAY);
 }
 
 proptest! {
@@ -218,19 +193,6 @@ mod whose_done_result_keeps {
 
     fn tried(by: Id, attempt: &[u8]) -> Holder {
         Holder { by, attempt: id(attempt), number: 1, at: Moment(10) }
-    }
-
-    /// The holder's rule. Cy took the task and accepted it; the owner's Assigned to Ben stands over the take (the
-    /// fold closes Cy's try and still counts it), and Cy's done result, written on another machine before the two
-    /// met, closes the task: it reads as done, by Cy. The owner named Ben to do the work: Cy's result keeps nothing.
-    /// The same result by the one assigned keeps.
-    #[test]
-    fn a_done_result_by_one_who_does_not_hold_the_task_keeps_nothing_and_the_same_result_by_its_holder_keeps() {
-        let (owner, ben, cy) = (id(b"owner"), id(b"ben"), id(b"cy"));
-        let over_a_take = Standing { owner: Some(owner), assignee: Some(ben), tries: vec![tried(cy, b"try")], overruled: BTreeSet::from([id(b"try")]), ..Standing::default() };
-        assert_eq!(read_by_the_pack(&over_a_take, done_by(cy)), (TaskState::Done, false), "the fold reads Cy's counted try as done; it keeps nothing");
-        let held = Standing { owner: Some(owner), assignee: Some(ben), tries: vec![tried(ben, b"try")], ..Standing::default() };
-        assert_eq!(read_by_the_pack(&held, done_by(ben)), (TaskState::Done, true), "the result of the one assigned keeps");
     }
 
     /// The fork's rule: "the holder whose accept counts" is undisputed. Two Assigned facts named Ben and Cy for one

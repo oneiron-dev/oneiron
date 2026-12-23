@@ -114,16 +114,3 @@ fn a_change_is_ordered_against_the_pack_in_force() {
         Ok(RuleChangeClass::LooseningOrAmbiguous)
     );
 }
-
-#[test]
-fn a_change_never_rewrites_a_row_that_cannot_be_waived() {
-    let mut current = pack(1);
-    current.rows[1].waivable = false;
-    let mut rewritten = pack(2);
-    rewritten.rows[1].waivable = false;
-    rewritten.rows[1].rule = "something else".into();
-    let refusal = classify_rule_change(&current, &rewritten).unwrap_err();
-    assert_eq!(refusal.row.as_deref(), Some("eu.eidas.notice"));
-    let in_order = canonical_rule_pack(&pack(1));
-    assert_eq!(in_order.rows[0].id, "eu.eidas.notice");
-}

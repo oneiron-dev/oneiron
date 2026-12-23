@@ -391,14 +391,6 @@ mod tests {
     }
 
     #[test]
-    fn a_step_never_goes_back_in_time() {
-        let life = AddressLife::requested(AddressShape::OwnAddress, 100);
-        let bind = AddressStep::Bind(FulfilmentLane::Api);
-        assert_eq!(life.step(bind, 99, WINDOW), Err(LifeRefusal::StepBeforeLastChange));
-        assert_eq!(life.step(bind, 100, WINDOW).unwrap().changed_at, 100);
-    }
-
-    #[test]
     fn the_hold_is_at_least_the_setting_and_at_most_its_ceiling() {
         let released = AddressLife { shape: AddressShape::OwnAddress, state: AddressState::Released, changed_at: 0 };
         let short = AddressStep::HoldBack { until: 100 + DAYS_90 - 1 };

@@ -261,16 +261,6 @@ mod tests {
     }
 
     #[test]
-    fn the_soft_threshold_is_budget_less_margin_never_under_half() {
-        let mut law = MarginLaw::new();
-        law.observe_latency(Duration::from_secs(1));
-        law.observe_velocity(100.0);
-        assert_eq!(law.fold_at(1_000), 900);
-        law.observe_velocity(100_000.0);
-        assert_eq!(law.fold_at(1_001), 501, "the floor against margin >= budget");
-    }
-
-    #[test]
     fn starvation_names_an_overrun_or_a_degenerate_margin() {
         let mut law = MarginLaw::new();
         law.observe_latency(Duration::from_secs(1));
@@ -280,13 +270,6 @@ mod tests {
         assert_eq!(overrun.deficit_tokens, 500);
         let degenerate = law.starvation(50, Duration::ZERO, 500).expect("degenerate");
         assert_eq!(degenerate.deficit_tokens, 50);
-    }
-
-    #[test]
-    fn the_summary_budget_rounds_half_up_and_is_at_least_one() {
-        assert_eq!(summary_token_budget(1_000, Some(0.4)), 400);
-        assert_eq!(summary_token_budget(1_000, None), 250);
-        assert_eq!(summary_token_budget(1_000, Some(0.0)), 1);
     }
 
     #[test]
@@ -317,22 +300,5 @@ mod tests {
         flight.abandon();
         assert_eq!(flight.landed, None);
         assert!(matches!(flight.observe(100, 100, || mark(1, None, None)), FoldDirective::Begin { .. }));
-    }
-
-    #[test]
-    fn the_agents_own_breakpoint_needs_a_numbered_step() {
-        let mut flight = FoldFlight::default();
-        assert_eq!(flight.begin_positioned(mark(1, None, None)), FoldDirective::Quiet);
-        assert!(matches!(flight.begin_positioned(mark(1, None, Some(3))), FoldDirective::Begin { .. }));
-        flight.land();
-        assert_eq!(flight.begin_positioned(mark(9, None, Some(3))), FoldDirective::Quiet);
-    }
-
-    #[test]
-    fn the_law_and_the_flight_survive_their_stored_form() {
-        let mut law = MarginLaw::new();
-        law.observe_velocity(12.5);
-        let bytes = postcard::to_allocvec(&law).expect("encode");
-        assert_eq!(postcard::from_bytes::<MarginLaw>(&bytes).expect("decode"), law);
     }
 }

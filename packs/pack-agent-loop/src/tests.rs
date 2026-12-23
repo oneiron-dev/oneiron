@@ -106,32 +106,25 @@ fn the_packs_own_grant_lists_only_its_entries_its_moments_the_model_call_the_win
 }
 
 mod replay_rules {
+    use crate::forms::StepEnd;
+    use crate::replay::{CallMet, call_id, replayed, speech_id};
 
-    use crate::replay::{CallMet, replayed};
     use core_pack_api::base::fingerprint::{Id, Purpose};
-    use proptest::prelude::*;
 
     fn run(n: u8) -> Id {
         Id::of(Purpose::new("loop.test.run"), &[&[n]])
     }
 
-    proptest! {}
-
+    /// A repeat meets the same call ids; the first changed call cuts the step with the acts before it, and none after it counts.
     #[test]
-    fn a_program_whose_calls_all_answer_is_not_cut() {
-        let act = Id::of(Purpose::new("loop.test.act"), &[b"a"]);
-        let replayed = replayed(&[CallMet::Answered { act }, CallMet::Refused { act }]);
-        assert_eq!(replayed.acts, vec![act, act]);
-        assert_eq!(replayed.end, None);
-    }
-}
-
-mod the_source_of_a_step {
-
-    use core_pack_api::base::fingerprint::{Id, Purpose};
-
-    fn id(n: &[u8]) -> Id {
-        Id::of(Purpose::new("loop.test.source"), &[n])
+    fn a_repeat_has_the_same_call_ids_and_a_changed_call_cuts_the_step() {
+        let mine = call_id(&run(1), 2, 3);
+        assert_eq!(mine, call_id(&run(1), 2, 3));
+        assert!([call_id(&run(0), 2, 3), call_id(&run(1), 1, 3), call_id(&run(1), 2, 4), speech_id(&run(1), 2)].iter().all(|other| *other != mine));
+        let met = [CallMet::Answered { act: run(1) }, CallMet::Refused { act: run(2) }, CallMet::RequestChanged, CallMet::Answered { act: run(3) }];
+        let cut = replayed(&met);
+        assert_eq!(cut.acts, [run(1), run(2)]);
+        assert_eq!(cut.end, Some(StepEnd::Cut { settled: cut.acts.clone() }));
     }
 }
 

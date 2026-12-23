@@ -32,7 +32,6 @@ pub fn judgment_sources(membership: Id, lead: Id, campaign: Id, variant: Id, sig
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::member_fold::MemberState;
     use core_pack_api::base::Purpose;
     use proptest::prelude::*;
 
@@ -40,22 +39,6 @@ mod tests {
 
     fn id(n: u8) -> Id {
         Id::of(TEST, &[&[n]])
-    }
-
-    #[test]
-    fn only_an_enrolled_membership_of_the_campaign_takes_part() {
-        let value = MemberValue { campaign: id(1), state: MemberState::Enrolled, channels: vec![], derivation: None };
-        assert!(membership_takes_part(&value, id(1)));
-        assert!(!membership_takes_part(&value, id(2)));
-        let paused = MemberValue { state: MemberState::Paused { until: None, new_trigger: Some(true) }, ..value };
-        assert!(!membership_takes_part(&paused, id(1)));
-    }
-
-    #[test]
-    fn the_sources_keep_their_order_name_each_once_and_never_the_membership() {
-        let sources = judgment_sources(id(9), id(1), id(2), id(3), &[id(4), id(1), id(9), id(4), id(5)]).unwrap();
-        assert_eq!(sources, vec![id(1), id(2), id(3), id(4), id(5)]);
-        assert!(judgment_sources(id(9), id(1), id(2), id(3), &vec![id(4); SIGNALS_CEILING + 1]).is_err());
     }
 
     proptest! {

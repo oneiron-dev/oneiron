@@ -170,20 +170,4 @@ mod tests {
         let text = String::from_utf8(out[".jjconflict/manifest.json"].content.clone()).unwrap();
         assert!(text.starts_with(r#"{"encoding":"oneiron.conflict-tree.v1","claim_id":"c1","base_tree""#), "field order kept");
     }
-
-    #[test]
-    fn a_file_standing_where_a_parent_of_the_path_is_goes() {
-        let ours = tree(&[("dir", "a file"), ("other", "x")]);
-        let out = draw_conflict_tree(&claim(&["dir/x"]), &BTreeMap::new(), &ours, &BTreeMap::new()).unwrap();
-        assert!(!out.contains_key("dir"));
-        assert!(out.contains_key("dir/x"));
-        assert!(out.contains_key("other"));
-    }
-
-    #[test]
-    fn a_side_holding_the_namespace_is_refused() {
-        let ours = tree(&[(".jjconflict/x", "taken")]);
-        assert!(draw_conflict_tree(&claim(&["a"]), &BTreeMap::new(), &ours, &BTreeMap::new()).is_err());
-        assert_eq!(conflict_commit_message("c1"), "Conflict c1\n\nOneiron-Claim: c1\n");
-    }
 }

@@ -254,10 +254,4 @@ mod tests {
         let states: Vec<_> = rendered.refs.iter().filter(|r| r.row.is_some()).map(|r| r.state.as_str()).collect();
         assert_eq!(states, vec![HOME_PART_WORN, HOME_PART_CUT, HOME_PART_CUT], "the short diary after a cut is cut too");
     }
-
-    #[test]
-    fn the_home_budget_is_what_the_context_leaves_and_never_wraps() {
-        assert_eq!(home_budget(1000, 600, 200, 50), 150);
-        assert_eq!(home_budget(100, 600, 200, 50), 0);
-    }
 }

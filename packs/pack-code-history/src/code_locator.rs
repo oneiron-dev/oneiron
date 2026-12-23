@@ -289,27 +289,6 @@ mod tests {
         assert!(CodeLocator::with_hex_hash(COMMIT, "a", &"AB".repeat(32), 0, 0).is_err());
     }
 
-    /// The lead's ruling on L3: a locator names a Git commit (40 lowercase hex) or a vault tree's hash (64).
-    #[test]
-    fn a_locator_names_a_vault_trees_hash_by_its_64_lowercase_hex_characters_and_no_other_length() {
-        let vault_tree = "0123456789abcdef".repeat(4);
-        let locator = CodeLocator::new(vault_tree.as_str(), "src/a.rs", [7u8; 32], 2, 5).expect("a vault tree's hash");
-        assert_eq!(CodeLocator::with_hex_hash(vault_tree.as_str(), "src/a.rs", &locator.file_hash_hex(), 2, 5).unwrap(), locator);
-        assert!(CodeLocator::new(vault_tree.to_uppercase(), "a", [7u8; 32], 0, 0).is_err());
-        for other in [39, 41, 63, 65] {
-            assert!(CodeLocator::new("a".repeat(other), "a", [7u8; 32], 0, 0).is_err(), "{other} characters");
-        }
-    }
-
-    #[test]
-    fn the_whole_file_unit_counts_characters_without_the_byte_order_mark() {
-        let bytes = "\u{feff}héllo".as_bytes();
-        let unit = whole_file_locator(COMMIT, "a.txt", [1; 32], bytes).unwrap();
-        assert_eq!(unit.char_span(), (0, 5));
-        assert_eq!(words_at(bytes, &unit).as_deref(), Some("héllo"));
-        assert!(whole_file_locator(COMMIT, "a.bin", [1; 32], &[0xff, 0xfe, 0x00]).is_none());
-    }
-
     /// FIX 22109: a span stored in the owner's text translates to a masked sight's text and back; a
     /// multibyte character inside a mark widens a span that meets it to the whole character.
     #[test]

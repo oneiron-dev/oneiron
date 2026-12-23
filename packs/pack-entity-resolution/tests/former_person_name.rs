@@ -26,7 +26,6 @@ use pack_entity_resolution::tag_forms::{
 };
 use pack_entity_resolution::{declaration, kinds, verbs};
 use proofs_host::{Build, Vault, decode, done};
-use proptest::prelude::*;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use tag_stand_in::{OBSERVE, Observe, PERSON, PLACE, PUT_TURN, TagStandIn, Text};
@@ -242,11 +241,6 @@ fn stored_links(vault: &mut Vault) -> Vec<Link> {
         .iter()
         .map(|(_, row)| row.read_in_form().expect("a link"))
         .collect()
-}
-
-/// How many rows of its own the pack has stored: links and provisional people.
-fn rows_of_the_pack(vault: &mut Vault) -> usize {
-    stored(vault, &kinds::LINK).len() + stored(vault, &kinds::PROVISIONAL).len()
 }
 
 /// The entities the word index holds under a word of `name`, as many as the lookup asks for.
@@ -785,5 +779,3 @@ fn undo_place_confirmation_preserves_person_alias_on_shared_kind() {
     let place = &read_turn(&mut vault, &through_the_row)[0];
     assert_eq!(place.0, made, "a place does not, and goes back");
 }
-
-proptest! {}

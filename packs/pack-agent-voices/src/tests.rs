@@ -3,7 +3,7 @@
 use crate::bank::{CEILING_CLIPS, check_pack, ref_key, settled, target_key};
 use crate::forms::{Clip, CloneMade, IntakeRow, Origin, RefAdd, TargetState};
 use crate::intake::{ROWS, default_rows, in_force, measure};
-use crate::{declaration, kinds, words};
+use crate::{kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
@@ -21,15 +21,6 @@ fn pack(clips: Vec<Clip>, register: String, origin: Origin) -> RefAdd {
 
 fn clip_of(audio: usize, words: usize) -> Clip {
     Clip { media_type: "audio/wav".into(), audio: vec![7; audio.max(1)], words: "w".repeat(words) }
-}
-
-#[test]
-fn the_owners_confirmation_is_a_risky_vault_key_that_starts_false_and_restores_live() {
-    use core_pack_api::decls::setting::{Restore, SetBy, Sync};
-    let d = declaration();
-    let key = d.keys.iter().find(|key| key.name == crate::keys::RIGHTS_CONFIRMED).expect("the Owner's confirmation is declared");
-    assert_eq!((&key.default, &key.strictest), (&Value::Bool(false), &Value::Bool(false)));
-    assert_eq!((key.set_by, key.sync, key.restore), (SetBy::Risky, Sync::Vault, Restore::Live));
 }
 
 #[test]

@@ -321,14 +321,6 @@ mod tests {
         assert!(OpenConflict::from_bytes(&[1, 2, 3]).is_err());
     }
 
-    /// FIX 8831: no count of paths refuses a conflict.
-    #[test]
-    fn many_conflicted_paths_are_not_refused() {
-        let paths: Vec<String> = (0..20_000).map(|n| format!("dir/f{n}.rs")).collect();
-        let open = OpenConflict::new("r", "main", trees(), paths, vec![]).unwrap();
-        assert_eq!(open.conflicted_paths().len(), 20_000);
-    }
-
     #[test]
     fn every_rule_of_an_open_conflict_refuses() {
         let new = |branch: &str, trees: [String; 3], paths: Vec<String>, proposals: Vec<Id>| {

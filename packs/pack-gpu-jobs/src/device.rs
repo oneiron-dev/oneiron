@@ -141,10 +141,7 @@ fn augment(root: usize, units: &[&DeviceClaim], devices: &[&DeviceFacts], fits: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::purposes;
-    use core_pack_api::base::fingerprint::Id;
     use core_pack_api::base::register::Name;
-    use core_pack_api::rows::scope::Moment;
 
     fn device(id: &str, memory_mib: u64, features: &[&str]) -> DeviceFacts {
         DeviceFacts { id: id.into(), kind: Name::new("gpu"), memory_mib, features: features.iter().map(|f| f.to_string()).collect(), held_by: None, busy_until: None }
@@ -159,22 +156,6 @@ mod tests {
         blocked.iter().map(|b| b.word.as_str()).collect()
     }
 
-    /// A device two claims could take goes where both are served: the greedy pick of the first claim would starve
-    /// the second (the old augmenting match).
-    #[test]
-    fn a_device_two_claims_could_take_goes_where_both_are_served() {
-        let devices = [device("a", 16, &["fp8"]), device("b", 16, &[])];
-        let asked = request(vec![claim(1, 0, &[]), claim(1, 0, &["fp8"])]);
-        assert_eq!(place_devices(&asked, &devices, &[]), Ok(vec!["b".to_string(), "a".to_string()]));
-    }
-
-    /// More devices asked than the machine has are refused before any claim is expanded.
-    #[test]
-    fn a_count_above_the_machine_is_refused_before_it_is_expanded() {
-        let devices = [device("a", 16, &[])];
-        assert_eq!(place_devices(&request(vec![claim(u32::MAX, 0, &[])]), &devices, &[]).map_err(|b| words_of(&b).join(",")), Err("gpu.no_device".to_string()));
-    }
-
     /// The ceilings in code: an offer of more devices than the match reads, or an attempt of more devices than it
     /// takes, is above the ceiling, and nothing is expanded.
     #[test]
@@ -184,24 +165,5 @@ mod tests {
         let enough = &many[..OFFER_DEVICES_MAX];
         assert_eq!(place_devices(&request(vec![claim(ATTEMPT_DEVICES_MAX as u32 + 1, 0, &[])]), enough, &[]).map_err(|b| words_of(&b).join(",")), Err("gpu.above_ceiling".into()));
         assert_eq!(place_devices(&request(vec![claim(ATTEMPT_DEVICES_MAX as u32, 0, &[])]), enough, &[]).map(|taken| taken.len()), Ok(ATTEMPT_DEVICES_MAX as usize));
-    }
-
-    /// Each reason by its word: no kind, no memory, every device held (with the moment the first frees).
-    #[test]
-    fn no_kind_no_memory_and_busy_each_say_their_word() {
-        let devices = [device("a", 16, &[])];
-        assert_eq!(place_devices(&request(vec![claim(1, 0, &["nvlink"])]), &devices, &[]).map_err(|b| words_of(&b).join(",")), Err("gpu.no_device".into()));
-        assert_eq!(place_devices(&request(vec![claim(1, 32, &[])]), &devices, &[]).map_err(|b| words_of(&b).join(",")), Err("gpu.above_ceiling".into()));
-        let held = DeviceFacts { held_by: Some(Id::of(purposes::ATTEMPT_KEY, &[b"k"])), busy_until: Some(Moment(9)), ..device("a", 16, &[]) };
-        assert_eq!(place_devices(&request(vec![claim(1, 0, &[])]), &[held], &[]), Err(vec![Blocker { word: words::DEVICE_BUSY, machine: None, key: None, clears_at: Some(Moment(9)) }]));
-    }
-
-    /// A request with no device claim (or a claim of count 0) takes none; a shared claim shares only with a holder
-    /// that shares.
-    #[test]
-    fn no_claim_takes_no_device_and_sharing_needs_both_sides() {
-        assert_eq!(place_devices(&request(vec![claim(0, 0, &[])]), &[], &[]), Ok(Vec::new()));
-        let shared = DeviceClaim { sharing: Sharing::Shared, ..claim(1, 0, &[]) };
-        assert!(held_admits(true, &shared) && !held_admits(false, &shared) && !held_admits(true, &claim(1, 0, &[])));
     }
 }

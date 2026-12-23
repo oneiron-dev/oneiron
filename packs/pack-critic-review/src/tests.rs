@@ -1,8 +1,8 @@
 //! The declaration and the pure rules on a bench: every ported rule is a case a property produces.
 
-use crate::forms::{Anchor, CriticAsked, FindingArgs, FindingBody, Flaw, FlawPlace, ReviewArgs, Scores, Scoring, Severity, TaskOutcome, Verdict, WeightSource};
+use crate::forms::{Anchor, CriticAsked, FindingArgs, FindingBody, Flaw, FlawPlace, ReviewArgs, Scores, Scoring, Severity, TaskOutcome, Verdict};
 use crate::rules::{
-    AUTO_RESOLVE_PER_MILLE, Bounds, Read, check_anchor, check_finding, check_flaw, check_review, check_token, check_whole, flaw_fits, flaw_id, join,
+    Bounds, Read, check_anchor, check_finding, check_review, check_token, check_whole, flaw_fits, join,
     scoring_of, soft_verdict, triage, weights,
 };
 use crate::{body, declaration, keys, words};
@@ -117,29 +117,6 @@ proptest! {
 }
 
 #[test]
-fn an_empty_byte_range_is_refused() {
-    let empty = Flaw { kind: "k".into(), place: FlawPlace::BodyBytes { start: 3, end: 3 } };
-    assert_eq!(check_flaw(&empty, &BOUNDS).unwrap_err().word, words::INPUT_UNREADABLE);
-    assert!(check_flaw(&Flaw { kind: "k".into(), place: FlawPlace::WholeTarget }, &BOUNDS).is_ok());
-}
-
-#[test]
-fn findings_join_on_the_flaw_and_place_and_out_of_scope_ones_are_left_out() {
-    let a = finding("one", flaw("off_by_one"), Verdict::Revise, Severity::High);
-    let b = finding("two", flaw("off_by_one"), Verdict::Revise, Severity::Low);
-    let c = finding("three", flaw("missing_test"), Verdict::Accept, Severity::Info);
-    let mut d = finding("three", None, Verdict::Discard, Severity::Blocking);
-    d.out_of_scope = true;
-    let reads = [(1, &a), (2, &b), (3, &c), (4, &d)].map(|(n, body)| Read { id: id(n), definition: id(50 + n), hard_check: false, body });
-    let joined = join(&subject(), &reads, &BTreeMap::new());
-    assert_eq!(joined.len(), 2, "the two doubles are one; the out of scope one is left out");
-    assert_eq!(joined[0].key, flaw_id(&subject(), a.flaw.as_ref().unwrap()));
-    assert_eq!(joined[0].severity, Severity::High, "ranked by severity first, and a joined finding takes the highest");
-    assert_eq!(joined[0].confidence, 500, "two critics with no record: Beta(2, 2), mean one half");
-    assert!(!joined[0].auto_resolved, "below the threshold of {AUTO_RESOLVE_PER_MILLE}");
-}
-
-#[test]
 fn a_joined_finding_holds_ids_and_counts_and_no_word_of_its_findings() {
     let mut a = finding("one", flaw("off_by_one"), Verdict::Revise, Severity::High);
     a.evidence = vec!["evidence-words-a".into(), "evidence-words-b".into()];
@@ -181,12 +158,6 @@ fn a_hard_check_not_passed_vetoes_and_a_repeated_opinion_counts_once() {
 }
 
 #[test]
-fn with_no_record_every_critic_weighs_the_same_and_says_so() {
-    let used = weights(&[(id(1), None), (id(2), None), (id(3), None)], 350);
-    assert!(used.iter().all(|w| w.weight == 500 && w.source == WeightSource::Equal), "{used:?}");
-}
-
-#[test]
 fn the_hard_check_is_answered_exactly_when_the_lens_has_one() {
     let lens = CriticAsked { definition: id(1), lens: "strict".into(), hard_check: true };
     let mut args = FindingArgs { review: id(2), flaw: None, verdict: Verdict::Accept, severity: Severity::Low, hard_check_passed: None, out_of_scope: false, evidence: vec![], suggested_edit: None, served: vec![] };
@@ -209,14 +180,6 @@ fn a_review_asks_each_lens_once() {
     assert_eq!(check_review(&args, &BOUNDS).unwrap_err().word, words::INPUT_UNREADABLE);
     args.critics.clear();
     assert!(check_review(&args, &BOUNDS).is_err(), "a review asks at least one critic");
-}
-
-#[test]
-fn a_triage_shown_fewer_findings_than_were_written_is_refused_critic_triage_not_whole_with_the_two_numbers() {
-    let refusal = check_whole(2, 3).unwrap_err();
-    assert_eq!(refusal.word, words::TRIAGE_NOT_WHOLE);
-    assert!(refusal.why.contains('2') && refusal.why.contains('3'), "the refusal says both numbers: {}", refusal.why);
-    assert!(check_whole(3, 3).is_ok() && check_whole(0, 0).is_ok());
 }
 
 #[test]

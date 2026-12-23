@@ -112,9 +112,6 @@ proptest! {
 }
 
 proptest! {
-}
-
-proptest! {
     /// The index an edit call builds once, for the cursors it names, answers as the read's own `offset`, for every
     /// cursor of the read (a text whose places come from several operations, in any order) and for a place the read
     /// does not hold.

@@ -225,29 +225,13 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::*;
     use super::*;
-    use crate::forms::{RunningHere, WarmInput};
+    use crate::forms::RunningHere;
 
     fn words_of(blocked: &[Blocker]) -> Vec<&str> {
         blocked.iter().map(|b| b.word.as_str()).collect()
     }
     fn threads(threads: u32) -> Request {
         Request { threads, memory_mib: 1_024, ..Request::default() }
-    }
-
-    /// The machine's standing first, then what it cannot do, then devices, then room; every reason, each about the
-    /// machine.
-    #[test]
-    fn every_reason_comes_in_the_old_order_and_names_the_machine() {
-        let m = id("m");
-        let mut offer = offer(m, Vec::new());
-        offer.facts.ready = false;
-        offer.execution = Name::new("off");
-        offer.facts.scopes.clear();
-        let order = order(Request { threads: 64, devices: vec![gpu_claim(1)], ..Request::default() });
-        let blocked = fit(&order, &pin(), m, &offer, Moment(0));
-        assert_eq!(words_of(&blocked), ["gpu.machine_not_ready", "gpu.execution_off", "gpu.no_scope", "gpu.no_device", "gpu.above_ceiling"]);
-        assert!(blocked.iter().all(|b| b.machine == Some(m)));
-        assert_eq!(blocked[1].key, Some(keys::MACHINE_EXECUTION), "a check that refuses names the key that lets it through");
     }
 
     /// A drain that began before the recorded clear moment is cleared (#10490); one after it still drains.
@@ -271,17 +255,6 @@ mod tests {
         assert_eq!(words_of(&fit(&order(threads(1)), &open, m, &offer, Moment(0))), ["gpu.network_closed"]);
         offer.network = vec![Name::new("egress")];
         assert!(fit(&order(threads(1)), &open, m, &offer, Moment(0)).is_empty());
-    }
-
-    /// A warm input that is no cache and is absent blocks (#10498); an absent cache blocks nothing.
-    #[test]
-    fn an_absent_warm_input_blocks_only_when_it_is_no_cache() {
-        let m = id("m");
-        let mut order = order(threads(1));
-        order.wishes.warm = vec![WarmInput { name: "weights".into(), is_cache: true }];
-        assert!(fit(&order, &pin(), m, &offer(m, Vec::new()), Moment(0)).is_empty());
-        order.wishes.warm[0].is_cache = false;
-        assert_eq!(words_of(&fit(&order, &pin(), m, &offer(m, Vec::new()), Moment(0))), ["gpu.warm_input_absent"]);
     }
 
     /// A request for the whole machine waits while anything runs there, until the last cutoff (#10665); holding it

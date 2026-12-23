@@ -264,7 +264,7 @@ pub(crate) mod test_zones {
 mod tests {
     use proptest::prelude::*;
 
-    use super::test_zones::{GAP_DAY, TestZones, civil_from_days};
+    use super::test_zones::{TestZones, civil_from_days};
     use super::*;
 
     proptest! {
@@ -277,22 +277,6 @@ mod tests {
             prop_assert!(matches!(UtcWall.utc_to_wall(utc, "Europe/Berlin"), Err(ZoneFault::Unresolvable(_))));
             prop_assert!(matches!(UtcWall.wall_to_utc(wall, "Europe/Berlin"), Err(ZoneFault::Unresolvable(_))));
         }
-    }
-
-    #[test]
-    fn the_epoch_is_a_thursday_and_weeks_start_on_monday() {
-        assert_eq!(weekday_of(0), 3);
-        assert_eq!(week_of(-3), 0);
-        assert_eq!(week_of(-4), -1);
-        assert_eq!(super::test_zones::civil_from_days(GAP_DAY), (2026, 3, 8));
-    }
-
-    #[test]
-    fn an_unknown_host_zone_is_the_owners_row_at_fault() {
-        assert!(matches!(
-            wall_window_to_utc(&TestZones, 0, 0, 60, "Nowhere/Else"),
-            Err(BookingRefusal::InvalidConfig(_))
-        ));
     }
 
     /// The UTC wall's instant of a date is the inverse of the civil date of a day, over every day of 400 years

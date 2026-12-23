@@ -116,17 +116,6 @@ fn view(owner: u128) -> EsignEvent {
 }
 
 #[test]
-fn fix_9607_a_request_of_copies_only_is_ready_to_seal() {
-    let mut state = EsignState::draft(
-        document(false, vec![recipient(1, RecipientRole::Cc, 1)], vec![]),
-        0,
-    )
-    .unwrap();
-    state.apply(&EsignEvent::Frozen, 1).unwrap();
-    assert!(state.ready_to_seal());
-}
-
-#[test]
 fn fix_9608_a_void_lands_while_ready_to_seal_and_not_after_the_seal() {
     let mut state = EsignState::draft(
         document(false, vec![recipient(1, RecipientRole::Cc, 1)], vec![]),

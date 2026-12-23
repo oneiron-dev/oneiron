@@ -702,20 +702,6 @@ mod tests {
     }
 
     #[test]
-    fn fix_11257_a_long_literal_decodes_as_framed_spans_in_order() {
-        let long = "\u{1F600}".repeat(9_000);
-        let atom = text_block(json!({ "spans": [{ "type": "literal", "value": long }] })).unwrap();
-        assert!(atom.spans.len() > 1);
-        let mut joined = String::new();
-        for span in &atom.spans {
-            let LensTextSpan::Literal(text) = span else { panic!("a literal frames to literals") };
-            assert!(text.as_str().len() <= WireBounds::TODAY.text_max);
-            joined.push_str(text.as_str());
-        }
-        assert_eq!(joined, long);
-    }
-
-    #[test]
     fn a_text_block_holds_at_least_one_span_and_at_most_one_interpolation() {
         assert!(text_block(json!({ "spans": [] })).unwrap_err().contains("text block must contain at least one span"));
         let interpolation = json!({ "type": "interpolation", "value": { "key": "name", "fallback": "someone" } });

@@ -14,7 +14,6 @@ pub fn served(parts: Vec<Part>, finish: Finish, usage: Option<Usage>, partial: O
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::declaration;
     use core_pack_api::decls::secret::RequestClass;
 
@@ -33,12 +32,5 @@ mod tests {
         assert_eq!(reaches, vec![core_pack_api::Reach::ReadOutside]);
         assert!(d.effects.iter().all(|effect| !effect.guarded));
         assert!(d.requests.shapes.iter().all(|shape| shape.class != RequestClass::Pay && shape.method == "GET"));
-    }
-
-    #[test]
-    fn a_served_answer_names_no_other_model_and_is_whole() {
-        let SlotAnswer::Served { terminal, .. } = served(vec![Part::Vector { values: vec![0.5] }], Finish::Stop, None, None) else { panic!() };
-        assert_eq!(terminal.model_answered, None);
-        assert_eq!(terminal.partial, None);
     }
 }

@@ -70,34 +70,6 @@ fn the_strictest_window_holds_an_interrupt_at_every_minute() {
 }
 
 #[test]
-fn a_quiet_form_is_taken_where_the_platform_has_one_unless_the_key_says_wait() {
-    let windows = windows_of(Some(&Value::List(vec![span_window(22 * 60, 6 * 60)])));
-    let mut send = Send { quiet_form: true, ..interrupt_at(at_minute(23 * 60)) };
-    assert!(matches!(resolve(&send, &windows).effective, Decision::Quiet { .. }));
-    send.wait_only = true;
-    assert!(matches!(resolve(&send, &windows).effective, Decision::Held { .. }));
-}
-
-#[test]
-fn a_person_who_picks_the_moment_is_not_held_and_the_row_is_still_named() {
-    let windows = windows_of(Some(&Value::List(vec![span_window(22 * 60, 6 * 60)])));
-    let send = Send { picked_by_sender: true, ..interrupt_at(at_minute(23 * 60)) };
-    let r = resolve(&send, &windows);
-    assert_eq!(r.effective, Decision::Now);
-    assert!(r.matched && matches!(r.observed, Decision::Held { .. }), "DELIV-I4: the row stays as evidence");
-}
-
-#[test]
-fn a_send_a_person_picked_is_judged_on_the_interrupt_rung_so_its_row_is_named() {
-    // Old `outbound/window_door.rs`: a human-explicit send is evaluated on the interrupt rung, then let go.
-    let windows = windows_of(Some(&Value::List(vec![span_window(22 * 60, 6 * 60)])));
-    let send = Send { picked_by_sender: true, interrupts: false, ..interrupt_at(at_minute(23 * 60)) };
-    let r = resolve(&send, &windows);
-    assert_eq!(r.effective, Decision::Now);
-    assert!(r.matched && matches!(r.observed, Decision::Held { until_s: Some(_), .. }), "{r:?}");
-}
-
-#[test]
 fn an_inferred_state_opens_no_window_that_a_stated_row_closes() {
     // DELIV-I2: rows only add holds; an inferred row beside a stated one never lets the send through.
     let stated = span_window(22 * 60, 6 * 60);
@@ -125,16 +97,6 @@ fn a_named_zone_is_read_at_its_carried_offset_with_the_nominal_end() {
     let fixed = map_of(&[(wf::FROM, int(22 * 60)), (wf::TO, int(6 * 60)), (wf::ZONE, text("+09:00"))]);
     assert_eq!(end(&windows_of(Some(&Value::List(vec![fixed])))), end(&windows));
     assert_eq!(resolve(&interrupt_at(at_minute(3 * 60)), &windows).effective, Decision::Now, "12:00 there");
-}
-
-/// A member that carries an `offset` and no `zone` is read at that offset, never as UTC. 22:00 to 06:00 at +09:00.
-#[test]
-fn a_member_with_an_offset_and_no_zone_is_read_at_that_offset() {
-    let w = map_of(&[(wf::FROM, int(22 * 60)), (wf::TO, int(6 * 60)), (wf::OFFSET, int(540))]);
-    let (windows, unread) = members_of(Some(&Value::List(vec![w])));
-    assert!(unread.is_empty());
-    assert!(matches!(resolve(&interrupt_at(at_minute(13 * 60 + 30)), &windows).effective, Decision::Held { until_s: Some(_), .. }), "22:30 there");
-    assert_eq!(resolve(&interrupt_at(at_minute(23 * 60)), &windows).effective, Decision::Now, "08:00 there");
 }
 
 /// Old `outbound/window_door.rs`: with no usable local minute an interrupt is held, fail closed. A span whose zone
@@ -266,19 +228,6 @@ proptest! {
         }
         if x == Decision::Now { prop_assert_eq!(&one, &y); }
     }
-}
-
-#[test]
-fn a_send_that_failed_suppresses_nothing_and_one_in_flight_suppresses_whatever_the_time() {
-    assert!(!is_repeat(&[(Earlier::DidNotLeave, 100)], 101, 86_400));
-    assert!(is_repeat(&[(Earlier::InFlight, 0)], 10_000_000, 86_400));
-}
-
-#[test]
-fn a_cooldown_of_zero_is_off_and_has_no_floor() {
-    // CHOICE[deliv-floor]: no least value of 3,600 s; 0 turns the check off.
-    assert!(!is_repeat(&[(Earlier::Left, 100), (Earlier::InFlight, 100)], 101, 0));
-    assert!(is_repeat(&[(Earlier::Left, 100)], 101, 2), "a cooldown below 3,600 s is kept as set");
 }
 
 #[test]

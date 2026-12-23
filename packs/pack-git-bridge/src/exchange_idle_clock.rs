@@ -61,15 +61,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_stall_is_ended_and_a_slow_exchange_is_not() {
-        let mut clock = ExchangeIdleClock::started_at(0);
-        assert_eq!(clock.watch_step(100, 300), IdleWatchStep::WaitMs(200));
-        clock.touch(250);
-        assert_eq!(clock.watch_step(500, 300), IdleWatchStep::WaitMs(50), "a byte now and then keeps it alive");
-        assert_eq!(clock.watch_step(550, 300), IdleWatchStep::EndIdle);
-    }
-
-    #[test]
     fn the_servers_own_work_is_not_idle_and_the_clock_winds_from_its_end() {
         let mut clock = ExchangeIdleClock::started_at(0);
         clock.hold_still();

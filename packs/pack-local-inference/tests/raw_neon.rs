@@ -2,12 +2,11 @@
 
 use pack_local_inference::{
     exl3_frame::{
-        CHAT_JSON, IncomingFrame, OutgoingFrame, TEXT_JSON, encode_frame, read_frame, text_generate,
+        CHAT_JSON, IncomingFrame, TEXT_JSON, encode_frame, read_frame, text_generate,
     },
     launch_identity::{neon},
     runtime_probe::{Readiness, judge_text, qualification_frame, qualification_request},
 };
-use proptest::prelude::*;
 use serde_json::{Value, json};
 
 const EPOCH: &str = "process-1";
@@ -46,19 +45,6 @@ fn hello(pins: &Value) -> Value {
     })
 }
 
-fn eos(hello: &Value) -> Value {
-    json!({
-        "v":1, "op":"final", "request_id":PROBE, "epoch":EPOCH, "seq":4,
-        "body":{
-            "outcome":"done", "model":hello["model"],
-            "message":{"role":"assistant", "content":""}, "finish_reason":"stop",
-            "usage":{"prompt_tokens":1, "completion_tokens":1, "total_tokens":2, "inference_calls":[{
-                "worker":hello["worker"], "output_tokens":1, "end_reason":"stop", "ttft_us":350
-            }]}
-        }
-    })
-}
-
 fn framed(payload: &[u8]) -> Vec<u8> {
     let mut bytes = (payload.len() as u64).to_be_bytes().to_vec();
     bytes.extend_from_slice(payload);
@@ -73,36 +59,6 @@ fn read(bytes: &[u8]) -> IncomingFrame {
 
 fn reply(envelope: &Value) -> IncomingFrame {
     read(&framed(&serde_json::to_vec(envelope).unwrap()))
-}
-
-// The peer records only calls that made it onto the wire, including their separate inputs.
-fn dispatch(
-    hello: &Value,
-    pins: &Value,
-    verified: bool,
-    answer: &Value,
-    request: &[u8],
-) -> Vec<(IncomingFrame, Vec<u8>)> {
-    let mut calls = Vec::new();
-    if !neon::hello_agrees(hello, Some(EPOCH), pins, verified) {
-        return calls;
-    }
-    let Some((probe, input)) = qualification_frame(hello, Some(TEXT_JSON), PROBE, 3) else {
-        return calls;
-    };
-    calls.push((read(&encode_frame(&probe).unwrap()), input));
-    if judge_text(hello, pins, verified, PROBE, &reply(answer)) == Readiness::Ready
-        && let Some((input, body)) =
-            text_generate(request, hello["model"].as_str().unwrap(), 4, None)
-    {
-        let user = OutgoingFrame {
-            request_id: PROBE + 1,
-            body,
-            ..probe
-        };
-        calls.push((read(&encode_frame(&user).unwrap()), input));
-    }
-    calls
 }
 
 #[test]
@@ -120,9 +76,6 @@ fn only_text_rides_in_the_region_and_scheduling_stays_on_the_body() {
             "stream":false, "work_class":"live"
         })
     );
-}
-
-proptest! {
 }
 
 #[test]

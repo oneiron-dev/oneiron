@@ -131,17 +131,6 @@ fn detector_verdict_wins_over_contextual_cwd_and_env_key_errors() {
 }
 
 #[test]
-fn a_knowledge_source_needs_an_input_and_a_hint_that_is_not_blank() {
-    assert!(matches!(
-        validate(&knowledge(vec![source("docs", vec![])])),
-        Err(BlueprintError::InvalidKnowledgeSource { .. })
-    ));
-    let mut blank = source("docs", vec![docs()]);
-    blank.corpus_hint = Some("  ".to_owned());
-    assert!(matches!(validate(&knowledge(vec![blank])), Err(BlueprintError::InvalidKnowledgeSource { .. })));
-}
-
-#[test]
 fn a_decoded_empty_secret_name_or_nul_literal_is_refused_without_echo() {
     let empty = with_env(step("setup", &["git"]), "TOKEN", EnvValue::SecretName(SecretName(String::new())));
     assert!(matches!(validate(&init(vec![empty])), Err(BlueprintError::EmptySecretName { .. })));

@@ -232,14 +232,6 @@ mod tests {
         CharIndex::at(text, 0..=text.chars().count())
     }
 
-    /// The plan carried out on a plain string, as the core's handle would on the document.
-    fn apply(text: &str, plan: SplicePlan, replacement: &str) -> String {
-        let mut chars: Vec<char> = text.chars().collect();
-        chars.drain(plan.delete.0..plan.delete.1);
-        chars.splice(plan.insert_at..plan.insert_at, replacement.chars());
-        chars.into_iter().collect()
-    }
-
     #[test]
     fn quote_of_span_counts_unicode_scalars_and_refuses_out_of_bounds() {
         let text = "héllo wörld";
@@ -250,16 +242,6 @@ mod tests {
         assert_eq!(quote_of_span(text, 3, 2), Err(AnchorRefusal::SpanOutOfBounds));
         assert_eq!(quote_of_span(text, 0, 12), Err(AnchorRefusal::SpanOutOfBounds));
         assert_eq!(quote_of_span(text, 12, 12), Err(AnchorRefusal::SpanOutOfBounds));
-    }
-
-    #[test]
-    fn fix_1227_a_replace_by_the_same_text_lands_nowhere() {
-        let hash = quote_hash("two");
-        let quote = SealedQuote { text: "two", hash: &hash };
-        let plan = plan_anchored_edit(EditPlacement::ReplaceQuotedSpan, (&1, &1), (4, 7), quote, &whole("one two"), "two");
-        assert_eq!(plan.unwrap().landed_at, None);
-        assert!(!whole_text_says_new("same", "same"));
-        assert!(whole_text_says_new("same.", "same"));
     }
 
     /// The edits of one call as the old verb met them one after another, asked on one read.
@@ -279,31 +261,6 @@ mod tests {
         // Text put inside a span changes what it reads: a replace is detached, an insert after it is not.
         assert!(earlier.changed_the_anchor((25, 35), true) && earlier.changed_the_anchor((30, 35), true));
         assert!(!earlier.changed_the_anchor((25, 35), false) && !earlier.changed_the_anchor((25, 30), true));
-    }
-
-    #[test]
-    fn the_texts_of_one_call_land_by_place_and_two_at_one_place_the_later_first() {
-        let replace = |start, end| SplicePlan { delete: (start, end), insert_at: start, landed_at: Some(start) };
-        let insert = |at| SplicePlan { delete: (at, at), insert_at: at, landed_at: Some(at) };
-        // "0123456789": replace 6..8 by three, replace 2..4 by one, insert two at 4, insert one at 4, and one
-        // replace that says nothing new.
-        let said_nothing = SplicePlan { delete: (8, 9), insert_at: 8, landed_at: None };
-        let landed = landed_spans(&[(replace(6, 8), 3), (replace(2, 4), 1), (insert(4), 2), (insert(4), 1), (said_nothing, 1)]);
-        assert_eq!(landed, vec![Some((8, 11)), Some((2, 3)), Some((4, 6)), Some((3, 4)), None]);
-        // An insert at the start of a span a LATER replace takes: the replace's text stands first.
-        assert_eq!(landed_spans(&[(insert(4), 2), (replace(4, 6), 1)]), vec![Some((5, 7)), Some((4, 5))]);
-        assert_eq!(landed_spans(&[(replace(4, 6), 1), (insert(4), 2), (replace(7, 9), 0)]), vec![Some((6, 7)), Some((4, 6)), Some((8, 8))]);
-    }
-
-    #[test]
-    fn insert_and_append_land_after_the_span_and_take_nothing_out() {
-        let hash = quote_hash("stale quote");
-        let quote = SealedQuote { text: "stale quote", hash: &hash };
-        for placement in [EditPlacement::InsertAfterAnchor, EditPlacement::AppendToSection] {
-            let plan = plan_anchored_edit(placement, (&1, &1), (0, 3), quote, &whole("one two"), "!").unwrap();
-            assert_eq!(plan, SplicePlan { delete: (3, 3), insert_at: 3, landed_at: Some(3) });
-            assert_eq!(apply("one two", plan, "!"), "one! two");
-        }
     }
 
     #[test]

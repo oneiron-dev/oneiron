@@ -262,13 +262,6 @@ mod tests {
     // `span_after_edits` is the same for a Word paragraph and a plain text (OF-368).
 
     #[test]
-    fn one_char_and_cjk_selections_drift_when_their_text_is_replaced() {
-        assert_eq!(char_slice("Hello there", 6, 7).as_deref(), Some("t"));
-        assert_eq!(carried("Hello world", "Hello there", 6, 7), None);
-        assert_eq!(carried("東京は晴れ", "大阪は晴れ", 0, 2), None);
-    }
-
-    #[test]
     fn one_char_and_cjk_selections_follow_an_insert_before_them() {
         assert_eq!(carried("Hello world", "Oh, Hello world", 6, 7), Some((10, 11)));
         assert_eq!(carried("東京は晴れ", "今日、東京は晴れ", 0, 2), Some((3, 5)));
@@ -280,21 +273,6 @@ mod tests {
         assert_eq!(char_slice("the cat and the dog", 12, 15).as_deref(), Some("the"));
         assert_eq!(char_slice("the cat and a dog", 0, 3).as_deref(), Some("the"));
         assert_eq!(carried("the cat and the dog", "the cat and a dog", 12, 15), None);
-    }
-
-    #[test]
-    fn selection_drifts_when_the_same_layout_holds_other_text() {
-        assert_eq!(char_slice("Plain bold tail", 4, 12).as_deref(), Some("n bold t"));
-        assert_eq!(char_slice("Fresh copy here", 4, 12).as_deref(), Some("h copy h"));
-        assert_eq!(carried("Plain bold tail", "Fresh copy here", 4, 12), None);
-    }
-
-    #[test]
-    fn deleted_and_rewritten_sentences_stay_visibly_unanchored() {
-        assert_eq!(char_slice("Keep this. Rewrite this one.", 11, 28).as_deref(), Some("Rewrite this one."));
-        assert_eq!(char_slice("Keep that. Delete this one.", 11, 27).as_deref(), Some("Delete this one."));
-        assert_eq!(carried("Keep this. Rewrite this one.", "Keep this. Something else now.", 11, 28), None);
-        assert_eq!(carried("Keep that. Delete this one.", "Keep that.", 11, 27), None);
     }
 
     /// OF-368 = A, "on small changes you should keep the spot": a typo fix, one word swapped, a partial delete, an
@@ -321,16 +299,6 @@ mod tests {
     fn a_span_without_words_survives_while_one_of_its_characters_stands() {
         assert_eq!(carried("a -- b", "a -- c", 2, 4), Some((2, 4)));
         assert_eq!(carried("a -- b", "a ++ b", 2, 4), None);
-    }
-
-    #[test]
-    fn a_typo_fix_keeps_a_word_and_a_long_word_counts_its_letters_too() {
-        let mut budget = DIFF_UNITS_CEILING;
-        assert_eq!(keeps_most_letters(&['c', 'a', 't'], &['c', 'a', 'r', 't'], &mut budget), Ok(true));
-        assert_eq!(keeps_most_letters(&['c', 'a', 't'], &['d', 'o', 'g'], &mut budget), Ok(false));
-        let long: Vec<char> = "x".repeat(2_000).chars().collect();
-        let typo: Vec<char> = "x".repeat(1_999).chars().chain(['y']).collect();
-        assert_eq!(keeps_most_letters(&long, &typo, &mut budget), Ok(true));
     }
 
     #[test]

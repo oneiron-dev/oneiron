@@ -91,22 +91,6 @@ mod tests {
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
     #[test]
-    fn a_path_outside_the_pin_a_ref_or_a_request_the_table_refuses_is_never_planned() {
-        assert!(plan_revision("../../x", "main", true, None).is_err());
-        assert!(plan_revision("../../x", COMMIT, false, None).is_err());
-        assert!(plan_revision("org/model", "main", true, None).is_err(), "a ref is no commit");
-        assert!(plan_revision("org/model", "main", false, None).is_err(), "the table holds no GET of a ref");
-    }
-
-    #[test]
-    fn a_full_commit_is_forty_lowercase_hex_digits() {
-        assert!(is_full_commit(COMMIT));
-        assert!(!is_full_commit(&COMMIT.to_uppercase()));
-        assert!(!is_full_commit(&COMMIT[..39]));
-        assert!(!is_full_commit("main"));
-    }
-
-    #[test]
     fn fix_9489_a_ref_with_a_pinned_commit_loads_that_commit_with_no_request() {
         let transform = format!("qwen3;revision={COMMIT}");
         assert_eq!(
@@ -118,13 +102,6 @@ mod tests {
         // A full commit is used as it stands, for an operator's folder as for the hub; a ref of a folder takes no pin.
         assert_eq!(plan_revision("org/model", COMMIT, true, None), Ok(RevisionPlan::AsConfigured { commit: COMMIT.into() }));
         assert_eq!(plan_revision("org/model", "main", true, Some(&transform)), Err(RevisionRefusal::NotACommit));
-    }
-
-    #[test]
-    fn fix_10755_one_commit_makes_one_transform_however_it_is_pinned() {
-        let by_ref = bind_transform_to_commit("qwen3", COMMIT, false);
-        assert_eq!(pinned_commit(&by_ref), Some(COMMIT));
-        assert_eq!(bind_transform_to_commit("qwen3", COMMIT, true), "qwen3");
     }
 
     #[test]

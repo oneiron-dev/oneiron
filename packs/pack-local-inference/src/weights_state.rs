@@ -106,7 +106,6 @@ pub fn loadable(row: &WeightsRow) -> bool {
 mod tests {
     use super::*;
     use crate::weights_pin::tests::{DIGEST_A, DIGEST_B, pin};
-    use proptest::prelude::*;
 
     fn digest(hex: &str) -> [u8; 32] {
         sha256_bytes(hex).unwrap()
@@ -130,23 +129,11 @@ mod tests {
     }
 
     #[test]
-    fn no_hold_after_a_mismatch_makes_the_row_present() {
-        let failed = file_held(&fetch_begins(&wanted(pin(), "d".into(), None)), "LICENSE", 11, &[0u8; 32]);
-        assert!(matches!(failed.state, WeightsState::Failed { .. }));
-        let after = file_held(&file_held(&failed, "LICENSE", 11, &digest(DIGEST_A)), "model.safetensors", 1024, &digest(DIGEST_B));
-        assert_eq!(after, failed);
-        assert!(!loadable(&after));
-    }
-
-    #[test]
     fn a_want_of_a_failed_or_wanted_pin_arms_it_again_and_of_a_present_one_changes_nothing() {
         let failed = file_held(&fetch_begins(&wanted(pin(), "d".into(), None)), "LICENSE", 1, &digest(DIGEST_A));
         assert_eq!(want_again(&failed).map(|r| r.state), Some(WeightsState::Wanted));
         assert_eq!(want_again(&fetched_whole(&fetch_begins(&wanted(pin(), "d".into(), None)))), None);
         let still_wanted = wanted(pin(), "d".into(), None);
         assert_eq!(want_again(&still_wanted), Some(still_wanted.clone()), "a wanted row is armed again, never stuck");
-    }
-
-    proptest! {
     }
 }

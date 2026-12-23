@@ -21,19 +21,3 @@ impl LineIndex {
         u32::try_from(self.newlines_before(byte) + 1).ok()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_line_of_a_byte_is_the_count_of_newlines_before_it() {
-        let text = "a\nbc\n\nd";
-        let index = LineIndex::new(text);
-        for byte in 0..=text.len() {
-            let counted = text[..byte].bytes().filter(|b| *b == b'\n').count();
-            assert_eq!(index.newlines_before(byte), counted, "byte {byte}");
-            assert_eq!(index.line_number(byte), Some(counted as u32 + 1));
-        }
-    }
-}

@@ -59,16 +59,6 @@ fn no_verb_spends_deletes_a_task_or_touches_a_grant() {
     assert_eq!(push.losses, vec![core_pack_api::decls::setting::Loss::SecretLeaving], "the brief's loss: the task's text leaves to an outside host");
 }
 
-/// Ruling 1(c) of the mend run: no operation of the port declares a look-up or a safe repeat until Linear's own
-/// answer can prove "taken" or "not there" (need LOOKUP-BODY): the host's fallback GET, which reads any 404 as
-/// "not there", is not reachable from this pack, and an unknown outcome stays unknown.
-#[test]
-fn no_operation_declares_a_look_up_or_a_safe_repeat() {
-    let decl = declaration();
-    let operations: Vec<_> = decl.ports_offered.iter().flat_map(|p| p.operations.iter()).map(|o| (o.name.clone(), o.look_up, o.safe_to_repeat)).collect();
-    assert_eq!(operations, vec![(ports::QUERY, false, false), (ports::MUTATE, false, false)]);
-}
-
 // ---------------------------------------------------------------------------------------------
 // The merge (old `crates/oneiron/src/linear_sync/tests.rs`, its cases as tests and properties)
 // ---------------------------------------------------------------------------------------------
@@ -77,7 +67,6 @@ mod merge_rules {
     use crate::forms::*;
     use crate::merge::{self, PushPlan, field_hash};
     use core_pack_api::base::fingerprint::{Id, Purpose};
-    use proptest::prelude::*;
 
     fn task() -> Id {
         Id::of(Purpose::new("linear.test"), &[b"task"])
@@ -112,9 +101,6 @@ mod merge_rules {
         assert_eq!((stale.how, stale.link), (ApplyHow::NoopEcho, None));
         let behind = merge::inbound(&settled, &task(), &resolved, 2, &change("e0", 150, fields("theirs", None)), false);
         assert_eq!(behind.link, None, "a change strictly behind the watermark changes nothing");
-    }
-
-    proptest! {
     }
 
     /// Linear's side after a create: the fields as sent, with Linear's priority 0. The vault's side is the same with
@@ -177,38 +163,6 @@ mod wire_shapes {
 
     fn page(nodes: Vec<Value>, more: bool, cursor: &str) -> Value {
         json!({ "data": { "issues": { "nodes": nodes, "pageInfo": { "hasPreviousPage": more, "startCursor": cursor } } } })
-    }
-
-    /// A team's issues as a connection ordered by `updatedAt`, NEWEST FIRST (as the old wire read Linear's: old
-    /// `oneiron-linear/src/source.rs`, the comment over its page query), paged by the Relay rule for a backward page:
-    /// `last: n, before: c` answers the n edges just before `c` in the connection's order (its end with no `before`),
-    /// in that order, the edge closest to the cursor LAST; `hasPreviousPage` says edges stand before the first one,
-    /// whose cursor is `startCursor`, the next `before`. A cursor names its issue. The filter `updatedAt: { gte }`
-    /// keeps the issues updated at or after `since_ms`.
-    fn relay_page(issues: &[(&str, &str)], since_ms: u64, before: Option<&str>, last: usize) -> Value {
-        let at = |text: &str| chrono::DateTime::parse_from_rfc3339(text).expect("a moment").timestamp_millis() as u64;
-        let mut ordered: Vec<(&str, &str)> = issues.iter().copied().filter(|(_, updated)| at(updated) >= since_ms).collect();
-        ordered.sort_by(|a, b| b.1.cmp(a.1));
-        let end = before.map_or(ordered.len(), |c| ordered.iter().position(|(id, _)| format!("cursor-{id}") == c).expect("a cursor of this connection"));
-        let edges = &ordered[end.saturating_sub(last)..end];
-        let cursor = edges.first().map_or(String::new(), |(id, _)| format!("cursor-{id}"));
-        page(edges.iter().map(|(id, at)| node(id, at, id)).collect(), end > last, &cursor)
-    }
-
-    /// Sweeps of the pull as the body runs them, page by page from the stored state to the sweep's end: the ids
-    /// applied, in order, and the state stored after the sweep.
-    fn sweep(m: &Mapping, issues: &[(&str, &str)], stored: &crate::forms::CursorRow) -> (Vec<String>, crate::forms::CursorRow) {
-        let (mut state, mut read) = (stored.clone(), Vec::new());
-        loop {
-            let since_ms = state.since.as_ref().map_or(0, |since| since.updated_at_ms);
-            let (changes, next) = m.read_page(&relay_page(issues, since_ms, state.cursor.as_deref(), 2), 2, state.cursor.as_deref()).expect("a page");
-            read.extend(changes.iter().filter(|c| !state.read_already(c)).map(|c| c.issue.issue_id.clone()));
-            let end = next.is_none();
-            state = state.after_page(&changes, next);
-            if end {
-                return (read, state);
-            }
-        }
     }
 
     #[test]

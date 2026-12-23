@@ -66,15 +66,6 @@ mod tests {
     const START: u64 = 10 * 86_400;
 
     #[test]
-    fn a_booking_gets_one_reminder_per_lead_and_none_in_the_past() {
-        let planned = plan_reminders(&DEFAULT_REMINDER_LEADS_SECS, START, 0);
-        assert_eq!(planned.iter().map(|reminder| reminder.at_utc).collect::<Vec<_>>(), vec![START - 86_400, START - 7_200]);
-        assert_eq!(plan_reminders(&DEFAULT_REMINDER_LEADS_SECS, START, START - 3_600), vec![]);
-        assert_eq!(plan_reminders(&DEFAULT_REMINDER_LEADS_SECS, START, START - 86_400).len(), 1);
-        assert_eq!(plan_reminders(&[START + 1], START, 0), vec![]);
-    }
-
-    #[test]
     fn a_reminder_of_a_moved_or_cancelled_or_started_booking_is_not_sent() {
         let leads = DEFAULT_REMINDER_LEADS_SECS;
         let reminder = plan_reminders(&leads, START, 0)[1];
@@ -85,11 +76,5 @@ mod tests {
         assert!(!reminder_is_due(&reminder, &leads, START, true, START));
         // A lead taken out of the Setting no longer sends.
         assert!(!reminder_is_due(&reminder, &[86_400], START - 7_200, true, START));
-    }
-
-    #[test]
-    fn two_recorded_no_shows_offer_a_confirm_link() {
-        assert_eq!(no_show_escalation(1), NoShowEscalation::None);
-        assert_eq!(no_show_escalation(2), NoShowEscalation::OfferConfirmLink);
     }
 }

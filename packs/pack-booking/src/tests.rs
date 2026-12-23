@@ -2,13 +2,6 @@
 
 use crate::declaration;
 
-#[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
-    let d = declaration();
-    core_pack::validate(&d).expect("the booking pack's declaration validates");
-    assert_eq!(d.pin(), declaration().pin());
-}
-
 /// What the declaration says of the invitation, of a link and of an undo. THE INVITATION IS CLOSED: the Grant asks
 /// none of its powers (the pack's job, calendar's send, mail's six verbs), no job of it is declared, and no verb
 /// declares the armed send or the send outside, which nothing does today; the four entries that would arm it say

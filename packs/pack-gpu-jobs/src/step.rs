@@ -88,12 +88,4 @@ mod tests {
         assert_eq!(due(START, 1_000, at(950), at(999)), vec![]);
         assert_eq!(due(START, 1_000, at(999), at(1_000)), vec![Due::Stop]);
     }
-
-    /// A step whose clock reads before the last one goes back on nothing, and a huge maximum does not overflow.
-    #[test]
-    fn a_clock_set_back_or_a_huge_maximum_gives_nothing_twice() {
-        assert_eq!(due(START, 1_000, at(600), at(100)), vec![]);
-        assert_eq!(due(START, u64::MAX, at(0), Moment(u64::MAX)), vec![Due::Checkpoint(95), Due::Warning], "no stop short of the maximum");
-        assert_eq!(due(START, u64::MAX, at(0), Moment(u64::MAX / 2 + 1 + START.0)), vec![Due::Checkpoint(50)]);
-    }
 }

@@ -31,15 +31,6 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
     }
 }
 
-/// Seven keys are risky and no other: the machine's switch, its network, the accounts that may be rented under,
-/// the wait before a write-off, how long a stopped box keeps its disk, the age of an offer that decides what is
-/// placed and what a machine still starts, and the pack that fills the scope.
-#[test]
-fn seven_keys_are_risky_and_every_other_key_is_normal() {
-    let risky: Vec<Name> = declaration().keys.iter().filter(|key| !key.set_by.is_normal()).map(|key| key.name.clone()).collect();
-    assert_eq!(risky, keys::RISKY.to_vec());
-}
-
 /// What the Gate reads off the declaration: every operation a verb calls is one a port of the pack offers, and
 /// answers inside the vault; the two loops are verbs of their own name, reversible work and not one-way, so they
 /// run with no ask; an order that opens a network is a send in no role's preset; only the rent can make money

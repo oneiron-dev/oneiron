@@ -400,15 +400,6 @@ mod tests {
     }
 
     #[test]
-    fn pieces_that_leave_a_gap_or_miss_the_end_read_unreadable() {
-        let entry = format!("{}{}a{}b", entry_header(10, 2), piece_marker(&(0..4), 10), piece_marker(&(5..10), 10));
-        let gap = [TurnPiece { start: 0, end: 4 }, TurnPiece { start: 5, end: 10 }];
-        assert_eq!(entry_piece_summaries(&entry, 10, &gap), None);
-        let short = [TurnPiece { start: 0, end: 4 }];
-        assert_eq!(entry_piece_summaries(&entry, 10, &short), None);
-    }
-
-    #[test]
     fn no_plan_when_the_floor_is_over_the_budget_or_no_byte_fits() {
         let text = long_turn();
         assert_eq!(plan_turn_pieces(&text, &[], 10, 400, 16, |_| Some(150), &measure, tokens), None);

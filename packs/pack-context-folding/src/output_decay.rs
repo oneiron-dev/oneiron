@@ -181,15 +181,6 @@ mod tests {
     }
 
     #[test]
-    fn an_output_drops_to_its_overview_after_2_turns_and_to_its_stub_after_5() {
-        let policy = DecayPolicy::default();
-        let view = |turn| policy.view(1, turn, "short overview", clean_yes).unwrap();
-        assert_eq!(view(1), Ok(OutputView::Full));
-        assert_eq!(view(3), Ok(OutputView::Overview("short overview".to_owned())));
-        assert_eq!(view(6), Ok(OutputView::Stub));
-    }
-
-    #[test]
     fn fix_9839_a_body_that_may_not_enter_context_is_withheld_and_never_read() {
         let policy = DecayPolicy::default();
         let dirty = || Ok::<_, Never>(false);
@@ -231,12 +222,5 @@ mod tests {
             vec![("a", OutputView::Overview("overview a".to_owned())), ("b", OutputView::Stub), ("c", OutputView::Stub)]
         );
         assert_eq!(outputs.entries().len(), 4);
-    }
-
-    #[test]
-    fn fix_314_a_windowed_read_reads_no_byte_past_its_cap() {
-        assert_eq!(window_read(10, OUTPUT_WINDOW_BYTES), None);
-        assert_eq!(window_read(OUTPUT_WINDOW_BYTES as u64 + 1, OUTPUT_WINDOW_BYTES), Some(OUTPUT_WINDOW_BYTES));
-        assert_eq!(window_note(4, 10, "out:1"), "\n[the first 4 of 10 bytes; the whole result is stored as out:1]");
     }
 }

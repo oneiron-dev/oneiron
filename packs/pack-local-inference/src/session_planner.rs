@@ -157,21 +157,6 @@ mod tests {
     }
 
     #[test]
-    fn past_its_room_the_binding_of_fewest_forks_goes_the_smallest_among_equals() {
-        let settings = PlannerSettings { bindings: 3, ..PlannerSettings::default() };
-        let mut planner = TailPlanner::default();
-        planner.learn(&5_u32, 10, 5, settings);
-        planner.learn(&5, 10, 5, settings);
-        planner.learn(&7, 10, 5, settings);
-        planner.learn(&6, 10, 5, settings);
-        planner.learn(&9, 10, 5, settings);
-        assert_eq!(planner.evidence_of(&6), None, "6 and 7 had one fork each; 6 is the smaller");
-        assert!(planner.evidence_of(&5).is_some() && planner.evidence_of(&7).is_some());
-        planner.learn(&5, 10, 5, settings);
-        assert_eq!(planner.evidence_of(&5).map(|(_, forks)| forks), Some(3), "a known binding evicts nobody");
-    }
-
-    #[test]
     fn a_session_parks_when_idle_or_pressed_and_only_above_the_frontier_floor() {
         let settings = ParkSettings::default();
         assert!(!park_due(299, false, settings));

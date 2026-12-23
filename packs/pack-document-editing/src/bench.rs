@@ -629,10 +629,6 @@ fn spans_of(words: &[String]) -> (String, Vec<(u32, u32)>) {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
-}
-
-proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
 
     /// The declared undo of `documents.edit`, on the core's real text layer: any edits of one call (replaces,

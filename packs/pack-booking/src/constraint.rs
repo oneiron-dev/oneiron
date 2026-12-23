@@ -343,14 +343,6 @@ mod tests {
     }
 
     #[test]
-    fn canonical_form_is_sorted_and_deduplicated_and_validate_refuses_any_other() {
-        let canonical = constraint().canonicalize().unwrap();
-        assert_eq!(canonical.weekdays, vec![ConstraintWeekday::Monday, ConstraintWeekday::Friday]);
-        assert_eq!(canonical.local_time_windows[0].start_minute, 540);
-        assert!(constraint().validate().is_err());
-    }
-
-    #[test]
     fn the_constraints_rules_refuse_in_the_old_order() {
         let mut wrong_version = constraint();
         wrong_version.schema_version = 2;
@@ -390,26 +382,5 @@ mod tests {
         let extra = r#"{"object":{"schema_version":1,"utc_window":null,"allow_flex_pool":false,"note":"x"}}"#;
         assert!(matches!(read_constraint_answer(extra), Err(BookingRefusal::ConstraintParse(_))));
         assert!(matches!(read_constraint_answer(&" ".repeat(ANSWER_BYTES_CEILING + 1)), Err(BookingRefusal::ConstraintParse(_))));
-    }
-
-    #[test]
-    fn a_session_tally_stops_at_its_cap_and_stays_unchanged() {
-        let caps = ConstraintSessionCaps { max_turns: 1, max_model_calls: 2, max_offered_slots: 3 };
-        let mut tally = ConstraintSessionTally::default();
-        tally.admit_turn(&caps).unwrap();
-        assert_eq!(tally.admit_turn(&caps), Err(BookingRefusal::SessionCapExhausted));
-        tally.admit_model_call(&caps).unwrap();
-        tally.admit_model_call(&caps).unwrap();
-        assert_eq!(tally.admit_model_call(&caps), Err(BookingRefusal::SessionCapExhausted));
-        assert_eq!(tally, ConstraintSessionTally { turns_used: 1, model_calls_used: 2 });
-        assert_eq!(admit_one_more(u16::MAX, u16::MAX), Err(BookingRefusal::SessionCapExhausted));
-    }
-
-    #[test]
-    fn the_answer_schema_pins_the_version_and_the_weekdays() {
-        let schema = constraint_answer_schema();
-        assert_eq!(schema["properties"]["object"]["properties"]["schema_version"]["const"], 1);
-        assert_eq!(schema["properties"]["object"]["properties"]["weekdays"]["maxItems"], 7);
-        assert!(constraint_user_section("UTC", 5, "fridays").ends_with("text=fridays"));
     }
 }

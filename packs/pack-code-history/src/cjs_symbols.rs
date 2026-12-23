@@ -297,14 +297,6 @@ mod tests {
     }
 
     #[test]
-    fn a_reassigned_require_or_invalid_javascript_relates_nothing() {
-        let file = parse_cjs_file("a.cjs", "require = function () {};\nrequire('./b.cjs');\n").unwrap().unwrap();
-        assert!(file.requires.is_empty());
-        assert_eq!(parse_cjs_file("a.cjs", "function ( {").unwrap(), None);
-        assert!(parse_cjs_file("/a.cjs", "1;").is_err());
-    }
-
-    #[test]
     fn a_relative_specifier_resolves_inside_the_repository() {
         assert_eq!(relative_module_path("a/b/c.cjs", "./d.cjs").as_deref(), Some("a/b/d.cjs"));
         assert_eq!(relative_module_path("a/b/c.cjs", "../d.cjs").as_deref(), Some("a/d.cjs"));

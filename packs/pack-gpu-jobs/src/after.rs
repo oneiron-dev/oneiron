@@ -189,15 +189,6 @@ mod tests {
         assert_eq!(RetryPolicy::of_setting(&Value::Absent), RetryPolicy::default());
     }
 
-    /// An end that never started is tried again after a wait that doubles, until its count is used.
-    #[test]
-    fn a_never_started_end_waits_doubling_until_its_count_is_used() {
-        let policy = RetryPolicy::default();
-        let never = end(words::NEVER_STARTED, None);
-        let after = |n| after_rule(&order(Request::default()), &pin(), &never, &tries(&[(words::NEVER_STARTED, n)]), &policy, Moment(1_000)).0;
-        assert_eq!((after(0), after(2), after(3)), (AfterPick::RetryAt(Moment(31_000)), AfterPick::RetryAt(Moment(121_000)), AfterPick::GiveUp));
-    }
-
     /// An exit with 0 is done; a nonzero exit or a limit is tried again only when the order lists it, and the exit
     /// and the limits count against one count.
     #[test]

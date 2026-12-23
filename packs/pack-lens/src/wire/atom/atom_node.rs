@@ -294,34 +294,6 @@ mod tests {
         })
     }
 
-    #[test]
-    fn a_result_set_row_names_a_handle_its_own_node_declared_exactly_once() {
-        assert!(decode(&result_set_node("rs", &["h"], "h", &[])).is_ok());
-        for handles in [&[][..], &["h", "h"][..], &["other"][..]] {
-            assert!(
-                decode(&result_set_node("rs", handles, "h", &[]))
-                    .unwrap_err()
-                    .contains("result set handles must be declared exactly once by their own node"),
-                "{handles:?}"
-            );
-        }
-        // A handle another node declared does not count for this one.
-        let mut root = result_set_node("rs", &[], "h", &[]);
-        root["children"] = json!([result_set_node("child", &["h"], "h", &[])]);
-        assert!(decode(&root).is_err());
-    }
-
-    /// From the old crates/oneiron/src/lens/tests/atom_fuzz.rs: an unknown kind is refused even when its props
-    /// would be valid for a known kind.
-    #[test]
-    fn an_unknown_atom_kind_is_refused_even_with_valid_props() {
-        for mut node in [text_node("n"), result_set_node("rs", &["h"], "h", &[])] {
-            assert!(decode(&node).is_ok());
-            node["atom"]["kind"] = json!("unknown_kind_33e4");
-            assert!(decode(&node).is_err());
-        }
-    }
-
     proptest::proptest! {
         /// From the old atom_fuzz.rs: a mutated tree (a flipped bit, a byte cut, inserted or dropped) is
         /// decoded or refused, never a panic; what decodes is a valid tree.

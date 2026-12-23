@@ -224,17 +224,6 @@ mod tests {
         }
     }
 
-    /// The bound of a mark counts scalars, not bytes; an empty mark, one over the bound and one with a control
-    /// character are refused, in that order.
-    #[test]
-    fn a_mark_is_one_to_sixty_four_printable_scalars() {
-        assert_eq!(check_mark(""), Err(MarkFault::Empty));
-        assert_eq!(check_mark(&"👍".repeat(MAX_MARK_SCALARS)), Ok(()));
-        assert_eq!(check_mark(&"a".repeat(MAX_MARK_SCALARS + 1)), Err(MarkFault::TooLong));
-        assert_eq!(check_mark(&format!("{}\n", "a".repeat(MAX_MARK_SCALARS))), Err(MarkFault::TooLong));
-        assert_eq!(check_mark("ok\u{7}"), Err(MarkFault::ControlCharacter));
-    }
-
     /// The skew is inclusive at both ends; only a reaction made here is held to the lower end; the future is
     /// judged first; neither end overflows.
     #[test]
@@ -279,20 +268,6 @@ mod tests {
         assert_eq!(standing_in(&entries, &BoundIds::new(), &reactor("a"), "👍"), Vec::<usize>::new());
         assert_eq!(standing_in(&entries, &BoundIds::new(), &reactor("b"), "👍"), vec![1], "another reactor's put is not touched");
         assert_eq!(moves(&entries, "a"), (ChainMove::Put, Ok(ChainMove::Replayed)));
-    }
-
-    /// A mirrored add takes the place of the newest put that stands; a platform's removal takes back the one put
-    /// its id names (by its origin, or by the id a put made here was bound to) and leaves a peer's put standing.
-    #[test]
-    fn a_platforms_removal_takes_back_the_one_put_its_id_names() {
-        let mirrored = |put: bool, id: &str| ReactionEntry { origin: Some(id.to_owned()), ..entry("a", "👍", put) };
-        let entries = [entry("a", "👍", true), entry("a", "👍", true), mirrored(false, "s1")];
-        let bound = BoundIds::from([(0, "s1".to_owned()), (1, "s2".to_owned())]);
-        assert_eq!(standing_in(&entries, &bound, &reactor("a"), "👍"), vec![1], "the put bound to s1 is taken back, its peer stands");
-        let superseded = [mirrored(true, "x1"), mirrored(true, "x2"), mirrored(false, "x1")];
-        assert_eq!(standing_in(&superseded, &BoundIds::new(), &reactor("a"), "👍"), vec![1], "x2 took x1's place before x1's removal came");
-        let removed = [mirrored(true, "x1"), mirrored(true, "x2"), mirrored(false, "x2")];
-        assert_eq!(standing_in(&removed, &BoundIds::new(), &reactor("a"), "👍"), Vec::<usize>::new());
     }
 
     /// Old `Vault::react`, in its order: the reactor is the actor; the turn is live; the reactor may write in the

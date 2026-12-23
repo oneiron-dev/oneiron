@@ -1,5 +1,4 @@
 use pack_local_inference::weights_difference::{make, rebuild};
-use proptest::prelude::*;
 use serde_json::{Value, json};
 
 type Files<'a> = &'a [(&'a str, &'a [u8])];
@@ -154,5 +153,3 @@ fn reverse_and_identical_regions() {
     assert!(payload.is_empty());
     exact(a, renamed, &manifest, &payload);
 }
-
-proptest! {}

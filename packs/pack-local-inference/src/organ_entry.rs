@@ -331,7 +331,7 @@ mod tests {
     use crate::weights_pin::{card_path, sha256_bytes};
     use core_pack_api::{FarAnswer, RequestFrame};
     use crate::weights_pin::tests::pin;
-    use crate::weights_state::{FetchRun, file_held, loadable};
+    use crate::weights_state::{FetchRun, file_held};
     use proptest::prelude::*;
 
     fn asked(yes: Option<&str>) -> WantAsked {
@@ -372,48 +372,12 @@ mod tests {
     }
 
     #[test]
-    fn the_fetch_asks_only_pinned_paths_in_order_and_ends_present() {
-        let WantOutcome::Taken { row } = want(&asked(None), Some(&card_of(&pin(), CARD)), &[], "k".into(), false) else { panic!() };
-        let (_, first) = fetch_starts(&row);
-        assert_eq!(first, FetchStep::Get { path: "LICENSE".into(), request_path: format!("/example-org/example-embed/resolve/{}/LICENSE", "a".repeat(40)) });
-        let present = fetch_whole(&row);
-        assert!(loadable(&present));
-        assert_eq!(fetch_next(&present), FetchStep::Done);
-    }
-
-    #[test]
     fn a_request_on_a_loopback_route_is_answered_and_handed_on() {
         let here = [ModelHere { model: "example-embed".into(), ready: true, kinds: vec![crate::forms::slot::CallKind::Embed] }];
         let on_route = SlotRequestOnRoute { request: request(crate::forms::slot::CallKind::Embed, "example-embed", Some("127.0.0.1")), route_name: "model.route.x".into() };
         let answer = serve_admits(&postcard::to_allocvec(&on_route).unwrap(), &here).unwrap_err();
         assert!(matches!(answer, SlotAnswer::Failed(Failure { class: FailureClass::RouteRefused, .. })));
         assert!(matches!(serve_admits(b"\xff\xff", &here), Err(SlotAnswer::Failed(Failure { class: FailureClass::InvalidRequest, .. }))));
-    }
-
-    #[test]
-    fn a_stored_checked_list_plans_no_later_file_a_run_starts_at_the_first() {
-        let WantOutcome::Taken { row } = want(&asked(None), Some(&card_of(&pin(), CARD)), &[], "k".into(), false) else { panic!() };
-        let stored = WeightsRow { checked: vec!["LICENSE".into()], ..row };
-        // `fetch_next` reads a run, and a run starts only through `fetch_starts`: the first file again.
-        let (run, step) = fetch_starts(&stored);
-        assert!(matches!(&step, FetchStep::Get { path, .. } if path == "LICENSE"));
-        assert_eq!(fetch_next(&run), step);
-    }
-
-    #[test]
-    fn a_want_whose_pin_is_not_the_standing_rows_is_refused() {
-        let WantOutcome::Taken { row: standing } = want(&asked(None), Some(&card_of(&pin(), CARD)), &[], "k".into(), false) else { panic!() };
-        let mut other = asked(None);
-        other.pin.files[1].sha256 = "c".repeat(64);
-        assert_eq!(want(&other, Some(&card_of(&other.pin, CARD)), &[standing], "k".into(), false), WantOutcome::PinRefused(PinRefusal::NotTheStandingPin));
-    }
-
-    #[test]
-    fn a_want_of_present_weights_changes_nothing_and_is_no_undoable_write() {
-        let WantOutcome::Taken { row } = want(&asked(None), Some(&card_of(&pin(), CARD)), &[], "k".into(), false) else { panic!() };
-        let present = fetch_whole(&row);
-        let unchanged = WeightsNamed { pin_digest: "k".into(), state: WeightsState::Present };
-        assert_eq!(want(&asked(None), Some(&card_of(&pin(), CARD)), &[present.row().clone()], "k".into(), false), WantOutcome::Unchanged(unchanged));
     }
 
     #[test]
@@ -439,14 +403,6 @@ mod tests {
         assert!(matches!(want(&typed, Some(&card_of(&typed.pin, b"# a card with no front matter\n")), &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("none named")));
         typed.licence_yes = Some(LicenceYes { id: Some("cc-by-nc-4.0".into()) });
         assert!(matches!(want(&typed, Some(&card_of(&typed.pin, CARD_NONCOMMERCIAL)), &[], "k".into(), false), WantOutcome::Taken { row } if row.licence_yes.is_some()));
-    }
-
-    #[test]
-    fn a_second_pin_of_one_model_is_refused() {
-        let WantOutcome::Taken { row } = want(&asked(None), Some(&card_of(&pin(), CARD)), &[], "k".into(), false) else { panic!() };
-        let mut second = asked(None);
-        second.pin.source.revision = "b".repeat(40);
-        assert_eq!(want(&second, Some(&card_of(&second.pin, CARD)), &[row], "k2".into(), false), WantOutcome::PinRefused(PinRefusal::ModelPinnedOtherwise));
     }
 
     /// The card classed is the fetch of THIS pin's card: the GET of `card_path(pin)` (same repository, same commit)

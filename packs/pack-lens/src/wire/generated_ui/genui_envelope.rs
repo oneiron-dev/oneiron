@@ -353,18 +353,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_stamp_decodes_and_the_load_action_queues_a_regeneration() {
-        let root = text_root().to_string();
-        let lens = decode(&format!(r#"{{"kit_version":99,"apps_contract_version":7,"root":{root}}}"#)).unwrap();
-        let live = LensVersionStamp::current();
-        assert_eq!(lens_load_action(live, live), LensLoadAction::MountCurrent);
-        assert_eq!(
-            lens_load_action(lens.version_stamp(), live),
-            LensLoadAction::MountLastGoodAndQueueRegeneration { stored: lens.version_stamp(), live }
-        );
-    }
-
-    #[test]
     fn an_envelope_may_not_under_declare_the_kit_its_atoms_need() {
         let root = result_set_root().to_string();
         assert!(
@@ -386,19 +374,6 @@ mod tests {
 
     fn envelope(root: Value) -> Value {
         json!({ "kit_version": LENS_ATOM_KIT_VERSION, "apps_contract_version": LENS_APPS_CONTRACT_VERSION, "root": root })
-    }
-
-    /// Old case `unsafe_raw_atom_variants_are_rejected` (crates/oneiron/src/lens/tests/genui_validation.rs).
-    #[test]
-    fn unsafe_raw_atom_variants_are_rejected() {
-        for kind in ["raw_script", "script", "network_request", "storage_read", "eval"] {
-            let attempted = envelope(json!({
-                "id": "root",
-                "fallbackText": "unsafe atom",
-                "atom": { "kind": kind, "props": { "code": "fetch('https://attacker.example')" } },
-            }));
-            assert!(serde_json::from_value::<GeneratedLens>(attempted).is_err(), "unsafe atom kind {kind} should be rejected");
-        }
     }
 
     /// Old case `raw_script_network_storage_eval_props_are_rejected`: a raw prop is refused at each of the

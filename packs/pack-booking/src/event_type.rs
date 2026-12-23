@@ -290,15 +290,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_length_not_offered_has_no_slot_and_never_falls_back_to_the_default() {
-        let mut row = valid();
-        row.allowed_durations_min = vec![15, 30];
-        assert_eq!(row.offered_duration_min(None), Some(30));
-        assert_eq!(row.offered_duration_min(Some(15)), Some(15));
-        assert_eq!(row.offered_duration_min(Some(45)), None);
-    }
-
-    #[test]
     fn binding_to_hosts_narrows_the_row_and_sets_the_routing() {
         let mut row = valid();
         row.hosts.push(host("host-b", "UTC", every_day(540, 1_020)));

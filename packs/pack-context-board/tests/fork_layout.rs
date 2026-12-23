@@ -38,7 +38,8 @@ use pack_context_board::forms::{
 };
 use pack_context_board::verbs as board;
 use proofs_host::{Build, LetIn, Vault, decode};
-use proptest::prelude::*;
+use core_pack_api::body::board_layout_key;
+use pack_context_board::{kinds, layout::Layout};
 use serde::Serialize;
 use set_up::{Fills, SHELF, home, note, shelf, step};
 use std::collections::{BTreeMap, VecDeque};
@@ -248,7 +249,6 @@ struct World {
     vault: Vault,
     script: Script,
     log: Log,
-    agent: Id,
     saved: Saved,
     prompt: RowKey,
 }
@@ -271,14 +271,6 @@ fn fold(section: &str, keep: &[RowKey]) -> LayoutEdit {
 fn unfold(section: &str) -> LayoutEdit {
     LayoutEdit::Unfold {
         section: section.into(),
-    }
-}
-
-fn filter(section: &str, who: WhoFilter) -> LayoutEdit {
-    LayoutEdit::Filter {
-        section: section.into(),
-        who: Some(who),
-        status: vec!["open".into()],
     }
 }
 
@@ -412,7 +404,6 @@ impl World {
             vault,
             script,
             log,
-            agent,
             saved,
             prompt,
         }
@@ -526,17 +517,6 @@ impl World {
         self.vault
             .done_by(key, board::FRAME_BUILD, &of_turn(name, turn), home())
     }
-
-    /// The bodies of the stored rows of one table.
-    fn bodies(&mut self, table: &Name) -> Vec<Vec<u8>> {
-        let rows = self.vault.stored_rows().into_iter();
-        let bodies = rows
-            .filter(|(key, _)| &key.table == table)
-            .map(|(_, row)| row.body.to_vec());
-        let bodies = bodies.collect();
-        self.vault.reopen();
-        bodies
-    }
 }
 
 /// The layout of a reader who has set none.
@@ -591,6 +571,15 @@ fn the_seats_own_look_at_the_board_in_a_child_is_laid_out_as_the_child_is() {
     );
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+/// A child's layout stands at a key that no other reader, place or child has, and no session outside a child.
+#[test]
+fn a_childs_layout_has_a_key_of_that_reader_place_and_child_alone() {
+    let id = |name: &str| Id::of(Purpose::new("board.test.fork_key"), &[name.as_bytes()]);
+    let at = |name: &str| Place::whole_world(id(name));
+    let key = |reader, place, child| Layout::default().fork_seed(id(reader), at(place), id(child)).0;
+    let mine = key("reader", "place", "child");
+    assert_eq!((&mine.table, &mine), (&kinds::LAYOUT, &key("reader", "place", "child")));
+    for other in [key("another", "place", "child"), key("reader", "another", "child"), key("reader", "place", "another"), board_layout_key(id("reader"), &at("place"), None)] {
+        assert_ne!(other, mine);
+    }
 }

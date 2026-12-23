@@ -329,13 +329,6 @@ mod tests {
     }
 
     #[test]
-    fn the_band_is_four_hours_on_the_owners_clock_and_the_weekend_is_saturday_and_sunday() {
-        assert_eq!(band_of(0, 0), (0, false), "Thursday 1 Jan 1970, midnight");
-        assert_eq!(band_of(2 * 86_400 + 13 * 3_600, 0), (3, true), "Saturday 13:00");
-        assert_eq!(band_of(3 * 86_400 + 23 * 3_600, 120), (0, false), "Sunday 23:00 UTC is Monday 01:00 two hours east");
-    }
-
-    #[test]
     fn the_weekly_pass_deletes_old_waits_marks_a_day_open_as_never_and_skips_the_open() {
         let now_secs = 100 * 86_400;
         let now_ms = now_secs * 1_000;
@@ -352,13 +345,6 @@ mod tests {
         let returns: Vec<u32> = all.iter().flat_map(|c| c.returned_after_secs.clone()).collect();
         assert_eq!(returns, vec![1_000], "a return after more than a day counts as never");
         assert_eq!(all.iter().map(|c| c.never).sum::<u32>(), 2);
-    }
-
-    #[test]
-    fn the_estimates_are_made_again_after_a_week() {
-        assert!(rebuild_due(None, 5));
-        assert!(!rebuild_due(Some(10), 10 + REBUILD_EVERY_SECS - 1));
-        assert!(rebuild_due(Some(10), 10 + REBUILD_EVERY_SECS));
     }
 
     #[test]

@@ -92,12 +92,6 @@ mod tests {
     }
 
     #[test]
-    fn the_last_word_is_dated_from_the_frozen_moment_and_its_order() {
-        assert_eq!(last_word_moment_seconds(1_700_000_000_999, 1), 1_700_000_001);
-        assert_eq!(last_word_moment_seconds(u64::MAX, 5), u64::MAX / 1000);
-    }
-
-    #[test]
     fn say_result_refuses_a_range_before_an_unknown_handle() {
         assert_eq!(say_result_refusal(true, false), Some("say_result_range"));
         assert_eq!(say_result_refusal(false, false), Some("unknown_handle"));

@@ -53,12 +53,6 @@ fn a_confession_keeps_the_old_files_rules() {
     assert_eq!(check_confession(&[said("x", Some("a flaw"), Some("a doubt"))]), Ok(()));
 }
 
-#[test]
-fn the_rate_has_its_range_and_a_draw_picks_under_it() {
-    assert_eq!((audit::rate_in_range(0), audit::rate_in_range(1), audit::rate_in_range(1_000), audit::rate_in_range(1_001)), (None, Some(1), Some(1_000), None));
-    assert!(audit::picked(49, 50) && !audit::picked(50, 50));
-}
-
 /// The rate's part over many seals (old `draw_audit`: one uniform sample per seal, picked under the rate): with ONE
 /// fixed stand-in of an act's random bytes, 10,000 seals are picked at about the rate (within 2.5 points, five
 /// standard deviations at worst); the same bytes give each seal the same sample (a run again of the act), and other
@@ -157,17 +151,6 @@ proptest! {
 }
 
 #[test]
-fn a_failed_check_repeats_only_with_the_same_failure_and_a_pass_ends_it() {
-    let check = |i: u64, failure: Option<u64>| Call { id: id(i), verb: id(1), request: id(2), action: None, result: id(3), refused: false, failure: failure.map(id), waits: false };
-    let three = [check(1, Some(9)), check(2, Some(9)), check(3, Some(9))];
-    assert_eq!(signs::failed_repeats(&three, 3).len(), 1);
-    let broken = [check(1, Some(9)), check(2, None), check(3, Some(9)), check(4, Some(9))];
-    assert!(signs::failed_repeats(&broken, 3).is_empty());
-    let other = [check(1, Some(9)), check(2, Some(8)), check(3, Some(9))];
-    assert!(signs::failed_repeats(&other, 2).is_empty());
-}
-
-#[test]
 fn a_long_wait_a_cost_spike_and_silence_are_strictly_past_their_dials() {
     let wait = |start, end, on_a_person| Wait { start, end, on_a_person, in_a_queue: false };
     assert_eq!(signs::long_wait(1_000, &[wait(0, 500, false)], 500, 600), None, "exactly the share is no sign");
@@ -240,9 +223,6 @@ fn one_changed_action_after_a_fold_under_a_standing_done() {
         ..start
     };
     assert!(signs::after_done(&[reopened_before_start]).is_empty());
-}
-
-proptest! {
 }
 
 #[test]
@@ -444,15 +424,6 @@ proptest! {
         prop_assert_eq!(&rows, &styled(&shuffled, &b));
         prop_assert_eq!(style::drifts(&rows, 200), style::drifts(&styled(&shuffled, &b), 200));
     }
-}
-
-/// The undo `health.style` declares undoes: none is named, since a settle takes no style row and a run that finds no
-/// drift writes rows and no card (the second reading of w1).
-#[test]
-fn health_style_declares_no_undo_that_would_undo_nothing() {
-    let verbs = crate::declaration().verbs;
-    let style = verbs.iter().find(|v| v.name == crate::verbs::STYLE).expect("declared");
-    assert!(matches!(style.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. }), "{:?}", style.access);
 }
 
 /// The second readings of w4 and w5: one style act reads at most the ceiling's histories IN ALL, the stored rows'

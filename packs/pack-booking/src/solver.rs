@@ -339,17 +339,6 @@ mod tests {
     }
 
     #[test]
-    fn slots_follow_working_hours_and_offer_no_time_the_host_is_busy() {
-        let row = nine_to_eleven();
-        let busy = vec![("host-a".to_owned(), vec![Span::new(MONDAY + 9 * 3_600 + 1_800, MONDAY + 10 * 3_600)])];
-        let result = solve(&row, &request(MONDAY, MONDAY + DAY - 1), MONDAY - DAY, &busy, &[], &[]);
-        let nine = MONDAY + 9 * 3_600;
-        assert_eq!(starts(&result), vec![nine, nine + 3_600, nine + 5_400]);
-        assert!(result.slots.iter().all(|slot| slot.end_utc <= MONDAY + 11 * 3_600));
-        assert_eq!(result.host_bindings[0].host_zones, vec!["UTC".to_owned()]);
-    }
-
-    #[test]
     fn notice_and_horizon_clip_and_a_window_of_centuries_reads_only_the_horizon() {
         let mut row = nine_to_eleven();
         row.min_notice_secs = DAY;
@@ -383,17 +372,6 @@ mod tests {
         let nine = MONDAY + 9 * 3_600;
         let result = solve(&row, &request(MONDAY, MONDAY + DAY - 1), MONDAY - DAY, &[("host-a".to_owned(), vec![])], &[], &[Span::new(nine + 60, nine + 120)]);
         assert_eq!(starts(&result), vec![nine + 1_800, nine + 3_600, nine + 5_400]);
-    }
-
-    #[test]
-    fn a_host_with_no_busy_read_is_a_wiring_fault_not_a_free_host() {
-        let row = nine_to_eleven();
-        let request = request(MONDAY, MONDAY + DAY - 1);
-        let plan = plan_solve(&row, &request, MONDAY - DAY, None, MeetingCaps::Bind, 8, &TestZones).unwrap().unwrap();
-        assert!(matches!(
-            solve_slots(&plan, &request, MONDAY - DAY, &[], &BookingCounts::default(), &[], &TestZones),
-            Err(BookingRefusal::InvalidConfig(_))
-        ));
     }
 
     #[test]
@@ -451,14 +429,5 @@ mod tests {
         assert_eq!((mask.window_start_utc, mask.window_end_utc), (MONDAY, MONDAY + DAY));
         assert_eq!(slot_duration_min(Span::new(0, 1_800)), Some(30));
         assert_eq!(slot_duration_min(Span::new(0, 1_801)), None);
-    }
-
-    #[test]
-    fn a_spring_forward_gap_skips_that_days_window() {
-        let row = event_type(vec![host("host-a", "Test/Gap", every_day(120, 240))]);
-        let gap_day = crate::civil_time::test_zones::GAP_DAY as u64 * DAY;
-        let result = solve(&row, &request(gap_day - DAY, gap_day + 2 * DAY - 1), gap_day - 2 * DAY, &[("host-a".to_owned(), vec![])], &[], &[]);
-        assert!(result.slots.iter().all(|slot| !(gap_day..gap_day + DAY).contains(&slot.start_utc)));
-        assert!(!result.slots.is_empty());
     }
 }

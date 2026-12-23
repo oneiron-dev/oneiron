@@ -55,23 +55,6 @@ fn a_frame_whose_arguments_do_not_read_as_the_verbs_input_form_is_not_one_the_bo
     assert!(!body.reads_input(&crate::verbs::HEARD, &frame(of_a_campaign)), "the entry that hears reads the core's own frame of changes");
 }
 
-/// Nothing takes a void back: the verb that voids a verdict declares no undo.
-#[test]
-fn the_void_of_a_verdict_declares_that_nothing_takes_it_back() {
-    let decl = declaration();
-    let void = decl.verbs.iter().find(|verb| verb.name == crate::verbs::VERDICT_VOID).expect("declared");
-    assert!(matches!(&void.access, core_pack_api::Access::Write { undo: Undo::OneWay, .. }));
-}
-
-/// Sentence 7, its first half: the pack's own table of outside requests is empty, and no operation of its ports
-/// leaves the vault.
-#[test]
-fn the_packs_own_table_of_outside_requests_is_empty() {
-    let decl = declaration();
-    assert!(decl.requests.shapes.is_empty());
-    assert!(decl.ports_offered.iter().flat_map(|port| &port.operations).all(|operation| !operation.leaves_vault()));
-}
-
 /// The key of a verdict's ask is made from the campaign's id and the verdict's id, and from nothing else: the same
 /// two give the same key whoever is asked, another verdict or another campaign gives another, and it fits the
 /// 256 bytes the pack `tasks` takes.

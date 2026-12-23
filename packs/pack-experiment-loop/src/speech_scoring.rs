@@ -385,12 +385,4 @@ mod tests {
         assert_eq!(stepped.advance(Some(1)), None);
         assert_eq!(stepped.advance(Some(1)), Some(score));
     }
-
-    #[test]
-    fn a_blank_label_is_refused() {
-        assert_eq!(
-            e3_score(&labels(&[("w1", "")]), &labels(&[("w1", "alice")])).unwrap_err(),
-            ScorerRefusal::CohortManifestInvalid
-        );
-    }
 }

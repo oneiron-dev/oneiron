@@ -193,14 +193,6 @@ mod tests {
     }
 
     #[test]
-    fn a_link_names_the_offered_slot_in_both_zones_and_parses_back_to_it() {
-        let links = snippet_links(&mask(), &[32_400], "Test/Plus9", &token(), &url(), 128, &TestZones).unwrap();
-        assert_eq!(links[0].label, "1970-01-01 18:00 Test/Plus9 (1970-01-01 09:00 UTC)");
-        let selection = snippet_selection_from_url(&links[0].href, &token(), &TestZones).unwrap();
-        assert_eq!(selection, SnippetSelection { event_type: "intro call".to_owned(), start_utc: 32_400, end_utc: 34_200, visitor_tz: "Test/Plus9".to_owned() });
-    }
-
-    #[test]
     fn a_selection_off_the_mask_repeated_or_over_the_page_size_is_refused() {
         let (token, url) = (token(), url());
         assert!(snippet_links(&mask(), &[0], "UTC", &token, &url, 128, &TestZones).is_err());

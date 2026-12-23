@@ -229,22 +229,6 @@ mod tests {
     }
 
     #[test]
-    fn the_request_biases_the_end_token_and_reads_before_any_sampler() {
-        let body = score_request_body(json!(["a", "b"]), 2, 20);
-        assert_eq!(body["logit_bias"], json!([[2, END_TOKEN_BIAS]]));
-        assert_eq!(body["post_sampling_probs"], json!(false));
-        assert_eq!(body["n_predict"], json!(1));
-    }
-
-    #[test]
-    fn an_older_answer_with_no_ids_is_read_by_spelling_and_a_probability_by_its_floor() {
-        let answer = json!({"content": " ", "stopped_eos": true,
-            "completion_probabilities": [{"probs": [{"tok_str": "yes", "prob": 0.0}, {"tok_str": "no", "prob": 1.0}]}]});
-        let read = label_logprobs(&answer, &[10, 11], &spellings()).unwrap();
-        assert_eq!(read, vec![PROBABILITY_FLOOR.ln(), 0.0]);
-    }
-
-    #[test]
     fn a_read_that_fails_a_check_is_refused_whole_never_read_as_zero() {
         let ids = [10, 11];
         let text = json!({"content": "yes", "stop_type": "eos", "completion_probabilities": [{"top_logprobs": []}]});

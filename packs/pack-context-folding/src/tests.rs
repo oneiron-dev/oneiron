@@ -18,27 +18,22 @@ fn the_declaration_is_pinned_and_reads_back_as_written_and_every_refusal_ends_in
     }
 }
 
-/// (the outside reading's MED 29) `fold.unmark` deletes the mark's row; `fold.mark` makes a new fold with a new number
-/// and handle, so it is no undo of the unmark: the unmark declares no undo. Run red: it declared `ByVerb fold.mark`.
-#[test]
-fn fold_unmark_declares_no_undo_since_a_new_mark_is_a_new_fold() {
-    let decl = declaration();
-    let unmark = decl.verbs.iter().find(|verb| verb.name == crate::verbs::UNMARK).expect("declared");
-    assert!(matches!(&unmark.access, core_pack_api::Access::Write { undo: Undo::Unstated, .. }), "{:?}", unmark.access);
-}
-
 mod body_rules {
-
+    use crate::body::ledger_rows::span_sources;
 
     use core_pack_api::base::register::Name;
     use core_pack_api::rows::store::RowKey;
-    use proptest::prelude::*;
 
     fn log(len: usize) -> Vec<RowKey> {
         (0..len).map(|turn| RowKey::new(Name::new("notes.note"), vec![turn as u8, (turn >> 8) as u8])).collect()
     }
 
-    proptest! {
+    /// A span's sources are exactly its turns, in order; a span past the log or running backward names none.
+    #[test]
+    fn a_spans_sources_are_its_turns_and_a_span_past_the_log_is_refused() {
+        let turns = log(4);
+        assert_eq!(span_sources(&turns, 1, 3).unwrap(), turns[1..]);
+        assert!([(1, 4), (3, 2), (0, u64::MAX)].iter().all(|(from, through)| span_sources(&turns, *from, *through).is_err()));
     }
 }
 

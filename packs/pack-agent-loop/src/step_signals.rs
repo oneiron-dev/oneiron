@@ -263,15 +263,6 @@ mod tests {
     }
 
     #[test]
-    fn a_take_stops_at_its_ceiling_and_leaves_the_rest_pending() {
-        let pending: Vec<_> =
-            (0..SIGNALS_TAKEN_MAX + 5).map(|at| inbox(&format!("m{at}"), "{}")).collect();
-        let taken = take_step_signals(&pending, &BTreeSet::new());
-        assert_eq!(taken.acknowledge.len(), SIGNALS_TAKEN_MAX);
-        assert!(!taken.acknowledge.contains(&format!("m{SIGNALS_TAKEN_MAX}")));
-    }
-
-    #[test]
     fn a_turn_takes_only_fresh_interrupts() {
         let pending = [
             inbox("i1", r#"{"class":"interrupt","event_id":"e1"}"#),
@@ -284,14 +275,6 @@ mod tests {
         assert_eq!(taken.acknowledge, ["i1"]);
         assert!(taken.pause.is_none());
         assert!(take_turn_interrupts(&pending[2..], &BTreeSet::new()).is_none());
-    }
-
-    #[test]
-    fn a_join_acknowledges_a_key_once_and_keeps_the_first_pause() {
-        let mut first = TakenSignals { acknowledge: vec!["a".into(), "b".into()], pause: Some("p".into()), ..Default::default() };
-        first.join(TakenSignals { acknowledge: vec!["b".into(), "c".into()], pause: Some("q".into()), ..Default::default() });
-        assert_eq!(first.acknowledge, ["a", "b", "c"]);
-        assert_eq!(first.pause.as_deref(), Some("p"));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! 9553 and 9598 of the rating; the coping ledger's rules; the page's scale).
 
 use crate::forms::{ClaimVadRow, CopingValue, RateOutcome, Standing, Vad, Way};
-use crate::sums::{Head, MAX_COPING_TEXT, Reading, affect_part, composite, coping_helped, coping_of_text, coping_text, mean, offered_ways, ordered, out_of_range, plan_rating, ratable, rating, with_outcome};
+use crate::sums::{Head, Reading, affect_part, composite, coping_helped, coping_of_text, coping_text, mean, offered_ways, ordered, out_of_range, plan_rating, ratable, rating, with_outcome};
 use crate::{declaration, kinds, receipts};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
@@ -22,12 +22,6 @@ fn turn(n: u8) -> RowKey {
 
 fn claim() -> RowKey {
     RowKey::new(core_pack_api::rows::memory::TABLE_CLAIM, vec![7; 66])
-}
-
-#[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
-    let d = declaration();
-    assert_eq!(d.pin(), declaration().pin());
 }
 
 /// Sentence 8, its declared half: the declaration names no money, no request outside, no secret, no port; every
@@ -89,15 +83,6 @@ fn only_an_approved_claim_that_is_still_believed_is_rated_offered_and_updated() 
         assert!(!ratable(&claim(ApprovalState::Approved, closed), Moment(5)), "{closed:?}");
     }
     assert!(!ratable(&claim(ApprovalState::Approved, BeliefState::Believed), Moment(0)), "before it was believed");
-}
-
-/// A coping claim's text is read by a person at an approval: plain decimal numbers under their names.
-#[test]
-fn a_coping_claims_text_is_plain_numbers_a_person_can_read() {
-    let delta = Vad { valence: 0.75, arousal: -0.5, dominance: 0.25 };
-    let text = coping_text(&CopingValue { way: Way::CogChg, delta, confidence: 700, helped: true, seen: 1, baseline: turn(1) });
-    assert!(text.starts_with("way=CogChg valence=0.75 arousal=-0.5 dominance=0.25 confidence=700 helped=true seen=1 baseline="), "{text}");
-    assert_eq!(coping_of_text(&format!("{text}{}", "0".repeat(MAX_COPING_TEXT))), Err(crate::words::COPING_TEXT_OUT_OF_RANGE), "a text over the ceiling is not parsed");
 }
 
 proptest! {

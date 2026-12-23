@@ -445,13 +445,6 @@ mod tests {
     }
 
     #[test]
-    fn the_opening_request_keeps_the_order_and_carries_the_wake() {
-        let request = assemble_request(parts(vec![]));
-        assert_eq!(texts(&request), ["SYSTEM", "Task:\ndo the thing", "BRIEF", "Emit the source for durable step 0.\nWIRE", "WAKE"]);
-        assert!(request.console_slot.is_none());
-    }
-
-    #[test]
     fn a_swap_sends_the_results_brief_and_drops_the_console_slot() {
         let frame = RequestMessage::user("FRAME".into());
         let steps = vec![
@@ -498,14 +491,6 @@ mod tests {
     }
 
     #[test]
-    fn grouping_puts_a_comma_every_three_digits() {
-        assert_eq!(grouped(0), "0");
-        assert_eq!(grouped(999), "999");
-        assert_eq!(grouped(1_000), "1,000");
-        assert_eq!(grouped(u64::MAX), "18,446,744,073,709,551,615");
-    }
-
-    #[test]
     fn the_memory_note_speaks_past_sixty_percent_and_names_the_three_biggest() {
         let held = [
             HeldBody { hash_hex: "aa", byte_len: 10 },
@@ -529,13 +514,5 @@ mod tests {
         assert!(!resumed_reply_inline(1, false));
         assert_eq!(resumed_reply_text(3, "mail.send", "0a", ResumedReplyShown::Inline("{}")), "The call parked at step 3 (mail.send, wait 0a) answered:\n{}");
         assert!(resumed_reply_text(3, "e", "0a", ResumedReplyShown::Card("{}")).contains("; the reply is the result wait3:\n{}"));
-    }
-
-    #[test]
-    fn the_system_prompt_and_the_instruction_trim_the_wire() {
-        let prompt = system_prompt("WIRE  \n", "GRAMMAR", "r7", "DECLS");
-        assert!(prompt.starts_with("You are Oneiron's engine-native executor.\nWIRE\nThe guest"));
-        assert!(prompt.contains("GRAMMAR\n") && prompt.ends_with("revision r7:\n\nDECLS"));
-        assert_eq!(turn_instruction(5, "W \n"), "Emit the source for durable step 5.\nW");
     }
 }

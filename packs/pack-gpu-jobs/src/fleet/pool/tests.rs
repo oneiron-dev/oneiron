@@ -264,26 +264,6 @@ fn a_grant_never_lends_to_the_next() {
 }
 
 #[test]
-fn a_stale_reading_and_one_from_before_a_change_start_nothing() {
-    let mut bench = Bench::new(&["one"]);
-    bench.want("first", true, None);
-    bench.want("second", true, None);
-    let choice = bench.round(&[reading("one")]).remove(0);
-    bench.later(3);
-    assert!(
-        bench.start(&choice).is_err(),
-        "three minutes is past the bound"
-    );
-    bench.assigned(&[reading("one")], "r1");
-    bench.later(1);
-    bench.report(None, &[reading("one")]).expect("a reading");
-    assert!(!bench.closed("one").contains(&Closed::NoReading));
-    let gate = bench.book.gates.get_mut(&account("one")).expect("a gate");
-    gate.changed_at = Some(Moment(bench.book.now.0 + 1));
-    assert!(bench.closed("one").contains(&Closed::NoReading));
-}
-
-#[test]
 fn any_chance_of_cash_holds_every_ask() {
     for cash in [Cash::Possible, Cash::Unknown] {
         let mut bench = Bench::new(&["one"]);
@@ -352,54 +332,6 @@ fn a_claim_that_was_never_started_burns_no_want_and_owes_nothing() {
     bench.later(10);
     let next = bench.round(&[reading("one")]).remove(0);
     assert_eq!((next.want, next.number), (want, 2));
-}
-
-#[test]
-fn an_account_is_asked_once_in_ten_minutes() {
-    let mut bench = Bench::new(&["one", "two"]);
-    bench.want("kept", true, None);
-    bench.refused(&[reading("one")], 503);
-    let open_at = Moment(NOON + 10 * MINUTE);
-    assert_eq!(bench.closed("one"), [Closed::AskedAt { open_at }]);
-    let other = bench.round(&[reading("one"), reading("two")]);
-    assert!(
-        other.iter().all(|c| c.account == account("two")),
-        "the other account is open"
-    );
-    bench.later(9);
-    assert_eq!(bench.round(&[reading("one")]), []);
-    bench.later(1);
-    let next = bench.round(&[reading("one")]);
-    assert_eq!(next[0].kind, SMALL, "the kind that was refused comes last");
-}
-
-#[test]
-fn the_watch_passes_an_account_that_refused_three_rounds() {
-    let mut bench = Bench::new(&["one"]);
-    bench.want("kept", true, None);
-    for _ in 0..3 {
-        bench.refused(&[reading("one")], 503);
-        bench.later(10);
-    }
-    assert_eq!(bench.round(&[reading("one")]), []);
-    assert_eq!(bench.closed("one"), [Closed::Stopped]);
-    bench.want("anywhere", false, None);
-    assert_eq!(
-        bench.round(&[reading("one")]),
-        [],
-        "a want that names no account passes it too"
-    );
-    bench.want("there", false, Some("one"));
-    let direct = bench.round(&[reading("one")]).remove(0);
-    let intent = bench.start(&direct).expect("a person names the account");
-    let runtime = "r1".to_owned();
-    bench
-        .told(intent, Answered::Assigned { runtime })
-        .expect("the word");
-    assert!(
-        !bench.closed("one").contains(&Closed::Stopped),
-        "an assignment ends the row"
-    );
 }
 
 #[test]

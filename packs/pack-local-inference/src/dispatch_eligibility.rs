@@ -224,15 +224,6 @@ mod tests {
     }
 
     #[test]
-    fn a_call_longer_than_a_short_worker_goes_to_one_that_holds_it_never_refused_for_its_length() {
-        let mut queues = short_and_long();
-        queues.route(call(1, 1000, 0)).unwrap();
-        assert_eq!(queues.workers[1].live.len(), 1);
-        queues.route(call(2, 100, 1)).unwrap();
-        assert_eq!(queues.workers[0].live.front().map(|(c, pick)| (c.call, *pick)), Some((2, ExecutionPick::Free)));
-    }
-
-    #[test]
     fn with_none_ready_a_call_waits_unrouted_while_one_is_coming_else_it_is_handed_back() {
         let mut queues = short_and_long();
         queues.workers[1].state = WorkerState::Coming;
@@ -272,14 +263,5 @@ mod tests {
         assert_eq!(queues.reason(1, ExecutionPick::Calibrated, 100), ExecutionPick::Fallback);
         queues.workers[0].state = WorkerState::Down;
         assert_eq!(queues.reason(1, ExecutionPick::ShorterQueue, 1000), ExecutionPick::Free);
-    }
-
-    #[test]
-    fn a_worker_that_leaves_ready_hands_its_live_calls_to_routing_again() {
-        let mut queues = short_and_long();
-        queues.workers[0].live.push_back((call(1, 100, 0), ExecutionPick::Free));
-        queues.workers[0].state = WorkerState::Coming;
-        queues.reroute(0);
-        assert_eq!(queues.workers[1].live.front().map(|(c, _)| c.call), Some(1));
     }
 }

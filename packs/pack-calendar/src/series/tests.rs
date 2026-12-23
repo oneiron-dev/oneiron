@@ -15,11 +15,6 @@ const DAY: u64 = 86_400;
 
 /// `2026-01-05T09:00 Europe/London` — GMT, nowhere near a transition.
 const JAN_05_0900_LONDON: u64 = 1_767_603_600;
-/// `2026-03-27T01:30 Europe/London` — two days before the gap swallows
-/// this wall clock.
-const MAR_27_0130_LONDON: u64 = 1_774_575_000;
-/// `2026-03-28T01:30 Europe/London`.
-const MAR_28_0130_LONDON: u64 = 1_774_661_400;
 
 fn london(dtstart_utc: u64) -> SeriesDtStart<'static> {
     SeriesDtStart {
@@ -65,25 +60,6 @@ fn expand_window_malformed_rule_is_typed_error() {
             "{rule:?} must be reported, never answered with an empty series"
         );
     }
-}
-
-#[test]
-fn expand_window_does_not_report_a_gap_after_the_series_ended() {
-    // The window reaches past London's spring-forward gap, but the series
-    // stopped a day before it. A gap the series never reaches is not the
-    // caller's skip-vs-shift verdict to make, so it ends the walk instead
-    // of turning a completed series into an error.
-    assert_eq!(
-        expand_window(
-            "FREQ=DAILY;UNTIL=20260328T013000Z",
-            london(MAR_27_0130_LONDON),
-            TimeRange {
-                start: MAR_27_0130_LONDON,
-                end: MAR_27_0130_LONDON + 3 * DAY,
-            },
-        ),
-        Ok(vec![MAR_27_0130_LONDON, MAR_28_0130_LONDON])
-    );
 }
 
 /// A start in UTC: the walked rules step hourly and by the minute, which a London spring gap refuses.

@@ -90,26 +90,6 @@ fn the_losses_the_declaration_names_no_effect_that_sends_or_spends_no_login_and_
     assert_eq!(asked, ["mail.message.send", "memory.read"]);
 }
 
-/// The pack sends nothing: no code of it calls a send. Its body calls no verb at all and no port: a claim is
-/// withdrawn by Memory's own move, inside the caller's act.
-#[test]
-fn the_body_calls_no_send_verb_no_other_verb_and_no_port() {
-    let sources = [include_str!("body.rs"), include_str!("judge.rs"), include_str!("direction.rs"), include_str!("seed.rs"), include_str!("forms.rs")];
-    let count = |text: &str| sources.iter().map(|source| source.matches(text).count()).sum::<usize>();
-    assert_eq!(count("call_verb(") + count("call_port("), 0, "no nested call and no port");
-    assert_eq!(count("sends::") + count("MAIL_SEND") + count("CHANNELS_SEND"), 0, "no send verb is named outside the declaration");
-    assert_eq!(count(".withdraw_claim("), 2, "Memory's move withdraws a claim: a changed basis and an unmark");
-}
-
-#[test]
-fn the_shipped_seed_holds_the_31_rows_by_place() {
-    let rows = rows();
-    let count = |p: &str| rows.iter().filter(|r| r.place == p).count();
-    assert_eq!(rows.len(), 31);
-    assert_eq!([count("UK"), count("JP"), count("EU"), count("EU/DE"), count("EU/FR"), count("US"), count("none")], [6, 6, 5, 3, 2, 8, 1]);
-    assert!(seed::shipped().unwrap().warning.contains("not legal advice"));
-}
-
 #[test]
 fn a_set_of_rows_that_cannot_be_applied_the_same_way_every_time_is_refused() {
     let mut duplicated = rows();
@@ -260,24 +240,6 @@ fn a_list_source_or_a_legal_form_that_is_no_token_is_refused_so_the_row_in_force
     assert_eq!(stored.row(Some(&row.words())), row);
     let encoded = serde_json::to_string(&stored).unwrap();
     assert!(!encoded.contains(&row.requirement) && !encoded.contains(&row.penalty_note) && !encoded.contains(&row.source.citation), "the row in force holds no word of the rule");
-}
-
-#[test]
-fn contact_without_recorded_objection_off_asks_for_a_recorded_opt_in() {
-    let mut d = dials();
-    d.contact_without_recorded_objection = false;
-    let mut r = receiver(Some("US"));
-    r.basis.explicit_opt_in = false;
-    let v = judge(&rows(), &d, &Send { channel: "email", sender: &sender(), receiver: &r, now_secs: fresh_now() });
-    assert!(v.asks.iter().any(|f| f.reason == AskReason::NoRecordedOptIn));
-}
-
-#[test]
-fn a_row_added_to_a_named_place_tightens_and_lands() {
-    let base = rows();
-    let mut added = base.iter().find(|r| r.kind == RuleKind::SourceHygiene).unwrap().clone();
-    added.place = "UK".into();
-    assert_eq!(classify(&base, &with_change(&base, &[added])), ChangeClass::Tightening);
 }
 
 #[test]

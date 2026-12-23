@@ -2,7 +2,6 @@ use super::*;
 use crate::declaration as defaults;
 use core_pack_api::base::register::Name;
 use core_pack_api::run_evidence::{AttemptRef, TaskStartFact, WideningDeniedFact};
-use proptest::prelude::*;
 
 const DIALS: Dials = Dials {
     repeat: defaults::REPEAT,
@@ -111,8 +110,6 @@ fn has_sources(candidate: &Candidate, items: &[RunItem]) {
         );
     }
 }
-
-proptest! {}
 
 #[test]
 fn first_input_and_breaks_in_a_single_call_stream() {
@@ -353,26 +350,4 @@ fn an_ended_try_keeps_its_whole_history_across_fences_and_selectors() {
         assert_eq!(one, all);
     }
     assert!(short_window(&items).is_empty());
-}
-
-fn other(mut item: RunItem) -> RunItem {
-    item.agent = id(92);
-    item
-}
-
-#[test]
-fn concurrent_actions_order_by_try_before_agent_or_receipt() {
-    let mut items = [
-        other(team(1, 20, "plan.alone", None)),
-        team(2, 10, "plan.alone", None),
-        other(call(3, 20, Some(4))),
-        call(4, 10, Some(4)),
-    ];
-    items[3].at = items[2].at;
-    let hits = review(&items);
-    let dup = hit(&hits, Sign::DuplicateWork);
-    assert_eq!(dup.finding.card.agent, id(92));
-    assert!(dup.finding.evidence.contains(&id(10)));
-    assert!(dup.finding.evidence.contains(&id(20)));
-    has_sources(dup, &items);
 }

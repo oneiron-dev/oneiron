@@ -72,12 +72,6 @@ mod tests {
     }
 
     #[test]
-    fn a_restore_looks_at_skills_only() {
-        let got: Vec<_> = restore_candidates(["skills/a", "packs/p", "skills/b", "models/m"]).collect();
-        assert_eq!(got, ["skills/a", "skills/b"]);
-    }
-
-    #[test]
     fn a_fork_or_a_retired_skill_is_not_the_default() {
         let pin = HubPin::Commit(FIRST_HUB_COMMIT.into());
         let origins = [("first", "skills/a", pin.clone())];

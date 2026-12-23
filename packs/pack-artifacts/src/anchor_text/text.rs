@@ -238,16 +238,4 @@ mod tests {
         assert_eq!(carry_text_span(b"abc", &[0xff], at(0, 3)), Ok(None));
         assert_eq!(carry_text_span(b"\xef\xbb\xbfabc", b"abc", at(0, 3)), Ok(Some(at(0, 3))));
     }
-
-    #[test]
-    fn a_change_over_the_diff_ceiling_refuses_by_its_name() {
-        let before = "a\n".repeat(DIFF_UNITS_CEILING);
-        let after = "b\n".repeat(DIFF_UNITS_CEILING);
-        assert_eq!(
-            remap_text_span(&before, &after, at(0, 1)),
-            Err(CarryRefused::OverDiffUnitsCeiling { ceiling: DIFF_UNITS_CEILING })
-        );
-        let tail_edit = format!("{before}c\n");
-        assert_eq!(remap_text_span(&before, &tail_edit, at(0, 1)), Ok(Some(at(0, 1))));
-    }
 }

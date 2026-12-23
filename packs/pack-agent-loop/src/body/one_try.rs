@@ -261,18 +261,6 @@ mod tests {
         }
     }
 
-    /// The seat text's program: a note, then the turn; the turn is posted at the try's own place, in the task's
-    /// thread.
-    #[test]
-    fn a_note_then_say_done_is_the_note_then_the_turn() {
-        let calls = program("NOTE seat-1 | the seat of our own ran this try\nSAY done", &asked(), place());
-        assert_eq!(calls, vec![note("seat-1", "the seat of our own ran this try"), turn_post("done", &asked(), place())]);
-        assert_eq!(calls[1].place, Some(place()));
-        // the reasoning a model leaves in its content is not read
-        let thought = program("<think>SAY not yet</think>\n- NOTE seat-1 | the seat of our own ran this try\n**SAY:** done", &asked(), place());
-        assert_eq!(thought, calls);
-    }
-
     /// THE TRY ENDS WITH ITS TURN IN THE ROOM (M2 step 6 red of 9 Dec 11:29: the program was the note ONLY, and
     /// the task's thread held no turn of the agent's): calls with no SAY end with the try's own turn saying done,
     /// after them; a SAY the model wrote is the only turn; a reply with no call carries nothing.

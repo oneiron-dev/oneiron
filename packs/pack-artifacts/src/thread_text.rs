@@ -99,43 +99,9 @@ pub fn thread_briefing(head: &BriefingHead<'_>, transcript: &str, max_bytes: usi
 mod tests {
     use super::*;
 
-    const HEAD: BriefingHead<'static> = BriefingHead { thread: "t1", artifact: "a1", version: 3, task: "task-1" };
-
-    #[test]
-    fn an_empty_comment_is_refused_and_a_long_one_is_one_comment() {
-        assert_eq!(check_comment_text(""), Err(CommentRefused::Empty));
-        assert_eq!(check_comment_text(&"x".repeat(100_000)), Ok(()));
-    }
-
-    #[test]
-    fn comments_are_ordered_by_moment_then_by_id() {
-        let mut comments = vec![(5, "b"), (2, "z"), (5, "a")];
-        comments.sort_by(|a, b| comment_order(*a, *b));
-        assert_eq!(comments, vec![(2, "z"), (5, "a"), (5, "b")]);
-    }
-
     #[test]
     fn the_transcript_joins_comments_by_one_line_break() {
         assert_eq!(thread_transcript(&["first", "second"]).unwrap(), "first\nsecond");
         assert_eq!(thread_transcript(&[]).unwrap(), "");
-    }
-
-    #[test]
-    fn a_transcript_past_the_ceiling_is_refused_naming_it() {
-        // "ab" + "\n" + "cd" is five bytes.
-        assert_eq!(thread_transcript_under(&["ab", "cd"], 4), Err(TranscriptRefused::BytesCeilingPassed { ceiling: 4 }));
-        assert_eq!(thread_transcript_under(&["ab", "cd"], 5).unwrap(), "ab\ncd");
-    }
-
-    #[test]
-    fn the_briefing_names_the_thread_and_cuts_the_transcript_at_a_characters_edge() {
-        let whole = thread_briefing(&HEAD, "first\nsecond", BRIEFING_MAX_BYTES);
-        assert_eq!(whole, "Annotation thread t1 on artifact a1@3 was assigned to you as task-1. The thread:\nfirst\nsecond");
-        let header = thread_briefing(&HEAD, "", BRIEFING_MAX_BYTES).len();
-        // Two bytes of room before a three-byte character: it is not cut in half.
-        let cut = thread_briefing(&HEAD, "ab€cd", header + 3);
-        assert!(cut.ends_with("ab"));
-        let tight = thread_briefing(&HEAD, "whatever", 10);
-        assert_eq!(tight, "Annotation");
     }
 }

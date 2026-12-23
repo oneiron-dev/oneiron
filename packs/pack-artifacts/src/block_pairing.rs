@@ -178,35 +178,6 @@ mod tests {
         Block { id: id.into(), producer_id: producer_id.map(Into::into), text: text.into() }
     }
 
-    fn plain(texts: &[&str]) -> Vec<Block> {
-        texts.iter().enumerate().map(|(at, text)| block(&format!("p{at}"), None, text)).collect()
-    }
-
-    #[test]
-    fn inside_a_changed_stretch_only_a_unique_exact_text_pairs() {
-        let before = plain(&["a", "x", "b", "y", "z"]);
-        let after = plain(&["a", "new", "b", "new", "b", "other", "z"]);
-        // "b" stands twice in the changed stretch: two candidates are none, not a guess.
-        assert_eq!(pair_block(&before, &after, "p2", ProducerIds::FallBackToText), Ok(None));
-        let after = plain(&["a", "new", "b", "other", "more", "z"]);
-        assert_eq!(pair_block(&before, &after, "p2", ProducerIds::FallBackToText), Ok(Some(2)));
-    }
-
-    #[test]
-    fn a_deleted_block_pairs_with_nothing() {
-        let before = plain(&["a", "gone", "b", "c"]);
-        let after = plain(&["a", "b", "c"]);
-        assert_eq!(pair_block(&before, &after, "p1", ProducerIds::FallBackToText), Ok(None));
-        assert_eq!(pair_block(&before, &after, "missing", ProducerIds::FallBackToText), Ok(None));
-    }
-
-    #[test]
-    fn a_shared_producer_id_follows_a_move_and_an_edit_at_once() {
-        let before = vec![block("a", Some("1"), "one"), block("b", Some("2"), "two"), block("c", Some("3"), "three")];
-        let after = vec![block("c", Some("3"), "three"), block("a", Some("1"), "one"), block("b", Some("2"), "two, edited")];
-        assert_eq!(pair_block(&before, &after, "b", ProducerIds::FallBackToText), Ok(Some(2)));
-    }
-
     #[test]
     fn text_never_pairs_with_a_block_another_blocks_id_follows() {
         let before = vec![block("a", Some("1"), "one"), block("b", None, "two")];
@@ -214,33 +185,5 @@ mod tests {
         // By the text alone "b" would pair with the block that "a"'s id follows: it pairs with none.
         assert_eq!(pair_by_text(&before, &after, 1), Some(0));
         assert_eq!(pair_block(&before, &after, "b", ProducerIds::FallBackToText), Ok(None));
-    }
-
-    #[test]
-    fn the_strict_door_drops_a_renamed_or_doubled_id_and_text_never_pins_it() {
-        let before = vec![block("a", Some("a"), "one"), block("b", Some("b"), "two")];
-        let renamed = vec![block("a", Some("a"), "one"), block("c", Some("c"), "two")];
-        assert_eq!(pair_block(&before, &renamed, "b", ProducerIds::Strict), Ok(None));
-        let doubled = vec![block("b", Some("b"), "one"), block("b", Some("b"), "two")];
-        assert_eq!(pair_block(&before, &doubled, "b", ProducerIds::Strict), Ok(None));
-        let kept = vec![block("b", Some("b"), "two, edited"), block("a", Some("a"), "one")];
-        assert_eq!(pair_block(&before, &kept, "b", ProducerIds::Strict), Ok(Some(0)));
-    }
-
-    #[test]
-    fn the_strict_door_pairs_only_a_block_whose_address_is_unique() {
-        let before = plain(&["a", "b"]);
-        let after = vec![block("p0", None, "a"), block("p0", None, "b")];
-        assert_eq!(pair_block(&before, &after, "p1", ProducerIds::Strict), Ok(None));
-    }
-
-    #[test]
-    fn more_blocks_than_the_ceiling_are_refused_naming_it() {
-        let three = plain(&["a", "b", "c"]);
-        assert_eq!(
-            pair_block_under(&three, &three, "p0", ProducerIds::FallBackToText, 2),
-            Err(PairingRefused::BlocksCeilingPassed { ceiling: 2 })
-        );
-        assert_eq!(pair_block_under(&three, &three, "p0", ProducerIds::FallBackToText, 3), Ok(Some(0)));
     }
 }

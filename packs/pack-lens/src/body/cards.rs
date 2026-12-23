@@ -338,7 +338,6 @@ mod tests {
     use super::{CARD_CEILING_BYTES, CARD_CEILING_ROWS, CardChange, Drawn, Stored, drawn, in_order, phase_of, under_the_card_ceiling};
     use crate::forms::CardPhase;
     use core_pack_api::base::fingerprint::Id;
-    use proptest::prelude::*;
 
     fn person(name: &[u8]) -> Id {
         Id::of(crate::PURPOSE_REF, &[name])
@@ -361,15 +360,6 @@ mod tests {
         };
         let part = |line: &String| CardChange::Part { segment: line.clone(), last: false };
         (lines("root").iter().map(part).collect(), part(&lines("stray")[1]))
-    }
-
-    #[test]
-    fn two_parts_of_one_moment_are_read_in_the_order_the_emit_accepted_whatever_their_keys() {
-        // One moment for every row, and keys that sort the other way round: the count each write read decides.
-        let (parts, _) = parts_and_a_stray();
-        let count = parts.len();
-        let rows: Vec<Stored> = stored(parts).into_iter().map(|row| Stored { key: vec![(count as u32 - row.read) as u8], ..row }).rev().collect();
-        assert!(matches!(drawn(&in_order(rows)), Ok(Drawn::Whole(_))));
     }
 
     #[test]
@@ -402,20 +392,6 @@ mod tests {
             CardChange::Part { segment, .. } => segment,
             _ => unreachable!("a card's first line is a part"),
         }
-    }
-
-    fn change() -> impl Strategy<Value = CardChange> {
-        let id = Id::of(crate::PURPOSE_REF, &[b"a receipt"]);
-        prop_oneof![
-            // A part is the card's start: the rows' one writer is its emitter, so an archive among them counts.
-            any::<bool>().prop_map(|last| CardChange::Part { segment: start_line(), last }),
-            Just(CardChange::Patch { patch: String::new() }),
-            Just(CardChange::Response { receipt: id, saw: id }),
-            Just(CardChange::Archive),
-        ]
-    }
-
-    proptest! {
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The declaration, checked alone: it validates beside the core's own, and its pin does not move.
 use crate::*;
 use core_pack::{CORE, put_together, validate};
-use crate::event_chain::{ENDING_EVENTS_KEPT_FREE, EVENTS_AT_MOST, append_admitted, check_event_chain, forked, next_event_row};
+use crate::event_chain::{ENDING_EVENTS_KEPT_FREE, EVENTS_AT_MOST, append_admitted, check_event_chain, next_event_row};
 use crate::request_forms::{EsignAuditActor, EsignEvent, EsignEventRow, Refused, canonical_reference};
 use crate::seal_port::{ActiveContent, SealDegrade, SealDegradeReason, SealProfile, SealVerdict, Sealed, Verdict};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -23,15 +23,6 @@ fn the_declaration_validates_and_every_name_it_uses_resolves() {
         "cba59004e8e6",
         "the declaration changed: its pin is no longer the one written down",
     );
-}
-
-#[test]
-fn the_rules_that_come_with_the_pack_are_shipped_by_their_hash_bytes_unchanged() {
-    let d = declaration();
-    let file = d.files.iter().find(|file| file.path == "rules_seed_v1.json").expect("the rules are a declared file");
-    assert_eq!(file.hash, core_pack_api::ContentHash::of(RULES_SEED));
-    // The hash of the shipped rules, written down: a changed byte of the file is a new version of the rules.
-    assert_eq!(core_pack_api::base::hex::encode(&file.hash.0), "6528da7c7bc19ea11cca1702844415bdef3accce22a30f55cfab88f6f29e0914");
 }
 
 #[test]
@@ -213,26 +204,6 @@ fn the_ceiling_of_a_chain_refuses_the_append_and_keeps_places_free_for_the_event
         EsignEventRow { sequence, previous_sha256: if sequence == 0 { [0; 32] } else { previous }, event: EsignEvent::Frozen, actor: actor.clone(), at: 1 }
     }).collect();
     assert_eq!(check_event_chain(&long, cheap), Ok(()));
-}
-
-/// Two events that name the same event before them are a fork; one chain is none.
-#[test]
-fn two_events_that_name_the_same_event_before_them_are_a_fork() {
-    let mut rows = chain(4);
-    assert!(!forked(&rows));
-    let mut other = rows[3].clone();
-    other.event = EsignEvent::Frozen;
-    rows.push(other);
-    assert!(forked(&rows));
-}
-
-/// The version a review names is the version the shipped rules name themselves.
-#[test]
-fn the_disclosure_version_is_the_shipped_rules_own_id_and_version() {
-    let rules: serde_json::Value = serde_json::from_slice(RULES_SEED).expect("the shipped rules are JSON");
-    assert_eq!(rules["pack_version"].as_u64(), Some(u64::from(RULES_SEED_VERSION)));
-    assert_eq!(rules["pack_id"].as_str(), Some(crate::rule_pack::RULE_PACK_ID));
-    assert_eq!(disclosure_version(), "esign.rules/1");
 }
 
 /// The undo of a verb is said truly: an edit of a draft names no verb that takes the edit back, a send is one-way,

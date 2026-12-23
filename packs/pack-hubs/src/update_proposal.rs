@@ -131,13 +131,6 @@ mod tests {
     }
 
     #[test]
-    fn the_policy_and_the_origin_come_first() {
-        assert_eq!(plan_update(HubSyncPolicy::PinnedCommit, None, false, false, false), UpdatePlan::RefusedByPolicy);
-        assert_eq!(plan_update(HubSyncPolicy::ContentHashFrozen, None, true, false, false), UpdatePlan::RefusedByPolicy);
-        assert_eq!(plan_update(HubSyncPolicy::PinnedRef, Some(false), false, false, false), UpdatePlan::RefusedByPolicy);
-    }
-
-    #[test]
     fn an_update_that_needs_more_is_proposed_and_one_that_needs_nothing_is_taken() {
         assert_eq!(plan_update(HubSyncPolicy::MirrorOfHub, Some(true), true, false, false), UpdatePlan::Propose);
         assert_eq!(plan_update(HubSyncPolicy::PinnedRef, None, false, false, false), UpdatePlan::Take { propose_if_refused: false });

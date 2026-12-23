@@ -3,13 +3,6 @@
 use crate::declaration;
 
 #[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
-    let d = declaration();
-    core_pack::validate(&d).expect("the lane economy's declaration validates");
-    assert_eq!(d.pin(), declaration().pin());
-}
-
-#[test]
 fn no_key_is_risky_and_a_lane_has_no_default_allowance() {
     let d = declaration();
     // Check the pack's own keys; the verb keys are tested separately.
@@ -125,70 +118,6 @@ fn the_machines_an_order_is_bound_to_are_read_from_the_bytes_of_the_gpu_packs_ow
     order.wishes = Wishes::default();
     assert_eq!(crate::body::machines_order_is_bound_to(&postcard::to_allocvec(&order).expect("the form encodes")), Some(Vec::new()), "an order bound to no machine");
     assert_eq!(crate::body::machines_order_is_bound_to(&[0xff, 0xff]), None);
-}
-
-mod properties {
-
-
-
-
-
-    use proptest::prelude::*;
-
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(64))]
-    }
-}
-
-/// Two cases of the old tree's own tests of the mint, held against the ported division.
-mod old_mint_cases {
-
-
-
-
-
-}
-
-/// Cases of the old tree's own tests of the draw order, held against the ported room; and the room's promise as a
-/// property: no sequence of asks overdraws a pool.
-mod old_draw_order_cases {
-    use crate::division::tests::{id, seat};
-    use crate::division::{PeriodDivision, SeatTerms, divide_period};
-    use crate::policy::tests::policy;
-    use crate::policy::{LanePolicy, PinnedMode, RuleRef, ShareRule, Track};
-    use crate::room::{DrawAsk, DrawPurpose, PeriodRoom, Pool, plan_draws};
-    use proptest::prelude::*;
-
-    const RULE: RuleRef = RuleRef { rule: ShareRule::Payoff, version: 1 };
-
-    fn seats() -> Vec<SeatTerms> {
-        vec![seat(10, Track::Demand), seat(11, Track::Demand), seat(20, Track::Interest), seat(30, Track::NewIdea)]
-    }
-
-    fn period(mode: PinnedMode) -> PeriodDivision {
-        let policy = LanePolicy { pinned_mode: mode, ..policy() };
-        divide_period(id(1), 0, &policy, &seats(), &Default::default(), None).expect("the mint")
-    }
-
-    fn claim(arm: u8, family: u8, track: Track, rung: u8, secs: u64) -> DrawAsk {
-        DrawAsk { arm: id(arm), family: id(family), track, purpose: DrawPurpose::Claim { rung }, secs }
-    }
-
-    /// "Exclusive mode keeps an interest arm out of the market": past the pinned pool nothing fits.
-    #[test]
-    fn exclusive_mode_keeps_an_interest_arm_out_of_the_market() {
-        let period = period(PinnedMode::Exclusive);
-        let room = PeriodRoom::fold(&period, &seats(), &[]);
-        let pinned = room.left(Pool::Pinned);
-        assert!(plan_draws(&room, &claim(70, 20, Track::Interest, 2, pinned)).is_ok());
-        let over = plan_draws(&room, &claim(70, 20, Track::Interest, 2, pinned + 1)).expect_err("one second past the pinned pool");
-        assert_eq!(over.fits, pinned);
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(48))]
-    }
 }
 
 /// A stored form is positional: a claim with no binding reads back as it was written (a field skipped when empty

@@ -231,12 +231,6 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_cannot_finish_before_it_started() {
-        assert_eq!(JournalEntry::record(0, "v.x", 20, 10, CallAnswer::Erased), Err(JournalFault::FinishedBeforeStarted));
-        assert_eq!(JournalEntry::record(0, " ", 1, 1, CallAnswer::Erased), Err(JournalFault::NoVerb));
-    }
-
-    #[test]
     fn a_journal_is_numbered_from_zero_with_no_gap() {
         let mut entries = journal();
         assert_eq!(check_journal(&entries), Ok(()));

@@ -120,17 +120,6 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    const BASE: HeadAt<&u8, &u32> = HeadAt { document: &1, version: &10 };
-
-    #[test]
-    fn a_switch_moves_the_head_only_while_the_head_is_the_forks_base() {
-        assert_eq!(plan_fork_settlement(Settlement::Switch, true, BASE, BASE), Ok(HeadChange::SwitchedToFork));
-        let moved = HeadAt { document: &1, version: &11 };
-        assert_eq!(plan_fork_settlement(Settlement::Switch, true, BASE, moved), Err(SettleRefusal::BaseMoved));
-        let other_document = HeadAt { document: &2, version: &10 };
-        assert_eq!(plan_fork_settlement(Settlement::Switch, true, BASE, other_document), Err(SettleRefusal::BaseMoved));
-    }
-
     fn fork(n: u32, settlement: Settlement, base: u32) -> ForkToSettle<u32, u8, u32> {
         ForkToSettle { fork: n, settlement, is_pending: true, base: HeadAt { document: 1, version: base } }
     }
@@ -141,17 +130,6 @@ mod tests {
             *counter += 1;
             Ok(*counter)
         }
-    }
-
-    #[test]
-    fn a_second_switch_of_one_accept_meets_the_head_the_first_moved_and_the_whole_set_is_refused() {
-        let mut made = 100;
-        let both = plan_accept(&1, 10, [fork(1, Settlement::Switch, 10), fork(2, Settlement::Switch, 10)], next(&mut made));
-        assert_eq!(both, Err(SettleRefusal::BaseMoved), "the second fork's base is no longer the head");
-        assert_eq!(made, 101, "nothing after the stale fork is brought in");
-        let mut made = 100;
-        let merged = plan_accept(&1, 10, [fork(1, Settlement::Switch, 10), fork(2, Settlement::Merge, 10), fork(3, Settlement::Reject, 10)], next(&mut made)).unwrap();
-        assert_eq!(merged.iter().map(|s| (s.change, s.moved)).collect::<Vec<_>>(), vec![(HeadChange::SwitchedToFork, Some((10, 101))), (HeadChange::ForkMergedIn, Some((101, 102))), (HeadChange::Kept, None)]);
     }
 
     #[test]

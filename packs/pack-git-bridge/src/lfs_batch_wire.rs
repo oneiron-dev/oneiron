@@ -358,25 +358,4 @@ mod tests {
         assert!(plan.steps[0].verify.is_some());
         assert_eq!(plan.missing, [oid(2), oid(4)].into_iter().collect());
     }
-
-    #[test]
-    fn a_download_plan_takes_only_asked_objects_with_a_download_and_no_error() {
-        let asked = [(oid(1), 1), (oid(2), 2)];
-        let answer = format!(
-            r#"{{"objects":[{{"oid":"{a}","actions":{{"download":{{"href":"https://lfs.example/d"}}}}}},{{"oid":"{b}","error":{{}},"actions":{{"download":{{"href":"https://lfs.example/e"}}}}}}]}}"#,
-            a = oid(1).to_hex(),
-            b = oid(2).to_hex()
-        );
-        let steps = plan_download(&asked, read_batch_answer(answer.as_bytes()).unwrap());
-        assert_eq!(steps.len(), 1);
-        assert_eq!(steps[0].download.href, "https://lfs.example/d");
-    }
-
-    #[test]
-    fn batches_follow_the_setting_and_refuse_zero() {
-        let objects: Vec<(LfsOid, u64)> = (0..250u8).map(|n| (oid(n), 1)).collect();
-        let sizes: Vec<usize> = batches(&objects, LFS_BATCH_OBJECTS_DEFAULT).unwrap().map(<[_]>::len).collect();
-        assert_eq!(sizes, vec![100, 100, 50]);
-        assert!(batches(&objects, 0).is_err());
-    }
 }

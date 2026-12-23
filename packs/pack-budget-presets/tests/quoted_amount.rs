@@ -5,7 +5,6 @@ use core_pack_api::{
     rows::scope::{Moment, Place},
 };
 use pack_budget_presets::policy::*;
-use proptest::prelude::*;
 
 fn id(name: &str) -> Id {
     Id::of(Purpose::new("test.quote.identity"), &[name.as_bytes()])
@@ -79,34 +78,12 @@ fn grant() -> Limit {
     }
 }
 
-fn personal() -> Limit {
-    let mut limit = grant();
-    limit.kind = Kind::Ceiling;
-    limit.scope.person = Some(id("worker"));
-    limit.scope.tree = Some(id("root"));
-    limit.cap = 12;
-    limit.slots = Some(2);
-    limit
-}
-
 fn worker() -> Scope {
     let mut scope = grant().scope;
     scope.line.provider = "ac".into();
     scope.person = Some(id("worker"));
     scope.tree = Some(id("leaf"));
     scope
-}
-
-fn usage(key: &str, held: u64, spent: u64) -> Use {
-    Use {
-        key: id(key),
-        scope: worker(),
-        ancestors: vec![id("root")],
-        at: Moment(50),
-        held,
-        spent,
-        occupied: held != 0,
-    }
 }
 
 #[test]
@@ -126,5 +103,3 @@ fn another_payers_cash_authority_cannot_authorize_even_zero() {
     assert!(denied.effective.is_empty());
     assert_eq!((denied.room, denied.allowed), (Some(0), false));
 }
-
-proptest! {}

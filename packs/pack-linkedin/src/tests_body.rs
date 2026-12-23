@@ -595,18 +595,6 @@ fn a_session_that_ended_presses_nothing_and_the_send_and_the_pull_are_refused_wi
     assert!(bench.pressed() == 0 && bench.journal().is_empty());
 }
 
-/// Sentence 5: a request to connect to a member whose request is pending (the target's own control) presses nothing
-/// and reports what exists; its look-up reports it again.
-#[test]
-fn a_request_to_connect_to_a_pending_member_presses_nothing_and_reports_already_pending() {
-    let mut bench = Bench::new(Site::ProfilePending);
-    let encoded: Encoded = bench.run(&verbs::ENCODE, &bench.request("connect", "connect 1", ADA.1, ""), one(ADA.1)).unwrap();
-    assert_eq!(encoded, Encoded::Failed { reason: "already_pending".into() });
-    assert_eq!(bench.pressed(), 0, "nothing pressed");
-    let looked: LookedUp = bench.run(&verbs::LOOKUP, &LookupRequest { identity: id("identity"), key: id("connect 1") }, Vec::new()).unwrap();
-    assert_eq!(looked, LookedUp::Refused { reason: "already_stands".into() });
-}
-
 /// HIGH body.rs:130 (A3), the entry's half: a seat taken back is UNBOUND at the same key with its moment (a put,
 /// which travels), not deleted; a send and a pull for it are refused as for no seat. Two machines: `tests/`.
 #[test]

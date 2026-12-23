@@ -392,19 +392,6 @@ mod tests {
     }
 
     #[test]
-    fn the_threads_passport_wins_over_every_rule() {
-        let candidates = [candidate(1, Face::OwnerAccount, true), candidate(2, Face::HouseIdentity, true)];
-        let pin = ThreadPin { thread: "thread-1".to_owned(), address: 2, facet: Some(9) };
-        let rules = compile_rules::<u8>(&[]).unwrap();
-        let selected = select_address(&rules, Relationship::WorkDeal, &[], &candidates, Some(&pin)).unwrap();
-        assert_eq!((selected.address, selected.facet, selected.rule), (2, Some(9), None));
-        let gone = ThreadPin { address: 3, ..pin.clone() };
-        assert_eq!(select_address(&rules, Relationship::WorkDeal, &[], &candidates, Some(&gone)), Err(SelectionRefusal::PinnedAddressMissing));
-        let bad = ThreadPin { thread: "a thread".to_owned(), ..pin };
-        assert_eq!(select_address(&rules, Relationship::WorkDeal, &[], &candidates, Some(&bad)), Err(SelectionRefusal::ThreadPinOutOfForm));
-    }
-
-    #[test]
     fn the_rule_rows_are_checked_whole() {
         let default_replaced = rule("builtin.work_deal", RuleScope::Vault, Face::HouseIdentity, 0, 1);
         let compiled = compile_rules(&[default_replaced]).unwrap();

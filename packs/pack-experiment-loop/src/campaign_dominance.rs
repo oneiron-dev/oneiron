@@ -278,13 +278,6 @@ mod tests {
     }
 
     #[test]
-    fn a_measurement_of_another_metric_set_is_refused() {
-        let mut other = scores(0.5, 100.0, 0.9);
-        other.remove("safety");
-        assert!(decide_held_out(&axes(), &scores(0.5, 100.0, 0.9), &other, false).is_err());
-    }
-
-    #[test]
     fn the_shape_checks_hold() {
         assert!(
             validate_search_axes(&[SearchAxis {

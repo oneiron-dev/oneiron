@@ -19,15 +19,14 @@ use core_pack_api::rows::store::{BlobHash, ByteRange, Change as StoreChange, Row
 use core_pack_api::words::OWNERS_NOT_TOLD;
 use core_pack_api::{
     ActContext, ActInput, Answer, BoundEnvelope, CompiledBody, CoreCalls, InnerCall, PortAnswer,
-    PortCall, SigningAct,
+    PortCall,
 };
 use core_store::{Store, WriteHandle};
 use pack_budget_presets::policy::{
-    Acts, Change, Class, Entry, Error, Kind, Limit, LineKey, Scope, Snapshot, Tariff,
+    Change, Class, Entry, Kind, Limit, LineKey, Scope, Snapshot, Tariff,
 };
 use pack_budget_presets::{BudgetBody, body, declaration, limits_snapshot, verbs, words};
 use proofs_host::{Build, Vault};
-use proptest::prelude::*;
 use serde::Serialize;
 
 fn id(name: &str) -> Id {
@@ -134,18 +133,6 @@ fn refused_changes(first: &Entry, power: &Entry) -> Vec<(Signer, Vec<u8>, Name)>
         (Signer::Owner, encode(&swapped), words::LIMITS_WRONG_UNIT),
         (Signer::Lead, encode(&higher), words::LIMITS_OVERFLOW),
     ]
-}
-
-/// The word each error of the policy ends in, as the row names it.
-fn word(error: &Error) -> Name {
-    match error {
-        Error::Unauthenticated => words::LIMITS_UNAUTHENTICATED,
-        Error::Invalid => words::LIMITS_INVALID,
-        Error::Conflict => words::LIMITS_CONFLICT,
-        Error::Widening => words::LIMITS_WIDENING,
-        Error::WrongUnit => words::LIMITS_WRONG_UNIT,
-        Error::Overflow => words::LIMITS_OVERFLOW,
-    }
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -396,23 +383,3 @@ fn each_error_of_the_policy_is_refused_on_the_bench_with_its_word_and_keeps_noth
 // ------------------------------------------------------------------------------------------------
 // The property: the table is the policy's own history.
 // ------------------------------------------------------------------------------------------------
-
-/// The evidence of every act told so far: its signature and its exact bytes (the model's side).
-#[derive(Default)]
-struct Told(Vec<(SigningAct, Vec<u8>)>);
-
-impl Acts for Told {
-    fn authenticate(&self, act: Id, payload: &[u8]) -> Option<SigningAct> {
-        let told = self
-            .0
-            .iter()
-            .find(|(s, bytes)| s.act == act && bytes == payload);
-        told.map(|(s, _)| *s)
-    }
-    fn owners_at(&self, act: Id) -> Vec<Id> {
-        let told = self.0.iter().any(|(s, _)| s.act == act);
-        if told { vec![id("owner")] } else { vec![] }
-    }
-}
-
-proptest! {}

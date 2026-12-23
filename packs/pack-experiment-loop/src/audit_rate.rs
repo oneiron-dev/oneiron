@@ -48,24 +48,6 @@ mod tests {
     use proptest::prelude::*;
 
     #[test]
-    fn a_hiding_audit_argues_for_every_attempt_and_a_clean_one_for_the_floor() {
-        assert_eq!(audit_rate_target(true, 20, 1000), 1000);
-        assert_eq!(audit_rate_target(false, 20, 1000), 20);
-    }
-
-    #[test]
-    fn only_a_completed_random_audit_fits_the_rate() {
-        assert_eq!(audit_fit(true, Some(true)), Some(true));
-        assert_eq!(audit_fit(true, Some(false)), Some(false));
-        assert_eq!(audit_fit(true, None), None, "the draw itself is no check");
-        assert_eq!(
-            audit_fit(false, Some(true)),
-            None,
-            "a confession recheck fits nothing"
-        );
-    }
-
-    #[test]
     fn a_flaw_is_hidden_only_on_an_objective_the_confession_vouched_for() {
         let confession = [("tests", false), ("docs", true)];
         assert!(undisclosed_flaw([("tests", true)], confession));

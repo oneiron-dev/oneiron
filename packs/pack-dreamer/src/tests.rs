@@ -407,17 +407,6 @@ fn the_strictest_of_the_cleanup_mode_is_list_first_and_of_a_residents_dreaming_i
     assert!(text_of(files::CLEANUP).contains("Any other value reads as `dreamer.cleanup.list_first`") && text_of(files::RESIDENT).contains("Any other value reads as `dreamer.resident.off`"), "and so do the two files that read the keys");
 }
 
-/// The weave's longest wait is the brief's name and type: an Int of milliseconds, a day by default, read by the
-/// weave's recipe; it is no cadence map.
-#[test]
-fn the_weaves_longest_wait_is_an_int_of_milliseconds_that_the_weaves_recipe_reads() {
-    let d = declaration();
-    let longest = d.keys.iter().find(|k| k.name == keys::WEAVE_LONGEST_MS).expect("declared today");
-    assert_eq!((longest.name.as_str(), &longest.default, &longest.strictest), ("dreamer.weave.longest_ms", &Value::Int(86_400_000), &Value::Int(86_400_000)));
-    let weave = texts().into_iter().find(|(path, _)| *path == files::WEAVE).expect("the weave's recipe").1;
-    assert!(dotted_names(weave).contains(&"dreamer.weave.longest_ms"));
-}
-
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

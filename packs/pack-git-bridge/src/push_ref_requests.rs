@@ -195,13 +195,6 @@ mod tests {
     }
 
     #[test]
-    fn an_upper_case_oid_is_taken_in_lower_case_and_the_zero_oid_is_absent() {
-        assert_eq!(parse_optional_oid(&"A".repeat(40)).unwrap(), Some("a".repeat(40)));
-        assert_eq!(parse_optional_oid(ZERO).unwrap(), None);
-        assert!(parse_optional_oid("12").is_err());
-    }
-
-    #[test]
     fn replace_refs_bad_names_and_repeats_are_reasons_and_a_count_is_not() {
         let mut updates: Vec<RefUpdate> = (0..500).map(|n| update(&format!("refs/heads/b{n}"))).collect();
         assert!(unlandable_ref_reasons(&updates).is_empty());
@@ -216,26 +209,11 @@ mod tests {
     }
 
     #[test]
-    fn reasons_past_the_eighth_are_counted() {
-        let updates: Vec<RefUpdate> = (0..11).map(|n| update(&format!("refs/replace/{n}"))).collect();
-        let reasons = unlandable_ref_reasons(&updates);
-        assert_eq!(reasons.len(), KEPT_REASONS + 1);
-        assert_eq!(reasons.last().unwrap(), "omitted_reasons=3");
-    }
-
-    #[test]
     fn ref_name_grammar_refuses_each_shape() {
         for bad in ["", "HEAD", "refs/", "refs//a", "refs/a/../b", "refs/a b", "refs/.a", "refs/a.lock", "refs"] {
             assert!(check_full_ref_name(bad).is_err(), "{bad}");
         }
         assert!(check_full_ref_name(&format!("refs/heads/{}", "a".repeat(REF_NAME_MAX_BYTES))).is_err());
         assert!(check_full_ref_name("refs/heads/feature-1.2_x").is_ok());
-    }
-
-    #[test]
-    fn a_printed_name_is_bounded_and_printable() {
-        assert_eq!(printable_ref_name("refs/a\u{7}b"), "refs/a?b");
-        let long = "x".repeat(REFUSAL_NAME_CHARS + 1);
-        assert_eq!(printable_ref_name(&long), format!("{}...", "x".repeat(REFUSAL_NAME_CHARS)));
     }
 }

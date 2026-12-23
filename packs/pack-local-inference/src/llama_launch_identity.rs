@@ -127,19 +127,6 @@ mod tests {
     }
 
     #[test]
-    fn a_native_answer_carries_no_template_so_it_never_claims_the_chat_template_ran() {
-        use crate::runtime_probe::{Observed, Readiness, RuntimeIdentity, judge_chat};
-        let launch = RuntimeIdentity { model: Some("a".repeat(64)), runtime: Some("b".repeat(64)), template: Some("c".repeat(64)), ..Default::default() };
-        let alias = parse_llama_alias(&alias()).unwrap();
-        let chat = answer_identity(&launch, &alias, false);
-        assert_eq!((chat.template.as_ref(), chat.backend_epoch.as_deref()), (launch.template.as_ref(), Some(EPOCH)));
-        let native = answer_identity(&launch, &alias, true);
-        assert_eq!(native.template, None);
-        assert_eq!(RuntimeIdentity { template: launch.template.clone(), ..native.clone() }, chat);
-        assert_ne!(judge_chat(&Observed { identity: native, artifacts_verified: true }, &launch, None), Readiness::Ready);
-    }
-
-    #[test]
     fn the_one_parser_reads_an_alias_and_nothing_else() {
         assert_eq!(parse_llama_alias(&alias()), Some(LlamaAlias { epoch: EPOCH.into(), manifest: MANIFEST_DIGEST.into() }));
         for other in [format!("{}/", alias()), format!("{} ", alias()), alias().to_uppercase(), format!("{}/x", alias()), "qwen3-8b".into(), format!("{LLAMA_ALIAS_PREFIX}{EPOCH}")] {

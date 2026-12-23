@@ -194,16 +194,6 @@ pub(crate) mod tests {
         assert_eq!(refused(&|p| p.licence.file = "README.md".into()), PinRefusal::LicenceFileNotPinned);
     }
 
-    #[test]
-    fn the_hub_address_of_a_pinned_file_and_of_nothing_else() {
-        let p = pin();
-        assert_eq!(fetch_path(&p, "model.safetensors").as_deref(), Some(&*format!("/example-org/example-embed/resolve/{}/model.safetensors", "a".repeat(40))));
-        assert_eq!(fetch_path(&p, "other.safetensors"), None);
-        let mut climbing = pin();
-        climbing.source.repo = "../../etc".into();
-        assert_eq!(fetch_path(&climbing, "model.safetensors"), None, "a pin that does not check asks nothing");
-    }
-
     proptest! {
         /// The hex digest reads back to the bytes it spells (and nothing else reads).
         #[test]

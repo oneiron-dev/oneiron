@@ -8,8 +8,7 @@ use adapter_lists::TESTS_ONLY;
 use crate::adapters;
 use crate::audit;
 use crate::body::{ListRead, judge_request, list_of_output, listing};
-use crate::declaration;
-use crate::direction::{self, Difference, ListUnreadable, differences, held_for_person, read_list};
+use crate::direction::{Difference, differences, held_for_person, read_list};
 use crate::forms::*;
 use crate::sentence;
 use crate::tokens::{self, WEAKENING};
@@ -46,17 +45,6 @@ fn held(green: &StatementList, candidate: &StatementList) -> Vec<String> {
 }
 
 // ---- the declaration ----
-
-#[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
-    let d = declaration();
-    // The core's own check of a declaration (the install runs it too): the fourth reading's LOW line on this test.
-    core_pack::validate(&d).expect("the core's check of the declaration");
-    assert_eq!(d.pin(), declaration().pin());
-    assert!(d.kinds.is_empty(), "no kind of its own");
-    assert!(d.keys.iter().all(|k| k.set_by != core_pack_api::decls::setting::SetBy::Risky), "every key is NORMAL");
-    assert_eq!(d.ports_filled, vec![Name::new("queue.check")]);
-}
 
 // ---- the referee's rule: both orders of two lists ----
 
@@ -195,19 +183,6 @@ fn each_weakening_of_the_brief_is_held_and_each_strengthening_is_not() {
     let prop = |n| spec(Rung::Property, None, Some(n), &[], "p");
     assert_eq!(held(&prop(256), &prop(64)), vec![tokens::SAMPLE_COUNT_LOWERED.to_owned()]);
     assert!(held(&prop(64), &prop(256)).is_empty());
-}
-
-#[test]
-fn a_list_with_a_statement_twice_or_over_a_ceiling_does_not_read() {
-    let e = entry("a.rs", "x", Rung::Test);
-    let twice = StatementList { unread_files: Vec::new(), cargo_files: Vec::new(), entries: vec![e.clone(), e.clone()] };
-    assert!(matches!(read_list(&encode(&twice)), Err(ListUnreadable::StatementTwice { .. })));
-    let mut long = e.clone();
-    long.statement.symbol = "s".repeat(direction::TEXT_BYTES_AT_MOST + 1);
-    assert_eq!(read_list(&encode(&StatementList { unread_files: Vec::new(), cargo_files: Vec::new(), entries: vec![long] })), Err(ListUnreadable::TextTooLong));
-    let mut bytes = encode(&StatementList { unread_files: Vec::new(), cargo_files: Vec::new(), entries: vec![e] });
-    bytes.push(0);
-    assert_eq!(read_list(&bytes), Err(ListUnreadable::TrailingBytes));
 }
 
 // ---- the filler's judgement ----

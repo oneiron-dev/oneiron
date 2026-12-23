@@ -60,21 +60,6 @@ fn the_send_is_declared_one_way_and_no_waiting_send_is_declared_and_the_look_up_
     assert_eq!(decl.keys.iter().map(|key| (key.name.clone(), key.default.as_int())).collect::<Vec<_>>(), vec![(keys::LOOKUP_AFTER_MS, Some(60_000)), (keys::LOOKUP_HELD_AFTER_MS, Some(300_000))]);
 }
 
-mod properties {
-    use crate::forms::{AfterSend, Described, Repeat, WordCarried};
-
-    use core_pack_api::base::register::Name;
-    use proptest::prelude::*;
-
-    fn described(words: &[String]) -> Described {
-        let carried = |word: &String| WordCarried { word: word.clone(), platform_call: String::new(), interrupts: true, after: AfterSend::FireAndForget, repeat: Repeat::IdempotentEmulated, carries_text: true, about_a_message: false, creates_a_message: true, terms: None, metered: false };
-        Described { platform: Name::new("platform-a"), pushes: false, words: words.iter().map(carried).collect() }
-    }
-
-    proptest! {
-    }
-}
-
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

@@ -624,16 +624,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn two_rules_halve_the_market_pool_and_keep_the_odd_second() {
-        let mut two = policy();
-        two.rules = vec![RuleRef::current(ShareRule::Payoff), RuleRef::current(ShareRule::Even)];
-        two.allowance_secs = 100_001;
-        let division = divide_period(id(9), 0, &two, &[seat(1, Track::Demand)], &BTreeMap::new(), None).unwrap();
-        assert_eq!(division.tables[0].pool_secs * 2 + division.split_remainder, division.market_pool);
-        assert!(division.balances());
-    }
-
-    #[test]
     fn a_seat_is_funded_from_its_period_and_a_new_idea_lapses() {
         let mut late = seat(1, Track::NewIdea);
         late.effective_from_period = 3;

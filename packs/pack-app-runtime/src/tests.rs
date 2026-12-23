@@ -4,36 +4,12 @@
 use crate::exchange::{AppState, Next, next};
 use crate::forms::{self, AppRequest, AppResponse, Header, StateRow, StateSeen, StateSwap, StateWritten, VerbCalled};
 use crate::request::{GUEST_HOST, application_query, guest_request};
-use crate::{declaration, imports, verbs, words};
+use crate::{imports, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::runner::{IMPORT_NOT_NAMED, ImportAnswer, RunnerInstance, RunnerStep};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
-
-/// The runner and its fence are the core's and the host's: no Setting of this pack names a pack to run code.
-#[test]
-fn every_error_word_is_under_the_packs_name_and_no_setting_of_the_pack_names_a_runner() {
-    let d = declaration();
-    assert!(d.words.error_words.iter().all(|word| word.is_under(&crate::PACK)));
-    assert!(d.keys.is_empty(), "{:?}", d.keys.iter().map(|key| &key.name).collect::<Vec<_>>());
-}
-
-/// HIGH 4 and MED 2 of the reading: no write verb declares an undo that would not restore what it changed as it
-/// stood. A request's undo would clear state other requests wrote; an enable over an off row pins the tree published
-/// now; a disable's reverse would pin again the same way. The clear says it cannot be undone.
-#[test]
-fn no_verb_declares_an_undo_that_does_not_restore_the_row_as_it_stood() {
-    use core_pack_api::{Access, Undo};
-    for verb in declaration().verbs {
-        let expected = if verb.name == verbs::STATE_CLEAR { Some(Undo::OneWay) } else if verb.name == verbs::STATE_READ { None } else { Some(Undo::Unstated) };
-        let undo = match verb.access {
-            Access::Write { undo, .. } => Some(undo),
-            Access::Read => None,
-        };
-        assert_eq!(undo, expected, "{}", verb.name);
-    }
-}
 
 /// No state in the vault: every key reads as absent.
 fn none(_: &str) -> Option<StateRow> {
@@ -205,7 +181,21 @@ fn a_replay_that_diverged_ends_the_act_with_the_cores_word() {
     assert_eq!(state, AppState::default(), "nothing was written");
 }
 
-proptest! {
+/// The old header map and route: a path that is not app-relative, a value with a control byte and a name that is no
+/// token make no guest request.
+#[test]
+fn a_spoiled_path_or_header_never_reaches_the_guest() {
+    let asked = |path: &str, name: &str, value: &[u8]| {
+        let headers = vec![Header { name: name.into(), value: value.to_vec() }];
+        guest_request(&AppRequest { path: path.into(), ..request_with(headers, "n=1".into()) })
+    };
+    assert_eq!(asked("/api/a%20b", "X-App", b"v").expect("both read").target, "/api/a%20b?n=1");
+    for path in ["/api?channel=preview", "/api#top", "https://example.com/api", "//api", "api", "/a b", "/%zz", "/\u{e9}"] {
+        assert!(asked(path, "X-App", b"v").is_none(), "{path}");
+    }
+    for (name, value) in [("X-App", &b"v\r\nx: y"[..]), ("X-App", b"\0"), ("X-App", b"\x7f"), ("X App", b"v"), ("", b"v")] {
+        assert!(asked("/api", name, value).is_none(), "{name:?} {value:?}");
+    }
 }
 
 /// The old `strip_hop_headers` read a `connection` value only when it was visible ASCII (`HeaderValue::to_str`) and

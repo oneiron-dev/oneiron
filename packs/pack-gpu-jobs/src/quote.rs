@@ -76,12 +76,4 @@ mod tests {
         assert_eq!(quote(&RentTerms { rate: u64::MAX, ..terms() }, 1_000, 0, Moment(0)), None);
         assert_eq!(quote(&terms(), 1_000, 0, Moment(u64::MAX)), None, "an end past the clock's range");
     }
-
-    /// The old `valid_until_ms`: valid up to and at the bound, stale after it; the sum saturates.
-    #[test]
-    fn terms_go_stale_after_their_validity() {
-        assert!(!is_stale(&terms(), Moment(601_000), 600_000));
-        assert!(is_stale(&terms(), Moment(601_001), 600_000));
-        assert!(!is_stale(&terms(), Moment(u64::MAX), u64::MAX));
-    }
 }

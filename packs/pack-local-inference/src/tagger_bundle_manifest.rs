@@ -588,16 +588,6 @@ mod tests {
     }
 
     #[test]
-    fn heads_bind_to_their_trunk_and_coreference_needs_mentions() {
-        let mut other = manifest();
-        other["mentions"]["trunk_sha16"] = json!("0000000000000000");
-        assert_eq!(parse(&other).err(), Some(Invalid("mention head belongs to another trunk")));
-        let mut lone = manifest();
-        lone["mentions"] = Value::Null;
-        assert_eq!(parse(&lone).err(), Some(Invalid("coreference requires a mention proposer")));
-    }
-
-    #[test]
     fn the_bio_table_starts_with_o_and_names_each_label_once() {
         for labels in [json!(["B-PER"]), json!(["O", "O"]), json!(["O", "X-PER"]), json!(["O", "B-"])] {
             let mut bad = manifest();

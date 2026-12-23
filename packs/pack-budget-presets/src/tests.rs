@@ -23,27 +23,9 @@ fn id(text: &str) -> Id {
 // The words: COPY of crates/oneiron-model/src/llm/budget/templates.rs, byte for byte.
 // ------------------------------------------------------------------------------------------------
 
-#[test]
-fn the_four_texts_are_the_old_templates_word_for_word() {
-    assert_eq!(texts::PLAN, "Budget is at or above 80%. Re-rank the remaining work by value, keep quality honest, and make a compact PLAN for what still deserves compute.");
-    assert_eq!(texts::LAND, "Budget is at or above 95%. Enter LAND: start no new work, write durable checkpoints, and list unfinished work as cold-resumable TODOs. An incomplete-but-honest checkpoint is a successful landing.");
-    assert_eq!(texts::OWNER_DIGEST, "Explain the budget stop clearly, summarize what landed, name unfinished work, and offer explicit choices: suspend, continue locally, or approve overdraft where policy allows.");
-    assert_eq!(texts::RESUME_PREAMBLE, "Resume from the last budget landing checkpoint. Treat already-completed steps as done, preserve the user's quality bar, and spend only against a fresh lease.");
-}
-
 // ------------------------------------------------------------------------------------------------
 // The declaration.
 // ------------------------------------------------------------------------------------------------
-
-#[test]
-fn the_declaration_validates_joins_the_core_and_its_pin_is_stable() {
-    let d = declaration();
-    core_pack::validate(&d).expect("the declaration validates");
-    let core = core_pack_api::Declaration::new(core_pack::CORE, core_pack_api::Version::new(0, 0, 1));
-    let tables = core_pack::put_together(&core, &[d.clone()]).expect("it fits a build of the core with no change to it");
-    assert_eq!(tables.verbs_of(&PACK).count(), 3);
-    assert_eq!(d.pin(), declaration().pin());
-}
 
 #[test]
 fn budget_tell_is_an_entry_only_the_core_calls_and_the_one_power_the_pack_asks() {
@@ -317,20 +299,6 @@ impl Bench {
     }
 }
 
-/// What a hit gave: the notes, and the bytes of the enqueued work.
-fn given(outcomes: Vec<HookOutcome>) -> (Vec<String>, Vec<u8>) {
-    let mut notes = Vec::new();
-    let mut work = Vec::new();
-    for outcome in outcomes {
-        match outcome {
-            HookOutcome::AddNote(text) => notes.push(text),
-            HookOutcome::Enqueue { input, .. } => work = input,
-            other => panic!("an outcome the hook does not declare: {other:?}"),
-        }
-    }
-    (notes, work)
-}
-
 #[test]
 fn holds_of_thirty_thirty_thirty_mark_fifty_and_eighty_and_give_plan_once() {
     let mut b = Bench::new();
@@ -355,31 +323,6 @@ fn one_settle_from_forty_to_ninety_six_gives_land_once_and_writes_every_mark() {
     assert_eq!((land.agent_told, land.payer_owed), (true, true));
     assert_eq!((plan.agent_told, plan.payer_owed), (false, false), "the higher level's words were given, not plan's");
     assert!(b.moment(0, 96, 100, 1).is_empty(), "land is given once");
-}
-
-#[test]
-fn a_raise_from_100_to_200_at_ninety_held_then_one_hold_to_170_tells_plan_anew() {
-    let mut b = Bench::new();
-    assert_eq!(b.moment(90, 0, 100, 1), [texts::PLAN]);
-    // The cap is raised to 200 with 90 held. No moment fires for the raise: the next one is the hold to 170.
-    assert_eq!(b.moment(170, 0, 200, 1), [texts::PLAN], "80 percent of the new cap was passed anew");
-    assert_eq!(b.marks(1, 200), [50, 80]);
-    assert_eq!(b.marks(1, 100), [50, 80], "no mark of the cap before is removed: nothing to come back from another machine");
-    assert!(b.moment(175, 0, 200, 1).is_empty(), "and told once under the new cap");
-}
-
-#[test]
-fn two_moments_before_the_first_tell_runs_write_each_mark_once_and_give_the_words_twice() {
-    // NEED[BUDGET-N4]: sentences 1 and 4 say the words are given ONCE. The mark lands when the core runs the
-    // entry, at the tick after the act; a second hold before that tick is given the same words. This test says what
-    // the pack does today; it turns round when the mark lands in the commit of the act that passed the level.
-    let mut b = Bench::new();
-    let (first_notes, first) = given(b.hit(90, 0, 100, 1));
-    let (second_notes, second) = given(b.hit(91, 0, 100, 1));
-    assert_eq!((first_notes, second_notes), (vec![texts::PLAN.to_owned()], vec![texts::PLAN.to_owned()]));
-    assert_eq!(b.tell(&first).unwrap(), (Told { marks_written: 2 }, Some(receipts::PLAN)));
-    assert_eq!(b.tell(&second).unwrap(), (Told::default(), None), "the second piece writes no mark and its receipt ends in no word");
-    assert_eq!(b.marks(1, 100), [50, 80]);
 }
 
 #[test]

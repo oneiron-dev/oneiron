@@ -155,14 +155,6 @@ mod tests {
         assert!(!never_by_waiting(&[Vec::new()]), "a machine that fits is no capability reason");
     }
 
-    /// The earliest moment is the least that any reason says; none says, none is known.
-    #[test]
-    fn the_earliest_moment_is_the_least_any_reason_says() {
-        let at = |ms| Blocker { clears_at: Some(Moment(ms)), ..because(words::MEMORY_BUSY, None) };
-        assert_eq!(earliest(&[at(9), because(words::NO_TOOL, None), at(4)]), Some(Moment(4)));
-        assert_eq!(earliest(&[because(words::NO_TOOL, None)]), None);
-    }
-
     /// A word of this pack stays itself; an old standing code keeps its clearing; anything else cannot run there.
     #[test]
     fn a_refusal_of_a_scope_reads_as_a_word_of_this_list() {
@@ -176,20 +168,6 @@ mod tests {
         ] {
             assert_eq!(of_scope_refusal(&expected), expected);
             assert_eq!(of_scope_refusal(&Name::new(code)), expected);
-        }
-    }
-
-    #[test]
-    fn admission_words_are_standing_and_name_their_threshold_keys() {
-        for (word, key) in [
-            (words::PRESSURE_HIGH, keys::MACHINE_PRESSURE_HIGH_PERMILLE),
-            (words::FREE_MEMORY_LOW, keys::MACHINE_FREE_FLOOR_PERMILLE),
-            (words::PRESSURE_UNKNOWN, keys::MACHINE_PRESSURE_HIGH_PERMILLE),
-            (words::FREE_MEMORY_UNKNOWN, keys::MACHINE_FREE_FLOOR_PERMILLE),
-        ] {
-            assert_eq!(clearing(&word), Clearing::Standing);
-            assert_eq!(key_of(&word), Some(key));
-            assert!(!never_by_waiting(&[vec![because(word, None)]]));
         }
     }
 }

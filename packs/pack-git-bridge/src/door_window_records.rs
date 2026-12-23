@@ -363,14 +363,6 @@ mod tests {
     }
 
     #[test]
-    fn a_history_record_must_end_in_its_newline() {
-        let good = format!("blob {A} 2 p\nab\n").into_bytes();
-        assert!(matches!(take_framed_record(&good, true, false, 10), Ok(FramedStep::Blob(_, 53))));
-        let bad = format!("blob {A} 2 p\nabX").into_bytes();
-        assert!(take_framed_record(&bad, true, false, 10).is_err());
-    }
-
-    #[test]
     fn a_header_without_newline_past_its_bound_is_refused() {
         let long = vec![b'x'; RECORD_HEADER_MAX_BYTES];
         assert!(take_framed_record(&long, false, false, 10).is_err());

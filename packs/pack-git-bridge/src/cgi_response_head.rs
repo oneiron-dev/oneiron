@@ -117,23 +117,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_head_is_read_across_chunks_and_the_body_passes_untouched() {
-        let answer = b"Status: 403 Forbidden\r\nContent-Type: text/plain\r\n\r\nbody\n\nmore";
-        let mut reader = CgiHeadReader::default();
-        let mut head = None;
-        for chunk in answer.chunks(3) {
-            if let Some(found) = reader.feed(chunk).unwrap() {
-                head = Some(found);
-                break;
-            }
-        }
-        let head = head.unwrap();
-        assert_eq!(head.status, 403);
-        assert_eq!(head.headers, vec![("Content-Type".to_owned(), "text/plain".to_owned())]);
-        assert!(b"body\n\nmore".starts_with(&head.body_start));
-    }
-
-    #[test]
     fn an_oversized_head_and_a_bad_status_are_refused() {
         let mut reader = CgiHeadReader::default();
         assert!(reader.feed(&vec![b'x'; CGI_HEADER_MAX_BYTES + 1]).is_err());

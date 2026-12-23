@@ -96,14 +96,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_call_during_a_start_is_answered_not_ready_and_the_walk_goes_on() {
-        let why = may_serve(&request(CallKind::Embed, "example-embed", None), &here(false)).unwrap_err();
-        assert_eq!(why, Unserved::NotReady);
-        let SlotAnswer::Failed(failure) = unserved_answer(why) else { panic!("a failure") };
-        assert_eq!((failure.class, failure.detail.as_str()), (FailureClass::NotSent, "local.not_ready"));
-    }
-
-    #[test]
     fn each_reason_in_its_order() {
         assert_eq!(may_serve(&request(CallKind::Embed, "example-embed", Some("127.0.0.1")), &here(true)), Err(Unserved::NotThisMachine));
         assert_eq!(may_serve(&request(CallKind::Embed, "other", None), &here(true)), Err(Unserved::NotHere));

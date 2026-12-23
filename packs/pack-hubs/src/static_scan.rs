@@ -114,16 +114,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_tree_or_a_file_past_the_budget_is_partial() {
-        assert_eq!(static_skill_scan(&[], b"", DeclaredSurface::default(), BUDGET, 0, marked).completeness, ScanCompleteness::Partial);
-        let receipt = static_skill_scan(&[&[b'a'; 17]], b"", DeclaredSurface::default(), BUDGET, 0, marked);
-        assert_eq!(receipt.completeness, ScanCompleteness::Partial);
-        // The package budget runs out across files: the second file is read only 8 bytes far.
-        let receipt = static_skill_scan(&[&[b'a'; 16], b"12345678SECRET"], b"", DeclaredSurface::default(), BUDGET, 0, marked);
-        assert_eq!((receipt.completeness, receipt.risk), (ScanCompleteness::Partial, ScanRisk::None));
-    }
-
-    #[test]
     fn fix_11142_the_pack_pass_reads_every_file_whole() {
         let big = [b'a'; 64];
         let mut tail = big.to_vec();

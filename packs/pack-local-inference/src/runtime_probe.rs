@@ -258,7 +258,6 @@ pub fn judge_pins(observed: &Observed, config: &RuntimeIdentity, launch: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
 
     fn digest(nibble: char) -> Option<String> {
         Some(nibble.to_string().repeat(64))
@@ -312,6 +311,20 @@ mod tests {
         assert_eq!(judge_media(&answered(None), &pinned(None), None), Readiness::Ready);
     }
 
-    proptest! {
+    /// An answer that contradicts a pinned field fails; one with no epoch or with unverified artifacts is not ready.
+    #[test]
+    fn a_contradiction_fails_and_ready_needs_epoch_and_verified_artifacts() {
+        let (good, pins) = (answered(digest('c')), pinned(digest('c')));
+        assert_eq!(judge_chat(&good, &pins, None), Readiness::Ready);
+        let changes: [fn(&mut RuntimeIdentity); 3] = [|i| i.model = digest('0'), |i| i.runtime = digest('0'), |i| i.template = digest('0')];
+        for change in changes {
+            let mut answer = good.clone();
+            change(&mut answer.identity);
+            assert!(matches!(judge_chat(&answer, &pins, None), Readiness::Failed(_)));
+        }
+        let (mut no_epoch, mut unverified) = (good.clone(), good);
+        no_epoch.identity.backend_epoch = None;
+        unverified.artifacts_verified = false;
+        assert!([no_epoch, unverified].iter().all(|a| judge_chat(a, &pins, None) != Readiness::Ready));
     }
 }

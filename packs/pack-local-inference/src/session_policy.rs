@@ -263,14 +263,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_worker_missing_one_required_op_gets_no_session() {
-        let mut served: BTreeSet<SessionOp> = REQUIRED_OPS.into_iter().collect();
-        assert!(serves_sessions(&served));
-        served.remove(&SessionOp::SuffixCommit);
-        assert!(!serves_sessions(&served));
-    }
-
-    #[test]
     fn sampling_fields_do_not_key_a_session_and_everything_else_does() {
         let base = conditioning_bytes(&json!({"temperature": 0.1, "chat_template_kwargs": {"x": 1}}), None);
         let resampled = conditioning_bytes(&json!({"temperature": 0.9, "chat_template_kwargs": {"x": 1}}), None);

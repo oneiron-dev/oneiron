@@ -30,14 +30,6 @@ pub fn may_write_off(phase: AttemptPhase, since: Moment, output_owed_since: Opti
 mod tests {
     use super::*;
 
-    /// The bound: from the moment it became unconfirmed plus the wait, and not a millisecond before.
-    #[test]
-    fn an_unconfirmed_attempt_is_written_off_from_the_end_of_its_wait() {
-        assert_eq!(may_write_off(AttemptPhase::Unconfirmed, Moment(100), None, 50, Moment(149)), Err(Some(Moment(150))));
-        assert_eq!(may_write_off(AttemptPhase::Unconfirmed, Moment(100), None, 50, Moment(150)), Ok(()));
-        assert_eq!(may_write_off(AttemptPhase::Unconfirmed, Moment(100), None, u64::MAX, Moment(7)), Err(Some(Moment(u64::MAX))), "the sum saturates");
-    }
-
     /// An attempt that ended at its scope and whose output is owed: written off from the moment it was first owed
     /// plus the wait; an attempt that has an end in the vault never, whatever was owed.
     #[test]

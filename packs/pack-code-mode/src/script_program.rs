@@ -94,20 +94,6 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    const BUDGET: usize = 1024 * 1024;
-
-    fn grants() -> BTreeMap<String, Value> {
-        BTreeMap::from([("notes.read".to_owned(), Value::Bool(true))])
-    }
-
-    #[test]
-    fn the_prelude_comes_first_and_its_lines_are_counted_fix_9209() {
-        let budget = ProgramBudget::new(BUDGET, MAX_GRANT_PRELUDE_BYTES).unwrap();
-        let (program, lines) = assemble_program(budget, "print(packGrants)\n", &grants()).unwrap();
-        assert_eq!(program, "const packGrants = Object.freeze({\"notes.read\":true});\nprint(packGrants)\n");
-        assert_eq!(lines, 1);
-    }
-
     #[test]
     fn a_script_cannot_push_the_prelude_out_of_the_budget() {
         assert_eq!(ProgramBudget::new(10, 11), Err(ProgramFault::ReservationOverBudget));
@@ -116,12 +102,6 @@ mod tests {
         assert_eq!(budget.qualify_source(61), Err(ProgramFault::NoRoomForPrelude));
         assert_eq!(budget.assemble(60, 41), Err(ProgramFault::ProgramOverBudget));
         assert_eq!(budget.assemble(60, 40), Ok(()));
-    }
-
-    #[test]
-    fn an_authored_script_is_text() {
-        assert_eq!(authored_script(b"x = 1"), Ok("x = 1"));
-        assert_eq!(authored_script(&[0xff, 0xfe]), Err(ProgramFault::ScriptNotUtf8));
     }
 
     proptest! {

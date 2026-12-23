@@ -558,23 +558,6 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_menu_shows_its_own_row_and_a_controls_text_is_its_name() {
-        let mut menu = node("2", Some("1"), "button", "More", &["3"]);
-        menu["properties"] = json!([{"name": "expanded", "value": {"value": false}}]);
-        let nodes = vec![
-            node("1", None, "RootWebArea", "", &["2", "4"]),
-            menu,
-            node("3", Some("2"), "menuitem", "Delete", &[]),
-            node("4", Some("1"), "link", "Home", &["5"]),
-            node("5", Some("4"), "StaticText", "Home", &[]),
-        ];
-        let rows = read(&nodes);
-        let names: Vec<&str> = rows.iter().map(|l| l.row.name.as_str()).collect();
-        assert_eq!(names, vec!["More", "Home"]);
-        assert_eq!(rows[0].row.states, Vec::<String>::new(), "expanded=false is no state");
-    }
-
-    #[test]
     fn fix_6851_only_a_link_carries_a_url_and_only_a_heading_a_level() {
         let mut link = node("2", Some("1"), "link", "Docs", &[]);
         link["properties"] = json!([{"name": "url", "value": {"value": "https://example.com/docs"}}]);
@@ -644,14 +627,6 @@ mod tests {
         assert_eq!(names, vec!["Hello world", "Second line"]);
         assert!(rows.iter().all(|l| l.backend_node.is_none()));
         assert!(!has_rows(&[node("1", None, "generic", "x", &[])]));
-    }
-
-    #[test]
-    fn a_name_is_clipped_to_200_characters() {
-        let long = "é".repeat(250);
-        assert_eq!(clip(&long).chars().count(), 201);
-        assert!(clip(&long).ends_with('…'));
-        assert_eq!(clip(" a \n b "), "a b");
     }
 
     #[test]

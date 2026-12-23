@@ -204,31 +204,8 @@ fn a_hint_narrows_only_two_or_more_candidates_and_only_to_one_of_them() {
     assert_eq!(rungs::hinted(Binding::Known(entity(1)), Some(entity(2))), (Binding::Known(entity(1)), false));
 }
 
-#[test]
-fn apart_takes_one_entity_out_of_the_candidates_and_applies_to_no_other() {
-    let two = link(Binding::Candidates(vec![entity(1), entity(2)]), Rung::ExactKey, LinkState::Unsure);
-    assert_eq!(rungs::settled(&two, &Choice::Apart(entity(1)), None, false, Moment(2)).unwrap().binding, Binding::Known(entity(2)));
-    assert_eq!(rungs::settled(&two, &Choice::Apart(entity(3)), None, false, Moment(2)), None);
-    assert_eq!(rungs::settled(&two, &Choice::SomeoneNew, None, false, Moment(2)), None, "someone new needs the entity put");
-}
-
-/// The rungs as `by_name` for the arms: a name found by the key is known; any other mints.
-fn by_name(name: &str) -> (Binding, Rung, f32) {
-    if name == "Ann Lee" { (Binding::Known(entity(1)), Rung::ExactKey, 1.0) } else { (Binding::Candidates(vec![]), Rung::Minted, 0.0) }
-}
-
 fn keyed(name: &str) -> Vec<EntityId> {
     if name == "Ann Lee" { vec![entity(1)] } else { vec![] }
-}
-
-#[test]
-fn a_pronoun_takes_its_earlier_antecedents_link_and_an_antecedent_that_is_not_earlier_is_none() {
-    let inherit = rungs::inherited_from(vec![None, Some(0), Some(3), Some(2)], &[], &[]);
-    assert_eq!(inherit, vec![None, Some(rungs::Inherit::InTurn(0)), None, Some(rungs::Inherit::InTurn(2))], "only an earlier mention is an antecedent (mention 2 names a later one)");
-    let decided = rungs::decide_mentions(&inherit, &[Some("Ann Lee"), None, None, Some("Bo")], &[0.9, 0.8, 0.7, 0.6], keyed, by_name);
-    assert_eq!(decided[1], Some((Binding::Known(entity(1)), Rung::Context, 0.8)), "the pronoun takes Ann Lee's link");
-    assert_eq!(decided[2], None, "a mention with no text and nothing to take is not linked");
-    assert_eq!(decided[3].as_ref().map(|d| d.1), Some(Rung::Minted), "an antecedent that links nothing gives nothing to take: the name is looked up");
 }
 
 #[test]

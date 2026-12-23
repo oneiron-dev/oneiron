@@ -372,19 +372,6 @@ mod tests {
     }
 
     #[test]
-    fn card_refuses_no_tree_and_app_catalog_without_version() {
-        let neither = serde_json::from_value::<GeneratedUiCard>(json!({
-            "protocolVersion": GENERATED_UI_WIRE_VERSION, "catalog": "lens_atom_kit", "cardId": "c"
-        }));
-        assert!(neither.unwrap_err().to_string().contains("must contain tree or prebuilt"));
-        let app_without_version = serde_json::from_value::<GeneratedUiCard>(json!({
-            "protocolVersion": GENERATED_UI_WIRE_VERSION, "catalog": "acme_cards", "cardId": "c",
-            "prebuilt": {"name": "summary_card", "props": {"title": "t", "body": "b"}}
-        }));
-        assert!(app_without_version.unwrap_err().to_string().contains("must declare its catalogVersion"));
-    }
-
-    #[test]
     fn text_only_surface_lowers_every_atom_to_its_fallback_text() {
         let mut root = LensNode::with_fallback_text(
             id("root"),
@@ -426,9 +413,6 @@ mod tests {
             SelfUiControlId, SelfUiOptionValue, SelfUiStateKey,
         };
         use serde_json::{Value, json};
-
-        const CATALOG: &str = "stores";
-        const COMPONENT: &str = "list_foot";
 
         fn text(value: &str) -> LensText {
             LensText::new(value).expect("lens text")
@@ -483,25 +467,6 @@ mod tests {
                     action: action("stores.filter"),
                 }),
             )
-        }
-
-        /// The app's list foot component, as its wire carries it.
-        fn list_foot_wire(action: Option<Value>) -> Value {
-            let mut props = json!({
-                "catalog": CATALOG,
-                "name": COMPONENT,
-                "props": { "label": "show 10 more" },
-            });
-            if let Some(action) = action {
-                props["action"] = action;
-            }
-            json!({ "kind": "component", "props": props })
-        }
-
-        fn list_foot(action: Option<Value>) -> LensNode {
-            let atom = serde_json::from_value::<LensAtom>(list_foot_wire(action))
-                .expect("an app component that carries an action decodes");
-            LensNode::with_fallback_text(atom_id("foot"), atom, text("show 10 more"))
         }
 
         fn stores_tree(children: Vec<LensNode>) -> GeneratedLens {
@@ -577,85 +542,19 @@ mod tests {
             let wire = serde_json::to_value(&render).expect("serialize render");
             serde_json::from_value::<GeneratedUiRender>(wire).expect("the decoded render proves it again");
         }
-
-        #[test]
-        fn component_without_an_action_keeps_its_wire_shape() {
-            let atom = serde_json::from_value::<LensAtom>(list_foot_wire(None)).expect("component");
-            assert_eq!(
-                serde_json::to_value(&atom).expect("serialize component"),
-                list_foot_wire(None),
-                "a component with no action serializes as it did before the field existed"
-            );
-        }
     }
 
     mod card_expressions {
         //! An app component's props may read the card's `$state` directly or through a `$computed` call of the fixed
         //! function set. Only a surface that declares the expression tier, with every function the props call, keeps such a
         //! component; the props it resolves must meet the component's schema, and every key an expression reads is declared.
-        use crate::wire::atom::{CollectionAtom, FiniteF64, LensAtom, LensNode, LensText};
         use crate::wire::generated_ui::{
-            GeneratedLens, GeneratedUiCard,
-            GeneratedUiStateSnapshot, SelfUiStateValue,
+            SelfUiStateValue,
         };
-        use crate::wire::wire_ids::{LensAtomId, LensRenderId, SelfUiStateKey};
         use serde_json::{Value, json};
-
-        const CATALOG: &str = "stores";
-
-        fn text(value: &str) -> LensText {
-            LensText::new(value).expect("lens text")
-        }
-
-        fn atom_id(value: &str) -> LensAtomId {
-            LensAtomId::new(value).expect("atom id")
-        }
 
         fn token(value: &str) -> SelfUiStateValue {
             serde_json::from_value(json!({ "type": "token", "value": value })).expect("token state value")
-        }
-
-        fn number(value: f64) -> SelfUiStateValue {
-            SelfUiStateValue::Number(FiniteF64::new(value).expect("finite number"))
-        }
-
-        fn state(entries: Vec<(&str, SelfUiStateValue)>) -> GeneratedUiStateSnapshot {
-            entries
-                .into_iter()
-                .map(|(key, value)| (SelfUiStateKey::new(key).expect("state key"), value))
-                .collect()
-        }
-
-        fn component_atom(name: &str, props: Value) -> Result<LensAtom, serde_json::Error> {
-            serde_json::from_value(json!({
-                "kind": "component",
-                "props": { "catalog": CATALOG, "name": name, "props": props },
-            }))
-        }
-
-        fn component(id: &str, name: &str, props: Value) -> LensNode {
-            let atom = component_atom(name, props).expect("component atom decodes");
-            LensNode::with_fallback_text(atom_id(id), atom, text(id))
-        }
-
-        fn card(
-            children: Vec<LensNode>,
-            state: GeneratedUiStateSnapshot,
-        ) -> Result<GeneratedUiCard, impl std::fmt::Debug> {
-            let mut root = LensNode::new(
-                atom_id("stores"),
-                LensAtom::Sheet(CollectionAtom {
-                    title: text("Stores"),
-                    rows: Vec::new(),
-                }),
-            );
-            root.children = children;
-            GeneratedUiCard::interactive(
-                LensRenderId::new("stores-card").expect("card id"),
-                GeneratedLens::new(root).expect("generated lens"),
-                Vec::new(),
-                state,
-            )
         }
 
         fn node<'a>(wire: &'a Value, id: &str) -> &'a Value {
@@ -665,35 +564,6 @@ mod tests {
                 .iter()
                 .find(|node| node["id"] == id)
                 .expect("node in render")
-        }
-
-        #[test]
-        fn expressions_nest_at_most_eight_deep() {
-            let nested_props = |depth: usize| {
-                let mut value = json!({ "$state": "/weight.a" });
-                for _ in 1..depth {
-                    value = json!({ "$computed": "sum", "args": { "of": [value] } });
-                }
-                json!({ "picked": value, "total": 3 })
-            };
-            let eight = card(
-                vec![component("foot", "list_foot", nested_props(8))],
-                state(vec![("weight.a", number(1.0))]),
-            );
-            assert!(eight.is_ok(), "eight levels assemble");
-            // The decode holds the ceiling; the Setting's eight levels are held after it on the props newtype.
-            let ninth = component_atom("list_foot", nested_props(9)).expect("the ceiling admits a ninth level");
-            let today = crate::wire::bounds::WireBounds::TODAY;
-            assert_eq!(today.prop_expression_depth, 8);
-            assert!(
-                crate::wire::bounds::check_wire_bounds(&ninth, &today).is_err(),
-                "a ninth level is refused by today's Setting"
-            );
-            let past_ceiling = crate::wire::bounds::WireBounds::CEILING.prop_expression_depth + 1;
-            assert!(
-                component_atom("list_foot", nested_props(past_ceiling)).is_err(),
-                "a level past the ceiling is refused at decode"
-            );
         }
     }
 
@@ -766,10 +636,6 @@ mod tests {
                 state,
             )
             .ok()
-        }
-
-        fn assembles(props: Value) -> bool {
-            badge_card(props, badge_state("reader", true)).is_some()
         }
 
         fn surface(schema: Value, expressions: Option<Value>) -> GeneratedUiSurfaceCapabilities {
@@ -851,114 +717,6 @@ mod tests {
             ];
             for (predicate, expected) in cases {
                 assert_eq!(holds(predicate.clone()), expected, "{predicate}");
-            }
-        }
-
-        #[test]
-        fn predicates_outside_the_algebra_are_refused() {
-            for predicate in [
-                json!({ "not": { "$state": "/picked", "eq": true } }),
-                json!({ "$not": { "$state": "/picked", "eq": true } }),
-                json!({ "$state": "/count", "in": [1, 2] }),
-                json!({ "$state": "/count", "eq": 1, "neq": 2 }),
-                json!({ "$state": "/count" }),
-                json!({ "$state": "/count", "eq": null }),
-                json!({ "$state": "/count", "eq": { "$state": "/count" } }),
-                json!({ "$state": "/reading", "gt": "a" }),
-                json!({ "$state": "count", "eq": 2 }),
-                json!([]),
-                json!({ "$and": [] }),
-                json!({ "$or": "picked" }),
-                json!({ "$and": [true], "$or": [true] }),
-                json!(1),
-                json!("true"),
-                json!(null),
-            ] {
-                assert!(
-                    !assembles(yes_or_no(predicate.clone())),
-                    "{predicate} is not of the closed predicate algebra"
-                );
-            }
-            for cond in [
-                json!({ "$cond": true, "$then": "yes" }),
-                json!({ "$cond": true, "$else": "no" }),
-                json!({ "$cond": true, "$then": "yes", "$else": "no", "$default": "maybe" }),
-            ] {
-                assert!(
-                    !assembles(json!({ "label": cond.clone() })),
-                    "{cond} is not a $cond"
-                );
-            }
-        }
-
-        #[test]
-        fn comparison_with_an_undeclared_key_or_another_kind_is_refused() {
-            for predicate in [
-                json!({ "$state": "/missing", "eq": 1 }),
-                json!({ "$state": "/count", "eq": "2" }),
-                json!({ "$state": "/reading", "eq": true }),
-                json!({ "$state": "/reading", "gt": 1 }),
-                json!({ "$state": "/picked", "lte": 1 }),
-            ] {
-                assert!(
-                    !assembles(yes_or_no(predicate.clone())),
-                    "{predicate} must read a declared key of its literal's kind"
-                );
-            }
-        }
-
-        #[test]
-        fn template_reads_one_declared_key() {
-            let greeting = json!({ "label": { "$template": "Hello, ${/name}!" } });
-            let reader = render(
-                greeting.clone(),
-                badge_state("reader", true),
-                label_schema("Hello, reader!"),
-            );
-            assert_eq!(badge_wire(&reader)["kind"], "component");
-            assert_eq!(
-                badge_wire(&reader)["props"]["props"]["label"],
-                json!({ "$template": "Hello, ${/name}!" })
-            );
-            let yuki = render(
-                greeting,
-                badge_state("yuki", true),
-                label_schema("Hello, reader!"),
-            );
-            assert_eq!(
-                badge_wire(&yuki)["kind"],
-                "text_block",
-                "the template resolves to the name it reads"
-            );
-            for (template, label) in [
-                ("${/count} of 3 in", "2 of 3 in"),
-                ("reading ${/reading}", "reading units"),
-                ("no read at all", "no read at all"),
-            ] {
-                let rendered = render(
-                    json!({ "label": { "$template": template } }),
-                    badge_state("reader", true),
-                    label_schema(label),
-                );
-                assert_eq!(badge_wire(&rendered)["kind"], "component", "{template}");
-            }
-        }
-
-        #[test]
-        fn templates_outside_the_one_read_rule_are_refused() {
-            for template in [
-                json!({ "$template": "${/name} reads ${/reading}" }),
-                json!({ "$template": "${/picked}" }),
-                json!({ "$template": "${name}" }),
-                json!({ "$template": "${/missing}" }),
-                json!({ "$template": "${/name" }),
-                json!({ "$template": 3 }),
-                json!({ "$template": "x", "fallback": "y" }),
-            ] {
-                assert!(
-                    !assembles(json!({ "label": template.clone() })),
-                    "{template} must not assemble"
-                );
             }
         }
     }

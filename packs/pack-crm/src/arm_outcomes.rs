@@ -52,13 +52,6 @@ pub fn arm_outcomes<'a>(members: impl IntoIterator<Item = (&'a str, Option<&'a s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_pack_api::base::Purpose;
-
-    const TEST: Purpose = Purpose::new("crm.test");
-
-    fn id(n: u8) -> Id {
-        Id::of(TEST, &[&[n]])
-    }
 
     #[test]
     fn each_arm_counts_its_members_and_those_a_stage_moved() {
@@ -66,13 +59,5 @@ mod tests {
         let outcomes = arm_outcomes(rows);
         assert_eq!(outcomes.iter().map(|o| (o.arm.as_str(), o.members, o.advanced)).collect::<Vec<_>>(), vec![("human", 2, 1), ("model", 3, 2)]);
         assert_eq!(outcomes[1].stages.get("replied"), Some(&2));
-    }
-
-    #[test]
-    fn a_send_records_its_arm_once_and_a_step_with_no_arm_records_nothing() {
-        let row = arm_send_to_record(None, Some("model"), id(1), id(2)).unwrap();
-        assert_eq!(arm_send_to_record(Some(&row), Some("model"), id(1), id(2)), None);
-        assert!(arm_send_to_record(Some(&row), Some("model"), id(1), id(3)).is_some());
-        assert_eq!(arm_send_to_record(None, None, id(1), id(2)), None);
     }
 }

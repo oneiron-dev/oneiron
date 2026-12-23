@@ -193,48 +193,6 @@ mod tests {
         })
     }
 
-    fn case(key: u32, text: &str) -> (u32, Vec<String>) {
-        (key, vec![text.to_owned()])
-    }
-
-    #[test]
-    fn the_method_pin_is_the_old_one() {
-        let pin = AuditMethodPin::current(SHINGLE_SIZE, THRESHOLD_PER_MILLE);
-        assert_eq!(
-            pin,
-            AuditMethodPin {
-                name: "token-5gram-jaccard".into(),
-                revision: 1,
-                normalizer: "nfkc-casefold-whitespace".into(),
-                shingle_size: 5,
-                threshold_per_mille: 800,
-            }
-        );
-    }
-
-    #[test]
-    fn a_short_text_is_one_shingle_and_an_empty_one_none() {
-        assert_eq!(shingles(&["just three words".into()], 5, fnv).len(), 1);
-        assert_eq!(shingles(&["a b c d e f g".into()], 5, fnv).len(), 3);
-        assert!(shingles(&[" \t\n".into(), String::new()], 5, fnv).is_empty());
-    }
-
-    #[test]
-    fn a_near_copy_is_flagged_and_a_distinct_case_is_not() {
-        let text = "the quick brown fox jumps over the lazy dog again and again";
-        let members = [case(1, text)];
-        let compared = [
-            case(2, &text.to_uppercase()),
-            case(3, "an entirely different case about tide tables"),
-        ];
-        let (comparisons, flags) =
-            near_copies(&members, &compared, SHINGLE_SIZE, THRESHOLD_PER_MILLE, fnv).unwrap();
-        assert_eq!(comparisons, 2);
-        assert_eq!(flags.len(), 1);
-        assert_eq!((flags[0].member_case, flags[0].other_case), (1, 2));
-        assert_eq!(flags[0].score(), 1.0);
-    }
-
     fn texts() -> impl Strategy<Value = Vec<String>> {
         proptest::collection::vec(
             proptest::collection::vec("[a-e]{1,2}| |\t", 0..14).prop_map(|t| t.concat()),

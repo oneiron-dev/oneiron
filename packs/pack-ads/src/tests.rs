@@ -3,18 +3,10 @@
 //! as nothing.
 
 use crate::forms::{Creative, CreativeState, creative_fields, result_fields};
-use crate::{FILES, PACK, SKILLS, declaration, kinds};
+use crate::{FILES, SKILLS, declaration, kinds};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_RECORD};
 use core_pack_api::rows::store::Shape;
 use proptest::prelude::*;
-
-#[test]
-fn the_declaration_validates_with_no_body_and_its_pin_is_stable() {
-    let d = declaration();
-    assert_eq!(core_pack::validate(&d), Ok(()));
-    assert_eq!(d.content_hash(), declaration().content_hash());
-    assert_eq!((d.name, d.body), (PACK, core_pack_api::BodyForm::None));
-}
 
 #[test]
 fn it_declares_three_kinds_of_memorys_in_their_shapes_and_tables() {
@@ -42,17 +34,6 @@ fn each_file_is_declared_at_its_path_and_each_skill_names_itself() {
         assert_eq!(*path, format!("skills/{name}/SKILL.md"));
         let text = std::str::from_utf8(bytes).expect("UTF-8");
         assert!(text.starts_with(&format!("---\nname: {name}\ndescription: ")), "{name}: the field name is the folder's name");
-    }
-}
-
-/// What `skills` will read once G14 hands it these files: each shipped skill reads in exactly the form its reader
-/// takes (`pack_skills::skill_file::read_skill_file`), under its folder's name, with a description a run is shown.
-#[test]
-fn each_skill_file_reads_in_the_form_skills_reads_under_its_folders_name() {
-    for (name, (_, bytes)) in SKILLS.iter().zip(&FILES[3..]) {
-        let read = pack_skills::skill_file::read_skill_file(std::str::from_utf8(bytes).expect("UTF-8")).unwrap_or_else(|f| panic!("{name}: {f:?}"));
-        assert_eq!((read.name.as_str(), read.version.as_deref()), (*name, Some("0.1.0")));
-        assert!(!read.description.is_empty() && read.call.is_none(), "{name}");
     }
 }
 

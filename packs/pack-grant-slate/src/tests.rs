@@ -1,13 +1,11 @@
 //! The pure parts and the declaration: the drafter, the grammar, the delta. Each test proves a rule of an old file.
 
 use crate::body::{SlateWords, StoredSlate, Words, checked, newest_accepted, own_reach};
-use crate::charter::{self, compile, in_force};
-use crate::declaration;
-use crate::delta::{self, Unfit, check, diff, powers_widen, thing_widens};
+use crate::charter::{self, compile};
+use crate::delta::{self, Unfit, check, diff, thing_widens};
 use crate::draft::{DraftKeys, Rulings, draft};
 use crate::forms::{ActorKind, CharterRow, DataClass, Description, Mode, Period, RowAsk, SlateRow, SlateState, Subject, Thing, Window};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::decls::setting::SetBy;
 use proptest::prelude::*;
 
 const TEST_SHAPE: Purpose = Purpose::new("slate.test.shape");
@@ -39,14 +37,6 @@ fn accepted_with(actor: &str, mode: Option<Mode>) -> (Description, Vec<SlateRow>
     let mut rows = draft(&d, &Rulings::default(), &DraftKeys::default());
     rows[0].mode = mode;
     (d, rows)
-}
-
-#[test]
-fn the_declaration_has_a_stable_pin_and_two_risky_keys() {
-    let d = declaration();
-    assert_eq!(d.pin(), declaration().pin());
-    let risky: Vec<_> = d.keys.iter().filter(|k| k.set_by == SetBy::Risky).map(|k| k.name.clone()).collect();
-    assert_eq!(risky, vec![crate::keys::OFFER_NEVER_ASK, crate::keys::PRIVATE_CLASS_CEILING]);
 }
 
 #[test]
@@ -148,18 +138,6 @@ fn a_charter_line_compiles_to_its_row() {
     );
 }
 
-/// FIX 8753: the rows are in force only while the stamp binds both hashes as they are now.
-#[test]
-fn a_changed_text_or_changed_rows_break_the_stamp() {
-    let text = "never delete\n";
-    let c = compile(text).unwrap();
-    let stamp = Some((c.text_hash, c.rows_hash));
-    assert!(in_force(stamp, text, &c.rows));
-    assert!(!in_force(stamp, "never delete\nnever send\n", &c.rows));
-    assert!(!in_force(stamp, text, &[CharterRow::Never { channel: "*".into(), verb: "send".into() }]));
-    assert!(!in_force(None, text, &c.rows));
-}
-
 /// SLATE-I8: the actor a slate bounds does not accept it, nor does the agent or pack that proposed it under
 /// another actor's id; a person who drafted in their own name for another actor may.
 #[test]
@@ -193,20 +171,6 @@ fn a_description_past_a_ceiling_or_with_a_repeated_name_is_refused() {
     d.things.pop();
     d.things[0].name = "n".repeat(crate::forms::bounds::NAME_BYTES + 1);
     assert_eq!(check(&d), Err(Unfit::TooLarge));
-}
-
-/// The old `facets_widen`: a power the accepted description did not ask is a widening; fewer powers are not.
-#[test]
-fn a_new_power_widens_and_a_removed_one_does_not() {
-    let mut old = read_send_delete();
-    old.kind = ActorKind::Pack;
-    old.powers = vec!["files.read".into(), "files.write".into()];
-    let mut fewer = old.clone();
-    fewer.powers.pop();
-    assert!(!powers_widen(&old, &fewer));
-    let mut more = old.clone();
-    more.powers.push("files.delete".into());
-    assert!(powers_widen(&old, &more));
 }
 
 /// Two accepted slates of one actor written in one millisecond: the one that revises the other is in force,

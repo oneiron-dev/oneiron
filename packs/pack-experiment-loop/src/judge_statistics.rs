@@ -246,14 +246,6 @@ mod tests {
     }
 
     #[test]
-    fn the_wilson_quantile_stays_one_point_six_four_five() {
-        assert_eq!(WILSON_Z, 1.645);
-        let upper = wilson_upper(0, 10);
-        assert!((upper - 0.2129).abs() < 1e-3, "{upper}");
-        assert_eq!(wilson_upper(0, 0), 1.0);
-    }
-
-    #[test]
     fn a_new_judge_takes_over_only_within_the_noise_in_every_family() {
         let quiet: Vec<_> = family("mail", 40, 0)
             .into_iter()

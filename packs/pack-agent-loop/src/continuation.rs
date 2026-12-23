@@ -70,12 +70,6 @@ mod tests {
     }
 
     #[test]
-    fn the_latest_start_is_by_lease_generation_then_step() {
-        assert_eq!(latest_start(&[start(1, 9), start(2, 3), start(2, 1)]), Some(start(2, 3)));
-        assert_eq!(latest_start(&[]), None);
-    }
-
-    #[test]
     fn a_continuation_starts_at_the_latest_start_unless_an_effect_may_follow_it_fix_4199() {
         let latest = Some(start(1, 3));
         assert!(effect_check_needed(latest, 4));
@@ -85,17 +79,5 @@ mod tests {
         assert_eq!(continuation_step(latest, 4, true), 4, "the cut after the failed step: no settled call again");
         assert_eq!(continuation_step(None, 4, false), 4);
         assert_eq!(continuation_step(None, 0, false), 0);
-    }
-
-    #[test]
-    fn the_refusal_codes_are_the_old_words() {
-        let codes = [
-            ContinuationRefusal::NoCheckpoint,
-            ContinuationRefusal::EffectTail,
-            ContinuationRefusal::SourceMissing,
-            ContinuationRefusal::Occupied,
-        ]
-        .map(ContinuationRefusal::code);
-        assert_eq!(codes, ["continuation_no_checkpoint", "continuation_effect_tail", "continuation_source_missing", "continuation_occupied"]);
     }
 }

@@ -200,7 +200,6 @@ pub fn signals_after(candidates: Vec<Candidate>, me: &Reactor, after: Option<&st
 mod tests {
     use super::*;
     use core_pack_api::base::register::Name;
-    use proptest::prelude::*;
 
     fn reactor(address: &str) -> Reactor {
         Reactor::Outside { platform: Name::new("channels.test_platform"), address: address.to_owned() }
@@ -329,8 +328,5 @@ mod tests {
             Candidate { reader_reads_it: false, ..told(signal("a", 9, 5, false)) },
         ];
         assert_eq!(signals_after(feed, &me, None, 10), Ok(SignalPage { signals: vec![shown.signal], next: None }));
-    }
-
-    proptest! {
     }
 }

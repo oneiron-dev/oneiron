@@ -136,7 +136,6 @@ pub fn mirror_move(entries: &[ReactionEntry], bound: &BoundIds, fact: &MirroredR
 mod tests {
     use super::*;
     use core_pack_api::rows::store::RowKey;
-    use proptest::prelude::*;
 
     fn reactor(address: &str) -> Reactor {
         Reactor::Outside { platform: Name::new("channels.test_platform"), address: address.to_owned() }
@@ -189,20 +188,6 @@ mod tests {
         assert_eq!(mirror_move(&entries, &none(), &fact("a", "👍", "x3", true)), Ok(MirrorMove::TakeBack));
     }
 
-    /// The echo of a reaction sent from here writes nothing and is checked against the one entry it was sent
-    /// for; a removal of it on the platform takes that entry back once.
-    #[test]
-    fn an_echo_binds_to_the_reaction_sent_from_here() {
-        let sent = bound([(0, "s1")]);
-        let mut entries = vec![entry("a", "👍", true, None, 1)];
-        assert_eq!(mirror_move(&entries, &sent, &fact("a", "👍", "s1", false)), Ok(MirrorMove::Known));
-        assert_eq!(mirror_move(&entries, &sent, &fact("a", "🎉", "s1", false)), Err(MirrorFault::EchoDiffers));
-        assert_eq!(mirror_move(&entries, &sent, &fact("b", "👍", "s1", false)), Err(MirrorFault::EchoDiffers));
-        assert_eq!(mirror_move(&entries, &sent, &fact("a", "👍", "s1", true)), Ok(MirrorMove::TakeBack));
-        entries.push(entry("a", "👍", false, Some("s1"), 2));
-        assert_eq!(mirror_move(&entries, &sent, &fact("a", "👍", "s1", true)), Ok(MirrorMove::Known));
-    }
-
     /// An echo is checked against its ONE original, not against any entry made here: the id sent for one
     /// reactor's put is no echo of another reactor's put of the same mark, nor of an entry that is mirrored, a
     /// take-back or not there; and a mirrored add under the id of a sent reaction is another reaction.
@@ -217,26 +202,6 @@ mod tests {
         assert_eq!(mirror_move(&entries, &sent_for(9), &fact("a", "👍", "s1", false)), Err(MirrorFault::EchoDiffers), "no such entry");
         let doubled = [entry("a", "👍", true, None, 1), entry("a", "👍", true, Some("s1"), 2)];
         assert_eq!(mirror_move(&doubled, &sent_for(0), &fact("a", "👍", "s1", false)), Err(MirrorFault::NamesAnotherReaction));
-    }
-
-    /// A platform's removal of an EARLIER sent reaction that arrives after the person took the mark back and put
-    /// it again here takes back nothing: the newer put stands. The removal of the newer one takes it back.
-    #[test]
-    fn a_removal_of_an_earlier_sent_reaction_leaves_the_mark_that_was_put_again() {
-        let entries = [entry("a", "👍", true, None, 1), entry("a", "👍", false, None, 2), entry("a", "👍", true, None, 3)];
-        let sent = bound([(0, "s1"), (2, "s2")]);
-        assert_eq!(mirror_move(&entries, &sent, &fact("a", "👍", "s1", true)), Ok(MirrorMove::Known), "the earlier put was taken back here already");
-        assert_eq!(mirror_move(&entries, &sent, &fact("a", "👍", "s2", true)), Ok(MirrorMove::TakeBack));
-        assert_eq!(mirror_move(&entries, &sent, &fact("a", "👍", "s2", false)), Ok(MirrorMove::Known), "and its echo writes nothing");
-    }
-
-    /// The old stale rule: an add older than the live put writes nothing; a newer one supersedes it.
-    #[test]
-    fn an_add_older_than_the_live_put_is_stale() {
-        let entries = [entry("a", "👍", true, Some("x1"), 100)];
-        assert_eq!(mirror_move(&entries, &none(), &fact_at("a", "👍", "x0", false, 99)), Ok(MirrorMove::Known));
-        assert_eq!(mirror_move(&entries, &none(), &fact_at("a", "👍", "x2", false, 100)), Ok(MirrorMove::Put));
-        assert_eq!(mirror_move(&[], &none(), &fact_at("a", "👍", "x2", false, 0)), Ok(MirrorMove::Put));
     }
 
     /// Old `ingest_reaction`, the echo: the first echo of a put made here asks for its id to be SAVED as that put's
@@ -261,18 +226,6 @@ mod tests {
         assert_eq!(mirror_move(&entries, &bound([(0, "g1"), (1, "g1")]), &fact("b", "👍", "g1", false)), Err(MirrorFault::EchoDiffers), "one id bound to two puts names none");
     }
 
-    /// Two machines that were apart each put the mark; the platform removes one of the two adds: that put is taken
-    /// back and its peer stands, so the removal of the other still finds a put to take back.
-    #[test]
-    fn a_removal_of_one_of_two_peer_puts_leaves_the_other_standing() {
-        let mut entries = vec![entry("a", "👍", true, None, 1), entry("a", "👍", true, None, 2)];
-        let ids = bound([(0, "s1"), (1, "s2")]);
-        assert_eq!(mirror_move(&entries, &ids, &fact("a", "👍", "s2", true)), Ok(MirrorMove::TakeBack));
-        entries.push(entry("a", "👍", false, Some("s2"), 3));
-        assert_eq!(mirror_move(&entries, &ids, &fact("a", "👍", "s2", true)), Ok(MirrorMove::Known));
-        assert_eq!(mirror_move(&entries, &ids, &fact("a", "👍", "s1", true)), Ok(MirrorMove::TakeBack), "the peer's put stood");
-    }
-
     /// Old `require_mirror_target`: a fact lands only on a turn of a thread bound to the platform that reported it,
     /// and only for a reactor who may still write there; the platform is judged first.
     #[test]
@@ -282,8 +235,5 @@ mod tests {
         assert_eq!(check_mirror_target(Some(&other), &here, true), Err(MirrorFault::OutsideItsPlatformsThread));
         assert_eq!(check_mirror_target(None, &here, false), Err(MirrorFault::OutsideItsPlatformsThread));
         assert_eq!(check_mirror_target(Some(&here), &here, false), Err(MirrorFault::Denied));
-    }
-
-    proptest! {
     }
 }

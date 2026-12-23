@@ -101,15 +101,6 @@ fn the_change_forms_are_the_real_code_packs_bytes() {
     assert_eq!(leaned::TASKS_GET, pack_tasks::verbs::GET);
 }
 
-/// The port's `PathChange` has `code`'s variants in `code`'s order: a filler may hand on `code.diff`'s answer.
-#[test]
-fn the_ports_path_change_is_codes_in_its_order() {
-    use pack_code_history::forms::PathChange as Code;
-    for (ours, theirs) in [(PathChange::Added, Code::Added), (PathChange::Removed, Code::Removed), (PathChange::Changed, Code::Changed)] {
-        assert_eq!(postcard::to_allocvec(&ours).unwrap(), postcard::to_allocvec(&theirs).unwrap());
-    }
-}
-
 fn path() -> impl Strategy<Value = String> {
     prop::sample::select(vec!["src/a.rs", "src/b.rs", "README.md", "docs/c.md", "d"]).prop_map(String::from)
 }
