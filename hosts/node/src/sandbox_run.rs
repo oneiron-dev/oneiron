@@ -57,9 +57,12 @@ use core_pack::organ::{FRAME_HEADER, frames};
 use core_pack_api::ContentHash;
 use serde_json::json;
 use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// The folders of the system a command behind the fence reads and runs from (its programs and their libraries).
 pub const READABLE: [&str; 3] = ["/usr", "/lib", "/lib64"];
@@ -292,18 +295,236 @@ pub fn fenced_shell(run: &Path, line: &str, pairs: &[&str], keep: usize, admit: 
     fenced_shell_carrying(run, line, pairs, keep, admit, &Carriage::default())
 }
 
+static SIGNAL_PIPE_WR: AtomicI32 = AtomicI32::new(-1);
+static CAUGHT_SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+const HANDLED_SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
+
+extern "C" fn handle_termination_signal(sig: libc::c_int) {
+    let _ = CAUGHT_SIGNAL.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
+    let fd = SIGNAL_PIPE_WR.load(Ordering::Acquire);
+    if fd >= 0 {
+        let byte = [sig as u8];
+        #[allow(unsafe_code)]
+        // SAFETY: `libc::write` is async-signal-safe; `fd` is a non-blocking pipe owned by the
+        // live `CliSignalGuard`, and `byte` is a valid 1-byte stack buffer.
+        unsafe {
+            let _ = libc::write(fd, byte.as_ptr().cast(), 1);
+        }
+    }
+}
+
+struct SignalTarget {
+    supervisor: Arc<Supervisor>,
+    grant: Id,
+}
+
+/// Async-signal-safe `SIGTERM`/`SIGINT`/`SIGHUP` handler for CLI `sandbox-run` invocations.
+///
+/// Installed only by [`main`] (never by library callers of [`fenced_shell_carrying`]). On signal
+/// delivery, a lightweight watcher thread immediately calls `supervisor.revoke(&grant)` so the
+/// child process group (`PGID_2`) is killed and reaped while `lease.step(...)` is in flight; when
+/// `CliSignalGuard` drops after `ChildLease`, joining the watcher guarantees `Running` (and any
+/// macOS `SealedCopy` temp dir) is already dropped before `sandbox-run` exits with `128 + sig`.
+struct CliSignalGuard {
+    target: Arc<Mutex<Option<SignalTarget>>>,
+    pipe_wr: Option<OwnedFd>,
+    watcher: Option<std::thread::JoinHandle<()>>,
+    previous: Vec<(libc::c_int, libc::sigaction)>,
+}
+
+fn make_signal_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0 as libc::c_int; 2];
+    #[allow(unsafe_code)]
+    // SAFETY: `fds` is a valid 2-element `c_int` array for POSIX `pipe(2)`.
+    let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    #[allow(unsafe_code)]
+    // SAFETY: `pipe(2)` succeeded and returned two freshly opened owned descriptors.
+    let (rd, wr) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    for fd in [rd.as_raw_fd(), wr.as_raw_fd()] {
+        #[allow(unsafe_code)]
+        // SAFETY: `fd` is a valid open pipe descriptor owned above.
+        unsafe {
+            let _ = libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+    }
+    #[allow(unsafe_code)]
+    // SAFETY: `wr` is a valid open pipe descriptor owned above.
+    unsafe {
+        let flags = libc::fcntl(wr.as_raw_fd(), libc::F_GETFL);
+        if flags >= 0 {
+            let _ = libc::fcntl(wr.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
+    Ok((rd, wr))
+}
+
+impl CliSignalGuard {
+    fn install() -> Self {
+        let target = Arc::new(Mutex::new(None::<SignalTarget>));
+        CAUGHT_SIGNAL.store(0, Ordering::SeqCst);
+        let Ok((rd, wr)) = make_signal_pipe() else {
+            return Self {
+                target,
+                pipe_wr: None,
+                watcher: None,
+                previous: Vec::new(),
+            };
+        };
+        let watcher_target = Arc::clone(&target);
+        let Ok(watcher) = std::thread::Builder::new()
+            .name("sandbox-run signal watcher".into())
+            .spawn(move || {
+                let mut buf = [0u8; 16];
+                loop {
+                    #[allow(unsafe_code)]
+                    // SAFETY: `rd` is an owned open pipe descriptor and `buf` is a valid buffer.
+                    let n = unsafe {
+                        libc::read(rd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len())
+                    };
+                    if n > 0 {
+                        if CAUGHT_SIGNAL.load(Ordering::SeqCst) != 0 {
+                            let active = watcher_target
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .take();
+                            if let Some(SignalTarget { supervisor, grant }) = active {
+                                let _ = supervisor.revoke(&grant);
+                            }
+                            return;
+                        }
+                    } else if n == 0 {
+                        return;
+                    } else if std::io::Error::last_os_error().kind()
+                        != std::io::ErrorKind::Interrupted
+                    {
+                        return;
+                    }
+                }
+            })
+        else {
+            return Self {
+                target,
+                pipe_wr: None,
+                watcher: None,
+                previous: Vec::new(),
+            };
+        };
+        SIGNAL_PIPE_WR.store(wr.as_raw_fd(), Ordering::SeqCst);
+        let mut previous = Vec::with_capacity(HANDLED_SIGNALS.len());
+        for sig in HANDLED_SIGNALS {
+            #[allow(unsafe_code)]
+            // SAFETY: `sa` and `old` are valid stack-allocated `sigaction` structs and
+            // `handle_termination_signal` uses only async-signal-safe operations.
+            unsafe {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = handle_termination_signal as *const () as libc::sighandler_t;
+                sa.sa_flags = libc::SA_RESTART;
+                libc::sigemptyset(&mut sa.sa_mask);
+                let mut old: libc::sigaction = std::mem::zeroed();
+                if libc::sigaction(sig, &sa, &mut old) == 0 {
+                    previous.push((sig, old));
+                }
+            }
+        }
+        Self {
+            target,
+            pipe_wr: Some(wr),
+            watcher: Some(watcher),
+            previous,
+        }
+    }
+
+    fn bind(&self, supervisor: Arc<Supervisor>, grant: Id) -> Option<i32> {
+        let mut slot = self.target.lock().unwrap_or_else(PoisonError::into_inner);
+        let sig = CAUGHT_SIGNAL.load(Ordering::SeqCst);
+        if sig != 0 {
+            return Some(sig);
+        }
+        *slot = Some(SignalTarget { supervisor, grant });
+        None
+    }
+
+    fn caught(&self) -> Option<i32> {
+        let sig = CAUGHT_SIGNAL.load(Ordering::SeqCst);
+        (sig != 0).then_some(sig)
+    }
+}
+
+impl Drop for CliSignalGuard {
+    fn drop(&mut self) {
+        *self.target.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        for &(sig, ref old) in &self.previous {
+            #[allow(unsafe_code)]
+            // SAFETY: `old` is the valid `sigaction` previously saved by `libc::sigaction`.
+            unsafe {
+                let _ = libc::sigaction(sig, old, std::ptr::null_mut());
+            }
+        }
+        SIGNAL_PIPE_WR.store(-1, Ordering::SeqCst);
+        drop(self.pipe_wr.take());
+        if let Some(watcher) = self.watcher.take() {
+            let _ = watcher.join();
+        }
+    }
+}
+
+fn signal_exit_code(sig: i32) -> ExitCode {
+    ExitCode::from(u8::try_from(128 + sig).unwrap_or(143))
+}
+
+enum ShellRunError {
+    Refused(Refusal),
+    Signaled(i32),
+}
+
 /// [`fenced_shell`] for a seat's run with its carriage (row seat-sandbox-green-behind-fence): the fence also carries
 /// the git folder its worktree commits into, the seats' side of the door with this program, and the seat's key folder.
 pub fn fenced_shell_carrying(run: &Path, line: &str, pairs: &[&str], keep: usize, admit: &Admitted, carry: &Carriage) -> Result<ShellReceipt, Refusal> {
+    match fenced_shell_carrying_inner(run, line, pairs, keep, admit, carry, None) {
+        Ok(receipt) => Ok(receipt),
+        Err(ShellRunError::Refused(refusal)) => Err(refusal),
+        Err(ShellRunError::Signaled(_)) => unreachable!("no signal guard was installed"),
+    }
+}
+
+fn fenced_shell_carrying_inner(
+    run: &Path,
+    line: &str,
+    pairs: &[&str],
+    keep: usize,
+    admit: &Admitted,
+    carry: &Carriage,
+    signals: Option<&CliSignalGuard>,
+) -> Result<ShellReceipt, ShellRunError> {
+    if let Some(sig) = signals.and_then(CliSignalGuard::caught) {
+        return Err(ShellRunError::Signaled(sig));
+    }
     let runner = match std::env::current_exe().and_then(|exe| Ok((std::fs::read(&exe)?, exe))) {
         Ok((bytes, program)) => PinnedBuild { hash: ContentHash::of(&bytes), program, args: vec!["sandbox-guest".into(), run.display().to_string(), "--sh".into()] },
-        Err(e) => return Err(Refusal::new(crate::child::FENCE_NOT_PROVED, format!("this program's own build was not read: {e}"))),
+        Err(e) => {
+            return Err(ShellRunError::Refused(Refusal::new(
+                crate::child::FENCE_NOT_PROVED,
+                format!("this program's own build was not read: {e}"),
+            )));
+        }
     };
     let mut folders = Vec::new();
     for folder in admit.reads.iter().chain(&admit.writes).chain(&admit.tmp) {
         match std::fs::canonicalize(folder) {
             Ok(real) => folders.push(real),
-            Err(e) => return Err(Refusal::new(crate::child::FENCE_NOT_PROVED, format!("the admitted folder {} is no folder of this machine: {e}", folder.display()))),
+            Err(e) => {
+                return Err(ShellRunError::Refused(Refusal::new(
+                    crate::child::FENCE_NOT_PROVED,
+                    format!(
+                        "the admitted folder {} is no folder of this machine: {e}",
+                        folder.display()
+                    ),
+                )));
+            }
         }
     }
     let mut writes = folders.split_off(admit.reads.len());
@@ -409,11 +630,14 @@ pub fn fenced_shell_carrying(run: &Path, line: &str, pairs: &[&str], keep: usize
             admitted_budget(),
         )
     };
-    let supervisor = Supervisor::new(vec![runner.clone()], fence.into_iter().collect());
+    let supervisor = Arc::new(Supervisor::new(vec![runner.clone()], fence.into_iter().collect()));
     let grant = Id::of(
         Purpose::new("host.sandbox_run"),
         &[run.as_os_str().as_encoded_bytes()],
     );
+    if let Some(sig) = signals.and_then(|s| s.bind(Arc::clone(&supervisor), grant)) {
+        return Err(ShellRunError::Signaled(sig));
+    }
     let spec = ChildSpec {
         policy: ChildPolicy::Guest,
         build: runner.hash,
@@ -421,7 +645,15 @@ pub fn fenced_shell_carrying(run: &Path, line: &str, pairs: &[&str], keep: usize
         grant,
         budget,
     };
-    let mut lease = supervisor.start(&spec)?;
+    let mut lease = match supervisor.start(&spec) {
+        Ok(lease) => lease,
+        Err(refusal) => {
+            if let Some(sig) = signals.and_then(CliSignalGuard::caught) {
+                return Err(ShellRunError::Signaled(sig));
+            }
+            return Err(ShellRunError::Refused(refusal));
+        }
+    };
     let fence_record = lease.fence_record().clone();
     let keep = keep.to_string();
     let message = [keep.as_str(), line]
@@ -429,8 +661,24 @@ pub fn fenced_shell_carrying(run: &Path, line: &str, pairs: &[&str], keep: usize
         .chain(pairs.iter().copied())
         .collect::<Vec<_>>()
         .join("\0");
-    let answer = lease.step(message.as_bytes())?;
+    let answer = match lease.step(message.as_bytes()) {
+        Ok(answer) => answer,
+        Err(refusal) => {
+            drop(lease);
+            if let Some(sig) = signals.and_then(CliSignalGuard::caught) {
+                return Err(ShellRunError::Signaled(sig));
+            }
+            return Err(ShellRunError::Refused(refusal));
+        }
+    };
+    if let Some(sig) = signals.and_then(CliSignalGuard::caught) {
+        drop(lease);
+        return Err(ShellRunError::Signaled(sig));
+    }
     let _ = lease.reap();
+    if let Some(sig) = signals.and_then(CliSignalGuard::caught) {
+        return Err(ShellRunError::Signaled(sig));
+    }
     let receipt: serde_json::Value = serde_json::from_slice(&answer)
         .unwrap_or_else(|_| json!({"exit": null, "last": String::from_utf8_lossy(&answer)}));
     let lines = |key: &str| {
@@ -452,17 +700,26 @@ pub fn fenced_shell_carrying(run: &Path, line: &str, pairs: &[&str], keep: usize
     })
 }
 
-fn shell_main(shell: &Shell) -> ExitCode {
+fn shell_main(shell: &Shell, signals: &CliSignalGuard) -> ExitCode {
     let Ok(run) = std::fs::canonicalize(shell.run) else {
         eprintln!("the run's folder {} is no folder of this machine", shell.run);
         return ExitCode::from(2);
     };
-    match fenced_shell_carrying(&run, shell.line, shell.pairs, shell.keep, &shell.admit, &shell.carry) {
-        Err(refusal) if shell.plain => {
+    match fenced_shell_carrying_inner(
+        &run,
+        shell.line,
+        shell.pairs,
+        shell.keep,
+        &shell.admit,
+        &shell.carry,
+        Some(signals),
+    ) {
+        Err(ShellRunError::Signaled(sig)) => signal_exit_code(sig),
+        Err(ShellRunError::Refused(refusal)) if shell.plain => {
             println!("{}: {}", refusal.word, refusal.why);
             ExitCode::from(3)
         }
-        Err(refusal) => refused(&refusal),
+        Err(ShellRunError::Refused(refusal)) => refused(&refusal),
         Ok(receipt) if shell.plain => {
             let mut out = std::io::stdout().lock();
             for line in &receipt.out {
@@ -518,7 +775,8 @@ pub fn main(rest: &[&str]) -> ExitCode {
             eprintln!("usage: sandbox-run --sh [--plain] [--keep <n>] [--admit <set>] [--carry <words>] <run folder> <command line> [<NAME=value>...]");
             return ExitCode::from(2);
         };
-        return shell_main(&shell);
+        let signals = CliSignalGuard::install();
+        return shell_main(&shell, &signals);
     }
     let (process, rest) = match rest {
         ["--fence", "process", rest @ ..] => (true, rest),
@@ -528,6 +786,20 @@ pub fn main(rest: &[&str]) -> ExitCode {
         eprintln!("usage: sandbox-run [--fence process] <run folder> <program in it> [<args>...]");
         return ExitCode::from(2);
     };
+    let signals = CliSignalGuard::install();
+    program_main(process, run, command, args, &signals)
+}
+
+fn program_main(
+    process: bool,
+    run: &str,
+    command: &str,
+    args: &[&str],
+    signals: &CliSignalGuard,
+) -> ExitCode {
+    if let Some(sig) = signals.caught() {
+        return signal_exit_code(sig);
+    }
     let Ok(run) = std::fs::canonicalize(run) else {
         eprintln!("the run's folder {run} is no folder of this machine");
         return ExitCode::from(2);
@@ -565,11 +837,14 @@ pub fn main(rest: &[&str]) -> ExitCode {
             )
         }
     };
-    let supervisor = Supervisor::new(vec![runner.clone()], fence.into_iter().collect());
+    let supervisor = Arc::new(Supervisor::new(vec![runner.clone()], fence.into_iter().collect()));
     let grant = Id::of(
         Purpose::new("host.sandbox_run"),
         &[run.as_os_str().as_encoded_bytes()],
     );
+    if let Some(sig) = signals.bind(Arc::clone(&supervisor), grant) {
+        return signal_exit_code(sig);
+    }
     let spec = ChildSpec {
         policy: ChildPolicy::Guest,
         build: runner.hash,
@@ -579,18 +854,36 @@ pub fn main(rest: &[&str]) -> ExitCode {
     };
     let mut lease = match supervisor.start(&spec) {
         Ok(lease) => lease,
-        Err(refusal) => return refused(&refusal),
+        Err(refusal) => {
+            if let Some(sig) = signals.caught() {
+                return signal_exit_code(sig);
+            }
+            return refused(&refusal);
+        }
     };
     let fence_record = lease.fence_record().clone();
-    let message = std::iter::once(*command)
+    let message = std::iter::once(command)
         .chain(args.iter().copied())
         .collect::<Vec<_>>()
         .join("\0");
     let answer = match lease.step(message.as_bytes()) {
         Ok(answer) => answer,
-        Err(refusal) => return refused(&refusal),
+        Err(refusal) => {
+            drop(lease);
+            if let Some(sig) = signals.caught() {
+                return signal_exit_code(sig);
+            }
+            return refused(&refusal);
+        }
     };
+    if let Some(sig) = signals.caught() {
+        drop(lease);
+        return signal_exit_code(sig);
+    }
     let _ = lease.reap();
+    if let Some(sig) = signals.caught() {
+        return signal_exit_code(sig);
+    }
     let receipt: serde_json::Value = serde_json::from_slice(&answer)
         .unwrap_or_else(|_| json!({"exit": null, "last": String::from_utf8_lossy(&answer)}));
     let mut out = json!({
@@ -615,33 +908,213 @@ fn plain(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
 }
 
+/// Shared state between `sandbox-guest` and its `stdin`-EOF parent-death watchdog.
+struct GuestWatch {
+    child_pid: AtomicU32,
+    done: AtomicBool,
+    parent_gone: AtomicBool,
+}
+
+impl GuestWatch {
+    fn new() -> Self {
+        Self {
+            child_pid: AtomicU32::new(0),
+            done: AtomicBool::new(false),
+            parent_gone: AtomicBool::new(false),
+        }
+    }
+}
+
+/// Ensures `sandbox-guest` leads its own process group when started directly outside a supervisor
+/// (so `-getpgrp()` signaling never hits the caller's process group). Under `Supervisor::start`,
+/// macOS sets `process_group(0)` (`getpgrp() == pid`) and Linux Landlock runs `sandbox-guest` as
+/// PID 1 in a private PID namespace (`pid == 1`), so this never calls `setpgid` behind Linux's
+/// minimal seccomp filter.
+fn ensure_own_process_group() {
+    #[allow(unsafe_code)]
+    // SAFETY: `getpid`, `getpgrp`, and `setpgid(0, 0)` take no pointers and are POSIX-standard.
+    unsafe {
+        let pid = libc::getpid();
+        if pid > 1 && libc::getpgrp() != pid {
+            let _ = libc::setpgid(0, 0);
+        }
+    }
+}
+
+/// Spawns a background watchdog reading `stdin` until EOF or error.
+///
+/// `Pipe::start` in `sandbox-run` keeps `ChildStdin` open for the entire `lease.step(...)`
+/// duration and closes it immediately if `sandbox-run` dies (even by un-catchable `SIGKILL`).
+/// If `stdin` hits EOF while `!done`, the watchdog ignores `SIGTERM` in `sandbox-guest`, signals
+/// `-getpgrp()` and the direct `child_pid` with `SIGTERM`, waits briefly, and escalates to
+/// `SIGKILL` (plus `_exit(137)` fallback) so neither the fenced command nor `sandbox-guest`
+/// outlives its host.
+fn start_guest_stdin_watchdog(watch: Arc<GuestWatch>) {
+    let _ = std::thread::Builder::new()
+        .name("sandbox-guest stdin watchdog".into())
+        .spawn(move || {
+            let mut buf = [0u8; 64];
+            loop {
+                #[allow(unsafe_code)]
+                // SAFETY: `STDIN_FILENO` stays open for `sandbox-guest` and `buf` is stack memory.
+                let n = unsafe {
+                    libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len())
+                };
+                if n > 0 {
+                    continue;
+                }
+                if n < 0
+                    && std::io::Error::last_os_error().kind()
+                        == std::io::ErrorKind::Interrupted
+                {
+                    continue;
+                }
+                break;
+            }
+            if watch.done.load(Ordering::SeqCst) {
+                return;
+            }
+            watch.parent_gone.store(true, Ordering::SeqCst);
+            #[allow(unsafe_code)]
+            // SAFETY: ignoring `SIGTERM` via `sigaction` prevents `-getpgrp()` signaling from
+            // killing this watchdog before `SIGKILL` escalation.
+            unsafe {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = libc::SIG_IGN;
+                libc::sigemptyset(&mut sa.sa_mask);
+                let _ = libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+            }
+            #[allow(unsafe_code)]
+            // SAFETY: `getpid` and `getpgrp` have no preconditions or side effects.
+            let (my_pid, pgid) = unsafe { (libc::getpid(), libc::getpgrp()) };
+            let group_target = if pgid > 0 && pgid == my_pid {
+                Some(-pgid)
+            } else if my_pid == 1 {
+                Some(if pgid > 0 { -pgid } else { 0 })
+            } else {
+                None
+            };
+            let pid = watch.child_pid.load(Ordering::SeqCst);
+            if let Some(target) = group_target {
+                #[allow(unsafe_code)]
+                // SAFETY: `target` is our own process group (`-pgid`) or `0` inside a private PID
+                // namespace where this process is PID 1.
+                unsafe {
+                    let _ = libc::kill(target, libc::SIGTERM);
+                }
+            }
+            if pid != 0 {
+                #[allow(unsafe_code)]
+                // SAFETY: `pid` is our live unreaped child while `!done`.
+                unsafe {
+                    let _ = libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                }
+            }
+            const GRACE: Duration = Duration::from_millis(400);
+            const POLL: Duration = Duration::from_millis(10);
+            let deadline = Instant::now() + GRACE;
+            while Instant::now() < deadline {
+                if watch.done.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(POLL);
+            }
+            if watch.done.load(Ordering::SeqCst) {
+                return;
+            }
+            let pid = watch.child_pid.load(Ordering::SeqCst);
+            if pid != 0 {
+                #[allow(unsafe_code)]
+                // SAFETY: `pid` is our live unreaped child while `!done`.
+                unsafe {
+                    let _ = libc::kill(pid as libc::pid_t, libc::SIGKILL);
+                }
+            }
+            if let Some(target) = group_target {
+                #[allow(unsafe_code)]
+                // SAFETY: atomically kills our own process group (`PGID_2`) and all descendants.
+                unsafe {
+                    let _ = libc::kill(target, libc::SIGKILL);
+                }
+            }
+            #[allow(unsafe_code)]
+            // SAFETY: immediate fallback exit if self-`SIGKILL` did not terminate this process.
+            unsafe {
+                libc::_exit(137);
+            }
+        });
+}
+
+fn spawn_watched(
+    command: &mut std::process::Command,
+    watch: &GuestWatch,
+) -> std::io::Result<std::process::Output> {
+    if watch.parent_gone.load(Ordering::SeqCst) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "sandbox parent ended before child start",
+        ));
+    }
+    let mut child = command.spawn()?;
+    let pid = child.id();
+    watch.child_pid.store(pid, Ordering::SeqCst);
+    if watch.parent_gone.load(Ordering::SeqCst) {
+        let _ = child.kill();
+        let _ = child.wait();
+        watch.child_pid.store(0, Ordering::SeqCst);
+        watch.done.store(true, Ordering::SeqCst);
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "sandbox parent ended during child start",
+        ));
+    }
+    drop(child.stdin.take());
+    let output = child.wait_with_output();
+    watch.child_pid.store(0, Ordering::SeqCst);
+    watch.done.store(true, Ordering::SeqCst);
+    output
+}
+
 /// `sandbox-guest <run folder>`: the guest's runner behind the fence. It reads one request from its pipe (a tag, then
 /// the program's name and its arguments, each ended by a zero byte but the last), runs that program of the run's folder
 /// with the folder as its working folder and no environment, and answers the tag and the receipt.
 pub fn guest(run: &str, shell: bool) -> ExitCode {
-    let mut input = std::io::stdin().lock();
     let mut request = Vec::new();
-    loop {
-        let mut header = [0u8; FRAME_HEADER];
-        if input.read_exact(&mut header).is_err() {
-            return ExitCode::from(1);
-        }
-        let len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
-        let at = request.len();
-        request.resize(at + len, 0);
-        if len > FRAME_BYTES as usize || input.read_exact(&mut request[at..]).is_err() {
-            return ExitCode::from(1);
-        }
-        if header[4] == 0 {
-            break;
+    {
+        let mut input = std::io::stdin().lock();
+        loop {
+            let mut header = [0u8; FRAME_HEADER];
+            if input.read_exact(&mut header).is_err() {
+                return ExitCode::from(1);
+            }
+            let len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
+            let at = request.len();
+            request.resize(at + len, 0);
+            if len > FRAME_BYTES as usize || input.read_exact(&mut request[at..]).is_err() {
+                return ExitCode::from(1);
+            }
+            if header[4] == 0 {
+                break;
+            }
         }
     }
     if request.len() < 16 {
         return ExitCode::from(1);
     }
+    ensure_own_process_group();
+    let watch = Arc::new(GuestWatch::new());
+    start_guest_stdin_watchdog(Arc::clone(&watch));
     let (tag, message) = request.split_at(16);
     let words: Vec<String> = message.split(|b| *b == 0).map(|w| String::from_utf8_lossy(w).into_owned()).collect();
-    let receipt = if shell { run_shell(Path::new(run), &words) } else { run_one(Path::new(run), &words) };
+    let receipt = if shell {
+        run_shell(Path::new(run), &words, &watch)
+    } else {
+        run_one(Path::new(run), &words, &watch)
+    };
+    watch.done.store(true, Ordering::SeqCst);
+    if watch.parent_gone.load(Ordering::SeqCst) {
+        return ExitCode::from(143);
+    }
     let mut out = std::io::stdout().lock();
     let sent = out.write_all(&frames(&[tag, receipt.to_string().as_bytes()].concat(), FRAME_BYTES)).and_then(|()| out.flush());
     if sent.is_ok() { ExitCode::SUCCESS } else { ExitCode::from(1) }
@@ -649,7 +1122,7 @@ pub fn guest(run: &str, shell: bool) -> ExitCode {
 
 /// The shell mode's run: the words are how many lines to keep, the command line and its `NAME=value` pairs; the
 /// system's `sh` runs the line in the run's folder with those pairs alone (and the system's `PATH` if none names one).
-fn run_shell(run: &Path, words: &[String]) -> serde_json::Value {
+fn run_shell(run: &Path, words: &[String], watch: &GuestWatch) -> serde_json::Value {
     let [keep, line, pairs @ ..] = words else {
         return json!({"exit": null, "last": "no command line was named", "out": [], "err": []});
     };
@@ -666,10 +1139,7 @@ fn run_shell(run: &Path, words: &[String]) -> serde_json::Value {
             command.env(name, value);
         }
     }
-    let output = command.spawn().and_then(|mut child| {
-        drop(child.stdin.take());
-        child.wait_with_output()
-    });
+    let output = spawn_watched(&mut command, watch);
     let kept = |bytes: &[u8]| {
         let text = String::from_utf8_lossy(bytes);
         let lines: Vec<String> = text.lines().map(|l| l.chars().take(LINE_CHARS).collect()).collect();
@@ -706,17 +1176,15 @@ pub(crate) fn first_refused(err: &[u8]) -> Option<String> {
     String::from_utf8_lossy(err).lines().find(|l| REFUSALS.iter().any(|r| l.contains(r))).map(|l| l.chars().take(LINE_CHARS).collect())
 }
 
-fn run_one(run: &Path, words: &[String]) -> serde_json::Value {
+fn run_one(run: &Path, words: &[String], watch: &GuestWatch) -> serde_json::Value {
     let Some((command, args)) = words.split_first().filter(|(c, _)| plain(c)) else {
         return json!({"exit": null, "last": format!("{COMMAND_NOT_IN_RUN}: no program of the run's folder was named")});
     };
     // Its input is a pipe closed at once: behind the fence there is no `/dev/null` to open.
     let piped = std::process::Stdio::piped;
-    let started = std::process::Command::new(run.join(command)).args(args).env_clear().current_dir(run).stdin(piped()).stdout(piped()).stderr(piped()).spawn();
-    let output = started.and_then(|mut child| {
-        drop(child.stdin.take());
-        child.wait_with_output()
-    });
+    let mut cmd = std::process::Command::new(run.join(command));
+    cmd.args(args).env_clear().current_dir(run).stdin(piped()).stdout(piped()).stderr(piped());
+    let output = spawn_watched(&mut cmd, watch);
     match output {
         Ok(output) => {
             let last = |bytes: &[u8]| String::from_utf8_lossy(bytes).lines().rev().find(|l| !l.trim().is_empty()).map(str::to_string);

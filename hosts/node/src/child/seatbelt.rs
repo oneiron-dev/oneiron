@@ -254,6 +254,19 @@ impl SeatbeltPolicy {
     }
 }
 
+/// Selects the first candidate directory that is neither equal to nor inside any path in
+/// `allowed`.
+///
+/// Used by macOS Seatbelt probing so the probe canary file is always created outside every
+/// admitted readable, writable, or carried path (for example when `TMPDIR` itself is admitted as
+/// scratch).
+pub fn choose_canary_base(candidates: &[PathBuf], allowed: &[PathBuf]) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .find(|cand| cand.is_absolute() && !allowed.iter().any(|allow| cand.starts_with(allow)))
+        .cloned()
+}
+
 /// Quotes an absolute path as a safe SBPL string literal, rejecting relative paths and control
 /// characters (`\0`, `\n`, `\r`).
 pub fn sbpl_quote(path: &Path) -> io::Result<String> {
@@ -641,6 +654,57 @@ mod tests {
         assert!(serde_json::from_value::<FenceRecord>(contradictory).is_err());
     }
 
+    #[test]
+    fn choose_canary_base_skips_admitted_tmpdir_and_ancestors() {
+        let tmpdir = PathBuf::from("/private/var/folders/ab/cd/T");
+        let candidates = vec![
+            tmpdir.clone(),
+            PathBuf::from("/private/var/tmp"),
+            PathBuf::from("/private/tmp"),
+        ];
+
+        // When TMPDIR itself is admitted (e.g. as scratch), select an outside temp base.
+        assert_eq!(
+            choose_canary_base(&candidates, &[tmpdir.clone()]),
+            Some(PathBuf::from("/private/var/tmp"))
+        );
+
+        // When an ancestor of TMPDIR is admitted, TMPDIR is inside it and must be skipped.
+        assert_eq!(
+            choose_canary_base(&candidates, &[PathBuf::from("/private/var/folders/ab")]),
+            Some(PathBuf::from("/private/var/tmp"))
+        );
+
+        // When only a subdirectory inside TMPDIR is admitted, TMPDIR remains usable because
+        // ancestor directories only receive literal file-read-metadata in SBPL.
+        assert_eq!(
+            choose_canary_base(&candidates, &[tmpdir.join("seat-scratch")]),
+            Some(tmpdir.clone())
+        );
+
+        // Component boundary: admitting `/private/tmp` does not skip `/private/tmp2`.
+        assert_eq!(
+            choose_canary_base(
+                &[
+                    PathBuf::from("/private/tmp"),
+                    PathBuf::from("/private/tmp2")
+                ],
+                &[PathBuf::from("/private/tmp")],
+            ),
+            Some(PathBuf::from("/private/tmp2"))
+        );
+
+        // Relative candidates are ignored, and admitting `/` leaves no valid outside base.
+        assert_eq!(
+            choose_canary_base(
+                &[PathBuf::from("relative/tmp"), PathBuf::from("/private/tmp")],
+                &[],
+            ),
+            Some(PathBuf::from("/private/tmp"))
+        );
+        assert_eq!(choose_canary_base(&candidates, &[PathBuf::from("/")]), None);
+    }
+
     proptest! {
         #[test]
         fn sbpl_quote_rejects_relative_and_control_bytes_and_escapes_valid_paths(
@@ -695,6 +759,37 @@ mod tests {
                 prop_assert!(profile.contains("(deny network-bind (local ip))"));
                 prop_assert!(profile.contains("(deny network-inbound (local ip))"));
                 prop_assert!(profile.contains("(deny network-outbound (remote ip))"));
+            }
+        }
+
+        #[test]
+        fn choose_canary_base_never_returns_path_inside_allowed(
+            cand_names in prop::collection::vec("[a-z0-9]{1,8}(/[a-z0-9]{1,8}){0,2}", 1..6),
+            allow_names in prop::collection::vec("[a-z0-9]{1,8}(/[a-z0-9]{1,8}){0,2}", 0..6),
+        ) {
+            let candidates: Vec<PathBuf> = cand_names
+                .iter()
+                .map(|s| PathBuf::from(format!("/private/{s}")))
+                .collect();
+            let allowed: Vec<PathBuf> = allow_names
+                .iter()
+                .map(|s| PathBuf::from(format!("/private/{s}")))
+                .collect();
+            let chosen = choose_canary_base(&candidates, &allowed);
+            let is_outside = |p: &Path| !allowed.iter().any(|a| p.starts_with(a));
+            match chosen {
+                Some(ref base) => {
+                    prop_assert!(base.is_absolute());
+                    prop_assert!(is_outside(base));
+                    let pos = candidates
+                        .iter()
+                        .position(|c| c == base)
+                        .expect("chosen from candidates");
+                    prop_assert!(candidates[..pos].iter().all(|c| !is_outside(c)));
+                }
+                None => {
+                    prop_assert!(candidates.iter().all(|c| !is_outside(c)));
+                }
             }
         }
     }

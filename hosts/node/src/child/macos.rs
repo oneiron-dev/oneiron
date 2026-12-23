@@ -9,7 +9,7 @@
 //!   sets `RLIMIT_CORE = 0` (and caps `RLIMIT_NOFILE` safely).
 //! - Group kill and non-reaping exit probe: POSIX `kill(-pgid, sig)` and `waitid(P_PID, WNOWAIT)`.
 
-use super::seatbelt::{FenceProof, SeatbeltPolicy, render_profile};
+use super::seatbelt::{FenceProof, SeatbeltPolicy, choose_canary_base, render_profile};
 use super::{ChildBudget, ChildPolicy, Fence, PinnedBuild};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
@@ -61,9 +61,8 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn create_private_temp_dir(prefix: &str) -> io::Result<PathBuf> {
-    let base =
-        std::fs::canonicalize(std::env::temp_dir()).or_else(|_| std::fs::canonicalize("/tmp"))?;
+fn create_private_temp_dir_in(base: &Path, prefix: &str) -> io::Result<PathBuf> {
+    let base = std::fs::canonicalize(base)?;
     let euid = current_euid();
     for _ in 0..64 {
         let mut rand = [0u8; 6];
@@ -98,6 +97,12 @@ fn create_private_temp_dir(prefix: &str) -> io::Result<PathBuf> {
         io::ErrorKind::AlreadyExists,
         "could not allocate unique private directory",
     ))
+}
+
+fn create_private_temp_dir(prefix: &str) -> io::Result<PathBuf> {
+    let base =
+        std::fs::canonicalize(std::env::temp_dir()).or_else(|_| std::fs::canonicalize("/tmp"))?;
+    create_private_temp_dir_in(&base, prefix)
 }
 
 /// Writes `bytes` into a private `0700` directory as a `0500` (read+exec, non-writable) file,
@@ -260,18 +265,6 @@ pub(super) fn prove_seatbelt(
         ));
     }
 
-    let probe_dir = create_private_temp_dir("oneiron-sb-probe")
-        .map_err(|why| format!("could not create seatbelt probe dir: {why}"))?;
-    let _guard = TempDirGuard(Some(probe_dir.clone()));
-    let canary_dir = probe_dir.join("canary");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&canary_dir)
-        .map_err(|why| format!("could not create seatbelt canary dir: {why}"))?;
-    let canary_file = canary_dir.join("secret.txt");
-    std::fs::write(&canary_file, b"seatbelt-probe-canary")
-        .map_err(|why| format!("could not write seatbelt canary file: {why}"))?;
-
     let sh = std::fs::canonicalize("/bin/sh").unwrap_or_else(|_| PathBuf::from("/bin/sh"));
     let mut probe_readable = canonicalize_all(readable)
         .map_err(|why| format!("could not canonicalize readable paths: {why}"))?;
@@ -286,6 +279,63 @@ pub(super) fn prove_seatbelt(
         .map_err(|why| format!("could not canonicalize writable paths: {why}"))?;
     let (regular_files, socket_files) = split_carried_files(files)
         .map_err(|why| format!("could not canonicalize carried files: {why}"))?;
+
+    let allowed: Vec<PathBuf> = probe_readable
+        .iter()
+        .chain(canon_writable.iter())
+        .chain(regular_files.iter())
+        .chain(socket_files.iter())
+        .cloned()
+        .collect();
+    let raw_candidates = [
+        std::env::temp_dir(),
+        PathBuf::from("/private/var/tmp"),
+        PathBuf::from("/private/tmp"),
+        PathBuf::from("/var/tmp"),
+        PathBuf::from("/tmp"),
+    ];
+    let mut candidates = Vec::new();
+    for raw in raw_candidates {
+        let Ok(canon) = std::fs::canonicalize(raw) else {
+            continue;
+        };
+        if canon.is_dir() && !candidates.contains(&canon) {
+            candidates.push(canon);
+        }
+    }
+    let mut remaining = candidates.as_slice();
+    let mut last_err: Option<String> = None;
+    let probe_dir = loop {
+        let Some(base) = choose_canary_base(remaining, &allowed) else {
+            return Err(last_err.unwrap_or_else(|| {
+                "no temp directory outside allowed seatbelt paths is available for probe canary"
+                    .to_string()
+            }));
+        };
+        match create_private_temp_dir_in(&base, "oneiron-sb-probe") {
+            Ok(dir) => break dir,
+            Err(why) => {
+                last_err = Some(format!(
+                    "could not create seatbelt probe dir in {}: {why}",
+                    base.display()
+                ));
+                if let Some(pos) = remaining.iter().position(|c| c == &base) {
+                    remaining = &remaining[pos + 1..];
+                } else {
+                    remaining = &[];
+                }
+            }
+        }
+    };
+    let _guard = TempDirGuard(Some(probe_dir.clone()));
+    let canary_dir = probe_dir.join("canary");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&canary_dir)
+        .map_err(|why| format!("could not create seatbelt canary dir: {why}"))?;
+    let canary_file = canary_dir.join("secret.txt");
+    std::fs::write(&canary_file, b"seatbelt-probe-canary")
+        .map_err(|why| format!("could not write seatbelt canary file: {why}"))?;
 
     let policy = SeatbeltPolicy::for_child(
         sh.clone(),

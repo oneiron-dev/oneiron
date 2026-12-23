@@ -1177,22 +1177,26 @@ fn checked_worktree(raw: &str, confine: &Confine) -> Option<PathBuf> {
 
 fn runner_exe() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    // Cargo integration test `native_stop` runs under `target/<profile>/deps/native_stop-*` where
-    // libtest owns `main`; fall back to sibling `host-node` only there so standalone binaries and
-    // examples always re-enter `std::env::current_exe()`.
-    let is_native_stop_test = exe.parent().and_then(Path::file_name) == Some(OsStr::new("deps"))
-        && exe
-            .file_name()
-            .and_then(OsStr::to_str)
-            .is_some_and(|name| name.starts_with("native_stop-"));
-    if is_native_stop_test
-        && let Some(node) = exe
+    // Cargo integration tests run under `target/<profile>/deps/<test>-*` where libtest owns
+    // `main`; resolve `ONEIRON_PROGRAM` or sibling `host-node` only there so standalone binaries
+    // and examples always re-enter `std::env::current_exe()`.
+    let is_cargo_test = exe.parent().and_then(Path::file_name) == Some(OsStr::new("deps"));
+    if is_cargo_test {
+        if let Some(program) = std::env::var_os("ONEIRON_PROGRAM").map(PathBuf::from)
+            && program.is_file()
+        {
+            return Some(program);
+        }
+        if exe.file_name().and_then(OsStr::to_str).is_some_and(|name| {
+            name.starts_with("native_stop-") || name.starts_with("fenced_stop_with_host-")
+        }) && let Some(node) = exe
             .parent()
             .and_then(Path::parent)
             .map(|dir| dir.join("host-node"))
-        && node.is_file()
-    {
-        return Some(node);
+            && node.is_file()
+        {
+            return Some(node);
+        }
     }
     Some(exe)
 }

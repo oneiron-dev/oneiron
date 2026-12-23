@@ -1,0 +1,334 @@
+//! End-to-end proofs for row `macos-fenced-command-ends-with-its-host`:
+//! verifies from outside that a fenced command trapping `SIGTERM` stops writing to its workspace
+//! when `sandbox-guest`'s `stdin` closes, when `sandbox-run` receives `SIGTERM` or `SIGKILL`, or
+//! when a `ProcessPort::with_native_stop` lease is revoked (and leaves no `oneiron-build-*` temp
+//! directory behind on `SIGTERM`).
+
+use core_base::fingerprint::{Id, Purpose};
+use core_gate::effect::{OutsidePort, SendOutcome, WireRequest};
+use core_pack::organ::frames;
+use core_pack_api::FarAnswer;
+use host_node::outside::ProcessPort;
+use proofs_host::program::wait_for;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::Write;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const HOST_NODE_BIN: &str = env!("CARGO_BIN_EXE_host-node");
+const HEARTBEAT_CMD: &str = "trap '' TERM; while true; do echo tick >> heart; sleep 0.05; done";
+const STOP_WITHIN: Duration = Duration::from_secs(3);
+
+struct ChildGroupGuard(Option<Child>);
+
+impl ChildGroupGuard {
+    fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn id(&self) -> u32 {
+        self.0.as_ref().expect("child still owned").id()
+    }
+
+    fn take_stdin(&mut self) -> Option<std::process::ChildStdin> {
+        self.0.as_mut().and_then(|c| c.stdin.take())
+    }
+
+    fn wait_within(&mut self, limit: Duration) -> Option<ExitStatus> {
+        let child = self.0.as_mut()?;
+        let deadline = Instant::now() + limit;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    self.0 = None;
+                    return Some(status);
+                }
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        return None;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
+impl Drop for ChildGroupGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let pgid = child.id() as libc::pid_t;
+            #[allow(unsafe_code)]
+            // SAFETY: `child` was spawned with `process_group(0)` and has not been reaped yet.
+            unsafe {
+                let _ = libc::kill(-pgid, libc::SIGKILL);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn heart_len(heart: &Path) -> u64 {
+    fs::metadata(heart).map(|m| m.len()).unwrap_or(0)
+}
+
+fn wait_heart_grows(heart: &Path) {
+    let initial = heart_len(heart);
+    wait_for("fenced heartbeat file to grow", || {
+        let now = heart_len(heart);
+        (now > initial && now >= 10).then_some(())
+    });
+}
+
+fn assert_heart_stops_growing(heart: &Path, within: Duration) {
+    let deadline = Instant::now() + within;
+    let quiet_window = Duration::from_millis(450);
+    let mut last_len = heart_len(heart);
+    let mut quiet_since = Instant::now();
+    loop {
+        thread::sleep(Duration::from_millis(50));
+        let now_len = heart_len(heart);
+        if now_len != last_len {
+            assert!(
+                Instant::now() < deadline,
+                "heart kept growing past {within:?} ({last_len} -> {now_len} bytes)"
+            );
+            last_len = now_len;
+            quiet_since = Instant::now();
+        } else if quiet_since.elapsed() >= quiet_window {
+            return;
+        }
+    }
+}
+
+fn build_copy_dirs(dir: &Path) -> BTreeSet<String> {
+    fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name.starts_with("oneiron-build-"))
+        .collect()
+}
+
+fn signal_pid(pid: u32, sig: libc::c_int) {
+    #[allow(unsafe_code)]
+    // SAFETY: `pid` is a live unreaped child process owned by this test.
+    let rc = unsafe { libc::kill(pid as libc::pid_t, sig) };
+    assert_eq!(rc, 0, "kill({pid}, {sig}) failed");
+}
+
+#[test]
+fn sandbox_guest_ends_trapped_command_when_stdin_closes() {
+    let dir = tempfile::tempdir().expect("workspace tempdir");
+    let heart = dir.path().join("heart");
+
+    let child = Command::new(HOST_NODE_BIN)
+        .arg("sandbox-guest")
+        .arg(dir.path())
+        .arg("--sh")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("spawn sandbox-guest");
+    let mut guard = ChildGroupGuard::new(child);
+
+    let mut payload = vec![0x42u8; 16];
+    payload.extend_from_slice(format!("20\0{HEARTBEAT_CMD}").as_bytes());
+    let framed = frames(&payload, 1 << 16);
+
+    let mut stdin = guard.take_stdin().expect("sandbox-guest stdin");
+    stdin.write_all(&framed).expect("write framed request");
+    stdin.flush().expect("flush framed request");
+
+    wait_heart_grows(&heart);
+
+    // Closing stdin simulates parent death without relying on Linux PR_SET_PDEATHSIG.
+    drop(stdin);
+
+    let status = guard
+        .wait_within(STOP_WITHIN)
+        .expect("sandbox-guest must exit promptly when stdin closes");
+    assert!(
+        !status.success(),
+        "sandbox-guest must not report success after parent stdin EOF: {status:?}"
+    );
+    assert_heart_stops_growing(&heart, STOP_WITHIN);
+}
+
+#[test]
+fn sandbox_run_sigterm_stops_trapped_fenced_command() {
+    let dir = tempfile::tempdir().expect("workspace tempdir");
+    let run_tmp = tempfile::tempdir().expect("isolated temp dir for sandbox-run");
+    let heart = dir.path().join("heart");
+    let global_tmp = std::env::temp_dir();
+    let before_global = build_copy_dirs(&global_tmp);
+
+    let child = Command::new(HOST_NODE_BIN)
+        .args(["sandbox-run", "--sh"])
+        .arg(dir.path())
+        .arg(HEARTBEAT_CMD)
+        .env("TMPDIR", run_tmp.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .expect("spawn sandbox-run");
+    let mut guard = ChildGroupGuard::new(child);
+
+    wait_heart_grows(&heart);
+    signal_pid(guard.id(), libc::SIGTERM);
+
+    let status = guard
+        .wait_within(STOP_WITHIN)
+        .expect("sandbox-run must exit within 3 s after SIGTERM");
+    assert_eq!(
+        status.code(),
+        Some(128 + libc::SIGTERM),
+        "sandbox-run must catch SIGTERM, revoke its guest, and exit with 128 + SIGTERM: {status:?}"
+    );
+    assert_heart_stops_growing(&heart, STOP_WITHIN);
+
+    let leaked_isolated = build_copy_dirs(run_tmp.path());
+    assert!(
+        leaked_isolated.is_empty(),
+        "oneiron-build-* dirs leaked in TMPDIR after SIGTERM: {leaked_isolated:?}"
+    );
+    let after_global = build_copy_dirs(&global_tmp);
+    let leaked_global: Vec<&String> = after_global.difference(&before_global).collect();
+    assert!(
+        leaked_global.is_empty(),
+        "new oneiron-build-* dirs leaked in global temp dir after SIGTERM: {leaked_global:?}"
+    );
+}
+
+#[test]
+fn sandbox_run_sigkill_stops_trapped_fenced_command() {
+    let dir = tempfile::tempdir().expect("workspace tempdir");
+    let heart = dir.path().join("heart");
+
+    let child = Command::new(HOST_NODE_BIN)
+        .args(["sandbox-run", "--sh"])
+        .arg(dir.path())
+        .arg(HEARTBEAT_CMD)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .expect("spawn sandbox-run");
+    let mut guard = ChildGroupGuard::new(child);
+
+    wait_heart_grows(&heart);
+    signal_pid(guard.id(), libc::SIGKILL);
+
+    let status = guard
+        .wait_within(STOP_WITHIN)
+        .expect("sandbox-run must reap after SIGKILL");
+    assert!(!status.success(), "SIGKILLed sandbox-run must not succeed");
+    assert_heart_stops_growing(&heart, STOP_WITHIN);
+}
+
+#[test]
+fn native_stop_revoke_stops_trapped_fenced_command() {
+    if std::env::var_os("ONEIRON_PROGRAM").as_deref() != Some(OsStr::new(HOST_NODE_BIN)) {
+        let module = module_path!()
+            .split_once("::")
+            .map_or(String::new(), |(_, path)| format!("{path}::"));
+        let out = Command::new(std::env::current_exe().expect("current test exe"))
+            .args([
+                "--exact",
+                &format!("{module}native_stop_revoke_stops_trapped_fenced_command"),
+                "--nocapture",
+            ])
+            .env("ONEIRON_PROGRAM", HOST_NODE_BIN)
+            .stdin(Stdio::null())
+            .output()
+            .expect("re-exec test with ONEIRON_PROGRAM");
+        assert!(
+            out.status.success(),
+            "native_stop revoke test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        return;
+    }
+
+    let dir = tempfile::tempdir().expect("workspace tempdir");
+    let heart = dir.path().join("heart");
+    let act = Id::of(Purpose::new("test.fenced_stop_with_host"), &[b"act"]);
+    let payload = json!({
+        "worktree": dir.path(),
+        "command": HEARTBEAT_CMD,
+        "env": [],
+        "keep": 20,
+        "tree": false,
+        "owners": false,
+        "fenced": true,
+    });
+    let wire = WireRequest {
+        act,
+        number: 0,
+        destination: "@this-machine".into(),
+        method: "POST".into(),
+        path: "/program/run".into(),
+        query: vec![],
+        headers: vec![],
+        header: None,
+        payload: payload.to_string().into_bytes(),
+        is_look_up: false,
+        within_ms: None,
+    };
+    let bytes = postcard::to_allocvec(&wire).expect("encode wire request");
+
+    let revoked = Arc::new(AtomicBool::new(false));
+    let revoked_read = Arc::clone(&revoked);
+    let far = Instant::now() + Duration::from_secs(30);
+    let port = ProcessPort::default().with_native_stop(act, &bytes, far, move || {
+        (!revoked_read.load(Ordering::SeqCst)).then_some(far)
+    });
+
+    thread::scope(|scope| {
+        let run = scope.spawn(|| port.send(act, &bytes));
+        wait_heart_grows(&heart);
+        let revoked_at = Instant::now();
+        revoked.store(true, Ordering::SeqCst);
+        let outcome = run.join().expect("native_stop send thread");
+        let took = revoked_at.elapsed();
+        assert!(
+            took < Duration::from_secs(5),
+            "native_stop revoke took too long: {took:?} ({outcome:?})"
+        );
+        if let SendOutcome::Sent { answer } = &outcome {
+            let far_answer = FarAnswer::read(answer).expect("decode FarAnswer");
+            let body: Value = serde_json::from_slice(&far_answer.body).expect("JSON body");
+            assert_ne!(
+                body["exit"],
+                json!(0),
+                "revoked fenced run must not succeed: {body}"
+            );
+        }
+    });
+
+    let settled = heart_len(&heart);
+    thread::sleep(Duration::from_millis(450));
+    assert_eq!(
+        heart_len(&heart),
+        settled,
+        "heart kept growing after native_stop revoke returned"
+    );
+}
