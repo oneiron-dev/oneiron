@@ -6,14 +6,16 @@
 //!
 //! Contains zero platform-specific code: OS confinement stays strictly inside `child/native`.
 
+use super::device::{Asked, Device, DeviceStats, LoadHandles};
 use super::release::{ModelLookupError, VerifiedRuntime};
 use crate::child::native::{
     INPUT_ENCODING_TEXT_JSON, NativeChildLease, NativeLaunchSpec, NativePins, NativeSupervisor,
 };
-use crate::child::{CHILD_REVOKED, ChildBudget};
+use crate::child::{CHILD_NOT_STARTED, CHILD_REVOKED, ChildBudget};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_rows::store::BlobHash;
+use pack_local_inference::device_talk::{DeviceCall, Ended};
 use pack_local_inference::exl3_frame::{
     IncomingFrame, OutgoingFrame, SCHEMA_VERSION, TEXT_JSON, decode_payload, refusal_code,
     text_input_region,
@@ -25,6 +27,7 @@ use serde_json::{Map, Value as JsonValue, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -42,6 +45,11 @@ pub trait WorkerChannel: Send {
         region_bytes: &[u8],
     ) -> Result<(), Refusal>;
     fn recv_frame(&mut self, timeout: Duration) -> Result<Vec<u8>, Refusal>;
+    /// Whether a frame, or the end of the worker, waits to be received within `timeout`: a look that costs a quiet
+    /// worker nothing.
+    fn frame_waits(&mut self, _timeout: Duration) -> Result<bool, Refusal> {
+        Ok(true)
+    }
     fn is_alive(&self) -> bool;
     fn process_id(&self) -> u32;
     fn guest_id(&self) -> Option<u32>;
@@ -56,6 +64,13 @@ pub trait WorkerLauncher: Send + Sync {
         pins: &NativePins,
         model_bytes: &[u8],
     ) -> Result<Box<dyn WorkerChannel>, Refusal>;
+    /// Starts a worker that is given its models later, by handle.
+    fn serve_device(&self, _spec: &NativeLaunchSpec) -> Result<Box<dyn WorkerChannel>, Refusal> {
+        Err(Refusal::new(
+            CHILD_NOT_STARTED,
+            "this launcher starts no device worker",
+        ))
+    }
     fn revoke(&self, grant: &Id) -> usize;
 }
 
@@ -74,6 +89,10 @@ impl WorkerChannel for NativeChildLease {
 
     fn recv_frame(&mut self, timeout: Duration) -> Result<Vec<u8>, Refusal> {
         NativeChildLease::recv_frame(self, timeout)
+    }
+
+    fn frame_waits(&mut self, timeout: Duration) -> Result<bool, Refusal> {
+        NativeChildLease::frame_waits(self, timeout)
     }
 
     fn is_alive(&self) -> bool {
@@ -112,6 +131,10 @@ impl WorkerLauncher for NativeSupervisor {
         Ok(Box::new(lease))
     }
 
+    fn serve_device(&self, spec: &NativeLaunchSpec) -> Result<Box<dyn WorkerChannel>, Refusal> {
+        Ok(Box::new(NativeSupervisor::serve_device(self, spec)?))
+    }
+
     fn revoke(&self, grant: &Id) -> usize {
         NativeSupervisor::revoke(self, grant)
     }
@@ -146,6 +169,7 @@ pub struct PoolStats {
     pub spawns: u64,
     pub active_workers: usize,
     pub worker_pids: BTreeMap<BlobHash, (u32, Option<u32>)>,
+    pub device: DeviceStats,
 }
 
 /// Failure modes returned by [`LocalModelPool::generate`].
@@ -169,6 +193,13 @@ enum PoolCommand {
         loader: ModelBytesLoader,
         ask: TextGenerateAsk,
         reply: mpsc::Sender<Result<TextGenerateOutcome, GenerateError>>,
+    },
+    SetDevice {
+        load: LoadHandles,
+    },
+    Talk {
+        asked: Asked,
+        reply: mpsc::Sender<Result<Ended, GenerateError>>,
     },
     SetIdleTimeout {
         timeout: Option<Duration>,
@@ -209,6 +240,8 @@ pub struct LocalModelPool {
     grant: Id,
     tx: Option<mpsc::Sender<PoolCommand>>,
     thread: Option<JoinHandle<()>>,
+    /// How often the callers let their talks go: a talk asked before the last time is over.
+    let_go: Arc<AtomicU64>,
 }
 
 impl LocalModelPool {
@@ -237,6 +270,7 @@ impl LocalModelPool {
             grant,
             tx: Some(tx),
             thread: Some(thread),
+            let_go: Arc::default(),
         }
     }
 
@@ -262,6 +296,40 @@ impl LocalModelPool {
         reply_rx
             .recv()
             .map_err(|_| GenerateError::NotReady("worker pool dropped reply".into()))?
+    }
+
+    /// Gives the pool a device worker of its own build, started by the first [`Self::talk`]; `load` loads its handles
+    /// after every start.
+    pub fn set_device(&self, load: LoadHandles) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(PoolCommand::SetDevice { load });
+        }
+    }
+
+    /// Asks the device worker one call, of which the caller waits for `time_left` at most, and hears it to its end.
+    pub fn talk(
+        &self,
+        call: DeviceCall,
+        time_left: Option<Duration>,
+    ) -> Result<Ended, GenerateError> {
+        let (let_go, before) = (Arc::clone(&self.let_go), self.let_go.load(Ordering::SeqCst));
+        let asked = Asked {
+            call,
+            until: time_left.and_then(|left| Instant::now().checked_add(left)),
+            let_go: Box::new(move || let_go.load(Ordering::SeqCst) != before),
+        };
+        let stopped = || GenerateError::NotReady("worker pool is shut down".into());
+        let (reply, ended) = mpsc::channel();
+        let tx = self.tx.as_ref().ok_or_else(stopped)?;
+        tx.send(PoolCommand::Talk { asked, reply })
+            .map_err(|_| stopped())?;
+        ended.recv().map_err(|_| stopped())?
+    }
+
+    /// The callers let every talk go that was asked so far: the worker is sent the cancel of the one it is at, and no
+    /// other of them is sent.
+    pub fn cancel_talks(&self) {
+        self.let_go.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Updates the Setting-driven idle unload timeout (`None` = models stay loaded).
@@ -341,6 +409,7 @@ struct PoolState {
     settings: PoolSettings,
     workers: BTreeMap<BlobHash, ActiveWorker>,
     spawns: u64,
+    device: Option<Device>,
 }
 
 impl PoolState {
@@ -455,6 +524,14 @@ impl PoolState {
         }
     }
 
+    fn handle_talk(&mut self, asked: &Asked) -> Result<Ended, GenerateError> {
+        let spec = self.launch_spec();
+        match &mut self.device {
+            Some(device) => device.talk(self.launcher.as_ref(), &spec, asked),
+            None => Err(GenerateError::NotReady("no device worker is set".into())),
+        }
+    }
+
     fn stats(&self) -> PoolStats {
         let worker_pids = self
             .workers
@@ -466,6 +543,11 @@ impl PoolState {
             spawns: self.spawns,
             active_workers: worker_pids.len(),
             worker_pids,
+            device: self
+                .device
+                .as_ref()
+                .map(|device| device.stats.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -491,6 +573,7 @@ fn supervisor_loop(
         settings,
         workers: BTreeMap::new(),
         spawns: 0,
+        device: None,
     };
 
     loop {
@@ -512,6 +595,10 @@ fn supervisor_loop(
             }) => {
                 let result = state.handle_generate(model_hash, loader, ask);
                 let _ = reply.send(result);
+            }
+            Ok(PoolCommand::SetDevice { load }) => state.device = Some(Device::new(load)),
+            Ok(PoolCommand::Talk { asked, reply }) => {
+                let _ = reply.send(state.handle_talk(&asked));
             }
             Ok(PoolCommand::SetIdleTimeout { timeout, reply }) => {
                 state.settings.idle_unload_timeout = timeout;
@@ -543,7 +630,7 @@ fn supervisor_loop(
     }
 }
 
-fn map_start_refusal(refusal: Refusal) -> GenerateError {
+pub(super) fn map_start_refusal(refusal: Refusal) -> GenerateError {
     if refusal.word == CHILD_REVOKED {
         GenerateError::Revoked(refusal)
     } else {

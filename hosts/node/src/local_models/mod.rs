@@ -4,11 +4,14 @@
 //! `local.slot.serve` / `local.slot.describe` (`CompiledBody`) over the exact same persistent
 //! worker pool.
 
+mod device;
 mod organ;
 mod pool;
 mod release;
 
+pub use device::{DeviceHandle, DeviceStats, DeviceWorker, LoadHandles};
 pub use organ::{LocalInferenceBody, LocalModelRuntime, ServeError};
+pub use pack_local_inference::device_talk::InputEncoding;
 pub use pool::{
     GenerateError, LocalModelPool, PoolSettings, PoolStats, WorkerChannel, WorkerLauncher,
 };

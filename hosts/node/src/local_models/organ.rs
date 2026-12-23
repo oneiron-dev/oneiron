@@ -3,6 +3,7 @@
 //! Both `model.slot.continue` (via `LocalPort`) and `local.slot.serve` / `local.slot.describe`
 //! (via `CompiledBody`) execute on the exact same [`LocalModelRuntime`] and [`LocalModelPool`].
 
+use super::device::{DeviceHandle, LoadHandles};
 use super::pool::{GenerateError, LocalModelPool, PoolSettings, PoolStats, WorkerLauncher};
 use super::release::{
     LocalModelCatalog, LocalModelEntry, ModelLookupError, VerifiedRuntime,
@@ -11,13 +12,17 @@ use super::release::{
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_gate::host::LocalPort;
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, ContentHash, CoreCalls, Declaration, FarAnswer, HookOutcome,
     HookPoint, Pin, PortAnswer, PortCall, RequestFrame, read_input,
 };
 use pack_local_inference::declaration::WEIGHTS_SOURCE_HOST;
-use pack_local_inference::forms::slot::{Failure, FailureClass, SlotAnswer, SlotDescribed};
+use pack_local_inference::device_talk::{DeviceCall, Ended, InputEncoding};
+use pack_local_inference::forms::slot::{
+    CallKind, Failure, FailureClass, Finish, ModelHere, SlotAnswer, SlotDescribed, SlotRequest,
+};
 use pack_local_inference::forms::{WantAsked, WeightsNamed, WeightsRow};
 use pack_local_inference::organ_entry::{
     CardFetched, FetchStep, TextFinish, TextGenerateAsk, TextGenerateOutcome, WantOutcome,
@@ -25,7 +30,9 @@ use pack_local_inference::organ_entry::{
     pin_stored_bytes, serve_admits, slot_request_to_text_generate, status,
     text_generate_to_slot_answer, want,
 };
+use pack_local_inference::served_at_home::served;
 use pack_local_inference::settings_read::{idle_unload_timeout, machine_settings};
+use pack_local_inference::slot_failure::{Unserved, unserved_answer};
 use pack_local_inference::this_machine::{OrganProcess, described};
 use pack_local_inference::vault_bytes::{
     self, Branch, BranchFinish, ContinuationReply, Refusal as VaultRefusal,
@@ -52,6 +59,7 @@ pub enum ServeError {
 pub struct LocalModelRuntime {
     pool: LocalModelPool,
     catalog: LocalModelCatalog,
+    handles: Vec<DeviceHandle>,
     configured_idle_timeout: Option<Duration>,
     applied_idle_timeout: Mutex<Option<Duration>>,
 }
@@ -67,6 +75,7 @@ impl LocalModelRuntime {
         Self {
             pool: LocalModelPool::native(release, settings),
             catalog: LocalModelCatalog::new(models),
+            handles: Vec::new(),
             configured_idle_timeout,
             applied_idle_timeout: Mutex::new(configured_idle_timeout),
         }
@@ -84,14 +93,41 @@ impl LocalModelRuntime {
         Self {
             pool: LocalModelPool::with_launcher(launcher, release, grant, settings),
             catalog: LocalModelCatalog::new(models),
+            handles: Vec::new(),
             configured_idle_timeout,
             applied_idle_timeout: Mutex::new(configured_idle_timeout),
         }
     }
 
-    /// Describes local models currently registered and present on this machine.
+    /// The same runtime with a device worker beside its model files: a call of one of `handles` is a `generate` on
+    /// that handle, and `load` loads them into the worker after every start.
+    pub fn with_device(mut self, handles: Vec<DeviceHandle>, load: LoadHandles) -> Self {
+        self.pool.set_device(load);
+        self.handles = handles;
+        self
+    }
+
+    /// The callers let every call of the device worker go that was asked so far: none of its text is kept.
+    pub fn cancel_talks(&self) {
+        self.pool.cancel_talks();
+    }
+
+    /// What the device worker takes for `model`, when it holds it under a handle.
+    fn encoding_of(&self, model: &str) -> Option<InputEncoding> {
+        let held = self.handles.iter().find(|held| held.handle == model);
+        held.map(|held| held.encoding)
+    }
+
+    /// Describes local models currently registered and present on this machine. A name that is both a file's and a
+    /// handle's stands for two models, and is described as never ready.
     pub fn describe_models(&self) -> SlotDescribed {
-        self.catalog.describe(OrganProcess::Ready { epoch: 1 })
+        let files = self.catalog.describe(OrganProcess::Ready { epoch: 1 });
+        let held = self.handles.iter().map(|held| ModelHere {
+            model: held.handle.clone(),
+            ready: true,
+            kinds: vec![CallKind::Generate],
+        });
+        described(files.models.into_iter().chain(held).collect())
     }
 
     /// Applies an idle unload timeout Setting to the pool when it changes.
@@ -288,34 +324,22 @@ impl LocalInferenceBody {
             Err(answer) => return Ok(slot_answer(answer)),
         };
         if asked.deadline.is_some_and(|deadline| cx.at >= deadline) {
-            return Ok(slot_answer(SlotAnswer::Failed(Failure {
-                class: FailureClass::Timeout,
-                retry_after_secs: None,
-                resets_at: Vec::new(),
-                spent: None,
-                detail: "local.deadline".into(),
-            })));
+            return Ok(slot_answer(unserved_answer(Unserved::TimeSpent)));
+        }
+        let Some(rt) = &self.runtime else {
+            return Ok(slot_answer(not_ready_answer()));
+        };
+        if let Some(encoding) = rt.encoding_of(&asked.model) {
+            let left = |until: Moment| Duration::from_millis(until.0.saturating_sub(cx.at.0));
+            return talk(rt, &asked, encoding, asked.deadline.map(left));
         }
         let ask = match slot_request_to_text_generate(&asked) {
             Ok(ask) => ask,
             Err(answer) => return Ok(slot_answer(answer)),
         };
-        let Some(rt) = &self.runtime else {
-            return Ok(slot_answer(not_ready_answer()));
-        };
         match rt.serve_named_model(&asked.model, ask, idle_setting) {
             Ok(outcome) => Ok(slot_answer(text_generate_to_slot_answer(outcome))),
-            Err(ServeError::MissingModel) => Ok(slot_answer(missing_model_answer())),
-            Err(ServeError::HashMismatch) => Ok(slot_answer(hash_mismatch_answer())),
-            Err(ServeError::NotReady(_)) => Ok(slot_answer(not_ready_answer())),
-            Err(ServeError::InvalidRequest(code)) => Ok(slot_answer(SlotAnswer::Failed(Failure {
-                class: FailureClass::InvalidRequest,
-                retry_after_secs: None,
-                resets_at: Vec::new(),
-                spent: None,
-                detail: truncate_detail(&code),
-            }))),
-            Err(ServeError::Revoked(refusal)) => Err(refusal),
+            Err(err) => not_served(err),
         }
     }
 
@@ -483,6 +507,53 @@ impl CompiledBody for LocalInferenceBody {
     ) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
     }
+}
+
+/// One call of a model the device worker holds. The act's receipt names the model by the hash its worker gave.
+fn talk(
+    rt: &LocalModelRuntime,
+    asked: &SlotRequest,
+    encoding: InputEncoding,
+    time_left: Option<Duration>,
+) -> Result<Answer, Refusal> {
+    let call = match DeviceCall::of(asked, encoding) {
+        Ok(call) => call,
+        Err(answer) => return Ok(slot_answer(answer)),
+    };
+    match rt.pool.talk(call, time_left) {
+        Ok(Ended::Answered(answered)) => {
+            let name = answered.receipt.model_name(&asked.model);
+            let answer = slot_answer(answered.into_slot_answer());
+            Ok(match name {
+                Some(name) => answer.served_by(&name, None),
+                None => answer,
+            })
+        }
+        Ok(Ended::NotServed(answer)) => Ok(slot_answer(answer)),
+        Ok(Ended::Cancelled) => {
+            let nothing = served(Vec::new(), Finish::Cancelled, None, None);
+            Ok(slot_answer(nothing))
+        }
+        Err(err) => not_served(map_generate_error(err)),
+    }
+}
+
+/// The answer to a call the runtime did not serve; only a revoked grant is a refusal.
+fn not_served(err: ServeError) -> Result<Answer, Refusal> {
+    let answer = match err {
+        ServeError::MissingModel => missing_model_answer(),
+        ServeError::HashMismatch => hash_mismatch_answer(),
+        ServeError::NotReady(_) => not_ready_answer(),
+        ServeError::InvalidRequest(code) => SlotAnswer::Failed(Failure {
+            class: FailureClass::InvalidRequest,
+            retry_after_secs: None,
+            resets_at: Vec::new(),
+            spent: None,
+            detail: truncate_detail(&code),
+        }),
+        ServeError::Revoked(refusal) => return Err(refusal),
+    };
+    Ok(slot_answer(answer))
 }
 
 fn slot_answer(answer: SlotAnswer) -> Answer {

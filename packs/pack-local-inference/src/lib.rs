@@ -9,35 +9,36 @@ pub mod forms;
 pub mod vault_bytes;
 
 // The rules of the weights, one module per rule (each names its old file and lines).
+pub mod served_at_home;
+pub mod slot_failure;
+pub mod this_machine;
 pub mod weights_difference;
 pub mod weights_licence;
 pub mod weights_pin;
 pub mod weights_state;
-pub mod slot_failure;
-pub mod this_machine;
-pub mod served_at_home;
 
 // The organ's entries, as values (NEEDS[G32]: nothing calls them yet).
+pub mod device_talk;
 pub mod organ_entry;
 pub mod settings_read;
 
 // The pure modules ported ahead of the first build (`PORTED.md`).
-pub mod hub_revision;
-pub mod exl3_frame;
-pub mod dispatch_turns;
-pub mod dispatch_eligibility;
-pub mod score_read;
-pub mod tagger_bundle_manifest;
 pub mod bundle_ustar;
-pub mod engine_preference;
-pub mod session_policy;
-pub mod session_planner;
 pub mod checkpoint_files;
-pub mod launch_identity;
-pub mod runtime_probe;
-pub mod llama_launch_identity;
-pub mod evidence_tie;
+pub mod dispatch_eligibility;
+pub mod dispatch_turns;
 pub mod drafter_load_set;
+pub mod engine_preference;
+pub mod evidence_tie;
+pub mod exl3_frame;
+pub mod hub_revision;
+pub mod launch_identity;
+pub mod llama_launch_identity;
+pub mod runtime_probe;
+pub mod score_read;
+pub mod session_planner;
+pub mod session_policy;
+pub mod tagger_bundle_manifest;
 
 #[cfg(test)]
 mod tests;
@@ -100,11 +101,15 @@ pub mod keys {
     pub const DISPATCH_BULK_BATCH_CAP: Name = Name::new("local.dispatch.bulk_batch_cap");
     pub const DISPATCH_LIVE_PENDING_CAP: Name = Name::new("local.dispatch.live_pending_cap");
     pub const DISPATCH_BULK_PENDING_CAP: Name = Name::new("local.dispatch.bulk_pending_cap");
-    pub const ENGINE_PREFERRED_P50_GAIN_PERMILLE: Name = Name::new("local.engine.preferred_p50_gain_permille");
-    pub const ENGINE_PREFERRED_P95_SLACK_PERMILLE: Name = Name::new("local.engine.preferred_p95_slack_permille");
+    pub const ENGINE_PREFERRED_P50_GAIN_PERMILLE: Name =
+        Name::new("local.engine.preferred_p50_gain_permille");
+    pub const ENGINE_PREFERRED_P95_SLACK_PERMILLE: Name =
+        Name::new("local.engine.preferred_p95_slack_permille");
     pub const SESSION_PARK_IDLE_AFTER_SECS: Name = Name::new("local.session.park_idle_after_secs");
-    pub const SESSION_PARK_SWEEP_EVERY_SECS: Name = Name::new("local.session.park_sweep_every_secs");
-    pub const SESSION_SNAPSHOT_MIN_FRONTIER_TOKENS: Name = Name::new("local.session.snapshot_min_frontier_tokens");
+    pub const SESSION_PARK_SWEEP_EVERY_SECS: Name =
+        Name::new("local.session.park_sweep_every_secs");
+    pub const SESSION_SNAPSHOT_MIN_FRONTIER_TOKENS: Name =
+        Name::new("local.session.snapshot_min_frontier_tokens");
     pub const SESSION_PLANNER_BINDINGS: Name = Name::new("local.session.planner_bindings");
     pub const EMBED_FORWARD_TOKENS: Name = Name::new("local.embed.forward_tokens");
     pub const TRACE_CAPACITY: Name = Name::new("local.trace.capacity");
@@ -142,7 +147,13 @@ pub mod words {
     /// A pin that does not read: a path, a hash, a revision or a count out of form (the refusal names which).
     pub const PIN_REFUSED: Name = Name::new("local.pin_refused");
     /// Every word, for the declaration.
-    pub const ALL: [Name; 5] = [NOT_READY, NO_MEMORY, HASH_MISMATCH, LICENCE_SHOWN, PIN_REFUSED];
+    pub const ALL: [Name; 5] = [
+        NOT_READY,
+        NO_MEMORY,
+        HASH_MISMATCH,
+        LICENCE_SHOWN,
+        PIN_REFUSED,
+    ];
 }
 
 /// Names of other packs this pack leans on: copied from their published names, never from their crate.

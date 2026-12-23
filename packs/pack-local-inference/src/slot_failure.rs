@@ -27,23 +27,61 @@ pub enum Unserved {
     NotHere,
     /// The model does not take this kind of call.
     KindNotTaken,
+    /// A device worker's stream skipped or repeated a `seq`.
+    SeqBroken,
+    /// A device worker's stream gave an op out of its order, or one that is not of the wire.
+    OpOutOfPlace,
+    /// A device worker's frame does not read, or is not of the call it was asked.
+    FrameNotRead,
+    /// A device worker said the call is done and gave no `message.content`.
+    DoneWithoutMessage,
+    /// The device worker ended the call without an answer, or was gone before its end.
+    WorkerFailed,
+    /// The time the caller gave, or the worker's for one step, was spent before the answer was whole.
+    TimeSpent,
 }
 
 /// The detail of a failure for a route that is not this machine's (a detail, not a declared word: nothing refuses).
 pub const NOT_THIS_MACHINE: &str = "local.not_this_machine";
 /// The detail of a failure for a kind of call the model does not take.
 pub const KIND_NOT_TAKEN: &str = "local.kind_not_taken";
+/// The details of a call a device worker began and did not answer.
+pub const STREAM_SEQ: &str = "local.stream_seq";
+pub const STREAM_OP: &str = "local.stream_op";
+pub const STREAM_FRAME: &str = "local.stream_frame";
+pub const DONE_WITHOUT_MESSAGE: &str = "local.done_without_message";
+pub const WORKER_FAILED: &str = "local.worker_failed";
+pub const DEADLINE: &str = "local.deadline";
 
 /// The answer for a call not served: one failure of the closed list.
 pub fn unserved_answer(why: Unserved) -> SlotAnswer {
     let (class, detail) = match why {
-        Unserved::NotReady | Unserved::NotHere => (FailureClass::NotSent, words::NOT_READY.as_str().to_string()),
+        Unserved::NotReady | Unserved::NotHere => {
+            (FailureClass::NotSent, words::NOT_READY.as_str().to_string())
+        }
         Unserved::NoMemory => (FailureClass::NotSent, words::NO_MEMORY.as_str().to_string()),
-        Unserved::HashMismatch => (FailureClass::NotSent, words::HASH_MISMATCH.as_str().to_string()),
+        Unserved::HashMismatch => (
+            FailureClass::NotSent,
+            words::HASH_MISMATCH.as_str().to_string(),
+        ),
         Unserved::NotThisMachine => (FailureClass::RouteRefused, NOT_THIS_MACHINE.to_string()),
         Unserved::KindNotTaken => (FailureClass::Unsupported, KIND_NOT_TAKEN.to_string()),
+        Unserved::SeqBroken => (FailureClass::ServerError, STREAM_SEQ.to_string()),
+        Unserved::OpOutOfPlace => (FailureClass::ServerError, STREAM_OP.to_string()),
+        Unserved::FrameNotRead => (FailureClass::ServerError, STREAM_FRAME.to_string()),
+        Unserved::DoneWithoutMessage => {
+            (FailureClass::ServerError, DONE_WITHOUT_MESSAGE.to_string())
+        }
+        Unserved::WorkerFailed => (FailureClass::ServerError, WORKER_FAILED.to_string()),
+        Unserved::TimeSpent => (FailureClass::Timeout, DEADLINE.to_string()),
     };
-    SlotAnswer::Failed(Failure { class, retry_after_secs: None, resets_at: Vec::new(), spent: None, detail })
+    SlotAnswer::Failed(Failure {
+        class,
+        retry_after_secs: None,
+        resets_at: Vec::new(),
+        spent: None,
+        detail,
+    })
 }
 
 /// Whether this machine may serve the request now: the route is this machine's, the model is described here,
@@ -65,7 +103,15 @@ pub fn may_serve(request: &SlotRequest, here: &[ModelHere]) -> Result<(), Unserv
 }
 
 /// The kinds of call a local model may serve (the brief's section 1); `Image` is not among them.
-pub const KINDS_SERVED_LOCALLY: [CallKind; 7] = [CallKind::Embed, CallKind::Tag, CallKind::Generate, CallKind::Score, CallKind::Rerank, CallKind::Transcribe, CallKind::Speak];
+pub const KINDS_SERVED_LOCALLY: [CallKind; 7] = [
+    CallKind::Embed,
+    CallKind::Tag,
+    CallKind::Generate,
+    CallKind::Score,
+    CallKind::Rerank,
+    CallKind::Transcribe,
+    CallKind::Speak,
+];
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -78,7 +124,13 @@ pub(crate) mod tests {
         SlotRequest {
             kind,
             model: model.into(),
-            route: Route { provider: "this-machine".into(), codec: CODEC_LOCAL.into(), host: host.map(str::to_string), base_path: String::new(), login: None },
+            route: Route {
+                provider: "this-machine".into(),
+                codec: CODEC_LOCAL.into(),
+                host: host.map(str::to_string),
+                base_path: String::new(),
+                login: None,
+            },
             messages: Vec::new(),
             tools: Vec::new(),
             params: Default::default(),
@@ -92,15 +144,40 @@ pub(crate) mod tests {
     }
 
     fn here(ready: bool) -> Vec<ModelHere> {
-        vec![ModelHere { model: "example-embed".into(), ready, kinds: vec![CallKind::Embed] }]
+        vec![ModelHere {
+            model: "example-embed".into(),
+            ready,
+            kinds: vec![CallKind::Embed],
+        }]
     }
 
     #[test]
     fn each_reason_in_its_order() {
-        assert_eq!(may_serve(&request(CallKind::Embed, "example-embed", Some("127.0.0.1")), &here(true)), Err(Unserved::NotThisMachine));
-        assert_eq!(may_serve(&request(CallKind::Embed, "other", None), &here(true)), Err(Unserved::NotHere));
-        assert_eq!(may_serve(&request(CallKind::Generate, "example-embed", None), &here(true)), Err(Unserved::KindNotTaken));
-        assert_eq!(may_serve(&request(CallKind::Embed, "example-embed", None), &here(true)), Ok(()));
+        assert_eq!(
+            may_serve(
+                &request(CallKind::Embed, "example-embed", Some("127.0.0.1")),
+                &here(true)
+            ),
+            Err(Unserved::NotThisMachine)
+        );
+        assert_eq!(
+            may_serve(&request(CallKind::Embed, "other", None), &here(true)),
+            Err(Unserved::NotHere)
+        );
+        assert_eq!(
+            may_serve(
+                &request(CallKind::Generate, "example-embed", None),
+                &here(true)
+            ),
+            Err(Unserved::KindNotTaken)
+        );
+        assert_eq!(
+            may_serve(
+                &request(CallKind::Embed, "example-embed", None),
+                &here(true)
+            ),
+            Ok(())
+        );
     }
 
     proptest! {

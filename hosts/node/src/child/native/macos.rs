@@ -474,6 +474,11 @@ fn poll_once(fd: RawFd, events: libc::c_short, timeout: Duration) -> io::Result<
     }
 }
 
+/// Whether bytes, or the end of the peer, wait on `fd` within `timeout`; nothing is read.
+pub(super) fn readable_within(fd: RawFd, timeout: Duration) -> io::Result<bool> {
+    poll_once(fd, libc::POLLIN, timeout).map(|revents| revents != 0)
+}
+
 pub(super) fn read_stdout(
     fd: RawFd,
     stop_at_newline: bool,

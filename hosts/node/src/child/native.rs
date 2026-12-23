@@ -152,6 +152,13 @@ struct ServeConfig<'a> {
     pins: &'a NativePins,
 }
 
+/// The start of a worker that loads its models by request: it names none, and no pins.
+#[derive(Serialize)]
+struct DeviceConfig {
+    mode: &'static str,
+    gpu_budget_bytes: u64,
+}
+
 fn validate_spec(spec: &NativeLaunchSpec) -> Result<(), Refusal> {
     if spec.pages == 0 {
         return Err(Refusal::new(
@@ -773,6 +780,32 @@ impl NativeSupervisor {
     /// Runs `<program> serve <config> <socket>` behind the proved Linux Landlock fence with
     /// `model_bytes` inherited strictly read-only on fd 0, waits for the exact line `ready`,
     /// verifies socket permissions/ownership and `SO_PEERCRED`, and returns the active lease.
+    pub fn serve(
+        &self,
+        spec: &NativeLaunchSpec,
+        pins: &NativePins,
+        model_bytes: &[u8],
+    ) -> Result<NativeChildLease, Refusal> {
+        let config = ServeConfig {
+            pages: spec.pages,
+            input_encoding: &spec.input_encoding,
+            model_fd: 0,
+            pins,
+        };
+        self.serve_config(spec, &config, model_bytes)
+    }
+
+    /// Runs `<program> serve <config> <socket>` as [`Self::serve`] does, in the mode that takes its
+    /// models later, each by its own request: fd 0 is an empty file, and the room it may fill with
+    /// models is the memory its fence leaves it.
+    pub fn serve_device(&self, spec: &NativeLaunchSpec) -> Result<NativeChildLease, Refusal> {
+        let config = DeviceConfig {
+            mode: "device",
+            gpu_budget_bytes: spec.budget.memory_bytes,
+        };
+        self.serve_config(spec, &config, &[])
+    }
+
     #[cfg(any(
         all(
             target_os = "linux",
@@ -780,10 +813,10 @@ impl NativeSupervisor {
         ),
         target_os = "macos"
     ))]
-    pub fn serve(
+    fn serve_config(
         &self,
         spec: &NativeLaunchSpec,
-        pins: &NativePins,
+        config: &impl Serialize,
         model_bytes: &[u8],
     ) -> Result<NativeChildLease, Refusal> {
         validate_spec(spec)?;
@@ -800,13 +833,7 @@ impl NativeSupervisor {
             platform::create_private_run_dir(spec.run_root.as_deref()).map_err(not_started)?,
         );
         let socket_path = platform::socket_path_for(dir_guard.path()).map_err(not_started)?;
-        let config_json = serde_json::to_vec(&ServeConfig {
-            pages: spec.pages,
-            input_encoding: &spec.input_encoding,
-            model_fd: 0,
-            pins,
-        })
-        .map_err(|why| {
+        let config_json = serde_json::to_vec(config).map_err(|why| {
             Refusal::new(
                 CHILD_NOT_STARTED,
                 format!("could not serialize serve config: {why}"),
@@ -1052,10 +1079,10 @@ impl NativeSupervisor {
         ),
         target_os = "macos"
     )))]
-    pub fn serve(
+    fn serve_config(
         &self,
         _spec: &NativeLaunchSpec,
-        _pins: &NativePins,
+        _config: &impl Serialize,
         _model_bytes: &[u8],
     ) -> Result<NativeChildLease, Refusal> {
         let _ = &self.builds;
@@ -1342,6 +1369,24 @@ impl NativeChildLease {
         Ok(payload)
     }
 
+    /// Whether bytes, or the end of the child, wait to be received within `timeout`. It reads nothing, and a quiet
+    /// child is no fault here ([`Self::recv_frame`] ends the lease of one), so its holder may speak while it listens.
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
+    ))]
+    pub fn frame_waits(&mut self, timeout: Duration) -> Result<bool, Refusal> {
+        self.check_open()?;
+        let Some(fd) = self.stream.as_ref().map(AsRawFd::as_raw_fd) else {
+            return Err(self.fail(Refusal::new(CHILD_ENDED, "native child socket is closed")));
+        };
+        platform::readable_within(fd, timeout)
+            .map_err(|why| self.map_io_err(platform::IoError::Os(why), "frame_waits", timeout))
+    }
+
     #[cfg(not(any(
         all(
             target_os = "linux",
@@ -1377,6 +1422,17 @@ impl NativeChildLease {
         target_os = "macos"
     )))]
     pub fn recv_frame(&mut self, _timeout: Duration) -> Result<Vec<u8>, Refusal> {
+        Err(Refusal::new(FENCE_NOT_PROVED, "unsupported platform"))
+    }
+
+    #[cfg(not(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
+    )))]
+    pub fn frame_waits(&mut self, _timeout: Duration) -> Result<bool, Refusal> {
         Err(Refusal::new(FENCE_NOT_PROVED, "unsupported platform"))
     }
 

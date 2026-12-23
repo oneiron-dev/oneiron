@@ -579,6 +579,11 @@ pub(super) fn check_revoked_result<T>(
     }
 }
 
+/// Whether bytes, or the end of the peer, wait on `fd` within `timeout`; nothing is read.
+pub(super) fn readable_within(fd: RawFd, timeout: Duration) -> io::Result<bool> {
+    poll_once(fd, POLLIN, timeout).map(|revents| revents != 0)
+}
+
 pub(super) fn read_stdout(
     fd: RawFd,
     stop_at_newline: bool,

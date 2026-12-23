@@ -1,6 +1,9 @@
 //! A pack's body called by itself, on rows a test lays out and with scripted answers of its ports: for the packs of
 //! the model's place, whose rules are read from what a body asked of a port and from the plan of a window. No Gate
-//! judges such a call; what is stored, held or allowed is a test's on [`crate::Vault`].
+//! judges such a call; what is stored, held or allowed is a test's on [`crate::Vault`]. [`recorded_worker`] is a
+//! model's worker played back for a host that starts one.
+
+pub mod recorded_worker;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
