@@ -782,6 +782,149 @@ fn project_auto_landed_preserves_base_give_and_staged_upgrade_across_local_verdi
     }
 }
 
+/// Fix-hold-4 Finding 3: a chained `auto_land_upgrade` clears a staged widening upgrade not newer
+/// than its own version AND advances `choice.pin`, whereas `drop_upgrade` never changes
+/// `choice.pin`. `project_auto_landed_commit` must not misread either chained auto-land as an
+/// Owner drop (`upgrade: None`).
+#[test]
+fn chained_auto_land_does_not_project_owner_drop_of_staged_upgrade() {
+    let key = row_key(&Name::new("mail"));
+
+    // Case 1: v2 (1.2.0) auto-landed with staged widening 1.1.0, then 1.3.0 auto-lands.
+    {
+        let (store, mut w) = store_with_core();
+        let v1 = mail(Version::new(1, 0, 0));
+        let (_, b) = install_given(&store.snapshot(), &v1, false, place()).unwrap();
+        apply(&mut w, carry_give(b, &v1, installer(), true));
+
+        let v1_row = store.snapshot().get(&key).unwrap();
+        let v1_body = read_body(&v1_row.body).unwrap();
+
+        let v2 = mail(Version::new(1, 2, 0));
+        let (_, al_b) = auto_land_upgrade(&store.snapshot(), &v2, place()).unwrap();
+        apply(&mut w, al_b);
+
+        let (peer_store, mut peer_w) = store_with_core();
+        let (_, pb) = install_given(&peer_store.snapshot(), &v1, false, place()).unwrap();
+        apply(&mut peer_w, carry_give(pb, &v1, installer(), true));
+        let mut v1_1 = mail(Version::new(1, 1, 0));
+        v1_1.grant_asked
+            .powers
+            .insert(Name::new("mail.message.send"));
+        let (_, up_b) = upgrade(&peer_store.snapshot(), &v1_1, place()).unwrap();
+        apply(&mut peer_w, carry_give(up_b, &v1_1, installer(), true));
+        let saved_proved = peer_store.snapshot().get(&key).unwrap();
+        let saved_body = read_body(&saved_proved.body).unwrap();
+
+        let local_row = store.snapshot().get(&key).unwrap();
+        let local_body = read_body(&local_row.body).unwrap();
+        let merged_local =
+            apply_proved_to_auto_landed(&local_body, local_row.stamp, &saved_body, &v1_body)
+                .expect("apply_proved_to_auto_landed copies v1_1 onto v2");
+        apply(
+            &mut w,
+            Batch::new()
+                .expect(key.clone(), Expected::Version(local_row.version()))
+                .put(Draft::of(
+                    key.clone(),
+                    super::KIND_CATALOGUE,
+                    place(),
+                    &merged_local,
+                )),
+        );
+
+        let before_chain = store.snapshot().get(&key).unwrap();
+        let v1_3 = mail(Version::new(1, 3, 0));
+        let (_, chain_b) = auto_land_upgrade(&store.snapshot(), &v1_3, place()).unwrap();
+        apply(&mut w, chain_b);
+        let after_chain = store.snapshot().get(&key).unwrap();
+        assert!(read_body(&after_chain.body).unwrap().upgrade.is_none());
+
+        let pins = BTreeSet::from([v1.content_hash().0, v1_1.content_hash().0]);
+        let projected = project_auto_landed_commit(
+            &key,
+            Some(&before_chain),
+            &after_chain,
+            &saved_proved,
+            &pins,
+        );
+        assert!(
+            projected
+                .as_ref()
+                .is_none_or(|row| read_body(&row.body).unwrap().upgrade == saved_body.upgrade),
+            "chained 1.3.0 auto-land over v2 with staged 1.1.0 must never project upgrade: None"
+        );
+        assert_eq!(projected, None);
+    }
+
+    // Case 2: v2 (1.2.0) auto-landed with staged widening 1.5.0, then 1.6.0 auto-lands.
+    {
+        let (store, mut w) = store_with_core();
+        let v1 = mail(Version::new(1, 0, 0));
+        let (_, b) = install_given(&store.snapshot(), &v1, false, place()).unwrap();
+        apply(&mut w, carry_give(b, &v1, installer(), true));
+
+        let v1_row = store.snapshot().get(&key).unwrap();
+        let v1_body = read_body(&v1_row.body).unwrap();
+
+        let v2 = mail(Version::new(1, 2, 0));
+        let (_, al_b) = auto_land_upgrade(&store.snapshot(), &v2, place()).unwrap();
+        apply(&mut w, al_b);
+
+        let (peer_store, mut peer_w) = store_with_core();
+        let (_, pb) = install_given(&peer_store.snapshot(), &v1, false, place()).unwrap();
+        apply(&mut peer_w, carry_give(pb, &v1, installer(), true));
+        let mut v1_5 = mail(Version::new(1, 5, 0));
+        v1_5.grant_asked
+            .powers
+            .insert(Name::new("mail.message.send"));
+        let (_, up_b) = upgrade(&peer_store.snapshot(), &v1_5, place()).unwrap();
+        apply(&mut peer_w, carry_give(up_b, &v1_5, installer(), true));
+        let saved_proved = peer_store.snapshot().get(&key).unwrap();
+        let saved_body = read_body(&saved_proved.body).unwrap();
+
+        let local_row = store.snapshot().get(&key).unwrap();
+        let local_body = read_body(&local_row.body).unwrap();
+        let merged_local =
+            apply_proved_to_auto_landed(&local_body, local_row.stamp, &saved_body, &v1_body)
+                .expect("apply_proved_to_auto_landed copies v1_5 onto v2");
+        apply(
+            &mut w,
+            Batch::new()
+                .expect(key.clone(), Expected::Version(local_row.version()))
+                .put(Draft::of(
+                    key.clone(),
+                    super::KIND_CATALOGUE,
+                    place(),
+                    &merged_local,
+                )),
+        );
+
+        let before_chain = store.snapshot().get(&key).unwrap();
+        let v1_6 = mail(Version::new(1, 6, 0));
+        let (_, chain_b) = auto_land_upgrade(&store.snapshot(), &v1_6, place()).unwrap();
+        apply(&mut w, chain_b);
+        let after_chain = store.snapshot().get(&key).unwrap();
+        assert!(read_body(&after_chain.body).unwrap().upgrade.is_none());
+
+        let pins = BTreeSet::from([v1.content_hash().0, v1_5.content_hash().0]);
+        let projected = project_auto_landed_commit(
+            &key,
+            Some(&before_chain),
+            &after_chain,
+            &saved_proved,
+            &pins,
+        );
+        assert!(
+            projected
+                .as_ref()
+                .is_none_or(|row| read_body(&row.body).unwrap().upgrade == saved_body.upgrade),
+            "chained 1.6.0 auto-land over v2 with staged 1.5.0 must never project upgrade: None"
+        );
+        assert_eq!(projected, None);
+    }
+}
+
 fn apply_merge_result(local: &Row, arriving: &Row) -> Row {
     match merge_catalogue_rows(local, arriving).expect("same pack merges") {
         CatalogueMerge::KeepLocal => local.clone(),

@@ -1458,7 +1458,11 @@ fn project_auto_landed_inner(
         && curr_body.upgrade.is_none()
         && saved_body.upgrade.as_ref().is_some_and(|up| {
             match previous.and_then(|r| read_body(&r.body)) {
-                Some(b) => b.upgrade.is_none(),
+                Some(b) => {
+                    b.upgrade.is_none()
+                        || (b.choice.pin != curr_body.choice.pin
+                            && up.pin.version <= curr_body.choice.pin.version)
+                }
                 None => up.pin.version <= curr_body.choice.pin.version,
             }
         });
