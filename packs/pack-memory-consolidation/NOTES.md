@@ -161,8 +161,8 @@ the source and finds the key in no table of the pack.
 ## Names other packs lean on
 The whole list is the `NAMES.md` the lead published (names commit a23c8ce6d), with two changes of this build: one kind
 more, `consolidate.restored` (the pack's own), and `consolidate.restore` names no undo until MC-3. Above all:
-`consolidate.settle` takes `SettleAsked { candidates: Vec<Candidate> }`, the `Candidate` of `extract.candidates` field
-for field (the unit test `the_candidate_reads_the_bytes_of_the_extractors_candidate` compares the bytes), all inside the
+`consolidate.settle` takes `SettleAsked { candidates: Vec<Candidate> }`, the `Candidate` of `extract.candidates`
+(written once, in `forms-claim-extraction`), all inside the
 call's place, and answers `Settled { round, items }`, each candidate alone; today it answers `consolidate.not_built` and
 changes nothing, so a caller may call again later. The kind another pack hears for a conflict: `consolidate.conflict.open`.
 Changed by the mend run of Sun 6 Dec: every candidate of a round names the call's place itself (one place, not a place

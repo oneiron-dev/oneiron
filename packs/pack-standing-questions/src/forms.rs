@@ -5,7 +5,12 @@ use crate::criteria::QuestionCriteria;
 use crate::outcome_binding::OutcomeBinding;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::memory::{ClaimId, EntityId};
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::Moment;
+/// The row of `standq.label` ([`LabelRow`]: the labelled answer the fit of `typed-judgments` reads) and the read
+/// `standq.labels` that serves it, as `forms-typed-judgments` publishes them.
+pub use forms_typed_judgments::{
+    AnswerRoute, LabelledAnswer as LabelRow, LabelsAsked, LabelsShown, PlacedLabel, Rung,
+};
 use serde::{Deserialize, Serialize};
 
 /// What a question's answer is, and so how its rubric is worded (fix 2181).
@@ -222,53 +227,6 @@ pub struct RefreshDone {
     pub windows_closed: u32,
 }
 
-/// How an answer was returned, as `typed-judgments` keys a fit (`AnswerRoute` of that pack, byte for byte).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AnswerRoute {
-    Direct { rung: Rung },
-    SteppedUp { rung: Rung },
-    StepUnfinished { rung: Rung },
-    Selection { rung: Rung },
-    Rule,
-}
-
-/// The rung that answered (`Rung` of `typed-judgments`, byte for byte).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Rung {
-    Rule,
-    Head,
-    DecisionWire,
-    Precision,
-    LabelRead,
-    Large,
-}
-
-/// A stored label (`standq.label`, `standq.form.label_row`): one answer labelled by one fact, or by silence. The
-/// fields and their order are `LabelledAnswer` of `typed-judgments`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LabelRow {
-    /// The question's name: `standq.question.<id>` ([`question_name`]).
-    pub question: String,
-    pub version: u32,
-    /// The answer's claim id.
-    pub answer: Id,
-    /// The fact that labelled it; the answer itself when labelled by silence.
-    pub fact: Id,
-    /// The label the binding's mapping gives the fact's value (or silence).
-    pub label: bool,
-    /// The binding's weight, in thousandths.
-    pub weight_permille: u16,
-    /// The chance the answer was given at, in thousandths (from the decision's receipt).
-    pub chance_permille: u16,
-    pub route: AnswerRoute,
-    /// The fingerprint of the model pins that answered.
-    pub model: Id,
-    /// The decision policy's revision.
-    pub policy: u32,
-    /// The answer as given, for a yes/no question.
-    pub yes_no: Option<bool>,
-}
-
 /// A stored window (`standq.window`, `standq.form.window_row`): one answer's window, with the numbers of the decision
 /// that gave the answer, which each label of the answer carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,30 +247,6 @@ pub struct WindowRow {
     pub model: Id,
     pub policy: u32,
     pub yes_no: Option<bool>,
-}
-
-/// `standq.labels`: the label rows of one question (and one version, or every version), after a cursor.
-/// `question` is the question's name (`standq.question.<id>`); `None`: every question the caller may read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LabelsAsked {
-    pub question: Option<String>,
-    pub version: Option<u32>,
-    /// The `next` of the page before; `None` for the first page.
-    pub after: Option<Vec<u8>>,
-}
-
-/// One label row with the place it sits at; `None` for a row that did not read as its form.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlacedLabel {
-    pub place: Place,
-    pub label: Option<LabelRow>,
-}
-
-/// `standq.labels`' answer: one page, in key order; `next` is the cursor of the page after, `None` at the end.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LabelsShown {
-    pub labels: Vec<PlacedLabel>,
-    pub next: Option<Vec<u8>>,
 }
 
 /// `standq.project`'s answer: labels written, windows closed.

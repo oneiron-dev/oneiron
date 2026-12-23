@@ -15,6 +15,9 @@ use core_pack_api::rows::store::RowKey;
 pub use forms_talk::RelaySource;
 use serde::{Deserialize, Serialize};
 
+/// No arguments: the one form of it, written in the crate `forms-hubs`.
+pub use forms_hubs::Nothing;
+
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -719,10 +722,6 @@ pub struct Proposed {
     /// The days of its kind's time when it was proposed.
     pub days: u32,
 }
-
-/// No arguments.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Nothing {}
 
 /// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
 /// `core_pack_api::forms`): an input is the `args` inside the core's frame, an output the answer's bytes. A job's

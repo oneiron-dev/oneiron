@@ -4,10 +4,15 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
-use serde::de::{SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
-use std::fmt;
-use std::marker::PhantomData;
+use serde::{Deserialize, Serialize};
+
+use forms_skills::tail;
+/// The forms other packs read, write or answer with, written once in the crate `forms-skills`: one version as
+/// `skills.get` gives it, a load, and the port `skills.rank`.
+pub use forms_skills::{
+    FilePart, GetArgs, Got, LoadSeen, Needs, Origin, RankAnswer, RankCandidate, RankRequest,
+    RankScore, Role, SkillSeen, SkillState,
+};
 
 /// The names of the forms, as the declaration gives them.
 pub mod names {
@@ -33,122 +38,6 @@ pub mod names {
     pub const SECTION_ANSWER: Name = Name::new("skills.form.section_answer");
     pub const RANK_REQUEST: Name = Name::new("skills.form.rank_request");
     pub const RANK_ANSWER: Name = Name::new("skills.form.rank_answer");
-}
-
-/// Where one version stands (the life table is `crate::life`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum SkillState {
-    /// Waits for an admit; never loaded.
-    Candidate,
-    /// The one version of its name that loads at its place.
-    InUse,
-    /// A later version of its name was admitted; a run that loaded it keeps reading it.
-    Replaced,
-    /// Taken out of use; restored by `skills.restore`.
-    Archived,
-    /// A candidate a person turned down; the row is kept as evidence.
-    Rejected,
-    /// A source it was made from is gone; it does not load.
-    Stale,
-}
-
-/// How a version was born. What the caller says of it decides nothing: `Shipped` is written only when the act is
-/// proved to be that pack's own.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Origin {
-    Written,
-    FromTalk,
-    FromHub { hub_ref: String },
-    Shipped { pack: Name },
-}
-
-/// What a skill is for: text a model reads, a workflow's tree kept as a file, or a program a runner calls.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Role {
-    Knowledge,
-    Workflow,
-    Callable,
-}
-
-/// What a skill says it needs: each list in byte order, no entry twice. A need is a statement and gives no power.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Needs {
-    pub bins: Vec<String>,
-    pub env: Vec<String>,
-    pub mcp: Vec<String>,
-    pub allowed_tools: Vec<String>,
-}
-
-/// One version as a read gives it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SkillSeen {
-    /// The version's id: the id of its Entity. Every verb names a version by it.
-    pub skill: Id,
-    pub name: String,
-    pub version: String,
-    /// The one line of its frontmatter.
-    pub description: String,
-    /// The content hash of its files, 64 hex digits.
-    pub hash: String,
-    /// The version it was forked from.
-    pub parent: Option<Id>,
-    pub role: Role,
-    pub needs: Needs,
-    pub origin: Origin,
-    pub protected: bool,
-    pub state: SkillState,
-    /// Who wrote it, by the core's stamp on its row.
-    pub writer: Id,
-    pub written: Moment,
-}
-
-/// Reads a field added at the end of a published form. Postcard applies no `serde(default)` at the end of its
-/// input: a form that ends before the field reads as the field's default. Any byte there must read as the whole
-/// field, so a cut or malformed tree is refused and never taken for one left out.
-fn tail<'de, D, T>(from: D) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de> + Default,
-{
-    struct Tail<T>(PhantomData<T>);
-    impl<'de, T: Deserialize<'de> + Default> Visitor<'de> for Tail<T> {
-        type Value = T;
-        fn expecting(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
-            to.write_str("a field added at the end of a form")
-        }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut rest: A) -> Result<T, A::Error> {
-            // Postcard gives no size hint when fewer bytes than fields are left: for one field, none.
-            if rest.size_hint().is_none() {
-                return Ok(T::default());
-            }
-            Ok(rest.next_element()?.unwrap_or_default())
-        }
-    }
-    if from.is_human_readable() {
-        return T::deserialize(from);
-    }
-    from.deserialize_tuple(1, Tail(PhantomData))
-}
-
-/// `skills.get`: one version by its id; `text`: the whole version, its `SKILL.md` and the files beside it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GetArgs {
-    pub skill: Id,
-    pub text: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Got {
-    pub seen: SkillSeen,
-    pub text: Option<String>,
-    /// With the text, the files beside `SKILL.md` in the byte order of their paths: the two make `seen.hash` by
-    /// [`crate::content_hash`]. (Added at the end: an answer with no file is, byte for byte, the form before it.)
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "tail"
-    )]
-    pub files: Vec<FilePart>,
 }
 
 /// `skills.list`: the versions shown at the call's place. `name`: only that skill's; `states` empty: in use only.
@@ -184,17 +73,6 @@ pub struct SkillFound {
 pub struct LoadsArgs {
     pub run: Option<Id>,
     pub skill: Option<Id>,
-}
-
-/// One load: the stored form of a `skills.load_row` row, and what `skills.loads` gives.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LoadSeen {
-    pub run: Id,
-    pub skill: Id,
-    pub hash: String,
-    /// The whole body was loaded; false: the index line alone.
-    pub whole: bool,
-    pub at: Moment,
 }
 
 /// `skills.call`: a callable resolved by exact hash, with the arguments of this call (JSON text).
@@ -238,14 +116,6 @@ pub struct Loaded {
     pub skill: Id,
     pub hash: String,
     pub whole: bool,
-}
-
-/// A file of a skill beside `SKILL.md`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FilePart {
-    /// A plain relative path inside the skill's folder (`run.js`, `site.json`).
-    pub path: String,
-    pub bytes: Vec<u8>,
 }
 
 /// `skills.save`: the whole `SKILL.md` (the form of a skill file) and the files beside it.
@@ -302,33 +172,6 @@ pub struct Moved {
     pub state: SkillState,
     /// The other version of the name whose state this move changed (replaced by an admit, back in use by a revert).
     pub other: Option<Id>,
-}
-
-/// The port `skills.rank`, operation `skills.rank.score`: the request a filler's entry is handed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RankRequest {
-    pub task_type: Option<Name>,
-    /// The versions found, in the order of the core's search; at most [`RANK_CANDIDATES_AT_MOST`].
-    pub found: Vec<RankCandidate>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RankCandidate {
-    pub skill: Id,
-    pub name: String,
-    pub hash: String,
-}
-
-/// What a filler answers: a score for each version it knows. The higher score comes first.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RankAnswer {
-    pub scores: Vec<RankScore>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RankScore {
-    pub skill: Id,
-    pub score: i64,
 }
 
 /// The most versions one call of `skills.rank.score` is handed, and the most `find` and `list` answer.

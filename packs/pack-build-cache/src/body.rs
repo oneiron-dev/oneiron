@@ -22,8 +22,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 /// The kind of the commit that names a step's inputs: a row of the pack `code-history`.
-// NAMES[code-history]: `code.commit` (brief code-history, section 2); no names file yet.
-const KIND_COMMIT: Name = Name::new("code.commit");
+const KIND_COMMIT: Name = forms_code_history::kinds::COMMIT;
 
 /// The field of a result's record that holds the step's key as text (`<hex of the hash>-<size>`).
 const FIELD_KEY: &str = "key";

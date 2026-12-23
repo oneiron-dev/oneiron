@@ -111,9 +111,8 @@ The pure modules are in PORTED.md.
   only, by `board.frame.peek` (the read twin of `board.frame.build`: the window writes nothing, so no frame is kept;
   its rendered state part rides as the board renders it, row handles included, with the keys of the rows its lines
   name); 5 the new turn (after the board, before the run's own steps that answer it); 6
-  MEMORIES by `recall.ask` for the new turn's words at the act's place (the source row left out; the reply is read
-  only up to its rows served, so recall's `withheld_by_floor` and the keys of rows cut are never read and never reach
-  a message); 7 the opener `<turn wake="task|inbox|room" response="optional"/>` from the wake's class, on the opening
+  MEMORIES by `recall.ask` for the new turn's words at the act's place (the source row left out; of the reply only
+  its rows served are used, so recall's `withheld_by_floor` and the keys of rows cut never reach a message); 7 the opener `<turn wake="task|inbox|room" response="optional"/>` from the wake's class, on the opening
   request only, with no clock and no row key (old `engine_executor/repl/request.rs`, FIX 15011: the old line carried
   `now=`; a clock read would also change the request's digest between the try that opens and the try that sends).
   Marked places, never stand-ins: the kit (`NEEDS[persona.kit.compile]`: persona publishes no kit compile), the

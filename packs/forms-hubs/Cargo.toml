@@ -1,0 +1,24 @@
+[package]
+name = "forms-hubs"
+description = "The forms of `hubs.origin`: the sources one package came from, each with its pin; and the input of a verb that takes nothing."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Values one pack publishes to others (`tools/check_order.py`, rules 6 and 8): no body, no declaration, no version of its own.
+[package.metadata.order]
+layer = "forms"
+publisher = "pack-hubs"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+
+# The kept bytes are read as this crate's form and as the publisher's own.
+[dev-dependencies]
+postcard = { workspace = true }
+serde_json = { workspace = true }
+pack-hubs = { path = "../pack-hubs" }

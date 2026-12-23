@@ -8,6 +8,7 @@ use core_pack_api::SettingsInForce;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
+use core_pack_api::decls::setting::{SeatSlotPrevious, SettingPlace};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{BlobHash, RowKey};
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,15 @@ type Probes = (String, Vec<u8>, Vec<(String, BlobHash)>);
 type Writes = Vec<(Number, String)>;
 /// A measure by name.
 type Measure = (String, f64);
+/// The last bind of a result: where the seat's slot stands, the role and the offer, what stood there, and the slot's
+/// heads: those before the bind, those with it in place, and those once it was over.
+type Binding = (
+    SettingPlace,
+    [String; 2],
+    SeatSlotPrevious,
+    Vec<Id>,
+    [Option<Vec<Id>>; 2],
+);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Runs {
@@ -96,6 +106,7 @@ pub struct RunSeen {
     plan: Option<Plan>,
     pub evidence: Option<Evidence>,
     pub tests: Vec<Test>,
+    binding: Option<Binding>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -1,0 +1,665 @@
+//! The forms of `recall.ask`: a question with how hard to work on it, how much of an answer its reader can take and, where
+//! the caller says so, the plan it is searched by; and the reply: the rows served with the signals of their scores, the
+//! rows cut, why the reply is not full, what the plan found. Every other crate that sends or reads one names this crate:
+//! `pack-recall-ranking` is the publisher, and no other crate spells a type of it. Postcard, the fields and the cases in
+//! the order written here.
+//!
+//! A field is added at the end of a form and a case at the end of an enum; nothing is taken out or moved. A form that
+//! grew keeps its earlier bytes in `kept_bytes.tsv`, where each line is one value of one form: a line is added there and
+//! none is ever changed (`tests/kept_bytes.rs`).
+//!
+//! The kinds of row `pack-recall-ranking` keeps are in [`kinds`]: a pack that hears or reads one names the constant.
+//! To name a kind loads nothing, so a pack may still hear a kind of a pack that is not installed.
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::RowKey;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The kinds of row `recall-ranking` keeps.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// One run row per ask that was not skipped (`pack-recall-ranking`'s `RunRow`): no word of a question or of a row.
+    pub const RUN: Name = Name::new("recall.run");
+    pub const TABLE_RUN: Name = RUN;
+}
+
+/// Writes a form that ends in a tail: its head whole, then each field of its tail that says something or that one after
+/// it does, so that every field is read where it stands. It names each field of the form: one that is added and not
+/// written here does not build.
+#[macro_export]
+macro_rules! ends_in_a_tail {
+    ($form:ident { $($head:ident),+ } then $($tail:ident),+) => {
+        impl serde::Serialize for $form {
+            fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeStruct;
+                let $form { $($head,)+ $($tail),+ } = self;
+                let fields = [$(stringify!($head),)+ $(stringify!($tail)),+].len();
+                let mut out = to.serialize_struct(stringify!($form), fields)?;
+                $(out.serialize_field(stringify!($head), $head)?;)+
+                $crate::ends_in_a_tail!(@write out $($tail)+);
+                out.end()
+            }
+        }
+    };
+    (@write $to:ident $field:ident $($after:ident)*) => {
+        if $field.is_some() $(|| $after.is_some())* {
+            $to.serialize_field(stringify!($field), $field)?;
+        } else {
+            $to.skip_field(stringify!($field))?;
+        }
+        $crate::ends_in_a_tail!(@write $to $($after)*);
+    };
+    (@write $to:ident) => {};
+}
+
+/// A form of this crate that ends in a tail: the fields after `then` are those added since, in the order they came, each
+/// read by [`read_tail`]. What is written is made from this one list ([`ends_in_a_tail`]), so no field of it is left out.
+macro_rules! a_form_with_a_tail {
+    (
+        $(#[$of_form:meta])*
+        pub struct $form:ident {
+            $($(#[$of_head:meta])* pub $head:ident: $is:ty,)+
+        }
+        then {
+            $($(#[$of_tail:meta])* pub $tail:ident: $late:ty,)+
+        }
+    ) => {
+        $(#[$of_form])*
+        pub struct $form {
+            $($(#[$of_head])* pub $head: $is,)+
+            $(
+                $(#[$of_tail])*
+                #[serde(default, deserialize_with = "read_tail")]
+                pub $tail: $late,
+            )+
+        }
+        ends_in_a_tail!($form { $($head),+ } then $($tail),+);
+    };
+}
+
+a_form_with_a_tail! {
+/// `recall.ask`: a question, how hard to work on it, and how much of an answer the reader can take.
+#[derive(Clone, Debug, PartialEq, Default, Deserialize)]
+pub struct AskArgs {
+    /// The question's words. Empty with a `vector`: a search by the vector alone.
+    pub question: String,
+    /// The question's vector, made by the caller's embedder. `None`: the embedder bound to the vault's index makes
+    /// one of the question's words (`CoreCalls::question_vector`); with none bound the words answer alone.
+    pub vector: Option<Vec<f32>>,
+    /// The space `vector` was made in (the id the embedder names); `None`: an embedder that names none.
+    pub vector_space: Option<Id>,
+    /// Only rows of these kinds; empty: every kind.
+    pub kinds: Vec<Name>,
+    /// Rows to walk the graph from (medium effort and above): an entity from itself, a claim from its subject; a row
+    /// with no entity starts nothing. Empty: the word read's best rows.
+    pub seeds: Vec<RowKey>,
+    /// A window by time; `None`: the effort's anchor of now.
+    pub window: Option<TimeWindow>,
+    /// `light`, `medium`, `high`, `xhigh`, `max`, or `call` (light under the call deadline, 100 ms); `None`:
+    /// `recall.effort.default`. Another word: `recall.unknown_effort`.
+    pub effort: Option<String>,
+    /// How many rows to serve; `None`: `recall.rows.default`.
+    pub rows: Option<u32>,
+    /// The model that reads the reply, by the name `recall.reader_budget` keys its budget under; `None`: the default.
+    pub reader: Option<String>,
+    /// The reader's budget in tokens, which wins over `recall.reader_budget`; `Some(0)`: no cut.
+    pub reader_tokens: Option<u64>,
+    /// The deadline in milliseconds; `None`: 5,000 (100 in call mode). It cuts the plan by the time the act has spent.
+    /// Zero is refused; no upper bound refuses one.
+    pub deadline_ms: Option<u64>,
+    /// The form the reply's text is written in: `toon`, `md`, `json`, `yaml`, `txt`, `openai-compat`,
+    /// `anthropic-messages`, `gemini`; `None`: rows only, no text. Another word: `recall.unknown_form`.
+    pub form: Option<String>,
+}
+then {
+    /// In how many stretches of time to spread the rows that match the question: each stretch gives its best row in
+    /// its turn, so they come from across the time and not from where the most of them are. The time of a row is when
+    /// what it says occurred, else when the vault learned it. A `window` is cut into so many equal parts; with none the
+    /// stretches are made where the rows are. `None` (the tail not sent) or 0: the rows stand best first, wherever they
+    /// are in time.
+    pub spread_stretches: Option<u32>,
+    /// How the question is searched, as data ([`Plan`]): which reads, how far, and what is done with what they
+    /// find. `None`: the effort's own plan. One that does not hold together: `recall.plan_unfit`.
+    pub plan: Option<PlanAsked>,
+}
+}
+
+/// A window by time on a row's clocks, in milliseconds since the epoch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeWindow {
+    pub from_ms: Option<u64>,
+    pub until_ms: Option<u64>,
+    pub clock: Clock,
+}
+
+/// Which clock of a row a window reads. A row that names no time it occurred (a record, an entity, a claim that holds
+/// at all times) has the learned clock alone: `Occurred` and `Both` never find it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Clock {
+    /// When the thing happened (a claim's `holds`): a moment of it lies in the window.
+    Occurred,
+    /// When the vault learned it (the row's write).
+    Learned,
+    /// Either clock may meet the window.
+    #[default]
+    Either,
+    /// Both clocks must meet it.
+    Both,
+}
+
+a_form_with_a_tail! {
+/// What `recall.ask` and `recall.step` answer.
+#[derive(Clone, Debug, PartialEq, Default, Deserialize)]
+pub struct Reply {
+    pub mark: Mark,
+    /// Why the mark is not `Full`; also what a full reply left out by plan (a read the core lacks). A reply whose
+    /// every row the reader's budget cut is `Degraded` with this empty: `empty` and each `cut` say so.
+    pub why: Vec<Why>,
+    /// The effort the reply was made at, by name.
+    pub effort: String,
+    /// The rows that bear on the question, best first (spread over time, the best of each stretch in turn). Where no
+    /// window was named, the rows nearest now take the room they leave, after them, each with `Matched` 0.
+    pub rows: Vec<Served>,
+    /// Rows ranked but not served, and why.
+    pub cut: Vec<Cut>,
+    /// How many rows a floor withheld as no evidence (counted, never named).
+    pub withheld_by_floor: u32,
+    /// Nothing served: the reason and its hint.
+    pub empty: Option<Empty>,
+    /// Each read made, with how many hits it gave the reader.
+    pub reads: Vec<ReadMade>,
+    /// The run's id: `None` while `recall.capture.runs` is off (the default) and on a skipped reply. With it on, the
+    /// id the hook's work writes the run row under; that work runs after the act, so the id may name no row (when
+    /// the work fails or is not taken): a caller treats a run with no row as never recorded.
+    pub run: Option<Id>,
+    /// The rows written in the asked form; `None` when no form was asked.
+    pub text: Option<String>,
+    /// `recall.step`: the handle to hand the next step; `None` from `recall.ask` and after `Step::Stop`.
+    pub handle: Option<Vec<u8>>,
+}
+then {
+    /// Which texts are passages and what opens the whole of each, and whether the rows are spread over time. `None`
+    /// (the tail not written): every text is whole, and the rows are not spread.
+    pub served_as: Option<ServedAs>,
+    /// The plan the caller handed in, and what each leg of it found; `None`: the effort's own plan made the reply.
+    pub plan: Option<PlanRan>,
+}
+}
+
+/// How the rows of a reply are served, where that is not each whole and all best first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServedAs {
+    /// For each of `Reply::rows`, in their order: whether its text is all of its words.
+    pub texts: Vec<ServedText>,
+    /// The rows are spread over time, as asked: over how many stretches (those that hold a row that matches, no more
+    /// than were asked for). `None`: no spread was asked for.
+    pub spread_stretches: Option<u32>,
+}
+
+/// Whether the text of a served row is all of its words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ServedText {
+    Whole,
+    /// The piece of them that bears on the question: they are longer than `recall.passage_tokens`, or than the reader's
+    /// whole budget. `whole` opens them all: the reference of a `Step::Expand`.
+    Passage {
+        whole: String,
+    },
+}
+
+/// The quality mark of a reply.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mark {
+    #[default]
+    Full,
+    /// A stage was not made (a model, a route, a read the core lacks); the rows are those of the other stages. Also a
+    /// reply of a plan with a step that was not run (`Reply::plan` names it), and a reply whose every row the reader's
+    /// budget cut: that is said in `empty` (its reason and hint) and in each `cut` (`ReaderBudget`), not in `why`.
+    Degraded,
+    /// The deadline was reached; the rows are those ranked by then.
+    Partial,
+    /// The evidence floors found nothing that bears on the question; no row is served.
+    Abstained,
+    /// No ranked search was made (`recall.reader_budget` is `none`).
+    Skipped,
+    /// The caller's loop ended (`Step::Stop`): nothing was read.
+    Stopped,
+}
+
+/// One reason a reply is not full.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Why {
+    /// `recall.reader_budget` is `none`: no ranked search.
+    SkippedByProfile,
+    /// The deadline that cut the plan.
+    Deadline { deadline_ms: u64 },
+    /// A read of the plan was not made: the core has no such read yet; `need` is the need's id.
+    ReadNotMade { read: Read, need: String },
+    /// A model stage was not started; `why` names the reason (no model, it would ask, no line to pay on).
+    StageNotStarted { stage: ModelStage, why: String },
+    /// Every score lay under its floor with no word hit, or the question was malformed text.
+    NoEvidence,
+    /// A read met a ceiling of the code: it read `at_most` rows and stopped, so rows past them were not ranked.
+    ReadCeiling { read: Read, at_most: u32 },
+    /// The rows asked (0, no cut, or more than the ceiling) met the ceiling of the code: at most `at_most` rows are
+    /// served, and more stood.
+    RowsCeiling { at_most: u32 },
+}
+
+/// The reads of a plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Read {
+    Words,
+    Vector,
+    Sounds,
+    Time,
+    /// A walk of the graph from the caller's seeds, or from the word read's best rows when none is named.
+    Walk,
+    /// The rows a row was written from.
+    Sources,
+    /// A rung of a document's ladder.
+    Ladder,
+}
+
+/// The stages that call a model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModelStage {
+    /// A model-written answer as a second question.
+    SecondQuestion,
+    Rerank,
+}
+
+/// One served row.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Served {
+    pub key: RowKey,
+    /// The version served (the row's own version).
+    pub version: Id,
+    pub kind: Name,
+    pub place: Place,
+    /// The rows it was written from that the reader is shown, and how many it is not shown.
+    pub sources: Vec<RowKey>,
+    pub sources_not_shown: u32,
+    pub score: f32,
+    /// Why it was kept: each signal that made its score.
+    pub parts: Vec<Part>,
+    /// Its words as the reader is given them, whole or the passage of them that bears on the question
+    /// (`Reply::served_as` says which).
+    pub text: String,
+    /// When what it says occurred: the start of the time a claim holds, or its end where it names no start. `None` for
+    /// a claim that names no time and for a row that is no claim.
+    pub occurred: Option<Moment>,
+    /// When the vault learned it: the write of the version served.
+    pub learned: Moment,
+}
+
+/// One signal of a score.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    pub signal: Signal,
+    pub value: f32,
+}
+
+/// The signals a score is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Signal {
+    /// The word read's raw score.
+    Words,
+    /// The vector read's raw cosine.
+    Vector,
+    /// The channel relevance: each read's z in its own list, summed.
+    Fused,
+    /// Recency by the kind's half-life, `2^(-age/half_life)`: one modulator of the blend.
+    Recency,
+    /// The question matched it (1) or did not (0).
+    Matched,
+    /// The walk's raw weight of the entity the row is or is about: the row is linked to a seed. It is no match: it
+    /// orders the rows the question did not match, below those it did.
+    Walk,
+}
+
+/// A row ranked and not served.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cut {
+    pub key: RowKey,
+    pub why: CutWhy,
+}
+
+/// Why a ranked row was not served.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CutWhy {
+    /// Past the rows asked for.
+    Rows,
+    /// Past the reader's budget.
+    ReaderBudget,
+    /// A claim another claim replaced: the vault no longer believes it (the status gate).
+    Replaced,
+    /// A claim withdrawn: the vault no longer believes it (the status gate).
+    Withdrawn,
+    /// A claim not approved: proposed for review or rejected (the status gate).
+    NotApproved,
+}
+
+/// Nothing served: why, and a hint for the reader.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Empty {
+    pub reason: String,
+    pub hint: String,
+}
+
+/// One read made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadMade {
+    pub read: Read,
+    pub hits: u32,
+}
+
+/// The plan of one ask, as data: which reads are made, in what order and how far, and what is done with what they
+/// found. A plan is a list of rounds. In each, GATHER makes its legs, whose finds join the set by union; then PROCESS
+/// answers two things: the operations on the set, and what comes next. A number a plan does not say is the Setting's. No
+/// plan holds or names what its asker may see: the act's view is the core's, and every row a leg names is read again
+/// through it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    /// What people and agents call it.
+    pub name: String,
+    pub rounds: Vec<Round>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Round {
+    /// None: the process is asked over the set as it stands (at the start: over nothing, to say what to read).
+    #[serde(default)]
+    pub gather: Vec<Leg>,
+    pub process: Process,
+}
+
+/// One read of a round. What it leaves out is the ask's own. A read that needs what the ask does not hold (a vector, a
+/// window, a seed) is not made, as before.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Leg {
+    /// A read verb that answers `recall.form.arm_rows`: this pack's own, or any other pack's.
+    pub read: Name,
+    /// What a program knows its finds by. Empty: the name of the read. No two legs of a round share one.
+    #[serde(default)]
+    pub named: String,
+    #[serde(default)]
+    pub question: Option<String>,
+    #[serde(default)]
+    pub kinds: Vec<Name>,
+    /// Only rows inside one of these places; empty: wherever the ask looks. It narrows and never widens.
+    #[serde(default)]
+    pub inside: Vec<Place>,
+    #[serde(default)]
+    pub seeds: Vec<RowKey>,
+    #[serde(default)]
+    pub window: Option<TimeWindow>,
+    /// The leg's budget: how many rows it hands on at most; `None` or 0: as many as today's reads do.
+    #[serde(default)]
+    pub rows: Option<u32>,
+    /// What this list counts for in the blend, in thousandths. `None`: 1000.
+    #[serde(default)]
+    pub weight: Option<u32>,
+    /// What only this read understands, in its own words (`links` of the walk).
+    #[serde(default)]
+    pub with: BTreeMap<String, String>,
+}
+
+/// A process is known in advance or is logic. A step that asks a model comes as a value at the end.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Process {
+    Fixed(Decision),
+    Program(ProgramStep),
+}
+
+/// The two outputs of a process.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decision {
+    pub operations: Vec<Operation>,
+    pub next: Next,
+}
+
+/// A program of Code Mode, in JavaScript, that only reads. Its input is the pack's `ProgramAsked` as JSON;
+/// it ends by `finish(<a Decision as JSON>)`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramStep {
+    pub code: String,
+    /// The read verbs it calls itself.
+    #[serde(default)]
+    pub calls: Vec<Name>,
+    /// Numbers, words and places beside the code, so that a change of one is no change of the logic.
+    #[serde(default)]
+    pub values: BTreeMap<String, String>,
+}
+
+/// What is done with the set, one after another.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Operation {
+    /// The floors of evidence (`recall.floor`): a row with too little is withheld and counted; where nothing is left
+    /// that bears on the question, the reply abstains.
+    Floors,
+    /// Where the finds leave room, the rows nearest now, below them. `both_clocks`: both of a row's clocks meet now.
+    NearestNow { both_clocks: bool },
+    /// The blend of the lists, recency and decay into one score. A weight said here (thousandths) stands before
+    /// `recall.blend.w`.
+    Blend {
+        #[serde(default)]
+        weights: BTreeMap<String, u32>,
+    },
+    /// The best `rows` reordered by the reranking model. No such stage is started yet, and the reply says so (G41).
+    Rerank { rows: u32 },
+    /// An order given row by row, as a program gives one. A row it leaves out is not served.
+    Order { rows: Vec<Ranked> },
+    /// At most `rows`; `None`: as many as asked. A number the caller said wins. Where the ask has its rows spread over
+    /// time (`AskArgs::spread_stretches`), the last cut is made of the rows so spread.
+    Cut { rows: Option<u32> },
+    /// The reader's budget, best first; `tokens` never passes the budget in force. A row too long to serve whole is
+    /// served as its passage (`recall.passage_tokens`).
+    Pack { tokens: Option<u64> },
+    /// What is served stands in the order of its time.
+    ByTime,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ranked {
+    /// The row's number in the program's input, from 0.
+    pub row: u32,
+    pub score: f32,
+    /// The moment `ByTime` puts it at; `None`: when it occurred, else when the vault learned it.
+    #[serde(default)]
+    pub at: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Next {
+    /// The set as it stands is the answer.
+    Return,
+    /// There is no answer: the reply abstains.
+    Nothing,
+    /// The next round of the plan (after the last one, the last again). `gather`: these legs in place of its own.
+    Again {
+        #[serde(default)]
+        gather: Option<Vec<Leg>>,
+    },
+}
+
+/// The caller's word in `recall.ask`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum PlanAsked {
+    /// A saved plan; `version` `None`: its newest.
+    Saved { plan: Id, version: Option<u32> },
+    /// A plan written out in the call and kept nowhere: how one is tried before it is saved.
+    Written(Plan),
+}
+
+/// The plan a reply was made by. A reply made by an effort's own plan carries none.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanRan {
+    pub name: String,
+    pub version: Option<PlanVersion>,
+    pub legs: Vec<LegMade>,
+    /// The leg that was refused, or the step for which the effort's own plan answered instead.
+    pub not_run: Vec<NotRun>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanVersion {
+    pub plan: Id,
+    pub version: u32,
+    /// The record that holds exactly this version.
+    pub row: RowKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegMade {
+    pub round: u32,
+    pub leg: String,
+    pub hits: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotRun {
+    pub round: u32,
+    /// The leg's name, or `process`.
+    pub step: String,
+    pub word: Name,
+}
+
+impl Leg {
+    pub fn name(&self) -> &str {
+        if self.named.is_empty() {
+            self.read.as_str()
+        } else {
+            &self.named
+        }
+    }
+}
+
+/// The weights of the blend a plan may say.
+const WEIGHTS: [&str; 5] = ["confidence", "gravity", "recency", "relevance", "salience"];
+
+impl Plan {
+    /// What does not hold together, and where; it is said before anything is read.
+    pub fn check(&self) -> Result<(), String> {
+        let Some(last) = self.rounds.last() else {
+            return Err("a plan has at least one round".into());
+        };
+        if matches!(
+            &last.process,
+            Process::Fixed(Decision {
+                next: Next::Again { .. },
+                ..
+            })
+        ) {
+            return Err(format!(
+                "round {}: the last round goes again and nothing in it can end it: a fixed process there ends in Return or Nothing",
+                self.rounds.len()
+            ));
+        }
+        for (n, round) in (1..).zip(&self.rounds) {
+            legs_hold(&round.gather).map_err(|why| format!("round {n}: {why}"))?;
+            if let Process::Fixed(decision) = &round.process {
+                decision
+                    .check()
+                    .map_err(|why| format!("round {n}: {why}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The decision a plan ends by, where it is known in advance: the first that does not go again. After a program,
+    /// which may end the plan itself, none is known.
+    pub fn end(&self) -> Option<&Decision> {
+        for round in &self.rounds {
+            match &round.process {
+                Process::Program(_) => return None,
+                Process::Fixed(decision) if !matches!(decision.next, Next::Again { .. }) => {
+                    return Some(decision);
+                }
+                Process::Fixed(_) => {}
+            }
+        }
+        None
+    }
+
+    /// How many rows the plan itself says to serve: the last [`Operation::Cut`] of the decision it ends by.
+    pub fn rows(&self) -> Option<u32> {
+        let cuts = self.end()?.operations.iter().filter_map(|operation| {
+            if let Operation::Cut { rows } = operation {
+                Some(*rows)
+            } else {
+                None
+            }
+        });
+        cuts.last().flatten()
+    }
+}
+
+impl Decision {
+    /// Asked of a fixed process with its plan, and of what a program answered before any of it is done.
+    pub fn check(&self) -> Result<(), String> {
+        for operation in &self.operations {
+            if let Operation::Blend { weights } = operation
+                && let Some(name) = weights
+                    .keys()
+                    .find(|name| !WEIGHTS.contains(&name.as_str()))
+            {
+                return Err(format!(
+                    "the blend has no weight named {name}: {}",
+                    WEIGHTS.join(", ")
+                ));
+            }
+        }
+        match &self.next {
+            Next::Again { gather: Some(legs) } => legs_hold(legs),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn legs_hold(legs: &[Leg]) -> Result<(), String> {
+    let mut names = BTreeSet::new();
+    match legs.iter().find(|leg| !names.insert(leg.name())) {
+        Some(twice) => Err(format!(
+            "two legs are named {}: give one of them a name of its own (`named`)",
+            twice.name()
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Reads a field of a form's tail: nothing said where the form's bytes end before it (postcard says there that no element
+/// is left). A field that is begun is read whole or refused. In JSON it is a key like any other.
+pub fn read_tail<'de, D, T>(from: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    if from.is_human_readable() {
+        return T::deserialize(from);
+    }
+    struct Tail<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de> + Default> serde::de::Visitor<'de> for Tail<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a tail of the form, or the form's end")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<T, A::Error> {
+            if seq.size_hint().is_none() {
+                return Ok(T::default());
+            }
+            seq.next_element()?
+                .ok_or_else(|| serde::de::Error::missing_field("tail"))
+        }
+    }
+    from.deserialize_tuple(1, Tail(std::marker::PhantomData))
+}

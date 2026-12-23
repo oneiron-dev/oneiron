@@ -10,6 +10,8 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-agent-voices = { path = "../forms-agent-voices" }
+forms-model-slot = { path = "../forms-model-slot" }
 serde = { workspace = true }
 postcard = { workspace = true }
 

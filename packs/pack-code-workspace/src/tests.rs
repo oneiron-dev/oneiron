@@ -1,5 +1,5 @@
-//! The declaration's own tests, the forms of `code` leaned on compared byte for byte with the real pack's, and the
-//! properties of the save's plan (the ported rules carry theirs in their modules).
+//! The declaration's own tests, the names of the verbs leaned on compared with the real packs', and the properties of
+//! the save's plan (the ported rules carry theirs in their modules).
 
 use crate::forms::{ChangedPath, PathChange};
 use crate::save_plan::plan;
@@ -52,33 +52,12 @@ fn a_save_that_stops_with_no_fresh_list_leaves_no_older_list_of_unsaved_paths() 
     assert_eq!(area.unsaved, Some(vec!["src/new.rs".to_owned()]));
 }
 
-/// `code.change.open`'s request and answer are the real pack's bytes.
+/// The verbs of `code` and of `tasks` this pack calls are named as those packs name them.
 #[test]
-fn the_change_forms_are_the_real_code_packs_bytes() {
-    use pack_code_history::forms as code;
-    let ours = leaned::ChangeOpenArgs { repository: id("repository"), base: id("base"), intent: "an intent".into() };
-    let theirs = code::ChangeOpenArgs { repository: id("repository"), base: id("base"), intent: "an intent".into() };
-    assert_eq!(postcard::to_allocvec(&ours).unwrap(), postcard::to_allocvec(&theirs).unwrap());
-    let named = postcard::to_allocvec(&code::ChangeNamed { change: id("change") }).unwrap();
-    assert_eq!(postcard::from_bytes::<leaned::ChangeNamed>(&named).unwrap().change, id("change"));
+fn the_verbs_leaned_on_are_named_as_the_real_packs_name_them() {
     assert_eq!((leaned::CODE_CHANGE_OPEN, leaned::CODE_CHANGE_OPEN_UNDO), (pack_code_history::verbs::CHANGE_OPEN, pack_code_history::verbs::CHANGE_WITHDRAW));
+    assert_eq!(leaned::CODE_READ, pack_code_history::verbs::READ);
     assert_eq!(leaned::TASKS_GET, pack_tasks::verbs::GET);
-}
-
-/// The port's `PathChange` has `code`'s variants in `code`'s order: a filler may hand on `code.diff`'s answer.
-#[test]
-fn the_ports_path_change_is_codes_in_its_order() {
-    use pack_code_history::forms::PathChange as Code;
-    for (ours, theirs) in [
-        (PathChange::Added, Code::Added),
-        (PathChange::Removed, Code::Removed),
-        (PathChange::Changed, Code::Changed),
-    ] {
-        assert_eq!(
-            postcard::to_allocvec(&ours).unwrap(),
-            postcard::to_allocvec(&theirs).unwrap()
-        );
-    }
 }
 
 fn path() -> impl Strategy<Value = String> {

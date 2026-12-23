@@ -3,9 +3,12 @@
 //! declaration are [`names`]. `Id` is the core's fingerprint; a row's version is the `Id` of its stored bytes.
 
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
+
+/// The candidate and its parts, written once in the crate `forms-claim-extraction`, which the pack that settles one names.
+pub use forms_claim_extraction::{ByteSpan, Candidate, Cited, MadeFrom, SourceAt, Speaker, Subject};
 
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
@@ -28,99 +31,12 @@ pub mod names {
     pub const OWED_ROW: Name = Name::new("extract.form.owed_row");
 }
 
-/// A row of source content at the version the caller read it (`Row::version()`).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct SourceAt {
-    pub key: RowKey,
-    pub version: Id,
-}
-
 /// `extract.candidates`: the rows to read. Each is a turn of talk (its messages, its saved tags) or an entity with a
 /// text document (a note, a document's segment). No text and no value of the caller's own is taken (#8567): every
 /// passage is read from the row through the caller's view.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CandidatesAsked {
     pub sources: Vec<SourceAt>,
-}
-
-/// Who said the words a candidate rests on, as `extract.speakers` names them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Speaker {
-    Person,
-    Agent,
-    Counterparty,
-    System,
-    Tool,
-    Injected,
-    Unknown,
-}
-
-/// Where a candidate came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MadeFrom {
-    /// A saved relation of `tagging`'s observation, mapped by its relation table: no model.
-    SavedTags,
-    /// A reading by the extractor's model.
-    Model,
-}
-
-/// A byte range of a row's text, half open, on character boundaries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ByteSpan {
-    pub start: u32,
-    pub end: u32,
-}
-
-/// The subject of a candidate: an entity of the vault, or a thing the passage names by its words, of the kind the
-/// tag label map gives (`person`, `place`, ...): Memory mints it or entity resolution finds it.
-// NAMES[memory-consolidation]: the candidate form is that pack's (brief, section 8); it has no names yet, so this
-// is the form the brief's section 1 gives.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Subject {
-    Entity { entity: RowKey },
-    Named { kind: String, name: String },
-}
-
-/// One candidate: subject, predicate, value, confidence, the passage, and its exact quote. Never stored.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Candidate {
-    /// The row the words were read from, at the version read: the source a claim of it must name.
-    pub source: SourceAt,
-    /// The source row's own place: a candidate never names a wider one.
-    pub place: Place,
-    /// The message (for a turn) or the entity (for a document) whose text the passage and quote index.
-    pub text_row: RowKey,
-    pub passage: ByteSpan,
-    /// The quote, found exactly once in the passage (CHOICE[EXTR-8]).
-    pub quote: ByteSpan,
-    /// The quote was found only after whitespace was folded: the weaker path.
-    pub whitespace_folded: bool,
-    pub subject: Subject,
-    pub predicate: String,
-    pub value: String,
-    /// 0 to 1000 (per mille).
-    pub confidence: u16,
-    pub speaker: Speaker,
-    /// The words are a counterparty's or came in with an imported conversation: the candidate is imported, never the
-    /// reader's own belief.
-    pub imported: bool,
-    pub made_from: MadeFrom,
-    /// Questions a claim of it would answer (CHOICE[EXTR-1]: carried, not stored).
-    pub hints: Vec<String>,
-    /// EVERY quote the candidate cites, each in its text row at the version read (the first is `text_row` and
-    /// `quote`): settlement checks each against the live row before it mints. All share the candidate's `place`.
-    pub evidence: Vec<Cited>,
-    /// Every row that witnesses the subject the candidate names (a declared person's sources; for saved tags the
-    /// head mention's message), at the version read, at the same place.
-    pub witnesses: Vec<SourceAt>,
-}
-
-/// One quote a candidate cites: its text row at the version read, and the quote's bytes in that row's text.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Cited {
-    pub text: SourceAt,
-    pub quote: ByteSpan,
-    pub whitespace_folded: bool,
 }
 
 /// Why a source asked gave no candidate.

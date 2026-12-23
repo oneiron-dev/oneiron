@@ -1,0 +1,4 @@
+HubPin, every case	05000873656d7665722e3001057461672e300208636f6d6d69742e30030e636f6e74656e745f686173682e3004	[{"Semver":"semver.0"},{"Tag":"tag.0"},{"Commit":"commit.0"},{"ContentHash":"content_hash.0"},"None"]
+Nothing		{}
+OriginRow	0c636f6e74656e745f68617368210108d33503ee27d4c13055d0cefec5e730be4ef2e41cd6cfce434936ec1e7c9d4b0a7265665f737472696e6701057461672e30087265766973696f6e	{"content_hash":"content_hash","hub":"0108d33503ee27d4c13055d0cefec5e730be4ef2e41cd6cfce434936ec1e7c9d4b","ref_string":"ref_string","pin":{"Tag":"tag.0"},"revision":"revision"}
+PackageArgs	0c636f6e74656e745f68617368	{"content_hash":"content_hash"}

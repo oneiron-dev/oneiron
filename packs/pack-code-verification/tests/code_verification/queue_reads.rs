@@ -200,7 +200,7 @@ pub fn with_green(list: &StatementList) -> RealQueue {
 // THE FILLER AGAINST THE REAL QUEUE.
 
 use pack_code_verification::forms as mine;
-use pack_merge_queue::forms::{CheckPhase, ContractOutputArgs, ProposalState};
+use pack_merge_queue::forms::ProposalState;
 
 fn plus_one(list: &StatementList) -> StatementList {
     let file = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn merge_rows_commute() {\n        assert_eq!(merge(1, 2), merge(2, 1));\n    }\n    #[test]\n    fn merge_is_total() {\n        merge(0, 0);\n    }\n}\n";
@@ -220,31 +220,6 @@ fn verdict_and_proposal(q: &mut RealQueue, tree: Id, name: &str) -> (Option<(Che
     let verdict = seen.verdicts.iter().find(|row| row.tree == tree && row.item == "verification").map(|row| (row.outcome, row.fence.clone(), row.person_sees.clone()));
     let proposal = seen.proposals.iter().find(|row| row.change == id(name)).map(|row| (row.state, row.held_for.clone())).expect("the change was entered");
     (verdict, proposal)
-}
-
-/// One request and one answer of the port, and the queue's verbs this pack calls, spelled in `src/forms.rs`, are
-/// the landed queue's own, byte for byte: `CheckRequest` and `CheckAnswer`, `ContractOutputArgs` and its answer
-/// `Option<NamedOutput>`, `EnterArgs` (with `made_by_task` at its end) and `Moved`.
-#[test]
-fn the_ports_request_and_answer_and_the_queues_verbs_forms_are_the_queues_byte_for_byte() {
-    let (tree, base, inputs) = (id("a tree"), id("a base"), id("the inputs"));
-    let theirs = CheckRequest { repository: id("r"), tree, base, green: Some(base), inputs, phase: CheckPhase::Slow, check: "statements".into(), fast: vec!["lister".into()], slow: vec!["verification".into()], network: Name::new("none"), critics: 2, votes: 64 };
-    let ours = mine::CheckRequest { repository: id("r"), tree, base, green: Some(base), inputs, phase: mine::CheckPhase::Slow, check: "statements".into(), fast: vec!["lister".into()], slow: vec!["verification".into()], network: Name::new("none"), critics: 2, votes: 64 };
-    assert_eq!(encode(&ours), encode(&theirs), "the request");
-    let output = NamedOutput { name: STATEMENTS.into(), status: 3, bytes: b"a list".to_vec() };
-    let theirs = CheckAnswer { tree, inputs, outcome: CheckOutcome::NoVerdict, machine: Some(base), fence: Fence { name: "a fence".into(), proved: false }, log: b"log".to_vec(), outputs: vec![output.clone()], person_sees: vec!["statement_removed".into()], accepts: 1, votes: 2 };
-    let our_output = mine::NamedOutput { name: STATEMENTS.into(), status: 3, bytes: b"a list".to_vec() };
-    let ours = mine::CheckAnswer { tree, inputs, outcome: mine::CheckOutcome::NoVerdict, machine: Some(base), fence: mine::Fence { name: "a fence".into(), proved: false }, log: b"log".to_vec(), outputs: vec![our_output.clone()], person_sees: vec!["statement_removed".into()], accepts: 1, votes: 2 };
-    assert_eq!(encode(&ours), encode(&theirs), "the answer");
-    assert_eq!(encode(&pack_code_verification::ContractOutputArgs { repository: id("r"), tree, name: STATEMENTS.into() }), encode(&ContractOutputArgs { repository: id("r"), tree, name: STATEMENTS.into() }));
-    assert_eq!(encode(&Some(our_output)), encode(&Some(output)));
-    assert_eq!(encode(&None::<mine::NamedOutput>), [0], "no list yet: the byte 0");
-    let enter = EnterArgs { repository: id("r"), change: id("c"), base, files: vec![tree], symbols: vec![inputs], made_by_try: None, made_by_task: None };
-    let ours = mine::QueueEnterArgs { repository: id("r"), change: id("c"), base, files: vec![tree], symbols: vec![inputs], made_by_try: None, made_by_task: None };
-    assert_eq!(encode(&ours), encode(&enter), "queue.enter's request");
-    for (state, theirs) in [(mine::ProposalState::Queued, ProposalState::Queued), (mine::ProposalState::HeldForPerson, ProposalState::HeldForPerson), (mine::ProposalState::Withdrawn, ProposalState::Withdrawn)] {
-        assert_eq!(encode(&mine::QueueMoved { proposal: tree, state }), encode(&Moved { proposal: tree, state: theirs }));
-    }
 }
 
 /// THE FILLER IN THE REAL QUEUE'S OWN STEP, with no Grant given by hand: this pack installed as a filler of

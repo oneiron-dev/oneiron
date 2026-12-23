@@ -5,7 +5,7 @@
 mod say;
 mod session;
 
-use crate::called::{PlanRan, ServedAs, names};
+use crate::called::names;
 use crate::forms::{CallLive, CallRow, SessionsLive, call_is_live, calls_of, read_exactly};
 use crate::settings::InForce;
 use crate::{PACK, declaration, kinds, verbs, words};
@@ -174,21 +174,11 @@ impl At<'_> {
 }
 
 /// The answer of `verb`, read whole. A kind of call of the hub says after its form where it ran (the host of the offer
-/// that served, or none), and recall which texts of its reply are passages, where any is, and then the plan that made it,
-/// where one was handed in: that is read past, an answer without it reads as before, and any other end is refused.
+/// that served, or none): that is read past, an answer without it reads as before, and any other end is refused.
 fn read_answer<O: DeserializeOwned>(verb: &Name, bytes: &[u8]) -> Option<O> {
     let with_host =
         || read_exactly::<(O, Option<String>)>(bytes).filter(|_| names::HUB_CALLS.contains(verb));
-    let with_passages =
-        || read_exactly::<(O, Option<ServedAs>)>(bytes).filter(|_| *verb == names::RECALL_ASK);
-    let with_a_plan = || {
-        read_exactly::<(O, Option<ServedAs>, Option<PlanRan>)>(bytes)
-            .filter(|(_, _, plan)| *verb == names::RECALL_ASK && plan.is_some())
-    };
-    read_exactly(bytes)
-        .or_else(|| with_host().map(|(answered, _)| answered))
-        .or_else(|| with_passages().map(|(answered, _)| answered))
-        .or_else(|| with_a_plan().map(|(answered, _, _)| answered))
+    read_exactly(bytes).or_else(|| with_host().map(|(answered, _)| answered))
 }
 
 /// This body's refusal for a nested call that was refused: it names the verb and the inner word.
@@ -220,24 +210,22 @@ mod tests {
 
     #[test]
     fn a_reply_of_recall_reads_with_what_it_says_of_its_passages_and_with_no_other_end() {
-        use crate::called::ServedText;
-        let words = "what was said".to_string();
+        use forms_recall_ranking::{Reply, ServedAs, ServedText};
         let whole = "memory.record/0102".to_string();
         let texts = vec![ServedText::Whole, ServedText::Passage { whole }];
-        let served_as = ServedAs { texts, spread_stretches: None };
-        let reply = postcard::to_allocvec(&(&words, Some(served_as))).unwrap();
-        assert_eq!(read_answer(&names::RECALL_ASK, &reply), Some(words));
-        let and_a_byte = [reply.clone(), vec![0]].concat();
-        for (verb, bytes) in [(&names::RECALL_ASK, &and_a_byte), (&names::VOICE_FOR, &reply)] {
-            assert_eq!(read_answer::<String>(verb, bytes), None);
-        }
+        let served_as = Some(ServedAs { texts, spread_stretches: None });
+        let reply = Reply { text: Some("what was said".into()), served_as, ..Reply::default() };
+        let bytes = postcard::to_allocvec(&reply).unwrap();
+        assert_eq!(read_answer(&names::RECALL_ASK, &bytes), Some(reply));
+        // Only the plan may follow what a reply says of its passages: 0 or 1 opens it, and 2 opens nothing.
+        let and_a_byte = [bytes, vec![2]].concat();
+        assert_eq!(read_answer::<Reply>(&names::RECALL_ASK, &and_a_byte), None);
     }
 
     /// A plan is the last thing a reply says, whether it says something of its passages before it or not.
     #[test]
     fn a_reply_of_recall_reads_with_the_plan_that_made_it() {
-        use crate::called::{LegMade, NotRun, ServedText};
-        let words = "what was said".to_string();
+        use forms_recall_ranking::{LegMade, NotRun, PlanRan, Reply, ServedAs, ServedText};
         let leg = "recall.arm.words".to_string();
         let step = "process".to_string();
         let plan = PlanRan {
@@ -249,16 +237,14 @@ mod tests {
         let texts = vec![ServedText::Whole];
         let spread = ServedAs { texts, spread_stretches: Some(3) };
         for served_as in [None, Some(spread)] {
-            let reply = postcard::to_allocvec(&(&words, &served_as, Some(&plan))).unwrap();
-            assert_eq!(read_answer(&names::RECALL_ASK, &reply), Some(words.clone()));
-            let and_a_byte = [reply.clone(), vec![0]].concat();
-            let broken_off = reply[..reply.len() - 1].to_vec();
-            for (verb, bytes) in [
-                (&names::RECALL_ASK, &and_a_byte),
-                (&names::RECALL_ASK, &broken_off),
-                (&names::VOICE_FOR, &reply),
-            ] {
-                assert_eq!(read_answer::<String>(verb, bytes), None);
+            let text = Some("what was said".to_string());
+            let reply = Reply { text, served_as, plan: Some(plan.clone()), ..Reply::default() };
+            let bytes = postcard::to_allocvec(&reply).unwrap();
+            let and_a_byte = [bytes.clone(), vec![0]].concat();
+            let broken_off = &bytes[..bytes.len() - 1];
+            assert_eq!(read_answer(&names::RECALL_ASK, &bytes), Some(reply));
+            for bytes in [&and_a_byte[..], broken_off] {
+                assert_eq!(read_answer::<Reply>(&names::RECALL_ASK, bytes), None);
             }
         }
     }

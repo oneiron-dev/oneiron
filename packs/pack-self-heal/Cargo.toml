@@ -12,6 +12,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-self-heal = { path = "../forms-self-heal" }
 forms-tasks = { path = "../forms-tasks" }
 serde = { workspace = true }
 postcard = { workspace = true }

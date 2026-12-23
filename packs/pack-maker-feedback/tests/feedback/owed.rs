@@ -1,5 +1,5 @@
 //! What every pack owes: a second reader who must not see does not see; an erase reaches everything, with the
-//! body switched off; and the forms the pack copies of the packs it leans on are those packs' own bytes.
+//! body switched off; and the bytes a send carries are the ones a maker's inbox takes.
 
 use crate::harness::*;
 use pack_maker_feedback::forms::*;

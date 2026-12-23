@@ -497,31 +497,3 @@ fn a_head_whose_link_knows_an_entity_names_that_entity_as_the_candidates_subject
     assert_eq!(one.subject, Subject::Entity { entity: RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, entity.0) });
     assert_eq!((one.predicate.as_str(), one.value.as_str()), ("met", "Jonas"));
 }
-
-/// The guide's mistake 15 for `resolve.read`: a request one way and an answer with every field filled the other way.
-#[test]
-fn the_forms_of_resolve_read_are_byte_for_byte_the_landed_entity_resolution_packs() {
-    use core_pack_api::base::fingerprint::{Id, Purpose};
-    use core_pack_api::rows::memory::EntityId;
-    use core_pack_api::rows::scope::Moment;
-    use pack_claim_extraction::resolve_forms as mine;
-    use pack_entity_resolution::forms as theirs;
-    let id = |s: &str| Id::of(Purpose::new("extract.test"), &[s.as_bytes()]);
-    let key = |s: &str| RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, id(s));
-    assert_eq!(postcard::to_allocvec(&mine::ReadArgs::Turns(vec![key("t")])).unwrap(), postcard::to_allocvec(&theirs::ReadArgs::Turns(vec![key("t")])).unwrap());
-    let answer = theirs::ReadOutput {
-        links: vec![theirs::Link {
-            mention: theirs::MentionAt { turn: key("t"), message: 1, start: 2, end: 3 },
-            observation: key("o"),
-            binding: theirs::Binding::Candidates(vec![EntityId(id("e"))]),
-            rung: theirs::Rung::Speaker,
-            confidence: 0.5,
-            state: theirs::LinkState::Unsure,
-            before: Some(theirs::Earlier { binding: theirs::Binding::Provisional(id("p")), rung: theirs::Rung::Minted, confidence: 0.25, state: theirs::LinkState::Settled }),
-            at: Moment(5),
-        }],
-    };
-    let bytes = postcard::to_allocvec(&answer).unwrap();
-    let read: mine::ReadOutput = postcard::from_bytes(&bytes).expect("their answer reads as this pack's form");
-    assert_eq!(postcard::to_allocvec(&read).unwrap(), bytes);
-}

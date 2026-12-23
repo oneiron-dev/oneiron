@@ -14,7 +14,7 @@ use crate::forms::{AskArgs, Clock, Cut, CutWhy, Empty, Mark, Part, Read, Reply, 
 use crate::forms::{ServedAs, ServedText, TimeWindow, Why};
 use crate::match_rank::{ScorePart, matched_by_question};
 use crate::passage::{Asked, tokens_within};
-use crate::plan::Plan;
+use crate::plan;
 use crate::reply_presentation::{AskedEffort, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS, reply_form_from_name, resolve_effort_and_deadline};
 use crate::time_score::{
     ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS, AnchorClock, DEFAULT_SIGMA_SECS,
@@ -178,7 +178,7 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
         Some(answered) => answered,
         // Nobody's question goes unanswered because of a plan: where it came to a process this body does not run, the
         // effort's own plan answers the whole ask.
-        None => asked.run(Plan::of_effort(effort), None)?.ok_or_else(|| refused(words::STEP_NOT_RUN, "the effort's own plan holds a program"))?,
+        None => asked.run(plan::of_effort(effort), None)?.ok_or_else(|| refused(words::STEP_NOT_RUN, "the effort's own plan holds a program"))?,
     };
     if reply.mark == Mark::Full && ran.as_ref().is_some_and(|ran| !ran.not_run.is_empty()) {
         reply.mark = Mark::Degraded;

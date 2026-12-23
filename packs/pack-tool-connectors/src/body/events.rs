@@ -753,7 +753,10 @@ pub(super) fn authorize_type(
             slate: proposal.slate,
         },
         Vec::new(),
-    )?;
+    )?
+    else {
+        return Err(wrong_slate().into());
+    };
     let [seen] = slates.as_slice() else {
         return Err(wrong_slate().into());
     };

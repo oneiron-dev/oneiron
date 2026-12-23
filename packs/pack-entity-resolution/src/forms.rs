@@ -7,6 +7,12 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Deserializer, Serialize};
 
+/// The forms of `resolve.read` and of a stored link, written once in the crate `forms-claim-extraction` beside those of
+/// the pack that asks for them.
+pub use forms_claim_extraction::{
+    Binding, Earlier, Link, LinkState, MentionAt, ReadArgs, ReadOutput, Rung,
+};
+
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -26,104 +32,11 @@ pub mod names {
     pub const HEAR_OUTPUT: Name = Name::new("resolve.form.hear_output");
 }
 
-/// Where a mention sits: the turn (its row's key), the turn's message (from 0) and the UTF-8 byte offsets in that
-/// message, half open, as the tagger's observation gives them.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct MentionAt {
-    pub turn: RowKey,
-    pub message: u32,
-    pub start: u32,
-    pub end: u32,
-}
-
-/// What a mention is bound to.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Binding {
-    /// One entity of Memory.
-    Known(EntityId),
-    /// Two or more entities, first the one the rungs put first; none is removed by an order.
-    Candidates(Vec<EntityId>),
-    /// A provisional entity of this pack (the id of its `resolve.provisional` row).
-    Provisional(Id),
-}
-
-/// The rung that made a binding, in the old linker's order of the rungs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Rung {
-    /// The mention's key named an entity (archived ones included).
-    ExactKey,
-    /// A saved hint of an answered case narrowed the choice.
-    Hint,
-    /// Names that sound alike.
-    SoundsLike,
-    /// A role word ("my manager") and its possessor.
-    Role,
-    /// The public descriptions ordered two or more candidates.
-    Vector,
-    /// The tagger's link to a mention of an earlier turn.
-    Context,
-    /// The tagger's link to the turn's speaker or addressee.
-    Speaker,
-    /// A person's answer, or the late pass.
-    Settled,
-    /// Nothing named it: a provisional entity was made.
-    Minted,
-}
-
-/// Whether a link is the lookup's suggestion, a settled binding, or unsure (a question was put, or is due).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LinkState {
-    Suggested,
-    Settled,
-    Unsure,
-}
-
-/// The stored form of `resolve.link`, and what `resolve.read` gives for each link.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Link {
-    pub mention: MentionAt,
-    /// The key of the tagger's observation the link was made from (its source). In a link decided for a reader and
-    /// not stored, the key `tag.read` was asked with.
-    pub observation: RowKey,
-    pub binding: Binding,
-    pub rung: Rung,
-    /// How sure the rung was, 0.0 to 1.0.
-    pub confidence: f32,
-    pub state: LinkState,
-    /// The link before the last answer (the lookup's, or an earlier answer of a person), kept so that
-    /// `resolve.unsettle` goes ONE step back.
-    pub before: Option<Earlier>,
-    pub at: Moment,
-}
-
-/// The decision a settle replaced.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Earlier {
-    pub binding: Binding,
-    pub rung: Rung,
-    pub confidence: f32,
-    pub state: LinkState,
-}
-
 /// The key of a mention's link: table `resolve.link`, the turn's key bytes, then `/<message>/<start>` in decimal.
 pub fn link_key(mention: &MentionAt) -> RowKey {
     let mut key = mention.turn.key.clone();
     key.extend_from_slice(format!("/{}/{}", mention.message, mention.start).as_bytes());
     RowKey::new(crate::kinds::LINK, key)
-}
-
-/// `resolve.read`: links of the asked turns, or every link the caller is shown that names an entity.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ReadArgs {
-    Turns(Vec<RowKey>),
-    Entity(EntityId),
-}
-
-/// What `resolve.read` gives: each link decided again for the reader (an entity the reader may not read counts as
-/// absent). A mention the reader may not read is left out.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ReadOutput {
-    pub links: Vec<Link>,
 }
 
 /// `resolve.need`: the mention an act is about to act for.

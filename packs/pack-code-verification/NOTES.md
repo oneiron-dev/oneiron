@@ -223,9 +223,9 @@ lists kept as their outputs (large bytes of the queue's `queue.contract` row) ar
 
 ## The fifth mend run (merge-queue landed; the 18 MED lines of the outside reading)
 - AGAINST THE REAL QUEUE: the fixture of the queue's reads is gone; the pack is a filler of the landed queue's port,
-  named in its fast list, asked by its own step. One request and one answer of the port, `ContractOutputArgs`, its
-  answer, `EnterArgs` and `Moved` are compared byte for byte with the queue's crate
-  (`the_ports_request_and_answer_and_the_queues_verbs_forms_are_the_queues_byte_for_byte`): `QueueEnterArgs` lacked
+  named in its fast list, asked by its own step. The port's request and answer, `ContractOutputArgs`, its
+  answer, `EnterArgs` and `Moved` are one type for both packs now (`forms-code-verification`, `forms-merge-queue`):
+  when they were spelled twice, `QueueEnterArgs` lacked
   `made_by_task` at its end (the queue's section 0, point 2), so every `queue.enter` of `keep_counterexample` would not
   have read; mended. The filler binds its answer to the request's `inputs` (which name the request's batch since the
   queue's fourth run); its fence is never proved (`Fence::default()`); "no list yet" is the DONE answer `None`, "not

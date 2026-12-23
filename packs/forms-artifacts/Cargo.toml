@@ -1,0 +1,24 @@
+[package]
+name = "forms-artifacts"
+description = "The forms of the port `artifacts.kind` (an artifact's versions, its units, the carry of a comment, a file made, a tree pinned), and of the reads of a published pointer's tree."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Values one pack publishes to others (`tools/check_order.py`, rules 6 and 8): no body, no declaration, no version of its own.
+[package.metadata.order]
+layer = "forms"
+publisher = "pack-artifacts"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+
+# The kept bytes are read as this crate's form and as the publisher's own.
+[dev-dependencies]
+postcard = { workspace = true }
+serde_json = { workspace = true }
+pack-artifacts = { path = "../pack-artifacts" }

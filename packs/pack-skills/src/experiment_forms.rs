@@ -1,11 +1,16 @@
-//! The port `experiment.target` of the pack `experiment`, which this pack fills for a skill: its names and its forms,
-//! spelt again from what that pack publishes, fields in the order written (a pack compiles against `core-pack-api` and
-//! no other pack). A test of this crate reads that pack's own bytes with them.
+//! The port `experiment.target` of the pack `experiment`, which this pack fills for a skill: its forms are those of the
+//! crate `forms-experiment-loop`, written there once. Its names are spelt here, for that pack's code is not linked into
+//! this one: a test of this crate holds them to that pack's own.
+//!
+//! A version of a skill as a campaign names it ([`VersionHash`]) is the 32 bytes of its content hash; the thing of a
+//! request is one version of the skill the campaign is about, by its row; and its change is the fork that `skills.fork`
+//! wrote, by its row.
 
-use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::store::RowKey;
-use serde::{Deserialize, Serialize};
+
+pub use forms_experiment_loop::{
+    CompareBytes, CompareRequest, Made, MakeRequest, Ran, RunMeasure, RunRequest, VersionHash,
+};
 
 pub const PORT: Name = Name::new("experiment.target");
 pub const MAKE: Name = Name::new("experiment.target.make");
@@ -26,56 +31,3 @@ pub mod names {
 /// The axis on which a run reports what it cost: the time its machine was taken, as the training pack names it, on the
 /// loop's scale, where the cheaper run stands higher.
 pub const OCCUPIED_MS: &str = "occupied_ms";
-
-/// A version of a skill as a campaign names it: the 32 bytes of its content hash.
-pub type VersionHash = [u8; 32];
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MakeRequest {
-    pub campaign: Id,
-    /// The version of a skill the campaign is about: its row.
-    pub thing: RowKey,
-    pub parents: Vec<VersionHash>,
-    /// The fork that `skills.fork` wrote: its row.
-    pub change: Option<RowKey>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Made {
-    pub hash: VersionHash,
-    pub version: RowKey,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunRequest {
-    pub campaign: Id,
-    pub thing: RowKey,
-    pub version: VersionHash,
-    /// The row a held-out example of the training runs was made from.
-    pub case: RowKey,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunMeasure {
-    pub axis: String,
-    /// Parts of a million, the higher the better.
-    pub value: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Ran {
-    pub output: RowKey,
-    pub digest: [u8; 32],
-    pub measures: Vec<RunMeasure>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CompareRequest {
-    pub thing: RowKey,
-    pub version: VersionHash,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CompareBytes {
-    pub bytes: Vec<u8>,
-}

@@ -32,11 +32,8 @@ pub fn declarations() -> Vec<core_pack_api::Declaration> {
     ]
 }
 
-/// The one kind: a step of a run, in two parts each written once.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    pub const STEP: Name = Name::new("loop.step");
-}
+/// The one kind: a step of a run, in two parts each written once. It is published with the step's forms.
+pub use forms_agent_loop::kinds;
 
 /// The verbs: the read of steps, the four moments, and one entry per operation of `dispatch.seat`.
 pub mod verbs {

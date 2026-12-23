@@ -18,11 +18,10 @@ reads. By default a person selects it. It fills `lens.live` of `lens` (the one f
 Every sentence below is proved against the REAL pack `lens`, installed in the tests' vault beside this pack (the
 stand-in is gone). The Owner names this pack in lens' own Setting `lens.live.filler`, so lens asks this pack's port
 filler which version is live. With no selection the real lens draws its DEFAULT view (the slot's pack ships no
-file); the default view lists what the vault holds, so it is compared by its source. One test compares this pack's
-copies of lens' forms byte for byte with lens' own on real answers: `LensFile`, `ExportArgs`, `Exported` (its last
-field `proposer`), `Checked` (its two last fields `current_kit_version`, `current_apps_contract_version`), `Proposed`,
-`LiveRequest`, `LiveAnswer`:
-`this_packs_copies_of_the_forms_of_lens_export_check_and_propose_are_byte_for_byte_lens_own`.
+file); the default view lists what the vault holds, so it is compared by its source. The forms of lens this pack
+calls with are written once, in `forms-lens`; one test reads the last fields of real answers (`Exported`'s `proposer`,
+`Checked`'s `current_kit_version` and `current_apps_contract_version`):
+`lens_checks_proposes_and_exports_a_file_of_this_pack_and_names_the_installed_pair_and_the_proposer`.
 
 | Sentence | Result | Test |
 | --- | --- | --- |
@@ -170,6 +169,5 @@ write answers ids, counts and states.
 ## Names others lean on
 The job folder's `NAMES.md` of the fourth mend run. It added the table `lensadopt.intent_link` (read by this pack
 alone; no other pack leans on it), dropped the slot row's `Made` entry, and `GenerateRequest`'s pair is now always
-the installed lens's (never (0, 0)). This pack's copy of
-lens' `Checked` gained its two last fields `current_kit_version`, `current_apps_contract_version` (lens' own form,
-compared byte for byte with `pack-lens`).
+the installed lens's (never (0, 0)). The forms of
+lens it calls with are those of `forms-lens`.

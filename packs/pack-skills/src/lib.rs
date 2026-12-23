@@ -41,21 +41,7 @@ use core_pack_api::base::register::Name;
 pub const PACK: Name = Name::new("skills");
 
 /// Its kinds of row.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// One version of a skill: an Entity of Memory with a text document, the whole `SKILL.md`.
-    pub const SKILL: Name = Name::new("skills.skill");
-    /// Where one version stands: one row, keyed `<the version's stored id>/state`. Ids, a state and moments.
-    pub const STATE: Name = Name::new("skills.state");
-    /// A run was shown a version: a Record of Memory, written from the version. The kind another pack hears. One
-    /// for the first load of a run and version, one more when the whole body is loaded after the index line.
-    pub const LOAD: Name = Name::new("skills.load");
-    /// The row a load is looked up by: one per run and version, keyed
-    /// `<the version's stored id>/load/<the run's stored id>`, written from the version.
-    pub const LOAD_ROW: Name = Name::new("skills.load_row");
-    /// A file of a version beside `SKILL.md`: one row, keyed `<the version's stored id>/file/<path>`, with its bytes.
-    pub const FILE: Name = Name::new("skills.file");
-}
+pub use forms_skills::kinds;
 
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {
@@ -65,7 +51,8 @@ pub mod verbs {
     pub const FIND: Name = Name::new("skills.find");
     pub const LOADS: Name = Name::new("skills.loads");
     pub const CALL: Name = Name::new("skills.call");
-    pub const LOAD: Name = Name::new("skills.load");
+    /// It writes the kind of row of this name.
+    pub const LOAD: Name = super::kinds::LOAD;
     pub const SAVE: Name = Name::new("skills.save");
     pub const FORK: Name = Name::new("skills.fork");
     pub const ADMIT: Name = Name::new("skills.admit");

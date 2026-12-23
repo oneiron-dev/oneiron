@@ -25,18 +25,16 @@ pub(crate) fn per_mille(x: f32) -> u16 {
     (x.clamp(0.0, 1.0) * 1000.0).round() as u16
 }
 
-impl Speaker {
-    /// The old screen's role of this speaker.
-    pub(super) const fn role(self) -> SpeakerRole {
-        match self {
-            Speaker::Person => SpeakerRole::User,
-            Speaker::Agent => SpeakerRole::Assistant,
-            Speaker::Counterparty => SpeakerRole::Counterparty,
-            Speaker::System => SpeakerRole::System,
-            Speaker::Tool => SpeakerRole::Tool,
-            Speaker::Injected => SpeakerRole::Injected,
-            Speaker::Unknown => SpeakerRole::Unknown,
-        }
+/// The old screen's role of this speaker.
+pub(super) const fn role_of(speaker: Speaker) -> SpeakerRole {
+    match speaker {
+        Speaker::Person => SpeakerRole::User,
+        Speaker::Agent => SpeakerRole::Assistant,
+        Speaker::Counterparty => SpeakerRole::Counterparty,
+        Speaker::System => SpeakerRole::System,
+        Speaker::Tool => SpeakerRole::Tool,
+        Speaker::Injected => SpeakerRole::Injected,
+        Speaker::Unknown => SpeakerRole::Unknown,
     }
 }
 
@@ -68,7 +66,8 @@ impl ExtractBody {
 
     /// One text's score. The novelty axis reads a window of the turns before it; a text scored alone has none.
     pub(super) fn score(&self, cx: &ActContext, text: &str, speaker: Speaker, known: &BTreeSet<String>) -> (u16, Screened) {
-        let verdict = prefilter_turn(&self.screen_config(cx), text, speaker.role(), known, &NoveltyWindow::new());
+        let (config, window) = (self.screen_config(cx), NoveltyWindow::new());
+        let verdict = prefilter_turn(&config, text, role_of(speaker), known, &window);
         let score = per_mille(verdict.score);
         let floor = self.floor(cx);
         let features = verdict.features.iter().map(|(name, v)| (name.to_string(), per_mille(*v))).collect();

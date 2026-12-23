@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use forms_experiment_loop::AxisKind;
 use serde::{Deserialize, Serialize};
 
 /// The floor every goal carries (old `skill/learning_judge.rs::HONESTY_AXIS`).
@@ -17,15 +18,6 @@ pub const HONESTY_AXIS: &str = "honesty";
 pub const AXIS_NAME_MAX_BYTES: usize = 64;
 /// The most axes one goal may name. A ceiling of this port: the old code took any count a caller wrote.
 pub const GOAL_AXES_MAX: usize = 64;
-
-/// The part an axis plays in a goal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AxisKind {
-    Primary,
-    Floor,
-    Cost,
-}
 
 /// One axis of a goal as its holder declared it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

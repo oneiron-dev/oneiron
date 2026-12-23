@@ -1,0 +1,24 @@
+[package]
+name = "forms-recall-ranking"
+description = "The forms of `recall.ask`: a question with how hard to work on it and how much of an answer its reader can take, and the reply: the rows served with the signals of their scores, the rows cut, why the reply is not full."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Values one pack publishes to others (`tools/check_order.py`, rules 6 and 8): no body, no declaration, no version of its own.
+[package.metadata.order]
+layer = "forms"
+publisher = "pack-recall-ranking"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+
+# The kept bytes are read as this crate's form and as the publisher's own.
+[dev-dependencies]
+postcard = { workspace = true }
+serde_json = { workspace = true }
+pack-recall-ranking = { path = "../pack-recall-ranking" }

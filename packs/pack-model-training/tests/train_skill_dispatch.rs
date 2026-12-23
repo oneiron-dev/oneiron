@@ -35,10 +35,10 @@ use pack_model_training::forms::{
     Base, BaseFileIn, BaseManifest, CheckpointPin, ComputeAsk, Destination, FileKind, FilePin,
     Layout, PinnedPlan, PinnedVersion, PrepareArgs, Prepared, ProbeCase, ProbePlan, RunOutcome,
     RunRef, RunSeen, RunState, RunsOn, Seat, SkillStart, StartInput, StartOutsideArgs, StartPlan,
-    TrainerSpec, gpu, skills as ours,
+    TrainerSpec, gpu,
 };
 use pack_model_training::{DECISION_PROGRAM, DECISION_SKILL, pure, verbs, words};
-use pack_skills::forms::{FilePart, ForkArgs, GetArgs, Got, Origin, SaveArgs, Saved, SkillState};
+use pack_skills::forms::{FilePart, ForkArgs, GetArgs, Got, SaveArgs, Saved, SkillState};
 use pack_skills::verbs as skills;
 use proofs_host::{Build, Unit, UnitClass, Vault, decode};
 use seats::{INVALID, Job, Seats, place};
@@ -313,7 +313,6 @@ fn a_service_is_sent_what_the_reopened_run_pinned() {
     };
     let got: Got = v.owner(skills::GET, &whole, home());
     assert_eq!(got.seen.state, SkillState::Replaced);
-    skills_are_read_as_answered(got);
     either_form_is_read(&start);
 
     // A replaced version starts no other run, and a text alone starts none: it holds no program.
@@ -405,24 +404,6 @@ fn every_part_is_in_the_spec(training: &BlobHash, kept: &PinnedPlan) {
         specs.insert(pure::spec_of_plan(training, &plan));
     }
     assert_eq!(specs.len(), edits.len() + 2);
-}
-
-/// The forms of `skills` this pack spells again read each version as that pack answers it.
-fn skills_are_read_as_answered(mut got: Got) {
-    let hub = Origin::FromHub {
-        hub_ref: "hub/decision@1".into(),
-    };
-    let pack = pack_model_training::PACK;
-    for origin in [
-        Origin::Written,
-        Origin::FromTalk,
-        hub,
-        Origin::Shipped { pack },
-    ] {
-        got.seen.origin = origin;
-        let read: ours::Got = decode(&bytes(&got));
-        assert_eq!(format!("{read:?}"), format!("{got:?}"));
-    }
 }
 
 /// A door hands over one object: with a skill and a plan it is a start by a version, and without either the start by a

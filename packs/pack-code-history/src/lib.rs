@@ -38,41 +38,7 @@ use core_pack_api::base::register::Name;
 /// The pack's name. A build's crate is `pack-code-history`; every declared name sits under `code`.
 pub const PACK: Name = Name::new("code");
 
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// A repository: an Entity of Memory's with no document, keyed by its id; its label is its name.
-    pub const REPOSITORY: Name = Name::new("code.repository");
-    /// The tree of a commit, or a part of it: a Record whose text is one line per path; it uses the files' bytes.
-    pub const SNAPSHOT: Name = Name::new("code.snapshot");
-    /// A commit: a Record whose text is its message.
-    pub const COMMIT: Name = Name::new("code.commit");
-    /// A pointer: a row of the table `code.pointer`, keyed `<the repository's stored id>/<the pointer's name>`,
-    /// read by anyone in its place. Other packs HEAR this kind.
-    pub const POINTER: Name = Name::new("code.pointer");
-    /// A change against a base commit: a Record whose text is its intent.
-    pub const CHANGE: Name = Name::new("code.change");
-    /// A conflict: a Claim about the repository; a resolution is a newer claim that replaces it.
-    pub const CONFLICT: Name = Name::new("code.conflict");
-    /// The bytes of one file content of a repository: a row of the table `code.blob`, keyed
-    /// `<the repository's stored id>/<the 32 bytes of the hash>`; its body is the length, and it uses the bytes.
-    /// It declares no reader rule: its rows are given to this pack's body alone, never to a pack that hears.
-    pub const BLOB: Name = Name::new("code.blob");
-    /// A unit of code (a Rust definition) of the tree green names: an Entity whose label is its name. Made again
-    /// by the ingest at each move of green.
-    pub const SYMBOL: Name = Name::new("code.symbol");
-    /// An edge of Memory's graph between two symbols: one mentions the other, or they are neighbours in a file.
-    pub const EDGE: Name = Name::new("code.edge");
-    /// What the ingest last made for a repository: a row of the table `code.ingest`, keyed
-    /// `<the repository's stored id>/ingest`; ids and counts only.
-    pub const INGEST: Name = Name::new("code.ingest");
-    /// A file of a repository as a DOCUMENT: an Entity with a text document, written from its repository (its
-    /// erase takes it), its label the path. The pack `documents` edits, forks and accepts it through the Gate's
-    /// door (`writer_admission`); no other pack writes it. Since 0.2.0.
-    pub const FILE: Name = Name::new("code.file");
-    /// The path one commit's tree gives one file document: a Record whose text is the path, written FROM the file
-    /// and from its repository, so the erase of either takes it. The tree row names it by its id and holds no path. Since 0.2.0.
-    pub const PATH_NAME: Name = Name::new("code.path_name");
-}
+pub use forms_code_history::kinds;
 
 pub mod verbs {
     use core_pack_api::base::register::Name;

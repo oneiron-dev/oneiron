@@ -9,6 +9,10 @@ use core_pack_api::rows::store::BlobHash;
 use serde::de::{Error, Unexpected};
 use serde::{Deserialize, Deserializer, Serialize};
 
+/// A read asked as a lens declares it: the verb of any pack or of the core with its arguments, and what it gives. The
+/// form is `lens`' own `ReadDecl`, written once in the crate `forms-lens`.
+pub use forms_lens::{ReadDecl as Question, ReadRole};
+
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -237,33 +241,6 @@ pub struct ViewArgs {
 pub enum ViewSource {
     Question(Question),
     Code(Block),
-}
-
-/// One read to answer. Its bytes are those of a read a lens names (`pack-lens`, `ReadDecl`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Question {
-    /// The name its asker knows the answer by.
-    pub handle: String,
-    pub role: ReadRole,
-    /// A READ verb of any pack or of the core.
-    pub verb: Name,
-    /// That verb's arguments, in that verb's own input form.
-    pub args: Vec<u8>,
-    /// The frame names the place of the call. Where it does not, a verb that reads its place there is still read at
-    /// that place.
-    #[serde(default)]
-    pub place_in_frame: bool,
-}
-
-/// What a question's rows are, as a lens says it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ReadRole {
-    ClaimSet,
-    EntitySet,
-    Timeline,
-    QueryResult,
-    /// Reach for an action only: its rows are never shown.
-    ActionTarget,
 }
 
 /// A Code Mode program that only reads, its fields as an [`Execute`]'s.

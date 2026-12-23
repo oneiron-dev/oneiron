@@ -10,7 +10,7 @@
 
 use super::{Call, unreadable};
 use crate::forms::{
-    ClosedStepEnd, ClosedStepProjection, ClosedStepReply, RawItem, RawPosition, SourceIdentity,
+    ClosedStepProjection, ClosedStepReply, RawItem, RawPosition, SourceIdentity,
     TalkMessageProjection,
 };
 use crate::{loop_step, words};
@@ -27,134 +27,15 @@ use core_pack_api::rows::memory::{
 };
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{RowKey, View};
-use forms_agentdef::VersionRef;
+use forms_agent_loop::{StepPart, StepRow};
 use forms_talk::{End, MessageKept, TurnKept};
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-// ---------------------------------------------------------------------------------------------
-// Spelled forms of `loop.step` (`packs/pack-agent-loop/src/forms.rs`) for canonical `read_in_form`: that pack's forms
-// have no crate yet, and a pack crate names no other pack crate. Tests compare these bytes with `pack-agent-loop`.
-// ---------------------------------------------------------------------------------------------
-
+/// The two halves of a step, as the key of its row names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StepHalf {
     Opened,
     Closed,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireContextMade {
-    kind: String,
-    prefix: Id,
-    chain: Vec<VersionRef>,
-    change: Option<Id>,
-    models: Option<Vec<String>>,
-    connectors: Vec<String>,
-    tools: Vec<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum WireEarlierLines {
-    Cold,
-    RetainedLog,
-    CallerLines,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum WireRequestAction {
-    First,
-    Retry,
-    Continue,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireRequestMade {
-    digest: Id,
-    earlier: WireEarlierLines,
-    board_rode: bool,
-    action: WireRequestAction,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireStepOpened {
-    frame: Option<Id>,
-    fold_epoch: Option<RowKey>,
-    request: WireRequestMade,
-    calls_at: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-struct WireHealSeen {
-    trimmed_transport_whitespace: bool,
-    stripped_code_fence: bool,
-    stripped_exec_wrapper: bool,
-    discarded_console_blocks: u32,
-    refusal: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireReplied {
-    model: String,
-    reply: String,
-    heal: WireHealSeen,
-    program: Option<String>,
-    speech: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum WireStepEnd {
-    Ran,
-    Rested,
-    Waits { on: Name },
-    Cut { settled: Vec<Id> },
-    Declined,
-    Unreadable,
-    NotCarried,
-    NotConfirmed,
-    Failed { word: Name },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireStepClosed {
-    replied: Option<WireReplied>,
-    console: String,
-    acts: Vec<Id>,
-    turn: Option<Id>,
-    end: WireStepEnd,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum WireStepPart {
-    Opened(WireStepOpened),
-    Closed(WireStepClosed),
-    OpenedInContext {
-        opened: WireStepOpened,
-        context: WireContextMade,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireStepRow {
-    run: Id,
-    step: u64,
-    part: WireStepPart,
-}
-
-impl From<WireStepEnd> for ClosedStepEnd {
-    fn from(end: WireStepEnd) -> Self {
-        match end {
-            WireStepEnd::Ran => Self::Ran,
-            WireStepEnd::Rested => Self::Rested,
-            WireStepEnd::Waits { on } => Self::Waits { on },
-            WireStepEnd::Cut { settled } => Self::Cut { settled },
-            WireStepEnd::Declined => Self::Declined,
-            WireStepEnd::Unreadable => Self::Unreadable,
-            WireStepEnd::NotCarried => Self::NotCarried,
-            WireStepEnd::NotConfirmed => Self::NotConfirmed,
-            WireStepEnd::Failed { word } => Self::Failed { word },
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -262,11 +143,16 @@ pub(crate) fn read_closed_step(
     if row.kind != loop_step::STEP || !row.place.is_inside(&call.cx.place) {
         return None;
     }
-    let stored: WireStepRow = row.read_in_form().ok()?;
-    if stored.run != run || stored.step != kstep {
+    // Every field of the row is named: one that says more stops the build here.
+    let StepRow {
+        run: its_run,
+        step: its_step,
+        part,
+    } = row.read_in_form().ok()?;
+    if its_run != run || its_step != kstep {
         return None;
     }
-    let WireStepPart::Closed(closed) = stored.part else {
+    let StepPart::Closed(closed) = part else {
         return None;
     };
     let sources_of = call.core.memory().sources_of(call.view, key)?;
@@ -315,7 +201,7 @@ pub(crate) fn read_closed_step(
             step: kstep,
             reply,
             console: closed.console,
-            end: closed.end.into(),
+            end: closed.end,
         },
         memory_sources,
         band,

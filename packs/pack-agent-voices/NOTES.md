@@ -153,6 +153,6 @@ meets it by its key. A make, look or drop that settles or removes a pointer dele
 ## Names others lean on
 The plain table `agentvoice.told_make` (form `ToldMakeRow` { act, teller, done, provider_voice_id, word, at }), written
 only by `agentvoice.target.told`. The port `agentvoice.cloner` (operations `make`, `look`, `delete`, and `told`, which this pack fills), the verbs `agentvoice.voice_for` and
-`agentvoice.target.look`, with their forms field by field: `src/forms.rs` and the names file of this pack. The unit a
+`agentvoice.target.look`, with their forms: the crate `forms-agent-voices`, and `src/forms.rs` for the look's own. The unit a
 voice's price is quoted in is `agentvoice.unit.price_minor`: a payer line in that unit at the place, or the make is refused
 `gate.no_line_of_place`.

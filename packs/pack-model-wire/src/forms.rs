@@ -1,14 +1,16 @@
 //! The forms the wires speak: the two ports they fill, the row of the Responses chain, and the names of the forms each
 //! wire declares. The port `model.slot`'s are named from the crates of the forms `model-routing` publishes
-//! (`forms-model-slot`, `forms-model-call`); no crate holds the cloner's yet, so those are spelled again here from
-//! `agent-voices`' names file, and a test compares one request and one answer of each byte for byte.
+//! (`forms-model-slot`, `forms-model-call`), the cloner's from the one `agent-voices` publishes (`forms-agent-voices`).
 //!
 //! ENCODING: postcard, fields in the order written, enum variants numbered in the order written (from 0). A field
 //! that is JSON travels as JSON text in a `String`.
 
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
+pub use forms_agent_voices::{
+    Clip, CloneDelete, CloneDeleted, CloneLook, CloneMade, CloneMake, CloneSeen, CloneTold,
+    TargetState, ToldOf,
+};
 pub use forms_model_call::{
     CallKind, Failure, FailureClass, Finish, ImageContent, InputUsage, Message, OutputUsage, Part,
     ReasoningKind, Role, SlotAnswer, SpentKind, Terminal, ToolSpec, Usage,
@@ -48,77 +50,8 @@ pub const RESETS_MAX: usize = 8;
 pub const DETAIL_MAX_BYTES: usize = 200;
 
 // ---------------------------------------------------------------------------------------------------------------
-// NAMES[agent-voices]: the port `agentvoice.cloner`, from `shared/names/agent-voices.md`.
+// This crate's own rows.
 // ---------------------------------------------------------------------------------------------------------------
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Clip {
-    pub media_type: String,
-    pub audio: Vec<u8>,
-    pub words: String,
-}
-
-/// The provider's own verification of a voice, relayed as it is (the ruling of Tue 1 Dec 2026: the vendor carries
-/// its check; this wire adds none).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TargetState {
-    Making,
-    Awaiting,
-    Verified,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CloneMake {
-    /// The make's act id: the provider finds the voice again by it.
-    pub act: Id,
-    pub provider: Name,
-    /// The route and login handle the make's input named (the port's `ProviderRoute`, field by field this crate's
-    /// [`Route`]): where the filler sends, signed in with the login named by its handle only.
-    pub route: Route,
-    pub name: String,
-    pub language: String,
-    pub clips: Vec<Clip>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CloneMade {
-    pub provider_voice_id: Option<String>,
-    pub state: TargetState,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CloneLook {
-    pub act: Id,
-    pub provider: Name,
-    /// The make's own route, kept in the caller's pointer.
-    pub route: Route,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CloneSeen {
-    Made {
-        provider_voice_id: String,
-        state: TargetState,
-    },
-    /// Only where the provider documents it as proof.
-    NotThere,
-    CannotTell,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CloneDelete {
-    pub provider: Name,
-    /// The make's own route, kept in the caller's pointer.
-    pub route: Route,
-    pub provider_voice_id: String,
-    /// The drop's act id: the delete's end is told under it (`agentvoice.cloner.told`).
-    pub act: Id,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CloneDeleted {
-    pub deleted: bool,
-}
 
 /// A row of `wire_speech_hosted.clone_sent`: the offerer's act id of a make or a delete journalled to leave at the
 /// commit, until the core tells its end. No content.
@@ -126,28 +59,6 @@ pub struct CloneDeleted {
 pub struct CloneSent {
     pub act: Id,
 }
-
-/// Which request of this filler a told end is of (`agentvoice.cloner.told`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ToldOf {
-    Made,
-    Deleted,
-}
-
-/// `agentvoice.cloner.told`: the end of a make or a delete that left after its act's commit. `act` is the make's
-/// (`CloneMake::act`) or the drop's (`CloneDelete::act`); `word`, when not done, a name; empty when done.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CloneTold {
-    pub act: Id,
-    pub what: ToldOf,
-    pub done: bool,
-    pub provider_voice_id: Option<String>,
-    pub word: String,
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// This crate's own row.
-// ---------------------------------------------------------------------------------------------------------------
 
 /// The row of `wire_responses.chain`: where one run stands at one provider. It holds no content: the provider's id
 /// of the earlier answer and the moment it answered. Written by name (`Draft::in_form`): a field may be added.

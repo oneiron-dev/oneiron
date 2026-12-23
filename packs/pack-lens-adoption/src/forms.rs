@@ -1,10 +1,14 @@
 //! The forms of this pack's verbs and of its port, and the forms of `lens` it calls with. Every form is encoded with
-//! postcard, fields in the order written. The forms of `lens` are spelt again here from its published names (a pack's
-//! crate names no other pack's crate); `tests/gate/lens_stand_in.rs` speaks them byte for byte.
+//! postcard, fields in the order written. The forms of `lens` are written once, in the crate `forms-lens`.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use serde::{Deserialize, Serialize};
+
+pub use forms_lens::{
+    ActionDecl, AtomCount, Checked, ExportArgs, Exported, LensFile, LiveAnswer, LiveRequest,
+    Proposed, ReadDecl, ReadRole, Slot,
+};
 
 /// The names of the forms.
 pub mod names {
@@ -27,111 +31,6 @@ pub mod names {
     // The two forms of the port `lens.live`, as `pack-lens` names them.
     pub const LIVE_REQUEST: Name = Name::new("lens.form.live_request");
     pub const LIVE_ANSWER: Name = Name::new("lens.form.live_answer");
-}
-
-// ---- the forms of `lens`: copies of `pack-lens`'s own; a gate test compares them byte for byte with lens' answers -----
-
-/// One view of one pack: `view` is a wire token (`inbox`) of the pack `pack`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct Slot {
-    pub pack: Name,
-    pub view: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum ReadRole {
-    ClaimSet,
-    EntitySet,
-    Timeline,
-    QueryResult,
-    ActionTarget,
-}
-
-/// A read a lens names: its handle in the tree, what it gives, the read verb and that verb's arguments, and whether
-/// the call's place goes in the verb's frame (lens' names, line 6c7f716e).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct ReadDecl {
-    pub handle: String,
-    pub role: ReadRole,
-    pub verb: Name,
-    pub args: Vec<u8>,
-    pub place_in_frame: bool,
-}
-
-/// The command of a control and the ONE verb call it stands for.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct ActionDecl {
-    pub command: String,
-    pub verb: Name,
-    pub input: Vec<u8>,
-}
-
-/// A lens file: the tree (JSON text of the wire's `GeneratedLens`), its reads, its actions and the intent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LensFile {
-    pub slot: Slot,
-    pub tree: String,
-    pub reads: Vec<ReadDecl>,
-    pub actions: Vec<ActionDecl>,
-    pub intent: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AtomCount {
-    pub primitive: String,
-    pub count: u32,
-}
-
-/// What `lens.check` answers. `fingerprint` is over what a version DOES (its reads, the handles its atoms point at
-/// and its actions, each sorted); `structure` over the layout.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Checked {
-    pub fingerprint: Id,
-    pub structure: Id,
-    pub reads: Vec<ReadDecl>,
-    pub referenced: Vec<String>,
-    pub atoms: Vec<AtomCount>,
-    /// The pair the checked file's own tree states.
-    pub kit_version: u16,
-    pub apps_contract_version: u16,
-    /// The pair of the INSTALLED pack `lens`: what a regeneration targets and holds its candidate to.
-    pub current_kit_version: u16,
-    pub current_apps_contract_version: u16,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Proposed {
-    pub version: Id,
-    pub fingerprint: Id,
-}
-
-/// The input of `lens.export`: with `with_intent` false the exported file's `intent` is empty.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExportArgs {
-    pub version: Id,
-    pub with_intent: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Exported {
-    pub version: Id,
-    pub fingerprint: Id,
-    pub file: Option<LensFile>,
-    pub file_hash: Option<Id>,
-    /// The writer the Gate proved for the act that proposed the version (`None`: lens does not know it).
-    pub proposer: Option<Id>,
-}
-
-/// The request of `lens.live.version`, asked at the place where the lens is read.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LiveRequest {
-    pub slot: Slot,
-}
-
-/// The answer of `lens.live.version`: the live version of the slot at that place, or none.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LiveAnswer {
-    pub version: Option<Id>,
 }
 
 // ---- this pack's forms ------------------------------------------------------------------------------------------

@@ -77,13 +77,8 @@ pub mod arms {
     pub const WALK: Name = Name::new("recall.arm.walk");
 }
 
-/// The kinds of rows the pack keeps.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// One run row per ask that was not skipped (`forms::RunRow`): no word of a question or of a row.
-    pub const RUN: Name = Name::new("recall.run");
-    pub const TABLE_RUN: Name = Name::new("recall.run");
-}
+/// The kinds of rows the pack keeps, published with its forms.
+pub use forms_recall_ranking::kinds;
 
 /// The hook after `recall.ask` that enqueues one piece of the work `recall.run.record`: the ask's act id only.
 pub const HOOK_KEEP_RUN: Name = Name::new("recall.keep_run");
@@ -98,7 +93,7 @@ pub fn run_of(act: core_pack_api::base::Id) -> core_pack_api::base::Id {
 }
 
 /// Its Setting keys. All are NORMAL (the brief's ruling (a)): none stands before one of the four losses. A key is
-/// declared only where code honours it: an effort is a plan of the code (`plan::Plan::of_effort`), and no key names
+/// declared only where code honours it: an effort is a plan of the code (`plan::of_effort`), and no key names
 /// another yet; `recall.deadline_ms.call` and `.default` are not declared yet (`NOTES.md`).
 pub mod keys {
     use core_pack_api::base::register::Name;

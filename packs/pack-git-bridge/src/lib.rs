@@ -117,7 +117,7 @@ pub mod verbs {
 pub mod leaned {
     use core_pack_api::base::register::Name;
     /// The kind of a repository's row (`code`, an Entity in Memory's entity table).
-    pub const CODE_REPOSITORY: Name = Name::new("code.repository");
+    pub use forms_code_history::kinds::REPOSITORY as CODE_REPOSITORY;
     /// `queue.withdraw` (`merge-queue`): the undo the brief names for `git.push` once a push is a change (G3).
     pub const QUEUE_WITHDRAW: Name = Name::new("queue.withdraw");
     /// The host's port that runs one program on this machine (offered by the pack `program`; the host fills it), and

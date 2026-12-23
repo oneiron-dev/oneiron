@@ -18,8 +18,9 @@ use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 /// The most served rows one finding names: a ceiling in code that keeps the loop over a caller's list short; no policy.
 const SERVED_ROWS_CEILING: usize = 4096;
 
-/// What the child is asked to do, by reference: the pack's file that tells a critic how to write a finding.
-const NEED: Name = Name::new("critic.finding");
+/// What the child is asked to do, by reference: the pack's file that tells a critic how to write a finding. The file has
+/// the name of the kind of row a finding is.
+const NEED: Name = kinds::FINDING;
 
 impl CriticBody {
     pub(super) fn review_run(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {

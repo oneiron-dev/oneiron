@@ -93,22 +93,27 @@ impl CodeModeBody {
     }
 }
 
-/// One question, read as it stands: its order and its count are its verb's own.
+/// One question, read as it stands: its order and its count are its verb's own. Every field of it is named here, so a
+/// question that says more stops the build and is never asked without it.
 fn ask(cx: &ActContext, core: &dyn CoreCalls, question: Question) -> SourceAnswer {
+    let Question {
+        handle,
+        role,
+        verb,
+        args,
+        place_in_frame,
+    } = question;
     let frame = ActInput {
-        place: question.place_in_frame.then_some(cx.place),
-        args: question.args,
+        place: place_in_frame.then_some(cx.place),
+        args,
         ..ActInput::default()
     };
-    let (state, links) = match core.read_as_viewer(&question.verb, &frame.encode()) {
-        Ok(ViewRead { output, links }) => {
-            let (role, verb) = (question.role, question.verb);
-            (SourceState::Rows { role, verb, output }, links)
-        }
+    let (state, links) = match core.read_as_viewer(&verb, &frame.encode()) {
+        Ok(ViewRead { output, links }) => (SourceState::Rows { role, verb, output }, links),
         Err(refusal) => (SourceState::Refused(refusal), Vec::new()),
     };
     SourceAnswer {
-        handle: question.handle,
+        handle,
         state,
         links,
     }

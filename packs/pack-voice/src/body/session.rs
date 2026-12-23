@@ -710,7 +710,7 @@ impl At<'_> {
     /// skipped, or the pack `recall-ranking` is not installed. The roster is the audience of the ask: the view of
     /// recall narrows to what each listener may read, so a reply uses no row a listener may not.
     fn recalled(&self, heard: &str, roster: &[Audience]) -> Result<Option<String>, Refusal> {
-        // NAMES[recall-ranking]: `recall.ask` reads its place from the frame; light effort under the call deadline.
+        // `recall.ask` reads its place from the frame; light effort under the call deadline.
         let settings = self.settings();
         let asked = AskArgs {
             question: heard.to_string(),
@@ -725,6 +725,8 @@ impl At<'_> {
             reader_tokens: None,
             deadline_ms: Some(settings.recall_deadline_ms()?),
             form: Some(names::RECALL_FORM_TEXT.to_string()),
+            spread_stretches: None,
+            plan: None,
         };
         let frame = ActInput { place: Some(self.cx.place), audience: roster.to_vec(), args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() };
         match self.call_framed::<Reply>(&names::RECALL_ASK, frame)? {

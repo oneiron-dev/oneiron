@@ -13,6 +13,8 @@ layer = "pack"
 [dependencies]
 core-pack-api = { workspace = true }
 forms-board = { path = "../forms-board" }
+forms-experiment-loop = { path = "../forms-experiment-loop" }
+forms-skills = { path = "../forms-skills" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # A callable's argument and return contracts are JSON, read as the old code read them (serde_json 1). Already in
@@ -34,7 +36,7 @@ core-vault = { workspace = true }
 # The real context board: the entry that fills its port `board.section` is proved against it.
 pack-context-board = { path = "../pack-context-board" }
 # The experiment loop, whose port `experiment.target` this pack fills, and the training pack, whose reads the filler
-# asks: the forms spelt again here are held to the bytes of both.
+# asks: the names of the one and the forms of the other, spelt again here, are held to theirs.
 pack-experiment-loop = { path = "../pack-experiment-loop" }
 pack-model-training = { path = "../pack-model-training" }
 proofs-host = { workspace = true }

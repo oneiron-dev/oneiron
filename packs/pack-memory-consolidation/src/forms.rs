@@ -7,6 +7,10 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
+/// The candidate as `extract.candidates` answers it, written once in the crate `forms-claim-extraction`: a caller hands
+/// `consolidate.settle` the candidates it was given, unchanged.
+pub use forms_claim_extraction::{ByteSpan, Candidate, Cited, MadeFrom, SourceAt, Speaker, Subject};
+
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -38,88 +42,6 @@ pub mod names {
     pub const CURSOR_ROW: Name = Name::new("consolidate.form.cursor_row");
     /// The stored form of a `consolidate.restored` row.
     pub const RESTORED_ROW: Name = Name::new("consolidate.form.restored_row");
-}
-
-// ---- The candidate: the form `extract.candidates` of the pack `extract` answers, field for field. A caller hands
-// ---- `consolidate.settle` the candidates it was given, unchanged. (`tests.rs` compares the bytes with that pack's.)
-
-/// A row at the version read: the pinned source.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct SourceAt {
-    pub key: RowKey,
-    pub version: Id,
-}
-
-/// Who spoke the words a candidate was read from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Speaker {
-    Person,
-    Agent,
-    Counterparty,
-    System,
-    Tool,
-    Injected,
-    Unknown,
-}
-
-/// What made the candidate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MadeFrom {
-    SavedTags,
-    Model,
-}
-
-/// UTF-8 bytes of a text row, half open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ByteSpan {
-    pub start: u32,
-    pub end: u32,
-}
-
-/// Whom or what a candidate is about. `Entity`: an entity that stands. `Named`: words only; the round settles no
-/// claim about a subject that is no entity yet and names the candidate ([`RefusedWhy::SubjectNotAnEntity`]).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Subject {
-    Entity { entity: RowKey },
-    Named { kind: String, name: String },
-}
-
-/// One more quote a candidate cites, at its row's version.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Cited {
-    pub text: SourceAt,
-    pub quote: ByteSpan,
-    pub whitespace_folded: bool,
-}
-
-/// One candidate: what a source says about a subject, with the pinned source, the passage and the quote.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Candidate {
-    /// The row read, at the version read: the source a claim of it names.
-    pub source: SourceAt,
-    /// The text row's own place; never a wider one.
-    pub place: Place,
-    /// The row whose text the passage and the quote index.
-    pub text_row: RowKey,
-    pub passage: ByteSpan,
-    /// Found exactly once in the passage.
-    pub quote: ByteSpan,
-    /// Found only after folding whitespace: the weaker path.
-    pub whitespace_folded: bool,
-    pub subject: Subject,
-    pub predicate: String,
-    pub value: String,
-    /// 0 to 1000, per mille.
-    pub confidence: u16,
-    pub speaker: Speaker,
-    /// A counterparty's words.
-    pub imported: bool,
-    pub made_from: MadeFrom,
-    pub hints: Vec<String>,
-    /// Every quote cited, each at its row's version; the first is `text_row`/`quote`.
-    pub evidence: Vec<Cited>,
-    /// Every row witnessing the subject, at the version read.
-    pub witnesses: Vec<SourceAt>,
 }
 
 // ---- `consolidate.settle`

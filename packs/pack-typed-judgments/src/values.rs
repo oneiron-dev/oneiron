@@ -4,51 +4,8 @@
 //! reachable from `core-pack-api` yet, see `CORE-CHANGE-REQUESTS.md`). Dropped with their rows: the rung of people
 //! (`Human`), the owner's dial (bands are Settings), the person's changed answer and the host's rule references.
 
+pub use forms_typed_judgments::Rung;
 use serde::{Deserialize, Serialize};
-
-/// A rung of the walk, in the order of the walk. The old rung of people is not carried: the pack abstains and the
-/// core asks (brief section 3, DROP).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum Rung {
-    /// A rule row answers by question name and version.
-    Rule,
-    /// A head trained for the question (`judge.head`).
-    Head,
-    /// The decision model on its wire (old `SystemOne`).
-    DecisionWire,
-    /// A served typed-decision model a unit in the band moves to.
-    Precision,
-    /// The house model in decision-read mode (old `Escalation`).
-    LabelRead,
-    /// The large model (old `Big`).
-    Large,
-}
-
-impl Rung {
-    pub const ALL: [Rung; 6] = [Rung::Rule, Rung::Head, Rung::DecisionWire, Rung::Precision, Rung::LabelRead, Rung::Large];
-
-    /// The rung's name as the list `judge.rungs` spells it.
-    pub fn name(self) -> &'static str {
-        use crate::rungs::*;
-        match self {
-            Rung::Rule => RULE,
-            Rung::Head => HEAD,
-            Rung::DecisionWire => DECISION_WIRE,
-            Rung::Precision => PRECISION,
-            Rung::LabelRead => LABEL_READ,
-            Rung::Large => LARGE,
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Rung> {
-        Rung::ALL.into_iter().find(|r| r.name() == name)
-    }
-
-    /// Whether it is a model rung (all but the rule).
-    pub fn is_model(self) -> bool {
-        self != Rung::Rule
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DecisionClass {

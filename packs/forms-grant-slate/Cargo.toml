@@ -1,0 +1,25 @@
+[package]
+name = "forms-grant-slate"
+description = "The forms of `slate.draft`, `slate.diff` and `slate.read`: the description of an actor with the things it can do, the slate drafted from it row by row, and the charters and the earlier rulings a read gives."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Values one pack publishes to others (`tools/check_order.py`, rules 6 and 8): no body, no declaration, no version of its own.
+[package.metadata.order]
+layer = "forms"
+publisher = "pack-grant-slate"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+forms-tools = { path = "../forms-tools" }
+serde = { workspace = true }
+
+# The kept bytes are read as this crate's form and as the publisher's own.
+[dev-dependencies]
+postcard = { workspace = true }
+serde_json = { workspace = true }
+pack-grant-slate = { path = "../pack-grant-slate" }

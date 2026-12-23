@@ -9,6 +9,9 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 
+/// No arguments: the lane is the call's place. The input of a verb that takes nothing, as `hubs` publishes it.
+pub use forms_hubs::Nothing;
+
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -33,10 +36,6 @@ pub mod names {
     pub const CORE_FRAME: Name = Name::new("lane.form.core_frame");
     pub const COUNT: Name = Name::new("lane.form.count");
 }
-
-/// No arguments: the lane is the call's place.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Nothing {}
 
 // ---- stored rows ----
 

@@ -5,7 +5,7 @@
   the notes below say of the key holds while the Owner has it on. The text of a failed program's error is kept whole.
 
 - ROW context-read-and-code-as-the-viewer. `codemode.view` (a read; `ViewArgs` to `Viewed`) answers sources for the one
-  who looks: a `Question` (byte for byte the `ReadDecl` of `pack-lens`) or a `Block` of Code Mode. `src/body/view.rs`.
+  who looks: a `Question` (the `ReadDecl` of `forms-lens`) or a `Block` of Code Mode. `src/body/view.rs`.
   - A block goes the way of a run: `program_of` (its source and the review key), `prepare`, `run_program` (the staging,
     the runner's port, the deadline). It differs in `Attempt::View` alone: no run, journal or end is written, and each
     call goes through `CoreCalls::read_as_viewer`, under which the Gate refuses `gate.read_wrote` every act that writes,

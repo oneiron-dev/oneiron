@@ -12,6 +12,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-recall-ranking = { path = "../forms-recall-ranking" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # The reader's budget is counted in o200k_base tokens, as the old code counted it (old

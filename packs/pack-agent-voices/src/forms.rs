@@ -1,12 +1,22 @@
 //! The pack's forms, encoded with postcard: the `args` inside the core's frame (`core_pack_api::ActInput::args`), the
-//! output of each verb, the stored rows, and the forms of the port `agentvoice.cloner`. A filler spells the port's
-//! forms again field by field, in this order (postcard is positional).
+//! output of each verb, the stored rows, and the forms of the port `agentvoice.cloner`. Those a filler of the port or
+//! a caller of `agentvoice.voice_for` speaks are written once, in the crate `forms-agent-voices`.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
+
+pub use forms_agent_voices::{
+    Clip, CloneDelete, CloneDeleted, CloneLook, CloneMade, CloneMake, CloneSeen, CloneTold,
+    TargetState, ToldOf, VoiceFor, VoiceGiven,
+};
+
+/// The route to a provider, as a `model.provider` row of `model-routing` holds it (the type of `forms-model-slot`): the
+/// filler sends there and to nowhere else, signed in with the login it names by its ids, never a value. `login.account`
+/// is the account the voice is made in. Until need G35 the core does not judge the route before a clip leaves.
+pub use forms_model_slot::{LoginHandle as ProviderLogin, Route as ProviderRoute};
 
 /// The names of the forms, as the verbs' declarations give them. The port's forms are in [`crate::port`].
 pub mod names {
@@ -23,14 +33,6 @@ pub mod names {
     pub const TARGET_LOOKED: Name = Name::new("agentvoice.form.target_looked");
     pub const VOICE_FOR: Name = Name::new("agentvoice.form.voice_for");
     pub const VOICE_GIVEN: Name = Name::new("agentvoice.form.voice_given");
-}
-
-/// One reference clip: its audio, the audio's media type (`audio/wav`), and the words spoken in it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Clip {
-    pub media_type: String,
-    pub audio: Vec<u8>,
-    pub words: String,
 }
 
 /// Where a pack of clips came from.
@@ -86,36 +88,6 @@ pub struct RefRemoved {
     pub clips: u32,
 }
 
-/// The ids of the kept login a filler signs in with at the provider: never a value (the form of `model-routing`'s
-/// `LoginHandle`, field by field).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderLogin {
-    pub login: Id,
-    /// The provider account's id: the account the voice is made in.
-    pub account: Id,
-}
-
-/// The route to a provider, as a `model.provider` row of `model-routing` holds it (the form of its `Route`, field by
-/// field): the filler sends there and to nowhere else. Until need G35 the core does not judge it before a clip leaves.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderRoute {
-    /// The provider's name in the catalogue.
-    pub provider: String,
-    /// The filler's protocol for the provider (its own codec name).
-    pub codec: String,
-    /// The bare host; none for a provider on this machine.
-    pub host: Option<String>,
-    /// The base path the filler's own paths follow, e.g. `/v1`.
-    pub base_path: String,
-    pub login: Option<ProviderLogin>,
-}
-
-impl ProviderRoute {
-    pub fn is_empty(&self) -> bool {
-        self == &ProviderRoute::default()
-    }
-}
-
 /// `agentvoice.target.make`: make `voice` at `provider` through the pack `filler` (the filler of `agentvoice.cloner`
 /// for that provider), over `route`. The price is the frame's `amount`; the payer is the line of the place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,17 +102,6 @@ pub struct TargetMake {
     pub language: String,
     /// Send the voice's generated packs too. A generated pack is optional, never the only source.
     pub include_generated: bool,
-}
-
-/// A pointer's state, as the provider gives it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TargetState {
-    /// Asked; the provider's answer is not known yet.
-    Making,
-    /// The provider holds the voice until it is verified there (its own step, answered by the person there).
-    Awaiting,
-    /// The provider holds the voice and renders in it.
-    Verified,
 }
 
 /// What `agentvoice.target.make` answers: the pointer's state, and the intake row its provider's id crossed (kept whole).
@@ -187,105 +148,6 @@ pub struct TargetDropped {
     pub word: String,
 }
 
-/// `agentvoice.voice_for`: the voice a call to speak at `provider` gets. `clip_each_call`: the offer takes the clips
-/// with each call (else it renders in a voice made there). `register`: the register wanted; none, the first.
-/// `include_generated`: a generated pack may be handed (never when it is the voice's only source).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VoiceFor {
-    pub voice: String,
-    pub provider: Name,
-    pub clip_each_call: bool,
-    pub register: Option<String>,
-    pub include_generated: bool,
-}
-
-/// What `agentvoice.voice_for` answers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum VoiceGiven {
-    /// Render in the provider's copy, by its id there.
-    Target { provider_voice_id: String },
-    /// Send these clips with the call. `voice` is the voice they are of (the fallback's, when it stood in).
-    Clips { voice: String, register: String, clips: Vec<Clip> },
-}
-
-// ---------------------------------------------------------------------------------------------
-// The port `agentvoice.cloner`
-// ---------------------------------------------------------------------------------------------
-
-/// `agentvoice.cloner.make`: make a voice from clips. `act` is the make's act id: the far side finds the voice again
-/// by it (a look-up after a crash).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CloneMake {
-    pub act: Id,
-    pub provider: Name,
-    pub route: ProviderRoute,
-    pub name: String,
-    pub language: String,
-    pub clips: Vec<Clip>,
-}
-
-/// What `agentvoice.cloner.make` answers. `provider_voice_id` is none while the request has not been answered.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CloneMade {
-    pub provider_voice_id: Option<String>,
-    pub state: TargetState,
-}
-
-/// `agentvoice.cloner.look`: what became of the make of act `act` at `provider`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CloneLook {
-    pub act: Id,
-    pub provider: Name,
-    pub route: ProviderRoute,
-}
-
-/// What `agentvoice.cloner.look` answers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CloneSeen {
-    /// The provider holds a voice made by that act.
-    Made { provider_voice_id: String, state: TargetState },
-    /// The provider documents that it holds none (proof, not "a search found nothing").
-    NotThere,
-    /// The far side's answer does not tell: the make is left as it is.
-    CannotTell,
-}
-
-/// `agentvoice.cloner.delete`: delete the provider's copy by its id there.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CloneDelete {
-    pub provider: Name,
-    pub route: ProviderRoute,
-    pub provider_voice_id: String,
-    /// The drop's act id: the filler tells the delete's end under it (`agentvoice.cloner.told`).
-    pub act: Id,
-}
-
-/// What `agentvoice.cloner.delete` answers: `true`, the provider deleted it and the filler knows it inside the act;
-/// `false`, not known inside the act (its request leaves after the commit): the end comes by `agentvoice.cloner.told`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CloneDeleted {
-    pub deleted: bool,
-}
-
-/// Which request of the filler a told end is of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ToldOf {
-    Made,
-    Deleted,
-}
-
-/// `agentvoice.cloner.told`: the end of a filler's make or delete that left after its act's commit, told from the
-/// filler's own outcome entry. `act`: the make's act (`CloneMake::act`) or the drop's (`CloneDelete::act`).
-/// `word`: when not done, the provider's or the core's word (a name, bounded); empty when done. No answer bytes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CloneTold {
-    pub act: Id,
-    pub what: ToldOf,
-    pub done: bool,
-    pub provider_voice_id: Option<String>,
-    pub word: String,
-}
-
 // ---------------------------------------------------------------------------------------------
 // Stored rows (written in form by name, read with the strict reader)
 // ---------------------------------------------------------------------------------------------
@@ -314,7 +176,7 @@ pub struct TargetRow {
     /// read only by whoever reads them all and goes with the erase of each, whatever becomes of the packs later.
     pub persons: Vec<Id>,
     /// The route every later call of the port for this pointer goes over (the make's own).
-    #[serde(default, skip_serializing_if = "ProviderRoute::is_empty")]
+    #[serde(default, skip_serializing_if = "says_no_route")]
     pub route: ProviderRoute,
     /// The fingerprint of the exact clips sent: a pointer whose clips changed or were removed is stale and not handed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -322,6 +184,11 @@ pub struct TargetRow {
     /// Whether the make sent the voice's generated packs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_generated: bool,
+}
+
+/// Whether a pointer's row says no route: then none is written.
+fn says_no_route(route: &ProviderRoute) -> bool {
+    route == &ProviderRoute::default()
 }
 
 /// A row of `agentvoice.target_drop`: a pointer's last drop that sent a delete, kept under the pointer's key so a

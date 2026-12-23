@@ -1,6 +1,6 @@
 //! The pack's published forms: the arguments and the output of each verb, and the requests and the answers of the
 //! ports `experiment.target` and `experiment.axis`. Every one is encoded with postcard, fields in the order written
-//! here. Another pack spells these again in its own crate (a pack's crate names no other pack's crate): do not
+//! here. Those another pack speaks are written once, in the crate `forms-experiment-loop`: do not
 //! change one; a field is added at the END of a form, a variant at the END of an enum.
 
 use core_pack_api::base::fingerprint::Id;
@@ -9,7 +9,12 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
-pub use crate::goal_vector::AxisKind;
+/// The forms of the port `experiment.target` and of `experiment.verdict.get`, which a filler and a reader name.
+pub use forms_experiment_loop::{
+    AxisKind, AxisMeasured, CandidateRef, CompareBytes, CompareRequest, Made, MakeRequest,
+    PartsPerMillion, Ran, RunMeasure, RunRequest, Scorer, Target, VerdictAsk, VerdictRef,
+    VerdictShown, VerdictWord, Verdicts, VersionHash,
+};
 
 /// The names of the forms, as the declaration gives them.
 pub mod names {
@@ -57,10 +62,6 @@ pub mod names {
     pub const RUN_KEPT: Name = Name::new("experiment.form.run_kept");
 }
 
-/// The content hash of one version of a thing, as the thing's own pack names it: 32 bytes. In postcard an array of
-/// 32 bytes is those 32 bytes, with no length before them.
-pub type VersionHash = [u8; 32];
-
 /// The digest of one output: the pack's fingerprint of the output's TEXT, as the row a filler kept it in holds it
 /// ([`Ran::output`]: a record's text, or an entity's document). The loop reads that row itself and takes this of
 /// it; a case's label is this of the output that passes.
@@ -69,91 +70,12 @@ pub fn output_digest(text: &str) -> VersionHash {
     *Id::of(Purpose::new("experiment.output"), &[text.as_bytes()]).as_bytes()
 }
 
-/// A score or a share in parts per million: 0 to 1,000,000. Higher is better on every axis (a cost axis is scored
-/// so that cheaper is higher).
-pub type PartsPerMillion = u32;
-
 /// The top of [`PartsPerMillion`].
 pub const MILLION: PartsPerMillion = 1_000_000;
 
 // ---------------------------------------------------------------------------------------------
 // The port `experiment.target`: three operations, each filled by the ONE pack the campaign's row names
 // ---------------------------------------------------------------------------------------------
-
-/// `experiment.target.make`: make a candidate from one parent (a fork) or two (a weave) and a change. The entry is a
-/// WRITE of the filler's: it keeps the candidate as a version of its own that is NOT in use, and admits nothing.
-/// A thing its pack protects is no target: the entry refuses.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MakeRequest {
-    /// The campaign that asks. The filler keeps it beside its candidate: it is half of what `experiment.verdict.get`
-    /// is asked by.
-    pub campaign: Id,
-    /// The thing the campaign improves: a row of the filler's own (a skill, a model seat, a claim).
-    pub thing: RowKey,
-    /// One hash or two: the versions the candidate is made from. Each is the incumbent or a candidate of the
-    /// campaign, lost ones too.
-    pub parents: Vec<VersionHash>,
-    /// The row that holds the change (a writer's draft), which the entry reads under its own view; `None`: the
-    /// filler makes the change itself.
-    pub change: Option<RowKey>,
-}
-
-/// The answer of `experiment.target.make`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Made {
-    /// The candidate's content hash: what a verdict is for.
-    pub hash: VersionHash,
-    /// The filler's own row of the candidate version.
-    pub version: RowKey,
-}
-
-/// `experiment.target.run`: run one version on one case and keep the output. The entry is a WRITE of the filler's.
-/// It is handed the case's SOURCE row and never the expected answer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunRequest {
-    pub campaign: Id,
-    pub thing: RowKey,
-    /// The version to run: the incumbent's hash or a candidate's.
-    pub version: VersionHash,
-    /// The case's source: the row that holds the task. The entry reads it under its own view.
-    pub case: RowKey,
-}
-
-/// The answer of `experiment.target.run`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Ran {
-    /// The output's ref: the row the filler kept the output in. It is a row of Memory's that the scoring act's view
-    /// gives (a record, or an entity with a document; a row of a pack's plain table is given to no other pack): the
-    /// loop reads its text and fingerprints it ([`output_digest`]); a case with a label passes when that equals
-    /// the label.
-    pub output: RowKey,
-    /// The filler's own word for the output's digest. The loop does NOT score by it: a score is bound to the
-    /// output's row, never to what a filler says of it.
-    pub digest: VersionHash,
-    /// What the run measured of itself, by the name of a goal's axis (its cost, its time).
-    pub measures: Vec<RunMeasure>,
-}
-
-/// One measure a run reports of itself.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunMeasure {
-    /// The name of the goal's axis it is a value of.
-    pub axis: String,
-    pub value: PartsPerMillion,
-}
-
-/// `experiment.target.compare`: give the bytes by which a version is compared with another. The entry is a READ.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CompareRequest {
-    pub thing: RowKey,
-    pub version: VersionHash,
-}
-
-/// The answer of `experiment.target.compare`: two versions are the same when these bytes are equal.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CompareBytes {
-    pub bytes: Vec<u8>,
-}
 
 // ---------------------------------------------------------------------------------------------
 // The port `experiment.axis`: one operation, filled by the ONE pack the campaign's row names
@@ -194,15 +116,6 @@ pub struct AxisValue {
 // The campaign
 // ---------------------------------------------------------------------------------------------
 
-/// What a campaign improves and which pack makes and runs its candidates.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Target {
-    /// The pack that fills `experiment.target` for every call of this campaign, by its declared name.
-    pub filler: Name,
-    /// The thing, a row of that pack's.
-    pub thing: RowKey,
-}
-
 /// Where the value of a goal's axis comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AxisFrom {
@@ -221,13 +134,6 @@ pub struct GoalAxis {
     pub name: String,
     pub kind: AxisKind,
     pub from: AxisFrom,
-}
-
-/// How a case's output is graded.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Scorer {
-    /// Fixed code: a case passes when the digest of the run's output equals the case's label.
-    Digest,
 }
 
 /// The input of `experiment.open`.
@@ -288,13 +194,6 @@ pub struct WeaveArgs {
     pub change: Option<RowKey>,
 }
 
-/// One candidate: a campaign and the candidate's hash.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CandidateRef {
-    pub campaign: Id,
-    pub hash: VersionHash,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CandidateStateWord {
     Made,
@@ -342,15 +241,6 @@ pub struct ScoreArgs {
     pub cohort: Id,
 }
 
-/// One axis scored for the incumbent (`before`) and the candidate (`after`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AxisMeasured {
-    pub name: String,
-    pub kind: AxisKind,
-    pub before: PartsPerMillion,
-    pub after: PartsPerMillion,
-}
-
 /// The output of `experiment.measure`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Measured {
@@ -373,74 +263,11 @@ pub struct Exposed {
     pub servings: u32,
 }
 
-/// The word of a verdict. `Better`: better on one axis and worse on none. A tie on every axis is `NotBetter`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum VerdictWord {
-    Better,
-    NotBetter,
-    Tradeoff,
-    Unknown,
-}
-
 /// The output of `experiment.confirm`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Confirmed {
     pub verdict: Id,
     pub word: VerdictWord,
-}
-
-/// One verdict of a campaign, by its id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VerdictRef {
-    pub campaign: Id,
-    pub verdict: Id,
-}
-
-/// The input of `experiment.verdict.get`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum VerdictAsk {
-    /// Every verdict of one candidate hash in one campaign, the oldest first.
-    OfCandidate(CandidateRef),
-    /// The one verdict at the row key a pack that hears `experiment.verdict` was told.
-    AtRow(RowKey),
-}
-
-/// One verdict as `experiment.verdict.get` shows it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VerdictShown {
-    pub verdict: Id,
-    pub campaign: Id,
-    /// The thing the campaign improves, and the pack that fills its target.
-    pub target: Target,
-    pub candidate: VersionHash,
-    /// The hash the candidate was compared with: the campaign's incumbent. A target admits on this verdict only
-    /// while its version in use still has this hash.
-    pub incumbent: VersionHash,
-    pub goal: RowKey,
-    pub goal_revision: u64,
-    pub word: VerdictWord,
-    pub axes: Vec<AxisMeasured>,
-    /// The cases the verdict names: those of the cohort still there when it is read.
-    pub cases: u32,
-    /// The families of sources the cases come from.
-    pub families: u32,
-    pub cohort: Id,
-    pub exposure: Id,
-    pub scorer: Scorer,
-    pub at: Moment,
-    /// A later act voided it; the row stays.
-    pub voided: bool,
-    /// The cases the scoring act was shown and ran. The act of a person scores the cases that person's view gives:
-    /// fewer than the cohort's count, less what `cases` lost since, says the verdict rests on a part of the cohort.
-    pub scored: u32,
-    /// The ask to the Owners that is open on a verdict "trade-off" (an ask of the pack `tasks`), when one was made.
-    pub asked: Option<Id>,
-}
-
-/// The output of `experiment.verdict.get`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Verdicts {
-    pub verdicts: Vec<VerdictShown>,
 }
 
 // ---------------------------------------------------------------------------------------------

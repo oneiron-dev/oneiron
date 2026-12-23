@@ -1,5 +1,6 @@
 //! The forms of other packs' verbs this body calls. Those of `tasks` are the types of `forms-tasks`, the crate that
-//! pack publishes them in; those of `code-history` are spelt here, from its brief, until it publishes them.
+//! pack publishes them in, and those of `code-history` the types of `forms-code-history`, but for the arguments of
+//! `code.commit.record` ([`CommitRecordArgs`]).
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -7,6 +8,10 @@ use core_pack_api::rows::scope::Place;
 use core_pack_api::{ActContext, ActInput, CoreCalls, HeldAct, InnerCall};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+pub use forms_code_history::{
+    CommitRecorded, POINTER_GREEN, POINTER_HEAD, PointerAdvanceArgs, PointerAdvanced,
+    PointerReadArgs, PointerSeen,
+};
 pub use forms_tasks::{TaskRef, TaskSeen};
 
 /// How the answer of a nested call is read: every byte is the form's, except for a form that says it reads the
@@ -18,11 +23,7 @@ pub trait Answered: DeserializeOwned {
 }
 impl Answered for CommitRecorded {}
 impl Answered for PointerAdvanced {}
-impl Answered for Option<PointerSeen> {
-    fn read_answer(bytes: &[u8]) -> Result<Self, Refusal> {
-        postcard::take_from_bytes::<Option<PointerSeen>>(bytes).map(|(seen, _)| seen).map_err(|_| super::unreadable("the answer of code.pointer.read"))
-    }
-}
+impl Answered for Option<PointerSeen> {}
 impl Answered for crate::overlap::Created {}
 
 /// What `tasks.get` answers. The queue looks at the open try and its holder: the rest of the answer (the brief, the
@@ -52,25 +53,9 @@ pub fn pointer(cx: &ActContext, core: &dyn CoreCalls, repository: Id, pointer: &
     }
 }
 
-// NAMES[code-history]: `code.pointer.read` answers where a pointer stands; its form is not published yet and is
-// read from the brief's line on the two pointers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PointerReadArgs {
-    pub repository: Id,
-    pub pointer: String,
-}
-
-/// The START of a pointer's row: the commit it names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PointerSeen {
-    pub to: Id,
-}
-
-// NAMES[code-history]: the forms of `code.commit.record` and `code.pointer.advance` are not published yet. These
-// are read from its brief's one line each ("the evidence that the tree was tested is handed in by the caller";
-// "expects the old value; else `code.pointer_moved`").
-
-/// `code.commit.record`: a commit whose tree is `parent`'s with `changes` applied in order.
+/// `code.commit.record` as the queue asks for it: a commit whose tree is `parent`'s with `changes` applied in order.
+// OWN FORM: it is not the published form of that verb. `code-history` takes a message and the whole tree by its paths,
+// and no verb of it applies changes yet, so there is no type of `forms-code-history` this one could be.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitRecordArgs {
     pub repository: Id,
@@ -78,29 +63,6 @@ pub struct CommitRecordArgs {
     pub changes: Vec<Id>,
     /// The verdicts that say the tree was tested: ids of `queue.verdict` rows.
     pub evidence: Vec<Id>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommitRecorded {
-    pub commit: Id,
-}
-
-/// The two pointers of a repository the queue advances.
-pub const POINTER_HEAD: &str = "head";
-pub const POINTER_GREEN: &str = "green";
-
-/// `code.pointer.advance`: the pointer moves from `expected` to `to`, or the call is refused `code.pointer_moved`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PointerAdvanceArgs {
-    pub repository: Id,
-    pub pointer: String,
-    pub expected: Option<Id>,
-    pub to: Id,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PointerAdvanced {
-    pub to: Id,
 }
 
 /// How a nested call of another pack's verb ended.

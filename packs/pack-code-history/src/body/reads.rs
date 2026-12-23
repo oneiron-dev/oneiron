@@ -7,9 +7,8 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EdgeBody, EntityBody, EntityId, Filter, RecordBody, RecordId, TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY, claim_of_key, record_key};
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey};
+use core_pack_api::rows::store::{BlobHash, ByteRange};
 use core_pack_api::Answer;
-use serde::{Deserialize, Serialize};
 
 use super::{Act, Commit, answer, not_there, read};
 use crate::code_locator::decoded_text;
@@ -20,6 +19,7 @@ use crate::rows::{id_text, tree_hash, unhex, version_bytes};
 use crate::semantic_diff::{code_text_diff, semantic_code_diff};
 use crate::unit_blame::{Units, blame_units};
 use crate::{kinds, words};
+use forms_artifacts::{ArtifactAsked, VersionSeen};
 
 impl Act<'_> {
     /// A stretch of one file content of a repository; `code.version_missing` where the vault does not hold it.
@@ -346,30 +346,3 @@ pub const WHOLE_FILE_UNIT: &str = "file";
 
 /// The media type of a version that is a tree of files.
 pub const TREE_MEDIA_TYPE: &str = "inode/directory";
-
-// NAMES[artifacts]: the request and the answer of `artifacts.kind.versions`, copied from that pack's published
-// names (this crate cannot name its crate); a test compares one request and one answer byte for byte.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ArtifactAsked {
-    pub artifact: RowKey,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VersionAsked {
-    pub artifact: RowKey,
-    pub version: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VersionSeen {
-    pub number: u64,
-    pub hash: BlobHash,
-    pub bytes: u64,
-    pub before: Option<u64>,
-    pub made_from: Option<VersionAsked>,
-    pub name: String,
-    pub media_type: String,
-    pub archived: bool,
-    pub writer: Id,
-    pub written: Moment,
-}

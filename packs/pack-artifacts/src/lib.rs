@@ -39,35 +39,11 @@ use core_pack_api::base::register::Name;
 pub const PACK: Name = Name::new("artifacts");
 
 /// Its kinds of row.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// A file with no typed body: an Entity of Memory's with no document; its label is the file's name. Also the
-    /// file face of every other kind (an export lands as one).
-    pub const FILE: Name = Name::new("artifacts.file");
-    /// One version of a file: its number, the hash and the length of its bytes (large bytes bound to this row),
-    /// the version before, what it was made from. Keyed under its file.
-    pub const VERSION: Name = Name::new("artifacts.version");
-    /// One row per file, in the versions' table: the greatest number ever given (never used twice).
-    pub const NUMBERING: Name = Name::new("artifacts.numbering");
-    /// A thread of review: the artifact, the version and the locator it stands on, its state, the task it was
-    /// assigned to; when detached, the words it stood on. Keyed under its artifact.
-    pub const THREAD: Name = Name::new("artifacts.thread");
-    /// One comment of a thread. Keyed under its thread.
-    pub const COMMENT: Name = Name::new("artifacts.comment");
-    /// A named pointer of an artifact (`published`, `preview`) to one pinned version, with its tier.
-    pub const POINTER: Name = Name::new("artifacts.pointer");
-    /// The entries a pointer to a tree pins, each by its relative path; the row uses every entry's bytes. Keyed
-    /// under its pointer, in the pointers' table.
-    pub const POINTER_TREE: Name = Name::new("artifacts.pointer_tree");
-}
+pub use forms_artifacts::kinds;
 
 /// Its tables: each kind above but the file (an Entity of Memory's) lives in a table of the pack's own.
 pub mod tables {
-    use core_pack_api::base::register::Name;
-    pub const VERSION: Name = Name::new("artifacts.version");
-    pub const THREAD: Name = Name::new("artifacts.thread");
-    pub const COMMENT: Name = Name::new("artifacts.comment");
-    pub const POINTER: Name = Name::new("artifacts.pointer");
+    pub use forms_artifacts::kinds::{COMMENT, POINTER, THREAD, VERSION};
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -83,7 +59,8 @@ pub mod verbs {
     pub const EXPORT: Name = Name::new("artifacts.export");
     pub const VERSION_ARCHIVE: Name = Name::new("artifacts.version.archive");
     pub const VERSION_RESTORE: Name = Name::new("artifacts.version.restore");
-    pub const COMMENT: Name = Name::new("artifacts.comment");
+    /// It writes the kind of row of this name.
+    pub const COMMENT: Name = super::kinds::COMMENT;
     pub const COMMENT_REMOVE: Name = Name::new("artifacts.comment.remove");
     pub const COMMENT_RESTORE: Name = Name::new("artifacts.comment.restore");
     pub const THREAD_RESOLVE: Name = Name::new("artifacts.thread.resolve");

@@ -9,6 +9,8 @@ use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 pub use crate::fold_ledger::FoldKind;
+/// Outcome tag of a closed `loop.step`, as `forms-agent-loop` publishes it.
+pub use forms_agent_loop::StepEnd as ClosedStepEnd;
 
 /// The names of the forms, as the declaration gives them.
 pub mod names {
@@ -260,26 +262,6 @@ pub struct ClosedStepReply {
     pub speech: Option<String>,
     /// The heal's refusal feedback (`HealSeen::refusal`), if the reply did not heal.
     pub feedback: Option<String>,
-}
-
-/// Outcome tag of a closed `loop.step`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ClosedStepEnd {
-    Ran,
-    Rested,
-    Waits {
-        on: core_pack_api::base::register::Name,
-    },
-    Cut {
-        settled: Vec<Id>,
-    },
-    Declined,
-    Unreadable,
-    NotCarried,
-    NotConfirmed,
-    Failed {
-        word: core_pack_api::base::register::Name,
-    },
 }
 
 /// Caller-visible projection of one closed `loop.step` row.

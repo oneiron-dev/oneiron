@@ -43,14 +43,7 @@ use core_pack_api::base::register::Name;
 pub const PACK: Name = Name::new("judge");
 
 /// Its kind of row and the table of its own.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// A fitted map from raw chance to fitted chance for one question, version, answer route, model and policy
-    /// revision. Derived from labelled answers; it keeps numbers only (no label's text, no answer's words, no key
-    /// of a row it was fitted on).
-    pub const FIT: Name = Name::new("judge.fit");
-    pub const TABLE_FIT: Name = Name::new("judge.fit");
-}
+pub use forms_typed_judgments::kinds;
 
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {
@@ -104,14 +97,7 @@ pub mod keys {
 }
 
 /// The names of the rungs, as the values of the list `judge.rungs` spell them.
-pub mod rungs {
-    pub const RULE: &str = "judge.rung.rule";
-    pub const HEAD: &str = "judge.rung.head";
-    pub const DECISION_WIRE: &str = "judge.rung.decision_wire";
-    pub const PRECISION: &str = "judge.rung.precision";
-    pub const LABEL_READ: &str = "judge.rung.label_read";
-    pub const LARGE: &str = "judge.rung.large";
-}
+pub use forms_typed_judgments::rungs;
 
 /// The job that fits; also the verb [`verbs::FIT_RUN`].
 pub const JOB_FIT_RUN: Name = verbs::FIT_RUN;

@@ -1,8 +1,13 @@
-//! The pack's input and output forms (postcard, fields in the order written), and the stored form of `judge.fit`.
+//! The pack's input and output forms (postcard, fields in the order written), and the stored form of `judge.fit`. A
+//! labelled answer and the read `standq.labels` that serves them are in the crate `forms-typed-judgments`, which
+//! `standing-questions` names too.
 
 use crate::values::Rung;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::Moment;
+pub use forms_typed_judgments::{
+    AnswerRoute, LabelledAnswer, LabelsAsked, LabelsShown, PlacedLabel,
+};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -55,21 +60,6 @@ pub struct FitsRun {
     pub unreadable: u32,
 }
 
-/// How an answer was returned (old `DecisionRoute`, the people's routes dropped).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum AnswerRoute {
-    /// The first answer stood.
-    Direct { rung: Rung },
-    /// The answer of the one step up stood.
-    SteppedUp { rung: Rung },
-    /// The step up did not finish; the first answer stood.
-    StepUnfinished { rung: Rung },
-    /// A wide choice answered by a tournament.
-    Selection { rung: Rung },
-    /// The rule rung answered.
-    Rule,
-}
-
 /// The key of a fit: what its pairs share (old `RouteGroupKey`). The model is the digest of the pins that measured
 /// the chances (`Id::of` of their names); the policy is the revision of the bands and thresholds in force.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -118,47 +108,4 @@ pub struct FitRow {
     pub acceptance: Vec<AcceptanceAtCut>,
     /// When the job made it (`cx.at`).
     pub made_at: Moment,
-}
-
-// The labelled answer as `standq.labels` of the pack `standing-questions` answers it: its `LabelRow`, field for field,
-// byte for byte (compared with that pack's own form by `tests/typed_judgments/real_standing_questions.rs`).
-/// One labelled answer as the fit reads it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct LabelledAnswer {
-    pub question: String,
-    pub version: u32,
-    /// The answer's row (the case the split joins on); never stored in a fit.
-    pub answer: Id,
-    /// The fact that labelled it; the answer itself when labelled by silence.
-    pub fact: Id,
-    /// The label: the answer held (or, for yes/no, the outcome was yes).
-    pub label: bool,
-    /// The label's weight in thousandths.
-    pub weight_permille: u16,
-    /// The raw chance the answer was given at, in thousandths, and how it was returned.
-    pub chance_permille: u16,
-    pub route: AnswerRoute,
-    pub model: Id,
-    pub policy: u32,
-    /// The answer as given (yes/no: P(yes) is the chance; any other answer: the chance it holds).
-    pub yes_no: Option<bool>,
-}
-
-/// `standq.labels`' request (`LabelsAsked` of `standing-questions`, byte for byte): the fit asks every question the
-/// job may read, page by page.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct LabelsAsked {
-    pub question: Option<String>,
-    pub version: Option<u32>,
-    /// The `next` of the page before; `None` for the first page.
-    pub after: Option<Vec<u8>>,
-}
-
-/// `standq.labels`' answer (`LabelsShown` of `standing-questions`, byte for byte): each label row with the place it
-/// sits at (`PlacedLabel`, a two-field struct, encodes as this pair), `None` for a row that did not read as its form;
-/// `next` is the cursor of the page after, `None` at the end.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct LabelsShown {
-    pub labels: Vec<(Place, Option<LabelledAnswer>)>,
-    pub next: Option<Vec<u8>>,
 }

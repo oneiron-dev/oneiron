@@ -35,8 +35,8 @@ The four every pack owes: installed and used with no step by hand (`gate::instal
 close, reopen and tick with the same result once (sentence 4); a second reader who must not see does not see
 (sentence 7); an erase reaches everything with the body switched off (sentence 6). Byte for byte with the landed
 packs: `saved_tags::the_forms_of_tag_read_are_byte_for_byte_the_landed_tagging_packs`,
-`model::the_forms_of_model_generate_are_byte_for_byte_the_landed_model_routing_packs`,
-`saved_tags::the_forms_of_resolve_read_are_byte_for_byte_the_landed_entity_resolution_packs`. Fresh tags only
+`model::the_forms_of_model_generate_are_byte_for_byte_the_landed_model_routing_packs`. The candidate and the forms of
+`resolve.read` are written once in `forms-claim-extraction`, whose kept bytes hold them. Fresh tags only
 (CHANGED, 75ac0bdf): `saved_tags::held_tags_and_stale_tags_give_no_candidate_from_their_offsets`. The read mark
 against live revisions (CHANGED, 4653fb10): `saved_tags::an_edit_of_a_message_between_the_read_and_the_mark_leaves_the_span_owed`.
 What was read is known by what it SAID (CHANGED, c3635092): `saved_tags::an_edit_through_the_cores_edit_document_after_the_mark_makes_the_span_owed_again`
@@ -63,7 +63,7 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
 |---|---|---|---|
 | the declaration, names, forms | `declaration.rs`, `lib.rs`, `forms.rs` | 545 | none (trial `extraction/src/declaration.rs` for the screen's key only) |
 | the owed list and the entry that hears (REWRITE) | `body/owed.rs` | 162 | `dreamer_prefilter/` screen.rs, receipts.rs, supersession.rs, mod.rs, config.rs, setting_keys.rs, tables.rs (1,043) |
-| candidates from saved tags (PORT) | `body/candidates.rs`, `talk.rs`, `tag_forms.rs`, `resolve_forms.rs` | 480 | `dreamer_consolidation/relation_extraction.rs` 247 to 264 for the coverage (fresh, no retag owed, the armed tagger, relations) and 301 to 447 for the relation-to-candidate mapping (CHANGED: the earlier cite pointed at the shim, 1 to 268); the tag forms are `tagging`'s (`forms-tag`); the link forms are `entity-resolution`'s, spelled again |
+| candidates from saved tags (PORT) | `body/candidates.rs`, `talk.rs`, `tag_forms.rs`, `resolve_forms.rs` | 480 | `dreamer_consolidation/relation_extraction.rs` 247 to 264 for the coverage (fresh, no retag owed, the armed tagger, relations) and 301 to 447 for the relation-to-candidate mapping (CHANGED: the earlier cite pointed at the shim, 1 to 268); the tag forms are `tagging`'s (`forms-tag`); the link forms are `entity-resolution`'s (`forms-claim-extraction`) |
 | hints (PORT) | `body/hints.rs` | 103 | `batch/lexical_query_hints.rs` (705) |
 | the reading by a model: the request and the reply's binding, people (PORT) | `body/model_reading.rs`, `model_forms.rs`, `EXTRACTOR.md` | 327 | `executor/extraction.rs` (743), `executor/extraction/wire.rs` (703), `extracted_people.rs` (301): the binding rules are the ported modules' |
 | the sieve's flags in the owed row | in `body/owed.rs` | 41 | `dreamer_wake/sieve/rules.rs` use (the rules are ported) |

@@ -11,6 +11,9 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-code-history = { path = "../forms-code-history" }
+forms-code-verification = { path = "../forms-code-verification" }
+forms-merge-queue = { path = "../forms-merge-queue" }
 forms-tasks = { path = "../forms-tasks" }
 serde = { workspace = true }
 postcard = { workspace = true }

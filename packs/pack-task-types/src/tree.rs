@@ -55,27 +55,6 @@ impl Seed {
     }
 }
 
-impl Axis {
-    pub const ALL: [Axis; 3] = [Axis::WinningPattern, Axis::WinningModel, Axis::TrustedCritic];
-
-    pub const fn word(self) -> &'static str {
-        match self {
-            Axis::WinningPattern => "winning_pattern",
-            Axis::WinningModel => "winning_model",
-            Axis::TrustedCritic => "trusted_critic",
-        }
-    }
-
-    /// The decision's short word, as a split child's id spells it (old `SplitDecision`).
-    pub const fn decision(self) -> &'static str {
-        match self {
-            Axis::WinningPattern => "pattern",
-            Axis::WinningModel => "model",
-            Axis::TrustedCritic => "critic",
-        }
-    }
-}
-
 /// A type's id. A type of the crate's seed (the root and the seven) is no world's: its id is the fingerprint of its
 /// node id alone, one id in every world. A type born in a world's tree (of a split, a merge, a promotion or a
 /// person's authored tree) takes that world beside its node id: one id in the world's tree and in every fork of it,

@@ -72,7 +72,7 @@ fn encoded<T: serde::Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
 }
 
-/// The published bytes: a filler spells the forms again in its own crate and must meet these.
+/// The published bytes: whoever speaks the forms meets these.
 #[test]
 fn the_published_forms_keep_their_bytes_and_every_enum_its_order() {
     assert_eq!(encoded(&AxisValue { value: Some(250_000), basis: 3 }), [0x01, 0x90, 0xA1, 0x0F, 0x03]);

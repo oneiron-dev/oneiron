@@ -21,6 +21,7 @@ use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::{Batch, RowKey};
 use core_pack_api::{ActInput, Answer, ContentHash, HeldAct, InnerCall, read_input};
+use forms_task_types::kinds as task_types;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -365,11 +366,11 @@ fn validate_links_and_work(
         let rev = parse_id(rev_s, "task_type_revision")?;
         let ok = act
             .view
-            .get(&RowKey::by_id(Name::new("tasktype.tree"), rev))
+            .get(&RowKey::by_id(task_types::TREE, rev))
             .is_some()
             || act
                 .view
-                .get(&RowKey::by_id(Name::new("tasktype.placement"), rev))
+                .get(&RowKey::by_id(task_types::PLACEMENT, rev))
                 .is_some();
         if !ok {
             return refuse(

@@ -18,7 +18,7 @@ use super::{Keys, render};
 use crate::effort_plan::Effort;
 use crate::empty_reply::{DroppedFor, EmptyReason, empty_reason};
 use crate::forms::{AskArgs, Clock, Cut, Mark, Read, ReadMade, Reply, Served, ServedText, Why};
-use crate::plan::{Decision, Leg, LegMade, Next, NotRun, Plan, PlanRan, Process};
+use crate::plan::{self, Decision, Leg, LegMade, Next, NotRun, Plan, PlanRan, Process};
 use crate::reply_presentation::ReplyForm;
 use crate::time_score::{fusion_fetch_limit, scoped_word_read_limit};
 use crate::turn_fold::{AskedKinds, FoldMode, MESSAGE};
@@ -118,7 +118,7 @@ impl Ask<'_> {
     fn links(&self, leg: &Leg) -> u32 {
         let said = |leg: &Leg| leg.with.get(LINKS)?.parse().ok();
         let of_effort = || {
-            let own = Plan::of_effort(self.effort).rounds.iter();
+            let own = plan::of_effort(self.effort).rounds.iter();
             own.flat_map(|round| &round.gather).find_map(said)
         };
         said(leg).or_else(of_effort).unwrap_or(1)
@@ -212,7 +212,7 @@ impl<'a> Run<'a> {
             };
             self.fold();
             // Past the deadline what was gathered goes through the operations of the effort's own plan.
-            let ends = || Plan::of_effort(self.asked.effort).end();
+            let ends = || plan::of_effort(self.asked.effort).end();
             let Some(Decision { operations, next }) = decision.or_else(ends) else {
                 break;
             };

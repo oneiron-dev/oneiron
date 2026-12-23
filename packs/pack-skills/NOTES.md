@@ -228,8 +228,9 @@ are reads, in `src/body/training.rs`: what they answer was saved and measured by
   Owner who confirms turns the two on first.
 - A run follows a version in use, so a person admits a resident's fork (it has a name of its own and replaces nothing)
   before it is trained. The verdict brings nothing into use: `skills.admit_on_verdict` is not built.
-- The forms of both packs are spelt again (`src/experiment_forms.rs`, `src/training_forms.rs`), as neither has a forms
-  crate, and are held to those packs' own bytes by tests (`src/body/training/tests.rs`). The whole way through the real
+- The forms of `experiment-loop` are those of its crate `forms-experiment-loop` (`src/experiment_forms.rs`). Those of
+  `train` are spelt again (`src/training_forms.rs`), as it has no forms crate, and are held to that pack's own bytes by
+  tests (`src/body/training/tests.rs`). The whole way through the real
   packs, with a stand-in for the evaluator's worker: `hosts/home/tests/train_recipe_campaign.rs`.
 
 ## The owner's S44: code runs at once with a warning unless the Owner holds it

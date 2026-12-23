@@ -4,11 +4,20 @@
 
 use crate::labels::OutcomeLabel;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 pub use forms_tasks::{Outcome as TaskOutcome, ResultRow as TaskResultRow, TaskRef, TaskSeen};
+
+/// The question and the answer of `attribution.reliability`, written once in the crate `forms-critic-review` beside the
+/// forms of the pack that asks it.
+pub use forms_critic_review::{ReliabilityAnswer, ReliabilityAsked};
+
+/// A load as a `skills.load` record keeps it, and the port `skills.rank` this pack fills: the forms of `skills`.
+pub use forms_skills::{LoadSeen, RankAnswer, RankCandidate, RankRequest, RankScore};
+
+/// The axis a type is split on, and the question of `tasktype.of`: the forms of `task-types`.
+pub use forms_task_types::{Axis, PlacedRef};
 
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
@@ -40,31 +49,6 @@ pub mod names {
 
 // ---------------------------------------------------------------------------------------------------------------
 // The reads other packs lean on (published in NAMES.md).
-
-/// `attribution.reliability`'s question: the estimate of one executor (an agent, a model, a critic's definition) at
-/// one type of work (`task-types`' `Placed::type_id`), over every skill. Spelt as `critic-review` asks it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReliabilityAsked {
-    pub executor: Id,
-    pub work_type: Option<Id>,
-}
-
-/// `attribution.reliability`'s answer: the Beta form's two parameters in thousandths and the outcomes counted. All
-/// three are 0 when the caller is shown no judgment of that executor at that type: no estimate, not the prior.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReliabilityAnswer {
-    pub alpha_milli: u64,
-    pub beta_milli: u64,
-    pub runs: u64,
-}
-
-/// The axis a run is won on, in the order of `task-types`' `Axis` (its bytes are the same).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum Axis {
-    WinningPattern,
-    WinningModel,
-    TrustedCritic,
-}
 
 /// What won a run on one axis, as attribution counts it: a skill's version id in lower-case hex (a pattern), the
 /// executor's id in lower-case hex (a model or an agent), a critic definition's id in lower-case hex.
@@ -135,34 +119,6 @@ pub struct LessonSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LessonsSeen {
     pub lessons: Vec<LessonSeen>,
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// The port `skills.rank` this pack fills: the forms of `skills`, byte for byte (shared/names/skills.md, part 2).
-// NAMES[skills]: `pack-skills` is not on the branch yet; a test decodes a fixture of the published form.
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RankRequest {
-    pub task_type: Option<Name>,
-    pub found: Vec<RankCandidate>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RankCandidate {
-    pub skill: Id,
-    pub name: String,
-    pub hash: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RankAnswer {
-    pub scores: Vec<RankScore>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RankScore {
-    pub skill: Id,
-    pub score: i64,
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -307,29 +263,9 @@ pub struct UseRow {
     pub how: UseHow,
 }
 
-// The forms of other packs this pack reads. Those of `tasks` are the types of `forms-tasks`, named at the head of this
-// file; `LoadSeen` and `PlacedRef` are spelt again as their packs' names pages publish them.
-
-/// `skills`' `LoadSeen`, the JSON of a `skills.load` record's field `load` (shared/names/skills.md part 4).
-// NAMES[skills]: `pack-skills` is not on the branch; read by field name as the page says.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LoadSeen {
-    pub run: Id,
-    pub skill: Id,
-    pub hash: String,
-    pub whole: bool,
-    pub at: Moment,
-}
-
 /// A row of `attribution.retire`: the ask of one question about one version, written from no row (its key is the
 /// version, the executor, the type and the answered ask it follows; `None`: the ask's id was not at hand).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetireRow {
     pub ask: Option<Id>,
-}
-
-/// `task-types`' `PlacedRef`, the question of `tasktype.of`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlacedRef {
-    pub placed: RowKey,
 }

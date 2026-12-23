@@ -4,15 +4,12 @@ use crate::body::{entity_key, first_version_key, head_key, version_key};
 use crate::body::asking::value_of_text;
 use crate::body::labels::{label_key, window_key};
 use crate::body::question::{WORDS_BYTES_AT_MOST, check};
-use crate::forms::{AnswerRoute, AnswerType, AnswerValue, JoinAuthored, Keeping, LabelRow, LabelsShown, PlacedLabel, QuestionAuthored, Rung};
+use crate::forms::{AnswerType, AnswerValue, JoinAuthored, Keeping, QuestionAuthored};
 use crate::{declaration, effects, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::SetBy;
 use core_pack_api::rows::memory::EntityId;
-use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{ReaderRule, RowKey};
-use pack_typed_judgments::forms::{AnswerRoute as JudgeRoute, LabelledAnswer};
-use pack_typed_judgments::values::Rung as JudgeRung;
 use proptest::prelude::*;
 
 const TEST: Purpose = Purpose::new("standq.unit_test");
@@ -93,33 +90,6 @@ proptest! {
         prop_assert_eq!(label_key(&q, v, &id(a), &id(f)) == label_key(&q, v, &id(b), &id(g)), a == b && f == g);
         prop_assert_ne!(label_key(&q, v, &id(a), &id(f)), label_key(&q, v + 1, &id(a), &id(f)));
         prop_assert_eq!(window_key(&q, v, &id(a)) == window_key(&q, v, &id(b)), a == b);
-    }
-
-    /// `typed-judgments` reads a label as its `LabelledAnswer`, byte for byte, and a page as its pairs of a place and
-    /// a label that read (or did not).
-    #[test]
-    fn a_label_row_encodes_as_typed_judgments_labelled_answer(
-        version in any::<u32>(), label in any::<bool>(), weight in 0u16..=1000, chance in 0u16..=1000,
-        route in 0usize..5, rung in 0usize..6, policy in any::<u32>(), yes_no in proptest::option::of(any::<bool>()),
-    ) {
-        let rungs = [Rung::Rule, Rung::Head, Rung::DecisionWire, Rung::Precision, Rung::LabelRead, Rung::Large];
-        let judge_rungs = [JudgeRung::Rule, JudgeRung::Head, JudgeRung::DecisionWire, JudgeRung::Precision, JudgeRung::LabelRead, JudgeRung::Large];
-        let (ours, theirs) = match route {
-            0 => (AnswerRoute::Direct { rung: rungs[rung] }, JudgeRoute::Direct { rung: judge_rungs[rung] }),
-            1 => (AnswerRoute::SteppedUp { rung: rungs[rung] }, JudgeRoute::SteppedUp { rung: judge_rungs[rung] }),
-            2 => (AnswerRoute::StepUnfinished { rung: rungs[rung] }, JudgeRoute::StepUnfinished { rung: judge_rungs[rung] }),
-            3 => (AnswerRoute::Selection { rung: rungs[rung] }, JudgeRoute::Selection { rung: judge_rungs[rung] }),
-            _ => (AnswerRoute::Rule, JudgeRoute::Rule),
-        };
-        let name = crate::forms::question_name(&question_id(&id(3)));
-        let row = LabelRow { question: name.clone(), version, answer: id(4), fact: id(5), label, weight_permille: weight, chance_permille: chance, route: ours, model: id(6), policy, yes_no };
-        let pair = LabelledAnswer { question: name, version, answer: id(4), fact: id(5), label, weight_permille: weight, chance_permille: chance, route: theirs, model: id(6), policy, yes_no };
-        let bytes = postcard::to_allocvec(&row).unwrap();
-        prop_assert_eq!(&bytes, &postcard::to_allocvec(&pair).unwrap());
-        let place = Place::whole_world(id(7));
-        let page = LabelsShown { labels: vec![PlacedLabel { place, label: Some(row) }, PlacedLabel { place, label: None }], next: None };
-        let (read, _): (Vec<(Place, Option<LabelledAnswer>)>, Option<Vec<u8>>) = postcard::from_bytes(&postcard::to_allocvec(&page).unwrap()).unwrap();
-        prop_assert_eq!(read, vec![(place, Some(pair)), (place, None)]);
     }
 
     /// An answer's text reads back as the value of the question's type, and a text of no such value as none.

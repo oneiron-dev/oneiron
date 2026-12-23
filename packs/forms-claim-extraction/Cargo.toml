@@ -1,0 +1,25 @@
+[package]
+name = "forms-claim-extraction"
+description = "The forms of a candidate claim, as `extract.candidates` gives it to the pack that settles it, and the forms of `resolve.read`, the read of links that claim extraction asks `entity-resolution`."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Values one pack publishes to others (`tools/check_order.py`, rules 6 and 8): no body, no declaration, no version of its own.
+[package.metadata.order]
+layer = "forms"
+publisher = "pack-claim-extraction"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+
+# The kept bytes are read as this crate's form and as the publisher's own.
+[dev-dependencies]
+postcard = { workspace = true }
+serde_json = { workspace = true }
+pack-claim-extraction = { path = "../pack-claim-extraction" }
+pack-entity-resolution = { path = "../pack-entity-resolution" }

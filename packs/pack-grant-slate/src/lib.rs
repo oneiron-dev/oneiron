@@ -28,22 +28,10 @@ use core_pack_api::base::register::Name;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = Name::new("slate");
 
-/// Its kinds of row.
+/// Its kinds of row, as `forms-grant-slate` publishes them, and the core's kind of a person.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// The words of one slate (the names of an actor's things, its powers, the reasons of the rows): a record of
-    /// Memory's, which an erase reaches with this pack switched off.
-    pub const DESCRIPTION: Name = Name::new("slate.description");
-    /// One slate: ids, both hashes, the modes, the state, and no word. A table of its own, keyed
-    /// `<the id of its description's record>/slate` and erased with that record.
-    pub const SLATE: Name = Name::new("slate.slate");
-    pub const TABLE_SLATE: Name = Name::new("slate.slate");
-    /// The charter of one of our own agents: an Entity whose document is the text; its compiled rows and
-    /// hashes sit in the table [`CHARTER_ROWS`], keyed under the entity's id (`/rows`: in force; `/staged`: a proposal),
-    /// erased with it.
-    pub const CHARTER: Name = Name::new("slate.charter");
-    pub const CHARTER_ROWS: Name = Name::new("slate.charter_rows");
-    pub const TABLE_CHARTER_ROWS: Name = Name::new("slate.charter_rows");
+    pub use forms_grant_slate::kinds::*;
     /// The core's kind of a person of the vault, a human or an agent: a charter and a slate about one go with its erase.
     pub const PERSON: Name = Name::new("people.person");
 }

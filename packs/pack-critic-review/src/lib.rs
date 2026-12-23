@@ -28,22 +28,7 @@ use core_pack_api::base::register::Name;
 pub const PACK: Name = Name::new("critic");
 
 /// Its kinds of row: each a derived table of the pack's own, read by the readers of its sources.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// One review of one reviewed row: the critics asked, their lenses, the text they were told.
-    pub const REVIEW: Name = Name::new("critic.review");
-    /// One critic's finding on the reviewed work: what, where, how severe, how sure.
-    pub const FINDING: Name = Name::new("critic.finding");
-    /// The verdict, the findings it joined and ranked, the weight used for each critic and its source.
-    pub const TRIAGE: Name = Name::new("critic.triage");
-    /// What became of the reviewed work, with its anchor.
-    pub const OUTCOME: Name = Name::new("critic.outcome");
-    /// The reviews of one reviewed row: that row's fingerprint, `/`, the review's id. Ids only.
-    pub const REVIEW_OF: Name = Name::new("critic.review_of");
-    /// One row for each finding written for a review: the review's id, `/`, the finding's id. Ids only, written
-    /// once with the finding: the count of these rows is the count of the review's findings on every machine.
-    pub const FINDING_ID: Name = Name::new("critic.finding_id");
-}
+pub use forms_critic_review::kinds;
 
 /// Its verbs. Each is also the power a caller's Grant must name (a power is a verb's name).
 pub mod verbs {
@@ -90,8 +75,7 @@ pub mod others {
     pub const DISPATCH_SPAWN: Name = Name::new("dispatch.spawn");
     /// Published by `tasks` (shared/names/tasks.md, section 4): the plain table this pack hears.
     pub const TASKS_RESULT: Name = Name::new("tasks.result");
-    /// Read when `outcome-attribution` is installed; "no such verb" reads as equal weights.
-    // NAMES[outcome-attribution]: built against its brief; read when installed, not waited for.
+    /// Read when `outcome-attribution` is installed, and not waited for; "no such verb" reads as equal weights.
     pub const ATTRIBUTION_RELIABILITY: Name = Name::new("attribution.reliability");
     /// Read when `task-types` is installed; "no such verb" reads as no type (shared/names/task-types.md).
     pub const TASKTYPE_OF: Name = Name::new("tasktype.of");

@@ -625,9 +625,10 @@ Known by the brief's ids: G10 (sentences 1, 4), G23 (5, 8), G89 (3). Filed in `C
 ## The names others lean on
 
 The port `queue.check` (one operation, `queue.check.run`; the request and answer forms `CheckRequest` and
-`CheckAnswer` in `src/forms.rs`; an item `<filler>` or `<filler>:<check>` of `queue.checks.fast` and
+`CheckAnswer` in `forms-code-verification`; an item `<filler>` or `<filler>:<check>` of `queue.checks.fast` and
 `queue.checks.slow` names the pack that fills it); the verbs `queue.enter`, `queue.withdraw`, `queue.status` and the
 others with their forms; the error words, among them `queue.red` and `queue.width_over_ceiling`. This pack leans on
-`code.commit.record` and `code.pointer.advance`, with the forms of `src/body/leaned.rs`, to be replaced by
-`code-history`'s published forms, and on `tasks.create` and `tasks.get` of the pack `tasks`, whose forms are the types of
+`code.pointer.advance`, `code.pointer.read` and `code.commit.record` of `code-history`, whose forms are the types of
+`forms-code-history` but for the arguments of the last (`src/body/leaned.rs`: the published form takes a whole tree, the
+queue asks for changes), and on `tasks.create` and `tasks.get` of the pack `tasks`, whose forms are the types of
 `forms-tasks`, the crate it publishes them in (their bytes are kept there, in `kept_bytes.tsv`).

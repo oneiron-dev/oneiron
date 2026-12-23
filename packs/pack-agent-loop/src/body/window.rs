@@ -108,22 +108,38 @@ fn log(run: &SeatRun, kept: &[KeptStep]) -> (Vec<PastStep>, Vec<RowKey>) {
 
 /// Part 6, MEMORIES: what `recall.ask` serves for the new turn's words at the act's place, through the act's own view (every holder on
 /// the way narrows it), the row the step is written from left out. Only the rows SERVED reach the message, by their
-/// words: no key, no score, no count of rows a floor withheld and no key of a row cut (the reply's fields after its
-/// rows are never read). A refused ask (recall not installed, a power not held) adds no part.
+/// words: no key, no score, no count of rows a floor withheld and no key of a row cut (of the reply its rows alone
+/// are used). A refused ask (recall not installed, a power not held) adds no part.
 fn memories(
     cx: &ActContext,
     core: &dyn CoreCalls,
     task: &str,
     sources: &[RowKey],
 ) -> (Option<String>, Vec<RowKey>) {
-    let asked = RecallAsked { question: task.to_owned(), vector: None, vector_space: None, kinds: Vec::new(), seeds: Vec::new(), window: None, effort: None, rows: None, reader: None, reader_tokens: None, deadline_ms: None, form: None };
+    // The new turn's words, and every other field at the Owner's defaults.
+    let asked = RecallAsked {
+        question: task.to_owned(),
+        vector: None,
+        vector_space: None,
+        kinds: Vec::new(),
+        seeds: Vec::new(),
+        window: None,
+        effort: None,
+        rows: None,
+        reader: None,
+        reader_tokens: None,
+        deadline_ms: None,
+        form: None,
+        spread_stretches: None,
+        plan: None,
+    };
     let InnerCall::Done(bytes) = core.call_verb(&outside::RECALL_ASK, &ActInput { place: Some(cx.place), args: encode(&asked), ..ActInput::default() }.encode()) else {
         return (None, Vec::new());
     };
-    let Ok((head, _)) = postcard::take_from_bytes::<RecallReplyHead>(&bytes) else {
+    let Ok(reply) = postcard::from_bytes::<RecallReply>(&bytes) else {
         return (None, Vec::new());
     };
-    let served: Vec<_> = head
+    let served: Vec<_> = reply
         .rows
         .into_iter()
         .filter(|row| !sources.contains(&row.key) && !row.text.trim().is_empty())

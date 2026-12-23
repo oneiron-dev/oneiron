@@ -4,9 +4,17 @@
 //! A row is stored in the form by name (`Draft::in_form`), so a field with a default may be added later.
 
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
+
+/// The request and the answer of the port `queue.check`, written once in the crate `forms-code-verification` beside the
+/// other forms the pack that fills the port writes.
+pub use forms_code_verification::{
+    CheckAnswer, CheckOutcome, CheckPhase, CheckRequest, Fence, NamedOutput,
+};
+
+/// The forms of `queue.enter` and `queue.contract.output` another pack calls with, written once in `forms-merge-queue`.
+pub use forms_merge_queue::{ContractOutputArgs, EnterArgs, Moved, ProposalState};
 
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
@@ -42,60 +50,6 @@ pub mod names {
 // ---------------------------------------------------------------------------------------------------------------
 // The values the forms share.
 
-/// The two phases of checks. The fast ones gate the head, the slow ones the green pointer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum CheckPhase {
-    Fast,
-    Slow,
-}
-
-/// How one check of one tree ended. Only `Pass` is a pass. `CouldNotRun` (the fence, the tool or the machine
-/// failed) and `NoVerdict` (the check ran and could not decide, or hit its limit) are neither a pass nor a
-/// failure: they land nothing and move no pointer, and they count against nobody.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum CheckOutcome {
-    Pass,
-    Fail,
-    CouldNotRun,
-    NoVerdict,
-}
-
-/// Behind which fence a check ran. `proved` is false where the machine could not prove the fence held.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Fence {
-    pub name: String,
-    pub proved: bool,
-}
-
-/// One named output of a check that a contract compares between two trees (a declared command's output).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NamedOutput {
-    /// The contract's name of this output, as the repository's plan declares it.
-    pub name: String,
-    /// The command's exit status.
-    pub status: i32,
-    pub bytes: Vec<u8>,
-}
-
-/// The state of a proposal. It moves by the queue's steps and by `queue.withdraw`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum ProposalState {
-    /// It entered and waits for a batch.
-    Queued,
-    /// It is in a staged batch whose paths are being checked.
-    Staged,
-    /// The head names a commit that carries it.
-    Landed,
-    /// The green pointer names a commit that carries it.
-    Green,
-    /// It went back to its writer with a failing verdict ([`ProposalRow::returned_with`]).
-    Returned,
-    /// It waits for a person: a held review, a removed public name, a landing that did not go through.
-    HeldForPerson,
-    /// Its writer took it back before it landed.
-    Withdrawn,
-}
-
 /// The state of a batch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BatchState {
@@ -120,94 +74,14 @@ pub enum BatchState {
 // ---------------------------------------------------------------------------------------------------------------
 // The port `queue.check`.
 
-/// The request a filler's entry of `queue.check.run` is handed, as the `args` of its frame.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckRequest {
-    /// The repository: the id of its `code.repository` entity.
-    pub repository: Id,
-    /// The tree to check: the id of the staged `code.commit` that holds it.
-    pub tree: Id,
-    /// The commit the tree was staged on. The plan of checks is read from this commit, never from `tree`.
-    pub base: Id,
-    /// The commit the green pointer names; `None` while green names none.
-    pub green: Option<Id>,
-    /// The one canonical digest of the exact inputs of this check (`check_inputs::digest`). The answer names it again.
-    pub inputs: Id,
-    pub phase: CheckPhase,
-    /// What follows the first `:` of the Setting's item that named the filler; empty when the item names none.
-    pub check: String,
-    /// The repository's whole fast list, as the Setting `queue.checks.fast` gives it.
-    pub fast: Vec<String>,
-    /// The repository's whole slow list, as the Setting `queue.checks.slow` gives it.
-    pub slow: Vec<String>,
-    /// The value in force of `queue.check.network`: `none`, or the name of the network a command may reach.
-    pub network: Name,
-    /// With `queue.review` = `review`: how many independent critics must accept (`queue.review.critics`); else 0.
-    pub critics: u32,
-    /// The most votes one review collects before it is judged (`queue.review.votes`); `u32::MAX` while nobody set it.
-    pub votes: u32,
-}
-
-/// The answer a filler's entry gives back. A verdict is bound to its tree and inputs: an answer whose `tree` or
-/// `inputs` differ from the request is kept as `CouldNotRun`, whatever its outcome says.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckAnswer {
-    /// The request's `tree`, again.
-    pub tree: Id,
-    /// The request's `inputs`, again.
-    pub inputs: Id,
-    pub outcome: CheckOutcome,
-    /// The machine the check ran on; `None` when it ran nowhere.
-    pub machine: Option<Id>,
-    pub fence: Fence,
-    /// The check's log. The queue keeps the log of an answer that decides as a record of Memory's, which the
-    /// verdict's row names; the log of a "no verdict" answer is not kept.
-    pub log: Vec<u8>,
-    /// The outputs a contract compares between trees; empty when the check declares none.
-    pub outputs: Vec<NamedOutput>,
-    /// Why a person must see this change before it lands, one token for each reason; empty: no person is needed.
-    /// A reason holds the change for a person; it turns no outcome into a pass.
-    pub person_sees: Vec<String>,
-    /// The votes a review counted: those that accept, then all of them; 0 and 0 for a check that is no review.
-    pub accepts: u32,
-    pub votes: u32,
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // The verbs.
-
-/// `queue.enter`: a change of `code-history` enters. Call it at the repository's project.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EnterArgs {
-    pub repository: Id,
-    /// The id of the `code.change`.
-    pub change: Id,
-    /// The commit the change was made on (the green tree it forked from).
-    pub base: Id,
-    /// The ids of the `code.file` entities the change touches.
-    pub files: Vec<Id>,
-    /// The ids of the `code.symbol` entities the change names.
-    pub symbols: Vec<Id>,
-    /// The try that made the change; `None` for a change no try made (a received push). It is the caller's word
-    /// until `made_by_task` proves it.
-    pub made_by_try: Option<Id>,
-    /// The task of the pack `tasks` whose open try `made_by_try` is. The queue reads the task: the try is kept on
-    /// the proposal only when the caller holds it; else the proposal names no try and no hold counts it as its own.
-    pub made_by_task: Option<Id>,
-}
 
 /// `queue.withdraw` and `queue.land_reviewed`: one proposal of one repository.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposalRef {
     pub repository: Id,
     pub proposal: Id,
-}
-
-/// What `queue.enter`, `queue.withdraw` and `queue.land_reviewed` answer: the proposal and its state after the act.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Moved {
-    pub proposal: Id,
-    pub state: ProposalState,
 }
 
 /// `queue.hold.declare`: the symbols one try will touch.
@@ -362,17 +236,6 @@ pub struct Reused {
     pub source: Option<Id>,
     /// The try that ran the source.
     pub source_try: Option<Id>,
-}
-
-/// `queue.contract.output`: one named output that the last check of `tree` left under `name`. It answers
-/// `Option<NamedOutput>`: `None` where the queue holds none, and where the caller is not shown the repository.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContractOutputArgs {
-    pub repository: Id,
-    /// The id of the `code.commit` whose tree was checked.
-    pub tree: Id,
-    /// The output's name, as the check's answer named it ([`NamedOutput::name`]).
-    pub name: String,
 }
 
 // ---------------------------------------------------------------------------------------------------------------

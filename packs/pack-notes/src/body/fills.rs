@@ -1,90 +1,17 @@
 //! The filler of `artifacts.kind` for the kind `notes.note`: a note and a brief as an artifact. The forms of the
-//! port are spelt again here from the names of the pack `artifacts`. A note has ONE version here, number 1, its
+//! port are those of the crate `forms-artifacts`. A note has ONE version here, number 1, its
 //! text as it stands: the versions of a document are the core's, and its door for a body is not joined.
-// NAMES[artifacts]
 
 use super::{Act, by_rule, read};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY};
-use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{BlobHash, RowKey};
 use core_pack_api::Answer;
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ArtifactAsked {
-    pub artifact: RowKey,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VersionAsked {
-    pub artifact: RowKey,
-    pub version: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VersionSeen {
-    pub number: u64,
-    pub hash: BlobHash,
-    pub bytes: u64,
-    pub before: Option<u64>,
-    pub made_from: Option<VersionAsked>,
-    pub name: String,
-    pub media_type: String,
-    pub archived: bool,
-    pub writer: Id,
-    pub written: Moment,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Unit {
-    pub locator: Vec<u8>,
-    pub text: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CarryAsked {
-    pub artifact: RowKey,
-    pub from: u64,
-    pub to: u64,
-    pub locator: Vec<u8>,
-    pub max_offers: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Carried {
-    Kept,
-    Moved { locator: Vec<u8> },
-    Detached { text: Option<String>, offers: Vec<Vec<u8>> },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileMade {
-    pub name: String,
-    pub media_type: String,
-    pub bytes: Vec<u8>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Pinned {
-    File { hash: BlobHash, bytes: u64 },
-    Tree { entries: Vec<TreeEntry> },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TreeEntry {
-    pub path: String,
-    pub hash: BlobHash,
-    pub bytes: u64,
-}
-
-/// A span of a note's text: a half-open span in characters, as a plain text file's locator is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TextSpan {
-    pub start: u64,
-    pub end: u64,
-}
+pub use forms_artifacts::{
+    ArtifactAsked, Carried, CarryAsked, FileMade, Pinned, TextSpan, Unit, VersionAsked, VersionSeen,
+};
 
 const MEDIA_TYPE: &str = "text/markdown";
 

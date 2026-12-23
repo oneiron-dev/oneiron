@@ -32,26 +32,7 @@ pub const PACK: Name = Name::new("heal");
 
 /// Its kinds of row. `CASE` and `ISSUE` are Entities of Memory's (content); every other kind is a plain table of the
 /// pack's own, named as the kind, that holds ids, numbers, typed values and states and no word of the vault.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// One typed observation: no text field (the owner's ruling of 14 Oct 2026). Stays on the machine that observed
-    /// it (design choice 6). Keyed by its id, or under the case it names.
-    pub const DIAGNOSTIC: Name = Name::new("heal.diagnostic");
-    /// One failed try: an Entity of Memory's, made from the task's entity, so it goes with the task's erase.
-    pub const CASE: Name = Name::new("heal.case");
-    /// A filed problem: an Entity of Memory's with a text document (the note).
-    pub const ISSUE: Name = Name::new("heal.issue");
-    /// The link: this act or proposal mends this case, issue or diagnostic. Keyed under what it mends.
-    pub const REPAIR: Name = Name::new("heal.repair");
-    /// A person's word on one finding: a real fault, or not. Keyed under the finding.
-    pub const LABEL: Name = Name::new("heal.label");
-    /// A finding about a person or an agent (and its close): a row under that one's id, so it goes with their erase,
-    /// read by the readers of the case it is kept under, else by anyone in its place (its place's anchor).
-    pub const DIAGNOSTIC_OF_ACTOR: Name = Name::new("heal.diagnostic_of_actor");
-    /// One anchor row per place a finding about an actor was filed at, holding nothing: read by anyone in the place,
-    /// it is the source that makes such a finding the place's.
-    pub const PLACE: Name = Name::new("heal.place");
-}
+pub use forms_self_heal::kinds;
 
 /// Its verbs. Each is also the power a caller's Grant must name (a power is a verb's name).
 pub mod verbs {
@@ -69,7 +50,8 @@ pub mod verbs {
     pub const REPAIR_LINK: Name = Name::new("heal.repair.link");
     pub const REPAIR_SETTLE: Name = Name::new("heal.repair.settle");
     pub const REVERT_RUN: Name = Name::new("heal.revert_run");
-    pub const LABEL: Name = Name::new("heal.label");
+    /// It writes the kind of row of this name.
+    pub const LABEL: Name = super::kinds::LABEL;
     pub const CASE_GET: Name = Name::new("heal.case.get");
     pub const DIAGNOSTICS_LIST: Name = Name::new("heal.diagnostics.list");
     pub const ISSUES_LIST: Name = Name::new("heal.issues.list");

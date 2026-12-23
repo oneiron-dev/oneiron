@@ -1,9 +1,7 @@
-//! The declaration and the forms on a bench.
+//! The declaration on a bench.
 
-use crate::forms::*;
 use crate::{body, declaration, verbs};
 use core_pack_api::CompiledBody;
-use core_pack_api::base::fingerprint::Id;
 
 /// The declaration validates, its pin is stable, and every verb the brief names is declared.
 #[test]
@@ -33,21 +31,6 @@ fn the_lesson_verbs_are_not_declared_and_the_withdraws_undo_is_unstated() {
         "withdraw's undo is Unstated: {:?}",
         withdraw.access
     );
-}
-
-fn id(word: &[u8]) -> Id {
-    Id::of(core_pack_api::base::fingerprint::Purpose::new("attribution.test"), &[word])
-}
-
-/// `attribution.reliability` reads the bytes the REAL `critic-review` writes, and answers the bytes it reads.
-#[test]
-fn the_reliability_forms_are_the_bytes_the_critic_pack_writes_and_reads() {
-    let (executor, work_type) = (id(b"critic"), Some(id(b"type")));
-    let theirs = postcard::to_allocvec(&pack_critic_review::forms::ReliabilityAsked { executor, work_type }).unwrap();
-    assert_eq!(postcard::from_bytes::<ReliabilityAsked>(&theirs).unwrap(), ReliabilityAsked { executor, work_type });
-    let ours = postcard::to_allocvec(&ReliabilityAnswer { alpha_milli: 3000, beta_milli: 1000, runs: 2 }).unwrap();
-    let read: pack_critic_review::forms::ReliabilityAnswer = postcard::from_bytes(&ours).unwrap();
-    assert_eq!((read.alpha_milli, read.beta_milli, read.runs), (3000, 1000, 2));
 }
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).

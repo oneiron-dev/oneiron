@@ -456,7 +456,6 @@ fn read_if_installed(
 }
 
 /// What `outcome-attribution` knows of one critic, when that pack is installed and answers.
-// NAMES[outcome-attribution]: the question and the answer built against its brief.
 fn reliability(
     core: &dyn CoreCalls,
     definition: &Id,

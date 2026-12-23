@@ -6,6 +6,10 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 
+/// No arguments (the one form of it, in `forms-hubs`), and an issue named (`forms-self-heal`).
+pub use forms_hubs::Nothing;
+pub use forms_self_heal::IssueRef;
+
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -39,16 +43,6 @@ pub mod names {
     /// The contract's request frame and far answer, as the port's forms.
     pub const REQUEST_FRAME: Name = Name::new("feedback.form.request_frame");
     pub const FAR_ANSWER: Name = Name::new("feedback.form.far_answer");
-}
-
-/// A verb that takes nothing but its frame.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct Nothing {}
-
-/// `feedback.route`: the issue (self-heal's id of it), at the call's place.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IssueRef {
-    pub issue: Id,
 }
 
 /// `feedback.preview`: the issue, and the bundle's category by its wire word (`bug`, `papercut`, `confusion`,

@@ -1,0 +1,25 @@
+[package]
+name = "forms-agent-loop"
+description = "The forms of one row of `loop.step`: a step of a run in the two parts it is written in, what its request was made from, what the model said and how the step ended."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Values one pack publishes to others (`tools/check_order.py`, rules 6 and 8): no body, no declaration, no version of its own.
+[package.metadata.order]
+layer = "forms"
+publisher = "pack-agent-loop"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+forms-agentdef = { path = "../forms-agentdef" }
+serde = { workspace = true }
+
+# The kept bytes are read as this crate's form and as the publisher's own.
+[dev-dependencies]
+postcard = { workspace = true }
+serde_json = { workspace = true }
+pack-agent-loop = { path = "../pack-agent-loop" }

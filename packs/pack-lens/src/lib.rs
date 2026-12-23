@@ -36,15 +36,7 @@ use core_pack_api::base::register::Name;
 pub const PACK: Name = Name::new("lens");
 
 /// Its kinds of row.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// One frozen version of a lens: an entity of Memory's whose document is the JSON text of a [`crate::forms::LensFile`].
-    pub const LENS: Name = Name::new("lens.lens");
-    /// One state of one card sent into a conversation; each change is a new row of the card.
-    pub const CARD: Name = Name::new("lens.card");
-    /// The table of the card rows.
-    pub const TABLE_CARD: Name = Name::new("lens.card");
-}
+pub use forms_lens::kinds;
 
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {

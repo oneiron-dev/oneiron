@@ -1,6 +1,7 @@
 //! The pack's input and output forms (postcard, the fields in the order written, inside the core's frame) and the
 //! stored forms of its own rows (by name: `Draft::in_form`, read with `read_in_form`). The core never reads them; their
-//! names in the declaration are [`names`]. Another pack pastes the forms it calls as they are.
+//! names in the declaration are [`names`]. Those another pack calls with are written once, in the crate
+//! `forms-self-heal`.
 
 use crate::diagnostic::{ActorClass, Criticality, Invariant, ReplayCoordinate, SourceKind};
 use crate::issue::{IssueCategory, ProposedFix};
@@ -8,6 +9,9 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
+
+/// An issue named, and `heal.issues.list` with what it answers.
+pub use forms_self_heal::{IssueRef, IssueSeen, IssueState, Issues, IssuesArgs};
 
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
@@ -149,22 +153,6 @@ pub struct Reported {
     pub already_stood: bool,
     /// The diagnostic a blocked report files beside its issue.
     pub diagnostic: Option<Id>,
-}
-
-/// An issue's state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum IssueState {
-    Open,
-    /// The reporter took it back.
-    Withdrawn,
-    /// A diagnoser closed it as no fault.
-    NoFault,
-}
-
-/// `heal.issue.close` (the reporter withdraws it) and `heal.issue.dismiss` (a diagnoser closes it as no fault).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IssueRef {
-    pub issue: Id,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,36 +362,6 @@ pub struct DiagnosticSeen {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Diagnostics {
     pub diagnostics: Vec<DiagnosticSeen>,
-}
-
-/// `heal.issues.list`: the issues at the call's place the caller may read.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct IssuesArgs {
-    pub subject: Option<String>,
-    pub state: Option<IssueState>,
-}
-
-/// One issue as a read gives it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IssueSeen {
-    pub issue: Id,
-    pub category: IssueCategory,
-    pub subject: String,
-    pub note: String,
-    pub fix: Option<ProposedFix>,
-    pub refs: Vec<String>,
-    pub reporter: Id,
-    pub state: IssueState,
-    pub follows: Option<Id>,
-    /// A blocked report's task and try.
-    pub task: Option<Id>,
-    pub try_id: Option<Id>,
-    pub filed_at: Moment,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Issues {
-    pub issues: Vec<IssueSeen>,
 }
 
 /// `heal.residue`: no filter; the open repairs at the call's place, ranked by the work they block.

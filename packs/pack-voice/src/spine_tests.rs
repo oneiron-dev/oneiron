@@ -161,7 +161,7 @@ impl CoreCalls for Script {
             let asked: AskArgs = postcard::from_bytes(&args).unwrap();
             assert_eq!((asked.form.as_deref(), asked.kinds.len()), (Some("txt"), 0));
             made.push(Made::Recall { question: asked.question, rows: asked.rows, deadline_ms: asked.deadline_ms, effort: asked.effort, heard_by: frame.audience, at_the_calls_place: frame.place == Some(Place::whole_world(id("home"))) });
-            done(&Reply { mark, why: Vec::new(), effort: "light".into(), rows: Vec::new(), cut: Vec::new(), withheld_by_floor: 0, empty: None, reads: Vec::new(), run: None, text: Some(text.to_string()), handle: None })
+            done(&Reply { mark, effort: "light".into(), text: Some(text.to_string()), ..Reply::default() })
         } else if verb == &names::VOICE_FOR {
             let Some(voice) = self.voice else { return absent(verb) };
             let asked: VoiceFor = postcard::from_bytes(&args).unwrap();

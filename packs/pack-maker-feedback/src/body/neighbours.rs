@@ -1,94 +1,23 @@
 //! What the body reads of other packs, each through that pack's declared read verb as a nested call under the
-//! caller's own powers. The forms are copies of the published names pages (a port and a form are names, not Rust
-//! items); the tests compare them with the real packs byte for byte.
+//! caller's own powers. The forms are those of the crates `forms-self-heal` and `forms-hubs`.
 
 use super::maker_of_hub;
 use crate::forms::RouteSeen;
 use crate::words;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::scope::Moment;
 use core_pack_api::{ActInput, CoreCalls, InnerCall};
-use serde::{Deserialize, Serialize};
+use forms_hubs::{OriginRow, PackageArgs};
+pub(super) use forms_self_heal::{IssueSeen, IssueState};
+use forms_self_heal::{Issues, IssuesArgs};
+use serde::Serialize;
 use std::collections::BTreeSet;
 
-// NAMES[self-heal]: `heal.issues.list` and its forms, as the names page of `self-heal` spells them.
+// NAMES[self-heal]: `heal.issues.list`, as the names page of `self-heal` spells it.
 const ISSUES_LIST: Name = Name::new("heal.issues.list");
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum IssueCategory {
-    Tool,
-    Permission,
-    Context,
-    Environment,
-    Other,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum IssueState {
-    Open,
-    Withdrawn,
-    NoFault,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProposedFix {
-    pub problem: String,
-    pub fix: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IssuesArgs {
-    pub subject: Option<String>,
-    pub state: Option<IssueState>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IssueSeen {
-    pub issue: Id,
-    pub category: IssueCategory,
-    pub subject: String,
-    pub note: String,
-    pub fix: Option<ProposedFix>,
-    pub refs: Vec<String>,
-    pub reporter: Id,
-    pub state: IssueState,
-    pub follows: Option<Id>,
-    pub task: Option<Id>,
-    pub try_id: Option<Id>,
-    pub filed_at: Moment,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Issues {
-    pub issues: Vec<IssueSeen>,
-}
-
-// NAMES[hubs]: `hubs.origin` and its forms, as the names page of `hubs` spells them.
-const HUBS_ORIGIN: Name = Name::new("hubs.origin");
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PackageArgs {
-    pub content_hash: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum HubPin {
-    Semver(String),
-    Tag(String),
-    Commit(String),
-    ContentHash(String),
-    None,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OriginRow {
-    pub content_hash: String,
-    pub hub: Id,
-    pub ref_string: String,
-    pub pin: HubPin,
-    pub revision: String,
-}
+// NAMES[hubs]: the verb `hubs.origin`, which has the name of the kind of row it reads.
+const HUBS_ORIGIN: Name = forms_hubs::kinds::ORIGIN;
 
 fn framed<T: Serialize>(args: &T) -> Vec<u8> {
     ActInput { args: postcard::to_allocvec(args).expect("an input form encodes: every field is plain data"), ..ActInput::default() }.encode()

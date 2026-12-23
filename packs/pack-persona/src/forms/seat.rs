@@ -2,15 +2,11 @@
 
 use super::*;
 
+/// The verdict of the experiment loop a person is admitted on.
+pub use forms_experiment_loop::VerdictRef;
+
 /// The content hash of one version of a seat, as the experiment loop names a version: 32 bytes.
 pub type SeatHash = [u8; 32];
-
-/// One verdict of the experiment loop: the campaign and the verdict's id, as `experiment.verdict.get` shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VerdictRef {
-    pub campaign: Id,
-    pub verdict: Id,
-}
 
 /// The CHOICE of a kit for one model: how many of the nearest cases and of the exchanges it holds, and the room it
 /// takes. It changes no word of any row: only which rows a kit holds. Its id (`seat::kit_id`) is the `kit` a seat,

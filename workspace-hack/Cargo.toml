@@ -46,6 +46,7 @@ hybrid-array = { version = "0.4.15", default-features = false, features = ["allo
 icu_collections = { version = "2.3.0", default-features = false, features = ["alloc"] }
 icu_locale_core = { version = "2.3.0", default-features = false, features = ["alloc", "zerovec"] }
 icu_provider = { version = "2.3.1", default-features = false, features = ["alloc", "baked"] }
+icu_segmenter = { version = "2.3.0", default-features = false, features = ["auto", "compiled_data", "lstm"] }
 idna = { version = "1.1.0", features = ["alloc", "compiled_data", "std"] }
 indexmap = { version = "2.14.2", features = ["serde", "std"] }
 inout = { version = "0.2.2", default-features = false, features = ["block-padding"] }

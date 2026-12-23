@@ -220,7 +220,9 @@ impl ToolsBody {
             })?,
             "the slate as read",
         )?;
-        let slate::ReadAnswer::Slates(slates) = seen;
+        let slate::ReadAnswer::Slates(slates) = seen else {
+            return Err(not_accepted("the read answered no slate").into());
+        };
         let accepted = |s: &slate::SlateSeen| {
             s.slate == slate_id
                 && s.actor == server

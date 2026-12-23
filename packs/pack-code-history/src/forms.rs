@@ -1,5 +1,6 @@
 //! The forms of the pack's verbs: what `merge-queue`, `code-workspace`, `git-bridge` and `build-cache` build
-//! against. Every form is postcard of the struct as written here, fields in this order. They define no second one.
+//! against. Every form is postcard of the struct as written here, fields in this order. Those another pack names are
+//! written once, in the crate `forms-code-history`.
 //!
 //! A COMMIT'S ID, A CHANGE'S ID and A REPOSITORY'S ID are the core's `Id` (of the commit's Record, the change's
 //! Record and the repository's Entity). A POINTER'S NAME is text: [`POINTER_HEAD`], [`POINTER_GREEN`] or a branch
@@ -17,11 +18,10 @@ use serde::{Deserialize, Serialize};
 pub use crate::code_locator::CodeLocator;
 pub use crate::commit_chain::CommitKind;
 pub use crate::conflict_claim::{ConflictResolution, OpenConflict};
-
-/// The pointer every landing moves.
-pub const POINTER_HEAD: &str = "head";
-/// The pointer that names the newest commit whose tree was tested.
-pub const POINTER_GREEN: &str = "green";
+pub use forms_code_history::{
+    At, ChangeNamed, ChangeOpenArgs, CommitRecorded, POINTER_GREEN, POINTER_HEAD, PathChange,
+    PointerAdvanceArgs, PointerAdvanced, PointerReadArgs, PointerSeen, ReadArgs, ReadWhat,
+};
 
 /// One path of a tree: bytes by their hash (the core's plain file hash) with their length and git mode, or a file
 /// of the repository as a document pinned at a version.
@@ -134,12 +134,6 @@ pub struct CommitRecordArgs {
     pub evidence: Vec<Id>,
 }
 
-/// The answer of `code.commit.record` and of `code.revert`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommitRecorded {
-    pub commit: Id,
-}
-
 /// `code.revert`: a NEW commit on `parent` whose tree is the tree of `to`, which is `parent` or an ancestor of it.
 /// It moves no pointer: `code.pointer.advance` does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,57 +141,6 @@ pub struct RevertArgs {
     pub repository: Id,
     pub parent: Id,
     pub to: Id,
-}
-
-/// `code.pointer.advance`: the pointer moves from `expected` (`None`: it names nothing yet) to `to`, or the call
-/// is refused `code.pointer_moved` and nothing is written.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PointerAdvanceArgs {
-    pub repository: Id,
-    pub pointer: String,
-    pub expected: Option<Id>,
-    pub to: Id,
-}
-
-/// The answer of an advance: both commits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PointerAdvanced {
-    pub to: Id,
-    pub from: Option<Id>,
-}
-
-/// `code.pointer.read`: answers `Option<PointerSeen>`; `None` where the pointer names nothing or the caller is not
-/// shown the repository.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PointerReadArgs {
-    pub repository: Id,
-    pub pointer: String,
-}
-
-/// A pointer's row as it stands (also its stored form).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PointerSeen {
-    /// The commit it names.
-    pub to: Id,
-    /// The commit it named before its last move.
-    pub from: Option<Id>,
-    /// How many times it was moved.
-    pub moves: u64,
-}
-
-/// `code.change.open`: a change against `base`, with its intent in one line.
-// NEED[G37]: the forks of the files the change edits (`documents.fork` under the change's id) join here.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeOpenArgs {
-    pub repository: Id,
-    pub base: Id,
-    pub intent: String,
-}
-
-/// The answer of `code.change.open` and of `code.change.withdraw`, and the input of `code.change.withdraw`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeNamed {
-    pub change: Id,
 }
 
 /// `code.conflict.record`: an open conflict on a branch. `trees` are the base, ours and theirs, each a 40-hex
@@ -226,44 +169,6 @@ pub struct ConflictResolveArgs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConflictNamed {
     pub conflict: Id,
-}
-
-/// Which commit a read is at.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum At {
-    /// The commit a pointer names now.
-    Pointer(String),
-    Commit(Id),
-}
-
-/// What `code.read` reads.
-// NEED[G37]: `Live { path }` (a file's document as it stands) and a symbol with its neighbours join as variants.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ReadWhat {
-    /// The commit and its whole tree map.
-    Tree,
-    /// A stretch of one file's bytes: `len` bytes from `from` (cut at the file's end).
-    File { path: String, from: u64, len: u64 },
-    /// Every conflict claim of the repository the caller is shown, oldest first.
-    Conflicts,
-    /// The symbols the ingest made for the tree green names (of one path, or of every path), each with the
-    /// symbols it is related to. `at` is not read.
-    Symbols { path: Option<String> },
-    /// The commit `at` names, alone: no tree is read. Since 0.2.0.
-    Commit,
-    /// A change of the repository and its state; `at` is not read. Since 0.2.0.
-    Change { change: Id },
-    /// The file document the tree at `at` names for `path`, as it stands now (its head), answered as
-    /// `ReadAnswer::File` whole; a path of bytes is refused `code.invalid`. Since 0.2.0.
-    Live { path: String },
-}
-
-/// `code.read`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReadArgs {
-    pub repository: Id,
-    pub at: At,
-    pub what: ReadWhat,
 }
 
 /// A commit as a reader sees it.
@@ -353,13 +258,6 @@ pub struct DiffArgs {
     pub path: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PathChange {
-    Added,
-    Removed,
-    Changed,
-}
-
 /// One path that differs. `units` is the semantic change list rendered as text (`semantic_diff`), for a file
 /// whose two sides are text and in the vault; else empty.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -440,4 +338,3 @@ pub struct FileOpenArgs {
 pub struct FileOpened {
     pub file: Id,
 }
-

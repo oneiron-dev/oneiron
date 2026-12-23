@@ -10,7 +10,7 @@ use crate::{kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, HolderKind};
-use core_pack_api::decls::setting::Value;
+use core_pack_api::decls::setting::{SeatSlotPrevious, SettingPlace, Value};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{BlobHash, Row, RowKey, Stamp};
 use pack_experiment_loop::{forms as loops, target};
@@ -41,38 +41,9 @@ fn same_bytes<A: Serialize, B: Serialize + DeserializeOwned>(theirs: &A) -> B {
     read
 }
 
+/// Its forms are that pack's own types, from the crate `forms-experiment-loop`, which keeps their bytes.
 #[test]
-fn the_port_it_fills_is_spelt_as_the_experiment_loop_publishes_it() {
-    let (campaign, thing) = (id("campaign"), row("thing"));
-    let make = loops::MakeRequest {
-        campaign,
-        thing: thing.clone(),
-        parents: vec![[1; 32], [2; 32]],
-        change: Some(row("change")),
-    };
-    let _: ours::MakeRequest = same_bytes(&make);
-    let _: ours::Made = same_bytes(&loops::Made {
-        hash: [3; 32],
-        version: row("fork"),
-    });
-    let run = loops::RunRequest {
-        campaign,
-        thing: thing.clone(),
-        version: [4; 32],
-        case: row("case"),
-    };
-    let _: ours::RunRequest = same_bytes(&run);
-    let _: ours::Ran = same_bytes(&loops::Ran {
-        output: row("output"),
-        digest: [5; 32],
-        measures: vec![loops::RunMeasure {
-            axis: ours::OCCUPIED_MS.into(),
-            value: 7,
-        }],
-    });
-    let version = [6; 32];
-    let _: ours::CompareRequest = same_bytes(&loops::CompareRequest { thing, version });
-    let _: ours::CompareBytes = same_bytes(&loops::CompareBytes { bytes: vec![8, 9] });
+fn the_port_it_fills_is_named_as_the_experiment_loop_names_it() {
     let operations = [ours::PORT, ours::MAKE, ours::RUN, ours::COMPARE];
     let theirs = [target::PORT, target::MAKE, target::RUN, target::COMPARE];
     assert_eq!(operations, theirs);
@@ -417,6 +388,15 @@ fn followed(recipe: &str, tests: Vec<train::TestSeen>) -> train::RunSeen {
         }),
         files: vec![file("model.gguf")],
         tests,
+        binding: Some(train::Binding {
+            slot: SettingPlace::Project(id("a project")),
+            role: "chat".into(),
+            offer: "own/result".into(),
+            previous: SeatSlotPrevious::Offers(vec![Value::Text("another model".into())]),
+            revision: vec![id("a head")],
+            swapped: Some(vec![id("the next head")]),
+            undone: Some(vec![id("the last head")]),
+        }),
     }
 }
 
@@ -508,6 +488,7 @@ fn a_run_and_its_tests_are_spelt_as_the_training_pack_publishes_them() {
 
     // The other word of each list that has one, and nothing where a field may hold nothing.
     let mut bare = whole;
+    bare.binding = None;
     bare.row.seat = train::Seat::Role {
         role: "chat".into(),
     };

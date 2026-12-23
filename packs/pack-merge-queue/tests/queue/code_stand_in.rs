@@ -2,9 +2,8 @@
 //! the forms its brief gives (section 2): a repository is an Entity of Memory's (`code.repository`), a pointer is a
 //! row of the table `code.pointer`, and `code.pointer.advance` expects the old value or refuses
 //! `code.pointer_moved`. A commit here is an id made from its parent and its
-//! changes: no tree is folded, so nothing of this stand-in proves that two changes compose. The argument forms are
-//! the ones `pack-merge-queue` reads from the brief's one line each (its `NAMES[code-history]` places), not
-//! `code-history`'s published forms. `code.pointer.read` is this stand-in's own, for the tests' asserts.
+//! changes: no tree is folded, so nothing of this stand-in proves that two changes compose. Its forms are the published
+//! ones (`forms-code-history`), but for the arguments of `code.commit.record`, which are those the queue asks with.
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -13,6 +12,11 @@ use core_pack_api::rows::memory::{EntityId, NewEntity, Source, TABLE_ENTITY, Wri
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PlaceFrom, Undo, VerbDecl, Version, read_input};
+pub use forms_code_history::kinds::POINTER;
+use forms_code_history::kinds::{COMMIT, REPOSITORY};
+pub use forms_code_history::{
+    CommitRecorded, PointerAdvanceArgs, PointerAdvanced, PointerReadArgs, PointerSeen,
+};
 use serde::{Deserialize, Serialize};
 
 pub const PACK: Name = Name::new("code");
@@ -20,9 +24,6 @@ pub const REGISTER: Name = Name::new("code.repo.register");
 pub const COMMIT_RECORD: Name = Name::new("code.commit.record");
 pub const POINTER_ADVANCE: Name = Name::new("code.pointer.advance");
 pub const POINTER_READ: Name = Name::new("code.pointer.read");
-pub const POINTER: Name = Name::new("code.pointer");
-const REPOSITORY: Name = Name::new("code.repository");
-const COMMIT: Name = Name::new("code.commit");
 const ROWS: Name = Name::new("code.rows");
 /// The effect of a pointer's move, apart from the stand-in's other rows: a test writes the Owner's row "always ask"
 /// about it, and the move is then the one nested act of the queue that is held for a person.
@@ -56,35 +57,12 @@ pub struct CommitRecordArgs {
     pub evidence: Vec<Id>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommitRecorded {
-    pub commit: Id,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PointerAdvanceArgs {
-    pub repository: Id,
-    pub pointer: String,
-    pub expected: Option<Id>,
-    pub to: Id,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PointerAdvanced {
-    pub to: Id,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct PointerReadArgs {
-    pub repository: Id,
-    pub pointer: String,
-}
-
-/// A pointer's row: the commit it names, and how many times it was moved (so that a test counts "once").
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What a test looks at of a pointer: the commit it names, and how many times it was moved (so that a test counts
+/// "once").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PointerRow {
     pub to: Id,
-    pub moves: u32,
+    pub moves: u64,
 }
 
 fn repository_kind() -> KindDecl {
@@ -165,10 +143,11 @@ impl CompiledBody for CodeStandIn {
             let advance: PointerAdvanceArgs = postcard::from_bytes(&args).expect("advance args");
             let key = pointer_key(advance.repository, &advance.pointer);
             let stands = view.get(&key).filter(|row| row.place.is_inside(&cx.place));
-            let now: Option<PointerRow> = stands.as_ref().and_then(|row| row.read());
+            let now: Option<PointerSeen> = stands.as_ref().and_then(|row| row.read());
             // A test names a commit no pointer may reach (the pointer `refused` names it): a move to it is refused,
             // and not as a pointer that moved.
-            let refused: Option<PointerRow> = view.get(&pointer_key(advance.repository, "refused")).and_then(|row| row.read());
+            let refused = view.get(&pointer_key(advance.repository, "refused"));
+            let refused: Option<PointerSeen> = refused.and_then(|row| row.read());
             if advance.pointer != "refused" && refused.map(|row| row.to) == Some(advance.to) {
                 return Err(Refusal::new(VERSION_MISSING, "a test told the stand-in to refuse this commit"));
             }
@@ -176,11 +155,14 @@ impl CompiledBody for CodeStandIn {
                 return Err(Refusal::new(POINTER_MOVED, format!("the pointer {} does not name the expected commit", advance.pointer)));
             }
             let expected = stands.map_or(Expected::Absent, |row| Expected::Version(row.version()));
-            let row = PointerRow { to: advance.to, moves: now.map_or(0, |row| row.moves) + 1 };
-            answer(&PointerAdvanced { to: advance.to }, Batch::new().expect(key.clone(), expected).put(Draft::of(key, POINTER, cx.place, &row)))
+            let moves = now.map_or(0, |row| row.moves) + 1;
+            let row = PointerSeen { to: advance.to, from: now.map(|row| row.to), moves };
+            answer(&PointerAdvanced { to: row.to, from: row.from }, Batch::new().expect(key.clone(), expected).put(Draft::of(key, POINTER, cx.place, &row)))
         } else {
             let read: PointerReadArgs = postcard::from_bytes(&args).expect("read args");
-            let row: Option<PointerRow> = view.get(&pointer_key(read.repository, &read.pointer)).filter(|row| row.place.is_inside(&cx.place)).and_then(|row| row.read());
+            let stands = view.get(&pointer_key(read.repository, &read.pointer));
+            let shown = stands.filter(|row| row.place.is_inside(&cx.place));
+            let row: Option<PointerSeen> = shown.and_then(|row| row.read());
             answer(&row, Batch::new())
         }
     }

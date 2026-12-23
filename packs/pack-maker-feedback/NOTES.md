@@ -63,8 +63,8 @@ its safe side: turn it round when the core gives a host read from a row),
 `owed::the_bytes_a_send_carries_are_what_a_makers_inbox_takes` (sender and taker share one wire form),
 `owed::an_erase_of_a_settled_interview_leaves_no_word_and_no_state_of_its_send`,
 `owed::a_member_of_another_world_does_not_read_a_bundle_and_a_member_of_its_world_does`,
-`owed::a_maker_unbound_is_bound_again_and_a_send_waits_while_no_address_stands`,
-`owed::the_copied_forms_of_self_heal_and_hubs_are_those_packs_own_bytes`. The filter spells no form of the hub's call: it
+`owed::a_maker_unbound_is_bound_again_and_a_send_waits_while_no_address_stands`. The forms of `self-heal` and of `hubs`
+are those of `forms-self-heal` and `forms-hubs`, which keep their bytes. The filter spells no form of the hub's call: it
 names the crate of the forms `model-routing` publishes (`forms-model-call`), which keeps their bytes. The four every pack owes: installed and
 used with no step by hand (every test: `pack.install` and one tick); close, reopen and tick with the same result
 once (sentences 1 and 4); a second reader who must not see (the two `owed` tests and the interview's); an erase

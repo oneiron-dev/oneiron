@@ -1,0 +1,195 @@
+//! The forms of the port `artifacts.kind` (an artifact's versions, its units, the carry of a comment, a file made, a
+//! tree pinned), and of the reads of a published pointer's tree. Every other crate that sends or reads one names this
+//! crate: `pack-artifacts` is the publisher, and no other crate spells a type of it. Postcard, the fields and the
+//! cases in the order written here.
+//!
+//! A field is added at the end of a form and a case at the end of an enum; nothing is taken out or moved. A form that
+//! grew keeps its earlier bytes in `kept_bytes.tsv`, where each line is one value of one form: a line is added there and
+//! none is ever changed (`tests/kept_bytes.rs`).
+//!
+//! The kinds of row `pack-artifacts` keeps are in [`kinds`]: a pack that hears or reads one names the constant. To
+//! name a kind loads nothing, so a pack may still hear a kind of a pack that is not installed.
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::{BlobHash, RowKey};
+use serde::{Deserialize, Serialize};
+
+/// The kinds of row `artifacts` keeps.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// A file with no typed body: an Entity of Memory's with no document; its label is the file's name. Also the
+    /// file face of every other kind (an export lands as one).
+    pub const FILE: Name = Name::new("artifacts.file");
+    /// One version of a file: its number, the hash and the length of its bytes (large bytes bound to this row),
+    /// the version before, what it was made from. Keyed under its file.
+    pub const VERSION: Name = Name::new("artifacts.version");
+    /// One row per file, in the versions' table: the greatest number ever given (never used twice).
+    pub const NUMBERING: Name = Name::new("artifacts.numbering");
+    /// A thread of review: the artifact, the version and the locator it stands on, its state, the task it was
+    /// assigned to; when detached, the words it stood on. Keyed under its artifact.
+    pub const THREAD: Name = Name::new("artifacts.thread");
+    /// One comment of a thread. Keyed under its thread.
+    pub const COMMENT: Name = Name::new("artifacts.comment");
+    /// A named pointer of an artifact (`published`, `preview`) to one pinned version, with its tier.
+    pub const POINTER: Name = Name::new("artifacts.pointer");
+    /// The entries a pointer to a tree pins, each by its relative path; the row uses every entry's bytes. Keyed
+    /// under its pointer, in the pointers' table.
+    pub const POINTER_TREE: Name = Name::new("artifacts.pointer_tree");
+}
+
+/// The request of `artifacts.kind.versions`, and the input of `artifacts.versions` and `artifacts.threads`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactAsked {
+    pub artifact: RowKey,
+}
+
+/// One version of one artifact. The request of `artifacts.kind.units`, `.file` and `.pin`; the input of
+/// `artifacts.export`; what a version says it was made from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionAsked {
+    pub artifact: RowKey,
+    /// At least 1.
+    pub version: u64,
+}
+
+/// One version as `artifacts.kind.versions` and `artifacts.versions` answer it (the answer is a `Vec` of these,
+/// ascending by number).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionSeen {
+    /// Never used twice for one artifact.
+    pub number: u64,
+    /// The hash that names the version's bytes (a tree's: the hash its kind names the tree by).
+    pub hash: BlobHash,
+    /// The length of its bytes.
+    pub bytes: u64,
+    /// The version before it (the one it was made against); none for the first.
+    pub before: Option<u64>,
+    /// The artifact and version it was made from, for an export or a sealed copy; none for an upload.
+    pub made_from: Option<VersionAsked>,
+    /// The name it is exported under and its media type.
+    pub name: String,
+    pub media_type: String,
+    /// Archived: kept, out of the head's line, restorable.
+    pub archived: bool,
+    /// Who wrote it and when, by the Gate's stamp.
+    pub writer: Id,
+    pub written: Moment,
+}
+
+/// One unit of a version, as `artifacts.kind.units` answers it (the answer is a `Vec` of these, in the order of the
+/// body): its locator in the kind's own form and, where the unit has words, its text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unit {
+    pub locator: Vec<u8>,
+    pub text: Option<String>,
+}
+
+/// The request of `artifacts.kind.carry`: where does the unit `locator` names at version `from` stand at `to`?
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarryAsked {
+    pub artifact: RowKey,
+    pub from: u64,
+    pub to: u64,
+    pub locator: Vec<u8>,
+    /// At most this many offers for a detached locator.
+    pub max_offers: u32,
+}
+
+/// The answer of `artifacts.kind.carry`. A filler moves a locator only on proof, never by a guess.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Carried {
+    /// The same locator names the same unit at `to`.
+    Kept,
+    /// The unit stands at this locator at `to`.
+    Moved { locator: Vec<u8> },
+    /// The unit is not at `to`: the words it had at `from` (none where the unit has no words), and the places at
+    /// `to` where exactly those words stand, for a person to pick from.
+    Detached {
+        text: Option<String>,
+        offers: Vec<Vec<u8>>,
+    },
+}
+
+/// The answer of `artifacts.kind.file`: one version as a file, whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileMade {
+    pub name: String,
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// The answer of `artifacts.kind.pin`: what a pointer to this version pins.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pinned {
+    /// One file.
+    File { hash: BlobHash, bytes: u64 },
+    /// A tree of files, each by its relative path.
+    Tree { entries: Vec<TreeEntry> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeEntry {
+    pub path: String,
+    pub hash: BlobHash,
+    pub bytes: u64,
+}
+
+/// The locator of a plain text file, as `artifacts`' own filler reads and answers it: a half-open span in
+/// characters of the decoded text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextSpan {
+    pub start: u64,
+    pub end: u64,
+}
+
+/// A pointer's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Pointer {
+    Published,
+    Preview,
+}
+
+/// `artifacts.unpublish`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointerNamed {
+    pub artifact: RowKey,
+    pub pointer: Pointer,
+}
+
+/// Where `artifacts.tree.read` finds the tree: the one a named pointer pins, or the one a version pins under the
+/// first of the published pointer and the preview that pins that version. Either way only for a reader the
+/// pointer's tier lets through now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TreeAt {
+    Version(u64),
+    Pointer(Pointer),
+}
+
+/// `artifacts.tree.read`: a stretch of the entry at `path` (`len` none: to the end).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeReadAsked {
+    pub artifact: RowKey,
+    pub at: TreeAt,
+    pub path: String,
+    pub from: u64,
+    pub len: Option<u64>,
+}
+
+/// What `artifacts.tree.read` answers: the version the tree is of, the entry's path, the hash and the length of the
+/// WHOLE entry, and the stretch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryRead {
+    pub version: u64,
+    pub path: String,
+    pub hash: BlobHash,
+    pub total: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// What `artifacts.admits` answers for a pointer (`PointerNamed`): whether its tier lets the proved actor of the
+/// call through now. A pointer that is not there is `false`, as a pointer that lets this actor through not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Admission {
+    pub admitted: bool,
+}

@@ -12,6 +12,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-claim-extraction = { path = "../forms-claim-extraction" }
 serde = { workspace = true }
 postcard = { workspace = true }
 
@@ -22,8 +23,6 @@ core-memory = { workspace = true }
 core-pack = { workspace = true }
 core-setting = { workspace = true }
 core-vault = { workspace = true }
-# Landed: the candidate form is frozen with it; a test compares this pack's copy with its bytes.
-pack-claim-extraction = { path = "../pack-claim-extraction" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 

@@ -1,6 +1,7 @@
 //! The pack's forms: the arguments inside the core's frame, the output bytes of each verb, the request and the
 //! answer of each port's operation, and the bodies of its rows. Postcard, fields in the order written here. A
-//! filler of a port spells the port's forms again in its own crate and compares the bytes.
+//! filler of a port spells the port's forms again in its own crate and compares the bytes. The forms another pack
+//! asks with (a hash's origins, a pin, the input of a verb that takes nothing) are in the crate `forms-hubs`.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -11,6 +12,7 @@ pub use crate::hub_index::ExpectedPackage;
 pub use crate::ref_policy::{HubKind, HubPin, HubSyncPolicy};
 pub use crate::signal::{ScanCompleteness, ScanGovernance, ScanRisk, ScanVerdict};
 pub use crate::skill_archive::PackageFile;
+pub use forms_hubs::{Nothing, OriginRow, PackageArgs};
 
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -225,12 +227,6 @@ pub struct RefArgs {
     pub ref_string: String,
 }
 
-/// The input of `hubs.origin` and `hubs.signals`: what is known of a content hash, lowercase hex.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PackageArgs {
-    pub content_hash: String,
-}
-
 /// The input of `hubs.take`, `hubs.drop` and `hubs.scan`: ONE fetched package, by the hub and the ref it was
 /// fetched from and its hash. The same bytes fetched from two refs are two packages: each has its own kind and
 /// taker, and a take or a drop of one leaves the other.
@@ -342,10 +338,6 @@ pub struct UpdatesChecked {
     pub refused: u32,
 }
 
-/// The input of `hubs.list`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Nothing {}
-
 /// One hub in the output of `hubs.list` (`Vec<HubListed>`), with the refs followed under it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubListed {
@@ -365,17 +357,6 @@ pub struct RefRow {
     /// The latest content hash a fetch saw, and the latest one taken: kept apart.
     pub latest_seen: Option<String>,
     pub latest_taken: Option<String>,
-}
-
-/// One entry of the output of `hubs.origin` (`Vec<OriginRow>`): this hash came from this hub at this ref.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OriginRow {
-    pub content_hash: String,
-    pub hub: Id,
-    pub ref_string: String,
-    pub pin: HubPin,
-    /// The commit or hash the hub resolved the ref to at the fetch.
-    pub revision: String,
 }
 
 /// The body of a `hubs.origin` row: the origin, and the durable link a take leaves to its holder. The link

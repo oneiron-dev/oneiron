@@ -72,7 +72,7 @@ Doors beside the gate: the symbols and edges in the ingest's one act, and their 
 files; a symbol's id (two repositories share none, an edit above moves none); the key `code.snapshot.files`; the
 archive, restore and withdrawal; a commit recorded from a wider place is kept at the repository's project; the
 diff, a stretch of a file and the trees that are refused; the member's preset; one call
-of the port `artifacts.kind` through the pack `artifacts` itself, the forms compared byte for byte.
+of the port `artifacts.kind` through the pack `artifacts` itself (its forms are those of `forms-artifacts`).
 
 ## The old lines each piece stands for
 

@@ -13,8 +13,10 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-agent-voices = { path = "../forms-agent-voices" }
 forms-egress-policy = { path = "../forms-egress-policy" }
 forms-model-call = { path = "../forms-model-call" }
+forms-recall-ranking = { path = "../forms-recall-ranking" }
 serde = { workspace = true }
 postcard = { workspace = true }
 serde_json = { workspace = true }

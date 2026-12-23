@@ -6,14 +6,15 @@ edition.workspace = true
 publish.workspace = true
 
 # A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this). The forms of the port
-# `model.slot` are `model-routing`'s, named from their two crates; those of `agent-voices`, which no crate of published
-# forms holds yet, are spelled again in `src/forms.rs`: a pack's crate cannot name another's.
+# `model.slot` are `model-routing`'s, named from their two crates; those of the port `agentvoice.cloner` are
+# `agent-voices`', named from theirs.
 
 [package.metadata.order]
 layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-agent-voices = { path = "../forms-agent-voices" }
 forms-model-call = { path = "../forms-model-call" }
 forms-model-slot = { path = "../forms-model-slot" }
 serde = { workspace = true }
@@ -26,7 +27,7 @@ base64 = "=0.22.1"
 [dev-dependencies]
 proofs-host = { workspace = true }
 proptest = { workspace = true }
-# The offering pack of `agentvoice.cloner` (landed): the cloner's forms byte for byte, and its verbs reaching this
+# The offering pack of `agentvoice.cloner` (landed): the names of the cloner's forms, and its verbs reaching this
 # crate's entries through the base host.
 pack-agent-voices = { path = "../pack-agent-voices" }
 # The core's verb `secret.put` keeps the stand-in login the route names by its handle (its args and answer), as the

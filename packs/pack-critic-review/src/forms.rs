@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 pub use forms_dispatch::{Narrowing, SpawnArgs, Spawned};
 /// A row of `tasks.result` (in the stored form by name) and its parts, written once in `forms-tasks`.
 pub use forms_tasks::{Judged as TaskJudged, Outcome as TaskOutcome, ResultRow as TaskResultRow};
+/// What this pack asks `outcome-attribution` of a critic, and the answer, written once in `forms-critic-review`.
+pub use forms_critic_review::{ReliabilityAnswer, ReliabilityAsked};
+/// The type of the reviewed work as `task-types` answers it, written once in `forms-task-types`.
+pub use forms_task_types::{PlacedRef, TypeOf};
 
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
@@ -380,56 +384,4 @@ pub struct Heard {
     pub outcomes: u32,
     /// Outcomes that were refused and passed by: each lands or fails by itself, and the stretch is acknowledged.
     pub skipped: u32,
-}
-
-// NAMES[outcome-attribution]: no names page yet; the question and the answer built against its brief
-// (`attribution.reliability`, a read of the Beta estimate of an executor).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReliabilityAsked {
-    pub executor: Id,
-    /// The type of the work (`task-types`' `Placed::type_id`), when that pack placed it.
-    pub work_type: Option<Id>,
-}
-
-// NAMES[outcome-attribution]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReliabilityAnswer {
-    /// The Beta form's parameters, in thousandths.
-    pub alpha_milli: u64,
-    pub beta_milli: u64,
-    pub runs: u64,
-}
-
-// The forms of `task-types` this pack reads (shared/names/task-types.md), spelt again as that page says.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlacedRef {
-    pub placed: RowKey,
-}
-
-/// `task-types`' `TypeRef`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskTypeRef {
-    pub node: String,
-    pub version: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PlacedBy {
-    Judgment,
-    Rule,
-    Unsure,
-    Pin,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Placed {
-    pub type_id: Id,
-    pub type_ref: TaskTypeRef,
-    pub forked: bool,
-    pub by: PlacedBy,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TypeOf {
-    pub placed: Option<Placed>,
 }

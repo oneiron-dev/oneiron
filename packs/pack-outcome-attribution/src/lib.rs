@@ -89,9 +89,8 @@ pub mod others {
     /// The port of `skills` this pack fills, and its one operation.
     pub const SKILLS_RANK: Name = Name::new("skills.rank");
     pub const SKILLS_RANK_SCORE: Name = Name::new("skills.rank.score");
-    /// Heard: a run was shown a version (a Record of Memory's, shared/names/skills.md part 4).
-    // NAMES[skills]: the lead's order names `skills.load`; the page names the same kind.
-    pub const SKILLS_LOAD: Name = Name::new("skills.load");
+    /// Heard: a run was shown a version (a Record of Memory's).
+    pub const SKILLS_LOAD: Name = forms_skills::kinds::LOAD;
     /// Heard: the end of a try (`tasks`' result of a task, read by anyone in its place).
     pub const TASKS_RESULT: Name = Name::new("tasks.result");
     pub const TASKS_ASK: Name = Name::new("tasks.ask");

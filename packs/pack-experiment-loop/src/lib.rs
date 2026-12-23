@@ -45,40 +45,7 @@ pub const PACK: Name = Name::new("experiment");
 /// Its kinds of row. All but one sit in a plain table of their own of the same name and hold ids, hashes, counts,
 /// states and moments: no word of a case, of a candidate or of an output. The one kind that holds words a caller
 /// wrote, [`GOAL_AXES`], is a record of Memory's.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// One campaign: the target, the goal's pinned revision and axes, the incumbent's hash, its state.
-    pub const CAMPAIGN: Name = Name::new("experiment.campaign");
-    /// One candidate of a campaign: its hash, its one or two parents, what was measured, its state.
-    pub const CANDIDATE: Name = Name::new("experiment.candidate");
-    /// A cohort of cases for one thing: its purpose, the date cut, sealed or not, retired or not, its servings.
-    pub const CASES: Name = Name::new("experiment.cases");
-    /// One case of a cohort, keyed under the cohort: its source row, its family, its label's digest.
-    pub const CASE: Name = Name::new("experiment.case");
-    /// One pair a cut's near-copy audit flagged for review: a case of the cut and a case of another purpose, with
-    /// the counts of their score. It names both sources and goes with either.
-    pub const FLAG: Name = Name::new("experiment.flag");
-    /// The one purpose of a family of sources for one thing, and the cohort it was cut into.
-    pub const FAMILY: Name = Name::new("experiment.family");
-    /// The family a source belongs to for one thing: a source has one family, whatever a later cut calls it.
-    pub const SOURCE: Name = Name::new("experiment.source");
-    /// The names of a goal's axes as one campaign pins them: a record of Memory's, written from the campaign. The
-    /// one kind of the pack that holds words a caller wrote.
-    pub const GOAL_AXES: Name = Name::new("experiment.goal_axes");
-    /// Where that record stands, keyed under its campaign: an id.
-    pub const GOAL_AXES_AT: Name = Name::new("experiment.goal_axes_at");
-    /// One serving of a sealed cohort to a scoring act, written before any case is opened.
-    pub const EXPOSURE: Name = Name::new("experiment.exposure");
-    /// One run the target's filler made of one version on one case of a cohort, kept so that it is asked once.
-    pub const RUN: Name = Name::new("experiment.run");
-    /// One verdict: a candidate hash against an incumbent hash on one revision of the goal.
-    pub const VERDICT: Name = Name::new("experiment.verdict");
-    /// A step of the job that waits for a person's yes: the job opens no second ask for it.
-    pub const WAITING: Name = Name::new("experiment.waiting");
-    /// A pick between a candidate and the incumbent on a trade-off, and who made it: keyed under the goal, whose
-    /// preference a person's pick becomes.
-    pub const PICK: Name = Name::new("experiment.pick");
-}
+pub use forms_experiment_loop::kinds;
 
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {

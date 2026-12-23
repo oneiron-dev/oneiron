@@ -12,6 +12,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-claim-extraction = { path = "../forms-claim-extraction" }
 forms-model-call = { path = "../forms-model-call" }
 forms-tag = { path = "../forms-tag" }
 serde = { workspace = true }
@@ -34,7 +35,7 @@ core-setting = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
-# Landed packs whose kinds this pack hears or whose verb it calls: compared byte for byte in the tests.
+# Landed packs whose kinds this pack hears or whose verb it calls, for the tests.
 proofs-test-client = { path = "../../proofs/proofs-test-client" }
 pack-tagging = { path = "../pack-tagging" }
 pack-model-routing = { path = "../pack-model-routing" }

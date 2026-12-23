@@ -40,25 +40,7 @@ use core_pack_api::base::register::Name;
 pub const PACK: Name = Name::new("extract");
 
 /// Its kinds of row.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// A span of source content and what is known of its reading: a row of the pack's own table, keyed by the
-    /// source's key bytes then `/owed`, written naming the source (read by its readers, erased with it). No text.
-    pub const OWED: Name = Name::new("extract.owed");
-    /// One question a landed claim would answer: a Record of Memory's, indexed by words, written from the claim
-    /// (erased with it). A search aid, never evidence.
-    pub const HINT: Name = Name::new("extract.hint");
-    /// What ties a message to its turn: a row of the pack's own table keyed by a fingerprint of the message's key
-    /// (no word of the message), holding the turn's key, written naming the TURN only (read by its readers, erased
-    /// with it). When the message is erased, its turn is scored again from the messages left.
-    pub const TURN_OF: Name = Name::new("extract.turn_of");
-    /// Where the sweep's recheck goes on: one row of the pack's own table holding the last owed key looked at,
-    /// written naming that owed row's source (read by its readers, erased with it).
-    pub const RECHECK_AT: Name = Name::new("extract.recheck_at");
-    /// The forks a vault keeps of the extractor's instruction (`EXTRACTOR.md`): a text document with a tree beside it,
-    /// written by the pack `documents`.
-    pub const TEXT: Name = Name::new("extract.text");
-}
+pub use forms_claim_extraction::kinds;
 
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {

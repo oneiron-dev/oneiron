@@ -13,7 +13,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
-forms-agentdef = { path = "../forms-agentdef" }
+forms-agent-loop = { path = "../forms-agent-loop" }
 forms-board = { path = "../forms-board" }
 forms-model-call = { path = "../forms-model-call" }
 forms-talk = { path = "../forms-talk" }

@@ -78,8 +78,7 @@ pub mod verbs {
 /// and the fold ledger can verify closed seat-step evidence through the caller's narrowed view
 /// (under `loop.step`'s existing `ReaderRule::ReadersOfSources`).
 pub mod loop_step {
-    use core_pack_api::base::register::Name;
-    pub const STEP: Name = Name::new("loop.step");
+    pub use forms_agent_loop::kinds::STEP;
 }
 
 /// The port it fills and the verb it calls, as the board publishes them.

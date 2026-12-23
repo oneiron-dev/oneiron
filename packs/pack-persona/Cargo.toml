@@ -13,6 +13,7 @@ layer = "pack"
 [dependencies]
 core-pack-api = { workspace = true }
 forms-board = { path = "../forms-board" }
+forms-experiment-loop = { path = "../forms-experiment-loop" }
 forms-model-call = { path = "../forms-model-call" }
 serde = { workspace = true }
 postcard = { workspace = true }

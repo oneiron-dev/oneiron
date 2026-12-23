@@ -24,7 +24,7 @@ use crate::{PACK, declaration, folder, keys, kinds, port, save_plan, verbs, word
 /// The purpose of an area's id: made from the act that opened it.
 pub const AREA_ID: Purpose = Purpose::new("workspace.area.id");
 /// The kind of a repository's row (the pack `code`): an area is written from it.
-const REPOSITORY: Name = Name::new("code.repository");
+const REPOSITORY: Name = forms_code_history::kinds::REPOSITORY;
 /// The text of every change a save opens: no word of the area's content.
 const CHANGE_INTENT: &str = "the changed files of a work area";
 

@@ -48,25 +48,7 @@ pub mod ports {
 }
 
 /// Its kinds of row; each table of its own carries the kind's name.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// A source: its transport, its endpoint, the label an Owner gave it. An Entity of Memory's, found by its name.
-    pub const HUB: Name = Name::new("hubs.hub");
-    /// One followed entry of a hub, keyed `<the hub's id>/ref/<the ref's fingerprint>`: it goes with its hub.
-    pub const REF: Name = Name::new("hubs.ref");
-    /// This hash came from this hub at this ref: one row per source of the same bytes, keyed under the hash. Ids,
-    /// hashes, the ref's text and its pin.
-    pub const ORIGIN: Name = Name::new("hubs.origin");
-    /// What one scanner said of a hash, keyed under the hash; a newer word of the same scanner stands and the
-    /// older row goes.
-    pub const SIGNAL: Name = Name::new("hubs.signal");
-    /// Fetched bytes of one source, until taken or dropped, keyed `<the hub's id>/package/<the ref's
-    /// fingerprint>/<the content hash>`: it goes with its hub. The row uses the large bytes, shared by their hash.
-    pub const PACKAGE: Name = Name::new("hubs.package");
-    /// A newer hash seen for a followed ref, keyed `<the hub's id>/update/<the ref's fingerprint>/<the act>`: it
-    /// goes with its hub.
-    pub const UPDATE: Name = Name::new("hubs.update");
-}
+pub use forms_hubs::kinds;
 
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {
@@ -79,7 +61,8 @@ pub mod verbs {
     pub const SCAN: Name = Name::new("hubs.scan");
     pub const TAKE: Name = Name::new("hubs.take");
     pub const LIST: Name = Name::new("hubs.list");
-    pub const ORIGIN: Name = Name::new("hubs.origin");
+    /// It reads the kind of row of this name.
+    pub const ORIGIN: Name = super::kinds::ORIGIN;
     pub const SIGNALS: Name = Name::new("hubs.signals");
     pub const DISCOVER: Name = Name::new("hubs.discover");
     /// The words a person typed are sent to the hub's transport: a guarded write, its listing kept nowhere.
@@ -87,8 +70,8 @@ pub mod verbs {
     pub const UPDATES: Name = Name::new("hubs.updates");
     pub const UPDATE_CHECK: Name = Name::new("hubs.update.check");
     pub const UPDATE_SETTLE: Name = Name::new("hubs.update.settle");
-    /// The job that looks for updates of every followed ref, and its verb.
-    pub const JOB_UPDATE: Name = Name::new("hubs.update");
+    /// The job that looks for updates of every followed ref, and its verb. It writes the kind of row of this name.
+    pub const JOB_UPDATE: Name = super::kinds::UPDATE;
     /// The entry that fills `hubs.scanner` / `hubs.scanner.scan` with the static pass: a read only the core calls.
     pub const STATIC_SCAN: Name = Name::new("hubs.static_scan");
 }
@@ -120,17 +103,17 @@ pub mod effects {
     pub const SEARCH_REQUEST: Name = Name::new("hubs.search_request");
 }
 
-/// The purposes of its fingerprints, and the same words as the names the declaration lists. (A hub's own id is
-/// Memory's: an Entity's, made from the act that put it.)
+/// The purposes of its fingerprints, and the same words as the names the declaration lists: each has the name of the
+/// kind of row whose key it makes. (A hub's own id is Memory's: an Entity's, made from the act that put it.)
 pub mod purposes {
-    use super::{Name, Purpose};
+    use super::{Name, Purpose, kinds};
     /// The key part of a ref under its hub.
     pub const REF: Purpose = Purpose::new("hubs.ref");
     /// The key part of an origin under its hash: the hub and the ref.
     pub const ORIGIN: Purpose = Purpose::new("hubs.origin");
     /// The key part of a signal under its hash: the scanner.
     pub const SIGNAL: Purpose = Purpose::new("hubs.signal");
-    pub const ALL: &[Name] = &[Name::new("hubs.ref"), Name::new("hubs.origin"), Name::new("hubs.signal")];
+    pub const ALL: &[Name] = &[kinds::REF, kinds::ORIGIN, kinds::SIGNAL];
 }
 
 /// The words a receipt of this pack can end in.

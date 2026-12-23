@@ -288,22 +288,21 @@ holds the caller's question and the keys of the rows served to it); it is never 
 - A second reading of the pre-port's modules against the old files: made for `match_rank` and `evidence_floors` (both hold); not made for the other 14.
 
 ## Names other packs lean on
-`recall.ask` and `recall.step`, with their forms field by field: `src/forms.rs` (written out in the job's NAMES.md).
+`recall.ask`, with its forms field by field: the crate `forms-recall-ranking` (`packs/forms-recall-ranking/src/lib.rs`),
+which every pack that asks names: `voice` and `agent-loop` spell none of them, and a field added there stops the build
+of each. `recall.step`: `src/forms.rs`.
 The reply form `recall.form.reply` (`Reply`, `Why`) is FROZEN, as before the CHANGED (2) lines: eleven fields, seven
-Why values; a caller's exact copy reads every reply (`tests::an_older_callers_copy_of_the_reply`). After them, as after
-the twelve fields of an ask, comes a TAIL: the fields added since, in the order their rows landed, written up to the
-last that says something (`forms::ends_in_a_tail`) and each read as saying nothing where the bytes end before it
-(`forms::read_tail`). An ask's: `spread_stretches`, then `plan`. A reply's: `served_as` (the row
+Why values; a caller built with those alone reads every reply (`tests::an_older_callers_copy_of_the_reply`). After them,
+as after the twelve fields of an ask, comes a TAIL: the fields added since, in the order their rows landed, written up to
+the last that says something (`forms_recall_ranking::ends_in_a_tail`) and each read as saying nothing where the bytes end
+before it (`forms_recall_ranking::read_tail`). An ask's: `spread_stretches`, then `plan`. A reply's: `served_as` (the row
 `recall-packs-passages-and-spreads-by-time`), said only where a text is a passage or the rows are spread, then `plan`,
-said only to a caller who handed one in. A copy of eleven fields reads such a reply by `postcard::from_bytes`, which
-leaves the rest, and one that takes no byte left over has to read past it (`voice`'s `read_answer`; `agent-loop` reads
-the head alone). A tail is read only at the end of all, so a step's handle, which holds an ask before other fields, ends
-in the ask's tail itself. A served row
-(`Served`) has eleven fields: `occurred` and `learned` came at its end with the row
-`recall-reads-a-claims-occurred-clock`, in one change with both copies in this tree (`agent-loop`'s `RecallServed`,
-`voice`'s `called::Served`). A copy of nine fields misreads a reply that holds a row; no reply is stored. `Signal`,
-inside a served row, has a sixth value since the walk (`Walk`, added at the end): a copy without it cannot read a
-reply that serves a walked row, so the copies in `pack-agent-loop` (`RecallSignal`) and `pack-voice`
-(`called::Signal`) have it.
+said only to a caller who handed one in. A caller of eleven fields reads such a reply by `postcard::from_bytes`, which
+leaves the rest. A tail is read only at the end of all, so a step's handle, which holds an ask before other fields, ends
+in the ask's tail itself.
+A served row (`Served`) has eleven fields: `occurred` and `learned` came at its end with the row
+`recall-reads-a-claims-occurred-clock`. A caller of nine fields misreads a reply that holds a row; no reply is stored.
+`Signal`, inside a served row, has a sixth value since the walk (`Walk`, added at the end): a caller without it cannot
+read a reply that serves a walked row.
 No kind is published and no port is offered or filled. The pack READS two kinds by name: `talk.message` (its field
 `turn`) and `talk.turn` (NAMES[talk], as `tagging`'s published names read them).

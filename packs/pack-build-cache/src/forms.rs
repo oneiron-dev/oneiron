@@ -5,6 +5,9 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::store::{BlobHash, RowKey};
 use serde::{Deserialize, Serialize};
 
+/// The fence a run was kept in, as a check's answer names it, written once in the crate `forms-code-verification`.
+pub use forms_code_verification::Fence;
+
 pub mod names {
     use core_pack_api::base::register::Name;
     pub const STEP: Name = Name::new("buildcache.form.step");
@@ -29,7 +32,6 @@ pub struct ReapiDigest {
 pub enum InputValue {
     /// The stored row of the commit that names the input files (`code.commit` of the pack `code-history`). It is
     /// the result's source: a reader who may not see it gets no hit, and its erase takes the result.
-    // NAMES[code-history]: built against its brief's section 2 (`code.commit`, a Record); no names file yet.
     Commit(RowKey),
     /// Bytes named by their REAPI digest: a blob, a checker's image, a tool's own list of the files it read.
     Digest(ReapiDigest),
@@ -70,14 +72,6 @@ pub struct KeyOutput {
 pub struct OutputFile {
     pub path: String,
     pub bytes: Vec<u8>,
-}
-
-/// The fence a step ran behind (`sandbox-runner`). `proved` is the storer's word: it is kept and shown, and it
-/// opens a result to nobody until the core or the fence's pack proves it (need BCACHE-N4).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Fence {
-    pub name: String,
-    pub proved: bool,
 }
 
 /// `buildcache.store`, called at the repository's project: the step, what it made, the run and its run tree.

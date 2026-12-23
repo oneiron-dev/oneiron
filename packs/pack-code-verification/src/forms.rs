@@ -1,14 +1,19 @@
 //! The forms of the pack: its verbs' inputs and outputs, the verdict file and the statement list (the adapters'
 //! output), and the forms of other packs it calls: `tasks`' are the types of `forms-tasks`, the crate that pack
-//! publishes them in; `merge-queue`'s and `code-history`'s are spelled again from their published names. Every form is
+//! publishes them in, and `merge-queue`'s those of `forms-merge-queue`. The request and the answer of the port
+//! `queue.check` this pack fills are in `forms-code-verification`, where the queue names them too. Every form is
 //! postcard, the fields in the order written; an enum's variants are numbered from 0 in the order written.
 
 use core_pack_api::base::fingerprint::Id;
-use serde::{Deserialize, Serialize};
+pub use forms_code_verification::{
+    CheckAnswer, CheckOutcome, CheckPhase, CheckRequest, Fence, NamedOutput,
+};
+pub use forms_merge_queue::{EnterArgs as QueueEnterArgs, Moved as QueueMoved, ProposalState};
 pub use forms_tasks::{
     Brief as TaskBrief, CreateArgs as TaskCreateArgs, Created as TaskCreated, Role as TaskRole,
     TaskState,
 };
+use serde::{Deserialize, Serialize};
 
 /// The names of the forms.
 pub mod names {
@@ -334,103 +339,13 @@ pub struct Kept {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// `merge-queue`'s port `queue.check` (shared/names/merge-queue.md, section 1), spelled again
+// What this pack asks of `code.change.open`
 // ---------------------------------------------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CheckPhase {
-    Fast,
-    Slow,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckRequest {
-    pub repository: Id,
-    pub tree: Id,
-    pub base: Id,
-    pub green: Option<Id>,
-    pub inputs: Id,
-    pub phase: CheckPhase,
-    pub check: String,
-    pub fast: Vec<String>,
-    pub slow: Vec<String>,
-    pub network: core_pack_api::base::register::Name,
-    pub critics: u32,
-    pub votes: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CheckOutcome {
-    Pass,
-    Fail,
-    CouldNotRun,
-    NoVerdict,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct Fence {
-    pub name: String,
-    pub proved: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NamedOutput {
-    pub name: String,
-    pub status: i32,
-    pub bytes: Vec<u8>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckAnswer {
-    pub tree: Id,
-    pub inputs: Id,
-    pub outcome: CheckOutcome,
-    pub machine: Option<Id>,
-    pub fence: Fence,
-    pub log: Vec<u8>,
-    pub outputs: Vec<NamedOutput>,
-    pub person_sees: Vec<String>,
-    pub accepts: u32,
-    pub votes: u32,
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// The verbs of `merge-queue` and `code-history` this pack calls, spelled again
-// ---------------------------------------------------------------------------------------------------------------
-
-/// `merge-queue`'s `EnterArgs` (section 2; `made_by_task` at its end since its section 0, point 2).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QueueEnterArgs {
-    pub repository: Id,
-    pub change: Id,
-    pub base: Id,
-    pub files: Vec<Id>,
-    pub symbols: Vec<Id>,
-    pub made_by_try: Option<Id>,
-    /// The task whose open try made the change; `None`: the proposal names no try.
-    pub made_by_task: Option<Id>,
-}
-
-/// `merge-queue`'s `ProposalState` and `Moved`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ProposalState {
-    Queued,
-    Staged,
-    Landed,
-    Green,
-    Returned,
-    HeldForPerson,
-    Withdrawn,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QueueMoved {
-    pub proposal: Id,
-    pub state: ProposalState,
-}
-
-// NAMES[code-history]: `code.change.open` is not published; its brief says only "forks from the green tree under one
-// id". These two forms are this pack's reading, to be replaced by the published ones.
+/// The change a kept counterexample is brought by, forked from the green tree under one id.
+// OWN FORM: this pack's reading of the brief, not the published form of that verb (`forms-code-history`), which names a
+// base and has no place for the paths and for where the counterexample was found. The two are one form only when
+// `code-history` takes those fields.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeOpenArgs {
     pub repository: Id,
@@ -449,6 +364,8 @@ pub struct CounterexampleOrigin {
     pub input_digest: [u8; 32],
 }
 
+/// The answer this pack reads of it: the published one names the change alone.
+// OWN FORM: as [`ChangeOpenArgs`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeOpened {
     pub change: Id,

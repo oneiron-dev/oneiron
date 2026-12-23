@@ -5,6 +5,9 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 
+/// What happened to a path: `code.diff` answers it, and a filler of `workspace.form.changed` hands it on.
+pub use forms_code_history::PathChange;
+
 // ---- The port `workspace.form`: three members, each `Reach::Inside`. The filler is handed the request as its
 // frame's `args`, at the caller's place. ----
 
@@ -32,14 +35,6 @@ pub struct ChangedRequest {
     pub area: Id,
     pub repository: Id,
     pub since: Id,
-}
-
-/// How one path differs from the commit the area was opened at (the variants in `code-history`'s order).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum PathChange {
-    Added,
-    Removed,
-    Changed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

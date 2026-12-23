@@ -1,6 +1,6 @@
 //! The trees these tests write, in the wire of the REAL pack `lens` (a dev-dependency since lens landed; it stands
-//! installed in every test vault), and one test that this pack's copies of lens' forms write and read the same bytes
-//! as lens' own for one request and one answer of `lens.export`, `lens.check` and `lens.propose`.
+//! installed in every test vault), and one test that lens answers `lens.check`, `lens.propose` and `lens.export` for a
+//! file this pack writes.
 
 use super::*;
 use pack_lens::wire::atom::{LensAtom, LensNode, LensText, LensTextSpan, SectionAtom, TextBlockAtom};
@@ -57,35 +57,17 @@ fn answer_bytes<T: Serialize>(vault: &mut Vault, verb: Name, args: &T) -> Vec<u8
     done(vault.owner_answer(verb.clone(), args, home()), &verb).0
 }
 
-/// Written in this pack's copy, read in lens' own form, written again: the same bytes (postcard is by position).
-fn same_bytes<Ours: Serialize, Theirs: Serialize + DeserializeOwned>(ours: &Ours) -> Theirs {
-    let bytes = postcard::to_allocvec(ours).expect("plain data");
-    let theirs: Theirs = postcard::from_bytes(&bytes).expect("lens reads this pack's copy");
-    assert_eq!(postcard::to_allocvec(&theirs).expect("plain data"), bytes, "one form, byte for byte");
-    theirs
-}
-
 #[test]
-fn this_packs_copies_of_the_forms_of_lens_export_check_and_propose_are_byte_for_byte_lens_own() {
+fn lens_checks_proposes_and_exports_a_file_of_this_pack_and_names_the_installed_pair_and_the_proposer() {
     let mut vault = vault();
     let ours = file(tree("a", false));
-    // The requests: a file (of `lens.check` and `lens.propose`) and the input of `lens.export`; and the two forms of
-    // the port `lens.live` this pack fills.
-    let _: pack_lens::forms::LensFile = same_bytes(&ours);
-    let _: pack_lens::forms::LiveRequest = same_bytes(&pack_lens_adoption::forms::LiveRequest { slot: slot() });
-    let _: pack_lens::forms::LiveAnswer = same_bytes(&pack_lens_adoption::forms::LiveAnswer { version: Some(Id::of(Purpose::new("lensadopt.tests"), &[b"a version"])) });
-    // The answers, as the real lens wrote them: read in this pack's copy, written again, the same bytes.
     let checked = answer_bytes(&mut vault, pack_lens::verbs::CHECK, &ours);
     let read: Checked = postcard::from_bytes(&checked).expect("this pack reads lens' Checked");
-    assert_eq!(postcard::to_allocvec(&read).expect("plain data"), checked, "Checked, byte for byte");
     assert_eq!((read.current_kit_version, read.current_apps_contract_version), current(), "the two last fields: the installed pair");
     let proposed = done(vault.owner_frame(pack_lens::verbs::PROPOSE, at(&ours), home()), &pack_lens::verbs::PROPOSE).0;
     let version: Proposed = postcard::from_bytes(&proposed).expect("this pack reads lens' Proposed");
-    assert_eq!(postcard::to_allocvec(&version).expect("plain data"), proposed, "Proposed, byte for byte");
     let args = ExportArgs { version: version.version, with_intent: false };
-    let _: pack_lens::forms::ExportArgs = same_bytes(&args);
     let exported = answer_bytes(&mut vault, pack_lens::verbs::EXPORT, &args);
     let read: Exported = postcard::from_bytes(&exported).expect("this pack reads lens' Exported");
-    assert_eq!(postcard::to_allocvec(&read).expect("plain data"), exported, "Exported, byte for byte");
     assert_eq!(read.proposer, Some(vault.owner_person().0), "the last field: the proposer the Gate proved");
 }

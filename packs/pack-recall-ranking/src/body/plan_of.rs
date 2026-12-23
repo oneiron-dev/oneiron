@@ -5,7 +5,7 @@ use super::refused;
 use super::run_plan::LINKS;
 use crate::effort_plan::Effort;
 use crate::forms::{AskArgs, Read};
-use crate::plan::{Decision, Leg, Next, Plan, PlanAsked, PlanRan, Process};
+use crate::plan::{self, Decision, Leg, Next, Plan, PlanAsked, PlanRan, Process};
 use crate::{arms, words};
 use core_pack_api::base::register::{Name, Refusal};
 
@@ -13,7 +13,7 @@ use core_pack_api::base::register::{Name, Refusal};
 /// which the reply says nothing. A saved plan, and a Setting that names one, are chosen here once a vault keeps plans.
 pub(super) fn plan_of(args: &AskArgs, effort: Effort) -> Result<(&Plan, Option<PlanRan>), Refusal> {
     let plan = match &args.plan {
-        None => return Ok((Plan::of_effort(effort), None)),
+        None => return Ok((plan::of_effort(effort), None)),
         Some(PlanAsked::Written(plan)) => plan,
         Some(PlanAsked::Saved { .. }) => {
             let why = "no vault keeps plans yet: write the plan out in the call (`Written`)";

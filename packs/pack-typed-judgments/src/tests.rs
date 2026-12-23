@@ -724,7 +724,9 @@ proptest! {
 mod on_rows {
     use super::{T, labelled};
     use crate::body::{JudgeBody, LabelsRead};
-    use crate::forms::{FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer, LabelsShown};
+    use crate::forms::{
+        FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer, LabelsShown, PlacedLabel,
+    };
     use crate::{PACK, kinds};
     use core_pack_api::ActContext;
     use core_pack_api::base::fingerprint::Id;
@@ -785,7 +787,10 @@ mod on_rows {
 
         /// One run whose read of the labels answered (`answered`) or did not.
         fn run_read(&mut self, body: &JudgeBody, actor: Holder, at: &str, moment: u64, answered: bool) -> FitsRun {
-            let labels = if answered { LabelsRead::Served(self.0.iter().filter(|(k, _)| k.table == TABLE_LABEL).map(|(_, r)| (r.place, r.read::<LabelledAnswer>())).collect()) } else { LabelsRead::NotServed };
+            let kept = self.0.iter().filter(|(k, _)| k.table == TABLE_LABEL);
+            let placed = kept.map(|(_, r)| PlacedLabel { place: r.place, label: r.read() });
+            let served = LabelsRead::Served(placed.collect());
+            let labels = if answered { served } else { LabelsRead::NotServed };
             self.run_labels(body, actor, at, moment, labels).0
         }
 

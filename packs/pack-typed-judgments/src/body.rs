@@ -1,7 +1,10 @@
 //! The compiled body of the judge pack. A read answers an empty batch; the job's verb answers counts.
 
 use crate::declaration::{DEFAULT_RUNGS, declaration};
-use crate::forms::{FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer, LabelsAsked, LabelsShown, RungSeated, RungsSeated};
+use crate::forms::{
+    FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer, LabelsAsked, LabelsShown, PlacedLabel, RungSeated,
+    RungsSeated,
+};
 use crate::model_forms::{self, Bind, CallKind, OffersAsked};
 use crate::values::Rung;
 use crate::{PACK, fit, keys, kinds, verbs, words};
@@ -172,7 +175,7 @@ impl JudgeBody {
         let mut by_place: BTreeMap<Place, Vec<LabelledAnswer>> = BTreeMap::new();
         let mut unread_at: BTreeSet<Place> = BTreeSet::new();
         let mut unreadable = 0u32;
-        for (place, label) in labels {
+        for PlacedLabel { place, label } in labels {
             if !reached(&place) {
                 continue;
             }
@@ -212,7 +215,7 @@ impl JudgeBody {
 /// deletes fits; an empty answer that was served deletes the fits it no longer holds.
 pub(crate) enum LabelsRead {
     /// Each labelled answer with the place its label row sits at, `None` for a row that did not read as its form.
-    Served(Vec<(Place, Option<LabelledAnswer>)>),
+    Served(Vec<PlacedLabel>),
     /// A page of the read refused, held, done with its answer not at hand, not read as its form, or a cursor that does
     /// not move on: nothing is fitted or deleted, and the receipt says so.
     NotServed,

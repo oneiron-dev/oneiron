@@ -8,7 +8,10 @@ mod gate;
 mod held_moves;
 mod step;
 
-use code_stand_in::{CodeStandIn, POINTER_ADVANCE, POINTER_READ, PointerAdvanceArgs, PointerAdvanced, PointerReadArgs, PointerRow, REGISTER, RegisterArgs};
+use code_stand_in::{
+    CodeStandIn, POINTER_ADVANCE, POINTER_READ, PointerAdvanceArgs, PointerAdvanced,
+    PointerReadArgs, PointerRow, PointerSeen, REGISTER, RegisterArgs,
+};
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::ActInput;
@@ -100,8 +103,10 @@ pub fn status(vault: &mut Vault, repository: Id) -> Status {
 
 /// The pointer's row at the stand-in: the commit it names and how often it moved.
 pub fn pointer(vault: &mut Vault, repository: Id, pointer: &str) -> PointerRow {
-    let row: Option<PointerRow> = owner(vault, POINTER_READ, &PointerReadArgs { repository, pointer: pointer.into() });
-    row.expect("the pointer names a commit")
+    let asked = PointerReadArgs { repository, pointer: pointer.into() };
+    let row: Option<PointerSeen> = owner(vault, POINTER_READ, &asked);
+    let PointerSeen { to, moves, .. } = row.expect("the pointer names a commit");
+    PointerRow { to, moves }
 }
 
 /// Ticks a second and a half apart: the queue's own work takes its next step after `queue.drive.every`.

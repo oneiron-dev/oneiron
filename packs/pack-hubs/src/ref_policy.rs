@@ -4,6 +4,7 @@
 //! rules are the forms of the ref and the hub: `HubPin`, `HubSyncPolicy`, `HubRef` (as `FollowedRef`) and the hub's kind and
 //! endpoint from crates/oneiron-store/src/write_envelope/skill_source/hub_record.rs.
 
+pub use forms_hubs::HubPin;
 use serde::{Deserialize, Serialize};
 
 /// The longest ref string, pin value or endpoint (the old hub text bound).
@@ -40,40 +41,15 @@ pub enum HubKind {
     LocalDir,
 }
 
-/// The pin of a ref.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-// A plain enum: a port's form is postcard, which reads no tag by name.
-pub enum HubPin {
-    Semver(String),
-    Tag(String),
-    Commit(String),
-    ContentHash(String),
-    None,
-}
-
-impl HubPin {
-    /// The pinned word of the pin's kind.
-    #[must_use]
-    pub const fn pin_type(&self) -> &'static str {
-        match self {
-            Self::Semver(_) => "semver",
-            Self::Tag(_) => "tag",
-            Self::Commit(_) => "commit",
-            Self::ContentHash(_) => "content_hash",
-            Self::None => "none",
-        }
-    }
-
-    /// A content hash is 64 lower-hex characters; any other value is a hub text.
-    ///
-    /// # Errors
-    /// The value breaks its rule.
-    pub fn check(&self) -> Result<(), &'static str> {
-        match self {
-            Self::ContentHash(value) => check_content_hash_hex(value),
-            Self::Semver(value) | Self::Tag(value) | Self::Commit(value) => check_hub_text(value, "hub pin value must be non-empty"),
-            Self::None => Ok(()),
-        }
+/// The rule of a pin's value: a content hash is 64 lower-hex characters; any other value is a hub text.
+///
+/// # Errors
+/// The value breaks its rule.
+pub fn check_hub_pin(pin: &HubPin) -> Result<(), &'static str> {
+    match pin {
+        HubPin::ContentHash(value) => check_content_hash_hex(value),
+        HubPin::Semver(value) | HubPin::Tag(value) | HubPin::Commit(value) => check_hub_text(value, "hub pin value must be non-empty"),
+        HubPin::None => Ok(()),
     }
 }
 
@@ -150,7 +126,7 @@ impl FollowedRef {
     /// Any part breaks its rule.
     pub fn check(&self) -> Result<(), &'static str> {
         check_hub_text(&self.ref_string, "hub ref string must be non-empty")?;
-        self.pin.check()?;
+        check_hub_pin(&self.pin)?;
         check_policy_pin(self.policy, &self.pin)?;
         self.latest_seen.iter().try_for_each(|seen| check_hub_text(seen, "latest seen revision must be non-empty"))?;
         self.latest_taken.iter().try_for_each(|taken| check_hub_text(taken, "latest trusted revision must be non-empty"))

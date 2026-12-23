@@ -62,58 +62,16 @@ pub struct Manifest {
     pub handler: String,
 }
 
-/// The forms of `artifacts` this pack calls, spelled here as a caller spells them (the names of `artifacts`): one
-/// request and one answer of each are compared byte for byte with the pack's own in the tests.
+/// What this pack calls of `artifacts`: the names of its two reads, and their forms, written once in the crate
+/// `forms-artifacts`.
 pub mod artifacts {
     use core_pack_api::base::register::Name;
-    use core_pack_api::rows::store::{BlobHash, RowKey};
-    use serde::{Deserialize, Serialize};
+    pub use forms_artifacts::{Admission, EntryRead, Pointer, PointerNamed, TreeAt, TreeReadAsked};
 
     /// `artifacts.admits`: whether the pointer's tier lets the proved actor of the call through.
     pub const ADMITS: Name = Name::new("artifacts.admits");
     /// `artifacts.tree.read`: a stretch of one entry of a pinned tree, for a reader the pointer's tier lets through.
     pub const TREE_READ: Name = Name::new("artifacts.tree.read");
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Pointer {
-        Published,
-        Preview,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct PointerNamed {
-        pub artifact: RowKey,
-        pub pointer: Pointer,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Admission {
-        pub admitted: bool,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum TreeAt {
-        Version(u64),
-        Pointer(Pointer),
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct TreeReadAsked {
-        pub artifact: RowKey,
-        pub at: TreeAt,
-        pub path: String,
-        pub from: u64,
-        pub len: Option<u64>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct EntryRead {
-        pub version: u64,
-        pub path: String,
-        pub hash: BlobHash,
-        pub total: u64,
-        pub bytes: Vec<u8>,
-    }
 }
 
 /// One header: its name as the caller wrote it and its value's bytes.

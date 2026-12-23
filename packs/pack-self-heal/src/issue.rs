@@ -10,7 +10,9 @@ use crate::diagnostic::{
     ReplayCoordinate, SourceKind,
 };
 use core_pack_api::base::fingerprint::{Fingerprinter, Id, Purpose};
-use serde::{Deserialize, Serialize};
+
+/// What blocks an agent, and a proposed fix: parts of an issue another pack reads.
+pub use forms_self_heal::{IssueCategory, ProposedFix};
 
 /// The purpose of a report's issue id (actor, subject, category).
 pub const REPORT_ISSUE_PURPOSE: Purpose = Purpose::new("heal.issue.report");
@@ -23,42 +25,6 @@ pub const MAX_REPORT_REF_BYTES: usize = 256;
 /// Ceiling in code on the evidence references of one report. The old code measured the count and never refused
 /// it (FIX 8746); this ceiling only keeps the process alive and is set far above any real report.
 pub const MAX_REPORT_REFS: usize = 1_000_000;
-
-/// What blocks an agent (the old `BlockedCategory`), and the design's `other` for a filed issue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IssueCategory {
-    Tool,
-    Permission,
-    Context,
-    Environment,
-    /// New in the design (the brief's section 2); the old blocked report had four.
-    Other,
-}
-
-impl IssueCategory {
-    pub const ALL: [IssueCategory; 5] = [
-        Self::Tool,
-        Self::Permission,
-        Self::Context,
-        Self::Environment,
-        Self::Other,
-    ];
-
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::Tool => "tool",
-            Self::Permission => "permission",
-            Self::Context => "context",
-            Self::Environment => "environment",
-            Self::Other => "other",
-        }
-    }
-
-    pub fn from_word(word: &str) -> Option<IssueCategory> {
-        Self::ALL.into_iter().find(|c| c.word() == word)
-    }
-}
 
 /// A reference in a report: 1 to 256 bytes with no white space and no control character.
 pub fn check_report_ref(reference: &str) -> Result<(), Refused> {
@@ -86,13 +52,6 @@ pub fn check_report_text(text: &str) -> Result<(), Refused> {
         ));
     }
     Ok(())
-}
-
-/// A proposed fix: a problem and a fix, each a report text.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProposedFix {
-    pub problem: String,
-    pub fix: String,
 }
 
 /// Checks a report in the old order: the subject, every evidence reference (all kept, in order), each text, and a

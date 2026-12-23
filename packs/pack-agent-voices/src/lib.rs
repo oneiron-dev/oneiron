@@ -26,27 +26,7 @@ use core_pack_api::base::register::Name;
 pub const PACK: Name = Name::new("agentvoice");
 
 /// Its kinds of row, each in a table of its own.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// A pack captured from a person of the vault: read by whoever may read that person, erased with them.
-    pub const REF: Name = Name::new("agentvoice.ref");
-    /// A designed or generated pack: no person is its subject; read by anyone in its place.
-    pub const DESIGNED_REF: Name = Name::new("agentvoice.designed_ref");
-    /// The two tables of packs, in the order a voice's packs are read.
-    pub const REF_TABLES: [Name; 2] = [REF, DESIGNED_REF];
-    /// A pointer to a provider's copy of a voice made from a captured pack: its id there and its state. It names the
-    /// persons of the packs as its sources: read by whoever may read them all, erased with each.
-    pub const TARGET: Name = Name::new("agentvoice.target");
-    /// A pointer to a provider's copy of a voice made from designed packs only: read by anyone in its place.
-    pub const DESIGNED_TARGET: Name = Name::new("agentvoice.designed_target");
-    /// The two tables of pointers.
-    pub const TARGET_TABLES: [Name; 2] = [TARGET, DESIGNED_TARGET];
-    /// A pointer's last drop that sent a delete, under the pointer's key: the end told of the delete.
-    pub const TARGET_DROP: Name = Name::new("agentvoice.target_drop");
-    /// The end a filler told of a make that left after its act's commit, under the make's act id and the teller, until
-    /// the act shown the pointer settles the pointer from it: ids, a state, a moment, the word.
-    pub const TOLD_MAKE: Name = Name::new("agentvoice.told_make");
-}
+pub use forms_agent_voices::kinds;
 
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {

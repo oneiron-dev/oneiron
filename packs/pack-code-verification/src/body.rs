@@ -15,17 +15,10 @@ use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, HeldA
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-// `merge-queue`'s read verb for a tree's named contract output (its published names, section 0, point 1): called at
-// the repository's project, in no preset, so this pack's own Grant asks its power. It answers the output the last
-// check of that tree left under the name; `None` when the queue holds none.
-
-/// The input of [`QUEUE_CONTRACT_OUTPUT`] as published (`queue.form.contract_output_args`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
-pub struct ContractOutputArgs {
-    pub repository: Id,
-    pub tree: Id,
-    pub name: String,
-}
+/// `merge-queue`'s read of a tree's named contract output (its published names, section 0, point 1): called at
+/// the repository's project, in no preset, so this pack's own Grant asks its power. It answers the output the last
+/// check of that tree left under the name; `None` when the queue holds none.
+pub use forms_merge_queue::ContractOutputArgs;
 
 /// The contract output's name when the queue's item names none (`verification`, not `verification:<name>`): the
 /// one steady name the filler answers the candidate's list under at every check, so that it is green's list later.

@@ -7,14 +7,15 @@ publish.workspace = true
 
 # A pack names `core-pack-api` and nothing else of the core. The ports and verbs of other packs it reaches
 # (`queue.check`, `tasks.create`, `queue.enter`, `code.change.open`) are names, reached at run time through the
-# contract. The forms of `tasks` are the crate `forms-tasks`; the others are spelled again in `src/forms.rs` from the
-# published names.
+# contract. The forms of `tasks` are the crate `forms-tasks`, those of `merge-queue` the crate `forms-merge-queue`.
 
 [package.metadata.order]
 layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-code-verification = { path = "../forms-code-verification" }
+forms-merge-queue = { path = "../forms-merge-queue" }
 forms-tasks = { path = "../forms-tasks" }
 serde = { workspace = true }
 postcard = { workspace = true }
@@ -31,6 +32,7 @@ proptest = { workspace = true }
 # The landed pack whose verb the three task verbs call: the tests write a task through it and read it back.
 pack-tasks = { path = "../pack-tasks" }
 # The landed queue: the tests install this pack as a filler of its port `queue.check`, name it in the queue's fast
-# list, enter a change through `queue.enter` and let the queue's own step ask the entry; the forms spelled in
-# `src/forms.rs` are compared with its own, byte for byte.
+# list, enter a change through `queue.enter` and let the queue's own step ask the entry.
 pack-merge-queue = { path = "../pack-merge-queue" }
+# The forms of the queue's stand-in of `code-history`, which these tests read in place.
+forms-code-history = { path = "../forms-code-history" }

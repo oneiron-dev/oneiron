@@ -41,9 +41,9 @@ mod keys_in_force {
 }
 
 /// The reply as a caller that spelt the eleven-field form (`recall.form.reply`, FROZEN by the brief's section 8)
-/// reads it: field by field, EXACTLY (postcard, nothing left over), as pack-voice's `called::Reply` and its
-/// `forms::read_exactly` do. Every reply of whole rows, not spread over time, must read so (one that says more says it in
-/// the form's tail, after these fields): the stand-in doors of the body call
+/// reads it: field by field, EXACTLY (postcard, nothing left over), as a pack built before the form's tail does. Every
+/// reply of whole rows, not spread over time, must read so (one that says more says it in the form's tail, after these
+/// fields): the stand-in doors of the body call
 /// `reads_exactly` on the replies they make (a budget that cut every row, an unreadable claim, a drill). A served row is
 /// spelt here too, its two times last: a copy of nine fields misreads a reply that holds a row.
 pub(crate) mod an_older_callers_copy_of_the_reply {

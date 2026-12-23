@@ -144,7 +144,7 @@ Other doors: `a_refresh_changes_a_narrowed_tool_in_place_stages_a_widened_one_be
 `a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_is_refused_for_the_ceiling`,
 `with_a_refresh_cadence_set_the_packs_own_job_lists_a_server_again_and_a_tool_it_gained_waits_for_a_yes`,
 `a_name_is_one_server_at_a_place_a_removed_one_starts_again_and_an_erased_ones_name_is_registered_as_a_new_server`,
-`the_slates_forms_spelled_in_this_pack_are_the_slate_packs_own_byte_for_byte`.
+`the_slates_verbs_are_named_here_as_the_slate_pack_names_them` (its forms are the types of `forms-grant-slate`).
 
 The four every pack owes: installed and used with no step by hand (every door: install, call, tick; every yes is the
 Owner's own call of the slate's verb); close, reopen and tick with the same result (sentence 3's test); a second reader

@@ -140,7 +140,8 @@
   base host (`tools/test_change.py`: 58 passed, 0 failed, 0 ignored; the name check: 58 new, none missing).
 - Outside crates: `serde_json` (the old code's JSON reader; the `load` field of a `skills.load` record is JSON by the
   names page of `skills`), already in the workspace's lock. Dev-dependencies: `proofs-host`, the landed packs `tasks`
-  (whose results it hears), `critic-review` and `task-types` (their forms compared byte for byte).
+  (whose results it hears) and `skills` (whose loads it hears). The forms it shares with `skills`, `critic-review` and
+  `task-types` are written once, in `forms-skills`, `forms-critic-review` and `forms-task-types`.
 
 ## What the spine does
 
@@ -195,9 +196,8 @@
 
 The four every pack owes: installed and used with no step by hand (sentence 1's test); close, reopen, tick, once
 (sentence 4's); a second reader who must not see (sentence 5's); an erase with the body switched off (sentence 6's).
-The forms neighbours read are compared with the landed packs in `src/tests.rs`
-(`the_reliability_forms_are_the_bytes_the_critic_pack_writes_and_reads`, `the_axis_of_a_winner_is_the_bytes_of_the_task_types_axis`,
-`the_rank_request_of_skills_decodes_as_the_published_form`).
+The forms neighbours read are the types of `forms-critic-review` (`attribution.reliability`), `forms-task-types` and
+`forms-skills`, one for this pack and for them, each held by its crate's `kept_bytes.tsv`.
 
 ## The old lines this run stands for
 

@@ -12,7 +12,7 @@
 //! NEED-NOW CE3-N1: an edit appended to a message's document is no row version the core checks at the yes.
 
 use super::imported;
-use super::reads::per_mille;
+use super::reads::{per_mille, role_of};
 use crate::call_labels::{CallLabelMap, LabelKind};
 use crate::declared_people::{ServedTurn, bind_people, person_is_evidenced};
 use crate::forms::{ByteSpan, Candidate, Cited, LeftOut, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject};
@@ -113,8 +113,11 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
     let people = bind_people(&reply.persons, &labels, &shown);
     // A declared person stands only on words the reading was served, of a speaker the key admits (#8770).
     let served: BTreeMap<RowKey, ServedTurn<'_>> =
-        texts.iter().map(|t| (t.text_row.clone(), ServedTurn { served_live_turn: true, role: t.speaker.role(), text: Some(t.text.as_str()) })).collect();
-    let roles: Vec<_> = admitted.iter().map(|s| s.role()).collect();
+        texts
+            .iter()
+            .map(|t| (t.text_row.clone(), ServedTurn { served_live_turn: true, role: role_of(t.speaker), text: Some(t.text.as_str()) }))
+            .collect();
+    let roles: Vec<_> = admitted.iter().map(|s| role_of(*s)).collect();
     let (mut candidates, mut left) = (Vec::new(), Vec::new());
     let leave = |why| LeftOut { source: source.clone(), why };
     for item in &reply.candidates {

@@ -315,8 +315,8 @@ recall, reply, verdict or speech call after the stop (the fourth mend run): the 
   with the audience of the frame, so a stranger nobody named narrows nothing; the caller names the stranger as a
   contact in the frame's audience.
 - **Recall on unfinished speech** (`early_recall`, `extraction_answer`, ported and not called): the words heard so far
-  arrive with "I speak"; firing recall on them is the next piece. `recall.ask`'s forms are spelt from its names file and
-  not compared byte for byte: that pack has not landed.
+  arrive with "I speak"; firing recall on them is the next piece. `recall.ask`'s forms are those `recall-ranking`
+  publishes (the crate `forms-recall-ranking`).
 - **Who speaks** (`speaker.match`, the mismatch Setting): see CHOICE[VOICE-mismatch].
 - **The agent's instructions** in a reply's request: they are a row of another pack; no read verb is named for them.
 - **What a reply's recall found and withheld, told to the caller's client** (the old first event of a turn): no part

@@ -12,6 +12,8 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-code-history = { path = "../forms-code-history" }
+forms-code-verification = { path = "../forms-code-verification" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # The key of a step is the SHA-256 digest of a REAPI Action, an outside format (not a fingerprint of the core). The

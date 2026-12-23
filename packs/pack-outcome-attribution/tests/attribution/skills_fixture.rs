@@ -3,20 +3,19 @@
 //! is the JSON of `LoadSeen` in lower-case hex), the port `skills.rank` with its one operation and forms, and a
 //! find that calls the filler it names. Its own verbs are a fixture's (`skills.fixture.*`), not the pack's.
 
-use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::memory::{NewRecord, RecordId, Source, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key};
-use core_pack_api::rows::scope::{Moment, level};
+use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{KindDecl, RowKey, Shape, View};
 use core_pack_api::{
     ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, GrantAsked, HookOutcome, HookPoint, Pin, PortCall, PortDecl,
     PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words, read_input,
 };
-use serde::{Deserialize, Serialize};
+pub use forms_skills::LoadSeen;
 
 pub const PACK: Name = Name::new("skills");
-pub const LOAD_KIND: Name = Name::new("skills.load");
+pub const LOAD_KIND: Name = forms_skills::kinds::LOAD;
 pub const SHOW: Name = Name::new("skills.fixture.show");
 pub const FIND: Name = Name::new("skills.fixture.find");
 const RANK: Name = Name::new("skills.rank");
@@ -24,16 +23,6 @@ const RANK_SCORE: Name = Name::new("skills.rank.score");
 const RANK_REQUEST: Name = Name::new("skills.form.rank_request");
 const RANK_ANSWER: Name = Name::new("skills.form.rank_answer");
 const EFFECT_ROWS: Name = Name::new("skills.rows");
-
-/// The published `LoadSeen`, by field name.
-#[derive(Serialize, Deserialize)]
-pub struct LoadSeen {
-    pub run: Id,
-    pub skill: Id,
-    pub hash: String,
-    pub whole: bool,
-    pub at: Moment,
-}
 
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(0, 1, 0));

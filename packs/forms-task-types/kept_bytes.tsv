@@ -1,0 +1,7 @@
+Axis, every case	03000102	["WinningPattern","WinningModel","TrustedCritic"]
+Placed	2101d66fcac4a4ff3164a5dc7693ef4655ee764977a997f04e3659e43d7bb88c8332046e6f64659ddfa1940121016201eb4dccc956cc4fa3a78dca0c2888177ec52efd48f125df214f046eb431380103	{"type_id":"01d66fcac4a4ff3164a5dc7693ef4655ee764977a997f04e3659e43d7bb88c8332","type_ref":{"node":"node","version":{"number":310931357,"mark":"016201eb4dccc956cc4fa3a78dca0c2888177ec52efd48f125df214f046eb43138"}},"forked":true,"by":"Pin"}
+PlacedBy, every case	0400010203	["Judgment","Rule","Unsure","Pin"]
+PlacedRef	0b6b6570742e706c6163656406706c61636564	{"placed":{"table":"kept.placed","key":[112,108,97,99,101,100]}}
+TypeOf	012101d66fcac4a4ff3164a5dc7693ef4655ee764977a997f04e3659e43d7bb88c8332046e6f64659ddfa1940121016201eb4dccc956cc4fa3a78dca0c2888177ec52efd48f125df214f046eb431380103	{"placed":{"type_id":"01d66fcac4a4ff3164a5dc7693ef4655ee764977a997f04e3659e43d7bb88c8332","type_ref":{"node":"node","version":{"number":310931357,"mark":"016201eb4dccc956cc4fa3a78dca0c2888177ec52efd48f125df214f046eb43138"}},"forked":true,"by":"Pin"}}
+TypeRef	046e6f64659ddfa1940121016201eb4dccc956cc4fa3a78dca0c2888177ec52efd48f125df214f046eb43138	{"node":"node","version":{"number":310931357,"mark":"016201eb4dccc956cc4fa3a78dca0c2888177ec52efd48f125df214f046eb43138"}}
+Version	9ddfa1940121016201eb4dccc956cc4fa3a78dca0c2888177ec52efd48f125df214f046eb43138	{"number":310931357,"mark":"016201eb4dccc956cc4fa3a78dca0c2888177ec52efd48f125df214f046eb43138"}

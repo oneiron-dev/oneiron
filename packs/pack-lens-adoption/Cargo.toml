@@ -10,6 +10,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-lens = { path = "../forms-lens" }
 serde = { workspace = true }
 postcard = { workspace = true }
 

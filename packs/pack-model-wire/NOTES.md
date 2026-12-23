@@ -11,8 +11,8 @@ outcome entries in `body.rs`, the told forms and the sent row in `forms.rs`, the
 One crate, fifteen packs: one declaration for each wire protocol (`wire_chat` ... `wire_image_comfyui`, the brief's
 section 2), each filling the port `model.slot` with `<pack>.serve` and `<pack>.describe`; `wire_speech_hosted` also
 fills `agentvoice.cloner`. The slot port's forms are named from the crates `model-routing` publishes them in
-(`forms-model-slot`, `forms-model-call`); the cloner's are spelled again in `src/forms.rs` from `agent-voices`' names
-file. The spine (`lib.rs`, `declaration.rs`, `requests.rs`, `forms.rs`, `body.rs`, `capabilities.rs`, `media.rs`) and the
+(`forms-model-slot`, `forms-model-call`), the cloner's from the one `agent-voices` publishes them in
+(`forms-agent-voices`). The spine (`lib.rs`, `declaration.rs`, `requests.rs`, `forms.rs`, `body.rs`, `capabilities.rs`, `media.rs`) and the
 codec modules of two other builders were three branches; this run merged them and filled what was left open.
 
 - `serve`: the request is checked before it is built (the kind and codec the wire carries, a host its table has a
@@ -114,9 +114,9 @@ stand-in only for the outside provider (`tests/model_wire/cloner_doors.rs`):
 - `a_route_whose_host_no_declared_request_row_covers_leaves_nothing_and_writes_no_pointer`: the same make over a
   route whose host no row covers ends `agentvoice.make_failed`; the stand-in, reachable at both hosts, sees nothing;
   no pointer is stored.
-- `the_cloners_three_requests_carry_the_route_and_each_request_and_answer_is_byte_for_byte_the_offering_packs`: one
-  request and one answer of each of the three operations (every `CloneSeen` and `TargetState` variant) read as the
-  real pack's forms and write the same bytes.
+- `the_cloners_forms_are_named_as_the_offering_pack_names_them`: the names of the three operations' forms. The forms
+  are one type for both packs, in the crate `forms-agent-voices`, whose `kept_bytes.tsv` holds the bytes of each
+  request and answer (every `CloneSeen` and `TargetState` variant).
 
 The provider's stand-in answers as ElevenLabs does: the make's answer `{voice_id, requires_verification}` and a
 voice's `voice_verification` are the shapes old `crates/oneiron-speech/src/design/elevenlabs.rs` reads; the list
@@ -230,9 +230,8 @@ rows, as every wire's does. `the_system_one_wire_sends_no_frame_through_the_body
 - LOW, the comment of `Cargo.toml`: names the native mail pack (it has `core-memory`; the mail pack has none).
 - LOW, the key `wire_speech_hosted.clone_look_pages_max`: in the names whole (`NAMES.md`); the lead takes it or rules
   it out (LEAD MW7-2).
-- The two HALF lines (the offerer's operation): MENDED. `CloneDelete.act` is taken and the told forms are compared
-  byte for byte with the real pack
-  (`the_cloners_three_requests_carry_the_route_and_each_request_and_answer_is_byte_for_byte_the_offering_packs`).
+- The two HALF lines (the offerer's operation): MENDED. `CloneDelete.act` is taken and the told forms are the real
+  pack's (since the row `remaining-packs-share-their-forms` one type, in `forms-agent-voices`, whose kept bytes hold it).
   The outcome entries tell the end (above). A first build told it under `OutcomeTold.act` (the outer call's id:
   `core-gate/src/tick/markers.rs` line 811, `call/nested.rs` line 642); a probe through the base host showed that
   this is not the offerer's act id, so the told settled nothing; hence the `clone_sent` row. Doors through the base

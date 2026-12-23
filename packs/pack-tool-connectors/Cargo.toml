@@ -17,6 +17,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-grant-slate = { path = "../forms-grant-slate" }
 forms-talk = { path = "../forms-talk" }
 forms-tools = { path = "../forms-tools" }
 serde = { workspace = true }
@@ -39,7 +40,7 @@ core-pack = { workspace = true }
 core-secret = { workspace = true }
 core-setting = { workspace = true }
 core-vault = { workspace = true }
-# The pack whose slate this one drafts and reads: its real forms are compared with the ones spelled here.
+# The pack whose slate this one drafts and reads: the names of its verbs are compared with the ones spelled here.
 pack-grant-slate = { path = "../pack-grant-slate" }
 pack-talk = { path = "../pack-talk" }
 proofs-host = { workspace = true }

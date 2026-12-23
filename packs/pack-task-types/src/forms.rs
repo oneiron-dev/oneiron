@@ -7,6 +7,10 @@ use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
+/// What `tasktype.of` is asked and answers, a type in one version of the tree, and the axis a type is split on, written
+/// once in the crate `forms-task-types`, which every pack that asks for a type names.
+pub use forms_task_types::{Axis, Placed, PlacedBy, PlacedRef, TypeOf, TypeRef, Version};
+
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -37,14 +41,6 @@ pub enum Seed {
     Judge,
     Build,
     Negotiate,
-}
-
-/// A decision read from the tree. A type splits on one of these, never on topic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum Axis {
-    WinningPattern,
-    WinningModel,
-    TrustedCritic,
 }
 
 /// One type of the tree. `node` is the type's node id: `root`, a seed's word (`generate`, ...), or for a child a
@@ -79,16 +75,6 @@ pub enum Scope {
     },
 }
 
-/// The name of one version of a tree: what the version IS. `number` counts from 1; `mark` is the fingerprint of
-/// the number, the scope and the types. Two machines that propose apart can each make a version of one number: they
-/// are two versions under two names, and no name ever stands for two structures (old FIX 5216). The same rows give
-/// the same names on every machine and at every read: a version keeps its name for ever. Carry it whole.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct Version {
-    pub number: u64,
-    pub mark: Id,
-}
-
 /// One version of a tree: its types in node-id order. `version` is its name (`tree::Tree::sealed` makes the mark).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tree {
@@ -97,29 +83,9 @@ pub struct Tree {
     pub nodes: Vec<Node>,
 }
 
-/// A type in one version of the tree: the stamp a placement and a reader carry.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct TypeRef {
-    pub node: String,
-    pub version: Version,
-}
-
 // ---------------------------------------------------------------------------------------------
 // The placement
 // ---------------------------------------------------------------------------------------------
-
-/// How a placement was made.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PlacedBy {
-    /// The typed judgment answered a type with a chance outside the unsure band.
-    Judgment,
-    /// The rule rung (the keyword reading) answered alone: no model is seated.
-    Rule,
-    /// Nothing answered surely: the root ("unsure uses the root").
-    Unsure,
-    /// A person's pin: it stands over any judgment.
-    Pin,
-}
 
 /// `tasktype.place`: the row placed (a task's entity, a spawn's need) and what a placer may look at. Call it AT the
 /// placed row's place (`ActInput::place`). The words are read for this one call and kept nowhere.
@@ -137,30 +103,6 @@ pub struct PlaceArgs {
 pub struct PinArgs {
     pub placed: RowKey,
     pub node: String,
-}
-
-/// `tasktype.unpin` and `tasktype.of`: the placed row.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlacedRef {
-    pub placed: RowKey,
-}
-
-/// A placement as the verbs answer it: the type's id ([`crate::tree::type_id`]: a seeded type's is one in every world;
-/// any other type's is its world's, one in the world's tree and in every fork of it), its stamp, whether the tree
-/// was a project's fork, and how it was made.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Placed {
-    pub type_id: Id,
-    pub type_ref: TypeRef,
-    pub forked: bool,
-    pub by: PlacedBy,
-}
-
-/// What `tasktype.of` and `tasktype.unpin` answer: the placement in force (the newest pin no unpin lifted, else
-/// the judgment of the tree the place belongs to); `None` when the row has none, or the caller is not shown it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TypeOf {
-    pub placed: Option<Placed>,
 }
 
 // ---------------------------------------------------------------------------------------------

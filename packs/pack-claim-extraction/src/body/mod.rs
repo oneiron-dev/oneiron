@@ -150,27 +150,6 @@ impl CompiledBody for ExtractBody {
     }
 }
 
-impl Speaker {
-    /// The word of this speaker in `extract.speakers`.
-    pub const fn word(self) -> &'static str {
-        match self {
-            Speaker::Person => "person",
-            Speaker::Agent => "agent",
-            Speaker::Counterparty => "counterparty",
-            Speaker::System => "system",
-            Speaker::Tool => "tool",
-            Speaker::Injected => "injected",
-            Speaker::Unknown => "unknown",
-        }
-    }
-
-    pub fn from_word(word: &str) -> Option<Speaker> {
-        [Speaker::Person, Speaker::Agent, Speaker::Counterparty, Speaker::System, Speaker::Tool, Speaker::Injected, Speaker::Unknown]
-            .into_iter()
-            .find(|s| s.word() == word)
-    }
-}
-
 /// What Memory's moves are told of the writer: the proved writer when the Gate names it, else the actor as outside
 /// (no person is claimed).
 fn write_context(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {

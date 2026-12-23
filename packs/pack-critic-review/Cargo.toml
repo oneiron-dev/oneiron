@@ -12,7 +12,9 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-critic-review = { path = "../forms-critic-review" }
 forms-dispatch = { path = "../forms-dispatch" }
+forms-task-types = { path = "../forms-task-types" }
 forms-tasks = { path = "../forms-tasks" }
 serde = { workspace = true }
 postcard = { workspace = true }

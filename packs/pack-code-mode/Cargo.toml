@@ -12,6 +12,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-lens = { path = "../forms-lens" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # The old screen of a foreign pack's Python script parsed with these (crates/oneiron/Cargo.toml at fc850abbb26).

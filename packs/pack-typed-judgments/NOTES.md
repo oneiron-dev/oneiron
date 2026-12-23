@@ -25,7 +25,7 @@
 | 2 | fast rung's answer when the slow one is late; receipt names rung and model | NOT PASSED | G1, G9, G176 | `a_cut_step_of_a_one_way_act_abstains_and_a_reversible_one_keeps_its_answer`, `the_last_quarter_of_the_time_is_the_answers` |
 | 3 | an error and no answer read as unsure; no row but `judge.fit` | NOT PASSED | G1, G9 | `a_rung_that_abstains_passes_the_question_on_and_all_abstaining_is_unsure`, `a_rungs_error_with_time_left_ends_the_walk_as_refused_and_no_rung_above_is_read`, `a_malformed_label_read_and_a_rule_row_that_is_not_valid_are_failed_reads_not_abstentions` |
 | 4 | 100 options at 64: a tournament, every read on the receipt | NOT PASSED | G1, G9 | `a_hundred_options_at_a_bound_of_sixty_four_run_as_a_tournament_with_every_read_pinned` |
-| 5 | the job writes a fit; scores unchanged until `judge.fit.use`; reopen and tick run it once more | NOT PASSED | G9 (a label row; G15 below) | against the REAL `standing-questions` in the base host: the job reads `standq.labels` nested under its own Grant, the read is served, and with no label it writes no fit (`the_fit_job_reads_the_real_standq_labels_and_with_no_label_writes_no_fit`); the forms byte for byte (`the_forms_of_standq_labels_are_the_real_packs_byte_for_byte`). Waits: a fit written from real labels, and reopen and tick, need a label (G9). As values: `the_job_writes_each_fit_at_the_place_of_its_labels_and_a_read_is_cut_to_the_calls_place`, `enough_labelled_answers_is_counted_for_the_group_that_is_fitted_not_for_the_question`, `a_fit_changes_no_chance_until_its_use_is_switched_on`, `a_fit_switched_on_moves_an_overconfident_chance` |
+| 5 | the job writes a fit; scores unchanged until `judge.fit.use`; reopen and tick run it once more | NOT PASSED | G9 (a label row; G15 below) | against the REAL `standing-questions` in the base host: the job reads `standq.labels` nested under its own Grant, the read is served, and with no label it writes no fit (`the_fit_job_reads_the_real_standq_labels_and_with_no_label_writes_no_fit`); the forms are one type for both packs (`forms-typed-judgments`, held by its kept bytes). Waits: a fit written from real labels, and reopen and tick, need a label (G9). As values: `the_job_writes_each_fit_at_the_place_of_its_labels_and_a_read_is_cut_to_the_calls_place`, `enough_labelled_answers_is_counted_for_the_group_that_is_fitted_not_for_the_question`, `a_fit_changes_no_chance_until_its_use_is_switched_on`, `a_fit_switched_on_moves_an_overconfident_chance` |
 | 6 | a rung is handed only what the caller's view served; `judge.fit.read` hides a fit of unreadable labels | NOT PASSED | G1, G9 | against the real pack: the fit's labels are only what the real `standq.labels` serves the job (its rows' reader rule is `ReadersOfSources`), the same host test. Waits: the rung's half on G1 and G9; a label to hide on G9. As values: `the_job_writes_each_fit_at_the_place_of_its_labels_and_a_read_is_cut_to_the_calls_place` (a fit sits at the place of its labels and is read by a call at that place only) |
 | 7 | an erase of a label removes the fit (or, by the kept reading, the next run leaves it out) | NOT PASSED | G9 | against the real pack: the next run reads only the labels the real verb still serves (an erased label is not served), the same host test. Waits: a label to erase (G9). As values: `the_next_run_fits_without_an_erased_label_and_a_fit_keeps_no_byte_of_a_label`, `a_label_row_that_does_not_read_is_counted_and_keeps_its_places_fits_and_an_unanswered_read_deletes_none`, `an_erase_of_every_label_takes_every_fit_whatever_stands_at_another_place` |
 | 8 | a paid rung at its cap abstains and the receipt says so; no verb declares money | NOT PASSED | G1, G9 | `the_declaration_names_only_the_keys_something_reads_and_marks_none_risky` (no verb declares money) |
@@ -169,8 +169,8 @@ The fit and its place:
 
 The fit reads the label rows of `standing-questions` only through its read verb `standq.labels` (the chief ruled on
 2 Dec 2026: a pack reads another pack's rows only through a read verb that pack declares, or a port). Its forms are
-that pack's names page; this pack's copies (`forms::LabelsAsked`, `forms::LabelsShown`, `forms::LabelledAnswer`) are
-compared byte for byte with its crate. A row it cannot give in its form comes as `None` and is counted
+that pack's names page; both packs name one type of each, in the crate `forms-typed-judgments` (`LabelsAsked`,
+`LabelsShown`, `PlacedLabel`, `LabelledAnswer`). A row it cannot give in its form comes as `None` and is counted
 (`FitsRun::unreadable`); the place it sits at keeps its fits.
 
 Code no verb reaches today, and the need that brings its caller (it stays because the filler's entry calls it):
@@ -289,9 +289,9 @@ carries the single-seat path's rule is a line for the lead.
   The read power's need is NOT proved through the host: without it the job's scope has no sight and the read is
   served EMPTY, which today looks the same as a vault with no label (G9). The first run that has a label must prove
   a fit WRITTEN by the job before any delete.
-- The copies `forms::LabelsAsked` and `forms::LabelsShown` (`labels: Vec<(Place, Option<LabelledAnswer>)>`) are
-  compared byte for byte with `pack-standing-questions`' own (`LabelsAsked`, `LabelsShown`, `PlacedLabel`,
-  `LabelRow`), every one of the 25 routes, both ways (a dev-dependency, as `pack-model-routing` is).
+- `LabelsAsked`, `LabelsShown`, `PlacedLabel` and `LabelledAnswer` (the row `pack-standing-questions` keeps as
+  `LabelRow`) are one type for both packs, in the crate `forms-typed-judgments`; its `kept_bytes.tsv` holds the bytes
+  of each, every route and every rung included. `pack-standing-questions` stays a dev-dependency for the host test.
 - With `standing-questions` not installed (`installed.rs`), the job's read is refused and the firing still ends
   `judge.labels_not_served`.
 - `ActInput::binds` (landing 61): NOT A FAULT here. No call of this pack can be held: `standq.labels` and
