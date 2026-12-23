@@ -115,6 +115,50 @@ mod tests {
     }
 
     #[test]
+    fn survivors_keep_the_sources_order_and_are_decided_once_fix_4362() {
+        let formed = form(&source(), id(0), id(0));
+        assert_eq!(
+            formed,
+            SurvivorFormation::Decided {
+                link: SurvivorLink::Batch(id(9)),
+                survivors: vec![id(3), id(2)],
+                written: true
+            }
+        );
+        assert_eq!(
+            form_survivors(&source(), SurvivorCaller::Person, id(0), id(0), id(9)),
+            formed,
+            "a person's call decides alike"
+        );
+        // A kept disposition answers again and writes nothing, whatever moved since.
+        let kept = QuarantinedSource {
+            disposition: Some(SurvivorLink::Batch(id(8))),
+            effect_in_flight: true,
+            ..source()
+        };
+        assert_eq!(
+            form(&kept, id(5), id(6)),
+            SurvivorFormation::Decided {
+                link: SurvivorLink::Batch(id(8)),
+                survivors: vec![id(3), id(2)],
+                written: false
+            }
+        );
+        let all = QuarantinedSource {
+            quarantined: vec![id(1), id(2), id(3)],
+            ..source()
+        };
+        assert_eq!(
+            form(&all, id(5), id(6)),
+            SurvivorFormation::Decided {
+                link: SurvivorLink::Empty,
+                survivors: Vec::new(),
+                written: true
+            }
+        );
+    }
+
+    #[test]
     fn a_formation_refuses_in_the_old_order_and_nothing_rebases_fix_4362() {
         let unsettled = QuarantinedSource { state: BatchState::Staged, effect_in_flight: true, ..source() };
         assert_eq!(form(&unsettled, id(5), id(5)), SurvivorFormation::Refused(SurvivorRefusal::NotQuarantined));

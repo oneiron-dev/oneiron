@@ -238,6 +238,23 @@ mod tests {
     }
 
     #[test]
+    fn fix_7795_a_spent_window_said_as_retry_after_rests_however_far() {
+        let row = fail(
+            None,
+            &failure(
+                FailureClass::QuotaSpent,
+                Some(5 * 86_400),
+                vec![],
+                Some(SpentKind::Window),
+            ),
+            NOW,
+            0,
+        )
+        .unwrap();
+        assert_eq!(row.until, at(5 * 86_400));
+    }
+
+    #[test]
     fn fix_564_spent_credit_parks_the_account_until_an_owner_clears_it() {
         let row = fail(None, &failure(FailureClass::QuotaSpent, Some(30), vec![NOW.0 / MS + 30], Some(SpentKind::Credit)), NOW, 0).unwrap();
         assert_eq!((row.until, row.why), (Moment(u64::MAX), CooldownWhy::SpentCredit));
@@ -307,5 +324,46 @@ mod tests {
         let probing = with_probe_out(&row, at(5));
         assert_eq!(after_cancelled(Some(&probing)), AfterAnswer::Put(row.clone()));
         assert_eq!(after_cancelled(Some(&row)), AfterAnswer::Keep);
+    }
+
+    #[test]
+    fn fix_9510_a_parked_attempt_is_told_when_its_offer_is_back() {
+        let now_secs = NOW.0 / MS;
+        let window = fail(
+            None,
+            &failure(
+                FailureClass::QuotaSpent,
+                None,
+                vec![now_secs + 600],
+                Some(SpentKind::Window),
+            ),
+            NOW,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            may_try(Some(&window), at(1), &HEALTH),
+            Try::Resting {
+                until: at(600),
+                why: CooldownWhy::SpentWindow
+            }
+        );
+        let rate = fail(None, &Failure::of(FailureClass::RateLimited), NOW, 0).unwrap();
+        let credit = fail(
+            None,
+            &failure(
+                FailureClass::QuotaSpent,
+                None,
+                vec![],
+                Some(SpentKind::Credit),
+            ),
+            NOW,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            earliest_back([&window, &rate, &credit].map(|row| (row.until, row.why))),
+            Some(at(60))
+        );
     }
 }

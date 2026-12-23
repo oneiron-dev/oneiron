@@ -335,6 +335,56 @@ fn a_make_refused_as_a_whole_call_is_told_not_made_and_a_partial_failure_tells_n
     assert!(view.get(&row_key).is_none(), "the row is deleted in the commit that tells");
 }
 
+/// Line 3 of mend run 8: the offerer refuses `make_told` with `identity.no_such_address` once its own settle has
+/// proved the address held (it no longer asks under the key: it already knows). The entry keeps the read as its
+/// answer, deletes the row and ends done; another word of the offerer's stays the entry's refusal, the row kept.
+#[test]
+fn an_offerer_that_already_settled_the_address_ends_the_told_outcome_done_and_the_row_goes() {
+    let creation = crate::wire::creation_id(id("request-1"));
+    let made = outcome(json!({ "accountId": MANAGER, "created": { &creation: { "id": "a9" } } }));
+    let row_key = crate::make_row_key(id("request-1"));
+    let (other, view) = (
+        Scripted {
+            told_refused: Some(port::NOT_OFFERED),
+            ..scripted(None)
+        },
+        Kept::default(),
+    );
+    call_kept(&other, &view, entries::PROVISION, &provision(&derived()));
+    assert_eq!(
+        try_kept(&other, &view, entries::MAKE_OUTCOME, &made)
+            .unwrap_err()
+            .word,
+        port::NOT_OFFERED
+    );
+    assert!(
+        view.get(&row_key).is_some(),
+        "another word of the offerer's keeps the row"
+    );
+    let (settled, view) = (
+        Scripted {
+            told_refused: Some(port::NO_SUCH_ADDRESS),
+            ..scripted(None)
+        },
+        Kept::default(),
+    );
+    call_kept(&settled, &view, entries::PROVISION, &provision(&derived()));
+    let read: MakeRead = postcard::from_bytes(
+        &try_kept(&settled, &view, entries::MAKE_OUTCOME, &made)
+            .expect("done: the offerer already knows")
+            .output,
+    )
+    .unwrap();
+    assert_eq!(
+        read,
+        MakeRead::Created {
+            account: "a9".into()
+        },
+        "the read is kept as the entry's answer"
+    );
+    assert!(view.get(&row_key).is_none(), "the row is deleted");
+}
+
 /// Line 4 of mend run 8: a `notCreated` of type `primaryKeyViolation` means an account of the derived name EXISTS
 /// (two makes raced, or the read-back missed it): it is never told as not made (the offerer would end the address
 /// NotMade while the account stands). Nothing is told; the outcome is known, so the row goes, and the offerer's

@@ -495,6 +495,45 @@ mod tests {
         screen_script("adapter.py", source, &allowed(calls))
     }
 
+    /// Ruling 1 of the third mend: a coding declaration on line 1 or 2 is refused before the parse, in any spelling
+    /// and after any line ending, and a cookie hiding `exec` behind `unicode_escape` never reaches the tree.
+    #[test]
+    fn a_coding_declaration_in_any_spelling_refuses_before_the_parse() {
+        for source in [
+            "# -*- coding: unicode_escape -*-\n# x\\nexec(1)\n",
+            "#!/usr/bin/env python3\n# vim: set fileencoding=utf-8 :\nprint(1)\n",
+            "\u{feff}#CODING=latin-1\n",
+            "print(1)\r# Coding: utf-7\r",
+            "print(1)\r\n  \x0c# encoding:utf-8\r\n",
+            "print(1)\rprint(2)\n# coding: latin-1\n",
+        ] {
+            assert!(coding_declaration(source).is_some(), "{source:?}");
+            assert!(
+                screen(source, &["print"])
+                    .unwrap_err()
+                    .contains("coding declaration"),
+                "{source:?}"
+            );
+        }
+        assert_eq!(
+            coding_declaration("print(1)\nprint(2)\n# coding: latin-1\n"),
+            None,
+            "the third line is no declaration"
+        );
+        assert_eq!(screen("# a coder's note\nprint(1)\n", &["print"]), Ok(()));
+    }
+
+    /// Ruling 1 of the third mend: a body whose first line names another interpreter is refused under the Python name.
+    #[test]
+    fn a_first_line_naming_another_interpreter_refuses() {
+        assert!(
+            screen("#!/usr/bin/env node\n# x\n", &[])
+                .unwrap_err()
+                .contains("not Python")
+        );
+        assert_eq!(screen("#!/usr/bin/env python3\n# x\n", &[]), Ok(()));
+    }
+
     proptest::proptest! {
         /// Any spelling: whatever the case of `coding` and whatever stands around it in the comment, a declaration on
         /// line 1 or 2 refuses.

@@ -105,6 +105,13 @@ mod tests {
     }
 
     #[test]
+    fn fix_10755_one_commit_makes_one_transform_however_it_is_pinned() {
+        let by_ref = bind_transform_to_commit("qwen3", COMMIT, false);
+        assert_eq!(pinned_commit(&by_ref), Some(COMMIT));
+        assert_eq!(bind_transform_to_commit("qwen3", COMMIT, true), "qwen3");
+    }
+
+    #[test]
     fn names_that_reach_past_the_hub_route_are_refused_before_any_request() {
         for (repo, revision) in [("org", "main"), ("org/..", "main"), ("org/m", ".."), ("org/m", "a/b"), ("o/m/x", "main")]
         {

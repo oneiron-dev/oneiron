@@ -322,6 +322,26 @@ mod tests {
     }
 
     #[test]
+    fn fix_6755_past_the_pending_cap_a_claim_waits_and_is_never_refused() {
+        let mut claims = FairClaims::default();
+        let ticket = claims.enqueue(WorkClass::Live, &'a').unwrap();
+        let caps = DispatchCaps::default();
+        assert!(!claims.take_room(
+            WorkClass::Live,
+            ticket,
+            caps.pending_cap(WorkClass::Live),
+            caps.live_pending_cap
+        ));
+        assert!(claims.is_next(WorkClass::Live, ticket));
+        assert!(claims.take_room(
+            WorkClass::Live,
+            ticket,
+            caps.live_pending_cap - 1,
+            caps.live_pending_cap
+        ));
+    }
+
+    #[test]
     fn live_goes_first_until_the_streak_cap_and_only_when_bulk_waits() {
         let cap = DispatchCaps::default().live_streak_cap;
         assert_eq!(next_class(cap - 1, true, cap), WorkClass::Live);

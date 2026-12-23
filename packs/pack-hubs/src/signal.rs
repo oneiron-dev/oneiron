@@ -206,6 +206,27 @@ mod tests {
     }
 
     #[test]
+    fn one_1892_a_stamp_from_the_future_is_clamped_and_the_declared_stamp_kept() {
+        let kept = receipt_for_keeping(
+            receipt("s", 1_000 + 301),
+            1_000,
+            DEFAULT_FUTURE_SKEW_SECONDS,
+        );
+        assert_eq!(
+            (kept.scanned_at, kept.scanned_at_declared),
+            (1_000, Some(1_301))
+        );
+        let kept = receipt_for_keeping(receipt("s", 1_300), 1_000, DEFAULT_FUTURE_SKEW_SECONDS);
+        assert_eq!((kept.scanned_at, kept.scanned_at_declared), (1_300, None));
+        let kept = receipt_for_keeping(
+            receipt("s", u64::MAX),
+            u64::MAX - 1,
+            DEFAULT_FUTURE_SKEW_SECONDS,
+        );
+        assert_eq!(kept.scanned_at, u64::MAX);
+    }
+
+    #[test]
     fn f5_newest_scan_time_stands_and_a_tie_goes_to_the_later_call() {
         assert_eq!(standing_after(&[], 5), SignalStanding::NewStands { closed: vec![] });
         assert_eq!(standing_after(&[10, 30, 20], 25), SignalStanding::EarlierStands { standing: 1 });

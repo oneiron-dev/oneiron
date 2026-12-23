@@ -160,6 +160,21 @@ mod tests {
         );
     }
 
+    /// FIX 7506: the fold is the weaker path, marked, mapped back to the source's own bytes, whole runs included.
+    #[test]
+    fn a_quote_found_only_after_folding_whitespace_binds_the_source_bytes_and_is_marked() {
+        let QuoteBinding::Bound {
+            start,
+            end,
+            whitespace_folded,
+        } = bind_quote(Some(SHOWN), "The rent is due")
+        else {
+            panic!("not bound");
+        };
+        assert_eq!(&SHOWN[start..end], "The  rent\tis   due");
+        assert!(whitespace_folded);
+    }
+
     /// FIX 7506: never repaired: no case, punctuation or Unicode normalization; a quote over two sources is neither's.
     #[test]
     fn a_quote_is_never_repaired_and_a_missing_label_or_empty_quote_is_refused() {

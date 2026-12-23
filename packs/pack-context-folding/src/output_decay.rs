@@ -223,4 +223,17 @@ mod tests {
         );
         assert_eq!(outputs.entries().len(), 4);
     }
+
+    #[test]
+    fn fix_314_a_windowed_read_reads_no_byte_past_its_cap() {
+        assert_eq!(window_read(10, OUTPUT_WINDOW_BYTES), None);
+        assert_eq!(
+            window_read(OUTPUT_WINDOW_BYTES as u64 + 1, OUTPUT_WINDOW_BYTES),
+            Some(OUTPUT_WINDOW_BYTES)
+        );
+        assert_eq!(
+            window_note(4, 10, "out:1"),
+            "\n[the first 4 of 10 bytes; the whole result is stored as out:1]"
+        );
+    }
 }

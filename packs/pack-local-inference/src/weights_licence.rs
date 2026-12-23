@@ -222,6 +222,23 @@ mod tests {
     }
 
     #[test]
+    fn a_conditional_licence_is_shown_and_taken_on_the_yes_whatever_the_setting() {
+        for setting in [false, true] {
+            assert!(matches!(
+                admit_want("m", Some("gemma"), &licence("gemma"), setting, false),
+                LicenceAnswer::ShowFirst { .. }
+            ));
+            assert_eq!(
+                admit_want("m", Some("gemma"), &licence("gemma"), setting, true),
+                LicenceAnswer::Taken {
+                    class: LicenceClass::Conditional,
+                    yes_given: true
+                }
+            );
+        }
+    }
+
+    #[test]
     fn the_card_declares_its_licence_in_its_front_matter_only() {
         assert_eq!(card_licence(b"---\nlicense: apache-2.0\ntags:\n- x\n---\n# body\n").as_deref(), Some("apache-2.0"));
         assert_eq!(card_licence(b"---\r\nlanguage: en\r\nlicense: \"cc-by-nc-4.0\"\r\n---\r\n").as_deref(), Some("cc-by-nc-4.0"));

@@ -108,4 +108,24 @@ mod tests {
         let plan = plan_retried_close(&answer(), &stood, &BTreeSet::new(), &standing, OPEN);
         assert_eq!(plan, MarkerClosePlan::Close { superseded_by: vec![c(b"o1"), c(b"o2")], retried: "merge".into(), evidence: cited });
     }
+
+    /// Intent #9059: only once every member's output stands; a held one, or one met by no output, is no try.
+    #[test]
+    fn intent_9059_the_marker_stays_open_until_every_output_stands() {
+        let stood = BTreeMap::from([(c(b"o1"), vec![])]);
+        let one_standing = BTreeMap::from([(c(b"o1"), vec![])]);
+        assert_eq!(
+            plan_retried_close(&answer(), &stood, &BTreeSet::new(), &one_standing, OPEN),
+            MarkerClosePlan::OutputNotStanding
+        );
+        let both = BTreeMap::from([(c(b"o1"), vec![]), (c(b"o2"), vec![])]);
+        assert_eq!(
+            plan_retried_close(&answer(), &stood, &BTreeSet::from([c(b"o2")]), &both, OPEN),
+            MarkerClosePlan::NotThisWrite
+        );
+        assert_eq!(
+            plan_retried_close(&answer(), &BTreeMap::new(), &BTreeSet::new(), &both, OPEN),
+            MarkerClosePlan::NotThisWrite
+        );
+    }
 }

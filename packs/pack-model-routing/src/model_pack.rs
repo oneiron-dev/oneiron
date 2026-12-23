@@ -204,6 +204,18 @@ mod tests {
     }
 
     #[test]
+    fn fix_5365_a_model_pack_that_names_a_field_of_runtime_power_is_refused() {
+        let file = serde_json::to_vec(&document()).unwrap();
+        for power in RUNTIME_FIELDS {
+            assert_eq!(
+                read(&file, &["name", power]),
+                Err(PackFault::NamesRuntimePower(power)),
+                "{power}"
+            );
+        }
+    }
+
+    #[test]
     fn a_pack_in_another_format_or_with_an_unknown_field_is_never_read_loosely() {
         assert!(matches!(read_value(&changed("format", json!(2))), Err(PackFault::Field(text)) if text.starts_with("format")));
         assert!(matches!(read_value(&changed("bench", json!([]))), Err(PackFault::Field(text)) if text.contains("bench")));

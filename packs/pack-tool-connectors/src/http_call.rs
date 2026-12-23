@@ -311,6 +311,21 @@ mod tests {
     }
 
     #[test]
+    fn a_path_argument_is_one_segment_under_the_endpoint() {
+        let call = request(
+            "http://127.0.0.1:9/api/",
+            &operation(HttpMethod::Get, "/notes/{id}", &[], false),
+            br#"{"id":"n 1/../x?y#z"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            call.url,
+            "http://127.0.0.1:9/api/notes/n%201%2F..%2Fx%3Fy%23z"
+        );
+        assert!(call.body.is_none());
+    }
+
+    #[test]
     fn a_dot_segment_or_a_missing_path_argument_is_refused() {
         let get = operation(HttpMethod::Get, "/notes/{id}", &[], false);
         for arguments in [r#"{"id":".."}"#, r#"{"id":"."}"#, r#"{"id":""}"#, r#"{}"#, r#"[1]"#] {
