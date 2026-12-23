@@ -18,7 +18,7 @@ use core_pack_api::{
 use core_pack_api::{Citation, VerbMark};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 10, 0);
+pub const VERSION: Version = Version::new(0, 11, 0);
 
 /// The text for models that says what the pack is for and what each kind of note is. The core stores and hashes it.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
