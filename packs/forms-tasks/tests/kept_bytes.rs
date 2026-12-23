@@ -28,15 +28,20 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::ExpectedState, pack_tasks::forms::ExpectedState>("ExpectedState");
     kept.holds::<forms::FinishArgs, pack_tasks::forms::FinishArgs>("FinishArgs");
     kept.holds::<forms::Judged, pack_tasks::forms::Judged>("Judged");
+    kept.holds::<forms::KeyedAskArgs, pack_tasks::forms::KeyedAskArgs>("KeyedAskArgs");
     kept.holds::<forms::KeyedAsked, pack_tasks::forms::KeyedAsked>("KeyedAsked");
+    kept.holds::<forms::ListQuery, pack_tasks::forms::ListQuery>("ListQuery");
+    kept.holds::<forms::ListSeen, pack_tasks::forms::ListSeen>("ListSeen");
     kept.holds::<forms::Moved, pack_tasks::forms::Moved>("Moved");
     kept.holds::<Vec<forms::Outcome>, Vec<pack_tasks::state::Outcome>>("Outcome, every case");
     kept.holds::<forms::Rec, pack_tasks::ask_rule::Rec>("Rec");
     kept.holds::<forms::ResultRow, pack_tasks::forms::ResultRow>("ResultRow");
     kept.holds::<forms::ResultSeen, pack_tasks::forms::ResultSeen>("ResultSeen");
+    kept.holds::<forms::ReviseArgs, pack_tasks::forms::ReviseArgs>("ReviseArgs");
     kept.holds::<forms::Revised, pack_tasks::forms::Revised>("Revised");
     kept.holds::<Vec<forms::Role>, Vec<pack_tasks::tree::Role>>("Role, every case");
     kept.holds::<Vec<forms::Settled>, Vec<pack_tasks::ask_rule::Settled>>("Settled, every case");
+    kept.holds::<forms::SettlementRow, pack_tasks::forms::SettlementRow>("SettlementRow");
     kept.holds::<forms::TableCut, pack_tasks::table::TableCut>("TableCut");
     kept.holds::<forms::TaskRef, pack_tasks::forms::TaskRef>("TaskRef");
     kept.holds::<forms::TaskSeen, pack_tasks::forms::TaskSeen>("TaskSeen");
@@ -56,7 +61,14 @@ fn kept_bytes_read_and_write_the_same() {
     kept.still_reads::<forms::Created>("Created, before `already_stood`");
     kept.still_reads::<forms::KeyedAsked>("KeyedAsked, before `already_stood`");
     kept.still_reads::<forms::AskArgs>("AskArgs, before `about`");
+    kept.still_reads::<forms::KeyedAskArgs>("AskArgsFirst");
+    kept.still_reads::<forms::ReviseArgs>("ReviseArgs, before `expected`");
+    kept.still_reads::<forms::ReviseArgs>("ReviseArgs, before `waits_on`");
+    kept.still_reads::<forms::ListQuery>("ListQuery, before `after`");
+    kept.still_reads::<forms::ListQuery>("ListQuery, before `ready_only`");
+    kept.still_reads::<forms::ListSeen>("ListSeen, before `cut`");
     kept.begins_with::<forms::Asked>("KeyedAsked", "Asked");
     kept.begins_with::<forms::AskArgsFirst>("AskArgs", "AskArgsFirst");
+    kept.begins_with::<forms::AskArgsFirst>("KeyedAskArgs", "AskArgsFirst");
     kept.all_were_read();
 }

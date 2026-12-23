@@ -14,7 +14,7 @@ use core_pack_api::rows::memory::{NewRecord, RecordId, TABLE_ENTITY, TABLE_RECOR
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall, armed_about};
-use serde::{Deserialize, Serialize};
+use forms_tasks::{Outcome, ResultSeen, TaskRef, TaskSeen, TaskState};
 use std::collections::BTreeMap;
 
 impl CommitmentsBody {
@@ -151,7 +151,7 @@ impl CommitmentsBody {
         let mut gone: Vec<Id> = heard.changes.iter().filter(|c| c.kind == kinds::EVIDENCE && c.how == HeardHow::Erased).filter_map(|c| Id::from_stored(&c.key.key)).collect();
         for (task, seen, closed_at) in &told {
             let Some(seen) = seen else { continue };
-            let done = seen.done_by_its_holder();
+            let done = done_by_its_holder(seen);
             for evidence in core.memory().rows_written_from(view, &RowKey::by_id(TABLE_ENTITY, *task)) {
                 if !(done && view.get(&evidence).is_some_and(|row| row.stamp.when >= *closed_at)) {
                     gone.extend(Id::from_stored(&evidence.key));
@@ -167,7 +167,7 @@ impl CommitmentsBody {
             }).collect(),
         };
         for (task, seen, written) in &told {
-            if !seen.as_ref().is_some_and(TaskSeen::done_by_its_holder) {
+            if !seen.as_ref().is_some_and(done_by_its_holder) {
                 continue;
             }
             let rests_on = RowKey::by_id(TABLE_ENTITY, *task);
@@ -214,104 +214,23 @@ fn promises_naming_a_task(view: &dyn View) -> Vec<(Id, Id)> {
 
 /// The task `task` as `tasks.get` shows it to this act's caller, at `place` (none: the call's own place); `None`
 /// when it answers no task.
-// NAMES[tasks]: `tasks.get` with `TaskRef { task }` answers `TaskSeen`; the forms below are its published ones.
+// NAMES[tasks]: `tasks.get` with `TaskRef { task }` answers `TaskSeen`: types of `forms-tasks`, the crate of its forms.
 pub(crate) fn task_seen(core: &dyn CoreCalls, task: Id, place: Option<Place>) -> Option<TaskSeen> {
     match core.call_verb(&tasks::GET, &ActInput { place, args: encode(&TaskRef { task }), ..ActInput::default() }.encode()) {
-        InnerCall::Done(bytes) => postcard::from_bytes(&bytes).ok(),
+        InnerCall::Done(bytes) => postcard::take_from_bytes(&bytes).ok().map(|(seen, _)| seen),
         _ => None,
     }
 }
 
-/// `tasks.get`'s input, as `tasks` publishes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct TaskRef {
-    task: Id,
-}
-
-/// `tasks.get`'s answer `TaskSeen`, as `tasks` publishes it, in its order, through `result`: every field up to
-/// the result that closed the task is read as published (`role` a unit enum of six, read as its number; the one
-/// field after `result`, `ask`, is for the role "ask" and is not read).
-#[derive(Clone, Debug, Deserialize)]
-pub(crate) struct TaskSeen {
-    _task: Id,
-    _line: String,
-    _role: u32,
-    state: TaskState,
-    _ready: bool,
-    _parent: Option<Id>,
-    _waits_on: Vec<Id>,
-    _due: Option<Moment>,
-    _type_ref: Option<Id>,
-    _owner: Option<Id>,
-    assignee: Option<Id>,
-    /// The holder of the open try, and the try.
-    holder: Option<Id>,
-    _attempt: Option<Id>,
-    _partner: Option<Id>,
-    _open_to_take: bool,
-    _watch: bool,
-    _blocked_on: Vec<Id>,
-    fork: Option<(Id, Id)>,
-    _brief: Option<Brief>,
-    result: Option<ResultSeen>,
-}
-
-impl TaskSeen {
-    /// Whether the task was done by "the holder whose accept counts": it reads as done, nobody disputes who holds
-    /// it, and the result that closed it says done and is its holder's own (of the open try where one still reads
-    /// as open, else of the one assigned, where the task names one).
-    pub(crate) fn done_by_its_holder(&self) -> bool {
-        let holder = self.holder.or(self.assignee);
-        let by_the_holder = |result: &ResultSeen| result.outcome == Outcome::Done && holder.is_none_or(|holder| holder == result.by);
-        self.state == TaskState::Done && self.fork.is_none() && self.result.as_ref().is_some_and(by_the_holder)
-    }
-}
-
-/// `TaskState`, `Outcome`, `Judged`, `Brief` and `ResultSeen`, as `tasks` publishes them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-enum TaskState {
-    Open,
-    Assigned,
-    Taken,
-    Blocked,
-    Unconfirmed,
-    Done,
-    Failed,
-    Cancelled,
-    Forked,
-    Asked,
-    Settled,
-    Withdrawn,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-enum Outcome {
-    Done,
-    Failed,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-struct Judged {
-    _brief_revision: u32,
-    _by: Id,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct Brief {
-    _objective: String,
-    _intent: String,
-    _limits: Vec<String>,
-    _read_first: Vec<String>,
-    _done_means: Vec<String>,
-    _ask_when: Vec<String>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct ResultSeen {
-    outcome: Outcome,
-    _text: String,
-    _attempt: Option<Id>,
-    by: Id,
-    _behind: Option<Id>,
-    _judged: Option<Judged>,
+/// Whether the task was done by "the holder whose accept counts": it reads as done, nobody disputes who holds
+/// it, and the result that closed it says done and is its holder's own (of the open try where one still reads
+/// as open, else of the one assigned, where the task names one).
+pub(crate) fn done_by_its_holder(seen: &TaskSeen) -> bool {
+    let holder = seen.holder.or(seen.assignee);
+    let by_the_holder = |result: &ResultSeen| {
+        result.outcome == Outcome::Done && holder.is_none_or(|holder| holder == result.by)
+    };
+    seen.state == TaskState::Done
+        && seen.fork.is_none()
+        && seen.result.as_ref().is_some_and(by_the_holder)
 }

@@ -265,8 +265,9 @@ pub fn asked(made: &InnerCall) -> QuestionState {
 
 /// What the settlement of its ask makes of an asked question: one of the two answers, given by a person, answers
 /// it at the settlement's own moment (the old code kept the person's moment, not the sweep's); every other
-/// settlement (decided otherwise, a third option, no answer, a default, a conflict) puts it back to open: it is
-/// asked again once, `covers_seconds` after the first ask (`due`), then left to a label, and it lapses (`covers`).
+/// settlement (decided otherwise, a third option, no answer, a default, a conflict, words of the person's own, which
+/// are no verdict) puts it back to open: it is asked again once, `covers_seconds` after the first ask (`due`), then
+/// left to a label, and it lapses (`covers`).
 pub fn after_settlement(how: &Settled, settled_at: Moment) -> QuestionState {
     let word = match how {
         Settled::Collected { words } => words.first().and_then(|(by, option)| Some((Verdict::from_option(option)?, *by))),

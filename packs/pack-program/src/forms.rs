@@ -2,6 +2,9 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::{Moment, Place};
+// `tasks`' forms, from the crate `forms-tasks` that pack publishes them in. The cut over the hand-ins has the form of
+// `tasks`' own cut.
+pub use forms_tasks::{ExpectedState, TableCut as HandInCut, TaskRef};
 use serde::{Deserialize, Serialize};
 
 pub mod names {
@@ -258,20 +261,6 @@ pub struct HandInArgs {
     pub route: Option<String>,
 }
 
-/// Both stamps are opaque. T and P have the same positional shape.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExpectedState {
-    pub tasks: HandInCut,
-    pub program: HandInCut,
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub holder: Option<Id>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub attempt: Option<Id>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub hand_in: Option<Id>,
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HandInRequest {
@@ -433,70 +422,6 @@ pub struct ReadingSeen {
     pub rows: Vec<FindingRow>,
 }
 
-/// `tasks.get`'s input (`tasks`' `TaskRef`), spelled here: the hand-in reads the claim of the task its work id names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskRef {
-    pub task: Id,
-}
-
-/// The head of `tasks.get`'s answer (`tasks`' `TaskSeen`), its fields in their order up to the holder of the open try
-/// and that try (TEAM3-02: the hand-in names the try it was handed in under); what follows the try is not read. The role and the state are their variants' numbers. The tests compare it with
-/// the pack's own answer, byte for byte.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskHead {
-    pub task: Id,
-    pub line: String,
-    pub role: u32,
-    pub state: u32,
-    pub ready: bool,
-    pub parent: Option<Id>,
-    pub waits_on: Vec<Id>,
-    pub due: Option<core_pack_api::rows::scope::Moment>,
-    pub type_ref: Option<Id>,
-    pub owner: Option<Id>,
-    pub assignee: Option<Id>,
-    pub holder: Option<Id>,
-    pub attempt: Option<Id>,
-}
-
-/// `tasks.get`'s answer (`tasks`' `TaskSeen`) read as far as the brief (TEAM4-06: the landing reads the task's required
-/// test there); what follows the brief is not read. The head's fields as [`TaskHead`] reads them, then the rest in the
-/// pack's order. The tests compare it with the pack's own answer, byte for byte.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskBriefed {
-    pub task: Id,
-    pub line: String,
-    pub role: u32,
-    pub state: u32,
-    pub ready: bool,
-    pub parent: Option<Id>,
-    pub waits_on: Vec<Id>,
-    pub due: Option<core_pack_api::rows::scope::Moment>,
-    pub type_ref: Option<Id>,
-    pub owner: Option<Id>,
-    pub assignee: Option<Id>,
-    pub holder: Option<Id>,
-    pub attempt: Option<Id>,
-    pub partner: Option<Id>,
-    pub open_to_take: bool,
-    pub watch: bool,
-    pub blocked_on: Vec<Id>,
-    pub fork: Option<(Id, Id)>,
-    pub brief: Option<BriefRead>,
-}
-
-/// A task's brief (`tasks`' `Brief`), spelled here: `done_means` names the required test, its command first and its
-/// expected output second.
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct BriefRead {
-    pub objective: String,
-    pub intent: String,
-    pub limits: Vec<String>,
-    pub read_first: Vec<String>,
-    pub done_means: Vec<String>,
-    pub ask_when: Vec<String>,
-}
-
 /// `program.land`:the handed-in row's work id, the target branch of the repository, the remote it is pushed to, and
 /// the file of this machine's own patterns for the scan (host names, account names, private paths; empty: none).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -649,14 +574,6 @@ mod proof_tail {
 pub struct HandInCutArgs {
     #[serde(default)]
     pub work: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HandInCut {
-    pub stamp: Id,
-    pub revision: u64,
-    pub through: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

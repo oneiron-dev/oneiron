@@ -255,97 +255,13 @@ pub struct QuestionsSeen {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The forms of `tasks` this pack sends and reads, spelt again (its crate is not named): the one place for them.
-// NAMES[tasks]: pasted from the published names, section 3; the tests compare a request, an answer and a stored
-// settlement with `pack_tasks::forms` byte for byte.
+// The forms of `tasks` this pack sends and reads: the types of `forms-tasks`, the crate `tasks` publishes them in.
+// NAMES[tasks]: this is the one place that names them.
 // ---------------------------------------------------------------------------------------------
 
 pub mod tasks {
-    use core_pack_api::base::fingerprint::Id;
-    use core_pack_api::rows::scope::Moment;
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct AskOption {
-        pub id: String,
-        pub then: String,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Rec {
-        pub option: String,
-        pub why: String,
-    }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum DefaultBranch {
-        Proceed,
-        Hold,
-        AskMe,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Decide {
-        First,
-        All { answer: String },
-        AtLeast { count: u16, answer: String },
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct AskSpec {
-        pub what: String,
-        pub options: Vec<AskOption>,
-        pub rec: Option<Rec>,
-        pub who: Vec<Id>,
-        pub need: u16,
-        pub decide: Option<Decide>,
-        pub until: Option<Moment>,
-        pub default: DefaultBranch,
-        pub consult: bool,
-        /// The caller a question is about (its ask goes with that caller's erase); `None` for a verb's question.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub about: Option<Id>,
-    }
-    /// `tasks.form.ask_args`.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct AskArgs {
-        pub task: Option<Id>,
-        pub spec: AskSpec,
-    }
-    /// `tasks.form.task_ref`: the input of `tasks.ask.withdraw` (the ask's id).
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct TaskRef {
-        pub task: Id,
-    }
-    /// `tasks.form.asked`.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Asked {
-        pub ask: Id,
-        /// `TaskState`, by its number; this pack does not read it.
-        pub state: u32,
-    }
-    /// `tasks.form.task_seen`, its head: the fields before the state (an encoding read from its start).
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct TaskSeenHead {
-        pub task: Id,
-        pub line: String,
-        /// `Role`, by its number.
-        pub role: u32,
-        /// `TaskState`, by its number.
-        pub state: u32,
-    }
-    /// The number of `TaskState::Withdrawn`: an ask its asker withdrew, or the Owner cancelled, before it settled.
-    pub const WITHDRAWN: u32 = 11;
-    /// How an ask settled (the row `tasks.settlement`, stored by name).
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Settled {
-        Decided { option: String },
-        Collected { words: Vec<(Id, String)> },
-        ByDefault { branch: DefaultBranch },
-        NoAnswer,
-        No,
-        Conflict,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct SettlementRow {
-        pub ask: Id,
-        pub how: Settled,
-        pub answers: Vec<Id>,
-    }
+    pub use forms_tasks::{
+        AskArgs, AskOption, AskSpec, Asked, DefaultBranch, Settled, SettlementRow, TaskRef,
+        TaskSeen, TaskState,
+    };
 }

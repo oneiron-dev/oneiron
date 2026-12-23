@@ -39,7 +39,7 @@
   while an ask waits, and no new question goes out for that version, executor, type and place. The stored ask itself
   is in `tasks` and is answered, withdrawn or archived there; once `tasks.get` reads it as settled or withdrawn (or
   refuses it `tasks.no_such_task` to an Owner at its place) the next propose asks again. If `tasks`' answer stops
-  decoding as `TaskSeenHead`, no new question goes out until this pack reads that form again: one question at most,
+  decoding as `TaskSeen` (of `forms-tasks`), no new question goes out until it reads again: one question at most,
   never one more at each propose.
 - Tests, run red on the old rule and key first: `skills::the_owners_question_at_home_and_at_a_facet_inside_it_is_asked_once_for_each_place_and_follows_its_own_ask`
   (through the host: home's next question after its ask is withdrawn was not asked) and
@@ -128,8 +128,7 @@
   (they always refused `attribution.not_built`); they come with a claim held at birth about an agent (G99). Withdraw's
   undo is Unstated (a judge after a withdraw writes the rule tier's judgment, not the withdrawn label).
 - UNWIRED PURE MODULES (named, not removed: the lanes that use them are not built): `amendment`, `edit_cost_charges`,
-  `floor_fit`, `lineage_credit`, `patterns`, `persistent_failure`, `substitutions`, `lessons` (about 1,700 lines), and
-  `DefaultBranch::Proceed` in `body/retire.rs`.
+  `floor_fit`, `lineage_credit`, `patterns`, `persistent_failure`, `substitutions`, `lessons` (about 1,700 lines).
 - The entry that hears reads the use table once per act; `attribution.judge` takes the state of the judgment it built.
 
 

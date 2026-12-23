@@ -3,7 +3,9 @@
 
 use super::judge::refuse_the_doer_of;
 use super::{AttributionBody, done, read_of_neighbour, row_in_form, writer};
-use crate::forms::{LoadSeen, RetractArgs, TaskRef, TaskResultRow, TaskSeenHead, UseRow, WitnessArgs, Witnessed};
+use crate::forms::{
+    LoadSeen, RetractArgs, TaskRef, TaskResultRow, TaskSeen, UseRow, WitnessArgs, Witnessed,
+};
 use crate::{kinds, others, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
@@ -55,7 +57,7 @@ fn refuse_the_doers_of_run(cx: &ActContext, view: &dyn View, core: &dyn CoreCall
         .collect();
     let task = results.iter().find(|result| result.attempt == Some(run)).map_or(run, |result| result.task);
     let frame = ActInput { args: super::output(&TaskRef { task }), ..ActInput::default() };
-    let seen: TaskSeenHead = read_of_neighbour(core, &others::TASKS_GET, frame)
+    let seen: TaskSeen = read_of_neighbour(core, &others::TASKS_GET, frame)
         .ok_or_else(|| Refusal::new(words::DOER_UNKNOWN, "the task of the run cannot be read with tasks.get by this caller"))?;
     let doers: Vec<Id> = seen.holder.into_iter().chain(seen.assignee).chain(results.iter().map(|result| result.by)).collect();
     refuse_the_doer_of(cx, &doers)

@@ -4,7 +4,9 @@
 use super::{Act, done, field_of, read_field, refuse};
 use crate::forms::{CaseHandArgs, CaseMoved, CaseNoteArgs, CaseRef, CaseRow, CaseSeen, CaseState, Diagnosis, FailureGroup, FailureGroups, IssueState, JobDone, Mended, Residue, ResidueArgs, ResidueSeen, ReviewArgs};
 use crate::residue::{ImpactScore, RankedSource, ResidueSource, rank_residue};
-use crate::tasks_forms::{AskArgs, AskOption, AskSpec, Asked, DefaultBranch, Outcome, TaskRef, TaskSeenHead};
+use crate::tasks_forms::{
+    AskArgs, AskOption, AskSpec, Asked, DefaultBranch, Outcome, TaskRef, TaskSeen,
+};
 use crate::{calls, heard, kinds, purposes, receipts, words};
 use crate::diagnostic::check_token;
 use core_pack_api::base::fingerprint::Id;
@@ -80,7 +82,7 @@ impl Act<'_> {
                 InnerCall::Refused(_) => continue,
                 InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => return Err(refuse(words::INNER_REFUSED, "tasks.get did not answer at hand: the stretch is handed again")),
             };
-            let Ok(seen) = postcard::from_bytes::<TaskSeenHead>(&output) else { continue };
+            let Ok((seen, _)) = postcard::take_from_bytes::<TaskSeen>(&output) else { continue };
             let Some(ended) = seen.result.filter(|result| result.outcome == Outcome::Failed) else { continue };
             // `tasks.fail` (the owner's) writes its failed result with no try named: the result that ended the try
             // stands for it, so the same failed end is still one case (a line for the lead: HEAL-TRY-OF-FAIL).

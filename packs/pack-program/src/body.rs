@@ -3,8 +3,7 @@
 use crate::forms::{
     Differs, HandInArgs, LandArgs, LandSent, LandState, LandingAfter, LandingBefore,
     LandingReceipt, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptBefore, ReceiptFenced,
-    ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskBriefed,
-    TaskHead, TaskRef,
+    ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskRef,
 };
 use crate::{
     AFTER_FAILED, BUILD_RED, GRADE_RED, GUARD_RED, HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW,
@@ -20,6 +19,7 @@ use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint,
     InnerCall, OutcomeTold, OutsideOutcome, Pin, PortCall, RequestFrame,
 };
+use forms_tasks::{TaskSeen, TaskState};
 
 mod run_fact;
 #[cfg(test)]
@@ -465,9 +465,9 @@ impl ProgramBody {
             .and_then(|stored| Id::from_stored(&stored))
     }
 
-    /// The head of `tasks.get`'s answer for the task a work id names, read inside the caller's
+    /// `tasks.get`'s answer for the task a work id names, read inside the caller's
     /// act. None: not a task's id, no task of it visible here, or no `tasks` in this vault.
-    fn task_head(core: &dyn CoreCalls, work: &str) -> Result<Option<TaskHead>, Refusal> {
+    fn task_seen(core: &dyn CoreCalls, work: &str) -> Result<Option<TaskSeen>, Refusal> {
         let Some(task) = Self::task_named(work) else {
             return Ok(None);
         };
@@ -481,8 +481,9 @@ impl ProgramBody {
             args: out(&TaskRef { task }),
             ..ActInput::default()
         };
-        let seen: TaskHead = match core.call_verb(&tasks::GET, &frame.encode()) {
-            InnerCall::Done(bytes) => postcard::from_bytes(&bytes)
+        let seen: TaskSeen = match core.call_verb(&tasks::GET, &frame.encode()) {
+            InnerCall::Done(bytes) => postcard::take_from_bytes(&bytes)
+                .map(|(seen, _)| seen)
                 .map_err(|_| unread("the answer of tasks.get does not read".to_string()))?,
             InnerCall::Refused(refusal)
                 if [
@@ -519,8 +520,8 @@ impl ProgramBody {
     /// the Owner's own act), and the hand-in carries it to its landing, which closes that try and no other.
     /// THE PROOF: a task's hand-in that passes returns its open-try claim for the acceptance
     /// record ([`crate::hand_ins`]). The Owner's act is read too, never refused by it.
-    fn accepted_from(seen: TaskHead) -> Option<crate::hand_ins::AcceptedTask> {
-        if (5..=7).contains(&seen.state) {
+    fn accepted_from(seen: TaskSeen) -> Option<crate::hand_ins::AcceptedTask> {
+        if Self::is_closed(seen.state) {
             return None;
         }
         Some(crate::hand_ins::AcceptedTask {
@@ -528,6 +529,14 @@ impl ProgramBody {
             holder: seen.holder?,
             attempt: seen.attempt?,
         })
+    }
+
+    /// A task that ended: done, failed or cancelled. Nobody hands it in.
+    fn is_closed(state: TaskState) -> bool {
+        matches!(
+            state,
+            TaskState::Done | TaskState::Failed | TaskState::Cancelled
+        )
     }
 
     fn claim_checked(
@@ -538,7 +547,7 @@ impl ProgramBody {
         if Self::task_named(work).is_none() {
             return Ok((None, None, false));
         }
-        let seen = match Self::task_head(core, work) {
+        let seen = match Self::task_seen(core, work) {
             Ok(Some(seen)) => seen,
             Ok(None) => return Ok((None, None, false)),
             Err(refusal) => {
@@ -548,7 +557,7 @@ impl ProgramBody {
                 return Err(refusal);
             }
         };
-        if !(5..=7).contains(&seen.state) && seen.holder == Some(cx.actor.id) {
+        if !Self::is_closed(seen.state) && seen.holder == Some(cx.actor.id) {
             let attempt = seen.attempt.ok_or_else(|| {
                 Refusal::new(
                     words::CLAIM_UNREAD,
@@ -566,10 +575,10 @@ impl ProgramBody {
         if !nested && core.owner_access().is_open() {
             return Ok((Self::accepted_from(seen), None, true));
         }
-        // A CLOSED TASK (row m3-table-close-is-closed-in-the-vault): a task that ended (done, failed, cancelled: the
-        // states 5 to 7 of `tasks`' TaskState) is handed in by nobody, its holder's try set aside by the close.
-        let refusal = if (5..=7).contains(&seen.state) {
-            let state = ["done", "failed", "cancelled"][seen.state as usize - 5];
+        // A CLOSED TASK (row m3-table-close-is-closed-in-the-vault): a task that ended (done, failed, cancelled) is
+        // handed in by nobody, its holder's try set aside by the close.
+        let refusal = if Self::is_closed(seen.state) {
+            let state = seen.state.word();
             Refusal::new(
                 words::NOT_THE_HOLDER,
                 format!(
@@ -1009,8 +1018,9 @@ impl ProgramBody {
             args: out(&TaskRef { task }),
             ..ActInput::default()
         };
-        let seen: TaskBriefed = match core.call_verb(&tasks::GET, &frame.encode()) {
-            InnerCall::Done(bytes) => postcard::from_bytes(&bytes)
+        let seen: TaskSeen = match core.call_verb(&tasks::GET, &frame.encode()) {
+            InnerCall::Done(bytes) => postcard::take_from_bytes(&bytes)
+                .map(|(seen, _)| seen)
                 .map_err(|_| unread("the answer of tasks.get does not read".to_string()))?,
             InnerCall::Refused(refusal)
                 if [
@@ -1786,145 +1796,6 @@ mod tests {
             (read.attempt, read.after.as_deref(), read.receipt.as_deref()),
             (None, Some("after: not set"), Some("r1"))
         );
-    }
-
-    /// TEAM-21: the hand-in reads the claim from `tasks.get`'s own answer; its copies of the input and of the answer's
-    /// head read the pack's real forms, byte for byte, the holder among them.
-    #[test]
-    fn the_claim_is_read_from_the_answer_of_tasks_get_as_tasks_writes_it() {
-        use crate::forms::{TaskHead, TaskRef};
-        use pack_tasks::forms::{Role, TaskSeen, TaskState};
-        let id = |what: &[u8]| Id::of(Purpose::new("test.task"), &[what]);
-        let task = id(b"task");
-        let ours = postcard::to_allocvec(&TaskRef { task }).expect("plain data");
-        assert_eq!(
-            ours,
-            postcard::to_allocvec(&pack_tasks::forms::TaskRef { task }).expect("plain data")
-        );
-        for (holder, state) in [
-            (Some(id(b"holder")), TaskState::Taken),
-            (None, TaskState::Open),
-            (Some(id(b"other")), TaskState::Blocked),
-        ] {
-            let seen = TaskSeen {
-                task,
-                line: "t21".into(),
-                role: Role::Ask,
-                state,
-                ready: true,
-                parent: Some(id(b"parent")),
-                waits_on: vec![id(b"dep")],
-                due: Some(core_pack_api::rows::scope::Moment(7)),
-                type_ref: None,
-                owner: Some(id(b"owner")),
-                assignee: Some(id(b"assignee")),
-                holder,
-                attempt: Some(id(b"try")),
-                partner: None,
-                open_to_take: true,
-                watch: false,
-                blocked_on: vec![id(b"b")],
-                fork: None,
-                brief: None,
-                result: None,
-                ask: None,
-                key: super::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, task),
-                done_at: None,
-            };
-            let head: TaskHead =
-                postcard::from_bytes(&postcard::to_allocvec(&seen).expect("plain data"))
-                    .expect("the head reads");
-            assert_eq!(
-                (
-                    head.task,
-                    head.holder,
-                    head.assignee,
-                    head.owner,
-                    head.role,
-                    head.state
-                ),
-                (
-                    task,
-                    holder,
-                    Some(id(b"assignee")),
-                    Some(id(b"owner")),
-                    Role::Ask as u32,
-                    state as u32
-                )
-            );
-            assert_eq!(
-                head.attempt,
-                Some(id(b"try")),
-                "the hand-in reads the open try it carries (TEAM3-02)"
-            );
-        }
-    }
-
-    /// TEAM4-06: the landing reads the task's required test from `tasks.get`'s own answer; its copy of the answer as far
-    /// as the brief reads the pack's real form, byte for byte, `done_means` among it; a brief left out reads as none.
-    #[test]
-    fn the_required_test_is_read_from_the_brief_of_tasks_get_as_tasks_writes_it() {
-        use crate::forms::TaskBriefed;
-        use pack_tasks::forms::{Brief, Role, TaskSeen, TaskState};
-        let id = |what: &[u8]| Id::of(Purpose::new("test.task"), &[what]);
-        let task = id(b"task");
-        let done_means = vec![
-            "bash tools/m2/check.sh".to_string(),
-            "check: green".to_string(),
-        ];
-        for brief in [
-            Some(Brief {
-                objective: "the piece".into(),
-                intent: "unblocks step 7".into(),
-                limits: vec!["no more".into()],
-                read_first: vec!["h".into()],
-                done_means: done_means.clone(),
-                ask_when: vec!["stuck".into()],
-            }),
-            None,
-        ] {
-            let seen = TaskSeen {
-                task,
-                line: "row".into(),
-                role: Role::Task,
-                state: TaskState::Taken,
-                ready: true,
-                parent: None,
-                waits_on: vec![id(b"dep")],
-                due: Some(core_pack_api::rows::scope::Moment(7)),
-                type_ref: Some(id(b"type")),
-                owner: Some(id(b"owner")),
-                assignee: None,
-                holder: Some(id(b"holder")),
-                attempt: Some(id(b"try")),
-                partner: Some(id(b"partner")),
-                open_to_take: true,
-                watch: true,
-                blocked_on: vec![id(b"b")],
-                fork: Some((id(b"x"), id(b"y"))),
-                brief: brief.clone(),
-                result: None,
-                ask: None,
-                key: super::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, task),
-                done_at: None,
-            };
-            let read: TaskBriefed =
-                postcard::from_bytes(&postcard::to_allocvec(&seen).expect("plain data"))
-                    .expect("the answer reads to its brief");
-            assert_eq!(
-                (read.task, read.holder, read.attempt, read.fork),
-                (
-                    task,
-                    Some(id(b"holder")),
-                    Some(id(b"try")),
-                    Some((id(b"x"), id(b"y")))
-                )
-            );
-            assert_eq!(
-                read.brief.map(|b| b.done_means),
-                brief.map(|b| b.done_means)
-            );
-        }
     }
 
     #[test]

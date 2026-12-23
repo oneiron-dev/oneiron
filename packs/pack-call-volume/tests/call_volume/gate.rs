@@ -267,3 +267,22 @@ fn an_answer_given_before_the_ask_is_withdrawn_is_kept_as_the_earlier_answer_and
     let QuestionState::Asked { ask: Some(second) } = after.state else { panic!("the new check is asked: {:?}", after.state) };
     assert_eq!((after.asks, asks_open_with(&mut vault, owner)), (1, vec![second]));
 }
+
+/// The Owner answers the ask in words of their own, as the one who steers the table: neither of the two answers. The
+/// next sweep reads that settlement: the question is open again with no verdict, its count of asks kept, and no ask
+/// of `tasks` stands.
+#[test]
+fn an_ask_answered_in_own_words_is_no_verdict_and_leaves_its_question_open() {
+    let (mut vault, owner, _, of, ask) = a_verbs_question_asked(&["first"]);
+    let text = "Ask the team that runs the import first.".to_string();
+    let in_own_words = pack_tasks::forms::SteerArgs::Answer { ask, text };
+    let steered: pack_tasks::forms::Steered =
+        vault.owner(pack_tasks::verbs::STEER, &in_own_words, place());
+    assert_eq!(steered.state, pack_tasks::forms::TaskState::Settled);
+    assert_eq!(the_question(&mut vault, &of).state, QuestionState::Asked { ask: Some(ask) });
+    sweep_and_confirm(&mut vault);
+    let after = the_question(&mut vault, &of);
+    assert_eq!((after.state, after.asks), (QuestionState::Open, 1));
+    assert!(after.earlier.is_none() && after.label.is_none(), "no verdict is kept");
+    assert_eq!(asks_open_with(&mut vault, owner), Vec::<Id>::new());
+}

@@ -165,7 +165,7 @@ vault holds (the old `UserDone` with a row beside it).
 | The schedule and its evaluator (`commitment_schedule.rs`, `commitment_schedule/payload.rs`, `projection/occurrences.rs`) | PORT | 1,096 | `schedule.rs` 146 |
 | The ledger (`commitment_ledger.rs`) | PORT | 299 | `body/reads.rs` 71 |
 | The declaration and its keys (`commitment/setting_keys.rs`) | REWRITE | 159 | `declaration.rs` 145, `lib.rs` 151 |
-| Occurrences and phases (`commitment_schedule/projection.rs`, `projection/doors.rs`, `due.rs`, `commitment/lapse_batch.rs`) | REWRITE | 1,422 | `body/jobs.rs` 283 (93 of them the published forms of `tasks.get`) |
+| Occurrences and phases (`commitment_schedule/projection.rs`, `projection/doors.rs`, `due.rs`, `commitment/lapse_batch.rs`) | REWRITE | 1,422 | `body/jobs.rs` 283 (93 of them were the forms of `tasks.get`, now types of `forms-tasks`) |
 | The due index and its sweep (`store/commitment_due.rs`) | DROP | 521 | none: one deadline per promise and per occurrence |
 
 ## The kinds, and what `commitments.state` holds
@@ -240,8 +240,8 @@ read as open again; the entry that hears the evidence go arms its deadlines agai
   document's state. The check "its document was declined, voided or expired" needs the published read of the
   signing pack. A draft made by a person's call and expired by that pack's own job is not released by this rule.
 - Of the second reading's LOW lines, not done: a unit test of `open_slots` with `next_slot` put back (the guard on
-  the occurrence's id is still run by no test). The copied form of `tasks.get` is decoded from the real pack's
-  answer in every test of a heard result.
+  the occurrence's id is still run by no test). The form of `tasks.get` (a type of `forms-tasks`) is decoded from the
+  real pack's answer in every test of a heard result.
 - A promise archived and later restored is armed for nothing: its phases were dropped while it was archived.
 - "Released" and "replaced" are states the state row holds, as the old code's terminal statuses were: a release whose
   word was erased afterwards still reads as released (its evidence is gone with the word). Only "kept" is read from

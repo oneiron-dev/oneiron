@@ -1,9 +1,9 @@
 //! The declaration and the pure rules (the old `wire_health.rs` and `evidence.rs` hold no test module; their cases
-//! are the states of a check: reported, passed by rule, answered, asked of a person, labelled), and the forms of
-//! `tasks` this pack spells again, compared with that pack's own byte for byte.
+//! are the states of a check: reported, passed by rule, answered, asked of a person, labelled), and what this pack
+//! asks of `tasks` and makes of its answers.
 
 use crate::declaration::{self, PER_CALLER, PER_VERB};
-use crate::forms::tasks::{AskArgs, Asked, Settled};
+use crate::forms::tasks::{AskSpec, Asked, DefaultBranch, Settled, TaskState};
 use crate::forms::{AnsweredBy, Earlier, Label, Named, QuestionRow, QuestionState, ReportArgs, Subject, Verdict};
 use crate::ladder::{self, Rung, Thresholds};
 use crate::{crossing, declaration as decl, keys, outside, question_key, verbs};
@@ -93,7 +93,7 @@ fn the_grant_rule_answers_a_crossing_of_calls_alone_and_each_kind_has_its_own_qu
 /// The ask to a person says what it is about (a caller, or the verb by its name), the kind, the tally, the window
 /// and the kept names with their counts, and names no caller: no id of the subject or of a kept name (the lead's
 /// ruling on ASK-ABOUT-ERASED, part a). A caller's ask is `about` that caller; a verb's is about nobody, in the
-/// bytes of the first form. Its request and the answer of `tasks.ask` are the forms of `tasks`, byte for byte.
+/// bytes of the first form. The ask holds together under the rule of `tasks`, and what `tasks.ask` answers reads.
 #[test]
 fn the_ask_names_no_callers_id_and_its_forms_are_those_of_tasks_byte_for_byte() {
     let mut args = report(caller(4), 2_000_000);
@@ -107,24 +107,19 @@ fn the_ask_names_no_callers_id_and_its_forms_are_those_of_tasks_byte_for_byte() 
         assert!(!spec.what.contains(&id_said), "the ask's text names no caller's id: {}", spec.what);
     }
     assert!(spec.what.len() <= pack_tasks::ask_rule::ASK_LIMITS.text_bytes);
-    // The request: this pack's `AskArgs` and the one of `tasks`, the same bytes.
-    use pack_tasks::forms as theirs;
-    let option = |o: &crate::forms::tasks::AskOption| theirs::AskOption { id: o.id.clone(), then: o.then.clone() };
-    let their_spec = theirs::AskSpec {
-        what: spec.what.clone(),
-        options: spec.options.iter().map(option).collect(),
+    // What stands in every ask of this pack: no option recommended, no rule, no end, no consult.
+    let plain = AskSpec {
         rec: None,
-        who: spec.who.clone(),
-        need: spec.need,
         decide: None,
         until: None,
-        default: theirs::DefaultBranch::AskMe,
+        default: DefaultBranch::AskMe,
         consult: false,
-        about: spec.about,
+        ..spec.clone()
     };
+    assert_eq!(spec, plain);
     assert_eq!(spec.about, Some(id(4)), "the ask of a caller's question is about that caller: it goes with its erase");
-    assert_eq!(pack_tasks::ask_rule::check(&their_spec, &pack_tasks::ask_rule::ASK_LIMITS), Ok(()), "the ask holds together under the rule of tasks");
-    assert_eq!(bytes(&AskArgs { task: None, spec }), bytes(&theirs::AskArgs { task: None, spec: their_spec }));
+    let ruled = pack_tasks::ask_rule::check(&spec, &pack_tasks::ask_rule::ASK_LIMITS);
+    assert_eq!(ruled, Ok(()), "the ask holds together under the rule of tasks");
     // A verb's question names several callers: its ask is about nobody, in the bytes of the first form of `tasks`.
     let mut verb_args = report(Subject::Verb(Name::new("mail.send")), 60_000_000);
     verb_args.names = vec![Named { name: caller(1), count: 9 }, Named { name: caller(2), count: 5 }];
@@ -132,38 +127,40 @@ fn the_ask_names_no_callers_id_and_its_forms_are_those_of_tasks_byte_for_byte() 
     let verb_spec = ladder::ask_spec(&verb_row, vec![id(7)]);
     assert_eq!(verb_spec.about, None, "a verb's ask is about nobody");
     assert!(![id(1).to_hex(), id(2).to_hex()].iter().any(|said| verb_spec.what.contains(said)), "a verb's ask names no caller's id");
-    let first = theirs::AskSpecFirst { what: verb_spec.what.clone(), options: verb_spec.options.iter().map(option).collect(), rec: None, who: verb_spec.who.clone(), need: 1, decide: None, until: None, default: theirs::DefaultBranch::AskMe, consult: false };
+    let first = pack_tasks::forms::AskSpecFirst {
+        what: verb_spec.what.clone(),
+        options: verb_spec.options.clone(),
+        rec: None,
+        who: verb_spec.who.clone(),
+        need: 1,
+        decide: None,
+        until: None,
+        default: DefaultBranch::AskMe,
+        consult: false,
+    };
     assert_eq!(bytes(&verb_spec), bytes(&first), "an ask about nobody is written in the bytes of the first form");
-    // The answer: what `tasks.ask` answers reads as this pack's `Asked`, and writes back the same bytes.
-    let answer = bytes(&theirs::Asked { ask: id(8), state: theirs::TaskState::Asked });
-    let read: Asked = postcard::from_bytes(&answer).unwrap();
-    assert_eq!((read.ask, bytes(&read)), (id(8), answer.clone()));
     // An ask that was made is never left open: with its id when the answer reads back, without it when not.
+    let answer = bytes(&Asked { ask: id(8), state: TaskState::Asked });
     assert_eq!(ladder::asked(&InnerCall::Done(answer)), QuestionState::Asked { ask: Some(id(8)) });
     assert_eq!(ladder::asked(&InnerCall::Done(vec![0xff, 0xff])), QuestionState::Asked { ask: None });
     assert_eq!(ladder::asked(&InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept)), QuestionState::Asked { ask: None });
 }
 
 /// One of the two answers, by a person, answers the question at the settlement's moment; every other settlement
-/// puts it back to open. Each settlement of `tasks` reads in this pack's form from the bytes of its own.
+/// puts it back to open, words of the person's own too: they are no verdict.
 #[test]
 fn a_settlement_with_one_of_the_two_answers_answers_and_every_other_puts_the_question_back_to_open() {
-    use pack_tasks::forms::Settled as Theirs;
-    let mine = |theirs: Theirs| -> Settled {
-        let read: Settled = postcard::from_bytes(&bytes(&theirs)).unwrap();
-        assert_eq!(bytes(&read), bytes(&theirs));
-        read
-    };
-    let collected = |option: &str| mine(Theirs::Collected { words: vec![(id(3), option.to_string())] });
+    let collected = |option: &str| Settled::Collected { words: vec![(id(3), option.to_string())] };
     assert_eq!(ladder::after_settlement(&collected("bot"), Moment(40)), QuestionState::Answered { verdict: Verdict::ABot, by: AnsweredBy::Person(id(3)), at: Moment(40) });
     assert_eq!(ladder::after_settlement(&collected("valid_burst"), Moment(41)), QuestionState::Answered { verdict: Verdict::ValidBurst, by: AnsweredBy::Person(id(3)), at: Moment(41) });
     let others = [
         collected("a third option"),
-        mine(Theirs::Decided { option: "bot".into() }),
-        mine(Theirs::ByDefault { branch: pack_tasks::forms::DefaultBranch::AskMe }),
-        mine(Theirs::NoAnswer),
-        mine(Theirs::No),
-        mine(Theirs::Conflict),
+        Settled::Decided { option: "bot".into() },
+        Settled::ByDefault { branch: DefaultBranch::AskMe },
+        Settled::NoAnswer,
+        Settled::No,
+        Settled::Conflict,
+        Settled::InWords,
     ];
     assert!(others.iter().all(|how| ladder::after_settlement(how, Moment(42)) == QuestionState::Open));
 }

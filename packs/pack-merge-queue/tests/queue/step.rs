@@ -255,8 +255,8 @@ fn a_review_collects_every_vote_until_the_owner_sets_how_many() {
 /// name one file and `code-history` (its stand-in) will not commit them together; a third change touches nothing
 /// of it. The refused path does not end the batch in silence: the step's receipt says `queue.held`, the two
 /// overlapping changes wait for a person and name ONE task, made by `tasks.create` and read back by `tasks.get`;
-/// the third change is queued again and lands. More steps make no second task. The request the queue encodes is,
-/// byte for byte, the real pack's own form, and so is the answer it reads.
+/// the third change is queued again and lands. More steps make no second task. The request holds the fixed line and
+/// brief, the one the task is for and the repository's row it is made from, and nothing else.
 #[test]
 fn a_real_overlap_is_handed_off_once_as_one_task_of_the_pack_tasks_and_the_change_outside_it_is_queued_again_and_lands() {
     use pack_merge_queue::overlap;
@@ -307,16 +307,14 @@ fn a_real_overlap_is_handed_off_once_as_one_task_of_the_pack_tasks_and_the_chang
         assert!(!said.contains(&content.to_hex()), "the task names no file and no change: {said}");
     }
 
-    // One request and one answer, byte for byte against the real pack's forms.
+    // The request, field for field: every part this test does not name is that of a task of one line.
     let real = tasks::CreateArgs {
-        brief: tasks::Brief { objective: asked.brief.objective.clone(), intent: asked.brief.intent.clone(), limits: asked.brief.limits.clone(), read_first: asked.brief.read_first.clone(), done_means: asked.brief.done_means.clone(), ask_when: Vec::new() },
+        brief: tasks::Brief { ask_when: Vec::new(), ..asked.brief.clone() },
         assignee: asked.assignee,
         written_from: vec![core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, repository)],
         ..tasks::CreateArgs::line(&asked.line)
     };
-    assert_eq!(postcard::to_allocvec(&asked).expect("plain data"), postcard::to_allocvec(&real).expect("plain data"));
-    let answered = postcard::to_allocvec(&tasks::Created { task, state: pack_tasks::state::TaskState::Assigned, already_stood: false }).expect("plain data");
-    assert_eq!(postcard::from_bytes::<overlap::Created>(&answered).expect("the queue reads the real answer"), overlap::Created { task, state: overlap::TaskState::Assigned, already_stood: false });
+    assert_eq!(asked, real);
 
     // Handed off once: more steps make no second task and change nothing of the two.
     run(&mut vault, 6);

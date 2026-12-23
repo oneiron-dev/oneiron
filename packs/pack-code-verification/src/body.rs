@@ -250,7 +250,7 @@ fn start_task(core: &dyn CoreCalls, args: &TaskCreateArgs, word: Name) -> Result
             Nested::Held(held) => return Ok(Answer::waiting_on(held)),
             Nested::DoneBefore => (None, None, word),
             Nested::Done(created) if !created.already_stood => (Some(created.task), None, word),
-            Nested::Done(created) if !created.state.ended() => (Some(created.task), Some(created.state), words::FINDING_ALREADY_WORKED),
+            Nested::Done(created) if !created.state.is_end() => (Some(created.task), Some(created.state), words::FINDING_ALREADY_WORKED),
             Nested::Done(_) => continue,
         };
         return Ok(Answer { output: encode(&Started { task, stood }), ..Answer::default() }.ending_in(ends_in));

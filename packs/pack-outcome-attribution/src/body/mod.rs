@@ -142,7 +142,7 @@ fn done<T: Serialize>(value: &T, batch: core_pack_api::rows::store::Batch) -> Re
 /// of a neighbour never stops an outcome from being judged; a held read is no answer either.
 fn read_of_neighbour<T: DeserializeOwned>(core: &dyn CoreCalls, verb: &Name, frame: ActInput) -> Option<T> {
     match core.call_verb(verb, &frame.encode()) {
-        InnerCall::Done(bytes) => postcard::from_bytes(&bytes).ok(),
+        InnerCall::Done(bytes) => postcard::take_from_bytes(&bytes).ok().map(|(answer, _)| answer),
         _ => None,
     }
 }

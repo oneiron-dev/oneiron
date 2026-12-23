@@ -121,7 +121,7 @@ Each mended line has a door through the base host that was run red before its me
 (a revise of the pack `tasks` in one door lacked the form's new last field `expected`): mended with the first commit.
 
 - THE HEAVY ONE, ENDED AT ITS ROOT: the ask of a trade-off is made ONCE BY THE PACK'S OWN KEY. The ask is sent as
-  the keyed form of `tasks.ask` (`tasks_forms::KeyedAskArgs`), under a key made from the campaign's id and the
+  the keyed form of `tasks.ask` (`KeyedAskArgs` of `forms-tasks`), under a key made from the campaign's id and the
   verdict's id and from nothing a caller chooses (`tasks_forms::tradeoff_ask_key`). The pack `tasks` makes one ask
   for one key and answers the ask that stands, before the checks only a new ask needs, when it is asked again
   (`KeyedAsked::already_stood`): whoever the Owners are today, the FIRST ask stands with its settlement, its id is
@@ -132,8 +132,8 @@ Each mended line has a door through the base host that was run red before its me
   ask. Doors (run red):
   `fourth_reading::the_pass_run_again_before_the_settlement_makes_one_ask_and_the_pack_holds_no_power_to_list_asks`,
   `fourth_reading::an_ask_another_caller_opened_first_with_the_verdicts_question_is_not_adopted_and_only_the_packs_own_asks_answer_is_the_pick`;
-  the bytes of the keyed request and of the whole answer against the real pack:
-  `owed::the_copy_of_the_ask_forms_has_the_bytes_of_the_real_tasks_pack`; the key:
+  the bytes of the keyed request and of the whole answer are kept beside the forms, in the crate `tasks` publishes
+  them in (`packs/forms-tasks/kept_bytes.tsv`: `KeyedAskArgs`, `KeyedAsked`); the key:
   `tests::the_key_of_a_verdicts_ask_is_made_from_the_campaign_and_the_verdict_and_nothing_a_caller_chooses`.
   NOT PROVED THROUGH THE BASE HOST, and why: the state "the ask's commit landed, the trade-off's own commit was
   lost" (with or without an Owner removed since). The two doors of the runs before made it with an ask opened by
@@ -241,8 +241,9 @@ a held call names its rows
 the blind side of a cohort
 (`owed::a_cohort_cut_by_a_candidates_writer_never_serves_that_candidate_and_the_job_serves_it_on_another`); the
 trade-off as the pack's own act
-(`owed::the_job_takes_a_verdict_tradeoff_with_no_pick_to_the_ladder_and_the_owners_are_asked_once`); the copy of
-another pack's forms (`owed::the_copy_of_the_ask_forms_has_the_bytes_of_the_real_tasks_pack`); the rules of a weave
+(`owed::the_job_takes_a_verdict_tradeoff_with_no_pick_to_the_ladder_and_the_owners_are_asked_once`); an answer in
+the Owner's own words, which ends the ask and picks neither side
+(`third_reading::a_tradeoff_answered_in_own_words_needs_a_pick`); the rules of a weave
 and of a cut (two tests in `owed`); the
 proposed test of the brief's added designs, where the mechanism exists
 (`owed::a_case_is_never_scored_for_a_verdict_on_the_cohort_that_selected_its_candidate_and_a_measure_never_runs_on_sealed_cases`).
@@ -260,7 +261,7 @@ keeps; every one but the two noted in its commit was run red before its mend.
 | Case sets (PORT) | 6,939 | 197 (`body/cases.rs`) and the ported `case_cut_audit`, `paired_estimate`, `sufficiency_card` | kept: one purpose for a family, the near-copy audit at every cut, the serving recorded first, a retired cohort serves nothing, an erased source takes its case. Left: the authoring pass over receipts, the sufficiency card and the paired interval at a verdict, the label asks |
 | The tree of candidates (PORT) | 4,597 | 211 (`body/campaign.rs`) and the ported `parent_selection` | kept: fork, weave, measure and prune recorded; a lost candidate is a parent. Left: the estimator behind `experiment.select` (it lists, best measured first) |
 | The goal's axes, dominance and the verdict (PORT) | 4,465 (the folder less its files named on other lines) | the ported `goal_vector`, `campaign_verdict`, `campaign_dominance` (1,097) | the spine rules a vector with `rule_on_vector`, in the old order |
-| The trade-off's three steps (PORT) | 2,470 (and 805 of the ask at a project, REWRITE) | the ported `tradeoff_steps` (555), about 110 lines of `body/scoring.rs` and `tasks_forms.rs` (82) | kept: a preference rule first, a person's pick becomes a preference, one ask for a verdict. Left: the typed judgment (G9), the role chain, the band of question classes |
+| The trade-off's three steps (PORT) | 2,470 (and 805 of the ask at a project, REWRITE) | the ported `tradeoff_steps` (555), about 110 lines of `body/scoring.rs` and `tasks_forms.rs` (46) | kept: a preference rule first, a person's pick becomes a preference, one ask for a verdict. Left: the typed judgment (G9), the role chain, the band of question classes |
 | The archive; labels and the judge's swap; live measurement; the writer's brief | 3,614; 3,028; 1,094; 1,275 | the ported modules only | no verb yet: see "not done" |
 
 ## What stays after an erase, and why

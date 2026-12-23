@@ -10,6 +10,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-tasks = { path = "../forms-tasks" }
 serde = { workspace = true }
 postcard = { workspace = true }
 

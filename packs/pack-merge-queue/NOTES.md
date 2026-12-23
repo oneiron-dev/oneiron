@@ -629,5 +629,5 @@ The port `queue.check` (one operation, `queue.check.run`; the request and answer
 `queue.checks.slow` names the pack that fills it); the verbs `queue.enter`, `queue.withdraw`, `queue.status` and the
 others with their forms; the error words, among them `queue.red` and `queue.width_over_ceiling`. This pack leans on
 `code.commit.record` and `code.pointer.advance`, with the forms of `src/body/leaned.rs`, to be replaced by
-`code-history`'s published forms, and on `tasks.create` of the pack `tasks`, with its published forms spelt in
-`src/overlap.rs` and compared byte for byte with the real pack's in a test.
+`code-history`'s published forms, and on `tasks.create` and `tasks.get` of the pack `tasks`, whose forms are the types of
+`forms-tasks`, the crate it publishes them in (their bytes are kept there, in `kept_bytes.tsv`).

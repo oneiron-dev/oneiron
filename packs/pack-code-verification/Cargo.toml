@@ -7,13 +7,15 @@ publish.workspace = true
 
 # A pack names `core-pack-api` and nothing else of the core. The ports and verbs of other packs it reaches
 # (`queue.check`, `tasks.create`, `queue.enter`, `code.change.open`) are names, reached at run time through the
-# contract; their forms are spelled again in `src/forms.rs` from the published names.
+# contract. The forms of `tasks` are the crate `forms-tasks`; the others are spelled again in `src/forms.rs` from the
+# published names.
 
 [package.metadata.order]
 layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-tasks = { path = "../forms-tasks" }
 serde = { workspace = true }
 postcard = { workspace = true }
 
@@ -26,8 +28,7 @@ core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
-# The landed pack whose verb the three task verbs call: the tests write a task through it and compare the forms
-# spelled in `src/forms.rs` with its own, byte for byte.
+# The landed pack whose verb the three task verbs call: the tests write a task through it and read it back.
 pack-tasks = { path = "../pack-tasks" }
 # The landed queue: the tests install this pack as a filler of its port `queue.check`, name it in the queue's fast
 # list, enter a change through `queue.enter` and let the queue's own step ask the entry; the forms spelled in

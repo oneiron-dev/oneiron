@@ -129,9 +129,9 @@ proptest! {
 }
 
 /// Sentence 5's two rules of WHOSE done result keeps, judged on what `tasks.get` answers: the task is read by the
-/// real fold of `tasks` (`pack_tasks::state::state_of`), told in its published answer `TaskSeen` and decoded as
-/// this pack decodes it. On one machine the real verbs reach neither case (only the holder of the open try
-/// finishes); both come from facts of two machines that meet.
+/// real fold of `tasks` (`pack_tasks::state::state_of`) and told in its published answer `TaskSeen`. On one
+/// machine the real verbs reach neither case (only the holder of the open try finishes); both come from facts of
+/// two machines that meet.
 mod whose_done_result_keeps {
     use super::*;
     use core_pack_api::rows::memory::TABLE_ENTITY;
@@ -182,9 +182,7 @@ mod whose_done_result_keeps {
             key: RowKey::by_id(TABLE_ENTITY, id(b"task")),
             done_at: (state == TaskState::Done).then_some(result.at),
         };
-        let bytes = postcard::to_allocvec(&told).expect("an answer encodes");
-        let seen: crate::body::jobs::TaskSeen = postcard::from_bytes(&bytes).expect("the pack reads tasks' answer");
-        (state, seen.done_by_its_holder())
+        (state, crate::body::jobs::done_by_its_holder(&told))
     }
 
     fn done_by(by: Id) -> ResultSeen {

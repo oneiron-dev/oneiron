@@ -1,4 +1,4 @@
-//! The declaration's own tests, the forms leaned on compared byte for byte with the real packs', and the
+//! The declaration's own tests, the forms of `code` leaned on compared byte for byte with the real pack's, and the
 //! properties of the save's plan (the ported rules carry theirs in their modules).
 
 use crate::forms::{ChangedPath, PathChange};
@@ -50,42 +50,6 @@ fn a_save_that_stops_with_no_fresh_list_leaves_no_older_list_of_unsaved_paths() 
     assert_eq!((area.state.clone(), area.unsaved.clone()), (AreaState::Kept { why: words::SAVE_FAILED.as_str().to_owned() }, None));
     body::keep(&mut area, &words::SAVE_FAILED, Some(vec!["src/new.rs".into()]));
     assert_eq!(area.unsaved, Some(vec!["src/new.rs".to_owned()]));
-}
-
-/// The start of `tasks.get`'s answer reads as the real pack writes it: the try and its holder.
-#[test]
-fn the_start_of_tasks_get_reads_the_real_packs_try_and_holder() {
-    use core_pack_api::rows::memory::TABLE_ENTITY;
-    use core_pack_api::rows::store::RowKey;
-    use pack_tasks::forms as tasks;
-    let seen = tasks::TaskSeen {
-        task: id("task"),
-        line: "a line".into(),
-        role: tasks::Role::Task,
-        state: tasks::TaskState::Taken,
-        ready: true,
-        parent: None,
-        waits_on: vec![id("dependency")],
-        due: None,
-        type_ref: None,
-        owner: Some(id("owner")),
-        assignee: Some(id("holder")),
-        holder: Some(id("holder")),
-        attempt: Some(id("try")),
-        partner: None,
-        open_to_take: true,
-        watch: false,
-        blocked_on: Vec::new(),
-        fork: None,
-        brief: None,
-        result: None,
-        ask: None,
-        key: RowKey::by_id(TABLE_ENTITY, id("task")),
-        done_at: None,
-    };
-    let bytes = postcard::to_allocvec(&seen).expect("plain data");
-    let (held, _) = postcard::take_from_bytes::<leaned::TaskHeld>(&bytes).expect("the start reads");
-    assert_eq!((held.holder, held.attempt), (Some(id("holder")), Some(id("try"))));
 }
 
 /// `code.change.open`'s request and answer are the real pack's bytes.

@@ -15,7 +15,10 @@ use serde::de::DeserializeOwned;
 
 use crate::forms::{FolderFileRead, FolderFileRef, FolderFill, FolderFilled, FolderRow, FolderSave, FolderSaved};
 use crate::forms::{AdoptArgs, AreaNamed, AreaRead, AreaRef, AreaRow, AreaState, ChangedRequest, ChangedSince, Dropped, HeldAreaRef, LayRequest, Laid, ListArgs, Lost, OpenArgs, ReadBackAnswer, ReadBackRequest, Saved, Salvaged};
-use crate::leaned::{CODE_CHANGE_OPEN, CODE_READ, ChangeNamed, ChangeOpenArgs, CodeAt, CodeReadArgs, CodeReadWhat, TASKS_GET, TaskHeld, TaskRef};
+use crate::leaned::{
+    CODE_CHANGE_OPEN, CODE_READ, ChangeNamed, ChangeOpenArgs, CodeAt, CodeReadArgs, CodeReadWhat,
+    TASKS_GET, TaskRef, TaskSeen,
+};
 use crate::{PACK, declaration, folder, keys, kinds, port, save_plan, verbs, words};
 
 /// The purpose of an area's id: made from the act that opened it.
@@ -159,7 +162,7 @@ impl Act<'_> {
     fn open_try(&self, task: Id, at: Option<Place>) -> Option<Option<(Id, Id)>> {
         let frame = ActInput { place: at, args: encode(&TaskRef { task }), ..ActInput::default() };
         match self.core.call_verb(&TASKS_GET, &encode(&frame)) {
-            InnerCall::Done(bytes) => postcard::take_from_bytes::<TaskHeld>(&bytes).ok().map(|(seen, _)| seen.holder.zip(seen.attempt)),
+            InnerCall::Done(bytes) => postcard::take_from_bytes::<TaskSeen>(&bytes).ok().map(|(seen, _)| seen.holder.zip(seen.attempt)),
             _ => None,
         }
     }

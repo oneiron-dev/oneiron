@@ -4,7 +4,7 @@
 //! is not answered) stands as `current`.
 
 use crate::body::{ProgramBody, landing_key, landing_of_row, out};
-use crate::forms::{AcceptedDelta, ExpectedState, Previous, Standing, TaskBriefed, TaskRef};
+use crate::forms::{AcceptedDelta, ExpectedState, Previous, Standing, TaskRef};
 use crate::forms::{
     HandInCut, HandInCutArgs, HandInCutSeen, HandInProof, HandInSeen, LandSent, LandState,
     LandingSeen,
@@ -16,6 +16,7 @@ use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, Stamp, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
+use forms_tasks::{ListQuery, ListSeen, Role, TaskSeen, TaskState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -582,44 +583,39 @@ pub(crate) fn compare(
     if seen.cut != expected.program || revision <= seen.cut.revision {
         return Err(moved());
     }
-    // ListQuery::default() with stamp_only. The reply must be an empty,
-    // complete page with a cut, not the prefix of an ordinary list.
-    let query = (
-        None::<Id>,
-        None::<Id>,
-        None::<u32>,
-        false,
-        0u32,
-        None::<Id>,
-        false,
-        false,
-        true,
-    );
-    let page: (u32, bool, u32, Option<Id>, Option<HandInCut>) =
-        peer(core, tasks::LIST, out(&query))?;
-    if page != (0, false, 0, None, Some(expected.tasks)) {
+    // The reply must be an empty, complete page with a cut, not the prefix
+    // of an ordinary list.
+    let query = ListQuery {
+        stamp_only: true,
+        ..ListQuery::default()
+    };
+    let page: ListSeen = peer(core, tasks::LIST, out(&query))?;
+    let the_cut_alone = ListSeen {
+        cut: Some(expected.tasks),
+        ..ListSeen::default()
+    };
+    if page != the_cut_alone {
         return Err(moved());
     }
-    // TaskSeen of a live ordinary task ends with no result, Ask or done_at.
-    let (head, result, ask, key, done): (TaskBriefed, u8, u8, RowKey, Option<Moment>) =
-        peer(core, tasks::GET, out(&TaskRef { task }))?;
-    if head.task != task
-        || key != RowKey::by_id(TABLE_ENTITY, task)
-        || result != 0
-        || ask != 0
-        || done.is_some()
-        || head.fork.is_some()
-        || head.watch
-        || head.role > 3
-        || head.brief.is_none()
-        || !matches!(head.state, 2 | 3)
-        || head.holder != expected.holder
-        || head.attempt != expected.attempt
-        || head.holder != Some(cx.actor.id)
+    // A live ordinary task has no result, no Ask and no done_at.
+    let live: TaskSeen = peer(core, tasks::GET, out(&TaskRef { task }))?;
+    if live.task != task
+        || live.key != RowKey::by_id(TABLE_ENTITY, task)
+        || live.result.is_some()
+        || live.ask.is_some()
+        || live.done_at.is_some()
+        || live.fork.is_some()
+        || live.watch
+        || matches!(live.role, Role::Checkin | Role::Ask)
+        || live.brief.is_none()
+        || !matches!(live.state, TaskState::Taken | TaskState::Blocked)
+        || live.holder != expected.holder
+        || live.attempt != expected.attempt
+        || live.holder != Some(cx.actor.id)
     {
         return Err(moved());
     }
-    let attempt = head.attempt.ok_or_else(moved)?;
+    let attempt = live.attempt.ok_or_else(moved)?;
     let current = seen.current.filter(|proof| proof.attempt == attempt);
     if current.as_ref().map(|proof| proof.id) != expected.hand_in
         || current.is_some_and(|proof| proof.holder != cx.actor.id || proof.work != work)
@@ -649,7 +645,7 @@ pub(crate) fn compare(
 mod tests {
     use super::*;
     use crate::forms::{
-        HandInArgs, LandArgs, LandSent, LandingBefore, ProcessAnswer, RunArgs, TaskBriefed, Tree,
+        HandInArgs, LandArgs, LandSent, LandingBefore, ProcessAnswer, RunArgs, Tree,
     };
     use crate::{LAND_SENT_ROW, PORT, verbs};
     use core_pack_api::base::register::Name;
@@ -760,11 +756,11 @@ mod tests {
         fn new() -> Bench {
             let (place, builder, task) =
                 (Place::whole_world(id("world")), id("builder"), id("task"));
-            let seen = TaskBriefed {
+            let seen = TaskSeen {
                 task,
                 line: "the row".into(),
-                role: 0,
-                state: 2,
+                role: Role::Task,
+                state: TaskState::Taken,
                 ready: true,
                 parent: None,
                 waits_on: Vec::new(),
@@ -780,6 +776,10 @@ mod tests {
                 blocked_on: Vec::new(),
                 fork: None,
                 brief: None,
+                result: None,
+                ask: None,
+                key: RowKey::by_id(TABLE_ENTITY, task),
+                done_at: None,
             };
             let taken = Stamp {
                 who: builder,

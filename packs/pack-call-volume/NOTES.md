@@ -5,7 +5,8 @@
 - Tests: 44 tests (19 pure, 25 through the base host), about 1.7 s to run; ONE test binary
   `tests/call_volume/main.rs`. `tools/test_change.py`'s seconds are in the hand-in.
 - Lines of Rust: 2,513 by `wc -l`, of them 1,316 code and 1,197 tests. The code stands for 1,149 old lines; 92 of the
-  1,316 are the forms of `tasks` spelt again (NAMES[tasks]), which a pack cannot name. The fourth mend run added 60
+  1,316 were the forms of `tasks` spelt again (NAMES[tasks]): since then they are the types of `forms-tasks`, the
+  crate `tasks` publishes them in, which `forms.rs` names in one place (`tasks`). The fourth mend run added 60
   lines of code net (79 added, 19 taken out): an ask that ended in `tasks` frees its question, an answer settled
   before a withdrawal is kept, a cancelled ask is read with `tasks.get` past the covers seconds, and an answered
   question that a new caller reopens is asked anew. The fifth run (after landing 40) added 8 lines of code net: the

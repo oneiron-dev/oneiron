@@ -3,7 +3,7 @@
 //! answers at once.
 
 use crate::declaration::{PER_CALLER, PER_VERB, SWEEP_PAGE, declaration};
-use crate::forms::tasks::{self as task, AskArgs, Settled, SettlementRow, TaskRef, TaskSeenHead};
+use crate::forms::tasks::{AskArgs, Settled, SettlementRow, TaskRef, TaskSeen, TaskState};
 use crate::forms::{
     AnsweredBy, Label, LabelArgs, Moved, QuestionRef, QuestionRow, QuestionSeen, QuestionState, QuestionsArgs, QuestionsSeen, ReportArgs,
     Reported, Scrubbed, Subject, SweepPlace, Swept, Verdict,
@@ -196,13 +196,14 @@ impl VolumeBody {
     }
 
     /// Whether the ask a question waits on reads withdrawn in `tasks` (the Owner cancelled it: no settlement will
-    /// come), read with `tasks.get` at the question's place. NAMES[tasks]: `TaskSeen`, its head. A held read is
+    /// come), read with `tasks.get` at the question's place. NAMES[tasks]: `TaskSeen`. A held read is
     /// waited on; a refused or unreadable one reads as standing.
     fn ask_withdrawn(&self, core: &dyn CoreCalls, place: Place, ask: &Id) -> Result<bool, HeldAct> {
         let input = ActInput { place: Some(place), args: encode(&TaskRef { task: *ask }), ..ActInput::default() }.encode();
         match core.call_verb(&outside::TASKS_GET, &input) {
             InnerCall::Held(held) => Err(held),
-            InnerCall::Done(bytes) => Ok(postcard::from_bytes::<TaskSeenHead>(&bytes).is_ok_and(|seen| seen.state == task::WITHDRAWN)),
+            InnerCall::Done(bytes) => Ok(postcard::take_from_bytes::<TaskSeen>(&bytes)
+                .is_ok_and(|(seen, _)| seen.state == TaskState::Withdrawn)),
             InnerCall::Refused(_) | InnerCall::DoneNotAtHand(_) => Ok(false),
         }
     }

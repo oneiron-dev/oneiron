@@ -1,7 +1,8 @@
 //! The pack's forms: the arguments and the output of each verb (postcard, fields in the order written here, inside
 //! the core's frame `ActInput::args`), the rows of its own tables (the stored form by name: `Draft::in_form`,
 //! `Row::read_in_form`), and the request and answer of its port. The core never reads them; their names in the
-//! declaration are [`names`].
+//! declaration are [`names`]. Those another pack sends or reads are written once, in the crate `forms-tasks`; they keep
+//! their paths here.
 
 pub use crate::ask_rule::{AskOption, AskSpec, AskSpecFirst, Decide, DefaultBranch, Rec, Settled};
 pub use crate::facts::{Fact, TryDisposition};
@@ -9,9 +10,15 @@ pub use crate::state::{Outcome, ReportKind, TaskState};
 pub use crate::tree::{Role, Streak};
 pub use crate::table::{Entry, EntryCursor, EntryPage, EntryRow, Event, TableCut};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+pub use forms_tasks::{
+    AskArgs, AskArgsFirst, AskSeen, Asked, Brief, CreateArgs, Created, DispatchQuery, DispatchSeen,
+    ExpectedState, Judged, KeyedAskArgs, KeyedAsked, ListQuery, ListSeen, Moved, ResultRow,
+    ResultSeen, ReviseArgs, Revised, SettlementRow, TaskRef, TaskSeen, TrackerChanged, TrackerHow,
+    TrackerTold, WordSeen,
+};
 
 /// Reads a field added at the END of a published form. A caller's bytes from before end where the field would begin,
 /// and postcard gives no default for a missing last field: here they read as the field's default, so the real type
@@ -71,92 +78,6 @@ pub mod names {
 // The brief, and a task as it is written
 // ---------------------------------------------------------------------------------------------
 
-/// The brief of a task. It is kept as the text document of the task's entity and nowhere else; a change of it
-/// (`tasks.revise`) is a new revision in that document.
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct Brief {
-    pub objective: String,
-    pub intent: String,
-    pub limits: Vec<String>,
-    /// Handles of what to read first, never pasted text.
-    pub read_first: Vec<String>,
-    pub done_means: Vec<String>,
-    pub ask_when: Vec<String>,
-}
-
-/// `tasks.revise`: what changes of a task; `None` leaves a part as it is. Called AT THE TASK'S PLACE by the task's
-/// owner. A change of any part of the brief makes a new revision; the line and the priority are replaced in place.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct ReviseArgs {
-    pub task: Id,
-    pub line: Option<String>,
-    pub objective: Option<String>,
-    pub intent: Option<String>,
-    pub limits: Option<Vec<String>>,
-    pub read_first: Option<Vec<String>>,
-    pub done_means: Option<Vec<String>>,
-    pub ask_when: Option<Vec<String>>,
-    /// A small number a tracker gives (0: none). Kept, never read by this pack.
-    pub priority: Option<u8>,
-    /// The task's edit number the caller read (`Revised::edits`; every revise that writes bumps it). The body of
-    /// the tracker's pack MUST name it, and a task that moved since is refused `tasks.moved_since_read`, nothing
-    /// written; for the owner it is optional. (Added at the end of the form after its first publication: written
-    /// only when set, so a value without it is the first form byte for byte; the first form reads as `None`.)
-    #[serde(default, deserialize_with = "tail")]
-    pub expected: Option<u32>,
-    /// What the task waits on, set again (`None` keeps it): an import that opened a row before the row it depends
-    /// on wires the two once both stand. By the owner only. (Added at the end of the form after its third
-    /// publication, with `open_to_take`.)
-    #[serde(default, deserialize_with = "tail")]
-    pub waits_on: Option<Vec<Id>>,
-    /// Whether the task is open to take, set again (`None` keeps it). By the owner only.
-    #[serde(default, deserialize_with = "tail")]
-    pub open_to_take: Option<bool>,
-}
-
-/// The tail of the form is written as far as its last field that is set, each field before it in its own place
-/// (`None` too), so a form with none of them set is the first form byte for byte, and a wiring with no `expected`
-/// does not read as one.
-impl Serialize for ReviseArgs {
-    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let mut form = to.serialize_struct("ReviseArgs", 12)?;
-        form.serialize_field("task", &self.task)?;
-        form.serialize_field("line", &self.line)?;
-        form.serialize_field("objective", &self.objective)?;
-        form.serialize_field("intent", &self.intent)?;
-        form.serialize_field("limits", &self.limits)?;
-        form.serialize_field("read_first", &self.read_first)?;
-        form.serialize_field("done_means", &self.done_means)?;
-        form.serialize_field("ask_when", &self.ask_when)?;
-        form.serialize_field("priority", &self.priority)?;
-        let set = [self.expected.is_some(), self.waits_on.is_some(), self.open_to_take.is_some()];
-        let last = set.iter().rposition(|set| *set).map_or(0, |at| at + 1);
-        if last > 0 { form.serialize_field("expected", &self.expected)? } else { form.skip_field("expected")? }
-        if last > 1 { form.serialize_field("waits_on", &self.waits_on)? } else { form.skip_field("waits_on")? }
-        if last > 2 { form.serialize_field("open_to_take", &self.open_to_take)? } else { form.skip_field("open_to_take")? }
-        form.end()
-    }
-}
-
-impl ReviseArgs {
-    /// A revision of this task that changes nothing yet.
-    pub fn of(task: Id) -> ReviseArgs {
-        ReviseArgs { task, line: None, objective: None, intent: None, limits: None, read_first: None, done_means: None, ask_when: None, priority: None, expected: None, waits_on: None, open_to_take: None }
-    }
-}
-
-/// What `tasks.revise` answers: the task and the number of the brief's newest revision. Never words.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Revised {
-    pub task: Id,
-    pub revision: u32,
-    /// The task's edit number after this revise: name it as `ReviseArgs::expected` in the next one. (Added at the
-    /// end after the form's first publication: a caller's copy that ends at `revision` reads the answer.)
-    #[serde(default, deserialize_with = "tail")]
-    pub edits: u32,
-}
-
 /// The input of `tasks.brief`: the task and the revision asked (0: the newest).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BriefRef {
@@ -172,51 +93,6 @@ pub struct BriefSeen {
     pub newest: u32,
     pub brief: Brief,
     pub priority: Option<u8>,
-}
-
-/// `tasks.create`. The task is made at the call's place (call it at the project).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CreateArgs {
-    /// The one line.
-    pub line: String,
-    /// Any role but `Ask` (an ask is made by `tasks.ask`) and `Checkin` (by `tasks.checkin`).
-    pub role: Role,
-    pub brief: Brief,
-    pub parent: Option<Id>,
-    /// The tasks it waits on: it is ready when each has a result.
-    pub waits_on: Vec<Id>,
-    pub due: Option<Moment>,
-    /// Its type: an id of the pack `task-types`. Kept, never read by this pack.
-    pub type_ref: Option<Id>,
-    /// Someone on the project's roster; `None` leaves it open.
-    pub assignee: Option<Id>,
-    /// `None` reads the key `tasks.open_to_take`.
-    pub open_to_take: Option<bool>,
-    /// A watcher: at `due` the pack writes its result, and what waits on it is ready.
-    pub watch: bool,
-    /// The thread or message it was made from, when it was.
-    pub origin: Option<Id>,
-    /// The rows of Memory the task is made from (a repository, a finding): its entity is written from them, Memory
-    /// refuses one the caller is not shown, and an erase of one takes the task and every row that hangs on it. At
-    /// most `ceilings::SOURCES`. (Added at the end of the form after its first publication; the first form, which
-    /// ends at `origin`, still reads as the real type, through [`tail`].) Always written, so that the field after it
-    /// reads in its own place.
-    #[serde(default, deserialize_with = "tail")]
-    pub written_from: Vec<RowKey>,
-    /// A caller's key, at most `ceilings::CALLER_KEY_BYTES` bytes: with it the task's id is made from the key, the
-    /// place and the maker, not from the act, so one caller asking for "the one task of this" from two acts gets
-    /// one task: a create that finds the task of that key standing writes nothing and answers it
-    /// (`Created::already_stood`). `None`: every create makes a task, as before. (Added at the end of the form after
-    /// its second publication; the forms that end at `origin` and at `written_from` still call.)
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tail")]
-    pub caller_key: Option<Vec<u8>>,
-}
-
-impl CreateArgs {
-    /// A task of one line and nothing else.
-    pub fn line(line: &str) -> CreateArgs {
-        CreateArgs { line: line.to_string(), role: Role::Task, brief: Brief::default(), parent: None, waits_on: Vec::new(), due: None, type_ref: None, assignee: None, open_to_take: None, watch: false, origin: None, written_from: Vec::new(), caller_key: None }
-    }
 }
 
 /// The first published form of [`CreateArgs`], which a caller built against it still sends.
@@ -256,26 +132,6 @@ impl From<CreateArgsSecond> for CreateArgs {
     }
 }
 
-/// What `tasks.create` answers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Created {
-    pub task: Id,
-    pub state: TaskState,
-    /// True when the create named a caller's key whose task stood already: nothing was made, and `task` and `state`
-    /// are the standing task's. (Added at the end after the form's first publication: a caller's copy that ends at
-    /// `state` reads the answer, as postcard leaves trailing bytes unread; a reader of THIS form does not read an
-    /// answer made before it: postcard gives no default for a missing last field; `default` serves a
-    /// self-describing reader only.)
-    #[serde(default, deserialize_with = "tail")]
-    pub already_stood: bool,
-}
-
-/// The input of `tasks.get`, `tasks.accept`, `tasks.take` and `tasks.ask.withdraw` (the ask's id).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskRef {
-    pub task: Id,
-}
-
 /// The walked `tasks.form.task_ref`: a [`TaskRef`] and a page only `tasks.tries` reads.
 /// Without a page the bytes are exactly a `TaskRef`'s. A move refuses a page; `tasks.get`
 /// passes over any tail but its dispatch byte, as it always has.
@@ -284,25 +140,6 @@ pub struct TriesArgs {
     pub task: Id,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tail")]
     pub page: Option<EntryPage>,
-}
-
-/// Opt in to a length-delimited dispatch projection after the normal `tasks.get` answer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchQuery {
-    pub task: Id,
-    pub dispatch_view: bool,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchSeen {
-    pub task: Id,
-    pub place: Place,
-    pub given: Id,
-    pub by: Id,
-    pub to: Id,
-    pub attempt: Option<Id>,
-    pub revision: u32,
-    pub digest: [u8; 32],
-    pub versions: Vec<(RowKey, Id)>,
 }
 
 /// `tasks.assign` and `tasks.reassign`.
@@ -322,21 +159,6 @@ pub struct DispatchArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dispatched {
     pub moved: Vec<Moved>,
-}
-
-/// A checkpoint of both exact-place tables. An absent identity must be
-/// explicit, not a missing field. Program's cut has the same wire shape as T.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExpectedState {
-    pub tasks: TableCut,
-    pub program: TableCut,
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub holder: Option<Id>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub attempt: Option<Id>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub hand_in: Option<Id>,
 }
 
 /// Publication is evidence supplied with the verdict, not a program landing.
@@ -671,13 +493,6 @@ pub struct ReportArgs {
     pub blocked_on: Vec<Id>,
 }
 
-/// Where "done means met" was judged: the revision of the brief it was judged against and who judged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Judged {
-    pub brief_revision: u32,
-    pub by: Id,
-}
-
 /// `tasks.finish`: the result of the caller's open try.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FinishArgs {
@@ -690,72 +505,9 @@ pub struct FinishArgs {
     pub judged: Option<Judged>,
 }
 
-/// What a move answers: the task, the state it reads as after the move, and the try the move opened or acted on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Moved {
-    pub task: Id,
-    pub state: TaskState,
-    pub attempt: Option<Id>,
-}
-
 // ---------------------------------------------------------------------------------------------
 // The ask
 // ---------------------------------------------------------------------------------------------
-
-/// `tasks.ask`: an ask as a child of `task` (`None`: an ask of the caller's own, with no parent). The form as first
-/// published with `about` (written only when set); a caller's key travels in [`KeyedAskArgs`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AskArgs {
-    pub task: Option<Id>,
-    pub spec: AskSpec,
-}
-
-/// The input of `tasks.ask` with a caller's key, at most `ceilings::CALLER_KEY_BYTES` bytes: with it the ask's id is
-/// made from the key, the place, the asker and the calling pack, not from the act, so one asker asking "the one ask
-/// of this" from two acts gets one ask: an ask that finds the ask of that key standing writes nothing and answers it
-/// (`KeyedAsked::already_stood`). Without a key it is written as [`AskArgs`], byte for byte; with one, `about` is
-/// written with its tag, then the key. Every form of `tasks.ask` reads as this (a missing tail is absent).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KeyedAskArgs {
-    pub ask: AskArgs,
-    pub caller_key: Option<Vec<u8>>,
-}
-
-impl Serialize for KeyedAskArgs {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let Some(key) = &self.caller_key else { return self.ask.serialize(s) };
-        (self.ask.task, AskSpecFirst::from(self.ask.spec.clone()), self.ask.spec.about, Some(key)).serialize(s)
-    }
-}
-
-impl<'de> Deserialize<'de> for KeyedAskArgs {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<KeyedAskArgs, D::Error> {
-        #[derive(Deserialize)]
-        struct Written {
-            task: Option<Id>,
-            spec: AskSpecFirst,
-            #[serde(default, deserialize_with = "tail")]
-            about: Option<Id>,
-            #[serde(default, deserialize_with = "tail")]
-            caller_key: Option<Vec<u8>>,
-        }
-        let Written { task, spec, about, caller_key } = Written::deserialize(d)?;
-        Ok(KeyedAskArgs { ask: AskArgs { task, spec: AskSpec { about, ..spec.into() } }, caller_key })
-    }
-}
-
-/// The first published form of [`AskArgs`] (its form ends at `consult`), which a caller built against it still sends.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AskArgsFirst {
-    pub task: Option<Id>,
-    pub spec: AskSpecFirst,
-}
-
-impl From<AskArgsFirst> for AskArgs {
-    fn from(first: AskArgsFirst) -> AskArgs {
-        AskArgs { task: first.task, spec: first.spec.into() }
-    }
-}
 
 /// `tasks.consult`: an ask between agents.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -766,24 +518,6 @@ pub struct ConsultArgs {
     pub context: Vec<Id>,
     pub who: Id,
     pub until: Option<Moment>,
-}
-
-/// What `tasks.ask` and `tasks.consult` answer, at once: the handle. (The answer is a [`KeyedAsked`]; this form is
-/// its head, as first published.)
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Asked {
-    pub ask: Id,
-    pub state: TaskState,
-}
-
-/// The whole answer of `tasks.ask` and `tasks.consult`: [`Asked`], then `already_stood`: true when the ask named a
-/// caller's key whose ask stood already: nothing was made, and the handle is the standing ask's. A caller's copy that
-/// ends at `state` reads the answer, as postcard leaves trailing bytes unread.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeyedAsked {
-    pub asked: Asked,
-    #[serde(default, deserialize_with = "tail")]
-    pub already_stood: bool,
 }
 
 /// `tasks.answer`: one word. For a consult the option is `answer` (with evidence) or `cannot_tell`.
@@ -831,70 +565,6 @@ pub struct CheckedIn {
 // ---------------------------------------------------------------------------------------------
 // The reads
 // ---------------------------------------------------------------------------------------------
-
-/// The result that closed a task, as a read gives it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResultSeen {
-    pub outcome: Outcome,
-    pub text: String,
-    pub attempt: Option<Id>,
-    pub by: Id,
-    pub behind: Option<Id>,
-    pub judged: Option<Judged>,
-}
-
-/// One word on an ask, as a read gives it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WordSeen {
-    pub by: Id,
-    pub option: String,
-    pub evidence: Vec<Id>,
-    pub counted: bool,
-}
-
-/// An ask, as a read gives it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AskSeen {
-    pub asker: Id,
-    /// The form as first published: a read does not give `about`, so a reader's copy from before it reads every ask.
-    pub spec: AskSpecFirst,
-    pub words: Vec<WordSeen>,
-    pub settlement: Option<Settled>,
-}
-
-/// One task as a read gives it: its row, and what its facts, results and reports say.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskSeen {
-    pub task: Id,
-    pub line: String,
-    pub role: Role,
-    pub state: TaskState,
-    /// Everything it waits on has a result. A dependency the reader cannot see counts as not done.
-    pub ready: bool,
-    pub parent: Option<Id>,
-    pub waits_on: Vec<Id>,
-    pub due: Option<Moment>,
-    pub type_ref: Option<Id>,
-    pub owner: Option<Id>,
-    pub assignee: Option<Id>,
-    /// The holder of the open try, and the try.
-    pub holder: Option<Id>,
-    pub attempt: Option<Id>,
-    pub partner: Option<Id>,
-    pub open_to_take: bool,
-    pub watch: bool,
-    /// What its holder reported it waits on, while blocked.
-    pub blocked_on: Vec<Id>,
-    /// Both people named, when two Assigned facts name different ones.
-    pub fork: Option<(Id, Id)>,
-    /// `tasks.get` gives the brief; `tasks.list` and `tasks.tree` leave it out.
-    pub brief: Option<Brief>,
-    pub result: Option<ResultSeen>,
-    /// For the role `Ask`.
-    pub ask: Option<AskSeen>,
-    pub key: RowKey,
-    pub done_at: Option<Moment>,
-}
 
 /// How a try ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1161,64 +831,6 @@ pub struct ListArgs {
     pub ready_only: bool,
 }
 
-/// `tasks.list` with the optional cut flags. The original `ListArgs` remains
-/// constructible by callers that spell out every field of the published form.
-#[derive(Clone, Debug, PartialEq, Eq, Default, Deserialize)]
-#[serde(default)]
-pub struct ListQuery {
-    pub asked: Option<Id>,
-    pub origin: Option<Id>,
-    pub role: Option<Role>,
-    pub live_only: bool,
-    pub count: u32,
-    #[serde(default, deserialize_with = "tail")]
-    pub after: Option<Id>,
-    #[serde(default, deserialize_with = "tail")]
-    pub ready_only: bool,
-    /// Include a cut of the whole table. Only for an unfiltered page.
-    #[serde(default, deserialize_with = "tail")]
-    pub cut: bool,
-    /// A peer's local stamp read. Returns the same cut without loading a reply page.
-    #[serde(default, deserialize_with = "tail")]
-    pub stamp_only: bool,
-    /// The newest made first, in place of the order of their ids (and, with `ready_only`, in place of the order their
-    /// owner gave). Every task asked for is put in this order before the page is cut; `next` goes on in it.
-    #[serde(default, deserialize_with = "tail")]
-    pub newest_first: bool,
-}
-
-// Write through the last true flag, retaining intervening false tags in postcard.
-impl Serialize for ListQuery {
-    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let has_stamp = self.stamp_only || self.newest_first;
-        let has_cut = self.cut || has_stamp;
-        let has_ready = self.ready_only || has_cut;
-        let tail = [has_ready, has_cut, has_stamp, self.newest_first];
-        let len = 6 + tail.into_iter().filter(|written| *written).count();
-        let mut form = to.serialize_struct("ListQuery", len)?;
-        form.serialize_field("asked", &self.asked)?;
-        form.serialize_field("origin", &self.origin)?;
-        form.serialize_field("role", &self.role)?;
-        form.serialize_field("live_only", &self.live_only)?;
-        form.serialize_field("count", &self.count)?;
-        form.serialize_field("after", &self.after)?;
-        if has_ready {
-            form.serialize_field("ready_only", &self.ready_only)?;
-        }
-        if has_cut {
-            form.serialize_field("cut", &self.cut)?;
-        }
-        if has_stamp {
-            form.serialize_field("stamp_only", &self.stamp_only)?;
-        }
-        if self.newest_first {
-            form.serialize_field("newest_first", &true)?;
-        }
-        form.end()
-    }
-}
-
 /// The first published form of [`ListArgs`], which a caller built against it still sends.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ListArgsFirst {
@@ -1275,34 +887,6 @@ pub struct TasksSeen {
     pub next: Option<Id>,
 }
 
-/// The `TasksSeen` prefix followed, for an unfiltered cut request only, by `cut`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-pub struct ListSeen {
-    pub tasks: Vec<(u32, TaskSeen)>,
-    pub more: bool,
-    pub unreadable: u32,
-    pub next: Option<Id>,
-    #[serde(default, deserialize_with = "tail")]
-    pub cut: Option<TableCut>,
-}
-
-// Positional bytes without a cut end where the published `TasksSeen` ends; the named form always says `cut`.
-impl Serialize for ListSeen {
-    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let with_cut = self.cut.is_some() || to.is_human_readable();
-        let mut form = to.serialize_struct("ListSeen", 4 + usize::from(with_cut))?;
-        form.serialize_field("tasks", &self.tasks)?;
-        form.serialize_field("more", &self.more)?;
-        form.serialize_field("unreadable", &self.unreadable)?;
-        form.serialize_field("next", &self.next)?;
-        if with_cut {
-            form.serialize_field("cut", &self.cut)?;
-        }
-        form.end()
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // The rows of the pack's own tables (the stored form by name)
 // ---------------------------------------------------------------------------------------------
@@ -1312,20 +896,6 @@ impl Serialize for ListSeen {
 pub struct FactRow {
     pub task: Id,
     pub fact: Fact,
-}
-
-/// A row of `tasks.result`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResultRow {
-    pub task: Id,
-    pub attempt: Option<Id>,
-    pub outcome: Outcome,
-    pub text: String,
-    pub by: Id,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub behind: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub judged: Option<Judged>,
 }
 
 /// A row of `tasks.report`.
@@ -1348,15 +918,6 @@ pub struct AnswerRow {
     pub evidence: Vec<Id>,
 }
 
-/// The one row of `tasks.settlement` of an ask.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SettlementRow {
-    pub ask: Id,
-    pub how: Settled,
-    /// The ids of the answers that settled it; empty when the cutoff did.
-    pub answers: Vec<Id>,
-}
-
 /// The one row of `tasks.streak` of a habit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreakRow {
@@ -1365,41 +926,8 @@ pub struct StreakRow {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The port `tasks.tracker`
+// The walk of every form the declaration names
 // ---------------------------------------------------------------------------------------------
-
-/// How a task changed, as the tracker's filler is told.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TrackerHow {
-    /// The task, one of its facts, or one of its results was written or changed.
-    Changed,
-    /// The task was archived, deleted or erased: `seen` is `None`.
-    Gone,
-}
-
-/// The request of `tasks.tracker.changed`: a changed task with what its facts say.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TrackerChanged {
-    pub task: Id,
-    pub how: TrackerHow,
-    pub seen: Option<TaskSeen>,
-    /// The task's place, when the task is there to read: a filler's row about the task sits at this place, and a
-    /// change from outside is a call of this pack's verbs AT this place. (Added at the end of the form.)
-    pub place: Option<Place>,
-    /// The task's edit number now (0 when it is gone): the tracker names it as `ReviseArgs::expected` in its revise.
-    /// A task that moves after it is told again. (Added at the end of the form; a filler's copy that ends at `place`
-    /// or before reads the head.)
-    #[serde(default, deserialize_with = "tail")]
-    pub edits: u32,
-}
-
-/// The answer of `tasks.tracker.changed`. A change from outside does not come back here: the filler calls this
-/// pack's verbs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct TrackerTold {
-    /// False when the filler keeps no mirror of this task.
-    pub mirrored: bool,
-}
 
 /// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
 /// `core_pack_api::forms`): an input is the `args` inside the core's frame, an output the answer's bytes. An ask is

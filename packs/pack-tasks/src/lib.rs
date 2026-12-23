@@ -30,7 +30,7 @@ pub(crate) use body::checkin_days as body_checkin_days;
 
 pub use body::TasksBody;
 
-/// The forms of the board's port `board.section`, as this pack spells them from the board pack's published names.
+/// The forms of the board's port `board.section`, from the crate of the board pack's published forms (`forms-board`).
 pub mod board_forms {
     pub use crate::body::section::{ActorClass, Cell, CellValue, Count, Part, SectionAnswer, SectionLayoutState, SectionRequest, TypedRow, WhoFilter};
 }

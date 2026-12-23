@@ -4,7 +4,10 @@
 //! and waits for a person's label, the ladder's last rung).
 
 use super::{AttributionBody, done, judgment_at, judgment_key, outcome_at, per_mille_shares, read_of_neighbour, row_in_form, setting_int, writer};
-use crate::forms::{Heard, JudgeArgs, Judged, JudgmentRow, LabelArgs, LabelArgsFirst, OutcomeState, PlacedRef, TaskOutcome, TaskRef, TaskResultRow, TaskSeenHead, WithdrawArgs};
+use crate::forms::{
+    Heard, JudgeArgs, Judged, JudgmentRow, LabelArgs, LabelArgsFirst, OutcomeState, PlacedRef,
+    TaskOutcome, TaskRef, TaskResultRow, TaskSeen, WithdrawArgs,
+};
 use crate::labels::{JudgedLane, OutcomeLabel, RoutingFacts, TryEnded};
 use crate::rule_tier::{RULE_TIER_PIN, rule_answers};
 use crate::split::{floor_from_per_mille, split_from_answers};
@@ -201,7 +204,7 @@ pub(super) fn doers_read(core: &dyn CoreCalls, result: &TaskResultRow) -> Result
     }
     // A nested verb acts at the call's place: its frame names none (`pack.input_frame`).
     let frame = ActInput { args: super::output(&TaskRef { task: result.task }), ..ActInput::default() };
-    let seen: TaskSeenHead = read_of_neighbour(core, &others::TASKS_GET, frame)
+    let seen: TaskSeen = read_of_neighbour(core, &others::TASKS_GET, frame)
         .ok_or_else(|| Refusal::new(words::DOER_UNKNOWN, "the holder of the failed try cannot be read with tasks.get by this caller"))?;
     Ok([seen.holder.or(seen.assignee).unwrap_or(result.by), result.by])
 }

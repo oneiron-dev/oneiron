@@ -375,6 +375,12 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   `ListArgsFirst` and `TreeArgsFirst` stay as published names (pack-code-verification reads `CreateArgsSecond`);
   the body uses none. Proved by `tests::the_landed_bytes_of_each_form_another_pack_spells_read_through_the_real_type_and_a_request_writes_them_back`
   (the landed bytes written out) and by the tests of every crate that names this one, run unchanged.
+- WHERE THE FORMS STAND: a form another pack sends or reads is written once, in the crate `forms-tasks`; this pack is
+  its publisher and names it by its own path (`forms::TaskRef`, `ask_rule::AskSpec`, `state::TaskState`, ...). A field
+  or a case is added THERE, at the end, and stops the build of every pack that writes the form out until it is met; the
+  bytes from before stay in `packs/forms-tasks/kept_bytes.tsv`, one line for one value of one form. The forms of the
+  board's port are the crate `forms-board`'s. What names this pack's own words, rows or Settings stays here as a
+  function (`ask_rule::spec_from_stored`).
 - KNOWN LIMITS OF THE FORMS (written down in the eleventh run; nothing in the forms changed): (1) `forms::tail` takes
   EVERY decode error of a field added at the end as the end of the input, not only the end: a malformed tail that
   is not the last (`CreateArgs::written_from`, `KeyedAskArgs`'s `about`) reads as empty and the next field reads on

@@ -425,7 +425,11 @@ impl LinearBody {
         // "Preserve ... every engine field"). An inbound status authors no end of a task and an inbound assignee sets
         // no holder.
         let title = inbound.wins.contains(&Field::Title).then(|| {
-            let revise = ReviseArgs::line(task, inbound.merged.title.clone(), link.told_edits);
+            let revise = ReviseArgs {
+                line: Some(inbound.merged.title.clone()),
+                expected: Some(link.told_edits),
+                ..ReviseArgs::of(task)
+            };
             edits_after_revise(core.call_verb(&Name::new("tasks.revise"), &Self::tasks_input(cx, &revise)), link.told_edits)
         });
         let Some((next, how)) = merge::after_title(&inbound, &link, &fields, &change, title) else { return done(&Applied { task: Some(task), how: inbound.how }, Batch::new()) };

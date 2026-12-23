@@ -1,6 +1,6 @@
 //! The pack's forms: the bodies of its rows, and the arguments and outputs of its verbs (inside the core's frame,
 //! `core_pack_api::ActInput::args`), encoded with postcard, fields in the order written. [`names`] are their names
-//! in the declaration. The forms of the `tasks` pack are in `tasks_forms.rs`.
+//! in the declaration. The forms of the `tasks` pack this pack uses are named in `tasks_forms.rs`.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
@@ -284,6 +284,7 @@ pub struct PushArgs {
 }
 
 /// `linear.unbind`, `linear.mapping`.
+// OWN FORM: the input of two verbs of this pack (`linear.form.task_ref`); the `TaskRef` of `tasks` only looks like it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskRef {
     pub task: Id,

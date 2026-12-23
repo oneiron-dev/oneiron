@@ -11,6 +11,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-tasks = { path = "../forms-tasks" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # The old code read a load's JSON with it (shared/names/skills.md part 4: the field `load` is JSON).

@@ -4,37 +4,7 @@
 // crates/oneiron-store/src/write_envelope/task_body.rs (the nesting matrix, the streak's fold) @ fc850abbb26
 
 use serde::{Deserialize, Serialize};
-
-/// The role of a task's row. One kind of row, six roles.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum Role {
-    Task,
-    Goal,
-    Milestone,
-    Habit,
-    /// One occurrence of a habit: a child done at once.
-    Checkin,
-    /// A question to people (or, as a consult, to an agent): a child task assigned to each one asked.
-    Ask,
-}
-
-impl Role {
-    /// The role's word, as a row's field and a refusal spell it (`task`, `goal`, `milestone`, `habit`, `checkin`, `ask`).
-    pub fn word(self) -> &'static str {
-        match self {
-            Role::Task => "task",
-            Role::Goal => "goal",
-            Role::Milestone => "milestone",
-            Role::Habit => "habit",
-            Role::Checkin => "checkin",
-            Role::Ask => "ask",
-        }
-    }
-    /// The role a word spells; `None` for any other word.
-    pub fn from_word(word: &str) -> Option<Role> {
-        [Role::Task, Role::Goal, Role::Milestone, Role::Habit, Role::Checkin, Role::Ask].into_iter().find(|role| role.word() == word)
-    }
-}
+pub use forms_tasks::Role;
 
 /// True when a row of the role `child` may hang under a parent of the role `parent` (`None`: no parent). The
 /// nesting matrix: a milestone under a goal, a task under a milestone, a check-in under a habit; a root of any role

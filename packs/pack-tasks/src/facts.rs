@@ -6,17 +6,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-
-/// How one try was disposed. A fact about the try, never a state of the task.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum TryDisposition {
-    /// The start was refused: the try did not go on as a model's start.
-    RefusedStart,
-    /// The try went on. Recording it does not release an open try.
-    Continued,
-    /// A receipt of a row for this try. A different reason is a different receipt.
-    RowReceipt,
-}
+pub use forms_tasks::TryDisposition;
 
 /// One fact of a task. A fact is never changed and never taken back; there is no fact for "done", for a give-back
 /// or for a lapse (a result or a report closes a try).

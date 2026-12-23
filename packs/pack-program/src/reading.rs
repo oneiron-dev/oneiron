@@ -32,91 +32,10 @@ pub mod outside {
     pub const POWERS: [Name; 4] = [MODEL_OFFERS, MODEL_GENERATE_UNKEPT, MODEL_BIND, MODEL_ATTEMPT_FREE_UNKEPT];
 }
 
-/// model-routing's forms the reading writes and reads (`forms.rs` there), fields and variants in its order: the
-/// Dreamer's copy.
+/// model-routing's forms the reading writes and reads, from the crate `forms-model-call` that pack publishes them in.
+/// The call answers `CallAnsweredWithHost`; the reading takes the `CallAnswered` it begins with.
 pub mod routing {
-    use core_pack_api::rows::scope::Moment;
-    use serde::{Deserialize, Serialize};
-    use std::collections::BTreeMap;
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Bind {
-        Role(String),
-        Purpose(String),
-    }
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum ReasoningKind {
-        #[default]
-        Full,
-        Summary,
-        Encrypted,
-        Count,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum ImageContent {
-        Base64 { data: String },
-        Url { url: String },
-    }
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub enum Part {
-        Text { text: String, signature: Option<String> },
-        Reasoning { text: String, signature: Option<String>, kind: ReasoningKind, data: Option<String> },
-        ToolCall { call_id: String, name: String, input: String, signature: Option<String> },
-        ToolResult { call_id: String, output: String, is_error: bool },
-        Image { media_type: String, image: ImageContent },
-        Audio { media_type: String, data: String },
-        Vector { values: Vec<f32> },
-        Score { index: u32, score: f32 },
-        ImageMask { media_type: String, image: ImageContent },
-    }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Role {
-        System,
-        User,
-        Assistant,
-        Tool,
-    }
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct Message {
-        pub role: Role,
-        pub parts: Vec<Part>,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ToolSpec {
-        pub name: String,
-        pub description: String,
-        pub input_schema: String,
-    }
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct CallAsked {
-        pub bind: Bind,
-        pub messages: Vec<Message>,
-        pub tools: Vec<ToolSpec>,
-        pub params: BTreeMap<String, String>,
-        pub schema: Option<String>,
-        pub deadline: Option<Moment>,
-        pub nobody_waits: bool,
-        pub voice: Option<String>,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Finish {
-        Stop,
-        Length,
-        ToolCalls,
-        ContentFiltered,
-        Cancelled,
-        Other { name: String },
-        Incomplete,
-    }
-    /// The head of the answer of a model call: the parts, the finish, then what the reading does not read.
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct CallAnsweredHead {
-        pub parts: Vec<Part>,
-        pub finish: Finish,
-        pub usage: Option<[u64; 6]>,
-        pub served_offer: String,
-        pub served_model: String,
-    }
+    pub use forms_model_call::{Bind, CallAnswered, CallAsked, Message, Part, Role};
 }
 
 pub fn reading_key(work: &str) -> RowKey {
@@ -186,7 +105,6 @@ pub fn read(view: &dyn View, work: String, handed: Option<LandingSeen>) -> Resul
     Ok(Answer { output: crate::body::out(&seen(view, &work, row)), ..Answer::default() })
 }
 
-
 /// `program.second_reading`.
 pub fn second_reading(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: ReadingArgs, handed: Option<LandingSeen>) -> Result<Answer, Refusal> {
     let Some(landing) = handed else {
@@ -233,11 +151,10 @@ pub fn second_reading(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, as
         InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(Name::new("model.not_confirmed"), "the reading's model call ran before and its answer is not at hand")),
         InnerCall::Refused(refusal) => return Err(refusal),
     };
-    let Ok((head, _)) = postcard::take_from_bytes::<routing::CallAnsweredHead>(&answered) else {
+    let Ok((said, _)) = postcard::take_from_bytes::<routing::CallAnswered>(&answered) else {
         return Err(Refusal::new(words::READING_UNUSABLE, "the reader's answer does not read as model-routing's form"));
     };
-    let answer: String = head.parts.iter().filter_map(|part| if let routing::Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join("");
-    let Some((found, verdict)) = findings_of(&answer) else {
+    let Some((found, verdict)) = findings_of(&said.text()) else {
         return Err(Refusal::new(words::READING_UNUSABLE, format!("the reader's answer on the route {route} has no 'finding:' line and no 'verdict:' line; nothing was kept")));
     };
     let act = cx.act.to_hex();
@@ -248,8 +165,8 @@ pub fn second_reading(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, as
         piece: asked.piece.trim().to_string(),
         head: landing.head.clone(),
         route: route.clone(),
-        reader: head.served_model.clone(),
-        offer: head.served_offer.clone(),
+        reader: said.served.model.clone(),
+        offer: said.served.offer.clone(),
         verdict,
         findings: u32::try_from(found.len()).unwrap_or(u32::MAX),
     };
@@ -260,8 +177,8 @@ pub fn second_reading(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, as
             work: asked.work.clone(),
             number: u32::try_from(i + 1).unwrap_or(u32::MAX),
             text,
-            reader: head.served_model.clone(),
-            offer: head.served_offer.clone(),
+            reader: said.served.model.clone(),
+            offer: said.served.offer.clone(),
             route: route.clone(),
             asked_by: cx.actor.id,
             reading: act.clone(),

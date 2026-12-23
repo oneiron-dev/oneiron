@@ -10,7 +10,7 @@
 //!
 //! Where to look: [`kinds`], [`verbs`], [`keys`], [`ports`] and [`words`] are every name the pack declares;
 //! `declaration.rs` is the declaration item by item; `forms.rs` its forms; `tasks_forms.rs` the forms of the
-//! `tasks` pack it calls, spelled again; `merge.rs` the pure merge; `wire.rs` the pure request and answer shapes;
+//! `tasks` pack it calls (types of `forms-tasks`); `merge.rs` the pure merge; `wire.rs` the pure request and answer shapes;
 //! `body.rs` the entries.
 
 mod body;

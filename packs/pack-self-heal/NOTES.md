@@ -44,10 +44,11 @@ Also: `owed::the_moves_of_an_issue_a_diagnostic_and_a_case_keep_their_rules` (a 
 `owed::a_blocked_report_names_the_callers_own_live_try_or_is_refused_with_one_word`,
 `owed::the_ids_the_pack_spells_for_a_case_and_a_finding_are_the_ids_memory_answers_from_its_put` (the tripwire of
 HEAL-ENTITY-ID), `owed::a_diagnostic_about_an_agent_is_listed_at_its_place_and_goes_with_the_erase_of_that_agent_and_one_about_nobody_stands`
-(the finding and its label go with the agent's erase; a guest at the place reads it), `forms_match` (one request and one answer of `tasks` byte for byte, mistake 15), and in
+(the finding and its label go with the agent's erase; a guest at the place reads it), and in
 `src/tests.rs` three properties (a heard key cut at the id's length; tier 2 or 3; an act and a proposal are two
 repairs) and three declaration and rule tests (the one key declared; the link names no undo; a finding's state by its
-writer's class).
+writer's class). The forms of `tasks` this pack sends and reads are the types of `forms-tasks`, the crate `tasks` publishes
+them in; their bytes (mistake 15) are kept there, in `kept_bytes.tsv`.
 
 Rules the spine keeps, each proved through the host: a model's finding lands as proposed and that model does not
 close it (a person closes a finding of their own), the same rule for the finding beside a blocked report; a blocked
@@ -69,7 +70,7 @@ the set-up's own `give`, as `let_in` gives a member's; no power by name.
 | Piece | Old | New (code) |
 |---|---|---|
 | The declaration: five kinds, the verbs, the keys (REWRITE) | `H/tables.rs`, `L/tables.rs`, `L/mod.rs`, `L/classify.rs`, `L/scope.rs`, `L/setting_keys.rs`: 295 | `lib.rs`, `declaration.rs`, `forms.rs`: 656 (the forms of 23 verbs and 5 rows) |
-| A case opened where a try fails (REWRITE) | `L/ladder.rs`, `L/lineage.rs`, `L/healer_case.rs`: 562 | `body/cases.rs`: 164 (with review and residue); `tasks_forms.rs`: 128 |
+| A case opened where a try fails (REWRITE) | `L/ladder.rs`, `L/lineage.rs`, `L/healer_case.rs`: 562 | `body/cases.rs`: 164 (with review and residue); the forms of `tasks` are the types of `forms-tasks` |
 | The repair as a link (REWRITE) | `H/repair/mod.rs`, `H/repair/validation.rs`: 274 | `body/repairs.rs`: 72 |
 | What a diagnoser reads of a failure (REWRITE) | `H/heal_context.rs`, `H/heal_context/records.rs`: 762 | `heal.case.get` in `body/cases.rs` (the refs; the reads of each ref wait for G15) |
 | A person's label (REWRITE) | `H/distillation.rs`: 519 | `heal.label` in `body/diagnostics.rs` (no mint of a rule: the design names no verb) |

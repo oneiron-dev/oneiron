@@ -3,7 +3,8 @@
 
 use crate::second_reading::a_tradeoff;
 use crate::set_up::*;
-use pack_experiment_loop::{kinds};
+use pack_experiment_loop::forms::TradeoffSettled;
+use pack_experiment_loop::{kinds, verbs};
 
 /// The asks at the place, in every state.
 pub fn asks(bed: &mut Bed) -> usize {
@@ -32,6 +33,32 @@ fn one_tick_after_the_ask_of_a_tradeoff_was_settled_the_pick_stands_with_no_call
     assert_eq!(bed.rows_in(&kinds::PICK), 1, "one tick after the settlement the pick stands");
     bed.vault.tick_after(HOUR_MS);
     assert_eq!((asks(&mut bed), bed.rows_in(&kinds::PICK)), (1, 1), "and a later firing writes no second pick and asks nothing");
+}
+
+/// An Owner who answers in words of their own picked neither side: `tasks` settles such an ask as `InWords`, and
+/// the ask is over. The pass that reads it fails nothing, writes no pick and asks no second time, and the trade-off
+/// still needs a pick.
+#[test]
+fn a_tradeoff_answered_in_own_words_needs_a_pick() {
+    use pack_tasks::forms::{AnswerArgs, Answered};
+    let mut bed = bed();
+    let (tradeoff, candidate) = a_tradeoff(&mut bed);
+    bed.vault.tick_after(HOUR_MS);
+    let ask = bed.verdicts(candidate)[0].asked.expect("the job asked the Owners");
+    let in_own_words = AnswerArgs {
+        ask,
+        option: String::new(),
+        evidence: Vec::new(),
+        text: Some("Neither yet: first show me the slowest case.".into()),
+    };
+    let answered: Answered = bed.vault.owner(pack_tasks::verbs::ANSWER, &in_own_words, home());
+    assert!(answered.counted, "the words of the one asked settle the ask");
+    // A tick with a refused act fails here.
+    bed.vault.tick_after(HOUR_MS);
+    let stand = (asks(&mut bed), bed.rows_in(&kinds::PICK));
+    assert_eq!(stand, (1, 0), "no pick is written and nobody is asked again");
+    let settled: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &tradeoff, home());
+    assert_eq!(settled, TradeoffSettled::NeedsAPick);
 }
 
 // ---------------------------------------------------------------------------------------------

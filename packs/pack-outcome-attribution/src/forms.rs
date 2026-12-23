@@ -8,6 +8,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
+pub use forms_tasks::{Outcome as TaskOutcome, ResultRow as TaskResultRow, TaskRef, TaskSeen};
 
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
@@ -268,7 +269,6 @@ pub struct Heard {
     pub skipped: u32,
 }
 
-
 // ---------------------------------------------------------------------------------------------------------------
 // The stored forms of the pack's rows (written by name: `Draft::in_form`).
 
@@ -307,35 +307,8 @@ pub struct UseRow {
     pub how: UseHow,
 }
 
-// The forms of other packs this pack reads, spelt again as their names pages publish them.
-
-/// `tasks`' `Outcome` (shared/names/tasks.md).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TaskOutcome {
-    Done,
-    Failed,
-}
-
-/// `tasks`' `Judged`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskJudged {
-    pub brief_revision: u32,
-    pub by: Id,
-}
-
-/// A row of `tasks.result`, by name (shared/names/tasks.md): the end of a try.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskResultRow {
-    pub task: Id,
-    pub attempt: Option<Id>,
-    pub outcome: TaskOutcome,
-    pub text: String,
-    pub by: Id,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub behind: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub judged: Option<TaskJudged>,
-}
+// The forms of other packs this pack reads. Those of `tasks` are the types of `forms-tasks`, named at the head of this
+// file; `LoadSeen` and `PlacedRef` are spelt again as their packs' names pages publish them.
 
 /// `skills`' `LoadSeen`, the JSON of a `skills.load` record's field `load` (shared/names/skills.md part 4).
 // NAMES[skills]: `pack-skills` is not on the branch; read by field name as the page says.
@@ -353,31 +326,6 @@ pub struct LoadSeen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetireRow {
     pub ask: Option<Id>,
-}
-
-/// `tasks`' `TaskRef`, the question of `tasks.get`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskRef {
-    pub task: Id,
-}
-
-/// The head of `tasks`' `TaskSeen` (shared/names/tasks.md), as far as the try's holder: the rest is not read.
-/// `role` and `state` are unit enums of that page, read as their variant's number.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskSeenHead {
-    pub task: Id,
-    pub line: String,
-    pub role: u32,
-    pub state: u32,
-    pub ready: bool,
-    pub parent: Option<Id>,
-    pub waits_on: Vec<Id>,
-    pub due: Option<Moment>,
-    pub type_ref: Option<Id>,
-    pub owner: Option<Id>,
-    pub assignee: Option<Id>,
-    pub holder: Option<Id>,
-    pub attempt: Option<Id>,
 }
 
 /// `task-types`' `PlacedRef`, the question of `tasktype.of`.

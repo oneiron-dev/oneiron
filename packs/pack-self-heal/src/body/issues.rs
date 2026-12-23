@@ -4,7 +4,7 @@
 use super::{Act, ceilings, done, field_of, read_field, refuse};
 use crate::forms::{BlockedArgs, DiagnosticRow, IssueMoved, IssueRef, IssueRow, IssueSeen, IssueState, Issues, IssuesArgs, ReportArgs, Reported};
 use crate::issue::{blocked_finding, check_report, report_issue_id};
-use crate::tasks_forms::{TaskRef, TaskSeenHead};
+use crate::tasks_forms::{TaskRef, TaskSeen};
 use crate::{calls, kinds, words};
 use crate::diagnostic::{canonical_draft, diagnostic_id};
 use core_pack_api::{Answer, InnerCall};
@@ -91,7 +91,11 @@ impl Act<'_> {
         // refusal, the same for each.
         let no_such_try = || refuse(words::NO_SUCH_TRY, "no live try of that task held by the caller at this place");
         let seen = match self.call_at(&calls::TASKS_GET, self.cx.place, &TaskRef { task: args.task }) {
-            InnerCall::Done(output) => postcard::from_bytes::<TaskSeenHead>(&output).map_err(|_| refuse(words::INNER_REFUSED, "tasks.get answered a form this pack does not read"))?,
+            InnerCall::Done(output) => {
+                let why = "tasks.get answered a form this pack does not read";
+                let read = postcard::take_from_bytes::<TaskSeen>(&output);
+                read.map_err(|_| refuse(words::INNER_REFUSED, why))?.0
+            }
             InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
             InnerCall::DoneNotAtHand(_) => return Err(refuse(words::INNER_REFUSED, "tasks.get ran before and its answer is not at hand")),
             InnerCall::Refused(_) => return Err(no_such_try()),

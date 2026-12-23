@@ -1,11 +1,14 @@
 //! The forms of the pack: its verbs' inputs and outputs, the verdict file and the statement list (the adapters'
-//! output), and the forms of other packs it calls, spelled again from their published names. Every form is
+//! output), and the forms of other packs it calls: `tasks`' are the types of `forms-tasks`, the crate that pack
+//! publishes them in; `merge-queue`'s and `code-history`'s are spelled again from their published names. Every form is
 //! postcard, the fields in the order written; an enum's variants are numbered from 0 in the order written.
 
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
+pub use forms_tasks::{
+    Brief as TaskBrief, CreateArgs as TaskCreateArgs, Created as TaskCreated, Role as TaskRole,
+    TaskState,
+};
 
 /// The names of the forms.
 pub mod names {
@@ -392,86 +395,8 @@ pub struct CheckAnswer {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Other packs' verbs this pack calls, spelled again
+// The verbs of `merge-queue` and `code-history` this pack calls, spelled again
 // ---------------------------------------------------------------------------------------------------------------
-
-/// `tasks`' `Brief` (shared/names/tasks.md, section 3).
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct TaskBrief {
-    pub objective: String,
-    pub intent: String,
-    pub limits: Vec<String>,
-    pub read_first: Vec<String>,
-    pub done_means: Vec<String>,
-    pub ask_when: Vec<String>,
-}
-
-/// `tasks`' `Role`: this pack makes only `Task`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TaskRole {
-    Task,
-    Goal,
-    Milestone,
-    Habit,
-    Checkin,
-    Ask,
-}
-
-/// `tasks.create`'s `CreateArgs`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskCreateArgs {
-    pub line: String,
-    pub role: TaskRole,
-    pub brief: TaskBrief,
-    pub parent: Option<Id>,
-    pub waits_on: Vec<Id>,
-    pub due: Option<Moment>,
-    pub type_ref: Option<Id>,
-    pub assignee: Option<Id>,
-    pub open_to_take: Option<bool>,
-    pub watch: bool,
-    pub origin: Option<Id>,
-    /// Always written, so that the field after it reads in its own place.
-    #[serde(default)]
-    pub written_from: Vec<RowKey>,
-    /// Left out when none: this pack sends none yet.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller_key: Option<Vec<u8>>,
-}
-
-/// `tasks`' `TaskState`, every variant, so that `Created` decodes whatever state it names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TaskState {
-    Open,
-    Assigned,
-    Taken,
-    Blocked,
-    Unconfirmed,
-    Done,
-    Failed,
-    Cancelled,
-    Forked,
-    Asked,
-    Settled,
-    Withdrawn,
-}
-
-impl TaskState {
-    /// `tasks`' `TaskState::is_end`: a state no move leaves but a redo (done, failed, cancelled, settled, withdrawn).
-    pub fn ended(self) -> bool {
-        matches!(self, TaskState::Done | TaskState::Failed | TaskState::Cancelled | TaskState::Settled | TaskState::Withdrawn)
-    }
-}
-
-/// `tasks.create`'s answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskCreated {
-    pub task: Id,
-    pub state: TaskState,
-    /// True when a caller's key named a task that stood; read with a default, so an answer without it reads.
-    #[serde(default)]
-    pub already_stood: bool,
-}
 
 /// `merge-queue`'s `EnterArgs` (section 2; `made_by_task` at its end since its section 0, point 2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

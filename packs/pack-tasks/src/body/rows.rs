@@ -240,7 +240,7 @@ impl Meta {
             ask: fields
                 .get("ask")
                 .and_then(|text| hex::decode_vec(text))
-                .and_then(|bytes| AskSpec::from_stored(&bytes)),
+                .and_then(|bytes| ask_rule::spec_from_stored(&bytes)),
             context: ids("context"),
             edits: fields
                 .get("edits")

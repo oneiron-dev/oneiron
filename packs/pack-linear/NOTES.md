@@ -1,7 +1,8 @@
 # pack-linear: notes of the first build and of its six mend runs
 
-- Lines of Rust (tests apart): 2,443 (`src/` without `tests.rs`), of which 279 are the forms of `tasks` spelled again
-  (`tasks_forms.rs`). Tests: 1,063 lines (`src/tests.rs`, `tests/linear/`). The old code it stands for: 6,803 lines
+- Lines of Rust (tests apart): 2,443 (`src/` without `tests.rs`), of which 279 were the forms of `tasks` spelled again;
+  since then `tasks_forms.rs` names the types of `forms-tasks`, the crate `tasks` publishes them in, and spells none.
+  Tests: 1,063 lines (`src/tests.rs`, `tests/linear/`). The old code it stands for: 6,803 lines
   (11,919, less 3,456 dropped and 1,660 of tests). The second mend run added 175 lines of code net (the account id,
   the push's input and its comparison, the settlement with unmapped fields, the owed push's work, the released key's
   refusal, the push act's row, the receipt words) and 355 lines of tests (the push through the base host against a stand-in of Linear).
@@ -15,8 +16,8 @@
   fields of the link's row (Linear's hash in `remote`; since the sixth mend run, a change made only in Linear updates
   the link's mirror and is no clash) and move no task: no
   `tasks.assign`, `tasks.reassign` or `tasks.cancel` from an inbound change, and the Grant asks `tasks.get` and
-  `tasks.revise` alone. This pack's `TrackerChanged` gained `place` and `edits`, its `ReviseArgs` `expected`, each at
-  the end as `tasks` spells them (the form test compares the bytes both ways). Code: 48 lines added, 84 taken out.
+  `tasks.revise` alone. `TrackerChanged` carries `place` and `edits`, `ReviseArgs` `expected`, each at the end (both
+  are types of `forms-tasks`; their bytes are kept there, in `kept_bytes.tsv`). Code: 48 lines added, 84 taken out.
 - The sixth mend run (on the second reading of the fifth): the push test asserts the broker's receipt of the login's
   use (`CustodyReceipt::Used` on the act's intent row: host `api.linear.app`, class `Send`), so sentence 1 is PASSED;
   a bind, an unbind and a mapping edit keep the counts `tasks` told (`LinkRow::told_counts`: `changes_told` and

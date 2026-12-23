@@ -1,4 +1,5 @@
-//! The forms of other packs' verbs this body calls, spelt here because a pack's crate names no other pack's crate.
+//! The forms of other packs' verbs this body calls. Those of `tasks` are the types of `forms-tasks`, the crate that
+//! pack publishes them in; those of `code-history` are spelt here, from its brief, until it publishes them.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -6,6 +7,7 @@ use core_pack_api::rows::scope::Place;
 use core_pack_api::{ActContext, ActInput, CoreCalls, HeldAct, InnerCall};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+pub use forms_tasks::{TaskRef, TaskSeen};
 
 /// How the answer of a nested call is read: every byte is the form's, except for a form that says it reads the
 /// start of a longer answer.
@@ -23,42 +25,19 @@ impl Answered for Option<PointerSeen> {
 }
 impl Answered for crate::overlap::Created {}
 
-/// `tasks.get`: one task by its id (the names page of the pack `tasks`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskRef {
-    pub task: Id,
-}
-
-/// The START of what `tasks.get` answers (`TaskSeen`), as far as the open try and its holder: the fields in the
-/// published order. The rest of the answer (the brief, the result, an ask) is content the queue does not read.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskHeld {
-    pub task: Id,
-    pub line: String,
-    pub role: crate::overlap::Role,
-    pub state: crate::overlap::TaskState,
-    pub ready: bool,
-    pub parent: Option<Id>,
-    pub waits_on: Vec<Id>,
-    pub due: Option<core_pack_api::rows::scope::Moment>,
-    pub type_ref: Option<Id>,
-    pub owner: Option<Id>,
-    pub assignee: Option<Id>,
-    /// The holder of the open try, and the try.
-    pub holder: Option<Id>,
-    pub attempt: Option<Id>,
-}
-
-impl Answered for TaskHeld {
+/// What `tasks.get` answers. The queue looks at the open try and its holder: the rest of the answer (the brief, the
+/// result, an ask) is content it does not use.
+impl Answered for TaskSeen {
     fn read_answer(bytes: &[u8]) -> Result<Self, Refusal> {
-        postcard::take_from_bytes::<TaskHeld>(bytes).map(|(held, _)| held).map_err(|_| super::unreadable("the answer of tasks.get"))
+        let read = postcard::take_from_bytes::<TaskSeen>(bytes);
+        read.map(|(seen, _)| seen).map_err(|_| super::unreadable("the answer of tasks.get"))
     }
 }
 
 /// The holder of the open try of `task` and that try, as the real pack `tasks` reads them now. `None`: the task
 /// was not read (it is not at the place, or the act is not shown it). `Some(None)`: it was read and has no open try.
 pub fn open_try(core: &dyn CoreCalls, task: Id, heard_at: Option<Place>) -> Option<Option<(Id, Id)>> {
-    match call_at_the_calls_place::<_, TaskHeld>(core, &crate::leaned::TASKS_GET, &TaskRef { task }, heard_at) {
+    match call_at_the_calls_place::<_, TaskSeen>(core, &crate::leaned::TASKS_GET, &TaskRef { task }, heard_at) {
         Ok(Called::Done(seen)) => Some(seen.holder.zip(seen.attempt)),
         _ => None,
     }

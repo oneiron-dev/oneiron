@@ -5,99 +5,13 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+pub use forms_tasks::{AskOption, AskSpec, AskSpecFirst, Decide, DefaultBranch, Rec, Settled};
 
-/// One option of an ask: its stable id and what happens next if it is picked.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AskOption {
-    pub id: String,
-    pub then: String,
-}
-
-/// The option the asker recommends, with one line of why.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Rec {
-    pub option: String,
-    pub why: String,
-}
-
-/// The asker's branch when nobody answers by "until": never an approval.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum DefaultBranch {
-    Proceed,
-    Hold,
-    AskMe,
-}
-
-/// How an ask's words decide it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Decide {
-    /// The first counted word decides.
-    First,
-    /// Decided as `answer` when every one asked gave it; any other counted word decides it is not.
-    All { answer: String },
-    /// Decided as `answer` when at least `count` of those asked gave it.
-    AtLeast { count: u16, answer: String },
-}
-
-/// The form of an ask.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AskSpec {
-    /// The question.
-    pub what: String,
-    pub options: Vec<AskOption>,
-    pub rec: Option<Rec>,
-    /// Who is asked. Each counts once.
-    pub who: Vec<Id>,
-    /// With no `decide`: how many counted words a collection needs (0 reads as every one asked).
-    pub need: u16,
-    pub decide: Option<Decide>,
-    pub until: Option<Moment>,
-    pub default: DefaultBranch,
-    /// A consult: the answer is evidence, or "I cannot tell"; at "until" it settles as "no answer came".
-    pub consult: bool,
-    /// The person or agent the ask is about, when it is about one: the ask is written from that one's row and goes
-    /// with its erase. A read gives the form without it. (Added at the end of the form after its first
-    /// publication; the first form, which ends at `consult`, still calls and reads.)
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::forms::tail")]
-    pub about: Option<Id>,
-}
-
-/// The first published form of [`AskSpec`], which ends at `consult`: what a caller built against it sends, what an
-/// ask stored before the field holds, and what a read gives (a form inside a longer answer has no field to leave out).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AskSpecFirst {
-    pub what: String,
-    pub options: Vec<AskOption>,
-    pub rec: Option<Rec>,
-    pub who: Vec<Id>,
-    pub need: u16,
-    pub decide: Option<Decide>,
-    pub until: Option<Moment>,
-    pub default: DefaultBranch,
-    pub consult: bool,
-}
-
-impl From<AskSpecFirst> for AskSpec {
-    fn from(first: AskSpecFirst) -> AskSpec {
-        let AskSpecFirst { what, options, rec, who, need, decide, until, default, consult } = first;
-        AskSpec { what, options, rec, who, need, decide, until, default, consult, about: None }
-    }
-}
-
-impl From<AskSpec> for AskSpecFirst {
-    fn from(spec: AskSpec) -> AskSpecFirst {
-        let AskSpec { what, options, rec, who, need, decide, until, default, consult, about: _ } = spec;
-        AskSpecFirst { what, options, rec, who, need, decide, until, default, consult }
-    }
-}
-
-impl AskSpec {
-    /// An ask's form from its stored bytes: today's form, or the first (an ask stored before `about`).
-    pub fn from_stored(bytes: &[u8]) -> Option<AskSpec> {
-        postcard::from_bytes(bytes).ok().or_else(|| postcard::from_bytes::<AskSpecFirst>(bytes).ok().map(Into::into))
-    }
+/// An ask's form from its stored bytes: today's form, or the first (an ask stored before `about`).
+pub fn spec_from_stored(bytes: &[u8]) -> Option<AskSpec> {
+    let first = || postcard::from_bytes::<AskSpecFirst>(bytes).ok().map(Into::into);
+    postcard::from_bytes(bytes).ok().or_else(first)
 }
 
 /// The ceilings of an ask's form, which no Setting lifts.
@@ -166,26 +80,6 @@ pub struct WordSeen {
     pub by: Id,
     pub option: String,
     pub at: Moment,
-}
-
-/// How an ask settled. It holds no go for any effect.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Settled {
-    Decided { option: String },
-    /// No rule: the counted words, by person, once they met the need.
-    Collected { words: Vec<(Id, String)> },
-    /// The cutoff came first: the asker's default branch.
-    ByDefault { branch: DefaultBranch },
-    /// A consult's cutoff: no answer came.
-    NoAnswer,
-    /// The rule's answer was not given and can no longer be: one asked said otherwise (all of a set), or too few
-    /// are left to reach the number (at least N).
-    No,
-    /// The words disagree past the rule: as many for the answer as against it (all of a set), or two options each
-    /// reached the number (at least N). Nobody is picked.
-    Conflict,
-    /// The answer is the ask's closing result. No option was picked.
-    InWords,
 }
 
 /// True when `who` is one of those the ask names.

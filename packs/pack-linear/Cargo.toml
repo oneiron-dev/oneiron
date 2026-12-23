@@ -13,6 +13,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-tasks = { path = "../forms-tasks" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # Reads Linear's GraphQL answers and writes the JSON of a query or a mutation. Already in the workspace.

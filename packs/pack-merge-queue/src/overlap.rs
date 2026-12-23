@@ -7,9 +7,9 @@ use crate::body::order::share_one;
 use crate::forms::ProposalRow;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::memory::TABLE_ENTITY;
-use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
-use serde::{Deserialize, Serialize};
+// The forms of `tasks.create`, from the crate the pack `tasks` publishes them in.
+pub use forms_tasks::{Brief, CreateArgs, Created, Role, TaskState};
 
 /// The token of `ProposalRow::held_for` of a change that overlaps another change of its batch.
 pub const HELD_OVERLAP: &str = "overlap";
@@ -64,79 +64,4 @@ pub fn task_for(repository: Id, overlapping: &[ProposalRow]) -> CreateArgs {
         written_from: vec![RowKey::by_id(TABLE_ENTITY, repository)],
         caller_key: None,
     }
-}
-
-// The forms of `tasks.create`, spelt here as the names page of the pack `tasks` publishes them (a pack's crate
-// names no other pack's crate). A test encodes the same request with the real pack's own form and compares the
-// bytes.
-
-/// The role of a task's row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Role {
-    Task,
-    Goal,
-    Milestone,
-    Habit,
-    Checkin,
-    Ask,
-}
-
-/// The brief of a task.
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct Brief {
-    pub objective: String,
-    pub intent: String,
-    pub limits: Vec<String>,
-    pub read_first: Vec<String>,
-    pub done_means: Vec<String>,
-    pub ask_when: Vec<String>,
-}
-
-/// The input of `tasks.create`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CreateArgs {
-    pub line: String,
-    pub role: Role,
-    pub brief: Brief,
-    pub parent: Option<Id>,
-    pub waits_on: Vec<Id>,
-    pub due: Option<Moment>,
-    pub type_ref: Option<Id>,
-    pub assignee: Option<Id>,
-    pub open_to_take: Option<bool>,
-    pub watch: bool,
-    pub origin: Option<Id>,
-    /// The rows of Memory the task is made from: it goes with the erase of any of them. Always written, so that the
-    /// field after it reads in its own place.
-    pub written_from: Vec<RowKey>,
-    /// A caller's key (the tasks pack's form ends with it; left out when none). The queue sends none yet.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller_key: Option<Vec<u8>>,
-}
-
-/// The state a task reads as.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TaskState {
-    Open,
-    Assigned,
-    Taken,
-    Blocked,
-    Unconfirmed,
-    Done,
-    Failed,
-    Cancelled,
-    Forked,
-    Asked,
-    Settled,
-    Withdrawn,
-}
-
-/// What `tasks.create` answers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Created {
-    pub task: Id,
-    pub state: TaskState,
-    /// True when a create by a caller's key found its task standing (the end of the tasks pack's answer).
-    #[serde(default)]
-    pub already_stood: bool,
 }

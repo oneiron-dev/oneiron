@@ -5,57 +5,17 @@
 use super::read::{Seen, judgments, outcome_charging, prior, uses_selecting};
 use super::{AttributionBody, counts, done, setting_int, writer};
 use crate::declaration::{RETIRE_AFTER, RETIRE_UNDER};
-use crate::forms::{RetireArgs, RetireAsked, RetireRow, TaskRef, TaskSeenHead};
+use crate::forms::{RetireArgs, RetireAsked, RetireRow, TaskRef, TaskSeen};
 use crate::labels::Charged;
 use crate::reliability_estimate::{FloorDecision, floor_decision};
 use crate::{keys, kinds, others, verbs};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
-use serde::{Deserialize, Serialize};
+use forms_tasks::{AskArgs, AskOption, AskSpec, Asked, DefaultBranch, TaskState};
 use std::collections::BTreeSet;
-
-/// `tasks`' `AskArgs` with the first form of `AskSpec` (shared/names/tasks.md: an ask with no `about`).
-#[derive(Serialize)]
-struct AskArgs {
-    task: Option<Id>,
-    spec: AskSpec,
-}
-
-#[derive(Serialize)]
-struct AskSpec {
-    what: String,
-    options: Vec<AskOption>,
-    rec: Option<()>,
-    who: Vec<Id>,
-    need: u16,
-    decide: Option<()>,
-    until: Option<Moment>,
-    default: DefaultBranch,
-    consult: bool,
-}
-
-#[derive(Serialize)]
-struct AskOption {
-    id: String,
-    then: String,
-}
-
-/// `tasks`' `DefaultBranch`: `Proceed`, `Hold`, `AskMe`; the ask holds when nobody answers.
-#[derive(Serialize)]
-enum DefaultBranch {
-    #[allow(dead_code)]
-    Proceed,
-    Hold,
-}
-
-/// `tasks`' `Asked` begins with the ask's id.
-#[derive(Deserialize)]
-struct Asked {
-    ask: Id,
-}
 
 /// The key of a question about one version for one executor at one type of work, at one place (old
 /// `skill_reliability/floor.rs`: "Returns the EXISTING proposal while one is open: a second crossing is the same
@@ -70,10 +30,6 @@ fn retire_key(args: &RetireArgs, place: &Place, after: Option<Id>) -> RowKey {
     let id = Id::of(Purpose::new("attribution.retire.id"), &[&args.skill.to_stored(), &args.executor.to_stored(), &work, &place, &after]);
     RowKey::by_id(kinds::RETIRE, id)
 }
-
-/// `tasks`' `TaskState` read as its variant's number (shared/names/tasks.md): an ask settled, or withdrawn.
-const ASK_SETTLED: u32 = 10;
-const ASK_WITHDRAWN: u32 = 11;
 
 /// What stands at one question's key.
 enum Question {
@@ -106,7 +62,8 @@ fn question_at(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &Row
 /// answer not at hand, a form that does not decode) reads as standing: no new question goes out on a guess.
 fn ask_answered(answer: InnerCall, gone_is_readable: impl FnOnce() -> bool) -> bool {
     match answer {
-        InnerCall::Done(bytes) => postcard::from_bytes::<TaskSeenHead>(&bytes).is_ok_and(|seen| matches!(seen.state, ASK_SETTLED | ASK_WITHDRAWN)),
+        InnerCall::Done(bytes) => postcard::take_from_bytes::<TaskSeen>(&bytes)
+            .is_ok_and(|(seen, _)| matches!(seen.state, TaskState::Settled | TaskState::Withdrawn)),
         InnerCall::Refused(refusal) => refusal.word == others::TASKS_NO_SUCH_TASK && gone_is_readable(),
         InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => false,
     }
@@ -166,6 +123,7 @@ impl AttributionBody {
                 until: None,
                 default: DefaultBranch::Hold,
                 consult: false,
+                about: None,
             },
         };
         // Landing 61: the ask may be held. Its call names the question's row, absent at every ask (its key follows
@@ -194,17 +152,43 @@ impl AttributionBody {
 
 #[cfg(test)]
 mod tests {
-    use super::{ASK_SETTLED, ASK_WITHDRAWN, ask_answered};
-    use crate::forms::TaskSeenHead;
+    use super::ask_answered;
+    use crate::forms::TaskSeen;
     use crate::others;
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::rows::memory::TABLE_ENTITY;
+    use core_pack_api::rows::store::RowKey;
     use core_pack_api::{AnswerNotAtHand, InnerCall};
+    use forms_tasks::{Role, TaskState};
 
-    fn seen(state: u32) -> InnerCall {
+    fn seen(state: TaskState) -> InnerCall {
         let task = Id::of(Purpose::new("attribution.tests.ask"), &[b"ask"]);
-        let head = TaskSeenHead { task, line: "an ask".into(), role: 0, state, ready: true, parent: None, waits_on: Vec::new(), due: None, type_ref: None, owner: None, assignee: None, holder: None, attempt: None };
-        InnerCall::Done(super::super::output(&head))
+        InnerCall::Done(super::super::output(&TaskSeen {
+            task,
+            line: "an ask".into(),
+            role: Role::Ask,
+            state,
+            ready: true,
+            parent: None,
+            waits_on: Vec::new(),
+            due: None,
+            type_ref: None,
+            owner: None,
+            assignee: None,
+            holder: None,
+            attempt: None,
+            partner: None,
+            open_to_take: false,
+            watch: false,
+            blocked_on: Vec::new(),
+            fork: None,
+            brief: None,
+            result: None,
+            ask: None,
+            key: RowKey::by_id(TABLE_ENTITY, task),
+            done_at: None,
+        }))
     }
 
     /// The fourth reading's MED (retire.rs 89-91): only a refusal with tasks' word `tasks.no_such_task`, where the
@@ -212,8 +196,12 @@ mod tests {
     /// an answer not at hand leaves it standing, so an Owner's propose sends no new question on a guess.
     #[test]
     fn a_stored_ask_is_gone_only_when_tasks_refuses_it_as_no_such_task_and_every_other_answer_stands() {
-        assert!(ask_answered(seen(ASK_SETTLED), || false) && ask_answered(seen(ASK_WITHDRAWN), || false), "settled or withdrawn");
-        assert!(!ask_answered(seen(0), || true), "an ask that waits stands");
+        for ended in [TaskState::Settled, TaskState::Withdrawn] {
+            assert!(ask_answered(seen(ended), || false), "settled or withdrawn");
+        }
+        for waits in [TaskState::Open, TaskState::Asked] {
+            assert!(!ask_answered(seen(waits), || true), "an ask that waits stands");
+        }
         assert!(!ask_answered(InnerCall::Done(vec![0xff]), || true), "a form that does not decode stands");
         assert!(!ask_answered(InnerCall::Refused(Refusal::new(Name::new("tasks.row_unreadable"), "unreadable")), || true), "another refusal word stands");
         assert!(!ask_answered(InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept), || true), "an answer not at hand stands");

@@ -3,19 +3,8 @@
 //! task and Ask folds, and no entry is a receipt, an Accepted, a grant, an answer, a result or a holder.
 
 use core_pack_api::base::fingerprint::Id;
+pub use forms_tasks::TableCut;
 use serde::{Deserialize, Serialize};
-
-/// `T`, a cut of the task table at one exact place of the bound vault, compared only under the same authorized view.
-/// `stamp` is opaque: a digest of the place and every standing row of the table by key, with its version
-/// and the act that wrote it. `revision` counts those rows and the tasks' entity edits; `through` is the highest
-/// carried source ordinal. Neither is a clock, and neither stands in for the stamp.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TableCut {
-    pub stamp: Id,
-    pub revision: u64,
-    pub through: u64,
-}
 
 /// One event of a source row as `tasks.steer` `Carry` sends it: its ordinal in the source, the source's
 /// own time and actor (labels: not a moment of this vault, not a person proved here), what happened, and the detail

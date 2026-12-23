@@ -11,6 +11,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-tasks = { path = "../forms-tasks" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # The reader of the old plan file and of a contract's schemas (JSON), as the old code read them: parsing only.

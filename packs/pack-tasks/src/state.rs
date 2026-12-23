@@ -8,65 +8,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-
-/// The state a task reads as. The last three are an ask's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum TaskState {
-    /// No one is assigned.
-    Open,
-    Assigned,
-    /// Accepted or taken: a try is open.
-    Taken,
-    /// Taken, and its holder reported what it waits on.
-    Blocked,
-    /// A try lapsed and may not be taken again without a person.
-    Unconfirmed,
-    Done,
-    Failed,
-    Cancelled,
-    /// Two Assigned facts name different people (two of the owner, or two takes that met): nobody is picked, both
-    /// are named, and the task's owner resolves it by `assign` or `reassign`. A result either wrote is kept.
-    Forked,
-    /// An ask that waits for its answers.
-    Asked,
-    /// An ask with its one settlement.
-    Settled,
-    /// An ask its asker withdrew before it settled.
-    Withdrawn,
-}
-
-impl TaskState {
-    /// True for a state no move leaves but a redo: done, failed, cancelled, settled, withdrawn. A fork is no end:
-    /// its owner resolves it, or cancels the task.
-    pub fn is_end(self) -> bool {
-        matches!(self, TaskState::Done | TaskState::Failed | TaskState::Cancelled | TaskState::Settled | TaskState::Withdrawn)
-    }
-    /// The state's word (`open`, `assigned`, `taken`, `blocked`, `unconfirmed`, `done`, `failed`, `cancelled`,
-    /// `forked`, `asked`, `settled`, `withdrawn`).
-    pub fn word(self) -> &'static str {
-        match self {
-            TaskState::Open => "open",
-            TaskState::Assigned => "assigned",
-            TaskState::Taken => "taken",
-            TaskState::Blocked => "blocked",
-            TaskState::Unconfirmed => "unconfirmed",
-            TaskState::Done => "done",
-            TaskState::Failed => "failed",
-            TaskState::Cancelled => "cancelled",
-            TaskState::Forked => "forked",
-            TaskState::Asked => "asked",
-            TaskState::Settled => "settled",
-            TaskState::Withdrawn => "withdrawn",
-        }
-    }
-}
-
-/// How a result ends a try.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum Outcome {
-    Done,
-    Failed,
-}
+pub use forms_tasks::{Outcome, TaskState};
 
 /// What a report says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

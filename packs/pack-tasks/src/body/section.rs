@@ -1,6 +1,6 @@
 //! The TASKS section of the context board: the entry that fills `board.section`. It answers TYPED rows (the
 //! reader's tasks, their state, what each waits on) and the board draws them; a task that does not read is left
-//! out and hides no other. The port's forms are the pack `board`'s, spelt again here from its published names.
+//! out and hides no other. The port's forms are the pack `board`'s, from the crate of its published forms (`forms-board`).
 // The board pack has landed: the test of sentence 5's board half runs it, and its frame reads these bytes.
 
 use super::rows::{Loaded, task_key};
@@ -12,88 +12,12 @@ use core_pack_api::ActInput;
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::{Batch, RowKey};
-use serde::{Deserialize, Serialize};
+use core_pack_api::rows::store::Batch;
 use std::collections::BTreeMap;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Part {
-    State,
-    Query,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ActorClass {
-    Human,
-    Agent,
-    System,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum WhoFilter {
-    Mine,
-    Actor(Id),
-    Class(ActorClass),
-    Group(Id),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SectionLayoutState {
-    pub folded: bool,
-    pub keep: Vec<RowKey>,
-    pub who: Option<WhoFilter>,
-    pub status: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SectionRequest {
-    pub part: Part,
-    pub message: Option<String>,
-    pub budget_tokens: u32,
-    pub rows_max: u32,
-    pub after: Option<RowKey>,
-    pub layout: SectionLayoutState,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CellValue {
-    Text(String),
-    Int(i64),
-    Flag(bool),
-    At(Moment),
-    Row(RowKey),
-    Person(Id),
-    Word(Name),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Cell {
-    pub label: String,
-    pub value: CellValue,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TypedRow {
-    pub key: RowKey,
-    pub cells: Vec<Cell>,
-    pub verbs: Vec<Name>,
-    pub pinned: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Count {
-    pub label: String,
-    pub count: u64,
-    pub rows: Vec<RowKey>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct SectionAnswer {
-    pub rows: Vec<TypedRow>,
-    pub total: u64,
-    pub counts: Vec<Count>,
-}
+pub use forms_board::{
+    ActorClass, Cell, CellValue, Count, Part, SectionAnswer, SectionLayoutState, SectionRequest,
+    TypedRow, WhoFilter,
+};
 
 /// The board keeps at most 16 cells of a row: the fixed cells, then what the task waits on.
 const WAITS_SHOWN: usize = 4;
