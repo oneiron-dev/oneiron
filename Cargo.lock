@@ -4530,6 +4530,7 @@ dependencies = [
  "forms-agentdef",
  "pack-agent-dispatch",
  "pack-agent-loop",
+ "pack-context-board",
  "postcard",
  "proofs-host",
  "proptest",

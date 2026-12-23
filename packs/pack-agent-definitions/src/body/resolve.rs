@@ -254,9 +254,12 @@ impl Reads<'_> {
         Ok(ResolveAnswer::of(ran, context.transpose()?))
     }
 
-    /// The choice of a new launch, with the change of the view that its call says.
+    /// The choice of a new launch, with the change of the view that its call says. What the versions of the choice keep
+    /// of such changes counts only where the launch picked them: one of the starter's own definition is a fork of
+    /// nothing, and the Gate lays nothing of what that keeps.
     fn select(
         &self,
+        core: &dyn CoreCalls,
         own: VersionRef,
         kind: String,
         template: Option<&str>,
@@ -269,9 +272,19 @@ impl Reads<'_> {
             Some(change) => content.changed(change)?,
             None => content,
         };
-        let context = self.context(&chain, context)?;
+        let base = one_shot.as_ref().and_then(|change| change.base);
+        let picked = template.is_some() || base.is_some() || self.is_named(core, &own);
+        let laid = if picked { &chain[..] } else { &[] };
+        let context = self.context(laid, context)?;
         let chosen = resolved(kind, &chain, content, one_shot);
         Ok(ResolveAnswer::of(chosen, context))
+    }
+
+    /// True for a launch of a definition that it names by its id. The question has that version in the place of the
+    /// starter's own and does not say so, but nobody else than the starter's own is what the starter is made from.
+    /// Who asks by hand launches nothing, and is taken at their word.
+    fn is_named(&self, core: &dyn CoreCalls, own: &VersionRef) -> bool {
+        core.called_by_a_body() && self.made_caller(own).is_none()
     }
 
     /// A version, as it stands under its label or at one of its cuts, after every version it takes its words from.
@@ -315,14 +328,17 @@ impl AgentDefinitionsBody {
                 kind,
                 template,
                 one_shot,
-            } => reads.select(own, kind, template.as_deref(), one_shot, None)?,
+            } => reads.select(core, own, kind, template.as_deref(), one_shot, None)?,
             ResolveInput::InContext {
                 own,
                 kind,
                 template,
                 one_shot,
                 context,
-            } => reads.select(own, kind, template.as_deref(), one_shot, Some(*context))?,
+            } => {
+                let context = Some(*context);
+                reads.select(core, own, kind, template.as_deref(), one_shot, context)?
+            }
             ResolveInput::Run { child } => match recorded(core, child)? {
                 Some(launch) => reads.ran(launch)?,
                 None => ResolveAnswer::Resolved(None),

@@ -123,14 +123,19 @@ one-part `render` (see part 5, "cut until a caller exists").
   (shown in the end, or folded, collapsed or cut) and the step's turn, by Memory's move for a table row with sources.
   An erase of any one source takes the row in the same commit, with the served lines and the pin's reason. Proved for
   both, with the body switched off, by a scan of every stored row for the note's words and the pin's reason.
-- A `board.layout` row holds shares, section keys, state tokens (short lower-case tokens) and the keys of the rows a
-  fold keeps open: no word of content. It goes with its reader's erase (below). A fold's NOTE is the agent's own
-  words and is still refused: with the row now going with its agent a next run can keep it (see part 5).
+- A `board.layout` row holds shares, section keys, state tokens (short lower-case tokens), the keys of the rows a fold
+  keeps open, and the views its reader made with the words of their blocks. It goes with its reader's erase (below).
+  The first view a dispatch child makes has in it what its start changed of the view: its document and the row name
+  the rows those words came from as their sources, so an erase of one takes both in the same commit, and every frame
+  drawn from that view (`tests/fork_layout/context.rs`). A fold's NOTE is the agent's own words and is still refused:
+  with the row now going with its agent a next run can keep it (see part 5).
 - THE LAYOUT A DISPATCH CHILD STARTS WITH is not a row of this pack: the Gate keeps it (`gate.run_layout`, keyed by the
-  child's run). It holds what a `board.layout` row holds and no word of content, and it goes in the same commit as
-  the erase of the child's agent or of whoever it was made from
-  (`tests/fork_layout.rs`, `a_childs_start_goes_with_the_erase_...`). A child's own `board.layout` row starts with its
-  agent's id, so it goes with that agent as the rows below do.
+  child's run). It holds what a `board.layout` row holds, and it goes in the same commit as the erase of the child's
+  agent or of whoever it was made from (`tests/fork_layout.rs`, `a_childs_start_goes_with_the_erase_...`). It names no
+  other source. Once a child's row has let go of the state it began with (`EARLIER_MAX` edits in one run), whoever
+  that child opens is given the view it made itself, and an erase of what the words of that view came from does not
+  reach this copy yet. A child's own `board.layout` row starts with its agent's id, so it goes with that agent as the
+  rows below do.
 - After a fold a frame row keeps the fingerprint of the rendered text, its turn and its token counts, and NOTHING
   ELSE (`// CHOICE[BOARD-7]`): no line, no text, no name of a section, no key of a served row. The ROW holds no served key; MEMORY'S LINEAGE
   ROW OF IT STILL NAMES EVERY SERVED ROW, because the fold's put again NAMES them (and the turn) as its sources: a put
@@ -139,9 +144,8 @@ one-part `render` (see part 5, "cut until a caller exists").
   frame is still read only by a reader of every row its build was served, and the erase of any one of them still
   takes it, hash and all: the stricter side, and it stands. Proved in the fold's test: a scan of every stored row
   for a served line after the fold, then the erase of a served row that is not the turn takes the folded row.
-- A frame row whose build applied waiting layout edits also holds the reader's layout row as it stood before (shares,
-  section keys, state tokens, the keys of rows a fold keeps open: no word of content), for the drop to put back. An
-  erase of a source takes the frame row whole; a fold drops that copy.
+- A frame row whose build applied waiting layout edits also holds the reader's layout row as it stood before, for the
+  drop to put back. An erase of a source takes the frame row whole; a fold drops that copy.
 - A sealed frame: none exists. The core takes a frame row with an erased source, so ruling (e) (the Owner opens a
   sealed frame) has nothing to open here.
 - A `board.layout` row and a `board.pin` row GO WITH THEIR READER: both kinds declare `goes_with` the kind

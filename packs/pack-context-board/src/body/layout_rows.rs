@@ -24,7 +24,8 @@ pub const EDITS_STAGED_MAX: usize = 256;
 /// and a turn older than those that are left goes on with the oldest of them.
 const EARLIER_MAX: usize = 8;
 
-/// The stored form of a `board.layout` row. It holds keys, shares and state tokens, and no word of content.
+/// The stored form of a `board.layout` row. It holds keys, shares and state tokens, and the views of the reader's own
+/// with their words: a row that takes in a view opened from other rows names those as its sources ([`put_from`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LayoutRow {
     pub applied: Layout,
@@ -182,8 +183,23 @@ fn with_staged(row: &LayoutRow) -> Result<Layout, Refusal> {
     Ok(layout)
 }
 
+fn drafted(call: &Call<'_>, row: &LayoutRow) -> Result<Draft, Refusal> {
+    let draft = Draft::in_form(key(call), kinds::LAYOUT, call.cx.place, row);
+    draft.map_err(|_| unreadable("the layout row"))
+}
+
 fn put(call: &Call<'_>, row: &LayoutRow) -> Result<Batch, Refusal> {
-    Ok(Batch::new().put(Draft::in_form(key(call), kinds::LAYOUT, call.cx.place, row).map_err(|_| unreadable("the layout row"))?))
+    Ok(Batch::new().put(drafted(call, row)?))
+}
+
+/// [`put`] of a row that takes in a view opened from `sources`: it names them, so an erase of one takes the row with the
+/// view. A later put leaves them as they stand.
+fn put_from(call: &Call<'_>, row: &LayoutRow, sources: &[RowKey]) -> Result<Batch, Refusal> {
+    if sources.is_empty() {
+        return put(call, row);
+    }
+    let (kind, draft) = (call.kind(&kinds::LAYOUT), drafted(call, row)?);
+    call.core.memory().put_table_row(call.view, kind, &call.writer(), draft, sources)
 }
 
 /// The row as an act of the agent run `run` finds it. What waited since an earlier run is in force: the turn of `run`
@@ -210,7 +226,7 @@ pub(crate) fn stage(call: &Call<'_>, asked: LayoutCall) -> Result<(LayoutStaged,
     if edits.edits.len() > EDITS_PER_CALL_MAX || row.staged.len() + edits.edits.len() > EDITS_STAGED_MAX {
         return Err(refused("more edits than one call stages (64) or than may wait (256)"));
     }
-    // A fold's note is the agent's own words, and no erase reaches a layout row yet: it is not kept.
+    // A fold's note is the agent's own words: it is not kept yet.
     if edits.edits.iter().any(|edit| matches!(edit, LayoutEdit::Fold { note: Some(_), .. })) {
         return Err(refused("a fold's note is not kept yet: name the fold without a note"));
     }
@@ -219,15 +235,15 @@ pub(crate) fn stage(call: &Call<'_>, asked: LayoutCall) -> Result<(LayoutStaged,
     }
     row.staged.extend(edits.edits);
     let layout = with_staged(&row)?;
-    let mut batch = Batch::new();
+    let (mut batch, mut opened_from) = (Batch::new(), Vec::new());
     if asked.view.is_some() || run.is_some() || row.next.is_some() {
         let next = row.next.as_ref().map(|next| &next.views);
         let mut views = next.unwrap_or(&row.views).clone();
         if let Some(edits) = &asked.view {
-            let (staged, written) = view::staged(call, &views, edits)?;
+            let (staged, from, written) = view::staged(call, &views, edits)?;
             views.retain(|view| view.kind != staged.kind);
             views.push(staged);
-            batch = written;
+            (batch, opened_from) = (written, from);
         }
         let at = call.cx.at;
         row.wait_with(NextLayout { at, run, layout, views });
@@ -241,7 +257,7 @@ pub(crate) fn stage(call: &Call<'_>, asked: LayoutCall) -> Result<(LayoutStaged,
     let of_views = of_views.map(|next| view::waiting(call, &row.views, next));
     let of_views = of_views.sum::<Result<usize, Refusal>>()?;
     let staged = u32::try_from(row.staged.len() + of_views).unwrap_or(u32::MAX);
-    Ok((LayoutStaged { staged }, batch.and(put(call, &row)?)))
+    Ok((LayoutStaged { staged }, batch.and(put_from(call, &row, &opened_from)?)))
 }
 
 /// What of the reader's row a frame is drawn from. A keeping build is shown the waiting edits, and applies them, at the

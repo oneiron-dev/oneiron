@@ -52,13 +52,14 @@ pub(super) fn kept_by(chain: &[Link]) -> Result<Option<ForkedContext>, Refusal> 
 }
 
 impl Reads<'_> {
-    /// What a new start on `chain` changes of the view, with what its call says; `None`: nothing.
+    /// What a new start changes of the view: what the versions of `laid` keep, those of a definition it picked, with what
+    /// its call says; `None`: nothing. Only the pin of what will be laid is read.
     pub(super) fn context(
         &self,
-        chain: &[Link],
+        laid: &[Link],
         call: Option<ContextPatch>,
     ) -> Result<Option<ForkedContext>, Refusal> {
-        let mut context = kept_by(chain)?;
+        let mut context = kept_by(laid)?;
         if call.is_some() {
             let nothing = || ForkedContext {
                 view: VIEW,

@@ -1,16 +1,20 @@
 //! A start that changes the view its child is given: what the board shows that child, and whoever the child starts.
 
 use super::*;
-use crate::set_up::run;
+use crate::set_up::{elsewhere, run};
+use core_pack_api::base::hex;
 use core_pack_api::definition::{
     Block, BlockId, BlockKind, ContextPatch, Cut, Edit, Field, FieldValue, Origin, Placed, Sparse,
 };
+use core_pack_api::rows::memory::TABLE_ENTITY;
+use pack_agent_definitions::definition_forms::SaveInput;
 use pack_agent_dispatch::child_id;
 use pack_agent_dispatch::fork_forms::{ForkArgs, SpawnInput};
 use pack_context_board::forms::{
     BuildCall, FrameAnswer, FrameRef, LayoutCall, Select, ViewAsked, ViewEdits,
 };
 use pack_context_board::words;
+use proofs_host::holds;
 
 const BEDS: &str = "water the beds";
 const GATE: &str = "shut the gate";
@@ -118,6 +122,72 @@ impl World {
             other => panic!("he says it: {other:?}"),
         }
     }
+
+    /// `child` folds a block that its start left as it was, and so makes a view of its own: a frame of it that is kept,
+    /// and the rows that frame was made from.
+    fn child_folds(&mut self, child: Id, turn: &RowKey) -> (FrameRef, Vec<RowKey>) {
+        let fold = Edit::Set {
+            block: BlockId::from("worlds"),
+            value: FieldValue::Folded(true),
+        };
+        let (edits, plain) = making(fold, "its own", turn);
+        // No filler: its section is made from every note here, what the child was asked too.
+        let plain = BuildArgs {
+            filler: None,
+            ..plain
+        };
+        let build = BuildCall {
+            plain,
+            view: Some(ViewAsked::default()),
+        };
+        let makes = [
+            act(board::LAYOUT_SET, &edits),
+            act(board::FRAME_BUILD, &build),
+        ];
+        let seen = self.does(child, &makes);
+        let made = World::last(&seen, &[board::FRAME_BUILD]).answered;
+        let made: FrameAnswer = decode(&made.expect("it is built"));
+        assert_eq!(view_of(&made.plain, "worlds"), Some(SectionView::Folded));
+        let kept = FrameRef {
+            run: run(),
+            frame: made.plain.frame.expect("it is kept"),
+        };
+        (kept, made.view.expect("asked of the view").sources)
+    }
+
+    /// The word that `look` of `child` is refused with.
+    fn refused(&mut self, child: Id, look: Act) -> Name {
+        let verb = look.verb.clone();
+        let seen = self.does(child, &[look]);
+        let answer = World::last(&seen, &[verb]).answered;
+        answer.expect_err("nothing is shown").word
+    }
+
+    /// Whether a stored row has [`BEDS`]: as text, and as a cell of a document has it.
+    fn stores_the_words(&mut self) -> [bool; 2] {
+        let in_a_cell = hex::encode(BEDS.as_bytes());
+        let rows = self.vault.rows_and_reopen();
+        let has = |words: &str| {
+            let mut rows = rows.iter();
+            rows.any(|(_, row)| holds(&row.body, words.as_bytes()))
+        };
+        [has(BEDS), has(&in_a_cell)]
+    }
+
+    /// The view that `child` makes of the one it began with, which says [`BEDS`], names `source` in each frame, the row
+    /// those words came from. An erase of that takes the view: the child is shown none, and no row has the words.
+    fn goes_with(&mut self, child: Id, turn: &RowKey, source: &RowKey) {
+        let (kept, made_from) = self.child_folds(child, turn);
+        assert_eq!(self.says(child, [BEDS]), [1]);
+        assert!(made_from.contains(source), "{made_from:?}");
+        assert_eq!(self.stores_the_words(), [true, true]);
+
+        let _ = self.vault.erase(source, home());
+        assert_eq!(self.refused(child, peek()), words::SOURCE_HIDDEN);
+        let read = act(board::FRAME_READ, &kept);
+        assert_eq!(self.refused(child, read), words::FRAME_GONE);
+        assert_eq!(self.stores_the_words(), [false, false]);
+    }
 }
 
 /// What a start changes of the view goes on with the work: the child of a child is given it too, under what its own
@@ -217,4 +287,55 @@ fn a_child_whose_change_was_erased_is_shown_no_view() {
         let refusal = World::last(&seen, &[verb]).answered;
         assert_eq!(refusal.expect_err("no view").word, word);
     }
+}
+
+/// The first edit a child makes, of whatever block, leaves it a view of its own with all its start said in it. That goes
+/// with what the start was asked, as the view it was given did.
+#[test]
+fn a_view_a_child_has_made_goes_with_what_its_start_was_asked() {
+    let mut w = World::open();
+    let (first, brief) = two_turns(&mut w);
+    w.prompt = brief.clone();
+    let child = w.child_in("one", saying("mine", BEDS));
+    w.goes_with(child, &first, &brief);
+}
+
+/// So it is with the words that a definition keeps for whoever starts from it: they go with the version that keeps them.
+#[test]
+fn a_view_a_child_has_made_goes_with_the_version_that_keeps_its_words() {
+    let mut w = World::open();
+    let (first, _) = two_turns(&mut w);
+    let save = SaveInput::Context {
+        definition: w.saved.made.definition,
+        after: Some(w.saved.made.version),
+        context: saying("mine", BEDS),
+    };
+    let keeps: Saved = w.vault.owner(agentdef::SAVE, &save, home());
+    let start = w.start_in(true, "one", ContextPatch::default());
+    let SpawnInput::InContext { anchor, args, .. } = start else {
+        panic!("a start that changes the view: {start:?}")
+    };
+    let args = ForkArgs {
+        template: Some("aria".into()),
+        ..args
+    };
+    let start = SpawnInput::Fork { anchor, args };
+    let spawned: Spawned = w.vault.owner(dispatch::SPAWN, &start, home());
+    let version = RowKey::by_id(TABLE_ENTITY, keeps.version_id);
+    w.goes_with(spawned.child, &first, &version);
+}
+
+/// A child can name no row that it is not shown. Once such a row is erased with what was said in the call it is of, the
+/// child is shown no view all the same, not the one it has made.
+#[test]
+fn a_view_a_child_has_made_is_not_shown_once_its_words_were_erased_elsewhere() {
+    let mut w = World::open();
+    let (first, _) = two_turns(&mut w);
+    let brief = note(&mut w.vault, "a brief of another world", elsewhere());
+    w.prompt = brief.clone();
+    let child = w.child_in("one", saying("mine", BEDS));
+    w.child_folds(child, &first);
+    assert_eq!(w.says(child, [BEDS]), [1]);
+    let _ = w.vault.erase(&brief, elsewhere());
+    assert_eq!(w.refused(child, peek()), words::SOURCE_HIDDEN);
 }

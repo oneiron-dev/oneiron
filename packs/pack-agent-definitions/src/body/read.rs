@@ -254,12 +254,17 @@ impl<'a> Reads<'a> {
         })
     }
 
+    /// What the caller was made from, where that is `version`.
+    pub(super) fn made_caller(&self, version: &VersionRef) -> Option<MadeRow> {
+        let made = self.row(&made_key(&version.definition, &self.cx.actor.id))?;
+        let made = stored::<MadeRow>(&made).ok();
+        made.filter(|made| made.from == *version)
+    }
+
     /// What a label stands for: the version saved under it, after every version it takes its words from. An agent is
     /// given the versions it was made from as they were then, whatever has been saved under their labels since.
     pub(super) fn under_label(&self, version: &VersionRef, fit: Fit) -> Result<Vec<Link>, Refusal> {
-        let made = self.row(&made_key(&version.definition, &self.cx.actor.id));
-        let made = made.and_then(|row| stored::<MadeRow>(&row).ok());
-        if let Some(made) = made.filter(|made| made.from == *version) {
+        if let Some(made) = self.made_caller(version) {
             return made
                 .versions()
                 .iter()

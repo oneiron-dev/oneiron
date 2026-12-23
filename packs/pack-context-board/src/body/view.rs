@@ -19,10 +19,10 @@ use core_pack_api::definition::{
     SaidAt, Size, ViewPlan, compare, digest_of, edited, overlaid, patches_in, resolve_over,
 };
 use core_pack_api::document::DocumentId;
-use core_pack_api::rows::memory::{NewEntity, Source, TABLE_ENTITY};
+use core_pack_api::rows::memory::{NewEntity, Source, TABLE_ENTITY, document_op_key};
 use core_pack_api::rows::scope::{Location, level};
 use core_pack_api::rows::store::{Batch, RowKey};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A view as one frame is drawn from it.
 pub(crate) struct View {
@@ -125,29 +125,37 @@ struct OpenedWith {
     pinned: Option<AppliedView>,
     /// The changes, those that a definition keeps under its cut.
     changes: Vec<Overlay>,
-    /// The rows of the calls that said the others.
-    said_in: Vec<RowKey>,
+    /// Every row the words of these came from: what holds them goes with an erase of one. Once the child has made a view
+    /// of its own, the rows that one was opened from.
+    made_from: Vec<RowKey>,
 }
 
-/// What the child's opening changes of its view of `kind`; nothing for a call in no child, and nothing any more once the
-/// child has made a view of its own, for that holds it. `in_force` is the view the reader's layout row holds. The changes
-/// are read again at every call, each where it is kept: one that is no longer shown leaves no view to show.
+/// What the child's opening changes of its view of `kind`; nothing for a call in no child, and once the child has made a
+/// view of its own only the rows that one came from, for it holds the changes. `stands` is the view the reader's layout
+/// row holds, where that stands. The changes are read again at every call, each where it is kept: one that is no longer
+/// shown leaves no view to show. One that was erased leaves not the child's own either.
 fn opened_with(
     call: &Call<'_>,
     kind: &Name,
-    in_force: Option<&AppliedView>,
+    stands: Option<&AppliedView>,
 ) -> Result<OpenedWith, Refusal> {
     let mut opened = OpenedWith::default();
     let context = call.child.as_ref().and_then(|child| child.context.as_ref());
-    let context = context.filter(|context| context.view == *kind);
-    let as_given = in_force.is_none_or(|view| inherited(call, view));
-    let Some(context) = context.filter(|_| as_given) else {
+    let Some(context) = context.filter(|context| context.view == *kind) else {
         return Ok(opened);
     };
     let not_shown = || {
         let why = "what the run was started with changes the view, and is not shown any more";
         Refusal::new(words::SOURCE_HIDDEN, why)
     };
+    let mut changes = context.changes.iter();
+    if changes.any(|change| change.says == ChangeSaid::Erased) {
+        return Err(not_shown());
+    }
+    if let Some(own) = stands.filter(|view| !inherited(call, view)) {
+        opened.made_from = opened_from(call, own);
+        return Ok(opened);
+    }
     let reader = DefinitionReader {
         memory: call.core.memory(),
         view: call.view,
@@ -160,6 +168,7 @@ fn opened_with(
             basis: Basis::Pinned(pin.at.clone()),
         })?;
         let shipped = presets::shipped(kind);
+        opened.made_from.push(row_of(&pin.line));
         opened.pinned = Some(AppliedView {
             kind: pinned.kind,
             cut: pinned.cut,
@@ -176,10 +185,11 @@ fn opened_with(
                 if digest_of(&says) != *digest {
                     return Err(not_shown());
                 }
+                opened.made_from.extend(rows_of_version(call, &kept.cut));
                 (Some(kept.cut), says)
             }
             ChangeSaid::Call { says, made_from } => {
-                opened.said_in.extend_from_slice(made_from);
+                opened.made_from.extend_from_slice(made_from);
                 (None, vec![says.clone()])
             }
             ChangeSaid::Erased => return Err(not_shown()),
@@ -192,6 +202,44 @@ fn opened_with(
         opened.changes.extend(changes);
     }
     Ok(opened)
+}
+
+/// The rows the child's own view was opened from, those it is shown. One that was written again since is left to the
+/// lineage of the view: what names it as it is now, beside a view made of it as it was, has no proof of either.
+fn opened_from(call: &Call<'_>, own: &AppliedView) -> Vec<RowKey> {
+    let document = row_of(&own.cut.line);
+    let opened = call.view.get(&document).map(|row| row.stamp.when);
+    let sources = call.core.memory().sources_of(call.view, &document);
+    let mut rows = sources.map(|sources| sources.shown).unwrap_or_default();
+    let as_it_was = |row: &RowKey| {
+        let row = call.view.get(row);
+        row.is_some_and(|row| Some(row.stamp.when) <= opened)
+    };
+    rows.retain(as_it_was);
+    rows
+}
+
+/// The rows the words of a definition came from as they stand at `cut`: its document, and the versions its last edits
+/// were written from, which carry those before them.
+fn rows_of_version(call: &Call<'_>, cut: &Cut) -> Vec<RowKey> {
+    let mut rows = vec![row_of(&cut.line)];
+    for edit in &cut.at.layout.heads {
+        // What the edit laid out is kept under the key its words have.
+        let edit = document_op_key(cut.line.entity, *edit);
+        for (key, _) in call.view.scan(&edit.table, &edit.key) {
+            let laid_out = RowKey::new(edit.table.clone(), key);
+            let sources = call.core.memory().sources_of(call.view, &laid_out);
+            rows.extend(sources.into_iter().flat_map(|sources| sources.shown));
+        }
+    }
+    rows
+}
+
+/// Each of `rows` that this reader is shown, once: what is made of them can name no other as its source.
+fn those_shown(call: &Call<'_>, rows: impl IntoIterator<Item = RowKey>) -> Vec<RowKey> {
+    let rows: BTreeSet<RowKey> = rows.into_iter().collect();
+    let shown = |row: &RowKey| call.view.get(row).is_some();
+    rows.into_iter().filter(shown).collect()
 }
 
 /// The ceiling in force at the act's place, and who set it; `None`: nobody did.
@@ -280,8 +328,8 @@ pub(crate) fn of(
         None => None,
     };
     let own = own.iter().find(|view| &view.kind == kind);
-    let opened = opened_with(call, kind, own)?;
     let own = own.filter(|view| stands(call, view));
+    let opened = opened_with(call, kind, own)?;
     let own = opened.pinned.as_ref().or(own);
     let version = |cut: &Cut, blocks: &[Block]| {
         Definition::of_blocks(kind.clone(), cut.clone(), blocks.to_vec())
@@ -339,15 +387,8 @@ pub(crate) fn of(
     let references = plan.references.iter().map(|read| &read.cut);
     let cuts = own.map(|own| &own.cut).into_iter().chain(references);
     let cuts = cuts.chain(template.as_ref().map(|template| &template.cut));
-    let cuts = cuts.chain(
-        opened
-            .changes
-            .iter()
-            .filter_map(|change| change.cut.as_ref()),
-    );
-    let mut made_from: Vec<RowKey> = cuts.map(|cut| row_of(&cut.line)).collect();
-    made_from.extend(opened.said_in);
-    made_from.retain(|row| call.view.get(row).is_some());
+    let rows = cuts.map(|cut| row_of(&cut.line));
+    let made_from = those_shown(call, rows.chain(opened.made_from));
     let room = RoomSeen {
         window: asked.window.clone(),
         asked: size,
@@ -374,14 +415,15 @@ pub(crate) fn of(
 // The reader's own view
 // ---------------------------------------------------------------------------------------------
 
-/// The view `asked` makes of the one that waits or is in force among `views`, and the batch that keeps it. The first
-/// edit opens a document of the reader's own that holds the preset with the edit made; so does the first of a child,
-/// from what it was given with all its opening changed of it. Every later one is made on that document as it stands.
+/// The view `asked` makes of the one that waits or is in force among `views`, the rows it is opened from, and the batch
+/// that keeps it. The first edit opens a document of the reader's own that holds the preset with the edit made; so does
+/// the first of a child, from what it was given with all its opening changed of it: that document names the rows of
+/// those changes as its sources. Every later one is made on the document as it stands.
 pub(crate) fn staged(
     call: &Call<'_>,
     views: &[AppliedView],
     asked: &ViewEdits,
-) -> Result<(AppliedView, Batch), Refusal> {
+) -> Result<(AppliedView, Vec<RowKey>, Batch), Refusal> {
     let refused = |why: String| Refusal::new(words::LAYOUT_REFUSED, why);
     let not_made = |why: DefinitionError| refused(format!("the view is not edited: {why}"));
     if asked
@@ -394,8 +436,9 @@ pub(crate) fn staged(
     }
     let kind = kind_of(asked.select);
     let shipped = presets::shipped(&kind);
-    let in_force = views.iter().find(|view| view.kind == kind);
-    let now = in_force.filter(|view| stands(call, view));
+    let now = views.iter().find(|view| view.kind == kind);
+    let now = now.filter(|view| stands(call, view));
+    let opened = opened_with(call, &kind, now)?;
     let memory = call.core.memory();
     let cx = call.writer();
     let writer = DefinitionWriter {
@@ -407,18 +450,19 @@ pub(crate) fn staged(
         source: Source::Generated,
         written_from: &[],
     };
-    let (cut, blocks, batch) = match now.filter(|view| !inherited(call, view)) {
+    let (cut, blocks, from, batch) = match now.filter(|view| !inherited(call, view)) {
         Some(own) => {
             let view = call.view;
             let reader = DefinitionReader { memory, view };
             let on = reader.read(&kind, own.cut.line, None).map_err(not_made)?;
             let blocks = edited(&on, &asked.edits).map_err(not_made)?;
             let (cut, batch) = writer.edit(&on, &asked.edits).map_err(not_made)?;
-            (cut, blocks, batch)
+            (cut, blocks, Vec::new(), batch)
         }
         None => {
-            let on = started_with(call, &kind, in_force, now, (&shipped.cut, &shipped.blocks))?;
+            let on = started_with(&kind, &opened, now, (&shipped.cut, &shipped.blocks));
             let blocks = edited(&on, &asked.edits).map_err(not_made)?;
+            let from = those_shown(call, opened.made_from);
             let new = NewEntity {
                 origin: call.cx.act.to_stored().to_vec(),
                 place: call.cx.place,
@@ -427,10 +471,10 @@ pub(crate) fn staged(
                 level: level::PRIVATE,
                 document: Some(String::new()),
                 source: Source::Generated,
-                written_from: Vec::new(),
+                written_from: from.clone(),
             };
             let (cut, batch) = writer.open(new, &blocks).map_err(not_made)?;
-            (cut, blocks, batch)
+            (cut, blocks, from, batch)
         }
     };
     let (made_from, preset) = now.map_or((&shipped.cut, &shipped.blocks), |view| {
@@ -443,26 +487,24 @@ pub(crate) fn staged(
         made_from: made_from.clone(),
         preset: preset.clone(),
     };
-    Ok((staged, batch))
+    Ok((staged, from, batch))
 }
 
 /// The view of `kind` as it is shown before the reader edits it: the one that `stands`, else `preset`, with all that a
 /// child's opening changed.
 fn started_with(
-    call: &Call<'_>,
     kind: &Name,
-    in_force: Option<&AppliedView>,
+    opened: &OpenedWith,
     stands: Option<&AppliedView>,
     preset: (&Cut, &Vec<Block>),
-) -> Result<Definition, Refusal> {
-    let opened = opened_with(call, kind, in_force)?;
+) -> Definition {
     let given = opened.pinned.as_ref().or(stands);
     let (cut, blocks) = given.map_or(preset, |view| (&view.cut, &view.blocks));
     let mut started = Definition::of_blocks(kind.clone(), cut.clone(), blocks.clone());
     if !opened.changes.is_empty() {
         started.blocks = overlaid(&started, &opened.changes);
     }
-    Ok(started)
+    started
 }
 
 /// How many changes `next` makes of the view of its kind among `now`, or of the preset it was made from.
@@ -476,7 +518,8 @@ pub(crate) fn waiting(
     }
     let kind = &next.kind;
     let was = now.iter().find(|view| view.kind == *kind);
-    let was = started_with(call, kind, was, was, (&next.made_from, &next.preset))?;
+    let opened = opened_with(call, kind, was)?;
+    let was = started_with(kind, &opened, was, (&next.made_from, &next.preset));
     let next = Definition::of_blocks(kind.clone(), next.cut.clone(), next.blocks.clone());
     Ok(compare(&was, &next).changes.len())
 }
