@@ -861,11 +861,14 @@ impl View {
                 ("tool".to_owned(), vec![part], Known::Call(format!("{call}/output")))
             }
             kind if kind.ends_with("_call") => {
-                let part = called(kind, item, raw, path);
+                let (part, reparsed) = called(kind, item, raw, path);
                 let known = match part["id"].as_str() {
                     Some(call) => Known::Call(call.to_owned()),
                     None => Known::Place(kind.to_owned()),
                 };
+                if reparsed {
+                    message.reparsed_paths.push("/parts/0/input".to_owned());
+                }
                 ("assistant".to_owned(), vec![part], known)
             }
             // An item no rule knows went to the model or came from it all the same.
@@ -977,7 +980,7 @@ fn thoughts(item: &mut Fields) -> Vec<Value> {
 /// A call item's part. A function's arguments are JSON in a text, and its input
 /// is what they say; a text that is no JSON, like a custom tool's input, is the
 /// input as it stands.
-fn called(kind: &str, item: &mut Fields, raw: &str, path: &str) -> Value {
+fn called(kind: &str, item: &mut Fields, raw: &str, path: &str) -> (Value, bool) {
     let id = item.remove("call_id").filter(|id| !id.is_null());
     let id = id.or_else(|| item.get("id").cloned());
     let name = item.remove("name").unwrap_or_else(|| json!(kind));
@@ -987,10 +990,10 @@ fn called(kind: &str, item: &mut Fields, raw: &str, path: &str) -> Value {
     if let (Value::String(text), "arguments") = (&stated, field)
         && let Ok(input) = serde_json::from_str(text)
     {
-        return agent::call(id, name, input, Some(text), Fields::new());
+        return (agent::call(id, name, input, Some(text), Fields::new()), true);
     }
     let spelled = agent::spelled(raw, &format!("{path}/{field}"));
-    agent::call(id, name, stated, spelled, Fields::new())
+    (agent::call(id, name, stated, spelled, Fields::new()), false)
 }
 
 /// The parts of a message only an event holds: the blocks of a completed item,

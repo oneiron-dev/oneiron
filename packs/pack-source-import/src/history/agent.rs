@@ -110,12 +110,30 @@ impl HistoryFile {
         input: &str,
         recorded_at: u64,
     ) -> IngestResult<Vec<Value>> {
+        self.agent_messages_with_reparsed(harness, input, recorded_at)
+            .map(|(messages, _)| messages)
+    }
+
+    /// Like [`Self::agent_messages`], also returning the exact RFC 6901 pointer prefixes
+    /// (e.g. `"/messages/0/parts/0/input"`) whose values were reparsed from a depth-0 JSON-encoded
+    /// string, so every string beneath them is already depth-1 decoded.
+    pub(crate) fn agent_messages_with_reparsed(
+        &self,
+        harness: &str,
+        input: &str,
+        recorded_at: u64,
+    ) -> IngestResult<(Vec<Value>, Vec<String>)> {
         let harness = Harness::named(harness)?;
         let Log { threads, messages } = harness.read(self, input)?;
-        Ok(messages
-            .into_iter()
-            .map(|message| message.envelope(&threads, harness.name(), recorded_at))
-            .collect())
+        let mut out = Vec::with_capacity(messages.len());
+        let mut reparsed = Vec::new();
+        for (idx, mut message) in messages.into_iter().enumerate() {
+            for rel in std::mem::take(&mut message.reparsed_paths) {
+                reparsed.push(format!("/messages/{idx}{rel}"));
+            }
+            out.push(message.envelope(&threads, harness.name(), recorded_at));
+        }
+        Ok((out, reparsed))
     }
 }
 
@@ -286,6 +304,9 @@ pub(super) struct Message {
     pub(super) parts: Vec<Value>,
     /// What else the row holds, under its own names.
     pub(super) stated: Fields,
+    /// Relative JSON pointers inside the emitted message envelope (e.g. `"/parts/0/input"`)
+    /// whose values were reparsed from a depth-0 JSON-encoded string.
+    pub(super) reparsed_paths: Vec<String>,
 }
 
 impl Message {

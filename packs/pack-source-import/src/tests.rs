@@ -594,6 +594,248 @@ fn replace_markers_uses_outer_decoded_length_for_any_nested_json_string_field() 
     );
 }
 
+#[test]
+fn replace_markers_distinguishes_reparsed_quoted_fields_from_depth_0_json_documents() {
+    use crate::session::{
+        IngressSpanInfo, extract_session_metadata, history_file_of,
+        parse_session_messages_with_reparsed, replace_markers_and_collect_fields,
+        replace_markers_and_collect_fields_with_reparsed,
+    };
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use serde_json::json;
+
+    let ref_span = Id::of(Purpose::new("test.span"), &[b"quoted-reparsed"]);
+    let ingress = vec![IngressSpanInfo {
+        reference: ref_span,
+        offset: 0,
+        raw_length: 60,
+        decoded_length: 48,
+        outer_decoded_length: Some(53),
+        marker: "~os~test~0~".into(),
+    }];
+
+    // (a) Standalone mode: arbitrary strings with quotes around a marker, bare quoted strings,
+    //     and JSON with trailing garbage must all use `decoded_length`, while genuine depth-0
+    //     JSON object/array fields (including non-`arguments` names) keep `outer_decoded_length`.
+    let mut standalone_msgs = vec![json!({
+        "raw_payload": "{\"token\":\"~os~test~0~\"}",
+        "raw_input": "[\"~os~test~0~\"]",
+        "parts": [
+            {
+                "kind": "tool_call",
+                "input": {
+                    "cmd": "echo \"~os~test~0~\"",
+                    "curl": "curl -H \"Authorization: Bearer ~os~test~0~\"",
+                    "export": "export password=\"~os~test~0~\"",
+                    "quoted": "\"~os~test~0~\"",
+                    "trailing": "{\"k\":\"~os~test~0~\"} trailing"
+                },
+                "arguments": "{\"cmd\":\"echo \\\"~os~test~0~\\\"\"}"
+            }
+        ]
+    })];
+    let mut standalone_meta = json!({"raw_payload": "{\"token\":\"~os~test~0~\"}"});
+    let standalone =
+        replace_markers_and_collect_fields(&mut standalone_msgs, &mut standalone_meta, &ingress);
+    let standalone_lens: std::collections::BTreeMap<String, u64> = standalone[0]
+        .fields
+        .iter()
+        .map(|(ptr, _, len)| (ptr.clone(), *len))
+        .collect();
+    for depth1_ptr in [
+        "/messages/0/parts/0/input/cmd",
+        "/messages/0/parts/0/input/curl",
+        "/messages/0/parts/0/input/export",
+        "/messages/0/parts/0/input/quoted",
+        "/messages/0/parts/0/input/trailing",
+    ] {
+        assert_eq!(
+            standalone_lens.get(depth1_ptr),
+            Some(&48),
+            "{depth1_ptr} must mask with decoded_length"
+        );
+    }
+    for depth0_ptr in [
+        "/messages/0/raw_payload",
+        "/messages/0/raw_input",
+        "/messages/0/parts/0/arguments",
+        "/metadata/raw_payload",
+    ] {
+        assert_eq!(
+            standalone_lens.get(depth0_ptr),
+            Some(&53),
+            "{depth0_ptr} must mask with outer_decoded_length"
+        );
+    }
+
+    // (b) Structural mode from Codex parsing: EVERY reparsed field under `parts/0/input` — even
+    //     bare quoted `"~os~test~0~"` or JSON-shaped `{"tok":"~os~test~0~"}` — uses
+    //     `decoded_length`, while depth-0 `parts/0/arguments`, `payload/raw_payload`, and
+    //     `metadata/session_meta/raw_payload` all keep `outer_decoded_length`.
+    let codex_args = concat!(
+        r#"{"x":1.00,"#,
+        r#""cmd":"echo \"~os~test~0~\"","#,
+        r#""curl":"curl -H \"Authorization: Bearer ~os~test~0~\"","#,
+        r#""quoted":"\"~os~test~0~\"","#,
+        r#""snippet":"{\"tok\":\"~os~test~0~\"}"}"#,
+    );
+    let codex_text = [
+        json!({
+            "type": "session_meta",
+            "payload": {
+                "id": "codex-struct-1",
+                "cwd": "/repo",
+                "raw_payload": "{\"token\":\"~os~test~0~\"}"
+            }
+        }),
+        json!({
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "call_id": "fc-1",
+                "name": "shell",
+                "arguments": codex_args,
+                "raw_payload": "{\"token\":\"~os~test~0~\"}"
+            }
+        }),
+    ]
+    .iter()
+    .map(serde_json::Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    let file = history_file_of("codex-struct-1", None);
+    let (mut codex_msgs, reparsed_prefixes) =
+        parse_session_messages_with_reparsed("codex", &file, &codex_text, 1_000)
+            .expect("codex parses");
+    assert_eq!(reparsed_prefixes, vec!["/messages/0/parts/0/input"]);
+    let mut codex_meta = extract_session_metadata("codex", &codex_text, &codex_msgs);
+    let codex_collected = replace_markers_and_collect_fields_with_reparsed(
+        &mut codex_msgs,
+        &mut codex_meta,
+        &ingress,
+        &reparsed_prefixes,
+    );
+    let codex_lens: std::collections::BTreeMap<String, Vec<u64>> = codex_collected[0]
+        .fields
+        .iter()
+        .fold(std::collections::BTreeMap::new(), |mut acc, (ptr, _, len)| {
+            acc.entry(ptr.clone()).or_default().push(*len);
+            acc
+        });
+    for depth1_ptr in [
+        "/messages/0/parts/0/input/cmd",
+        "/messages/0/parts/0/input/curl",
+        "/messages/0/parts/0/input/quoted",
+        "/messages/0/parts/0/input/snippet",
+    ] {
+        assert_eq!(
+            codex_lens.get(depth1_ptr),
+            Some(&vec![48]),
+            "reparsed Codex field {depth1_ptr} must always mask with decoded_length"
+        );
+    }
+    assert_eq!(
+        codex_lens.get("/messages/0/parts/0/arguments"),
+        Some(&vec![53, 53, 53, 53]),
+        "unparsed depth-0 arguments must keep outer_decoded_length"
+    );
+    assert_eq!(
+        codex_lens.get("/messages/0/payload/raw_payload"),
+        Some(&vec![53]),
+        "depth-0 non-arguments payload.raw_payload must keep outer_decoded_length"
+    );
+    assert_eq!(
+        codex_lens.get("/metadata/session_meta/raw_payload"),
+        Some(&vec![53]),
+        "depth-0 non-arguments metadata raw_payload must keep outer_decoded_length"
+    );
+}
+
+proptest::proptest! {
+    #[test]
+    fn proptest_depth0_json_and_reparsed_codex_arguments_mask_lengths(
+        prefix in "[a-zA-Z0-9 _=\\-/:;'\"]{1,24}",
+        suffix in "[a-zA-Z0-9 _=\\-/:;'\"]{0,24}",
+        field_key in "[a-z_]{1,12}",
+        decoded_len in 8u64..80,
+        extra_len in 1u64..16,
+    ) {
+        use crate::session::{
+            IngressSpanInfo, history_file_of, parse_session_messages_with_reparsed,
+            replace_markers_and_collect_fields, replace_markers_and_collect_fields_with_reparsed,
+        };
+        use core_pack_api::base::fingerprint::{Id, Purpose};
+        use serde_json::json;
+
+        let marker = "~os~prop~0~";
+        let outer_len = decoded_len + extra_len;
+        let ingress = vec![IngressSpanInfo {
+            reference: Id::of(Purpose::new("test.prop"), &[b"span"]),
+            offset: 0,
+            raw_length: outer_len + 2,
+            decoded_length: decoded_len,
+            outer_decoded_length: Some(outer_len),
+            marker: marker.into(),
+        }];
+
+        // 1. Non-JSON text with quotes around the marker always masks with `decoded_length`, while
+        //    a genuine JSON object holding the same quoted value masks with `outer_decoded_length`.
+        let shell_cmd = format!("{prefix} \"{marker}\"{suffix}");
+        let json_blob = json!({ field_key.as_str(): shell_cmd }).to_string();
+        let mut msgs = vec![json!({
+            "plain_quoted": shell_cmd,
+            "raw_payload": json_blob,
+        })];
+        let mut meta = json!({});
+        let collected = replace_markers_and_collect_fields(&mut msgs, &mut meta, &ingress);
+        let lens: std::collections::BTreeMap<String, u64> = collected[0]
+            .fields
+            .iter()
+            .map(|(ptr, _, len)| (ptr.clone(), *len))
+            .collect();
+        proptest::prop_assert_eq!(lens.get("/messages/0/plain_quoted"), Some(&decoded_len));
+        proptest::prop_assert_eq!(lens.get("/messages/0/raw_payload"), Some(&outer_len));
+
+        // 2. Reparsed Codex `function_call.arguments` always masks `parts/0/input/*` with
+        //    `decoded_length`, even when the value itself is a JSON object string.
+        let codex_line = json!({
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "call_id": "fc-prop",
+                "name": "shell",
+                "arguments": json!({ "cmd": shell_cmd, "nested": json_blob }).to_string(),
+            }
+        })
+        .to_string()
+            + "\n";
+        let file = history_file_of("codex-prop", None);
+        let (mut codex_msgs, reparsed) =
+            parse_session_messages_with_reparsed("codex", &file, &codex_line, 1_000).unwrap();
+        let mut codex_meta = json!({});
+        let codex_collected = replace_markers_and_collect_fields_with_reparsed(
+            &mut codex_msgs,
+            &mut codex_meta,
+            &ingress,
+            &reparsed,
+        );
+        let codex_lens: std::collections::BTreeMap<String, u64> = codex_collected[0]
+            .fields
+            .iter()
+            .map(|(ptr, _, len)| (ptr.clone(), *len))
+            .collect();
+        proptest::prop_assert_eq!(
+            codex_lens.get("/messages/0/parts/0/input/cmd"),
+            Some(&decoded_len)
+        );
+        proptest::prop_assert_eq!(
+            codex_lens.get("/messages/0/parts/0/input/nested"),
+            Some(&decoded_len)
+        );
+    }
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

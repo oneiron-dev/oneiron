@@ -7,7 +7,7 @@ use crate::ingest_error::{IngestError, IngestResult};
 use core_pack_api::ContentHash;
 use core_pack_api::base::fingerprint::Id;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The five supported coding-agent harnesses.
 pub const HARNESSES: [&str; 5] = ["claude-code", "codex", "cursor", "copilot", "antigravity"];
@@ -93,11 +93,27 @@ pub fn parse_session_messages(
     text: &str,
     recorded_at: u64,
 ) -> IngestResult<Vec<Value>> {
+    parse_session_messages_with_reparsed(harness, file, text, recorded_at)
+        .map(|(messages, _)| messages)
+}
+
+/// Parses a session log for any of the five registered harnesses (`claude-code`, `codex`,
+/// `cursor`, `copilot`, `antigravity`) into ordered normalized message JSON objects alongside the
+/// exact RFC 6901 pointer prefixes (e.g. `"/messages/0/parts/0/input"`) whose values were reparsed
+/// from a depth-0 JSON-encoded string.
+pub(crate) fn parse_session_messages_with_reparsed(
+    harness: &str,
+    file: &HistoryFile,
+    text: &str,
+    recorded_at: u64,
+) -> IngestResult<(Vec<Value>, Vec<String>)> {
     match harness {
         "claude-code" | "codex" | "cursor" | "copilot" => {
-            file.agent_messages(harness, text, recorded_at)
+            file.agent_messages_with_reparsed(harness, text, recorded_at)
         }
-        "antigravity" => file.antigravity_messages(text, recorded_at),
+        "antigravity" => file
+            .antigravity_messages(text, recorded_at)
+            .map(|messages| (messages, Vec::new())),
         other => Err(IngestError::UnsupportedSchema {
             source_id: "import.session",
             expected: "claude-code, codex, cursor, copilot or antigravity",
@@ -452,12 +468,64 @@ pub fn write_canonical_json(val: &Value, out: &mut Vec<u8>) {
 
 // ---- Span marker replacement & RFC 6901 field collection --------------------------------------
 
+const MAX_JSON_PARSE_DEPTH: usize = 128;
+
+/// Provenance rule deciding whether a string field holds depth-0 decoded bytes or already-reparsed
+/// depth-1 bytes.
+#[derive(Clone, Copy)]
+enum FieldDepthMode<'a> {
+    /// Exact structural provenance from [`parse_session_messages_with_reparsed`]: pointers at or
+    /// beneath `reparsed` are already-reparsed depth-1 values (always `decoded_length`), while
+    /// every other string came directly from a depth-0 JSON literal (`outer_decoded_length` when
+    /// present).
+    Structural { reparsed: &'a BTreeSet<&'a str> },
+    /// Standalone call without parser provenance: treats a string as a depth-0 JSON-encoded
+    /// document only when the entire string parses as a valid RFC 8259 JSON object or array and
+    /// the marker lies strictly inside one of its RFC 8259 string tokens.
+    StandaloneJsonDocument,
+}
+
 /// Walks `messages` and `metadata`, replacing every Gate-injected scan-clean marker with `*`
 /// bytes of exact decoded length and collecting `(json_pointer, offset, length)` for each span.
 pub fn replace_markers_and_collect_fields(
     messages: &mut [Value],
     metadata: &mut Value,
     ingress: &[IngressSpanInfo],
+) -> Vec<CollectedSpan> {
+    replace_markers_with_mode(
+        messages,
+        metadata,
+        ingress,
+        FieldDepthMode::StandaloneJsonDocument,
+    )
+}
+
+/// Like [`replace_markers_and_collect_fields`], using exact structural provenance from
+/// [`parse_session_messages_with_reparsed`] so reparsed depth-1 fields always mask with
+/// `decoded_length` (even when they contain quotes or JSON-looking text) while depth-0 fields keep
+/// `outer_decoded_length`.
+pub(crate) fn replace_markers_and_collect_fields_with_reparsed(
+    messages: &mut [Value],
+    metadata: &mut Value,
+    ingress: &[IngressSpanInfo],
+    reparsed_prefixes: &[String],
+) -> Vec<CollectedSpan> {
+    let reparsed: BTreeSet<&str> = reparsed_prefixes.iter().map(String::as_str).collect();
+    replace_markers_with_mode(
+        messages,
+        metadata,
+        ingress,
+        FieldDepthMode::Structural {
+            reparsed: &reparsed,
+        },
+    )
+}
+
+fn replace_markers_with_mode(
+    messages: &mut [Value],
+    metadata: &mut Value,
+    ingress: &[IngressSpanInfo],
+    mode: FieldDepthMode<'_>,
 ) -> Vec<CollectedSpan> {
     let mut collected: Vec<CollectedSpan> = ingress
         .iter()
@@ -474,9 +542,9 @@ pub fn replace_markers_and_collect_fields(
 
     for (i, msg) in messages.iter_mut().enumerate() {
         let base = format!("/messages/{i}");
-        walk_value(msg, &base, ingress, &mut collected);
+        walk_value(msg, &base, mode, false, ingress, &mut collected);
     }
-    walk_value(metadata, "/metadata", ingress, &mut collected);
+    walk_value(metadata, "/metadata", mode, false, ingress, &mut collected);
     collected
 }
 
@@ -490,23 +558,31 @@ fn escape_pointer_token(token: &str) -> String {
 fn walk_value(
     val: &mut Value,
     pointer: &str,
+    mode: FieldDepthMode<'_>,
+    in_reparsed: bool,
     ingress: &[IngressSpanInfo],
     collected: &mut [CollectedSpan],
 ) {
+    let in_reparsed = in_reparsed
+        || matches!(
+            mode,
+            FieldDepthMode::Structural { reparsed }
+                if !reparsed.is_empty() && reparsed.contains(pointer)
+        );
     match val {
         Value::String(s) => {
-            replace_in_string(s, pointer, ingress, collected);
+            replace_in_string(s, pointer, mode, in_reparsed, ingress, collected);
         }
         Value::Array(items) => {
             for (i, item) in items.iter_mut().enumerate() {
                 let child = format!("{pointer}/{i}");
-                walk_value(item, &child, ingress, collected);
+                walk_value(item, &child, mode, in_reparsed, ingress, collected);
             }
         }
         Value::Object(map) => {
             for (k, v) in map.iter_mut() {
                 let child = format!("{pointer}/{}", escape_pointer_token(k));
-                walk_value(v, &child, ingress, collected);
+                walk_value(v, &child, mode, in_reparsed, ingress, collected);
             }
         }
         _ => {}
@@ -531,6 +607,9 @@ fn parse_hex4(bytes: &[u8]) -> Option<u16> {
 }
 
 fn scan_json_string_end(bytes: &[u8], open_quote: usize) -> Option<usize> {
+    if bytes.get(open_quote) != Some(&b'"') {
+        return None;
+    }
     let mut i = open_quote + 1;
     while i < bytes.len() {
         let b = bytes[i];
@@ -557,6 +636,8 @@ fn scan_json_string_end(bytes: &[u8], open_quote: usize) -> Option<usize> {
                         } else {
                             return None;
                         }
+                    } else if (0xDC00..=0xDFFF).contains(&u1) {
+                        return None;
                     } else {
                         i += 6;
                     }
@@ -570,30 +651,182 @@ fn scan_json_string_end(bytes: &[u8], open_quote: usize) -> Option<usize> {
     None
 }
 
-/// Returns `true` when `start..end` lies strictly inside an RFC 8259 JSON string literal within
-/// `s`, meaning `s` still carries a depth-0 JSON-encoded string (rather than a value already
-/// reparsed from JSON into a depth-1 field).
-fn marker_inside_json_string(s: &str, start: usize, end: usize) -> bool {
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'"'
-            && let Some(close) = scan_json_string_end(bytes, i)
+struct JsonDocScanner<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    strings: Vec<(usize, usize)>,
+}
+
+impl<'a> JsonDocScanner<'a> {
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len()
+            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n')
         {
-            if start > i && end <= close {
-                return true;
-            }
-            i = close + 1;
-            continue;
+            self.pos += 1;
         }
-        i += 1;
     }
-    false
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn eat_lit(&mut self, lit: &[u8]) -> Option<()> {
+        let end = self.pos.checked_add(lit.len())?;
+        if self.bytes.get(self.pos..end) == Some(lit) {
+            self.pos = end;
+            Some(())
+        } else {
+            None
+        }
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Option<()> {
+        if depth >= MAX_JSON_PARSE_DEPTH {
+            return None;
+        }
+        self.skip_ws();
+        match self.peek()? {
+            b'{' => self.parse_object(depth + 1),
+            b'[' => self.parse_array(depth + 1),
+            b'"' => self.parse_string(),
+            b't' => self.eat_lit(b"true"),
+            b'f' => self.eat_lit(b"false"),
+            b'n' => self.eat_lit(b"null"),
+            b'-' | b'0'..=b'9' => self.parse_number(),
+            _ => None,
+        }
+    }
+
+    fn parse_string(&mut self) -> Option<()> {
+        let open = self.pos;
+        let close = scan_json_string_end(self.bytes, open)?;
+        self.strings.push((open, close));
+        self.pos = close + 1;
+        Some(())
+    }
+
+    fn parse_number(&mut self) -> Option<()> {
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek()? {
+            b'0' => self.pos += 1,
+            b'1'..=b'9' => {
+                self.pos += 1;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return None,
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return None;
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return None;
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        Some(())
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Option<()> {
+        if depth >= MAX_JSON_PARSE_DEPTH {
+            return None;
+        }
+        self.pos += 1;
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Some(());
+        }
+        loop {
+            self.parse_value(depth)?;
+            self.skip_ws();
+            match self.peek()? {
+                b',' => self.pos += 1,
+                b']' => {
+                    self.pos += 1;
+                    return Some(());
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Option<()> {
+        if depth >= MAX_JSON_PARSE_DEPTH {
+            return None;
+        }
+        self.pos += 1;
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Some(());
+        }
+        loop {
+            self.skip_ws();
+            if self.peek() != Some(b'"') {
+                return None;
+            }
+            self.parse_string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return None;
+            }
+            self.pos += 1;
+            self.parse_value(depth)?;
+            self.skip_ws();
+            match self.peek()? {
+                b',' => self.pos += 1,
+                b'}' => {
+                    self.pos += 1;
+                    return Some(());
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+/// Strictly parses `s` as a complete RFC 8259 JSON object or array (rejecting arbitrary text
+/// containing quotes, bare quoted strings, or trailing garbage) and returns the
+/// `(open_quote, close_quote)` byte offsets of every RFC 8259 string token in the document.
+fn parse_json_document_string_spans(s: &str) -> Option<Vec<(usize, usize)>> {
+    let bytes = s.as_bytes();
+    let mut p = JsonDocScanner {
+        bytes,
+        pos: 0,
+        strings: Vec::new(),
+    };
+    p.skip_ws();
+    match p.peek()? {
+        b'{' => p.parse_object(0)?,
+        b'[' => p.parse_array(0)?,
+        _ => return None,
+    }
+    p.skip_ws();
+    (p.pos == bytes.len()).then_some(p.strings)
 }
 
 fn replace_in_string(
     s: &mut String,
     pointer: &str,
+    mode: FieldDepthMode<'_>,
+    in_reparsed: bool,
     ingress: &[IngressSpanInfo],
     collected: &mut [CollectedSpan],
 ) {
@@ -605,6 +838,7 @@ fn replace_in_string(
     // offset reflects the final masked string.
     let mut out = String::with_capacity(s.len());
     let mut recorded: Vec<(usize, u64, u64)> = Vec::new();
+    let mut cached_json_spans: Option<Option<Vec<(usize, usize)>>> = None;
     let mut pos = 0usize;
     while pos < s.len() {
         let rest = &s[pos..];
@@ -621,8 +855,21 @@ fn replace_in_string(
         let span = &ingress[idx];
         let marker_start = pos + rel;
         let marker_end = marker_start + span.marker.len();
-        let rep_len = match span.outer_decoded_length {
-            Some(outer_len) if marker_inside_json_string(s, marker_start, marker_end) => outer_len,
+        let rep_len = match (mode, span.outer_decoded_length) {
+            (FieldDepthMode::Structural { .. }, Some(outer_len)) if !in_reparsed => outer_len,
+            (FieldDepthMode::StandaloneJsonDocument, Some(outer_len)) => {
+                let spans =
+                    cached_json_spans.get_or_insert_with(|| parse_json_document_string_spans(s));
+                if spans.as_deref().is_some_and(|spans| {
+                    spans
+                        .iter()
+                        .any(|&(open, close)| marker_start > open && marker_end <= close)
+                }) {
+                    outer_len
+                } else {
+                    span.decoded_length
+                }
+            }
             _ => span.decoded_length,
         };
         let mask_start = out.len() as u64;

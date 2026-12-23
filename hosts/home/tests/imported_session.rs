@@ -34,7 +34,7 @@ use proofs_host::{
     Build, KeyHandle, Steered, Steps, Vault as ProofVault, decode, done as proof_done,
     refused as proof_refused,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::Write;
@@ -2700,6 +2700,390 @@ fn large_bound_json_payload_escapes_reconstructed_secrets_cleanly() {
 
     // Zero clear-text secrets in any stored table or stored blob!
     for secret_str in [&pem_obj, &pem_nested, &pem_arr, &quoted_pwd] {
+        assert!(v.tables_holding(secret_str.as_bytes()).is_empty());
+        assert!(v.large_bytes_holding(secret_str.as_bytes()).is_empty());
+    }
+}
+
+#[test]
+fn codex_reparsed_quoted_arguments_use_decoded_while_depth_0_json_uses_outer_decoded() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    enum StoredSpanKind {
+        Raw,
+        Decoded,
+        OuterDecoded,
+        JsonStringDecoded,
+        JsonStringOuterDecoded,
+    }
+
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    struct StoredFieldSpan {
+        pointer: String,
+        offset: u64,
+        length: u64,
+        reference: Id,
+        kind: StoredSpanKind,
+    }
+
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    struct StoredFieldBindingRow {
+        place: Place,
+        fields: Vec<StoredFieldSpan>,
+    }
+
+    let place = Place {
+        relationship: Axis::One(test_id("codex-quoted-study")),
+        ..Place::whole_world(test_id("codex-quoted-world"))
+    };
+    let (mut v, seat, reader) = setup_session_vault(place);
+
+    let pem = synth_pem("QCDX");
+    let pem_outer = pem.replace('\n', "\\n");
+    let token_decoded = synth_secret('A');
+    let token_outer = format!("sk-proj-\\u0041{}", "A".repeat(39));
+    let quoted_pwd = ["Ab91", "\"cd", "\\ef", "82Gh"].concat();
+    let quoted_pwd_outer = ["Ab91", "\\\"cd", "\\\\ef", "82Gh"].concat();
+
+    // (1) Codex function_call with quotes + `\n` escapes in PEM reparsed into `parts[0].input.cmd`
+    let cmd_pem = format!("echo \"{pem}\"");
+    let call1_args = json!({ "cmd": cmd_pem }).to_string();
+
+    // (2) Codex function_call with quotes + `\u0041` escape reparsed into `parts[0].input.cmd`
+    let cmd_token_expected = format!("curl -H \"Authorization: Bearer {token_decoded}\"");
+    let call2_args = format!("{{\"cmd\":\"curl -H \\\"Authorization: Bearer {token_outer}\\\"\"}}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&call2_args).unwrap()["cmd"].as_str(),
+        Some(cmd_token_expected.as_str())
+    );
+
+    // (3) Codex function_call with quotes + `\"` and `\\` escapes inside secret reparsed into
+    //     `parts[0].input.cmd`
+    let cmd_pwd_expected = format!("export password=\"{quoted_pwd}\"");
+    let call3_args = json!({ "cmd": cmd_pwd_expected }).to_string();
+
+    // (4) Codex function_call with `1.00` (so BOTH depth-1 `parts[0].input` AND depth-0
+    //     `parts[0].arguments` are emitted) plus bare quoted & JSON-shaped depth-1 strings AND a
+    //     genuine depth-0 non-`arguments` JSON string field (`raw_payload`) on the same payload!
+    let quoted_expected = format!("\"{pem}\"");
+    let snippet_expected = format!("{{\"tok\":\"{token_decoded}\"}}");
+    let call4_args = format!(
+        "{{\"x\":1.00,\"quoted\":\"\\\"{pem_outer}\\\"\",\"snippet\":\"{{\\\"tok\\\":\\\"{token_outer}\\\"}}\"}}"
+    );
+    let call4_parsed: Value = serde_json::from_str(&call4_args).unwrap();
+    assert_eq!(
+        call4_parsed["quoted"].as_str(),
+        Some(quoted_expected.as_str())
+    );
+    assert_eq!(
+        call4_parsed["snippet"].as_str(),
+        Some(snippet_expected.as_str())
+    );
+
+    let meta_raw_payload = format!("{{\"token\":\"{token_outer}\"}}");
+    let msg_raw_payload = format!("{{\"pem\":\"{pem_outer}\"}}");
+
+    let codex_raw = [
+        json!({
+            "type": "session_meta",
+            "payload": {
+                "id": "codex-quoted-1",
+                "cwd": "/repo",
+                "raw_payload": meta_raw_payload,
+            }
+        }),
+        json!({
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "call_id": "fc-pem",
+                "name": "shell",
+                "arguments": call1_args,
+            }
+        }),
+        json!({
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "call_id": "fc-u41",
+                "name": "shell",
+                "arguments": call2_args,
+            }
+        }),
+        json!({
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "call_id": "fc-esc",
+                "name": "shell",
+                "arguments": call3_args,
+            }
+        }),
+        json!({
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "call_id": "fc-both",
+                "name": "shell",
+                "arguments": call4_args,
+                "raw_payload": msg_raw_payload,
+            }
+        }),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+
+    let landed: SessionImported = decode(
+        &proof_done(
+            v.call(
+                Some(seat.key),
+                pack_source_import::verbs::SESSION,
+                plain_frame(&session_asked(
+                    "codex",
+                    "codex-quoted-1",
+                    None,
+                    codex_raw.as_bytes().to_vec(),
+                )),
+                place,
+            ),
+            &pack_source_import::verbs::SESSION,
+        )
+        .0,
+    );
+    let sid = landed.session.expect("codex session id");
+    assert_eq!(landed.added, Some(4));
+
+    let read_page = |v: &mut ProofVault, key: Option<KeyHandle>| -> Value {
+        decode::<SessionRead>(
+            &proof_done(
+                v.call(
+                    key,
+                    pack_talk::verbs::READ_SESSION,
+                    plain_frame(&ReadSessionArgs::start(sid)),
+                    place,
+                ),
+                &pack_talk::verbs::READ_SESSION,
+            )
+            .0,
+        )
+        .0
+    };
+
+    let reader_page = read_page(&mut v, Some(reader.key));
+    let seat_page = read_page(&mut v, Some(seat.key));
+    let owner_page = read_page(&mut v, None);
+
+    // (a) Non-privileged reader: reparsed depth-1 fields mask with exact `decoded_length`, while
+    //     genuine depth-0 JSON-encoded fields mask with `outer_decoded_length` and stay valid JSON.
+    assert_eq!(
+        reader_page["messages"][0]["parts"][0]["input"]["cmd"].as_str(),
+        Some(format!("echo \"{}\"", "*".repeat(pem.len())).as_str()),
+        "reparsed PEM cmd must mask with decoded_length, not outer_decoded_length"
+    );
+    assert_eq!(
+        reader_page["messages"][1]["parts"][0]["input"]["cmd"].as_str(),
+        Some(
+            format!(
+                "curl -H \"Authorization: Bearer {}\"",
+                "*".repeat(token_decoded.len())
+            )
+            .as_str()
+        ),
+        "reparsed \\u0041 token cmd must mask with decoded_length, not outer_decoded_length"
+    );
+    assert_eq!(
+        reader_page["messages"][2]["parts"][0]["input"]["cmd"].as_str(),
+        Some(format!("export password=\"{}\"", "*".repeat(quoted_pwd.len())).as_str()),
+        "reparsed escaped-quote password cmd must mask with decoded_length"
+    );
+    assert_eq!(
+        reader_page["messages"][3]["parts"][0]["input"]["quoted"].as_str(),
+        Some(format!("\"{}\"", "*".repeat(pem.len())).as_str()),
+        "reparsed bare-quoted PEM must mask with decoded_length"
+    );
+    assert_eq!(
+        reader_page["messages"][3]["parts"][0]["input"]["snippet"].as_str(),
+        Some(format!("{{\"tok\":\"{}\"}}", "*".repeat(token_decoded.len())).as_str()),
+        "reparsed JSON-shaped snippet must mask with decoded_length"
+    );
+
+    let reader_meta_raw = reader_page["metadata"]["session_meta"]["raw_payload"]
+        .as_str()
+        .expect("reader metadata raw_payload");
+    let reader_meta_parsed: Value = serde_json::from_str(reader_meta_raw)
+        .expect("masked metadata raw_payload stays valid JSON");
+    assert_eq!(
+        reader_meta_parsed["token"].as_str().map(str::len),
+        Some(token_outer.len()),
+        "depth-0 metadata raw_payload must mask with outer_decoded_length"
+    );
+
+    let reader_msg_raw = reader_page["messages"][3]["payload"]["raw_payload"]
+        .as_str()
+        .expect("reader message raw_payload");
+    let reader_msg_parsed: Value =
+        serde_json::from_str(reader_msg_raw).expect("masked message raw_payload stays valid JSON");
+    assert_eq!(
+        reader_msg_parsed["pem"].as_str().map(str::len),
+        Some(pem_outer.len()),
+        "depth-0 message payload.raw_payload must mask with outer_decoded_length"
+    );
+
+    let reader_args = reader_page["messages"][3]["parts"][0]["arguments"]
+        .as_str()
+        .expect("reader depth-0 arguments");
+    let reader_args_parsed: Value =
+        serde_json::from_str(reader_args).expect("masked arguments stays valid JSON");
+    assert_eq!(
+        reader_args_parsed["quoted"].as_str(),
+        Some(format!("\"{}\"", "*".repeat(pem_outer.len())).as_str()),
+        "depth-0 arguments must mask with outer_decoded_length"
+    );
+
+    // (b) Ingester and Owner reconstruct EXACT decoded bytes (actual newlines / quotes &
+    //     backslashes / decoded `A`, never literal `\n` / `\"` / `\u0041`) for reparsed fields
+    //     AND exact verbatim valid JSON strings for depth-0 JSON-encoded fields.
+    for page in [&seat_page, &owner_page] {
+        assert_eq!(
+            page["messages"][0]["parts"][0]["input"]["cmd"].as_str(),
+            Some(cmd_pem.as_str()),
+            "reconstructed PEM cmd must have actual newlines, not literal \\n"
+        );
+        assert_eq!(
+            page["messages"][1]["parts"][0]["input"]["cmd"].as_str(),
+            Some(cmd_token_expected.as_str()),
+            "reconstructed token cmd must have decoded A, not literal \\u0041"
+        );
+        assert_eq!(
+            page["messages"][2]["parts"][0]["input"]["cmd"].as_str(),
+            Some(cmd_pwd_expected.as_str()),
+            "reconstructed password cmd must have actual quotes/backslashes, not literal \\\"/\\\\"
+        );
+        assert_eq!(
+            page["messages"][3]["parts"][0]["input"]["quoted"].as_str(),
+            Some(quoted_expected.as_str()),
+            "reconstructed bare-quoted PEM must have actual newlines"
+        );
+        assert_eq!(
+            page["messages"][3]["parts"][0]["input"]["snippet"].as_str(),
+            Some(snippet_expected.as_str()),
+            "reconstructed JSON-shaped snippet must have decoded A"
+        );
+        assert_eq!(
+            page["messages"][3]["parts"][0]["arguments"].as_str(),
+            Some(call4_args.as_str()),
+            "depth-0 arguments must reconstruct verbatim"
+        );
+        let got_msg_raw = page["messages"][3]["payload"]["raw_payload"]
+            .as_str()
+            .expect("reconstructed message raw_payload");
+        assert_eq!(got_msg_raw, msg_raw_payload);
+        let parsed_msg_raw: Value = serde_json::from_str(got_msg_raw)
+            .expect("reconstructed message raw_payload must be valid JSON");
+        assert_eq!(parsed_msg_raw["pem"].as_str(), Some(pem.as_str()));
+
+        let got_meta_raw = page["metadata"]["session_meta"]["raw_payload"]
+            .as_str()
+            .expect("reconstructed metadata raw_payload");
+        assert_eq!(got_meta_raw, meta_raw_payload);
+        let parsed_meta_raw: Value = serde_json::from_str(got_meta_raw)
+            .expect("reconstructed metadata raw_payload must be valid JSON");
+        assert_eq!(
+            parsed_meta_raw["token"].as_str(),
+            Some(token_decoded.as_str())
+        );
+    }
+
+    // (c) Verify persisted `gate.session_binding` `SpanKind` classification directly:
+    //     reparsed depth-1 `parts[0].input.*` fields MUST be `SpanKind::Decoded`, while depth-0
+    //     JSON-encoded fields (`arguments`, `payload.raw_payload`, `session_meta.raw_payload`)
+    //     MUST be `SpanKind::OuterDecoded`.
+    let sid_bytes = sid.to_stored();
+    let msg_ids: Vec<Id> = (0..4)
+        .map(|i| serde_json::from_value(owner_page["messages"][i]["message"].clone()).unwrap())
+        .collect();
+    let mut msg_spans_by_idx: std::collections::BTreeMap<usize, Vec<StoredFieldSpan>> =
+        std::collections::BTreeMap::new();
+    let mut meta_spans: Vec<StoredFieldSpan> = Vec::new();
+    for (key, row) in v.stored_rows() {
+        if key.table != TABLE_SESSION_BINDING || key.key.len() < 70 || key.key[..33] != sid_bytes {
+            continue;
+        }
+        let tag = &key.key[33..37];
+        if tag == b"msg\0" {
+            let target = Id::from_stored(&key.key[37..70]).expect("msg target id");
+            if let Some(idx) = msg_ids.iter().position(|id| *id == target) {
+                let bound: StoredFieldBindingRow =
+                    row.read_in_form().expect("FieldBindingRow decodes");
+                msg_spans_by_idx.insert(idx, bound.fields);
+            }
+        } else if tag == b"meta" {
+            let bound: StoredFieldBindingRow =
+                row.read_in_form().expect("meta FieldBindingRow decodes");
+            meta_spans.extend(bound.fields);
+        }
+    }
+
+    assert_eq!(msg_spans_by_idx[&0].len(), 1);
+    assert_eq!(msg_spans_by_idx[&0][0].pointer, "/parts/0/input/cmd");
+    assert_eq!(msg_spans_by_idx[&0][0].kind, StoredSpanKind::Decoded);
+    assert_eq!(msg_spans_by_idx[&0][0].length, pem.len() as u64);
+
+    assert_eq!(msg_spans_by_idx[&1].len(), 1);
+    assert_eq!(msg_spans_by_idx[&1][0].pointer, "/parts/0/input/cmd");
+    assert_eq!(msg_spans_by_idx[&1][0].kind, StoredSpanKind::Decoded);
+    assert_eq!(msg_spans_by_idx[&1][0].length, token_decoded.len() as u64);
+
+    assert_eq!(msg_spans_by_idx[&2].len(), 1);
+    assert_eq!(msg_spans_by_idx[&2][0].pointer, "/parts/0/input/cmd");
+    assert_eq!(msg_spans_by_idx[&2][0].kind, StoredSpanKind::Decoded);
+    assert_eq!(msg_spans_by_idx[&2][0].length, quoted_pwd.len() as u64);
+
+    let msg3_fields = &msg_spans_by_idx[&3];
+    let find_msg3 = |ptr: &str| -> Vec<(StoredSpanKind, u64)> {
+        msg3_fields
+            .iter()
+            .filter(|f| f.pointer == ptr)
+            .map(|f| (f.kind, f.length))
+            .collect()
+    };
+    assert_eq!(
+        find_msg3("/parts/0/input/quoted"),
+        vec![(StoredSpanKind::Decoded, pem.len() as u64)]
+    );
+    assert_eq!(
+        find_msg3("/parts/0/input/snippet"),
+        vec![(StoredSpanKind::Decoded, token_decoded.len() as u64)]
+    );
+    assert_eq!(
+        find_msg3("/payload/raw_payload"),
+        vec![(StoredSpanKind::OuterDecoded, pem_outer.len() as u64)]
+    );
+    let mut arg_spans = find_msg3("/parts/0/arguments");
+    arg_spans.sort_by_key(|&(_, len)| len);
+    let mut expected_arg_spans = vec![
+        (StoredSpanKind::OuterDecoded, pem_outer.len() as u64),
+        (StoredSpanKind::OuterDecoded, token_outer.len() as u64),
+    ];
+    expected_arg_spans.sort_by_key(|&(_, len)| len);
+    assert_eq!(arg_spans, expected_arg_spans);
+
+    assert_eq!(meta_spans.len(), 1);
+    assert_eq!(meta_spans[0].pointer, "/session_meta/raw_payload");
+    assert_eq!(meta_spans[0].kind, StoredSpanKind::OuterDecoded);
+    assert_eq!(meta_spans[0].length, token_outer.len() as u64);
+
+    // Zero clear-text secrets in any stored table or stored blob!
+    for secret_str in [
+        pem.as_str(),
+        pem_outer.as_str(),
+        token_decoded.as_str(),
+        token_outer.as_str(),
+        quoted_pwd.as_str(),
+        quoted_pwd_outer.as_str(),
+    ] {
         assert!(v.tables_holding(secret_str.as_bytes()).is_empty());
         assert!(v.large_bytes_holding(secret_str.as_bytes()).is_empty());
     }

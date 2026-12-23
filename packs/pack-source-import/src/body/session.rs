@@ -9,7 +9,8 @@ use crate::forms::{Format, SessionAsked, SessionImported};
 use crate::session::{
     self, CollectedSpan, IngressSpanInfo, detect_format_harness, extract_session_metadata,
     history_file_of, message_evidence_hash, message_key_hashes, parse_session_messages,
-    replace_markers_and_collect_fields, resolve_identity, write_canonical_json,
+    parse_session_messages_with_reparsed, replace_markers_and_collect_fields_with_reparsed,
+    resolve_identity, write_canonical_json,
 };
 use crate::{kinds, purposes, receipts, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -492,13 +493,14 @@ pub(crate) fn import_session(act: &Act<'_>, input: &[u8]) -> Result<Answer, Refu
         )
     })?;
 
-    let mut messages = parse_session_messages(&args.harness, &file, parse_text, act.cx.at.0)
-        .map_err(|err| {
-            Refusal::new(
-                words::EXPORT_UNREADABLE,
-                format!("session log did not decode as {}: {err}", args.harness),
-            )
-        })?;
+    let (mut messages, reparsed_prefixes) =
+        parse_session_messages_with_reparsed(&args.harness, &file, parse_text, act.cx.at.0)
+            .map_err(|err| {
+                Refusal::new(
+                    words::EXPORT_UNREADABLE,
+                    format!("session log did not decode as {}: {err}", args.harness),
+                )
+            })?;
     let resolved = resolve_identity(&args.harness, &file, parse_text, &messages);
     let mut metadata = extract_session_metadata(&args.harness, parse_text, &messages);
     if let Some(work_val) = work_meta
@@ -507,8 +509,12 @@ pub(crate) fn import_session(act: &Act<'_>, input: &[u8]) -> Result<Answer, Refu
         obj.insert("work".into(), work_val);
     }
 
-    let collected: Vec<CollectedSpan> =
-        replace_markers_and_collect_fields(&mut messages, &mut metadata, &ingress_spans);
+    let collected: Vec<CollectedSpan> = replace_markers_and_collect_fields_with_reparsed(
+        &mut messages,
+        &mut metadata,
+        &ingress_spans,
+        &reparsed_prefixes,
+    );
     let talk_spans: Vec<TalkSealedSpan> = collected
         .into_iter()
         .map(|s| TalkSealedSpan {
