@@ -1,5 +1,6 @@
-//! One QuickJS component instance per guest. Its Wasmtime future suspends only
-//! on a verb import; dropping it drops the suspended stack and Store together.
+//! One QuickJS component instance per guest. Its Wasmtime future suspends on a
+//! verb import, and now and then for a look at the run's deadline; dropping it
+//! drops the suspended stack and Store together.
 
 mod model_view;
 
@@ -11,7 +12,7 @@ use crate::forms::{DOOR_FRAME, Forms};
 use crate::runner::{GuestStep, InProgramFence, InProgramGuest};
 use core_base::register::Name;
 use core_pack_api::ImportAnswer;
-use core_pack_api::runner::{HELP, IMPORT_HELD, TrapText};
+use core_pack_api::runner::{HELP, IMPORT_HELD, TrapText, run_expired};
 use model_view::{Call, View};
 use rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256;
 use serde_json::{Value, json};
@@ -31,7 +32,8 @@ wasmtime::component::bindgen!({
 const COMPONENT: &[u8] =
     include_bytes!("../../../components/code-run-quickjs/artifacts/quickjs-first-party.wasm");
 const SHA256: &str = "bd478738c6c071bdefc7c75db0ea921d026defa61eb2b4180819998b45d138fa";
-const STEP_FUEL: u64 = 200_000_000;
+/// The fuel a program burns between two looks at the run's deadline: some milliseconds of work.
+const LOOK_EVERY: u64 = 10_000_000;
 const MESSAGE: usize = 1 << 20;
 // QuickJS tracks 24 MiB itself; allow room for the interpreter and canonical ABI.
 const MEMORY: usize = 32 << 20;
@@ -83,10 +85,11 @@ impl QuickJs {
                 Box::new(verb_call(store, name, input))
             })?;
         let fence = Self(GuestPre::new(linker.instantiate_pre(&component)?)?);
-        let mut fuel = STEP_FUEL;
+        let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
         let probe = "const inc = x => x + 1n; finish(String(inc(await Promise.resolve(41n))))";
         let request = json!([probe, ""]).to_string();
-        let mut guest = fence.program(request, Arc::default(), Arc::new(|_, _| None));
+        // Not cut by the deadline of the run that happens to be the first: its answer stands for all.
+        let mut guest = fence.program(request, Arc::default(), Arc::new(|_, _| None), None);
         wasmtime::ensure!(
             matches!(guest.step(None, &mut fuel), GuestStep::Done { output } if output == b"42"),
             "QuickJS probe failed"
@@ -94,21 +97,29 @@ impl QuickJs {
         Ok(fence)
     }
 
-    fn program(&self, request: String, forms: Arc<Forms>, project: Arc<Project>) -> Program {
+    /// A program that suspends for a look at the run's deadline each `look_every` units of fuel.
+    fn program(
+        &self,
+        request: String,
+        forms: Arc<Forms>,
+        project: Arc<Project>,
+        look_every: Option<u64>,
+    ) -> Program {
         let port = Arc::default();
         let step = Step::new(request, forms, project, Arc::clone(&port));
         Program {
             port,
-            run: Box::pin(Self::run(self.0.clone(), step)),
+            run: Box::pin(Self::run(self.0.clone(), step, look_every)),
             said: None,
         }
     }
 
-    async fn run(pre: GuestPre<Step>, step: Step) -> Ended {
+    async fn run(pre: GuestPre<Step>, step: Step, look_every: Option<u64>) -> Ended {
         let budget = step.port.lock().unwrap().fuel;
         let mut store = Store::new(pre.engine(), step);
         store.limiter(|step| &mut step.limits);
         store.set_fuel(budget)?;
+        store.fuel_async_yield_interval(look_every)?;
         let result = async {
             let guest = pre.instantiate_async(&mut store).await?;
             guest.call_run_step(&mut store, RUN).await
@@ -230,7 +241,12 @@ impl InProgramFence for Projecting {
             .as_ref()
             .ok_or(crate::child::FENCE_NOT_PROVED)?;
         let (forms, project) = (self.forms.clone(), self.project.clone());
-        Ok(Box::new(fence.program(request, forms, project)))
+        Ok(Box::new(fence.program(
+            request,
+            forms,
+            project,
+            Some(LOOK_EVERY),
+        )))
     }
 }
 
@@ -242,6 +258,8 @@ struct Port {
     fuel: u64,
     answer: Option<ImportAnswer>,
     import: Option<GuestStep>,
+    /// The program is suspended on its import, not for a look.
+    waits: bool,
 }
 
 struct Program {
@@ -253,19 +271,24 @@ struct Program {
 
 impl InProgramGuest for Program {
     fn step(&mut self, answer: Option<ImportAnswer>, fuel: &mut u64) -> GuestStep {
-        let budget = (*fuel).min(STEP_FUEL);
         *self.port.lock().unwrap() = Port {
-            fuel: budget,
+            fuel: *fuel,
             answer,
-            import: None,
+            ..Port::default()
         };
-        // The only wakeup is the caller's resume with an ImportAnswer.
-        let result = self
-            .run
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()));
+        // A program that waits on its import goes on with the caller's resume alone. One suspended for a look
+        // goes on at once, or, its run's time over, never: the runner drops it.
+        let result = loop {
+            let polled = self
+                .run
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()));
+            if polled.is_ready() || self.port.lock().unwrap().waits || run_expired() {
+                break polled;
+            }
+        };
         let mut port = self.port.lock().unwrap();
-        *fuel -= budget - port.fuel;
+        *fuel = port.fuel;
         let trapped = GuestStep::Trapped {
             word: GUEST_TRAPPED,
         };
@@ -281,7 +304,7 @@ impl InProgramGuest for Program {
             {
                 GuestStep::OutOfFuel
             }
-            // Waiting on its import; any other end is a trap of the fence's.
+            // Waiting on its import; any other end is a trap of the fence's, or the run's time is over.
             Poll::Pending | Poll::Ready(Err(_)) => port.import.take().unwrap_or(trapped),
         }
     }
@@ -349,13 +372,16 @@ async fn verb_call(
             import: verb.clone(),
             args,
         }),
-        answer: None,
+        ..Port::default()
     };
     let (answer, budget) = poll_fn(|_| {
         let mut port = port.lock().unwrap();
         match port.answer.take() {
             Some(answer) => Poll::Ready((answer, port.fuel)),
-            None => Poll::Pending,
+            None => {
+                port.waits = true;
+                Poll::Pending
+            }
         }
     })
     .await;

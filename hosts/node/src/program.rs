@@ -328,7 +328,8 @@ fn fenced_runner_admitting(
         fences.push((FENCE_IN_PROGRAM, Arc::new(python)));
     }
     let budget = RunnerBudget {
-        fuel: u64::MAX,
+        // The Setting's default, where no Gate hands the runner the value in force.
+        fuel: core_machine::CODE_GUEST_BUDGET_DEFAULT as u64,
         // No time of its own for a step, for both fences: only a live program deadline bounds it.
         step: crate::fenced_code::GUEST_STEP,
         setting: crate::fenced_code::GUEST_BUDGET,

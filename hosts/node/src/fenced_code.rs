@@ -34,7 +34,7 @@ use std::time::Duration;
 /// The guest's program failed (an exception, an answer that does not read): the guest is gone.
 pub const GUEST_TRAPPED: Name = Name::new("host.code_guest_trapped");
 /// The Setting a step past the guest's bounds names.
-pub const GUEST_BUDGET: Name = Name::new("host.code_guest.budget");
+pub const GUEST_BUDGET: Name = core_machine::KEY_CODE_GUEST_BUDGET;
 /// The fences give a step no time of their own: a program that works is not ended. The run's own deadline ends it
 /// where one is set (`codemode.run_deadline_ms`), in the middle of a step too (`runner::limit_wait`).
 pub(crate) const GUEST_STEP: Duration = Duration::MAX;

@@ -317,12 +317,14 @@ impl GateCalls<'_> {
                 format!("the request of {} is not its form", call.operation),
             )
         };
-        if gate.ports.runner.is_none() {
+        let Some(mut local) = gate.ports.runner.take() else {
             return Err(Refusal::new(
                 crate::words::NOT_AVAILABLE_HERE,
                 "this host runs no guest: it handed the vault no runner",
             ));
-        }
+        };
+        local.read_bounds(&|key| gate.machine_setting_in_force(key));
+        gate.ports.runner = Some(local);
         let (handle, step) = if call.operation == runner::START {
             let start = RunnerStart::read(request).ok_or_else(unreadable)?;
             // The code is bytes this act staged in this act (a part whose staging was refused is none) and the Store

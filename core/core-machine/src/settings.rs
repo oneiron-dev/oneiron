@@ -38,6 +38,12 @@ pub const CARD_TOOL_WAIT_DEFAULT_MS: i64 = 4_000;
 pub const KEY_START_SHOWN_CHARS: Name = Name::new("machine.start_shown_chars");
 /// Default inline preview length for [`KEY_START_SHOWN_CHARS`]: 2,000 characters.
 pub const START_SHOWN_DEFAULT_CHARS: i64 = 2_000;
+/// How much fuel one step of a guest's JavaScript program may burn on this machine, in the fence's
+/// units (about one an instruction). A step ends where the program calls a verb, or ends. Knob
+/// starting at 200,000,000 units; 0 means no fuel cap.
+pub const KEY_CODE_GUEST_BUDGET: Name = Name::new("machine.code_guest.budget");
+/// Default fuel of a step for [`KEY_CODE_GUEST_BUDGET`]: 200,000,000 units.
+pub const CODE_GUEST_BUDGET_DEFAULT: i64 = 200_000_000;
 /// Where this machine's WebSocket door listens: a bindable host/network address or Unix socket
 /// path. Default: loopback with an ephemeral port (`127.0.0.1:0`).
 pub const KEY_WS_LISTEN: Name = Name::new("machine.ws_listen");
@@ -211,6 +217,14 @@ pub fn setting_keys() -> Vec<KeyDecl> {
             KEY_START_SHOWN_CHARS,
             Value::Int(START_SHOWN_DEFAULT_CHARS),
             Value::Int(START_SHOWN_DEFAULT_CHARS),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Machine]),
+        // Fuel of one step of a guest's program: knob starting at 200,000,000 units (unordered so the machine row may raise or lower it, or set 0 for no cap).
+        KeyDecl::new(
+            KEY_CODE_GUEST_BUDGET,
+            Value::Int(CODE_GUEST_BUDGET_DEFAULT),
+            Value::Int(CODE_GUEST_BUDGET_DEFAULT),
             CompareRule::NotComparable,
         )
         .at(&[PlaceKind::Machine]),

@@ -4,6 +4,7 @@
 
 use crate::types::{HeldId, Receipt, Times};
 use core_base::register::{Name, Refusal};
+use core_decls::setting::Value;
 use core_pack_api::runner::{RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
 use core_secret::custody::{NoRecipient, NoSandbox, RevealRecipient, Sandbox};
 use std::sync::Arc;
@@ -49,8 +50,12 @@ pub trait SteadyClock {
 /// every step BEFORE it hands the runner anything, and hands each import back to the act that started the guest.
 /// `act` is the Gate's binding of that act (caller, pack, pin, place and try): opaque to the runner, which only
 /// compares it. It can NOT reach a row, a verb or a port: it is handed code, input and answers, and answers steps.
-/// A step's bounds (fuel, time) are the host's, set when it makes the runner.
+/// A step's bounds (fuel, time) are the host's: set when it makes the runner, or read from this machine's Settings
+/// ([`LocalRunner::read_bounds`]).
 pub trait LocalRunner: Send {
+    /// Before every call of the port: `in_force` gives the value a Setting has on this machine now (`None`: no such
+    /// key is declared), so a bound the Owner changes holds from the next step on. By default nothing is read.
+    fn read_bounds(&mut self, _in_force: &dyn Fn(&Name) -> Option<Value>) {}
     /// The first step of a guest of `code` (the bytes `start.guest` names, which the act staged) under `instance`.
     fn start(
         &mut self,

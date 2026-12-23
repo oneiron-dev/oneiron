@@ -23,6 +23,7 @@
 
 use crate::child::FENCE_NOT_PROVED;
 use core_base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::runner::{IMPORT_NOT_NAMED, STEP_NOT_WAITING, leave_trap_text};
 use core_pack_api::{ContentHash, ImportAnswer, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
 use std::collections::BTreeMap;
@@ -181,13 +182,20 @@ impl Runner {
 
 /// The runner the host fills the Gate's runner port with (`core_gate::types::Ports::runner`): this program's
 /// [`Runner`] and the bounds of every step, which the host sets. The Gate checks the act, the instance, the step, the
-/// code and the imports before it hands this runner anything; `act` is its binding of the act that calls.
+/// code and the imports before it hands this runner anything; `act` is its binding of the act that calls. The fuel is
+/// the Setting the budget names, as it is in force at each step; where no such key is declared, the host's number.
 pub struct BoundedRunner {
     pub runner: Runner,
     pub budget: RunnerBudget,
 }
 
 impl core_gate::types::LocalRunner for BoundedRunner {
+    fn read_bounds(&mut self, in_force: &dyn Fn(&Name) -> Option<Value>) {
+        if let Some(Value::Int(units)) = in_force(&self.budget.setting) {
+            // As every knob of a machine: 0, or less, is no cap.
+            self.budget.fuel = if units > 0 { units as u64 } else { u64::MAX };
+        }
+    }
     fn start(&mut self, act: [u8; 32], instance: RunnerInstance, start: &RunnerStart, code: &[u8]) -> RunnerStep {
         self.runner.start(Caller(act), instance, start, code, &self.budget)
     }

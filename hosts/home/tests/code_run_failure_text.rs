@@ -125,7 +125,7 @@ fn a_run_that_finishes_is_held_or_runs_out_ends_in_the_bytes_it_did() {
     let (budget, words) = runs("while (true) {}", &[]);
     assert_eq!(
         (&budget["state"], &*words),
-        (&json!({"Failed":{"word":"host.code_guest.budget"}}), "")
+        (&json!({"Failed":{"word":"machine.code_guest.budget"}}), "")
     );
     desk.kit.always_ask_about("notes.rows");
     let pear = with(
