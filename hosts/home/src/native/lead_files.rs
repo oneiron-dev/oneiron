@@ -277,9 +277,12 @@ mod tests {
     fn the_git_child_inherits_no_environment_from_this_process() {
         const PROBE: &str = "ONEIRON_LEAD_FILES_ENV_PROBE";
         if std::env::var_os(PROBE).is_none() {
-            let test = "lead_files::tests::the_git_child_inherits_no_environment_from_this_process";
+            let module = module_path!()
+                .split_once("::")
+                .map_or(module_path!(), |(_, rest)| rest);
+            let test = format!("{module}::the_git_child_inherits_no_environment_from_this_process");
             let out = Command::new(std::env::current_exe().expect("this test program"))
-                .args(["--exact", test, "--nocapture"])
+                .args(["--exact", &test, "--nocapture"])
                 .env(PROBE, "1")
                 .env("GIT_CONFIG_COUNT", "1")
                 .env("GIT_CONFIG_KEY_0", "user.guardmarker")
