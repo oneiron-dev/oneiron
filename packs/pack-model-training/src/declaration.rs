@@ -1,7 +1,7 @@
 //! The declaration of the train pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{PACK, effects, gpu, keys, kinds, ports, verbs, words};
+use crate::{PACK, effects, gpu, keys, kinds, ports, skills, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::decls::grant::owner_open_key;
@@ -17,6 +17,11 @@ pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// The skill the pack ships, `train-decision`: its text, and the program beside it. Saved with `skills.save`, or
+/// forked there with a changed program, it is a recipe a start names by its version.
+pub const DECISION_SKILL: &str = include_str!("../skills/train-decision/SKILL.md");
+pub const DECISION_PROGRAM: &str = include_str!("../skills/train-decision/scripts/train.py");
 
 /// Today's values of the numbers the old code held as constants.
 pub mod defaults {
@@ -69,7 +74,8 @@ pub fn declaration() -> Declaration {
     // pack is on the way of that nested act). The set of `model.roles` and `judge.head` is NOT here: a bind's
     // nested set runs under the caller's own power (an Owner's, or a Grant of his that names it).
     // `gpu.order.by_key` (gpu-jobs' twelfth issue): a cancel's and a give-up's read of a run still dispatching, by
-    // the run's key; it places nothing.
+    // the run's key; it places nothing. `skills.get`: a start reads the versions it names. The two reads of a
+    // ticket's order and the withdraw: a run whose order a ticket places is followed, and ended, by them.
     d.grant_asked = GrantAsked {
         powers: [
             verbs::TAKE,
@@ -85,11 +91,20 @@ pub fn declaration() -> Declaration {
             DELETE,
             gpu::ORDER_BY_KEY,
             gpu::ORDER_LIST,
+            gpu::ORDER_FOR_TICKET,
+            gpu::ORDER_BOUND,
+            gpu::WORKLOAD_WITHDRAW,
+            skills::GET,
         ]
         .into_iter()
         .collect(),
     };
-    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    let shipped = |path: &str, text: &str| FileDecl::of(path, text.as_bytes());
+    d.files = vec![
+        FileDecl::of("PACK.md", PACK_TEXT),
+        shipped("skills/train-decision/SKILL.md", DECISION_SKILL),
+        shipped("skills/train-decision/scripts/train.py", DECISION_PROGRAM),
+    ];
     d
 }
 

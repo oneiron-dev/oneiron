@@ -1,7 +1,7 @@
 //! The gpu-jobs half of the body: THE run's order at gpu-jobs is the one under the run's key, placed at the run's
 //! place for its starter. It is placed, read, cancelled and given up by that key, or by its exact id.
 
-use super::{TrainBody, decode, nested, nested_bound, refuse, run_key};
+use super::{TrainBody, decode, nested, nested_bound, recipe, refuse, run_key, ticket};
 use crate::forms::{gpu, RunRow, RunState};
 use crate::{gpu as gpu_names, words};
 use core_pack_api::base::fingerprint::Id;
@@ -13,10 +13,11 @@ use core_pack_api::{ActContext, Answer, CoreCalls, InnerCall};
 impl TrainBody {
     /// The rows the workload's pin is made from, named in `ActInput::binds` (a pin may be held): the run's row (the
     /// training part's hash and reference), the training part's record, and the kept base's manifest the pin was
-    /// checked against. A yes after one of them changed asks again or ends.
+    /// checked against (none from scratch). A yes after one of them changed asks again or ends.
     pub(super) fn workload_made_from(run: Id, body: &RunRow, base: &crate::forms::CheckpointPin) -> Vec<RowKey> {
         let training = body.sets.first().map(|id| record_key(RecordId(*id)));
-        [run_key(run)].into_iter().chain(training).chain([super::base::manifest_key(&base.model)]).collect()
+        let manifest = (!base.files.is_empty()).then(|| super::base::manifest_key(&base.model));
+        [run_key(run)].into_iter().chain(training).chain(manifest).collect()
     }
 
     /// Places (or finds) THE order of this run: `gpu.order.place` with the run's id as the caller's key, so a place
@@ -28,7 +29,7 @@ impl TrainBody {
             workload,
             request: None,
             cutoff_ms: None,
-            limits: gpu::Limits::default(),
+            limits: recipe::limits_of(body),
             wishes: gpu::Wishes::default(),
             class: gpu::OrderClass::Background,
             wait: gpu::Wait::Open,
@@ -100,20 +101,29 @@ impl TrainBody {
     }
 
     /// The id of THE run's order at gpu-jobs: the one under the run's key, placed at the run's place for its starter
-    /// (gpu-jobs builds a keyed order's id from those three). No other order is the run's, whatever it names.
+    /// (gpu-jobs builds a keyed order's id from those three), or the one of its ticket, which gpu-jobs keys by the
+    /// ticket's request in the place of the run. No other order is the run's, whatever it names.
     pub(super) fn keyed_order(row: &Row, body: &RunRow, run: Id) -> Id {
-        gpu::order_id_by_key(&row.place, body.started_by, &run.to_stored())
+        let key = ticket::order_key(run, body).to_stored();
+        gpu::order_id_by_key(&row.place, body.started_by, &key)
     }
 
     /// The Owner's own give-up of a run another started (the starter has left, or holds no `train.give_up`), or of
     /// one he started when gpu-jobs does not answer the read by the key: he reads THE run's order by its exact id
     /// (`keyed_order`) with `gpu.order.read`, and cancels it by that id when it stands open; a done one is answered.
     /// No list, and no trust in `output_to` or a workload, which any placer writes. A cancel refused because the
-    /// order closed since the read is read again. A read that does not answer: `CannotTell`.
-    pub(super) fn owners_cancel(core: &dyn CoreCalls, run: Id, order: Id) -> Result<Result<Behind, Answer>, Refusal> {
+    /// order closed since the read is read again. A read that does not answer: `CannotTell`. `own`: the workload of a
+    /// run that waits for its ticket, whose request may have been ordered for another job: that order is left alone.
+    pub(super) fn owners_cancel(
+        core: &dyn CoreCalls,
+        run: Id,
+        order: Id,
+        own: Option<Id>,
+    ) -> Result<Result<Behind, Answer>, Refusal> {
         // What gpu-jobs says of the order: `Ok(None)` when it does not tell, `Ok(Some(Nothing))` when none stands.
         let read = || match nested(core, &gpu_names::ORDER_READ, &gpu::OrderRef { order }) {
             InnerCall::Done(bytes) => Ok(postcard::take_from_bytes::<gpu::OrderSeenHead>(&bytes).ok().map(|(seen, _)| match seen.state.state {
+                _ if own.is_some_and(|own| own != seen.row.workload) => Some(Behind::Nothing),
                 gpu::OrderState::GivenUp { .. } | gpu::OrderState::Cancelled => Some(Behind::Nothing),
                 gpu::OrderState::Done => Some(Behind::Done(order)),
                 _ => None,

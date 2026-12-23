@@ -1,0 +1,254 @@
+//! A start that names a skill by its version: what the caller chooses on the call ([`SkillStart`]), and what the start
+//! pinned of it ([`PinnedPlan`]).
+//!
+//! The pinned plan is ONE value. The run's receipt keeps it, the run's spec is the fingerprint of it, and the compute
+//! is handed it: what was sent and what the run says of itself cannot differ.
+
+use super::{
+    CheckpointPin, FileKind, FilePin, ProbePlan, StartArgs, StartOutsideArgs, gpu, skills,
+};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use serde::de::{DeserializeOwned, Error, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
+use std::marker::PhantomData;
+
+/// `train.start` and `train.start.outside` by a skill's version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillStart {
+    pub run: Id,
+    /// The version of the skill the run follows, read with `skills.get`: its content hash is the run's recipe.
+    pub skill: Id,
+    /// The version whose files are the program. `None`: the skill's own. A skill that is a text alone names one here.
+    pub program: Option<Id>,
+    pub plan: StartPlan,
+}
+
+/// What the caller of a start chooses for the run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartPlan {
+    /// The whole command, run in the run's folder with the program's files in it. Its first word that names one of
+    /// those files is the entry.
+    pub argv: Vec<String>,
+    /// The training settings, as the program's own bytes: nothing here reads them.
+    pub settings: Vec<u8>,
+    pub base: Base,
+    pub layout: Layout,
+    pub resources: gpu::Request,
+    /// The only places at the destination that may hold the run (empty: any), each by the destination's own name: a
+    /// machine of the owner's by its id in hex, or a region of a service.
+    pub placement: Vec<String>,
+    pub destination: Destination,
+    /// The evaluation plan: the probes the report at the run's end has to cover.
+    pub evaluation: ProbePlan,
+    /// The files the program writes, each by its load file's kind: the run's expected outputs.
+    pub writes: Vec<(FileKind, String)>,
+}
+
+/// What a run starts from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Base {
+    Scratch,
+    /// A kept base, pinned by the content of each of its files.
+    Content(CheckpointPin),
+}
+
+impl Base {
+    /// The base as a form that always holds one names it: from scratch, a pin of no model and no file.
+    pub fn pin(&self) -> CheckpointPin {
+        match self {
+            Base::Content(pin) => pin.clone(),
+            Base::Scratch => CheckpointPin {
+                model: String::new(),
+                files: Vec::new(),
+            },
+        }
+    }
+}
+
+/// How a run is laid out: over how many machines and processes, and the names its inputs have in the run's folder, as
+/// the command names them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Layout {
+    pub nodes: u32,
+    /// The processes on each machine.
+    pub processes: u32,
+    /// The file with the training part.
+    pub rows: String,
+    /// The file with the training settings.
+    pub settings: String,
+    /// The folder with the base's files; `None` from scratch.
+    pub base: Option<String>,
+}
+
+/// Where a run is sent, chosen on the call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Destination {
+    /// The owner's own machines, by an order this pack places.
+    Here,
+    /// The owner's own machines, by the one order that the starter's ticket at `gpu-jobs` allows and its carrier
+    /// places. `request`: the note of the starter's that the ticket answers.
+    Ticket { ticket: Id, request: Id },
+    /// A service on the owner's key, through this filler of `train.compute`.
+    Outside { filler: Name },
+}
+
+/// One version of a skill: its id, and the content hash of its whole tree (64 hex digits, `SKILL.md` among its files).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedVersion {
+    pub version: Id,
+    pub hash: String,
+}
+
+/// What a start by a skill's version pinned before anything was dispatched.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedPlan {
+    /// The skill the run follows. Its hash is the run's recipe.
+    pub skill: PinnedVersion,
+    /// The version whose files are the program, by the hash of the whole tree.
+    pub program: PinnedVersion,
+    /// The program's file that the command starts.
+    pub entry: FilePin,
+    pub plan: StartPlan,
+}
+
+/// What a run that pinned a plan sends to a service after the first form of the ask: the plan, and the program itself.
+/// `text` and `files` make the hash the plan pins the program by.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Selected {
+    pub plan: PinnedPlan,
+    /// The program's `SKILL.md`.
+    pub text: String,
+    pub files: Vec<skills::FilePart>,
+}
+
+/// The input of a start, in either of its two forms: by a skill's version, or (`N`) by a recipe's name, as before a
+/// run pinned a skill. Each has its own bytes, and none is both: after the run's id, the one has a version's id, whose
+/// first byte is no character of a model's name, and the other has that name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum StartInput<N> {
+    Skill(Box<SkillStart>),
+    Named(N),
+}
+
+impl<N: ByName> StartInput<N> {
+    pub fn run(&self) -> Id {
+        match self {
+            StartInput::Skill(start) => start.run,
+            StartInput::Named(start) => start.run(),
+        }
+    }
+}
+
+/// A start's form by a recipe's name.
+pub trait ByName: DeserializeOwned {
+    fn run(&self) -> Id;
+    /// The form, when the fields hold all of it.
+    fn of(fields: StartFields) -> Option<Self>;
+}
+
+impl ByName for StartArgs {
+    fn run(&self) -> Id {
+        self.run
+    }
+
+    fn of(fields: StartFields) -> Option<Self> {
+        Some(StartArgs {
+            run: fields.run,
+            base: fields.base?,
+            recipe: fields.recipe?,
+            request: fields.request?,
+            writes: fields.writes?,
+        })
+    }
+}
+
+impl ByName for StartOutsideArgs {
+    fn run(&self) -> Id {
+        self.run
+    }
+
+    fn of(fields: StartFields) -> Option<Self> {
+        Some(StartOutsideArgs {
+            run: fields.run,
+            base: fields.base?,
+            recipe: fields.recipe?,
+            filler: fields.filler?,
+            probes: fields.probes?,
+            writes: fields.writes?,
+        })
+    }
+}
+
+/// The fields of both forms, as JSON names them: one type, so that a door describes each field. `skill` and `plan` make
+/// a start by a skill's version; without them it is a start by a recipe's name.
+#[derive(Deserialize)]
+pub struct StartFields {
+    run: Id,
+    skill: Option<Id>,
+    program: Option<Id>,
+    plan: Option<StartPlan>,
+    base: Option<CheckpointPin>,
+    recipe: Option<String>,
+    request: Option<gpu::Request>,
+    filler: Option<Name>,
+    probes: Option<ProbePlan>,
+    writes: Option<Vec<(FileKind, String)>>,
+}
+
+impl StartFields {
+    fn read<N: ByName>(self) -> Option<StartInput<N>> {
+        let StartFields {
+            run,
+            skill,
+            program,
+            ..
+        } = self;
+        if skill.is_none() && program.is_none() && self.plan.is_none() {
+            return N::of(self).map(StartInput::Named);
+        }
+        Some(StartInput::Skill(Box::new(SkillStart {
+            run,
+            skill: skill?,
+            program,
+            plan: self.plan?,
+        })))
+    }
+}
+
+const FORMS: &str = "a start by a skill's version (`skill` and `plan`) or by a recipe's name";
+
+impl<'de, N: ByName> Deserialize<'de> for StartInput<N> {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            let fields = StartFields::deserialize(from)?;
+            return fields.read().ok_or_else(|| D::Error::custom(FORMS));
+        }
+        // A verb's whole input and never a field of another form: its bytes are read to their end, then as a form.
+        from.deserialize_tuple(usize::MAX, Frame(PhantomData))
+    }
+}
+
+struct Frame<N>(PhantomData<N>);
+
+impl<'de, N: ByName> Visitor<'de> for Frame<N> {
+    type Value = StartInput<N>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(FORMS)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut octets: A) -> Result<StartInput<N>, A::Error> {
+        let mut bytes = Vec::new();
+        while let Ok(Some(octet)) = octets.next_element::<u8>() {
+            bytes.push(octet);
+        }
+        if let Ok((start, [])) = postcard::take_from_bytes::<SkillStart>(&bytes) {
+            return Ok(StartInput::Skill(Box::new(start)));
+        }
+        let named = postcard::from_bytes(&bytes);
+        named.map(StartInput::Named).map_err(A::Error::custom)
+    }
+}

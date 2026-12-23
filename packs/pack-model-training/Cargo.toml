@@ -26,8 +26,18 @@ core-secret = { workspace = true }
 proofs-test-client = { path = "../../proofs/proofs-test-client" }
 # The real GPU jobs pack (landed): a start here places its order there, and its forms are compared byte for byte.
 pack-gpu-jobs = { path = "../pack-gpu-jobs" }
+# The real skills pack: a start reads the versions it names there.
+pack-skills = { path = "../pack-skills" }
+# What the laboratory of the GPU jobs pack is made of, for a run whose order a lead's ticket places.
+core-pack = { workspace = true }
+core-store = { workspace = true }
+pack-notes = { path = "../pack-notes" }
+pack-talk = { path = "../pack-talk" }
+pack-tasks = { path = "../pack-tasks" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
+# A door reads a start as JSON.
+serde_json = { workspace = true }
 
 [[test]]
 name = "model_training"

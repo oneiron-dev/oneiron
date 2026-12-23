@@ -5226,16 +5226,23 @@ dependencies = [
  "core-checkin",
  "core-gate",
  "core-grant",
+ "core-pack",
  "core-pack-api",
  "core-secret",
  "core-setting",
+ "core-store",
  "core-vault",
  "pack-gpu-jobs",
+ "pack-notes",
+ "pack-skills",
+ "pack-talk",
+ "pack-tasks",
  "postcard",
  "proofs-host",
  "proofs-test-client",
  "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

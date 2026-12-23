@@ -48,10 +48,20 @@ fn checked(core: &dyn CoreCalls, file: FilePin, bytes: Vec<u8>) -> Result<(FileP
 }
 
 impl TrainBody {
-    /// `train.take`: by hand, or from the entry that hears.
+    /// `train.take`: by hand, or from the entry that hears. A run that waits for its ticket is followed to the order
+    /// the ticket became, and taken by that.
     pub(super) fn take(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) -> Result<Answer, Refusal> {
-        let (row, body) = self.run_row(cx, view, core, run)?;
-        let (batch, state) = self.take_run(core, run, &row, body)?;
+        let (row, mut body) = self.run_row(cx, view, core, run)?;
+        let waits = matches!(body.state, RunState::Ticketed { .. });
+        if waits && let Some(wait) = Self::follow_ticket(cx, core, run, &row, &mut body)? {
+            return Ok(wait);
+        }
+        let followed = self.put_run(&row, run, &body);
+        let (mut batch, state) = self.take_run(core, run, &row, body)?;
+        // Nothing is taken of an order still open. A run that has just reached it by its ticket is ordered by it.
+        if waits && batch.wants.is_empty() && matches!(state, RunState::Ordered { .. }) {
+            batch = followed;
+        }
         done(&crate::forms::RunOutcome { run, state }, batch)
     }
 
@@ -62,6 +72,8 @@ impl TrainBody {
             // THE run's order is the one under its key: an order the row names that is not it is no result of the run.
             (RunState::Ordered { order }, RunsOn::Here) if *order != Self::keyed_order(row, &body, run) => return refuse(words::WRONG_STATE, "the run's row names an order that is not the one under the run's key: it is not taken as the run's result"),
             (RunState::Ordered { order }, RunsOn::Here) => self.outputs_here(core, *order)?,
+            // No order of its ticket stands yet.
+            (RunState::Ticketed { .. }, _) => return Ok((Batch::new(), body.state)),
             (RunState::Returned | RunState::KeptUnproved | RunState::Taken | RunState::CustodyFailed { .. } | RunState::GivenUp { .. } | RunState::Cancelled, _) => return Ok((Batch::new(), body.state)),
             _ => return refuse(words::WRONG_STATE, "only a started run is taken"),
         };

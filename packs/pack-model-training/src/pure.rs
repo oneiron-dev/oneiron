@@ -248,6 +248,13 @@ pub fn checkpoint_digest(pin: &CheckpointPin) -> Id {
     Id::of(PURPOSE_CHECKPOINT, &parts)
 }
 
+/// The spec of a run that pinned a plan: the fingerprint of the training part and of the plan, whole. No part of the
+/// plan changes and leaves the spec as it was.
+pub fn spec_of_plan(training: &BlobHash, plan: &crate::forms::PinnedPlan) -> Id {
+    let plan = postcard::to_allocvec(plan).expect("a plan encodes");
+    Id::of(PURPOSE_SPEC, &[&training.0, &plan])
+}
+
 /// One returned file checked against its pin (old `custody.rs` `read_pin`: "content hash or length mismatch").
 pub fn file_matches(pin: &FilePin, bytes: &[u8]) -> bool {
     bytes.len() as u64 == pin.bytes && BlobHash::of(bytes) == pin.hash

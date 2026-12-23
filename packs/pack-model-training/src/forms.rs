@@ -11,7 +11,15 @@ use std::collections::BTreeSet;
 
 #[path = "run_details.rs"]
 mod run_details;
+#[path = "skill_forms.rs"]
+pub mod skills;
+#[path = "start_plan.rs"]
+mod start_plan;
 pub use run_details::{RunDetails, RunReceipt};
+pub use start_plan::{
+    Base, Destination, Layout, PinnedPlan, PinnedVersion, Selected, SkillStart, StartInput,
+    StartPlan,
+};
 
 /// The names of the forms, as the declaration gives them.
 pub mod names {
@@ -148,6 +156,14 @@ pub enum RunState {
     /// A discard began: the state is committed before its first delete, and only a discard goes on from it, until
     /// both parts are gone and the run's row goes.
     Discarding,
+    /// The binding is committed as in `Dispatching`, and the run's one order is a ticket's: `lead`, the run's starter,
+    /// names this workload and this request in the ticket the plan names, and its carrier places the order. A later
+    /// start, cancel or take follows the ticket to it.
+    Ticketed {
+        workload: Id,
+        lead: Id,
+        request: Id,
+    },
 }
 
 /// `train.read`, `train.take`, `train.test`, `train.unbind`, `train.cancel`, `train.discard`: one run by its id.
@@ -322,7 +338,8 @@ pub struct Prepared {
     pub left_out: Vec<(Name, u64)>,
 }
 
-/// `train.start`: a run on the owner's own machines, as an order of `gpu-jobs`.
+/// `train.start` by a recipe's name: a run on the owner's own machines, as an order of `gpu-jobs`. By a skill's
+/// version it is [`SkillStart`]; the verb reads either ([`StartInput`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartArgs {
     pub run: Id,
@@ -335,7 +352,8 @@ pub struct StartArgs {
     pub writes: Vec<(FileKind, String)>,
 }
 
-/// `train.start.outside`: a run at a service on the owner's key; `filler` is the connector pack.
+/// `train.start.outside` by a recipe's name: a run at a service on the owner's key; `filler` is the connector pack. By a
+/// skill's version it is [`SkillStart`]; the verb reads either ([`StartInput`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartOutsideArgs {
     pub run: Id,
@@ -381,6 +399,13 @@ pub struct PinDispatchArgs {
     pub probes: Option<ProbePlan>,
     /// The files the recipe writes, by kind.
     pub writes: Vec<(FileKind, String)>,
+    /// What a start by a skill's version pinned: the spec is then made from the training part and this, whole.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "run_details::read_tail"
+    )]
+    pub plan: Option<PinnedPlan>,
 }
 
 /// `train.bind`: bind THIS result (its checkpoint's hash) to the run's seat. `against_the_score`: the Owner's
@@ -405,7 +430,8 @@ pub struct RunRow {
     pub runs_on: RunsOn,
     pub base: Option<CheckpointPin>,
     pub recipe: String,
-    /// The hash of the spec handed to the compute (the training part's hash, the base pin, the recipe).
+    /// The hash of the spec handed to the compute (the training part's hash, the base pin, the recipe; or the
+    /// training part's hash and the pinned plan, whole).
     pub spec: Option<Id>,
     pub state: RunState,
     /// The checkpoint's digest of the result taken (`train.result`).
@@ -478,6 +504,14 @@ pub struct ComputeAsk {
     pub recipe: String,
     /// The pack's probes: the report at the end covers exactly these.
     pub probes: ProbePlan,
+    /// A run that pinned a skill: its plan and its program. `recipe` is then the skill's content hash, `probes` the
+    /// plan's evaluation, and `base` names no model when the plan starts from scratch.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "run_details::read_tail"
+    )]
+    pub selected: Option<Selected>,
 }
 
 /// Operation `poll`: by the key and the spec's hash.
@@ -510,6 +544,14 @@ pub struct TrainerSpec {
     pub training: (BlobHash, Id),
     pub base: CheckpointPin,
     pub recipe: String,
+    /// A run that pinned a skill: its plan. The scope reads the program with `skills.get` by the version the plan
+    /// pins: no file of it lies in the workload, which no erase of the skill reaches.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "run_details::read_tail"
+    )]
+    pub plan: Option<PinnedPlan>,
 }
 
 /// One probe as the trainer read it on the checkpoint and on its export (old `connector.rs`, the output's probes).
@@ -714,6 +756,13 @@ pub mod gpu {
         pub order: Id,
         pub row: OrderRow,
         pub state: OrderStateRow,
+    }
+    /// `gpu.order.for_ticket`'s answer to a ticket's lead: when the ticket was authorised, and the order it became.
+    /// `gpu.order.bound` then answers that order, and its first bytes are an [`OrderSeenHead`].
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct TicketSeen {
+        pub authorised_at: Moment,
+        pub order: Option<Id>,
     }
     /// `gpu.output.read`'s input: with `name: None`, the order's outputs; with a name, a stretch of its bytes.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

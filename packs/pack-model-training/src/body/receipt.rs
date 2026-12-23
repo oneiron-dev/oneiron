@@ -3,7 +3,7 @@
 //! reading of a run joins.
 
 use super::beside_run;
-use crate::forms::{FilePin, Prepared, RunDetails, RunReceipt, RunRow, RunState};
+use crate::forms::{FilePin, PinnedPlan, Prepared, RunDetails, RunReceipt, RunRow, RunState};
 use crate::kinds;
 use core_pack_api::ActContext;
 use core_pack_api::base::fingerprint::Id;
@@ -42,14 +42,15 @@ pub(super) fn add_take(body: &mut RunRow, told: RunDetails) {
     }
 }
 
-/// Adds what a launch pinned in the row, and the Settings in force for its act. No erase reaches the row, so a value
-/// that may hold what a person typed (a text, a list, a map) stays out of it.
-pub(super) fn add_pinned(cx: &ActContext, body: &mut RunRow) {
+/// Adds what a launch pinned in the row, the plan of a start by a skill's version, and the Settings in force for its
+/// act. No erase reaches the row, so a value that may hold what a person typed (a text, a list, a map) stays out of it.
+pub(super) fn add_pinned(cx: &ActContext, body: &mut RunRow, plan: Option<PinnedPlan>) {
     let typed = |value: &Value| matches!(value, Value::Text(_) | Value::List(_) | Value::Map(_));
     let mut settings = cx.settings.clone();
     settings.retain(|_, value| !typed(value));
     let program = match body.state {
         RunState::Dispatching { workload, .. } => workload,
+        RunState::Ticketed { workload, .. } => Some(workload),
         _ => None,
     };
     let pinned = RunDetails {
@@ -57,6 +58,7 @@ pub(super) fn add_pinned(cx: &ActContext, body: &mut RunRow) {
         base: body.base.clone(),
         recipe: Some(body.recipe.clone()),
         program,
+        plan,
         ..RunDetails::default()
     };
     add_launch(body, pinned);

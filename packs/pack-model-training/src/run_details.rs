@@ -4,8 +4,8 @@
 //! answer is read by position, so what it gained since its first form stands at its end ([`Tails`]).
 
 use super::{
-    CheckpointPin, FileKind, FilePin, PartPin, ProbePlan, RunRow, RunSeen, RunState, RunsOn, Score,
-    Seat,
+    CheckpointPin, FileKind, FilePin, PartPin, PinnedPlan, ProbePlan, RunRow, RunSeen, RunState,
+    RunsOn, Score, Seat,
 };
 use core_pack_api::SettingsInForce;
 use core_pack_api::base::fingerprint::Id;
@@ -22,7 +22,7 @@ use std::marker::PhantomData;
 /// counts, flags, names and pins, never a text a person typed: no erase reaches it.
 ///
 /// Every field is always written, an empty one too: the row names its fields, but `train.read` answers them by
-/// position, where a field left out would shift what follows.
+/// position, where a field left out would shift what follows. A field added since stands in the answer's tails.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunReceipt {
     /// Whose act prepared the cut, as the Gate proved it.
@@ -61,6 +61,10 @@ pub struct RunDetails {
     pub order: Option<Id>,
     /// The digest of the checkpoint kept (`pure::checkpoint_digest`), whose files are `RunSeen::files`.
     pub result: Option<Id>,
+    /// What a start by a skill's version pinned. Left out of the row of a run that pinned none, which is written again
+    /// as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<PinnedPlan>,
 }
 
 impl RunDetails {
@@ -73,6 +77,7 @@ impl RunDetails {
             program,
             order,
             result,
+            plan,
         } = told;
         self.settings = self.settings.take().or(settings);
         self.base = self.base.take().or(base);
@@ -80,6 +85,7 @@ impl RunDetails {
         self.program = self.program.or(program);
         self.order = self.order.or(order);
         self.result = self.result.or(result);
+        self.plan = self.plan.take().or(plan);
     }
 }
 
@@ -95,11 +101,55 @@ pub(super) struct Answered {
     tails: Tails,
 }
 
-/// What the answer gained since its first form. An answer that ends at the score has none of it.
+/// What the answer gained since its first form. An answer that ends at the score has none of it, and one of a run that
+/// pinned no plan ends at the files.
 #[derive(Default, Serialize, Deserialize)]
 struct Tails {
-    receipt: Option<RunReceipt>,
+    receipt: Option<ReceiptSent>,
     files: Vec<FilePin>,
+    /// The plan of the receipt's launch.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_tail"
+    )]
+    plan: Option<PinnedPlan>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ReceiptSent(#[serde(with = "ReceiptAnswered")] RunReceipt);
+
+/// A receipt inside the answer, each field in its published place, as [`RowAnswered`] is for the row.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "RunReceipt")]
+struct ReceiptAnswered {
+    prepared_by: Holder,
+    prepared_for: Holder,
+    act: Id,
+    place: Place,
+    held_out_permille: u16,
+    training: PartPin,
+    held_out: PartPin,
+    exact_overlaps: u64,
+    left_out: Vec<(Name, u64)>,
+    #[serde(with = "DetailsAnswered")]
+    launch: RunDetails,
+    #[serde(with = "DetailsAnswered")]
+    take: RunDetails,
+}
+
+/// The same for what one step told. Only a launch pins a plan, and that goes to the tails.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "RunDetails")]
+struct DetailsAnswered {
+    settings: Option<SettingsInForce>,
+    base: Option<CheckpointPin>,
+    recipe: Option<String>,
+    program: Option<Id>,
+    order: Option<Id>,
+    result: Option<Id>,
+    #[serde(skip)]
+    plan: Option<PinnedPlan>,
 }
 
 /// A run's row inside the answer, each field in its published place and always written. It names every field of
@@ -136,19 +186,35 @@ impl From<RunSeen> for Answered {
             score,
             files,
         } = seen;
-        let receipt = row.receipt.take();
+        let mut receipt = row.receipt.take();
+        let plan = receipt
+            .as_mut()
+            .and_then(|receipt| receipt.launch.plan.take());
+        let receipt = receipt.map(ReceiptSent);
         Answered {
             run,
             row,
             score,
-            tails: Tails { receipt, files },
+            tails: Tails {
+                receipt,
+                files,
+                plan,
+            },
         }
     }
 }
 
 impl From<Answered> for RunSeen {
     fn from(sent: Answered) -> RunSeen {
-        let Tails { receipt, files } = sent.tails;
+        let Tails {
+            receipt,
+            files,
+            plan,
+        } = sent.tails;
+        let receipt = receipt.map(|ReceiptSent(mut receipt)| {
+            receipt.launch.plan = plan;
+            receipt
+        });
         RunSeen {
             run: sent.run,
             row: RunRow {
@@ -161,10 +227,11 @@ impl From<Answered> for RunSeen {
     }
 }
 
-/// Reads the tails of an answer, or none where it ends. Postcard does not apply `serde(default)` at the end of its
-/// input, but its reader gives no size hint for a tuple of more fields than it has bytes left: for one field, that is
-/// no byte at all. A tail that is begun has to be whole, so a cut answer is refused and never read as a shorter form.
-fn read_tail<'de, D, T>(from: D) -> Result<T, D::Error>
+/// Reads what a form gained at its end, or none of it where an earlier form ends. Postcard does not apply
+/// `serde(default)` at the end of its input, but its reader gives no size hint for a tuple of more fields than it has
+/// bytes left: for one field, that is no byte at all. A tail that is begun has to be whole, so a cut form is refused
+/// and never read as a shorter one.
+pub(super) fn read_tail<'de, D, T>(from: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de> + Default,
@@ -176,14 +243,14 @@ where
     impl<'de, T: Deserialize<'de> + Default> Visitor<'de> for Tail<T> {
         type Value = T;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("the tails of a run's answer, or its end")
+            f.write_str("a tail of the form, or the form's end")
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<T, A::Error> {
             if seq.size_hint().is_none() {
                 return Ok(T::default());
             }
             seq.next_element()?
-                .ok_or_else(|| A::Error::missing_field("tails"))
+                .ok_or_else(|| A::Error::missing_field("tail"))
         }
     }
     from.deserialize_tuple(1, Tail(PhantomData))

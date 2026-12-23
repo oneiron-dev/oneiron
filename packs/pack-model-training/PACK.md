@@ -10,3 +10,29 @@ fixed probes, and keeps the result as "kept, unproved": the pack's own replay of
 nothing binds from it. NOT BUILT YET (they refuse): `train.test` (scores the result on the held-out part),
 `train.bind` (an Owner's power: sets the seat's key to this exact result) and `train.unbind`. A yes to train is not
 a yes to serve.
+
+## Start by a skill
+
+A start names a `skill` by the id of its version, which must be in use, and a `plan`. The pack ships the skill
+`train-decision` (`skills/train-decision`): save it with `skills.save`, or `skills.fork` it with a changed program. The
+version's content hash is the run's recipe. Its own files are the program; when the skill is a text alone, `program`
+names the version that holds them. The plan has:
+
+- `argv`: the whole command. One word is the path of the program's file it starts.
+- `settings`: the training settings, as the program's own bytes.
+- `base`: `Scratch`, or `Content` with the pin of a base kept by `train.base.keep`.
+- `layout`: the machines and the processes on each, and the names of the files with the rows and the settings, and of the
+  base's folder, as the command names them.
+- `resources`, and `placement`: the only machines (ids in hex) or regions that may hold the run; empty is any.
+- `destination`: `Here`, `Ticket` or, for `train.start.outside`, `Outside` with the filler.
+- `evaluation`: the probes the report at the end must cover. `writes`: the files the program writes, by kind.
+
+All of it is pinned before anything is sent: `train.read` shows it in the receipt of the run, and the run's spec is made
+from it. Forking the skill later changes no run that has started.
+
+With `Ticket` the start places no order. It answers `Ticketed`: the workload, the lead (who started the run) and the
+request. The lead authorises a ticket for that workload and request (`gpu.order.authorize`) and its carrier places the
+order. The workload's arguments hold what the ticket has to name: the entry, the model (`scratch` for none), the
+program's hash as the revision, the evaluation's harness as the rule, and each input's name with its hash after it.
+Then `train.start` again, `train.take` or `train.cancel` by the lead follows the ticket to its order. A cancel before the
+order stands withdraws the workload, so the ticket can place none; so does the Owner's `train.give_up`.

@@ -23,7 +23,7 @@ pub mod timeline;
 mod tests;
 
 pub use body::TrainBody;
-pub use declaration::{VERSION, declaration};
+pub use declaration::{DECISION_PROGRAM, DECISION_SKILL, VERSION, declaration};
 
 use core_pack_api::base::register::Name;
 
@@ -120,6 +120,8 @@ pub mod gpu {
     use core_pack_api::base::register::Name;
     pub const PACK: Name = Name::new("gpu");
     pub const WORKLOAD_PIN: Name = Name::new("gpu.workload.pin");
+    /// The workload is ordered no more, by a ticket neither.
+    pub const WORKLOAD_WITHDRAW: Name = Name::new("gpu.workload.withdraw");
     pub const ORDER_PLACE: Name = Name::new("gpu.order.place");
     pub const ORDER_CANCEL: Name = Name::new("gpu.order.cancel");
     pub const ORDER_READ: Name = Name::new("gpu.order.read");
@@ -127,12 +129,25 @@ pub mod gpu {
     pub const OUTPUT_READ: Name = Name::new("gpu.output.read");
     /// The order that stands under a caller's key, placing nothing (its names page, twelfth issue).
     pub const ORDER_BY_KEY: Name = Name::new("gpu.order.by_key");
+    /// What became of a ticket, told to its lead alone: when it was authorised, and its order's id once one is placed.
+    pub const ORDER_FOR_TICKET: Name = Name::new("gpu.order.for_ticket");
+    /// A ticket's order, read by its lead.
+    pub const ORDER_BOUND: Name = Name::new("gpu.order.bound");
+    /// No ticket the caller leads stands under the id: also the word for one that is not authorised yet.
+    pub const INVALID_BINDING: Name = Name::new("gpu.invalid_binding");
     /// A cancel by the caller's key under which no order stands: nothing was cancelled and nothing was placed.
     pub const NO_ORDER_UNDER_KEY: Name = Name::new("gpu.no_order_under_key");
     /// A read or a cancel of an order id under which no order stands.
     pub const NO_SUCH_ORDER: Name = Name::new("gpu.no_such_order");
     /// The kind of an order's state, heard to wake `train.take`.
     pub const ORDER_STATE: Name = Name::new("gpu.order_state");
+}
+
+/// The name of `skills` this pack calls, byte for byte from its published names.
+pub mod skills {
+    use core_pack_api::base::register::Name;
+    /// One version by its id, with its `SKILL.md` and the files beside it, which make the hash it is pinned by.
+    pub const GET: Name = Name::new("skills.get");
 }
 
 /// The two Setting keys a bind sets, byte for byte from `model-routing` and `typed-judgments`.
@@ -172,12 +187,15 @@ pub mod words {
     pub const GIVEN_UP_ORDER_MAY_STAND: Name = Name::new("train.given_up.order_may_stand");
     /// A base pin no kept manifest holds, file for file: nothing starts on it.
     pub const BASE_NOT_KEPT: Name = Name::new("train.base_not_kept");
+    /// A version no start can use: it is not in use, its files hold none the command names, or they are not the
+    /// files the run pinned.
+    pub const SKILL_UNFIT: Name = Name::new("train.skill_unfit");
 
     pub const ERROR_WORDS: &[Name] = &[
         CUSTODY_FAILED, OVERLAP, NOT_BETTER, INPUT_UNREADABLE, NO_SUCH_RUN, NO_SUCH_ENTRY,
         WRONG_STATE,
         SET_EMPTY, NOT_FINITE, NOT_THIS_RESULT, TOO_LARGE, ORDER_REFUSED, PART_GONE, OUTSIDE_NOT_STOPPABLE,
-        DISPATCH_NOT_SETTLED, BASE_NOT_KEPT,
+        DISPATCH_NOT_SETTLED, BASE_NOT_KEPT, SKILL_UNFIT,
     ];
     pub const RECEIPT_WORDS: &[Name] = &[RETURNED, GIVEN_UP, GIVEN_UP_ORDER_MAY_STAND];
 }

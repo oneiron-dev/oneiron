@@ -45,8 +45,9 @@ pub(super) fn train<W: FormWalker>(w: &mut W) {
     w.form::<Runs>(names::RUNS);
     w.form::<PrepareChosen>(names::PREPARE_ARGS);
     w.form::<Prepared>(names::PREPARED);
-    w.form::<StartArgs>(names::START_ARGS);
-    w.form::<StartOutsideArgs>(names::START_OUTSIDE_ARGS);
+    // A start is by a skill's version or by a recipe's name: the door reads either under the one form.
+    w.form::<StartInput<StartArgs>>(names::START_ARGS);
+    w.form::<StartInput<StartOutsideArgs>>(names::START_OUTSIDE_ARGS);
     w.form::<BindArgs>(names::BIND_ARGS);
     w.form::<PinDispatchArgs>(names::PIN_DISPATCH_ARGS);
     w.form::<BaseFileIn>(names::BASE_FILE_IN);
