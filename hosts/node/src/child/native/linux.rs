@@ -917,6 +917,27 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
 
+    struct ConfinedGuest {
+        bwrap: std::process::Child,
+        guest: Option<(u32, NativeProcessHandle)>,
+        reaped: bool,
+    }
+
+    impl Drop for ConfinedGuest {
+        fn drop(&mut self) {
+            const SIGKILL: usize = 9;
+            if !self.reaped {
+                kill_group(self.bwrap.id(), SIGKILL);
+                let _ = self.bwrap.kill();
+                let _ = self.bwrap.wait();
+                self.reaped = true;
+            }
+            if let Some(guest) = &self.guest {
+                wait_guest_reaped(guest);
+            }
+        }
+    }
+
     // Guards against a same-user impostor binding the worker socket instead of the guest.
     #[test]
     fn a_socket_peer_outside_the_guests_namespace_is_refused() {
@@ -927,13 +948,82 @@ mod tests {
         let socket = run_dir.join("worker.sock");
         let _impostor = UnixListener::bind(&socket).unwrap();
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let mut guest = std::process::Command::new("/bin/sleep")
-            .arg("30")
+
+        let self_ns = std::fs::read_link("/proc/self/ns/pid").unwrap();
+        let bwrap = Command::new("bwrap")
+            .args([
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+                "--unshare-pid",
+                "--die-with-parent",
+                "/bin/sleep",
+                "30",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
             .spawn()
-            .unwrap();
-        let refused = verify_socket_and_connect(&run_dir, &socket, guest.id(), || true);
-        let _ = guest.kill();
-        let _ = guest.wait();
+            .expect("bwrap spawns confined guest");
+        let mut confined = ConfinedGuest {
+            bwrap,
+            guest: None,
+            reaped: false,
+        };
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (guest_pid, guest_ns) = loop {
+            let bwrap_pid = confined.bwrap.id();
+            if let Ok(record) =
+                std::fs::read_to_string(format!("/proc/{bwrap_pid}/task/{bwrap_pid}/children"))
+            {
+                let mut found = None;
+                for token in record.split_whitespace() {
+                    if let Ok(cand) = token.parse::<u32>()
+                        && let Ok(ns) = std::fs::read_link(format!("/proc/{cand}/ns/pid"))
+                        && ns != self_ns
+                        && let Some(handle) = process_handle(cand)
+                    {
+                        found = Some((cand, handle, ns));
+                        break;
+                    }
+                }
+                if let Some((cand, handle, ns)) = found {
+                    confined.guest = Some((cand, handle));
+                    break (cand, ns);
+                }
+            }
+            if let Some(status) = confined.bwrap.try_wait().unwrap() {
+                confined.reaped = true;
+                panic!("bwrap exited before guest entered child pid namespace: {status}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for confined guest in child pid namespace"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+
+        assert_ne!(
+            guest_ns, self_ns,
+            "guest must run in a distinct child pid namespace"
+        );
+        assert!(
+            peer_in_child_namespace(guest_pid as i32, guest_pid),
+            "guest itself must be accepted as in its own child pid namespace"
+        );
+        assert!(
+            !peer_in_child_namespace(std::process::id() as i32, guest_pid),
+            "host-namespace peer must be refused against confined guest"
+        );
+
+        let refused = verify_socket_and_connect(&run_dir, &socket, guest_pid, || true);
+        drop(confined);
         let err = refused
             .err()
             .expect("a peer outside the guest namespace is refused");

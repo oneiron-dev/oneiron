@@ -274,8 +274,35 @@ mod tests {
 
     // The git child must start with none of this process's environment.
     #[test]
-    #[allow(unsafe_code)]
     fn the_git_child_inherits_no_environment_from_this_process() {
+        const PROBE: &str = "ONEIRON_LEAD_FILES_ENV_PROBE";
+        if std::env::var_os(PROBE).is_none() {
+            let test = "lead_files::tests::the_git_child_inherits_no_environment_from_this_process";
+            let out = Command::new(std::env::current_exe().expect("this test program"))
+                .args(["--exact", test, "--nocapture"])
+                .env(PROBE, "1")
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", "user.guardmarker")
+                .env("GIT_CONFIG_VALUE_0", "guard-env-marker-value")
+                .env("GIT_TRACE", "1")
+                .output()
+                .expect("lead_files env probe runs");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "lead_files env probe failed ({:?}): {stdout}{stderr}",
+                out.status
+            );
+            return;
+        }
+
+        assert_eq!(
+            std::env::var("GIT_CONFIG_VALUE_0").ok().as_deref(),
+            Some("guard-env-marker-value")
+        );
+        assert_eq!(std::env::var("GIT_TRACE").ok().as_deref(), Some("1"));
+
         let dir = tempfile::tempdir().unwrap();
         let bare = dir.path().join("repo");
         let init = Command::new("/usr/bin/git")
@@ -293,24 +320,12 @@ mod tests {
             String::from_utf8_lossy(&init.stderr)
         );
         let repo = File::open(&bare).unwrap();
-        unsafe {
-            std::env::set_var("GIT_CONFIG_COUNT", "1");
-            std::env::set_var("GIT_CONFIG_KEY_0", "user.guardmarker");
-            std::env::set_var("GIT_CONFIG_VALUE_0", "guard-env-marker-value");
-            std::env::set_var("GIT_TRACE", "1");
-        }
         let ran = git(&repo)
             .args(["config", "--list"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .output();
-        unsafe {
-            std::env::remove_var("GIT_CONFIG_COUNT");
-            std::env::remove_var("GIT_CONFIG_KEY_0");
-            std::env::remove_var("GIT_CONFIG_VALUE_0");
-            std::env::remove_var("GIT_TRACE");
-        }
-        let ran = ran.expect("the git child runs");
+            .output()
+            .expect("the git child runs");
         assert!(
             ran.status.success(),
             "git config --list failed: {}",

@@ -106,28 +106,45 @@ mod tests {
     // A confined program must not stop or start the user's units through its bus.
     #[test]
     fn a_confined_program_cannot_reach_the_service_manager_bus() {
+        const PROBE: &str = "ONEIRON_CONFINE_BUS_PROBE";
+        if std::env::var_os(PROBE).is_some() {
+            let runtime = PathBuf::from(
+                std::env::var_os("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR set for bus probe"),
+            );
+            let bus = runtime.join("bus");
+            assert!(bus.exists(), "bus probe expects {bus:?} to exist");
+            let args = Confine::default().args("sh", &["-c", "true"], None);
+            let shown: Vec<String> = args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let at = shown.windows(3).position(|w| {
+                w[0] == "--ro-bind" && w[1] == "/dev/null" && w[2] == bus.to_string_lossy()
+            });
+            assert!(at.is_some(), "the bus is left visible in {shown:?}");
+            return;
+        }
+
         let dir = tempfile::tempdir().expect("a folder");
         let runtime = dir.path().join("runtime");
         let bus = runtime.join("bus");
         std::fs::create_dir_all(&runtime).expect("a folder");
         std::fs::write(&bus, "").expect("a bus socket stands there");
-        let saved = std::env::var_os("XDG_RUNTIME_DIR");
-        // SAFETY: the value is restored below before any assertion, and this test's
-        // folder stays in place while the arguments are read.
-        unsafe { std::env::set_var("XDG_RUNTIME_DIR", &runtime) };
-        let args = Confine::default().args("sh", &["-c", "true"], None);
-        // SAFETY: restores the value this test set, on this thread.
-        unsafe {
-            match &saved {
-                Some(value) => std::env::set_var("XDG_RUNTIME_DIR", value),
-                None => std::env::remove_var("XDG_RUNTIME_DIR"),
-            }
-        }
-        let shown: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-        let at = shown
-            .windows(3)
-            .position(|w| w[0] == "--ro-bind" && w[1] == "/dev/null" && w[2] == bus.to_string_lossy());
-        assert!(at.is_some(), "the bus is left visible in {shown:?}");
+        let test =
+            "outside::confine::tests::a_confined_program_cannot_reach_the_service_manager_bus";
+        let out = Command::new(std::env::current_exe().expect("this test program"))
+            .args(["--exact", test, "--nocapture"])
+            .env(PROBE, "1")
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .output()
+            .expect("bus probe runs");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "bus probe failed ({:?}): {stdout}{stderr}",
+            out.status
+        );
     }
 
     #[test]
