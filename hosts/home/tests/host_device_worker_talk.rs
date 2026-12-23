@@ -25,6 +25,7 @@ use pack_model_routing::forms::{
 use pack_model_routing::verbs;
 use proofs_host::kit::sha256;
 use proofs_host::models::id;
+use proofs_host::models::live_worker::LiveWorker;
 use proofs_host::models::recorded_worker::{Exchange, RecordedWorker};
 use proofs_host::program::wait_for;
 use proofs_host::{Build, Vault};
@@ -409,4 +410,113 @@ fn the_locked_build_itself_answers_about_a_model_it_loaded() {
     let identity = &receipt.worker["identity"];
     assert_eq!(identity["kernel_sha256"], pins["kernel_sha256"]);
     assert_eq!(identity["model"], pins["model"]);
+}
+
+/// The locked build itself with the model at the path in `file`, loaded by the recorded request that `load` finds in the
+/// wire's folder, and that folder. None on a machine that has not both.
+fn locked_build(file: &str, load: fn(&Path) -> Exchange) -> Option<(LiveWorker, PathBuf)> {
+    let (program, model) = path_in("NEON_DEVICE_WORKER").zip(path_in(file))?;
+    let wire = path_in("WIRE_DIR").expect("WIRE_DIR has the recorded load");
+    let load = load(&wire);
+    let worker = LiveWorker::new(&program, LOCKED_SHA256, LOCKED_BYTES, &load, &model);
+    Some((worker, wire))
+}
+
+/// The exchange that a file of several keeps under `name`.
+fn recorded_part(wire: &Path, file: &str, name: &str) -> Exchange {
+    let parts = fs::read(wire.join(format!("{file}.json"))).expect("the record");
+    let parts: Value = serde_json::from_slice(&parts).expect("the record is JSON");
+    Exchange::of(&parts[name])
+}
+
+/// Asks the locked build a recorded request again, `stream` as it was asked: the answer and the tokens it cost are the
+/// recorded ones, and it was made by the model that was loaded, by each of its pins.
+fn answers_as_recorded(vault: &mut Vault, worker: &LiveWorker, talk: &Exchange) -> Vec<Part> {
+    let mut call = ask(talk);
+    let stream = talk.request["body"]["stream"].to_string();
+    call.params.insert("stream".into(), stream);
+    let answered: CallAnswered = vault.owner(verbs::GENERATE, &call, place());
+    let last: Value = serde_json::from_str(talk.said.last().unwrap()).unwrap();
+    let (message, usage) = (&last["body"]["message"], &last["body"]["usage"]);
+    let text = message["content"].as_str().expect("its answer");
+    assert_eq!(answered.parts, [said(text)]);
+    let receipt = worker.runtime.stats().device.last_receipt;
+    let receipt = receipt.expect("its receipt");
+    let counts = json!([receipt.prompt_tokens, receipt.completion_tokens]);
+    let recorded = json!([usage["prompt_tokens"], usage["completion_tokens"]]);
+    assert_eq!(counts, recorded);
+    for (name, pin) in worker.pins.as_object().expect("the pins") {
+        assert_eq!(&receipt.worker["identity"][name], pin, "{name}");
+    }
+    answered.parts
+}
+
+/// The one worker that answered all of a test's calls unloads its model as the record has it, and keeps nothing of it.
+/// The sizes of the machine's own memory are not compared.
+fn unloads_as_recorded(worker: &LiveWorker, unload: &Exchange) {
+    let left = |answer: &Value| {
+        let stats = &answer["stats"];
+        let sizes = ["gpu_bytes", "cache_pages", "loaded_models"].map(|size| &stats[size]);
+        json!([answer["handle"], answer["unloaded"], sizes])
+    };
+    let unloaded = worker.ask("model.unload", unload.request["body"].clone());
+    let recorded: Value = serde_json::from_str(&unload.said[0]).unwrap();
+    assert_eq!(left(&unloaded), left(&recorded["body"]));
+    assert_eq!(worker.ask("model.list", json!({}))["models"], json!([]));
+    assert_eq!(worker.runtime.stats().device.starts, 1);
+}
+
+/// Files 04, 06, 07 and 08 with the locked build itself (`QWEN35_TINY_GGUF`): it answers a chat, lets a call go that is
+/// cancelled while it is at it, and unloads the model.
+#[test]
+fn the_locked_build_itself_serves_qwen35_tiny_chat_json() {
+    let load = |wire: &Path| {
+        let file = "wire_04_load_two_handles_and_list";
+        recorded_part(wire, file, "load_qwen35_tiny")
+    };
+    let Some((worker, wire)) = locked_build("QWEN35_TINY_GGUF", load) else {
+        return;
+    };
+    let talk = recorded(&wire, "wire_06_generate_chat_json_streamed");
+    let mut vault = home(&worker.runtime, &[&talk]);
+    answers_as_recorded(&mut vault, &worker, &talk);
+    let long = recorded(&wire, "wire_07_generate_chat_json_streamed_cancelled");
+    let let_go: CallAnswered = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let at_it = || worker.ask("model.list", json!({}))["models"][0]["in_flight"] == 1;
+            wait_for("the call at the worker", || at_it().then_some(()));
+            worker.runtime.cancel_talks();
+        });
+        vault.owner(verbs::GENERATE, &ask(&long), place())
+    });
+    let ended = (let_go.parts, let_go.finish);
+    assert_eq!(ended, (vec![], Finish::Cancelled));
+    let unload = "wire_08_model_unload_both_and_list";
+    let unload = recorded_part(&wire, unload, "unload_qwen35_tiny");
+    unloads_as_recorded(&worker, &unload);
+}
+
+/// Files 09 to 12 with the locked build itself (`QWEN35_UTF8_SPLIT_GGUF`): a character that is three tokens comes whole,
+/// from a call that streams and from one that does not, which would fail at a `token` frame.
+#[test]
+fn the_locked_build_itself_serves_qwen35_utf8_split_streamed_and_non_streamed() {
+    let load = |wire: &Path| recorded(wire, "wire_09_load_qwen35_utf8_split");
+    let Some((worker, wire)) = locked_build("QWEN35_UTF8_SPLIT_GGUF", load) else {
+        return;
+    };
+    let streamed = recorded(&wire, "wire_10_generate_chat_json_utf8_split_streamed");
+    let whole = recorded(&wire, "wire_11_generate_chat_json_utf8_split_non_streamed");
+    let mut vault = home(&worker.runtime, &[&streamed]);
+    for (talk, streams) in [(&streamed, true), (&whole, false)] {
+        assert_eq!(talk.request["body"]["stream"], streams);
+        let answer = answers_as_recorded(&mut vault, &worker, talk);
+        assert_eq!(answer, [said("月\n")]);
+    }
+    // What a caller says of the stream comes to the worker's call as he said it: a word that does not read ends it there.
+    let mut neither = ask(&whole);
+    neither.params.insert("stream".into(), "perhaps".into());
+    let refused = (FailureClass::InvalidRequest, "local.invalid_stream".into());
+    assert_eq!(failure(&mut vault, &whole, neither), refused);
+    let unload = recorded(&wire, "wire_12_unload_qwen35_utf8_split");
+    unloads_as_recorded(&worker, &unload);
 }

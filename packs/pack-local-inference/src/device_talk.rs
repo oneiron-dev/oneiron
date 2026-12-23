@@ -1,14 +1,16 @@
 // NEW (the wire is locked in WIRE-LOCKED.md, sections i and j: the contract is each recorded frame's `json_utf8`)
 //! ONE CALL TO A DEVICE WORKER, as values: the frame the host sends, what it may hear back, and the call's end. A
-//! device worker holds several loaded models, each under a handle. A `generate` names one of them and always streams.
+//! device worker holds several loaded models, each under a handle. A `generate` names one of them, and streams unless
+//! the call's parameter `stream` is `false`.
 //!
 //! THE ANSWER HAS ONE SOURCE, the `final` frame's `message.content`, for `text_json` and `chat_json` alike and as the
 //! worker wrote it (a U+FFFD in it is the model's own). The texts of the `token` frames are read past: [`Talk`] has
 //! no place for one, so no broken, refused or cancelled call can leave a part of an answer behind.
 //!
 //! THE STREAM IS EXACT: `accepted`, `admitted`, `first_token`, `token`..., `final`, each `seq` one above the last,
-//! from 0. A frame that is not the next one ends the call by name ([`Unserved`]). What the worker says after it can
-//! no longer be told apart, so whoever holds the socket drops it on an error of [`Talk::hear`], and only then.
+//! from 0. A call that does not stream is spoken no `token`. A frame that is not the next one ends the call by name
+//! ([`Unserved`]). What the worker says after it can no longer be told apart, so whoever holds the socket drops it on
+//! an error of [`Talk::hear`], and only then.
 
 use crate::exl3_frame::{
     CHAT_JSON, OutgoingFrame, SCHEMA_VERSION, TEXT_JSON, decode_payload, refusal_code,
@@ -39,6 +41,8 @@ pub struct DeviceCall {
     encoding: InputEncoding,
     max_tokens: u64,
     params: Map<String, JsonValue>,
+    /// Whether the worker speaks the tokens as they come. Without them it is quiet from `first_token` to `final`.
+    stream: bool,
     input: Vec<u8>,
 }
 
@@ -68,6 +72,8 @@ impl DeviceCall {
             .map(|raw| raw.parse::<bool>())
             .transpose()
             .map_err(|_| wrong_request("local.invalid_return_token_ids"))?;
+        let stream = given("stream").map_or(Ok(true), |raw| raw.parse::<bool>());
+        let stream = stream.map_err(|_| wrong_request("local.invalid_stream"))?;
         // A parameter the caller did not give is not sent: the worker's own default stands.
         let params = [
             ("max_tokens", Some(json!(ask.max_tokens))),
@@ -94,6 +100,7 @@ impl DeviceCall {
                 .into_iter()
                 .filter_map(|(name, value)| Some((name.to_string(), value?)))
                 .collect(),
+            stream,
             input,
         })
     }
@@ -110,7 +117,7 @@ impl DeviceCall {
             op: "generate",
             request_id: id,
             epoch: Some(epoch),
-            body: json!({ "model": self.handle, "input": input, "params": self.params, "stream": true }),
+            body: json!({ "model": self.handle, "input": input, "params": self.params, "stream": self.stream }),
         })
     }
 
@@ -127,7 +134,11 @@ impl DeviceCall {
             handle: self.handle.clone(),
             stage: Stage::Asked,
             next_seq: 0,
-            tokens_left: self.max_tokens.saturating_add(SPARE_TOKEN_FRAMES),
+            tokens_left: if self.stream {
+                self.max_tokens.saturating_add(SPARE_TOKEN_FRAMES)
+            } else {
+                0
+            },
             cancel: Cancel::No,
         }
     }
@@ -401,6 +412,31 @@ mod tests {
             }
         }
         Ok(None)
+    }
+
+    /// A call streams unless its `stream` says `false`. Then its frame says so, a `token` before its final is out of
+    /// place, and its final alone is in place.
+    #[test]
+    fn a_call_that_does_not_stream_says_so_and_is_spoken_no_token() {
+        let mut asked = request(CallKind::Generate, "a-handle", None);
+        for (given, streams) in [(None, true), (Some("true"), true), (Some("false"), false)] {
+            let given = given.map(|given: &str| ("stream".to_string(), given.to_string()));
+            asked.params.extend(given);
+            let call = DeviceCall::of(&asked, InputEncoding::ChatJson).expect("a call");
+            let frame: JsonValue = serde_json::from_slice(&call.frame(7, "e")).unwrap();
+            assert_eq!(frame["body"]["stream"], streams);
+            let fault = |tokens: &[String]| {
+                let (mut talk, frames) = (call.talk(7, "e"), stream(tokens));
+                let mut heard = frames.iter().map(|frame| talk.hear(&plain(frame)));
+                heard.find_map(Result::err)
+            };
+            assert_eq!(fault(&[]), None);
+            let at_a_token = (!streams).then_some(Unserved::OpOutOfPlace);
+            assert_eq!(fault(&["a".to_string()]), at_a_token);
+        }
+        asked.params.insert("stream".into(), "perhaps".into());
+        let refused = DeviceCall::of(&asked, InputEncoding::ChatJson).unwrap_err();
+        assert_eq!(refused, wrong_request("local.invalid_stream"));
     }
 
     proptest! {
