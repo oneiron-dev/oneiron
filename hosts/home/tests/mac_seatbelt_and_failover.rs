@@ -852,10 +852,37 @@ fn macos_seatbelt_confines_resident_child_neon_worker_records_unproven_badge_and
     // --- Part A: Ordinary resident child under proved macOS Seatbelt ---
     let child_script =
         resident_child_probe_script(&canon_ws, &canon_canary_file, &canon_canary_write);
-    let sh_bytes = std::fs::read("/bin/sh").expect("read /bin/sh");
+    // macOS rejects running a sealed copy of Apple-signed /bin/sh (Launch Constraint Violation);
+    // compile a tiny unsigned helper that execs /bin/sh with the passed arguments.
+    let sh_program = {
+        let src = bin_dir.join("exec_sh.rs");
+        let bin = bin_dir.join("exec-sh");
+        std::fs::write(
+            &src,
+            "use std::os::unix::process::CommandExt; fn main() { let e = std::process::Command::new(\"/bin/sh\").args(std::env::args_os().skip(1)).exec(); eprintln!(\"{e}\"); std::process::exit(126) }",
+        )
+        .unwrap();
+        let rustc = std::env::var_os("RUSTC")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::path::Path::new(env!("CARGO")).with_file_name("rustc"));
+        let out = output_of(
+            Command::new(rustc)
+                .arg("--edition=2024")
+                .arg(&src)
+                .arg("-o")
+                .arg(&bin),
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::canonicalize(bin).unwrap()
+    };
+    let sh_bytes = std::fs::read(&sh_program).expect("read exec-sh");
     let sh_build = PinnedBuild {
         hash: ContentHash::of(&sh_bytes),
-        program: PathBuf::from("/bin/sh"),
+        program: sh_program.clone(),
         args: vec!["-c".into(), child_script],
     };
     let readable = vec![PathBuf::from("/usr"), PathBuf::from("/bin")];
@@ -897,7 +924,7 @@ fn macos_seatbelt_confines_resident_child_neon_worker_records_unproven_badge_and
     let echo_script = echo_ok_child_script(&canon_ws);
     let echo_build = PinnedBuild {
         hash: ContentHash::of(&sh_bytes),
-        program: PathBuf::from("/bin/sh"),
+        program: sh_program.clone(),
         args: vec!["-c".into(), echo_script],
     };
     let unproven_fence = Fence::seatbelt_run_with_sandbox_exec_or_unproven(

@@ -394,6 +394,9 @@ pub fn render_profile(policy: &SeatbeltPolicy) -> io::Result<String> {
         let q = sbpl_quote(anc)?;
         let _ = writeln!(sb, "(allow file-read-metadata (literal {q}))");
     }
+    // macOS 27 dyld opens "/" at process start and aborts without literal file-read-data on "/";
+    // literal-only reveals top-level names without granting read access below "/".
+    sb.push_str("(allow file-read-data (literal \"/\"))\n");
     // macOS top-level symlinks (/tmp -> private/tmp, /var -> private/var, /etc -> private/etc):
     // literal-only so symlink resolution works without exposing sibling entries.
     for (private_prefix, link) in [
@@ -505,6 +508,14 @@ mod tests {
         assert!(
             profile.contains("(allow file-read-metadata (literal \"/private/tmp/run-case\"))"),
             "parent folder gets metadata literal only for traversal"
+        );
+        assert!(
+            profile.contains("(allow file-read-data (literal \"/\"))"),
+            "macOS 27 dyld needs literal file-read-data on root without recursive read"
+        );
+        assert!(
+            !profile.contains("(allow file-read* (subpath \"/\"))"),
+            "root must never receive recursive read access"
         );
         assert!(profile.contains("(deny network*)"));
         assert!(!profile.contains("(allow network-"));
