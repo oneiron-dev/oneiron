@@ -366,6 +366,34 @@ fn a_provider_refuses_the_inputs_its_algorithm_refuses() {
     assert_eq!(sealed.err(), Some(Error::KemKeyRejected));
 }
 
+/// The promise: the `Debug` text of every secret a provider gives holds none of its
+/// bytes: the private key, the secret of an encapsulation, the secret of a
+/// decapsulation, for every row and for a part that was handed in.
+#[test]
+fn the_debug_text_of_every_secret_a_provider_gives_holds_none_of_its_bytes() {
+    for part in every_part() {
+        let name = part.facts.name;
+        let keys = part.generate_key(&mut draw_from(&mut rng())).expect(name);
+        let sealed = part
+            .encapsulate(&keys.public_key, &mut draw_from(&mut rng()))
+            .expect(name);
+        let opened = part
+            .decapsulate(keys.secret_key.expose(), &sealed.encapsulation)
+            .expect(name);
+        for secret in [&keys.secret_key, &sealed.shared_secret, &opened] {
+            assert!(!secret.expose().is_empty(), "{name}");
+            // The text is one fixed word. It is compared and never printed, and no
+            // byte of the secret is formatted here, so a failure shows no secret.
+            for text in [format!("{secret:?}"), format!("{secret:#?}")] {
+                assert!(
+                    text == "PartSecret(redacted)",
+                    "{name}: Debug is not redacted"
+                );
+            }
+        }
+    }
+}
+
 /// A provider that counts every call: the door must refuse before it is reached.
 struct Counting(AtomicUsize, PartSizes);
 

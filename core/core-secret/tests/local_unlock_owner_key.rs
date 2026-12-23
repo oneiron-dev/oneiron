@@ -1,6 +1,10 @@
-use core_base::fingerprint::Purpose;
+use core_base::fingerprint::{Id, Purpose};
 use core_secret::{KeyHandle, Keystore, LocalUnlockError, PublicKey, verify};
-use leaf_keystore::MemoryKeystore;
+use leaf_keystore::{
+    AuthBoundSecretStore, DeviceKeystore, KeystoreLocality, KeystoreSlot, MemoryKeystore,
+    SealedBytesName, SealedBytesStore,
+};
+use zeroize::Zeroizing;
 
 const SIGN: Purpose = Purpose::new("test.local_owner");
 const PIN: &[u8] = b"018312";
@@ -43,4 +47,68 @@ fn a_second_device_has_its_own_choice_and_cannot_replace_the_first_key() {
     signs(&keys, &first, owner_a);
     keys.lock_local_unlock_owner_key(&first);
     signs(&keys, &second, owner_b);
+}
+
+// The other unsupported combination: a counter but no sealed-bytes store.
+struct AuthOnly(MemoryKeystore);
+
+impl DeviceKeystore for AuthOnly {
+    fn get(&self, _: &KeystoreSlot) -> leaf_keystore::Result<Option<Zeroizing<[u8; 32]>>> {
+        panic!("must not read ordinary slots")
+    }
+
+    fn create(&self, _: &KeystoreSlot, _: &[u8; 32]) -> leaf_keystore::Result<()> {
+        panic!("must not create ordinary slots")
+    }
+
+    fn delete(&self, _: &KeystoreSlot) -> leaf_keystore::Result<()> {
+        panic!("must not delete ordinary slots")
+    }
+
+    fn locality(&self) -> KeystoreLocality {
+        self.0.locality()
+    }
+
+    fn auth_bound_secret(&self) -> Option<&dyn AuthBoundSecretStore> {
+        self.0.auth_bound_secret()
+    }
+}
+
+#[test]
+fn empty_secret_or_either_missing_capability_writes_nothing() {
+    let mut keys = Keystore::in_memory();
+    let handle = KeyHandle(Id::of(SIGN, &[b"not bound"]));
+    let device = MemoryKeystore::with_counted_auth_bound(3, 60);
+    assert_eq!(
+        keys.bind_new_owner_key_to_local_unlock(&device, b""),
+        Err(LocalUnlockError::EmptySecret)
+    );
+    assert_eq!(
+        keys.reopen_local_unlock_owner_key(&device, &handle, b""),
+        Err(LocalUnlockError::EmptySecret)
+    );
+    assert_eq!(
+        keys.reopen_local_unlock_owner_key(&device, &handle, PIN),
+        Err(LocalUnlockError::MissingKey)
+    );
+    let auth_only = AuthOnly(device);
+    let plain = MemoryKeystore::new();
+    for unsupported in [&plain as &dyn DeviceKeystore, &auth_only] {
+        assert_eq!(
+            keys.bind_new_owner_key_to_local_unlock(unsupported, PIN),
+            Err(LocalUnlockError::Unsupported)
+        );
+        assert_eq!(
+            keys.reopen_local_unlock_owner_key(unsupported, &handle, PIN),
+            Err(LocalUnlockError::Unsupported)
+        );
+    }
+    assert!(!auth_only.0.holds_auth_bound().unwrap());
+    assert!(
+        plain
+            .get_sealed(&SealedBytesName::DevicePinKey)
+            .unwrap()
+            .is_none()
+    );
+    locked(&keys, &handle);
 }
