@@ -8,7 +8,10 @@ tools/m3/notes_reads_flat.py, with the rest of tools/m3/verb_list_flat.sh (q115)
 THE PAIRED CLOCK (row m3-hook-start-flat-clock-is-paired, as m3-piece-5-clocks-are-paired did for talk_turn_plan_flat):
 the old side is filled through the stages, the new side stays at the smallest; at each stage both sides make the stage
 clock's runs (each side's medians printed, named, not judged; both sides' state goes on alike), and then EVERY clocked
-call is made in both, pair after pair (tools/m3/paired_pass.py), and judged by the median of its paired ratios."""
+call is made in both, pair after pair (tools/m3/paired_pass.py), and judged by the median of its paired ratios.
+THE OWNER'S WORDS STAND FIRST (row m3-opening-puts-owner-words-first): a start shows before all else what the Owner said to the
+lead since its last turn. So the fill's turns are not said to the lead (fill_turns), and before EVERY start, outside the clock,
+the Owner says one word to it (owner_says): a start owes that one word at every stage, and shows it first (words_first)."""
 import json, os, socket, statistics, subprocess, sys, time
 
 M2, HERE = os.environ["M3_M2"], os.environ["M3_HERE"]
@@ -39,6 +42,14 @@ CHARTERS = 4
 # COMMON stands in every note: its find is the row m3-find-common-word-flat-after-a-write's, printed and not bounded.
 FOUND = 16
 COMMON = "folio"
+# The first line of the Owner's words in a start (hosts/node/src/hook/owner_words.rs HEAD), and how the lines of the start's own
+# map begin, the only ones that stand before it: what was not read, and a long start's head (hook.rs PARTIAL, START_HEAD, START_PART).
+WORDS = "Owner's words since your last turn:"
+MAP = ("partial: ", "the start in parts: ", "start part ")
+# The turns the part that reads the room's oldest asks for: 256, and never more than the smallest stage fills. A room of fewer
+# turns answers with all it holds, so at small stages (M3_STAGES=64,128) its answer would grow with the stage, and that is no
+# clock of one size; at the default stages it asks for 256.
+OLDEST = min(256, STAGES[0])
 
 
 class Kit:
@@ -106,9 +117,10 @@ def found(d, key):
     return None
 
 
-def owner_post(c, head, text):
+def owner_post(c, head, text, to):
+    """A turn of the Owner's in the company's room, addressed to the person `to`."""
     return {"verb": "talk.turn.post", "place": json.loads(c["place"]), "args": {
-        "placing": {"room": c["room"], "thread": None, "head": head, "answers": None, "addressed": [], "once_for": None, "continues": None,
+        "placing": {"room": c["room"], "thread": None, "head": head, "answers": None, "addressed": [{"Person": to}], "once_for": None, "continues": None,
                     "regenerates": None, "started_session": None},
         "parts": [{"text": text, "quote": None}], "end": "Complete"}}
 
@@ -126,7 +138,10 @@ class Side:
         self.c = json.load(open(f"{folder}/company.json"))
         self.door = open(f"{folder}/door").read().strip()
         self.kit = Kit(self.c)
-        self.done = {"turns": 0, "notes": 0, "charter": 0, "found": 0}
+        self.owner = (ask(self.door, "status", {}).get("result") or {}).get("first_person")
+        if not self.owner:
+            raise Red(f"the {name} side's door names no Owner in its status")
+        self.done = {"turns": 0, "notes": 0, "charter": 0, "found": 0, "words": 0}
 
 
 def room_head(sd):
@@ -140,9 +155,33 @@ def fill_turns(sd, upto):
     c, done = sd.c, sd.done
     head = room_head(sd)
     for j in range(done["turns"], upto):
-        t = calls(sd.door, [owner_post(c, head, f"{c['name']} turn {j}: page {j} of the margin: {words(j)}")])[0]
+        # ADDRESSED TO THE OWNER HIMSELF (row m3-opening-puts-owner-words-first): a turn of his addressed to the lead, or to nobody,
+        # is his word to the lead, and a start shows every such word first until a turn of the lead's has ended. The fill's
+        # turns are the room's age and no words to the lead: said to it they would swell its start with the stage.
+        t = calls(sd.door, [owner_post(c, head, f"{c['name']} turn {j}: page {j} of the margin: {words(j)}", sd.owner)])[0]
         head = found(t.get("output"), "turn") or head
         done["turns"] += 1
+
+
+def owner_says(sd):
+    """The Owner says one word to the lead: the one the lead's next start owes it, for the start before showed the last one and
+    its turn has ended. It holds none of the task's words, so no other part of the start finds it. Gives its text."""
+    c, done = sd.c, sd.done
+    said = f"{c['name']} word {done['words']}: {words(done['words'], 5)}"
+    calls(sd.door, [owner_post(c, room_head(sd), said, c["person"])])
+    done["words"] += 1
+    return said
+
+
+def words_first(sd, out, said):
+    """THE OWNER'S WORDS STAND FIRST (row m3-opening-puts-owner-words-first): the start `out` shows the word he `said` before all but
+    its own map, whole, once, and no other word of his. Else red."""
+    lines = out.splitlines()
+    first = next((i for i, l in enumerate(lines) if not l.startswith(MAP)), len(lines))
+    head, turn, text, after = (lines[first:] + [""] * 4)[:4]
+    if not (head == WORDS and turn.startswith("- turn ") and text == f"  | {said}" and not after.startswith(("- turn ", "  | ", "- still owed "))
+            and lines.count(WORDS) == 1 and out.count(said) == 1):
+        raise Red(f"a start on the {sd.name} side does not show the Owner's one word to the lead ({said}) first: {flat(out)[:400]}")
 
 
 def fill_notes(sd, upto):
@@ -195,7 +234,7 @@ def parts(c):
         ("notes.list charter unbounded", "notes.list", {"kind": None, "tag": "charter", "about": None, "count": None}),
         ("notes.list memory 64", "notes.list", {"kind": "memory", "tag": None, "about": None, "count": 64}),
         ("talk.read.room headers 64", "talk.read.room", {"room": room, "after": None, "rows": 64, "order": "NewestFirst", "limit": 0}),
-        ("talk.read.room oldest 256 cut 400", "talk.read.room", {"room": room, "after": None, "rows": 256, "order": "OldestFirst", "limit": 400}),
+        (f"talk.read.room oldest {OLDEST} cut 400", "talk.read.room", {"room": room, "after": None, "rows": OLDEST, "order": "OldestFirst", "limit": 400}),
         ("talk.read.room newest 64 cut 4096 (the words' scoring)", "talk.read.room", {"room": room, "after": None, "rows": 64, "order": "NewestFirst", "limit": 4096}),
         ("checkin.open_asks", "checkin.open_asks", None),
     ]
@@ -240,14 +279,17 @@ def timed_parts(sd, stage):
     return got
 
 
-def start_and_page(kit, stage, run):
-    """A session's FIRST hook start (q114: a session of its own, as a harness names one) and a page of the room."""
-    c = kit.c
+def start_and_page(sd, stage, run):
+    """A session's FIRST hook start (q114: a session of its own, as a harness names one), which shows first the one word the
+    Owner said just before it, and a page of the room."""
+    kit, c = sd.kit, sd.c
     session = f"hsf-{stage}-{run}-{os.getpid()}"
     task = task_of(c, stage, run)
+    said = owner_says(sd)
     _, st = kit.hook(kit.hook1, TASK=task, ONEIRON_SESSION=session)
     # Hook line 1 writes the start to recall.txt in the company's folder (what goes to the lead with the task).
     out = open(os.path.join(c["folder"], "recall.txt"), encoding="utf-8", errors="replace").read()
+    words_first(sd, out, said)
     s = kit.session()
     try:
         t0 = time.monotonic()
@@ -303,17 +345,17 @@ def stage_clock(sd, n, behind, first_stage, at=None):
     turns the fill posted since the lead's last start (None: the side was not filled again). Gives the medians, the sizes
     (count, bytes) of each call run by run, and the parts' counts."""
     at = at or n
-    warm, _ = start_and_page(sd.kit, n, 0)
+    warm, _ = start_and_page(sd, n, 0)
     rec, size = {}, {}
     for run in range(1, RUNS + 1):
-        times, sizes = start_and_page(sd.kit, n, run)
+        times, sizes = start_and_page(sd, n, run)
         for k, v in times.items():
             rec.setdefault(k, []).append(v)
             size.setdefault(k, []).append(sizes[k])
     med = {k: statistics.median(rec[k]) for k in CALLS}
     load = os.getloadavg()[0]
     for k in CALLS:
-        back = f"the lead's newest Complete turn {behind} turns back" if not first_stage else f"no Complete turn of the lead's among the room's {behind}"
+        back = f"the lead's newest Complete turn {behind} turns of the fill back" if not first_stage else f"no Complete turn of the lead's among the fill's {behind}"
         why = f"the first start after the fill, {back}" if k == "a first hook start" else "the first after the fill"
         if behind is None:
             why = "the first of the stage, the side not filled again"
@@ -332,9 +374,10 @@ def runs(sd, n):
     """The stage clock's run of side sd, made pair after pair: a session's FIRST hook start (a session of its own, q114),
     then a page of the room as the first tool call of a session of the kit's MCP server of its own, while the start's turn
     stands open; the session closed and the turn ended by hook line 2 before the side's next start. What is not clocked
-    (the session's opening; the close and the end of the run before) is made in the prep, outside the clock, as the stage
-    clock made it outside its clock. The start gives its recall's count of lines, the page its count of turns (one size:
-    the same on both sides). Gives prep, call and finish (the last run's close and end)."""
+    (the session's opening; the close and the end of the run before; the Owner's one word to the lead, which the start must
+    show first) is made in the prep, outside the clock, as the stage clock made it outside its clock. The start gives its
+    recall's count of lines, the page its count of turns (one size: the same on both sides). Gives prep, call and finish
+    (the last run's close and end)."""
     kit, c = sd.kit, sd.c
     held = {}
 
@@ -348,6 +391,7 @@ def runs(sd, n):
     def prep(i, k):
         if k == CALLS[0]:
             finish()
+            held["said"] = owner_says(sd)
         else:
             held["s"] = kit.session()
 
@@ -358,6 +402,7 @@ def runs(sd, n):
             kit.hook(kit.hook1, TASK=task, ONEIRON_SESSION=session)
             held.update(task=task, session=session, run=run)
             out = open(os.path.join(c["folder"], "recall.txt"), encoding="utf-8", errors="replace").read()
+            words_first(sd, out, held["said"])
             return sum(1 for l in out.splitlines() if l.strip())
         page = held["s"].done("talk_read_room", {"room": c["room"], "after": None, "rows": PAGE}, None, c["person"])
         if not isinstance(page.get("turns"), list):
@@ -412,17 +457,19 @@ def main():
     bad, judged, first = [], {}, {}
     for i, n in enumerate(STAGES):
         fill(old, i, n)
-        # ONE SIZE ON BOTH SIDES: a first start's recall grows one line a run of the lead's (9 to 13 lines, then 13), and in
-        # the stage clock the old side's fill set it back to 9 at the later stage (the lead's turns off the newest page).
-        # So at a later stage the new side takes ONE page (64) of fresh turns of the Owner's too (and the old side when
-        # its fill gave fewer), and both sides' newest pages hold the same before the clock.
+        # ONE SIZE ON BOTH SIDES: when this clock was paired, a first start's recall grew one line a run of the lead's (9 to 13
+        # lines, then 13), and in the stage clock the old side's fill set it back to 9 at the later stage (the lead's turns
+        # off the newest page). So at a later stage the new side takes ONE page (64) of fresh turns of the Owner's too (and
+        # the old side when its fill gave fewer), and both sides' newest pages hold the same before the clock. (At row
+        # m3-grades-match-owner-words-first-opening: 10 lines in every run at every stage, 3 of them the Owner's one word.)
         if i:
             t0 = time.monotonic()
             fresh = [sd for sd in (old, new) if sd is new or n - STAGES[i - 1] < PAGE]
             for sd in fresh:
                 fill_turns(sd, sd.done["turns"] + PAGE)
             print(f"stage {n}: one page ({PAGE}) of fresh turns of the Owner's on the {' and '.join(sd.name for sd in fresh)} side in {time.monotonic() - t0:.1f} s: "
-                  f"the old side's room holds {old.done['turns']} of the Owner's, the new side's {new.done['turns']} (each as many of the lead's runs)", flush=True)
+                  f"the old side's room holds {old.done['turns']} of the Owner's, the new side's {new.done['turns']} "
+                  f"(each as many of the lead's runs, and before each run one word of his to the lead)", flush=True)
         for sd in (old, new):
             waited, seq = settled(sd.door)
             print(f"stage {n}: the {sd.name} side at rest after {waited:.1f} s (its A's commit {seq} held still 5 s; q115)", flush=True)

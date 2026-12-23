@@ -22,6 +22,9 @@
 #             when the head was shortened, `start_map {}` first and then every call of the whole map it prints) through
 #             the kit, and their answers together hold every line of the uncut start's parts of the vault's (charter,
 #             note, memory, turns, plan, tasks, answers), compared by text: each id, each quoted word, each text line.
+#             THE OWNER'S WORDS STAND FIRST (row m3-opening-puts-owner-words-first): each of the 6 answers is his word to the
+#             lead as well, so its line stands twice, and the block of his words comes before all but the start's own map;
+#             the check is shown to fail on this start with one such line missing, one too many, and his words not first.
 # With no M1_PROGRAM it builds this tree's program first (cargo). The lengths by part of each start are printed.
 #   [M1_PROGRAM=<oneiron>] bash tools/m3/start_cut_by_harness.sh [--keep]
 # One line a case, then the last line: "start cut by a harness: green: ..." or "start cut by a harness: red, <first
@@ -320,8 +323,31 @@ for i in 01; do
 done
 as_lead "$CO" hook start --query "the turn under many parts" --session cut-many-parts --table "$P" --count 4294967296 > "$T/start.many" 2> "$T/start.many.err" || red "the many parts' hook start: $(first "$T/start.many.err")"
 ! grep -q 'oneiron hook:' "$T/start.many.err" || red "the many parts' hook start said: $(first "$T/start.many.err")"
-[ "$(grep -c -F ' given to you by name at the table, ' "$T/start.many")" = 16 ] && grep -q -F "a memory carried for you" "$T/start.many" && [ "$(grep -c -F '  | the old scale rules column' "$T/start.many")" = 6 ] \
-  || red "the many parts' start does not show 16 of the 40 tasks (as many as a start shows), the 64 memory notes and the 6 answers: $(grep -c -F ' given to you by name at the table, ' "$T/start.many") task lines; $(head -c 600 "$T/start.many" | tr '\n' ' ')"
+# THE OWNER'S WORDS STAND FIRST (row m3-opening-puts-owner-words-first, landed at 2525e7139d): each of the 6 answers is also the
+# Owner's word to the lead, so the start shows its line twice: among his words, which come before all but the start's own map (the
+# line of what was not read, and the head), and again among the answers to the lead's asks.
+WORDS="Owner's words since your last turn:"; ANSWER='  | the old scale rules column'
+# words_first <start>: the lines of the Owner's words when their block is the first thing the start shows; else nothing
+words_first() { awk -v words="$WORDS" '!on && /^(partial: |the start in parts: |start part )/ { next } !on { if ($0 != words) exit; on = 1; next } !/^(- turn |  [|] )/ { exit } 1' "$1"; }
+# many_fault <start>: what the many parts' start does not show as it must, a line each; nothing when it is right
+many_fault() {
+  local tasks answers first
+  tasks=$(grep -c -F ' given to you by name at the table, ' "$1"); answers=$(grep -c -F "$ANSWER" "$1"); first=$(words_first "$1" | grep -c -F "$ANSWER")
+  [ "$tasks" = 16 ] || echo "$tasks task lines, not 16 of the 40 tasks (as many as a start shows)"
+  grep -q -F "a memory carried for you" "$1" || echo "not the 64 memory notes"
+  [ "$answers" = 12 ] || echo "$answers answer lines, not 12"  # 12 and no longer 6 (m3-opening-puts-owner-words-first): the 6 answers among the Owner's words, and the same 6 among the answers
+  { [ "$first" = 6 ] && [ "$(grep -c -x -F "$WORDS" "$1")" = 1 ]; } || echo "the Owner's words do not stand first, once, with the 6 answers: $first there"
+}
+fault=$(many_fault "$T/start.many")
+[ -z "$fault" ] || red "the many parts' start is not as it must be: $(tr '\n' ';' <<< "$fault") $(head -c 600 "$T/start.many" | tr '\n' ' ')"
+# the same check on this start made wrong, each copy red by its one fault: an answer line missing, one too many, his words moved last
+awk -v line="$ANSWER" 'index($0, line) == 1 && ++n == 12 { next } 1' "$T/start.many" > "$T/start.missing"
+awk -v line="$ANSWER" 'index($0, line) == 1 && ++n == 12 { print } 1' "$T/start.many" > "$T/start.extra"
+awk -v words="$WORDS" '$0 == words { on = 1; moved = $0 "\n"; next } on && /^(- turn |  [|] )/ { moved = moved $0 "\n"; next } { on = 0; print } END { printf "%s", moved }' "$T/start.many" > "$T/start.moved"
+[ "$(many_fault "$T/start.missing")" = "11 answer lines, not 12" ] && [ "$(many_fault "$T/start.extra")" = "13 answer lines, not 12" ] \
+  && [ "$(many_fault "$T/start.moved")" = "the Owner's words do not stand first, once, with the 6 answers: 0 there" ] \
+  || red "the check of the many parts' start does not fail as it must on one with an answer line missing ($(many_fault "$T/start.missing" | tr '\n' ';')), one too many ($(many_fault "$T/start.extra" | tr '\n' ';')) or the Owner's words last ($(many_fault "$T/start.moved" | tr '\n' ';'))"
+echo "many parts, the Owner's words first: green (his words, the 6 answers, stand before all but the start's own map, and their lines again among the answers: 12; the check fails on 11, on 13 and on his words not first)"
 grep -q -F 'done: the first half of row ' "$T/start.many" && grep -q -F 'not read: the notes the words find' "$T/start.many" \
   || red "the many parts' start does not show the state an earlier try left and the refused read: $(head -c 600 "$T/start.many" | tr '\n' ' ')"
 python3 -I "$T/cut_reader.py" "$m2" "$T/start.many" "$T/charter.60000" "$C" "$PA" "$LEAD" "$SEAT_A" "$P" 0 > "$T/cut.many" 2> "$T/cut.many.err"
@@ -343,4 +369,4 @@ rc=$?
 mv "$LEAD.away" "$LEAD"
 sed -e '/^RED /d' "$T/cut.nokey"
 [ "$rc" = 0 ] || red "$(sed -n 's/^RED //p' "$T/cut.nokey" | head -1)$(first "$T/cut.nokey.err" | cut -c1-300)"
-echo "start cut by a harness: green: a start with a charter of 13,300 and of 60,000 characters names, within its first 1,000 characters, its whole length and its parts with the call for each; cut to 2,000, 10,000 and 30,000 characters the kept part tells the lead it was cut, the length and the calls, and the charter's call through the kit gives the charter whole, in order, once; uncut, the end mark is its last line; with 40 open tasks, 64 memory notes and 6 answers beside, the map stands whole inside the first 2,000 characters and every call it names, run as printed, gives every line of the vault's parts; with a task's earlier try and a refused read more, the head is shortened inside 2,000 characters and names ONE read at the vault's door that gives the whole map, with the key folder and without it"
+echo "start cut by a harness: green: a start with a charter of 13,300 and of 60,000 characters names, within its first 1,000 characters, its whole length and its parts with the call for each; cut to 2,000, 10,000 and 30,000 characters the kept part tells the lead it was cut, the length and the calls, and the charter's call through the kit gives the charter whole, in order, once; uncut, the end mark is its last line; with 40 open tasks, 64 memory notes and 6 answers beside, the Owner's words stand first, the map stands whole inside the first 2,000 characters and every call it names, run as printed, gives every line of the vault's parts; with a task's earlier try and a refused read more, the head is shortened inside 2,000 characters and names ONE read at the vault's door that gives the whole map, with the key folder and without it"
