@@ -64,7 +64,7 @@ fn the_send_is_declared_one_way_and_no_waiting_send_is_declared_and_the_look_up_
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 96c2a5e3ce4bb2d3e1985427e36462a147a02905124ae924d1bd0dd352a0bd65");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 8a8e126612f0b0a3b8a7d3c34faadc6c024b762253f98ea4b06fd740a4ce2f3f");
 }
 
 #[path = "../../declaration_pin.rs"]

@@ -14,7 +14,7 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, Pla
 use core_pack_api::Citation;
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// How many claims a card starts with (old `persona_snapshot/compile.rs`, `DEFAULT_CLAIM_CAP`).
 pub const SNAPSHOT_CLAIMS: i64 = 12;
