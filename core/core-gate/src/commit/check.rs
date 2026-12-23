@@ -50,6 +50,8 @@ fn shape_table_fits(table: &Name, shape: &Shape) -> Option<bool> {
         Some(matches!(shape, Shape::Claim))
     } else if table == &TABLE_ENTITY {
         Some(matches!(shape, Shape::Entity { .. }))
+    } else if table == &TABLE_EDGE {
+        Some(matches!(shape, Shape::Table))
     } else {
         None
     }
@@ -70,7 +72,13 @@ fn own_memory_tables(owner: &Name, power: &Name, tables: &Tables) -> BTreeSet<Na
     tables
         .kinds
         .iter()
-        .filter(|k| (&k.owner == owner || k.what.admits_writer(owner, power)) && shape_table_fits(&k.what.table, &k.what.shape).is_some())
+        .filter(|k| {
+            let admitted_content =
+                matches!(k.what.shape, Shape::Record | Shape::Entity { document: Some(_) })
+                    && k.what.admits_writer(owner, power);
+            (&k.owner == owner || admitted_content)
+                && shape_table_fits(&k.what.table, &k.what.shape) == Some(true)
+        })
         .map(|k| k.what.table.clone())
         .collect()
 }
@@ -127,9 +135,12 @@ impl MemorySide {
             match want {
                 Want::Put(d) => {
                     let own_kind = tables.kinds.get(&d.kind).filter(|k| (tables.kinds.owner_of(&d.kind) == Some(owner) || admitted(owner, power, k, Shape::Record)) && k.table == d.key.table);
-                    if own_kind.is_some_and(|k| shape_table_fits(&k.table, &k.shape).is_some()) {
+                    if own_kind.is_some_and(|k| shape_table_fits(&k.table, &k.shape) == Some(true))
+                    {
                         own.insert(d.key.clone());
-                    } else if own_kind.is_some_and(|k| k.shape == Shape::Table) {
+                    } else if own_kind.is_some_and(|k| {
+                        k.shape == Shape::Table && shape_table_fits(&k.table, &k.shape).is_none()
+                    }) {
                         with_lineage.insert(d.key.clone());
                     } else if let Some(entity) = Some(d).filter(|d| is_document_row(d)).and_then(|d| entity_of_document_key(&d.key)) {
                         // An edit of a document, and a text operation (need G37), hangs from its entity: a row of the
@@ -675,7 +686,8 @@ fn check_put(owner: &Name, power: &Name, core: bool, d: &Draft, batch: &Batch, t
     if side_row || bind || (is_index_table(&d.key.table) && side.admits_index(&Want::Put(d.clone()))) {
         return Ok(());
     }
-    // TRIAL[gate-g5-12]: an edge, a delete or erase mark are kinds of Memory's own, so a pack cannot write them even through Memory's moves.
+    // TRIAL[gate-g5-12]: Memory's own edge kind (`memory.edge`), delete and erase marks are kinds
+    // of Memory's own, so a pack cannot write them even through Memory's moves.
     refuse(
         NOT_YOUR_TABLE,
         format!("the pack {owner} writes only kinds it declared; {} is {}'s", d.kind, tables.kinds.owner_of(&d.kind).map_or("nobody", |n| n.as_str())),
@@ -964,6 +976,295 @@ mod tests {
         let key = RowKey::new(ix::TABLE_COUNT, ix::partition_key(&TABLE_CLAIM, &count.place, 1));
         let batch = core_memory::archive(&snap, &cx(), &note).expect("Memory's archive").put(Draft::of(key, ix::TABLE_COUNT, count.place, &count));
         refused(check_batch(&NOTES, &write_verb(), &batch, &t));
+    }
+
+    fn edge_pack(name: Name, node: Name, edge: Name, edge_shape: Shape) -> Declaration {
+        let mut d = Declaration::new(name, Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        let entity = KindDecl::new(node, TABLE_ENTITY, Shape::Entity { document: None });
+        let mut edge_kind = KindDecl::new(edge, TABLE_EDGE, edge_shape);
+        edge_kind.indexed = Indexed {
+            words: false,
+            vector: false,
+            graph: true,
+        };
+        d.kinds = vec![entity, edge_kind];
+        d
+    }
+
+    #[test]
+    fn a_packs_edge_kind_passes_put_weight_and_archive_with_graph_index() {
+        let graph = Name::new("graph");
+        let node = Name::new("graph.node");
+        let edge = Name::new("graph.edge");
+        let decl = edge_pack(graph.clone(), node.clone(), edge.clone(), Shape::Table);
+        core_pack::validate(&decl).expect("a pack edge kind in TABLE_EDGE validates");
+
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+        let t = put_together(&core, &[decl]).expect("puts together");
+        let (store, mut w) = Store::open_in_memory();
+        w.set_kinds(&t.kinds).expect("kinds set");
+        let place = Place::whole_world(id("home"));
+
+        let node_decl = t.kinds.get(&node).expect("node kind").clone();
+        let edge_decl = t.kinds.get(&edge).expect("edge kind").clone();
+        let a = core_rows::memory::entity_id(&node, b"a");
+        let b = core_rows::memory::entity_id(&node, b"b");
+        for (eid, label) in [(a, "A"), (b, "B")] {
+            let body = core_rows::memory::EntityBody::new(node.clone(), label);
+            let put = core_memory::put_entity(
+                &store.snapshot(),
+                &node_decl,
+                &cx(),
+                eid,
+                place,
+                &body,
+                &[],
+            )
+            .expect("entity batch");
+            apply(&mut w, put).expect("entity lands");
+        }
+
+        let new = core_rows::memory::NewEdge {
+            from: a,
+            to: b,
+            relation: Name::new("graph.calls"),
+            weight: 1.5,
+            place,
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+        };
+        let put_edge = core_memory::put_edge(&store.snapshot(), &edge_decl, &cx(), new)
+            .expect("edge batch");
+        assert!(
+            put_edge
+                .wants
+                .iter()
+                .any(|w| matches!(w, Want::Put(d) if d.key.table == ix::TABLE_EDGE)),
+            "edge put carries memory.index.graph.edge entries"
+        );
+        assert!(
+            put_edge
+                .wants
+                .iter()
+                .any(|w| matches!(w, Want::Put(d) if d.key.table == ix::TABLE_ROW)),
+            "edge put carries memory.index.row entry"
+        );
+        check_batch(&graph, &write_verb(), &put_edge, &t).expect("pack edge put passes");
+        apply(&mut w, put_edge).expect("edge lands");
+
+        let ekey = core_rows::memory::edge_key(a, b, &Name::new("graph.calls"));
+        let weighted =
+            core_memory::set_edge_weight(&store.snapshot(), &edge_decl, &cx(), &ekey, 2.5)
+                .expect("weight update batch");
+        check_batch(&graph, &write_verb(), &weighted, &t).expect("set_edge_weight passes");
+        apply(&mut w, weighted).expect("weight lands");
+
+        let archived = core_memory::archive(&store.snapshot(), &cx(), &ekey).expect("archive");
+        assert!(
+            archived
+                .wants
+                .iter()
+                .any(|w| matches!(w, Want::Delete(k) if k.table == ix::TABLE_EDGE)),
+            "archive deletes memory.index.graph.edge entries"
+        );
+        check_batch(&graph, &write_verb(), &archived, &t).expect("archive passes check_batch");
+        check_side_rows_over(
+            &store.snapshot(),
+            Within::Judged(&place),
+            &graph,
+            &write_verb(),
+            &archived,
+            &t,
+            &|_| true,
+            &Default::default(),
+            Moment(50),
+            &[],
+            false,
+        )
+        .expect("archive passes check_side_rows_over");
+        apply(&mut w, archived).expect("archive lands");
+        assert!(core_memory::is_archived(&store.snapshot(), &ekey));
+    }
+
+    #[test]
+    fn edge_graph_index_ownership_and_shape_boundaries_hold() {
+        let graph = Name::new("graph");
+        let other = Name::new("other");
+        let bad = Name::new("bad");
+        let plain = Name::new("plain");
+        let node = Name::new("graph.node");
+        let edge = Name::new("graph.edge");
+        let mut graph_decl = edge_pack(graph.clone(), node.clone(), edge.clone(), Shape::Table);
+        // Even if writer_admission names another pack on an edge kind, edges are never admitted.
+        graph_decl.kinds[1].writer_admission = vec![other.clone()];
+        let other_decl = edge_pack(
+            other.clone(),
+            Name::new("other.node"),
+            Name::new("other.edge"),
+            Shape::Table,
+        );
+        let bad_decl = edge_pack(
+            bad.clone(),
+            Name::new("bad.node"),
+            Name::new("bad.edge"),
+            Shape::Record,
+        );
+        let mut plain_decl = Declaration::new(plain.clone(), Version::new(1, 0, 0));
+        plain_decl.body = BodyForm::Compiled;
+        plain_decl.kinds = vec![KindDecl::new(
+            Name::new("plain.row"),
+            Name::new("plain.row"),
+            Shape::Table,
+        )];
+
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+        let t = put_together(&core, &[graph_decl, other_decl, bad_decl, plain_decl])
+            .expect("puts together");
+        let (store, mut w) = Store::open_in_memory();
+        w.set_kinds(&t.kinds).expect("kinds set");
+        let place = Place::whole_world(id("home"));
+        let refused = |r: Result<(), Refusal>| {
+            assert_eq!(r.expect_err("refused").word, NOT_YOUR_TABLE);
+        };
+
+        let node_decl = t.kinds.get(&node).expect("node kind").clone();
+        let edge_decl = t.kinds.get(&edge).expect("edge kind").clone();
+        let a = core_rows::memory::entity_id(&node, b"a");
+        let b = core_rows::memory::entity_id(&node, b"b");
+        for (eid, label) in [(a, "A"), (b, "B")] {
+            let body = core_rows::memory::EntityBody::new(node.clone(), label);
+            let put = core_memory::put_entity(
+                &store.snapshot(),
+                &node_decl,
+                &cx(),
+                eid,
+                place,
+                &body,
+                &[],
+            )
+            .expect("entity");
+            apply(&mut w, put).expect("entity lands");
+        }
+        let rel = Name::new("graph.calls");
+        let new = core_rows::memory::NewEdge {
+            from: a,
+            to: b,
+            relation: rel.clone(),
+            weight: 1.0,
+            place,
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+        };
+        let put_edge = core_memory::put_edge(&store.snapshot(), &edge_decl, &cx(), new)
+            .expect("edge");
+        apply(&mut w, put_edge).expect("edge lands");
+        let snap = store.snapshot();
+        let ekey = core_rows::memory::edge_key(a, b, &rel);
+
+        // 1. Mismatched shape (Shape::Record in TABLE_EDGE) is refused for put and archive.
+        let bad_draft = Draft::of(ekey.clone(), Name::new("bad.edge"), place, &0u8);
+        refused(check_batch(&bad, &write_verb(), &Batch::new().put(bad_draft), &t));
+        let arch = core_memory::archive(&snap, &cx(), &ekey).expect("archive");
+        refused(check_batch(&bad, &write_verb(), &arch, &t));
+
+        // 2. Memory's own KIND_EDGE, delete mark, and erase mark stay refused (TRIAL[gate-g5-12]).
+        let mem_edge = Draft::of(ekey.clone(), core_memory::shapes::KIND_EDGE, place, &0u8);
+        refused(check_batch(&graph, &write_verb(), &Batch::new().put(mem_edge), &t));
+        let del_mark = Draft::of(
+            core_memory::mark_key_of(&ekey),
+            core_memory::shapes::KIND_DELETE_MARK,
+            place,
+            &0u8,
+        );
+        refused(check_batch(&graph, &write_verb(), &Batch::new().put(del_mark), &t));
+        let erase_mark = Draft::of(
+            core_memory::mark_key_of(&ekey),
+            core_memory::shapes::KIND_ERASE_MARK,
+            place,
+            &0u8,
+        );
+        refused(check_batch(&graph, &write_verb(), &Batch::new().put(erase_mark), &t));
+
+        // 3. Another pack (even with its own TABLE_EDGE kind and writer_admission) cannot archive
+        //    or forge/delete graph index entries of graph's edge.
+        let other_verb = VerbDecl::write(
+            Name::new("other.write"),
+            Name::new("other.in"),
+            Name::new("other.out"),
+            classes::REVERSIBLE_WORK,
+            Undo::OneWay,
+            &[],
+        );
+        refused(check_side_rows_over(
+            &snap,
+            Within::Judged(&place),
+            &other,
+            &other_verb,
+            &arch,
+            &t,
+            &|_| true,
+            &Default::default(),
+            Moment(50),
+            &[],
+            false,
+        ));
+        let (ix_key, ix_row) = snap
+            .scan(&ix::TABLE_EDGE, b"")
+            .into_iter()
+            .next()
+            .expect("graph edge index entry");
+        let forged_ix = Draft::of(
+            RowKey::new(ix::TABLE_EDGE, ix_key.clone()),
+            ix::TABLE_EDGE,
+            ix_row.place,
+            &postcard::from_bytes::<ix::EdgeEntry>(&ix_row.body).expect("edge entry"),
+        );
+        refused(check_batch(&other, &other_verb, &Batch::new().put(forged_ix), &t));
+        let del_ix = Batch::new().delete(RowKey::new(ix::TABLE_EDGE, ix_key));
+        refused(check_batch(&other, &other_verb, &del_ix, &t));
+
+        // 4. TABLE_COUNT is never admitted, even beside a pack's own edge.
+        let count = ix::WordCount {
+            table: TABLE_EDGE,
+            place,
+            level: 1,
+            sources: Vec::new(),
+            documents: 1,
+            length: 1,
+        };
+        let ckey = RowKey::new(ix::TABLE_COUNT, ix::partition_key(&TABLE_EDGE, &place, 1));
+        let with_count = core_memory::archive(&snap, &cx(), &ekey)
+            .expect("archive")
+            .put(Draft::of(ckey, ix::TABLE_COUNT, place, &count));
+        refused(check_batch(&graph, &write_verb(), &with_count, &t));
+
+        // 5. Plain table (Shape::Table outside TABLE_EDGE) cannot write graph index entries.
+        let prow = RowKey::new(Name::new("plain.row"), b"r1".to_vec());
+        let plain_entry = ix::EdgeEntry {
+            of: ix::IndexedRow {
+                row: prow.clone(),
+                place,
+                written: Moment(50),
+                level: level::PRIVATE,
+                sources: Vec::new(),
+            },
+            node: a.0,
+            other: b.0,
+            weight: 1.0,
+            outward: true,
+        };
+        let plain_batch = Batch::new()
+            .put(Draft::of(prow.clone(), Name::new("plain.row"), place, &1u8))
+            .put(Draft::of(
+                ix::edge_key(&a.0, &b.0, true, &encode_row_key(&prow)),
+                ix::TABLE_EDGE,
+                place,
+                &plain_entry,
+            ));
+        refused(check_batch(&plain, &write_verb(), &plain_batch, &t));
     }
 }
 
