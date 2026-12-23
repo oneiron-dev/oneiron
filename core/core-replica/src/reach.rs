@@ -28,7 +28,7 @@ use core_memory::{
 use core_base::register::{Refusal, Register};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Expected, KindDecl, Op, Row, RowKey, Stamp, View, Want};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 // ---------------------------------------------------------------------------------------------
 // What keeps a row out, by every way in
@@ -167,6 +167,10 @@ pub(crate) struct MarkChain<'v> {
     pub(crate) reached: BTreeSet<RowKey>,
     /// Every row a `Mark::Deleted` took out here (excluding sealed-only rows).
     pub(crate) deleted: BTreeSet<RowKey>,
+    /// Triggering mark row for each key in `deleted` (preserving the sender's stamp).
+    pub(crate) deleted_by: BTreeMap<RowKey, Row>,
+    /// Every row a `Mark::Deleted { by_retention: true }` sealed without deleting or erasing.
+    pub(crate) sealed: BTreeSet<RowKey>,
     /// The rows an erase reached here: their bytes must never be kept, not even as a conflict.
     pub(crate) erased: BTreeSet<RowKey>,
     /// The rows whose keys are retired once the commit lands (an erase's reach).
@@ -188,6 +192,8 @@ impl<'v> MarkChain<'v> {
             lands: BTreeSet::new(),
             reached: BTreeSet::new(),
             deleted: BTreeSet::new(),
+            deleted_by: BTreeMap::new(),
+            sealed: BTreeSet::new(),
             erased: BTreeSet::new(),
             retire: Vec::new(),
         }
@@ -207,6 +213,20 @@ impl<'v> MarkChain<'v> {
     /// Reads `key` from the chain's pending view (including marks written by earlier `take` calls).
     pub(crate) fn pending_get(&self, key: &RowKey) -> Option<Row> {
         self.pending.get(key)
+    }
+
+    /// Drops any pending sealed-lineage write and expectation for `row` (and forgets its overlay
+    /// in `pending`), used when a sealed-only `BothStand` row is superseded or deleted.
+    pub(crate) fn cancel_sealed_lineage(&mut self, row: &RowKey) {
+        let lk = lineage_key(row);
+        self.batch.expects.retain(|e| e.key != lk);
+        self.batch.wants.retain(|w| match w {
+            Want::Put(d) => d.key != lk,
+            Want::Delete(k) => k != &lk,
+            Want::Owe { .. } => true,
+        });
+        self.pending.forget(&lk);
+        self.sealed.remove(row);
     }
 
     /// The same batch lands a row of the copy at `key`: the caller judged it against the copy's marks
@@ -233,13 +253,26 @@ impl<'v> MarkChain<'v> {
             let erase = matches!(row.read::<Mark>(), Some(Mark::Erased { .. }));
             for r in &a.reach {
                 self.reached.insert(r.key.clone());
+                self.sealed.remove(&r.key);
                 if erase {
                     self.erased.insert(r.key.clone());
+                    self.deleted.remove(&r.key);
+                    self.deleted_by.remove(&r.key);
                 } else {
                     self.deleted.insert(r.key.clone());
+                    if r.key == marked {
+                        self.deleted_by.insert(r.key.clone(), row.clone());
+                    } else {
+                        self.deleted_by.entry(r.key.clone()).or_insert_with(|| row.clone());
+                    }
                 }
             }
-            self.reached.extend(a.sealed.iter().cloned());
+            for k in &a.sealed {
+                self.reached.insert(k.clone());
+                if !self.deleted.contains(k) && !self.erased.contains(k) {
+                    self.sealed.insert(k.clone());
+                }
+            }
             self.retire.extend(a.retire);
             // And those of the rows Memory's erase reaches with it here (each gets an erase mark of its own).
             let reached = delete_marks_erases_take(&self.pending, puts_of(&a.batch).filter(|(k, _)| *k != mark_key));
@@ -259,6 +292,7 @@ impl<'v> MarkChain<'v> {
             Batch::new()
         } else {
             self.reached.insert(marked.clone());
+            self.sealed.remove(&marked);
             let mut removal = Removal::new(&self.pending);
             removal.remove(&marked);
             removal.finish()

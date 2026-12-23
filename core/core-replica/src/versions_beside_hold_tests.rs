@@ -5475,3 +5475,1075 @@ fn owner_bring_in_sanitizes_and_retains_both_stand_retained_not_live_rows() {
         assert!(!sk.seen.contains_key(&id("c")));
     }
 }
+
+fn assert_no_duplicate_row_writes(label: &str, change: &Change) {
+    let mut seen_ops: BTreeSet<RowKey> = BTreeSet::new();
+    for op in &change.ops {
+        match op {
+            core_rows::store::Op::Put { key, .. } | core_rows::store::Op::Delete { key } => {
+                assert!(
+                    seen_ops.insert(key.clone()),
+                    "{label}: colliding duplicate row op for {key:?}"
+                );
+            }
+            _ => {}
+        }
+    }
+    let mut seen_expects: BTreeMap<RowKey, core_rows::store::Expected> = BTreeMap::new();
+    for exp in &change.expects {
+        if let Some(prev) = seen_expects.insert(exp.key.clone(), exp.is.clone()) {
+            assert_eq!(
+                prev, exp.is,
+                "{label}: conflicting expectations for {:?}",
+                exp.key
+            );
+            assert!(
+                core_memory::index::INDEX_TABLES.contains(&exp.key.table),
+                "{label}: duplicate non-index expectation for {:?}",
+                exp.key
+            );
+        }
+    }
+}
+
+/// Defect 1 (HOLD-7): An unadmitted `snapshot_delete_mark` (`TABLE_DELETE_MARK` or `TABLE_MARK`
+/// `Mark::Deleted` outside `carriage`) with `old_target == None` and `local_beside == []` must
+/// enter `local_outside_both_stand_state` (both when `old_sk == None` and when `old_sk` sits in
+/// an admitted place), preserving the outside delete mark, placing concurrent `fresh` write
+/// `(e, 25)` in `TABLE_VERSION_BESIDE`, and recording `deletes = {(d, 20)}` in `TABLE_VERSIONS_SEEN`.
+#[test]
+fn replacement_taken_preserves_unadmitted_snapshot_delete_mark_against_concurrent_write() {
+    use crate::merge::DeleteMark;
+    use crate::versions_beside::read_local_state;
+
+    let w = world("w1");
+    let place_shared = Place {
+        world: w.world,
+        facet: Axis::One(id("facet-shared-h7-d1")),
+        relationship: Axis::Whole,
+        project: Axis::Whole,
+    };
+    let place_secret = Place {
+        world: w.world,
+        facet: Axis::One(id("facet-secret-h7-d1")),
+        relationship: Axis::Whole,
+        project: Axis::Whole,
+    };
+    let carriage = Carriage::at(&[place_shared]);
+
+    let s_d20 = stamp_of("d", "dave", 20, "act-h7-d1-d20");
+    let s_e25 = stamp_of("e", "eve", 25, "act-h7-d1-e25");
+    let del_d20_id = VersionId::of_stamp(&s_d20);
+    let e25_id = VersionId::of_stamp(&s_e25);
+
+    let k_rep_implicit = RowKey::new(BS_TASK, b"h7-d1-rep-implicit".to_vec());
+    let k_rep_admitted_sk = RowKey::new(BS_TASK, b"h7-d1-rep-admitted-sk".to_vec());
+    let k_mem_implicit = entity_key(EntityId::of(&[b"h7-d1-mem-implicit"]));
+    let k_mem_admitted_sk = entity_key(EntityId::of(&[b"h7-d1-mem-admitted-sk"]));
+
+    let mut admitted_old_vs = VersionsSeen::default();
+    admitted_old_vs.record(id("d"), Moment(20));
+    admitted_old_vs.record(id("z"), Moment(5));
+    admitted_old_vs.deletes.insert(del_d20_id);
+
+    let mut live = copy_with_both_stand("b");
+    let kinds_reg = live.kinds.clone();
+    live.handle
+        .apply(Change::from_batch(
+            Batch::new()
+                // 1a: implicit single delete via TABLE_DELETE_MARK in unadmitted place_secret
+                .put(draft_in_form(
+                    mark_key_in(TABLE_DELETE_MARK, &k_rep_implicit),
+                    KIND_DELETE_MARK,
+                    place_secret,
+                    &DeleteMark {
+                        at: Moment(20),
+                        by_stamp: true,
+                    },
+                ))
+                // 1b: unadmitted TABLE_DELETE_MARK + admitted old_sk in place_shared
+                .put(draft_in_form(
+                    mark_key_in(TABLE_DELETE_MARK, &k_rep_admitted_sk),
+                    KIND_DELETE_MARK,
+                    place_secret,
+                    &DeleteMark {
+                        at: Moment(20),
+                        by_stamp: true,
+                    },
+                ))
+                .put(seen_draft(
+                    &k_rep_admitted_sk,
+                    place_shared,
+                    &admitted_old_vs,
+                ))
+                // 1c: implicit single delete via TABLE_MARK Mark::Deleted in unadmitted place_secret
+                .put(Draft::of(
+                    mark_key_of(&k_mem_implicit),
+                    MEM_KIND_DELETE_MARK,
+                    place_secret,
+                    &Mark::Deleted {
+                        at: Moment(20),
+                        by_retention: false,
+                        parts: Vec::new(),
+                        kind: Some(BS_ENTITY),
+                    },
+                ))
+                // 1d: unadmitted TABLE_MARK Mark::Deleted + admitted old_sk in place_shared
+                .put(Draft::of(
+                    mark_key_of(&k_mem_admitted_sk),
+                    MEM_KIND_DELETE_MARK,
+                    place_secret,
+                    &Mark::Deleted {
+                        at: Moment(20),
+                        by_retention: false,
+                        parts: Vec::new(),
+                        kind: Some(BS_ENTITY),
+                    },
+                ))
+                .put(seen_draft(
+                    &k_mem_admitted_sk,
+                    place_shared,
+                    &admitted_old_vs,
+                )),
+            &s_d20,
+        ))
+        .unwrap();
+
+    let fill = move_copy(
+        &live.view(),
+        mid("a"),
+        BehindMove::Fill,
+        BehindState::Behind,
+        None,
+    )
+    .unwrap();
+    live.write(30, fill);
+    let behind = move_copy(
+        &live.view(),
+        mid("a"),
+        BehindMove::FallBehindErase,
+        BehindState::BehindErase,
+        None,
+    )
+    .unwrap();
+    live.write(31, behind);
+
+    let ent_e25_body =
+        postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "concurrent-e25")).unwrap();
+    let fresh_units = vec![
+        Unit::Row(CarriedRow::new(
+            k_rep_implicit.clone(),
+            Row::new(BS_TASK, place_shared, s_e25, b"rep-implicit-e25".to_vec()),
+            MergeRule::BothStand,
+            Vec::new(),
+        )),
+        Unit::Row(CarriedRow::new(
+            k_rep_admitted_sk.clone(),
+            Row::new(
+                BS_TASK,
+                place_shared,
+                s_e25,
+                b"rep-admitted-sk-e25".to_vec(),
+            ),
+            MergeRule::BothStand,
+            Vec::new(),
+        )),
+        Unit::Row(CarriedRow::new(
+            k_mem_implicit.clone(),
+            Row::new(BS_ENTITY, place_shared, s_e25, ent_e25_body.clone()),
+            MergeRule::BothStand,
+            Vec::new(),
+        )),
+        Unit::Row(CarriedRow::new(
+            k_mem_admitted_sk.clone(),
+            Row::new(BS_ENTITY, place_shared, s_e25, ent_e25_body),
+            MergeRule::BothStand,
+            Vec::new(),
+        )),
+    ];
+
+    let taken = take_replacement_with(
+        &live.view(),
+        &kinds_reg,
+        &BTreeMap::new(),
+        mid("a"),
+        &carriage,
+        &fresh_units,
+        &BTreeSet::new(),
+    )
+    .expect("take_replacement_with succeeds");
+    let change = taken.into_change(&live.stamp(40));
+    assert_no_duplicate_row_writes("defect1", &change);
+    live.handle.apply(change).expect("replacement applies");
+
+    let after = live.view();
+    for (label, key, mk, expect_z) in [
+        (
+            "rep_implicit",
+            &k_rep_implicit,
+            mark_key_in(TABLE_DELETE_MARK, &k_rep_implicit),
+            false,
+        ),
+        (
+            "rep_admitted_sk",
+            &k_rep_admitted_sk,
+            mark_key_in(TABLE_DELETE_MARK, &k_rep_admitted_sk),
+            true,
+        ),
+        (
+            "mem_implicit",
+            &k_mem_implicit,
+            mark_key_of(&k_mem_implicit),
+            false,
+        ),
+        (
+            "mem_admitted_sk",
+            &k_mem_admitted_sk,
+            mark_key_of(&k_mem_admitted_sk),
+            true,
+        ),
+    ] {
+        let mark_row = after
+            .get(&mk)
+            .unwrap_or_else(|| panic!("{label}: unadmitted delete mark in place_secret must stay"));
+        assert_eq!(mark_row.place, place_secret);
+        assert!(
+            after.get(key).is_none(),
+            "{label}: concurrent write (e, 25) must NOT land as sole live winner"
+        );
+        let beside = read_beside(&after, key);
+        assert_eq!(
+            beside.len(),
+            1,
+            "{label}: concurrent write (e, 25) must stand in TABLE_VERSION_BESIDE"
+        );
+        assert_eq!(beside[0].1, e25_id);
+        assert_eq!(beside[0].2.place, place_shared);
+        let vs = read_seen(&after, key)
+            .unwrap_or_else(|| panic!("{label}: TABLE_VERSIONS_SEEN must stand"));
+        assert_eq!(vs.deletes, BTreeSet::from([del_d20_id]));
+        assert_eq!(vs.seen.get(&id("d")), Some(&Moment(20)));
+        assert_eq!(vs.seen.get(&id("e")), Some(&Moment(25)));
+        if expect_z {
+            assert_eq!(vs.seen.get(&id("z")), Some(&Moment(5)));
+        }
+        let state = read_local_state(&after, key);
+        assert_eq!(state.deletes, BTreeSet::from([del_d20_id]));
+        assert!(state.versions.contains_key(&e25_id));
+    }
+}
+
+/// Defect 2 (HOLD-7): Incoming `TABLE_MARK` `Mark::Deleted` (both direct with no `fresh_sk` and
+/// parent-cascaded via `delete_arrived_with` into `chain.deleted`) must preserve local `BothStand`
+/// rows outside `carriage` (migrating `old_target` with its lineage/holders to `version_beside`
+/// and preserving `old_sk` for unadmitted `local_beside`) with zero `Store::apply` collision.
+#[test]
+fn replacement_taken_preserves_outside_both_stand_under_memory_delete_and_cascade() {
+    use core_memory::Body;
+
+    let w = world("w1");
+    let place_shared = Place {
+        world: w.world,
+        facet: Axis::One(id("facet-shared-h7-d2")),
+        relationship: Axis::Whole,
+        project: Axis::Whole,
+    };
+    let place_secret = Place {
+        world: w.world,
+        facet: Axis::One(id("facet-secret-h7-d2")),
+        relationship: Axis::Whole,
+        project: Axis::Whole,
+    };
+    let carriage = Carriage::at(&[place_shared]);
+
+    let s_b10 = stamp_of("b", "bob", 10, "act-h7-d2-b10");
+    let s_a15 = stamp_of("a", "alice", 15, "act-h7-d2-a15");
+    let s_d20 = stamp_of("d", "dave", 20, "act-h7-d2-d20");
+    let s_b30 = stamp_of("b", "bob", 30, "act-h7-d2-b30");
+    let s_b31 = stamp_of("b", "bob", 31, "act-h7-d2-b31");
+    let del_d20_id = VersionId::of_stamp(&s_d20);
+    let b10_id = VersionId::of_stamp(&s_b10);
+    let b30_id = VersionId::of_stamp(&s_b30);
+    let b31_id = VersionId::of_stamp(&s_b31);
+
+    let secret_lin = Lineage {
+        sealed: Some(SealCause::SourceRedacted),
+        ..Lineage::default()
+    };
+    let secret_holders = vec![Holder::Person(id("bob"))];
+
+    // 2a: direct TABLE_MARK Mark::Deleted (no fresh_sk) against unadmitted old_target (old_sk == None)
+    let e_direct = entity_key(EntityId::of(&[b"h7-d2-direct-secret-entity"]));
+    let e_direct_body =
+        postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "secret-direct-b30")).unwrap();
+
+    // 2b: parent Entity Mark::Deleted cascading via delete_arrived_with into chain.deleted for
+    // child BothStand Claim outside carriage (old_sk == None)
+    let parent_eid = EntityId::of(&[b"h7-d2-parent-entity"]);
+    let parent_key = entity_key(parent_eid);
+    let parent_body = postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "parent-shared")).unwrap();
+    let child_claim =
+        core_rows::memory::claim_key(parent_eid, ClaimId::of(&[b"h7-d2-child-claim"]));
+
+    // 2c: old_target in_part (already sent) + unadmitted local_beside + old_sk in_part under
+    // incoming direct TABLE_MARK Mark::Deleted (no fresh_sk)
+    let e_mixed = entity_key(EntityId::of(&[b"h7-d2-mixed-entity"]));
+    let e_mixed_shared_body =
+        postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "mixed-shared-a15")).unwrap();
+    let e_mixed_secret_body =
+        postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "mixed-secret-b10")).unwrap();
+    let e_mixed_secret_row = Row::new(BS_ENTITY, place_secret, s_b10, e_mixed_secret_body);
+    let (e_mixed_vb_key, e_mixed_vb_outer) = version_beside_row(&e_mixed, &e_mixed_secret_row);
+    let mut mixed_old_vs = VersionsSeen::default();
+    mixed_old_vs.record(id("a"), Moment(15));
+    mixed_old_vs.record(id("b"), Moment(10));
+    mixed_old_vs.record(id("z"), Moment(5));
+
+    let mut live = copy_with_both_stand("b");
+    let kinds_reg = live.kinds.clone();
+    live.handle
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::new(
+                    e_direct.clone(),
+                    BS_ENTITY,
+                    place_secret,
+                    e_direct_body.clone(),
+                ))
+                .put(Draft::of(
+                    lineage_key(&e_direct),
+                    KIND_LINEAGE,
+                    place_secret,
+                    &secret_lin,
+                ))
+                .put(Draft::of(
+                    holders_key(&e_direct),
+                    KIND_HOLDERS,
+                    place_secret,
+                    &Holders {
+                        named: secret_holders.clone(),
+                    },
+                )),
+            &s_b30,
+        ))
+        .unwrap();
+    live.handle
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::new(
+                    parent_key.clone(),
+                    BS_ENTITY,
+                    place_shared,
+                    parent_body,
+                ))
+                .put(Draft::new(
+                    e_mixed.clone(),
+                    BS_ENTITY,
+                    place_shared,
+                    e_mixed_shared_body,
+                ))
+                .put(seen_draft(&e_mixed, place_shared, &mixed_old_vs)),
+            &s_a15,
+        ))
+        .unwrap();
+    live.handle
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::new(
+                    child_claim.clone(),
+                    BS_CLAIM,
+                    place_secret,
+                    b"secret-child-claim-b31".to_vec(),
+                ))
+                .put(Draft::of(
+                    lineage_key(&child_claim),
+                    KIND_LINEAGE,
+                    place_secret,
+                    &secret_lin,
+                ))
+                .put(Draft::of(
+                    holders_key(&child_claim),
+                    KIND_HOLDERS,
+                    place_secret,
+                    &Holders {
+                        named: secret_holders.clone(),
+                    },
+                )),
+            &s_b31,
+        ))
+        .unwrap();
+    live.handle
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::new(
+                    e_mixed_vb_key.clone(),
+                    e_mixed_vb_outer.kind.clone(),
+                    e_mixed_vb_outer.place,
+                    e_mixed_vb_outer.body.clone(),
+                ))
+                .put(Draft::of(
+                    lineage_key(&e_mixed_vb_key),
+                    KIND_LINEAGE,
+                    place_secret,
+                    &secret_lin,
+                ))
+                .put(Draft::of(
+                    holders_key(&e_mixed_vb_key),
+                    KIND_HOLDERS,
+                    place_secret,
+                    &Holders {
+                        named: secret_holders.clone(),
+                    },
+                )),
+            &s_b10,
+        ))
+        .unwrap();
+
+    let fill = move_copy(
+        &live.view(),
+        mid("a"),
+        BehindMove::Fill,
+        BehindState::Behind,
+        None,
+    )
+    .unwrap();
+    live.write(40, fill);
+    let behind = move_copy(
+        &live.view(),
+        mid("a"),
+        BehindMove::FallBehindErase,
+        BehindState::BehindErase,
+        None,
+    )
+    .unwrap();
+    live.write(41, behind);
+
+    let mk_mem_del = |target: &RowKey, kind: Name| {
+        let d = Draft::of(
+            mark_key_of(target),
+            MEM_KIND_DELETE_MARK,
+            place_shared,
+            &Mark::Deleted {
+                at: Moment(20),
+                by_retention: false,
+                parts: Vec::new(),
+                kind: Some(kind),
+            },
+        );
+        Unit::DeleteMark(MarkUnit::new(
+            mark_key_of(target),
+            Row::new(d.kind, d.place, s_d20, d.body),
+        ))
+    };
+
+    // No `fresh_sk` on any of the three delete marks (normal output of `unit_for_peer` for a
+    // single implicit delete). Also mark `e_direct` as unsent to prove `!in_part` unsent works.
+    let fresh_units = vec![
+        mk_mem_del(&e_direct, BS_ENTITY),
+        mk_mem_del(&parent_key, BS_ENTITY),
+        mk_mem_del(&e_mixed, BS_ENTITY),
+    ];
+    let unsent = BTreeSet::from([e_direct.clone()]);
+    let taken = take_replacement_with(
+        &live.view(),
+        &kinds_reg,
+        &BTreeMap::new(),
+        mid("a"),
+        &carriage,
+        &fresh_units,
+        &unsent,
+    )
+    .expect("take_replacement_with succeeds");
+    let change = taken.into_change(&live.stamp(50));
+    assert_no_duplicate_row_writes("defect2", &change);
+    live.handle.apply(change).expect("replacement applies");
+
+    let after = live.view();
+
+    // 2a: direct TABLE_MARK Mark::Deleted migrated unadmitted e_direct to version_beside
+    assert!(after.get(&e_direct).is_none());
+    assert!(matches!(
+        after
+            .get(&mark_key_of(&e_direct))
+            .and_then(|r| r.read::<Mark>()),
+        Some(Mark::Deleted { .. })
+    ));
+    let direct_beside = read_beside(&after, &e_direct);
+    assert_eq!(direct_beside.len(), 1);
+    assert_eq!(direct_beside[0].1, b30_id);
+    assert_eq!(direct_beside[0].2.place, place_secret);
+    assert_eq!(direct_beside[0].2.body, e_direct_body);
+    let e_direct_vb = version_beside_key(&e_direct, b30_id);
+    assert_eq!(
+        lineage_of(&after, &e_direct_vb).and_then(|l| l.sealed),
+        Some(SealCause::SourceRedacted)
+    );
+    assert_eq!(
+        after
+            .get(&holders_key(&e_direct_vb))
+            .and_then(|r| r.body::<Holders>())
+            .unwrap()
+            .named,
+        secret_holders
+    );
+    let direct_vs = read_seen(&after, &e_direct).expect("2a: TABLE_VERSIONS_SEEN written");
+    assert_eq!(direct_vs.deletes, BTreeSet::from([del_d20_id]));
+    assert_eq!(direct_vs.seen.get(&id("b")), Some(&Moment(30)));
+    assert_eq!(direct_vs.seen.get(&id("d")), Some(&Moment(20)));
+
+    // 2b: parent cascade via delete_arrived_with migrated unadmitted child_claim cleanly
+    assert!(after.get(&parent_key).is_none());
+    assert!(after.get(&child_claim).is_none());
+    assert!(matches!(
+        after
+            .get(&mark_key_of(&child_claim))
+            .and_then(|r| r.read::<Mark>()),
+        Some(Mark::Deleted { .. })
+    ));
+    let child_beside = read_beside(&after, &child_claim);
+    assert_eq!(child_beside.len(), 1);
+    assert_eq!(child_beside[0].1, b31_id);
+    assert_eq!(child_beside[0].2.place, place_secret);
+    assert_eq!(child_beside[0].2.body, b"secret-child-claim-b31");
+    let child_vb = version_beside_key(&child_claim, b31_id);
+    assert_eq!(
+        lineage_of(&after, &child_vb).and_then(|l| l.sealed),
+        Some(SealCause::SourceRedacted)
+    );
+    assert_eq!(
+        after
+            .get(&holders_key(&child_vb))
+            .and_then(|r| r.body::<Holders>())
+            .unwrap()
+            .named,
+        secret_holders
+    );
+    let child_vs = read_seen(&after, &child_claim).expect("2b: child TABLE_VERSIONS_SEEN written");
+    assert_eq!(
+        child_vs.deletes,
+        BTreeSet::from([del_d20_id]),
+        "2b: child deletes must record real parent delete stamp (d, 20)"
+    );
+    assert_eq!(child_vs.seen.get(&id("b")), Some(&Moment(31)));
+    assert_eq!(child_vs.seen.get(&id("d")), Some(&Moment(20)));
+
+    // 2c: in_part old_target deleted, unadmitted local_beside & old_sk preserved cleanly
+    assert!(after.get(&e_mixed).is_none());
+    assert!(matches!(
+        after
+            .get(&mark_key_of(&e_mixed))
+            .and_then(|r| r.read::<Mark>()),
+        Some(Mark::Deleted { .. })
+    ));
+    let mixed_beside = read_beside(&after, &e_mixed);
+    assert_eq!(mixed_beside.len(), 1);
+    assert_eq!(mixed_beside[0].0, e_mixed_vb_key);
+    assert_eq!(mixed_beside[0].1, b10_id);
+    assert_eq!(mixed_beside[0].2.place, place_secret);
+    assert_eq!(
+        lineage_of(&after, &e_mixed_vb_key).and_then(|l| l.sealed),
+        Some(SealCause::SourceRedacted)
+    );
+    assert_eq!(
+        after
+            .get(&holders_key(&e_mixed_vb_key))
+            .and_then(|r| r.body::<Holders>())
+            .unwrap()
+            .named,
+        secret_holders
+    );
+    let mixed_vs = read_seen(&after, &e_mixed)
+        .expect("2c: old_sk must NOT be dropped under unadmitted version_beside");
+    assert_eq!(mixed_vs.deletes, BTreeSet::from([del_d20_id]));
+    assert_eq!(mixed_vs.seen.get(&id("b")), Some(&Moment(10)));
+    assert_eq!(mixed_vs.seen.get(&id("d")), Some(&Moment(20)));
+    assert_eq!(mixed_vs.seen.get(&id("z")), Some(&Moment(5)));
+    assert!(!mixed_vs.seen.contains_key(&id("a")));
+}
+
+/// Defect 3 (HOLD-7): A sealed-only `local_beside` row (`old_vb_key` in `reached && !chain.deleted`
+/// when its lineage source is dropped by `Mark::Deleted { by_retention: true }`) — and
+/// symmetrically a sealed-only `target` — must commit cleanly without `Put`/`Put` or `Put`/`Delete`
+/// batch collisions when surviving (Cases A & B) and must cancel `chain`'s sealed lineage write
+/// and delete `old_vb_key` (+ companions) without leaving zombie `version_beside` rows when
+/// superseded (Cases C & D).
+#[test]
+fn replacement_taken_handles_sealed_only_version_beside_without_collision_or_zombies() {
+    use crate::merge::DeleteMark;
+    use crate::versions_beside::read_local_state;
+    use core_memory::Body;
+
+    let w = world("w1");
+    let v = Vault::of(&["a", "b"]);
+    let kinds_reg = both_stand_kinds();
+
+    let s_src = stamp_of("a", "alice", 5, "act-h7-d3-src");
+    let s_x8 = stamp_of("x", "xavier", 8, "act-h7-d3-x8");
+    let s_c10 = stamp_of("c", "carol", 10, "act-h7-d3-c10");
+    let s_a15 = stamp_of("a", "alice", 15, "act-h7-d3-a15");
+    let s_d20 = stamp_of("d", "dave", 20, "act-h7-d3-d20");
+    let s_e25 = stamp_of("e", "eve", 25, "act-h7-d3-e25");
+    let s_ret = stamp_of("a", "alice", 22, "act-h7-d3-ret");
+
+    let src_key = entity_key(EntityId::of(&[b"h7-d3-source"]));
+    let target = RowKey::new(BS_TASK, b"h7-d3-target".to_vec());
+    let src_body = postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "source-entity")).unwrap();
+
+    let a15_row = Row::new(BS_TASK, w, s_a15, b"target-a15".to_vec());
+    let c10_row = Row::new(BS_TASK, w, s_c10, b"derived-beside-c10".to_vec());
+    let x8_row = Row::new(BS_TASK, w, s_x8, b"kept-out-x8".to_vec());
+    let e25_row = Row::new(BS_TASK, w, s_e25, b"settled-winner-e25".to_vec());
+    let (vb_c10_key, vb_c10_outer) = version_beside_row(&target, &c10_row);
+    let (vb_x8_key, vb_x8_outer) = version_beside_row(&target, &x8_row);
+
+    let unsealed_derived_lin = Lineage {
+        written_from: BTreeSet::from([src_key.clone()]),
+        sources: BTreeMap::from([(src_key.clone(), SourceMark::Unknown)]),
+        sealed: None,
+        kept_levels: BTreeMap::new(),
+    };
+    let peer_sealed_lin = Lineage {
+        written_from: BTreeSet::from([src_key.clone()]),
+        sources: BTreeMap::from([(src_key.clone(), SourceMark::Unknown)]),
+        sealed: Some(SealCause::SourceDropped),
+        kept_levels: BTreeMap::new(),
+    };
+    let c10_holders = vec![Holder::Person(id("carol"))];
+
+    let mut old_vs = VersionsSeen::default();
+    old_vs.record(id("a"), Moment(15));
+    old_vs.record(id("c"), Moment(10));
+    let sk_d = seen_draft(&target, w, &old_vs);
+    let sk_row = Row::new(sk_d.kind, sk_d.place, s_a15, sk_d.body);
+
+    let ret_mark_row = Row::new(
+        MEM_KIND_DELETE_MARK,
+        w,
+        s_ret,
+        postcard::to_allocvec(&Mark::Deleted {
+            at: Moment(22),
+            by_retention: true,
+            parts: Vec::new(),
+            kind: Some(BS_ENTITY),
+        })
+        .unwrap(),
+    );
+
+    let setup_vb_derived = |with_stale_rep_mk: bool| {
+        let mut live = copy_with_both_stand("b");
+        live.handle
+            .apply(Change::from_batch(
+                Batch::new().put(Draft::new(src_key.clone(), BS_ENTITY, w, src_body.clone())),
+                &s_src,
+            ))
+            .unwrap();
+        live.handle
+            .apply(Change::from_batch(
+                Batch::new()
+                    .put(Draft::new(
+                        vb_c10_key.clone(),
+                        vb_c10_outer.kind.clone(),
+                        vb_c10_outer.place,
+                        vb_c10_outer.body.clone(),
+                    ))
+                    .put(Draft::of(
+                        lineage_key(&vb_c10_key),
+                        KIND_LINEAGE,
+                        w,
+                        &unsealed_derived_lin,
+                    ))
+                    .put(Draft::of(
+                        holders_key(&vb_c10_key),
+                        KIND_HOLDERS,
+                        w,
+                        &Holders {
+                            named: c10_holders.clone(),
+                        },
+                    )),
+                &s_c10,
+            ))
+            .unwrap();
+        if with_stale_rep_mk {
+            let mut del_vs = VersionsSeen::default();
+            del_vs.record(id("c"), Moment(10));
+            del_vs.record(id("d"), Moment(20));
+            del_vs.deletes.insert(VersionId::of_stamp(&s_d20));
+            live.handle
+                .apply(Change::from_batch(
+                    Batch::new()
+                        .put(draft_in_form(
+                            mark_key_in(TABLE_DELETE_MARK, &target),
+                            KIND_DELETE_MARK,
+                            w,
+                            &DeleteMark {
+                                at: Moment(20),
+                                by_stamp: true,
+                            },
+                        ))
+                        .put(seen_draft(&target, w, &del_vs)),
+                    &s_d20,
+                ))
+                .unwrap();
+        } else {
+            live.handle
+                .apply(Change::from_batch(
+                    Batch::new()
+                        .put(Draft::new(target.clone(), BS_TASK, w, a15_row.body.clone()))
+                        .put(seen_draft(&target, w, &old_vs)),
+                    &s_a15,
+                ))
+                .unwrap();
+        }
+        let fill = move_copy(
+            &live.view(),
+            mid("a"),
+            BehindMove::Fill,
+            BehindState::Behind,
+            None,
+        )
+        .unwrap();
+        live.write(30, fill);
+        let behind = move_copy(
+            &live.view(),
+            mid("a"),
+            BehindMove::FallBehindErase,
+            BehindState::BehindErase,
+            None,
+        )
+        .unwrap();
+        live.write(31, behind);
+        live
+    };
+
+    // Case A: fresh brings retention delete on source + target + old_vb_key + sk + peer's
+    // already-sealed lineage_key(&old_vb_key) -> single Put, Store::apply OK, sealed lineage stands.
+    {
+        let mut live = setup_vb_derived(false);
+        let fresh_units = vec![
+            Unit::DeleteMark(MarkUnit::new(mark_key_of(&src_key), ret_mark_row.clone())),
+            Unit::Row(CarriedRow::new(
+                target.clone(),
+                a15_row.clone(),
+                MergeRule::BothStand,
+                vec![
+                    (vb_c10_key.clone(), vb_c10_outer.clone()),
+                    (
+                        lineage_key(&vb_c10_key),
+                        lineage_row(w, s_ret, &peer_sealed_lin, None),
+                    ),
+                    (
+                        holders_key(&vb_c10_key),
+                        holders_row(w, s_c10, c10_holders.clone()),
+                    ),
+                    (seen_key(&target), sk_row.clone()),
+                ],
+            )),
+        ];
+        let taken = take_replacement_with(
+            &live.view(),
+            &kinds_reg,
+            &BTreeMap::new(),
+            mid("a"),
+            &v.carries[&mid("b")],
+            &fresh_units,
+            &BTreeSet::new(),
+        )
+        .expect("Case A: take_replacement_with succeeds");
+        let change = taken.into_change(&live.stamp(40));
+        assert_no_duplicate_row_writes("defect3_case_a", &change);
+        live.handle.apply(change).expect("Case A: Store::apply OK");
+
+        let after = live.view();
+        assert!(after.get(&src_key).is_none());
+        assert_eq!(after.get(&target).unwrap().stamp, s_a15);
+        assert_eq!(read_beside(&after, &target).len(), 1);
+        assert_eq!(
+            lineage_of(&after, &vb_c10_key).and_then(|l| l.sealed),
+            Some(SealCause::SourceDropped)
+        );
+        assert_eq!(
+            after
+                .get(&holders_key(&vb_c10_key))
+                .and_then(|r| r.body::<Holders>())
+                .unwrap()
+                .named,
+            c10_holders
+        );
+        assert!(read_seen(&after, &target).is_some());
+    }
+
+    // Case B1: fresh brings retention delete on source + target + old_vb_key + sk WITHOUT
+    // lineage_key(&old_vb_key) -> Store::apply OK, sealed lineage preserved, no Put+Delete collision.
+    {
+        let mut live = setup_vb_derived(false);
+        let fresh_units = vec![
+            Unit::DeleteMark(MarkUnit::new(mark_key_of(&src_key), ret_mark_row.clone())),
+            Unit::Row(CarriedRow::new(
+                target.clone(),
+                a15_row.clone(),
+                MergeRule::BothStand,
+                vec![
+                    (vb_c10_key.clone(), vb_c10_outer.clone()),
+                    (
+                        holders_key(&vb_c10_key),
+                        holders_row(w, s_c10, c10_holders.clone()),
+                    ),
+                    (seen_key(&target), sk_row.clone()),
+                ],
+            )),
+        ];
+        let taken = take_replacement_with(
+            &live.view(),
+            &kinds_reg,
+            &BTreeMap::new(),
+            mid("a"),
+            &v.carries[&mid("b")],
+            &fresh_units,
+            &BTreeSet::new(),
+        )
+        .expect("Case B1: take_replacement_with succeeds");
+        let change = taken.into_change(&live.stamp(40));
+        assert_no_duplicate_row_writes("defect3_case_b1", &change);
+        live.handle.apply(change).expect("Case B1: Store::apply OK");
+
+        let after = live.view();
+        assert!(after.get(&src_key).is_none());
+        assert_eq!(read_beside(&after, &target).len(), 1);
+        assert_eq!(
+            lineage_of(&after, &vb_c10_key).and_then(|l| l.sealed),
+            Some(SealCause::SourceDropped),
+            "Case B1: old_vb_key sealed lineage must be preserved"
+        );
+        assert!(read_seen(&after, &target).is_some());
+    }
+
+    // Case B2: fresh brings ONLY retention delete on source (no target/old_vb_key/sk/lineage)
+    // -> `reached` collector finds target via `parse_version_beside_key`, no Put+Delete collision,
+    // old_vb_key's sealed lineage preserved cleanly.
+    {
+        let mut live = setup_vb_derived(false);
+        let fresh_units = vec![Unit::DeleteMark(MarkUnit::new(
+            mark_key_of(&src_key),
+            ret_mark_row.clone(),
+        ))];
+        let taken = take_replacement_with(
+            &live.view(),
+            &kinds_reg,
+            &BTreeMap::new(),
+            mid("a"),
+            &v.carries[&mid("b")],
+            &fresh_units,
+            &BTreeSet::new(),
+        )
+        .expect("Case B2: take_replacement_with succeeds");
+        let change = taken.into_change(&live.stamp(40));
+        assert_no_duplicate_row_writes("defect3_case_b2", &change);
+        live.handle.apply(change).expect("Case B2: Store::apply OK");
+
+        let after = live.view();
+        assert!(after.get(&src_key).is_none());
+        assert_eq!(after.get(&target).unwrap().stamp, s_a15);
+        assert_eq!(read_beside(&after, &target).len(), 1);
+        assert_eq!(
+            lineage_of(&after, &vb_c10_key).and_then(|l| l.sealed),
+            Some(SealCause::SourceDropped),
+            "Case B2: old_vb_key sealed lineage must be preserved"
+        );
+        assert!(read_seen(&after, &target).is_some());
+    }
+
+    // Case C1: retention delete on source + settled winner (e, 25) + kept-out (x, 8) & rep_mk
+    // superseding old_vb_key -> old_vb_key + lineage + holders deleted (chain seal cancelled),
+    // no zombie version_beside, read_local_state returns ONLY (e, 25).
+    {
+        let mut live = setup_vb_derived(false);
+        let rep_d = draft_in_form(
+            mark_key_in(TABLE_DELETE_MARK, &target),
+            KIND_DELETE_MARK,
+            w,
+            &DeleteMark {
+                at: Moment(20),
+                by_stamp: true,
+            },
+        );
+        let mut fresh_vs = VersionsSeen::default();
+        fresh_vs.record(id("e"), Moment(25));
+        fresh_vs.record(id("x"), Moment(8));
+        let fsk_d = seen_draft(&target, w, &fresh_vs);
+        let fresh_units = vec![
+            Unit::DeleteMark(MarkUnit::new(mark_key_of(&src_key), ret_mark_row.clone())),
+            Unit::Row(CarriedRow::new(
+                target.clone(),
+                e25_row.clone(),
+                MergeRule::BothStand,
+                vec![
+                    (vb_x8_key.clone(), vb_x8_outer.clone()),
+                    (
+                        seen_key(&target),
+                        Row::new(fsk_d.kind, fsk_d.place, s_e25, fsk_d.body),
+                    ),
+                ],
+            )),
+            Unit::DeleteMark(MarkUnit::new(
+                mark_key_in(TABLE_DELETE_MARK, &target),
+                Row::new(rep_d.kind, rep_d.place, s_d20, rep_d.body),
+            )),
+        ];
+        let taken = take_replacement_with(
+            &live.view(),
+            &kinds_reg,
+            &BTreeMap::new(),
+            mid("a"),
+            &v.carries[&mid("b")],
+            &fresh_units,
+            &BTreeSet::new(),
+        )
+        .expect("Case C1: take_replacement_with succeeds");
+        let change = taken.into_change(&live.stamp(40));
+        assert_no_duplicate_row_writes("defect3_case_c1", &change);
+        live.handle.apply(change).expect("Case C1: Store::apply OK");
+
+        let after = live.view();
+        assert_eq!(after.get(&target).unwrap().stamp, s_e25);
+        assert!(
+            after.get(&vb_c10_key).is_none(),
+            "Case C1: no zombie old_vb_key"
+        );
+        assert!(after.get(&lineage_key(&vb_c10_key)).is_none());
+        assert!(after.get(&holders_key(&vb_c10_key)).is_none());
+        assert!(read_beside(&after, &target).is_empty());
+        assert!(after.get(&seen_key(&target)).is_none());
+        let state = read_local_state(&after, &target);
+        assert_eq!(
+            state.versions.keys().copied().collect::<Vec<_>>(),
+            vec![VersionId::of_stamp(&s_e25)],
+            "Case C1: read_local_state must NOT resurrect superseded c10"
+        );
+    }
+
+    // Case C2: retention delete on source + settled solo winner (e, 25) against stale snapshot
+    // rep_mk -> old_vb_key + lineage + holders deleted cleanly, stale rep_mk & old_sk deleted.
+    {
+        let mut live = setup_vb_derived(true);
+        let fresh_units = vec![
+            Unit::DeleteMark(MarkUnit::new(mark_key_of(&src_key), ret_mark_row.clone())),
+            Unit::Row(CarriedRow::new(
+                target.clone(),
+                e25_row.clone(),
+                MergeRule::BothStand,
+                Vec::new(),
+            )),
+        ];
+        let taken = take_replacement_with(
+            &live.view(),
+            &kinds_reg,
+            &BTreeMap::new(),
+            mid("a"),
+            &v.carries[&mid("b")],
+            &fresh_units,
+            &BTreeSet::new(),
+        )
+        .expect("Case C2: take_replacement_with succeeds");
+        let change = taken.into_change(&live.stamp(40));
+        assert_no_duplicate_row_writes("defect3_case_c2", &change);
+        live.handle.apply(change).expect("Case C2: Store::apply OK");
+
+        let after = live.view();
+        assert_eq!(after.get(&target).unwrap().stamp, s_e25);
+        assert!(
+            after.get(&vb_c10_key).is_none(),
+            "Case C2: no zombie old_vb_key"
+        );
+        assert!(after.get(&lineage_key(&vb_c10_key)).is_none());
+        assert!(after.get(&holders_key(&vb_c10_key)).is_none());
+        assert!(after.get(&seen_key(&target)).is_none());
+        assert!(
+            after
+                .get(&mark_key_in(TABLE_DELETE_MARK, &target))
+                .is_none()
+        );
+        let state = read_local_state(&after, &target);
+        assert_eq!(
+            state.versions.keys().copied().collect::<Vec<_>>(),
+            vec![VersionId::of_stamp(&s_e25)]
+        );
+    }
+
+    // Case D (symmetric target sealed-only superseded): old_target itself derived from src_key,
+    // fresh brings retention delete on src_key + new settled winner (e, 25) superseding old_target
+    // -> chain's pending sealed Put on lineage_key(&target) cancelled, Store::apply OK.
+    {
+        let mut live = copy_with_both_stand("b");
+        live.handle
+            .apply(Change::from_batch(
+                Batch::new().put(Draft::new(src_key.clone(), BS_ENTITY, w, src_body)),
+                &s_src,
+            ))
+            .unwrap();
+        live.handle
+            .apply(Change::from_batch(
+                Batch::new()
+                    .put(Draft::new(target.clone(), BS_TASK, w, a15_row.body.clone()))
+                    .put(Draft::of(
+                        lineage_key(&target),
+                        KIND_LINEAGE,
+                        w,
+                        &unsealed_derived_lin,
+                    ))
+                    .put(seen_draft(&target, w, &old_vs)),
+                &s_a15,
+            ))
+            .unwrap();
+        let fill = move_copy(
+            &live.view(),
+            mid("a"),
+            BehindMove::Fill,
+            BehindState::Behind,
+            None,
+        )
+        .unwrap();
+        live.write(30, fill);
+        let behind = move_copy(
+            &live.view(),
+            mid("a"),
+            BehindMove::FallBehindErase,
+            BehindState::BehindErase,
+            None,
+        )
+        .unwrap();
+        live.write(31, behind);
+
+        let fresh_units = vec![
+            Unit::DeleteMark(MarkUnit::new(mark_key_of(&src_key), ret_mark_row)),
+            Unit::Row(CarriedRow::new(
+                target.clone(),
+                e25_row,
+                MergeRule::BothStand,
+                Vec::new(),
+            )),
+        ];
+        let taken = take_replacement_with(
+            &live.view(),
+            &kinds_reg,
+            &BTreeMap::new(),
+            mid("a"),
+            &v.carries[&mid("b")],
+            &fresh_units,
+            &BTreeSet::new(),
+        )
+        .expect("Case D: take_replacement_with succeeds");
+        let change = taken.into_change(&live.stamp(40));
+        assert_no_duplicate_row_writes("defect3_case_d", &change);
+        live.handle.apply(change).expect("Case D: Store::apply OK");
+
+        let after = live.view();
+        assert_eq!(after.get(&target).unwrap().stamp, s_e25);
+        assert!(after.get(&lineage_key(&target)).is_none());
+        assert!(after.get(&seen_key(&target)).is_none());
+        let state = read_local_state(&after, &target);
+        assert_eq!(
+            state.versions.keys().copied().collect::<Vec<_>>(),
+            vec![VersionId::of_stamp(&s_e25)]
+        );
+    }
+}

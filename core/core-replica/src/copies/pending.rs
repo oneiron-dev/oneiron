@@ -31,6 +31,11 @@ impl<'a> Pending<'a> {
         Pending::new(base, stamp)
     }
 
+    /// Drops any pending overlay for `key` so subsequent reads fall back to `base`.
+    pub(crate) fn forget(&mut self, key: &RowKey) {
+        self.rows.remove(key);
+    }
+
     /// Takes in ops that carry their own stamps (rows that arrived as they were written).
     pub(crate) fn take_ops(&mut self, ops: &[Op]) {
         for op in ops {
