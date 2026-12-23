@@ -887,6 +887,13 @@ fn land_with_outcomes(
     ops.extend(run_measure_ops);
     ops.extend(text_witness_ops);
     ops.extend(proved_catalogue_ops);
+    let vectors_owed: Vec<Vec<u8>> = ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Owe { work, key } if *work == core_memory::index::WORK_VECTOR => Some(key.clone()),
+            _ => None,
+        })
+        .collect();
     // The step profile: the write path carries the handle of the host's call this commit is for.
     let steps = gate.steps_of(&plan.header.call);
     let landed = if leaves_nothing {
@@ -909,6 +916,7 @@ fn land_with_outcomes(
                 gate.folded = next;
             }
             gate.folded.store_seq = committed.seq;
+            gate.index_embedder.owed.extend(vectors_owed);
             let done = CommitDone { committed, receipt };
             if changed_under(&done, &SETTING) {
                 relax_store(gate);

@@ -92,7 +92,7 @@ impl Gate {
             core_run::WORK_ASK_STOP,
             core_schedule::WORK_NOTICE_FIRING_REFUSED,
         ];
-        if at_once.iter().any(|w| !view.markers(w).is_empty()) {
+        if at_once.iter().any(|w| view.owes(w)) {
             return true;
         }
         if super::markers::has_runnable_vector_work(self, &view) {

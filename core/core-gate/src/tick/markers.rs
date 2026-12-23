@@ -16,6 +16,7 @@ use core_checkin::{AskId, AskRow, AskState, Reply};
 use core_base::fingerprint::Id;
 mod model_index;
 
+pub(crate) use model_index::FeedRecency;
 pub(super) use model_index::{has_runnable_vector_work, latch_stale_vector_markers};
 
 use core_memory::index::Embedder;
@@ -743,7 +744,8 @@ fn vectors(gate: &mut Gate, pass: &mut Pass<'_>) {
         return;
     };
     let markers = gate.store.markers(&core_memory::index::WORK_VECTOR);
-    model_index::prune_marker_state(gate, &markers);
+    let snap = gate.store.snapshot();
+    model_index::prune_marker_state(gate, &snap);
     for marker in markers {
         if !model_index::marker_is_runnable(gate, &marker, &ready, pass.times) {
             continue;

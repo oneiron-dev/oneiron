@@ -35,7 +35,7 @@ use core_rows::scope::Moment;
 use core_rows::store::{Batch, Expectation, Expected, Marker, Row, RowKey, View};
 use core_store::Snapshot;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard, PoisonError};
 
 struct ProvedHome {
     registry: Arc<Registry>,
@@ -66,32 +66,41 @@ pub(super) enum IndexSourceState {
     Blocked,
 }
 
-struct FeedRecency {
+/// For each key the kept feed names, the last commit it names it in. It is carried through the open Gate and takes in
+/// only what the feed gained since, so a tick in a vault with a long feed costs what was written since the last one.
+#[derive(Default)]
+pub(crate) struct FeedRecency {
     last_key_seq: BTreeMap<RowKey, u64>,
     last_doc_seq_by_entity: BTreeMap<EntityId, u64>,
+    /// The commit it has taken the feed in up to, and the commit up to which the feed was pruned then.
+    through: u64,
+    pruned: u64,
 }
 
 impl FeedRecency {
-    fn of(gate: &Gate) -> Self {
-        let mut last_key_seq: BTreeMap<RowKey, u64> = BTreeMap::new();
-        let mut last_doc_seq_by_entity: BTreeMap<EntityId, u64> = BTreeMap::new();
-        for entry in gate.store.feed_since(0) {
-            last_key_seq
-                .entry(entry.key.clone())
-                .and_modify(|seq| *seq = (*seq).max(entry.seq))
-                .or_insert(entry.seq);
+    /// The feed as the store keeps it now.
+    fn of(gate: &Gate) -> MutexGuard<'_, FeedRecency> {
+        let mut recency = gate.index_embedder.recency.lock().unwrap_or_else(PoisonError::into_inner);
+        recency.catch_up(gate);
+        recency
+    }
+
+    fn catch_up(&mut self, gate: &Gate) {
+        for entry in gate.store.feed_since(self.through) {
+            self.through = self.through.max(entry.seq);
             if entry.key.table == TABLE_DOCUMENT
                 && let Some(entity) = entity_of_document_key(&entry.key)
             {
-                last_doc_seq_by_entity
-                    .entry(entity)
-                    .and_modify(|seq| *seq = (*seq).max(entry.seq))
-                    .or_insert(entry.seq);
+                self.last_doc_seq_by_entity.insert(entity, entry.seq);
             }
+            self.last_key_seq.insert(entry.key, entry.seq);
         }
-        Self {
-            last_key_seq,
-            last_doc_seq_by_entity,
+        // What the feed no longer keeps says nothing: it was latched before it went.
+        let pruned = gate.store.feed_pruned_through();
+        if pruned > self.pruned {
+            self.pruned = pruned;
+            self.last_key_seq.retain(|_, seq| *seq > pruned);
+            self.last_doc_seq_by_entity.retain(|_, seq| *seq > pruned);
         }
     }
 
@@ -200,34 +209,66 @@ pub(super) fn bound_home_embedder(gate: &mut Gate) -> Option<BoundHomeReady> {
 }
 
 /// Drops in-memory deferral and stale-witness entries whose markers are no longer pending.
-pub(super) fn prune_marker_state(gate: &mut Gate, markers: &[Marker]) {
-    let live: BTreeSet<&[u8]> = markers.iter().map(|m| m.key.as_slice()).collect();
-    gate.index_embedder
-        .deferred_no_answer
-        .retain(|k, _| live.contains(k.as_slice()));
-    gate.index_embedder
-        .stale_witnesses
-        .retain(|k, _| live.contains(k.as_slice()));
+pub(super) fn prune_marker_state(gate: &mut Gate, snap: &Snapshot) {
+    let live = |key: &Vec<u8>| snap.owes_for(&WORK_VECTOR, key);
+    gate.index_embedder.deferred_no_answer.retain(|k, _| live(k));
+    gate.index_embedder.stale_witnesses.retain(|k, _| live(k));
+}
+
+/// The keys of the vector markers that a change of the row at `key` can make stale: the marker of the text, of the
+/// row itself, of the row a side row is about, and of the entity a document row belongs to.
+fn markers_moved_by(key: &RowKey, into: &mut BTreeSet<Vec<u8>>) {
+    if *key == text_key(&key.key) {
+        into.insert(key.key.clone());
+        return;
+    }
+    let about = row_of_side_key(key);
+    for row in [Some(key), about.as_ref()].into_iter().flatten() {
+        into.insert(encode_row_key(row));
+        if row.table == TABLE_DOCUMENT
+            && let Some(entity) = entity_of_document_key(row)
+        {
+            into.insert(encode_row_key(&RowKey::by_id(TABLE_ENTITY, entity.0)));
+        }
+    }
 }
 
 /// Latches feed-observed stale `WORK_VECTOR` markers into Gate-owned memory before `prune_feed`
 /// drops feed history, so a stale marker never flips back to runnable after upkeep.
+///
+/// Whether a marker is stale hangs on the feed's entries of a few keys alone ([`FeedRecency::moved_past_text`]), so
+/// after the first look at every marker of an open it looks at those owed since, and at those a new entry names.
 pub(crate) fn latch_stale_vector_markers(gate: &mut Gate) {
     let snap = gate.store.snapshot();
-    let markers = snap.markers(&WORK_VECTOR);
-    if markers.is_empty() {
+    let looked = gate.index_embedder.latched.replace(snap.seq());
+    if looked == Some(snap.seq()) {
+        return;
+    }
+    let owed = std::mem::take(&mut gate.index_embedder.owed);
+    if !snap.owes(&WORK_VECTOR) {
         gate.index_embedder.stale_witnesses.clear();
         gate.index_embedder.deferred_no_answer.clear();
         return;
     }
-    prune_marker_state(gate, &markers);
+    prune_marker_state(gate, &snap);
+    let keys: BTreeSet<Vec<u8>> = match looked {
+        None => snap.markers(&WORK_VECTOR).into_iter().map(|m| m.key).collect(),
+        Some(looked) => {
+            let mut keys = owed;
+            for entry in gate.store.feed_since(looked) {
+                markers_moved_by(&entry.key, &mut keys);
+            }
+            keys.retain(|key| snap.owes_for(&WORK_VECTOR, key));
+            keys
+        }
+    };
+    let mut stale = Vec::new();
     let feed = FeedRecency::of(gate);
-    for marker in &markers {
-        let Some(row) = decode_row_key(&marker.key).filter(|r| encode_row_key(r) == marker.key)
-        else {
+    for key in keys {
+        let Some(row) = decode_row_key(&key).filter(|r| encode_row_key(r) == key) else {
             continue;
         };
-        let text_row_key = text_key(&marker.key);
+        let text_row_key = text_key(&key);
         let Some(text_row) = snap.get(&text_row_key) else {
             continue;
         };
@@ -237,22 +278,22 @@ pub(crate) fn latch_stale_vector_markers(gate: &mut Gate) {
         if feed.moved_past_text(&snap, &row, &text_row_key)
             && let Some(revision) = snapshot_revision_witness(&snap, &row, &text_row, &source_row)
         {
-            gate.index_embedder
-                .stale_witnesses
-                .insert(marker.key.clone(), StaleVectorWitness { revision });
+            stale.push((key, StaleVectorWitness { revision }));
         }
     }
+    drop(feed);
+    gate.index_embedder.stale_witnesses.extend(stale);
 }
 
 /// True when `gate` has a proved home embedder and at least one runnable `WORK_VECTOR` marker.
 pub(crate) fn has_runnable_vector_work(gate: &Gate, snap: &Snapshot) -> bool {
+    let Some(installed) = gate.ports.embedder.as_ref() else {
+        return false;
+    };
     let markers = snap.markers(&WORK_VECTOR);
     if markers.is_empty() {
         return false;
     }
-    let Some(installed) = gate.ports.embedder.as_ref() else {
-        return false;
-    };
     let Some(proved) = prove_home_channel(gate, installed) else {
         return false;
     };
@@ -326,8 +367,11 @@ pub(super) fn vector_one_bound(
     let binding_gen = proved.binding_gen;
     let space = installed.space();
     let snap = gate.store.snapshot();
-    let feed = FeedRecency::of(gate);
-    let witness = match resolve_live_source(gate, &snap, marker, proved.owner, times, &feed) {
+    let source = {
+        let feed = FeedRecency::of(gate);
+        resolve_live_source(gate, &snap, marker, proved.owner, times, &feed)
+    };
+    let witness = match source {
         IndexSourceState::NothingOwed => {
             let commit =
                 CoreCommit::new(gate, marker.work.clone(), &marker.key).clear(marker.clone());

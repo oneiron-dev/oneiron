@@ -802,6 +802,12 @@ pub(crate) struct IndexEmbedderState {
     pub(crate) next_binding_gen: u64,
     pub(crate) deferred_no_answer: std::collections::BTreeMap<Vec<u8>, DeferredVectorWork>,
     pub(crate) stale_witnesses: std::collections::BTreeMap<Vec<u8>, StaleVectorWitness>,
+    /// What the kept feed says of each key, carried from one tick to the next (`FeedRecency`).
+    pub(crate) recency: std::sync::Mutex<tick::FeedRecency>,
+    /// The commit up to which every marker was looked at for the latch; `None`: none was in this open.
+    pub(crate) latched: Option<u64>,
+    /// The vectors owed by the commits since then (`commit::land_with_outcomes`).
+    pub(crate) owed: std::collections::BTreeSet<Vec<u8>>,
 }
 
 impl Gate {

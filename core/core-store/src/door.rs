@@ -370,7 +370,22 @@ impl Snapshot {
     /// The markers of work owed for `work` at this moment, in key order.
     pub fn markers(&self, work: &Name) -> Vec<Marker> {
         self.note_whole();
-        self.markers.values().filter(|m| &m.work == work).cloned().collect()
+        // They lie together: the markers of other work, however many, are not passed over.
+        let first: MarkerKey = (work.clone(), Vec::new());
+        self.markers.range_from(&first).take_while(|((of, _), _)| of == work).map(|(_, marker)| marker.clone()).collect()
+    }
+
+    /// Whether any work of `work` is owed at this moment.
+    pub fn owes(&self, work: &Name) -> bool {
+        self.note_whole();
+        let first: MarkerKey = (work.clone(), Vec::new());
+        self.markers.range_from(&first).next().is_some_and(|((of, _), _)| of == work)
+    }
+
+    /// Whether `work` is owed for `key` at this moment.
+    pub fn owes_for(&self, work: &Name, key: &[u8]) -> bool {
+        self.note_whole();
+        self.markers.contains_key(&(work.clone(), key.to_vec()))
     }
 
     fn admits(&self, row: &Row) -> bool {
