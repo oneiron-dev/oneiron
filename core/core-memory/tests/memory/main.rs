@@ -66,3 +66,4 @@ mod text_ops_mend;
 mod third_pass;
 mod third_reading;
 mod unknown_reading;
+mod whole_texts;

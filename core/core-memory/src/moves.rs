@@ -433,15 +433,24 @@ pub(crate) fn put_entity_read(
             lineage.sealed.is_none()
         }
     };
+    // The row names the text it is put with, whatever the body handed says: the text this put writes, else the one the
+    // row before it names.
+    let mut body = body.clone();
+    let old = view.get(&key).and_then(|old| old.body::<EntityBody>());
+    body.text_version = old.and_then(|old| old.text_version);
+    let mut text = Batch::new();
+    if let Some(edit) = edit {
+        let (named, rows) = with_edit(text, view, cx, place, edit, &edit_lineage, true)?;
+        (body.text_version, text) = (Some(named), rows);
+    }
+    let body = &body;
     batch = with_lineage(
         batch.put(entity_draft(id, place, body)),
         &key,
         place,
         &lineage,
-    );
-    if let Some(edit) = edit {
-        batch = with_edit(batch, view, cx, place, edit, &edit_lineage)?;
-    }
+    )
+    .and(text);
     if indexed {
         let mut doc = IndexDoc::new(key.clone(), place, cx.at, body.level);
         doc.facets = crate::index::facets_of(body);
@@ -479,12 +488,13 @@ fn next_edit_key(view: &dyn View, entity: EntityId, writer: Id) -> RowKey {
     }
 }
 
-/// One more edit of an entity's document in a batch: its row under the next key of that entity for its writer
-/// ([`next_edit_key`]), expected absent (two edits built on one view collide, and the second is refused as stale),
-/// and its lineage.
+/// One more edit of an entity's document in a batch, with its lineage, and the version it makes, by its last
+/// operation. `whole`: it puts the text whole ([`crate::text_ops::OperationRow::whole`]).
 ///
-/// ONE writable head (need G37): once the entity holds a text operation, the splice is written as operations at the
-/// head ([`crate::text_ops::Loaded::ops_for_splice`]), never as an edit beside them.
+/// ONE writable head (need G37) and one form (row a-text-rewritten-on-two-machines-is-kept): over an entity that
+/// stands, or whose operations came before it, the splice is written as operations at the head
+/// ([`crate::text_ops::Loaded::ops_for_splice`]), whose keys no second machine makes. The text an entity is BORN with is
+/// an edit of the old form, under the next key of that entity for its writer ([`next_edit_key`]), expected absent.
 fn with_edit(
     batch: Batch,
     view: &dyn View,
@@ -492,10 +502,19 @@ fn with_edit(
     place: Place,
     edit: &DocumentEdit,
     lineage: &Lineage,
-) -> Result<Batch, Refusal> {
-    if let Some(doc) = crate::text_ops::Loaded::of_if_ops(view, edit.entity) {
-        let made = doc.ops_for_splice(view, edit, cx)?;
-        return Ok(with_ops(batch, edit.entity, place, &made, lineage));
+    whole: bool,
+) -> Result<(Version, Batch), Refusal> {
+    use crate::text_ops::Loaded;
+    let stands = view.get(&entity_key(edit.entity)).is_some();
+    let doc = if stands {
+        Some(Loaded::of(view, edit.entity))
+    } else {
+        Loaded::of_if_ops(view, edit.entity)
+    };
+    if let Some(doc) = doc {
+        let made = doc.ops_for_splice(view, edit, cx, whole)?;
+        let version = Version::of(made.last().map(|(id, _)| *id));
+        return Ok((version, with_ops(batch, edit.entity, place, &made, lineage)));
     }
     let key = next_edit_key(view, edit.entity, cx.writer.id);
     // The writer's last edit below this key's number (a purged key of the writer's may stand above it).
@@ -518,7 +537,8 @@ fn with_edit(
             place,
             edit,
         ));
-    Ok(with_lineage(batch, &key, place, lineage))
+    let version = Version::of([crate::text_ops::link_id(&key.key)]);
+    Ok((version, with_lineage(batch, &key, place, lineage)))
 }
 
 /// Text operations in a batch, each under its own key, expected absent, with its lineage.
@@ -731,9 +751,8 @@ pub struct DocumentChange {
     pub written_from: Vec<RowKey>,
 }
 
-/// Edits the text document of an entity whose kind declares a text document: one stamped edit
-/// row, and the entity's index entry rewritten with the document as it now reads.
-// TRIAL[memory-4]: edits from two machines are kept apart by writer and ordered by number; they are not merged as the docs' text documents are.
+/// Edits the text document of an entity whose kind declares a text document: the splice as text
+/// operations, and the entity's index entry rewritten with the document as it now reads.
 pub fn edit_document(
     view: &dyn View,
     kind: &KindDecl,
@@ -771,7 +790,7 @@ pub fn edit_document(
         follows: None,
     };
     let lineage = lineage_for(view, &change.written_from)?;
-    let batch = with_edit(Batch::new(), view, cx, row.place, &edit, &lineage)?;
+    let (_, batch) = with_edit(Batch::new(), view, cx, row.place, &edit, &lineage, false)?;
     let words = entity_text(view, entity, &body, Some(&edit), kind.document_layout.is_some());
     Ok(batch.and(entry_with_document_rows(view, kind, cx, entity, (&row, &body), words, &lineage)))
 }

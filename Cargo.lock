@@ -889,6 +889,7 @@ dependencies = [
  "core-store",
  "leaf-analyzer",
  "postcard",
+ "proofs-harness",
  "proptest",
  "serde",
  "tempfile",

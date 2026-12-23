@@ -40,11 +40,22 @@ pub struct EntityBody {
     pub fields: BTreeMap<String, String>,
     /// The sensitivity level (see `core_scope::Sight::floor`).
     pub level: u8,
+    /// The version of the document's text this row was put with: the text put whole that stands, told apart by it from
+    /// another put apart on a second machine (`core_memory::text_ops`). Memory's put sets it, whatever a body hands
+    /// it: the text it writes, else the one the row before names. `None`: no text was put, or the row is older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "text_if_named")]
+    pub text_version: Option<Version>,
+}
+
+/// The reader of the last field of an entity's body: the version where one was written, else none (the body is
+/// positional, so one written before the field ends where the field would begin).
+fn text_if_named<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Option<Version>, D::Error> {
+    Ok(Option::<Version>::deserialize(reader).unwrap_or_default())
 }
 
 impl EntityBody {
     pub fn new(kind: Name, label: impl Into<String>) -> EntityBody {
-        EntityBody { kind, label: label.into(), fields: BTreeMap::new(), level: 0 }
+        EntityBody { kind, label: label.into(), fields: BTreeMap::new(), level: 0, text_version: None }
     }
     pub fn with(mut self, field: &str, value: impl Into<String>) -> EntityBody {
         self.fields.insert(field.to_string(), value.into());

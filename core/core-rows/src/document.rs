@@ -216,8 +216,9 @@ pub struct DocumentRead {
     /// be placed. Empty for a read whose every operation stands. They are still named by `version`.
     pub skipped: Vec<OpId>,
     /// A read of a line as it stands only: the operations of the line that wait for a cause not here (not yet
-    /// carried, or not given to this reader). The text and `version` leave them out until the cause comes, and say
-    /// so here, never in silence. Empty when none waits, and for a read at a pinned version.
+    /// carried, or not given to this reader), and the text the entity's row names while that is not here itself. The
+    /// text and `version` leave them out until what is missing comes, and say so here, never in silence. Empty when
+    /// none waits, and for a read at a pinned version.
     pub waiting: Vec<OpId>,
 }
 

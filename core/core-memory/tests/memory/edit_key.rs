@@ -25,11 +25,9 @@ fn erase(v: &mut Vault, at: u64, key: &RowKey) {
     v.apply(&human(at), batch);
 }
 
-/// One person on two machines, apart (the audit's memory finding 8): each machine numbers its next edit alike and the
-/// writer is one, so both write ONE key, and when the machines meet one edit is lost. Not mended in Memory: the key
-/// needs a part no second machine uses.
+/// One person on two machines, apart (the audit's memory finding 8): over an entity that stands an edit is an
+/// operation, whose key is a hash of its words, its cause, its writer and its moment, so no edit takes another's key.
 #[test]
-#[ignore = "an edit's key needs the machine's id, which the write context does not carry: the Gate's body hands it in first (core audit of 2 Dec 2026, memory finding 8)"]
 fn two_edits_by_one_person_on_two_machines_get_two_keys() {
     let (mut a, mut b) = (Vault::new(), Vault::new());
     let (on_a, on_b) = (note(&mut a), note(&mut b));

@@ -1949,6 +1949,7 @@ fn non_content_holders_row_seal_refusal_idempotency_and_holders_erased_with_comp
         label: "Parent".into(),
         fields: BTreeMap::new(),
         level: level::PRIVATE,
+        text_version: None,
     };
     let holders_comp_key = RowKey::new(
         TABLE_HELD_PLAIN,

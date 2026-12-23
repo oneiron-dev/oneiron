@@ -253,8 +253,10 @@ words with the body switched off. What does stay:
 - The walk's ceilings (4,096 tasks loaded by one `tasks.list`, 65,536 by a tree or a section, 1,048,576 rows
   passed) are not walked by a test: a door test of hundreds of calls is not written. The cursor itself is proved
   with the count's cut, which answers the same `next`.
-- One person who revises ONE brief on two machines that have not met: both make the same revision number and
-  Memory keeps one of the two edits (the core's open limit for a document edited apart). Not built around.
+- ONE brief revised on two machines that have not met: Memory keeps both texts, each whole, and the task's later row
+  says which reads on both machines (row a-text-rewritten-on-two-machines-is-kept). The other is reached by its pin
+  alone, and no verb of this pack names it. The revisions are counted from the document that reads, never from the
+  number on the task's row.
 - The losing take of two machines keeps its Accepted fact as a row. It counts for nothing while another holds the
   task; if its writer is assigned the task later by the owner, that old try counts again as an open try.
 

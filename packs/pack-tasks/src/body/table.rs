@@ -322,11 +322,11 @@ impl Act<'_> {
             .zip(1..)
             .map(|(brief, n)| crate::revisions::block(n, brief))
             .collect();
-        if briefs.len() != task.meta.revision as usize || whole != document.text {
+        if whole != document.text {
             return Err(incomplete());
         }
         for (key, row) in self.view.scan(&DOCUMENT, &task.id.to_stored()) {
-            if task.meta.revision == 0 || row.place != task.place || row.body.is_empty() {
+            if briefs.is_empty() || row.place != task.place || row.body.is_empty() {
                 return Err(incomplete());
             }
             table.record(RowKey::new(DOCUMENT, key), &row);

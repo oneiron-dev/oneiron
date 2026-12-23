@@ -9,11 +9,22 @@ use core_pack_api::rows::memory::TABLE_ENTITY;
 use pack_web_access::forms::{CrawlArgs, KeepArgs, Kept, Walked};
 use pack_web_access::{keys, verbs, words};
 
-/// The version rows of one kept page: Memory's document edits of its Entity, with the source each was stored with.
+/// The version rows of one kept page, with the source each was stored with: the text its Entity was born with is a
+/// document edit of Memory's old form, and each text after it is a text operation, told apart by the row's key.
 fn versions_of(vault: &mut Vault, page: core_pack_api::base::fingerprint::Id) -> Vec<core_memory::Source> {
-    let edits: Vec<core_memory::DocumentEdit> = vault.rows_of(&core_memory::shapes::TABLE_DOCUMENT);
+    let rows = vault.stored_rows();
     vault.reopen();
-    edits.into_iter().filter(|edit| edit.entity.0 == page).map(|edit| edit.source).collect()
+    let mut versions = Vec::new();
+    for (key, row) in rows {
+        if let Some((entity, _)) = core_memory::text_ops::op_of_key(&key) {
+            let operation = row.read::<core_memory::text_ops::OpRow>().expect("a text operation");
+            versions.extend((entity.0 == page).then_some(operation.source));
+        } else if let Some((entity, ..)) = core_memory::keys::document_key_parts(&key) {
+            let edit = row.read::<core_memory::DocumentEdit>().expect("a document edit");
+            versions.extend((entity.0 == page).then_some(edit.source));
+        }
+    }
+    versions
 }
 
 /// Memory's rows (entities, documents, the words index): what a keep that writes nothing must leave as it was.
@@ -52,7 +63,11 @@ fn a_kept_page_is_one_version_per_text_hidden_from_another_place_and_erased_whol
     let changed: Kept = vault.owner(verbs::KEEP, &keep, home());
     assert_eq!((changed.word.clone(), changed.page), (words::KEPT, first.page), "a changed text is a new version of the same page");
     assert_ne!(changed.hash, first.hash);
-    assert_eq!(versions_of(&mut vault, first.page).len(), 2, "two texts, two version rows");
+    assert_eq!(
+        versions_of(&mut vault, first.page),
+        [core_memory::Source::Imported; 2],
+        "two texts, two version rows, each stored as imported"
+    );
     for words in ["upstream", "heronry"] {
         let found: Vec<memory_verbs::SearchHit> = vault.owner(memory_verbs::SEARCH, &words_query(words), home());
         assert_eq!(found.iter().map(|hit| hit.key.clone()).collect::<Vec<_>>(), vec![core_pack_api::rows::store::RowKey::by_id(TABLE_ENTITY, first.page)], "the Owner finds the page by {words:?}");

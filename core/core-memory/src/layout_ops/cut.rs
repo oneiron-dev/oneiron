@@ -90,6 +90,7 @@ impl<'a> Making<'a> {
             writer: self.cx.writer,
             source,
             at: self.cx.at,
+            whole: None,
         };
         let id = layout_op_id(&row);
         self.cause = Version::of([id]);

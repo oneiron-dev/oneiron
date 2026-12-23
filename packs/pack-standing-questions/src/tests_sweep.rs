@@ -164,7 +164,13 @@ fn claim(predicate: &str, value: &str, holds_from: u64) -> ClaimBody {
 /// A question of `asker` with a binding, one answer of it about the unit at 1,000 ms, and its open window.
 fn standing(asker: Id) -> Rows {
     let mut rows = Rows::default();
-    let entity = EntityBody { kind: kinds::QUESTION, label: "Will this deal close?".into(), fields: Default::default(), level: 0 };
+    let entity = EntityBody {
+        kind: kinds::QUESTION,
+        label: "Will this deal close?".into(),
+        fields: Default::default(),
+        level: 0,
+        text_version: None,
+    };
     rows.put(Draft::of(entity_key(&question()), kinds::QUESTION, place(), &entity), &());
     let criteria = QuestionCriteria { yes_if_all: Vec::new(), no_if_any: Vec::new(), not_a_reason_to_say_no: Vec::new() };
     let version = VersionRow {

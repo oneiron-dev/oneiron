@@ -63,9 +63,9 @@ pub struct DocumentEdit {
     pub follows: Option<u64>,
 }
 
-/// The reader of the last field of an edit: the number where one was written, else none.
+/// The reader of the last field of an edit, and of an operation's row: the number where one was written, else none.
 // TRIAL[cw-c-layout-1]: a body of Memory is positional, so an edit written before the field ENDS where the field would begin; as `crate::marks`' kind_if_kept, this reads the end of the bytes as "none". When Memory's bodies are stored forms with names, `default` alone does it.
-fn number_if_kept<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Option<u64>, D::Error> {
+pub(crate) fn number_if_kept<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Option<u64>, D::Error> {
     Ok(Option::<u64>::deserialize(reader).unwrap_or_default())
 }
 

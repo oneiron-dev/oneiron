@@ -124,20 +124,11 @@ impl Act<'_> {
         }
         let line = args.line.as_deref().unwrap_or(&task.line);
         self.not_blank("a task's line", line)?;
-        self.write_revision(task, args, self.checked_briefs(task)?)
+        self.write_revision(task, args, self.briefs(task))
     }
 
-    fn checked_briefs(&self, task: &Loaded) -> Result<Vec<Brief>, Refusal> {
-        let before = self.briefs(task);
-        if before.len() != task.meta.revision as usize {
-            return Err(refuse(
-                words::ROW_UNREADABLE,
-                "the brief's document does not hold the revisions the task counts",
-            ));
-        }
-        Ok(before)
-    }
-
+    /// `before`: the revisions the brief's document reads as. They are counted there, never on the task's row: of two
+    /// machines' revisions the row and the text that stand need not be one machine's.
     fn write_revision(
         &self,
         task: &Loaded,
@@ -162,10 +153,11 @@ impl Act<'_> {
         let wired = waits_on != task.meta.waits_on || open_to_take != task.meta.open_to_take;
         let revised = brief != held || before.is_empty();
         if !revised && !wired && line == task.line && priority == task.meta.priority {
-            return Ok((Revised { task: task.id, revision: task.meta.revision, edits: task.meta.edits }, Batch::new()));
+            let (task, revision, edits) = (task.id, before.len() as u32, task.meta.edits);
+            return Ok((Revised { task, revision, edits }, Batch::new()));
         }
         self.fits("the revisions of a brief", before.len() + usize::from(revised), ceilings::REVISIONS)?;
-        let number = task.meta.revision + u32::from(revised);
+        let number = before.len() as u32 + u32::from(revised);
         // The document after this write: every revision before, then the new one.
         let document = revised.then(|| before.iter().zip(1u32..).map(|(brief, number)| revisions::block(number, brief)).chain([revisions::block(number, &brief)]).collect::<String>());
         let meta = Meta { revision: number, priority, waits_on, open_to_take, edits: task.meta.edits + 1, ..task.meta.clone() };
@@ -655,7 +647,7 @@ impl Act<'_> {
         {
             return Err(refuse(words::NOT_IN_THAT_STATE, "not an open question task"));
         }
-        let before = self.checked_briefs(&task)?;
+        let before = self.briefs(&task);
         let current = before.last().map(|brief| brief.done_means.as_slice());
         if !matches!(current, Some([first, _]) if first == default) {
             return Err(refuse(words::MOVED_SINCE_READ, "the default no longer matches"));
@@ -696,7 +688,8 @@ impl Act<'_> {
                 "not an open q-numbered question held for nobody",
             ));
         }
-        let stands = task.meta.revision;
+        let before = self.briefs(&task);
+        let stands = before.len() as u32;
         if expected_revision != stands {
             return Err(refuse(
                 words::MOVED_SINCE_READ,
@@ -705,7 +698,6 @@ impl Act<'_> {
                 ),
             ));
         }
-        let before = self.checked_briefs(&task)?;
         let default = match before.last().map(|brief| brief.done_means.as_slice()) {
             Some([default]) | Some([default, _]) => default.clone(),
             _ => {

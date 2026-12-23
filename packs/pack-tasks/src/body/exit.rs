@@ -160,11 +160,11 @@ impl Act<'_> {
                 .zip(1..)
                 .map(|(brief, n)| crate::revisions::block(n, brief))
                 .collect();
-            if briefs.len() != loaded.meta.revision as usize || whole != document.text {
+            if whole != document.text {
                 return Err(moved());
             }
             for (dkey, drow) in self.view.scan(&DOCUMENT, &loaded.id.to_stored()) {
-                if loaded.meta.revision == 0 || drow.place != loaded.place || drow.body.is_empty() {
+                if briefs.is_empty() || drow.place != loaded.place || drow.body.is_empty() {
                     return Err(moved());
                 }
                 versions.insert(

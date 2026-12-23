@@ -125,7 +125,8 @@ fn id_of_hex(text: &str) -> Option<Id> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meta {
     pub role: Role,
-    /// How many revisions the brief has: its words are in the entity's document.
+    /// How many revisions the brief had when this row was written. A read counts them in the entity's document, where
+    /// their words are: the row that stands and the text that stands need not be one machine's.
     pub revision: u32,
     pub priority: Option<u8>,
     /// What the entity's id was made from (an id, no content): a rewrite of the entity names it again.

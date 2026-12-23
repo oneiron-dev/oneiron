@@ -72,10 +72,7 @@ impl Act<'_> {
     fn dispatch_view(&self, task: &Loaded) -> Option<DispatchSeen> {
         let (given, by, to) = current_gift(task)?;
         let mut briefs = self.briefs(task);
-        let revision = task.meta.revision;
-        if briefs.len() != revision as usize {
-            return None;
-        }
+        let revision = briefs.len() as u32;
         let brief = postcard::to_allocvec(&briefs.pop()?).ok()?;
         Some(DispatchSeen {
             task: task.id,

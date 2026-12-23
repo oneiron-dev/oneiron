@@ -790,9 +790,13 @@ the address claim of a new contact has another id; a fold of a confirmation buil
   can be one line: only Memory's moves write a `memory.*` table. A pack's `KindDecl` for a record then names `memory.record`.
 - **TRIAL[memory-3]** Table 1.5 has no row for a redaction, for sealing a row that is already there (ME-13 asks for it "in the
   commit that redacts or drops"), or for deleting a sealed row. Five rows were added at the end of `PRESENCE_LIFE`, marked.
-- **TRIAL[memory-4]** The document of an entity. ARCH-0035 `#object-model` has a text document of its own (Loro in today's
-  code). Built: one row per edit, keyed by entity, number and writer, folded in key order. Two machines' edits are both kept,
-  but not merged as text; an edit at a stale offset lands where it says.
+- **TRIAL[memory-4]**, ENDED by row a-text-rewritten-on-two-machines-is-kept. The document of an entity was one row per
+  edit, keyed by entity, number and writer, folded in key order, so one writer's edits on two machines met at one key. Now
+  every write over an entity that stands is a text operation; the old form is read for ever and written only for the text
+  an entity is born with. A text put whole says so (`OperationRow::whole`) and the entity's row names it
+  (`EntityBody::text_version`): of two put apart the head reads the named one, or the newest put after it
+  (`text_ops::standing`).
+  LIMIT: one writer who makes ONE entity on two machines apart, with a text on each, still makes one birth key.
 - **TRIAL[memory-5]** The search. R4 says the core narrows before any cut, count or score. First pass: `IndexDoc` carried
   only the row's own place, so a row whose sources withheld it took a slot of the index's cut (#10215) and counted in its
   word statistics (#9980); Memory asked the index with no cut. Second pass: exact (see "Second pass", point 1); the index is
