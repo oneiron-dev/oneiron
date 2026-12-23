@@ -1,16 +1,22 @@
-//! The MCP HTTP protected-resource boundary (row `mcp-http-protected-resource`): serves static
-//! protected-resource metadata on `GET` at the configured metadata URL and enforces per-request
-//! admission on `POST` at the configured resource endpoint. No listen loop, login service, token
-//! minting, or credential caching lives here.
+//! The MCP HTTP protected-resource boundary (`mcp-http-protected-resource`) and narrow loopback
+//! single-POST server (`mcp-loopback-post-at-one-address`): serves static protected-resource
+//! metadata on `GET` at its standard address, enforces per-request admission and transport rules
+//! on `POST` at the configured endpoint (serving both `2026-07-28` and old-style `initialize`
+//! clients), and wraps only host-supplied loopback TCP listeners with per-request
+//! `talk.lead.defaults` (`mcp.http_*`) limits. No automatic bind, login service, token minting,
+//! session id, SSE stream, or credential caching lives here.
 
 mod access;
+mod post;
+mod routes;
 
 pub use access::{Access, Resource, Seat, Token};
+pub use post::{Limits, LoopbackServer};
 
-use crate::Server;
-use access::{Configured, Denied, bind_seat, trim_ows, verify_token};
+use access::Configured;
+use routes::{Mode, denied_response, handle_configured};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::{Map, Number, Value, json};
+use serde_json::{Map, Number, Value};
 use std::fmt;
 
 /// One incoming HTTP request: method, origin-form target, wire-order headers, and text body.
@@ -42,502 +48,7 @@ pub fn handle(
         Ok(configured) => configured,
         Err(denied) => return denied_response(None, denied),
     };
-    match route(&configured, request, now, access) {
-        Ok(response) => response,
-        Err(denied) => denied_response(Some(&configured), denied),
-    }
-}
-
-fn route(
-    host: &Configured<'_>,
-    request: Request<'_>,
-    now: u64,
-    access: &mut dyn Access,
-) -> Result<Response, Denied> {
-    let headers = parse_headers(request.headers, request.body.len())?;
-    let (path, query) = parse_target(request.target)?;
-    if path == host.metadata.path && query.is_none() && request.method == "GET" {
-        check_place(host, &host.metadata, &headers)?;
-        if !request.body.is_empty() {
-            return Err(Denied::BadRequest);
-        }
-        return Ok(metadata_response(host));
-    }
-    if path == host.endpoint.path {
-        check_place(host, &host.endpoint, &headers)?;
-        return route_endpoint(host, request, query, &headers, now, access);
-    }
-    if path == host.metadata.path {
-        check_place(host, &host.metadata, &headers)?;
-        return Err(if query.is_some() {
-            Denied::NotFound
-        } else {
-            Denied::MethodNotAllowed("GET")
-        });
-    }
-    if !host.host_matches(&host.endpoint, headers.host)
-        && !host.host_matches(&host.metadata, headers.host)
-    {
-        return Err(Denied::BadRequest);
-    }
-    if !host.origin_allowed(headers.origin) {
-        return Err(Denied::ForbiddenOrigin);
-    }
-    Err(Denied::NotFound)
-}
-
-fn check_place(
-    host: &Configured<'_>,
-    route: &access::CanonicalUrl,
-    headers: &Headers<'_>,
-) -> Result<(), Denied> {
-    if !host.host_matches(route, headers.host) {
-        return Err(Denied::BadRequest);
-    }
-    if !host.origin_allowed(headers.origin) {
-        return Err(Denied::ForbiddenOrigin);
-    }
-    Ok(())
-}
-
-fn route_endpoint(
-    host: &Configured<'_>,
-    request: Request<'_>,
-    query: Option<&str>,
-    headers: &Headers<'_>,
-    now: u64,
-    access: &mut dyn Access,
-) -> Result<Response, Denied> {
-    if request.method != "POST" {
-        return Err(Denied::MethodNotAllowed("POST"));
-    }
-    if query.is_some() {
-        return Err(if headers.authorization.is_none() {
-            Denied::Unauthorized {
-                invalid_token: false,
-            }
-        } else {
-            Denied::BadRequest
-        });
-    }
-    let bad_media = headers
-        .content_type
-        .is_some_and(|ct| !is_json_content_type(ct));
-    if bad_media {
-        return Err(if headers.authorization.is_none() {
-            Denied::Unauthorized {
-                invalid_token: false,
-            }
-        } else {
-            Denied::UnsupportedMediaType
-        });
-    }
-    let bearer = headers.authorization.map(parse_bearer).transpose()?;
-    match bearer {
-        None => handle_anonymous(request.body),
-        Some(token) => handle_authenticated(host, token, request.body, now, access),
-    }
-}
-
-fn is_discover_request(value: &Value) -> bool {
-    value.as_object().is_some_and(|obj| {
-        obj.get("method").and_then(Value::as_str) == Some("server/discover")
-            && obj.contains_key("id")
-    })
-}
-
-fn is_current_envelope(value: &Value) -> bool {
-    let meta = value
-        .get("params")
-        .and_then(|params| params.get("_meta"))
-        .and_then(Value::as_object);
-    let keys = [
-        "io.modelcontextprotocol/protocolVersion",
-        "io.modelcontextprotocol/clientCapabilities",
-        "io.modelcontextprotocol/clientInfo",
-    ];
-    meta.is_some_and(|m| keys.iter().any(|k| m.contains_key(*k)))
-}
-
-fn handle_anonymous(body: &str) -> Result<Response, Denied> {
-    let missing = Denied::Unauthorized {
-        invalid_token: false,
-    };
-    let Ok(value) = parse_json_unique(body) else {
-        return Err(missing);
-    };
-    if has_body_access_token(&value) || !is_discover_request(&value) {
-        return Err(missing);
-    }
-    let answer = Server::answer_discover_static(body, &value).ok_or(missing)?;
-    Ok(json_response(200, answer, false))
-}
-
-fn handle_authenticated(
-    host: &Configured<'_>,
-    bearer: &str,
-    body: &str,
-    now: u64,
-    access: &mut dyn Access,
-) -> Result<Response, Denied> {
-    let parsed_json = parse_json_unique(body);
-    if parsed_json.as_ref().is_ok_and(has_body_access_token) {
-        return Err(Denied::BadRequest);
-    }
-    let token = verify_token(host, bearer, now, access)?;
-    let value = match parsed_json {
-        Ok(value) => value,
-        Err(_) => {
-            let err = json!({
-                "jsonrpc": "2.0",
-                "id": null,
-                "error": {"code": -32700, "message": "the body is no JSON"}
-            });
-            return Ok(json_response(400, err.to_string(), true));
-        }
-    };
-    if is_discover_request(&value) {
-        let answer = Server::answer_discover_static(body, &value).ok_or(Denied::BadRequest)?;
-        return Ok(json_response(200, answer, true));
-    }
-    let seat = bind_seat(host, &token, access)?;
-    seat.check_call(&value, !is_current_envelope(&value))?;
-    Ok(match seat.answer(body, &value) {
-        Some(answer) => json_response(200, answer, true),
-        None => empty_response(202),
-    })
-}
-
-struct Headers<'a> {
-    host: &'a str,
-    origin: Option<&'a str>,
-    authorization: Option<&'a str>,
-    content_type: Option<&'a str>,
-}
-
-fn parse_headers<'a>(raw: &[(&'a str, &'a str)], body_len: usize) -> Result<Headers<'a>, Denied> {
-    let mut host = None;
-    let mut origin = None;
-    let mut authorization = None;
-    let mut content_length = None;
-    let mut content_type = None;
-    let mut accept = Vec::new();
-    for &(name, value) in raw {
-        if !valid_header_name(name) || !valid_header_value(value) {
-            return Err(Denied::BadRequest);
-        }
-        if name.eq_ignore_ascii_case("host") {
-            take_once(&mut host, value)?;
-        } else if name.eq_ignore_ascii_case("origin") {
-            take_once(&mut origin, value)?;
-        } else if name.eq_ignore_ascii_case("authorization") {
-            take_once(&mut authorization, value)?;
-        } else if name.eq_ignore_ascii_case("content-length") {
-            take_once(&mut content_length, value)?;
-        } else if name.eq_ignore_ascii_case("content-type") {
-            take_once(&mut content_type, value)?;
-        } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            return Err(Denied::BadRequest);
-        } else if name.eq_ignore_ascii_case("accept") {
-            accept.push(value);
-        }
-    }
-    let host = host.ok_or(Denied::BadRequest)?;
-    if let Some(len) = content_length
-        && parse_content_length(len) != Some(body_len)
-    {
-        return Err(Denied::BadRequest);
-    }
-    if !accept.is_empty() && !accepts_json(&accept) {
-        return Err(Denied::NotAcceptable);
-    }
-    Ok(Headers {
-        host,
-        origin,
-        authorization,
-        content_type,
-    })
-}
-
-fn take_once<'a>(slot: &mut Option<&'a str>, value: &'a str) -> Result<(), Denied> {
-    if slot.replace(value).is_some() {
-        return Err(Denied::BadRequest);
-    }
-    Ok(())
-}
-
-fn valid_header_name(name: &str) -> bool {
-    !name.is_empty() && name.bytes().all(is_tchar)
-}
-
-fn is_tchar(b: u8) -> bool {
-    b.is_ascii_alphanumeric()
-        || matches!(
-            b,
-            b'!' | b'#'
-                | b'$'
-                | b'%'
-                | b'&'
-                | b'\''
-                | b'*'
-                | b'+'
-                | b'-'
-                | b'.'
-                | b'^'
-                | b'_'
-                | b'`'
-                | b'|'
-                | b'~'
-        )
-}
-
-fn valid_header_value(value: &str) -> bool {
-    value
-        .bytes()
-        .all(|b| b == b'\t' || (b >= 0x20 && b != 0x7f))
-}
-
-fn parse_content_length(raw: &str) -> Option<usize> {
-    let trimmed = trim_ows(raw);
-    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    trimmed.parse::<usize>().ok()
-}
-
-fn parse_target(target: &str) -> Result<(&str, Option<&str>), Denied> {
-    if !target.starts_with('/')
-        || target.starts_with("//")
-        || target
-            .bytes()
-            .any(|b| !b.is_ascii_graphic() || matches!(b, b'#' | b'\\'))
-    {
-        return Err(Denied::BadRequest);
-    }
-    let (path, query) = match target.split_once('?') {
-        Some((path, query)) => (path, Some(query)),
-        None => (target, None),
-    };
-    if path.split('/').any(|seg| matches!(seg, "." | "..")) {
-        return Err(Denied::BadRequest);
-    }
-    Ok((path, query))
-}
-
-fn parse_bearer(raw: &str) -> Result<&str, Denied> {
-    let trimmed = trim_ows(raw);
-    let missing = Denied::Unauthorized {
-        invalid_token: false,
-    };
-    let Some((scheme, rest)) = trimmed.split_once(' ') else {
-        return Err(missing);
-    };
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return Err(missing);
-    }
-    let token = rest.trim_start_matches(' ');
-    if token.is_empty() {
-        return Err(missing);
-    }
-    if !token
-        .bytes()
-        .all(|b| b.is_ascii_graphic() && !matches!(b, b',' | b';' | b'"' | b'\\'))
-    {
-        return Err(Denied::BadRequest);
-    }
-    Ok(token)
-}
-
-fn is_json_content_type(raw: &str) -> bool {
-    let mut parts = trim_ows(raw).split(';');
-    let Some(media) = parts.next() else {
-        return false;
-    };
-    if !trim_ows(media).eq_ignore_ascii_case("application/json") {
-        return false;
-    }
-    for param in parts {
-        let param = trim_ows(param);
-        if param.is_empty() {
-            continue;
-        }
-        let Some((name, value)) = param.split_once('=') else {
-            return false;
-        };
-        let name = trim_ows(name);
-        let value = trim_ows(value);
-        if name.is_empty() || value.is_empty() {
-            return false;
-        }
-        if name.eq_ignore_ascii_case("charset") {
-            let unquoted = value
-                .strip_prefix('"')
-                .and_then(|v| v.strip_suffix('"'))
-                .unwrap_or(value);
-            if !unquoted.eq_ignore_ascii_case("utf-8") {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-fn accepts_json(values: &[&str]) -> bool {
-    let mut exact: Option<f32> = None;
-    let mut group: Option<f32> = None;
-    let mut any: Option<f32> = None;
-    for header in values {
-        for item in header.split(',') {
-            let mut parts = item.split(';');
-            let Some(media) = parts.next().map(trim_ows) else {
-                continue;
-            };
-            let Some(q) = parse_quality(parts) else {
-                continue;
-            };
-            if media.eq_ignore_ascii_case("application/json") {
-                exact = Some(exact.map_or(q, |prev| prev.max(q)));
-            } else if media.eq_ignore_ascii_case("application/*") {
-                group = Some(group.map_or(q, |prev| prev.max(q)));
-            } else if media == "*/*" {
-                any = Some(any.map_or(q, |prev| prev.max(q)));
-            }
-        }
-    }
-    exact.or(group).or(any).is_some_and(|q| q > 0.0)
-}
-
-fn parse_quality<'a>(params: impl Iterator<Item = &'a str>) -> Option<f32> {
-    let mut q = 1.0_f32;
-    for param in params {
-        let param = trim_ows(param);
-        if param.is_empty() {
-            continue;
-        }
-        let (name, value) = param.split_once('=')?;
-        if trim_ows(name).eq_ignore_ascii_case("q") {
-            let parsed = trim_ows(value).parse::<f32>().ok()?;
-            if !(0.0..=1.0).contains(&parsed) {
-                return None;
-            }
-            q = parsed;
-        }
-    }
-    Some(q)
-}
-
-fn has_body_access_token(value: &Value) -> bool {
-    match value {
-        Value::Object(fields) => {
-            fields.contains_key("access_token") || fields.values().any(has_body_access_token)
-        }
-        Value::Array(items) => items.iter().any(has_body_access_token),
-        _ => false,
-    }
-}
-
-fn metadata_response(host: &Configured<'_>) -> Response {
-    let scopes: Vec<&str> = host.raw.scope.split_ascii_whitespace().collect();
-    let body = json!({
-        "resource": host.raw.endpoint,
-        "authorization_servers": [host.raw.issuer],
-        "bearer_methods_supported": ["header"],
-        "scopes_supported": scopes,
-    })
-    .to_string();
-    json_response(200, body, false)
-}
-
-fn denied_response(host: Option<&Configured<'_>>, denied: Denied) -> Response {
-    let (status, code, challenge, allow) = match denied {
-        Denied::BadRequest => (400, "invalid_request", None, None),
-        Denied::Unauthorized {
-            invalid_token: false,
-        } => (
-            401,
-            "unauthorized",
-            host.map(|h| {
-                format!(
-                    "Bearer resource_metadata=\"{}\", scope=\"{}\"",
-                    h.raw.metadata_url, h.raw.scope
-                )
-            }),
-            None,
-        ),
-        Denied::Unauthorized {
-            invalid_token: true,
-        } => (
-            401,
-            "invalid_token",
-            host.map(|h| {
-                format!(
-                    "Bearer error=\"invalid_token\", resource_metadata=\"{}\", scope=\"{}\"",
-                    h.raw.metadata_url, h.raw.scope
-                )
-            }),
-            None,
-        ),
-        Denied::ForbiddenOrigin => (403, "forbidden_origin", None, None),
-        Denied::InsufficientScope => (
-            403,
-            "insufficient_scope",
-            host.map(|h| {
-                format!(
-                    "Bearer error=\"insufficient_scope\", scope=\"{}\", resource_metadata=\"{}\"",
-                    h.raw.scope, h.raw.metadata_url
-                )
-            }),
-            None,
-        ),
-        Denied::AccessDenied => (403, "access_denied", None, None),
-        Denied::NotFound => (404, "not_found", None, None),
-        Denied::MethodNotAllowed(allowed) => (405, "method_not_allowed", None, Some(allowed)),
-        Denied::NotAcceptable => (406, "not_acceptable", None, None),
-        Denied::UnsupportedMediaType => (415, "unsupported_media_type", None, None),
-    };
-    let body = json!({"error": code}).to_string();
-    let mut headers = vec![
-        ("Content-Type".to_string(), "application/json".to_string()),
-        ("Content-Length".to_string(), body.len().to_string()),
-        ("Cache-Control".to_string(), "no-store".to_string()),
-    ];
-    if let Some(value) = challenge {
-        headers.push(("WWW-Authenticate".to_string(), value));
-    }
-    if let Some(value) = allow {
-        headers.push(("Allow".to_string(), value.to_string()));
-    }
-    Response {
-        status,
-        headers,
-        body,
-    }
-}
-
-fn json_response(status: u16, body: String, no_store: bool) -> Response {
-    let mut headers = vec![
-        ("Content-Type".to_string(), "application/json".to_string()),
-        ("Content-Length".to_string(), body.len().to_string()),
-    ];
-    if no_store {
-        headers.push(("Cache-Control".to_string(), "no-store".to_string()));
-    }
-    Response {
-        status,
-        headers,
-        body,
-    }
-}
-
-fn empty_response(status: u16) -> Response {
-    Response {
-        status,
-        headers: vec![
-            ("Content-Length".to_string(), "0".to_string()),
-            ("Cache-Control".to_string(), "no-store".to_string()),
-        ],
-        body: String::new(),
-    }
+    handle_configured(&configured, request, now, access, Mode::ProtectedResource)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -633,6 +144,7 @@ mod tests {
     use crate::{Replies, Server};
     use host_door_client::OwnKey;
     use host_node::forms::Forms;
+    use serde_json::json;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1643,5 +1155,514 @@ mod tests {
         assert_eq!(stdio_val["result"]["content"][0]["text"], canary);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn limits_read_unset_as_unbounded_owner_numbers_as_caps_and_fail_closed_on_invalid() {
+        // Default talk.lead.defaults (mcp.http_* absent) -> unbounded (None, None, None).
+        let unset = json!({
+            "key": "talk.lead.defaults",
+            "value": {"Map": {"mcp": {"Map": {"poll_ms": {"Int": 5000}}}}}
+        });
+        let limits = Limits::from_lead_defaults(&unset).unwrap();
+        assert_eq!(limits.header_bytes(), None);
+        assert_eq!(limits.body_bytes(), None);
+        assert_eq!(limits.io_ms(), None);
+        assert_eq!(limits.io_timeout(), None);
+
+        // Explicit "Absent" values also mean unbounded.
+        let explicit_absent = json!({
+            "Map": {
+                "mcp": {
+                    "Map": {
+                        "poll_ms": {"Int": 5000},
+                        "http_header_bytes": "Absent",
+                        "http_body_bytes": "Absent",
+                        "http_io_ms": "Absent"
+                    }
+                }
+            }
+        });
+        assert_eq!(
+            Limits::from_lead_defaults(&explicit_absent).unwrap(),
+            Limits::unbounded()
+        );
+
+        // Owner sets any subset or all three positive numbers -> enforced.
+        let set_all = json!({
+            "key": "talk.lead.defaults",
+            "value": {
+                "Map": {
+                    "mcp": {
+                        "Map": {
+                            "poll_ms": {"Int": 5000},
+                            "http_header_bytes": {"Int": 512},
+                            "http_body_bytes": {"Int": 400},
+                            "http_io_ms": {"Int": 250}
+                        }
+                    }
+                }
+            }
+        });
+        let tight = Limits::from_lead_defaults(&set_all).unwrap();
+        assert_eq!(tight.header_bytes(), Some(512));
+        assert_eq!(tight.body_bytes(), Some(400));
+        assert_eq!(tight.io_ms(), Some(250));
+        assert_eq!(
+            tight.io_timeout(),
+            Some(std::time::Duration::from_millis(250))
+        );
+
+        // Missing mcp group, wrong key, zero/negative Int, or wrong value type fail closed.
+        for bad in [
+            json!({"Map": {}}),
+            json!({"key": "other.key", "value": {"Map": {"mcp": {"Map": {}}}}}),
+            json!({"Map": {"mcp": {"Map": {"http_header_bytes": {"Int": 0}}}}}),
+            json!({"Map": {"mcp": {"Map": {"http_body_bytes": {"Int": -5}}}}}),
+            json!({"Map": {"mcp": {"Map": {"http_io_ms": {"Text": "100"}}}}}),
+        ] {
+            assert!(Limits::from_lead_defaults(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn loopback_server_validates_host_supplied_listener_and_resource_strictly() {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let bound = listener.local_addr().unwrap();
+        let good_resource = |addr: SocketAddr| Resource {
+            endpoint: format!("http://{addr}/mcp"),
+            metadata_url: format!("http://{addr}/.well-known/oauth-protected-resource"),
+            origins: vec!["https://client.example.test".into()],
+            issuer: "https://issuer.example.test".into(),
+            scope: "notes.read".into(),
+        };
+
+        // Non-loopback configured IP -> refused.
+        assert!(
+            LoopbackServer::new(
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), bound.port()),
+                listener.try_clone().unwrap(),
+                good_resource(bound),
+            )
+            .is_err()
+        );
+
+        // Port 0 configured -> refused.
+        assert!(
+            LoopbackServer::new(
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+                listener.try_clone().unwrap(),
+                good_resource(bound),
+            )
+            .is_err()
+        );
+
+        // Listener bound to a different port -> refused.
+        let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        assert!(LoopbackServer::new(bound, other, good_resource(bound)).is_err());
+
+        // Wildcard-bound listener -> refused even if configured address claims loopback.
+        if let Ok(wild) = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)) {
+            let wp = wild.local_addr().unwrap().port();
+            let lo = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), wp);
+            assert!(LoopbackServer::new(lo, wild, good_resource(lo)).is_err());
+        }
+
+        // Wildcard origin "*" in Resource -> refused at startup.
+        let mut wild_origin = good_resource(bound);
+        wild_origin.origins = vec!["*".into()];
+        assert!(LoopbackServer::new(bound, listener.try_clone().unwrap(), wild_origin).is_err());
+
+        // Non-standard metadata_url path -> refused at startup.
+        let mut bad_meta = good_resource(bound);
+        bad_meta.metadata_url = format!("http://{bound}/custom-metadata");
+        assert!(LoopbackServer::new(bound, listener.try_clone().unwrap(), bad_meta).is_err());
+
+        // Non-matching endpoint host -> refused at startup.
+        let mut wrong_host = good_resource(bound);
+        wrong_host.endpoint = format!("http://127.0.0.2:{}/mcp", bound.port());
+        wrong_host.metadata_url = format!(
+            "http://127.0.0.2:{}/.well-known/oauth-protected-resource",
+            bound.port()
+        );
+        assert!(LoopbackServer::new(bound, listener.try_clone().unwrap(), wrong_host).is_err());
+
+        // Empty or multi-listener Vec -> refused.
+        assert!(LoopbackServer::from_listeners(bound, vec![], good_resource(bound)).is_err());
+        assert!(
+            LoopbackServer::from_listeners(
+                bound,
+                vec![listener.try_clone().unwrap(), listener.try_clone().unwrap()],
+                good_resource(bound),
+            )
+            .is_err()
+        );
+
+        // Path-suffixed RFC 9728 metadata_url (/.well-known/oauth-protected-resource/mcp) succeeds.
+        let mut suffixed = good_resource(bound);
+        suffixed.metadata_url = format!("http://{bound}/.well-known/oauth-protected-resource/mcp");
+        assert!(LoopbackServer::new(bound, listener.try_clone().unwrap(), suffixed).is_ok());
+
+        // Standard root metadata_url with localhost:<port> also succeeds.
+        let mut localhost = good_resource(bound);
+        localhost.endpoint = format!("http://localhost:{}/mcp", bound.port());
+        localhost.metadata_url = format!(
+            "http://localhost:{}/.well-known/oauth-protected-resource",
+            bound.port()
+        );
+        assert!(LoopbackServer::new(bound, listener, localhost).is_ok());
+    }
+
+    #[test]
+    fn wire_framing_and_value_encoding_and_param_declarations_enforce_http_rules() {
+        use access::Denied;
+        use post::parse_wire_head;
+        use routes::{McpParamHeader, decode_header_value, validate_params_against_schema};
+
+        // Strict wire head checks (with explicit body cap and with None = unbounded).
+        assert_eq!(
+            parse_wire_head(
+                b"POST /mcp HTTP/1.0\r\nHost: 127.0.0.1:9\r\nContent-Length: 2\r\n\r\n",
+                Some(1024),
+            )
+            .unwrap_err(),
+            Denied::HttpVersionNotSupported
+        );
+        assert_eq!(
+            parse_wire_head(
+                b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n",
+                Some(1024),
+            )
+            .unwrap_err(),
+            Denied::LengthRequired
+        );
+        assert_eq!(
+            parse_wire_head(
+                b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nTransfer-Encoding: chunked\r\n\r\n",
+                Some(1024),
+            )
+            .unwrap_err(),
+            Denied::NotImplemented
+        );
+        assert_eq!(
+            parse_wire_head(
+                b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n",
+                Some(1024),
+            )
+            .unwrap_err(),
+            Denied::BadRequest
+        );
+        assert_eq!(
+            parse_wire_head(
+                b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nContent-Length: 2048\r\n\r\n",
+                Some(1024),
+            )
+            .unwrap_err(),
+            Denied::PayloadTooLarge
+        );
+        // Same 2048-byte Content-Length succeeds when body_bytes limit is unset (None).
+        assert_eq!(
+            parse_wire_head(
+                b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nContent-Length: 2048\r\n\r\n",
+                None,
+            )
+            .unwrap()
+            .3,
+            2048
+        );
+        assert_eq!(
+            parse_wire_head(
+                b"POST /mcp HTTP/1.1\r\nHost : 127.0.0.1:9\r\nContent-Length: 2\r\n\r\n",
+                None,
+            )
+            .unwrap_err(),
+            Denied::BadRequest
+        );
+        assert_eq!(
+            parse_wire_head(
+                b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\n obs-fold\r\nContent-Length: 2\r\n\r\n",
+                None,
+            )
+            .unwrap_err(),
+            Denied::BadRequest
+        );
+        assert_eq!(
+            parse_wire_head(
+                b"POST http://127.0.0.1:9/mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nContent-Length: 2\r\n\r\n",
+                None,
+            )
+            .unwrap_err(),
+            Denied::BadRequest
+        );
+        assert_eq!(
+            parse_wire_head(
+                b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n",
+                None,
+            )
+            .unwrap_err(),
+            Denied::ExpectationFailed
+        );
+
+        // Streamable HTTP Value Encoding (RFC 4648 padded UTF-8 base64 and plain ASCII).
+        assert_eq!(decode_header_value("notes.find").unwrap(), "notes.find");
+        assert_eq!(decode_header_value("=?base64?w6k=?=").unwrap(), "é");
+        assert_eq!(
+            decode_header_value("=?base64?SGVsbG8sIOS4lueVjA==?=").unwrap(),
+            "Hello, 世界"
+        );
+        assert_eq!(
+            decode_header_value("=?base64?IHBhZGRlZCA=?=").unwrap(),
+            " padded "
+        );
+        assert_eq!(
+            decode_header_value("=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?=").unwrap(),
+            "=?base64?literal?="
+        );
+        for bad_encoded in [
+            "=?base64?w6k=",
+            "=?base64?w6k?=",
+            "=?base64?w6l=?=",
+            "=?base64?//8=?=",
+            "=?base64?YQFj?=",
+            "a\tb",
+            "héllo",
+        ] {
+            assert_eq!(
+                decode_header_value(bad_encoded).unwrap_err(),
+                Denied::BadRequest,
+                "{bad_encoded:?}"
+            );
+        }
+
+        // Declared x-mcp-header validation (string, integer, boolean) vs mismatch / undeclared.
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "region": {"type": "string", "x-mcp-header": "Zone"},
+                "rev": {"type": "integer", "x-mcp-header": "Revision"},
+                "fast": {"type": "boolean", "x-mcp-header": "Fast"},
+                "plain": {"type": "string"}
+            }
+        });
+        let args = json!({"region": "Hello, 世界", "rev": -42, "fast": true, "plain": "x"})
+            .as_object()
+            .unwrap()
+            .clone();
+        let ok_headers = vec![
+            McpParamHeader {
+                alias_lower: "zone".into(),
+                raw: "=?base64?SGVsbG8sIOS4lueVjA==?=",
+                decoded: "Hello, 世界".into(),
+            },
+            McpParamHeader {
+                alias_lower: "revision".into(),
+                raw: "-42",
+                decoded: "-42".into(),
+            },
+            McpParamHeader {
+                alias_lower: "fast".into(),
+                raw: "true",
+                decoded: "true".into(),
+            },
+        ];
+        assert!(validate_params_against_schema(&schema, &args, &ok_headers).is_ok());
+
+        for bad in [
+            vec![McpParamHeader {
+                alias_lower: "revision".into(),
+                raw: "-43",
+                decoded: "-43".into(),
+            }],
+            vec![McpParamHeader {
+                alias_lower: "revision".into(),
+                raw: "-042",
+                decoded: "-042".into(),
+            }],
+            vec![McpParamHeader {
+                alias_lower: "plain".into(),
+                raw: "x",
+                decoded: "x".into(),
+            }],
+        ] {
+            assert_eq!(
+                validate_params_against_schema(&schema, &args, &bad).unwrap_err(),
+                Denied::BadRequest
+            );
+        }
+    }
+
+    #[test]
+    fn http_discover_advertises_served_revisions_and_checks_routing_headers() {
+        let host = resource();
+        let mut spy = SpyAccess::empty();
+        let discover = discover_body();
+
+        let ok = handle(
+            &host,
+            Request {
+                method: "POST",
+                target: "/mcp",
+                headers: &[
+                    ("Host", "mcp.example.test"),
+                    ("Content-Type", "application/json"),
+                    ("Accept", "application/json, text/event-stream"),
+                    ("MCP-Protocol-Version", "2026-07-28"),
+                    ("Mcp-Method", "server/discover"),
+                ],
+                body: &discover,
+            },
+            NOW,
+            &mut spy,
+        );
+        assert_eq!(ok.status, 200, "{}", ok.body);
+        let body: Value = serde_json::from_str(&ok.body).unwrap();
+        let expected_versions: Vec<&str> = std::iter::once("2026-07-28")
+            .chain(crate::PROTOCOL_VERSIONS.iter().copied())
+            .collect();
+        assert_eq!(
+            body["result"]["supportedVersions"],
+            json!(expected_versions)
+        );
+        assert_eq!((spy.lookups, spy.seat_calls), (0, 0));
+
+        // Unsupported version inside July _meta with matching MCP-Protocol-Version header ->
+        // 400 + -32022 advertising all served revisions.
+        let bad_ver_body = json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "server/discover",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2025-11-25",
+                    "io.modelcontextprotocol/clientCapabilities": {}
+                }
+            }
+        })
+        .to_string();
+        let bad_ver = handle(
+            &host,
+            Request {
+                method: "POST",
+                target: "/mcp",
+                headers: &[
+                    ("Host", "mcp.example.test"),
+                    ("Content-Type", "application/json"),
+                    ("MCP-Protocol-Version", "2025-11-25"),
+                    ("Mcp-Method", "server/discover"),
+                ],
+                body: &bad_ver_body,
+            },
+            NOW,
+            &mut spy,
+        );
+        assert_eq!(bad_ver.status, 400, "{}", bad_ver.body);
+        let parsed: Value = serde_json::from_str(&bad_ver.body).unwrap();
+        assert_eq!(parsed["error"]["code"], -32022);
+        assert_eq!(
+            parsed["error"]["data"]["supported"],
+            json!(expected_versions)
+        );
+
+        // Unsigned old-style initialize is refused 401 with zero lookups.
+        let init_body = json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "legacy-client", "version": "1"}
+            }
+        })
+        .to_string();
+        let anon_init = handle(
+            &host,
+            Request {
+                method: "POST",
+                target: "/mcp",
+                headers: &[
+                    ("Host", "mcp.example.test"),
+                    ("Content-Type", "application/json"),
+                ],
+                body: &init_body,
+            },
+            NOW,
+            &mut spy,
+        );
+        assert_eq!(anon_init.status, 401, "{}", anon_init.body);
+
+        // Inconsistent Mcp-Method, stray Mcp-Name, Mcp-Session-Id, Last-Event-ID, SSE-only Accept.
+        for (label, hdrs, expected_status) in [
+            (
+                "inconsistent Mcp-Method",
+                vec![
+                    ("Host", "mcp.example.test"),
+                    ("Content-Type", "application/json"),
+                    ("Mcp-Method", "tools/list"),
+                ],
+                400,
+            ),
+            (
+                "stray Mcp-Name on discover",
+                vec![
+                    ("Host", "mcp.example.test"),
+                    ("Content-Type", "application/json"),
+                    ("Mcp-Name", "notes.find"),
+                ],
+                400,
+            ),
+            (
+                "inconsistent MCP-Protocol-Version",
+                vec![
+                    ("Host", "mcp.example.test"),
+                    ("Content-Type", "application/json"),
+                    ("MCP-Protocol-Version", "2025-11-25"),
+                ],
+                400,
+            ),
+            (
+                "Mcp-Session-Id rejected",
+                vec![
+                    ("Host", "mcp.example.test"),
+                    ("Content-Type", "application/json"),
+                    ("Mcp-Session-Id", "sess-1"),
+                ],
+                400,
+            ),
+            (
+                "Last-Event-ID rejected",
+                vec![
+                    ("Host", "mcp.example.test"),
+                    ("Content-Type", "application/json"),
+                    ("Last-Event-ID", "42"),
+                ],
+                400,
+            ),
+            (
+                "SSE-only Accept rejected",
+                vec![
+                    ("Host", "mcp.example.test"),
+                    ("Content-Type", "application/json"),
+                    ("Accept", "text/event-stream"),
+                ],
+                406,
+            ),
+        ] {
+            let resp = handle(
+                &host,
+                Request {
+                    method: "POST",
+                    target: "/mcp",
+                    headers: &hdrs,
+                    body: &discover,
+                },
+                NOW,
+                &mut spy,
+            );
+            assert_eq!(resp.status, expected_status, "{label}: {}", resp.body);
+        }
+        assert_eq!((spy.lookups, spy.seat_calls), (0, 0));
     }
 }

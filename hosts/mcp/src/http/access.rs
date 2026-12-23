@@ -3,9 +3,12 @@
 //! issuer-qualified keyed seat binding. Unverified or unkeyed seats cannot cross this boundary
 //! (never implicit-machine `ask_raw`).
 
-use crate::{KeyedServer, Replies, Server};
+use crate::{HttpContext, KeyedServer, Replies, Server};
 use serde_json::Value;
-use std::net::Ipv6Addr;
+use std::net::{Ipv6Addr, SocketAddr};
+
+/// RFC 9728 §3.1 standard well-known prefix for OAuth 2.0 Protected Resource Metadata.
+pub(super) const RESOURCE_METADATA_WELL_KNOWN: &str = "/.well-known/oauth-protected-resource";
 
 /// Host-supplied constants for one MCP protected resource.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,8 +68,37 @@ impl Scheme {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Authority {
-    host: String,
-    port: Option<u16>,
+    pub(super) host: String,
+    pub(super) port: Option<u16>,
+}
+
+impl Authority {
+    /// Whether this authority explicitly binds the configured loopback address and port (either
+    /// the exact loopback IP literal or `localhost`, with matching port).
+    pub(super) fn matches_loopback(&self, configured: SocketAddr) -> bool {
+        if !configured.ip().is_loopback() || configured.port() == 0 {
+            return false;
+        }
+        let port_ok = match self.port {
+            Some(port) => port == configured.port(),
+            None => configured.port() == 80,
+        };
+        if !port_ok {
+            return false;
+        }
+        if self.host == "localhost" {
+            return true;
+        }
+        match configured {
+            SocketAddr::V4(v4) => self.host == v4.ip().to_string(),
+            SocketAddr::V6(v6) => self
+                .host
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .and_then(|s| s.parse::<Ipv6Addr>().ok())
+                .is_some_and(|ip| ip == *v6.ip()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +109,7 @@ pub(super) struct Origin {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CanonicalUrl {
+    pub(super) scheme: Scheme,
     pub(super) authority: Authority,
     pub(super) path: String,
 }
@@ -89,7 +122,7 @@ pub(super) struct Configured<'a> {
     origins: Vec<Origin>,
 }
 
-/// Admission refusal reasons mapped to HTTP responses without reflecting credentials.
+/// Admission and framing refusal reasons mapped to HTTP responses without reflecting credentials.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Denied {
     BadRequest,
@@ -100,7 +133,15 @@ pub(super) enum Denied {
     NotFound,
     MethodNotAllowed(&'static str),
     NotAcceptable,
+    RequestTimeout,
+    LengthRequired,
+    PayloadTooLarge,
     UnsupportedMediaType,
+    ExpectationFailed,
+    HeadersTooLarge,
+    InternalError,
+    NotImplemented,
+    HttpVersionNotSupported,
 }
 
 /// Proof that a bearer token passed fresh local introspection for a validated [`Configured`] host.
@@ -112,6 +153,7 @@ pub(super) struct VerifiedToken {
 
 /// Proof that a verified token resolved to a matching, enrolled keyed [`Seat`] (never `ask_raw`).
 pub(super) struct AdmittedSeat<'a> {
+    context: HttpContext,
     server: KeyedServer<'a>,
     replies: &'a Replies,
 }
@@ -129,6 +171,65 @@ impl<'a> Configured<'a> {
             .iter()
             .filter_map(|origin| parse_origin(origin))
             .collect();
+        Ok(Self {
+            raw: host,
+            endpoint,
+            metadata,
+            origins,
+        })
+    }
+
+    /// Strict startup validation for the loopback HTTP POST server:
+    /// - `endpoint` uses `http://`, binds the exact configured loopback address/port (or
+    ///   `localhost:<port>`), and uses a non-well-known path;
+    /// - `metadata_url` uses the exact same `http://` scheme and authority at the standard RFC 9728
+    ///   address (`/.well-known/oauth-protected-resource` or
+    ///   `/.well-known/oauth-protected-resource<endpoint_path>`);
+    /// - `origins` contains only exact origins (no `*` wildcard, no malformed origin).
+    pub(super) fn parse_strict_loopback(
+        host: &'a Resource,
+        configured: SocketAddr,
+    ) -> Result<Self, String> {
+        if !configured.ip().is_loopback() || configured.port() == 0 {
+            return Err(
+                "configured address must be an explicit loopback ip and non-zero port".into(),
+            );
+        }
+        let endpoint =
+            parse_url(&host.endpoint, true).ok_or_else(|| "invalid endpoint URL".to_string())?;
+        let metadata = parse_url(&host.metadata_url, true)
+            .ok_or_else(|| "invalid metadata_url".to_string())?;
+        let _issuer =
+            parse_url(&host.issuer, false).ok_or_else(|| "invalid issuer URL".to_string())?;
+        if !valid_scope(&host.scope) {
+            return Err("invalid scope".into());
+        }
+        if endpoint.scheme != Scheme::Http || metadata.scheme != Scheme::Http {
+            return Err("loopback HTTP server requires http:// endpoint and metadata_url".into());
+        }
+        if !endpoint.authority.matches_loopback(configured) {
+            return Err("endpoint authority does not match the configured loopback address".into());
+        }
+        if metadata.authority != endpoint.authority {
+            return Err("metadata_url authority must match endpoint authority".into());
+        }
+        if endpoint.path.starts_with("/.well-known/") || endpoint.path == "/.well-known" {
+            return Err("endpoint path must not overlap /.well-known".into());
+        }
+        let standard_suffixed = format!("{RESOURCE_METADATA_WELL_KNOWN}{}", endpoint.path);
+        let standard_meta = metadata.path == RESOURCE_METADATA_WELL_KNOWN
+            || (endpoint.path != "/" && metadata.path == standard_suffixed);
+        if !standard_meta {
+            return Err(format!(
+                "metadata_url path must be {RESOURCE_METADATA_WELL_KNOWN} or {standard_suffixed}"
+            ));
+        }
+        let mut origins = Vec::with_capacity(host.origins.len());
+        for raw in &host.origins {
+            let parsed = parse_origin(raw)
+                .ok_or_else(|| format!("invalid or wildcard origin in resource config: {raw:?}"))?;
+            origins.push(parsed);
+        }
         Ok(Self {
             raw: host,
             endpoint,
@@ -199,6 +300,11 @@ pub(super) fn bind_seat<'a>(
     }
     let server = seat.server.keyed().ok_or(Denied::AccessDenied)?;
     Ok(AdmittedSeat {
+        context: HttpContext {
+            issuer: seat.issuer.clone(),
+            subject: seat.subject.clone(),
+            scope: seat.scope.clone(),
+        },
         server,
         replies: &seat.replies,
     })
@@ -217,8 +323,20 @@ impl AdmittedSeat<'_> {
         Ok(())
     }
 
-    pub(super) fn answer(&self, line: &str, value: &Value) -> Option<String> {
-        self.server.answer(self.replies, line, value)
+    pub(super) fn answer_current(&self, line: &str, value: &Value) -> Option<String> {
+        self.server
+            .answer_current(self.replies, self.context.clone(), line, value)
+    }
+
+    pub(super) fn answer_legacy(&self, line: &str, value: &Value) -> Option<String> {
+        self.server
+            .answer_legacy(self.replies, self.context.clone(), line, value)
+    }
+
+    pub(super) fn tool_input_schema(&self, tool_name: &str) -> Result<Option<Value>, Denied> {
+        self.server
+            .tool_input_schema(self.replies, self.context.clone(), tool_name)
+            .map_err(|_| Denied::BadRequest)
     }
 }
 
@@ -300,9 +418,12 @@ fn parse_url(raw: &str, default_root: bool) -> Option<CanonicalUrl> {
     if path.split('/').any(|seg| matches!(seg, "." | "..")) {
         return None;
     }
-    let _ = scheme;
     let authority = parse_authority(auth_raw)?;
-    Some(CanonicalUrl { authority, path })
+    Some(CanonicalUrl {
+        scheme,
+        authority,
+        path,
+    })
 }
 
 fn parse_origin(raw: &str) -> Option<Origin> {

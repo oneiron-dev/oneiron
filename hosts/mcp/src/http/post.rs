@@ -1,0 +1,686 @@
+//! Narrow loopback HTTP/1.1 single-POST MCP server (`mcp-loopback-post-at-one-address`):
+//! serves host-supplied loopback TCP listeners only (no automatic bind), reads per-request
+//! `talk.lead.defaults` (`mcp.http_*`) header/body/deadline limits before any vault or token
+//! lookup (absent = no cap / no time limit; Owner's positive numbers enforced; never falls back to
+//! hardcoded numbers), validates strict HTTP/1.1 framing, delegates every request through
+//! `mcp-http-protected-resource` (`routes` + `access`), closes after one response, and never
+//! dispatches a pipelined second request or retries a lost reply.
+
+use super::access::{Access, Configured, Denied, Resource, trim_ows};
+use super::routes::{
+    Mode, denied_response, handle_configured, is_tchar, parse_content_length, valid_header_name,
+    valid_header_value,
+};
+use super::{Request, Response};
+use serde_json::Value;
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+const LEAD_DEFAULTS_KEY: &str = "talk.lead.defaults";
+const ACCEPT_POLL_MS: u64 = 5;
+const STOP_POLL: Duration = Duration::from_millis(20);
+const READ_CHUNK_BYTES: usize = 8_192;
+
+/// Per-request HTTP ingress limits read from the trusted host's `talk.lead.defaults` (`mcp` group)
+/// Setting snapshot before reading each request. Each member starts unset (`None` = no cap / no
+/// time limit); an Owner's positive `Int` is enforced. Never falls back to hardcoded defaults.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Limits {
+    header_bytes: Option<usize>,
+    body_bytes: Option<usize>,
+    io_ms: Option<u64>,
+}
+
+impl Limits {
+    /// Unbounded limits (every member unset: no cap, no time limit).
+    pub fn unbounded() -> Self {
+        Self::default()
+    }
+
+    /// Parse optional `http_header_bytes`, `http_body_bytes`, and `http_io_ms` from a
+    /// `talk.lead.defaults` Setting snapshot (either the `setting.read` output object carrying
+    /// `"value"` or the raw `Setting::Map` JSON value `{"Map": {"mcp": {"Map": ...}}}`).
+    /// Absent (or `"Absent"`) members produce `None` (no cap / no time limit); invalid or
+    /// non-positive present values or a missing `mcp` group fail closed.
+    pub fn from_lead_defaults(snapshot: &Value) -> io::Result<Self> {
+        let root = if let Some(inner) = snapshot.get("value") {
+            if let Some(key) = snapshot.get("key")
+                && key.as_str() != Some(LEAD_DEFAULTS_KEY)
+            {
+                return Err(invalid_input(format!(
+                    "expected Setting snapshot for {LEAD_DEFAULTS_KEY}"
+                )));
+            }
+            inner
+        } else {
+            snapshot
+        };
+        let mcp = root
+            .pointer("/Map/mcp/Map")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                invalid_input("talk.lead.defaults snapshot is missing the mcp group map")
+            })?;
+        let header_bytes = optional_positive_usize(mcp, "http_header_bytes")?;
+        let body_bytes = optional_positive_usize(mcp, "http_body_bytes")?;
+        let io_ms = optional_positive_u64(mcp, "http_io_ms")?;
+        Ok(Self {
+            header_bytes,
+            body_bytes,
+            io_ms,
+        })
+    }
+
+    pub fn header_bytes(&self) -> Option<usize> {
+        self.header_bytes
+    }
+
+    pub fn body_bytes(&self) -> Option<usize> {
+        self.body_bytes
+    }
+
+    pub fn io_ms(&self) -> Option<u64> {
+        self.io_ms
+    }
+
+    pub fn io_timeout(&self) -> Option<Duration> {
+        self.io_ms.map(Duration::from_millis)
+    }
+}
+
+fn optional_positive_i64(
+    mcp: &serde_json::Map<String, Value>,
+    field: &str,
+) -> io::Result<Option<i64>> {
+    let Some(entry) = mcp.get(field) else {
+        return Ok(None);
+    };
+    if entry.is_null() || entry.as_str() == Some("Absent") {
+        return Ok(None);
+    }
+    let raw = entry
+        .get("Int")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| invalid_input(format!("talk.lead.defaults mcp.{field} is not an Int")))?;
+    if raw <= 0 {
+        return Err(invalid_input(format!(
+            "talk.lead.defaults mcp.{field} must be positive, got {raw}"
+        )));
+    }
+    Ok(Some(raw))
+}
+
+fn optional_positive_usize(
+    mcp: &serde_json::Map<String, Value>,
+    field: &str,
+) -> io::Result<Option<usize>> {
+    let Some(raw) = optional_positive_i64(mcp, field)? else {
+        return Ok(None);
+    };
+    usize::try_from(raw).map(Some).map_err(|_| {
+        invalid_input(format!(
+            "talk.lead.defaults mcp.{field} does not fit in usize"
+        ))
+    })
+}
+
+fn optional_positive_u64(
+    mcp: &serde_json::Map<String, Value>,
+    field: &str,
+) -> io::Result<Option<u64>> {
+    let Some(raw) = optional_positive_i64(mcp, field)? else {
+        return Ok(None);
+    };
+    u64::try_from(raw).map(Some).map_err(|_| {
+        invalid_input(format!(
+            "talk.lead.defaults mcp.{field} does not fit in u64"
+        ))
+    })
+}
+
+/// Narrow loopback HTTP/1.1 MCP server bound strictly to one host-supplied loopback listener.
+/// Never calls `TcpListener::bind`.
+pub struct LoopbackServer {
+    configured: SocketAddr,
+    listener: TcpListener,
+    resource: Resource,
+}
+
+impl LoopbackServer {
+    /// Wrap one host-supplied already-bound loopback [`TcpListener`] for `configured`, verifying
+    /// actual bound socket address, loopback-only IP, non-zero port, and strict protected-resource
+    /// URLs/origins before accepting any connection.
+    pub fn new(
+        configured: SocketAddr,
+        listener: TcpListener,
+        resource: Resource,
+    ) -> io::Result<Self> {
+        if !configured.ip().is_loopback() || configured.port() == 0 {
+            return Err(invalid_input(format!(
+                "configured address {configured} must be loopback with a non-zero port"
+            )));
+        }
+        let actual = listener.local_addr()?;
+        if !actual.ip().is_loopback() || actual != configured {
+            return Err(invalid_input(format!(
+                "supplied listener is bound to {actual}, expected loopback {configured}"
+            )));
+        }
+        Configured::parse_strict_loopback(&resource, configured).map_err(invalid_input)?;
+        listener.set_nonblocking(true)?;
+        Ok(Self {
+            configured,
+            listener,
+            resource,
+        })
+    }
+
+    /// Host-supplied-listener set constructor (mirroring `hosts/node/src/door.rs:284`): requires
+    /// exactly one already-bound loopback listener at `configured`, refusing empty or extra sets.
+    pub fn from_listeners(
+        configured: SocketAddr,
+        mut listeners: Vec<TcpListener>,
+        resource: Resource,
+    ) -> io::Result<Self> {
+        if listeners.len() != 1 {
+            return Err(invalid_input(format!(
+                "expected exactly 1 host-supplied loopback listener, got {}",
+                listeners.len()
+            )));
+        }
+        Self::new(configured, listeners.remove(0), resource)
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.configured
+    }
+
+    pub fn resource(&self) -> &Resource {
+        &self.resource
+    }
+
+    /// Serve accepted connections on the host-supplied listener until `stop` becomes `true`.
+    /// Reads fresh [`Limits`] via `read_limits` on every request; each connection serves at most
+    /// one HTTP request and closes immediately afterwards.
+    pub fn serve_until(
+        &self,
+        stop: &AtomicBool,
+        mut read_limits: impl FnMut() -> io::Result<Limits>,
+        mut now: impl FnMut() -> u64,
+        access: &mut dyn Access,
+    ) -> io::Result<()> {
+        while !stop.load(Ordering::Acquire) {
+            match self.listener.accept() {
+                Ok((stream, peer)) => {
+                    if !peer_allowed(&stream, Some(peer), self.configured) {
+                        close_stream(stream);
+                        continue;
+                    }
+                    let limits = read_limits();
+                    self.handle_verified_stream(stream, limits, now(), access, Some(stop));
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(ACCEPT_POLL_MS));
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Serve one already-accepted TCP stream after verifying actual bound and peer loopback
+    /// addresses. Always closes the stream before returning.
+    pub fn serve_stream(
+        &self,
+        stream: TcpStream,
+        limits: Limits,
+        now: u64,
+        access: &mut dyn Access,
+    ) -> io::Result<()> {
+        if !peer_allowed(&stream, None, self.configured) {
+            close_stream(stream);
+            return Err(invalid_input(
+                "refused socket whose local or peer address is not the configured loopback socket",
+            ));
+        }
+        self.handle_verified_stream(stream, Ok(limits), now, access, None);
+        Ok(())
+    }
+
+    fn handle_verified_stream(
+        &self,
+        mut stream: TcpStream,
+        limits: io::Result<Limits>,
+        now: u64,
+        access: &mut dyn Access,
+        stop: Option<&AtomicBool>,
+    ) {
+        if stream.set_nonblocking(false).is_err() {
+            close_stream(stream);
+            return;
+        }
+        let Ok(configured) = Configured::parse_strict_loopback(&self.resource, self.configured)
+        else {
+            close_stream(stream);
+            return;
+        };
+        let limits = match limits {
+            Ok(limits) => limits,
+            Err(_) => {
+                // Fail closed if the Setting snapshot cannot be parsed; never fall back to
+                // hardcoded limits and never touch access or vault state.
+                let response = denied_response(Some(&configured), Denied::InternalError);
+                let _ = write_http_response(&mut stream, &response, None, None, stop);
+                close_stream(stream);
+                return;
+            }
+        };
+        let deadline = limits.io_timeout().map(|dur| Instant::now() + dur);
+        let response = match read_http_request(&mut stream, limits, deadline, stop) {
+            WireOutcome::Closed => {
+                close_stream(stream);
+                return;
+            }
+            WireOutcome::Error(denied) => denied_response(Some(&configured), denied),
+            WireOutcome::Request(owned) => {
+                let header_refs: Vec<(&str, &str)> = owned
+                    .headers
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
+                let req = Request {
+                    method: &owned.method,
+                    target: &owned.target,
+                    headers: &header_refs,
+                    body: &owned.body,
+                };
+                handle_configured(&configured, req, now, access, Mode::LoopbackPost)
+            }
+        };
+        // Write once and close immediately. A lost reply (peer disconnect/write error) is never
+        // interpreted as permission to retry dispatch.
+        let _ = write_http_response(&mut stream, &response, deadline, limits.io_timeout(), stop);
+        close_stream(stream);
+    }
+}
+
+fn peer_allowed(
+    stream: &TcpStream,
+    accepted_peer: Option<SocketAddr>,
+    configured: SocketAddr,
+) -> bool {
+    let Ok(local) = stream.local_addr() else {
+        return false;
+    };
+    if !local.ip().is_loopback() || local != configured {
+        return false;
+    }
+    let Ok(peer) = stream.peer_addr() else {
+        return false;
+    };
+    if !peer.ip().is_loopback() {
+        return false;
+    }
+    if let Some(expected) = accepted_peer
+        && expected != peer
+    {
+        return false;
+    }
+    true
+}
+
+fn close_stream(stream: TcpStream) {
+    let _ = stream.shutdown(Shutdown::Both);
+    drop(stream);
+}
+
+fn invalid_input(msg: impl Into<String>) -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, msg.into())
+}
+
+pub(super) struct OwnedRequest {
+    pub(super) method: String,
+    pub(super) target: String,
+    pub(super) headers: Vec<(String, String)>,
+    pub(super) body: String,
+}
+
+pub(super) enum WireOutcome {
+    Closed,
+    Error(Denied),
+    Request(OwnedRequest),
+}
+
+fn next_read_timeout(
+    deadline: Option<Instant>,
+    stop: Option<&AtomicBool>,
+) -> Result<Option<Duration>, Denied> {
+    if let Some(deadline) = deadline {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Err(Denied::RequestTimeout);
+        };
+        if remaining.is_zero() {
+            return Err(Denied::RequestTimeout);
+        }
+        Ok(Some(if stop.is_some() {
+            remaining.min(STOP_POLL)
+        } else {
+            remaining
+        }))
+    } else if stop.is_some() {
+        Ok(Some(STOP_POLL))
+    } else {
+        Ok(None)
+    }
+}
+
+fn read_http_request(
+    stream: &mut TcpStream,
+    limits: Limits,
+    deadline: Option<Instant>,
+    stop: Option<&AtomicBool>,
+) -> WireOutcome {
+    let max_head = limits.header_bytes();
+    let mut buf = Vec::with_capacity(max_head.map_or(1_024, |m| m.min(1_024)));
+    let mut chunk = [0u8; READ_CHUNK_BYTES];
+    let mut scan_from = 0usize;
+    let head_end = loop {
+        if let Some(rel) = find_header_end(&buf[scan_from..]) {
+            let end = scan_from + rel;
+            if max_head.is_some_and(|max| end > max) {
+                return WireOutcome::Error(Denied::HeadersTooLarge);
+            }
+            break end;
+        }
+        scan_from = buf.len().saturating_sub(3);
+        if max_head.is_some_and(|max| buf.len() >= max) {
+            return WireOutcome::Error(Denied::HeadersTooLarge);
+        }
+        if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+            return WireOutcome::Closed;
+        }
+        let timeout = match next_read_timeout(deadline, stop) {
+            Ok(t) => t,
+            Err(denied) => return WireOutcome::Error(denied),
+        };
+        if stream.set_read_timeout(timeout).is_err() {
+            return WireOutcome::Closed;
+        }
+        let cap = match max_head {
+            Some(max) => (max - buf.len() + 1).min(chunk.len()),
+            None => chunk.len(),
+        };
+        match stream.read(&mut chunk[..cap]) {
+            Ok(0) => {
+                return if buf.is_empty() {
+                    WireOutcome::Closed
+                } else {
+                    WireOutcome::Error(Denied::BadRequest)
+                };
+            }
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    return WireOutcome::Error(Denied::RequestTimeout);
+                }
+                continue;
+            }
+            Err(_) => return WireOutcome::Closed,
+        }
+    };
+
+    let head = &buf[..head_end];
+    let (method, target, headers, body_len) = match parse_wire_head(head, limits.body_bytes()) {
+        Ok(parsed) => parsed,
+        Err(denied) => return WireOutcome::Error(denied),
+    };
+
+    let leftover = &buf[head_end..];
+    let take_initial = leftover.len().min(body_len);
+    let mut body_bytes = Vec::with_capacity(body_len.min(READ_CHUNK_BYTES));
+    body_bytes.extend_from_slice(&leftover[..take_initial]);
+
+    while body_bytes.len() < body_len {
+        if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+            return WireOutcome::Closed;
+        }
+        let timeout = match next_read_timeout(deadline, stop) {
+            Ok(t) => t,
+            Err(denied) => return WireOutcome::Error(denied),
+        };
+        if stream.set_read_timeout(timeout).is_err() {
+            return WireOutcome::Closed;
+        }
+        let want = (body_len - body_bytes.len()).min(chunk.len());
+        match stream.read(&mut chunk[..want]) {
+            Ok(0) => return WireOutcome::Error(Denied::BadRequest),
+            Ok(n) => body_bytes.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    return WireOutcome::Error(Denied::RequestTimeout);
+                }
+                continue;
+            }
+            Err(_) => return WireOutcome::Closed,
+        }
+    }
+
+    let body = match String::from_utf8(body_bytes) {
+        Ok(text) => text,
+        Err(_) => return WireOutcome::Error(Denied::BadRequest),
+    };
+
+    WireOutcome::Request(OwnedRequest {
+        method,
+        target,
+        headers,
+        body,
+    })
+}
+
+pub(super) fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
+}
+
+/// Strictly parse an HTTP/1.1 request head (ending in `\r\n\r\n`) and validate framing headers
+/// before reading any body bytes.
+pub(super) fn parse_wire_head(
+    head: &[u8],
+    max_body_bytes: Option<usize>,
+) -> Result<(String, String, Vec<(String, String)>, usize), Denied> {
+    let raw = head.strip_suffix(b"\r\n\r\n").ok_or(Denied::BadRequest)?;
+    if raw.contains(&0) {
+        return Err(Denied::BadRequest);
+    }
+    let text = std::str::from_utf8(raw).map_err(|_| Denied::BadRequest)?;
+    let mut lines = text.split("\r\n");
+    let request_line = lines.next().ok_or(Denied::BadRequest)?;
+    if request_line.contains(['\r', '\n']) {
+        return Err(Denied::BadRequest);
+    }
+    let mut parts = request_line.split(' ');
+    let method = parts.next().ok_or(Denied::BadRequest)?;
+    let target = parts.next().ok_or(Denied::BadRequest)?;
+    let version = parts.next().ok_or(Denied::BadRequest)?;
+    if parts.next().is_some() || method.is_empty() || target.is_empty() || version.is_empty() {
+        return Err(Denied::BadRequest);
+    }
+    if !method.bytes().all(is_tchar) {
+        return Err(Denied::BadRequest);
+    }
+    if version != "HTTP/1.1" {
+        if is_http_version_syntax(version) {
+            return Err(Denied::HttpVersionNotSupported);
+        }
+        return Err(Denied::BadRequest);
+    }
+    if !target.starts_with('/') {
+        return Err(Denied::BadRequest);
+    }
+
+    let mut headers = Vec::new();
+    let mut content_length: Option<usize> = None;
+    let mut has_transfer_encoding = false;
+    for line in lines {
+        if line.is_empty() || line.contains(['\r', '\n']) {
+            return Err(Denied::BadRequest);
+        }
+        // Reject obs-fold continuation lines (RFC 9112 §5.2).
+        if line.starts_with([' ', '\t']) {
+            return Err(Denied::BadRequest);
+        }
+        let (name, value) = line.split_once(':').ok_or(Denied::BadRequest)?;
+        // Reject whitespace before colon (RFC 9112 §5.1).
+        if !valid_header_name(name) || !valid_header_value(value) {
+            return Err(Denied::BadRequest);
+        }
+        let trimmed = trim_ows(value);
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            has_transfer_encoding = true;
+        } else if name.eq_ignore_ascii_case("content-length") {
+            if content_length.is_some() {
+                return Err(Denied::BadRequest);
+            }
+            let parsed = parse_content_length(trimmed).ok_or(Denied::BadRequest)?;
+            content_length = Some(parsed);
+        } else if name.eq_ignore_ascii_case("expect") {
+            return Err(Denied::ExpectationFailed);
+        } else if name.eq_ignore_ascii_case("trailer") || name.eq_ignore_ascii_case("upgrade") {
+            return Err(Denied::BadRequest);
+        }
+        headers.push((name.to_string(), trimmed.to_string()));
+    }
+
+    if has_transfer_encoding {
+        return Err(if content_length.is_some() {
+            Denied::BadRequest
+        } else {
+            Denied::NotImplemented
+        });
+    }
+
+    let body_len = match content_length {
+        Some(len) => len,
+        None if method == "POST" => return Err(Denied::LengthRequired),
+        None => 0,
+    };
+    if max_body_bytes.is_some_and(|max| body_len > max) {
+        return Err(Denied::PayloadTooLarge);
+    }
+
+    Ok((method.to_string(), target.to_string(), headers, body_len))
+}
+
+fn is_http_version_syntax(version: &str) -> bool {
+    let Some(rest) = version.strip_prefix("HTTP/") else {
+        return false;
+    };
+    let bytes = rest.as_bytes();
+    bytes.len() == 3 && bytes[0].is_ascii_digit() && bytes[1] == b'.' && bytes[2].is_ascii_digit()
+}
+
+fn reason_phrase(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        202 => "Accepted",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        406 => "Not Acceptable",
+        408 => "Request Timeout",
+        411 => "Length Required",
+        413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
+        417 => "Expectation Failed",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        505 => "HTTP Version Not Supported",
+        _ => "Error",
+    }
+}
+
+fn write_http_response(
+    stream: &mut TcpStream,
+    response: &Response,
+    deadline: Option<Instant>,
+    io_timeout: Option<Duration>,
+    stop: Option<&AtomicBool>,
+) -> io::Result<()> {
+    let write_deadline = match (deadline, io_timeout) {
+        (Some(d), Some(dur)) => {
+            let now = Instant::now();
+            Some(if d > now { d } else { now + dur })
+        }
+        (Some(d), None) => Some(d),
+        (None, Some(dur)) => Some(Instant::now() + dur),
+        (None, None) => None,
+    };
+    let mut wire = Vec::with_capacity(256 + response.body.len());
+    let _ = write!(
+        wire,
+        "HTTP/1.1 {} {}\r\n",
+        response.status,
+        reason_phrase(response.status)
+    );
+    let mut has_content_length = false;
+    for (name, value) in &response.headers {
+        if name.eq_ignore_ascii_case("connection") {
+            continue;
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            has_content_length = true;
+        }
+        let _ = write!(wire, "{name}: {value}\r\n");
+    }
+    if !has_content_length {
+        let _ = write!(wire, "Content-Length: {}\r\n", response.body.len());
+    }
+    wire.extend_from_slice(b"Connection: close\r\n\r\n");
+    wire.extend_from_slice(response.body.as_bytes());
+
+    let mut written = 0usize;
+    while written < wire.len() {
+        if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+            return Err(io::Error::new(ErrorKind::Interrupted, "server stopping"));
+        }
+        let timeout = if let Some(wd) = write_deadline {
+            let Some(rem) = wd.checked_duration_since(Instant::now()) else {
+                return Err(io::Error::new(ErrorKind::TimedOut, "write timed out"));
+            };
+            if rem.is_zero() {
+                return Err(io::Error::new(ErrorKind::TimedOut, "write timed out"));
+            }
+            Some(if stop.is_some() {
+                rem.min(STOP_POLL)
+            } else {
+                rem
+            })
+        } else if stop.is_some() {
+            Some(STOP_POLL)
+        } else {
+            None
+        };
+        stream.set_write_timeout(timeout)?;
+        match stream.write(&wire[written..]) {
+            Ok(0) => return Err(io::Error::new(ErrorKind::WriteZero, "write zero")),
+            Ok(n) => written += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                if write_deadline.is_some_and(|wd| Instant::now() >= wd) {
+                    return Err(e);
+                }
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    stream.flush()
+}

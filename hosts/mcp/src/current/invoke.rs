@@ -13,11 +13,12 @@ use super::{
 };
 use crate::projection::HELP_TOOL;
 use crate::{
-    CallParams, HELD_REPLIES, Held, MIN_SLICE, MORE_TOOL, START_FIELD, board, cursor_of, part,
-    part_line_width,
+    CallMeta, CallParams, HELD_REPLIES, Held, MIN_SLICE, MORE_TOOL, PageRelease, RowProbe,
+    START_FIELD, board, cursor_of, part, part_line_width,
 };
 use crate::{part_said, refused_result, sent_len, sent_width, start_carried};
 use host_node::hook::MAP_TOOL;
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 const CALL: &str = "tools/call";
@@ -46,10 +47,23 @@ fn answer(server: &Server, replies: &Replies, request: &Request) -> Result<Value
             )))
         }
         MORE_TOOL => more(server, &pages, asked, &cursor_of(call.arguments.as_deref())),
-        MAP_TOOL => Ok(pages.budgeted(asked, server.start_map(), None, false)),
+        MAP_TOOL => Ok(pages.budgeted(
+            server,
+            asked,
+            server.start_map(),
+            None,
+            false,
+            PageOrigin::None,
+        )),
         HELP_TOOL => server
             .help(replies, &call)
-            .map(|said| pages.budgeted(asked, said, None, false))
+            .map(|said| {
+                let origin = PageOrigin::Help {
+                    call_name: call.name.clone(),
+                    call_arguments: call.arguments.as_deref().map(|r| r.get().to_string()),
+                };
+                pages.budgeted(server, asked, said, None, false, origin)
+            })
             .map_err(Refusal::of),
         _ => invoke_tool(server, &pages, request, &call),
     }
@@ -64,17 +78,28 @@ fn invoke_tool(
     call: &CallParams,
 ) -> Result<Value, Refusal> {
     let decision = form::handle(server, pages, request, call)?;
+    let call_meta = std::cell::RefCell::new(None);
     dispatch_decision(
         decision,
         call,
         |effective| tasks::prepare(server, request, effective),
         |effective| {
-            server
-                .call_tool(pages.replies, effective)
-                .map_err(Refusal::of)
+            let (result, meta) = server
+                .call_tool_with_meta(pages.replies, effective)
+                .map_err(Refusal::of)?;
+            *call_meta.borrow_mut() = meta;
+            Ok(result)
         },
         |ready, result| tasks::wrap(server, ready, result),
-        |result| delivered(server, pages, request.id, result),
+        |result| {
+            delivered(
+                server,
+                pages,
+                request.id,
+                result,
+                call_meta.borrow_mut().take(),
+            )
+        },
     )
 }
 
@@ -109,7 +134,30 @@ fn dispatch_decision<P>(
 /// THE DELIVERY of an ordinary tool's reply, as the legacy server's: the board's update in both projections, the start
 /// at the door in the session's first ordinary reply (beside the reply's own text when the instructions gave it, else
 /// inside it), then the budget; the board moves on only with what was handed over.
-fn delivered(server: &Server, pages: &Pages, asked: &Value, mut result: Value) -> Value {
+fn delivered(
+    server: &Server,
+    pages: &Pages,
+    asked: &Value,
+    mut result: Value,
+    meta: Option<CallMeta>,
+) -> Value {
+    let origin = match meta {
+        Some(meta) => PageOrigin::Tool(meta),
+        None => PageOrigin::None,
+    };
+    if crate::in_http_dispatch() {
+        // Fresh per-POST board stream: never share mutable start or board baselines across HTTP
+        // clients or connections.
+        let fresh_board = board::Stream::new();
+        let mut update = match result["isError"] {
+            Value::Bool(false) => fresh_board.build(server),
+            _ => None,
+        };
+        if let Some(update) = &mut update {
+            update.attach(&mut result);
+        }
+        return pages.budgeted(server, asked, result, None, false, origin);
+    }
     let mut board = pages.replies.board.borrow_mut();
     let mut update = match result["isError"] {
         Value::Bool(false) => board.build(server),
@@ -119,8 +167,10 @@ fn delivered(server: &Server, pages: &Pages, asked: &Value, mut result: Value) -
         update.attach(&mut result);
     }
     let reply = match server.start_for_reply(pages.replies) {
-        Some((start, beside)) => pages.budgeted(asked, result, Some(&start), beside),
-        None => pages.budgeted(asked, result, None, false),
+        Some((start, beside)) => {
+            pages.budgeted(server, asked, result, Some(&start), beside, origin)
+        }
+        None => pages.budgeted(server, asked, result, None, false, origin),
     };
     if let Some(update) = update {
         board.sent(update, &reply);
@@ -154,28 +204,44 @@ fn next_page(server: &Server, pages: &Pages, asked: &Value, cursor: &str) -> Res
             "reply_more.refused: the cursor {cursor} names no page cut for this reader: a page goes to the seat and place it was cut for alone. Call the tool again"
         ));
     }
-    let held = pages.replies.pages.borrow();
-    let Some(reply) = held.1.iter().find(|held| held.id == id) else {
-        return Err(format!(
-            "reply_more.refused: the cursor {cursor} is of a long reply this server does not hold: it holds the {HELD_REPLIES} newest, for as long as it runs. Call the tool again: its reply comes with a new cursor"
-        ));
+    let (board_val, release, reply_text) = {
+        let held = pages.replies.pages.borrow();
+        let Some(reply) = held.1.iter().find(|held| held.id == id) else {
+            return Err(format!(
+                "reply_more.refused: the cursor {cursor} is of a long reply this server does not hold: it holds the {HELD_REPLIES} newest, for as long as it runs. Call the tool again: its reply comes with a new cursor"
+            ));
+        };
+        (
+            reply.board.clone(),
+            reply.release.clone(),
+            reply.text.clone(),
+        )
     };
-    if reply
-        .board
+    if board_val
         .as_ref()
         .is_some_and(|board| !board::readable(server, board))
     {
         return Err("reply_more.refused: board no longer readable; call the tool again".into());
     }
-    if at > reply.text.len() || !reply.text.is_char_boundary(at) {
+    if crate::in_http_dispatch() {
+        let Some(release) = release.as_ref() else {
+            return Err(
+                "reply_more.refused: page admission can no longer be established; call the tool again"
+                    .into(),
+            );
+        };
+        verify_page_release(server, pages.replies, release)?;
+    }
+    if at > reply_text.len() || !reply_text.is_char_boundary(at) {
         return Err(format!(
             "reply_more.refused: the cursor {cursor} names no part of its reply"
         ));
     }
-    let text = part(id, &reply.text, at, pages.room(asked, &json!(false)));
-    drop(held);
+    let text = part(id, &reply_text, at, pages.room(asked, &json!(false)));
     let page = json!({"content": [{"type": "text", "text": text}], "isError": false});
-    pages.replies.board.borrow_mut().page(cursor, &page);
+    if !crate::in_http_dispatch() {
+        pages.replies.board.borrow_mut().page(cursor, &page);
+    }
     Ok(page)
 }
 
@@ -212,7 +278,15 @@ impl Pages<'_> {
     /// within the budget; its text whole without the structured copy when that line is; else its first page, the whole
     /// text held for `reply_more`. `extra`, the start at the door, rides inside the first page, or `beside` it, as in a
     /// legacy reply.
-    fn budgeted(&self, asked: &Value, result: Value, extra: Option<&str>, beside: bool) -> Value {
+    fn budgeted(
+        &self,
+        server: &Server,
+        asked: &Value,
+        result: Value,
+        extra: Option<&str>,
+        beside: bool,
+        origin: PageOrigin,
+    ) -> Value {
         let budget = self.replies.budget;
         let carried = with_start(result.clone(), extra);
         let long = match result
@@ -235,19 +309,22 @@ impl Pages<'_> {
         if sent(asked, &alone) <= budget {
             return alone;
         }
-        self.paged(asked, &result, text, extra, beside)
+        self.paged(server, asked, &result, text, extra, beside, origin)
     }
 
     /// The first page of `text`, the one text of `result`, the whole of it held for `reply_more` under a handle of
     /// this reader.
     fn paged(
         &self,
+        server: &Server,
         asked: &Value,
         result: &Value,
         text: String,
         extra: Option<&str>,
         beside: bool,
+        origin: PageOrigin,
     ) -> Value {
+        let release = crate::in_http_dispatch().then(|| build_page_release(server, origin, &text));
         let failed = result.get("isError").cloned().unwrap_or(json!(false));
         let stamp = format!("{}-{}", self.replies.stamp, self.scope);
         let mut held = self.replies.pages.borrow_mut();
@@ -273,7 +350,12 @@ impl Pages<'_> {
             }
         };
         let board = board::in_text(result);
-        held.1.push_back(Held { id, text, board });
+        held.1.push_back(Held {
+            id,
+            text,
+            board,
+            release,
+        });
         while held.1.len() > HELD_REPLIES {
             held.1.pop_front();
         }
@@ -353,6 +435,230 @@ fn fit_prefix(text: &str, limit: usize) -> (usize, usize) {
         end = at + ch.len_utf8();
     }
     (end, used)
+}
+
+pub(crate) enum PageOrigin {
+    None,
+    Tool(CallMeta),
+    Help {
+        call_name: String,
+        call_arguments: Option<String>,
+    },
+}
+
+fn verb_granted_here<'a>(verbs: &'a [Value], name: &str) -> Option<&'a Value> {
+    verbs.iter().find(|entry| {
+        entry.get("name").and_then(Value::as_str) == Some(name)
+            && entry.get("granted") == Some(&Value::Bool(true))
+            && entry.get("not_here").is_none_or(Value::is_null)
+    })
+}
+
+fn is_pure_read_verb(entry: &Value) -> bool {
+    entry.get("writes") == Some(&Value::Bool(false))
+        && entry.get("spends") == Some(&Value::Bool(false))
+        && entry.get("class").is_none_or(Value::is_null)
+        && entry
+            .get("effects")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+}
+
+fn decode_id_hex(text: &str) -> Option<Vec<u8>> {
+    if text.len() != 66 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(33);
+    for pair in text.as_bytes().chunks_exact(2) {
+        let hex_pair = std::str::from_utf8(pair).ok()?;
+        out.push(u8::from_str_radix(hex_pair, 16).ok()?);
+    }
+    Some(out)
+}
+
+fn read_row_request(server: &Server, probe: &RowProbe) -> Option<String> {
+    let place = server.place.as_deref()?;
+    let args = json!({"table": probe.table, "key": probe.key});
+    Some(format!(
+        "{{\"verb\":\"memory.read_row\",\"place\":{place},\"args\":{args}}}"
+    ))
+}
+
+fn row_visible(server: &Server, probe: &RowProbe) -> bool {
+    let Some(req) = read_row_request(server, probe) else {
+        return false;
+    };
+    let Ok(reply) = server.ask(&req) else {
+        return false;
+    };
+    reply.pointer("/result/answer").and_then(Value::as_str) == Some("done")
+        && reply
+            .pointer("/result/output")
+            .is_some_and(Value::is_object)
+}
+
+pub(crate) fn build_page_release(server: &Server, origin: PageOrigin, text: &str) -> PageRelease {
+    match origin {
+        PageOrigin::None => PageRelease::Unavailable,
+        PageOrigin::Help {
+            call_name,
+            call_arguments,
+        } => PageRelease::Help {
+            call_name,
+            call_arguments,
+            expected_text: text.to_string(),
+        },
+        PageOrigin::Tool(meta) => {
+            let Ok(verbs) = server.verbs() else {
+                return PageRelease::Unavailable;
+            };
+            let Some(entry) = verb_granted_here(&verbs, &meta.verb) else {
+                return PageRelease::Unavailable;
+            };
+            let answer_kind = meta
+                .answer
+                .pointer("/result/answer")
+                .and_then(Value::as_str);
+            if answer_kind == Some("done") && is_pure_read_verb(entry) {
+                let expected_output = meta
+                    .answer
+                    .pointer("/result/output")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                return PageRelease::Read {
+                    verb: meta.verb,
+                    request: meta.read_request,
+                    expected_output,
+                };
+            }
+            // Write, effectful, spending, or held reply: NEVER store a replayable write request!
+            let mut governing_verbs = vec![meta.verb.clone()];
+            if matches!(meta.verb.as_str(), "codemode.execute" | "codemode.resume")
+                && let Some(raw) = meta.args_raw.as_deref()
+                && let Ok(parsed) = serde_json::from_str::<Value>(raw)
+                && let Some(imports) = parsed.get("imports").and_then(Value::as_array)
+            {
+                for item in imports {
+                    if let Some(name) = item.as_str()
+                        && verb_granted_here(&verbs, name).is_some()
+                        && !governing_verbs.iter().any(|v| v == name)
+                    {
+                        governing_verbs.push(name.to_string());
+                    }
+                }
+            }
+            let mut row_probes = Vec::new();
+            let can_read_row =
+                verb_granted_here(&verbs, "memory.read_row").is_some_and(is_pure_read_verb);
+            if can_read_row
+                && answer_kind == Some("done")
+                && let Some(out_obj) = meta
+                    .answer
+                    .pointer("/result/output")
+                    .and_then(Value::as_object)
+            {
+                for (field, table) in [
+                    ("note", "memory.entity"),
+                    ("task", "memory.entity"),
+                    ("run", "memory.record"),
+                    ("record", "memory.record"),
+                ] {
+                    if let Some(id_hex) = out_obj.get(field).and_then(Value::as_str)
+                        && let Some(key) = decode_id_hex(id_hex)
+                    {
+                        let probe = RowProbe { table, key };
+                        if row_visible(server, &probe) {
+                            row_probes.push(probe);
+                        }
+                    }
+                }
+            }
+            PageRelease::Write {
+                governing_verbs,
+                row_probes,
+            }
+        }
+    }
+}
+
+pub(crate) fn verify_page_release(
+    server: &Server,
+    replies: &Replies,
+    release: &PageRelease,
+) -> Result<(), String> {
+    let denied = || {
+        "reply_more.refused: governing grant or source visibility can no longer be established; call the tool again"
+            .to_string()
+    };
+    match release {
+        PageRelease::Unavailable => Err(denied()),
+        PageRelease::Help {
+            call_name,
+            call_arguments,
+            expected_text,
+        } => {
+            let arguments = match call_arguments {
+                Some(raw) => Some(RawValue::from_string(raw.clone()).map_err(|_| denied())?),
+                None => None,
+            };
+            let call = CallParams {
+                name: call_name.clone(),
+                arguments,
+            };
+            let fresh = server.help(replies, &call).map_err(|_| denied())?;
+            let fresh_text = fresh
+                .pointer("/content/0/text")
+                .and_then(Value::as_str)
+                .ok_or_else(denied)?;
+            if fresh_text != expected_text {
+                return Err(denied());
+            }
+            Ok(())
+        }
+        PageRelease::Read {
+            verb,
+            request,
+            expected_output,
+        } => {
+            let verbs = server.verbs().map_err(|_| denied())?;
+            let entry = verb_granted_here(&verbs, verb).ok_or_else(denied)?;
+            if !is_pure_read_verb(entry) {
+                return Err(denied());
+            }
+            let reply = server.ask(request).map_err(|_| denied())?;
+            if reply.pointer("/result/answer").and_then(Value::as_str) != Some("done") {
+                return Err(denied());
+            }
+            let output = reply.pointer("/result/output").unwrap_or(&Value::Null);
+            if output != expected_output {
+                return Err(denied());
+            }
+            Ok(())
+        }
+        PageRelease::Write {
+            governing_verbs,
+            row_probes,
+        } => {
+            let verbs = server.verbs().map_err(|_| denied())?;
+            for verb in governing_verbs {
+                if verb_granted_here(&verbs, verb).is_none() {
+                    return Err(denied());
+                }
+            }
+            if !row_probes.is_empty() {
+                let read_entry = verb_granted_here(&verbs, "memory.read_row").ok_or_else(denied)?;
+                if !is_pure_read_verb(read_entry) {
+                    return Err(denied());
+                }
+                for probe in row_probes {
+                    if !row_visible(server, probe) {
+                        return Err(denied());
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]

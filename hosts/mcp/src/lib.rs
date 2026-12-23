@@ -248,26 +248,54 @@ pub struct Server {
     pub forms: Forms,
 }
 
-thread_local! {
-    static HTTP_DISPATCH: Cell<bool> = const { Cell::new(false) };
+/// Authenticated HTTP protected-resource context for one stateless POST request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HttpContext {
+    pub(crate) issuer: String,
+    pub(crate) subject: String,
+    pub(crate) scope: String,
 }
 
-struct HttpDispatchGuard(bool);
+thread_local! {
+    static HTTP_DISPATCH: Cell<bool> = const { Cell::new(false) };
+    static HTTP_CONTEXT: RefCell<Option<HttpContext>> = const { RefCell::new(None) };
+}
+
+struct HttpDispatchGuard {
+    prev_flag: bool,
+    prev_ctx: Option<HttpContext>,
+}
 
 impl HttpDispatchGuard {
     fn enter() -> Self {
-        Self(HTTP_DISPATCH.with(|flag| flag.replace(true)))
+        Self::enter_with(None)
+    }
+
+    fn enter_with(ctx: Option<HttpContext>) -> Self {
+        let prev_flag = HTTP_DISPATCH.with(|flag| flag.replace(true));
+        let prev_ctx = HTTP_CONTEXT.with(|slot| slot.replace(ctx));
+        Self {
+            prev_flag,
+            prev_ctx,
+        }
     }
 }
 
 impl Drop for HttpDispatchGuard {
     fn drop(&mut self) {
-        HTTP_DISPATCH.with(|flag| flag.set(self.0));
+        HTTP_DISPATCH.with(|flag| flag.set(self.prev_flag));
+        HTTP_CONTEXT.with(|slot| {
+            let _ = slot.replace(self.prev_ctx.take());
+        });
     }
 }
 
-fn in_http_dispatch() -> bool {
+pub(crate) fn in_http_dispatch() -> bool {
     HTTP_DISPATCH.with(Cell::get)
+}
+
+pub(crate) fn current_http_context() -> Option<HttpContext> {
+    HTTP_CONTEXT.with(|slot| slot.borrow().clone())
 }
 
 fn effective_door_start(replies: &Replies) -> DoorStart {
@@ -291,12 +319,60 @@ impl KeyedServer<'_> {
         requested == &self.place
     }
 
+    #[cfg(test)]
     pub(crate) fn answer(&self, replies: &Replies, line: &str, value: &Value) -> Option<String> {
         let _guard = HttpDispatchGuard::enter();
         if let Some(answer) = current::answered(self.server, replies, line, value) {
             return answer;
         }
         self.server.answer_legacy(replies, line, value)
+    }
+
+    /// Dispatch a validated July `2026-07-28` request under the authenticated HTTP context through
+    /// the exact `current` dispatcher (never local kit startup/room turns, never shared start or
+    /// board baselines).
+    pub(crate) fn answer_current(
+        &self,
+        replies: &Replies,
+        ctx: HttpContext,
+        line: &str,
+        value: &Value,
+    ) -> Option<String> {
+        let _guard = HttpDispatchGuard::enter_with(Some(ctx));
+        current::answered(self.server, replies, line, value).flatten()
+    }
+
+    /// Dispatch a validated old-style (`initialize` / legacy) request under the authenticated HTTP
+    /// context (never local kit startup/room turns, never shared start or board baselines, with
+    /// HTTP-scoped `reply_more` pages and live release recheck).
+    pub(crate) fn answer_legacy(
+        &self,
+        replies: &Replies,
+        ctx: HttpContext,
+        line: &str,
+        value: &Value,
+    ) -> Option<String> {
+        let _guard = HttpDispatchGuard::enter_with(Some(ctx));
+        self.server.answer_legacy(replies, line, value)
+    }
+
+    /// Resolve one tool `inputSchema` from the proved seat catalogue under HTTP context (used for
+    /// validating `Mcp-Param-*` headers against declared `x-mcp-header` root properties).
+    pub(crate) fn tool_input_schema(
+        &self,
+        replies: &Replies,
+        ctx: HttpContext,
+        tool_name: &str,
+    ) -> Result<Option<Value>, Failed> {
+        let _guard = HttpDispatchGuard::enter_with(Some(ctx));
+        let tools = self.server.catalogue(replies)?;
+        Ok(tools
+            .into_iter()
+            .find(|tool| {
+                tool.get("name").and_then(Value::as_str) == Some(tool_name)
+                    || tool.pointer("/_meta/verb").and_then(Value::as_str) == Some(tool_name)
+            })
+            .and_then(|mut tool| tool.as_object_mut().and_then(|o| o.remove("inputSchema"))))
     }
 }
 
@@ -321,6 +397,47 @@ struct Held {
     id: String,
     text: String,
     board: Option<Value>,
+    release: Option<PageRelease>,
+}
+
+/// Live release-recheck contract for an HTTP-originated `reply_more` page. Writes never store a
+/// replayable write request, so a write cannot be re-executed by construction.
+#[derive(Clone)]
+pub(crate) enum PageRelease {
+    /// Pure side-effect-free read verb: re-verify live governing grant and exact read output.
+    Read {
+        verb: String,
+        request: String,
+        expected_output: Value,
+    },
+    /// Write, effectful, or spending verb: never re-executed; re-verify live governing grant(s)
+    /// and any initially readable created-row probes via pure `memory.read_row`.
+    Write {
+        governing_verbs: Vec<String>,
+        row_probes: Vec<RowProbe>,
+    },
+    /// Server `help` tool: pure read-only re-check against live `pack.list_verbs`.
+    Help {
+        call_name: String,
+        call_arguments: Option<String>,
+        expected_text: String,
+    },
+    /// Origin could not establish a valid current release contract -> refuse on page.
+    Unavailable,
+}
+
+#[derive(Clone)]
+pub(crate) struct RowProbe {
+    pub(crate) table: &'static str,
+    pub(crate) key: Vec<u8>,
+}
+
+/// Metadata captured during one HTTP door tool call so paginated replies can build [`PageRelease`].
+pub(crate) struct CallMeta {
+    pub(crate) verb: String,
+    pub(crate) read_request: String,
+    pub(crate) args_raw: Option<String>,
+    pub(crate) answer: Value,
 }
 
 /// The start at the door in a session: not given by this server (`Off`, as a server made in code is), not yet asked,
@@ -378,6 +495,12 @@ impl Replies {
         self
     }
 
+    /// Expose the full verb catalogue instead of the short Code Mode projection.
+    pub fn with_full(mut self, full: bool) -> Replies {
+        self.full = full;
+        self
+    }
+
     /// The session the door's own start names: this process's.
     pub fn door_session(&self) -> String {
         format!("{DOOR_SESSION}{}-{}", std::process::id(), self.stamp)
@@ -416,12 +539,41 @@ impl Replies {
         self.budgeted_shaped(asked, result, Some(start), true)
     }
 
+    fn budgeted_with_origin(
+        &self,
+        server: &Server,
+        asked: &Value,
+        result: Value,
+        origin: current::PageOrigin,
+    ) -> Value {
+        self.budgeted_shaped_for(Some(server), asked, result, None, false, origin)
+    }
+
     fn budgeted_shaped(
         &self,
         asked: &Value,
         result: Value,
         extra: Option<&str>,
         beside: bool,
+    ) -> Value {
+        self.budgeted_shaped_for(
+            None,
+            asked,
+            result,
+            extra,
+            beside,
+            current::PageOrigin::None,
+        )
+    }
+
+    fn budgeted_shaped_for(
+        &self,
+        server: Option<&Server>,
+        asked: &Value,
+        result: Value,
+        extra: Option<&str>,
+        beside: bool,
+        origin: current::PageOrigin,
     ) -> Value {
         let with_extra = |mut result: Value| {
             if let (Some(extra), Some(content)) = (
@@ -468,10 +620,26 @@ impl Replies {
         if line_of(asked, &alone).len() <= self.budget {
             return alone;
         }
+        let http_scope = if in_http_dispatch() {
+            server.map(current::scope)
+        } else {
+            None
+        };
+        let release = if in_http_dispatch() {
+            Some(match server {
+                Some(srv) => current::build_page_release(srv, origin, &text),
+                None => PageRelease::Unavailable,
+            })
+        } else {
+            None
+        };
         let failed = result.get("isError").cloned().unwrap_or(json!(false));
         let mut held = self.held.borrow_mut();
         held.0 += 1;
-        let id = format!("r{}-{}", held.0, self.stamp);
+        let id = match http_scope.as_deref() {
+            Some(scope) => format!("r{}-{}-{scope}", held.0, self.stamp),
+            None => format!("r{}-{}", held.0, self.stamp),
+        };
         let room = self.room(asked, &failed);
         // the start beside the part: the room left with it as a second text, when a part's line and a slice still stand
         let beside = extra.filter(|_| beside).and_then(|start| {
@@ -497,7 +665,12 @@ impl Replies {
             }
         };
         let board = board::in_text(&result);
-        held.1.push_back(Held { id, text, board });
+        held.1.push_back(Held {
+            id,
+            text,
+            board,
+            release,
+        });
         while held.1.len() > HELD_REPLIES {
             held.1.pop_front();
         }
@@ -709,6 +882,7 @@ fn start_carried(
         id,
         text: rest.to_string(),
         board: None,
+        release: None,
     });
     line
 }
@@ -872,6 +1046,7 @@ impl Server {
     /// Validate and answer one static `server/discover` request via the single current parser
     /// without resolving a seat or touching any door, key folder, or vault state.
     pub(crate) fn answer_discover_static(line: &str, value: &Value) -> Option<String> {
+        let _guard = HttpDispatchGuard::enter();
         let obj = value.as_object()?;
         if obj.get("method").and_then(Value::as_str) != Some("server/discover")
             || !obj.contains_key("id")
@@ -887,6 +1062,11 @@ impl Server {
         };
         let replies = Replies::new(0);
         current::answered(&server, &replies, line, value).flatten()
+    }
+
+    pub(crate) fn answer_unsupported_version_http(id: &Value, requested: &str) -> String {
+        let _guard = HttpDispatchGuard::enter();
+        current::unsupported_version_error(id, requested)
     }
 
     fn answer_legacy(&self, replies: &Replies, line: &str, value: &Value) -> Option<String> {
@@ -913,7 +1093,11 @@ impl Server {
                     self.setup(replies.full),
                     start.as_deref(),
                 );
-                replies.board.borrow_mut().setup(self, &mut result);
+                if in_http_dispatch() {
+                    board::Stream::new().setup(self, &mut result);
+                } else {
+                    replies.board.borrow_mut().setup(self, &mut result);
+                }
                 Ok(result)
             }
             Some("ping") => Ok(json!({})),
@@ -929,12 +1113,17 @@ impl Server {
                 Ok(call) if call.name == MAP_TOOL => {
                     Ok(replies.budgeted_with(&id, self.start_map(), None))
                 }
-                Ok(call) if call.name == projection::HELP_TOOL => self
-                    .help(replies, &call)
-                    .map(|result| replies.budgeted(&id, result)),
+                Ok(call) if call.name == projection::HELP_TOOL => {
+                    let origin = current::PageOrigin::Help {
+                        call_name: call.name.clone(),
+                        call_arguments: call.arguments.as_deref().map(|r| r.get().to_string()),
+                    };
+                    self.help(replies, &call)
+                        .map(|result| replies.budgeted_with_origin(self, &id, result, origin))
+                }
                 Ok(call) => self
-                    .call_tool(replies, &call)
-                    .map(|result| self.tool_reply(replies, &id, result)),
+                    .call_tool_with_meta(replies, &call)
+                    .map(|(result, meta)| self.tool_reply(replies, &id, result, meta)),
                 Err(why) => Err((-32602, why)),
             },
             Some("resources/list") => Ok(json!({"resources": []})),
@@ -954,6 +1143,54 @@ impl Server {
     }
 
     fn more(&self, replies: &Replies, id: &Value, cursor: &str) -> Value {
+        if in_http_dispatch() {
+            let refused = |why: String| {
+                refused_result(&why, json!({"word": "reply_more.refused", "message": why}))
+            };
+            let Some((name, _at)) = cursor
+                .rsplit_once('@')
+                .and_then(|(name, at)| Some((name, at.parse::<usize>().ok()?)))
+            else {
+                return refused(format!(
+                    "reply_more.refused: {cursor:?} is no cursor: a cursor is what the first line of a part names"
+                ));
+            };
+            if !name.ends_with(&format!("-{}", current::scope(self))) {
+                return refused(format!(
+                    "reply_more.refused: the cursor {cursor} names no page cut for this reader: a page goes to the seat and place it was cut for alone. Call the tool again"
+                ));
+            }
+            let found = {
+                let held = replies.held.borrow();
+                held.1
+                    .iter()
+                    .find(|h| h.id == name)
+                    .map(|h| (h.board.clone(), h.release.clone()))
+            };
+            let Some((board_val, release)) = found else {
+                return refused(format!(
+                    "reply_more.refused: the cursor {cursor} is of a long reply this server does not hold: it holds the {HELD_REPLIES} newest, for as long as it runs. Call the tool again: its reply comes with a new cursor"
+                ));
+            };
+            if board_val
+                .as_ref()
+                .is_some_and(|board| !board::readable(self, board))
+            {
+                return refused(
+                    "reply_more.refused: board no longer readable; call the tool again".into(),
+                );
+            }
+            let Some(release) = release.as_ref() else {
+                return refused(
+                    "reply_more.refused: page admission can no longer be established; call the tool again"
+                        .into(),
+                );
+            };
+            if let Err(why) = current::verify_page_release(self, replies, release) {
+                return refused(why);
+            }
+            return replies.more(id, cursor);
+        }
         let held = replies.held.borrow();
         if let Some((name, _)) = cursor.rsplit_once('@')
             && let Some(reply) = held.1.iter().find(|h| h.id == name)
@@ -968,7 +1205,25 @@ impl Server {
         reply
     }
 
-    fn tool_reply(&self, replies: &Replies, id: &Value, mut result: Value) -> Value {
+    fn tool_reply(
+        &self,
+        replies: &Replies,
+        id: &Value,
+        mut result: Value,
+        meta: Option<CallMeta>,
+    ) -> Value {
+        let origin = meta.map_or(current::PageOrigin::None, current::PageOrigin::Tool);
+        if in_http_dispatch() {
+            let fresh_board = board::Stream::new();
+            let mut update = match result["isError"] {
+                Value::Bool(false) => fresh_board.build(self),
+                _ => None,
+            };
+            if let Some(update) = &mut update {
+                update.attach(&mut result);
+            }
+            return replies.budgeted_with_origin(self, id, result, origin);
+        }
         let mut board = replies.board.borrow_mut();
         let mut update = match result["isError"] {
             Value::Bool(false) => board.build(self),
@@ -991,7 +1246,7 @@ impl Server {
 
     /// Local key folder for stdio/harness helpers; always `None` during HTTP dispatch so
     /// local key-folder files (`start-map`, hook marks, write notes) are never touched over HTTP.
-    fn local_folder(&self) -> Option<&Path> {
+    pub(crate) fn local_folder(&self) -> Option<&Path> {
         (!in_http_dispatch())
             .then_some(self.folder.as_deref())
             .flatten()
@@ -1242,6 +1497,15 @@ impl Server {
     }
 
     fn call_tool(&self, replies: &Replies, call: &CallParams) -> Result<Value, Failed> {
+        self.call_tool_with_meta(replies, call)
+            .map(|(result, _)| result)
+    }
+
+    fn call_tool_with_meta(
+        &self,
+        replies: &Replies,
+        call: &CallParams,
+    ) -> Result<(Value, Option<CallMeta>), Failed> {
         let mut listed = None;
         let target = projection::target(&call.name).unwrap_or(&call.name);
         let verb = if target.contains('.') {
@@ -1284,36 +1548,49 @@ impl Server {
                 arguments.args = None;
             }
         }
-        let mut request = match arguments
-            .call
-            .as_ref()
-            .map(|given| self.call_name(given))
-            .transpose()?
-        {
-            Some(Some(name)) => format!("{{\"call\":{},\"verb\":{}", json!(name), json!(verb)),
-            _ => format!("{{\"verb\":{}", json!(verb)),
-        };
+        let mut tail = String::new();
         if let Some(place) = arguments
             .place
             .as_deref()
             .map(RawValue::get)
             .or(self.place.as_deref())
         {
-            request.push_str(&format!(",\"place\":{place}"));
+            tail.push_str(&format!(",\"place\":{place}"));
         }
         let view = replies.view.of_call(arguments.view.as_ref());
-        request.push_str(view.asked());
-        if let Some(args) = arguments.args.as_deref() {
-            request.push_str(&format!(",\"args\":{}", args_text(args.get())));
+        tail.push_str(view.asked());
+        let args_raw = arguments.args.as_deref().map(|a| args_text(a.get()));
+        if let Some(args) = &args_raw {
+            tail.push_str(&format!(",\"args\":{args}"));
         }
-        request.push('}');
+        tail.push('}');
+        let read_request = format!("{{\"verb\":{}{tail}", json!(verb));
+        let request = match arguments
+            .call
+            .as_ref()
+            .map(|given| self.call_name(given))
+            .transpose()?
+        {
+            Some(Some(name)) => {
+                format!("{{\"call\":{},\"verb\":{}{tail}", json!(name), json!(verb))
+            }
+            _ => read_request.clone(),
+        };
+        let mut meta = None;
         let mut result = match self.ask(&request) {
             Ok(answer) => {
+                if in_http_dispatch() {
+                    meta = Some(CallMeta {
+                        verb: verb.clone(),
+                        read_request,
+                        args_raw: args_raw.clone(),
+                        answer: answer.clone(),
+                    });
+                }
                 // In a harness session, the note the call wrote is noted as that session's, the path `call` takes; a
                 // server started from the kit's config (no session) notes it under its harness's open turn.
                 if let Some(folder) = self.local_folder() {
-                    let written = arguments.args.as_deref().map(|args| args_text(args.get()));
-                    host_node::hook::note_server_write(folder, &verb, written.as_deref(), &answer);
+                    host_node::hook::note_server_write(folder, &verb, args_raw.as_deref(), &answer);
                 }
                 // The text, the structured copy and the parts are all made of the one output shown from here on.
                 let mut answer = view.shown(answer);
@@ -1332,7 +1609,7 @@ impl Server {
         };
         let args = arguments.args.as_deref().map(RawValue::get);
         projection::run_text(&call.name, args, &mut result);
-        Ok(result)
+        Ok((result, meta))
     }
 
     /// The name the door is told for a call the caller named (`call`, [`CALL_FIELD`]): a text as it is, a number as

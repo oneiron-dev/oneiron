@@ -59,7 +59,7 @@ fn fresh_id() -> String {
 /// The same explicit compact signal as hook/standing.rs. The Board pack handles its
 /// own epoch; a named harness can lose its copy without changing any Board rows.
 fn epoch(server: &Server) -> Option<String> {
-    let folder = server.folder.as_ref()?;
+    let folder = server.local_folder()?;
     let session = std::env::var(host_node::hook::SESSION_VAR).ok()?;
     if session.is_empty()
         || session.len() > 127

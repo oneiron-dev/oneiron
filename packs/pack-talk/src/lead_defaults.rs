@@ -74,6 +74,9 @@ pub(super) fn default_value() -> Value {
                     ("panel_px", 1_800),
                 ],
             ),
+            // Optional members `http_header_bytes`, `http_body_bytes`, and `http_io_ms` start
+            // unset (absent from this map: no cap / no time limit) and are enforced per request
+            // when set by the Owner.
             group("mcp", &[("poll_ms", 5_000)]),
         ]
         .into(),

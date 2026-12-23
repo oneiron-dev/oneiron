@@ -24,6 +24,7 @@ mod event_reads;
 mod events;
 mod form;
 mod invoke;
+pub(crate) use invoke::{PageOrigin, build_page_release, verify_page_release};
 mod queries;
 mod tasks;
 
@@ -126,6 +127,43 @@ pub(super) fn answered(
     message: &Value,
 ) -> Option<Option<String>> {
     current(message).then(|| answer(server, replies, line, message))
+}
+
+/// Whether `message` belongs to the July `2026-07-28` revision (never legacy).
+pub(crate) fn is_current(message: &Value) -> bool {
+    current(message)
+}
+
+/// Whether a notification (no `id`) is a valid July `2026-07-28` notification and not session
+/// setup (`notifications/initialized`).
+pub(crate) fn valid_http_notification(message: &Value) -> bool {
+    if message.get("id").is_some() {
+        return false;
+    }
+    if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return false;
+    }
+    let Some(method) = message.get("method").and_then(Value::as_str) else {
+        return false;
+    };
+    if method.is_empty() || method == "notifications/initialized" {
+        return false;
+    }
+    let Some(params) = message.get("params").and_then(Value::as_object) else {
+        return false;
+    };
+    enveloped(params).is_ok()
+}
+
+/// Build the `-32022` `UnsupportedProtocolVersionError` JSON-RPC frame advertising the revisions
+/// served on this binding.
+pub(crate) fn unsupported_version_error(id: &Value, requested: &str) -> String {
+    framed_error(id, Refusal::Revision(requested.to_string()))
+}
+
+/// Look up the inputSchema of one read-backed event descriptor by exact name.
+pub(crate) fn event_input_schema(name: &str) -> Option<Value> {
+    event_reads::descriptor(name).map(|desc| (desc.input_schema)())
 }
 
 /// THE ONE DECISION A MESSAGE: this revision's when its `params._meta` holds a key of the envelope, or when it names
@@ -424,13 +462,17 @@ fn identity() -> Value {
 /// authenticated by key and place, so changing an unrelated local map folder does not break continuation. Never
 /// client-supplied metadata. Its head ends every handle of a page cut for that reader, and a page is released to a
 /// reader of the same scope alone.
-fn scope(server: &Server) -> String {
+pub(crate) fn scope(server: &Server) -> String {
     let seat = server.key.as_ref().map(|key| key.public().id().to_hex());
     let place = server.place.as_deref().map(canonical);
     let mut digest = blake3::Hasher::new_derive_key(PAGE_SCOPE);
     hash_part(&mut digest, seat.as_deref().map(str::as_bytes));
     hash_part(&mut digest, place.as_deref().map(str::as_bytes));
-    if seat.is_none() {
+    if let Some(http) = crate::current_http_context() {
+        hash_part(&mut digest, Some(http.issuer.as_bytes()));
+        hash_part(&mut digest, Some(http.subject.as_bytes()));
+        hash_part(&mut digest, Some(http.scope.as_bytes()));
+    } else if seat.is_none() {
         let folder = server.folder.as_deref().map(path_bytes);
         let door = path_bytes(&server.door);
         hash_part(&mut digest, folder.as_deref());
