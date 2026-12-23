@@ -14,8 +14,8 @@ use crate::belief::{
 };
 use crate::index::{IndexDoc, Upkeep, WORK_INDEX_OWED, encode_row_key};
 use crate::indexing::{
-    PendingEdit, entity_sources, entity_text, index_into, reindex_entities_losing_edits,
-    reindex_in_place,
+    PendingEdit, claim_text, entity_sources, entity_text, index_into,
+    reindex_entities_losing_edits, reindex_in_place,
 };
 use crate::life::{
     APPROVAL_LIFE, ApprovalMove, ApprovalState, BELIEF_LIFE, BeliefMove, BeliefState,
@@ -985,7 +985,7 @@ fn claim_batch(
                 new.place,
                 cx.at,
                 body.level,
-                Some(body.value.clone()),
+                Some(claim_text(body.predicate.as_str(), &body.value)),
                 &lineage,
             ),
         );
@@ -1117,7 +1117,7 @@ fn close_claim(
             row.place,
             at,
             body.level,
-            Some(body.value.clone()),
+            Some(claim_text(body.predicate.as_str(), &body.value)),
             &lineage,
         ),
     );
@@ -1281,7 +1281,7 @@ pub fn accept_claim(
             row.place,
             cx.at,
             body.level,
-            Some(body.value.clone()),
+            Some(claim_text(body.predicate.as_str(), &body.value)),
             &lineage,
         ),
     );
@@ -1627,22 +1627,25 @@ pub fn redact(
             "only the words of a record or of a claim are redacted here",
         )
     };
-    let (draft, level, indexed) = if key.table == TABLE_RECORD {
+    let (draft, level, indexed, indexed_text) = if key.table == TABLE_RECORD {
         let mut b = row.body::<RecordBody>().ok_or_else(not_redactable)?;
         b.text = redacted.clone();
         (
             crate::stored::draft(key.clone(), row.kind.clone(), row.place, &b),
             b.level,
             true,
+            redacted,
         )
     } else if key.table == TABLE_CLAIM {
         let mut b = row.body::<ClaimBody>().ok_or_else(not_redactable)?;
         b.value = redacted.clone();
         let approved = b.approval == ApprovalState::Approved;
+        let text = claim_text(b.predicate.as_str(), &b.value);
         (
             crate::stored::draft(key.clone(), row.kind.clone(), row.place, &b),
             b.level,
             approved,
+            text,
         )
     } else {
         return Err(not_redactable());
@@ -1659,7 +1662,7 @@ pub fn redact(
         index_into(
             &mut ix,
             kind,
-            &written_doc(key, row.place, cx.at, level, Some(redacted), &lineage),
+            &written_doc(key, row.place, cx.at, level, Some(indexed_text), &lineage),
         );
     }
     batch = batch.and(seal_derived(

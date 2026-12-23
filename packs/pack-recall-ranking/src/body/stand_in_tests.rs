@@ -361,3 +361,61 @@ fn a_spread_reads_past_the_rows_of_a_day_that_fill_a_read_alone() {
         assert_eq!(of_last_week, spread_stretches.is_some(), "{:?}", reply.served_as);
     }
 }
+
+/// An entity with a document the reader is shown is served with both its label and its document
+/// body (never its title alone): whole when short, as a matching passage when long, and whole
+/// again on `Step::Expand`.
+#[test]
+fn an_entity_with_a_document_is_served_with_its_body_and_expands_whole() {
+    use crate::forms::ServedText;
+    let mut ctx = cx();
+    ctx.settings.insert(
+        crate::keys::PASSAGE_TOKENS,
+        core_pack_api::decls::setting::Value::Int(256),
+    );
+    let key = RowKey::new(TABLE_ENTITY, id(b"note").to_stored().to_vec());
+    let row = (key.clone(), entity("notes.note", "Morning brew", &[]));
+
+    // Short body: label + body served whole.
+    let short_body = "We switched to high mountain jasmine oolong.";
+    let core = Records {
+        document: Some(short_body.into()),
+        ..Records::handing(BTreeMap::from([row.clone()]), vec![row.clone()])
+    };
+    let reply = ask(&ctx, &NoRows, &core, &light("oolong"), None).expect("answered");
+    assert_eq!(reply.rows.len(), 1);
+    assert_eq!(reply.rows[0].text, format!("Morning brew\n{short_body}"));
+    assert!(reply.served_as.is_none(), "short entity body is served whole");
+
+    // Long body: served as a matching passage, and Step::Expand opens label + full body.
+    let filler = " Water stood in the lower field and nothing was sown there.".repeat(40);
+    let long_body = format!("{filler} We found the verdigris lantern.{filler}");
+    let core = Records {
+        document: Some(long_body.clone()),
+        ..Records::handing(BTreeMap::from([row.clone()]), vec![row])
+    };
+    let reply = ask(&ctx, &NoRows, &core, &light("verdigris lantern"), None).expect("answered");
+    assert_eq!(reply.rows.len(), 1);
+    assert!(
+        reply.rows[0].text.contains("verdigris lantern"),
+        "{}",
+        reply.rows[0].text
+    );
+    let ServedText::Passage { whole } = &reply.served_as.expect("passage told").texts[0] else {
+        panic!("expected a passage for a long note body");
+    };
+    let expanded = super::step::step(
+        &ctx,
+        &NoRows,
+        &core,
+        &StepArgs {
+            handle: None,
+            step: Step::Expand {
+                reference: whole.clone(),
+            },
+        },
+    )
+    .expect("expanded");
+    assert_eq!(expanded.rows.len(), 1);
+    assert_eq!(expanded.rows[0].text, format!("Morning brew\n{long_body}"));
+}

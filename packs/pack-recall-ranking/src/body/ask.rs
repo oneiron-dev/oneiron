@@ -23,9 +23,13 @@ use crate::turn_fold::{AskedKinds, FoldMode, Folded, MESSAGE, TURN, fold_message
 use crate::words;
 use crate::blend_signals::recency;
 use crate::linear_blend::{candidates_from_ranked_lists, linear_log_blend};
+use core_pack_api::base::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use crate::claim_decay::{AgingPolicies, access_factor};
-use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, EntityBody, Filter, Query, RecordBody, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::memory::{
+    ApprovalState, BeliefState, ClaimBody, EntityBody, EntityId, Filter, Query, RecordBody,
+    TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD,
+};
 use core_pack_api::rows::memory::{ByClocks, Seen};
 use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Row, RowKey, View};
@@ -1045,24 +1049,38 @@ fn served_row(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, c: &Candidate
         sources_not_shown: sources.not_shown as u32,
         score: m.score,
         parts,
-        text: words_of(key, &c.row),
+        text: words_of(core, view, key, &c.row),
         occurred,
         learned,
     }
 }
 
-/// The words of a row of Memory's content tables, as the view gives them. An entity is served and counted by its
-/// label, its summary rung: a search over documents shows summaries, never expanded source text (the PORT rule of
-/// `document_ladder`); its document is left to a read of its own.
-pub(super) fn words_of(key: &RowKey, row: &Row) -> String {
+/// The words of a row of Memory's content tables, as the view gives them. An entity with a
+/// document the reader is shown is served with its label and document body (cut to a matching
+/// passage by `serve_in_budget` when long, and opened whole by `Step::Expand`); an entity without
+/// a document (or whose document is not shown) stays its label.
+pub(super) fn words_of(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, row: &Row) -> String {
     if key.table == TABLE_RECORD {
         return row.read::<RecordBody>().map(|r| r.text).unwrap_or_default();
     }
     if key.table == TABLE_CLAIM {
-        return row.read::<ClaimBody>().map(|c| format!("{} {}", c.predicate, c.value)).unwrap_or_default();
+        return row
+            .read::<ClaimBody>()
+            .map(|c| format!("{} {}", c.predicate, c.value))
+            .unwrap_or_default();
     }
     if key.table == TABLE_ENTITY {
-        return row.read::<EntityBody>().map(|e| e.label).unwrap_or_default();
+        let Some(entity) = row.read::<EntityBody>() else {
+            return String::new();
+        };
+        let document = Id::from_stored(&key.key)
+            .and_then(|id| core.memory().read_document(view, EntityId(id)))
+            .filter(|text| !text.is_empty());
+        return match (entity.label.is_empty(), document) {
+            (false, Some(body)) => format!("{}\n{body}", entity.label),
+            (true, Some(body)) => body,
+            (_, None) => entity.label,
+        };
     }
     String::new()
 }

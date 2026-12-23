@@ -131,7 +131,10 @@ fn open_whole(view: &dyn View, core: &dyn CoreCalls, key: &RowKey, h: Option<Han
     let mut gated = BTreeMap::new();
     let row = core.memory().read_row(view, key);
     let row = row.filter(|row| passes_status_gate(key, row, &mut gated));
-    let whole = |row: Row| Served { text: words_of(key, &row), ..unranked(view, core, key, &row) };
+    let whole = |row: Row| Served {
+        text: words_of(core, view, key, &row),
+        ..unranked(view, core, key, &row)
+    };
     let rows: Vec<Served> = row.map(whole).into_iter().collect();
     let cut = cut_of_the_gate(gated);
     let empty = empty_reason(!rows.is_empty(), None, cut.len());

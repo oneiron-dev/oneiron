@@ -153,6 +153,31 @@ pub(crate) fn entity_words(body: &EntityBody, texts: impl IntoIterator<Item = St
     parts.join(" ")
 }
 
+/// What the word index is told of a claim: its predicate (plus its dotted, underscored or
+/// colon-separated parts where a predicate joins words without spaces, since UAX #29 keeps
+/// `a.b`, `a_b` and `a:b` as one token) and its value.
+pub(crate) fn claim_text(predicate: &str, value: &str) -> String {
+    let mut parts = Vec::new();
+    if !predicate.is_empty() {
+        parts.push(predicate);
+        let pieces = predicate
+            .split(|c: char| !c.is_alphanumeric() && !matches!(c, '.' | '_' | ':'));
+        for piece in pieces {
+            let segments: Vec<&str> = piece
+                .split(['.', '_', ':'])
+                .filter(|s| !s.is_empty())
+                .collect();
+            if segments.len() > 1 {
+                parts.extend(segments);
+            }
+        }
+    }
+    if !value.is_empty() {
+        parts.push(value);
+    }
+    parts.join(" ")
+}
+
 /// The marks of one lineage as an index entry carries them: a sealed lineage admits no one.
 fn lineage_marks(lineage: &Lineage) -> Vec<SourceMark> {
     let mut marks = lineage.marks();
@@ -209,7 +234,8 @@ pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDo
         if b.approval != ApprovalState::Approved {
             return None;
         }
-        (doc.level, doc.text) = (b.level, Some(b.value));
+        let text = claim_text(b.predicate.as_str(), &b.value);
+        (doc.level, doc.text) = (b.level, Some(text));
     } else if *t == TABLE_ENTITY {
         let b = row.body::<EntityBody>()?;
         let id = EntityId(Id::from_stored(&key.key)?);

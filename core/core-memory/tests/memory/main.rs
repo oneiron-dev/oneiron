@@ -8,6 +8,7 @@ mod body_moves;
 mod children;
 mod cursor_of_a_deleted_character;
 mod claim_about_record;
+mod claim_predicate_word;
 mod claims_from_a_body;
 mod derived_again;
 mod document_read_back;
