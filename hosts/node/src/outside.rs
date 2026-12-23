@@ -15,6 +15,7 @@ pub mod peaks;
 pub mod pool;
 mod process;
 pub mod rented;
+pub mod retire;
 pub(crate) mod websocket;
 
 pub use beside::Beside;

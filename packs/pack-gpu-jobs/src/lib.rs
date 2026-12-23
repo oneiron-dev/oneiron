@@ -247,6 +247,8 @@ pub mod keys {
         STEER_WORLDS,
         MACHINE_PRESSURE_HIGH_PERMILLE,
         MACHINE_FREE_FLOOR_PERMILLE,
+        crate::fleet::retire::COLD_AFTER_MS,
+        crate::fleet::retire::MAY,
         pool::ACCOUNTS,
         pool::CARRIER,
         pool::RATES,
@@ -358,6 +360,12 @@ pub mod purposes {
     pub const RESULT: Purpose = Purpose::new("gpu.result");
     /// A published delivery report id, from vault and order.
     pub const REPORT: Purpose = Purpose::new("gpu.report");
+    /// A request to retire a lane, from the act that made it.
+    pub const RETIRE: Purpose = Purpose::new("gpu.retire");
+    /// One exact step of a box towards it: what it may copy, or what it may remove.
+    pub const RETIRE_STEP: Purpose = Purpose::new("gpu.retire_step");
+    /// A set of files, from every name, length and content in it.
+    pub const RETIRE_FILES: Purpose = Purpose::new("gpu.retire_files");
     pub const ALL: &[Purpose] = &[
         ORDER,
         ORDER_BY_KEY,
@@ -368,6 +376,9 @@ pub mod purposes {
         RESULT,
         REPORT,
         WAKE_ORDER,
+        RETIRE,
+        RETIRE_STEP,
+        RETIRE_FILES,
     ];
 }
 

@@ -32,6 +32,17 @@ This pack decides which machine runs a work order, and when.
   told apart. Ask for the next page with the `next` of the page before.
 - Read what came home (`gpu.output.read`): the outputs an attempt declared, each with its length and hash; with a
   name, a stretch of that one output's bytes.
+- Retire a lane from its boxes (`gpu.box.retire`): the request names the lane, which is the place of the call, and
+  every box that maps it, and removes nothing itself. The files leave a box only after that box's own archive was
+  read back and holds exactly the same files, and only where `gpu.box.retire.may` allows the read, the copy and the
+  removal, each on its own. While work holds the lane at a box, or the box is down, the request waits there, for
+  fourteen days; then it lapses and nothing was removed. While files are being removed at a box, no order of that
+  lane starts there. No machine is let go with a lane.
+- Let the pack retire by itself: on a mount marked `regular` in `gpu.box.retire.may` it takes a lane nobody uses, and
+  of a mount for logs only the files that stayed unchanged for seven days; `disabled` lets it do so at a box that runs
+  no work. A file that a process of the box still has open to write to stays, however old it is.
+- Read how far each box is with it (`gpu.box.retire.read`): the request as it was made, and for each box what it
+  waits for, what it may do, or the receipt of what it removed.
 - See the warm trees on a machine's disks (`gpu.cache.inventory`), a page at a time: the volume of each, the room it
   takes, its last use, what holds it, and whether it would go and why. No answer: no report of the machine reaches you.
 - Make room on a machine (`gpu.cache.prune`). A dry run says what would go and writes nothing. The Owner alone makes

@@ -188,6 +188,9 @@ pub(crate) fn blockers_at(
         return Ok(blocked);
     }
     let reason = |word| blocker::because(word, Some(machine));
+    if crate::fleet::retire::leaves(call, machine, &asker.place) {
+        return Ok(vec![reason(words::LANE_CLOSED)]);
+    }
     let role = &order.wishes.role;
     if execution(call) == fit::EXECUTION_DRAINING {
         blocked.push(reason(words::MACHINE_DRAINING));
