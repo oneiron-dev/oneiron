@@ -11,7 +11,7 @@ use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{ActorClass, BodyForm, Callers, Declaration, EffectDecl, FileDecl, HookAt, HookDecl, OutcomeKind, PlaceFrom, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words, run_before};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// Today's value, read from the old code: `ROOM_OFFER_IDLE_SECS` (24 hours; old
 /// `crates/oneiron-records/src/context_board/room_offer.rs`).

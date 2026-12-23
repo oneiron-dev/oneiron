@@ -225,7 +225,7 @@ mod whose_done_result_keeps {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.2.0 d656ecd0d1404a056341c350e173d58672878cc8ee327f4fedf7114b62cdfa95",
+        "0.3.0 bdaea9c0813bc2b12fdbcc9e6d3856d5c74532380a79c3b26ed0288bb7067a56",
     );
 }
 

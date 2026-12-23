@@ -11,7 +11,7 @@ use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Sh
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The text for models that says what the pack is for and describes the atom kit.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");

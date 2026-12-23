@@ -156,7 +156,7 @@ fn an_items_key_holds_its_place_the_row_it_is_about_its_producer_its_word_and_it
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.2.0 bee66abf8ce4505edb9b12c34f825f71b22f4c4ccd36037ea9046d6ea4a053d0",
+        "0.3.0 65da987e27b07a90430e9e0a19864ae62847b9a9be7d908d9d74dbd3ecd0728e",
     );
 }
 

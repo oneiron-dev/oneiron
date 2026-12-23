@@ -16,7 +16,7 @@ fn the_declaration_pin_is_unchanged() {
     let pin = pack_vault_views::declaration().pin();
     let hex = core_pack_api::base::hex::encode(&pin.hash.0);
     let line = format!("{} {hex}", pin.version);
-    const PIN_LINE: &str = "0.2.0 bee66abf8ce4505edb9b12c34f825f71b22f4c4ccd36037ea9046d6ea4a053d0";
+    const PIN_LINE: &str = "0.3.0 65da987e27b07a90430e9e0a19864ae62847b9a9be7d908d9d74dbd3ecd0728e";
     assert_eq!(line, PIN_LINE);
     assert_eq!(pin.name, pack_vault_views::PACK);
 }

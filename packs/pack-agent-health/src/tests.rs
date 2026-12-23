@@ -451,7 +451,7 @@ fn a_row_whose_read_again_would_pass_the_ceiling_is_left_and_the_other_rows_are_
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 180169432b4ff9cd385583ebe21545a542ba2bc89a19ab06b396dcbebf47036c");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 e178a53d3c0dc9fd4d659762321e8f5d5b0a52ed72174941ced938bea1e9b6ed");
 }
 
 #[path = "../../declaration_pin.rs"]
