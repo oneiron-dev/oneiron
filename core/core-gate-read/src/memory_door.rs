@@ -1424,6 +1424,10 @@ impl MemoryCalls for ActMemory<'_> {
     }
     fn graph_walk(&self, view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
         self.0.note_searched();
+        let profile = self.0.steps();
+        let _span = profile
+            .as_ref()
+            .and_then(|profile| profile.read_span_of(ReadKind::Walk));
         narrowed::graph_walk(view, seeds, steps)
     }
     fn search_each(&self, view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
@@ -1478,5 +1482,65 @@ fn kind_of_search(query: &Query) -> ReadKind {
     match (&query.words, &query.vector) {
         (None, Some(_)) => ReadKind::Vector,
         _ => ReadKind::Words,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::folded::Folded;
+    use crate::types::{ReadState, Times};
+    use crate::verbs::VerbTable;
+    use crate::view::Reader;
+    use core_base::fingerprint::Purpose;
+    use core_rows::replica::CopyState;
+    use core_rows::scope::Moment;
+    use core_rows::time::{Step, StepObserver};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// The profile of a call whose body walks the graph through this door tells the walk's time as a walk's, and the
+    /// rows the walk read on its way as no read of their own.
+    #[test]
+    fn a_walk_of_the_graph_is_timed_as_a_walk() {
+        let id = |name: &str| Id::of(Purpose::new("test.gate.memory_door"), &[name.as_bytes()]);
+        let readings = AtomicU64::new(0);
+        let clock = move || readings.fetch_add(1, Ordering::Relaxed);
+        let call = StepObserver::new(Arc::new(clock)).line_read();
+        let (store, _writer) = core_store::Store::open_in_memory();
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+        let at = Moment(100);
+        let mut read = ReadState {
+            snapshot: store.snapshot(),
+            folded: Folded::empty(),
+            tables: Arc::new(core_pack::put_together(&core, &[]).expect("the core alone")),
+            verbs: Arc::new(VerbTable::default()),
+            copy: CopyState {
+                storage: id("copy"),
+                joined: true,
+            },
+            machine: id("this machine"),
+            times: Times {
+                recording: at,
+                authority: at,
+            },
+        };
+        read.snapshot.carry_steps(call.clone());
+        let reader = id("owner");
+        let owner = Reader::Everything { reader, at };
+        let view = NarrowedView::new(&read, BodyOf::Pack(Name::new("notes")), owner, Vec::new());
+        for step in Step::ALL {
+            call.begin(step);
+            if step == Step::PackBody {
+                view.memory().graph_walk(&view, &[id("a node")], 2);
+            }
+        }
+        call.end();
+        let times = call.profile_times().expect("every step was marked");
+        let [rows, words, vector, time, walk] = times.by_kind;
+        assert!(walk > 0, "{times:?}");
+        assert_eq!([rows, words, vector, time], [0; 4], "{times:?}");
+        assert!(times.reads > 0, "the walk read rows: {times:?}");
     }
 }

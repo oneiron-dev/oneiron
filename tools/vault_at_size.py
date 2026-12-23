@@ -16,7 +16,7 @@ and the questions are made here from one seed: words of a made-up language by Zi
 THE JUDGEMENT, with --against <file of a run before> and --goal <start|search|recall|write|stop|memory|peak|disk>: the change is KEPT (exit 0) when the goal got
 better by more than the noise and no other of the eight got worse by more than the noise; else REVERT (exit 1), and the line says why. The noise
 of a number is the larger of 3 % and the spread of its rounds (half the distance from the least to the most, of either run). A run is compared
-with one of the same size and the same machine alone. Exit 2: it could not measure."""
+with one of the same size and the same machine alone. Exit 2: it could not measure, whatever went wrong; exit 1 says REVERT and nothing else."""
 import argparse, gzip, json, math, os, random, shutil, signal, socket, statistics, subprocess, sys, tempfile, time
 
 GOALS = ("start", "search", "recall", "write", "stop", "memory", "peak", "disk")
@@ -44,6 +44,36 @@ def made_turns(n=4000, seed=50):
 def read_lines(path):
     with gzip.open(path, "rt", encoding="utf-8") as f:
         return [json.loads(line) for line in f]
+
+
+def read_object(path, names):
+    """the JSON object in the file `path`, which holds each of `names`"""
+    with open(path, encoding="utf-8") as f:
+        try:
+            held = json.load(f)
+        except ValueError as e:
+            raise Broken(f"{path} does not read as JSON: {e}")
+    missing = [name for name in names if not isinstance(held, dict) or name not in held]
+    if missing:
+        raise Broken(f"{path} does not say: {', '.join(missing)}")
+    return held
+
+
+def run_before(path):
+    """the run --out kept in the file `path`, with at least one finite number for each of the eight the judgement reads"""
+    before = read_object(path, ("turns", "machine", "numbers"))
+    for name in GOALS:
+        values = before["numbers"].get(name) if isinstance(before["numbers"], dict) else None
+        if not isinstance(values, list) or not values or not all(type(v) in (int, float) and math.isfinite(v) for v in values):
+            raise Broken(f"{path} holds no list of numbers for {name}")
+    return before
+
+
+def median(name, values):
+    """the median of the numbers of `name`; without one there is nothing to judge"""
+    if not values:
+        raise Broken(f"no number of {name} to take the median of")
+    return statistics.median(values)
 
 
 class Vault:
@@ -155,8 +185,7 @@ def numbers(line):
 def fill(a, turns):
     mark, v = os.path.join(a.vault, "filled.json"), Vault(a.program, a.vault)
     if os.path.exists(mark):
-        with open(mark) as f:
-            state = json.load(f)
+        state = read_object(mark, ("turns", "place"))
         if state["turns"] != a.turns:
             raise Broken(f"{a.vault} holds {state['turns']} turns, not {a.turns}: name another folder")
         return state["place"]
@@ -239,7 +268,7 @@ def at_rank(values, share):
 
 def summary(rounds):
     """the eight numbers the judgement reads, one value a round"""
-    trips = lambda name: [statistics.median(r["round_trip"][name]) for r in rounds]
+    trips = lambda name: [median(name, r["round_trip"][name]) for r in rounds]
     return {
         **{name: trips(name) for name in ("start", "search", "recall", "write", "stop")},
         "memory": [r["memory"]["heap"] / MIB for r in rounds],
@@ -288,7 +317,7 @@ def judge(goal, before, now):
     """kept or not, and why: `before` and `now` hold one value a round of each of the eight"""
     lines, better, worse = [], False, []
     for name in GOALS:
-        was, is_ = statistics.median(before[name]), statistics.median(now[name])
+        was, is_ = median(name, before[name]), median(name, now[name])
         spread = max((max(v) - min(v)) / 2 for v in (before[name], now[name]))
         noise = max(0.03 * was, spread)
         moved = "better" if is_ < was - noise else "worse" if is_ > was + noise else "the same"
@@ -320,11 +349,18 @@ def main():
     ap.add_argument("--against")
     ap.add_argument("--goal", choices=GOALS)
     a = ap.parse_args()
+    for name in ("rounds", "asks", "writes"):
+        if getattr(a, name) < 1:
+            raise Broken(f"--{name} {getattr(a, name)}: it takes at least 1 to measure")
     if bool(a.against) != bool(a.goal):
         raise Broken("--against and --goal go together")
+    # Before anything is measured, and before --out writes: a run before that does not read is told at once.
+    before = run_before(a.against) if a.against else None
     a.program, a.vault = os.path.abspath(a.program), os.path.abspath(a.vault)
     named = a.turns_from and [read_lines(os.path.join(a.turns_from, f"{name}.jsonl.gz")) for name in ("turns", "questions")]
     turns, questions = named or made_turns()
+    if not turns or len(questions) < a.rounds:
+        raise Broken(f"{len(turns)} turns and {len(questions)} questions: it takes a turn, and a question for each of the {a.rounds} rounds")
     place = fill(a, turns)
     rounds = [round_of(a, place, turns, questions, at) for at in range(a.rounds)]
     table(a, rounds)
@@ -332,10 +368,8 @@ def main():
     if a.out:
         with open(a.out, "w") as f:
             json.dump(now, f)
-    if not a.against:
+    if before is None:
         return 0
-    with open(a.against) as f:
-        before = json.load(f)
     if (before["turns"], before["machine"]) != (now["turns"], now["machine"]):
         raise Broken("the run before is of another size or another machine")
     return judge(a.goal, before["numbers"], now["numbers"])
@@ -344,6 +378,8 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (Broken, OSError) as e:
-        print(f"cannot measure: {e}")
-        sys.exit(2)
+    except Exception as e:  # every failure, not the foreseen ones alone: Python would end with 1, which says REVERT
+        try:
+            print(f"cannot measure: {e}")
+        finally:  # also when the line itself cannot be written
+            sys.exit(2)

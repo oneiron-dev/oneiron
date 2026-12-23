@@ -168,7 +168,8 @@ pub const TURN_TRACE_VAR: &str = "ONEIRON_TURN_TRACE";
 ///   store_build=<us> journal_append=<us> journal_sync=<us> publish=<us> receipt_view=<us> reply=<us> reads=<count>`,
 ///   the twelve steps of `core_rows::time::Step` and the whole span from the queue's mark to the reply's end, in
 ///   microseconds. An item of `calls` begins when the door takes it up and ends when its answer is made; the one write
-///   of the commits that waited for the line's end comes after its last item and is in no item's record.
+///   of the commits that waited for the line's end comes after its last item and is in no item's record. The reads of a
+///   line that are recorded are answered one after another, never beside each other: each record is of its own call.
 /// - `host.reads: <verb> rows=<us> words=<us> vector=<us> time=<us> walk=<us>` behind the record of a call that read
 ///   more than rows: what its `memory_reads` was made of (`core_rows::time::ReadKind`).
 ///
@@ -1932,6 +1933,9 @@ impl Host {
         };
         // Only a consecutive run of named calls with their own proofs. A write,
         // malformed item or machine signature is a barrier, not a hole to skip.
+        // So is a read the step profile records: it goes alone, under a handle of
+        // its own (`door_item`), and its record is of that one call.
+        let profile = self.steps_at(side).filter(|steps| steps.is_on());
         let mut rest = params.calls.as_deref().unwrap_or_default();
         while let Some((one, tail)) = rest.split_first() {
             let began = Instant::now();
@@ -1943,6 +1947,10 @@ impl Host {
                 .map_while(|raw| {
                     let p = serde_json::from_str::<Params>(raw.get()).ok()?;
                     p.call.as_ref()?;
+                    let named = p.verb.as_deref()?;
+                    if profile.as_ref().is_some_and(|steps| steps.records(named)) {
+                        return None;
+                    }
                     let model = p.model_view();
                     let (call, verb, input, place, presented) = self.call_parts(p, side).ok()?;
                     self.gate.recall_read(&verb).then_some((

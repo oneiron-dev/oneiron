@@ -1,7 +1,10 @@
 //! A number changes neither the input judged by the Gate nor the ordinary answer.
 
 use core_base::{Id, register::Name};
-use core_gate::{Gate, tables::core_decl, types::CallId};
+use core_gate::types::{CallId, SteadyClock};
+use core_gate::{Gate, tables::core_decl};
+use core_grant::Reach;
+use core_pack_api::decls::grant::{Holder, powers};
 use core_pack_api::{ContentHash, ImportAnswer, RunnerInstance, RunnerStart, RunnerStep};
 use core_rows::memory::EntityId;
 use core_rows::scope::{Moment, Place};
@@ -9,13 +12,16 @@ use core_rows::store::{Change, Stamp};
 use core_store::{Store, WriteHandle};
 use host_node::door::{ask, door_in};
 use host_node::forms::Forms;
-use proofs_host::Machine;
+use proofs_host::linking_pack::{WALK, link, linking, node};
+use proofs_host::program::log_in_a_home_of_its_own;
+use proofs_host::{Build, Machine, Vault};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const CLAIM: Name = Name::new("memory.state_claim");
 const READ: Name = Name::new("memory.read_row");
@@ -344,4 +350,87 @@ fn a_pair_arriving_after_binding_is_read_by_key() {
         rpc.rpc_request_bytes(&CLAIM, short).unwrap().unwrap(),
         whole
     );
+}
+
+/// A steady clock one microsecond on at each reading, so that no span of the step profile reads as nothing.
+struct Counting(AtomicU64);
+
+impl SteadyClock for Counting {
+    fn micros(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+/// Three reads that may run beside each other, asked in one `calls` line while the step profile is on: the run log has a
+/// record of each of the Owner's two, and of each what its reads were made of, a walk of the graph. The one between
+/// them, of a person who is not the Owner, leaves none.
+#[test]
+fn each_recorded_read_of_a_calls_line_has_a_step_record_of_its_own() {
+    let name = "each_recorded_read_of_a_calls_line_has_a_step_record_of_its_own";
+    let log = log_in_a_home_of_its_own(module_path!(), name, |_| three_walks_in_a_line());
+    let Some(log) = log else { return };
+    let steps = format!("host.steps: {WALK} whole=");
+    let steps = log.lines().filter(|line| line.starts_with(&steps));
+    assert_eq!(steps.count(), 2, "{log}");
+    let reads = format!("host.reads: {WALK} ");
+    let reads = log.lines().filter(|line| line.starts_with(&reads));
+    let walked = reads.filter_map(|line| line.split_once(" walk="));
+    let walked: Vec<&str> = walked.map(|(_, us)| us).collect();
+    assert_eq!(walked.len(), 2, "{log}");
+    assert!(!walked.contains(&"0"), "{log}");
+}
+
+/// Serves a vault of two linked nodes with the profile on from its open, and asks its door for three walks in one line:
+/// two of the Owner's, and between them one of Ben's, who may read there.
+fn three_walks_in_a_line() {
+    let (links, body) = linking();
+    let build = Build::default().with_pack(links.clone(), body);
+    let mut vault = Vault::open(build.opening_with(|opening| {
+        opening.ports.steady = Some(Arc::new(Counting(AtomicU64::new(0))));
+        opening.ports.observe_steps();
+    }));
+    vault.install(&links);
+    let [heron, mill] =
+        ["heron", "mill"].map(|name| node(&mut vault, name, &format!("the {name}"), place()));
+    link(&mut vault, &heron, &mill, place());
+    let from = EntityId(Id::from_stored(&heron.key).unwrap());
+    let from = core_base::hex::encode(&postcard::to_allocvec(&from).unwrap());
+    let ben = vault.let_in("Ben", None);
+    let may = [powers::READ, WALK];
+    vault.give(Holder::person(ben.person), None, &may, Reach::At(place()));
+    let now = vault.machine.opening().clock.now();
+    let calls = ["first", "Ben's", "second"].map(|name| {
+        let id = CallId::of(&[name.as_bytes()]);
+        let proof = if name == "Ben's" {
+            Some(vault.proof_of(id, &ben.key))
+        } else {
+            vault.host().challenge(id);
+            vault.host().gate().present_signing_key(id, now)
+        };
+        let Some(core_people::Presented::Key { key, signature }) = proof else {
+            panic!("a key proves each of them")
+        };
+        json!({
+            "verb":WALK, "place":place(), "call":name, "as":{"key":key, "signature":signature},
+            "args_raw":from
+        })
+    });
+    let door = door_in(&vault.machine.keys());
+    let listener = UnixListener::bind(&door).unwrap();
+    std::fs::set_permissions(&door, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let client = std::thread::spawn({
+        let door = door.clone();
+        move || {
+            let answered = ask(&door, "calls", &json!({"calls":calls}));
+            ask(&door, "stop", &json!({})).unwrap();
+            answered.unwrap()
+        }
+    });
+    let host = vault.host();
+    host.serve_listeners(&door, None, vec![listener]).unwrap();
+    let line = client.join().unwrap();
+    for at in 0..3 {
+        let answer = &line["result"]["answers"][at]["result"]["answer"];
+        assert_eq!(answer, "done", "{line}");
+    }
 }

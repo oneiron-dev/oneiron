@@ -1,7 +1,8 @@
 //! A small pack of linked entities, so that a walk of the graph index has links to follow in a test: the words of a
 //! node's label are indexed, and so are its edges for the graph.
 //!
-//! [`node`], [`held_node`] and [`link`] put them, as the Owner. A pack under test then asks or walks for itself.
+//! [`node`], [`held_node`] and [`link`] put them, as the Owner. A pack under test then asks or walks for itself; a test
+//! of the host walks them with the pack's own read, [`WALK`].
 
 use crate::{Vault, decode};
 use core_checkin::classes::REVERSIBLE_WORK;
@@ -14,7 +15,7 @@ use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, KindDecl, ReaderRule, RowKey, Shape, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
+    HookOutcome, HookPoint, Pin, Undo, VerbDecl, VerbMark, Version,
 };
 
 pub const PACK: Name = Name::new("links");
@@ -23,6 +24,9 @@ pub const PACK: Name = Name::new("links");
 pub const PUT: Name = Name::new("links.put");
 /// Links two nodes by one edge at the call's place: the edge's key.
 pub const LINK: Name = Name::new("links.link");
+/// Walks the graph two links deep from one node, by its [`EntityId`]: the nodes it reached, each with its weight. A
+/// read that may run beside others of its line.
+pub const WALK: Name = Name::new("links.walk");
 pub const KIND_NODE: Name = Name::new("links.node");
 /// A node that only its holders read, as a private note is.
 pub const KIND_HELD_NODE: Name = Name::new("links.held_node");
@@ -54,7 +58,9 @@ pub fn linking() -> (Declaration, LinkingPack) {
         name: EFFECT,
         guarded: false,
     }];
-    d.verbs = vec![writes(PUT), writes(LINK)];
+    let walks = VerbDecl::read(WALK, form.clone(), form.clone());
+    d.verbs = vec![writes(PUT), writes(LINK), walks];
+    d.verb_marks = vec![(WALK, VerbMark::ReadBeside)];
     (d.clone(), LinkingPack(d))
 }
 
@@ -105,6 +111,14 @@ impl CompiledBody for LinkingPack {
     ) -> Result<Answer, Refusal> {
         let args = decode::<ActInput>(input).args;
         let memory = core.memory();
+        if *name == WALK {
+            let EntityId(from) = decode(&args);
+            let reached = memory.graph_walk(view, &[from], 2);
+            return Ok(Answer {
+                output: postcard::to_allocvec(&reached).expect("plain data"),
+                ..Answer::default()
+            });
+        }
         let writer = memory.writer().expect("the act has a proved writer");
         let by = WriteContext { writer, at: cx.at };
         let (place, level) = (cx.place, level::PRIVATE);

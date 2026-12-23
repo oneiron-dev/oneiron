@@ -75,20 +75,34 @@ pub fn program() -> PathBuf {
 /// Runs this very test once more in a process of its own, whose home folder is a new empty one, and only there does
 /// what `test` says; for code that reads the environment of its process. `module` is the caller's `module_path!()`.
 pub fn in_a_home_of_its_own(module: &str, name: &str, test: impl FnOnce(&Path)) {
+    log_in_a_home_of_its_own(module, name, test);
+}
+
+/// [`in_a_home_of_its_own`], and what that process wrote on its standard error: the run log of a host the test serves
+/// there, which goes past the lines a test's runner keeps to itself. `None` in the process of its own.
+pub fn log_in_a_home_of_its_own(
+    module: &str,
+    name: &str,
+    test: impl FnOnce(&Path),
+) -> Option<String> {
     const HOME: &str = "PROOFS_HOME_OF_ITS_OWN";
     if let Some(home) = std::env::var_os(HOME) {
-        return test(Path::new(&home));
+        test(Path::new(&home));
+        return None;
     }
     let folder = crate::a_folder();
     let inside = module.split_once("::").map(|(_, inside)| inside);
     let name = inside.map_or(name.to_string(), |inside| format!("{inside}::{name}"));
-    let own = said(output_of(
+    let ran = output_of(
         Command::new(std::env::current_exe().expect("a test knows its program"))
             .args(["--exact", &name])
             .env("HOME", folder.path())
             .env(HOME, folder.path()),
-    ));
+    );
+    let log = String::from_utf8_lossy(&ran.stderr).into_owned();
+    let own = said(ran);
     assert!(own.contains(&format!("test {name} ... ok")), "{own}");
+    Some(log)
 }
 
 /// Where a build with coverage counters writes them, handed on to the program a test starts: else what only the

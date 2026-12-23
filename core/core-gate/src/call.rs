@@ -3810,22 +3810,23 @@ fn run_body_with_input(
                 crate::budget::check_reply(&read, &cx, &f.input)?;
                 crate::meter::check_quote_reply(&read, f, judged, &cx, &f.input)?;
             }
+            // A step of the Gate's in the body's place is the body to the step profile: each runs inside its span.
+            let owner = || judge::proved_owner(&read, &f.actor);
             if *verb == crate::core_body::part_a::memory::OPEN_HELD {
-                return Ok(Ran::Answered(open_held_step(
-                    gate, &read, judged, f, times,
-                )?));
+                let step = || open_held_step(gate, &read, judged, f, times);
+                return body_span(steps.as_ref(), owner, step).map(Ran::Answered);
             }
             if *verb == crate::core_body::part_b::replica_versions::VERSIONS_BESIDE {
-                return Ok(Ran::Answered(versions_beside_step(&read, judged, f)?));
+                let step = || versions_beside_step(&read, judged, f);
+                return body_span(steps.as_ref(), owner, step).map(Ran::Answered);
             }
             if *verb == crate::core_body::part_b::replica_versions::SETTLE_VERSIONS {
-                return Ok(Ran::Answered(settle_versions_step(
-                    gate, &read, judged, f, times,
-                )?));
+                let step = || settle_versions_step(gate, &read, judged, f, times);
+                return body_span(steps.as_ref(), owner, step).map(Ran::Answered);
             }
             if let Some(route) = hands::route_of(verb, read.folded.rooted) {
-                let out = hands::run(gate, route, *body, &read, judged, f, times)?;
-                return Ok(Ran::Answered(out));
+                let step = || hands::run(gate, route, *body, &read, judged, f, times);
+                return body_span(steps.as_ref(), owner, step).map(Ran::Answered);
             }
             let signer = sign::acting_key(gate, &read, &judged.actor);
             let owner_bound = opening::resume::decide_bound(&read, f, judged);
@@ -3854,7 +3855,7 @@ fn run_body_with_input(
             // Check-in judges whose answer counts by the strength of the proof the Gate took (CK-2, card
             // T10): a holder's key counts only when the caller proved a key. The declared body is the
             // same call with the weakest strength.
-            Step::PackBody.begins(steps.as_ref().filter(|_| judge::proved_owner(&read, &f.actor)));
+            Step::PackBody.begins(steps.as_ref().filter(|_| owner()));
             let mut answer = if *verb == crate::core_body::part_b::checkin::ANSWER {
                 crate::core_body::part_b::checkin::answer_proved(
                     hands::strength_of(&judged.actor),
@@ -4362,9 +4363,9 @@ fn read_for_body(gate: &Gate, f: &Flight, times: Times) -> (Box<ReadState>, Opti
     (read, steps)
 }
 
-/// A pack's body run inside the step profile's span of it: the span opens for an actor the Gate proved to be the Owner
-/// (`owner`, asked only under a profile), and the body's return begins the commit's preparation. For anyone else the
-/// call's chain breaks off here and leaves no record.
+/// A pack's body, or a step of the Gate's in the place of a core verb's, run inside the step profile's span of it: the
+/// span opens for an actor the Gate proved to be the Owner (`owner`, asked only under a profile), and the body's return
+/// begins the commit's preparation. For anyone else the call's chain breaks off here and leaves no record.
 fn body_span<T>(
     steps: Option<&StepHandle>,
     owner: impl FnOnce() -> bool,

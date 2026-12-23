@@ -35,6 +35,7 @@ use std::sync::Arc;
 mod line_of_calls;
 mod plain_reads_leave_nothing;
 mod read_group;
+mod step_profile;
 
 const P: Purpose = Purpose::new("test.gate.call");
 
@@ -132,7 +133,7 @@ fn notes() -> Declaration {
 
 fn other() -> Declaration {
     let mut d = Declaration::new(OTHER, Version::new(1, 0, 0));
-    d.kinds = vec![KindDecl::new(OTHER_THING, OTHER_THING, Shape::Table)];
+    d.kinds = vec![KindDecl::new(OTHER_THING, OTHER_THING, Shape::Table).both_stand()];
     d
 }
 
