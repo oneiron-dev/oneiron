@@ -10,11 +10,22 @@
 use super::*;
 
 fn remove(person: PersonId) -> Vec<u8> {
-    bytes(&PutOut { person, how: PutOutHow::Remove })
+    bytes(&PutOut {
+        person,
+        how: PutOutHow::Remove,
+    })
 }
 
 fn owners_role(person: PersonId) -> Vec<u8> {
-    grant_payload(&Give { holder: Holder::person(person), role: Some(core_grant::roles::OWNER), powers: BTreeSet::new(), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None })
+    grant_payload(&Give {
+        holder: Holder::person(person),
+        role: Some(core_grant::roles::OWNER),
+        powers: BTreeSet::new(),
+        reach: Reach::Vault,
+        kind: GrantKind::Ordinary,
+        line_maxima: BTreeMap::new(),
+        widens: None,
+    })
 }
 
 /// [`second`], where the second person holds the power to remove, as an Admin of the default role table does (their
@@ -31,12 +42,37 @@ struct AdminAndOwner {
 }
 
 fn an_admin_and_a_second_owner() -> AdminAndOwner {
-    let Second { mut m, mut a, p2, k2, mut acts, .. } = second();
-    let can_remove = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, give_payload(Holder::person(p2), powers::REMOVE));
+    let Second {
+        mut m,
+        mut a,
+        p2,
+        k2,
+        mut acts,
+        ..
+    } = second();
+    let can_remove = a.s.next(
+        &m,
+        &a.owner,
+        a.vault,
+        grant_kinds::GIVE,
+        give_payload(Holder::person(p2), powers::REMOVE),
+    );
     assert_eq!(m.take(&can_remove), FoldOutcome::Counted);
     let owner = PersonId::of(&[b"third"]);
-    let admitted = Admitted { person: owner, kind: PersonKind::Human, invitation: None, rooting: false, first: false };
-    let admit = a.s.next(&m, &a.owner, a.vault, KIND_PERSON_ADMITTED, bytes(&admitted));
+    let admitted = Admitted {
+        person: owner,
+        kind: PersonKind::Human,
+        invitation: None,
+        rooting: false,
+        first: false,
+    };
+    let admit = a.s.next(
+        &m,
+        &a.owner,
+        a.vault,
+        KIND_PERSON_ADMITTED,
+        bytes(&admitted),
+    );
     assert_eq!(m.take(&admit), FoldOutcome::Counted);
     acts.extend([can_remove, admit]);
     let before_the_give = log::heads(&m.view());
@@ -44,7 +80,15 @@ fn an_admin_and_a_second_owner() -> AdminAndOwner {
     acts.extend(made);
     assert_eq!(m.folded.owners().len(), 2, "two Owners");
     let owner_key = a.s.ks.public(&key).expect("a key of this test");
-    AdminAndOwner { m, a, admin: k2, owner, owner_key, acts, before_the_give }
+    AdminAndOwner {
+        m,
+        a,
+        admin: k2,
+        owner,
+        owner_key,
+        acts,
+        before_the_give,
+    }
 }
 
 /// The rule for a test that draws new keys: Vault's order breaks a tie of one moment by act id, and the ids are new
@@ -67,25 +111,69 @@ fn in_both_orders_of(case: impl Fn() -> (ActId, ActId)) {
 /// that signed that put-out. Each is proved on its own branch; in both arrival orders both land: People's rule
 /// refuses the put-out where the removal landed first (its signer's key is gone), and the fold lands it as proved.
 #[test]
-fn an_owners_put_out_of_an_owner_lands_beside_the_removal_of_its_signers_key_in_every_arrival_order() {
+fn an_owners_put_out_of_an_owner_lands_beside_the_removal_of_its_signers_key_in_every_arrival_order()
+ {
     in_both_orders_of(|| {
-        let Second { mut m, mut a, p2, k2, mut acts, .. } = second();
+        let Second {
+            mut m,
+            mut a,
+            p2,
+            k2,
+            mut acts,
+            ..
+        } = second();
         let first = first_person();
-        let give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, owners_role(p2));
+        let give =
+            a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, owners_role(p2));
         assert_eq!(m.take(&give), FoldOutcome::Counted);
         let (_, elsewhere) = a.s.key();
-        let hand_on = a.s.next(&m, &a.owner, a.vault, core_vault::part::KIND_ROOT_HANDED_ON, bytes(&core_vault::part::RootHandedOn { to: elsewhere }));
-        assert_eq!(m.take(&hand_on), FoldOutcome::Counted, "the root is handed on to a key of neither Owner");
+        let hand_on = a.s.next(
+            &m,
+            &a.owner,
+            a.vault,
+            core_vault::part::KIND_ROOT_HANDED_ON,
+            bytes(&core_vault::part::RootHandedOn { to: elsewhere }),
+        );
+        assert_eq!(
+            m.take(&hand_on),
+            FoldOutcome::Counted,
+            "the root is handed on to a key of neither Owner"
+        );
         let (k2, by_kit) = an_owner_key_from_their_kit(&mut a, &mut m, p2, &k2);
         acts.extend([vec![give, hand_on], by_kit].concat());
         let heads = log::heads(&m.view());
-        let put_out = a.s.sign(&a.owner, a.vault, KIND_PERSON_PUT_OUT, remove(p2), heads.clone());
-        let key_gone = a.s.sign(&k2, a.vault, KIND_KEY_REMOVED, bytes(&KeyRemoval { person: first, key: a.owner_pub }), heads);
+        let put_out = a.s.sign(
+            &a.owner,
+            a.vault,
+            KIND_PERSON_PUT_OUT,
+            remove(p2),
+            heads.clone(),
+        );
+        let key_gone = a.s.sign(
+            &k2,
+            a.vault,
+            KIND_KEY_REMOVED,
+            bytes(&KeyRemoval {
+                person: first,
+                key: a.owner_pub,
+            }),
+            heads,
+        );
         let m = every_arrival_order(&acts, &[put_out.clone(), key_gone.clone()]);
-        assert_eq!(log::verdict(&m.view(), &put_out.id()), Some(Verdict::Proved));
-        assert_eq!(log::verdict(&m.view(), &key_gone.id()), Some(Verdict::Proved));
+        assert_eq!(
+            log::verdict(&m.view(), &put_out.id()),
+            Some(Verdict::Proved)
+        );
+        assert_eq!(
+            log::verdict(&m.view(), &key_gone.id()),
+            Some(Verdict::Proved)
+        );
         assert!(m.folded.people.is_in(&first) && !m.folded.people.is_in(&p2));
-        assert_eq!(m.folded.people.person_of_key(&a.owner_pub), None, "the first Owner's key is removed");
+        assert_eq!(
+            m.folded.people.person_of_key(&a.owner_pub),
+            None,
+            "the first Owner's key is removed"
+        );
         assert_eq!(m.folded.owners(), &[first]);
         (put_out.id(), key_gone.id())
     });
@@ -97,27 +185,75 @@ fn an_owners_put_out_of_an_owner_lands_beside_the_removal_of_its_signers_key_in_
 /// take-back both count for nothing with People's word, the Owner is in with their key, and the take-back stands.
 #[test]
 #[ignore = "waits for the owner's ruling on removals of one moment"]
-fn a_former_owner_signing_at_parents_from_before_the_take_back_reaches_no_owner_in_every_arrival_order() {
+fn a_former_owner_signing_at_parents_from_before_the_take_back_reaches_no_owner_in_every_arrival_order()
+ {
     in_both_orders_of(|| {
-        let AdminAndOwner { mut m, mut a, admin, owner, owner_key, mut acts, .. } = an_admin_and_a_second_owner();
+        let AdminAndOwner {
+            mut m,
+            mut a,
+            admin,
+            owner,
+            owner_key,
+            mut acts,
+            ..
+        } = an_admin_and_a_second_owner();
         let p2 = PersonId::of(&[b"second"]);
-        let give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, owners_role(p2));
+        let give =
+            a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, owners_role(p2));
         assert_eq!(m.take(&give), FoldOutcome::Counted);
         let (old_key, by_kit) = an_owner_key_from_their_kit(&mut a, &mut m, p2, &admin);
         acts.extend([vec![give.clone()], by_kit].concat());
         assert_eq!(m.folded.owners().len(), 3, "three Owners");
         let before_the_take_back = log::heads(&m.view());
-        let take_back = a.s.sign(&a.owner, a.vault, grant_kinds::TAKE_BACK, grant_payload(&TakeBack { grant: GrantId::of(&[&give.id().0.to_stored()]) }), before_the_take_back.clone());
-        let put_out = a.s.sign(&old_key, a.vault, KIND_PERSON_PUT_OUT, remove(owner), before_the_take_back);
+        let take_back = a.s.sign(
+            &a.owner,
+            a.vault,
+            grant_kinds::TAKE_BACK,
+            grant_payload(&TakeBack {
+                grant: GrantId::of(&[&give.id().0.to_stored()]),
+            }),
+            before_the_take_back.clone(),
+        );
+        let put_out = a.s.sign(
+            &old_key,
+            a.vault,
+            KIND_PERSON_PUT_OUT,
+            remove(owner),
+            before_the_take_back,
+        );
         // A signer's second act builds on its first: the removal of the key has seen the put-out and nothing later.
-        let key_gone = a.s.sign(&old_key, a.vault, KIND_KEY_REMOVED, bytes(&KeyRemoval { person: owner, key: owner_key }), vec![put_out.id()]);
-        let m = every_arrival_order(&acts, &[take_back.clone(), put_out.clone(), key_gone.clone()]);
-        let not_an_owner_key = Some(Verdict::CountsForNothing(core_people::words::NOT_AN_OWNER_KEY));
-        assert_eq!(log::verdict(&m.view(), &take_back.id()), Some(Verdict::Proved), "the role as Owner is taken back");
+        let key_gone = a.s.sign(
+            &old_key,
+            a.vault,
+            KIND_KEY_REMOVED,
+            bytes(&KeyRemoval {
+                person: owner,
+                key: owner_key,
+            }),
+            vec![put_out.id()],
+        );
+        let m = every_arrival_order(
+            &acts,
+            &[take_back.clone(), put_out.clone(), key_gone.clone()],
+        );
+        let not_an_owner_key = Some(Verdict::CountsForNothing(
+            core_people::words::NOT_AN_OWNER_KEY,
+        ));
+        assert_eq!(
+            log::verdict(&m.view(), &take_back.id()),
+            Some(Verdict::Proved),
+            "the role as Owner is taken back"
+        );
         assert_eq!(log::verdict(&m.view(), &put_out.id()), not_an_owner_key);
         assert_eq!(log::verdict(&m.view(), &key_gone.id()), not_an_owner_key);
-        assert!(m.folded.people.is_in(&owner) && m.folded.people.person_of_key(&owner_key) == Some(owner));
-        assert!(m.folded.owners().len() == 2 && !m.folded.owners().contains(&p2), "two Owners, and the signer is none of them");
+        assert!(
+            m.folded.people.is_in(&owner)
+                && m.folded.people.person_of_key(&owner_key) == Some(owner)
+        );
+        assert!(
+            m.folded.owners().len() == 2 && !m.folded.owners().contains(&p2),
+            "two Owners, and the signer is none of them"
+        );
         (take_back.id(), put_out.id())
     });
 }
@@ -129,23 +265,58 @@ fn a_former_owner_signing_at_parents_from_before_the_take_back_reaches_no_owner_
 /// third person is in and an Owner, and the second is out.
 #[test]
 #[ignore = "waits for the owner's ruling on removals of one moment"]
-fn a_put_out_owner_signing_at_parents_from_before_their_own_put_out_reaches_no_owner_in_both_arrival_orders() {
+fn a_put_out_owner_signing_at_parents_from_before_their_own_put_out_reaches_no_owner_in_both_arrival_orders()
+ {
     in_both_orders_of(|| {
-        let AdminAndOwner { mut m, mut a, admin, owner, mut acts, .. } = an_admin_and_a_second_owner();
+        let AdminAndOwner {
+            mut m,
+            mut a,
+            admin,
+            owner,
+            mut acts,
+            ..
+        } = an_admin_and_a_second_owner();
         let p2 = PersonId::of(&[b"second"]);
-        let give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, owners_role(p2));
+        let give =
+            a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, owners_role(p2));
         assert_eq!(m.take(&give), FoldOutcome::Counted);
         let (old_key, by_kit) = an_owner_key_from_their_kit(&mut a, &mut m, p2, &admin);
         acts.extend([vec![give], by_kit].concat());
         assert_eq!(m.folded.owners().len(), 3, "three Owners");
         let before_the_put_out = log::heads(&m.view());
-        let signer_out = a.s.sign(&a.owner, a.vault, KIND_PERSON_PUT_OUT, remove(p2), before_the_put_out.clone());
-        let back_dated = a.s.sign(&old_key, a.vault, KIND_PERSON_PUT_OUT, remove(owner), before_the_put_out);
+        let signer_out = a.s.sign(
+            &a.owner,
+            a.vault,
+            KIND_PERSON_PUT_OUT,
+            remove(p2),
+            before_the_put_out.clone(),
+        );
+        let back_dated = a.s.sign(
+            &old_key,
+            a.vault,
+            KIND_PERSON_PUT_OUT,
+            remove(owner),
+            before_the_put_out,
+        );
         let m = every_arrival_order(&acts, &[signer_out.clone(), back_dated.clone()]);
-        assert_eq!(log::verdict(&m.view(), &signer_out.id()), Some(Verdict::Proved), "the second person is put out");
-        assert_ne!(log::verdict(&m.view(), &back_dated.id()), Some(Verdict::Proved), "the put-out person's put-out does not land on an Owner");
-        assert!(m.folded.people.is_in(&owner) && !m.folded.people.is_in(&p2), "the third person is in, the second is out");
-        assert!(m.folded.owners().contains(&owner) && !m.folded.owners().contains(&p2), "the third person is still an Owner, the second is none");
+        assert_eq!(
+            log::verdict(&m.view(), &signer_out.id()),
+            Some(Verdict::Proved),
+            "the second person is put out"
+        );
+        assert_ne!(
+            log::verdict(&m.view(), &back_dated.id()),
+            Some(Verdict::Proved),
+            "the put-out person's put-out does not land on an Owner"
+        );
+        assert!(
+            m.folded.people.is_in(&owner) && !m.folded.people.is_in(&p2),
+            "the third person is in, the second is out"
+        );
+        assert!(
+            m.folded.owners().contains(&owner) && !m.folded.owners().contains(&p2),
+            "the third person is still an Owner, the second is none"
+        );
         (signer_out.id(), back_dated.id())
     });
 }
@@ -159,11 +330,31 @@ fn a_put_out_owner_signing_at_parents_from_before_their_own_put_out_reaches_no_o
 #[ignore = "waits for the owner's ruling on removals of one moment"]
 fn a_put_out_signed_at_parents_from_before_the_give_reaches_no_owner_in_both_arrival_orders() {
     in_both_orders_of(|| {
-        let AdminAndOwner { m, mut a, admin, owner, owner_key, acts, before_the_give } = an_admin_and_a_second_owner();
-        let back_dated = a.s.sign(&admin, a.vault, KIND_PERSON_PUT_OUT, remove(owner), before_the_give.clone());
-        let before = acts.iter().position(|act| act.body.parents == before_the_give).expect("the first act after those heads");
+        let AdminAndOwner {
+            m,
+            mut a,
+            admin,
+            owner,
+            owner_key,
+            acts,
+            before_the_give,
+        } = an_admin_and_a_second_owner();
+        let back_dated = a.s.sign(
+            &admin,
+            a.vault,
+            KIND_PERSON_PUT_OUT,
+            remove(owner),
+            before_the_give.clone(),
+        );
+        let before = acts
+            .iter()
+            .position(|act| act.body.parents == before_the_give)
+            .expect("the first act after those heads");
         let (base, made) = acts.split_at(before);
-        let arrivals: [Vec<&SignedAct>; 2] = [made.iter().chain([&back_dated]).collect(), [&back_dated].into_iter().chain(made).collect()];
+        let arrivals: [Vec<&SignedAct>; 2] = [
+            made.iter().chain([&back_dated]).collect(),
+            [&back_dated].into_iter().chain(made).collect(),
+        ];
         drop(m);
         for (n, arrival) in arrivals.iter().enumerate() {
             let mut m = TestMachine::new(&tables(), false);
@@ -172,10 +363,23 @@ fn a_put_out_signed_at_parents_from_before_the_give_reaches_no_owner_in_both_arr
                 m.take(act);
             }
             assert_same(&opened(&m), &m.folded);
-            assert_eq!(log::verdict(&m.view(), &back_dated.id()), Some(Verdict::CountsForNothing(core_people::words::NOT_AN_OWNER_KEY)), "arrival {n}");
-            assert!(m.folded.people.is_in(&owner), "the Owner is in, arrival {n}");
+            assert_eq!(
+                log::verdict(&m.view(), &back_dated.id()),
+                Some(Verdict::CountsForNothing(
+                    core_people::words::NOT_AN_OWNER_KEY
+                )),
+                "arrival {n}"
+            );
+            assert!(
+                m.folded.people.is_in(&owner),
+                "the Owner is in, arrival {n}"
+            );
             assert_eq!(m.folded.owners().len(), 2, "two Owners, arrival {n}");
-            assert_eq!(m.folded.people.person_of_key(&owner_key), Some(owner), "the Owner's own acts count, arrival {n}");
+            assert_eq!(
+                m.folded.people.person_of_key(&owner_key),
+                Some(owner),
+                "the Owner's own acts count, arrival {n}"
+            );
         }
         (back_dated.id(), made[1].id())
     });
@@ -188,15 +392,45 @@ fn a_put_out_signed_at_parents_from_before_the_give_reaches_no_owner_in_both_arr
 /// counts for nothing with People's word and the Owner holds both keys.
 #[test]
 #[ignore = "waits for the owner's ruling on removals of one moment"]
-fn a_key_removal_signed_at_parents_from_before_the_give_reaches_no_key_of_an_owner_in_both_arrival_orders() {
+fn a_key_removal_signed_at_parents_from_before_the_give_reaches_no_key_of_an_owner_in_both_arrival_orders()
+ {
     in_both_orders_of(|| {
-        let AdminAndOwner { m, mut a, admin, owner, owner_key, acts, before_the_give } = an_admin_and_a_second_owner();
-        let before = acts.iter().position(|act| act.body.parents == before_the_give).expect("the first act after those heads");
+        let AdminAndOwner {
+            m,
+            mut a,
+            admin,
+            owner,
+            owner_key,
+            acts,
+            before_the_give,
+        } = an_admin_and_a_second_owner();
+        let before = acts
+            .iter()
+            .position(|act| act.body.parents == before_the_give)
+            .expect("the first act after those heads");
         let (base, made) = acts.split_at(before);
         // The Owner binds the person's first key; the give comes after it.
-        let first_key = made[0].read::<KeyEnrolment>().expect("the enrolment of the first key").key;
-        let back_dated = a.s.sign(&admin, a.vault, KIND_KEY_REMOVED, bytes(&KeyRemoval { person: owner, key: first_key }), vec![made[0].id()]);
-        let arrivals: [Vec<&SignedAct>; 2] = [made.iter().chain([&back_dated]).collect(), [&made[0], &back_dated].into_iter().chain(&made[1..]).collect()];
+        let first_key = made[0]
+            .read::<KeyEnrolment>()
+            .expect("the enrolment of the first key")
+            .key;
+        let back_dated = a.s.sign(
+            &admin,
+            a.vault,
+            KIND_KEY_REMOVED,
+            bytes(&KeyRemoval {
+                person: owner,
+                key: first_key,
+            }),
+            vec![made[0].id()],
+        );
+        let arrivals: [Vec<&SignedAct>; 2] = [
+            made.iter().chain([&back_dated]).collect(),
+            [&made[0], &back_dated]
+                .into_iter()
+                .chain(&made[1..])
+                .collect(),
+        ];
         drop(m);
         for (n, arrival) in arrivals.iter().enumerate() {
             let mut m = TestMachine::new(&tables(), false);
@@ -205,9 +439,23 @@ fn a_key_removal_signed_at_parents_from_before_the_give_reaches_no_key_of_an_own
                 m.take(act);
             }
             assert_same(&opened(&m), &m.folded);
-            assert_eq!(log::verdict(&m.view(), &back_dated.id()), Some(Verdict::CountsForNothing(core_people::words::NOT_AN_OWNER_KEY)), "arrival {n}");
-            assert_eq!(m.folded.people.person_of_key(&first_key), Some(owner), "the Owner's first key stands, arrival {n}");
-            assert_eq!(m.folded.people.person_of_key(&owner_key), Some(owner), "the Owner's owner key stands, arrival {n}");
+            assert_eq!(
+                log::verdict(&m.view(), &back_dated.id()),
+                Some(Verdict::CountsForNothing(
+                    core_people::words::NOT_AN_OWNER_KEY
+                )),
+                "arrival {n}"
+            );
+            assert_eq!(
+                m.folded.people.person_of_key(&first_key),
+                Some(owner),
+                "the Owner's first key stands, arrival {n}"
+            );
+            assert_eq!(
+                m.folded.people.person_of_key(&owner_key),
+                Some(owner),
+                "the Owner's owner key stands, arrival {n}"
+            );
             assert_eq!(m.folded.owners().len(), 2, "two Owners, arrival {n}");
         }
         (back_dated.id(), made[1].id())
@@ -221,21 +469,61 @@ fn a_key_removal_signed_at_parents_from_before_the_give_reaches_no_key_of_an_own
 /// where they land; whether a take-back of an Owner's role is judged so too is a ruling this test waits for.
 #[test]
 #[ignore = "waits for the owner's ruling on removals of one moment"]
-fn a_former_owners_take_back_of_an_owners_role_signed_at_parents_from_before_their_own_take_back_reaches_no_owner() {
-    let AdminAndOwner { mut m, mut a, admin, owner, mut acts, before_the_give, .. } = an_admin_and_a_second_owner();
-    let before = acts.iter().position(|act| act.body.parents == before_the_give).expect("the first act after those heads");
+fn a_former_owners_take_back_of_an_owners_role_signed_at_parents_from_before_their_own_take_back_reaches_no_owner()
+ {
+    let AdminAndOwner {
+        mut m,
+        mut a,
+        admin,
+        owner,
+        mut acts,
+        before_the_give,
+        ..
+    } = an_admin_and_a_second_owner();
+    let before = acts
+        .iter()
+        .position(|act| act.body.parents == before_the_give)
+        .expect("the first act after those heads");
     // After the enrolment of the third person's first key comes the give of their role as Owner.
     let owners_give = acts[before + 1].id();
     let p2 = PersonId::of(&[b"second"]);
-    let give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, owners_role(p2));
+    let give =
+        a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, owners_role(p2));
     assert_eq!(m.take(&give), FoldOutcome::Counted);
     let (old_key, by_kit) = an_owner_key_from_their_kit(&mut a, &mut m, p2, &admin);
     acts.extend([vec![give.clone()], by_kit].concat());
     let heads = log::heads(&m.view());
-    let take_back = a.s.sign(&a.owner, a.vault, grant_kinds::TAKE_BACK, grant_payload(&TakeBack { grant: GrantId::of(&[&give.id().0.to_stored()]) }), heads.clone());
-    let back_dated = a.s.sign(&old_key, a.vault, grant_kinds::TAKE_BACK, grant_payload(&TakeBack { grant: GrantId::of(&[&owners_give.0.to_stored()]) }), heads);
+    let take_back = a.s.sign(
+        &a.owner,
+        a.vault,
+        grant_kinds::TAKE_BACK,
+        grant_payload(&TakeBack {
+            grant: GrantId::of(&[&give.id().0.to_stored()]),
+        }),
+        heads.clone(),
+    );
+    let back_dated = a.s.sign(
+        &old_key,
+        a.vault,
+        grant_kinds::TAKE_BACK,
+        grant_payload(&TakeBack {
+            grant: GrantId::of(&[&owners_give.0.to_stored()]),
+        }),
+        heads,
+    );
     let m = every_arrival_order(&acts, &[take_back.clone(), back_dated.clone()]);
-    assert_eq!(log::verdict(&m.view(), &take_back.id()), Some(Verdict::Proved), "the second person's role as Owner is taken back");
-    assert_ne!(log::verdict(&m.view(), &back_dated.id()), Some(Verdict::Proved), "the former Owner's take-back does not land on an Owner");
-    assert!(m.folded.owners().contains(&owner) && !m.folded.owners().contains(&p2), "the third person is still an Owner, the second is none");
+    assert_eq!(
+        log::verdict(&m.view(), &take_back.id()),
+        Some(Verdict::Proved),
+        "the second person's role as Owner is taken back"
+    );
+    assert_ne!(
+        log::verdict(&m.view(), &back_dated.id()),
+        Some(Verdict::Proved),
+        "the former Owner's take-back does not land on an Owner"
+    );
+    assert!(
+        m.folded.owners().contains(&owner) && !m.folded.owners().contains(&p2),
+        "the third person is still an Owner, the second is none"
+    );
 }

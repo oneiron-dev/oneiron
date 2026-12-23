@@ -7,5 +7,8 @@
 use core_secret::policy::Policy;
 
 fn raise() -> Policy {
-    Policy { signed_as: 2, ..Policy::default_of_the_build().next_revision() }
+    Policy {
+        signed_as: 2,
+        ..Policy::default_of_the_build().next_revision()
+    }
 }
