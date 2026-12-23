@@ -93,6 +93,24 @@ operations (5 to 7) of an effort's plan do, in its order.
   hand), the learned choice of the next read (`Next`), the rerank (`Rerank` is said and not started, G41), the second
   question (`Leg::question`).
 
+## A cut names what replaced it, an ask names writers, a reply carries vectors (row recall-forms-replacer-writer-class-and-stored-vectors)
+All three stand in the tails of the two forms: a field inside `Cut` or `Served`, which stand in lists, would move the bytes
+after it. `Reply::replaced_by` goes beside `cut` and `Reply::vectors` beside `rows`; `replacer_of` and `stored_vector_of`
+read them by a row's key.
+- The status gate names the replacer by the word of the replaced claim itself (`ClaimBody::replaced_by`), which the reader
+  was given. Whether the other claim stands, or is given to the asker, is not looked up and not said.
+- `CoreCalls::row_writer_class` tells who wrote a row: by the writer a record, a claim or an edge holds, else by the person
+  its stamp names. An ask that names writers holds each find to it in the read that found it (`Ask::wants_find`), before a
+  row counts there; an ask that names none asks the core nothing. A message is held to it as its turn where the one rule
+  of the fold (`turn_to_fold_into`) has it fold into that, else as itself: where its turn stands outside the places asked,
+  only who wrote the message counts.
+- A read passes over the rows of other writers, so for such an ask it goes on to as many rows as a read by time takes
+  (`Ask::reads_at_most`: 8,192) in place of four times its first limit, and names that ceiling where it stops there. Another
+  pack's arm is not told of the writers (`ArmAsked` has no field for them): it is asked again as far.
+- A `Drill` and an `Expand` hold to the ask of their handle too, in both.
+- A vector is read of a served row alone, after the last cut (`MemoryCalls::stored_vector`); the whole ranked search inside
+  a leg reads none.
+
 ## A leg is any read, a step is a program (row a-leg-is-any-read-a-step-is-a-program)
 `body/arms.rs` makes a leg. The pack's own six arms are functions over the view of the ask, and each is a verb too
 (`arms::arm`, one leg over the view of its own act). Any other name is asked through `CoreCalls::read_as_viewer`, and
@@ -171,13 +189,13 @@ said, and one the Setting holds at a vault, a project or a person, cuts as it di
 - A leg never answers its seeds. Where it names none the ask's count as its own, but for `.words`, `.vector` and the
   nearest rows of `.time`: those look from no row, and an effort's own plan finds a seed by them as it always did.
 - Nor does it hand on a message that would come back as a seed. The fold and a leg ask ONE rule for that
-  (`turn_to_fold_into`; `Reading::answers_a_seed`), the leg before its cut to `rows`: by the kinds, the places and the
-  fields of the ASK, whatever the leg names, and by what the reader is given. Where the message comes back as itself it is
-  a row like any other. An arm of another pack is told the seeds and knows of no fold: what it names that would come back
-  as one takes no place of the rows asked, nor of the fold cap. HOW FAR THAT GOES: `.ranked` passes over its seeds by
-  their keys (`Ask::passed_over`), after its own fold. Where its leg names kinds, places or fields that the turn is out
-  of, a message of the turn stands as itself in that search and takes one of its rows; the leg does not hand it on, and so
-  hands on fewer.
+  (`turn_to_fold_into`; `Reading::answers_a_seed`), the leg before its cut to `rows`: by the kinds, the places, the
+  fields and the writers of the ASK, whatever the leg names, and by what the reader is given. Where the message comes back
+  as itself it is a row like any other. An arm of another pack is told the seeds and knows of no fold: what it names that
+  would come back as one takes no place of the rows asked, nor of the fold cap. HOW FAR THAT GOES: `.ranked` passes over
+  its seeds by their keys (`Ask::passed_over`), after its own fold. Where its leg names kinds, places or fields that the
+  turn is out of, a message of the turn stands as itself in that search and takes one of its rows; the leg does not hand
+  it on, and so hands on fewer.
 - `.time` answers rows of one moment as the vault learned them, `first` and nearest alike. HOW FAR THAT GOES: a write is
   told to the millisecond (`Stamp::when`), and a narrowed view gives no finer order, on purpose (NI-12). So the first
   after a seed of its own millisecond is answered, for the seed is left out; which of two others of one millisecond came
@@ -532,11 +550,13 @@ The reply form `recall.form.reply` (`Reply`, `Why`) is FROZEN, as before the CHA
 Why values; a caller built with those alone reads every reply (`tests::an_older_callers_copy_of_the_reply`). After them,
 as after the twelve fields of an ask, comes a TAIL: the fields added since, in the order their rows landed, written up to
 the last that says something (`forms_recall_ranking::ends_in_a_tail`) and each read as saying nothing where the bytes end
-before it (`forms_recall_ranking::read_tail`). An ask's: `spread_stretches`, `plan`, then `inside`. A reply's: `served_as`
-(the row `recall-packs-passages-and-spreads-by-time`), said only where a text is a passage or the rows are spread, then
-`plan`, said only where the caller handed one in or a saved one was named, then `plan_version`, said only of a saved one. A
-caller of eleven fields reads such a reply by `postcard::from_bytes`, which leaves the rest. A tail is read only at the end
-of all, so a step's handle, which holds an ask before other fields, ends in the ask's tail itself.
+before it (`forms_recall_ranking::read_tail`). An ask's: `spread_stretches`, `plan`, `inside`, then `writer_classes` and
+`include_vectors`. A reply's: `served_as` (the row `recall-packs-passages-and-spreads-by-time`), said only where a text is
+a passage or the rows are spread, then `plan`, said only where the caller handed one in or a saved one was named, then
+`plan_version`, said only of a saved one, then `replaced_by`, said only where a row of `cut` names the claim that replaced
+it, then `vectors`, said only where they were asked for and a row is served. A caller of eleven fields reads such a reply
+by `postcard::from_bytes`, which leaves the rest. A tail is read only at the end of all, so a step's handle, which holds an
+ask before other fields, ends in the ask's tail itself.
 A served row (`Served`) has eleven fields: `occurred` and `learned` came at its end with the row
 `recall-reads-a-claims-occurred-clock`. A caller of nine fields misreads a reply that holds a row; no reply is stored.
 `Signal`, inside a served row, has a sixth value since the walk (`Walk`, added at the end): a caller without it cannot

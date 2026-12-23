@@ -2541,6 +2541,65 @@ mod tests {
         );
     }
 
+    /// The act's Memory gives a stored vector by the act's own view, and only where the view a body hands in shows the row
+    /// too: the Owner's view in the hand of a body that acts for `ann` opens her no vector of a row she is not given.
+    #[test]
+    fn a_stored_vector_is_given_by_the_acts_own_view_whatever_view_a_body_hands_in() {
+        use core_rows::memory::MemoryCalls;
+        let mut v = vault();
+        let text = "a heron by the weir";
+        let kept = (vec![0.6_f32, 0.8], id("a space"));
+        // The first alone is hers to read: the second is above her floor, the third of another world.
+        let rows = [
+            ("v1", world("a"), level::PRIVATE),
+            ("v2", world("a"), level::RESTRICTED),
+            ("v3", world("b"), level::PRIVATE),
+        ]
+        .map(|(origin, place, level)| {
+            let row = put(&mut v, owner(), place, level, text, origin).expect("a note");
+            let at = Moment(50);
+            let of = ix::IndexedRow {
+                row: row.clone(),
+                place,
+                written: at,
+                level,
+                sources: Vec::new(),
+            };
+            let entry = ix::VectorEntry {
+                of,
+                vector: kept.0.clone(),
+                text: ix::text_fingerprint(text),
+                space: kept.1,
+            };
+            let key = ix::vector_key(&ix::encode_row_key(&row));
+            let entry = core_memory::stored::draft(key, ix::TABLE_VECTOR, place, &entry);
+            let stamp = Stamp {
+                who: id("owner"),
+                when: at,
+                basis: id("receipt"),
+                machine: id("this machine"),
+            };
+            let batch = core_rows::store::Batch::new().put(entry);
+            let applied = v.write.apply(Change::from_batch(batch, &stamp));
+            applied.expect("the vector applies");
+            row
+        });
+        let ann = person("ann", &[world("a")], level::PRIVATE);
+        let (owners, anns) = (view(&v, owner()), view(&v, ann));
+        for (act, handed, given) in [
+            (&owners, &owners, 3),
+            (&owners, &anns, 1),
+            (&anns, &owners, 1),
+            (&anns, &anns, 1),
+        ] {
+            let vectors = rows.iter().map(|row| act.memory().stored_vector(handed, row));
+            let vectors: Vec<Option<(Vec<f32>, Id)>> = vectors.collect();
+            let mut expected = vec![None; rows.len()];
+            expected[..given].fill(Some(kept.clone()));
+            assert_eq!(vectors, expected);
+        }
+    }
+
     /// A read by the clocks hands a body the rows written last since a moment, at most its limit, and none other is
     /// among the rows the act was served: not one written before the moment, not one past the cut. So of records, whose
     /// table is read to its end, and of entities, which are found by the order Memory keeps.

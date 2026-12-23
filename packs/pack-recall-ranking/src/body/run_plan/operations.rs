@@ -207,15 +207,7 @@ impl Run<'_> {
             read: Read::Time,
             hits: near.len() as u32,
         });
-        fold_into_turns(
-            asked.core,
-            asked.view,
-            asked.inside,
-            &mut near,
-            &asked.kinds,
-            asked.fields,
-            &mut BTreeMap::new(),
-        );
+        fold_into_turns(asked, &mut near, &mut BTreeMap::new());
         near.retain(|key, _| !self.set.contains_key(key) && more(key));
         self.more_near = stopped || near.len() > room;
         let nearest = as_found(near.iter()).into_iter().take(room);

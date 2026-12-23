@@ -24,6 +24,7 @@ mod vector_relink;
 /// The places a search names: what it finds, and every number, is of the rows inside them alone.
 mod inside;
 mod todays_limit_held_entries;
+mod stored_vector;
 
 const P: Purpose = Purpose::new("test.memory.index");
 const NOTE: Name = Name::new("test.note");

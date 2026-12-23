@@ -300,6 +300,17 @@ pub fn record_key(id: RecordId) -> RowKey {
     RowKey::by_id(TABLE_RECORD, id.0)
 }
 
+/// The proved writer that the body of the row at `key` holds, as the Gate proved it at the write: a record, a claim and
+/// an edge each hold theirs. `None` for any other row: only its stamp names its writer.
+pub fn writer_held(key: &RowKey, row: &Row) -> Option<Writer> {
+    match &key.table {
+        table if *table == TABLE_RECORD => row.read::<RecordBody>().map(|body| body.writer),
+        table if *table == TABLE_CLAIM => row.read::<ClaimBody>().map(|body| body.writer),
+        table if *table == TABLE_EDGE => row.read::<EdgeBody>().map(|body| body.writer),
+        _ => None,
+    }
+}
+
 /// An edge to put between two entities.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewEdge {
@@ -854,6 +865,14 @@ pub trait MemoryCalls {
     }
     /// One row by its key, as the narrowed view gives it; `None` when it is not there, withheld or not shown.
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row>;
+    /// The vector the vault keeps of the row at `key`, and the id of the space it was made in. `None`, one answer for all
+    /// of these: the row is not there, withheld or not shown (it is read first, as [`MemoryCalls::read_row`] reads it);
+    /// it has no vector (its kind keeps none, its words are blank, or the fill after its write has not come to it yet); a
+    /// Memory that keeps no vectors. It can NOT reach: the vector of a row this view does not give, for it tells of the
+    /// row's words; which rows have one; the words it was made from.
+    fn stored_vector(&self, _view: &dyn View, _key: &RowKey) -> Option<(Vec<f32>, Id)> {
+        None
+    }
     /// The rows of a table the filter selects, in key order, cut at `limit` (0: no cut).
     fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen>;
     /// One page of [`MemoryCalls::read_rows`]: of the rows of `table` the filter selects, those whose key starts with

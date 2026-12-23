@@ -9,7 +9,9 @@ use core_base::register::{Name, Refusal};
 use core_pack_api::body::{ServedLink, ViewRead};
 use core_pack_api::{ActInput, InnerCall, PlaceFrom};
 use core_people::{PersonId, PersonKind};
-use core_rows::memory::{ClaimBody, RecordBody, Source, TABLE_CLAIM, TABLE_RECORD, WriterClass};
+use core_rows::memory::{
+    ClaimBody, RecordBody, Source, TABLE_CLAIM, TABLE_RECORD, WriterClass, writer_held,
+};
 use core_rows::store::{Row, RowKey, View};
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -135,12 +137,27 @@ fn written_by(calls: &GateCalls<'_>, key: &RowKey, row: &Row) -> (WriterClass, O
     if let Some((writer, source)) = held {
         return (writer, Some(source));
     }
-    let who = PersonId(row.stamp.who);
-    let gate = calls.gate.try_borrow().ok();
-    let writer = match gate.and_then(|gate| gate.folded.people.kind(&who)) {
+    let writer = class_by_stamp(calls, row).unwrap_or(WriterClass::Outside);
+    (writer, None)
+}
+
+/// The writer the stamp of `row` names, by the kind of person they are; one the vault's People do not know writes as from
+/// outside them. `None` while the Gate cannot be read.
+fn class_by_stamp(calls: &GateCalls<'_>, row: &Row) -> Option<WriterClass> {
+    let gate = calls.gate.try_borrow().ok()?;
+    Some(match gate.folded.people.kind(&PersonId(row.stamp.who)) {
         Some(PersonKind::Human) => WriterClass::Human,
         Some(PersonKind::Agent) => WriterClass::Agent,
         None => WriterClass::Outside,
-    };
-    (writer, None)
+    })
+}
+
+/// The class of who wrote the row at `key` ([`core_pack_api::CoreCalls::row_writer_class`]), by the rule of
+/// [`written_by`], and by the writer an edge holds. A row the act's own view does not give has no writer here.
+pub(super) fn row_writer_class(calls: &GateCalls<'_>, key: &RowKey) -> Option<WriterClass> {
+    let row = calls.header.memory.act_view().get(key)?;
+    match writer_held(key, &row) {
+        Some(writer) => Some(writer.class),
+        None => class_by_stamp(calls, &row),
+    }
 }

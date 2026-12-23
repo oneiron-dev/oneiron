@@ -2,15 +2,15 @@
 
 use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
 use core_gate::types::CallAnswer;
-use core_pack_api::ActInput;
+use core_pack_api::{ActInput, Answer};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Moment, Place, Window, level};
 use core_pack_api::rows::store::RowKey;
 use core_secret::KeyHandle;
-use pack_recall_ranking::forms::{AskArgs, Reply, Step, StepArgs};
+use pack_recall_ranking::forms::{AskArgs, Reply, Step, StepArgs, StoredVector};
 use pack_recall_ranking::{body, declaration, verbs};
-use proofs_host::{Build, Vault, decode, done};
+use proofs_host::{Build, Steered, Steps, Vault, decode, done};
 
 const TEST: Purpose = Purpose::new("recall.door_test");
 
@@ -35,6 +35,18 @@ pub fn opened_with_links() -> Vault {
     let (links, their_body) = proofs_host::linking_pack::linking();
     let build = Build::default().with_pack(declaration(), body());
     let mut vault = Vault::open(build.with_pack(links.clone(), their_body));
+    vault.install(&declaration());
+    vault.install(&links);
+    vault
+}
+
+/// [`opened_with_links`] where a step of the test's may answer a call in place of either pack's body.
+pub fn opened_with_links_behind(steps: &Steps) -> Vault {
+    let (links, their_body) = proofs_host::linking_pack::linking();
+    let build = Build::default()
+        .with_pack(declaration(), Steered::new(body(), steps.clone()))
+        .with_pack(links.clone(), Steered::new(their_body, steps.clone()));
+    let mut vault = Vault::open(build);
     vault.install(&declaration());
     vault.install(&links);
     vault
@@ -108,6 +120,92 @@ pub fn step(vault: &mut Vault, handle: Option<Vec<u8>>, step: Step) -> Reply {
 /// A question at light effort, with no window (the effort adds its anchor of now).
 pub fn light(question: &str) -> AskArgs {
     AskArgs { question: question.into(), effort: Some("light".into()), ..AskArgs::default() }
+}
+
+/// [`light`] by a plan of one round: this leg, and what it finds is the answer.
+pub fn by_leg(question: &str, leg: serde_json::Value) -> AskArgs {
+    let process = serde_json::json!({ "Fixed": { "operations": [], "next": "Return" } });
+    let rounds = serde_json::json!([{ "gather": [leg], "process": process }]);
+    let plan = serde_json::json!({ "Written": { "name": "mine", "rounds": rounds } });
+    AskArgs {
+        plan: Some(serde_json::from_value(plan).expect("a plan reads")),
+        ..light(question)
+    }
+}
+
+/// The step that opens the row at `key` whole.
+pub fn expand(key: &RowKey) -> Step {
+    let id = core_pack_api::base::hex::encode(&key.key);
+    Step::Expand {
+        reference: format!("{}/{id}", key.table),
+    }
+}
+
+/// `vector` in the one space of the vectors here.
+pub fn embedded(vector: [f32; 2]) -> StoredVector {
+    StoredVector {
+        vector: vector.to_vec(),
+        space: Id::of(TEST, &[b"an embedder's space"]),
+    }
+}
+
+/// A node of the laboratory's pack, put by the Owner (`None`) or a person on the device at this place and level, and with
+/// it `kept` as the vector the vault keeps of its label: no embedder is bound here, so no tick makes one. Its key.
+pub fn node_with_vector(
+    vault: &mut Vault,
+    steps: &Steps,
+    who: Option<KeyHandle>,
+    (origin, label): (&str, &str),
+    (place, level): (Place, u8),
+    kept: &StoredVector,
+) -> RowKey {
+    use core_memory::index::{self, IndexedRow, TABLE_VECTOR, VectorEntry};
+    use core_pack_api::rows::memory::{NewEntity, TABLE_ENTITY, WriteContext};
+    use proofs_host::linking_pack::{KIND_NODE, PUT, linking};
+    let new = NewEntity {
+        origin: origin.into(),
+        place,
+        label: label.into(),
+        fields: Default::default(),
+        level,
+        document: None,
+        source: Source::UserStated,
+        written_from: Vec::new(),
+    };
+    let StoredVector { vector, space } = kept.clone();
+    steps.next(PUT, move |call| {
+        let memory = call.core.memory();
+        let by = WriteContext {
+            writer: memory.writer().expect("the act has a proved writer"),
+            at: call.cx.at,
+        };
+        let mut kinds = linking().0.kinds.into_iter();
+        let kind = kinds.find(|kind| kind.name == KIND_NODE).expect("the pack declares it");
+        let text = index::text_fingerprint(&new.label);
+        let (id, batch) = memory.put_entity(call.view, &kind, &by, new)?;
+        let row = RowKey::by_id(TABLE_ENTITY, id.0);
+        let of = IndexedRow {
+            row: row.clone(),
+            place,
+            written: by.at,
+            level,
+            sources: Vec::new(),
+        };
+        let entry = VectorEntry {
+            of,
+            vector,
+            text,
+            space,
+        };
+        let key = index::vector_key(&index::encode_row_key(&row));
+        let vector = core_memory::stored::draft(key, TABLE_VECTOR, place, &entry);
+        Ok(Answer {
+            output: postcard::to_allocvec(&row).expect("plain data"),
+            batch: batch.put(vector),
+            ..Answer::default()
+        })
+    });
+    vault.done_by(who, PUT, &(), place)
 }
 
 /// A person (a contact of the core's own kind) put by the Owner with the core's own verb: its entity id.

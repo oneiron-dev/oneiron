@@ -11,6 +11,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::WriterClass;
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, Found, Hit, MemoryCalls, NewRecord, Query, RecordId, Seen, SourcesOf, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriteContext};
 use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, Stamp, View};
@@ -61,6 +62,10 @@ pub(super) struct Records {
     reads: RefCell<Vec<usize>>,
     /// The deadline in the frame of each read asked of another pack, which finds nothing.
     handed_on: RefCell<Vec<Option<u64>>>,
+    /// The class of who wrote a row; of any other row this core tells none.
+    classes: BTreeMap<RowKey, WriterClass>,
+    /// Each row whose vector it was asked for. It keeps none.
+    vectors_read: RefCell<Vec<RowKey>>,
 }
 
 fn stamp(when: u64) -> Stamp {
@@ -79,7 +84,19 @@ impl Records {
     pub(super) fn handing(given: BTreeMap<RowKey, Row>, hits: Vec<(RowKey, Row)>) -> Records {
         let (searches, reads) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
         let handed_on = RefCell::new(Vec::new());
-        Records { hits, given, sources: Vec::new(), document: None, spent: None, a_read_takes: 0, searches, reads, handed_on }
+        Records {
+            hits,
+            given,
+            sources: Vec::new(),
+            document: None,
+            spent: None,
+            a_read_takes: 0,
+            searches,
+            reads,
+            handed_on,
+            classes: BTreeMap::new(),
+            vectors_read: RefCell::default(),
+        }
     }
     fn first(&self, limit: usize) -> impl Iterator<Item = (usize, &(RowKey, Row))> {
         self.hits.iter().enumerate().take(if limit == 0 { usize::MAX } else { limit })
@@ -95,6 +112,10 @@ impl MemoryCalls for Records {
     }
     fn read_row(&self, _view: &dyn View, key: &RowKey) -> Option<Row> {
         self.given.get(key).cloned()
+    }
+    fn stored_vector(&self, _view: &dyn View, key: &RowKey) -> Option<(Vec<f32>, Id)> {
+        self.vectors_read.borrow_mut().push(key.clone());
+        None
     }
     fn read_rows(&self, _view: &dyn View, table: &Name, _filter: &Filter, limit: usize) -> Vec<Seen> {
         if *table != TABLE_RECORD {
@@ -134,6 +155,9 @@ impl CoreCalls for Records {
     }
     fn memory(&self) -> &dyn MemoryCalls {
         self
+    }
+    fn row_writer_class(&self, _view: &dyn View, key: &RowKey) -> Option<WriterClass> {
+        self.classes.get(key).copied()
     }
     fn act_spent_micros(&self) -> Result<u64, Refusal> {
         let made = self.searches.borrow().len() + self.reads.borrow().len();
@@ -837,4 +861,166 @@ fn an_entity_with_a_document_is_served_with_its_body_and_expands_whole() {
     .expect("expanded");
     assert_eq!(expanded.rows.len(), 1);
     assert_eq!(expanded.rows[0].text, format!("Morning brew\n{long_body}"));
+}
+
+/// Of an ask for one class of writers, a message that is found is served as its turn where one of them wrote the turn, else
+/// as itself where one wrote the message; where turns alone are asked for, as its turn or not at all.
+#[test]
+fn a_message_and_its_turn_are_each_held_to_who_wrote_it() {
+    let key = |of: &[u8]| RowKey::new(TABLE_ENTITY, id(of).to_stored().to_vec());
+    let (turn, message) = (key(b"a turn"), key(b"a message"));
+    let of_turn = [("turn", core_pack_api::base::hex::encode(&turn.key))];
+    let hit = entity(MESSAGE, "a heron by the river", &of_turn);
+    let turn_row = entity(TURN, "the turn of the heron", &[]);
+    for (class, kinds, expected) in [
+        (WriterClass::Human, vec![], vec![&turn]),
+        (WriterClass::Agent, vec![], vec![&message]),
+        (WriterClass::Agent, vec![Name::new(TURN)], vec![]),
+    ] {
+        let given = BTreeMap::from([(turn.clone(), turn_row.clone())]);
+        let core = Records {
+            classes: BTreeMap::from([
+                (turn.clone(), WriterClass::Human),
+                (message.clone(), WriterClass::Agent),
+            ]),
+            ..Records::handing(given, vec![(message.clone(), hit.clone())])
+        };
+        let asked = AskArgs {
+            kinds,
+            writer_classes: Some(vec![class]),
+            ..light("heron")
+        };
+        let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("answered");
+        let served: Vec<&RowKey> = reply.rows.iter().map(|row| &row.key).collect();
+        assert_eq!(served, expected, "{class:?} {:?}", asked.kinds);
+    }
+}
+
+/// A message whose turn stands outside the places asked does not fold into it, so that a writer asked for wrote the turn
+/// is nothing to it: it is not served, and takes no place of a row that is.
+#[test]
+fn a_message_takes_no_place_for_a_turn_that_stands_outside_the_places_asked() {
+    let key = |of: &[u8]| RowKey::new(TABLE_ENTITY, id(of).to_stored().to_vec());
+    let room = Place {
+        project: Axis::One(id(b"a room")),
+        ..place()
+    };
+    let in_the_room = |mut row: Row| {
+        row.place = room;
+        row
+    };
+    let (turn, message, note) = (key(b"a turn"), key(b"a message"), key(b"a note"));
+    let of_turn = [("turn", core_pack_api::base::hex::encode(&turn.key))];
+    let said = in_the_room(entity(MESSAGE, "a heron by the river", &of_turn));
+    let noted = in_the_room(entity("memory.entity", "a heron", &[]));
+    let given = BTreeMap::from([(turn.clone(), entity(TURN, "the turn of the heron", &[]))]);
+    let core = Records {
+        classes: BTreeMap::from([
+            (turn, WriterClass::Human),
+            (message.clone(), WriterClass::Agent),
+            (note.clone(), WriterClass::Human),
+        ]),
+        ..Records::handing(given, vec![(message, said), (note.clone(), noted)])
+    };
+    let leg = json!({ "read": crate::arms::WORDS, "rows": 1 });
+    let rounds = json!([round(json!([leg]), json!("Return"))]);
+    let plan = json!({ "Written": { "name": "mine", "rounds": rounds } });
+    let asked = AskArgs {
+        plan: Some(serde_json::from_value(plan).expect("a plan reads")),
+        inside: vec![room],
+        writer_classes: Some(vec![WriterClass::Human]),
+        ..light("heron")
+    };
+    let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("answered");
+    let served: Vec<&RowKey> = reply.rows.iter().map(|row| &row.key).collect();
+    assert_eq!(served, [&note]);
+}
+
+/// A leg asked from a turn passes over a message that would come back as that turn, and no other: where the turn is by a
+/// writer who is not asked for, its message comes back as itself and is answered.
+#[test]
+fn a_leg_asked_from_a_turn_answers_its_message_where_another_wrote_the_turn() {
+    let key = |of: &[u8]| RowKey::new(TABLE_ENTITY, id(of).to_stored().to_vec());
+    let (turn, message) = (key(b"a turn"), key(b"a message"));
+    let of_turn = [("turn", core_pack_api::base::hex::encode(&turn.key))];
+    let hit = entity(MESSAGE, "a heron by the river", &of_turn);
+    let turn_row = entity(TURN, "the turn of the heron", &[]);
+    let leg = json!({ "read": crate::arms::WORDS, "seeds": [turn] });
+    let rounds = json!([round(json!([leg]), json!("Return"))]);
+    let plan = json!({ "Written": { "name": "mine", "rounds": rounds } });
+    for (writer_classes, expected) in [
+        (None, vec![]),
+        (Some(vec![WriterClass::Human]), vec![]),
+        (Some(vec![WriterClass::Agent]), vec![&message]),
+    ] {
+        let given = BTreeMap::from([(turn.clone(), turn_row.clone())]);
+        let core = Records {
+            classes: BTreeMap::from([
+                (turn.clone(), WriterClass::Human),
+                (message.clone(), WriterClass::Agent),
+            ]),
+            ..Records::handing(given, vec![(message.clone(), hit.clone())])
+        };
+        let asked = AskArgs {
+            plan: Some(serde_json::from_value(plan.clone()).expect("a plan reads")),
+            writer_classes,
+            ..light("heron")
+        };
+        let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("answered");
+        let served: Vec<&RowKey> = reply.rows.iter().map(|row| &row.key).collect();
+        assert_eq!(served, expected, "{:?}", asked.writer_classes);
+    }
+}
+
+/// The rows of writers not asked for are passed over before they count, however many there are: behind a thousand of them
+/// the one row asked for is found by its words, in a window and among the rows nearest now.
+#[test]
+fn the_rows_of_other_writers_never_fill_a_read() {
+    let searches = |asked: AskArgs| {
+        let last = Records::of(1_001).hits[1_000].0.clone();
+        let core = Records {
+            classes: BTreeMap::from([(last.clone(), WriterClass::Human)]),
+            ..Records::of(1_001)
+        };
+        let asked = AskArgs {
+            writer_classes: Some(vec![WriterClass::Human]),
+            ..asked
+        };
+        let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("answered");
+        let served: Vec<RowKey> = reply.rows.into_iter().map(|row| row.key).collect();
+        assert_eq!(served, [last]);
+        core.searches.into_inner()
+    };
+    assert_eq!(searches(light("heron")), [80, 160, 320, 640, 1_280]);
+    let window = Some(TimeWindow {
+        clock: Clock::Learned,
+        ..TimeWindow::default()
+    });
+    let in_a_window = AskArgs {
+        window,
+        ..light("")
+    };
+    for by_time in [in_a_window, light("")] {
+        assert!(searches(by_time).is_empty());
+    }
+}
+
+/// The vector of each row served is asked of the core, of none that was cut, and only for a caller who asks for them.
+#[test]
+fn a_vector_is_read_of_each_row_served_and_of_no_other() {
+    for include_vectors in [None, Some(false), Some(true)] {
+        let core = Records::of(5);
+        let asked = AskArgs {
+            rows: Some(2),
+            include_vectors,
+            ..light("heron")
+        };
+        let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("answered");
+        let served: Vec<RowKey> = reply.rows.into_iter().map(|row| row.key).collect();
+        let expected = match include_vectors {
+            Some(true) => (served, Some(vec![None, None])),
+            _ => (Vec::new(), None),
+        };
+        assert_eq!((core.vectors_read.into_inner(), reply.vectors), expected);
+    }
 }

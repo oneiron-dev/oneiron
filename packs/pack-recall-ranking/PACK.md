@@ -18,6 +18,11 @@ Ranked search: the rows of the vault that bear on a question, best first, and wh
 - To ask how a thing went over time, name `spread_stretches`: the matching rows come from across so many stretches of
   time, the best of each in turn, and not from where the most of them are; the reply says over how many. A `window` is
   cut into so many equal parts. Leave it out when you want the best rows, wherever they stand.
+- To get only what one kind of writer wrote, name `writer_classes`: `Human`, `Agent`, `Outside`, `Core`, `Machine`, one
+  or more. The class of a row is the one the vault proved when it was written, whatever the row says of itself. Every
+  read holds to it, and so does each step that goes on from the ask; rows of others take no place in the reply.
+- With `include_vectors` the reply carries in `vectors`, for each row in their order, the vector the vault keeps of it
+  and the id of the space it was made in, or nothing for a row that has none. Compare two only in one space.
 - The reply has a mark: `full`; `degraded` (a read or a model stage was not made: the reply names which and why);
   `abstained` (nothing bears on the question: no row is served, never an invented one);
   `skipped` (the reader's budget is `none`). Nothing found is an empty list with its reason.
@@ -164,8 +169,9 @@ const spanOf = (text, part) => {
   cut is `degraded`, empty for `filter_matched_none` with a hint to raise the budget. When the vault's budget is
   `none`, no number of yours searches.
 - An entity is served by its label; its document is a read of its own.
-- A claim the vault replaced, withdrew or has not approved is never served: it is named in `cut` with its reason. A
-  claim whose body does not decode is not served either, and is named nowhere.
+- A claim the vault replaced, withdrew or has not approved is never served: it is named in `cut` with its reason, and
+  `replaced_by`, in the order of `cut`, holds the key of the claim that replaced it. A claim whose body does not decode is
+  not served either, and is named nowhere.
 - A message found by its words comes back as its turn.
 - `recall.floor` holds the floors a vector score is judged by, in hundredths: 30 is a cosine of 0.30. What a score is
   worth differs from one embedder to the next, so each embedding space has floors of its own, and a space nobody set any

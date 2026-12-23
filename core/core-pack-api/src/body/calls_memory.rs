@@ -11,6 +11,20 @@ macro_rules! methods {
     fn question_vector(&self, _question: &str, _within_ms: u64) -> Option<(Vec<f32>, Id)> {
         None
     }
+    /// Who wrote the row at `key` as it stands, by the class the Gate proved at the write and by no word or field of the
+    /// row. A record, a claim and an edge hold it in their body; of any other row it is the kind of the person its stamp
+    /// names, as the vault's People know them, and `Outside` for one they do not know. `None`: the act's own view does
+    /// not give the row (not there, withheld and not shown are one answer), or its body holds no writer and this core
+    /// reads no People for the body it serves: whoever asks for one class leaves such a row out. It can NOT reach: who the
+    /// writer is, by id or name; a row the act's reader is not given.
+    fn row_writer_class(
+        &self,
+        view: &dyn View,
+        key: &RowKey,
+    ) -> Option<core_rows::memory::WriterClass> {
+        let row = self.memory().read_row(view, key)?;
+        core_rows::memory::writer_held(key, &row).map(|writer| writer.class)
+    }
     /// Need TASK-ABOUT-READ: an ERASE-ONLY bind. The entity or the Record at `entity` (need LANE-N2: a row about a
     /// project goes with the project's erase), of the calling pack's own kind and shown to the act's reader, goes
     /// with the erase of each row of `rows` (each shown to that reader too); else ONE word,

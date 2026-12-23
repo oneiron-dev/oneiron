@@ -9,9 +9,9 @@ mod operations;
 
 use super::arms::{Listed, Made, Own};
 use super::ask::{
-    Candidate, Gated, Hits, List, PER_SCAN_CAP_FACTOR, TO_ANSWER_MS, cut_of_the_gate, empty_of,
-    fold_into_turns, kinds_asked, late_and_named, past_deadline, rows_under_ceiling, said_of,
-    turn_of,
+    Candidate, Gated, Hits, List, PER_SCAN_CAP_FACTOR, TIME_READ_ROWS_AT_MOST, TO_ANSWER_MS,
+    cut_of_the_gate, empty_of, fold_into_turns, is_by, kinds_asked, late_and_named, past_deadline,
+    rows_under_ceiling, said_of, said_of_cuts, turn_of, turn_to_fold_into, vectors_of,
 };
 use super::{Keys, render};
 use crate::effort_plan::Effort;
@@ -27,8 +27,9 @@ use crate::turn_fold::{AskedKinds, FoldMode, MESSAGE};
 use crate::words;
 use core_pack_api::base::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::memory::WriterClass;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{RowKey, View};
+use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -104,6 +105,40 @@ impl Ask<'_> {
     pub(super) fn stretches(&self) -> Option<u32> {
         let said = self.args.spread_stretches;
         said.filter(|stretches| *stretches > 0)
+    }
+
+    /// The classes of the writers whose rows alone are asked for; none: whoever wrote them.
+    pub(super) fn writers(&self) -> &[WriterClass] {
+        self.args.writer_classes.as_deref().unwrap_or_default()
+    }
+
+    /// Whether the row at `key` is by a writer the ask names.
+    pub(super) fn wants_writer(&self, key: &RowKey) -> bool {
+        is_by(self.writers(), self.core, self.view, key)
+    }
+
+    /// Whether what a read found may be served for the writers the ask names. A message is served as its turn where it
+    /// folds into that (`turn_to_fold_into`: one of them wrote the turn, and it stands inside the places asked), else as
+    /// itself, but where `kinds`, those of its leg, or those of the ask name turns and no messages.
+    pub(super) fn wants_find(&self, key: &RowKey, row: &Row, kinds: &AskedKinds) -> bool {
+        if self.writers().is_empty() || row.kind.as_str() != MESSAGE {
+            return self.wants_writer(key);
+        }
+        let folds = |turn: RowKey| turn_to_fold_into(self, &turn, &mut BTreeMap::new()).is_some();
+        let of_turns = |kinds: &AskedKinds| kinds.fold_mode() == FoldMode::TurnsOnly;
+        let as_itself = !of_turns(&self.kinds) && !of_turns(kinds);
+        turn_of(key, row).is_some_and(folds) || as_itself && self.wants_writer(key)
+    }
+
+    /// How many rows a read that first takes `limit` goes through at most, with those it passes over: the fold cap. Where
+    /// the ask names writers it is as many as a read by time takes: nearly all there are may be others'.
+    pub(super) fn reads_at_most(&self, limit: usize) -> usize {
+        let fold_cap = limit.saturating_mul(PER_SCAN_CAP_FACTOR);
+        if self.writers().is_empty() {
+            fold_cap
+        } else {
+            fold_cap.max(TIME_READ_ROWS_AT_MOST)
+        }
     }
 }
 
@@ -551,16 +586,7 @@ impl<'a> Run<'a> {
 
     /// A message hit folds into its turn before any operation, so one reply never holds both.
     fn fold(&mut self) {
-        let asked = self.asked;
-        fold_into_turns(
-            asked.core,
-            asked.view,
-            asked.inside,
-            &mut self.set,
-            &asked.kinds,
-            asked.fields,
-            &mut self.gated,
-        );
+        fold_into_turns(self.asked, &mut self.set, &mut self.gated);
         let lists = &self.lists;
         if lists.iter().any(|list| list.turns_only) {
             // A leg that names turns and not messages finds a message as its turn or not at all.
@@ -618,14 +644,21 @@ impl<'a> Run<'a> {
         if self.by_budget && rows.len() >= MAX_SEARCH_LIMIT && !self.why.contains(&ceiling) {
             self.why.push(ceiling);
         }
+        let asked = self.asked;
+        let vectors = vectors_of(asked.args.include_vectors, asked.core, asked.view, &rows);
+        if vectors.is_some() {
+            // Reading them took its time, too.
+            self.too_late();
+        }
         let mut cut = cut_of_the_gate(self.gated);
-        cut.extend(self.cuts);
+        cut.extend(self.cuts.into_iter().map(|cut| (cut, None)));
         // A row cut or withheld may be found again. The reply tells of it once: where it is served, in this step or in
         // one before it, else in `cut`, else in the count of the withheld. After one round alone a withheld row is found
         // again only as one of the rows nearest now, and stays counted, as the efforts have always counted it.
         let before = &self.asked.passed_over;
         let mut named: HashSet<RowKey> = rows.iter().map(|row| row.key.clone()).collect();
-        cut.retain(|cut| !before.contains(&cut.key) && named.insert(cut.key.clone()));
+        cut.retain(|(cut, _)| !before.contains(&cut.key) && named.insert(cut.key.clone()));
+        let (cut, replaced_by) = said_of_cuts(cut);
         let mut withheld = self.withheld;
         withheld.retain(|key| !before.contains(key) && (rounds == 1 || !named.contains(key)));
         let empty = empty_reason(!rows.is_empty(), None, self.ranked);
@@ -654,6 +687,8 @@ impl<'a> Run<'a> {
             withheld_by_floor: withheld.len() as u32,
             empty: empty.map(|reason| empty_of(reason, self.dropped)),
             reads: self.reads,
+            replaced_by,
+            vectors,
             ..Reply::default()
         };
         Ok((reply, self.past_budget))
@@ -674,6 +709,7 @@ impl<'a> Run<'a> {
             Why::Deadline { .. } => late,
             _ => false,
         });
+        let (cut, replaced_by) = said_of_cuts(cut_of_the_gate(self.gated));
         // As in a reply that serves rows, one that a step before this one served is not counted.
         let withheld = self.withheld.difference(&self.asked.passed_over).count();
         let reply = Reply {
@@ -681,9 +717,10 @@ impl<'a> Run<'a> {
             why: reason.into_iter().chain(told).collect(),
             effort: self.asked.effort.name().into(),
             reads: self.reads,
-            cut: cut_of_the_gate(self.gated),
+            cut,
             withheld_by_floor: withheld as u32,
             empty: Some(empty_of(EmptyReason::BelowThreshold, None)),
+            replaced_by,
             ..Reply::default()
         };
         (reply, BTreeSet::new())

@@ -97,3 +97,17 @@ macro_rules! slot_bind_goes_with {
     };
 }
 pub(super) use slot_bind_goes_with;
+
+macro_rules! slot_row_writer_class {
+    () => {
+        /// By the act's own view, never by the one the body hands in ([`view_read::row_writer_class`]).
+        fn row_writer_class(
+            &self,
+            _view: &dyn View,
+            key: &RowKey,
+        ) -> Option<core_rows::memory::WriterClass> {
+            view_read::row_writer_class(self, key)
+        }
+    };
+}
+pub(super) use slot_row_writer_class;

@@ -1641,6 +1641,7 @@ impl CoreCalls for GateCalls<'_> {
     calls_memory::slot_supersede_own_claim!();
     calls_memory::slot_delete_own_kind_picked!();
     calls_memory::slot_bind_goes_with!();
+    calls_memory::slot_row_writer_class!();
 
     calls_work::slot_work_not_asked_again!();
     calls_settings::slot_setting_at_row!();

@@ -11,7 +11,7 @@ use super::{Keys, refused};
 use crate::effort_plan::NowAnchor;
 use crate::empty_reply::{DroppedFor, EmptyReason, empty_hint};
 use crate::forms::{AskArgs, Clock, Cut, CutWhy, Empty, Mark, Part, Read, Reply, Served, Signal};
-use crate::forms::{ServedAs, ServedText, TimeWindow, Why};
+use crate::forms::{ServedAs, ServedText, StoredVector, TimeWindow, Why};
 use crate::match_rank::{ScorePart, matched_by_question};
 use crate::passage::{Asked, tokens_within};
 use crate::plan::{self, PlanRan, Span};
@@ -32,7 +32,7 @@ use core_pack_api::rows::memory::{
     ApprovalState, BeliefState, ClaimBody, EntityBody, EntityId, Filter, Query, RecordBody,
     TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD,
 };
-use core_pack_api::rows::memory::{ByClocks, Seen, occurred_of};
+use core_pack_api::rows::memory::{ByClocks, Seen, WriterClass, claim_key, occurred_of};
 use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
@@ -351,6 +351,9 @@ pub(super) fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {
         return over("the vector's dimensions", VECTOR_DIMENSIONS_AT_MOST);
     }
     check_places(&args.inside)?;
+    if args.writer_classes.as_ref().is_some_and(|classes| classes.len() > KINDS_AT_MOST) {
+        return over("the writer classes named", KINDS_AT_MOST);
+    }
     check_named(&args.question, &args.kinds, &args.seeds)
 }
 
@@ -382,16 +385,24 @@ pub(super) fn over<T>(what: &str, ceiling: usize) -> Result<T, Refusal> {
 
 /// One index read, asked again with twice the limit while it came back full and held fewer distinct results than
 /// wanted (the old word read's rule: it asks again, doubled, until enough). Rows of other kinds are passed over
-/// before they count, so they never fill the list (#10363); so are the claims the status gate keeps out, which go to
-/// `gated`. Messages count as the turns they fold into (`holds_enough`).
-/// It stops at the fold cap (its first limit times `PER_SCAN_CAP_FACTOR`); stopped there still short, it names the
-/// ceiling in `why`. Past the deadline it is not asked again, and one cut on its way takes no row from the read before.
+/// before they count, so they never fill the list (#10363); so are those of writers the ask does not name, and the
+/// claims the status gate keeps out, which go to `gated`. Messages count as the turns they fold into (`holds_enough`).
+/// It stops at the fold cap (`Ask::reads_at_most`); stopped there still short, it names the ceiling in `why`. Past the
+/// deadline it is not asked again, and one cut on its way takes no row from the read before.
 /// With the rows goes whether the index came back full: it may hold more.
-pub(super) fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, deadline: Option<u64>, mut query: Query, wanted: usize, (asked, wants): (&AskedKinds, &dyn Fn(&RowKey, &Row) -> bool), gated: &mut BTreeMap<RowKey, Gated>, (read, why): (Read, &mut Vec<Why>)) -> (Hits, bool) {
-    let fold_cap = query.limit.saturating_mul(PER_SCAN_CAP_FACTOR);
+pub(super) fn read_until_enough(
+    search: &Ask,
+    mut query: Query,
+    wanted: usize,
+    (asked, wants): (&AskedKinds, &dyn Fn(&RowKey, &Row) -> bool),
+    gated: &mut BTreeMap<RowKey, Gated>,
+    (read, why): (Read, &mut Vec<Why>),
+) -> (Hits, bool) {
+    let (core, deadline) = (search.core, search.named_deadline);
+    let fold_cap = search.reads_at_most(query.limit);
     let mut kept = Hits::new();
     loop {
-        let found = core.memory().plain_search(view, &query);
+        let found = core.memory().plain_search(search.view, &query);
         let full = query.limit != 0 && found.len() >= query.limit;
         let more: Hits = found
             .into_iter()
@@ -583,9 +594,9 @@ pub(super) fn first_of_window(
 /// which are the nearest. A record is not asked for when it occurred: it was written after it did, so its write finds it.
 /// At max effort both clocks must meet the anchor, the learned one from the start of time: only the claims that hold
 /// within it are read, and the records that occurred within it. The question ranks none of them, so a claim the status
-/// gate keeps out, or whose time is over, is left out and named nowhere. Where the ask names `fields`, a read is asked
-/// again for twice as many while too few of its rows hold them, up to the ceiling of a read by time, which is then named
-/// in `why`, and not past the deadline. With the rows goes whether a read came back full: it may hold more.
+/// gate keeps out, or whose time is over, is left out and named nowhere. Where the ask names `fields` or writers, a read
+/// is asked again for twice as many while too few of its rows hold them, up to the ceiling of a read by time, which is
+/// then named in `why`, and not past the deadline. With the rows goes whether a read came back full: it may hold more.
 pub(super) fn read_near_now(
     asked: &Ask,
     anchor: NowAnchor,
@@ -631,7 +642,9 @@ pub(super) fn read_near_now(
                 memory.read_by_clocks(asked.view, &table, &filter, &clocks, most)
             });
             let full = seen.len() >= at_most;
-            seen.retain(|seen| holds_fields(&seen.key, &seen.row, asked.fields));
+            seen.retain(|Seen { key, row }| {
+                holds_fields(key, row, asked.fields) && asked.wants_find(key, row, &asked.kinds)
+            });
             let late = || is_late(asked.core, asked.named_deadline, 0);
             if !full || seen.len() >= limit || late() {
                 seen.truncate(limit);
@@ -821,10 +834,10 @@ pub(super) fn decay_of(
 }
 
 /// What the status gate makes of a claim it keeps out.
-#[derive(Clone, Copy)]
 pub(super) enum Gated {
-    /// Not served; its key goes to `cut` with this reason.
-    Cut(CutWhy),
+    /// Not served; its key goes to `cut` with this reason, and of a replaced claim with the key of the one that replaced
+    /// it, where it names one.
+    Cut(CutWhy, Option<RowKey>),
     /// Its body does not decode: not served, named nowhere and not counted in the reply (the frozen form has no
     /// field for it), and no read fails.
     Unreadable,
@@ -841,10 +854,14 @@ pub(super) fn status_gate(key: &RowKey, row: &Row) -> Option<Gated> {
     }
     let Some(claim) = row.read::<ClaimBody>() else { return Some(Gated::Unreadable) };
     match (claim.belief, claim.approval) {
-        (BeliefState::Replaced, _) => Some(Gated::Cut(CutWhy::Replaced)),
-        (BeliefState::Withdrawn, _) => Some(Gated::Cut(CutWhy::Withdrawn)),
+        (BeliefState::Replaced, _) => {
+            // The word of the claim itself, which the reader was given: whether the other stands is not looked up.
+            let by = claim.replaced_by.map(|by| claim_key(claim.subject, by));
+            Some(Gated::Cut(CutWhy::Replaced, by))
+        }
+        (BeliefState::Withdrawn, _) => Some(Gated::Cut(CutWhy::Withdrawn, None)),
         (BeliefState::Believed, ApprovalState::Approved) => None,
-        (BeliefState::Believed, _) => Some(Gated::Cut(CutWhy::NotApproved)),
+        (BeliefState::Believed, _) => Some(Gated::Cut(CutWhy::NotApproved, None)),
     }
 }
 
@@ -858,29 +875,64 @@ pub(super) fn passes_status_gate(
     false
 }
 
+/// A row cut, and the claim that replaced it, where it is a claim that says by which.
+pub(super) type CutBy = (Cut, Option<RowKey>);
+
 /// The keys the status gate names in `cut`, with their reasons; a claim it withheld unread is named nowhere.
-pub(super) fn cut_of_the_gate(gated: BTreeMap<RowKey, Gated>) -> Vec<Cut> {
+pub(super) fn cut_of_the_gate(gated: BTreeMap<RowKey, Gated>) -> Vec<CutBy> {
     gated
         .into_iter()
         .filter_map(|(key, gate)| match gate {
-            Gated::Cut(why) => Some(Cut { key, why }),
+            Gated::Cut(why, by) => Some((Cut { key, why }, by)),
             Gated::Unreadable => None,
         })
         .collect()
 }
 
-/// A message hit folds into its turn (old `crates/oneiron/src/pipeline/execution/channels/turn_fold.rs`, by
-/// `turn_fold`): the turn takes the message's place with the better score on each read; one reply never holds both. A
-/// message whose turn the reader is not given, or the kinds, the places (`inside`; none: everywhere) or the `fields` asked
-/// do not admit, stands as itself; when the kinds asked name turns and not messages, it comes back as its turn or not at
-/// all.
-pub(super) fn fold_into_turns(
+/// The two lists of a reply that tell of the rows cut: `Reply::cut`, and beside it `Reply::replaced_by`, which is not
+/// written where no row of it names a claim that replaced it.
+pub(super) fn said_of_cuts(cuts: Vec<CutBy>) -> (Vec<Cut>, Option<Vec<Option<RowKey>>>) {
+    let (cut, by): (Vec<Cut>, Vec<Option<RowKey>>) = cuts.into_iter().unzip();
+    let says = by.iter().any(Option::is_some);
+    (cut, says.then_some(by))
+}
+
+/// Whether the row at `key` is by a writer of one of `classes`, as the core tells it of a row the asker is given; no class
+/// named: whoever wrote it, and nothing is asked.
+pub(super) fn is_by(
+    classes: &[WriterClass],
     core: &dyn CoreCalls,
     view: &dyn View,
-    inside: &[Place],
+    key: &RowKey,
+) -> bool {
+    let of_them = |class: WriterClass| classes.contains(&class);
+    classes.is_empty() || core.row_writer_class(view, key).is_some_and(of_them)
+}
+
+/// The vector the vault keeps of each of the rows served, for a caller who `asked` for them, read through the act's own
+/// view; of no other row is one read. `None`: they were not asked for, or no row is served.
+pub(super) fn vectors_of(
+    asked: Option<bool>,
+    core: &dyn CoreCalls,
+    view: &dyn View,
+    rows: &[Served],
+) -> Option<Vec<Option<StoredVector>>> {
+    let stored = |row: &Served| {
+        let (vector, space) = core.memory().stored_vector(view, &row.key)?;
+        Some(StoredVector { vector, space })
+    };
+    let asked = asked == Some(true) && !rows.is_empty();
+    asked.then(|| rows.iter().map(stored).collect())
+}
+
+/// A message hit folds into its turn (old `crates/oneiron/src/pipeline/execution/channels/turn_fold.rs`, by
+/// `turn_fold`): the turn takes the message's place with the better score on each read; one reply never holds both. A
+/// message whose turn the reader is not given, or the kinds, the places, the `fields` or the writers asked do not admit,
+/// stands as itself; when the kinds asked name turns and not messages, or no writer asked for wrote it, it comes back as
+/// its turn or not at all.
+pub(super) fn fold_into_turns(
+    asked: &Ask,
     found: &mut BTreeMap<RowKey, Candidate>,
-    asked: &AskedKinds,
-    fields: &BTreeMap<String, String>,
     gated: &mut BTreeMap<RowKey, Gated>,
 ) {
     let mut keys: Vec<RowKey> = found.keys().cloned().collect();
@@ -893,7 +945,7 @@ pub(super) fn fold_into_turns(
             continue;
         }
         let turn = turn_of(&keys[index], message).and_then(|key| {
-            let turn = turn_to_fold_into(core, view, inside, &key, asked, fields, gated)?;
+            let turn = turn_to_fold_into(asked, &key, gated)?;
             Some((key, turn))
         });
         let fold = match turn {
@@ -905,7 +957,8 @@ pub(super) fn fold_into_turns(
                 turns.entry(at).or_insert(turn);
                 Folded::Turn(at)
             }
-            None if asked.fold_mode() == FoldMode::TurnsOnly => Folded::Dropped,
+            None if asked.kinds.fold_mode() == FoldMode::TurnsOnly => Folded::Dropped,
+            None if !asked.wants_writer(&keys[index]) => Folded::Dropped,
             None => Folded::Itself,
         };
         folds.insert(index, fold);
@@ -936,22 +989,19 @@ pub(super) fn fold_into_turns(
 }
 
 /// The row of the turn at `key`, where a message of it folds into it: the reader is given the turn, and the kinds, the
-/// places (`inside`; none: everywhere) and the `fields` asked admit it. The one rule of the fold, which a leg asks too
-/// before it hands a message on (`Reading::answers_a_seed` of `arms`).
+/// places, the `fields` and the writers asked admit it. The one rule of the fold, which a leg asks too before it hands a
+/// message on (`Reading::answers_a_seed` of `arms`, `Ask::wants_find`).
 pub(super) fn turn_to_fold_into(
-    core: &dyn CoreCalls,
-    view: &dyn View,
-    inside: &[Place],
+    asked: &Ask,
     key: &RowKey,
-    asked: &AskedKinds,
-    fields: &BTreeMap<String, String>,
     gated: &mut BTreeMap<RowKey, Gated>,
 ) -> Option<Row> {
-    let turn = core.memory().read_row(view, key)?;
+    let turn = asked.core.memory().read_row(asked.view, key)?;
     let is_admitted = turn.kind.as_str() == TURN
-        && asked.admits(TURN)
-        && turn.place.is_inside_one_of(inside)
-        && holds_fields(key, &turn, fields);
+        && asked.kinds.admits(TURN)
+        && turn.place.is_inside_one_of(asked.inside)
+        && holds_fields(key, &turn, asked.fields)
+        && asked.wants_writer(key);
     (is_admitted && passes_status_gate(key, &turn, gated)).then_some(turn)
 }
 

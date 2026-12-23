@@ -728,6 +728,8 @@ impl At<'_> {
             spread_stretches: None,
             plan: None,
             inside: Vec::new(),
+            writer_classes: None,
+            include_vectors: None,
         };
         let frame = ActInput { place: Some(self.cx.place), audience: roster.to_vec(), args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() };
         match self.call_framed::<Reply>(&names::RECALL_ASK, frame)? {

@@ -15,6 +15,7 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::rows::memory::WriterClass;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
@@ -157,6 +158,14 @@ then {
     /// not read answers as one that holds nothing. Empty (the tail not sent): what `recall.inside_default` says, which
     /// is wherever the asker reads until it is set to the place of the call.
     pub inside: Vec<Place>,
+    /// Only rows that writers of these classes wrote, whatever read finds them, here and in each step that goes on from
+    /// this ask. The class of a row is the one the Gate proved when it was written: never a word of the caller's, nor one
+    /// the row says of itself. A message that is found is served as its turn where such a writer wrote the turn, else as
+    /// itself where one wrote the message. `None` (the tail not sent) or empty: whoever wrote them.
+    pub writer_classes: Option<Vec<WriterClass>>,
+    /// `Some(true)`: with each served row the vector the vault keeps of it (`Reply::vectors`), in each step that goes on
+    /// from this ask too. `None` (the tail not sent) or `Some(false)`: none is read.
+    pub include_vectors: Option<bool>,
 }
 }
 
@@ -186,7 +195,7 @@ pub enum Clock {
 
 /// What an ARM is asked: a read, of the publisher or of any other pack, that a leg of a plan names ([`Leg::read`]). What an
 /// arm does not understand it leaves aside; it may narrow by itself and never has to, for each key it hands in is read
-/// again and held to the kinds, places and fields asked. A row of `seeds` is no find of it.
+/// again and held to the kinds, places, fields and writers asked. A row of `seeds` is no find of it.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ArmAsked {
@@ -331,7 +340,36 @@ then {
     /// The version of the saved plan `plan` tells of, by its id: it names one record of the vault, the same on every
     /// machine. `None`: that plan is no saved one.
     pub plan_version: Option<Id>,
+    /// For each of `Reply::cut`, in their order: the claim that replaced it, where it was cut as `CutWhy::Replaced` and
+    /// says by which. A key and no row: it is read as any other, and may be one the asker is not given. `None` (not
+    /// written): no row that was cut names one. [`Reply::replacer_of`] reads it.
+    pub replaced_by: Option<Vec<Option<RowKey>>>,
+    /// For each of `Reply::rows`, in their order: the vector the vault keeps of it, `None` for a row of which it keeps
+    /// none. `None` (not written): they were not asked for (`AskArgs::include_vectors`), or no row is served.
+    /// [`Reply::stored_vector_of`] reads it.
+    pub vectors: Option<Vec<Option<StoredVector>>>,
 }
+}
+
+impl Reply {
+    /// The claim that replaced the claim at `key`, where this reply cut that one and says by which.
+    pub fn replacer_of(&self, key: &RowKey) -> Option<&RowKey> {
+        let at = self.cut.iter().position(|cut| cut.key == *key)?;
+        self.replaced_by.as_ref()?.get(at)?.as_ref()
+    }
+
+    /// The vector of the served row at `key`, where the vectors were asked for and the vault keeps one of it.
+    pub fn stored_vector_of(&self, key: &RowKey) -> Option<&StoredVector> {
+        let at = self.rows.iter().position(|row| row.key == *key)?;
+        self.vectors.as_ref()?.get(at)?.as_ref()
+    }
+}
+
+/// The vector the vault keeps of a row's words, and the space it was made in: two vectors are compared in one space only.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoredVector {
+    pub vector: Vec<f32>,
+    pub space: Id,
 }
 
 /// How the rows of a reply are served, where that is not each whole and all best first.
@@ -481,7 +519,8 @@ pub enum CutWhy {
     Rows,
     /// Past the reader's budget.
     ReaderBudget,
-    /// A claim another claim replaced: the vault no longer believes it (the status gate).
+    /// A claim another claim replaced: the vault no longer believes it (the status gate). `Reply::replaced_by` says by
+    /// which.
     Replaced,
     /// A claim withdrawn: the vault no longer believes it (the status gate).
     Withdrawn,

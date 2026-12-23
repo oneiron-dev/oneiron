@@ -81,7 +81,7 @@ impl ScopeSeal for ReaderScope {
 // CHOICE[T13]: a body's read and search are admitted by the sealed scope the Gate filled, never by a scope the body built.
 pub mod scoped {
     use super::{ReaderScope, opened};
-    use crate::index::Query;
+    use crate::index::{Narrowing, Query};
     use crate::read::{self, Filter, Found, Seen};
     use core_base::fingerprint::Id;
     use core_base::register::Name;
@@ -90,6 +90,17 @@ pub mod scoped {
 
     pub fn read_row(view: &dyn View, reader: &ReaderScope, key: &RowKey) -> Option<Row> {
         read::read_row(view, opened(reader)?, key)
+    }
+    /// The stored vector of the row at `key`, and its space. Where [`read_row`] does not give its reader the row there is
+    /// none, as for a row that has no vector.
+    pub fn stored_vector(
+        view: &dyn View,
+        reader: &ReaderScope,
+        key: &RowKey,
+    ) -> Option<(Vec<f32>, Id)> {
+        let scope = opened(reader)?;
+        read::read_row(view, scope, key)?;
+        crate::index::vector_held(view, Narrowing::Scope(scope), key)
     }
     pub fn read_rows(view: &dyn View, reader: &ReaderScope, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
         opened(reader).map(|scope| read::read_rows(view, scope, table, filter, limit)).unwrap_or_default()
@@ -136,6 +147,13 @@ fn shown(view: &dyn View, key: &RowKey, row: &Row) -> bool {
 pub fn read_row(view: &dyn View, key: &RowKey) -> Option<Row> {
     let row = view.get(key)?;
     shown(view, key, &row).then_some(row)
+}
+
+/// The stored vector of the row at `key`, and the space it was made in. Where [`read_row`] does not give the row there is
+/// none, as for a row that has no vector: a vector tells of its row's words.
+pub fn stored_vector(view: &dyn View, key: &RowKey) -> Option<(Vec<f32>, Id)> {
+    read_row(view, key)?;
+    index::vector_held(view, index::Narrowing::View, key)
 }
 
 /// The rows of a table the filter selects, as the view gives them, in key order, cut at `limit`
@@ -645,6 +663,9 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         scoped::read_row(view, &self.reader, key)
     }
+    fn stored_vector(&self, view: &dyn View, key: &RowKey) -> Option<(Vec<f32>, Id)> {
+        scoped::stored_vector(view, &self.reader, key)
+    }
     fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
         scoped::read_rows(view, &self.reader, table, filter, limit)
     }
@@ -779,6 +800,9 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         read_row(view, key)
+    }
+    fn stored_vector(&self, view: &dyn View, key: &RowKey) -> Option<(Vec<f32>, Id)> {
+        stored_vector(view, key)
     }
     fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
         read_rows(view, table, filter, limit)

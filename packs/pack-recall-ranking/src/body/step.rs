@@ -2,8 +2,10 @@
 //! how many rows it was served); it gives no power: every step reads again through the act's view, so a row the
 //! reader lost since is not served, and a forged handle reaches nothing a fresh ask would not.
 
-use super::ask::{Skip, ask_with_rows_past_budget, cut_of_the_gate, status_gate, times_of};
-use super::ask::{empty_of, passes_status_gate, places_asked, words_of};
+use super::ask::{
+    Skip, ask_with_rows_past_budget, cut_of_the_gate, empty_of, is_by, passes_status_gate,
+    places_asked, said_of_cuts, status_gate, times_of, vectors_of, words_of,
+};
 use super::plan_of::{ChosenBy, OfSetting, plan_handed_in};
 use super::plan_versions::find;
 use super::run_plan::ROWS_AT_FIRST;
@@ -16,7 +18,7 @@ use crate::plan::{Plan, PlanAsked};
 use crate::words;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::base::{Id, hex};
-use core_pack_api::rows::memory::{TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::memory::{TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,12 +47,20 @@ struct Handle {
     /// `None`: the effort's own plan made it.
     #[serde(default, deserialize_with = "read_tail")]
     of_setting: Option<OfSetting>,
-    /// The last field of the ask's tail, which came after `of_setting`.
+    /// What came to the tail of the ask after the handle had one of its own, in the order it came. A drill holds to all
+    /// three, an expand to the last two.
     #[serde(default, deserialize_with = "read_tail")]
     inside: Vec<Place>,
+    #[serde(default, deserialize_with = "read_tail")]
+    writer_classes: Option<Vec<WriterClass>>,
+    #[serde(default, deserialize_with = "read_tail")]
+    include_vectors: Option<bool>,
 }
 
-ends_in_a_tail!(Handle { ask, passed_over } then spread_stretches, plan, of_setting, inside);
+ends_in_a_tail!(
+    Handle { ask, passed_over } then
+    spread_stretches, plan, of_setting, inside, writer_classes, include_vectors
+);
 
 /// An ask where more bytes follow it: a tail is read only at the end of all.
 #[derive(Deserialize)]
@@ -74,6 +84,10 @@ struct AskWithoutItsTail {
     plan: Option<PlanAsked>,
     #[serde(skip)]
     inside: Vec<Place>,
+    #[serde(skip)]
+    writer_classes: Option<Vec<WriterClass>>,
+    #[serde(skip)]
+    include_vectors: Option<bool>,
 }
 
 impl Handle {
@@ -85,14 +99,46 @@ impl Handle {
     ) -> Handle {
         let (spread_stretches, plan) = (ask.spread_stretches.take(), ask.plan.take());
         let inside = std::mem::take(&mut ask.inside);
-        Handle { ask, passed_over, spread_stretches, plan, of_setting, inside }
+        let writer_classes = ask.writer_classes.take();
+        let include_vectors = ask.include_vectors.take();
+        Handle {
+            ask,
+            passed_over,
+            spread_stretches,
+            plan,
+            of_setting,
+            inside,
+            writer_classes,
+            include_vectors,
+        }
     }
 
     /// The ask, whole again, the rows passed over, and who chose its plan where its caller named none.
     fn opened(self) -> (AskArgs, BTreeSet<RowKey>, ChosenBy) {
-        let Handle { ask, passed_over, spread_stretches, plan, of_setting, inside } = self;
-        let ask = AskArgs { spread_stretches, plan, inside, ..ask };
+        let Handle {
+            ask,
+            passed_over,
+            spread_stretches,
+            plan,
+            of_setting,
+            inside,
+            writer_classes,
+            include_vectors,
+        } = self;
+        let ask = AskArgs {
+            spread_stretches,
+            plan,
+            inside,
+            writer_classes,
+            include_vectors,
+            ..ask
+        };
         (ask, passed_over, ChosenBy::Search(of_setting))
+    }
+
+    /// The classes of the writers whose rows alone the search was for; none: whoever wrote them.
+    fn writers(&self) -> &[WriterClass] {
+        self.writer_classes.as_deref().unwrap_or_default()
     }
 }
 
@@ -215,23 +261,26 @@ fn row_of(reference: &str) -> Option<RowKey> {
 }
 
 /// One row with its whole words, as the reader is given them now, whatever its budget. A row that is erased, that never
-/// was or that the reader is not shown is served as nothing, and the answer does not say which it is; a claim the status
-/// gate keeps out goes to `cut`, as in a drill.
+/// was, that the reader is not shown or that no writer the search was for wrote is served as nothing, and the answer does
+/// not say which it is; a claim the status gate keeps out goes to `cut`, as in a drill.
 fn open_whole(view: &dyn View, core: &dyn CoreCalls, key: &RowKey, h: Option<Handle>) -> Result<Reply, Refusal> {
     let mut gated = BTreeMap::new();
+    let writers = h.as_ref().map(Handle::writers).unwrap_or_default();
     let row = core.memory().read_row(view, key);
+    let row = row.filter(|_| is_by(writers, core, view, key));
     let row = row.filter(|row| passes_status_gate(key, row, &mut gated));
     let whole = |row: Row| Served {
         text: words_of(core, view, key, &row),
         ..unranked(view, core, key, &row)
     };
     let rows: Vec<Served> = row.map(whole).into_iter().collect();
-    let cut = cut_of_the_gate(gated);
+    let (cut, replaced_by) = said_of_cuts(cut_of_the_gate(gated));
     let empty = empty_reason(!rows.is_empty(), None, cut.len());
     let empty = empty.map(|reason| empty_of(reason, None));
     let reads = vec![ReadMade { read: Read::Ladder, hits: rows.len() as u32 }];
+    let vectors = vectors_of(h.as_ref().and_then(|h| h.include_vectors), core, view, &rows);
     let handle = h.map(|h| encode(&h)).transpose()?;
-    Ok(Reply { rows, cut, empty, reads, handle, ..Reply::default() })
+    Ok(Reply { rows, cut, empty, reads, handle, replaced_by, vectors, ..Reply::default() })
 }
 
 /// A row read by its key and not ranked: no score, no part of one, and no words of it.
@@ -255,8 +304,8 @@ fn unranked(view: &dyn View, core: &dyn CoreCalls, key: &RowKey, row: &Row) -> S
 
 /// The rows a row was written from, as the reader is shown them: each source the view gives, read through it. A
 /// source claim the status gate keeps out is not served: it goes to `cut` with its reason, or, when its body does not
-/// decode, is counted and named nowhere. A source outside the places the ask is held to ([`places_asked`]) is not served
-/// and named nowhere either.
+/// decode, is counted and named nowhere. A source outside the places the ask is held to ([`places_asked`]), or that no
+/// writer the search was for wrote, is not served and named nowhere either.
 fn drill(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, row: &RowKey, h: Handle) -> Result<Reply, Refusal> {
     let keys = Keys::read(&cx.settings);
     let inside = places_asked(&h.inside, cx, &keys);
@@ -268,7 +317,8 @@ fn drill(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, row: &RowKey, h
         .iter()
         .filter_map(|key| {
             let source = memory.read_row(view, key)?;
-            if !source.place.is_inside_one_of(inside) {
+            let is_asked = source.place.is_inside_one_of(inside);
+            if !is_asked || !is_by(h.writers(), core, view, key) {
                 return None;
             }
             if let Some(gate) = status_gate(key, &source) {
@@ -279,8 +329,10 @@ fn drill(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, row: &RowKey, h
         })
         .collect();
     let reads = vec![crate::forms::ReadMade { read: Read::Sources, hits: rows.len() as u32 }];
-    let cut = cut_of_the_gate(gated);
-    Ok(Reply { effort: String::new(), rows, cut, reads, run: None, handle: Some(encode(&h)?), ..Reply::default() })
+    let (cut, replaced_by) = said_of_cuts(cut_of_the_gate(gated));
+    let vectors = vectors_of(h.include_vectors, core, view, &rows);
+    let handle = Some(encode(&h)?);
+    Ok(Reply { rows, cut, reads, handle, replaced_by, vectors, ..Reply::default() })
 }
 
 fn encode(h: &Handle) -> Result<Vec<u8>, Refusal> {

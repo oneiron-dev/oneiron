@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use forms_recall_ranking::{ends_in_a_tail, read_tail};
 pub use forms_recall_ranking::{
     ArmAsked, ArmFinds, ArmRow, ArmRows, AskArgs, Clock, Cut, CutWhy, Empty, Mark, ModelStage, Part,
-    Read, ReadMade, Reply, Served, ServedAs, ServedText, Signal, TimeWindow, Why,
+    Read, ReadMade, Reply, Served, ServedAs, ServedText, Signal, StoredVector, TimeWindow, Why,
 };
 
 /// The names of the forms, as the declaration gives them.

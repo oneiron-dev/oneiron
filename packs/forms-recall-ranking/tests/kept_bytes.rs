@@ -28,7 +28,11 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::AskArgs, pack_recall_ranking::forms::AskArgs>(
         "AskArgs, before `spread_stretches`",
     );
+    // And a line "with" fields is the form as it has been sent since they came.
     kept.holds::<forms::AskArgs, pack_recall_ranking::forms::AskArgs>("AskArgs, with `inside`");
+    kept.holds::<forms::AskArgs, pack_recall_ranking::forms::AskArgs>(
+        "AskArgs, with `writer_classes` and `include_vectors`",
+    );
     kept.holds::<Vec<forms::Clock>, Vec<pack_recall_ranking::forms::Clock>>("Clock, every case");
     kept.holds::<forms::Cut, pack_recall_ranking::forms::Cut>("Cut");
     kept.holds::<Vec<forms::CutWhy>, Vec<pack_recall_ranking::forms::CutWhy>>("CutWhy, every case");
@@ -73,6 +77,9 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::Reply, pack_recall_ranking::forms::Reply>("Reply, before `plan`");
     kept.holds::<forms::Reply, pack_recall_ranking::forms::Reply>("Reply, before `served_as`");
     kept.holds::<forms::Reply, pack_recall_ranking::forms::Reply>("Reply, with `plan_version`");
+    kept.holds::<forms::Reply, pack_recall_ranking::forms::Reply>(
+        "Reply, with `replaced_by` and `vectors`",
+    );
     kept.holds::<forms::Round, pack_recall_ranking::plan::Round>("Round");
     kept.holds::<forms::Served, pack_recall_ranking::forms::Served>("Served");
     kept.holds::<forms::ServedAs, pack_recall_ranking::forms::ServedAs>("ServedAs");
@@ -80,6 +87,7 @@ fn kept_bytes_read_and_write_the_same() {
         "ServedText, every case",
     );
     kept.holds::<Vec<forms::Signal>, Vec<pack_recall_ranking::forms::Signal>>("Signal, every case");
+    kept.holds::<forms::StoredVector, pack_recall_ranking::forms::StoredVector>("StoredVector");
     kept.holds::<forms::Span, pack_recall_ranking::plan::Span>("Span");
     kept.holds::<forms::TimeWindow, pack_recall_ranking::forms::TimeWindow>("TimeWindow");
     kept.holds::<Vec<forms::Why>, Vec<pack_recall_ranking::forms::Why>>("Why, every case");

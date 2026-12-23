@@ -102,6 +102,18 @@ pub fn vectors_standing_in(view: &dyn View, space: Id) -> usize {
     view.scan(&TABLE_VECTOR, b"").into_iter().filter(|(_, row)| row.body::<VectorEntry>().is_some_and(|have| have.space == space)).count()
 }
 
+/// The vector that stands of `row`, and the space it was made in, by the rule an entry of a search is admitted by. That
+/// its reader is given the row itself is for the door that asks to see first: a vector is told of no other row.
+pub(crate) fn vector_held(
+    view: &dyn View,
+    narrowing: Narrowing<'_>,
+    row: &RowKey,
+) -> Option<(Vec<f32>, Id)> {
+    let entry = view.get(&vector_key(&encode_row_key(row)))?.body::<VectorEntry>()?;
+    let of_the_row = entry.of.row == *row && super::admitted_now(view, narrowing, &entry.of);
+    of_the_row.then_some((entry.vector, entry.space))
+}
+
 /// What the landing of a vector row that arrived from another machine owes, to be joined onto the
 /// batch that lands it (`row` is the vector row's key, the encoded key of the row it is of): the
 /// node of the vector this machine held for the row leaves its graph, since the arriving vector

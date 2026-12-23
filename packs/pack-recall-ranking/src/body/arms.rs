@@ -258,7 +258,8 @@ fn places_of(of_leg: &[Place], of_ask: &[Place]) -> Result<Option<Vec<Place>>, R
 
 impl Reading<'_> {
     /// Whether the leg may hand a row on: it is no row of this pack's own, it is of a kind, inside a place and with the
-    /// fields that the leg and its ask both name, and it would answer none of those the leg is asked from.
+    /// fields that the leg and its ask both name, it is by a writer the ask names (`Ask::wants_find`), and it would answer
+    /// none of those the leg is asked from.
     fn admits(&self, asked: &Ask, key: &RowKey, row: &Row) -> bool {
         let kind = row.kind.as_str();
         let inside = self.inside.as_ref();
@@ -268,12 +269,13 @@ impl Reading<'_> {
             && inside.is_some_and(|places| row.place.is_inside_one_of(places))
             && holds_fields(key, row, &self.leg.fields)
             && holds_fields(key, row, asked.fields)
+            && asked.wants_find(key, row, self.kinds(asked))
             && !self.answers_a_seed(asked, key, row)
     }
 
     /// Whether a row handed on would answer one of those the leg is asked from: it is one, or a message the ask folds
-    /// into one (`turn_to_fold_into`). The fold goes by the kinds, the places and the fields of the ask, whatever the leg
-    /// names.
+    /// into one (`turn_to_fold_into`). The fold goes by the kinds, the places, the fields and the writers of the ask,
+    /// whatever the leg names.
     fn answers_a_seed(&self, asked: &Ask, key: &RowKey, row: &Row) -> bool {
         if self.seeds.contains(key) {
             return true;
@@ -283,11 +285,7 @@ impl Reading<'_> {
         }
         // The row of its turn is read only where that turn is a seed.
         let turn = turn_of(key, row).filter(|turn| self.seeds.contains(turn));
-        turn.is_some_and(|turn| {
-            let (core, view, gated) = (asked.core, asked.view, &mut BTreeMap::new());
-            let (inside, kinds, fields) = (asked.inside, &asked.kinds, asked.fields);
-            turn_to_fold_into(core, view, inside, &turn, kinds, fields, gated).is_some()
-        })
+        turn.is_some_and(|turn| turn_to_fold_into(asked, &turn, &mut BTreeMap::new()).is_some())
     }
 
     fn kinds<'r>(&'r self, asked: &'r Ask) -> &'r AskedKinds {
@@ -492,9 +490,7 @@ impl Run<'_> {
         };
         let wants = |key: &RowKey, row: &Row| reading.admits(asked, key, row);
         let (rows, stopped) = read_until_enough(
-            asked.core,
-            asked.view,
-            asked.named_deadline,
+            asked,
             query,
             reading.wanted,
             (reading.kinds(asked), &wants),
@@ -575,6 +571,7 @@ impl Run<'_> {
             filters,
             wants: &|key: &RowKey, row: &Row| reading.admits(asked, key, row),
             limit: reading.limit,
+            read_at_most: asked.reads_at_most(reading.limit),
             deadline: asked.named_deadline,
         };
         let (gated, why) = (&mut self.gated, &mut self.why);
@@ -629,6 +626,7 @@ impl Run<'_> {
             seeds: else_the_asks(&leg.seeds, &asked.args.seeds).to_vec(),
             window: self.window_of(leg),
             rows: Some(u32::try_from(reading.wanted).unwrap_or(u32::MAX)),
+            writer_classes: asked.args.writer_classes.clone(),
             ..AskArgs::default()
         };
         let kinds = kinds_asked(&args.kinds);
@@ -667,11 +665,14 @@ impl Run<'_> {
             }
         }
         let mut stopped = false;
+        // Of each row cut, in the same order, the claim that replaced it.
+        let mut replaced_by = found.replaced_by.unwrap_or_default().into_iter();
         for cut in found.cut {
+            let by = replaced_by.next().flatten();
             match cut.why {
                 CutWhy::Rows | CutWhy::ReaderBudget => stopped = true,
                 CutWhy::Replaced | CutWhy::Withdrawn | CutWhy::NotApproved => {
-                    self.gated.insert(cut.key, Gated::Cut(cut.why));
+                    self.gated.insert(cut.key, Gated::Cut(cut.why, by));
                 }
             }
         }
@@ -702,7 +703,7 @@ impl Run<'_> {
             return Ok(Listed::default());
         }
         let mut most = reading.limit.min(reading.said.unwrap_or(usize::MAX));
-        let fold_cap = most.saturating_mul(PER_SCAN_CAP_FACTOR);
+        let fold_cap = asked.reads_at_most(most);
         let mut kept: Option<Listed> = None;
         loop {
             arm.rows = u32::try_from(most).ok();
