@@ -30,7 +30,9 @@ pub(super) fn execute(
         .ok_or_else(|| Refusal::new(words::PROGRAM_FAILED, "Unreadable code mode answer"))
 }
 
-pub(super) fn call<T: DeserializeOwned>(
+/// One call of `verb` at `place` as the port's caller, by a program of its own: the verb's answer, or the word that it
+/// was refused with.
+pub fn call<T: DeserializeOwned>(
     port: &mut dyn CallerPort,
     place: Place,
     verb: Name,

@@ -56,6 +56,13 @@ const READS: [Name; 3] = [
     pack_program::verbs::LANDING,
 ];
 
+/// The words of the calls that look at the web. A look may be asked again as a read may; but it leaves this machine, and
+/// a search is paid, so it is proved as an effect is.
+const LOOKS: [Name; 2] = [
+    pack_web_access::verbs::SEARCH,
+    pack_web_access::verbs::FETCH,
+];
+
 pub(crate) fn unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -496,7 +503,7 @@ impl Journal {
         self.ordinal + 1
     }
 
-    /// The word of the next read: a read may be asked again, so each is numbered.
+    /// The word of the next read, or of the next look: either may be asked again, so each is numbered.
     pub(crate) fn next_read(&mut self) -> String {
         self.reads += 1;
         format!("read.{}", self.reads)
@@ -583,8 +590,8 @@ impl CallerPort for Hands<'_> {
         if !self.permission.is_live() || (!reads && !(self.proved)()) {
             return Err(refused("the turn's permission ended before the effect"));
         }
-        // An effect is one step under one name.
-        let operation = if reads {
+        // An effect is one step under one name; a read or a look may be asked again.
+        let operation = if reads || LOOKS.contains(import) {
             self.journal.next_read()
         } else {
             "tool".to_string()

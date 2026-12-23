@@ -14,12 +14,32 @@ pub(crate) enum Phase {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Action {
     Claim {},
-    Plan { text: String },
-    Edit { before: String, after: String },
+    Plan {
+        text: String,
+    },
+    Edit {
+        before: String,
+        after: String,
+    },
     Check {},
-    HandIn { text: String },
-    Say { text: String },
-    End { text: String },
+    HandIn {
+        text: String,
+    },
+    Say {
+        text: String,
+    },
+    #[serde(rename = "web.search")]
+    WebSearch {
+        query: String,
+        results: Option<u32>,
+    },
+    #[serde(rename = "web.fetch")]
+    WebFetch {
+        address: String,
+    },
+    End {
+        text: String,
+    },
 }
 
 pub(crate) fn decode(phase: Phase, input: &str) -> Option<Action> {
@@ -30,7 +50,7 @@ pub(crate) fn decode(phase: Phase, input: &str) -> Option<Action> {
     // Decode directly: a JSON value map would collapse duplicate keys.
     let action = serde_json::from_str(input).ok()?;
     match (phase, &action) {
-        (_, Action::Say { .. })
+        (_, Action::Say { .. } | Action::WebSearch { .. } | Action::WebFetch { .. })
         | (Phase::Claim, Action::Claim {})
         | (Phase::Plan, Action::Plan { .. })
         | (Phase::Edit, Action::Edit { .. })

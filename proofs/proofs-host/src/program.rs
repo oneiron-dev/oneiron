@@ -784,6 +784,26 @@ impl Home {
         );
     }
 
+    /// The Owner keeps a login for one account, sent to this host as a bearer, and for this purpose alone: its id.
+    pub fn keeps_login(
+        &self,
+        account: impl serde::Serialize,
+        host: &str,
+        purpose: &str,
+        paid: bool,
+        login: &str,
+    ) -> Value {
+        let binding = json!({
+            "account": account, "destination": {"host": host, "subdomains": false},
+            "purpose": purpose,
+        });
+        let put = json!({
+            "bindings": [binding], "placement": "BearerHeader", "paid": paid,
+            "value": login.as_bytes(),
+        });
+        self.owner("secret.put", put)["secret"].take()
+    }
+
     /// The serving host's bound WebSocket door address, learned from `<keys>/ws-door`.
     pub fn ws_door(&self) -> String {
         door::read_ws_door(&self.machine.keys()).expect("the host publishes ws-door")

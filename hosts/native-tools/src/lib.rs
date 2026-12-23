@@ -5,7 +5,7 @@ mod bridge;
 mod repo;
 mod runs;
 
-use bridge::call;
+pub use bridge::call;
 use core_pack_api::rows::memory::Source;
 use pack_code_mode::forms::RunAnswer;
 use pack_notes::forms as notes;

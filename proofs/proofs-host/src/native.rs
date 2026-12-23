@@ -469,7 +469,7 @@ pub fn any_challenge() -> Value {
 }
 
 /// The record of a seat beside its key folder, as `tools/m3` writes it when it made the seat.
-fn record(company: &str, seat: &Seat, room: &Value, place: &Value) {
+pub(crate) fn record(company: &str, seat: &Seat, room: &Value, place: &Value) {
     let text = |id: &Value| id.as_str().expect("an id").to_owned();
     let (person, room, key) = (text(&seat.id), text(room), json!(seat.key().public()));
     let made =
