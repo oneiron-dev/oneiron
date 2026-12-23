@@ -483,11 +483,20 @@ pub struct Host {
     speakers: outside::Speakers,
     /// The step profile's observer the opener handed the Gate (`Ports::steps`; row step-profile-of-notes-find-and-create):
     /// the door takes a handle of it for each line it reads and says each recorded call's steps
-    /// ([`door::STEP_PROFILE_VAR`]). `None` when the profile is off.
+    /// ([`door::STEP_PROFILE_VAR`]). `None` where the host has no steady clock.
     steps: Option<Arc<core_rows::time::StepObserver>>,
+    /// The step profile was on from the first instant of the start ([`door::STEP_PROFILE_VAR`]).
+    profile_from_start: bool,
+    /// The calls of the `calls` line now answered, recorded by the step profile.
+    items: Vec<core_rows::time::StepHandle>,
     outside_ports: Vec<Arc<dyn OutsidePort + Send + Sync>>,
     /// Bound address of the live WebSocket door while serving, if bound.
     ws_bound: Option<String>,
+}
+
+/// The bytes live on this program's heap ([`heap::live_and_peak`]), as the step profile's phases read them.
+fn heap_live() -> u64 {
+    heap::live_and_peak().0
 }
 
 /// What the loop knows of its hand-overs to one machine. Its progress with that machine is `applied`, and that moves
@@ -658,7 +667,16 @@ impl Host {
         ports
             .steady
             .get_or_insert_with(|| Arc::new(SteadyStd::started_now()));
+        // The step profile's observer is always there; it reads the clock only while the profile is on
+        // ([`door::STEP_PROFILE_VAR`] from the first instant, the Setting `machine.step_profile` from then on).
+        if ports.steps.is_none() {
+            ports.observe_steps_and_heap(Some(heap_live));
+            if let Some(steps) = &ports.steps {
+                steps.switch(false, None);
+            }
+        }
         let steps = ports.steps.clone();
+        ports.phase("host_ports");
         let serving = Arc::new(AtomicBool::new(false));
         // The ports the opener names for it send beside the loop as well (a program that runs on this machine).
         for name in beside {
@@ -734,6 +752,8 @@ impl Host {
             speakers,
             came_in,
             steps,
+            profile_from_start: false,
+            items: Vec::new(),
             outside_ports,
             ws_bound: None,
         };
@@ -1559,8 +1579,22 @@ impl Host {
 
     /// [`Host::close`], after the commits of the plain reads that wait are written ([`Gate::drain_waiting`]): a write
     /// that fails is given back, and the vault is closed all the same, its Store writing nothing more.
+    ///
+    /// Under the step profile the close is told by phase, as the start is (`host.stop:`): the last commits written
+    /// (`stop_commits`), then the Gate and its store let go (`stop_let_go`: an image still written beside is waited for).
     pub fn close_durably(mut self) -> Result<(), Refusal> {
-        self.gate.drain_waiting()
+        let steps = self.steps.clone();
+        let phase = |name| {
+            if let Some(steps) = &steps {
+                steps.phase(name);
+            }
+        };
+        phase("stop_commits");
+        let written = self.gate.drain_waiting();
+        phase("stop_let_go");
+        drop(self);
+        door::say_phases("host.stop", steps.as_deref());
+        written
     }
 
     /// The declarations of the packs this program links. Linked is not installed: the Owner's `pack.install` of one

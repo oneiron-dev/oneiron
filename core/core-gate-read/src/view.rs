@@ -453,6 +453,11 @@ impl NarrowedView {
         }
     }
 
+    /// The step profile's handle of the call this view was made for, when its snapshot carries one.
+    pub(crate) fn steps(&self) -> Option<core_rows::time::StepHandle> {
+        self.base.borrow().steps()
+    }
+
     pub(crate) fn note_searched(&self) {
         self.searched.set(true);
     }

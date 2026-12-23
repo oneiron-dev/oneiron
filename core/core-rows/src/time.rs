@@ -4,8 +4,13 @@
 //! between them. So this type has no constructor from two moments and no arithmetic.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+
+fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Why a length of time was not measured: the six reasons of the measurement row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -146,6 +151,57 @@ impl Step {
     }
 }
 
+/// What a read of a body asked of the vault: the parts `memory_reads` is told apart in. `Rows` is a raw read of the
+/// snapshot (a row by its key, a scan, a range); the others are the reads Memory's door answers from what is kept
+/// beside the rows: the words of a search, its vectors, the order of a place by time, a walk of the graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ReadKind {
+    Rows,
+    Words,
+    Vector,
+    Time,
+    Walk,
+}
+
+impl ReadKind {
+    /// The five, in the order a profile prints them.
+    pub const ALL: [ReadKind; 5] = [
+        ReadKind::Rows,
+        ReadKind::Words,
+        ReadKind::Vector,
+        ReadKind::Time,
+        ReadKind::Walk,
+    ];
+
+    /// The kind's name in a profile.
+    pub const fn name(self) -> &'static str {
+        match self {
+            ReadKind::Rows => "rows",
+            ReadKind::Words => "words",
+            ReadKind::Vector => "vector",
+            ReadKind::Time => "time",
+            ReadKind::Walk => "walk",
+        }
+    }
+}
+
+/// One phase of a start or a stop, as the profile tells it: its name, how long it took, and by how many bytes the
+/// heap grew (or shrank) while it ran (0 where the host counts no heap).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Phase {
+    pub name: &'static str,
+    pub micros: u64,
+    pub heap: i64,
+}
+
+/// The phases of one start or one stop: each ends where the next begins, at one reading of the clock.
+#[derive(Default)]
+struct Phases {
+    done: Vec<Phase>,
+    open: Option<(&'static str, u64, u64)>,
+    counts: Vec<(&'static str, u64)>,
+}
+
 /// The mark of the reply's end, after the twelve steps' own places.
 const END: usize = 12;
 
@@ -177,9 +233,18 @@ const EMPTY_SPANS: u64 = 1_000_000;
 /// and arms it for the one call the line makes ([`StepObserver::arm`]); the Gate takes it as that call enters
 /// ([`StepObserver::take_armed`]), and the body's snapshot copies and the store's write path carry it for the length
 /// of the call. No static, no state of a thread, no build flag: a host that hands in none pays not one reading.
+///
+/// It is switched on and off while the host runs ([`StepObserver::switch`]): off, it gives no handle and marks no
+/// phase, so not one reading of the clock is made for a profile.
 pub struct StepObserver {
     clock: StepClock,
     armed: Mutex<Option<StepHandle>>,
+    on: AtomicBool,
+    /// The verbs whose calls are recorded; `None`: every verb.
+    verbs: Mutex<Option<BTreeSet<String>>>,
+    phases: Mutex<Phases>,
+    /// The bytes live on the program's heap now, where the host counts them.
+    heap: Option<fn() -> u64>,
 }
 
 impl StepObserver {
@@ -187,7 +252,73 @@ impl StepObserver {
         StepObserver {
             clock,
             armed: Mutex::new(None),
+            on: AtomicBool::new(true),
+            verbs: Mutex::new(None),
+            phases: Mutex::default(),
+            heap: None,
         }
+    }
+
+    /// The observer with the host's own count of its heap: each phase then says how much the heap grew in it.
+    pub fn counting_heap(mut self, heap: fn() -> u64) -> StepObserver {
+        self.heap = Some(heap);
+        self
+    }
+
+    /// Turns the profile on for `verbs` (none named: every verb), or off. A call under way ends as it began.
+    pub fn switch(&self, on: bool, verbs: Option<BTreeSet<String>>) {
+        *locked(&self.verbs) = verbs;
+        self.on.store(on, Ordering::Relaxed);
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.on.load(Ordering::Relaxed)
+    }
+
+    /// Whether the calls of `verb` are recorded now.
+    pub fn records(&self, verb: &str) -> bool {
+        self.is_on() && locked(&self.verbs).as_ref().is_none_or(|verbs| verbs.contains(verb))
+    }
+
+    /// The phase `name` of a start or a stop begins now, and the one before it ends at the same reading of the clock.
+    pub fn phase(&self, name: &'static str) {
+        if self.is_on() {
+            self.next_phase(Some(name));
+        }
+    }
+
+    /// Time a phase took before this observer could read a clock (a program's load, before its first line).
+    pub fn phase_before(&self, name: &'static str, micros: u64) {
+        if self.is_on() {
+            let heap = 0;
+            locked(&self.phases).done.push(Phase { name, micros, heap });
+        }
+    }
+
+    /// A number told beside the phases (records replayed, bytes read).
+    pub fn phase_count(&self, name: &'static str, n: u64) {
+        if self.is_on() {
+            locked(&self.phases).counts.push((name, n));
+        }
+    }
+
+    /// The last phase ends now: every phase since the last time this was asked, in order, and the numbers told.
+    pub fn end_phases(&self) -> (Vec<Phase>, Vec<(&'static str, u64)>) {
+        if locked(&self.phases).open.is_some() {
+            self.next_phase(None);
+        }
+        let taken = std::mem::take(&mut *locked(&self.phases));
+        (taken.done, taken.counts)
+    }
+
+    fn next_phase(&self, name: Option<&'static str>) {
+        let (now, heap) = (self.read(), self.heap.map_or(0, |live| live()));
+        let mut phases = locked(&self.phases);
+        if let Some((name, began, held)) = phases.open.take() {
+            let grew = i64::try_from(heap).unwrap_or(i64::MAX) - i64::try_from(held).unwrap_or(i64::MAX);
+            phases.done.push(Phase { name, micros: now.saturating_sub(began), heap: grew });
+        }
+        phases.open = name.map(|name| (name, now, heap));
     }
 
     /// One reading of the host's steady clock.
@@ -219,7 +350,8 @@ impl StepObserver {
             whole: [AtomicU64::new(UNREAD), AtomicU64::new(UNREAD)],
             began: std::array::from_fn(|_| AtomicU64::new(UNREAD)),
             in_body: AtomicBool::new(false),
-            read_us: AtomicU64::new(0),
+            read_us: std::array::from_fn(|_| AtomicU64::new(0)),
+            in_named: AtomicBool::new(false),
             reads: AtomicU64::new(0),
             kept: OnceLock::new(),
         };
@@ -228,18 +360,20 @@ impl StepObserver {
         StepHandle(Arc::new(marks))
     }
 
+    /// [`StepObserver::line_read`] while the profile is on; `None`, and not one reading of the clock, while it is off.
+    pub fn line_read_when_on(&self) -> Option<StepHandle> {
+        self.is_on().then(|| self.line_read())
+    }
+
     /// Arms `handle` for the next call that enters the Gate; it replaces one armed before and never taken.
     pub fn arm(&self, handle: StepHandle) {
-        *self.armed.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
+        *locked(&self.armed) = Some(handle);
     }
 
     /// The handle armed for this call, once: the Gate takes it as the call enters, the host takes back one that no
     /// call took.
     pub fn take_armed(&self) -> Option<StepHandle> {
-        self.armed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+        locked(&self.armed).take()
     }
 }
 
@@ -255,11 +389,13 @@ struct Marks {
     began: [AtomicU64; 13],
     /// The body's span is open: a raw read of its snapshot copies is timed.
     in_body: AtomicBool,
-    /// The spans of the raw reads in the body's span, summed, and how many reads.
-    read_us: AtomicU64,
+    /// The spans of the reads in the body's span, summed by [`ReadKind`], and how many raw reads.
+    read_us: [AtomicU64; 5],
     reads: AtomicU64,
+    /// A read of a kind Memory's door answers is open: a raw read inside it is counted, and its time is that read's.
+    in_named: AtomicBool,
     /// The verb a host keeps the call's record under, once the call met what the record asks.
-    kept: OnceLock<&'static str>,
+    kept: OnceLock<String>,
 }
 
 impl StepHandle {
@@ -303,21 +439,43 @@ impl StepHandle {
     /// clock, outside the body's span.
     pub fn read_span(&self) -> Option<ReadSpan<'_>> {
         let marks = &*self.0;
-        let open = marks.in_body.load(Ordering::Relaxed);
-        open.then(|| ReadSpan {
+        if !marks.in_body.load(Ordering::Relaxed) {
+            return None;
+        }
+        if marks.in_named.load(Ordering::Relaxed) {
+            marks.reads.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        Some(ReadSpan {
             marks,
+            kind: ReadKind::Rows,
+            began: (marks.clock)(),
+        })
+    }
+
+    /// The span of one read Memory's door answers, from now until the span is dropped: inside the body's span its
+    /// whole length is added to `memory_reads` under `kind`, the raw reads made inside it included (they are still
+    /// counted). `None`, and no reading of the clock, outside the body's span or inside another such read.
+    pub fn read_span_of(&self, kind: ReadKind) -> Option<ReadSpan<'_>> {
+        let marks = &*self.0;
+        if !marks.in_body.load(Ordering::Relaxed) || marks.in_named.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        Some(ReadSpan {
+            marks,
+            kind,
             began: (marks.clock)(),
         })
     }
 
     /// Keeps the call's record under `verb`, once: the host's word that the call is one a profile records.
-    pub fn keep(&self, verb: &'static str) {
-        let _ = self.0.kept.set(verb);
+    pub fn keep(&self, verb: &str) {
+        let _ = self.0.kept.set(verb.to_string());
     }
 
     /// The verb the call's record is kept under, if it is kept.
-    pub fn kept(&self) -> Option<&'static str> {
-        self.0.kept.get().copied()
+    pub fn kept(&self) -> Option<&str> {
+        self.0.kept.get().map(String::as_str)
     }
 
     /// The call's twelve lengths and its whole span, once every mark of the chain was read in order and the reply's
@@ -345,30 +503,37 @@ impl StepHandle {
                 read(&marks.began[pair[1]])?.checked_sub(read(&marks.began[pair[0]])?)?;
         }
         let body = steps[Step::PackBody as usize];
-        let memory = marks.read_us.load(Ordering::Relaxed).min(body);
+        let by_kind = std::array::from_fn(|kind| marks.read_us[kind].load(Ordering::Relaxed));
+        let memory = by_kind.iter().sum::<u64>().min(body);
         steps[Step::MemoryReads as usize] = memory;
         steps[Step::PackBody as usize] = body - memory;
         let whole = read(end)?.checked_sub(read(start)?)?;
         Some(StepTimes {
             whole,
             steps,
+            by_kind,
             reads: marks.reads.load(Ordering::Relaxed),
         })
     }
 }
 
-/// The span of one raw read in a body's span ([`StepHandle::read_span`]): dropped, it adds its length to
-/// `memory_reads` and counts the read.
+/// The span of one read in a body's span ([`StepHandle::read_span`], [`StepHandle::read_span_of`]): dropped, it adds
+/// its length to `memory_reads` under its kind; a raw read is counted.
 pub struct ReadSpan<'a> {
     marks: &'a Marks,
+    kind: ReadKind,
     began: u64,
 }
 
 impl Drop for ReadSpan<'_> {
     fn drop(&mut self) {
         let took = (self.marks.clock)().saturating_sub(self.began);
-        self.marks.read_us.fetch_add(took, Ordering::Relaxed);
-        self.marks.reads.fetch_add(1, Ordering::Relaxed);
+        self.marks.read_us[self.kind as usize].fetch_add(took, Ordering::Relaxed);
+        if self.kind == ReadKind::Rows {
+            self.marks.reads.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.marks.in_named.store(false, Ordering::Relaxed);
+        }
     }
 }
 
@@ -379,6 +544,8 @@ impl Drop for ReadSpan<'_> {
 pub struct StepTimes {
     pub whole: u64,
     pub steps: [u64; 12],
+    /// `memory_reads` by [`ReadKind`], in [`ReadKind::ALL`]'s order.
+    pub by_kind: [u64; 5],
     pub reads: u64,
 }
 
@@ -496,6 +663,70 @@ mod tests {
                 "reply"
             ]
         );
+    }
+
+    /// A read Memory's door answers is told under its kind, with the raw reads made inside it: they are counted and
+    /// their time is not told twice.
+    #[test]
+    fn a_read_of_a_kind_holds_the_raw_reads_made_inside_it() {
+        let (clock, readings) = script(vec![1; 64]);
+        let handle = StepObserver::new(clock).line_read();
+        assert!(handle.read_span_of(ReadKind::Words).is_none(), "outside the body");
+        for step in [Step::Parse, Step::Admission, Step::PackBody] {
+            handle.begin(step);
+        }
+        let words = handle.read_span_of(ReadKind::Words);
+        let before = readings.load(Ordering::Relaxed);
+        assert!(handle.read_span().is_none() && handle.read_span_of(ReadKind::Time).is_none());
+        assert_eq!(readings.load(Ordering::Relaxed), before, "no reading inside another read's span");
+        drop(words);
+        drop(handle.read_span());
+        for step in OUTER_AFTER_THE_BODY {
+            handle.begin(step);
+        }
+        handle.end();
+        let times = handle.times().expect("a whole chain");
+        assert_eq!(times.by_kind, [1, 1, 0, 0, 0], "one step of the clock each: the rows, the words");
+        assert_eq!((times.of(Step::MemoryReads), times.reads), (2, 2));
+    }
+
+    const OUTER_AFTER_THE_BODY: [Step; 7] = [
+        Step::CommitPrepare,
+        Step::StoreBuild,
+        Step::JournalAppend,
+        Step::JournalSync,
+        Step::Publish,
+        Step::ReceiptView,
+        Step::Reply,
+    ];
+
+    /// The phases of a start end where the next begins, with the heap each grew; switched off, the observer gives no
+    /// handle, marks no phase and reads no clock, and switched to some verbs it records those alone.
+    #[test]
+    fn phases_follow_each_other_and_a_profile_switched_off_reads_no_clock() {
+        static HEAP: AtomicU64 = AtomicU64::new(0);
+        let (clock, readings) = script(vec![5, 7, 11, 13]);
+        let observer = StepObserver::new(clock).counting_heap(|| HEAP.fetch_add(100, Ordering::Relaxed));
+        observer.phase_before("process", 3);
+        observer.phase("files");
+        observer.phase("rows");
+        observer.phase_count("records", 9);
+        let (phases, counts) = observer.end_phases();
+        let told: Vec<(&str, u64, i64)> = phases.iter().map(|p| (p.name, p.micros, p.heap)).collect();
+        assert_eq!(told, [("process", 3, 0), ("files", 7, 100), ("rows", 11, 100)]);
+        assert_eq!(counts, [("records", 9)]);
+        assert_eq!(observer.end_phases(), (Vec::new(), Vec::new()));
+
+        let before = readings.load(Ordering::Relaxed);
+        observer.switch(false, None);
+        observer.phase("files");
+        assert!(observer.line_read_when_on().is_none() && !observer.records("notes.find"));
+        assert_eq!(observer.end_phases(), (Vec::new(), Vec::new()));
+        assert_eq!(readings.load(Ordering::Relaxed), before);
+        observer.switch(true, Some(["memory.search".to_string()].into()));
+        assert!(observer.records("memory.search") && !observer.records("notes.find"));
+        observer.switch(true, None);
+        assert!(observer.records("notes.find"));
     }
 
     /// A mark out of the chain's order, or a second one, reads nothing and moves nothing, and a chain that broke off

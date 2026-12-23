@@ -784,14 +784,19 @@ fn hand_kit(host: &mut Host, written: &[&str]) {
     }
 }
 
-/// THE STEP PROFILE ([`door::STEP_PROFILE_VAR`]): its switch, read here once as the host starts. On, the Gate is handed an
-/// observer over the host's steady clock (`core_gate::Ports::observe_steps`); off, none.
+/// THE STEP PROFILE ([`door::STEP_PROFILE_VAR`]) on from the first instant of a start: the Gate is handed an observer
+/// over the host's steady clock (`core_gate::Ports::observe_steps_and_heap`) that is on, and the time from the
+/// process's start to here is told as the phase `process`. Without the variable the host makes one that is off.
 fn switch_step_profile(ports: &mut core_gate::Ports) {
     if std::env::var_os(door::STEP_PROFILE_VAR).is_some() {
         ports
             .steady
             .get_or_insert_with(|| Arc::new(crate::outside::SteadyStd::started_now()));
-        ports.observe_steps();
+        ports.observe_steps_and_heap(Some(crate::heap_live));
+        if let Some(steps) = &ports.steps {
+            steps.phase_before("process", crate::heap::since_process_start().unwrap_or(0));
+            steps.phase("host_open");
+        }
     }
 }
 

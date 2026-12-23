@@ -60,6 +60,36 @@ pub fn live_and_peak() -> (u64, u64) {
     (LIVE.load(Ordering::Relaxed), PEAK.load(Ordering::Relaxed))
 }
 
+/// Microseconds since the kernel started this process, where the system says it (Linux, to its clock tick of 10 ms);
+/// `None` elsewhere.
+pub fn since_process_start() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+        // The fields after the name in brackets: the 22nd of the whole line is the start, in ticks since the boot.
+        let ticks: u64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+        let up = std::fs::read_to_string("/proc/uptime").ok()?;
+        let up: f64 = up.split_whitespace().next()?.parse().ok()?;
+        let began = ticks as f64 / 100.0;
+        Some(((up - began).max(0.0) * 1_000_000.0) as u64)
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// The memory this process holds in the machine now (Linux: `VmRSS`), in bytes; `None` elsewhere.
+pub fn resident() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status.lines().find_map(|line| line.strip_prefix("VmRSS:"))?;
+        let kib: u64 = line.split_whitespace().next()?.parse().ok()?;
+        Some(kib * 1024)
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 /// How long the store holds still before the allocator's free pages are given back.
 const QUIET: Duration = Duration::from_secs(2);
 

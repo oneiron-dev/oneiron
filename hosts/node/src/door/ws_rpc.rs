@@ -226,6 +226,7 @@ impl Route {
             reply: Reply::Rpc(complete),
             came: Instant::now(),
             steps: None,
+            items: Vec::new(),
         };
         self.queue.send(asked).map_err(|_| stopped())?;
         self.waiting.store(true, Ordering::SeqCst);
@@ -238,6 +239,7 @@ impl Route {
             reply: Reply::None,
             came: Instant::now(),
             steps: None,
+            items: Vec::new(),
         };
         self.queue.send(asked).map_err(|_| stopped())?;
         self.waiting.store(true, Ordering::SeqCst);
@@ -250,6 +252,7 @@ impl Route {
             reply: Reply::None,
             came: Instant::now(),
             steps: None,
+            items: Vec::new(),
         };
         self.queue.send(asked).map_err(|_| stopped())?;
         self.waiting.store(true, Ordering::SeqCst);
@@ -262,6 +265,7 @@ impl Route {
             reply: Reply::None,
             came: Instant::now(),
             steps: None,
+            items: Vec::new(),
         };
         let _ = self.queue.send(asked);
         self.waiting.store(true, Ordering::SeqCst);

@@ -11,6 +11,7 @@ use crate::files::StoreFiles;
 use crate::state::{State, Unread};
 use crate::{BlobHash, words};
 use core_base::register::Refusal;
+use core_rows::time::StepObserver;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -147,16 +148,27 @@ pub(crate) struct Opened {
 
 /// The moment of an open while it is read: its image first, a part at a time, then its records, one at a time. What was
 /// read is let go before the next is, so an open holds little beside the moment it makes.
-#[derive(Default)]
-pub(crate) struct Opening {
+pub(crate) struct Opening<'s> {
     state: State,
+    /// The step profile's observer, when the host's is on.
+    steps: Option<&'s StepObserver>,
+    records: u64,
+    record_bytes: u64,
 }
 
-impl Opening {
+impl<'s> Opening<'s> {
+    pub fn new(steps: Option<&'s StepObserver>) -> Opening<'s> {
+        Opening { state: State::default(), steps, records: 0, record_bytes: 0 }
+    }
+
     /// The image `generation` as `plain` gives it, to its last byte. A moment read before it is dropped.
     pub fn image(&mut self, generation: u64, plain: &mut dyn Read) -> Result<(), Refusal> {
+        phase(self.steps, "store_image");
         self.state = State::default();
-        self.state = State::read_image(plain).map_err(|why| damaged_image(generation, why))?;
+        let mut plain = Counted { from: plain, bytes: 0 };
+        self.state = State::read_image(&mut plain).map_err(|why| damaged_image(generation, why))?;
+        phase_count(self.steps, "image_bytes", plain.bytes);
+        phase(self.steps, "store_index");
         let State { rows, kinds, .. } = &mut self.state;
         rows.settle(kinds.as_deref());
         Ok(())
@@ -164,6 +176,11 @@ impl Opening {
 
     /// The next record, numbered `number`.
     pub fn record(&mut self, number: u64, plain: &[u8]) -> Result<(), Refusal> {
+        if self.records == 0 {
+            phase(self.steps, "store_journal");
+        }
+        self.records += 1;
+        self.record_bytes += plain.len() as u64;
         self.state = std::mem::take(&mut self.state).replay(plain, number)?;
         Ok(())
     }
@@ -173,7 +190,22 @@ impl Opening {
         // A vault of before the lists held the words: its postings are packed, and the next image holds none.
         let State { rows, kinds, .. } = &mut self.state;
         let image_due = rows.pack_lists(kinds.as_deref());
+        phase_count(self.steps, "journal_records", self.records);
+        phase_count(self.steps, "journal_bytes", self.record_bytes);
         Opened { state: self.state, image_bytes, next_record, image_due }
+    }
+}
+
+/// A phase of the open begins, told to the step profile when the host's is on.
+pub(crate) fn phase(steps: Option<&StepObserver>, name: &'static str) {
+    if let Some(steps) = steps {
+        steps.phase(name);
+    }
+}
+
+fn phase_count(steps: Option<&StepObserver>, name: &'static str, n: u64) {
+    if let Some(steps) = steps {
+        steps.phase_count(name, n);
     }
 }
 

@@ -108,7 +108,7 @@ use core_gate::types::CallReq;
 use core_gate::types::{CallAnswer, CallId};
 use core_people::Presented;
 use core_rows::scope::Place;
-use core_rows::time::{Step, StepHandle, StepObserver};
+use core_rows::time::{ReadKind, Step, StepHandle, StepObserver};
 use core_vault::SignedAct;
 use host_door_client::{BEAT, Caller, fresh_bytes};
 use serde::de;
@@ -145,22 +145,34 @@ pub use host_door_client::{
 /// changes no answer and no turn: tools/m3/seat_answered_while_others_call.sh reads it to say what a slow call waited for.
 pub const TURN_TRACE_VAR: &str = "ONEIRON_TURN_TRACE";
 
-/// THE STEP PROFILE (row step-profile-of-notes-find-and-create): with this variable present (set to anything) when
-/// `run` starts, the host hands the Gate an observer over its steady clock (`core_gate::Ports::steps`), read once at
-/// the start; without it, none, and no step reads the clock for a profile. At the start the run log (the host's
-/// standard error) says once `host.steps: empty_span_ns=<n>`, what one probe costs here
-/// (`core_rows::time::StepObserver::empty_span_ns`). Then, for each ONE `call` on a line of the Owner's side whose verb
-/// is one of [`PROFILED_VERBS`], whose body ran for the actor the Gate proved to be the Owner and that was answered
-/// done (a repeat answered from its kept receipt runs no body), once its reply was written and flushed and before the
-/// next line of that connection is read: `host.steps: <verb> whole=<us> queue=<us> parse=<us> admission=<us>
-/// pack_body=<us> memory_reads=<us> commit_prepare=<us> store_build=<us> journal_append=<us> journal_sync=<us>
-/// publish=<us> receipt_view=<us> reply=<us> reads=<count>`, the twelve steps of `core_rows::time::Step` and the whole
-/// span from the queue's mark to the reply's end, in microseconds. No key, id, place or text. An item of
-/// `calls` gets no record. It changes no answer and no receipt: `tools/stopwatch.sh --probes` reads it.
+/// THE STEP PROFILE (row step-profile-of-notes-find-and-create; every verb, the start, the stop and the memory: row
+/// the-step-profile-covers-every-verb-the-start-the-stop-and-memory). It is OFF unless this variable is present (set to
+/// anything) when `run` starts, or the Setting `machine.step_profile` of this machine says `all` or names verbs: the
+/// Setting turns it on and off while the host runs, the variable has it on from the first instant of the start. Off, no
+/// step reads the clock for a profile. It changes no answer and no receipt, and no line of it holds a key, an id, a
+/// place or a text. Its lines go to the run log (the host's standard error):
+///
+/// - `host.steps: empty_span_ns=<n>`, once each time it is turned on: what one probe costs here
+///   (`core_rows::time::StepObserver::empty_span_ns`).
+/// - `host.start: whole=<us> <phase>=<us> ... | heap <phase>=<bytes grown> ... | <count>=<n> ...`, once as the door is
+///   ready: the phases of the start from the process's start on (`process`, `host_open`, `host_ports`, `store_files`,
+///   `store_image`, `store_index`, `store_journal`, `store_sweep`, `gate_tables`, `gate_indexes`, `gate_kinds`,
+///   `gate_fold`, `gate_upkeep`, `host_ready`, `host_door`), which sum to the whole. `host.stop:` likewise for the
+///   close.
+/// - `host.memory: resident=<bytes> heap=<bytes> <part>=<bytes> ... not_attributed=<bytes>` after the start's line and
+///   whenever `memory_by_part` is asked at the Owner's side of the door ([`memory_parts`]).
+/// - for each call on a line of the Owner's side (a `call`, or an item of `calls`) whose body ran for the actor the
+///   Gate proved to be the Owner and that was answered done (a repeat answered from its kept receipt runs no body),
+///   once its reply was written and flushed and before the next line of that connection is read: `host.steps: <verb>
+///   whole=<us> queue=<us> parse=<us> admission=<us> pack_body=<us> memory_reads=<us> commit_prepare=<us>
+///   store_build=<us> journal_append=<us> journal_sync=<us> publish=<us> receipt_view=<us> reply=<us> reads=<count>`,
+///   the twelve steps of `core_rows::time::Step` and the whole span from the queue's mark to the reply's end, in
+///   microseconds. An item of `calls` begins when the door takes it up and ends when its answer is made.
+/// - `host.reads: <verb> rows=<us> words=<us> vector=<us> time=<us> walk=<us>` behind the record of a call that read
+///   more than rows: what its `memory_reads` was made of (`core_rows::time::ReadKind`).
+///
+/// `tools/stopwatch.sh --probes` and `tools/vault_at_size.py` read it.
 pub const STEP_PROFILE_VAR: &str = "ONEIRON_STEP_PROFILE";
-
-/// The verbs whose calls the step profile records, in this first cut.
-pub const PROFILED_VERBS: [&str; 2] = ["notes.find", "notes.create"];
 
 /// The longest the host sleeps between two looks at its door when no work is due.
 const LONGEST_SLEEP: Duration = Duration::from_millis(50);
@@ -242,6 +254,8 @@ struct Asked {
     came: Instant,
     /// The step profile's handle of the line, taken as the door's reader returned it ([`STEP_PROFILE_VAR`]).
     steps: Option<StepHandle>,
+    /// The handles of the line's own calls when it is a `calls`, each ended with its answer.
+    items: Vec<StepHandle>,
 }
 
 /// The Owner's word to stop, which is not answered as its line is taken up.
@@ -358,7 +372,8 @@ fn step_parts(before: &[(&'static str, u64)]) -> String {
 /// finishes the line (including any record after the flush) or the write fails.
 struct Answer {
     line: String,
-    profile: Option<(&'static str, StepHandle)>,
+    /// The step profile's calls of this line, each kept under its verb.
+    profile: Vec<StepHandle>,
     _written: Option<mpsc::Sender<()>>,
 }
 
@@ -397,10 +412,11 @@ impl Asked {
             }
             Reply::None => return,
         };
-        let profile = self.steps.and_then(|steps| Some((steps.kept()?, steps)));
+        let mut profile = self.items;
+        profile.extend(self.steps.filter(|steps| steps.kept().is_some()));
         let _ = reply.send(Answer {
             line,
-            _written: (ends == Ends::Host || profile.is_some()).then(|| pending.clone()),
+            _written: (ends == Ends::Host || !profile.is_empty()).then(|| pending.clone()),
             profile,
         });
     }
@@ -492,7 +508,10 @@ impl Host {
         owner_door: &Path,
         listening: impl FnOnce(ws_rpc::Route) -> io::Result<Vec<Listening>>,
     ) -> io::Result<()> {
-        say_probe_cost(self.steps.as_deref());
+        self.start_phase("host_ready");
+        if self.steps.as_ref().is_some_and(|steps| steps.is_on()) {
+            say_probe_cost(self.steps.as_deref());
+        }
         // Before the door opens: what a caller reads at the door is never changed under it by this statement.
         self.state_keys_once();
         // From here a loop serves: a model call is sent beside it, and the door answers while the model works.
@@ -540,6 +559,13 @@ impl Host {
             accepting.push((at, std::thread::spawn(accepts)));
         }
         drop(send);
+        self.profile_from_start = self.steps.as_ref().is_some_and(|steps| steps.is_on());
+        say_phases("host.start", self.steps.as_deref());
+        if self.profile_from_start {
+            self.say_memory();
+        }
+        let mut profile_seq = None;
+        self.sync_step_profile(&mut profile_seq);
         let budget = TickBudget::default();
         let trace = std::env::var_os(TURN_TRACE_VAR).is_some();
         if trace {
@@ -579,6 +605,7 @@ impl Host {
             self.lend_peer_proof();
             self.sync_ws_listener(&mut ws_manager, &mut ws_seq);
             self.notify_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
+            self.sync_step_profile(&mut profile_seq);
             quiet.after_turn(self.gate.seq());
             if trace {
                 let [came_in, ticked, went_out] = turn.took.map(|took| took.as_millis());
@@ -652,7 +679,9 @@ impl Host {
                     .flatten();
             }
             self.sync_ws_listener(&mut ws_manager, &mut ws_seq);
+            self.sync_step_profile(&mut profile_seq);
         }
+        self.start_phase("stop_door");
         ws_manager.stop_accepting();
         self.ws_bound = None;
         if supplied {
@@ -681,6 +710,47 @@ impl Host {
         }
         ws_manager.shutdown();
         Ok(())
+    }
+
+    /// A phase of the start or of the stop begins, for the step profile.
+    fn start_phase(&self, name: &'static str) {
+        if let Some(steps) = &self.steps {
+            steps.phase(name);
+        }
+    }
+
+    /// The step profile as the Setting `machine.step_profile` asks for it, read again once the store's commit moved. A
+    /// host started with [`STEP_PROFILE_VAR`] records every verb until the Setting names some.
+    fn sync_step_profile(&mut self, seen: &mut Option<u64>) {
+        let seq = self.gate.seq();
+        let Some(steps) = self.steps.as_ref().filter(|_| *seen != Some(seq)) else {
+            return;
+        };
+        *seen = Some(seq);
+        let value = self
+            .gate
+            .machine_setting_in_force(&core_machine::KEY_STEP_PROFILE);
+        let asked = match value.as_ref().map(core_machine::StepProfile::of_value) {
+            Some(core_machine::StepProfile::Verbs(verbs)) => Some(Some(verbs)),
+            Some(core_machine::StepProfile::All) => Some(None),
+            _ => self.profile_from_start.then_some(None),
+        };
+        let was = steps.is_on();
+        steps.switch(asked.is_some(), asked.flatten());
+        if steps.is_on() && !was {
+            say_probe_cost(Some(steps));
+        }
+    }
+
+    /// What this process holds in memory, by part ([`memory_parts`]), said in the run log and given back.
+    fn say_memory(&self) -> Value {
+        let parts = memory_parts(self.gate.held_by_holder());
+        let mut line = String::from("host.memory:");
+        for (name, bytes) in &parts {
+            line.push_str(&format!(" {name}={bytes}"));
+        }
+        let _ = writeln!(io::stderr().lock(), "{line}");
+        Value::Object(parts.into_iter().map(|(name, bytes)| (name.into(), json!(bytes))).collect())
     }
 
     fn ws_listen_setting(&self) -> String {
@@ -723,7 +793,7 @@ impl Host {
     /// answered later.
     fn take_up(
         &mut self,
-        one: Asked,
+        mut one: Asked,
         trace: bool,
         pending: &mpsc::Sender<()>,
         ws: Option<(&mut ws_listener::Manager, &mut u64)>,
@@ -781,6 +851,7 @@ impl Host {
                 None,
             ),
         };
+        one.items = std::mem::take(&mut self.items);
         let rows = core_store::rows_read().saturating_sub(before);
         DOOR_ROWS_READ.fetch_add(rows, Ordering::Relaxed);
         if trace {
@@ -950,6 +1021,7 @@ impl Host {
             // The store's own count of the rows its reads handed out while this host answered lines at its door (its
             // own turns between two lines not counted): what a read costs, measured as the difference around it
             // (tools/m2/room_read_flat.sh), never by a clock.
+            "memory_by_part" if side == Side::Owners => Ok(self.say_memory()),
             "rows_read" => Ok(json!({"rows_read": DOOR_ROWS_READ.load(Ordering::Relaxed)})),
             "challenge" => self.door_challenge(&params),
             "arrived" => self.door_arrived(&params, side),
@@ -1879,7 +1951,7 @@ impl Host {
             let answered = match serde_json::from_str::<Params>(one.get()) {
                 Ok(one) => {
                     let verb = trace.then(|| one.verb.clone().unwrap_or_else(|| "-".into()));
-                    let answered = self.door_call(one, side);
+                    let answered = self.door_item(one, side);
                     if let Some(verb) = verb {
                         trace_call(began, before, &verb);
                     }
@@ -1956,8 +2028,8 @@ impl Host {
 
     /// [`Host::door_call`], under the step profile when the line has a handle ([`STEP_PROFILE_VAR`]): the handle armed
     /// for the one call the line makes (the Gate takes it as the call enters), and the call's record kept under its verb
-    /// when the verb is one of [`PROFILED_VERBS`] and the answer is done. Whether its body ran for the proved Owner is
-    /// the Gate's marks' to say.
+    /// when the profile records that verb and the answer is done. Whether its body ran for the proved Owner is the
+    /// Gate's marks' to say.
     fn door_call_stepped(
         &mut self,
         params: Params,
@@ -1967,10 +2039,8 @@ impl Host {
         let (Some(steps), Some(observer)) = (steps, self.steps.clone()) else {
             return self.door_call(params, side);
         };
-        let verb = params.verb.as_deref();
-        let verb = PROFILED_VERBS
-            .into_iter()
-            .find(|profiled| Some(*profiled) == verb);
+        let verb = params.verb.clone();
+        let verb = verb.filter(|verb| observer.records(verb));
         observer.arm(steps.clone());
         let answered = self.door_call(params, side);
         // A call refused at the door never entered the Gate: its handle is taken back here.
@@ -1978,7 +2048,22 @@ impl Host {
         if let (Some(verb), Ok(value)) = (verb, &answered)
             && value.get("answer").and_then(Value::as_str) == Some("done")
         {
-            steps.keep(verb);
+            steps.keep(&verb);
+        }
+        answered
+    }
+
+    /// One call of a `calls` line, under a handle of its own while the profile is on: it begins as the door takes the
+    /// item up and ends with its answer; its record is said with the line's, after the reply.
+    fn door_item(&mut self, params: Params, side: Side) -> Result<Value, (i64, String, Option<Value>)> {
+        let handle = self.steps_at(side).and_then(|observer| observer.line_read_when_on());
+        Step::Parse.begins(handle.as_ref());
+        let answered = self.door_call_stepped(params, side, handle.as_ref());
+        if let Some(handle) = handle {
+            handle.end();
+            if handle.kept().is_some() {
+                self.items.push(handle);
+            }
         }
         answered
     }
@@ -3137,7 +3222,7 @@ fn conversation(
     let mut fetch_nonce: Option<(core_machine::MachineId, [u8; 32])> = None;
     while let Some(line) = talk.next_line(&mut lines) {
         // The step profile: the line's handle, as the reader returned the line whole.
-        let steps = observer.map(StepObserver::line_read);
+        let steps = observer.and_then(StepObserver::line_read_when_on);
         if line.trim().is_empty() {
             continue;
         }
@@ -3174,6 +3259,7 @@ fn conversation(
             reply: Reply::Line(reply, talk.stream.clone()),
             came: Instant::now(),
             steps,
+            items: Vec::new(),
         };
         if send.send(asked).is_err() {
             return;
@@ -3190,7 +3276,9 @@ fn conversation(
             return;
         }
         talk.stands(Stands::Quiet(Instant::now()));
-        say_steps(answer.profile);
+        for call in answer.profile {
+            say_steps(&call);
+        }
     }
 }
 
@@ -3204,17 +3292,98 @@ fn say_probe_cost(steps: Option<&StepObserver>) {
 /// The step profile's record of a line's call ([`STEP_PROFILE_VAR`]), once its reply's flush returned: said when the
 /// line has a handle, its call was kept and its chain of marks is whole; written whole before the conversation reads
 /// its next line.
-fn say_steps(profile: Option<(&'static str, StepHandle)>) {
-    let Some((verb, steps)) = profile else { return };
+fn say_steps(steps: &StepHandle) {
     steps.end();
-    let Some(times) = steps.profile_times() else {
+    let (Some(verb), Some(times)) = (steps.kept(), steps.profile_times()) else {
         return;
     };
     let mut record = format!("host.steps: {verb} whole={}", times.whole);
     for step in Step::ALL {
         record.push_str(&format!(" {}={}", step.name(), times.of(step)));
     }
-    let _ = writeln!(io::stderr().lock(), "{record} reads={}", times.reads);
+    record.push_str(&format!(" reads={}", times.reads));
+    // What `memory_reads` was made of, for a call that read more than rows: a line of its own, so that a record of
+    // the steps keeps its one form.
+    if times.by_kind[ReadKind::Words as usize..].iter().any(|us| *us > 0) {
+        record.push_str(&format!("\nhost.reads: {verb}"));
+        for (kind, us) in ReadKind::ALL.into_iter().zip(times.by_kind) {
+            record.push_str(&format!(" {}={us}", kind.name()));
+        }
+    }
+    let _ = writeln!(io::stderr().lock(), "{record}");
+}
+
+/// The step profile's line of a start or a stop ([`STEP_PROFILE_VAR`]): its phases end here. Nothing when it is off.
+pub(crate) fn say_phases(what: &str, steps: Option<&StepObserver>) {
+    let Some(steps) = steps else { return };
+    let (phases, counts) = steps.end_phases();
+    if phases.is_empty() {
+        return;
+    }
+    let whole: u64 = phases.iter().map(|phase| phase.micros).sum();
+    let mut line = format!("{what}: whole={whole}");
+    for phase in &phases {
+        line.push_str(&format!(" {}={}", phase.name, phase.micros));
+    }
+    line.push_str(" | heap");
+    for phase in &phases {
+        line.push_str(&format!(" {}={}", phase.name, phase.heap));
+    }
+    line.push_str(" |");
+    for (name, n) in counts {
+        line.push_str(&format!(" {name}={n}"));
+    }
+    let _ = writeln!(io::stderr().lock(), "{line}");
+}
+
+/// THE MEMORY OF THE PROCESS BY PART, in bytes, in the order it is told: `resident` (what the machine gave it) and
+/// `heap` (what the program's allocator counts live), then the parts the store counts of itself
+/// ([`core_gate::Gate::held_by_holder`]) and `not_attributed`, what of the heap no part names: the fold, the packs'
+/// tables, the forms and the runners. The parts and `not_attributed` sum to the heap; the resident memory beyond the
+/// heap is the program's own pages and what the allocator keeps free.
+///
+/// `postings`, `word_documents`, `word_lists` and `word_counts` are the word index (a posting a word a row, a document
+/// and a list a row, and the counts kept beside them), `vectors` the vector index, `records` the rows of Memory's own
+/// shapes, `receipts` what the Gate keeps of each act, `other_rows` the rest; `commit_numbers`, `feed` and `buffers`
+/// (markers, cursors, indexes in memory, commits that wait for the journal) are the store's own.
+pub(crate) fn memory_parts(held: Vec<(String, u64, u64, u64)>) -> Vec<(&'static str, u64)> {
+    const PARTS: [&str; 12] = [
+        "records",
+        "postings",
+        "word_documents",
+        "word_lists",
+        "word_counts",
+        "vectors",
+        "receipts",
+        "other_rows",
+        "commit_numbers",
+        "feed",
+        "buffers",
+        "not_attributed",
+    ];
+    let part_of = |holder: &str| match holder {
+        "rows memory.index.words.posting" | "word postings" => "postings",
+        "rows memory.index.words.document" => "word_documents",
+        "rows memory.index.row" | "word lists" => "word_lists",
+        "word counts" | "word links" | "word dictionary" => "word_counts",
+        "commit of each row" => "commit_numbers",
+        "feed kept" => "feed",
+        rows if rows.starts_with("rows memory.index.vector") => "vectors",
+        rows if rows.starts_with("rows memory.") => "records",
+        rows if rows.starts_with("rows gate.") => "receipts",
+        rows if rows.starts_with("rows ") => "other_rows",
+        _ => "buffers",
+    };
+    let mut bytes: BTreeMap<&str, u64> = BTreeMap::new();
+    for (holder, _, held, _) in &held {
+        *bytes.entry(part_of(holder)).or_default() += held;
+    }
+    let heap = crate::heap_live();
+    let named: u64 = bytes.values().sum();
+    bytes.insert("not_attributed", heap.saturating_sub(named));
+    let resident = crate::heap::resident().unwrap_or(0);
+    let parts = PARTS.into_iter().map(|part| (part, bytes.get(part).copied().unwrap_or(0)));
+    [("resident", resident), ("heap", heap)].into_iter().chain(parts).collect()
 }
 
 #[cfg(test)]

@@ -105,8 +105,8 @@ pub struct Ports {
     /// The clock that measures a step (empty: a length reads "not measured: not supported here").
     pub steady: Option<Arc<dyn SteadyClock + Send + Sync>>,
     /// The step profile's observer (row step-profile-of-notes-find-and-create), beside the steady clock and reading it
-    /// alone ([`Ports::observe_steps`]): filled only when the host's profile is on. Empty: the Gate takes no handle
-    /// and makes not one reading of the clock for a profile.
+    /// alone ([`Ports::observe_steps`]). Empty, or switched off ([`core_rows::time::StepObserver::switch`]): the Gate
+    /// takes no handle and makes not one reading of the clock for a profile.
     pub steps: Option<Arc<core_rows::time::StepObserver>>,
     /// The runner of guests (need G23; empty: every call of `core_pack_api::runner::PORT` is refused, no guest runs).
     pub runner: Option<Box<dyn LocalRunner>>,
@@ -155,11 +155,28 @@ impl Ports {
     /// Fills the step profile's observer over the steady clock the host filled: every mark of a step is a reading of
     /// that clock, in its microseconds. A host that filled no steady clock gets no observer.
     pub fn observe_steps(&mut self) {
+        self.observe_steps_and_heap(None);
+    }
+
+    /// [`Ports::observe_steps`], with the host's count of the bytes live on its heap: each phase of a start and a
+    /// stop then says by how much the heap grew while it ran.
+    pub fn observe_steps_and_heap(&mut self, heap: Option<fn() -> u64>) {
         let steady = self.steady.clone();
         self.steps = steady.map(|steady| {
             let clock: core_rows::time::StepClock = Arc::new(move || steady.micros());
-            Arc::new(core_rows::time::StepObserver::new(clock))
+            let observer = core_rows::time::StepObserver::new(clock);
+            Arc::new(match heap {
+                Some(heap) => observer.counting_heap(heap),
+                None => observer,
+            })
         });
+    }
+
+    /// The phase `name` of a start begins now, for the step profile ([`core_rows::time::StepObserver::phase`]).
+    pub fn phase(&self, name: &'static str) {
+        if let Some(steps) = &self.steps {
+            steps.phase(name);
+        }
     }
 }
 

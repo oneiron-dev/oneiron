@@ -51,6 +51,40 @@ pub const KEY_WS_LISTEN: Name = Name::new("machine.ws_listen");
 /// unreadable.
 pub const DEFAULT_WS_LISTEN: &str = "127.0.0.1:0";
 
+/// The step profile of this machine's host (chapter 9, "The measurement row"): [`STEP_PROFILE_OFF`] (the default),
+/// [`STEP_PROFILE_ALL`], or the names of the verbs to record, separated by commas or spaces. Turned while the host
+/// runs, like a log between normal and debug; it changes no answer and no receipt.
+pub const KEY_STEP_PROFILE: Name = Name::new("machine.step_profile");
+/// No call is recorded and no clock is read for a profile.
+pub const STEP_PROFILE_OFF: &str = "off";
+/// Every verb is recorded.
+pub const STEP_PROFILE_ALL: &str = "all";
+
+/// What [`KEY_STEP_PROFILE`] asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StepProfile {
+    Off,
+    All,
+    Verbs(std::collections::BTreeSet<String>),
+}
+
+impl StepProfile {
+    /// The words of the Setting; a value of another type, or one that names nothing, is off.
+    pub fn of_value(value: &Value) -> StepProfile {
+        let Value::Text(text) = value else {
+            return StepProfile::Off;
+        };
+        let named = text.split([',', ' ']).filter(|word| !word.is_empty());
+        let verbs: std::collections::BTreeSet<String> = named.map(String::from).collect();
+        match verbs.len() {
+            0 => StepProfile::Off,
+            1 if verbs.contains(STEP_PROFILE_OFF) => StepProfile::Off,
+            1 if verbs.contains(STEP_PROFILE_ALL) => StepProfile::All,
+            _ => StepProfile::Verbs(verbs),
+        }
+    }
+}
+
 /// The six residence levels (CROSS-ARCH-0024 `#my-network`, item 02: "Thin, shallow (the default),
 /// follow worlds, recent N months, predicted, full copy"), in the page's order.
 // TRIAL[machine-9]: the levels are not one order of "how much": thin and shallow hold less than each of the three middle levels and full copy holds most, but follow worlds, recent N months and predicted cut along different axes (worlds, time, the home's walk), so the number names a level and orders only that chain; the key `machine.residence` is declared with no order for this reason.
@@ -240,6 +274,15 @@ pub fn setting_keys() -> Vec<KeyDecl> {
         .at(&[PlaceKind::Machine])
         .sync(Sync::Install)
         .risky(),
+        // The step profile: about this machine's own host alone, and it refuses nothing.
+        KeyDecl::new(
+            KEY_STEP_PROFILE,
+            Value::Text(STEP_PROFILE_OFF.into()),
+            Value::Text(STEP_PROFILE_OFF.into()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Machine])
+        .sync(Sync::Install),
     ]
 }
 

@@ -30,7 +30,7 @@ use crate::state::State;
 use crate::{BlobHash, words};
 use core_base::fingerprint::FileHasher;
 use core_base::register::Refusal;
-use core_rows::time::{Step, StepHandle};
+use core_rows::time::{Step, StepHandle, StepObserver};
 use core_secret::FileKey;
 use std::io::{ErrorKind, Read};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -149,7 +149,7 @@ pub(crate) struct JournalEngine {
 
 impl JournalEngine {
     /// Opens (or makes) the store in `files`. Gives the engine and the moment it holds: its image, then every record
-    /// after it applied again.
+    /// after it applied again. `steps`: the step profile's observer, when the host's is on.
     /// `beside_a_writer` is the relaxed constraint of the second open: when another store holds
     /// the lock, this one opens as a READER of the moment on disk and writes nothing (no removal
     /// of leftovers, no sweep; a reader stops at a torn tail without cutting it away).
@@ -158,6 +158,7 @@ impl JournalEngine {
         key: Arc<FileKey>,
         format_stamp: &str,
         beside_a_writer: bool,
+        steps: Option<&StepObserver>,
     ) -> Result<(JournalEngine, Opened), Refusal> {
         crate::files::check_stamp_text(format_stamp)?;
         files.make_folder("").map_err(|e| io("make the store's folder", e))?;
@@ -176,7 +177,7 @@ impl JournalEngine {
         check_format_stamp(files.as_ref(), ENGINE_FORMAT, FORMATS_BEFORE, format_stamp, has_journal, !reads_only)?;
 
         let read = Reading { files: files.as_ref(), key: &key, repair: !reads_only };
-        let Moment { head, log_bytes, opened } = if reads_only { read.beside_the_writer()? } else { read.moment()? };
+        let Moment { head, log_bytes, opened } = if reads_only { read.beside_the_writer(steps)? } else { read.moment(steps)? };
         if !reads_only {
             remove_leftovers(files.as_ref(), head.generation)?;
         }
@@ -295,14 +296,14 @@ const READS_BESIDE_A_COMPACTION: usize = 3;
 
 impl Reading<'_> {
     /// The journal and the image it names.
-    fn moment(&self) -> Result<Moment, Refusal> {
+    fn moment(&self, steps: Option<&StepObserver>) -> Result<Moment, Refusal> {
         let journal = self.journal()?;
-        let mut opening = Opening::default();
+        let mut opening = Opening::new(steps);
         let image_bytes = self.image(&journal.head, &mut opening)?;
         self.moment_after(&journal, opening, image_bytes)
     }
 
-    fn moment_after(&self, journal: &Journal, mut opening: Opening, image_bytes: u64) -> Result<Moment, Refusal> {
+    fn moment_after(&self, journal: &Journal, mut opening: Opening<'_>, image_bytes: u64) -> Result<Moment, Refusal> {
         let end = self.records(journal, &mut |number, plain| opening.record(number, plain))?;
         let log_bytes = (end.at - journal.head_end) as u64;
         Ok(Moment { head: journal.head, log_bytes, opened: opening.end(image_bytes, end.next_record) })
@@ -312,11 +313,11 @@ impl Reading<'_> {
     /// read of the journal and the read of the image it names (the old image is then gone): when the
     /// journal's head names another generation by then, the reader reads both again instead of
     /// calling a sound store damaged.
-    fn beside_the_writer(&self) -> Result<Moment, Refusal> {
+    fn beside_the_writer(&self, steps: Option<&StepObserver>) -> Result<Moment, Refusal> {
         let mut reads = 1;
         loop {
             let journal = self.journal()?;
-            let mut opening = Opening::default();
+            let mut opening = Opening::new(steps);
             match self.image(&journal.head, &mut opening) {
                 Ok(image_bytes) => return self.moment_after(&journal, opening, image_bytes),
                 Err(refusal) => {
@@ -402,7 +403,7 @@ impl Reading<'_> {
     /// The image the head names, if it names one, handed to `opening` as it is read: one whole frame whose sealed bytes
     /// have the hash the head holds, opened under the generation's own number. Gives its bytes as kept. The seal holds
     /// each part before it is read; the hash is known at the end, so nothing is made of an image that is not the one.
-    fn image(&self, head: &LogHead, opening: &mut Opening) -> Result<u64, Refusal> {
+    fn image(&self, head: &LogHead, opening: &mut Opening<'_>) -> Result<u64, Refusal> {
         let Some(hash) = head.image else {
             return Ok(0);
         };

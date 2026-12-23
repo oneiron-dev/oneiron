@@ -571,7 +571,7 @@ impl Gate {
             StoreAt::InMemory => Store::open_in_memory(),
             StoreAt::Folder(folder) => {
                 let key = opening.file_key(&mut keystore, folder)?;
-                Store::open(folder, key, FORMAT_STAMP)?
+                Store::open_observed(folder, key, FORMAT_STAMP, ports.steps.as_deref())?
             }
         };
         // Card T27: the Store's one writer takes the keystore's witness key before anything is committed, so
@@ -583,6 +583,7 @@ impl Gate {
         // The existing-only open judges this snapshot, under the writer lock the Store holds now.
         opening.refuse_empty(empty)?;
 
+        ports.phase("gate_tables");
         // 3. The tables from the catalogue as it is (on an empty store: the build alone), and the
         // table of verbs for the bodies this machine has.
         let mut tables = open_tables_from(&core, &compiled, &view)?.tables;
@@ -594,6 +595,7 @@ impl Gate {
         let verbs = build_verb_table(&tables, &crate::core_body::all(), &bodies, &view)?;
         let copy = copy_state_here(&view);
         let machine = machine_here(&view, &copy);
+        ports.phase("gate_indexes");
         let mut gate = Gate::from_parts(
             store,
             handle,
@@ -605,6 +607,7 @@ impl Gate {
             copy,
             ports,
         );
+        gate.ports.phase("gate_kinds");
         gate.compiled = compiled;
         gate.bodies = bodies;
         gate.line_raise_allowed = extra.line_raise_allowed;
@@ -628,10 +631,12 @@ impl Gate {
         }
 
         // 6. Everything read back: the folded state, the copy, this machine and its key.
+        gate.ports.phase("gate_fold");
         read_back(&mut gate, times)?;
         // The existing-only open refuses a vault with no root here, before upkeep or a rooting.
         opening.refuse_unrooted(&gate.folded)?;
 
+        gate.ports.phase("gate_upkeep");
         // 7. What Setting and Schedule ask of every later open, then Run's: a try an earlier boot
         // of this machine held and did not end is not started again (RN-9).
         if !empty {

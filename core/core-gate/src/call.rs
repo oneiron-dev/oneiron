@@ -3854,6 +3854,7 @@ fn run_body_with_input(
             // Check-in judges whose answer counts by the strength of the proof the Gate took (CK-2, card
             // T10): a holder's key counts only when the caller proved a key. The declared body is the
             // same call with the weakest strength.
+            Step::PackBody.begins(steps.as_ref().filter(|_| judge::proved_owner(&read, &f.actor)));
             let mut answer = if *verb == crate::core_body::part_b::checkin::ANSWER {
                 crate::core_body::part_b::checkin::answer_proved(
                     hands::strength_of(&judged.actor),
@@ -3890,6 +3891,7 @@ fn run_body_with_input(
             } else {
                 body(&cx, &view, &f.input, &facts)?
             };
+            Step::CommitPrepare.begins(steps.as_ref());
             // Card T23-FIRST-KEY: a risky change a sudo mode let through moves the mode's last use, and the machine
             // signs the mode's mark right before the change, so the fold on every machine takes it in place of a key.
             if let Some((person, row, idle)) = sudo_used(&read, f, judged)? {

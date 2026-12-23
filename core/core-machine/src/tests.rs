@@ -737,3 +737,15 @@ fn ws_listen_is_a_risky_machine_setting_with_loopback_ephemeral_default() {
     )
     .is_err());
 }
+
+#[test]
+fn the_step_profile_is_off_by_default_and_says_all_or_names_verbs() {
+    let keys = setting_keys();
+    let decl = keys.iter().find(|k| k.name == KEY_STEP_PROFILE).expect("declared");
+    assert_eq!(StepProfile::of_value(&decl.default), StepProfile::Off);
+    let of = |text: &str| StepProfile::of_value(&Value::Text(text.into()));
+    assert_eq!([of("off"), of(" "), StepProfile::of_value(&Value::Int(1))], [StepProfile::Off, StepProfile::Off, StepProfile::Off]);
+    assert_eq!(of(STEP_PROFILE_ALL), StepProfile::All);
+    let named = ["memory.search".to_string(), "recall.ask".to_string()];
+    assert_eq!(of("memory.search, recall.ask"), StepProfile::Verbs(named.into()));
+}

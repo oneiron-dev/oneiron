@@ -1,6 +1,6 @@
 //! The door: [`Store`], [`WriteHandle`] and [`Snapshot`], the same over either engine.
 
-use crate::engine::{CommitStep, Engine, MemoryEngine, Opened, hold};
+use crate::engine::{phase, CommitStep, Engine, MemoryEngine, Opened, hold};
 use crate::files::{FolderFiles, StoreFiles};
 use crate::journal::JournalEngine;
 use crate::kinds::KindDecl;
@@ -15,7 +15,7 @@ use core_rows::store::RowIndex;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::Moment;
-use core_rows::time::{ReadSpan, Step, StepHandle};
+use core_rows::time::{ReadKind, ReadSpan, Step, StepHandle, StepObserver};
 use core_secret::{CommitProof, CommitWitness, CommitWitnessKey, FileKey, committed_body_digest};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -238,6 +238,17 @@ impl Snapshot {
     /// The span of one raw read, for the step profile when this copy carries a call's handle: open until dropped.
     fn read_span(&self) -> Option<ReadSpan<'_>> {
         self.steps.as_ref().and_then(StepHandle::read_span)
+    }
+
+    /// The span of one read Memory's door answers over this copy ([`StepHandle::read_span_of`]), under the profile of
+    /// the call whose body reads it: open until dropped.
+    pub fn read_span_of(&self, kind: ReadKind) -> Option<ReadSpan<'_>> {
+        self.steps.as_ref().and_then(|steps| steps.read_span_of(kind))
+    }
+
+    /// The step profile's handle this copy carries ([`Snapshot::carry_steps`]).
+    pub fn steps(&self) -> Option<StepHandle> {
+        self.steps.clone()
     }
 
     fn note(&self, table: &Name) {
@@ -689,6 +700,19 @@ impl Store {
         Store::open_on(Arc::new(FolderFiles::new(folder)), key, format_stamp)
     }
 
+    /// [`Store::open`], its phases told to the step profile's observer: `store_files` (the journal and the image read,
+    /// unsealed and decompressed), `store_image` (the image decoded into the moment), `store_index` (the word rows of
+    /// the image filed), `store_journal` (the records after it applied again) and `store_sweep`.
+    pub fn open_observed(
+        folder: &Path,
+        key: impl Into<Arc<FileKey>>,
+        format_stamp: &str,
+        steps: Option<&StepObserver>,
+    ) -> Result<(Store, WriteHandle), Refusal> {
+        let files = Arc::new(FolderFiles::new(folder));
+        Store::open_observed_on(files, key, format_stamp, Relaxed::default(), steps)
+    }
+
     /// Opens the store whose files are `files` (the journal engine), as [`Store::open`] does for
     /// a folder. Every byte the store reads or writes goes through `files`, one call per durable
     /// step, and an `Err` from a call that writes stops the store until it is opened again: a
@@ -710,10 +734,21 @@ impl Store {
         format_stamp: &str,
         relaxed: Relaxed,
     ) -> Result<(Store, WriteHandle), Refusal> {
+        Store::open_observed_on(files, key, format_stamp, relaxed, None)
+    }
+
+    fn open_observed_on(
+        files: Arc<dyn StoreFiles>,
+        key: impl Into<Arc<FileKey>>,
+        format_stamp: &str,
+        relaxed: Relaxed,
+        steps: Option<&StepObserver>,
+    ) -> Result<(Store, WriteHandle), Refusal> {
+        phase(steps, "store_files");
         // TRIAL[store-1]: the key is taken as an `Arc<FileKey>`, not `&FileKey`: every commit is sealed long after `open`.
         STORE_LIFE.go(StoreState::Closed, StoreMove::Open, StoreState::Open)?;
-        let (engine, opened) = JournalEngine::open(files, key.into(), format_stamp, relaxed.second_reader)?;
-        let (store, mut w) = Store::from_opened(Box::new(engine), opened)?;
+        let (engine, opened) = JournalEngine::open(files, key.into(), format_stamp, relaxed.second_reader, steps)?;
+        let (store, mut w) = Store::from_opened(Box::new(engine), opened, steps)?;
         w.relaxed = relaxed;
         Ok((store, w))
     }
@@ -748,12 +783,13 @@ impl Store {
     pub fn open_lmdb_on(files: Arc<dyn StoreFiles>, key: impl Into<Arc<FileKey>>, format_stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
         STORE_LIFE.go(StoreState::Closed, StoreMove::Open, StoreState::Open)?;
         let (engine, opened) = crate::lmdb::LmdbEngine::open(files, key.into(), format_stamp)?;
-        Store::from_opened(Box::new(engine), opened)
+        Store::from_opened(Box::new(engine), opened, None)
     }
 
     /// The store over the moment an engine on disk holds; the large bytes no row uses are swept.
-    fn from_opened(engine: Box<dyn Engine>, opened: Opened) -> Result<(Store, WriteHandle), Refusal> {
+    fn from_opened(engine: Box<dyn Engine>, opened: Opened, steps: Option<&StepObserver>) -> Result<(Store, WriteHandle), Refusal> {
         let Opened { state, image_bytes, next_record, image_due } = opened;
+        phase(steps, "store_sweep");
         // A reader beside the writer removes nothing: a blob it sees unused may be staged by the writer.
         let writes = !engine.seam().reads_only();
         if writes {
@@ -776,7 +812,9 @@ impl Store {
     /// `(holder, entries, bytes, spare)`, the spare being the capacity among those bytes that holds no entry. The rows
     /// of each table are one holder, `rows <table>`.
     pub fn held_by_holder(&self) -> Vec<(String, u64, u64, u64)> {
-        crate::held::census(&self.now()).into_iter().map(|(name, h)| (name, h.entries, h.bytes, h.spare)).collect()
+        let mut held = crate::held::census(&self.now());
+        held.push(("journal waiting".into(), hold(&self.inner.tail).held()));
+        held.into_iter().map(|(name, h)| (name, h.entries, h.bytes, h.spare)).collect()
     }
 
     /// One moment of the store, for reading: every row, of any kind ([`SnapshotMode::Raw`]).

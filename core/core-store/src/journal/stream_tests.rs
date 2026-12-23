@@ -113,7 +113,7 @@ fn only_the_cut_switches_the_head_and_it_carries_every_durable_frame() {
     let dir = tempfile::tempdir().unwrap();
     let files = Arc::new(FolderFiles::new(dir.path()));
     let fk = Arc::new(FileKey::generate());
-    let (engine, _) = JournalEngine::open(files.clone(), fk.clone(), BUILD, false).unwrap();
+    let (engine, _) = JournalEngine::open(files.clone(), fk.clone(), BUILD, false, None).unwrap();
     let mut state = State::default();
     for (seq, name) in [(1, "short"), (2, "b"), (3, "b")] {
         state = state.replay(&append(&engine, seq, name, 10), seq).unwrap();

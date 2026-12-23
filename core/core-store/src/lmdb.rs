@@ -231,7 +231,7 @@ impl LmdbEngine {
                 head
             }
         };
-        let mut opening = Opening::default();
+        let mut opening = Opening::new(None);
         let image_bytes = match head.image {
             None => 0,
             Some(hash) => {

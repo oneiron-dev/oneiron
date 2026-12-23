@@ -71,6 +71,7 @@ impl WsAuthClient {
             reply: Reply::None,
             came: Instant::now(),
             steps: None,
+            items: Vec::new(),
         };
         self.send
             .send(asked)

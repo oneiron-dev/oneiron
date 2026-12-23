@@ -74,6 +74,11 @@ impl Tail {
         self.waiting.len() + 1 >= MOST_WAITING || self.bytes + len >= MOST_WAITING_BYTES
     }
 
+    /// The commits that wait, at the length of their encoding (their memory is of that order).
+    pub(super) fn held(&self) -> crate::shared::Held {
+        crate::shared::Held { entries: self.waiting.len() as u64, bytes: self.bytes as u64, spare: 0 }
+    }
+
     fn push(&mut self, commit: Grouped, len: usize) {
         self.oldest.get_or_insert_with(Instant::now);
         self.bytes += len;

@@ -29,6 +29,7 @@ use core_rows::memory::{
 };
 use core_rows::shipped::{ShippedBranch, ShippedRef, ShippedText};
 use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Row, RowKey, View};
+use core_rows::time::ReadKind;
 
 /// Memory's moves for the body of one act, over the view the Gate made for it, with what the Gate read of the act
 /// to judge an import admission ([`ImportFacts`]; none: every imported claim is held, as by default).
@@ -1406,6 +1407,8 @@ impl MemoryCalls for ActMemory<'_> {
     }
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
         self.0.note_searched();
+        let steps = self.0.steps();
+        let _span = steps.as_ref().and_then(|steps| steps.read_span_of(kind_of_search(query)));
         let mut found = Vec::new();
         if std::ptr::addr_eq(view, self.0 as &dyn View)
             && self
@@ -1425,6 +1428,8 @@ impl MemoryCalls for ActMemory<'_> {
     }
     fn search_each(&self, view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
         self.0.note_searched();
+        let steps = self.0.steps();
+        let _span = steps.as_ref().and_then(|steps| steps.read_span_of(kind_of_search(query)));
         if std::ptr::addr_eq(view, self.0 as &dyn View) && self.find_each(query, each).is_some() {
             return;
         }
@@ -1437,6 +1442,8 @@ impl MemoryCalls for ActMemory<'_> {
         after: Option<&[u8]>,
         limit: usize,
     ) -> Option<(Vec<Seen>, Option<Vec<u8>>)> {
+        let steps = self.0.steps();
+        let _span = steps.as_ref().and_then(|steps| steps.read_span_of(ReadKind::Time));
         core_memory::index::order_kept().then(|| {
             self.0.over_base(|base| {
                 narrowed::newest(base, at, after, limit, &|_| true, &|key| {
@@ -1463,5 +1470,13 @@ impl ActMemory<'_> {
             remaining -= 1;
             each(Found { hit, row }) && remaining > 0
         })
+    }
+}
+
+/// What the step profile calls a search: by vector when it names one and no words, else by words.
+fn kind_of_search(query: &Query) -> ReadKind {
+    match (&query.words, &query.vector) {
+        (None, Some(_)) => ReadKind::Vector,
+        _ => ReadKind::Words,
     }
 }
