@@ -291,14 +291,19 @@ pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
 pub struct Writer {
     pub(crate) handle: core_store::WriteHandle,
     /// `ProofOfCommit` is not `Clone` and `CommitDone` is fixed, so the proof stays here until the
-    /// next commit replaces it. A plain read's commit that waits for the disk gives no proof and does not move it
-    /// (`read_wait`).
+    /// next commit replaces it. A commit that waits for the disk gives no proof and does not move it (`read_wait`).
     last: Option<ProofOfCommit>,
+    /// True while the calls of one line wait for the disk together ([`Gate::begin_line`]).
+    line: bool,
 }
 
 impl Writer {
     pub fn new(handle: core_store::WriteHandle) -> Writer {
-        Writer { handle, last: None }
+        Writer {
+            handle,
+            last: None,
+            line: false,
+        }
     }
 
     /// The proof of the last commit this writer applied (SE-7: Secret hands over a lent value only
@@ -902,9 +907,11 @@ fn land_with_outcomes(
             .apply_nothing(&expects, before.seq(), steps.as_ref())
     } else {
         gate.writer.handle.carry_steps(steps);
-        // A plain read's commit may wait for the disk, checked on these final ops (`read_wait`).
+        // A plain read's commit may wait for the disk, and so may that of an act of a line of calls that is done and
+        // appends no signed act: each is checked on these final ops (`read_wait`).
         let read = plain.then_some((&receipt.id, &plan.header.call));
-        gate.writer.apply(Change { expects, ops }, read)
+        let rows_alone = plan.end == ReceiptEnd::Applied && plan.acts.is_empty();
+        gate.writer.apply(Change { expects, ops }, read, rows_alone)
     };
     match landed {
         Ok(committed) => {

@@ -6,18 +6,19 @@
 //!
 //! The waiting commits go to the disk with the next commit that does not wait, in its record (before it is
 //! published); as their own record before a table of kinds or a prune is appended, and before a compaction or an
-//! image captures the moment; when [`MOST_WAITING`] commits or [`MOST_WAITING_BYTES`] bytes would wait; when the
-//! oldest has waited the bound ([`WriteHandle::drain_waiting_if_due`]); when the caller drains them
-//! ([`Store::drain_waiting`], [`WriteHandle::drain_waiting`]); and once at the drop of a write handle that still
-//! writes. A write of them that fails stops the store, as a failed append does: they stay listed as waiting, so
-//! [`Store::durable_seq`] never names them and every later drain is refused.
+//! image captures the moment; when [`MOST_WAITING`] commits or [`MOST_WAITING_BYTES`] bytes would wait, unless the
+//! caller holds them for one group, as the calls of one line are ([`WriteHandle::hold_waiting`]); when the oldest has
+//! waited the bound ([`WriteHandle::drain_waiting_if_due`]); when the caller drains them ([`Store::drain_waiting`],
+//! [`WriteHandle::drain_waiting`]); and once at the drop of a write handle that still writes. A write of them that
+//! fails stops the store, as a failed append does: they stay listed as waiting, so [`Store::durable_seq`] never names
+//! them and every later drain is refused.
 
 use super::{
     Inner, Landed, ProofOfCommit, Store, WriteHandle, WritingCall, count_journal, timed_part,
 };
 use crate::engine::{CommitStep, hold};
 use crate::state::{Grouped, Record, State};
-use crate::{Committed, words};
+use crate::{Committed, Op, words};
 use core_base::register::Refusal;
 use core_rows::store::Expectation;
 use core_rows::time::{Step, StepHandle};
@@ -33,9 +34,11 @@ fn no_disk_of_its_own(steps: Option<&StepHandle>) {
     }
 }
 
-/// The most commits that wait at once: the commit that brings them to this many is written with them.
+/// The most commits that wait at once, unless they are held ([`WriteHandle::hold_waiting`]): the commit that brings
+/// them to this many is written with them.
 pub(crate) const MOST_WAITING: usize = 256;
-/// The most bytes of encoded commits that wait at once: the commit that brings them to this many is written with them.
+/// The most bytes of encoded commits that wait at once, unless they are held: the commit that brings them to this many
+/// is written with them.
 pub(crate) const MOST_WAITING_BYTES: usize = 1 << 20;
 /// How long the oldest waiting commit may wait, when the opener of the store hands in no other bound
 /// ([`WriteHandle::wait_reads_for`]).
@@ -51,6 +54,8 @@ pub(super) struct Tail {
     /// When the oldest waiting commit was published.
     oldest: Option<Instant>,
     bound: Duration,
+    /// True while the waiting commits are held for one group, whatever their size ([`WriteHandle::hold_waiting`]).
+    held: bool,
 }
 
 impl Tail {
@@ -61,6 +66,7 @@ impl Tail {
             bytes: 0,
             oldest: None,
             bound: DEFAULT_READ_WAIT,
+            held: false,
         }
     }
 
@@ -69,9 +75,10 @@ impl Tail {
         self.waiting.first().map_or(live, |first| first.seq - 1)
     }
 
-    /// True when one more commit of `len` bytes brings the waiting ones to a bound of size.
+    /// True when one more commit of `len` bytes brings the waiting ones to a bound of size; held ones have none.
     fn full_with(&self, len: usize) -> bool {
-        self.waiting.len() + 1 >= MOST_WAITING || self.bytes + len >= MOST_WAITING_BYTES
+        !self.held
+            && (self.waiting.len() + 1 >= MOST_WAITING || self.bytes + len >= MOST_WAITING_BYTES)
     }
 
     /// The commits that wait, at the length of their encoding (their memory is of that order).
@@ -210,7 +217,9 @@ impl WriteHandle {
     /// in one frame with the next record that must be durable. A change that waits gives [`Landed::Waiting`]: no
     /// [`ProofOfCommit`], so nothing that hangs on a proof (a hand-over of custody, the Gate's last proof) moves
     /// with it. A crash may lose it, with the commits that waited after it, never one before. The caller hands in
-    /// only a change that may be lost so (a plain read's receipt); the store does not judge that.
+    /// only a change that may be lost so (a plain read's receipt; an act of a line of calls, which is answered once
+    /// the line is on the disk); the store does not judge that. A change that may free large bytes never waits: their
+    /// files go as it is published, and a crash after that must not bring the row back without them.
     ///
     /// Its step profile reads where the build begins and where the moment is published; the journal's append and
     /// sync are read by the commit that writes it.
@@ -218,11 +227,23 @@ impl WriteHandle {
         let steps = self.steps.take();
         Step::StoreBuild.begins(steps.as_ref());
         let _call = WritingCall(self.inner.clone());
-        let (committed, bodies, waits) = self.apply_change(change, true, steps.as_ref(), true)?;
+        let may_wait = !self.may_free_bytes(&change.ops);
+        let (committed, bodies, waits) =
+            self.apply_change(change, true, steps.as_ref(), may_wait)?;
         Ok(if waits {
             Landed::Waiting(committed)
         } else {
             Landed::Proved(self.proof_of(committed, bodies))
+        })
+    }
+
+    /// True when a step of `ops` may take the last use of large bytes: a delete of a row that uses some, or a drop.
+    fn may_free_bytes(&self, ops: &[Op]) -> bool {
+        let state = hold(&self.inner.state);
+        ops.iter().any(|op| match op {
+            Op::Delete { key } => state.blob_rows.contains_key(key),
+            Op::DropBlob { .. } | Op::DropBlobFor { .. } => true,
+            _ => false,
         })
     }
 
@@ -254,6 +275,16 @@ impl WriteHandle {
     /// must be durable, at a drain, or at the drop of its write handle.
     pub fn wait_reads_for(&mut self, bound: Duration) {
         hold(&self.inner.tail).bound = bound;
+    }
+
+    /// Holds the commits that wait for one group (`on`), or lets go of them. While they are held they reach no bound
+    /// of size, so a caller that lets go and drains writes them as ONE record; a record that must be durable takes
+    /// them along as ever. The answer says whether they are held: only on an engine that groups, with a bound above
+    /// zero ([`WriteHandle::wait_reads_for`]); elsewhere no commit waits. It writes nothing.
+    pub fn hold_waiting(&mut self, on: bool) -> bool {
+        let mut tail = hold(&self.inner.tail);
+        tail.held = on && self.inner.engine.groups() && !tail.bound.is_zero();
+        tail.held
     }
 
     /// One commit's record, under the tail held: it waits when `may_wait` and the engine and the bound let it (true),
@@ -301,5 +332,62 @@ impl WriteHandle {
             bodies,
             witness,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{JOURNAL, commit, key, put, stamp};
+    use crate::{Batch, Change, View};
+    use core_secret::FileKey;
+
+    /// Applies one change whose record may wait: true when it does.
+    fn waits(w: &mut WriteHandle, batch: Batch) -> bool {
+        let landed = w.apply_or_wait(Change::from_batch(batch, &stamp()));
+        matches!(landed.unwrap(), Landed::Waiting(_))
+    }
+
+    /// Held, one commit past the bound of bytes and more commits than the bound of number wait, and one record takes
+    /// them all. An engine that does not group and a bound of zero hold none.
+    #[test]
+    fn held_commits_wait_past_the_bounds_of_size_and_go_as_one_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, mut w) = JOURNAL.open(dir.path(), &Arc::new(FileKey::generate()));
+        commit(&mut w, put("a", "1"));
+        let records = hold(&w.inner.tail).next_record;
+
+        assert!(w.hold_waiting(true));
+        let large = "x".repeat(MOST_WAITING_BYTES);
+        assert!(waits(&mut w, put("large", &large)));
+        for n in 0..MOST_WAITING {
+            assert!(waits(&mut w, put(&n.to_string(), "small")), "{n}");
+        }
+        assert_eq!(store.durable_seq(), 1);
+        assert!(!w.hold_waiting(false));
+        w.drain_waiting().unwrap();
+        assert_eq!(hold(&w.inner.tail).next_record, records + 1);
+        assert_eq!(store.durable_seq(), store.snapshot().seq());
+
+        w.wait_reads_for(Duration::ZERO);
+        assert!(!w.hold_waiting(true));
+        assert!(!waits(&mut w, put("b", "1")));
+        assert!(!Store::open_in_memory().1.hold_waiting(true));
+    }
+
+    /// The file of a row's large bytes goes as the row's delete is published: by then the delete is on the disk, with
+    /// the commits that waited before it, though they are held.
+    #[test]
+    fn a_delete_of_a_row_with_large_bytes_never_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, mut w) = JOURNAL.open(dir.path(), &Arc::new(FileKey::generate()));
+        let hash = w.stage_blob(b"large bytes").unwrap();
+        commit(&mut w, put("r", "row").use_blob(key("r"), hash));
+
+        assert!(w.hold_waiting(true));
+        assert!(waits(&mut w, put("b", "1")));
+        assert!(!waits(&mut w, Batch::new().delete(key("r"))));
+        assert_eq!(store.durable_seq(), 3);
+        assert!(waits(&mut w, Batch::new().delete(key("b"))));
     }
 }

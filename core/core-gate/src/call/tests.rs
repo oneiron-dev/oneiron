@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+mod line_of_calls;
 mod plain_reads_leave_nothing;
 mod read_group;
 

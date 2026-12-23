@@ -167,7 +167,8 @@ pub const TURN_TRACE_VAR: &str = "ONEIRON_TURN_TRACE";
 ///   whole=<us> queue=<us> parse=<us> admission=<us> pack_body=<us> memory_reads=<us> commit_prepare=<us>
 ///   store_build=<us> journal_append=<us> journal_sync=<us> publish=<us> receipt_view=<us> reply=<us> reads=<count>`,
 ///   the twelve steps of `core_rows::time::Step` and the whole span from the queue's mark to the reply's end, in
-///   microseconds. An item of `calls` begins when the door takes it up and ends when its answer is made.
+///   microseconds. An item of `calls` begins when the door takes it up and ends when its answer is made; the one write
+///   of the commits that waited for the line's end comes after its last item and is in no item's record.
 /// - `host.reads: <verb> rows=<us> words=<us> vector=<us> time=<us> walk=<us>` behind the record of a call that read
 ///   more than rows: what its `memory_reads` was made of (`core_rows::time::ReadKind`).
 ///
@@ -1870,8 +1871,22 @@ impl Host {
         })
     }
 
-    /// Each item of `calls` told as one `call`, in their order: what each was answered.
+    /// A line of `calls` ([`Host::calls_of_line`]), whose acts reach the disk together (row
+    /// the-calls-of-one-line-reach-the-disk-together): none is answered before the line's end wrote them, and when
+    /// that write fails its refusal answers the whole line.
     fn door_calls(
+        &mut self,
+        params: &Params,
+        side: Side,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
+        self.gate.begin_line();
+        let answers = self.calls_of_line(params, side);
+        self.gate.end_line().map_err(refused)?;
+        answers
+    }
+
+    /// Each item of `calls` told as one `call`, in their order: what each was answered.
+    fn calls_of_line(
         &mut self,
         params: &Params,
         side: Side,

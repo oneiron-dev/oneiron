@@ -5,11 +5,18 @@
 //! applies it with [`core_store::WriteHandle::apply_or_wait`]. A commit that waits gives no `ProofOfCommit`, so it does
 //! not move [`Writer::last_proof`]. The Gate's calls here write the commits that wait, as a host must before anything
 //! leaves the machine, at `stop`, and at the age bound of its loop.
+//!
+//! The acts of one line of calls wait the same way (row the-calls-of-one-line-reach-the-disk-together): from
+//! [`Gate::begin_line`] to [`Gate::end_line`] the commit of an act that writes rows of the vault alone
+//! ([`only_rows_of_the_vault`]) waits for the others of its line, and the line's end writes them as one record with one
+//! sync, before any of them is answered. Each act is still checked, signed and published in its own commit, so whoever
+//! reads the Store while the line runs is handed no receipt without its signature. A crash before the line's end may
+//! lose acts of it, whole ones and the last first; none of them was answered.
 
 use super::{TABLE_RECEIPT_PLACE_OPENING, TABLE_RECEIPT_SIGNATURE, Writer, receipt_key};
 use crate::Gate;
 use crate::types::{CallId, ReceiptId};
-use core_base::register::Refusal;
+use core_base::register::{Name, Refusal};
 use core_rows::store::{Change, Committed, Expectation, Op, RowKey};
 use core_rows::time::{Step, StepHandle};
 use core_store::Landed;
@@ -43,6 +50,24 @@ fn is_its_row(key: &RowKey, receipt: &ReceiptId) -> bool {
         || *key == RowKey::by_id(TABLE_RECEIPT_SIGNATURE, receipt.0)
 }
 
+/// True when every op puts or deletes a row of Memory's or of the Gate's own tables or the nonce of a proved call, or
+/// owes work: the only final ops an act of a line of calls waits with. An act that writes any other table (a pack's,
+/// Secret's, Run's) or uses large bytes is on the disk before the next call begins, as outside a line.
+fn only_rows_of_the_vault(ops: &[Op]) -> bool {
+    let of_the_vault = [
+        Name::new("memory"),
+        Name::new("gate"),
+        core_grant::replay::TABLE_NONCE,
+    ];
+    ops.iter().all(|op| match op {
+        Op::Put { key, .. } | Op::Delete { key } => {
+            of_the_vault.iter().any(|name| key.table.is_under(name))
+        }
+        Op::Owe { .. } => true,
+        _ => false,
+    })
+}
+
 impl Writer {
     /// In place of the commit of a plain read that leaves nothing: what the Store would refuse that commit for is
     /// asked (a pin that no longer holds, a store that takes no more writes), and the answer is `at`, the commit the
@@ -62,16 +87,24 @@ impl Writer {
         Ok(Committed { seq: at })
     }
 
+    /// True when a line of calls is open and `ops` write rows of the vault alone ([`only_rows_of_the_vault`]).
+    fn waits_in_line(&self, ops: &[Op]) -> bool {
+        self.line && only_rows_of_the_vault(ops)
+    }
+
     /// Applies the change of one commit. With `read`, the receipt and the call of a plain read `call` judged, it
-    /// waits for the disk when its final ops are its receipt's own ([`only_its_receipt`]); else it is applied and
-    /// proved as every change is. Only a commit on the disk becomes the last proof.
+    /// waits for the disk when its final ops are its receipt's own ([`only_its_receipt`]); with `rows_alone`, an act
+    /// that is done and appends no signed act, when it may wait for its line ([`Writer::waits_in_line`]); else it is
+    /// applied and proved as every change is. Only a commit on the disk becomes the last proof.
     pub(super) fn apply(
         &mut self,
         change: Change,
         read: Option<(&ReceiptId, &CallId)>,
+        rows_alone: bool,
     ) -> Result<Committed, Refusal> {
-        let waits =
-            read.is_some_and(|(receipt, call)| only_its_receipt(&change.ops, receipt, call));
+        let waits = read
+            .is_some_and(|(receipt, call)| only_its_receipt(&change.ops, receipt, call))
+            || (rows_alone && self.waits_in_line(&change.ops));
         let landed = if waits {
             self.handle.apply_or_wait(change)?
         } else {
@@ -86,8 +119,23 @@ impl Writer {
 }
 
 impl Gate {
-    /// Writes the commits of the plain reads that wait as one record, through the one write handle: what a host does
-    /// before anything leaves the machine, at `stop` and at a close that can say it failed. Nothing waits: no write.
+    /// Begins a line of calls: until [`Gate::end_line`], the commit of an act that writes rows of the vault alone waits
+    /// for the disk with the others of the line, however many they are. Where no commit may wait (a bound of zero,
+    /// [`Gate::wait_reads_for`]; an engine that does not group) each is on the disk at once, as outside a line.
+    pub fn begin_line(&mut self) {
+        self.writer.line = self.writer.handle.hold_waiting(true);
+    }
+
+    /// Ends the line: the commits that wait are written as one record, and are on the disk when this returns. A host
+    /// answers no call of the line before it, and none as done when it is refused.
+    pub fn end_line(&mut self) -> Result<(), Refusal> {
+        self.writer.line = false;
+        self.writer.handle.hold_waiting(false);
+        self.drain_waiting()
+    }
+
+    /// Writes the commits that wait as one record, through the one write handle: what a host does before anything
+    /// leaves the machine, at `stop` and at a close that can say it failed. Nothing waits: no write.
     /// A write that fails stops the Store, as a failed commit does.
     pub fn drain_waiting(&mut self) -> Result<(), Refusal> {
         self.writer.handle.drain_waiting()
@@ -111,8 +159,8 @@ impl Gate {
         self.store.waiting_due_in()
     }
 
-    /// The last commit on the disk: [`Gate::seq`] less the commits of plain reads that wait. A mark kept outside the
-    /// Store that names a commit names this one, or the commit after a drain.
+    /// The last commit on the disk: [`Gate::seq`] less the commits that wait. A mark kept outside the Store that names
+    /// a commit names this one, or the commit after a drain.
     pub fn durable_seq(&self) -> u64 {
         self.store.durable_seq()
     }
