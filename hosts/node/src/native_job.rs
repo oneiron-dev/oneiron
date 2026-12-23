@@ -35,6 +35,8 @@ const NATIVE_STATE_NEXT: &str = "native_jobs.bin.next";
 /// The folder of the armed wins: a file for each job, written again while the clock that armed it lives. So no other
 /// job's clock keeps the win of a clock that died.
 const NATIVE_WINS: &str = "native_wins";
+/// The folder of the leads' own wins: a file for each lead, written again while the clock that armed it lives.
+const NATIVE_LEADS: &str = "native_leads";
 
 static STATE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -52,6 +54,19 @@ pub struct WinAuthority {
     pub ordering_person: Id,
     pub carrier: Id,
     pub stop_revisions: Vec<(Place, Id)>,
+    pub active: bool,
+}
+
+/// The win of one turn of a lead's own. No order and no unit stands behind it: what the turn sends leaves this machine
+/// while the win is active, its clock renews it, `resumed` is the word the wakes of the place go on by, and `until`
+/// is ahead.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeadWin {
+    pub win_id: Id,
+    pub lead: Id,
+    pub place: Place,
+    pub resumed: Id,
+    pub until: Moment,
     pub active: bool,
 }
 
@@ -684,6 +699,70 @@ pub fn disarm_for_builder(scope: &LocalScope, builder: Id) -> Result<(), Error> 
     Ok(())
 }
 
+fn lead_file(state_dir: &Path, lead: Id) -> PathBuf {
+    state_dir.join(NATIVE_LEADS).join(lead.to_hex())
+}
+
+/// Whole or not at all: the serving host reads it at every send.
+fn write_lead(state_dir: &Path, win: &LeadWin) -> Result<(), Error> {
+    let file = lead_file(state_dir, win.lead);
+    let next = file.with_extension("next");
+    let bytes = postcard::to_allocvec(win).map_err(|_| Error::Io)?;
+    fs::create_dir_all(state_dir.join(NATIVE_LEADS))
+        .and_then(|()| fs::write(&next, bytes))
+        .and_then(|()| fs::rename(&next, &file))
+        .map_err(|_| Error::Io)
+}
+
+/// Arms or renews the win of a turn of the scope's own lead at its place. `Error::Invalid`: it is another's, it is not
+/// active, or it names nobody or no word.
+pub fn arm_lead(scope: &LocalScope, win: &LeadWin) -> Result<(), Error> {
+    validate_scope(scope)?;
+    let names_all = ![win.win_id, win.lead, win.resumed]
+        .into_iter()
+        .any(is_zero_id);
+    if !win.active || !names_all || win.lead != scope.lead || win.place != scope.place {
+        return Err(Error::Invalid);
+    }
+    let _writing = lock_to_write(&scope.state)?;
+    write_lead(&scope.state, win)
+}
+
+/// Takes the win of `lead` back, whichever clock armed it. The file stays: until the turn's time is over, what the turn
+/// asked for and nobody sent yet is still that turn's, and leaves no more.
+pub fn disarm_lead(scope: &LocalScope, lead: Id) -> Result<(), Error> {
+    validate_scope(scope)?;
+    let _writing = lock_to_write(&scope.state)?;
+    match lead_win(&scope.state, lead)? {
+        Some((win, _)) if win.active => write_lead(
+            &scope.state,
+            &LeadWin {
+                active: false,
+                ..win
+            },
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// The win of `lead`, and when it was last written. `None`: none was ever armed here.
+pub(crate) fn lead_win(
+    state_dir: &Path,
+    lead: Id,
+) -> Result<Option<(LeadWin, std::time::SystemTime)>, Error> {
+    let file = lead_file(state_dir, lead);
+    let bytes = match fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Error::Io),
+    };
+    let written = fs::metadata(&file).and_then(|kept| kept.modified());
+    match postcard::take_from_bytes::<LeadWin>(&bytes) {
+        Ok((win, [])) if win.lead == lead => Ok(Some((win, written.map_err(|_| Error::Io)?))),
+        _ => Err(Error::Io),
+    }
+}
+
 /// Recovers a bound native job record strictly for `bound.ordering_person`.
 /// Returns `Error::NotFound` if unbound, `Error::Denied` for any caller other than `bound.ordering_person`.
 pub fn recover_for_lead(scope: &LocalScope, caller: Id, key: Id) -> Result<BoundJob, Error> {
@@ -1217,6 +1296,47 @@ mod tests {
         );
         disarm_for_builder(&scope, request.dispatch.assignment.to).unwrap();
         assert_eq!(armed(), [(false, false); 2]);
+    }
+
+    /// The win of a lead's own turn is the scope's lead's alone. Taken back, whoever armed it, it stays known as the
+    /// turn's until the next one.
+    #[test]
+    fn a_leads_win_is_its_own_and_stays_known_once_it_is_taken_back() {
+        let Fixture { _folder, scope, .. } = fixture();
+        let win = LeadWin {
+            win_id: id("win"),
+            lead: scope.lead,
+            place: scope.place,
+            resumed: id("resumed"),
+            until: Moment(9),
+            active: true,
+        };
+        let kept = || lead_win(&scope.state, scope.lead).map(|kept| kept.map(|(win, _)| win));
+        disarm_lead(&scope, scope.lead).unwrap();
+        assert_eq!(kept(), Ok(None));
+        let wrong: [fn(&mut LeadWin); 3] = [
+            |win| win.lead = id("somebody else"),
+            |win| win.place = Place::whole_world(id("control")),
+            |win| win.active = false,
+        ];
+        for change in wrong {
+            let mut win = win.clone();
+            change(&mut win);
+            assert_eq!(arm_lead(&scope, &win), Err(Error::Invalid));
+        }
+        assert_eq!(kept(), Ok(None));
+        arm_lead(&scope, &win).unwrap();
+        assert_eq!(kept(), Ok(Some(win.clone())));
+        disarm_lead(&scope, scope.lead).unwrap();
+        assert_eq!(
+            kept(),
+            Ok(Some(LeadWin {
+                active: false,
+                ..win
+            }))
+        );
+        fs::write(lead_file(&scope.state, scope.lead), "torn").unwrap();
+        assert_eq!(kept(), Err(Error::Io));
     }
 
     /// Two clocks are two processes: while one writes the bound jobs the other waits, and loses nothing of the first's.

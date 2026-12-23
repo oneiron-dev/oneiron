@@ -289,7 +289,7 @@ pub struct Home {
     pub place: Value,
     /// What the vault says of itself: its id, its machine, its first person.
     pub status: Value,
-    env: Vec<(String, String)>,
+    pub(crate) env: Vec<(String, String)>,
     pub(crate) flags: Vec<String>,
     host: Option<Child>,
 }

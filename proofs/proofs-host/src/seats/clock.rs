@@ -18,9 +18,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 #[cfg(target_os = "linux")]
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
-#[cfg(target_os = "linux")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 #[cfg(target_os = "linux")]
 use std::sync::{Arc, Mutex};
@@ -64,9 +62,9 @@ impl Home {
         )
     }
 
-    /// The profile of the clock for this team, its harness a script of the shell that is run in the folder `new`.
+    /// The record of each of the team's two seats beside its key, as what made the seat leaves it.
     #[cfg(target_os = "linux")]
-    pub fn profile(&self, team: &Team, harness: &str, receivers: &[&Peer]) -> PathBuf {
+    pub(super) fn records(&self, team: &Team) {
         for seat in [&team.lead, &team.carrier] {
             let folder = seat.folder.to_str().expect("a plain path");
             let company = folder
@@ -82,6 +80,12 @@ impl Home {
             std::fs::write(&path, made).expect("the seat's record");
             private(&path);
         }
+    }
+
+    /// The profile of the clock for this team, its harness a script of the shell that is run in the folder `new`.
+    #[cfg(target_os = "linux")]
+    pub fn profile(&self, team: &Team, harness: &str, receivers: &[&Peer]) -> PathBuf {
+        self.records(team);
         let new = self.file("new");
         std::fs::create_dir_all(&new).expect("the lead's folder");
         private(&new);
@@ -190,15 +194,26 @@ impl Carrying {
     }
 }
 
-/// The clock, running.
-pub struct Clock(Option<Child>);
+/// The clock, running, and the file of the home that what it says goes to.
+pub struct Clock(Option<Child>, PathBuf);
 
 impl Clock {
     pub fn start(home: &Home, profile: &Path) -> Clock {
         let mut clock = home.program();
         clock.args(["host", "clock"]).arg(profile);
-        clock.stdout(Stdio::null()).stderr(Stdio::piped());
-        Clock(Some(clock.spawn().expect("the clock starts")))
+        let said = home.file("clock.log");
+        let log = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(&said)
+            .expect("a file for what it says");
+        clock.stdout(Stdio::null()).stderr(log);
+        Clock(Some(clock.spawn().expect("the clock starts")), said)
+    }
+
+    /// What the clocks of this home said so far.
+    pub fn said(&self) -> String {
+        std::fs::read_to_string(&self.1).expect("what the clock says")
     }
 
     /// Waits until `there` gives a value, the clock alive all the while.
@@ -206,11 +221,19 @@ impl Clock {
         let child = self.0.as_mut().expect("the clock runs");
         wait_for(what, || {
             if let Some(status) = child.try_wait().expect("the clock's state") {
-                let said = child.stderr.take().map(std::io::read_to_string);
-                panic!("the clock ended early: {status}: {said:?}");
+                panic!("the clock ended early: {status}");
             }
             there()
         })
+    }
+
+    /// Waits until the clock ends by itself, and not well.
+    pub fn fails(mut self) {
+        let mut child = self.0.take().expect("the clock runs");
+        let ended = wait_for("the clock's end", || {
+            child.try_wait().expect("the clock's state")
+        });
+        assert!(!ended.success(), "{ended}");
     }
 
     /// Longer than the clock is ever idle: what it had to do is done.
@@ -234,6 +257,11 @@ impl Drop for Clock {
         if let Some(mut child) = self.0.take() {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        // A test that fails shows why the clock did not do what it waited for.
+        if std::thread::panicking() {
+            let said = std::fs::read_to_string(&self.1);
+            eprintln!("the clock said: {}", said.unwrap_or_default());
         }
     }
 }

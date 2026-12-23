@@ -41,6 +41,8 @@ pub struct Proved {
     pub person: PersonId,
     pub instructions: String,
     pub models: Vec<String>,
+    /// The powers its definition names and its standing Grants at the place give it, both.
+    pub powers: BTreeSet<Name>,
 }
 
 pub fn prove(door: &Path, key: &OwnKey, reference: &Reference) -> Result<Proved, String> {
@@ -122,13 +124,15 @@ pub fn prove(door: &Path, key: &OwnKey, reference: &Reference) -> Result<Proved,
         &(),
         &mut used_grants,
     )?;
-    check_live_grants(&shown, reference, &used_grants)?;
+    let mut powers = check_live_grants(&shown, reference, &used_grants)?;
 
     let (fields, _) = seen.fields.into_parts();
+    powers.retain(|power| fields.bound.verbs.contains(power));
     Ok(Proved {
         person: me,
         instructions: fields.instructions,
         models: fields.models,
+        powers,
     })
 }
 
@@ -357,11 +361,12 @@ fn check_made_from(made: &[MadeSeen], reference: &Reference) -> Result<(), Strin
     Ok(())
 }
 
+/// The powers the standing Grants give at the place itself.
 fn check_live_grants(
     shown: &Shown,
     reference: &Reference,
     used_grants: &BTreeSet<Id>,
-) -> Result<(), String> {
+) -> Result<BTreeSet<Name>, String> {
     let holder = Holder::person(reference.person);
     let mut valid_p_grants = BTreeSet::new();
     let mut p_powers = BTreeSet::new();
@@ -386,7 +391,8 @@ fn check_live_grants(
             p_powers.extend(effective);
         }
     }
-    check_required_p_grants(&valid_p_grants, &p_powers, used_grants)
+    check_required_p_grants(&valid_p_grants, &p_powers, used_grants)?;
+    Ok(p_powers)
 }
 
 fn check_grant_reach(

@@ -31,7 +31,7 @@ fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     host_node::native_serving::install(native::ports::quote);
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // The home clock is this system's alone, and with it its native builder.
+    // The home clock is this system's alone, and with it its native builder and lead.
     #[cfg(target_os = "linux")]
     if let Some(ended) = native::command(&args) {
         return ended;
@@ -60,6 +60,8 @@ fn main() -> ExitCode {
 fn configure_ports(ports: &mut core_gate::Ports) {
     inference::configure_ports(ports);
     training_serve::configure_ports(ports);
+    #[cfg(target_os = "linux")]
+    native::ports::configure_ports(ports);
 }
 
 fn attach(vault: &str, wanted: &str) -> ExitCode {

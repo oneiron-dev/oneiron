@@ -8,12 +8,15 @@ use host_node::{
     door::{self, OwnKey},
     hook::{self, start_blocks, stream::StartReceipt},
 };
-use pack_talk::forms::{End, OpenAsks, TurnRead, TurnSeen};
+use pack_talk::forms::{End, MessageSeen, OpenAsks, TurnRead, TurnSeen};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Why an input is not made when everything stands and only its bytes are too many.
+pub const EXCEEDS: &str = "lead input exceeds live window";
 
 pub struct Input<'a> {
     pub program: &'a Path,
@@ -325,6 +328,12 @@ impl Frame {
     }
 }
 
+/// The messages of the post that opened `turn`: up to the first that ends one, before anything said since.
+fn opening_post(turn: &TurnSeen) -> &[MessageSeen] {
+    let ends = turn.messages.iter().position(|m| m.row.end.is_some());
+    &turn.messages[..ends.map_or(turn.messages.len(), |at| at + 1)]
+}
+
 struct Reader<'a> {
     i: &'a Input<'a>,
     key: OwnKey,
@@ -404,8 +413,7 @@ impl<'a> Reader<'a> {
     }
 
     fn header(&self, turn: &TurnSeen) -> Result<String, String> {
-        let text: String = turn
-            .messages
+        let text: String = opening_post(turn)
             .iter()
             .filter_map(|m| m.text.as_deref())
             .collect();
@@ -570,9 +578,11 @@ impl<'a> Reader<'a> {
                 return Err("start policy changed".into());
             }
         }
+        // The lead's own words go on in this turn: only what opened it has to stay as it was.
+        let opened = json!([turn.turn, turn.row, opening_post(&turn)]);
         let mut proof = vec![
             digest(fitted.as_bytes()),
-            digest(json!(turn).to_string().as_bytes()),
+            digest(opened.to_string().as_bytes()),
         ];
         for tag in refs {
             let (kind, id) = tag.split_once(' ').ok_or("bad reference")?;
@@ -623,7 +633,7 @@ impl<'a> Reader<'a> {
             .checked_add(i.reserve)
             .is_none_or(|n| n > i.window)
         {
-            return Err("lead input exceeds live window".into());
+            return Err(EXCEEDS.into());
         }
         Ok((proof.concat(), data))
     }

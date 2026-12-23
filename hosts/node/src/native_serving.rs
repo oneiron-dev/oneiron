@@ -42,6 +42,9 @@ const MOST_ASKS: usize = 64;
 /// Why an effect of a native builder does not leave.
 pub const WIN_DOES_NOT_STAND: &str = "the native builder's win does not stand";
 
+/// Why an effect of a native lead's turn does not leave.
+pub const LEADS_WIN_DOES_NOT_STAND: &str = "the native lead's win does not stand";
+
 /// What the home side of a program asks of a limit for one model send of a native builder: the Gate judges it.
 pub type QuoteFn = fn(&ReadState, CallId, Id, Place, &[u8]) -> Result<Quote, Refusal>;
 static QUOTE: OnceLock<QuoteFn> = OnceLock::new();
@@ -64,6 +67,14 @@ struct Seen {
     resumed: BTreeMap<Place, Id>,
     at: Moment,
     when: Instant,
+}
+
+impl Seen {
+    /// When `at` comes, on this process's own clock; `None`: it is past.
+    fn instant_of(&self, at: Moment) -> Option<Instant> {
+        let left = Duration::from_millis(at.0.checked_sub(self.at.0)?);
+        Instant::now().checked_add(left.checked_sub(self.when.elapsed())?)
+    }
 }
 
 /// One model ask of a native builder whose request left through this host's port.
@@ -135,14 +146,19 @@ impl NativeServing {
     /// native turn's. `None`: what is bound on this machine cannot be read.
     fn bound_for(&self, builder: Id) -> Option<Vec<BoundJob>> {
         let jobs = native_job::jobs_of_builder(&self.scope.state, builder).ok()?;
-        let now = held(&self.seen).as_ref().map_or(Moment(0), |seen| {
+        let now = self.now();
+        Some(jobs.into_iter().filter(|job| now < job.deadline).collect())
+    }
+
+    /// The vault's time as this host last saw it, and what passed since.
+    fn now(&self) -> Moment {
+        held(&self.seen).as_ref().map_or(Moment(0), |seen| {
             Moment(
                 seen.at
                     .0
                     .saturating_add(seen.when.elapsed().as_millis() as u64),
             )
-        });
-        Some(jobs.into_iter().filter(|job| now < job.deadline).collect())
+        })
     }
 
     /// The deadline of `job` while its win stands, as this host last saw both stops; `None`: it does not stand. The
@@ -161,9 +177,21 @@ impl NativeServing {
         let seen = held(&self.seen);
         let seen = seen.as_ref()?;
         native_job::win_stands_now(&job, &seen.resumed).then_some(())?;
-        let left = Duration::from_millis(job.deadline.0.checked_sub(seen.at.0)?)
-            .checked_sub(seen.when.elapsed())?;
-        Instant::now().checked_add(left)
+        seen.instant_of(job.deadline)
+    }
+
+    /// The same of the win `win` of a lead's own turn.
+    fn lead_until(&self, lead: Id, win: Id) -> Option<Instant> {
+        let (kept, renewed) = native_job::lead_win(&self.scope.state, lead).ok()??;
+        let since = SystemTime::now().duration_since(renewed);
+        let seen = held(&self.seen);
+        let seen = seen.as_ref()?;
+        (kept.active
+            && kept.win_id == win
+            && since.unwrap_or_default() < WIN_LEASE
+            && seen.resumed.get(&kept.place) == Some(&kept.resumed))
+        .then_some(())?;
+        seen.instant_of(kept.until)
     }
 
     fn admission(self: &Arc<Self>, builder: Id) -> Admission {
@@ -171,7 +199,7 @@ impl NativeServing {
             return Admission::Refused("what is bound on this machine cannot be read");
         };
         if jobs.is_empty() {
-            return Admission::Ordinary;
+            return self.lead_admission(builder);
         }
         let Some(job) = jobs
             .iter()
@@ -182,6 +210,21 @@ impl NativeServing {
         };
         let serving = self.clone();
         Admission::Native(Arc::new(move || serving.until(builder, job)))
+    }
+
+    /// The same of a person no job is bound for: from the win of a turn of their own as a lead until that turn's time is
+    /// over, what they send is that turn's.
+    fn lead_admission(self: &Arc<Self>, lead: Id) -> Admission {
+        let win = match native_job::lead_win(&self.scope.state, lead) {
+            Ok(Some((win, _))) if self.now() < win.until => win.win_id,
+            Ok(_) => return Admission::Ordinary,
+            Err(_) => return Admission::Refused("what is armed on this machine cannot be read"),
+        };
+        if self.lead_until(lead, win).is_none() {
+            return Admission::Refused(LEADS_WIN_DOES_NOT_STAND);
+        }
+        let serving = self.clone();
+        Admission::Native(Arc::new(move || serving.lead_until(lead, win)))
     }
 
     /// Whether the run `actor` (the act's proved actor, as hex) asked may start now.
@@ -470,5 +513,84 @@ mod tests {
             prop_assert_eq!(id_of_ask(&format!("{name}:more")), None);
             prop_assert_eq!(id_of_ask(&named(&format!("0{ordinal}"))), None);
         }
+    }
+
+    /// A lead's sends are a native turn's from its win until that turn's time is over, and leave in between only while the
+    /// win is active, its clock renews it, and the place's wakes go on by the very word it was won under.
+    #[test]
+    fn a_leads_sends_leave_only_while_its_win_stands() {
+        use crate::native_job::{LeadWin, arm_lead, disarm_lead};
+        use std::os::unix::fs::PermissionsExt;
+        let id = |label: &str| Id::of(Purpose::new("test.native.lead"), &[label.as_bytes()]);
+        let folder = tempfile::tempdir().unwrap();
+        let [mirror, state, scratch] = ["mirror", "state", "scratch"].map(|name| {
+            let at = folder.path().join(name);
+            std::fs::create_dir(&at).unwrap();
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700)).unwrap();
+            at
+        });
+        let scope = LocalScope {
+            machine: id("machine"),
+            place: Place::whole_world(id("world")),
+            room: id("room"),
+            lead: id("lead"),
+            mirror,
+            state,
+            scratch,
+            account: "worker".into(),
+            line: id("line"),
+            unit: Name::new("second"),
+        };
+        let serving = NativeServing::new(scope.clone(), |_, _, _, _, _| unreachable!());
+        let (store, _write) = core_store::Store::open_in_memory();
+        let shown = |at: u64, word: Option<&str>| {
+            *held(&serving.seen) = Some(Seen {
+                snapshot: store.snapshot(),
+                seq: 0,
+                resumed: word
+                    .map(|word| (scope.place, id(word)))
+                    .into_iter()
+                    .collect(),
+                at: Moment(at),
+                when: Instant::now(),
+            });
+        };
+        let says = || match serving.admission(scope.lead) {
+            Admission::Ordinary => "ordinary",
+            Admission::Refused(why) => why,
+            Admission::Native(until) if until().is_some() => "native",
+            Admission::Native(_) => "over",
+        };
+        shown(1_000, Some("resumed"));
+        assert_eq!(says(), "ordinary");
+
+        let win = LeadWin {
+            win_id: id("win"),
+            lead: scope.lead,
+            place: scope.place,
+            resumed: id("resumed"),
+            until: Moment(600_000),
+            active: true,
+        };
+        arm_lead(&scope, &win).unwrap();
+        assert_eq!(says(), "native");
+        for word in [None, Some("resumed again")] {
+            shown(1_000, word);
+            assert_eq!(says(), LEADS_WIN_DOES_NOT_STAND, "{word:?}");
+        }
+        shown(1_000, Some("resumed"));
+        let file = scope.state.join("native_leads").join(scope.lead.to_hex());
+        let kept = std::fs::File::options().write(true).open(&file).unwrap();
+        kept.set_modified(SystemTime::now() - WIN_LEASE).unwrap();
+        assert_eq!(says(), LEADS_WIN_DOES_NOT_STAND, "its clock died");
+        arm_lead(&scope, &win).unwrap();
+        assert_eq!(says(), "native");
+
+        disarm_lead(&scope, scope.lead).unwrap();
+        assert_eq!(says(), LEADS_WIN_DOES_NOT_STAND);
+        shown(600_000, Some("resumed"));
+        assert_eq!(says(), "ordinary", "the turn's time is over");
+        std::fs::write(&file, "torn").unwrap();
+        assert_eq!(says(), "what is armed on this machine cannot be read");
     }
 }

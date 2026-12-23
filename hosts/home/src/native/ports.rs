@@ -1,8 +1,9 @@
-//! The builder's own side of the vault's seats' door, and what the native parts are driven through: talk, the one
-//! code-mode import a tool step makes, the live offers a pin is checked against, the step journal, and what a model
-//! send asks of a limit. Every call is proved by the builder's key and judged by the Gate; nothing here decides.
+//! The resident's own side of the vault's seats' door, and what the native parts are driven through: talk, the one
+//! code-mode import a tool step makes, the live offers a pin is checked against, the step journal, what a model
+//! send asks of a limit, and the files of this machine a lead reads. Every call is proved by the resident's key and
+//! judged by the Gate; nothing here decides.
 
-use super::{attempt, speech};
+use super::{attempt, lead_files, speech};
 use core_gate::effect::IntentKey;
 use core_gate::meter;
 use core_gate::types::ReadState;
@@ -21,7 +22,9 @@ use host_node::clock::native::{NativeState, NativeStep, Permission, Steps};
 use host_node::door::{self, OwnKey};
 use pack_code_mode::forms::Execute;
 use pack_code_mode::verbs::EXECUTE;
-use pack_model_routing::forms::{AttemptAnswered, Bind, OffersAsked, OffersShownOnRoutes};
+use pack_model_routing::forms::{
+    AttemptAnswered, Bind, OffersAsked, OffersShownOnRoutes, SlotAnswer,
+};
 use pack_model_routing::job_offer::{AccountTime, Catalogue, LiveFacts, OfferFacts, PlanRefusal};
 use pack_notes::forms::{ListArgs, NoteSeen};
 use pack_talk::forms::{
@@ -31,7 +34,9 @@ use pack_talk::verbs as talk;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How often a held ask is looked at again. A look is two calls at a door that does one act at a time, and a model takes
@@ -40,6 +45,9 @@ const LOOK: Duration = Duration::from_millis(250);
 
 /// How often a held ask is waited for anew: whether its order still runs.
 const ASKED_AGAIN: Duration = Duration::from_secs(1);
+
+/// Names the operator's file of what each lead reads of this machine's files: a list of [`LeadFiles`] as JSON.
+const LEAD_FILES_VAR: &str = "ONEIRON_LEAD_FILES";
 
 /// The words of the calls whose answer is only read: they may be asked again, and change nothing.
 const READS: [Name; 3] = [
@@ -56,6 +64,61 @@ pub(crate) fn unix_ms() -> u64 {
 
 fn refused(why: &str) -> Refusal {
     Refusal::new(Name::new("native.stopped"), why)
+}
+
+/// Files of this machine that one lead may read at its place, by their paths in a folder, or in one commit of a tree.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LeadFiles {
+    lead: Id,
+    place: Place,
+    alias: String,
+    root: PathBuf,
+    paths: Vec<String>,
+    commit: Option<String>,
+}
+
+/// What the operator's file at `file` says, when nobody but this program's own user can write it.
+fn lead_files_in(file: &Path) -> Result<Vec<lead_files::Binding>, String> {
+    let own = fs::metadata("/proc/self").map_err(|e| e.to_string())?.uid();
+    let folder = file.parent().filter(|_| file.is_absolute());
+    let kept = folder.is_some_and(|folder| {
+        [folder, file].into_iter().all(|at| {
+            fs::symlink_metadata(at).is_ok_and(|kept| {
+                !kept.is_symlink() && kept.uid() == own && kept.mode() & 0o022 == 0
+            })
+        })
+    });
+    if !kept {
+        return Err("it is not a file its operator alone writes".into());
+    }
+    let text = fs::read(file).map_err(|e| e.to_string())?;
+    let listed: Vec<LeadFiles> = serde_json::from_slice(&text).map_err(|e| e.to_string())?;
+    Ok(listed
+        .into_iter()
+        .map(|one| lead_files::Binding {
+            actor: one.lead,
+            place: one.place,
+            alias: one.alias,
+            root: one.root,
+            paths: one.paths,
+            commit: one.commit,
+        })
+        .collect())
+}
+
+/// The serving host's port of the files a lead reads. It is filled also where the operator names no file, or one that
+/// does not read: it then serves nobody, and such a read leaves this machine by no other port.
+pub fn configure_ports(ports: &mut core_gate::Ports) {
+    let named = std::env::var_os(LEAD_FILES_VAR).map(PathBuf::from);
+    let listed = named.map_or(Ok(vec![]), |file| {
+        lead_files_in(&file).map_err(|why| format!("{}: {why}", file.display()))
+    });
+    let bindings = listed.unwrap_or_else(|why| {
+        eprintln!("host.lead_files_invalid: {why}: no lead reads a file");
+        vec![]
+    });
+    lead_files::install(ports, bindings);
 }
 
 /// What the door told of one call.
@@ -75,9 +138,34 @@ pub(crate) struct Seats {
 impl Seats {
     /// Makes the call its caller names `name`: told again under the same name it is the same call, never another.
     pub(crate) fn call(&self, place: Place, verb: &Name, args: &[u8], name: &str) -> Told {
-        let params = json!({
-            "verb": verb.as_str(), "place": place, "args_raw": hex::encode(args), "call": name,
-        });
+        let args = json!({ "args_raw": hex::encode(args) });
+        self.told(place, verb, args, name, &mut Value::Null)
+    }
+
+    /// The same in the door's JSON: with the verb's arguments as it writes them, and a done call's output.
+    pub(crate) fn call_in_json(
+        &self,
+        place: Place,
+        verb: &Name,
+        args: &Value,
+        name: &str,
+    ) -> (Told, Value) {
+        let mut output = Value::Null;
+        let told = self.told(place, verb, json!({ "args": args }), name, &mut output);
+        (told, output)
+    }
+
+    fn told(
+        &self,
+        place: Place,
+        verb: &Name,
+        mut params: Value,
+        name: &str,
+        shown: &mut Value,
+    ) -> Told {
+        params["verb"] = json!(verb.as_str());
+        params["place"] = json!(place);
+        params["call"] = json!(name);
         let Ok((mut reply, _)) = door::call_as(&self.at, &self.key, &params.to_string()) else {
             return Told::Lost;
         };
@@ -116,6 +204,7 @@ impl Seats {
                 let Some(output) = result["output_raw"].as_str().and_then(hex::decode_vec) else {
                     return Told::Lost;
                 };
+                *shown = result["output"].take();
                 CallAnswer::Done { output, receipt }
             }
             Some("held") => {
@@ -147,16 +236,22 @@ impl Seats {
 
     /// Whether the note `word` is the last word on the wakes of `place`. `None`: the vault did not say.
     pub(crate) fn is_last_word(&self, place: Place, word: Id) -> Option<bool> {
+        Some(self.last_word(place)? == Some(word))
+    }
+
+    /// The last word on the wakes of `place`, when there is any. `None`: the vault did not say.
+    pub(crate) fn last_word(&self, place: Place) -> Option<Option<Id>> {
         let last = ListArgs {
             tag: Some("wake-pause".into()),
             count: Some(1),
             ..Default::default()
         };
         let seen: Vec<NoteSeen> = self.read(place, &pack_notes::verbs::LIST, &last)?;
-        Some(seen.first().is_some_and(|note| note.note == word))
+        Some(seen.first().map(|note| note.note))
     }
 
-    /// The offers of `role` this builder is shown now, with what a pin of one takes: one snapshot of the host's.
+    /// The offers of `role` this resident is shown now, with what a pin of one takes: one snapshot of the host's. Or
+    /// why it is shown none.
     pub(crate) fn offers(
         &self,
         place: Place,
@@ -164,9 +259,10 @@ impl Seats {
         difficulty: &str,
         need: &str,
         max_ms: u64,
-    ) -> Option<Offers> {
+    ) -> Result<Offers, String> {
+        let unshown = |why: &str| format!("the live offers were not shown: {why}");
         let calls: Vec<Value> = door::fresh_proofs_as(&self.at, &self.key, 3)
-            .ok()?
+            .map_err(|e| unshown(&e.to_string()))?
             .into_iter()
             .map(|(call, proof)| json!({"call": call, "as": proof}))
             .collect();
@@ -177,8 +273,14 @@ impl Seats {
             "args": {"ticket": none, "lead": self.builder, "role": role, "difficulty": difficulty, "need": need, "max_ms": max_ms, "existing_only": false},
             "calls": calls,
         });
-        let reply = door::ask_raw(&self.at, "detached_facts", &params.to_string()).ok()?;
-        Offers::read(&reply["result"])
+        let reply = door::ask_raw(&self.at, "detached_facts", &params.to_string())
+            .map_err(|e| unshown(&e.to_string()))?;
+        Offers::read(&reply["result"]).ok_or_else(|| {
+            let told = &reply["result"];
+            let said = [&reply["error"]["message"], &told["word"], &told["status"]];
+            let mut said = said.iter().filter_map(|word| word.as_str());
+            unshown(said.find(|word| !word.is_empty()).unwrap_or("-"))
+        })
     }
 }
 
@@ -280,6 +382,15 @@ impl Offers {
             .collect()
     }
 
+    /// The first of them in the Owner's order that serves `model`: its name, its provider and the account it is paid
+    /// from.
+    pub(crate) fn first_of(&self, model: &str) -> Option<(&str, &str, &str)> {
+        let able = &self.shown.offers.able;
+        let offer = able.iter().find(|offer| offer.model == model)?;
+        let facts = self.facts.offers.get(&offer.offer)?;
+        Some((&offer.offer, &offer.provider, &facts.account))
+    }
+
     /// The far side's name of the offer's model, the tokens its window takes and the most it answers with.
     pub(crate) fn pin(&self, offer: &str) -> Option<&(String, u64, u64)> {
         self.pins.get(offer)
@@ -305,6 +416,19 @@ pub(crate) struct Speaker<'a> {
     pub name: String,
     /// The receipt of the post, once the vault took it.
     pub posted: Option<Receipt>,
+    /// Why nothing of the post stands in the vault. `None`: it does, or nobody can tell.
+    pub unsaid: Option<String>,
+}
+
+impl<'a> Speaker<'a> {
+    pub(crate) fn new(seats: &'a Seats, name: String) -> Self {
+        Self {
+            seats,
+            name,
+            posted: None,
+            unsaid: Some("the turn is not open as its own any more".into()),
+        }
+    }
 }
 
 impl speech::Talk for Speaker<'_> {
@@ -324,12 +448,21 @@ impl speech::Talk for Speaker<'_> {
     fn post(&mut self, call: CallId, place: Place, args: PostArgs) -> Option<Posted> {
         (call == CallId::of(&[self.name.as_bytes()])).then_some(())?;
         let args = postcard::to_allocvec(&args).ok()?;
+        self.unsaid = None;
         let Told::Answered(answer, _) = self.seats.call(place, &talk::TURN_POST, &args, &self.name)
         else {
             return None;
         };
-        let CallAnswer::Done { output, receipt } = *answer else {
-            return None;
+        let (output, receipt) = match *answer {
+            CallAnswer::Done { output, receipt } => (output, receipt),
+            CallAnswer::Refused { refusal, .. } => {
+                self.unsaid = Some(format!("{}: {}", refusal.word.as_str(), refusal.why));
+                return None;
+            }
+            CallAnswer::Held { held, .. } => {
+                self.unsaid = Some(format!("the post waits for a yes: {}", held.0.to_hex()));
+                return None;
+            }
         };
         (receipt.call == call).then_some(())?;
         self.posted = Some(receipt);
@@ -361,6 +494,12 @@ impl Journal {
     /// The number the next step takes.
     pub(crate) fn next(&self) -> u64 {
         self.ordinal + 1
+    }
+
+    /// The word of the next read: a read may be asked again, so each is numbered.
+    pub(crate) fn next_read(&mut self) -> String {
+        self.reads += 1;
+        format!("read.{}", self.reads)
     }
 
     /// Writes the intent of one step. `None`: it is not this turn's to make, and nothing may be done.
@@ -444,10 +583,9 @@ impl CallerPort for Hands<'_> {
         if !self.permission.is_live() || (!reads && !(self.proved)()) {
             return Err(refused("the turn's permission ended before the effect"));
         }
-        // An effect is one step under one name; a read may be asked again, so each is numbered.
-        self.journal.reads += u64::from(reads);
+        // An effect is one step under one name.
         let operation = if reads {
-            format!("read.{}", self.journal.reads)
+            self.journal.next_read()
         } else {
             "tool".to_string()
         };
@@ -606,6 +744,12 @@ pub(crate) fn ask(
                 let output = native["output_raw"].as_str().and_then(hex::decode_vec);
                 let output =
                     output.and_then(|bytes| postcard::from_bytes::<AttemptAnswered>(&bytes).ok());
+                let failed = output.as_ref().and_then(|output| match &output.answer {
+                    SlotAnswer::Failed(failure) => {
+                        Some(format!("{:?}: {}", failure.class, failure.detail))
+                    }
+                    SlotAnswer::Served { .. } => None,
+                });
                 let evidence = attempt::Evidence::End(made, output);
                 let delivered = attempt::drive(
                     &mut state,
@@ -615,7 +759,7 @@ pub(crate) fn ask(
                     evidence,
                 );
                 return delivered.map_or_else(
-                    || Asked::Failed(why(&seen)),
+                    || Asked::Failed(failed.unwrap_or_else(|| why(&seen))),
                     |delivered| Asked::Answered(Box::new(delivered)),
                 );
             }

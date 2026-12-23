@@ -2008,7 +2008,7 @@ fn server_gone_on(text: &str, beat_age: Option<u64>, here: &str) -> Option<Strin
 }
 
 /// A moment (seconds since the epoch) as UTC text, `YYYY-MM-DDTHH:MM:SSZ`.
-fn utc_text(seconds: u64) -> String {
+pub fn utc_text(seconds: u64) -> String {
     let (days, rest) = (seconds / 86_400, seconds % 86_400);
     // days to the civil date (H. Hinnant's algorithm, from 1970-01-01)
     let z = days as i64 + 719_468;

@@ -363,6 +363,43 @@ fn preflight_and_contract_refusals() {
     );
 }
 
+/// What a lead's turns run on is one more protected file of the lead's own ticket: it says all of it, and a ticket that
+/// names one names no builder's order beside it.
+#[test]
+fn a_leads_ticket_names_what_its_turns_run_on() {
+    let name = "a_leads_ticket_names_what_its_turns_run_on";
+    let Some(h) = in_a_house(module_path!(), name, &[]) else {
+        return;
+    };
+    let path = profile(&h, &h.vault.seats);
+    let at = |name: &str| h.file("native").join(name);
+    let ticket: Value = serde_json::from_slice(&fs::read(at("ticket")).unwrap()).unwrap();
+    let lead = json!({
+        "scope": at("scope"), "role": "lead", "difficulty": "Hard", "need": "source",
+        "effort": null, "orders": {}, "state": at("orders"),
+    });
+    let taken = |of_ticket: Value, of_lead: &Value| {
+        protected(&at("lead"), &with(&lead, of_lead.clone()).to_string());
+        let ticket = with(&ticket, json!({"turns": at("lead")}));
+        protected(&at("ticket"), &with(&ticket, of_ticket).to_string());
+        read_profile(&path).is_ok()
+    };
+    for bad in [
+        json!({"role": " "}),
+        json!({"need": ""}),
+        json!({"difficulty": "Any"}),
+        json!({"scope": "scope"}),
+        json!({"state": "orders"}),
+        json!({"task": h.p.room}),
+    ] {
+        assert!(!taken(json!({}), &bad), "{bad}");
+    }
+    assert!(!taken(json!({"order": at("resident")}), &json!({})));
+    assert!(taken(json!({}), &json!({})));
+    fs::set_permissions(at("lead"), fs::Permissions::from_mode(0o620)).unwrap();
+    assert_eq!(read_profile(&path), Err(ClockError::InvalidProfile));
+}
+
 /// Runs `body` with a door that carries every line to the seats' door. `on_take(false, request)` is told before the
 /// first take, `on_take(true, reply)` after it, and says whether the clock gets the reply.
 fn through_a_relay(

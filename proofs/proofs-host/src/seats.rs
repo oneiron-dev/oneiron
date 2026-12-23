@@ -14,6 +14,8 @@
 //! door's JSON, and every step is a call at a door.
 
 pub mod clock;
+#[cfg(target_os = "linux")]
+pub mod native_lead;
 pub mod table;
 
 use crate::output_of;
@@ -136,6 +138,14 @@ pub fn at_a_door<T: Send>(
             .expect("the caller")
             .unwrap_or_else(|why| resume_unwind(why))
     })
+}
+
+/// What the door at `at` replies to a request as another door took it ([`at_a_door`]).
+pub fn passed_on(at: &Path, request: &Value) -> Value {
+    let reply = door::ask(at, text(&request["method"]), &request["params"]);
+    let mut reply = reply.expect("the door answers");
+    reply["id"] = request["id"].clone();
+    reply
 }
 
 /// A [`Home`] served in this process: its clock stands still until a test moves it.
@@ -325,9 +335,7 @@ impl Home {
 
     /// The Owner's door's reply to a request as another door took it ([`at_a_door`]).
     pub fn passes_on(&self, request: &Value) -> Value {
-        let mut reply = self.ask(text(&request["method"]), request["params"].clone());
-        reply["id"] = request["id"].clone();
-        reply
+        passed_on(&self.door, request)
     }
 
     /// The word a seat's call in the home's world is refused with.
@@ -482,6 +490,33 @@ impl Home {
         self.by(&team.lead, "gpu.order.cancel", cancel);
         let finish = json!({"order": order, "last": null, "verdict": "gpu.cancelled"});
         self.by(&self.machine_seat(), "gpu.result.finish", finish)
+    }
+
+    /// One limit of the Owner's on a line of this provider, class and unit: for the whole place, or one person.
+    pub fn limit_on(&self, line: [&str; 3], person: Option<&Seat>, cap: u64) -> Value {
+        let [provider, class, unit] = line;
+        let payer = self.first_person();
+        let line = json!({"provider": provider, "payer": payer, "class": class, "unit": unit});
+        let person = person.map(|seat| &seat.id);
+        let scope = json!({
+            "line": line, "place": self.place, "account": null, "person": person,
+            "tree": null, "project": null, "purpose": null,
+        });
+        json!({
+            "scope": scope, "aliases": [], "owner": payer, "kind": "Authority",
+            "from": 0, "until": u64::MAX / 2, "zone": "UTC", "windows": [], "cap": cap,
+            "max_price": null, "slots": null, "permission": id("permission"),
+        })
+    }
+
+    /// The Owner signs limits as the first revision of the document `source`.
+    pub fn sign(&self, source: &str, limits: Vec<Value>) {
+        let change = json!({
+            "source": source, "place": self.place, "revision": 1, "replaces": null,
+            "words": "The limits of the unit.", "spoken_at": self.machine.now(),
+            "limits": limits,
+        });
+        self.owner("budget.limits.change", change);
     }
 
     /// The carrier places the order of an authorized ticket: its id.
@@ -686,14 +721,7 @@ impl Company {
 
     /// One limit of the Owner's on the compute line: for the whole place, or one person.
     pub fn limit(&self, person: Option<&Seat>, cap: u64) -> Value {
-        json!({"scope": {"line": {"provider": "linux-scope", "payer": self.first_person(), "class": "ComputeSeconds", "unit": "second"}, "place": self.place, "account": null,
-                "person": person.map(|seat| &seat.id), "tree": null, "project": null, "purpose": null},
-            "aliases": [], "owner": self.first_person(), "kind": "Authority", "from": 0, "until": u64::MAX / 2, "zone": "UTC", "windows": [], "cap": cap, "max_price": null, "slots": null, "permission": id("permission")})
-    }
-
-    /// The Owner signs limits as the first revision of the document `source`.
-    pub fn sign(&self, source: &str, limits: Vec<Value>) {
-        self.owner("budget.limits.change", json!({"source": source, "place": self.place, "revision": 1, "replaces": null, "words": "The limits of the unit.", "spoken_at": self.machine.now(), "limits": limits}));
+        self.limit_on(["linux-scope", "ComputeSeconds", "second"], person, cap)
     }
 
     /// The Owner signs plain caps: the place's, and each named person's.

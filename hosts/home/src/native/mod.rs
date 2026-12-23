@@ -1,5 +1,6 @@
 //! Oneiron's own native harness, run by the installed `oneiron host clock PROFILE`: one due wake of a made resident,
-//! inside one approved order of another lead, taken from its opening to its verified end and that order's return.
+//! inside one approved order of another lead, taken from its opening to its verified end and that order's return. A
+//! resident whose profile names it the lead of its room builds nothing: its turn is [`lead`]'s.
 //!
 //! The clock owns the wake, the journal and the permission; the vault's Gate judges every call; the serving host
 //! lets an effect leave only while this turn's win stands. What is here is the loop between them. It chooses no
@@ -10,6 +11,10 @@
 mod action;
 mod assignment;
 mod attempt;
+mod lead;
+mod lead_files;
+mod lead_orders;
+mod lead_start;
 mod opening;
 mod pick;
 pub mod ports;
@@ -146,6 +151,9 @@ pub fn command(args: &[String]) -> Option<ExitCode> {
 
 /// The home side's proof at one stage of the clock.
 fn proved(stage: Stage, binding: &NativeBinding) -> Result<bool, String> {
+    if let Some(leave) = &binding.lead {
+        return lead::proved(stage, binding, leave);
+    }
     let Some(order) = &binding.order else {
         // With no approved order the entries stand and no wake is taken: there is nothing it may run.
         return Ok(stage == Stage::Arming);
@@ -159,7 +167,15 @@ fn proved(stage: Stage, binding: &NativeBinding) -> Result<bool, String> {
             let builder = Builder::of(binding)?;
             native_job::disarm_for_builder(&scope, builder.target.builder)
                 .map_err(|e| format!("a dead clock's win is not taken back: {e}"))?;
-            builder.recover(binding)
+            // Its last words carry the check and the hand-in.
+            recover(
+                &builder.seats,
+                builder.place,
+                builder.room,
+                &binding.key,
+                |last| last.contains("\ncheck: ") && last.contains("\nhand-in: "),
+            );
+            Ok(true)
         }
         Stage::BeforeTake | Stage::BeforeRelease => Builder::of(binding)?.prove(None).map(|_| true),
     }
@@ -171,12 +187,40 @@ fn id(text: &str) -> Result<Id, String> {
         .ok_or_else(|| format!("{text} is no id"))
 }
 
+/// The operator's local scope, from the file the serving host was started with.
+fn scope_in(file: &Path) -> Result<LocalScope, String> {
+    let text = fs::read(file).map_err(|e| format!("the local scope is not read: {e}"))?;
+    serde_json::from_slice(&text).map_err(|e| format!("the local scope does not read: {e}"))
+}
+
+/// The seats' door as the resident of the profile, and who that is, holding `max_powers` at most.
+fn resident_of(
+    binding: &NativeBinding,
+    max_powers: BTreeSet<Name>,
+) -> Result<(Seats, resident::Reference), String> {
+    let named = &binding.resident;
+    let digest = hex::decode(&named.digest).ok_or("the definition's digest does not read")?;
+    let seats = Seats {
+        at: binding.seats.clone(),
+        key: OwnKey::open(&binding.key)?,
+        builder: id(&binding.builder)?,
+    };
+    let reference = resident::Reference {
+        vault: id(&named.vault)?,
+        place: named.place,
+        person: PersonId(id(&named.person)?),
+        definition: id(&named.definition)?,
+        version: named.version,
+        digest: ContentHash(digest),
+        max_powers,
+    };
+    Ok((seats, reference))
+}
+
 /// The order bound to its immutable entry on this machine, before any wake: until the bind it would run as any other
 /// order does, and after it only under a win.
 fn bound(order: &NativeOrder) -> Result<(LocalScope, BoundJob, Selection), String> {
-    let text = fs::read(&order.scope).map_err(|e| format!("the local scope is not read: {e}"))?;
-    let scope: LocalScope =
-        serde_json::from_slice(&text).map_err(|e| format!("the local scope does not read: {e}"))?;
+    let scope = scope_in(&order.scope)?;
     // The edited tree and the unit's exchange lie apart, either way round.
     let repo = fs::canonicalize(&order.work.repo)
         .map_err(|e| format!("the worktree is not there: {e}"))?;
@@ -224,26 +268,13 @@ impl Builder {
             .assignment
             .as_ref()
             .ok_or("the profile names no assignment")?;
-        let named = &binding.resident;
-        let builder = id(&binding.builder)?;
-        let digest = hex::decode(&named.digest).ok_or("the definition's digest does not read")?;
+        let (seats, reference) = resident_of(binding, powers())?;
+        let builder = seats.builder;
         Ok(Self {
-            seats: Seats {
-                at: binding.seats.clone(),
-                key: OwnKey::open(&binding.key)?,
-                builder,
-            },
+            seats,
             place: binding.place,
             room: id(&binding.room)?,
-            reference: resident::Reference {
-                vault: id(&named.vault)?,
-                place: named.place,
-                person: PersonId(id(&named.person)?),
-                definition: id(&named.definition)?,
-                version: named.version,
-                digest: ContentHash(digest),
-                max_powers: powers(),
-            },
+            reference,
             target: Target {
                 table: assigned.table,
                 task: id(&assigned.task)?,
@@ -287,46 +318,34 @@ impl Builder {
             .map_err(|stop| format!("the assignment: {stop:?}"))?;
         Ok((proved, verified))
     }
+}
 
-    /// The open marks an earlier turn left: one whose turn the vault shows ended whole, with the check and the hand-in
-    /// in its last words, goes. Every other stays: nobody proved its turn over.
-    fn recover(&self, binding: &NativeBinding) -> Result<bool, String> {
-        let Ok(marks) = fs::read_dir(binding.key.join(hook::OPEN_TURNS)) else {
-            return Ok(true);
+/// The open marks an earlier turn left in the key folder `key`: one whose turn the vault shows ended whole by its own
+/// writer, in last words that `proved` takes, goes. Every other stays: nobody proved its turn over.
+fn recover(seats: &Seats, place: Place, room: Id, key: &Path, proved: impl Fn(&str) -> bool) {
+    let Ok(marks) = fs::read_dir(key.join(hook::OPEN_TURNS)) else {
+        return;
+    };
+    for mark in marks.flatten() {
+        let Some((session, turn)) = fs::read_to_string(mark.path())
+            .ok()
+            .and_then(|text| marked(&text))
+        else {
+            continue;
         };
-        for mark in marks.flatten() {
-            let Some((session, turn)) = fs::read_to_string(mark.path())
-                .ok()
-                .and_then(|text| marked(&text))
-            else {
-                continue;
-            };
-            let Ok(turn) = id(&turn) else { continue };
-            let mut speaker = Speaker {
-                seats: &self.seats,
-                name: String::new(),
-                posted: None,
-            };
-            let Some((seen, _)) = speaker.read(
-                self.place,
-                ReadTurnArgs {
-                    room: self.room,
-                    turn,
-                },
-            ) else {
-                continue;
-            };
-            let last = seen
-                .messages
-                .last()
-                .and_then(|message| message.text.as_deref())
-                .unwrap_or("");
-            let proved = last.contains("\ncheck: ") && last.contains("\nhand-in: ");
-            if seen.end == End::Complete && seen.row.author == self.seats.builder && proved {
-                retire(&binding.key, &session, &turn.to_hex());
-            }
+        let Ok(turn) = id(&turn) else { continue };
+        let mut speaker = Speaker::new(seats, String::new());
+        let Some((seen, _)) = speaker.read(place, ReadTurnArgs { room, turn }) else {
+            continue;
+        };
+        let last = seen
+            .messages
+            .last()
+            .and_then(|message| message.text.as_deref())
+            .unwrap_or("");
+        if seen.end == End::Complete && seen.row.author == seats.builder && proved(last) {
+            retire(key, &session, &turn.to_hex());
         }
-        Ok(true)
     }
 }
 
@@ -351,6 +370,33 @@ fn retire(folder: &Path, session: &str, turn: &str) -> bool {
     }
     hook::close_open(folder, session);
     !hook::still_open(folder, session)
+}
+
+/// Writes a win again with `arm` while the clock's permission lives, until `over`, and takes it back with `disarm` when
+/// the permission goes.
+fn kept(
+    permission: &Permission,
+    over: &Arc<AtomicBool>,
+    arm: impl Fn() -> bool + Send + 'static,
+    disarm: impl Fn() + Send + 'static,
+) -> Result<JoinHandle<()>, String> {
+    let (permission, over) = (permission.clone(), over.clone());
+    thread::Builder::new()
+        .name("native-win".into())
+        .spawn(move || {
+            let mut written = Instant::now();
+            while !over.load(Ordering::Acquire) {
+                if !permission.is_live() {
+                    disarm();
+                    return;
+                }
+                if written.elapsed() >= RENEWED && arm() {
+                    written = Instant::now();
+                }
+                thread::sleep(LOOK);
+            }
+        })
+        .map_err(|e| format!("nobody keeps the win: {e}"))
 }
 
 /// The win of this wake, armed for the order's one unit and this builder's effects, and written again while the
@@ -387,25 +433,10 @@ impl Win {
             over: over.clone(),
             keeper: None,
         };
-        let (scope, key, permission) = (scope.clone(), bound.key, permission.clone());
-        let kept = thread::Builder::new()
-            .name("native-win".into())
-            .spawn(move || {
-                let mut written = Instant::now();
-                while !over.load(Ordering::Acquire) {
-                    if !permission.is_live() {
-                        let _ = native_job::disarm(&scope, key);
-                        return;
-                    }
-                    if written.elapsed() >= RENEWED
-                        && native_job::arm(&scope, key, win.clone()).is_ok()
-                    {
-                        written = Instant::now();
-                    }
-                    thread::sleep(LOOK);
-                }
-            });
-        armed.keeper = Some(kept.map_err(|e| format!("nobody keeps the win: {e}"))?);
+        let (key, renews, ends) = (bound.key, scope.clone(), scope.clone());
+        let arm = move || native_job::arm(&renews, key, win.clone()).is_ok();
+        let disarm = move || drop(native_job::disarm(&ends, key));
+        armed.keeper = Some(kept(permission, &over, arm, disarm)?);
         Ok(armed)
     }
 
@@ -444,6 +475,8 @@ impl Drop for Win {
 enum Stop {
     /// The permission ended: a stop, a deadline, or the clock's own end.
     Permission,
+    /// The Owner's word that the lead's wakes went on by is not the last one any more.
+    Word,
     Failed(String),
 }
 
@@ -462,16 +495,23 @@ impl From<&str> for Stop {
 /// The clock's delivery of one won wake.
 fn deliver(delivery: Delivery) -> Outcome {
     let permission = delivery.permission.clone();
-    match turn(&delivery) {
+    let turned = match &delivery.binding.lead {
+        Some(leave) => lead::turn(&delivery, leave),
+        None => turn(&delivery),
+    };
+    match turned {
         Ok(turn) => Outcome::Complete { turn },
         Err(stop) => {
+            let worded = matches!(stop, Stop::Word);
             let why = match stop {
                 Stop::Permission => "the permission ended".to_string(),
+                Stop::Word => "the lead's wakes were stopped".to_string(),
                 Stop::Failed(why) => why,
             };
             eprintln!("native: the turn did not end whole: {why}");
             let builder = Builder::of(&delivery.binding);
-            let stopped = || builder.is_ok_and(|builder| builder.unstopped() == Some(false));
+            let stopped =
+                || worded || builder.is_ok_and(|builder| builder.unstopped() == Some(false));
             match permission {
                 _ if permission.revoked() || stopped() => Outcome::Stopped,
                 _ if !permission.is_live() => Outcome::Deadline,
@@ -540,6 +580,81 @@ fn care(effort: Option<&str>) -> Option<Care> {
     }
 }
 
+/// The messages of one ask: the turn's own system text, and what this ask shows.
+fn messages(system: String, data: String) -> Vec<Message> {
+    let said = |role, text| Message {
+        role,
+        parts: vec![Part::Text {
+            text,
+            signature: None,
+        }],
+    };
+    vec![said(Role::System, system), said(Role::User, data)]
+}
+
+/// The `ordinal`-th ask of a turn, under a name of its own; it is over when the turn's time is.
+fn step_of(
+    delivery: &Delivery,
+    turn: Id,
+    ordinal: u32,
+    operation: &str,
+    messages: Vec<Message>,
+) -> attempt::Step {
+    let left = delivery.permission.remaining().as_millis() as u64;
+    let mut step = attempt::Step {
+        session: Id::of(
+            Purpose::new("native.session"),
+            &[delivery.session.as_bytes()],
+        ),
+        turn,
+        ordinal,
+        operation: operation.into(),
+        digest: turn,
+        messages,
+        expiry: Moment(ports::unix_ms().saturating_add(left)),
+    };
+    step.digest = step.digest_of();
+    step
+}
+
+/// What every step of `turn` says alike in the clock's journal, under the leave `policy` it is made by.
+fn about(delivery: &Delivery, turn: &str, policy: &Value) -> NativeStep {
+    NativeStep {
+        vault: delivery.binding.vault.clone(),
+        resident: delivery.binding.builder.clone(),
+        session: delivery.session.clone(),
+        turn: Some(turn.into()),
+        order: None,
+        attempt: None,
+        ordinal: 0,
+        operation: String::new(),
+        tool: None,
+        input: [0; 32],
+        policy: file_hash(policy.to_string().as_bytes()),
+        call: String::new(),
+        after: None,
+    }
+}
+
+/// The models on offer now that the resident's definition says it may be: by their names, or by their family's.
+fn admitted_of(resident: &resident::Proved, offers: &ports::Offers) -> Vec<String> {
+    let family = |model: &str| model.split('@').next().unwrap_or(model).to_string();
+    let admits = |model: &String| {
+        let mut listed = resident.models.iter();
+        listed.any(|allowed| allowed == model || *allowed == family(model))
+    };
+    offers.models().into_iter().filter(admits).collect()
+}
+
+/// What an answer is left of a window: one small object, so a quarter is the most, and no more than its model gives.
+fn reserve_of(window: u64, most: u64) -> u64 {
+    if most == 0 {
+        window / 4
+    } else {
+        most.min(window / 4)
+    }
+}
+
 /// The route one turn is pinned to: the ordering lead's approved offer, while both principals may still use it.
 struct Route<'a> {
     delivery: &'a Delivery,
@@ -556,28 +671,15 @@ impl Route<'_> {
     ) -> Result<(pick::Pinned, attempt::Pin, usize), String> {
         let asked = &self.order.dispatch;
         let (tier, tier_word) = difficulty(&asked.difficulty);
-        let offers = builder
-            .seats
-            .offers(
-                self.order.ticket.target.place,
-                &asked.role,
-                tier_word,
-                &asked.need,
-                self.selection.maximum_ms,
-            )
-            .ok_or("the live offers were not shown to the builder")?;
+        let offers = builder.seats.offers(
+            self.order.ticket.target.place,
+            &asked.role,
+            tier_word,
+            &asked.need,
+            self.selection.maximum_ms,
+        )?;
         // The definition says which models this resident may be; the vault says which it may use here and now.
-        let family = |model: &str| model.split('@').next().unwrap_or(model).to_string();
-        let live = offers
-            .models()
-            .into_iter()
-            .filter(|model| {
-                resident
-                    .models
-                    .iter()
-                    .any(|allowed| allowed == model || *allowed == family(model))
-            })
-            .collect();
+        let live = admitted_of(resident, &offers);
         let won = pick::Won {
             entry: self.delivery.entry.clone(),
             model: self.delivery.model.clone(),
@@ -611,12 +713,7 @@ impl Route<'_> {
         let (wire, window, most) = offers
             .pin(&selected.offer)
             .ok_or("the offer names no model at its far side")?;
-        // An answer is one small object: a quarter of the window is the most it is left.
-        let reserve = if *most == 0 {
-            window / 4
-        } else {
-            *most.min(&(window / 4))
-        };
+        let reserve = reserve_of(*window, *most);
         let pin = attempt::Pin {
             offer: selected.offer.clone(),
             model: pinned.model.clone(),
@@ -722,17 +819,7 @@ impl Open<'_> {
                 return None;
             }
         };
-        let said = |role, text: String| Message {
-            role,
-            parts: vec![Part::Text {
-                text,
-                signature: None,
-            }],
-        };
-        Some(vec![
-            said(Role::System, self.first.system.clone()),
-            said(Role::User, data),
-        ])
+        Some(messages(self.first.system.clone(), data))
     }
 
     /// Asks the model for one action of `phase`, once, and keeps the exchange for the order.
@@ -745,20 +832,13 @@ impl Open<'_> {
         let messages = self
             .request(phase)
             .ok_or("the request does not fit the window")?;
-        let left = self.delivery.permission.remaining().as_millis() as u64;
-        let mut step = attempt::Step {
-            session: Id::of(
-                Purpose::new("native.session"),
-                &[self.delivery.session.as_bytes()],
-            ),
-            turn: self.turn,
-            ordinal: self.asks,
-            operation: word_of(phase).into(),
-            digest: self.turn,
+        let step = step_of(
+            self.delivery,
+            self.turn,
+            self.asks,
+            word_of(phase),
             messages,
-            expiry: Moment(ports::unix_ms().saturating_add(left)),
-        };
-        step.digest = step.digest_of();
+        );
         let name = ports::name_of(&step);
         let kept = self
             .journal
@@ -897,11 +977,7 @@ impl Open<'_> {
             .journal
             .begin(operation, None, text.as_bytes(), &name)
             .ok_or("the words are not this turn's to say")?;
-        let mut speaker = Speaker {
-            seats: &self.builder.seats,
-            name: name.clone(),
-            posted: None,
-        };
+        let mut speaker = Speaker::new(&self.builder.seats, name.clone());
         let posted = speech::continue_turn(
             &mut speaker,
             &self.binding(),
@@ -1043,21 +1119,7 @@ fn turn(delivery: &Delivery) -> Result<String, Stop> {
         "resident": binding.resident, "assignment": binding.assignment, "ticket": order.ticket,
         "offer": pin.offer, "model": pin.model, "wire": pin.wire,
     });
-    let about = NativeStep {
-        vault: binding.vault.clone(),
-        resident: binding.builder.clone(),
-        session: delivery.session.clone(),
-        turn: Some(first.turn.clone()),
-        order: None,
-        attempt: None,
-        ordinal: 0,
-        operation: String::new(),
-        tool: None,
-        input: [0; 32],
-        policy: file_hash(policy.to_string().as_bytes()),
-        call: String::new(),
-        after: None,
-    };
+    let about = about(delivery, &first.turn, &policy);
     let mut open = Open {
         delivery,
         order,

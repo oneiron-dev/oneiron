@@ -47,7 +47,8 @@ fn opening(turn: &TurnSeen) -> Option<String> {
 }
 
 impl Binding {
-    fn read_at(&self, talk: &mut impl Talk, end: End) -> Option<(TurnSeen, Option<Id>)> {
+    /// This very turn with this end, opened by the bound session as the bound writer, and the room's head.
+    pub(crate) fn read_at(&self, talk: &mut impl Talk, end: End) -> Option<(TurnSeen, Option<Id>)> {
         let args = ReadTurnArgs {
             room: self.room,
             turn: self.turn,
@@ -73,6 +74,26 @@ impl Binding {
             return None;
         }
         Some((turn, head))
+    }
+
+    /// The post that goes on with this very turn, behind the room's `head`.
+    pub(crate) fn post(&self, head: Option<Id>, text: String, end: End) -> PostArgs {
+        PostArgs {
+            placing: TurnPlacing {
+                room: self.room,
+                thread: None,
+                head,
+                answers: None,
+                addressed: Vec::new(),
+                once_for: None,
+                continues: Some(self.turn),
+                regenerates: None,
+                started_session: None,
+            },
+            parts: vec![PartArgs { text, quote: None }],
+            end,
+            level: None,
+        }
     }
 
     fn speech(&self, text: &str, end: End, evidence: Option<&Evidence>) -> Option<String> {
@@ -108,23 +129,7 @@ pub(crate) fn continue_turn(
 ) -> Option<Posted> {
     let text = binding.speech(text, end, evidence)?;
     let (_, head) = binding.read_at(talk, End::Incomplete)?;
-    let args = PostArgs {
-        placing: TurnPlacing {
-            room: binding.room,
-            thread: None,
-            head,
-            answers: None,
-            addressed: Vec::new(),
-            once_for: None,
-            continues: Some(binding.turn),
-            regenerates: None,
-            started_session: None,
-        },
-        parts: vec![PartArgs { text, quote: None }],
-        end,
-        level: None,
-    };
-    let posted = talk.post(call, binding.place, args)?;
+    let posted = talk.post(call, binding.place, binding.post(head, text, end))?;
     if posted.turn != binding.turn || posted.end != end {
         return None;
     }

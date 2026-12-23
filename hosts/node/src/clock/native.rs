@@ -14,11 +14,11 @@ use core_base::fingerprint::file_hash;
 use core_gate::types::CallId;
 use core_rows::scope::Place;
 use host_door_client::{OwnKey, ask, ask_calls, fresh_proofs_as};
-use pack_gpu_jobs::forms::JobTicket;
+use pack_gpu_jobs::forms::{Difficulty, JobTicket};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -80,6 +80,31 @@ pub struct NativeTicket {
         deserialize_with = "deserialize_assignment"
     )]
     pub order: Option<PathBuf>,
+    /// What turns of this person's own run on, when they answer as the lead of the room and build nothing: a protected
+    /// file, a [`NativeLead`]. Beside no order and no assignment.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_assignment"
+    )]
+    pub turns: Option<PathBuf>,
+}
+
+/// What the turns of a native lead run on, as the operator approved it. It names no task, check or hand-in: a turn
+/// answers what woke it, and ends with its own reply.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeLead {
+    /// The operator's local scope, whose lead this is: the file the serving host was started with.
+    pub scope: PathBuf,
+    /// The role its model answers in, how hard its turns are, and the data they show the model.
+    pub role: String,
+    pub difficulty: Difficulty,
+    pub need: String,
+    pub effort: Option<String>,
+    /// The orders it may give, by the name its model asks for each under, and the folder what became of them is kept in.
+    pub orders: BTreeMap<String, Dispatch>,
+    pub state: PathBuf,
 }
 
 /// The one approved order a native builder's turn runs in, and the work it does. Its lead, place and room are
@@ -130,6 +155,38 @@ pub struct NativeBinding {
     pub resident: ResidentReference,
     pub assignment: Option<AssignmentReference>,
     pub order: Option<NativeOrder>,
+    pub lead: Option<NativeLead>,
+    /// What the due wake would run under. None at arming, and where a bound definition's list is read with the take.
+    pub due: Option<Due>,
+}
+
+/// The entry a wake runs under, its model, and the longest its turn may take.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Due {
+    pub entry: String,
+    pub model: String,
+    pub deadline: Duration,
+}
+
+impl Due {
+    /// What a wake that asks for the entry `requested` runs under, as far as the profile alone says it.
+    pub(super) fn of(p: &Profile, requested: Option<String>, deadline_s: u64) -> Option<Self> {
+        if p.definition.is_some() {
+            return None;
+        }
+        Self::resolved(
+            &super::definition::resolve(None, p.entries.as_deref(), requested),
+            deadline_s,
+        )
+    }
+
+    fn resolved(resolved: &ResolvedEntry, deadline_s: u64) -> Option<Self> {
+        Some(Self {
+            entry: resolved.start.entry.clone()?,
+            model: resolved.start.model.clone()?,
+            deadline: Duration::from_secs(deadline_s),
+        })
+    }
 }
 
 /// When the home side is asked for its proof.
@@ -344,11 +401,17 @@ impl<'a> NativeHost<'a> {
         self
     }
 
-    pub(super) fn proves(&mut self, stage: Stage, p: &Profile) -> ClockResult<bool> {
+    pub(super) fn proves(
+        &mut self,
+        stage: Stage,
+        p: &Profile,
+        due: Option<Due>,
+    ) -> ClockResult<bool> {
         let Some(prove) = &mut self.prove else {
             return Ok(true);
         };
-        Ok(prove(stage, &binding(p)?))
+        let bound = NativeBinding { due, ..binding(p)? };
+        Ok(prove(stage, &bound))
     }
 
     pub fn with_stop(
@@ -405,6 +468,7 @@ pub(super) struct ValidatedNative {
     resident_digest: [u8; 32],
     assignment: Option<(PathBuf, (u64, u64), [u8; 32])>,
     order: Option<(PathBuf, (u64, u64), [u8; 32])>,
+    lead: Option<(PathBuf, (u64, u64), [u8; 32])>,
 }
 
 struct ProtectedFile {
@@ -490,7 +554,8 @@ fn read_protected_file(path: &Path, roots: &[PathBuf]) -> ClockResult<ProtectedF
     })
 }
 
-fn validate_ticket(p: &Profile, bytes: &[u8]) -> ClockResult<Option<PathBuf>> {
+/// The ticket's own two files: the order, and what a lead's turns run on.
+fn validate_ticket(p: &Profile, bytes: &[u8]) -> ClockResult<(Option<PathBuf>, Option<PathBuf>)> {
     let entries = p.entries.as_deref().ok_or(InvalidProfile)?;
     valid(!entries.is_empty())?;
     let raw = json_bytes(bytes)?;
@@ -512,7 +577,23 @@ fn validate_ticket(p: &Profile, bytes: &[u8]) -> ClockResult<Option<PathBuf>> {
                 .zip(entries)
                 .all(|(name, entry)| name == &entry.name),
     )?;
-    Ok(ticket.order)
+    // One wake is a builder's or a lead's, never both.
+    valid(ticket.order.is_none() || ticket.turns.is_none())?;
+    Ok((ticket.order, ticket.turns))
+}
+
+/// The lead's own file: it says all a turn needs, and each order in it is this lead's own, at its place and in its room.
+fn validate_lead(p: &Profile, bytes: &[u8]) -> ClockResult<()> {
+    let lead: NativeLead =
+        serde_json::from_value(json_bytes(bytes)?).map_err(|_| InvalidProfile)?;
+    valid(lead.scope.is_absolute() && lead.state.is_absolute())?;
+    valid(!lead.role.trim().is_empty() && !lead.need.trim().is_empty())?;
+    valid(lead.orders.iter().all(|(name, order)| {
+        !name.trim().is_empty()
+            && order.target.lead.to_hex() == p.lead
+            && order.target.room.to_hex() == p.room
+            && order.target.place == p.place
+    }))
 }
 
 /// The order is of the very assignment the profile names, approved by another lead in another place and room, and
@@ -653,7 +734,7 @@ pub(super) fn validate(p: &Profile) -> ClockResult<Option<ValidatedNative>> {
     valid(
         seen_paths.insert(resident.canon.clone()) && seen_ids.insert((resident.dev, resident.ino)),
     )?;
-    let order = validate_ticket(p, &ticket.bytes)?;
+    let (order, lead) = validate_ticket(p, &ticket.bytes)?;
     validate_resident(p, &resident.bytes)?;
     let mut assigned = None;
     let assignment = match &reference.assignment {
@@ -675,6 +756,16 @@ pub(super) fn validate(p: &Profile) -> ClockResult<Option<ValidatedNative>> {
         }
         None => None,
     };
+    let lead = match lead {
+        Some(path) => {
+            valid(assignment.is_none())?;
+            let file = read_protected_file(&path, &roots)?;
+            valid(seen_paths.insert(file.canon.clone()) && seen_ids.insert((file.dev, file.ino)))?;
+            validate_lead(p, &file.bytes)?;
+            Some((file.canon, (file.dev, file.ino), file.digest))
+        }
+        None => None,
+    };
     Ok(Some(ValidatedNative {
         reference: reference.clone(),
         ticket_canon: ticket.canon,
@@ -685,6 +776,7 @@ pub(super) fn validate(p: &Profile) -> ClockResult<Option<ValidatedNative>> {
         resident_digest: resident.digest,
         assignment,
         order,
+        lead,
     }))
 }
 
@@ -708,6 +800,11 @@ fn binding(p: &Profile) -> ClockResult<NativeBinding> {
         .as_ref()
         .map(|(path, _, digest)| read(path, digest))
         .transpose()?;
+    let lead = pinned
+        .lead
+        .as_ref()
+        .map(|(path, _, digest)| read(path, digest))
+        .transpose()?;
     fn parsed<T: serde::de::DeserializeOwned>(bytes: Vec<u8>) -> ClockResult<T> {
         serde_json::from_slice(&bytes).map_err(|_| InvalidProfile)
     }
@@ -722,6 +819,8 @@ fn binding(p: &Profile) -> ClockResult<NativeBinding> {
         resident: parsed(resident)?,
         assignment: assignment.map(parsed).transpose()?,
         order: order.map(parsed).transpose()?,
+        lead: lead.map(parsed).transpose()?,
+        due: None,
     })
 }
 
@@ -733,6 +832,7 @@ pub(super) fn check_store_disjoint(p: &Profile, root: &Path, state: &Path) -> Cl
         .chain(std::iter::once(&pinned.resident_canon))
         .chain(pinned.assignment.as_ref().map(|(p, _, _)| p))
         .chain(pinned.order.as_ref().map(|(p, _, _)| p))
+        .chain(pinned.lead.as_ref().map(|(p, _, _)| p))
     {
         valid(disjoint(path, root) && disjoint(path, state))?;
     }
@@ -1155,7 +1255,8 @@ pub(super) fn run_within(
     let deadline = Duration::from_secs(c.deadline_s);
     let host_stop = host.stop.clone();
     let bound = Arc::new(binding(p)?);
-    if !host.proves(Stage::BeforeRelease, p)? {
+    let due = Due::resolved(resolved, c.deadline_s);
+    if !host.proves(Stage::BeforeRelease, p, due)? {
         store.close(&req.session, "stopped-before-run", None, None, None)?;
         return Ok(());
     }

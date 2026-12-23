@@ -830,7 +830,7 @@ impl Profile {
         let mut store = self.store()?;
         store.recover(None)?;
         if let Some(host) = host.as_deref_mut() {
-            valid(host.proves(native::Stage::Arming, self)?)?;
+            valid(host.proves(native::Stage::Arming, self, None)?)?;
         }
         boxed_turn::tidy_last(self, &store);
         let mut arming = true;
@@ -888,8 +888,9 @@ impl Profile {
             return Ok(());
         };
         // The home side's proof takes several reads: before the fresh read below, whose second it must not use up.
+        let due = native::Due::of(self, read.entry.clone(), original.deadline_s);
         if let Some(host) = host.as_deref_mut()
-            && !host.proves(native::Stage::BeforeTake, self)?
+            && !host.proves(native::Stage::BeforeTake, self, due)?
         {
             return Ok(());
         }
