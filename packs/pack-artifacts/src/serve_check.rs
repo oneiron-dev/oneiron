@@ -234,12 +234,8 @@ pub fn export_path_answers(path: &str, export_name: &str) -> bool {
     path == "export" || path == "index.html" || path == export_name
 }
 
-/// The most bytes of an export's name (the old `BLOB_ARTIFACT_NAME_MAX_BYTES`).
-pub const EXPORT_NAME_MAX_BYTES: usize = 512;
-/// The most bytes of an export's media type (the old `BLOB_ARTIFACT_MEDIA_TYPE_MAX_BYTES`).
-pub const EXPORT_MEDIA_TYPE_MAX_BYTES: usize = 256;
-
-/// Whether a pinned export's name and media type read as a version's must: each not empty and within its bound.
+/// Whether a pinned export's name and media type read as a version's must: each not empty and within its bound
+/// (`usize::MAX` where the Owner set none).
 pub fn export_presentation_well_formed(name: &str, media_type: &str, name_max_bytes: usize, media_type_max_bytes: usize) -> bool {
     !name.is_empty() && name.len() <= name_max_bytes && !media_type.is_empty() && media_type.len() <= media_type_max_bytes
 }
@@ -249,6 +245,8 @@ mod tests {
     use super::*;
 
     const SECRET: [u8; 32] = [0x5a; 32];
+    const EXPORT_NAME_MAX_BYTES: usize = 512;
+    const EXPORT_MEDIA_TYPE_MAX_BYTES: usize = 256;
 
     #[test]
     fn a_pointer_has_two_names_and_no_third() {

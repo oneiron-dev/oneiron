@@ -83,7 +83,7 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// Seconds before an occurrence's due time at which "coming due" is committed.
     pub const LEAD: Name = Name::new("commitments.lead");
-    /// The most bytes a promise's text may have.
+    /// The most bytes a promise's text may have; not set, any number (as the two below).
     pub const TEXT_MAX: Name = Name::new("commitments.text_max");
     /// The most bytes a payload reference or a birth reference may have.
     pub const REFERENCE_MAX: Name = Name::new("commitments.reference_max");

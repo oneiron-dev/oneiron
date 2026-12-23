@@ -166,9 +166,15 @@ impl Act<'_> {
         }
     }
 
-    /// The longest text of a filter's term that a put takes: the Setting's (the ceiling in code is the parser's).
+    /// The longest text of a filter's term that a put takes: the Setting's; any length while it is not set.
     fn text_max(&self) -> usize {
-        self.setting(&keys::FILTER_TEXT_MAX_BYTES, declaration::FILTER_TEXT_MAX_BYTES).max(0) as usize
+        match self.cx.settings.get(&keys::FILTER_TEXT_MAX_BYTES) {
+            None | Some(Value::Absent) => usize::MAX,
+            Some(most) => most
+                .as_int()
+                .and_then(|most| usize::try_from(most).ok())
+                .unwrap_or(0),
+        }
     }
 
     /// At most `limit` rows of `table` under `prefix`, in key order, from the key `from`: a range read, not the table.

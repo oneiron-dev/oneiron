@@ -80,7 +80,8 @@ no) reach `read_head` through `model.score`, so a head read there keeps the old 
 - The Settings the walk reads (`judge.band.*`, `judge.side.more_thought_permille`, `judge.options.max`,
   `judge.tournament.chunk_min`, `judge.question.text_max_bytes`, `judge.state.max_bytes`, `judge.score_level.max_bytes`,
   `judge.note.*`, `judge.fit.use`) are NOT declared: a key that nothing reads is not declared (the guide, part 3). Their names
-  (`keys`) and today's numbers (`defaults`) stand in the crate, and the pure functions take them as values; the entry
+  (`keys`) and today's numbers (`defaults`; a question's text and a note's task have none: no limit) stand in the
+  crate, and the pure functions take them as values; the entry
   that reads them from `cx.settings` declares them (G1). Declared today: `judge.rungs`, `judge.head` (the body reads
   them), `judge.fit.every` (the core's Schedule reads it) and `judge.side.ask_up_permille`: the walk of a start's
   judgment weighs by it (`walk::ask_up_permille`; the home host hands it the value in force,
@@ -135,8 +136,9 @@ Old rules the port had changed, each carried as the old file has it, each with a
   whose chance is over one (old `take`, `answer.validate(question)?`) were passed on as abstentions, and the row's
   chance was cut to one; both are failed reads now. No read starts once the work time is spent, the first included
   (old `runner.rs`, `read`): the walk holds that itself now.
-- "Enough" labelled answers (50, CHOICE[fit-pairs]) is counted for the group that is fitted (one question, version,
-  route, model, policy), not for the question over every route.
+- "Enough" labelled answers is counted for the group that is fitted (one question, version, route, model, policy), not
+  for the question over every route. The bar of 50 is gone (23 Dec 2026, no limits nobody set): the job fits from the
+  structural floor of 2 fit-half pairs (`fit::MIN_FIT_PAIRS`), and each fit says how many pairs it rests on.
 - The person question "ask a person?" is asked by the generating rung, last, as a yes/no question of its own, and its
   P(yes) is the answer's ask-up reading (old `ladder/mod.rs`, `asked`, `joined`, `asks_person`). So
   `AbstainWhy::AskUp` is reached by a real reading, at the threshold `judge.side.ask_up_permille` holds (900 until one

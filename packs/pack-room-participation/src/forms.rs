@@ -232,7 +232,7 @@ pub struct VoteStored {
 // ---- `room.who` ----
 
 /// `room.who`: the room, one thread of it (`None`: every thread the reader is shown), and the turns the reader asks
-/// about, newest first (the rows of `talk.turn`; at most `room.who.turns_max` are read).
+/// about, newest first (the rows of `talk.turn`; at most `room.who.turns_max` are read, where it is set).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WhoArgs {
     pub room: Id,
@@ -271,8 +271,8 @@ pub struct Who {
     pub taking_part: Option<Vec<Id>>,
     pub awaiting: Vec<AwaitedSeen>,
     pub cards: Vec<CardSeen>,
-    /// `Some`: the refusal word of the cards part alone (`room.over_bound`: more cards than one read takes); then
-    /// `cards` is empty and says nothing of the room, and the rest of the answer stands. (Added at the end.)
+    /// The refusal word of the cards part alone. `None` always since 23 Dec 2026: no count cuts or refuses the cards.
+    /// (Added at the end.)
     pub cards_refused: Option<core_pack_api::base::register::Name>,
 }
 

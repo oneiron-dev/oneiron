@@ -65,9 +65,10 @@ red: the origin without the place, the prompt copied into the file, the guard wi
   `a_version_with_the_same_reads_and_another_action_is_offered_as_actions_changed_and_is_selected_by_someone_else`.
 - The prompt lives in the intent's entity only: the proposed file's `intent` is empty and `lens.export` is asked
   without it. The intent's origin names the slot and the place: `the_same_view_at_two_places_keeps_two_intents`.
-- An empty or whitespace intent is refused (`lensadopt.intent_empty`), and one over `lensadopt.intent_text_max`:
+- An empty or whitespace intent is refused (`lensadopt.intent_empty`), and one over `lensadopt.intent_text_max`,
+  where that is set (it is not by default):
   `an_intent_that_is_empty_or_whitespace_or_over_the_bound_is_refused`.
-- `lensadopt.regen` selects nothing and the pack asks no power to select. CHOICE[adopt-key]: with
+- `lensadopt.regen` selects nothing and the pack asks no power to select. CHOICE[adopt-key], on by default: with
   `lensadopt.adopt_layout_only` on, the proposer's own version passes at their next `lensadopt.select` when it is
   layout-only against the version live AT THAT SELECT, compared again there (ADOPT-TWO-WAYS, the lead's ruling of
   the fourth run: no flag stored at the proposal is trusted; the guide's mistake 9):
@@ -113,7 +114,7 @@ red: the origin without the place, the prompt copied into the file, the guard wi
 | Piece | Mark | Old file (lines) | New |
 | --- | --- | --- | --- |
 | The slot: select and clear | PORT | `crates/oneiron/src/lens/activation.rs` (525) | `src/body.rs` select, clear, fold of the slot rows |
-| The intent | PORT | `crates/oneiron/src/lens/intent.rs` (141) | `src/body.rs` intent_save (an entity with a text document; the bound is the key `lensadopt.intent_text_max`, 16,384) |
+| The intent | PORT | `crates/oneiron/src/lens/intent.rs` (141) | `src/body.rs` intent_save (an entity with a text document; the bound is the key `lensadopt.intent_text_max`, not set by default) |
 | The regeneration and its outcome | REWRITE | `crates/oneiron/src/lens/regen.rs` (255) | `src/body.rs` regen |
 | The decision over two fingerprints | PORT | `crates/oneiron-lens-wire/src/lens/generated_ui/genui_regen.rs` (240) | `src/compare.rs` (39) |
 | The declaration, the slot as rows | REWRITE | `crates/oneiron/src/lens/tables.rs` (19), `genui_envelope.rs` lines 31 to 88 (58) | `src/declaration.rs`, `src/lib.rs` |

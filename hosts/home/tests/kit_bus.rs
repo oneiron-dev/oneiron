@@ -143,7 +143,7 @@ fn kit_piece() {
         ["/lead", bus.helper.id],
         ["/room", bus.scope(&bus.helper, "inbox")["room"]],
         ["/input/text", "Count seedlings in tray 3"],
-        ["/settings/bus", {}]
+        ["/settings/bus", []]
     ])) {
         bus.told(&put(&frame, text(&pointer), value), &[]).refused();
     }

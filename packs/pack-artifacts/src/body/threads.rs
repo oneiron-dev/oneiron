@@ -6,9 +6,9 @@
 
 use super::{Act, done, refuse, under};
 use crate::forms::*;
-use crate::reattach_rules::{ReattachAsked, check_reattach, offers_listed, take_offers};
+use crate::reattach_rules::{ReattachAsked, check_reattach, take_offers};
 use crate::restored_anchor::{PriorAnchor, RestoreRefused, RestoredAnchor, Standing, ThreadAnchor, anchor_after_restore, restore_carries_threads};
-use crate::thread_text::{BriefingHead, TranscriptRefused, check_comment_text, thread_briefing, thread_transcript};
+use crate::thread_text::{BriefingHead, check_comment_text, thread_briefing, thread_transcript};
 use crate::version_numbering::check_named_version;
 use crate::{keys, kinds, port, purposes, receipts, tables, words};
 use core_pack_api::Answer;
@@ -123,17 +123,21 @@ impl Act<'_> {
     }
 
     /// `artifacts.thread.brief`: the briefing of the task a thread was assigned to: one line that names the thread,
-    /// then as much of its comments as fits in `artifacts.briefing.max_bytes`.
+    /// then its comments, or as much of them as fits in `artifacts.briefing.max_bytes` where that key is set.
     pub(super) fn brief(&self, named: ThreadNamed) -> Result<Answer, Refusal> {
         self.artifact(&named.artifact)?;
         let (body, _) = self.thread(&named.artifact, named.thread)?;
         let task = body.task.ok_or_else(|| refuse(words::FORM_REFUSED, "the thread is assigned to no task: a briefing is a task's"))?;
         let comments: Vec<String> = self.view.scan(&tables::COMMENT, &comments_prefix(&named.artifact, named.thread)).into_iter().filter_map(|(_, row)| row.read_in_form::<CommentRow>().ok()).filter(|comment| !comment.removed).map(|comment| comment.text).collect();
         let texts: Vec<&str> = comments.iter().map(String::as_str).collect();
-        let transcript = thread_transcript(&texts).map_err(|TranscriptRefused::BytesCeilingPassed { ceiling }| refuse(words::OVER_CEILING, format!("the thread's comments hold more than {ceiling} bytes (the ceiling TRANSCRIPT_BYTES_CEILING)")))?;
+        let transcript = thread_transcript(&texts);
         let (thread, artifact, task) = (named.thread.to_hex(), core_pack_api::base::hex::encode(&named.artifact.key), task.to_hex());
         let head = BriefingHead { thread: &thread, artifact: &artifact, version: body.version, task: &task };
-        Ok(done(&thread_briefing(&head, &transcript, usize::try_from(self.int(&keys::BRIEFING_MAX_BYTES)).unwrap_or(0)), Batch::new()))
+        let most = self.most(&keys::BRIEFING_MAX_BYTES);
+        Ok(done(
+            &thread_briefing(&head, &transcript, most),
+            Batch::new(),
+        ))
     }
 
     /// `artifacts.threads`: the threads of an artifact and their comments, as stored.
@@ -240,7 +244,7 @@ impl Act<'_> {
             // A restore carries the thread back by its exact stored address: the kind's filler is not asked.
             body = body.attached_at(asked.to, landed.locator, landed.keeps_prior);
         } else if asked.to != body.version || body.anchor == Anchor::Detached {
-            let listed = offers_listed(Some(self.int(&keys::CARRY_OFFERS)));
+            let listed = self.most_offers();
             let carried = if asked.to == body.locator_version {
                 Carried::Kept
             } else {

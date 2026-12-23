@@ -143,16 +143,6 @@ impl Act<'_> {
             ));
         }
         self.fits("a task's line", spec.line.len(), &keys::LINE_BYTES_MAX)?;
-        self.under(
-            "a task's line (the tasks pack's own ceiling)",
-            spec.line.len(),
-            ceilings::TASK_LINE_BYTES,
-        )?;
-        self.under(
-            "a task's lines of what done means (the tasks pack's own ceiling)",
-            spec.done_means.len(),
-            ceilings::TASK_LIST,
-        )?;
         let brief_bytes =
             spec.objective.len() + spec.done_means.iter().map(String::len).sum::<usize>();
         self.fits("a task's brief", brief_bytes, &keys::BRIEF_BYTES_MAX)?;
@@ -169,17 +159,6 @@ impl Act<'_> {
             "a task's references to read first",
             read_bytes,
             &keys::BRIEF_BYTES_MAX,
-        )?;
-        // Hold the cut to the tasks pack's ceilings too, so no apply stops half-way.
-        self.under(
-            "a task's brief, all its texts together (the tasks pack's own ceiling)",
-            brief_bytes + read_bytes,
-            ceilings::TASK_BRIEF_BYTES,
-        )?;
-        self.under(
-            "a task's list to read first (the tasks pack's own ceiling)",
-            reads,
-            ceilings::TASK_LIST,
         )
     }
 

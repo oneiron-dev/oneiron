@@ -64,7 +64,8 @@ pub mod keys {
     pub const SWEEP_PAGE_ROWS: Name = Name::new("savedquery.sweep.page_rows");
     /// The length of a verdict's "why"; a longer text is cut, not refused.
     pub const WHY_MAX_BYTES: Name = Name::new("savedquery.verdict.why_max_bytes");
-    /// The longest predicate, field name, edge kind or operand of a filter that a put takes (old `MAX_TEXT_BYTES`).
+    /// The longest predicate, field name, edge kind or operand of a filter that a put takes (old `MAX_TEXT_BYTES`). Not
+    /// set by default: any length.
     pub const FILTER_TEXT_MAX_BYTES: Name = Name::new("savedquery.filter.text_max_bytes");
 }
 

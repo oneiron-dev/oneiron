@@ -66,11 +66,15 @@ impl ExtractBody {
         self.setting(cx, key).as_int().unwrap_or(0)
     }
 
-    /// The speakers `extract.speakers` admits.
+    /// The speakers `extract.speakers` admits; not set, every one of them.
     fn admitted(&self, cx: &ActContext) -> Vec<Speaker> {
-        match self.setting(cx, &crate::keys::SPEAKERS) {
-            Value::List(items) => items.iter().filter_map(|v| if let Value::Text(t) = v { Speaker::from_word(t) } else { None }).collect(),
-            _ => Vec::new(),
+        match cx.settings.get(&crate::keys::SPEAKERS) {
+            None | Some(Value::Absent) => imported::EVERY_SPEAKER.to_vec(),
+            Some(Value::List(items)) => {
+                let words = items.iter().filter_map(Value::as_text);
+                words.filter_map(Speaker::from_word).collect()
+            }
+            Some(_) => Vec::new(),
         }
     }
 }

@@ -271,7 +271,8 @@ pub fn fit_group(key: FitKey, members: &[(&LabelledAnswer, bool)], made_at: Mome
 
 /// Every fit of `pairs` (labelled answers of any questions, of ONE place): grouped by key, each question split on its
 /// own, a group fitted only when THAT GROUP (one question, version, route, model and policy) has `enough` pairs
-/// (CHOICE[fit-pairs]): a thin route never borrows the count of a full one. The answer is in key order.
+/// (the job hands in [`MIN_FIT_PAIRS`]): a thin route never borrows the count of a full one. The answer is in key
+/// order.
 pub fn fit_all(pairs: &[LabelledAnswer], enough: usize, made_at: Moment) -> Vec<FitRow> {
     let mut by_question: BTreeMap<&str, Vec<&LabelledAnswer>> = BTreeMap::new();
     for pair in pairs {

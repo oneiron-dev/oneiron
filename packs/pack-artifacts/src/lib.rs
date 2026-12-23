@@ -141,13 +141,13 @@ pub mod keys {
     pub const PUBLISH_TIER: Name = Name::new("artifacts.publish.tier");
     /// On: a publish to the public tier asks a human for that one artifact. Risky.
     pub const PUBLIC_NEEDS_A_PERSON: Name = Name::new("artifacts.public.needs_a_person");
-    /// How many places a detached comment is offered.
+    /// How many places a detached comment is offered. Not set by default: every place.
     pub const CARRY_OFFERS: Name = Name::new("artifacts.carry.offers");
-    /// The most bytes of a thread's briefing.
+    /// The most bytes of a thread's briefing. Not set by default: the whole thread.
     pub const BRIEFING_MAX_BYTES: Name = Name::new("artifacts.briefing.max_bytes");
-    /// The most bytes of an export's name.
+    /// The most bytes of an export's name. Not set by default: any length.
     pub const EXPORT_NAME_MAX_BYTES: Name = Name::new("artifacts.export.name_max_bytes");
-    /// The most bytes of an export's media type.
+    /// The most bytes of an export's media type. Not set by default: any length.
     pub const EXPORT_MEDIA_TYPE_MAX_BYTES: Name = Name::new("artifacts.export.media_type_max_bytes");
 }
 

@@ -4,11 +4,12 @@
 use crate::pages;
 use crate::set_up::{elsewhere, home, note, vault, vault_with_pages};
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::RowKey;
 use pack_lens::forms::{LensRef, Locator, RefMakeArgs, RefResolved};
-use pack_lens::{verbs, words};
+use pack_lens::{keys, verbs, words};
 use proofs_host::{refused};
 
 #[test]
@@ -58,4 +59,22 @@ fn a_reference_answers_stale_ref_after_the_text_changed() {
     let fresh: LensRef = vault.owner(verbs::REF_MAKE, &RefMakeArgs { row: made.row.clone(), locator: Locator::TextSpan { from: 4, to: 9 } }, home());
     let resolved: RefResolved = vault.owner(verbs::REF_RESOLVE, &fresh, home());
     assert_eq!(resolved.snippet, "other");
+}
+
+#[test]
+fn a_reference_shows_all_it_covers_until_the_owner_sets_how_many_characters() {
+    let mut vault = vault();
+    let words = ["the heron flew over the marsh at dusk."; 100].join(" ");
+    let row = note(&mut vault, None, home(), &words);
+    let whole = RefMakeArgs {
+        row,
+        locator: Locator::Whole,
+    };
+    let made: LensRef = vault.owner(verbs::REF_MAKE, &whole, home());
+    let resolved: RefResolved = vault.owner(verbs::REF_RESOLVE, &made, home());
+    assert_eq!(resolved.snippet, words);
+
+    vault.put_setting(keys::REF_SNIPPET_CHARS, Value::Int(9));
+    let resolved: RefResolved = vault.owner(verbs::REF_RESOLVE, &made, home());
+    assert_eq!(resolved.snippet, "the heron");
 }

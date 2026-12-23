@@ -19,7 +19,7 @@ use super::genui_expr::validate_prop_expressions;
 use crate::wire::atom::LensText;
 use crate::wire::bounds::{NEWTYPE_PROPS, NEWTYPE_TOKEN, WireBounds};
 use crate::wire::self_ui::SelfUiAction;
-use crate::wire::validate::{MAX_LENS_TOKEN_BYTES, fallback_lens_text};
+use crate::wire::validate::fallback_lens_text;
 use crate::wire::wire_ids::{GeneratedUiCatalogName, GeneratedUiComponentName};
 use crate::{Error, Result};
 
@@ -156,9 +156,6 @@ fn validate_semver(value: &str) -> Result<()> {
             "generated-ui catalogVersion {value:?} must be a semver MAJOR.MINOR.PATCH"
         ))
     };
-    if value.len() > MAX_LENS_TOKEN_BYTES {
-        return Err(invalid());
-    }
     let (rest, build) = match value.split_once('+') {
         Some((rest, build)) => (rest, Some(build)),
         None => (value, None),
@@ -307,12 +304,28 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn catalog_version_holds_semver_grammar_and_token_ceiling() {
-        for good in ["0.0.0", "1.2.3", "1.0.0-alpha.1+build.5", "3.0.0-rc-1", "1.2.3+001"] {
+    fn catalog_version_holds_semver_grammar_at_any_length() {
+        let long = format!("1.2.3-{}", "a".repeat(4 * 1024));
+        for good in [
+            "0.0.0",
+            "1.2.3",
+            "1.0.0-alpha.1+build.5",
+            "3.0.0-rc-1",
+            "1.2.3+001",
+            long.as_str(),
+        ] {
             assert!(GeneratedUiCatalogVersion::new(good).is_ok(), "{good}");
         }
-        let too_long = format!("1.2.3-{}", "a".repeat(MAX_LENS_TOKEN_BYTES));
-        for bad in ["01.2.3", "1.2", "1.2.3.4", "1.2.3-01", "1.2.3-", "1.2.3+", "1.2.3-a..b", "v1.2.3", too_long.as_str()] {
+        for bad in [
+            "01.2.3",
+            "1.2",
+            "1.2.3.4",
+            "1.2.3-01",
+            "1.2.3-",
+            "1.2.3+",
+            "1.2.3-a..b",
+            "v1.2.3",
+        ] {
             let error = GeneratedUiCatalogVersion::new(bad).unwrap_err();
             assert!(error.to_string().contains("must be a semver MAJOR.MINOR.PATCH"), "{bad}");
         }

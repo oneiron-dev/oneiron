@@ -7,7 +7,9 @@ use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::grant::powers::READ;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, CompareRule, KeyDecl, Loss, PlaceKind, Value, ValueType,
+};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
@@ -23,14 +25,7 @@ pub const SNAPSHOT_PER_RELATION: i64 = 4;
 /// Thirty days, in seconds: a card older than this carries a hint (old `persona_snapshot/copy.rs`).
 pub const SNAPSHOT_STALE_AFTER: i64 = 2_592_000;
 
-/// The tokens a kit takes at most: a caller that knows no window of its reader (a seat that sends one request) names
-/// none, and this bounds the kit.
-pub const KIT_ROOM: i64 = 8_000;
-/// How many cases and exchanges a kit chooses before the room cuts.
-pub const KIT_CASES: i64 = 8;
-pub const KIT_EXCHANGES: i64 = 20;
-
-/// The two values of `persona.case.accept_by`.
+/// The two narrower values of `persona.case.accept_by`; empty (the default), whoever holds `persona.case.accept`.
 pub const ACCEPT_BY_PERSON: &str = "person";
 pub const ACCEPT_BY_OWNER: &str = "owner";
 
@@ -156,6 +151,16 @@ const OWNER_OPEN_VERBS: [Name; 21] = [
 fn declared_keys() -> Vec<KeyDecl> {
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
     let off = |name: Name| KeyDecl::new(name, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter);
+    // A bound of the kit nobody set: `Absent`, the loosest. A smaller number is stricter, and 0 the strictest.
+    let not_set = |name: Name| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+    };
     let vault_and_person = [PlaceKind::Vault, PlaceKind::Person];
     let mut keys = vec![
         // One agent in one world is a pair of places the core does not offer yet (G80): the keys sit at the vault
@@ -168,18 +173,31 @@ fn declared_keys() -> Vec<KeyDecl> {
         // CHOICE[persona-top-band]: the clamp on the top band is a key that is off; only the Owner turns it on.
         off(keys::SNAPSHOT_RESTRICTED).risky(),
         off(keys::SNAPSHOT_TOP_BAND).risky(),
-        // The owner's open card WHO-PROMOTES-A-CASE: his answer changes this default and no code. A normal key. The
-        // default is what the core carries whole today: `owner`.
-        KeyDecl::new(keys::CASE_ACCEPT_BY, Value::Text(ACCEPT_BY_OWNER.into()), Value::Text(ACCEPT_BY_OWNER.into()), CompareRule::NotComparable),
-        // CHOICE[persona-kit-counts]: the study's kit held 20 to 40 exchanges and a casebook of worked cases; the room
-        // cuts first, these two say how many of the nearest are chosen.
-        int(keys::KIT_ROOM, KIT_ROOM),
-        int(keys::KIT_CASES, KIT_CASES),
-        int(keys::KIT_EXCHANGES, KIT_EXCHANGES),
+        // The owner's open card WHO-PROMOTES-A-CASE: his answer changes this default and no code. A normal key. Empty:
+        // nobody is singled out, and whoever holds `persona.case.accept` accepts. A row that cannot be read stands
+        // at `owner`.
+        KeyDecl::new(
+            keys::CASE_ACCEPT_BY,
+            Value::Text(String::new()),
+            Value::Text(ACCEPT_BY_OWNER.into()),
+            CompareRule::NotComparable,
+        ),
+        // Bounds of a kit, each held against every caller and every version's choice once it is set. Not set, only
+        // the caller's own room and the version's own counts bound a kit.
+        not_set(keys::KIT_ROOM),
+        not_set(keys::KIT_CASES),
+        not_set(keys::KIT_EXCHANGES),
         // The person's book is the person's and the Owner's: this key names the other readers, and only he sets it.
         KeyDecl::new(keys::BOOKS_READERS, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).risky(),
-        // The one way past the probe verdict: off, and the Owner's alone to turn on (the continuity plan, N5).
-        off(keys::SEAT_ADMIT_WITHOUT_VERDICT).risky(),
+        // On: an admit that names no verdict goes through and its receipt says it had none. Off, every admit needs one
+        // (the continuity plan, N5). Risky, and off where the row cannot be read.
+        KeyDecl::new(
+            keys::SEAT_ADMIT_WITHOUT_VERDICT,
+            Value::Bool(true),
+            Value::Bool(false),
+            CompareRule::FalseIsStricter,
+        )
+        .risky(),
         // The owner's card UNADMITTED-MODEL-ANSWERS: its recommended A is this default; his answer changes the value.
         KeyDecl::new(keys::UNADMITTED_ANSWER, Value::Text(UNADMITTED_TELL.into()), Value::Text(UNADMITTED_TELL.into()), CompareRule::NotComparable),
     ];

@@ -5,7 +5,7 @@ use crate::{EFFECT_ROWS, HOOK_GUARD_SPEECH, PACK, keys, kinds, leans_on, receipt
 use core_pack_api::decls::checkin::classes::{MEMBER_ADD, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{ActorClass, BodyForm, Callers, Declaration, EffectDecl, FileDecl, HookAt, HookDecl, OutcomeKind, PlaceFrom, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words, run_before};
@@ -13,11 +13,9 @@ use core_pack_api::{ActorClass, BodyForm, Callers, Declaration, EffectDecl, File
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
 
-/// Today's values, read from the old code: `ROOM_OFFER_IDLE_SECS` (24 hours; old
-/// `crates/oneiron-records/src/context_board/room_offer.rs`) and `ROOM_SPEAKING_TURNS` (16; old
-/// `crates/oneiron/src/workspace_roster/rooms/speaking.rs`).
+/// Today's value, read from the old code: `ROOM_OFFER_IDLE_SECS` (24 hours; old
+/// `crates/oneiron-records/src/context_board/room_offer.rs`).
 pub const OFFER_IDLE_AFTER_S: i64 = 86_400;
-pub const WHO_TURNS_MAX: i64 = 16;
 
 /// People's kind of a person (an agent is one): the rows of a card go with its erase.
 pub const PERSON: Name = Name::new("people.person");
@@ -116,9 +114,21 @@ fn declared_keys() -> Vec<KeyDecl> {
         // The brief's keys `room.unnamed_wake`, `room.host` and `room.nudge_after` are declared by the run that
         // reads them (NEED[ROSTER]): nothing is declared that no code reads.
         KeyDecl::new(keys::OFFER_IDLE_AFTER, Value::Int(OFFER_IDLE_AFTER_S), Value::Int(0), CompareRule::SmallerIsStricter),
-        KeyDecl::new(keys::WHO_TURNS_MAX, Value::Int(WHO_TURNS_MAX), Value::Int(1), CompareRule::SmallerIsStricter),
-        // CHOICE[ROOM-guard]: the hook's skip for the line is a default, and this key (on) is the guard.
-        KeyDecl::new(keys::CLAIM_BEFORE_SPEAKING, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter),
+        // Not set: every turn the reader names is read (the old `ROOM_SPEAKING_TURNS` cut at 16).
+        KeyDecl::new(
+            keys::WHO_TURNS_MAX,
+            Value::Absent,
+            Value::Int(1),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int),
+        // CHOICE[ROOM-guard]: the hook's skip for the line is this key's. Off by default: no post is skipped for it.
+        KeyDecl::new(
+            keys::CLAIM_BEFORE_SPEAKING,
+            Value::Bool(false),
+            Value::Bool(true),
+            CompareRule::TrueIsStricter,
+        ),
     ]
 }
 

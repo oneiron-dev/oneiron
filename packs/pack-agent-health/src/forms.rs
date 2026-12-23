@@ -118,7 +118,7 @@ pub struct CardRef {
 }
 
 /// `health.cards`: the cards inside the call's place, narrowed by any of the three; `limit` 0 reads as the key
-/// `health.cards.read_limit`, and a larger number is cut to it.
+/// `health.cards.read_limit`, and a larger number is cut to it. That key is not set by default: every card.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardsArgs {
     pub agent: Option<Id>,

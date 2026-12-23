@@ -74,14 +74,14 @@ one_pass() {
     [ "$(jget "$T/mw" answer)" = done ] || { WHY="setting.set of $WRAP_KEY to $STATED_MS, the Owner's own act, did not answer done: $(first "$T/mw")"; return 1; }
   fi
   ask "setting.read of $WRAP_KEY" "$T/mwr" oa call setting.read "\"$WRAP_KEY\"" || return 1
-  local wrap_ms; wrap_ms=$(jget "$T/mwr" value | tr -dc '0-9')
+  local wrap_ms; wrap_ms=$(deadline_ms "$T/mwr") || { WHY="setting.read of $WRAP_KEY gave no whole number: $(first "$T/mwr")"; return 1; }
   ask "setting.read of $WAIT_KEY" "$T/mgr" oa call setting.read "\"$WAIT_KEY\"" || return 1
   local wait_ms; wait_ms=$(jget "$T/mgr" value | tr -dc '0-9')
   [ "$wait_ms" = 600000 ] || { WHY="$WAIT_KEY, which this check never sets, does not read 600000 in the vault of its own: $(first "$T/mgr")"; return 1; }
   if [ "$CASE" = stated ]; then
     [ "$wrap_ms" = "$STATED_MS" ] || { WHY="$WRAP_KEY reads '$wrap_ms' after setting.set of $STATED_MS: $(first "$T/mwr")"; return 1; }
   else
-    [ -n "$wrap_ms" ] && [ "$wrap_ms" -le "$wait_ms" ] || { WHY="with no deadline stated, $WRAP_KEY reads '$wrap_ms', which is not at or under $WAIT_KEY $wait_ms: $(first "$T/mwr")"; return 1; }
+    [ -z "$wrap_ms" ] || [ "$wrap_ms" -le "$wait_ms" ] || { WHY="with no deadline stated, $WRAP_KEY reads '$wrap_ms', which is not at or under $WAIT_KEY $wait_ms: $(first "$T/mwr")"; return 1; }
   fi
   ask "setting.set of wire_chat.own_server" "$T/m0" oa call setting.set "$(fill "$M1_OWN_SERVER_SET" SERVER "$M1_MODEL_SERVER")" || return 1
   ask "model.provider.put" "$T/m1" oa call model.provider.put --place "$PLACE" "$(fill "$M1_PROVIDER" SERVER "$M1_MODEL_SERVER")" || return 1
@@ -125,7 +125,7 @@ one_pass() {
     # the call again, so they run some seconds behind the vault's clock on a loaded machine.
     [ "$took" -ge $(( wait_ms / 1000 - 5 )) ] && [ "$took" -le $(( HOLD + 60 )) ] \
       || { WHY="the pass told with no deadline was given up ($word) $took s after it was told, not at the Setting's $(( wait_ms / 1000 )) s"; return 1; }
-    WHY="the second, told with none ($WRAP_KEY at the vault's own $(( wrap_ms / 1000 )) s), was given up ($word) at the Setting's $(( wait_ms / 1000 )) s: its refusal was read $took s after it was told"
+    WHY="the second, told with none ($WRAP_KEY at the vault's own: ${wrap_ms:-not set}), was given up ($word) at the Setting's $(( wait_ms / 1000 )) s: its refusal was read $took s after it was told"
   fi
 }
 if [ -n "$CASE" ]; then

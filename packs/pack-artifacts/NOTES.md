@@ -82,19 +82,17 @@ Differences from the brief's section 2, each for a reason:
   Owner changes it, or a Grant of his that names it (`gate::the_setting_that_names_a_kinds_filler_is_risky_...`).
   It stands only until the core's catalogue of fillers (G1) can choose the filler of a kind: then the catalogue
   chooses and this key goes.
-- Three keys are NEW limits the brief's section 2 does not list. Each keeps a bound the old code had, at its old
-  number, as the common rules ask of an old bound (a Setting key with today's number); none is a new cap:
-  `artifacts.briefing.max_bytes` 8,192 (the old `CONTEXT_SPEC_MAX_TEXT_BYTES`: the most text a task is handed as its
-  briefing); `artifacts.export.name_max_bytes` 512 (the old `BLOB_ARTIFACT_NAME_MAX_BYTES`: a file's name is stored
-  in a row and answered in a serve); `artifacts.export.media_type_max_bytes` 256 (the old
-  `BLOB_ARTIFACT_MEDIA_TYPE_MAX_BYTES`: the same, for the media type). The lead rules whether they stay keys.
+- Three keys are limits the brief's section 2 does not list. None is set by default, so nothing is cut or refused for
+  its length until the Owner sets one: `artifacts.briefing.max_bytes` (the most text a task is handed as its
+  briefing), `artifacts.export.name_max_bytes` and `artifacts.export.media_type_max_bytes` (a file's name and media
+  type; an empty one is still refused). `artifacts.carry.offers` is not set either: every place is offered.
 - `artifacts.version`, `artifacts.thread`, `artifacts.comment` and `artifacts.pointer` are rows of the pack's own
   tables, read by the readers of the row they were written from, not a Record and an Entity of Memory's: they are
   keyed under the row they hang on and go with it. A comment's words are therefore not in the core's word index.
   A sixth kind, `artifacts.numbering`, holds the greatest number ever given to a version of a file.
 - Three verbs more than the brief's seventeen: `artifacts.threads` and `artifacts.units` (reads the sentences need:
   no verb read a thread, and no verb called the port's units operation) and `artifacts.thread.brief` (the ported
-  briefing, with its old bound as the key `artifacts.briefing.max_bytes`).
+  briefing, with its bound as the key `artifacts.briefing.max_bytes`, not set by default).
 - `artifacts.publish` and `artifacts.repoint` have one class, `checkin.class.outbound_send`, whatever the tier: a
   verb declares one class, so "reversible work when the tier is private" is not built.
 - `artifacts.comment.remove` keeps the comment's row under a removed mark, and `artifacts.comment.restore` (a verb

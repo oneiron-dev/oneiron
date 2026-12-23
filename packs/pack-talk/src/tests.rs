@@ -15,6 +15,14 @@ use proptest::prelude::*;
 const TEST: Purpose = Purpose::new("talk.plan_test");
 const CEILINGS: Ceilings = Ceilings { addressed_max: 4_096, parts_max: 4_096 };
 pub(crate) const LIMITS: Limits = Limits { split_at: 1_048_576, session_idle_after_ms: 1_200_000, ceilings: CEILINGS };
+/// The number keys that are not set by default.
+const NOT_SET: [core_pack_api::base::register::Name; 5] = [
+    keys::STREAM_IDLE_AFTER,
+    keys::TURN_ADDRESSED_MAX,
+    keys::TURN_PARTS_MAX,
+    keys::STREAM_PARTS_MAX,
+    keys::READ_ROOM_PAGE_MAX,
+];
 
 pub(crate) fn id(n: u64) -> Id {
     Id::of(TEST, &[&n.to_be_bytes()])
@@ -108,13 +116,61 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
         ]
     );
     let int = |name| d.keys.iter().find(|key| key.name == name).map(|key| key.default.clone());
-    use core_pack_api::decls::setting::Value::Int;
+    use core_pack_api::decls::setting::{AbsentEnd, Value, Value::Int};
     assert_eq!(
-        [keys::SESSION_IDLE_AFTER, keys::STREAM_IDLE_AFTER, keys::MESSAGE_SPLIT_AT, keys::THREAD_FRESH_FOR, keys::REPLY_STRIPS_PAGE_MAX, keys::READ_TURN_MODELS_MAX].map(int),
-        [1200, 30, 1_048_576, 604_800, 256, 256].map(|n| Some(Int(n)))
+        [
+            keys::SESSION_IDLE_AFTER,
+            keys::MESSAGE_SPLIT_AT,
+            keys::THREAD_FRESH_FOR,
+            keys::REPLY_STRIPS_PAGE_MAX,
+            keys::READ_TURN_MODELS_MAX,
+        ]
+        .map(int),
+        [1200, 1_048_576, 604_800, 256, 256].map(|n| Some(Int(n)))
     );
-    // The four ceilings are keys at today's numbers (the old constants in code), and a smaller value is stricter.
-    assert_eq!([keys::TURN_ADDRESSED_MAX, keys::TURN_PARTS_MAX, keys::STREAM_PARTS_MAX, keys::READ_ROOM_PAGE_MAX].map(int), [4_096, 4_096, 1_048_576, 256].map(|n| Some(Int(n))));
+    // The idle end of a stream and the four ceilings are not set, and not set is the loosest: no limit.
+    for name in NOT_SET {
+        let key = d
+            .keys
+            .iter()
+            .find(|key| key.name == name)
+            .expect("declared");
+        assert_eq!(key.default, Value::Absent, "{name}");
+        assert_eq!(key.absent, Some(AbsentEnd::Loosest), "{name}");
+    }
+    // The lead kit's map names no budget: what it holds are paces, which refuse and cut nothing.
+    let Some(Value::Map(groups)) = int(keys::LEAD_DEFAULTS) else {
+        panic!("the lead kit's map");
+    };
+    let names: Vec<String> = groups
+        .iter()
+        .flat_map(|(group, fields)| match fields {
+            Value::Map(fields) => fields
+                .keys()
+                .map(|name| format!("{group}.{name}"))
+                .collect(),
+            _ => vec![group.clone()],
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "desk.blocks_min",
+            "desk.blocks_wakes",
+            "desk.gap_min",
+            "desk.refresh_min",
+            "desk.research_refresh_hours",
+            "desk.stack_delay_min",
+            "desk.stale_hours",
+            "helpers.ageing_min",
+            "helpers.default_min",
+            "helpers.fable_settle_min",
+            "helpers.intake_min",
+            "mcp.poll_ms",
+            "phone.panel_px",
+            "phone.working_min",
+        ]
+    );
     assert_eq!(d.keys.len(), 16, "no key that no code reads");
     // The people of the room see what a post, a job's end, an origin link and EVERY verb that can hand a stream's text to the
     // room write (its begin, an append that flushes, its two ends, the idle firing); every other verb shows to its caller.
@@ -329,7 +385,22 @@ fn an_int_key_whose_value_does_not_read_falls_back_to_its_declared_default_and_n
     use core_pack_api::decls::setting::Value;
     let d = declaration();
     let ints: Vec<_> = d.keys.iter().filter_map(|key| match key.default { Value::Int(n) => Some((key.name.clone(), n)), _ => None }).collect();
-    assert_eq!(ints.len(), 10);
+    assert_eq!(ints.len(), 5);
+    for key in NOT_SET {
+        let read =
+            |value: Option<Value>| crate::declaration::int_in_force(&d.keys, value.as_ref(), &key);
+        let none = [None, Some(Value::Absent)].map(read);
+        assert_eq!(
+            none,
+            [Some(crate::declaration::NO_LIMIT); 2],
+            "{key}: not set is no limit"
+        );
+        assert_eq!(
+            read(Some(Value::Int(7))),
+            Some(7),
+            "{key}: a number that was set stands"
+        );
+    }
     for (key, default) in ints {
         assert_ne!(default, 0, "{key}");
         for unread in [None, Some(Value::Bool(true)), Some(Value::Text("thirty".into())), Some(Value::Int(-1))] {
@@ -346,7 +417,14 @@ fn an_int_key_whose_value_does_not_read_falls_back_to_its_declared_default_and_n
 fn a_ceiling_set_to_zero_or_below_reads_as_one_and_never_as_its_loosest_value() {
     use core_pack_api::decls::setting::{CompareRule, Value};
     let d = declaration();
-    let ceilings: Vec<_> = d.keys.iter().filter(|key| key.rule == CompareRule::SmallerIsStricter).map(|key| key.name.clone()).collect();
+    let ceilings: Vec<_> = d
+        .keys
+        .iter()
+        .filter(|key| {
+            key.rule == CompareRule::SmallerIsStricter && key.name != keys::STREAM_IDLE_AFTER
+        })
+        .map(|key| key.name.clone())
+        .collect();
     assert_eq!(ceilings, [keys::REPLY_STRIPS_PAGE_MAX, keys::TURN_ADDRESSED_MAX, keys::TURN_PARTS_MAX, keys::STREAM_PARTS_MAX, keys::READ_ROOM_PAGE_MAX]);
     for key in ceilings {
         let read = |value: Option<Value>| crate::declaration::ceiling_in_force(&d.keys, value.as_ref(), &key);

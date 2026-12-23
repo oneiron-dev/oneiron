@@ -31,8 +31,9 @@ pub struct SeatProposeArgs {
     /// The offer the model is asked at, by its name at the model pack, and the role that binds the offer.
     pub offer: String,
     pub role: String,
-    /// The kit's choice the version is probed with: the run compiles the kit of each probe by it. `None`: by the
-    /// Settings `persona.kit.cases`, `persona.kit.exchanges` and `persona.kit.room`, as `persona.kit.compile` does.
+    /// The kit's choice the version is probed with: the run compiles the kit of each probe by it, within the
+    /// Settings `persona.kit.cases`, `persona.kit.exchanges` and `persona.kit.room` where those are set. `None`: by
+    /// those Settings alone, as `persona.kit.compile` does.
     pub kit: Option<KitChoice>,
 }
 

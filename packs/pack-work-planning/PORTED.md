@@ -31,7 +31,7 @@ reference (node and tree version), compared whole as the old `TypeRef` was.
 - AD `team_shape.rs` 1-92 and AD `skill_default.rs` (74): the team-shape skill's root in force and the default workflow skill: reads of `skills`.
 - TM `solo.rs` (191): the receipt of a solo run, read from the attempt and written as a row (the retry chain of 256 goes, as the brief says).
 - TM `choice_learning.rs` (204) and TM `payoff.rs` 214-341 (the planner card): both rank by the shared estimate ranking (a Beta fold of faded outcomes from the shipped prior, the mean plus an exploration bonus over the set's own runs, ties by key) and fade by the learning window: that mechanism is the learning reads', not this pack's (no shared place yet; told to the lead).
-- TM `planner_card_door.rs` (295): the read verb `plan.shape`: refuse more models than `plan.shape.models_max` (today 32), parse the project, check the type against the project's tree, keep loadable pattern skills, digest the view.
+- TM `planner_card_door.rs` (295): the read verb `plan.shape`: refuse more models than `plan.shape.models_max` where that is set (it is not by default), parse the project, check the type against the project's tree, keep loadable pattern skills, digest the view.
 - TM `pattern.rs` 1-35, 47-84, 111-278, 295-331: the binding's storage, the hub's `pattern.json` binding, the runner of a pattern skill, the cell of a skill's payoff.
 - AD `spend_calibration.rs` 236-413: the calibration's reads and writes and the scan of closed scopes (Line's rows).
 - AD `fanout_statement.rs` 136-232: the reads of the caller's cap tree, the launch nodes and each consult's spend.

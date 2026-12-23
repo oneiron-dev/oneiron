@@ -2,8 +2,8 @@
 //! child run started through `dispatch.spawn` with the narrowing "propose only"; it adds its findings
 //! in its own run. A triage joins the doubles (one flaw at one place is one finding), ranks what is
 //! left and says accept, revise or discard, naming the weight it used for each critic and where that
-//! weight came from. An outcome records what became of the work, only with an anchor: agreement among
-//! critics is none.
+//! weight came from. An outcome records what became of the work, and its anchor or that it has none (refused
+//! while `critic.outcome.needs_anchor` is on): agreement among critics is no anchor.
 //!
 //! Every row it writes is a row of a derived table of its own, written with the rows of Memory's it was
 //! made from: an erase of the reviewed row reaches the review, its findings, the triage made from them

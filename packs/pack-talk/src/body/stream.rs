@@ -8,7 +8,9 @@
 use super::kept::{self, Ask};
 use super::{Call, done, refuse};
 use crate::forms::{End, PartArgs, QuoteArgs, StreamAppendArgs, StreamBeginArgs, StreamEndArgs, StreamEnded, StreamSeen, TurnPlacing};
-use crate::stream_text::{flush_cut, idle_at, part_key, stream_id, stream_key, turn_of_stream};
+use crate::stream_text::{
+    NEVER, flush_cut, idle_at, part_key, stream_id, stream_key, turn_of_stream,
+};
 use crate::turn_plan::{self, HandOver, PostAsk, StreamRead};
 use crate::{PACK, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -113,9 +115,17 @@ pub(crate) fn begin(call: &Call<'_>, args: StreamBeginArgs) -> Result<Answer, Re
     }
     let stream = stream_id(cx.act);
     let key = stream_key(cx.actor.id, stream);
-    let row = StreamRow::begun(stream, cx.actor.id, args.placing, args.quote, cx.at, idle_at(cx.at, call.body.int(cx, &keys::STREAM_IDLE_AFTER)?));
+    let idle_at = next_idle_end(call)?;
+    let row = StreamRow::begun(
+        stream,
+        cx.actor.id,
+        args.placing,
+        args.quote,
+        cx.at,
+        idle_at,
+    );
     let batch = Batch::new().put(put(&key, cx.place, &row)?);
-    Ok(done(&seen(&row), batch).arming(verbs::STREAM_END_IDLE, key, row.idle_at).ending_in(receipts::ARRIVING))
+    Ok(armed(done(&seen(&row), batch), key, row.idle_at).ending_in(receipts::ARRIVING))
 }
 
 /// `talk.stream.append`: the part is saved under the next order, and the deadline moves. An empty text saves no
@@ -147,9 +157,25 @@ pub(crate) fn append(call: &Call<'_>, args: StreamAppendArgs) -> Result<Answer, 
         row.parts = row.parts.saturating_add(1);
         row.bytes = row.bytes.saturating_add(args.text.len() as u64);
     }
-    row.idle_at = idle_at(cx.at, call.body.int(cx, &keys::STREAM_IDLE_AFTER)?);
+    row.idle_at = next_idle_end(call)?;
     batch = batch.put(put(&key, stored.place, &row)?);
-    Ok(done(&seen(&row), batch).arming(verbs::STREAM_END_IDLE, key, row.idle_at).ending_in(receipts::ARRIVING))
+    Ok(armed(done(&seen(&row), batch), key, row.idle_at).ending_in(receipts::ARRIVING))
+}
+
+/// When a stream that took a part in this act is ended as idle: `talk.stream.idle_after` from now, and never while
+/// that key is not set.
+fn next_idle_end(call: &Call<'_>) -> Result<Moment, Refusal> {
+    let after = call.body.int(call.cx, &keys::STREAM_IDLE_AFTER)?;
+    Ok(idle_at(call.cx.at, after))
+}
+
+/// The answer with the stream's one deadline armed; a stream that is never ended as idle has none. One armed while
+/// the key was set stays, and its firing finds the row's later moment and leaves the stream alone.
+fn armed(answer: Answer, key: RowKey, idle_at: Moment) -> Answer {
+    if idle_at == NEVER {
+        return answer;
+    }
+    answer.arming(verbs::STREAM_END_IDLE, key, idle_at)
 }
 
 /// An append that brings the stream's saved text past `talk.message.split_at`: the text up to the last piece is
@@ -159,11 +185,20 @@ pub(crate) fn append(call: &Call<'_>, args: StreamAppendArgs) -> Result<Answer, 
 fn flush(call: &Call<'_>, key: RowKey, stored: Row, row: StreamRow, (posting, keeping): (&str, &str), mut dropping: Vec<RowKey>) -> Result<Answer, Refusal> {
     let cx = call.cx;
     let ask = row.hand_over(stored.version(), cx.at, cx.act, posting.to_string(), HandOver::Flush);
-    let row = row.after_a_flush(keeping.len(), idle_at(cx.at, call.body.int(cx, &keys::STREAM_IDLE_AFTER)?));
+    let row = row.after_a_flush(keeping.len(), next_idle_end(call)?);
     let kept_part = Draft::in_form(part_key(&key, 0), kinds::STREAM_PART, stored.place, &PartRow { text: keeping.to_string() }).map_err(|_| unreadable("the part's row"))?;
     dropping.retain(|dropped| *dropped != part_key(&key, 0));
     let flushed = Some(postcard::to_allocvec(&seen(&row)).expect("plain data"));
-    let stream = kept::StreamRows { place: stored.place, dropping, putting: vec![put(&key, stored.place, &row)?, kept_part], disarming: None, arming: Some((key, row.idle_at)), writer_left: None, flushed };
+    let putting = vec![put(&key, stored.place, &row)?, kept_part];
+    let stream = kept::StreamRows {
+        place: stored.place,
+        dropping,
+        putting,
+        disarming: None,
+        arming: (row.idle_at != NEVER).then_some((key, row.idle_at)),
+        writer_left: None,
+        flushed,
+    };
     kept::keep(call, Ask::Post { ask: Box::new(ask), stream: Some(stream), stated: None })
 }
 
@@ -189,12 +224,16 @@ pub(crate) fn end_by_its_writer(call: &Call<'_>, args: StreamEndArgs, by: HandOv
 }
 
 /// `talk.stream.end_idle`, the firing of a stream's deadline: the turn from the saved text, incomplete. A stream
-/// that ended since, or that took a part since this deadline was armed, is left alone: its own deadline stands.
+/// that ended since, or that took a part since this deadline was armed, is left alone: its own deadline stands. So
+/// is one whose deadline was armed before `talk.stream.idle_after` was cleared: an idle stream is not ended then.
 pub(crate) fn end_idle(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     if !call.cx.is_own_act_of(&PACK) {
         return Err(refuse(words::NO_SUCH_STREAM, "a deadline's firing ends an idle stream; its writer ends it with talk.stream.cancel".into()));
     }
     let key = armed_about(input)?;
+    if next_idle_end(call)? == NEVER {
+        return Ok(done(&StreamEnded { posted: None }, Batch::new()));
+    }
     match open_stream(call, &key) {
         Some((stored, row)) if row.idle_at <= call.cx.at => end_stream(call, key, stored, row, HandOver::IdleFiring),
         _ => Ok(done(&StreamEnded { posted: None }, Batch::new())),
@@ -237,9 +276,13 @@ fn ended_with_no_turn(key: &RowKey, version: Id, parts: Vec<RowKey>) -> Answer {
 /// same deadline armed again. No new key and no expiry: the text is posted at the first firing that finds its
 /// writer of the room again, and it goes with the writer's erase.
 fn waiting_on(call: &Call<'_>, key: &RowKey, stored: &Row, mut row: StreamRow) -> Result<Answer, Refusal> {
-    row.idle_at = idle_at(call.cx.at, call.body.int(call.cx, &keys::STREAM_IDLE_AFTER)?);
+    row.idle_at = next_idle_end(call)?;
     let batch = Batch::new().expect(key.clone(), Expected::Version(stored.version())).put(put(key, stored.place, &row)?);
-    Ok(done(&StreamEnded { posted: None }, batch).arming(verbs::STREAM_END_IDLE, key.clone(), row.idle_at))
+    Ok(armed(
+        done(&StreamEnded { posted: None }, batch),
+        key.clone(),
+        row.idle_at,
+    ))
 }
 
 #[cfg(test)]

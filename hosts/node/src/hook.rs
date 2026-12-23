@@ -170,8 +170,11 @@
 //! A hook never blocks its harness: what cannot reach the door, or is refused, is one line on the standard error and
 //! exit 0; only a command line that does not read exits 1 (never 2, which a harness reads as "block").
 //! A SLOW DOOR (row hook-end-gives-up-in-time-and-says-so): an end waits on the door no longer than a start's deadline
-//! (`board.start.deadline_ms`). One that runs out of it keeps no turn, says so ([`NOT_KEPT_IN_TIME`]) and marks the key
-//! folder ([`END_NOT_KEPT`]); the seat's next start says, once, that the last turn's end was not kept.
+//! (`board.start.deadline_ms`) for what stands beside its turn. The room's turns read too late are gone on without: the
+//! turn is kept whole as one of its own, not Complete. The post that keeps it is told however late it is (row
+//! limits-not-set-in-agent-packs), and its answer waited for as long again. One the door did not confirm says so
+//! ([`NOT_KEPT_IN_TIME`]) and marks the key folder ([`END_NOT_KEPT`]); the seat's next start says, once, that the last
+//! turn's end was not kept.
 //!
 //! A PART REFUSED (row hole-hook-part-refused; ja-ocr's hole of 7 Dec 15:45: talk.read.room was refused
 //! `gate.not_available_here` and its whole start and end failed): when one read of a hook is refused (the room's
@@ -208,7 +211,7 @@ pub use resumed::INTERRUPTED_TURNS;
 use crate::code_mode_guide;
 use crate::door::{self, OwnKey};
 use core_memory::index::channel_terms;
-use end_notice::EndPost;
+use end_notice::{EndPost, RoomRead};
 use frame::Unit;
 use host_door_client::Deadline;
 use model_start as view;

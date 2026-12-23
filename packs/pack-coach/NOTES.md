@@ -47,7 +47,7 @@ a cadence key: an Int is refused by Schedule (`schedule.not_a_cadence`).
 |---|---|---|---|---|
 | `coach.<job>.every` (8) | Map (Trigger) | one day | NORMAL | NotComparable |
 | `coach.improve.min_outcomes` | Int | 5 | NORMAL | LargerIsStricter |
-| `coach.distill.sessions` | Int | 8 | NORMAL | NotComparable |
+| `coach.distill.sessions` | Int | not set (every session) | NORMAL | SmallerIsStricter |
 | `coach.tune.threshold_step` | Int | 50 (thousandths) | NORMAL | NotComparable |
 | `coach.tune.threshold_floor` | Int | 500 (thousandths) | NORMAL | NotComparable |
 | `coach.tune.batch` | Int | 256 | NORMAL | NotComparable |

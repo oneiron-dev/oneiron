@@ -28,8 +28,11 @@ pub fn part_key(stream: &RowKey, order: u32) -> RowKey {
     RowKey::new(crate::kinds::STREAM_PART, [stream.key.as_slice(), b"/", order.to_be_bytes().as_slice()].concat())
 }
 
+/// The deadline of a stream that is never ended as idle: `talk.stream.idle_after` is not set.
+pub const NEVER: Moment = Moment(u64::MAX);
+
 /// When a stream whose last part came at `last` is ended as idle: `idle_after_s` seconds later. A value below 0
-/// reads as 0; the sum saturates.
+/// reads as 0; the sum saturates, so a key that is not set (`declaration::NO_LIMIT`) gives [`NEVER`].
 pub fn idle_at(last: Moment, idle_after_s: i64) -> Moment {
     Moment(last.0.saturating_add(u64::try_from(idle_after_s).unwrap_or(0).saturating_mul(1_000)))
 }

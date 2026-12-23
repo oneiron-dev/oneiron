@@ -53,9 +53,9 @@ The section's bounds: `section::a_row_of_the_section_quotes_a_bounded_line_a_cou
 - THE BOARD'S SECTION is PART: its request and its answer are the types of the crate `forms-board`, which keeps their
   bytes. The filler keeps the board's rules for a filler: a read entry that writes no row and keeps no answer; the
   entry's name and the core's read power asked for the pack itself; a cell's text is content of the row at the line's
-  key only; the kind of the rows it shows declares a reader rule. A row's line is cut at `views.section.reason_bytes`
-  (160); the rows a count names stop at `rows_max`; `after` is a position. One fill reads one bounded window past
-  `after`; its total and counts are of that window.
+  key only; the kind of the rows it shows declares a reader rule. A row's line is whole, or cut at
+  `views.section.reason_bytes` where an Owner set it; the rows a count names stop at `rows_max`; `after` is a position.
+  One fill reads one bounded window past `after`; its total and counts are of that window.
 
 ## What the second mend run changed, and why
 

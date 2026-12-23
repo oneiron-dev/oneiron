@@ -8,7 +8,7 @@
 use crate::{PACK, agent, cadence_keys, cleanup_modes, files, jobs, keys, kinds, line_when_empty, model, model_switch, resident_dreaming};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::schedule::{ArgSource, JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, Shape};
 use core_pack_api::agents::AgentBrought;
@@ -126,14 +126,25 @@ fn suggestion() -> KindDecl {
 fn declared_keys() -> Vec<KeyDecl> {
     let int = |name: Name, default: i64, rule: CompareRule| KeyDecl::new(name, Value::Int(default), Value::Int(default), rule);
     let name = |key: Name, default: Name| KeyDecl::new(key, Value::Name(default.clone()), Value::Name(default), CompareRule::NotComparable);
+    // A bound nobody set: `Absent`, the loosest. A smaller number is stricter, down to 1: the agent's texts read a
+    // value below it as not set.
+    let not_set = |name: Name| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            Value::Int(1),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+    };
     let ms = |m: u64| i64::try_from(m).unwrap_or(i64::MAX);
     let interval = |name: Name, default: u64| KeyDecl::new(name, Value::Int(ms(default)), Value::Int(FOLLOWUP_NEVER_MS), CompareRule::LargerIsStricter);
     let ages = Value::Map(BTreeMap::from([("task".to_string(), Value::Int(90))]));
     vec![
         // The one switch of the Dreamer's model; `crate::model` gives each position its row.
         name(model_switch::KEY, model_switch::FIRST),
-        int(keys::WAKE_WRAP_AFTER_MS, 180_000, CompareRule::SmallerIsStricter),
-        int(keys::WAKE_LAND_MS, 15_000, CompareRule::NotComparable),
+        not_set(keys::WAKE_WRAP_AFTER_MS),
+        not_set(keys::WAKE_LAND_MS),
         // CHOICE[DREAM-4]: a plan and no cap.
         int(keys::WAKE_SPEND, 400_000, CompareRule::SmallerIsStricter),
         int(keys::CHILD_RESERVE, 8_000, CompareRule::NotComparable),
@@ -154,13 +165,13 @@ fn declared_keys() -> Vec<KeyDecl> {
         // `agent_def/types.rs`, `dreaming_mode`: an absent mode reads as "inherit"). An unreadable row reads as the
         // careful value: no dream, and no paid call.
         KeyDecl::new(keys::RESIDENT_DREAMING, Value::Name(resident_dreaming::DREAMERS_MODEL), Value::Name(resident_dreaming::OFF), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Person]),
-        // CHOICE[R1-KEYS]: three intervals of a follow-up and two bounds of a reminder, with the old values.
+        // CHOICE[R1-KEYS]: three intervals of a follow-up with the old values, and two bounds of a reminder, not set.
         // The longer is the stricter, and an unreadable row reads as "never" (old `human_task/setting_keys.rs`).
         interval(keys::FOLLOWUP_REMINDER_AFTER_MS, DAY_MS),
         interval(keys::FOLLOWUP_DIGEST_AFTER_MS, 3 * DAY_MS),
         interval(keys::FOLLOWUP_ESCALATION_AFTER_MS, 7 * DAY_MS),
-        int(keys::REMINDER_QUOTED_CHARS, 400, CompareRule::SmallerIsStricter),
-        int(keys::REMINDER_WORDING_BYTES, 4_096, CompareRule::SmallerIsStricter),
+        not_set(keys::REMINDER_QUOTED_CHARS),
+        not_set(keys::REMINDER_WORDING_BYTES),
         // The size of one page of a pass: a longer pass is read in pages, so neither refuses work.
         int(keys::PASS_ROWS_MAX, body::ROWS_MAX, CompareRule::NotComparable),
         int(keys::PASS_BYTES_MAX, body::BYTES_MAX, CompareRule::NotComparable),

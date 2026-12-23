@@ -42,35 +42,23 @@ pub const GENERATED_LENS_ATOM_KINDS: &[&str] = &[
 /// Wire name of the selectable result-set atom minted at catalog version 3.
 pub const RESULT_SET_ATOM_KIND: &str = "result_set";
 
-/// The ceiling held while a text decodes; the Setting `lens.text_max` is held by `check_wire_bounds`.
-pub(in crate::wire) const MAX_LENS_TEXT_BYTES: usize = crate::wire::bounds::WireBounds::CEILING.text_max;
-
+/// A text of a lens, of any length: the Setting `lens.text_max`, where it is set, is held by `check_wire_bounds`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LensText(String);
 
 impl LensText {
-    /// The CEILING in code of one lens text. The bound in force is the Setting `lens.text_max` (16 KiB today):
-    /// a pack that cuts a text cuts to that, not to this.
-    pub const MAX_BYTES: usize = MAX_LENS_TEXT_BYTES;
-
     pub fn new(value: impl Into<String>) -> Result<Self> {
-        let value = value.into();
-        if value.len() > MAX_LENS_TEXT_BYTES {
-            return Err(Error::InvalidConfig(format!(
-                "lens text must be at most {MAX_LENS_TEXT_BYTES} bytes"
-            )));
-        }
-        Ok(Self(value))
+        Ok(Self(value.into()))
     }
 
     /// `value` as the lens texts it frames into (FIX 11257): each at most
-    /// `text_max` bytes (held within [`MAX_LENS_TEXT_BYTES`], and at least one
+    /// `text_max` bytes (at least one
     /// character's four bytes so a cut always moves on), cut on a character
     /// boundary, in order, so a text of any length is carried whole across
     /// them. An empty value is one empty text.
     #[must_use]
     pub fn frames(value: &str, text_max: usize) -> Vec<Self> {
-        let text_max = text_max.clamp(4, MAX_LENS_TEXT_BYTES);
+        let text_max = text_max.max(4);
         let mut frames = Vec::with_capacity(value.len() / text_max + 1);
         let mut rest = value;
         while rest.len() > text_max {
@@ -189,6 +177,14 @@ impl<'de> Deserialize<'de> for FiniteF64 {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn a_text_past_the_old_ceiling_of_four_mebibytes_is_a_text() {
+        let long = "a".repeat(4 * 1024 * 1024 + 1);
+        assert_eq!(LensText::new(long.clone()).unwrap().as_str(), long);
+        let read: LensText = serde_json::from_str(&format!("\"{long}\"")).unwrap();
+        assert_eq!(read.as_str(), long);
+    }
 
     trait ConcatStr {
         fn concat_str(&self) -> String;

@@ -127,7 +127,9 @@ mod unit_tests {
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
     use core_pack_api::decls::grant::roles;
-    use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value as SettingValue};
+    use core_pack_api::decls::setting::{
+        AbsentEnd, CompareRule, KeyDecl, Loss, Value as SettingValue, ValueType,
+    };
     use core_pack_api::rows::scope::{Moment, Place};
     use core_pack_api::rows::store::{BlobHash, ReaderRule, Shape};
     use core_pack_api::{Access, BodyForm, FormNames, PlaceFrom, Undo, VerbDecl};
@@ -296,12 +298,17 @@ mod unit_tests {
             )
         );
         // Equal in every field, so also not risky and at the vault alone.
-        assert!(decl.keys.contains(&KeyDecl::new(
-            STATED_BYTES,
-            SettingValue::Int(65_536),
-            SettingValue::Int(0),
-            CompareRule::SmallerIsStricter,
-        )));
+        assert!(
+            decl.keys.contains(
+                &KeyDecl::new(
+                    STATED_BYTES,
+                    SettingValue::Absent,
+                    SettingValue::Int(0),
+                    CompareRule::SmallerIsStricter,
+                )
+                .absent(AbsentEnd::Loosest, ValueType::Int)
+            )
+        );
         assert!(
             decl.keys.contains(
                 &KeyDecl::new(

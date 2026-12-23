@@ -7,7 +7,6 @@ use crate::wire::atom::{
 };
 use crate::wire::bounds;
 use crate::wire::self_ui::{SelfUiAction, SelfUiValue};
-use crate::wire::validate::MAX_LENS_TOKEN_BYTES;
 use crate::wire::wire_ids::{
     LensAtomId, LensRenderId, SelfUiActionId, SelfUiOptionValue, SelfUiStateKey,
 };
@@ -21,10 +20,6 @@ use std::fmt;
 /// are lens tokens (ASCII alnum, `.`, `_`, `-`), so no pointer escaping is possible
 /// and a `/values/` wrapper segment can never appear.
 const GENERATED_UI_STATE_POINTER_PREFIX: &str = "/$state/";
-
-/// The longest pointer the state key grammar admits: the prefix plus one lens token.
-const MAX_STATE_PATCH_PATH_BYTES: usize =
-    GENERATED_UI_STATE_POINTER_PREFIX.len() + MAX_LENS_TOKEN_BYTES;
 
 /// Ruled interaction tiers. Deterministic and model tiers
 /// yield triggers only; execution stays behind the host-stamped write chokepoints.
@@ -360,7 +355,7 @@ where
         fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             write!(
                 formatter,
-                "a {GENERATED_UI_STATE_POINTER_PREFIX}<key> pointer of at most {MAX_STATE_PATCH_PATH_BYTES} bytes"
+                "a {GENERATED_UI_STATE_POINTER_PREFIX}<key> pointer"
             )
         }
 
@@ -368,11 +363,6 @@ where
         where
             E: de::Error,
         {
-            if path.len() > MAX_STATE_PATCH_PATH_BYTES {
-                return Err(E::custom(format!(
-                    "generated-ui state patch path must be at most {MAX_STATE_PATCH_PATH_BYTES} bytes"
-                )));
-            }
             Ok(path.to_owned())
         }
     }
@@ -848,11 +838,14 @@ mod tests {
         assert_eq!(wire, json!({ "op": "replace", "path": "/$state/picked", "value": { "type": "number", "value": 13.0 } }));
         assert_eq!(serde_json::from_value::<GeneratedUiStatePatch>(wire).unwrap(), patch);
 
-        let long = format!("/$state/{}", "a".repeat(MAX_STATE_PATCH_PATH_BYTES));
-        let refused = serde_json::from_value::<GeneratedUiStatePatch>(json!({ "op": "remove", "path": long }));
-        assert!(refused.unwrap_err().to_string().contains(&format!(
-            "generated-ui state patch path must be at most {MAX_STATE_PATCH_PATH_BYTES} bytes"
-        )));
+        let long =
+            json!({ "op": "remove", "path": format!("/$state/{}", "a".repeat(4 * 1024 + 1)) });
+        let read = serde_json::from_value::<GeneratedUiStatePatch>(long.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            long,
+            "a pointer of any length is read"
+        );
         let with_value: Value = json!({ "op": "remove", "path": "/$state/picked", "value": 1 });
         assert!(serde_json::from_value::<GeneratedUiStatePatch>(with_value).is_err());
     }

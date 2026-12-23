@@ -140,7 +140,7 @@ pub struct QuestionRow {
     pub window_seconds: u64,
     /// The machine whose tally crossed, as the reporter named it (data, not proof).
     pub machine: Option<Id>,
-    /// At most `volume.question.max_names` names, the largest counts first.
+    /// Every name, or at most `volume.question.max_names` where that key is set, the largest counts first.
     pub names: Vec<Named>,
     /// Crossings this question covers, the first included.
     pub crossings: u64,

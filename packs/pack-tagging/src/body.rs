@@ -225,6 +225,17 @@ impl Act<'_> {
         usize::try_from(self.cx.settings.get(key).and_then(Value::as_int).unwrap_or(default)).unwrap_or(0)
     }
 
+    /// The longest label an answer may hold, in bytes: `tag.label.max_bytes`, any length while it is not set.
+    fn label_max(&self) -> usize {
+        match self.cx.settings.get(&keys::LABEL_MAX_BYTES) {
+            None | Some(Value::Absent) => usize::MAX,
+            Some(most) => most
+                .as_int()
+                .and_then(|most| usize::try_from(most).ok())
+                .unwrap_or(0),
+        }
+    }
+
     fn on(&self) -> bool {
         self.cx.settings.get(&keys::ON).and_then(Value::as_bool).unwrap_or(true)
     }
@@ -422,11 +433,20 @@ impl Act<'_> {
     /// already holds an observation under the same envelope is left as it is. The reading is then done
     /// ([`Act::settled`]), and the pack's own job passes the turn over no longer.
     fn save(&self, shown: &Shown, reading: Reading, made_by: MadeBy, model: String, answer: &TagAnswer, in_order: bool) -> Result<Answer, Refusal> {
-        let label_max = self.int(&keys::LABEL_MAX_BYTES, defaults::LABEL_MAX_BYTES);
+        let label_max = self.label_max();
         // The order rule first, where the spans were made: spans moved from another order were asked it there.
         let ordered = if in_order { check_span_order(answer) } else { Ok(()) };
         ordered.and_then(|()| check_moved(shown, answer, label_max)).map_err(|fault| {
-            Refusal::new(words::OUTPUT_REFUSED, format!("the tagger's answer breaks a rule of its form ({fault:?}; a label is at most {} = {label_max} bytes); nothing was saved", keys::LABEL_MAX_BYTES))
+            let bound = match label_max {
+                usize::MAX => String::new(),
+                most => format!("; a label is at most {} = {most} bytes", keys::LABEL_MAX_BYTES),
+            };
+            Refusal::new(
+                words::OUTPUT_REFUSED,
+                format!(
+                    "the tagger's answer breaks a rule of its form ({fault:?}{bound}); nothing was saved"
+                ),
+            )
         })?;
         let turn = &shown.turn.key;
         let held = self.observation(turn).map(|(_, _, held)| held);

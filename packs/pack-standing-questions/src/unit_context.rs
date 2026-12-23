@@ -10,17 +10,9 @@ use core_pack_api::rows::memory::EntityId;
 
 /// Default of `standq.ask.neighbours`: readable neighbours one answer may rest on (`MAX_NEIGHBORS`, line 31).
 pub const NEIGHBOURS_DEFAULT: u64 = 16;
-/// Default of `standq.ask.neighbour_scan`: neighbours looked at to find them (`MAX_NEIGHBOR_SCAN`, line 32).
-pub const NEIGHBOUR_SCAN_DEFAULT: u64 = 4_096;
-/// Default of `standq.ask.source_bytes`: bytes of one source handed to a decision (`MAX_SOURCE_BYTES`, line 33).
-pub const SOURCE_BYTES_DEFAULT: u64 = 1_048_576;
 
-/// Ceilings on the three Settings, whatever their value: they keep the process alive and are no policy.
-pub const NEIGHBOURS_AT_MOST: u64 = 4_096;
-pub const NEIGHBOUR_SCAN_AT_MOST: u64 = 1 << 20;
-pub const SOURCE_BYTES_AT_MOST: u64 = 1 << 30;
-
-/// The bounds of one unit's context, read from the three Settings.
+/// The bounds of one unit's context, read from the three Settings. One that is not set (`standq.ask.neighbour_scan`,
+/// old `MAX_NEIGHBOR_SCAN`, and `standq.ask.source_bytes`, old `MAX_SOURCE_BYTES`, by default) bounds nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextBounds {
     pub neighbours: usize,
@@ -29,13 +21,14 @@ pub struct ContextBounds {
 }
 
 impl ContextBounds {
-    /// The bounds from the Settings' values, each held under its ceiling.
+    /// The bounds from the Settings' values, as they are: no ceiling stands above one. A Setting that is not set is
+    /// handed in as `u64::MAX`.
     pub fn from_settings(neighbours: u64, neighbour_scan: u64, source_bytes: u64) -> Self {
-        let held = |value: u64, ceiling: u64| usize::try_from(value.min(ceiling)).unwrap_or(usize::MAX);
+        let held = |value: u64| usize::try_from(value).unwrap_or(usize::MAX);
         Self {
-            neighbours: held(neighbours, NEIGHBOURS_AT_MOST),
-            neighbour_scan: held(neighbour_scan, NEIGHBOUR_SCAN_AT_MOST),
-            source_bytes: held(source_bytes, SOURCE_BYTES_AT_MOST),
+            neighbours: held(neighbours),
+            neighbour_scan: held(neighbour_scan),
+            source_bytes: held(source_bytes),
         }
     }
 
@@ -47,7 +40,7 @@ impl ContextBounds {
 
 impl Default for ContextBounds {
     fn default() -> Self {
-        Self::from_settings(NEIGHBOURS_DEFAULT, NEIGHBOUR_SCAN_DEFAULT, SOURCE_BYTES_DEFAULT)
+        Self::from_settings(NEIGHBOURS_DEFAULT, u64::MAX, u64::MAX)
     }
 }
 
@@ -167,8 +160,30 @@ mod tests {
     }
 
     #[test]
-    fn fix_2383_a_unit_that_cannot_be_evaluated_is_not_asked_and_not_a_no() {
+    fn no_scan_and_no_size_is_bounded_by_default_and_no_ceiling_stands_above_a_setting() {
         let bounds = ContextBounds::default();
+        assert_eq!(
+            (
+                bounds.neighbours,
+                bounds.neighbour_scan,
+                bounds.source_bytes
+            ),
+            (16, usize::MAX, usize::MAX)
+        );
+        assert_eq!(
+            unit_admission(true, true, 1 << 31, true, &bounds),
+            UnitAdmission::Asked
+        );
+        let set = ContextBounds::from_settings(5_000, 2 << 20, 2 << 30);
+        assert_eq!(
+            (set.neighbours, set.neighbour_scan, set.source_bytes),
+            (5_000, 2 << 20, 2 << 30)
+        );
+    }
+
+    #[test]
+    fn fix_2383_a_unit_that_cannot_be_evaluated_is_not_asked_and_not_a_no() {
+        let bounds = ContextBounds::from_settings(16, 4_096, 1_048_576);
         assert_eq!(unit_admission(false, true, 10, true, &bounds), UnitAdmission::Hidden);
         assert_eq!(unit_admission(true, false, 10, true, &bounds), UnitAdmission::Hidden);
         assert_eq!(unit_admission(true, true, 0, true, &bounds), UnitAdmission::NotEvaluated);

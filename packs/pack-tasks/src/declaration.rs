@@ -20,8 +20,8 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
 /// Today's values, the defaults of the keys.
 pub mod defaults {
-    /// A new task waits for an assign.
-    pub const OPEN_TO_TAKE: bool = false;
+    /// A new task is open: a member takes it without an assign.
+    pub const OPEN_TO_TAKE: bool = true;
     /// The partner of a task a person leads: the person's own companion, else the project's lead.
     pub const PARTNER: &str = "companion";
     /// The refusal dial: no level set, so the default of the vault's kind holds (a personal vault and a bond:
@@ -174,7 +174,13 @@ fn declared_keys() -> Vec<KeyDecl> {
     let menu = consult::default_menu();
     vec![
         crate::fork_choice::key(),
-        KeyDecl::new(keys::OPEN_TO_TAKE, Value::Bool(OPEN_TO_TAKE), Value::Bool(OPEN_TO_TAKE), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
+        KeyDecl::new(
+            keys::OPEN_TO_TAKE,
+            Value::Bool(OPEN_TO_TAKE),
+            Value::Bool(false),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project]),
         text(keys::PARTNER, PARTNER).at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]),
         text(keys::REFUSAL, REFUSAL).at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]),
         KeyDecl::new(keys::ASK_REMIND_AFTER, Value::Int(ASK_REMIND_AFTER_MS), Value::Int(ASK_REMIND_AFTER_MS), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Person]),

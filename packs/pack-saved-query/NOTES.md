@@ -182,9 +182,9 @@ Doors of the mend run: `a_pause_and_a_new_version_sent_from_a_wider_place_leave_
   read counts as hidden, and the term fails closed. `task_owner` is an edge whose relation is `task_owner`.
 - A COMPARISON WITH NO VALUE is refused (`savedquery.input_unreadable`); only `exists` goes without one. The old
   reader kept the absent operand as JSON null, which matched no text; read as the empty text it admitted everyone.
-- BOUNDS. The old text bound of 512 bytes is the Setting `savedquery.filter.text_max_bytes` (NORMAL, default 512),
-  checked at a put; its refusal names the Setting. Above it stand ceilings in code that no Setting lifts, each named
-  in its refusal: `TEXT_BYTES_CEILING` (16 KiB for one text), the filter's bytes, depth and terms, and
+- BOUNDS. The old text bound of 512 bytes is the Setting `savedquery.filter.text_max_bytes` (NORMAL, not set by
+  default: a text of any length), checked at a put; its refusal names the Setting and no ceiling stands above it.
+  Ceilings in code that no Setting lifts, each named in its refusal: the filter's depth and terms, and
   `PAGE_ROWS_CEILING` (4,096 rows: a `limit` of 0 asks for it, a larger limit is refused, and the sweep's page
   Setting is cut to it). `savedquery.verdicts` and `savedquery.changes` read a range from their cursor.
   `savedquery.health` counts its verdicts and changes a page of the ceiling at a time.
@@ -222,7 +222,7 @@ Doors of the mend run: `a_pause_and_a_new_version_sent_from_a_wider_place_leave_
 
 Rules kept and where: ranked operators refused by name (old lines 22 to 35) and a claim predicate spelt as one; the
 hand-written reader; a term no admitted row witnesses is undecided when a row it reads is hidden; `not_eq` is "no live
-value equals" (a property found a double negation in the first port; fixed); the text bound of 512 bytes; the canonical
+value equals" (a property found a double negation in the first port; fixed); the text bound of 512 bytes, now a Setting that is not set; the canonical
 lower hex of an entity's id, another spelling refused; the version the owner saw on every change of a query; the dependency set derived from the filter and the matcher; scope
 first and never kept; a hidden dependency fails closed before a kept verdict; the judge reached only from the filter's
 yes; the epoch read from the change rows; a re-entry is a new epoch; an archived query takes no new version; no count

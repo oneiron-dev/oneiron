@@ -26,6 +26,21 @@ fn the_declaration_validates_and_its_pin_is_stable() {
             keys::FIT_ADVISORY_ASK,
         ]
     );
+    // Nobody set anything: no admit is held or refused by a switch, and the analysis is kept whole.
+    let default = |name| {
+        d.keys
+            .iter()
+            .find(|key| key.name == name)
+            .map(|key| key.default.clone())
+    };
+    use core_pack_api::decls::setting::Value;
+    assert_eq!(default(keys::ASK_ON_MORE_NEEDS), Some(Value::Bool(false)));
+    assert_eq!(
+        default(keys::PROTECTED_AGENT_ADMIT),
+        Some(Value::Bool(true))
+    );
+    assert_eq!(default(keys::FIT_ADVISORY_ASK), Some(Value::Bool(false)));
+    assert_eq!(default(keys::FIT_ANALYSIS_BYTES), Some(Value::Absent));
 }
 
 #[test]
@@ -158,9 +173,17 @@ mod hook_bench {
         id
     }
 
+    /// The hook's answer with the Setting at `setting_on` (`None`: switched on, as an Owner does it).
     fn asked(rows: &Rows, candidate: Id, setting_on: Option<bool>) -> Vec<HookOutcome> {
-        let agent = Holder { kind: HolderKind::Person, id: Id::of(TEST, &[b"an agent"]) };
-        let settings = setting_on.map(|on| (keys::ASK_ON_MORE_NEEDS, Value::Bool(on))).into_iter().collect();
+        let on = Value::Bool(setting_on.unwrap_or(true));
+        asked_with(rows, candidate, [(keys::ASK_ON_MORE_NEEDS, on)].into())
+    }
+
+    fn asked_with(rows: &Rows, candidate: Id, settings: BTreeMap<Name, Value>) -> Vec<HookOutcome> {
+        let agent = Holder {
+            kind: HolderKind::Person,
+            id: Id::of(TEST, &[b"an agent"]),
+        };
         let cx = ActContext { actor: agent, for_whom: agent, place: place(), settings, at: Moment(2), act: Id::of(TEST, &[b"an act"]), scope: ScopeValue::nothing(agent.id, Moment(2)) };
         // The Gate hands a hook the call's whole input frame.
         let frame = ActInput { args: postcard::to_allocvec(&VersionArgs { skill: candidate }).expect("plain data"), ..ActInput::default() }.encode();
@@ -186,6 +209,12 @@ mod hook_bench {
         assert_eq!(kinds_of(asked(&rows, needs_nothing, None)), [OutcomeKind::Continue]);
         assert_eq!(kinds_of(asked(&rows, wider, Some(false))), [OutcomeKind::Continue], "the Setting is off: nobody is asked");
         assert_eq!(kinds_of(asked(&rows, Id::of(TEST, &[b"no such version"]), None)), [OutcomeKind::Continue], "a version that is not shown is the verb's to refuse");
+        let nothing_set = asked_with(&rows, wider, BTreeMap::new());
+        assert_eq!(
+            kinds_of(nothing_set),
+            [OutcomeKind::Continue],
+            "nobody set it: nobody is asked"
+        );
         // The ask says which Setting asked, and no word of the skill.
         let HookOutcome::Ask { question } = &asked(&rows, wider, None)[0] else { panic!("an ask") };
         assert!(question.contains("skills.admit.ask_on_more_needs") && !question.contains("mail.message.send") && !question.contains("triage"));

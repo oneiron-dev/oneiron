@@ -503,9 +503,12 @@ def plain(value):
 
 
 def fable_budget(settings):
-    helpers = plain(plain(settings).get('helpers'))
+    """The most bytes a fable reads, or None: a budget the settings do not name is no limit."""
+    helpers = plain(plain(settings).get('helpers', {}))
     require(isinstance(helpers, dict))
-    kib = plain(helpers.get('fable_kib'))
+    if 'fable_kib' not in helpers:
+        return None
+    kib = plain(helpers['fable_kib'])
     require(type(kib) is int and kib > 0)
     return kib << 10
 
@@ -674,7 +677,8 @@ def stage(door, shelf, profile):
     require(asked['brief'] in dict(ticket['inputs']), 'unapproved-input')
     files, contents = attachments(shelf, ticket, asked['files'])
     if kind == 'fable':
-        require(sum(map(len, contents.values())) <= fable_budget(frame['settings']), 'over-limit')
+        most = fable_budget(frame['settings'])
+        require(most is None or sum(map(len, contents.values())) <= most, 'over-limit')
     roots = writable_roots(asked['roots'], profile, kind, role)
     store, models = asked_models(asked['models'], profile)
     plan = {

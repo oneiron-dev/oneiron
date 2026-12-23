@@ -54,8 +54,9 @@ is refused; two plain lines whose words only meet (`Summary:`, a line break, `re
 
 ## Bounds
 
-A text leaf holds at most `lens.text_max` bytes, a token at most `lens.token_max` bytes, a property expression
-nests at most `lens.prop_expression_depth` deep. A refusal names the Setting.
+A text leaf and a token have no bound until somebody sets one: `lens.text_max` and `lens.token_max`, in bytes. A
+property expression nests at most 64 deep, so that no file crashes the reader, and less where
+`lens.prop_expression_depth` is set. A refusal by a Setting names it.
 
 ## Cards
 
@@ -94,4 +95,5 @@ click is refused `lens.stale_ref`, and the host draws again.
 
 `lens.ref.make` answers a reference to a row, or to a span of its text. `lens.ref.resolve` reads it again under the
 reader's own view: `lens.not_visible` when the row is not there for that reader, `lens.stale_ref` when what it was
-made from has changed. A reference grants nothing.
+made from has changed. It answers all that the reference covers; `lens.ref.snippet_chars`, not set by default, says
+how many characters of it. A reference grants nothing.

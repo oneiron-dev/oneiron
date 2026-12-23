@@ -361,9 +361,9 @@ pub struct SettledSection {
 /// What the caller asks of the budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BudgetRequest {
-    /// `board.budget.total` in force.
+    /// The room of the view: `board.budget.total` in force, or more where nobody set it and the caller asked for more.
     pub default_tokens: usize,
-    /// The caller's own cap: it can ask for less, never for more.
+    /// The caller's own cap: it takes from that room and adds nothing to it.
     pub caller_limit_tokens: Option<usize>,
 }
 

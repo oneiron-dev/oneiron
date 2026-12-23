@@ -7,7 +7,8 @@ The closed-form halves (selection rounds, recounts, splits) stay in `experiment-
 
 ## Steps
 1. Read each skill's outcomes and reliability (`attribution.reliability`, `attribution.outcomes`). A skill becomes a
-   target only with at least `coach.improve.min_outcomes` outcomes (a value at or below 0 reads as 5).
+   target only with at least `coach.improve.min_outcomes` outcomes (5 by default; a value at or below 0 asks for none).
+   A skill a person names to you is a target at any number of outcomes.
 2. For a target: `experiment.open` a campaign on its pinned goal; `experiment.fork` a candidate of the skill
    (`skills.fork` writes the candidate's text: a candidate, never admitted by you); `experiment.weave` two parents
    that earned it; `experiment.measure` each candidate on the campaign's cases; `experiment.prune` a branch the

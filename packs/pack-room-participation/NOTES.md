@@ -121,7 +121,7 @@ before G50.
   asks `dispatch.wake` for what `wake_plan` gives; no door proves it.
 - The hook's "may not speak there" (`room.not_in_thread`, ROOM-I2): ROSTER. The hook guards the line and the
   slot's scope today, for a post whose proved actor is the agent, and FAILS CLOSED: with
-  `room.claim_before_speaking` on, a post with no `once_for`, with arguments that do not decode, or on a line over
+  `room.claim_before_speaking` on (off by default since 23 Dec 2026), a post with no `once_for`, with arguments that do not decode, or on a line over
   its ceiling is skipped. The old guard's one exception (the first turn of an agent whose card was accepted) waits
   for ROSTER: that turn takes a claim today. A seat's post under another pack's holder is no agent's act to the Gate
   (the hook is run for agents only) and names no agent (G34).

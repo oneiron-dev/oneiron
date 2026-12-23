@@ -25,7 +25,7 @@ Puts a subject into words for one reader.
   `persona.case.accept`, `persona.case.strike`, `persona.case.list`) is one worked case: the situation first, then the
   tempting move, the call, the owner's words, why, and the rule as its last line. The owner's words are quotes: each
   must be a byte-for-byte part of the turn it names, or the call is refused (`persona.quote_not_verbatim`). Who makes a
-  case live is the Setting `persona.case.accept_by`. A ruling (`persona.ruling.add`, `persona.ruling.list`) is what the
+  case live is the Setting `persona.case.accept_by`: by default any person who holds the accept. A ruling (`persona.ruling.add`, `persona.ruling.list`) is what the
   person was told, in the words it was said in, with the turn that holds them: written once; a later ruling names the
   one it stands in for; no verb changes one or takes one back. `persona.turn.list` gives the turns of a landed
   document with the references these verbs take.
@@ -38,10 +38,10 @@ Puts a subject into words for one reader.
   the room, and answers `kit`, the fingerprint of every row served: the same rows give the same text and the same
   `kit`, whichever model reads it. A case that waits and a corrected exchange are never in it.
 - The seat: the models a person is admitted on. A change of the model under a person is one act,
-  `persona.seat.admit`, and an Owner makes it. It is refused (`persona.seat_needs_verdict`) unless a verdict of the
-  experiment loop stands that is of this person's seat, for this model and kit, compared with the seat in use now,
-  and says better; the one way past is the risky Setting `persona.seat.admit_without_verdict`, which the refusal
-  names. `persona.seat.propose` writes a candidate (a model, the offer it is asked at, the role that binds the offer)
+  `persona.seat.admit`, and an Owner makes it. An admit that names no verdict goes through and its receipt says so. One
+  that names a verdict of the experiment loop is refused (`persona.seat_needs_verdict`) unless it is of this person's
+  seat, for this model and kit, compared with the seat in use now, and says better; with the risky Setting
+  `persona.seat.admit_without_verdict` off every admit needs one. `persona.seat.propose` writes a candidate (a model, the offer it is asked at, the role that binds the offer)
   and admits nothing; it may name a choice of a kit (how many cases and exchanges, what room), and the same model
   with another choice is another candidate, so a campaign can tune the kit for one model without changing a word of
   the person's records; `persona.seat.thing` gives what a campaign of the experiment loop is opened with;

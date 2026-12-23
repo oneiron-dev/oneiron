@@ -15,11 +15,9 @@ use std::collections::BTreeSet;
 /// depend on every other entity's, which no per-entity verdict or entered/left change can honestly represent.
 pub const RANKED_OPERATORS: [&str; 8] = ["top_k", "topk", "ppr_score", "ppr", "rank", "percentile", "global_count", "relative_score"];
 
-/// Ceilings in code on what a caller chooses (rule 5): the filter's JSON bytes, the depth of nested terms, the
-/// number of terms, and the bytes of one text (a predicate, field name, edge kind or operand) whatever the Setting
-/// `savedquery.filter.text_max_bytes` says (old `MAX_TEXT_BYTES`, 512: the key's default). No Setting lifts them.
-pub const TEXT_BYTES_CEILING: usize = 16 * 1024;
-pub const MAX_FILTER_BYTES: usize = 64 * 1024;
+/// Ceilings in code on what a caller chooses (rule 5): the depth of nested terms and the number of terms. No Setting
+/// lifts them. The bytes of one text (a predicate, field name, edge kind or operand), and so of the filter, are held
+/// by the Setting `savedquery.filter.text_max_bytes` alone (old `MAX_TEXT_BYTES`, 512; not set by default).
 pub const MAX_DEPTH: usize = 32;
 pub const MAX_TERMS: usize = 1024;
 
@@ -83,24 +81,19 @@ fn unreadable<T>(why: impl Into<String>) -> Result<T, Refused> {
     Err(Refused::Unreadable(why.into()))
 }
 
-/// Reads a filter from its JSON text, within the bounds above; `text_max` is the Setting's bound on one text.
+/// Reads a filter from its JSON text, within the bounds above; `text_max` is the Setting's bound on one text
+/// (`usize::MAX` where it is not set).
 pub fn parse(text: &str, text_max: usize) -> Result<Filter, Refused> {
-    if text.len() > MAX_FILTER_BYTES {
-        return unreadable(format!("a filter is at most {MAX_FILTER_BYTES} bytes"));
-    }
     let value: Value = serde_json::from_str(text).or_else(|_| unreadable("the filter is not JSON"))?;
     let mut terms = 0;
     parse_term(&value, 0, &mut terms, &TextBound(text_max))
 }
 
-/// The bound on one text of a term: the Setting's, under the ceiling in code.
+/// The bound on one text of a term: the Setting's.
 struct TextBound(usize);
 
 impl TextBound {
     fn check(&self, text: &str, what: &str) -> Result<(), Refused> {
-        if text.len() > TEXT_BYTES_CEILING {
-            return unreadable(format!("the {what} is longer than the ceiling in code TEXT_BYTES_CEILING, {TEXT_BYTES_CEILING} bytes"));
-        }
         if text.len() > self.0 {
             return unreadable(format!("the {what} is longer than {} bytes (the Setting savedquery.filter.text_max_bytes)", self.0));
         }

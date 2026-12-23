@@ -821,7 +821,7 @@ class Outbox:
         # Preflight cuts a photo the same way every time: the same panels again mean the same photo.
         preflight = beside("outbox")
         chunks = preflight.png_chunks(data) if data.startswith(preflight.PNG) else None
-        cut = preflight.png_panels(chunks, self.panel_px) if chunks and self.panel_px else None
+        cut = preflight.png_panels(chunks, self.panel_px or preflight.PANEL_DEFAULT_PX) if chunks else None
         return [sha256(panel) for _, _, panel in cut or []] == [file["sha256"] for file in files]
 
 
@@ -866,7 +866,7 @@ def check_frame(op, frame, profile):
     require(same({name: frame[name] for name in SCOPE}, profile["source"]), "another-scope")
     given, source = frame["input"], frame["source"]
     require(isinstance(given, dict) and given.keys() == INPUT[op])
-    require(isinstance(frame["settings"], dict) and isinstance(frame["settings"].get("phone"), dict))
+    require(isinstance(frame["settings"], dict) and isinstance(frame["settings"].get("phone", {}), dict))
     if op in ("press", "say"):
         require(isinstance(source, str) and EVENT.fullmatch(source))
         require(type(frame["revision"]) is int and frame["revision"] >= 0)
@@ -888,7 +888,8 @@ class Client:
 
     def __init__(self, op, frame, profile):
         self.op, self.frame, self.given, self.route = op, frame, frame["input"], profile["route"]
-        self.phone, self.binding, self.rows = frame["settings"]["phone"], profile["binding"], profile.get("rows")
+        self.phone = frame["settings"].get("phone", {})
+        self.binding, self.rows = profile["binding"], profile.get("rows")
         self.state, self.reason, self.refs = "done", "ok", []
         self.relay = self.reader = self.halt = None
         self.settled = False
@@ -954,8 +955,11 @@ class Client:
         if WORST.index(state) > WORST.index(self.state):
             self.state, self.reason = state, reason
 
-    def setting(self, name):
-        value = self.phone.get(name)
+    def setting(self, name, unset):
+        """The number the settings give `name`; `unset` when they do not name it."""
+        if name not in self.phone:
+            return unset
+        value = self.phone[name]
         require(type(value) is int and value > 0, "settings-invalid")
         return value
 
@@ -1025,9 +1029,9 @@ class Client:
             self.outcome("refused", refusal.reason)
 
     def most(self, key):
-        """Where a reply's texts are cut: as when it was begun, else as the settings say now."""
+        """Where a reply's texts are cut: as when it was begun, else as the settings say now, else as the phone does."""
         kept = self.journal.item(key)
-        return kept["most"] if kept else min(self.setting("short_reply_chars"), PHONE_TEXT)
+        return kept["most"] if kept else min(self.setting("short_reply_chars", PHONE_TEXT), PHONE_TEXT)
 
     def fence(self, item, where, ref=None, asked=None):
         """Asked again before each part: the request stands as it was, and the page still shows this very turn."""
@@ -1216,9 +1220,9 @@ class Client:
         self.journal.keep("busy", None)
 
     def working(self):
-        """He hears once that a long turn is still going."""
+        """He hears once that a long turn is still going: at the first ask when no wait is named."""
         since = self.journal.busy(self.given["opening"], self.given["now"])
-        if self.given["now"] - since >= self.setting("working_min") * 60_000:
+        if self.given["now"] - since >= self.setting("working_min", 0) * 60_000:
             self.page(self.journal.fact("mark:" + self.binding), None)
             self.journal.notice("working", self.given["opening"])
 

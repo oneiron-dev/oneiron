@@ -219,7 +219,14 @@ fn paused_assignment_cannot_be_taken() {
     );
     assert_ne!(take(&mut t, &one, task), first);
     // A task that was never open to take is not paused.
-    let named = t.create(None, &given("hers alone", &one));
+    let open_to_take = Some(false);
+    let named = t.create(
+        None,
+        &CreateArgs {
+            open_to_take,
+            ..given("hers alone", &one)
+        },
+    );
     let attempt = t
         .moved(Some(&one), verbs::ACCEPT, &of(named))
         .attempt

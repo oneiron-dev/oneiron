@@ -87,6 +87,15 @@ fn idle_ends_at(vault: &mut Vault, deadline: Moment) -> usize {
 #[test]
 fn an_open_streams_one_deadline_is_armed_at_the_begin_moved_by_each_append_and_fires_idle_after_the_last_part() {
     let mut vault = vault();
+    let set = vault.set(
+        None,
+        keys::STREAM_IDLE_AFTER,
+        Value::Int(IDLE_MS as i64 / 1_000),
+    );
+    done(
+        set,
+        &core_pack_api::base::register::Name::new("setting.set"),
+    );
     let started = vault.now();
     let stream = begun(&mut vault, None);
     assert!(stream.idle_at.0 >= started + IDLE_MS && stream.idle_at.0 <= vault.now() + IDLE_MS, "armed talk.stream.idle_after after the begin");
@@ -98,6 +107,30 @@ fn an_open_streams_one_deadline_is_armed_at_the_begin_moved_by_each_append_and_f
     assert_eq!(idle_ends_at(&mut vault, moved.idle_at), 1, "the deadline fires once, idle_after after the last part");
     let rows = rows_of_the_pack(&mut vault);
     assert!(in_table(&rows, &kinds::STREAM_PART).iter().any(|(_, row)| holds(&row.body, PARTS[0].as_bytes())), "the saved text stands until its turn is written");
+}
+
+// `talk.stream.idle_after` is not set by default: no deadline is armed and a quiet stream is not ended.
+#[test]
+fn a_quiet_stream_is_not_ended_while_no_idle_time_is_set() {
+    let mut vault = vault();
+    let stream = begun(&mut vault, None);
+    let moved = appended(&mut vault, None, stream.stream, PARTS[0]);
+    assert_eq!(
+        [stream.idle_at, moved.idle_at],
+        [Moment(u64::MAX); 2],
+        "no moment ends it"
+    );
+    let late = vault.tick_after(86_400_000);
+    let ended = late
+        .receipts
+        .iter()
+        .any(|receipt| receipt.verb == verbs::STREAM_END_IDLE);
+    assert!(!ended, "a day of quiet ends nothing");
+    assert_eq!(
+        appended(&mut vault, None, stream.stream, PARTS[1]).parts,
+        2,
+        "and it goes on"
+    );
 }
 
 // Sentence 7, the half that stands today: the scan meets a part before it is stored.

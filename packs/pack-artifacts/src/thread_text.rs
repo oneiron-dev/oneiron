@@ -9,13 +9,6 @@
 
 use std::cmp::Ordering;
 
-/// The most bytes of the briefing a task is handed: the old `CONTEXT_SPEC_MAX_TEXT_BYTES` (8,192).
-pub const BRIEFING_MAX_BYTES: usize = 8192;
-
-/// The most bytes one transcript holds: a ceiling that keeps the process alive (the old code reserved the exact
-/// bytes from the machine's memory budget first), not a policy.
-pub const TRANSCRIPT_BYTES_CEILING: usize = 1 << 28;
-
 /// Why a comment's text was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommentRefused {
@@ -36,34 +29,9 @@ pub fn comment_order<K: Ord>(a: (u64, K), b: (u64, K)) -> Ordering {
     a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1))
 }
 
-/// Why a transcript was not written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TranscriptRefused {
-    /// The comments with their separators hold more than [`TRANSCRIPT_BYTES_CEILING`] bytes.
-    BytesCeilingPassed { ceiling: usize },
-}
-
-/// The whole thread, its comments in order joined by one line break. The exact size is counted before a byte is
-/// copied.
-pub fn thread_transcript(comments: &[&str]) -> Result<String, TranscriptRefused> {
-    thread_transcript_under(comments, TRANSCRIPT_BYTES_CEILING)
-}
-
-fn thread_transcript_under(comments: &[&str], ceiling: usize) -> Result<String, TranscriptRefused> {
-    let mut total: u128 = comments.iter().map(|text| text.len() as u128).sum();
-    total += comments.len().saturating_sub(1) as u128;
-    let capacity = usize::try_from(total)
-        .ok()
-        .filter(|&bytes| bytes <= ceiling)
-        .ok_or(TranscriptRefused::BytesCeilingPassed { ceiling })?;
-    let mut out = String::with_capacity(capacity);
-    for (index, text) in comments.iter().enumerate() {
-        if index != 0 {
-            out.push('\n');
-        }
-        out.push_str(text);
-    }
-    Ok(out)
+/// The whole thread, its comments in order joined by one line break, however long it is.
+pub fn thread_transcript(comments: &[&str]) -> String {
+    comments.join("\n")
 }
 
 /// What a briefing names.
@@ -80,7 +48,7 @@ pub struct BriefingHead<'a> {
 }
 
 /// The briefing of a task made for a thread: one line naming the thread, then as much of the transcript as fits in
-/// `max_bytes` (default [`BRIEFING_MAX_BYTES`]), cut at a character's edge. The discarded tail is never copied.
+/// `max_bytes` (`usize::MAX`: the whole of it), cut at a character's edge. The discarded tail is never copied.
 pub fn thread_briefing(head: &BriefingHead<'_>, transcript: &str, max_bytes: usize) -> String {
     let mut out = format!(
         "Annotation thread {} on artifact {}@{} was assigned to you as {}. The thread:\n",
@@ -101,7 +69,19 @@ mod tests {
 
     #[test]
     fn the_transcript_joins_comments_by_one_line_break() {
-        assert_eq!(thread_transcript(&["first", "second"]).unwrap(), "first\nsecond");
-        assert_eq!(thread_transcript(&[]).unwrap(), "");
+        assert_eq!(thread_transcript(&["first", "second"]), "first\nsecond");
+        assert_eq!(thread_transcript(&[]), "");
+    }
+
+    #[test]
+    fn a_briefing_with_no_bound_set_holds_the_whole_thread() {
+        let head = BriefingHead {
+            thread: "t1",
+            artifact: "a1",
+            version: 3,
+            task: "task-1",
+        };
+        let long = "x".repeat(100_000);
+        assert!(thread_briefing(&head, &long, usize::MAX).ends_with(&long));
     }
 }

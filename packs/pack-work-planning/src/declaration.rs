@@ -6,7 +6,7 @@ use crate::{EFFECT_ROWS, PACK, keys, kinds, leans_on, purposes, receipts, verbs,
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::{owner_open_key, powers, roles};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{
@@ -31,17 +31,8 @@ pub mod defaults {
     /// A pattern skill's "works well for" line: a prior of 2 runs at a mean of 0.65 (the old team folder's `pattern.rs`).
     pub const SHAPE_PRIOR_RUNS: i64 = 2;
     pub const SHAPE_PRIOR_MEAN: i64 = 650;
-    /// The old planner card's bound on the models of one ask.
-    pub const SHAPE_MODELS_MAX: i64 = 32;
     /// The old market's bounty share 0.2.
     pub const MARKET_BOUNTY_SHARE: i64 = 200;
-    /// The old team rows' bound on a reference or a revision name.
-    pub const REF_BYTES_MAX: i64 = 256;
-    /// The old composer's bounds (`task_verb/compose.rs`): a one-line ask of 2,000 bytes, a written brief of 8,000
-    /// bytes, 16 references to read first.
-    pub const LINE_BYTES_MAX: i64 = 2_000;
-    pub const BRIEF_BYTES_MAX: i64 = 8_000;
-    pub const READ_FIRST_MAX: i64 = 16;
 }
 
 /// The pack's declaration.
@@ -240,7 +231,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
-/// The Setting keys: every one a default that is today's value.
+/// The Setting keys. A bound on what a caller hands in is not set by default.
 fn declared_keys() -> Vec<KeyDecl> {
     use defaults::*;
     let places = [PlaceKind::Vault, PlaceKind::Project];
@@ -251,6 +242,17 @@ fn declared_keys() -> Vec<KeyDecl> {
             Value::Int(value),
             CompareRule::NotComparable,
         )
+        .at(&places)
+    };
+    // A bound nobody set: `Absent`, the loosest. A smaller number is stricter, and 0 the strictest.
+    let not_set = |name: Name| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
         .at(&places)
     };
     vec![
@@ -269,12 +271,15 @@ fn declared_keys() -> Vec<KeyDecl> {
         steers(keys::BIG_PLAN_WIDTH, BIG_PLAN_WIDTH),
         steers(keys::SHAPE_PRIOR_RUNS, SHAPE_PRIOR_RUNS),
         steers(keys::SHAPE_PRIOR_MEAN, SHAPE_PRIOR_MEAN),
-        steers(keys::SHAPE_MODELS_MAX, SHAPE_MODELS_MAX),
+        // The old planner card's bound on the models of one ask.
+        not_set(keys::SHAPE_MODELS_MAX),
         steers(keys::MARKET_BOUNTY_SHARE, MARKET_BOUNTY_SHARE),
-        steers(keys::REF_BYTES_MAX, REF_BYTES_MAX),
-        steers(keys::LINE_BYTES_MAX, LINE_BYTES_MAX),
-        steers(keys::BRIEF_BYTES_MAX, BRIEF_BYTES_MAX),
-        steers(keys::READ_FIRST_MAX, READ_FIRST_MAX),
+        // The old team rows' bound on a reference or a revision name.
+        not_set(keys::REF_BYTES_MAX),
+        // The old composer's bounds (`task_verb/compose.rs`): a one-line ask, a written brief, references to read first.
+        not_set(keys::LINE_BYTES_MAX),
+        not_set(keys::BRIEF_BYTES_MAX),
+        not_set(keys::READ_FIRST_MAX),
         KeyDecl::new(
             owner_open_key(verbs::TEAM_RECORD.as_str())
                 .expect("the team record verb has an opening key"),

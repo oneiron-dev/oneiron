@@ -111,8 +111,19 @@ impl HealthBody {
         Ok(if out.opened + out.reopened > 0 { done.ending_in(receipts::CARD_OPENED) } else { done })
     }
 
+    /// The most rows one read gives; `health.cards.read_limit` not set: every row.
+    fn read_most(&self, cx: &ActContext) -> usize {
+        match cx.settings.get(&keys::CARDS_READ_LIMIT) {
+            None | Some(Value::Absent) => usize::MAX,
+            Some(_) => {
+                let most = self.int(cx, &keys::CARDS_READ_LIMIT).max(1);
+                usize::try_from(most).unwrap_or(usize::MAX)
+            }
+        }
+    }
+
     fn cards(&self, cx: &ActContext, view: &dyn View, args: CardsArgs) -> Result<Answer, Refusal> {
-        let ceiling = self.int(cx, &keys::CARDS_READ_LIMIT).clamp(1, i64::from(u32::MAX)) as usize;
+        let ceiling = self.read_most(cx);
         let limit = if args.limit == 0 { ceiling } else { (args.limit as usize).min(ceiling) };
         let mut found: Vec<CardSeen> = card_rows(cx, view, b"")
             .into_iter()

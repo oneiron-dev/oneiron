@@ -222,7 +222,8 @@ pub mod keys {
     /// The Owner's limits for automatic wakes, a map by exact place: its key is `decls::setting::place_key`'s, or a
     /// world's bare id for the whole of it, and its entry reaches no other place. Empty by default.
     pub const WAKE_CLOCK: Name = Name::new("talk.wake.clock");
-    /// Non-secret limits for the lead kit. Setting limits does not enrol a world.
+    /// Non-secret budgets and paces for the lead kit (`lead_defaults` has their names). No budget is
+    /// set by default, and one the map does not name is no limit. Setting one does not enrol a world.
     pub const LEAD_DEFAULTS: Name = Name::new("talk.lead.defaults");
     /// Explicit enrolment by whole world id, independent of the wake clock. Empty by default.
     pub const LEAD_PLACES: Name = Name::new("talk.lead.places");
@@ -232,6 +233,7 @@ pub mod keys {
     /// Seconds of quiet after which the next turn opens a new session. Refuses nothing.
     pub const SESSION_IDLE_AFTER: Name = Name::new("talk.session.idle_after");
     /// Seconds after the last part at which an idle stream is ended as incomplete, its text kept.
+    /// Not set by default: an idle stream is not ended.
     pub const STREAM_IDLE_AFTER: Name = Name::new("talk.stream.idle_after");
     /// Bytes of text after which a turn's text goes on in its next message. Refuses nothing.
     pub const MESSAGE_SPLIT_AT: Name = Name::new("talk.message.split_at");
@@ -242,12 +244,16 @@ pub mod keys {
     /// The most turns one call of `talk.read.turn_models` reads.
     pub const READ_TURN_MODELS_MAX: Name = Name::new("talk.read.turn_models_max");
     /// The most people one turn addresses; a post that addresses more is refused `talk.too_many`.
+    /// Not set by default: no ceiling.
     pub const TURN_ADDRESSED_MAX: Name = Name::new("talk.turn.addressed_max");
     /// The most parts one post holds; a post of more is refused `talk.too_many` (a longer turn arrives as a stream).
+    /// Not set by default: no ceiling.
     pub const TURN_PARTS_MAX: Name = Name::new("talk.turn.parts_max");
     /// The most parts one stream saves; a part past it is refused `talk.too_many` (end the stream, go on in a new one).
+    /// Not set by default: no ceiling.
     pub const STREAM_PARTS_MAX: Name = Name::new("talk.stream.parts_max");
     /// The most turns one page of `talk.read.room` serves; a larger ask is served this many, the rest by the cursor.
+    /// Not set by default: the caller's count stands.
     pub const READ_ROOM_PAGE_MAX: Name = Name::new("talk.read.room_page_max");
     /// Risky, Owner-only Vault map from exact place to return room, lead and typed handlers.
     pub const CARRY: Name = Name::new("talk.carry");

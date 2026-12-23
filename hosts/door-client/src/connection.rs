@@ -97,6 +97,8 @@ fn heard_lately(door: &Path) -> bool {
 
 thread_local! {
     static UNTIL: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    static ANSWER_WAIT: std::cell::Cell<Option<(Instant, Duration)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Bound all one-shot requests on this thread, including proofs and retries.
@@ -120,6 +122,32 @@ impl Deadline {
 impl Drop for Deadline {
     fn drop(&mut self) {
         UNTIL.set(self.0);
+    }
+}
+
+/// Bounds how long a call of this thread is waited for once it has LEFT, and nothing before it:
+/// what asks for its proof has no end by it, and the call is told however late it is. The door does
+/// what it was told with nobody waiting, so a call given up on may stand: read back before you tell
+/// it again.
+pub struct AnswerWait(
+    Option<(Instant, Duration)>,
+    std::marker::PhantomData<std::rc::Rc<()>>,
+);
+
+impl AnswerWait {
+    /// An answer is waited for until `until`, and `more` past that; for a call that leaves later,
+    /// `more` past its leaving.
+    pub fn enter(until: Instant, more: Duration) -> Self {
+        Self(
+            ANSWER_WAIT.replace(Some((until, more))),
+            std::marker::PhantomData,
+        )
+    }
+}
+
+impl Drop for AnswerWait {
+    fn drop(&mut self) {
+        ANSWER_WAIT.set(self.0);
     }
 }
 
@@ -197,6 +225,12 @@ pub(crate) fn ask_line(door: &Path, method: &str, params: &str, fresh: bool) -> 
         json!(method)
     )
     .and_then(|()| stream.flush());
+    if method == "call"
+        && let Some((until, more)) = ANSWER_WAIT.get()
+    {
+        let wait = until.saturating_duration_since(Instant::now()) + more;
+        stream.set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
+    }
     let mut line = Vec::new();
     let read = written.and_then(|()| answers.read_until(b'\n', &mut line));
     let silent = watch.end();

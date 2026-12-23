@@ -46,9 +46,18 @@ fn the_declaration_is_stable_every_key_is_normal_and_it_asks_only_what_its_code_
     assert_eq!(int(&keys::PER_CALLER), Some(1_000_000));
     assert_eq!(int(&keys::PER_VERB), Some(50_000_000));
     assert_eq!(int(&keys::WINDOW), Some(60));
-    assert_eq!(int(&keys::QUESTION_MAX_NAMES), Some(16));
     assert_eq!(int(&keys::ANSWER_COVERS_SECONDS), Some(3_600));
-    assert_eq!(int(&keys::OUTCOME_HORIZON_SECONDS), Some(2_592_000));
+    // The two limits are not set, and not set is the loosest.
+    for name in [keys::OUTCOME_HORIZON_SECONDS, keys::QUESTION_MAX_NAMES] {
+        use core_pack_api::decls::setting::{AbsentEnd, Value};
+        let key = d
+            .keys
+            .iter()
+            .find(|key| key.name == name)
+            .expect("declared");
+        assert_eq!(key.default, Value::Absent, "{name}");
+        assert_eq!(key.absent, Some(AbsentEnd::Loosest), "{name}");
+    }
     assert_eq!(int(&keys::SWEEP_PAGE), Some(256));
     // The Grant it asks for itself: its job's act, that act's nested calls (the ask, its withdrawal, the read of an
     // ask's state), the read of the settlement.

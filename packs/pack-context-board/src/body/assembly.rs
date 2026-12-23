@@ -29,12 +29,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Ceilings in code on what a caller or a filler can hand in.
 pub const MESSAGE_MAX_BYTES: usize = 64 * 1024;
 pub const ANSWER_MAX_BYTES: usize = 1024 * 1024;
-pub const ROWS_MAX: usize = 1000;
 pub const CELLS_PER_ROW_MAX: usize = 16;
 pub const VERBS_PER_ROW_MAX: usize = 8;
 pub const COUNTS_MAX: usize = 8;
-/// The most rows that need attention the board reads of one count, and the ceiling of `board.fold.attention_rows`.
-pub const ATTENTION_ROWS_MAX: usize = 64;
 /// The rows of a section that `board.rows.section` does not name.
 pub const ROWS_DEFAULT: usize = 16;
 /// The most bytes of one text cell in a row: the row ceiling less a kibibyte for the row's other tokens. A longer
@@ -162,14 +159,14 @@ impl Settings {
                 .map(|(name, share)| (name, share.clamp(0, 100) as u32))
                 .collect(),
             rows: rows
-                .map(|(name, rows)| (name, (rows.max(0) as usize).min(ROWS_MAX)))
+                .map(|(name, rows)| (name, usize::try_from(rows).unwrap_or(0)))
                 .collect(),
             order: listed
                 .or_else(|| order(&shipped(&keys::COLLAPSE_ORDER)))
                 .unwrap_or_default(),
             // An unreadable value reads as the strictest: fenced.
             fenced: fenced.and_then(Value::as_bool).unwrap_or(true),
-            attention_rows: attention.clamp(0, ATTENTION_ROWS_MAX as i64) as usize,
+            attention_rows: usize::try_from(attention).unwrap_or(0),
         }
     }
     fn rows_of(&self, section: &str) -> usize {
@@ -273,7 +270,21 @@ fn filled_section(call: &Call<'_>, filler: &Name, request: &SectionRequest) -> R
         return Ok(None);
     }
     let total = answer.total as usize;
-    let summary = answer.counts.iter().fold(FoldSummary::total(total), |summary, count| summary.count_rows(count.label.clone(), count.count as usize, count.rows.iter().take(ATTENTION_ROWS_MAX).filter(|row| call.view.get(row).is_some()).map(handle).collect()));
+    let summary = answer
+        .counts
+        .iter()
+        .fold(FoldSummary::total(total), |summary, count| {
+            summary.count_rows(
+                count.label.clone(),
+                count.count as usize,
+                count
+                    .rows
+                    .iter()
+                    .filter(|row| call.view.get(row).is_some())
+                    .map(handle)
+                    .collect(),
+            )
+        });
     let key = filler.as_str().to_owned();
     Ok(Some(Drafted { heading: key.to_uppercase(), key, part: request.part, total: answer.total, policy: SectionPolicy { pinned: false, rank: Some(CollapseRank::OtherPacks) }, lines, undrawn, count_rows: vec![format!("count: {total}")], summary: Some(summary), of: OfBlock::default() }))
 }
@@ -344,7 +355,7 @@ fn filled(call: &Call<'_>, query: &Query, asked: &Asked<'_>, cut: &mut Cut) -> R
     let mut drafted = Vec::new();
     let mut nothing = WhyOmitted::Nothing;
     for part in parts {
-        let rows_max = layout.row_allotment(key, *cap, most).min(ROWS_MAX) as u32;
+        let rows_max = u32::try_from(layout.row_allotment(key, *cap, most)).unwrap_or(u32::MAX);
         let budget_tokens = layout.share_tokens(key, *cap).unwrap_or(*cap) as u32;
         let message = if *part == Part::Query { args.message.clone() } else { None };
         match filled_section(call, &filler, &SectionRequest { part: *part, message, budget_tokens, rows_max, after: None, layout: layout_state(layout, key) }) {
@@ -427,7 +438,10 @@ fn draft(call: &Call<'_>, block: &PlannedBlock, asked: &Asked<'_>, cut: &mut Cut
         }
         own(pins)
     } else if query.read == reads::WORLDS {
-        own(worlds_section(call, said.unwrap_or_else(|| asked.settings.rows_of("worlds"))))
+        // As of any section: more where the reader's own layout gives it a share.
+        let most = said.unwrap_or_else(|| asked.settings.rows_of("worlds"));
+        let shown = asked.layout.row_allotment("worlds", asked.cap, most);
+        own(worlds_section(call, shown))
     } else if query.read == reads::SECTION {
         filled(call, query, asked, cut)
     } else {
@@ -591,7 +605,7 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
     let beside = sizes.iter().flatten().fold(0_u64, |all, size| all.saturating_add(*size));
     // Both caps are at most what the answer's 32-bit counts hold.
     let request = BudgetRequest {
-        default_tokens: view.keep_to(beside),
+        default_tokens: view.keep_to(beside, args.budget_tokens),
         caller_limit_tokens: args.budget_tokens.map(|tokens| tokens as usize),
     };
     let cap = frame::resolve_budget(request).cap_tokens;

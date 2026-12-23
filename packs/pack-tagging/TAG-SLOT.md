@@ -46,7 +46,8 @@ in this form refuses the whole answer.
 1. Spans come in (`message`, `start`, `end`) order, and no two share all three.
 2. `message` counts the request's `messages` from 0. `start` and `end` are UTF-8 byte offsets into that message's
    text, half open, `start < end`, both on character boundaries, `end` inside the text.
-3. A label is 1 to 64 bytes (the Setting `tag.label.max_bytes`). A confidence is a finite number from 0 to 1.
+3. A label is not empty, and no longer than the Setting `tag.label.max_bytes` where it is set (it is not by default).
+   A confidence is a finite number from 0 to 1.
 4. A mood: `valence` from -1 to 1, `arousal` and `dominance` from 0 to 1, all finite. A turn read in several
    windows sends `mood_parts` (each from a place in one message to a later or equal place) and no `vad`.
 5. A span carries at most ONE link of the three kinds. A link in `links` points back (`antecedent < span`).

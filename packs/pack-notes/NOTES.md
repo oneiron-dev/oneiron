@@ -53,7 +53,8 @@ Tests are in `tests/notes/` (one binary, a rooted vault through the base host an
 
 Beside the gate: the kinds registry and the three keys at a kind's row
 (`gate::a_person_registers_a_kind_once_and_its_three_keys_are_set_at_its_row_and_an_agent_registers_none_and_an_archived_kind_takes_no_new_note`),
-the cheap write gate (`gate::an_agents_own_note_under_notes_auto_min_chars_is_refused_at_its_birth_and_a_persons_note_and_an_agents_diary_are_not`),
+the cheap write gate (`gate::an_agents_own_note_under_notes_auto_min_chars_is_refused_at_its_birth_and_a_persons_note_and_an_agents_diary_are_not`;
+no floor is set by default, so no note is refused for its length until somebody sets one),
 archive, restore and the one seal (`gate::an_archived_note_is_out_of_the_lists_and_the_search_and_back_after_notes_restore_and_a_seal_is_set_once`),
 the filler of `artifacts.kind` asked by the artifacts pack's own verbs
 (`gate::the_artifacts_pack_reads_a_note_as_an_artifact_through_this_packs_entries_its_one_version_and_its_lines_as_units`).

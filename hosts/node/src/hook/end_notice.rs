@@ -37,6 +37,16 @@ fn lost_the_open_turn(word: &str) -> bool {
     RACED.contains(&word) || word == LINK_REFUSED
 }
 
+/// What an end knows of the room's turns when it posts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RoomRead {
+    Done,
+    /// The door refused the read: it is never told again.
+    Refused,
+    /// The read ran past the end's deadline: the turn is kept without it.
+    Late,
+}
+
 /// What became of an end's post, read from the door's raw answer.
 pub(super) enum EndPost {
     /// Done: the turn that holds the reply, as the door names it.
@@ -87,10 +97,10 @@ impl Hook {
         open: Option<&Value>,
         handed: &Handed,
         wrote: &str,
-        room_refused: bool,
+        read: RoomRead,
     ) -> EndPost {
-        // A refused room read gives no evidence of an open turn we could safely finish.
-        let end = if handed.unread.is_some() || room_refused {
+        // A room not read gives no evidence of an open turn we could safely finish.
+        let end = if handed.unread.is_some() || read != RoomRead::Done {
             "Incomplete"
         } else {
             "Complete"
@@ -113,7 +123,7 @@ impl Hook {
         // after the head then.
         let parts = handed.recording(None, wrote, &seat);
         let digest = live_import::turn_digest(&parts);
-        let posted = if room_refused {
+        let posted = if read == RoomRead::Refused {
             // No head to follow, and a refused read is never told again.
             self.post(room, head, &Value::Null, &parts, end)
         } else {

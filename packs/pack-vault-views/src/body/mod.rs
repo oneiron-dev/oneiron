@@ -5,7 +5,7 @@ mod activity;
 mod mark;
 mod section;
 
-use crate::declaration::{PAGE_DEFAULT, SCAN_WINDOW, SECTION_REASON_BYTES, declaration, declared_kinds, declared_verbs};
+use crate::declaration::{PAGE_DEFAULT, SCAN_WINDOW, declaration, declared_kinds, declared_verbs};
 use crate::forms::Mark;
 use crate::order::MarkInForce;
 use crate::{keys, kinds, purposes, verbs, words};
@@ -152,9 +152,16 @@ pub(crate) fn scan_window(cx: &ActContext) -> usize {
     number(cx, &keys::SCAN_WINDOW, SCAN_WINDOW)
 }
 
-/// The bytes of a line quoted in a row of the board's section (the key `views.section.reason_bytes`).
+/// The bytes of a line quoted in a row of the board's section (the key `views.section.reason_bytes`): the whole line
+/// while it is not set.
 pub(crate) fn section_reason_bytes(cx: &ActContext) -> usize {
-    number(cx, &keys::SECTION_REASON_BYTES, SECTION_REASON_BYTES)
+    match cx.settings.get(&keys::SECTION_REASON_BYTES) {
+        None | Some(Value::Absent) => usize::MAX,
+        Some(most) => most
+            .as_int()
+            .and_then(|most| usize::try_from(most).ok())
+            .unwrap_or(0),
+    }
 }
 
 /// Whether `views.needs_you.show` (or the caller's choice) puts exceptions first.

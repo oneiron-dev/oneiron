@@ -2,8 +2,9 @@
 //! every pack owes: a close and a reopen with the same result once, and an erase that reaches everything.
 
 use crate::set_up::{bound, file, home, notes_read, propose, propose_answer, section, tree, vault, words};
+use core_pack_api::decls::setting::Value;
 use pack_lens::forms::{Checked, ExportArgs, Exported, LensFile, ListArgs, Listed, VersionArgs, Withdrawn};
-use pack_lens::{verbs, words as lens_words};
+use pack_lens::{keys, verbs, words as lens_words};
 use proofs_host::{refused};
 
 #[test]
@@ -53,6 +54,28 @@ fn a_withdrawn_version_is_archived_it_is_listed_and_drawn_no_more_and_its_rows_a
     // Archived, not deleted: Memory keeps its rows.
     let kept = vault.tables_holding(b"zanzibar-quince-lantern");
     assert!(kept.iter().any(|table| table.starts_with("memory.")), "the archived version's rows are kept: {kept:?}");
+}
+
+/// Neither key is set by default, and no ceiling in code stands over a text or a token.
+#[test]
+fn a_text_and_a_token_of_any_length_are_proposed_until_the_owner_sets_a_longest_one() {
+    let mut vault = vault();
+    let lens = |view: &str, id: &str, title: &str| {
+        let root = section(id, title, vec![words("list", "every note")]);
+        file(view, tree(root), Vec::new(), Vec::new())
+    };
+    let titled = lens("titled", "root", &"a".repeat(20_000));
+    let named = lens("named", &"a".repeat(200), "Notes");
+    for (key, most, lens) in [
+        (keys::TEXT_MAX, 16_384, titled),
+        (keys::TOKEN_MAX, 128, named),
+    ] {
+        propose(&mut vault, home(), &lens);
+        vault.put_setting(key.clone(), Value::Int(most));
+        let refusal = refused(propose_answer(&mut vault, None, home(), &lens));
+        assert_eq!(refusal.word, lens_words::OVER_BOUND);
+        assert!(refusal.why.contains(key.as_str()), "{refusal}");
+    }
 }
 
 #[test]

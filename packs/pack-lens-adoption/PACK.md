@@ -11,7 +11,7 @@ Which version of a lens is live for each slot: one view of one pack at one place
   line and the most it may cost in the call's frame, and the read verbs the new lens may name. Its answer names
   the pack that was paid.
 - `lensadopt.regenerate_and_adopt` (an admin's power) does the same and, when the new version differs in layout
-  only and `lensadopt.adopt_layout_only` is on, makes it live in the same act.
+  only and `lensadopt.adopt_layout_only` is on (the default), makes it live in the same act.
 - `lensadopt.select` makes an offered version live; `lensadopt.clear` empties the slot, and the shipped view is
   drawn. Name the version you expect to replace.
 

@@ -10,7 +10,10 @@ use core_pack_api::decls::grant::roles::{DELEGATE};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::base::fingerprint::Purpose;
 use core_pack_api::rows::scope::{Axis, Moment, Place};
-use pack_persona::forms::{CaseArgs, Kit, KitCompileArgs, LeavesTo, Cases, ExchangeWritten, Exchanges, OfPerson, RulingArgs, Rulings, TurnListArgs, Turns};
+use pack_persona::forms::{
+    CaseArgs, CaseWritten, Cases, ExchangeWritten, Exchanges, Kit, KitCompileArgs, LeavesTo,
+    OfPerson, RulingArgs, Rulings, TurnListArgs, Turns,
+};
 use pack_persona::{body, declaration, keys, verbs, words};
 use proofs_host::{Build, LetIn, Vault, holds, refused};
 
@@ -66,6 +69,47 @@ fn across_a_re_import_an_exchange_reads_the_bytes_it_named_or_nothing_and_added_
     assert_eq!(again.iter().take(3).map(|turn| (turn.turn.segment, turn.text.as_str())).collect::<Vec<_>>(), turns.iter().map(|turn| (turn.turn.segment, turn.text.as_str())).collect::<Vec<_>>(), "the same bytes under the same segment ids");
     let _: ExchangeWritten = did(&mut vault, None, verbs::EXCHANGE_ADD, &exchange(me, &again));
     assert!(read(&mut vault).contains(&Some(turns[1].text.clone())), "added against the standing document, the exchange reads its bytes");
+}
+
+/// NO NUMBER CUTS A KIT UNTIL SOMEBODY NAMES ONE: nine long cases, over the old eight and the old 8,000 tokens, are all
+/// served to a caller that names no room. The Owner's count and his room, once set, cut the same kit and name every
+/// row left out.
+#[test]
+fn a_kit_holds_the_whole_book_until_its_count_or_its_room_is_set() {
+    let mut vault = installed();
+    let me: Id = vault.owner_person().into();
+    let (_, turns) = landed(&mut vault);
+    let told = "The far machine built it and the log was read there. ".repeat(80);
+    for n in 0..9 {
+        let situation = format!("a long build, number {n}. {told}");
+        let one = CaseArgs {
+            quotes: Vec::new(),
+            ..case_of(me, &situation, SAID, &turns)
+        };
+        let _: CaseWritten = did(&mut vault, None, verbs::CASE_PROPOSE, &one);
+    }
+    let compiled = |vault: &mut Vault| -> Kit {
+        let asked = KitCompileArgs {
+            person: me,
+            situation: "a long build".into(),
+            room_tokens: u32::MAX,
+            reader: "stand-in/a@1".into(),
+            leaves_to: LeavesTo::Home,
+        };
+        did(vault, None, verbs::KIT_COMPILE, &asked)
+    };
+    let whole = compiled(&mut vault);
+    assert_eq!((whole.parts.len(), whole.cut.len()), (9, 0));
+    assert!(pack_persona::standing::tokens(&whole.text) > 8_000);
+    for (key, most, why, served) in [
+        (keys::KIT_CASES, 2, words::KIT_CUT_MOST, 2),
+        (keys::KIT_ROOM, 1_500, words::KIT_CUT_ROOM, 1),
+    ] {
+        vault.put_setting(key.clone(), Value::Int(most));
+        let kit = compiled(&mut vault);
+        assert_eq!((kit.parts.len(), kit.cut.len()), (served, 9 - served));
+        assert!(kit.cut.iter().any(|cut| cut.why == why), "{key}: {kit:?}");
+    }
 }
 
 /// The home world narrowed to one room of it.

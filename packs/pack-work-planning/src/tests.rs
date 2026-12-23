@@ -62,12 +62,12 @@ fn only_the_wide_launchs_threshold_is_risky_and_every_default_is_todays_value() 
             ("plan.big_plan_width", Some(16)),
             ("plan.shape.prior_runs", Some(2)),
             ("plan.shape.prior_mean", Some(650)),
-            ("plan.shape.models_max", Some(32)),
+            ("plan.shape.models_max", None),
             ("plan.market.bounty_share", Some(200)),
-            ("plan.ref_bytes_max", Some(256)),
-            ("plan.cut.line_bytes_max", Some(2_000)),
-            ("plan.cut.brief_bytes_max", Some(8_000)),
-            ("plan.cut.read_first_max", Some(16)),
+            ("plan.ref_bytes_max", None),
+            ("plan.cut.line_bytes_max", None),
+            ("plan.cut.brief_bytes_max", None),
+            ("plan.cut.read_first_max", None),
         ]
     );
 }

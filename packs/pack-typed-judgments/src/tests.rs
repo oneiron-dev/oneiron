@@ -1,7 +1,7 @@
 //! The pure parts and the declaration. Each ported rule of an old file is a case here; the numbered fix comments of
 //! the old files are properties.
 
-use crate::declaration::{FIT_PAIRS_ENOUGH, declaration};
+use crate::declaration::declaration;
 use crate::fit::{self, Point};
 use crate::forms::{AnswerRoute, LabelledAnswer};
 use crate::model_forms::{CallAnswered, Finish, Locality, Part, ServedBy};
@@ -509,6 +509,24 @@ fn labelled(i: u32, label: bool, chance: u16) -> LabelledAnswer {
         policy: 1,
         yes_no: Some(true),
     }
+}
+
+/// An "enough" somebody hands the rule; the job itself hands in the structural floor (`fit::MIN_FIT_PAIRS`).
+const FIT_PAIRS_ENOUGH: usize = 50;
+
+/// The job's own number: a group far under the old bar of 50 is fitted, and the fit says how many pairs it rests on.
+#[test]
+fn a_group_of_a_dozen_labelled_answers_is_fitted_by_the_structural_floor() {
+    let dozen: Vec<_> = (0..12u32)
+        .map(|i| labelled(i, i % 3 != 0, (i * 80) as u16))
+        .collect();
+    let rows = fit::fit_all(&dozen, fit::MIN_FIT_PAIRS, Moment(5));
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.fit_pairs + row.check_pairs)
+            .sum::<u32>(),
+        12
+    );
 }
 
 #[test]

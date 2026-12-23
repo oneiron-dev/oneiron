@@ -64,7 +64,7 @@ pub mod keys {
     /// milliseconds (`CHOICE[SEATATTACH-lease]`: no old wait stands behind it).
     pub const LEASE_MS: Name = Name::new("seatattach.lease_ms");
     /// How many tries that ended here with no try of the dispatcher answered so yet are kept with their end
-    /// (`CHOICE[SEATATTACH-ended-kept]`); past it the oldest goes.
+    /// (`CHOICE[SEATATTACH-ended-kept]`); while they fill it a new run is given back. Not set by default: any number.
     pub const ENDED_KEPT: Name = Name::new("seatattach.ended_kept");
 }
 

@@ -299,7 +299,7 @@ impl LensAdoptionBody {
         done(&SlotWritten { row: cx.act, live }, Batch::new().put(draft))
     }
 
-    /// `lensadopt.intent.save`: one intent for each slot AT each place; its text is bounded, holds a word, and is the
+    /// `lensadopt.intent.save`: one intent for each slot AT each place; its text holds a word, and is the
     /// document of an entity, so an erase reaches it. The slot's link names the entity by its id alone, keyed under it.
     fn intent_save(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, a: IntentArgs) -> Result<Answer, Refusal> {
         bounded(&a.slot)?;
@@ -307,11 +307,12 @@ impl LensAdoptionBody {
         if a.text.trim().is_empty() {
             return Err(Refusal::new(words::INTENT_EMPTY, "an intent with no word in it is not saved"));
         }
-        let max = match self.setting(cx, &keys::INTENT_TEXT_MAX) {
-            Value::Int(max) => max,
-            _ => crate::declaration::INTENT_TEXT_MAX,
-        };
-        if a.text.len() as i64 > max {
+        let set = self.setting(cx, &keys::INTENT_TEXT_MAX);
+        let max = set
+            .as_int()
+            .and_then(|max| usize::try_from(max).ok())
+            .unwrap_or(0);
+        if set != Value::Absent && a.text.len() > max {
             return Err(Refusal::new(words::INTENT_TOO_LONG, format!("an intent of {} bytes is over {} ({max})", a.text.len(), keys::INTENT_TEXT_MAX)));
         }
         let kind = self.0.kinds.iter().find(|kind| kind.name == kinds::INTENT).expect("a declared kind");

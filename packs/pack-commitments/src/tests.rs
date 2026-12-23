@@ -14,9 +14,17 @@ fn every_key_is_normal_and_holds_todays_number() {
     let d = declaration();
     let int = |name: &core_pack_api::base::register::Name| d.keys.iter().find(|k| &k.name == name).and_then(|k| k.default.as_int());
     assert_eq!(int(&crate::keys::LEAD), Some(86_400), "DEFAULT_LEAD, in seconds");
-    assert_eq!(int(&crate::keys::TEXT_MAX), Some(8_192));
-    assert_eq!(int(&crate::keys::REFERENCE_MAX), Some(1_024));
-    assert_eq!(int(&crate::keys::SCHEDULE_TEXT_MAX), Some(1_024));
+    use core_pack_api::decls::setting::{AbsentEnd, Value};
+    for name in [
+        crate::keys::TEXT_MAX,
+        crate::keys::REFERENCE_MAX,
+        crate::keys::SCHEDULE_TEXT_MAX,
+    ] {
+        let key = d.keys.iter().find(|key| key.name == name);
+        let key = key.expect("a key of the pack");
+        assert_eq!(key.default, Value::Absent, "{name}");
+        assert_eq!(key.absent, Some(AbsentEnd::Loosest), "{name}");
+    }
     assert_eq!(int(&crate::keys::SLOTS_PER_PASS), Some(100));
     // Check the pack's own keys; the verb keys are tested separately.
     let owner_open: std::collections::BTreeSet<_> = d

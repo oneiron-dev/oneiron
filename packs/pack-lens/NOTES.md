@@ -138,9 +138,10 @@ cases) are 3,969 lines here.
   fingerprint of the structure (the old behavior fingerprint: atom tree, bound handles, inventory) is
   `Checked.structure`. Which element triggers which command is the tree's: two versions that declare the same
   actions and move a command from one button to another have one fingerprint.
-- The bounds: a decode holds a ceiling in code; the Settings' values are held by ONE walk over the decoded value
-  (`wire/bounds.rs`), called at every door. A text block's long literal is framed at the Setting's value before
-  the decode (the old fix 11257).
+- The bounds are not set by default. A decode holds one ceiling in code, how deep an expression nests (64), so that a
+  hostile file cannot crash the reader; a text and a token have none. The Settings' values are held by ONE walk over the
+  decoded value (`wire/bounds.rs`), called at every door. A text block's long literal is framed at the Setting's value
+  before the decode (the old fix 11257).
 - The guard before an address reads every string of a tree (`src/file.rs`): a scheme with an authority, markup
   that loads or runs and a call that fetches, anywhere; at the start of a word any scheme with what it names
   behind it, two slashes, `www.` and a host with a path. A backslash is read as a slash. It is strict on purpose:

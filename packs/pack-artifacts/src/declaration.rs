@@ -4,7 +4,9 @@ use crate::forms::names as form;
 use crate::{EFFECT_PUBLISHED, EFFECT_ROWS, PACK, fills, keys, kinds, port, receipts, tables, verbs, words};
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::decls::grant::roles::{GUEST, MEMBER};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, CompareRule, KeyDecl, Loss, PlaceKind, Value, ValueType,
+};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, PortDecl, PortOperation, Reach, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
@@ -127,7 +129,16 @@ fn declared_verbs() -> Vec<VerbDecl> {
 }
 
 fn declared_keys() -> Vec<KeyDecl> {
-    let int = |name, value: usize| KeyDecl::new(name, Value::Int(value as i64), Value::Int(value as i64), CompareRule::NotComparable);
+    // A limit nobody set: `Absent`, the loosest. A smaller number is stricter, down to `strictest`.
+    let not_set = |name, strictest: i64| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            Value::Int(strictest),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+    };
     // Which pack fills the port for a kind of row. A plain file is this pack's own. The filler answers `pin` and
     // `file`, so the key decides which bytes a publish sends out: it is risky (the Owner's, or a Grant of his).
     let fillers = Value::Map(BTreeMap::from([(kinds::FILE.as_str().to_owned(), Value::Name(PACK))]));
@@ -135,13 +146,12 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::KIND_FILLERS, fillers.clone(), fillers, CompareRule::NotComparable).risky(),
         // Where a new pointer starts; a wider start still meets the send's ask.
         KeyDecl::new(keys::PUBLISH_TIER, Value::Text(TIER_PRIVATE.into()), Value::Text(TIER_PRIVATE.into()), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
-        // A person's own: how many places a detached comment is offered.
-        int(keys::CARRY_OFFERS, crate::reattach_rules::DEFAULT_MAX_OFFERS as usize).at(&[PlaceKind::Vault, PlaceKind::Person]),
-        // The old bound of a briefing (the old `CONTEXT_SPEC_MAX_TEXT_BYTES`), at today's number.
-        int(keys::BRIEFING_MAX_BYTES, crate::thread_text::BRIEFING_MAX_BYTES),
-        // The old bounds of an export's presentation, at today's numbers.
-        int(keys::EXPORT_NAME_MAX_BYTES, crate::serve_check::EXPORT_NAME_MAX_BYTES),
-        int(keys::EXPORT_MEDIA_TYPE_MAX_BYTES, crate::serve_check::EXPORT_MEDIA_TYPE_MAX_BYTES),
+        // A person's own: how many places a detached comment is offered. Not set: every place.
+        not_set(keys::CARRY_OFFERS, 1).at(&[PlaceKind::Vault, PlaceKind::Person]),
+        // Not set: a briefing holds the whole thread, and a name and a media type are of any length.
+        not_set(keys::BRIEFING_MAX_BYTES, 0),
+        not_set(keys::EXPORT_NAME_MAX_BYTES, 0),
+        not_set(keys::EXPORT_MEDIA_TYPE_MAX_BYTES, 0),
     ]
 }
 

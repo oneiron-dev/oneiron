@@ -91,7 +91,7 @@ pub mod keys {
     pub const OPTIONS_MAX: Name = Name::new("judge.options.max");
     /// The fewest options a chunk of a tournament holds.
     pub const TOURNAMENT_CHUNK_MIN: Name = Name::new("judge.tournament.chunk_min");
-    /// The most bytes of a question's text.
+    /// The most bytes of a question's text. No code reads or declares it: no question is dropped for its length.
     pub const QUESTION_TEXT_MAX_BYTES: Name = Name::new("judge.question.text_max_bytes");
     /// A state over it is cut to fit, not refused.
     pub const STATE_MAX_BYTES: Name = Name::new("judge.state.max_bytes");
@@ -99,7 +99,7 @@ pub mod keys {
     pub const SCORE_LEVEL_MAX_BYTES: Name = Name::new("judge.score_level.max_bytes");
     /// A note later than this many milliseconds is the template's.
     pub const NOTE_BUDGET_MS: Name = Name::new("judge.note.budget_ms");
-    /// The most bytes of a note's task.
+    /// The most bytes of a note's task. No code reads or declares it: a note's task goes whole.
     pub const NOTE_TASK_MAX_BYTES: Name = Name::new("judge.note.task_max_bytes");
 }
 

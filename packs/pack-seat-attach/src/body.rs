@@ -9,6 +9,7 @@ use crate::forms::{
 use crate::{declaration, keys, kinds, lease, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{
@@ -351,9 +352,13 @@ impl SeatAttach {
             ));
         };
         let (calls, newest) = recorded_alive(view, &a);
+        let ended_kept = match cx.settings.get(&keys::ENDED_KEPT) {
+            None | Some(Value::Absent) => None,
+            Some(kept) => Some(kept.as_int().unwrap_or(1)),
+        };
         let (lease, kept) = (
             lease::lease_of(self.int(cx, &keys::LEASE_MS)),
-            lease::kept_of(self.int(cx, &keys::ENDED_KEPT)),
+            lease::kept_of(ended_kept),
         );
         let (answer, changed) = lease::hand_over(&mut a, request, cx.at, lease, kept, newest)?;
         // Every hand-over that answers, a parked one and the two early answers included, has copied the newest `alive`

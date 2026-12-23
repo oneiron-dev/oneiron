@@ -7,7 +7,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::powers::{READ, WORK};
 use core_pack_api::decls::grant::roles;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, CarryDecl, CarryLive, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, VerbPattern, Version, Words, WorkDecl};
 
@@ -21,8 +21,6 @@ pub const LANGUAGE_DEFAULT: &str = "typescript";
 pub const RETRY_WAITS_MS: [i64; 3] = [250, 1000, 4000];
 pub const STEPS_PAGE_DEFAULT: i64 = 32;
 pub const STEPS_PAGE_MAX: i64 = 128;
-pub const REPLY_KEPT_BYTES_MAX: i64 = 390_144;
-pub const CONSOLE_INLINE_BYTES: i64 = 524_288;
 
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -134,9 +132,20 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::STEPS_PAGE_DEFAULT, STEPS_PAGE_DEFAULT, CompareRule::NotComparable),
         // Smaller is stricter; a stored 0 reads as 1.
         int(keys::STEPS_PAGE_MAX, STEPS_PAGE_MAX, CompareRule::SmallerIsStricter),
-        int(keys::REPLY_KEPT_BYTES_MAX, REPLY_KEPT_BYTES_MAX, CompareRule::NotComparable),
-        int(keys::CONSOLE_INLINE_BYTES, CONSOLE_INLINE_BYTES, CompareRule::NotComparable),
-        // The Owner's deadline of one try at the door (M2's step 6 states it).
-        int(keys::TRY_WRAP_AFTER_MS, crate::body::one_try::WRAP_AFTER_MS, CompareRule::NotComparable),
+        // Not set: a page shows a step's reply and console whole, and a try's model call has no deadline.
+        not_set(keys::REPLY_KEPT_BYTES_MAX),
+        not_set(keys::CONSOLE_INLINE_BYTES),
+        not_set(keys::TRY_WRAP_AFTER_MS),
     ]
+}
+
+/// A limit nobody set: `Absent`, the loosest. A smaller number is stricter, and 0 the strictest.
+fn not_set(name: Name) -> KeyDecl {
+    KeyDecl::new(
+        name,
+        Value::Absent,
+        Value::Int(0),
+        CompareRule::SmallerIsStricter,
+    )
+    .absent(AbsentEnd::Loosest, ValueType::Int)
 }

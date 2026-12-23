@@ -5,7 +5,7 @@ use crate::{EFFECT_ROWS, PACK, UNIT_MODEL_CREDIT, keys, kinds, lens, port, recei
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Loss, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{
@@ -15,9 +15,6 @@ use core_pack_api::{
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 2, 0);
-
-/// Today's bound on an intent's text (the old `LENS_INTENT_MAX_BYTES`).
-pub const INTENT_TEXT_MAX: i64 = 16_384;
 
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -97,11 +94,16 @@ fn declared_verbs() -> Vec<VerbDecl> {
 
 fn declared_keys() -> Vec<KeyDecl> {
     let off = || Value::Bool(false);
-    // CHOICE[adopt-key]: off by default, a regenerated version is offered and a call of its own selects it; on,
-    // `lensadopt.regenerate_and_adopt` selects a layout-only one in its own act (never under the pack's own Grant:
-    // the Gate judged that verb for its caller), and the proposer's own layout-only version passes at their next
-    // `lensadopt.select` even where `lensadopt.select_own_proposal` is off.
-    let adopt = KeyDecl::new(keys::ADOPT_LAYOUT_ONLY, off(), off(), CompareRule::NotComparable);
+    // CHOICE[adopt-key]: on by default, `lensadopt.regenerate_and_adopt` selects a layout-only version in its own act
+    // (never under the pack's own Grant: the Gate judged that verb for its caller), and the proposer's own layout-only
+    // version passes at their next `lensadopt.select` even where `lensadopt.select_own_proposal` is off. Off, a
+    // regenerated version is offered and a call of its own selects it; a row that cannot be read reads as off.
+    let adopt = KeyDecl::new(
+        keys::ADOPT_LAYOUT_ONLY,
+        Value::Bool(true),
+        off(),
+        CompareRule::NotComparable,
+    );
     // On by default (the design ruling of 23 Dec 2026): who proposed a version selects it too, when they hold
     // `lensadopt.select`. Off, someone else than the proposer selects it; a row that cannot be read reads as off.
     let own = KeyDecl::new(
@@ -110,7 +112,14 @@ fn declared_keys() -> Vec<KeyDecl> {
         off(),
         CompareRule::NotComparable,
     );
-    let intent_max = KeyDecl::new(keys::INTENT_TEXT_MAX, Value::Int(INTENT_TEXT_MAX), Value::Int(INTENT_TEXT_MAX), CompareRule::SmallerIsStricter);
+    // Not set: an intent of any length is saved (the old `LENS_INTENT_MAX_BYTES` refused one over 16,384 bytes).
+    let intent_max = KeyDecl::new(
+        keys::INTENT_TEXT_MAX,
+        Value::Absent,
+        Value::Int(0),
+        CompareRule::SmallerIsStricter,
+    )
+    .absent(AbsentEnd::Loosest, ValueType::Int);
     vec![adopt, own, intent_max]
 }
 

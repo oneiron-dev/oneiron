@@ -5,7 +5,9 @@ use crate::{ATTACHMENT_ROWS, PACK, keys, kinds, outside, verbs, words};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::grant::roles::{DELEGATE, MEMBER};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, CompareRule, KeyDecl, Loss, PlaceKind, Value, ValueType,
+};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
     BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version,
@@ -22,12 +24,6 @@ pub const WAKES_PAGE: i64 = 256;
 /// waits are a helper's 5 s and a poll's 8 s (`wake_adapters/delivery.rs`, `mcp_bridge/wake.rs`). A NORMAL key.
 // CHOICE[SEATATTACH-lease]
 pub const LEASE_MS: i64 = 300_000;
-/// Ended tries kept with their end until their run's next try is answered with it (a detach ended them, or a try of
-/// another run came), the carried try counted. Under `agent-dispatch`'s mend such a run's next try is due at once (its
-/// lease lapsed), so a few cover every case. No end is ever dropped: while they are full, a new run is given back
-/// (`GaveBack`) until the dispatcher has heard one. A NORMAL key.
-// CHOICE[SEATATTACH-ended-kept]
-pub const ENDED_KEPT: i64 = 8;
 
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -113,7 +109,17 @@ pub fn declaration() -> Declaration {
     d.keys = vec![
         int(keys::WAKES_PAGE, WAKES_PAGE),
         int(keys::LEASE_MS, LEASE_MS),
-        int(keys::ENDED_KEPT, ENDED_KEPT),
+        // Ended tries kept with their end until their run's next try is answered with it, the carried try counted. No
+        // end is ever dropped: with a number set, a new run is given back (`GaveBack`) while they fill it. Not set by
+        // default: every end is kept and no new run is given back.
+        // CHOICE[SEATATTACH-ended-kept]
+        KeyDecl::new(
+            keys::ENDED_KEPT,
+            Value::Absent,
+            Value::Int(1),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int),
         owner_open(verbs::TAKE),
         owner_open(verbs::ALIVE),
         owner_open(verbs::ACK),

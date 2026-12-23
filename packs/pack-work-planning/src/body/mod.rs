@@ -13,6 +13,7 @@ mod workflow;
 use crate::{declaration, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::{KeyDecl, Value};
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, View};
 use core_pack_api::{
@@ -70,15 +71,18 @@ impl<'a> Act<'a> {
             .expect("a kind this pack declares")
     }
 
-    /// A key's value in force for this act; a value that does not read as a number reads as the key's strictest.
-    pub fn setting(&self, key: &Name) -> i64 {
-        let decl = self
-            .body
+    fn declared(&self, key: &Name) -> &KeyDecl {
+        self.body
             .declaration
             .keys
             .iter()
             .find(|k| &k.name == key)
-            .expect("a key this pack declares");
+            .expect("a key this pack declares")
+    }
+
+    /// A key's value in force for this act; a value that does not read as a number reads as the key's strictest.
+    pub fn setting(&self, key: &Name) -> i64 {
+        let decl = self.declared(key);
         match self.cx.settings.get(key) {
             Some(value) => value.as_int().or_else(|| decl.strictest.as_int()),
             None => decl.default.as_int(),
@@ -86,8 +90,12 @@ impl<'a> Act<'a> {
         .unwrap_or(0)
     }
 
-    /// A bound that is a key's value: the refusal names the key.
+    /// A bound that is a key's value: any size fits while it is not set, and the refusal names the key.
     pub fn fits(&self, what: &str, size: usize, key: &Name) -> Result<(), Refusal> {
+        let in_force = self.cx.settings.get(key);
+        if *in_force.unwrap_or(&self.declared(key).default) == Value::Absent {
+            return Ok(());
+        }
         let most = self.setting(key);
         if i64::try_from(size).is_ok_and(|size| size <= most) {
             Ok(())

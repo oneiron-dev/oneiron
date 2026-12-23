@@ -24,7 +24,7 @@ pub const RUN_PURPOSE: Purpose = Purpose::new("critic.run.id");
 // CHOICE[CRIT-threshold]: the old triage passed the literal 0.9; the brief makes no key of it, so it stays the rule's constant.
 pub const AUTO_RESOLVE_PER_MILLE: u16 = 900;
 
-/// The bounds in force for one act, read from its Settings (each a key with the old number as its default).
+/// The bounds in force for one act, read from its Settings; `usize::MAX` where a key is not set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
     pub ref_bytes: usize,
@@ -384,7 +384,7 @@ pub fn check_whole(shown: usize, written: u32) -> Result<(), Refusal> {
 
 pub fn check_anchor(anchor: Option<&Anchor>, needs_anchor: bool, bounds: &Bounds) -> Result<(), Refusal> {
     match anchor {
-        // CHOICE[CRIT-anchor]: the design's "refuses without an anchor" is the default of `critic.outcome.needs_anchor`.
+        // CHOICE[CRIT-anchor]: the design's "refuses without an anchor" is `critic.outcome.needs_anchor` switched on.
         None if needs_anchor => Err(Refusal::new(
             words::NO_ANCHOR,
             format!("an outcome needs an anchor (an Owner's verdict, a held-out run, an audit or an outcome in the world) while the key {} is on", keys::OUTCOME_NEEDS_ANCHOR),

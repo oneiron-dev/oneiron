@@ -145,7 +145,8 @@ And ten tests of the pure parts in `src/tests.rs`, four of them properties (the 
 Kept, rule for rule and in the old order (`src/check.rs`): spans in (message, start, end) order with no shared
 coordinates; a mood in range (valence -1 to 1, arousal and dominance 0 to 1, finite); each window's mood in range,
 from a place to a later or equal place on character boundaries; each span in a message of the turn, nonempty,
-inside the text, on character boundaries, with a label of 1 to `tag.label.max_bytes` bytes and a confidence in 0 to
+inside the text, on character boundaries, with a label of 1 byte or more (at most `tag.label.max_bytes` where it is
+set; it is not by default) and a confidence in 0 to
 1; a span carries at most one link of the three kinds; a link in the turn points back; a link out of the turn names
 a turn and a message the input sent (an earlier one, or a later one of a second reading); a relation joins two
 different spans. The check is of structure, never of size. An answer is read strictly: a field outside the form

@@ -229,9 +229,9 @@ impl HealthBody {
     }
 
     /// The hidden flaws audits found for one agent inside the call's place, each by the rate stamped on its check.
-    /// The sums count every check; the list is cut at `health.cards.read_limit`.
+    /// The sums count every check; the list is cut at `health.cards.read_limit` where one is set.
     pub(super) fn findings(&self, cx: &ActContext, view: &dyn View, args: FindingsArgs) -> Result<Answer, Refusal> {
-        let limit = self.int(cx, &keys::CARDS_READ_LIMIT).clamp(1, i64::from(u32::MAX)) as usize;
+        let limit = self.read_most(cx);
         let mut out = Findings::default();
         for (key, _, check) in check_rows(cx, view) {
             if check.agent != args.agent {

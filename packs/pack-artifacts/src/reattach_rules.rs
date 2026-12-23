@@ -7,11 +7,8 @@
 //! ("Reattach here?"), up to the Setting's count; nothing moves until a person picks one, and a thread is reattached
 //! only where the words read exactly as it kept them. Whatever the count, nothing is reattached on a guess.
 
-/// The places one offer has always listed (the old `DEFAULT_MAX_OFFERS`): the default of `artifacts.carry.offers`.
-pub const DEFAULT_MAX_OFFERS: u32 = 16;
-
-/// The fewest places an offer lists, and the strictest value of `artifacts.carry.offers` (lower is tighter: a search
-/// withholds every place past the count).
+/// The fewest places an offer lists where `artifacts.carry.offers` is set (lower is tighter: a search withholds
+/// every place past the count). Not set, the default: every place is offered.
 pub const FEWEST_OFFERS: u32 = 1;
 
 /// Why a value is not a count of offered places.
@@ -94,11 +91,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_offer_count_is_at_least_one_and_defaults_to_sixteen() {
+    fn the_offer_count_is_at_least_one() {
         assert_eq!(check_offer_count(0), Err(OfferCountRefused::BelowOne));
         assert_eq!(check_offer_count(-3), Err(OfferCountRefused::BelowOne));
         assert_eq!(check_offer_count(1), Ok(1));
-        assert_eq!(check_offer_count(i64::from(DEFAULT_MAX_OFFERS)), Ok(16));
+        assert_eq!(check_offer_count(16), Ok(16));
         assert_eq!(check_offer_count(i64::from(u32::MAX) + 1), Err(OfferCountRefused::AboveCeiling { ceiling: u32::MAX }));
     }
 

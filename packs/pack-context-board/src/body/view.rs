@@ -34,6 +34,9 @@ pub(crate) struct View {
     /// The total was said by the reader's own view, a template or the call: it is of everything, the blocks that say
     /// a size of their own with it.
     of_everything: bool,
+    /// The total is what the preset gives: nobody set `board.budget.total` at the act's place, and what a view, a
+    /// template or the call says of it, if anything, cannot be counted.
+    unset: bool,
 }
 
 impl View {
@@ -44,12 +47,18 @@ impl View {
         here.next().map(|value| &value.value)
     }
 
-    /// Keeps the frame to its room, where the blocks' own sizes come to `beside`: the tokens before the caller's own
-    /// reduction. A ceiling is of everything.
-    pub fn keep_to(&mut self, beside: u64) -> usize {
+    /// Keeps the frame to its room, where the blocks' own sizes come to `beside` and the caller asks for `caller`
+    /// tokens: the tokens before the caller's own reduction. The preset's total is how much a frame takes unasked and
+    /// no limit: a caller that asks for more has it. A ceiling is of everything.
+    pub fn keep_to(&mut self, beside: u64, caller: Option<u32>) -> usize {
         let room = &mut self.room;
         let beside_it = if self.of_everything { 0 } else { beside };
-        let before = room.tokens.saturating_add(beside_it);
+        let more = if self.unset {
+            caller.map_or(0, u64::from)
+        } else {
+            0
+        };
+        let before = room.tokens.saturating_add(beside_it).max(more);
         let mut cap = before;
         if let Some(ceiling) = &mut room.ceiling {
             cap = before.min(ceiling.most);
@@ -246,6 +255,8 @@ pub(crate) fn of(
         by_layer,
         Some(Origin::Said(SaidAt { layer, .. })) if *layer != Layer::Preset
     );
+    let set = scoped.iter().any(|edit| edit.key == keys::BUDGET_TOTAL);
+    let unset = !set && (told.is_none() || !of_everything);
     let references = plan.references.iter().map(|read| &read.cut);
     let cuts = own.map(|own| &own.cut).into_iter().chain(references);
     let cuts = cuts.chain(template.as_ref().map(|template| &template.cut));
@@ -269,6 +280,7 @@ pub(crate) fn of(
         room,
         made_from,
         of_everything,
+        unset,
     })
 }
 

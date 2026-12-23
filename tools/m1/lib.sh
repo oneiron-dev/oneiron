@@ -68,6 +68,15 @@ def walk(x):
 r = walk(d)
 if r is None: sys.exit(1)
 print(r if isinstance(r, str) else json.dumps(r))' "$@" 2>/dev/null; }
+# deadline_ms <file>: the milliseconds of a deadline as setting.read answered them, and nothing where the key is not set (no
+# deadline); exit 1 for an answer that is neither
+deadline_ms() {
+  local value; value=$(jget "$1" value) || return 1
+  [ "$value" = Absent ] && return 0
+  value=$(printf '%s' "$value" | tr -dc '0-9'); [ -n "$value" ] && printf '%s' "$value"
+}
+# in_time <seconds> <deadline ms>: these seconds end inside that deadline; where none is set they always do
+in_time() { [ -z "$2" ] || [ $(( $1 * 1000 )) -le "$2" ]; }
 # jhas <file> <json value>: the file's JSON holds that value somewhere
 jhas() { python3 -I -c '
 import json, sys

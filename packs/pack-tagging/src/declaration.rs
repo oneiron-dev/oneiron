@@ -6,7 +6,9 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{Backoff, JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, ChangeHook, CompareRule, KeyDecl, PlaceKind, Value, ValueType,
+};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PlaceFrom, RolePreset, Undo, VerbDecl, Version, Words};
@@ -25,7 +27,6 @@ pub const TAG_SLOT_TEXT: &[u8] = include_bytes!("../TAG-SLOT.md");
 pub mod defaults {
     pub const CONTEXT: i64 = 256;
     pub const CONTEXT_MESSAGES_PER_TURN: i64 = 256;
-    pub const LABEL_MAX_BYTES: i64 = 64;
     pub const AGAIN_AFTER: i64 = 2;
     pub const REMARK_TURNS_PER_RUN: i64 = 256;
     pub const DAY_MS: u64 = 86_400_000;
@@ -126,7 +127,14 @@ fn declared_keys() -> Vec<KeyDecl> {
         map(keys::RELATIONS, crate::forms::shipped_relations()),
         int(keys::CONTEXT, defaults::CONTEXT),
         int(keys::CONTEXT_MESSAGES_PER_TURN, defaults::CONTEXT_MESSAGES_PER_TURN),
-        int(keys::LABEL_MAX_BYTES, defaults::LABEL_MAX_BYTES),
+        // Not set: a label of any length is kept (the old engine refused one over 64 bytes).
+        KeyDecl::new(
+            keys::LABEL_MAX_BYTES,
+            Value::Absent,
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int),
         int(keys::AGAIN_AFTER, defaults::AGAIN_AFTER),
         KeyDecl::new(keys::REMARK_EVERY, daily.clone(), daily, CompareRule::NotComparable).on_change(arms_remark()),
         int(keys::REMARK_TURNS_PER_RUN, defaults::REMARK_TURNS_PER_RUN),

@@ -85,10 +85,12 @@ run is never carried twice because each end is kept exactly as long as the dispa
   of another run came while it was lapsed, past its wrap, or holding its result (then it keeps the HARNESS'S end; the
   third reading's LOW). Its run's next try is answered with that kept end, and it moves to the answered slot. NO END
   IS EVER DROPPED (the lead's ruling on the fourth reading): with the carried try they stay within
-  `seatattach.ended_kept` (8), and while they fill it a new run is given back (`GaveBack`, the port's "not now":
-  nothing changes) until the dispatcher hears one. THE COST: a run the dispatcher never tries again (under the names
-  as published every parked run, since a park of an outside seat fails it; under SEAT-PARK's mend a run it gives up
-  itself) holds its slot for good, so eight such runs stop the seat carrying any run until the agent's erase. A
+  `seatattach.ended_kept` where it is set, and while they fill it a new run is given back (`GaveBack`, the port's
+  "not now": nothing changes) until the dispatcher hears one. It is not set by default (23 Dec 2026; it was 8): no
+  run is given back. THE COST of a number: a run the dispatcher never tries again (under the names as published every
+  parked run, since a park of an outside seat fails it; under SEAT-PARK's mend a run it gives up itself) holds its
+  slot for good, so that many such runs stop the seat carrying any run until the agent's erase; with none set the row
+  grows by one small end for each. A
   thousand runs ended and heard leave the row the same size (`the_row_stays_the_same_size_however_many_runs_end_on_it`).
 The stored form changed (`ended_runs` is gone, `unanswered` and the carried try's `wrap_at` are new, both skipped
 when empty): no vault holds a row of the earlier form, the move has not shipped.
@@ -132,8 +134,8 @@ limit: the try the detach ended does not come back (the dispatcher was told "sea
   `WAKE_POLL_TIMEOUT`), neither a lease. The core's Run has a lease of its executor (`core-run`, `lease_end`), not of
   a parked try. So it stays a key (a park needs a number), NORMAL.
 - `seatattach.wakes.page` = 256 (CHOICE[DISP-8], the old bridge's 256 pending wakes, now a page size).
-- `seatattach.ended_kept` = 8 (`// CHOICE[SEATATTACH-ended-kept]`), NORMAL: ends nobody heard yet, kept for their
-  run's next try; 0 or below reads as the default. No old number stands behind it (the old delivery kept no run).
+- `seatattach.ended_kept` not set (`// CHOICE[SEATATTACH-ended-kept]`), NORMAL: ends nobody heard yet, kept for their
+  run's next try; below 1 reads as 1. No old number stands behind it (the old delivery kept no run).
 
 ## Old lines
 | Old (relative to the old repository) | Lines | Here |

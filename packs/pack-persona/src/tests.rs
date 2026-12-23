@@ -25,9 +25,17 @@ fn both_keys_before_a_secret_leaving_are_risky_and_off_and_no_other_is() {
         .map(|k| &k.name)
         .collect();
     // And who reads a person's book besides the person and an Owner: off is nobody. And the one way past the
-    // verdict a model change rests on: off is "every admit needs its verdict".
+    // verdict a model change rests on: the one that starts on, since off is a rule, "every admit needs its verdict",
+    // and no protective rule holds until somebody sets it.
     assert_eq!(risky, [&keys::SNAPSHOT_RESTRICTED, &keys::SNAPSHOT_TOP_BAND, &keys::BOOKS_READERS, &keys::SEAT_ADMIT_WITHOUT_VERDICT]);
     for key in d.keys.iter().filter(|k| !k.set_by.is_normal()) {
+        if key.name == keys::SEAT_ADMIT_WITHOUT_VERDICT {
+            assert_eq!(
+                key.default,
+                core_pack_api::decls::setting::Value::Bool(true)
+            );
+            continue;
+        }
         let off = [core_pack_api::decls::setting::Value::Bool(false), core_pack_api::decls::setting::Value::Text(String::new())];
         assert!(off.contains(&key.default), "{} is off by default", key.name);
     }

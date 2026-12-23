@@ -184,7 +184,18 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
         Some(kind) if kind == fit_kinds::UNREAD => FitKind::Unread,
         _ => FitKind::OwnerAsked,
     };
-    let fit = fit_package(&FitInput { kind, file_paths: &paths, surface: &surface, scan: &NO_SCAN, caller_holds: &holds, advisory_ids: &[], advisory_ask: act.flag(&keys::FIT_ADVISORY_ASK), analysis_bytes: act.int(&keys::FIT_ANALYSIS_BYTES), hold_code });
+    let bound = act.bound(&keys::FIT_ANALYSIS_BYTES);
+    let fit = fit_package(&FitInput {
+        kind,
+        file_paths: &paths,
+        surface: &surface,
+        scan: &NO_SCAN,
+        caller_holds: &holds,
+        advisory_ids: &[],
+        advisory_ask: act.flag(&keys::FIT_ADVISORY_ASK),
+        analysis_bytes: bound,
+        hold_code,
+    });
     // The owner's S44: code a person saves comes into use at once with a warning, unless the hold is on.
     let code = file.role == FileRole::Callable || paths.iter().any(|path| path.starts_with("scripts/"));
     let ready = fit.outcome == FitOutcome::Ready && !(code && hold_code);
@@ -198,7 +209,6 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
     let state = life::born(by_a_person || a_body_may, ready);
     let hits = u32::from(!ready);
     // The reason kept with the decision, in the old order: a rule hit, then code that waits, then the fit's own.
-    let bound = act.int(&keys::FIT_ANALYSIS_BYTES);
     let analysis = if fit.outcome == FitOutcome::Ready && !ready {
         let held = format!("it carries code; code stays a candidate while {} is on", keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS);
         held.chars().take(bound).collect()
@@ -439,7 +449,9 @@ pub(crate) fn load(act: &Act, args: LoadArgs) -> Result<Answer, Refusal> {
 /// The hook before `skills.admit` by an agent or the system: a candidate that names more needs than the version
 /// in use asks a person, while `skills.admit.ask_on_more_needs` is on.
 pub(crate) fn ask_on_more_needs(decl: &Declaration, cx: &ActContext, view: &dyn View, point: &HookPoint) -> HookOutcome {
-    let on = cx.settings.get(&keys::ASK_ON_MORE_NEEDS).map_or(true, |value| value.as_bool().unwrap_or(true));
+    // Not handed in (tests alone): the default, off. A value that is no switch reads as on.
+    let on = cx.settings.get(&keys::ASK_ON_MORE_NEEDS);
+    let on = on.is_some_and(|value| value.as_bool().unwrap_or(true));
     // The point carries the call's whole input frame. An input that does not read is the verb's to refuse.
     let Some(admit) = decl.verbs.iter().find(|verb| verb.name == verbs::ADMIT) else { return HookOutcome::Continue };
     let Ok(frame) = core_pack_api::read_input(admit, &cx.place, &point.args) else { return HookOutcome::Continue };

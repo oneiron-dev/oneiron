@@ -164,7 +164,7 @@ pub struct RoomSeen {
     /// The blocks' own sizes, which stand beside a total nobody but the preset or a Setting says.
     pub beside: u64,
     pub ceiling: Option<Ceiling>,
-    /// The caller's own reduction (`BuildArgs::budget_tokens`).
+    /// What the caller asked for (`BuildArgs::budget_tokens`): less, or more where nobody set a total.
     pub caller: Option<u32>,
     /// The cap that held.
     pub cap: u32,

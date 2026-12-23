@@ -82,7 +82,17 @@ fn plan_shape_ranks_solo_first_then_the_shipped_shapes_of_a_team_and_refuses_mor
     let vote = seen.iter().find(|shape| shape.0 == "vote:3").expect("a vote of three");
     let committee = seen.iter().find(|shape| shape.0 == "committee:3").expect("a committee of three");
     assert_eq!((vote.2, committee.2), (650, 500), "on a type its line names a shape stands at the line's prior, elsewhere at the shipped one");
-    let too_many = plans.refused(None, verbs::SHAPE, &ask("judge", (0..33).map(|n| format!("stand-in-model-{n}")).collect()));
+    // By default no number of models is refused; an Owner's number is, and the refusal names its key.
+    let many: Vec<String> = (0..33).map(|n| format!("stand-in-model-{n}")).collect();
+    let whole: Shapes = plans.done(None, verbs::SHAPE, &ask("judge", many.clone()));
+    assert_eq!(whole.shapes.len(), 33 * 7, "each model in each shape");
+    let most = core_pack_api::decls::setting::Value::Int(32);
+    let set = plans.vault.set(None, keys::SHAPE_MODELS_MAX, most);
+    assert!(
+        matches!(set, core_gate::types::CallAnswer::Done { .. }),
+        "{set:?}"
+    );
+    let too_many = plans.refused(None, verbs::SHAPE, &ask("judge", many));
     assert_eq!(too_many.word, words::INPUT_TOO_LARGE);
     assert!(too_many.why.contains(keys::SHAPE_MODELS_MAX.as_str()), "the refusal names the key: {}", too_many.why);
 }

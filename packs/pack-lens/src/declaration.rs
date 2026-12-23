@@ -5,7 +5,7 @@ use crate::{EFFECT_ROWS, PACK, keys, kinds, port, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Loss, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
@@ -15,12 +15,6 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 
 /// The text for models that says what the pack is for and describes the atom kit.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
-
-/// Today's bounds of the wire, each the default of its key (the old lens wire's `MAX_LENS_TEXT_BYTES`,
-/// `MAX_LENS_TOKEN_BYTES`, `MAX_PROP_EXPRESSION_DEPTH`).
-pub const TEXT_MAX: i64 = 16 * 1024;
-pub const TOKEN_MAX: i64 = 128;
-pub const PROP_EXPRESSION_DEPTH: i64 = 8;
 
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
@@ -98,14 +92,24 @@ fn declared_verbs() -> Vec<VerbDecl> {
 
 fn declared_keys() -> Vec<KeyDecl> {
     let cap = |name: Name, today: i64| KeyDecl::new(name, Value::Int(today), Value::Int(0), CompareRule::SmallerIsStricter);
+    // A bound nobody set; a row that cannot be read stands at nought, the strictest.
+    let not_set = |name: Name| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+    };
     vec![
         // The one guard: before a secret leaving. Only the Owner switches it off.
         KeyDecl::new(keys::REFUSE_ADDRESSES_IN_LEAVES, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
-        cap(keys::TEXT_MAX, crate::declaration::TEXT_MAX),
-        cap(keys::TOKEN_MAX, TOKEN_MAX),
-        cap(keys::PROP_EXPRESSION_DEPTH, PROP_EXPRESSION_DEPTH),
+        not_set(keys::TEXT_MAX),
+        not_set(keys::TOKEN_MAX),
+        not_set(keys::PROP_EXPRESSION_DEPTH),
         cap(keys::LIST_PAGE_MAX, 200),
-        cap(keys::REF_SNIPPET_CHARS, 280),
+        not_set(keys::REF_SNIPPET_CHARS),
         cap(keys::DEFAULT_DOSSIER_LINES, 32),
         cap(keys::DEFAULT_DOSSIER_LINE_BYTES, 512),
         cap(keys::DEFAULT_EXCERPT_BYTES, 1_024),

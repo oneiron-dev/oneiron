@@ -216,7 +216,8 @@ pub struct StreamSeen {
     /// Parts saved so far, and the bytes of text they hold.
     pub parts: u32,
     pub bytes: u64,
-    /// When the stream is ended as idle if no part follows.
+    /// When the stream is ended as idle if no part follows; the last moment there is while
+    /// `talk.stream.idle_after` is not set, for a stream that is not ended as idle.
     pub idle_at: Moment,
 }
 

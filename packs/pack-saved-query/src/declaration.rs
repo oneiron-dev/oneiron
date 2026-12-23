@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles::{DELEGATE, MEMBER};
 use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
@@ -19,8 +19,6 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 pub const SWEEP_EVERY_SECS: i64 = 60;
 pub const SWEEP_PAGE_ROWS: i64 = 256;
 pub const WHY_MAX_BYTES: i64 = 512;
-/// Old `crates/oneiron-store/src/query_memo_codec.rs`, `MAX_TEXT_BYTES`.
-pub const FILTER_TEXT_MAX_BYTES: i64 = 512;
 
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
@@ -87,14 +85,21 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
-/// The keys: every one NORMAL, at the vault, a preference that refuses nothing.
+/// The keys: every one NORMAL, at the vault. None refuses anything by default.
 fn declared_keys() -> Vec<KeyDecl> {
     let int = |name, value| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
     vec![
         int(keys::SWEEP_EVERY_SECS, SWEEP_EVERY_SECS),
         int(keys::SWEEP_PAGE_ROWS, SWEEP_PAGE_ROWS),
         int(keys::WHY_MAX_BYTES, WHY_MAX_BYTES),
-        int(keys::FILTER_TEXT_MAX_BYTES, FILTER_TEXT_MAX_BYTES),
+        // Not set: a filter's text has no longest length (old `query_memo_codec.rs`, `MAX_TEXT_BYTES`, 512).
+        KeyDecl::new(
+            keys::FILTER_TEXT_MAX_BYTES,
+            Value::Absent,
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int),
     ]
 }
 

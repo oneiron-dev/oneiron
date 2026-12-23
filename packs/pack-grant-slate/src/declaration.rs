@@ -90,8 +90,16 @@ fn declared_keys() -> Vec<KeyDecl> {
     vec![
         // The mode proposed where no rule says more; it refuses nothing.
         KeyDecl::new(keys::DEFAULT_MODE, mode.clone(), mode, CompareRule::NotComparable).at(&vault),
-        // Outside text would shape a proposal to stop asking, and one tap accepts many rows.
-        KeyDecl::new(keys::OFFER_NEVER_ASK, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).at(&vault).risky(),
+        // On: a draft may offer "never ask" where the Owner's own answers name it; he still accepts it or not.
+        // Risky, for outside text would shape such a proposal, and one tap accepts many rows.
+        KeyDecl::new(
+            keys::OFFER_NEVER_ASK,
+            Value::Bool(true),
+            Value::Bool(false),
+            CompareRule::FalseIsStricter,
+        )
+        .at(&vault)
+        .risky(),
         KeyDecl::new(keys::RULINGS_MIN_ACTORS, Value::Int(RULINGS_MIN_ACTORS), Value::Int(i64::MAX), CompareRule::LargerIsStricter)
             .at(&vault),
         // It stands before a secret leaving.

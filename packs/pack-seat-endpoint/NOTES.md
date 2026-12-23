@@ -16,7 +16,8 @@ A definition whose `persona_hole` is named is sent the kit of the try's agent as
 instructions and before the wakes. The seat calls `persona.kit.compile` (NAMES[persona], forms spelt again in
 `forms.rs` and compared byte for byte with that pack's own) with: the person = the try's agent; the situation = the
 names of the child's need and of the kinds that woke the try (names alone: the seat still reads no row's words); no
-room of its own (`u32::MAX`: the seat knows no window of the endpoint, `persona.kit.room` bounds the kit); the reader =
+room of its own (`u32::MAX`: the seat knows no window of the endpoint; `persona.kit.room` bounds the kit where the Owner
+set it, and with none set a kit past the endpoint's window is refused by the endpoint); the reader =
 the slug; `leaves_to` from the offer's locality, hosted where the seat is not shown it. A try is ONE request, the
 first model call of its session, and nothing folds inside it: every request of such an agent carries the kit, and
 "the first call after a fold" has no case here (it is the agent loop's). A compile that is refused ends the try before

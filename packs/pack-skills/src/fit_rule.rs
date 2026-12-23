@@ -4,12 +4,9 @@
 //! code, or a permission the caller does not hold, asks with an analysis naming it; a code-free package that
 //! requests nothing new is ready. No model is consulted: the same package, scan and caller give the same answer.
 //! What the sender says of its bytes is no input here, so it decides nothing. The analysis is bounded by
-//! `skills.fit.analysis_bytes`, and whatever does not fit is counted, never dropped silently.
+//! `skills.fit.analysis_bytes` where it is set, and whatever does not fit is counted, never dropped silently.
 
 use crate::needs::{CapabilitySurface, permission_labels};
-
-/// Today's number of `skills.fit.analysis_bytes`: the bytes of the analysis kept with a fit's decision.
-pub const FIT_ANALYSIS_BYTES_DEFAULT: usize = 512;
 
 /// Which fit an install runs (`skills.fit.kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +76,7 @@ pub struct FitInput<'a> {
     pub advisory_ids: &'a [String],
     /// `skills.fit.advisory_ask`.
     pub advisory_ask: bool,
-    /// `skills.fit.analysis_bytes`.
+    /// `skills.fit.analysis_bytes`; `usize::MAX` where it is not set.
     pub analysis_bytes: usize,
     /// `skills.hold_code_until_its_tests_pass`: code asks only while it is on.
     pub hold_code: bool,
@@ -269,6 +266,18 @@ mod tests {
             analysis: "it requests env:TOKEN, tool:write, which the caller does not hold".to_owned()
         });
         assert_eq!(fit(&CLEAN, &["SKILL.md"], &surface(&["read"], &[]), &[], 512).outcome, FitOutcome::Ready);
+    }
+
+    #[test]
+    fn with_no_bound_set_the_analysis_names_every_item() {
+        let many: Vec<String> = (0..200)
+            .map(|i| format!("scripts/file-{i:03}.js"))
+            .collect();
+        let paths: Vec<&str> = many.iter().map(String::as_str).collect();
+        let none = CapabilitySurface::default();
+        let whole = fit(&CLEAN, &paths, &none, &["GHSA-0001"], usize::MAX).analysis;
+        assert_eq!(whole.matches("scripts/").count(), 200);
+        assert!(whole.ends_with("GHSA-0001"), "{whole}");
     }
 
     /// Whatever the bound and however wide the characters, the analysis stays within it and is whole text.

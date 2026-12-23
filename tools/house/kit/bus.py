@@ -34,7 +34,8 @@ INPUT = {'id', 'kind', 'to', 'thread', 're', 'title', 'text', 'part', 'parts'}
 LIMITS = ('title_chars', 'task_chars', 'message_chars', 'cancel_chars', 'max_parts',
           'writes_per_min', 'tasks_per_day', 'messages_per_day', 'pending_per_receiver')
 # The lead kit's own names (packs/pack-talk/src/lead_defaults.rs) come first. A frame may still
-# spell two budgets the older way, and that spelling is read only when the first is absent.
+# spell two budgets the older way, and that spelling is read only when the first is absent. A
+# budget the settings name neither way is no limit.
 ALIASES = {'max_parts': 'parts', 'writes_per_min': 'writes_per_minute'}
 PART_CAP = {'delegate': 'task_chars', 'reply': 'message_chars', 'cancel': 'cancel_chars',
             'mark': 'message_chars'}
@@ -138,15 +139,22 @@ def check_profile(profile):
 
 
 def limits_of(settings):
-    bus = settings['bus']
+    """Each budget's number, or None for one the settings do not name: no limit."""
+    require(isinstance(settings, dict))
+    bus = settings.get('bus', {})
     require(isinstance(bus, dict))
     limits = {}
     for name in LIMITS:
         key = ALIASES[name] if name in ALIASES and name not in bus else name
-        value = bus[key]
-        require(type(value) is int and value >= 0)
-        limits[name] = value
+        limits[name] = None
+        if key in bus:
+            require(type(bus[key]) is int and bus[key] >= 0)
+            limits[name] = bus[key]
     return limits
+
+
+def within(count, limit):
+    return limit is None or count <= limit
 
 
 def check_input(data, op, lead):
@@ -178,13 +186,13 @@ def screen(profile, title, text):
 
 
 def split(text, cap, most):
-    """The text in parts 1..n of at most `cap` characters each, n at most `most`."""
+    """The text in parts 1..n of at most `cap` characters each, n at most `most`; whole without a cap."""
     if cap:
         count = max(1, -(-len(text) // cap))
     else:
-        count = 0 if text else 1
-    require(1 <= count <= most, 'over-limit')
-    return [text[at * cap:(at + 1) * cap] for at in range(count)] if cap else ['']
+        count = 0 if text and cap is not None else 1
+    require(count >= 1 and within(count, most), 'over-limit')
+    return [text[at * cap:(at + 1) * cap] for at in range(count)] if cap else [text]
 
 
 class Door:
@@ -412,17 +420,18 @@ def check_budgets(notes, journal, lead, data, limits):
     ages = [(body.get('kind'), now - note['written'])
             for body, note in journal if body.get('actor') == lead]
     # The minute's writes are the sender's whole pool, whatever the place; the day's go by kind.
-    require(sum(age < MINUTE_MS for _, age in ages) < limits['writes_per_min'], 'over-limit')
+    written = sum(age < MINUTE_MS for _, age in ages)
+    require(within(written + 1, limits['writes_per_min']), 'over-limit')
     daily = DAILY.get(data['kind'])
     if daily:
         sent = sum(kind == data['kind'] and age < DAY_MS for kind, age in ages)
-        require(sent < limits[daily], 'over-limit')
+        require(within(sent + 1, limits[daily]), 'over-limit')
     # A receiver's unread deliveries bound what more work or words may reach them. A cancel takes
     # work back, so a full queue never keeps a lead from withdrawing a task.
     if data['kind'] in ('delegate', 'reply'):
         _, found = notes.deliveries(data['to'])
         pending = {body['order'] for body, _ in unread(found, data['to'])}
-        require(len(pending) < limits['pending_per_receiver'], 'over-limit')
+        require(within(len(pending) + 1, limits['pending_per_receiver']), 'over-limit')
 
 
 def request(op, frame, profile, door, writer):
@@ -438,7 +447,7 @@ def request(op, frame, profile, door, writer):
         require(sender['role'] == 'lead' and data['to'] in sender['assistants'], 'not-authorized')
         require(receiver['role'] == 'assistant', 'not-authorized')
     title = data.get('title') or ''
-    require(len(title) <= limits['title_chars'], 'over-limit')
+    require(within(len(title), limits['title_chars']), 'over-limit')
     screen(profile, title, data['text'])
     parts = split(data['text'], limits[PART_CAP[op]], limits['max_parts'])
     check_vault(door, frame)

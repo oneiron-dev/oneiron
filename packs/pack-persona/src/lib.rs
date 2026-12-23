@@ -102,9 +102,9 @@ pub mod verbs {
     /// The text the next model is handed so that `person` stays the same person: facts, rulings, the cases and the
     /// exchanges nearest a situation, with the fingerprint of every row served.
     pub const KIT_COMPILE: Name = Name::new("persona.kit.compile");
-    /// Admits a person on a model: refused without a PASS verdict of the experiment loop for the candidate hash of
-    /// (model, kit) against the person's incumbent, unless the risky Setting `persona.seat.admit_without_verdict`
-    /// is on.
+    /// Admits a person on a model. With the risky Setting `persona.seat.admit_without_verdict` off it is refused
+    /// without a PASS verdict of the experiment loop for the candidate hash of (model, kit) against the person's
+    /// incumbent; a verdict that is named is judged whatever the Setting says.
     pub const SEAT_ADMIT: Name = Name::new("persona.seat.admit");
     /// The models a person is admitted on, each with its verdict.
     pub const SEAT_LIST: Name = Name::new("persona.seat.list");
@@ -173,12 +173,13 @@ pub mod keys {
     /// RISKY: with `persona.snapshot.restricted` also on, a claim of a band above the restricted one may enter a
     /// live Owner's card. It only narrows: a claim of an unclear band enters under no key.
     pub const SNAPSHOT_TOP_BAND: Name = Name::new("persona.snapshot.top_band");
-    /// Who makes a case live. `owner` (the default): every case of an agent waits for an Owner's accept. `person`:
-    /// a case the person states about itself is live at once, and a person who holds `persona.case.accept` accepts
-    /// another's proposal; an AGENT's accept of one is not built (`persona.agent_accept_not_built`). Any other
-    /// value reads as `owner`.
+    /// Who makes a case live. Empty (the default): a case of an agent waits, and any person who holds
+    /// `persona.case.accept` accepts it. `owner`: it waits for an Owner's accept. `person`: a case the person states
+    /// about itself is live at once, and a person accepts what another proposed for their own casebook. An AGENT's
+    /// accept is not built (`persona.agent_accept_not_built`). Any other value reads as `owner`.
     pub const CASE_ACCEPT_BY: Name = Name::new("persona.case.accept_by");
-    /// The most tokens a kit takes, whatever room its caller names: the kit is cut to the smaller of the two.
+    /// The most tokens a kit takes, whatever room its caller names: the kit is cut to the smaller of the two. Not set
+    /// by default, as the two below: the caller's own room alone cuts, and one that names none is served it all.
     pub const KIT_ROOM: Name = Name::new("persona.kit.room");
     /// The most cases a kit serves: the nearest to the situation.
     pub const KIT_CASES: Name = Name::new("persona.kit.cases");
@@ -189,7 +190,7 @@ pub mod keys {
     /// Owner's alone to change.
     pub const BOOKS_READERS: Name = Name::new("persona.books.readers");
     /// RISKY: `persona.seat.admit` admits a person on a model with no PASS verdict of the experiment loop behind
-    /// it. Off (the default): every admit needs the verdict. The Owner's alone to change.
+    /// it (the default). Off: every admit needs the verdict. The Owner's alone to change.
     pub const SEAT_ADMIT_WITHOUT_VERDICT: Name = Name::new("persona.seat.admit_without_verdict");
     /// What happens when a model a person is not admitted on answered as them (the owner's card
     /// UNADMITTED-MODEL-ANSWERS). `tell` (the default, the card's A): the answer is marked and the Owner is told;
@@ -235,8 +236,8 @@ pub mod words {
     pub const TURN_NOT_SHOWN: Name = Name::new("persona.turn_not_shown");
     /// The Setting `persona.case.accept_by` is `owner`: an Owner alone makes a case live.
     pub const ACCEPT_IS_THE_OWNERS: Name = Name::new("persona.accept_is_the_owners");
-    /// Under `persona.case.accept_by` = `person` an agent (the person itself, a companion) would accept a case
-    /// another proposed: not built, since Memory takes an accept from a human alone (need CASE-ACCEPT-AGENT). A
+    /// An agent (the person itself, a companion) would accept a case another proposed: not built, since Memory
+    /// takes an accept from a human alone (need CASE-ACCEPT-AGENT). A
     /// person's accept is taken; the case goes on waiting.
     pub const AGENT_ACCEPT_NOT_BUILT: Name = Name::new("persona.agent_accept_not_built");
 
@@ -264,7 +265,8 @@ pub mod words {
     pub const KIT_CUT_NOT_NAMED: Name = Name::new("persona.kit.cut.not_named");
     /// Why a case is not in a run's kit: its situation is the question of a probe of the person.
     pub const KIT_CUT_A_PROBE: Name = Name::new("persona.kit.cut.a_probe");
-    /// Why a case or an exchange is not in a kit: past the count of `persona.kit.cases` or `persona.kit.exchanges`.
+    /// Why a case or an exchange is not in a kit: past the count of `persona.kit.cases` or `persona.kit.exchanges`, or
+    /// of a version's choice.
     pub const KIT_CUT_MOST: Name = Name::new("persona.kit.cut.most");
     /// Why an exchange is not in a kit: its signal is `Corrected` (a case to be, not an example), or its turns are
     /// not shown to the reader.
@@ -276,9 +278,9 @@ pub mod words {
     pub const RULING_IS_THE_OWNERS: Name = Name::new("persona.ruling_is_the_owners");
 
     /// `persona.seat.admit` without a PASS verdict of the experiment loop for the candidate hash of (model, kit)
-    /// against the person's incumbent: none named, one that is not `better`, a voided one, one of another
-    /// candidate, another thing or another incumbent. The risky Setting `persona.seat.admit_without_verdict` lets
-    /// the admit through.
+    /// against the person's incumbent: one named that is not `better`, a voided one, one of another candidate,
+    /// another thing or another incumbent; or none named while the risky Setting
+    /// `persona.seat.admit_without_verdict` is off.
     pub const SEAT_NEEDS_VERDICT: Name = Name::new("persona.seat_needs_verdict");
     /// A seat is the Owner's to give: an Owner admits a person on a model.
     pub const SEAT_IS_THE_OWNERS: Name = Name::new("persona.seat_is_the_owners");

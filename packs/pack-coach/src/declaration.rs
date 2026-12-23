@@ -8,7 +8,9 @@ use crate::{CoachJob, JOBS, PACK, files, keys, kinds, receipts, verbs, when_empt
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::schedule::{ArgSource, JobDecl, LapseAfter, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, ChangeHook, CompareRule, KeyDecl, PlaceKind, Value, ValueType,
+};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{AgentBrought, BodyForm, Declaration, FileDecl, GrantAsked, Version};
@@ -23,7 +25,6 @@ pub mod defaults {
     /// One day: the old Coach's nightly pass ran each job once a night (old `dreamer_runner/maintenance/coach.rs`).
     pub const EVERY_MS: u64 = 86_400_000;
     pub const IMPROVE_MIN_OUTCOMES: i64 = 5;
-    pub const DISTILL_SESSIONS: i64 = 8;
     pub const TUNE_THRESHOLD_STEP: i64 = 50;
     pub const TUNE_THRESHOLD_FLOOR: i64 = 500;
     pub const TUNE_BATCH: i64 = 256;
@@ -90,7 +91,16 @@ fn declared_keys() -> Vec<KeyDecl> {
     declared.extend([
         // More outcomes asked before a skill is a target is the stricter.
         int(keys::IMPROVE_MIN_OUTCOMES, defaults::IMPROVE_MIN_OUTCOMES, CompareRule::LargerIsStricter),
-        int(keys::DISTILL_SESSIONS, defaults::DISTILL_SESSIONS, CompareRule::NotComparable),
+        // Not set: a run reads every ended session since the one before it. The strictest reads one.
+        vault(
+            KeyDecl::new(
+                keys::DISTILL_SESSIONS,
+                Value::Absent,
+                Value::Int(1),
+                CompareRule::SmallerIsStricter,
+            )
+            .absent(AbsentEnd::Loosest, ValueType::Int),
+        ),
         int(keys::TUNE_THRESHOLD_STEP, defaults::TUNE_THRESHOLD_STEP, CompareRule::NotComparable),
         int(keys::TUNE_THRESHOLD_FLOOR, defaults::TUNE_THRESHOLD_FLOOR, CompareRule::NotComparable),
         int(keys::TUNE_BATCH, defaults::TUNE_BATCH, CompareRule::NotComparable),

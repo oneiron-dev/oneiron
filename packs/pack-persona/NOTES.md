@@ -28,7 +28,7 @@ of the five. It keeps ONE list, the models a person is ADMITTED on, behind ONE a
 | # | Sentence (the plan's N5 and its test list) | State | Test |
 | --- | --- | --- | --- |
 | 1 | `persona.seat`: one row for each model a person is admitted on, with the verdict it was admitted by | PASSED | `seat::an_admit_without_a_verdict_is_refused_and_names_the_risky_setting_that_lets_it_through`, `seat::a_persons_seats_and_marks_stand_after_a_reopen_and_the_packs_three_reads_refuse_another_member` |
-| 2 | an admit without a verdict is refused and names the risky Setting `persona.seat.admit_without_verdict`; with the Setting on, the Owner's admit goes through and its receipt says it had none | PASSED | `seat::an_admit_without_a_verdict_is_refused_and_names_the_risky_setting_that_lets_it_through` |
+| 2 | with the risky Setting `persona.seat.admit_without_verdict` off, an admit without a verdict is refused and names it; with the Setting on (the default since 23 Dec 2026), the Owner's admit goes through and its receipt says it had none | PASSED | `seat::an_admit_without_a_verdict_is_refused_and_names_the_risky_setting_that_lets_it_through` |
 | 3 | a FAIL verdict is refused; a PASS admits and the receipt names the verdict | PASSED as installed, through the real experiment loop and the real model pack with no step by hand: the loop's own Grant asks `model.offers` and `model.attempt.free.unkept` (landed in the core wave), so a probe's run in a campaign measures; an offer paid by use is still refused. The probe's attempt is one-way, yet an Owner's own measure waits on no yes for it, with the Owner's check-in row "reversible work never asks" or without it; nothing is confirmed by hand. A held attempt (the loop's own job, which starts at "always ask" for a one-way act) refuses the run `persona.probe_not_asked`: its answer is not kept, so no yes could resume it (not proved by a door) | `seat::through_the_installed_loop_a_pass_verdict_admits_and_a_fail_verdict_is_refused`, `seat::as_installed_a_probes_run_in_a_campaign_passes_the_loops_grant_and_a_paid_offer_is_refused`, `seat::an_owners_measure_asks_no_yes_per_attempt_without_the_never_ask_row`; the rule itself by the property `tests::seat::a_verdict_admits_only_when_it_stands_is_of_this_seat_this_candidate_this_incumbent_and_says_better` |
 | 4 | persona fills `experiment.target` for a seat: a candidate is a proposed version; each probe is asked at the candidate's offer with the kit compiled for it | PASSED for make, compare and the run's own steps, with the limit of 3 | the two tests of 3; `tests::seat::the_forms_and_names_of_the_experiment_loop_are_spelt_byte_for_byte`, `tests::seat::the_forms_and_names_of_the_model_pack_are_spelt_byte_for_byte` |
 | 5 | the study's seven axes judged blind | NOT PASSED (G9: `checkin.decide` is not built, and no pack calls the judge by a verb). Fixed code measures two of the seven, `must_hit` and `held_back`; hard and soft refusals, judgment, voice and identity are not measured | `tests::seat::the_two_measures_of_fixed_code_are_the_share_of_lines_held_and_no_held_back_line` |
@@ -56,7 +56,7 @@ What a reader should know of the seat:
   writer as the book's rows, since the core's `memory.put_record` writes a pack's record kind with no door).
 - THE KIT'S CHOICE (`forms::KitChoice`, `seat::kit_id`): a version that names one is probed with the kit that choice
   compiles: its two counts and its room are capped by the Owner's Settings `persona.kit.cases`,
-  `persona.kit.exchanges` and `persona.kit.room` (the smaller of the two wins), never widened. `persona.kit.compile` itself is unchanged
+  `persona.kit.exchanges` and `persona.kit.room` where he set them (the smaller of the two wins), never widened. `persona.kit.compile` itself is unchanged
   and takes no choice: who fills an agent's request with the kit of the ADMITTED choice is not built (the seat's row
   names the choice's id, and the version's row holds its numbers).
 - CHOICE[persona-seat-per-kit]: the plan says one row for each model; a seat is keyed by (person, model, kit), so
@@ -157,9 +157,10 @@ The rules of the kit:
 - FOUR KINDS AND NO OTHER, through the act's view at the place of the call: every live standing claim about the person
   (a person's own word first, as the standing block ranks them); the rulings that stand (no later ruling names them in
   `replaces`) and that are about nothing in particular or about a subject the situation names (a word of the name's
-  parts is a word of the situation); the live cases, the nearest first, at most `persona.kit.cases` (8); the exchanges
+  parts is a word of the situation); the live cases, the nearest first, at most `persona.kit.cases`; the exchanges
   whose words the reader is shown, the approved first, then the nearest, then the newest, at most
-  `persona.kit.exchanges` (20). A corrected exchange is never an example; a case that waits is never served.
+  `persona.kit.exchanges`. Neither count is set by default: the room alone cuts then. A corrected exchange is never an
+  example; a case that waits is never served.
 - NEARNESS is by words, inside the pack (`kit::nearness`): the stems the situation and a row share, each weighted by how
   rare it is among the candidates, in whole numbers, so the order is the same on every machine. A stem is a run of
   letters and digits of three characters or more without its plural, past or progressive ending. LIMITS, said plainly:
@@ -170,9 +171,12 @@ The rules of the kit:
 - THE TEXT: `PERSONA`, `RULINGS`, `CASEBOOK`, `EXCHANGES`, each heading only where a row follows; a fact and a ruling
   (`[moment] "words"`) one line each; a case as `persona.case.list` gives it, the owner's words read from their turn;
   an exchange as `<START>`, the asked turn, the said turn, as the import landed them. Nothing else is written.
-- THE ROOM: the smaller of the caller's `room_tokens` and `persona.kit.room` (8,000). A row is taken whole or named in
+- THE ROOM: the smaller of the caller's `room_tokens` and `persona.kit.room`. A row is taken whole or named in
   `cut` with `persona.kit.cut.room`; a later, smaller row may still be taken. The count is `standing::tokens`, which
-  never counts too few.
+  never counts too few. The Setting is NOT SET by default (the old bounds were 8,000 tokens, 8 cases, 20 exchanges),
+  and no number of the pack's own stands behind it: a caller that names no room (`seat-endpoint`; a probe's run of a
+  version with no choice of a kit) is served the whole book, and a book past its reader's window is refused by that
+  reader. The Owner bounds it with the key, or a version's choice does.
 - `kit` is the fingerprint of the part, key and version of every row served, in order, and of the text. `reader` and
   `leaves_to` change no byte today: no row carries a mark of where it may go until the plan's N7.
 - WHO READS: whoever holds the verb, through their own view (the reads' preset: a delegate, a member, an admin). A kit
@@ -222,7 +226,7 @@ text beside the standing block, and the door that makes "verbatim" a fact of the
 | 3 | THE QUOTE DOOR: a quote that is not a byte-for-byte part of the turn it names, read through the act's view, refuses the call | PASSED | `a_reworded_quote_is_refused_and_writes_nothing` (a case and a ruling; one word more, one letter's case, one byte more; a version the document does not have; an agent's ruling that names no turn), `a_part_of_a_turn_reads_back_byte_for_byte_and_a_changed_one_is_no_part`, `a_segment_names_the_bytes_of_one_block` |
 | 4 | rulings are append-only: any sequence of add and replace leaves every earlier ruling byte-identical; the older one stays readable and names the later ones | PASSED | `any_sequence_of_add_and_replace_leaves_every_earlier_ruling_byte_identical` (a property, six vaults); a row of another kind named as replaced is refused (in the exchange's test) |
 | 4 | only the core's erase removes a ruling | PASSED | `the_owners_erase_of_a_ruling_with_the_pack_switched_off_leaves_no_row_holding_its_words`; no verb of the pack edits or retracts one |
-| 5 | who accepts a case is ONE Setting, `persona.case.accept_by` (`owner` by default, `person`) | PART | `who_makes_a_case_live_is_the_setting_accept_by`: under `owner` the person's own case waits, an admin's accept and an admin's own case are refused with the Setting's name, the Owner's accept makes it live; once the Owner sets `person`, the person's own case is live at once. NOT PASSED: under `person`, an agent's accept of a case ANOTHER proposed: CASE-ACCEPT-AGENT, refused at the pack's door as `persona.agent_accept_not_built` (`under_person_an_agents_accept_of_anothers_case_is_refused_as_not_built_and_the_case_waits`) |
+| 5 | who accepts a case is ONE Setting, `persona.case.accept_by` (empty by default since 23 Dec 2026: any person who holds the accept; `person`; `owner`) | PART | `who_makes_a_case_live_is_the_setting_accept_by`: under `owner` the person's own case waits, an admin's accept and an admin's own case are refused with the Setting's name, the Owner's accept makes it live; once the Owner sets `person`, the person's own case is live at once. NOT PASSED: under `person`, an agent's accept of a case ANOTHER proposed: CASE-ACCEPT-AGENT, refused at the pack's door as `persona.agent_accept_not_built` (`under_person_an_agents_accept_of_anothers_case_is_refused_as_not_built_and_the_case_waits`) |
 | 6 | an erased turn takes its exchanges and the quotes of its cases | PASSED | `an_erased_turn_takes_its_exchanges_and_the_quotes_of_its_cases` |
 | 6 | a case is not served before its accept | PART | `a_case_is_not_served_before_its_accept`: Memory holds it as proposed and the pack lists it as waiting; the Owner's accept makes it live; a strike takes it out. Through `recall.ask`: NOT PASSED, CASE-INDEX-STRIKE (seen to hold with the kind indexed, which the strike does not survive today) |
 | 6 | a second reader who must not see does not | PASSED | `a_member_of_another_world_is_shown_no_turn_no_exchange_no_case_and_no_ruling`, and for a reader of the home world the test of A4 above |
@@ -248,8 +252,9 @@ The rules of these records:
   (`persona.case.holds.c<24 hex>`): two cases are two beliefs, never two values of one, so an agent's case does not
   wait beside a person's.
 - CHOICE[who-promotes-a-case], the owner's open card WHO-PROMOTES-A-CASE, built with ONE Setting, so his answer
-  changes a default and no code. `persona.case.accept_by` = `owner` (the default, by the lead's answer of this run:
-  what the core carries whole today): every case of an agent waits; an Owner alone accepts; a person who is no Owner
+  changes a default and no code. `persona.case.accept_by` empty (the default since 23 Dec 2026, no hold): every case
+  of an agent waits, and any person who holds `persona.case.accept` accepts it; a person states a case and Memory
+  approves it at birth. `owner`: every case of an agent waits; an Owner alone accepts; a person who is no Owner
   states none (Memory would approve a person's word at birth). `person` (the card's answer B): a case the person
   states about itself is handed to Memory as ordinary, which approves it at birth; every other agent's case is
   critical and waits; a PERSON who holds `persona.case.accept` accepts it. B's other half, the accept by the person
@@ -332,7 +337,7 @@ run. An agent's write is held for a person's confirm; the tests drive it to its 
 - G116 (the brief's): an act that names the person it is about and waits for that person's own yes.
 - Token counting for a pack: filed by the lead for this pack and the board. Until then the rule below.
 - CASE-ACCEPT-AGENT: Memory's accept refuses every writer who is no human (`memory.model_over_person`). Under
-  `persona.case.accept_by = person` the person itself or a companion would accept a case another proposed; until the
+  every value of `persona.case.accept_by` the person itself or a companion would accept a case another proposed; until the
   core takes an agent's accept, the pack refuses it at its own door (`persona.agent_accept_not_built`). No way round
   is in the code (the pack does not state the case a second time).
 - TURN-AFTER-SUPERSEDE: the import lands a session log that grew as a NEW document and archives the old one; a pack

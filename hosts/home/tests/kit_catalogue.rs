@@ -49,21 +49,16 @@ fn kit_piece() {
     declared(&home);
     let defaults = read(&home, &w, DEFAULTS);
     let seen = plain(&defaults);
-    assert_eq!(
-        seen["memory"],
-        json!({"index_bytes": 8000, "link_bytes": 200, "page_bytes": 4000})
-    );
-    assert_eq!(
-        (
-            &seen["desk"]["report_lines_per_day"],
-            &seen["bus"]["writes_per_min"]
-        ),
-        (&json!(40), &json!(30))
-    );
-    assert_eq!(
-        (&seen["helpers"]["pool_slots"], &seen["phone"]["panel_px"]),
-        (&json!(6), &json!(1800))
-    );
+    // The map names no budget (no limit until the Owner sets one), and what is none it keeps.
+    for budget in [
+        &seen["memory"],
+        &seen["desk"]["report_lines_per_day"],
+        &seen["bus"],
+        &seen["helpers"]["pool_slots"],
+    ] {
+        assert!(budget.is_null(), "{seen}");
+    }
+    assert_eq!(seen["phone"]["panel_px"], 1800);
     let lead: Seat = home.seat("lead");
     home.member(&lead);
 

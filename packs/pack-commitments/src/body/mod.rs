@@ -10,6 +10,7 @@ use crate::{declaration, jobs as job, kinds, schedule, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Draft, KindDecl, Row, RowKey, View};
@@ -47,9 +48,12 @@ impl CommitmentsBody {
         cx.settings.get(key).map_or(decl.default.as_int(), |v| v.as_int().or(decl.strictest.as_int())).unwrap_or(0)
     }
 
-    /// A bound in bytes from its Setting (a negative value bounds at zero).
+    /// A bound from its Setting: none while it is not set, and a negative value bounds at zero.
     fn bound(&self, cx: &ActContext, key: &Name) -> usize {
-        usize::try_from(self.int(cx, key)).unwrap_or(0)
+        match cx.settings.get(key) {
+            None | Some(Value::Absent) => usize::MAX,
+            Some(_) => usize::try_from(self.int(cx, key)).unwrap_or(0),
+        }
     }
 
     /// The lead before due, in milliseconds: the promise's own where it carries one (the old payload's

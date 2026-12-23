@@ -7,7 +7,7 @@ use super::read;
 use super::writes::ClaimWrite;
 use crate::forms::{Kit, KitChoice, KitCompileArgs, KitCut, KitPart, KitSection, LeavesTo, Signal};
 use crate::kit::{self, Chosen};
-use crate::{case, declaration, keys, kinds, standing, turn, words};
+use crate::{case, keys, kinds, standing, turn, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -28,9 +28,15 @@ fn first<T, R: Ord>(mut rows: Vec<T>, rank: impl Fn(&T) -> R, most: usize) -> (V
 }
 
 impl ClaimWrite<'_> {
-    /// How many of a part a kit chooses: the Setting, never below zero.
-    fn most(&self, key: &Name, default: i64) -> usize {
-        usize::try_from(self.cx.settings.get(key).and_then(Value::as_int).unwrap_or(default).max(0)).unwrap_or(usize::MAX)
+    /// The most of a part a kit holds: the Setting, never below zero, and no bound while it is not set.
+    fn most(&self, key: &Name) -> usize {
+        match self.cx.settings.get(key) {
+            None | Some(Value::Absent) => usize::MAX,
+            Some(most) => {
+                let most = most.as_int().unwrap_or(0).max(0);
+                usize::try_from(most).unwrap_or(usize::MAX)
+            }
+        }
     }
 
     /// The kit of `args.person` for `args.situation`. In the study's order: every live standing claim (a person's
@@ -38,7 +44,8 @@ impl ClaimWrite<'_> {
     /// nothing in particular or about a subject the situation names; the live cases nearest the situation; the
     /// exchanges whose words the reader is shown, the approved ones first and then the nearest, a corrected one
     /// never (it is a case to be, not an example). A case that waits is not served: a live claim is an approved one. Then the room cuts: the smaller of
-    /// the caller's `room_tokens` and the Setting `persona.kit.room`.
+    /// the caller's `room_tokens` and the Setting `persona.kit.room`. No number of the pack's own stands behind a
+    /// Setting that is not set: a caller that names no room (`u32::MAX`) is served the whole book then.
     ///
     /// EVERY ROW LEFT OUT IS NAMED in `cut` with its word: a record no verb of this pack wrote
     /// (`persona.not_the_packs_row`), a ruling replaced or not named by the situation, a case or an exchange past the
@@ -55,11 +62,12 @@ impl ClaimWrite<'_> {
     /// Which rows are chosen changes; no word of a row and no order does. A live case that is the situation of one of
     /// `held_out` (a probe's question) is cut with `persona.kit.cut.a_probe`.
     pub(super) fn kit_compile_by(&self, args: KitCompileArgs, choice: Option<KitChoice>, held_out: &[String]) -> Result<Answer, Refusal> {
-        let count = |chosen: Option<u32>, key: &Name, default: i64| {
-            let setting = self.most(key, default);
+        let count = |chosen: Option<u32>, key: &Name| {
+            let setting = self.most(key);
             chosen.map_or(setting, |n| usize::try_from(n).unwrap_or(usize::MAX).min(setting))
         };
-        let (most_cases, most_exchanges) = (count(choice.map(|c| c.cases), &keys::KIT_CASES, declaration::KIT_CASES), count(choice.map(|c| c.exchanges), &keys::KIT_EXCHANGES, declaration::KIT_EXCHANGES));
+        let most_cases = count(choice.map(|c| c.cases), &keys::KIT_CASES);
+        let most_exchanges = count(choice.map(|c| c.exchanges), &keys::KIT_EXCHANGES);
         let (shelf, claims, person) = (self.shelf(), self.claims(), args.person);
         let mut chosen: Vec<Chosen<Row>> = Vec::new();
         let mut put = |section: KitSection, row: Row, text: String| chosen.push(Chosen { section, row, text });
@@ -138,7 +146,10 @@ impl ClaimWrite<'_> {
         // on his own machines is; he chose the offer.
         let (why, (text, taken)) = match args.leaves_to {
             LeavesTo::Home | LeavesTo::OwnMachines | LeavesTo::Hosted => {
-                let room = args.room_tokens.min(u32::try_from(self.most(&keys::KIT_ROOM, declaration::KIT_ROOM)).unwrap_or(u32::MAX)).min(choice.map_or(u32::MAX, |c| c.room_tokens));
+                let room = args
+                    .room_tokens
+                    .min(u32::try_from(self.most(&keys::KIT_ROOM)).unwrap_or(u32::MAX))
+                    .min(choice.map_or(u32::MAX, |c| c.room_tokens));
                 (words::KIT_CUT_ROOM, kit::lay_out(&chosen, room))
             }
         };

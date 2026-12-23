@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::schedule::JobDecl;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Loss, Value, ValueType};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
     BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine,
@@ -18,16 +18,6 @@ pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// Today's seed of exploration, 0.35 (old `DEFAULT_UCB_EXPLORATION`), per mille: a Setting's value has no fraction.
 pub const EXPLORE_PER_MILLE: i64 = 350;
-/// Old `MAX_CANDIDATE_REF_BYTES`, `MAX_EVIDENCE_REF_BYTES`, `MAX_PROVENANCE_REF_BYTES` (`critic.rs`).
-pub const REF_BYTES_MAX: i64 = 256;
-/// Old `MAX_ARTIFACT_ID_BYTES`, `MAX_RUN_ID_BYTES` (`critic.rs`).
-pub const ID_BYTES_MAX: i64 = 128;
-/// Old `MAX_FLAW_KIND_BYTES` (`critic/flaw.rs`).
-pub const FLAW_KIND_BYTES_MAX: i64 = 64;
-/// Old `MAX_ID_BYTES` of `oneiron-store/src/critic_lens.rs` (a lens's id).
-pub const LENS_BYTES_MAX: i64 = 64;
-/// Old `MAX_SUGGESTED_EDIT_BYTES` (`oneiron-records/src/critic.rs`).
-pub const EDIT_BYTES_MAX: i64 = 8192;
 
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The text that tells a critic how to write a finding.
@@ -170,42 +160,32 @@ fn declared_verbs() -> Vec<VerbDecl> {
 fn declared_keys() -> Vec<KeyDecl> {
     let int =
         |name, value: i64, rule| KeyDecl::new(name, Value::Int(value), Value::Int(value), rule);
+    // A size nobody set a limit on: `Absent`, the loosest. A smaller number is stricter, and 0 the strictest.
+    let not_set = |name| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+    };
     vec![
         // Learned in the design (ARCH-0086); the core has no learned layer for a pack's key: a plain key with today's seed.
         int(keys::EXPLORE, EXPLORE_PER_MILLE, CompareRule::NotComparable),
-        // CHOICE[CRIT-anchor]: the design's "refuses without an anchor" is a default with its key (brief section 9).
+        // CHOICE[CRIT-anchor]: the design's "refuses without an anchor" is this key switched on. Off by default: an
+        // outcome with no anchor is recorded, and its row says it has none.
         KeyDecl::new(
             keys::OUTCOME_NEEDS_ANCHOR,
-            Value::Bool(true),
+            Value::Bool(false),
             Value::Bool(true),
             CompareRule::TrueIsStricter,
         ),
-        int(
-            keys::REF_BYTES_MAX,
-            REF_BYTES_MAX,
-            CompareRule::SmallerIsStricter,
-        ),
-        int(
-            keys::ID_BYTES_MAX,
-            ID_BYTES_MAX,
-            CompareRule::SmallerIsStricter,
-        ),
-        int(
-            keys::FLAW_KIND_BYTES_MAX,
-            FLAW_KIND_BYTES_MAX,
-            CompareRule::SmallerIsStricter,
-        ),
-        // Two bounds of the old code the brief's list left out: kept as keys with today's numbers (rules page, rule 5).
-        int(
-            keys::LENS_BYTES_MAX,
-            LENS_BYTES_MAX,
-            CompareRule::SmallerIsStricter,
-        ),
-        int(
-            keys::EDIT_BYTES_MAX,
-            EDIT_BYTES_MAX,
-            CompareRule::SmallerIsStricter,
-        ),
+        not_set(keys::REF_BYTES_MAX),
+        not_set(keys::ID_BYTES_MAX),
+        not_set(keys::FLAW_KIND_BYTES_MAX),
+        not_set(keys::LENS_BYTES_MAX),
+        not_set(keys::EDIT_BYTES_MAX),
         KeyDecl::new(
             owner_open_key(verbs::OUTCOME_OWNER_VERDICT.as_str())
                 .expect("the verdict verb has an opening key"),

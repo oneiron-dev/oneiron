@@ -184,8 +184,7 @@ impl<'de> Deserialize<'de> for TextBlockAtom {
 
         // A literal past one lens text's bound is carried whole as framed
         // spans in order, never refused for its length (FIX 11257). A decode
-        // cannot be handed the Setting, so it frames at today's default, the
-        // old wire's bound.
+        // cannot be handed the Setting, so it frames at the old wire's bound.
         let wire = TextBlockAtomWire::deserialize(deserializer)?;
         let spans = wire
             .spans

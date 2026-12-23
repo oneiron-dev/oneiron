@@ -37,21 +37,13 @@ pub mod defaults {
     pub const OPTIONS_MAX: i64 = 64;
     /// `judge.tournament.chunk_min` (old `MIN_TOURNAMENT_CHUNK_OPTIONS`).
     pub const TOURNAMENT_CHUNK_MIN: i64 = 2;
-    /// `judge.question.text_max_bytes` (old `MAX_DECISION_QUESTION_TEXT_BYTES`).
-    pub const QUESTION_TEXT_MAX_BYTES: i64 = 16_384;
     /// `judge.state.max_bytes` (old `MAX_DECISION_STATE_BYTES`).
     pub const STATE_MAX_BYTES: i64 = 65_536;
     /// `judge.score_level.max_bytes`.
     pub const SCORE_LEVEL_MAX_BYTES: i64 = 256;
     /// `judge.note.budget_ms` (old `D/notes.rs`).
     pub const NOTE_BUDGET_MS: i64 = 3_000;
-    /// `judge.note.task_max_bytes`.
-    pub const NOTE_TASK_MAX_BYTES: i64 = 2_048;
 }
-
-/// "Enough" labelled answers for a fit.
-// CHOICE[fit-pairs]: "enough" labelled answers is 50 until a Setting is ruled (brief section 9).
-pub const FIT_PAIRS_ENOUGH: usize = 50;
 
 /// The rungs tried by default, in order (brief section 2: the precision rung is in the list only when named).
 pub const DEFAULT_RUNGS: [&str; 5] = [rungs::RULE, rungs::HEAD, rungs::DECISION_WIRE, rungs::LABEL_READ, rungs::LARGE];

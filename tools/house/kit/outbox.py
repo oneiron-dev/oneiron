@@ -4,9 +4,10 @@
     python3 -I tools/house/kit/outbox.py preflight < frame
 
 THE FRAME: one JSON object on stdin, {vault, place, room, lead, phase, source, revision, settings, input}.
-`settings.phone` gives `policy_revision` (what the scanner must answer) and `outbox_items` (the most items of one
-automatic batch); neither is compiled in. Optional `settings.phone` budgets (`outbox_mib`/`outbox_bytes`,
-`photo_mib`/`photo_bytes`, `panel_px`, `chunk_bytes`) are honored when present. `input` gives `binding`, `turn`,
+`settings.phone` gives `policy_revision` (what the scanner must answer); it is not compiled in. Optional
+`settings.phone` budgets are honored when present: `outbox_items` (the most items of one automatic batch) and
+`outbox_mib`/`outbox_bytes` (the largest file) are no limit when absent; `photo_mib`/`photo_bytes`, `panel_px` and
+`chunk_bytes` say only how a file goes, whole or in panels or chunks. `input` gives `binding`, `turn`,
 `request`, `digest`, `mode` and `status`, and no host path:
   status  completed success ("success", "completed", "complete", "completed_success", "succeeded", "done", "ok", ...);
           any other (failed, stopped, incomplete, ...) emits no plan.
@@ -81,8 +82,7 @@ import zlib
 
 CAPTION = ".caption"
 DELIVERY = ("outbox-delivery.json", "application/json")
-FILE_DEFAULT_MOST = 45 * 1024 * 1024  # default outbox_mib = 45 MiB
-FILE_CEILING_MOST = 60 * 1024 * 1024  # stay safely under core-gate's 64 MiB default
+NO_LIMIT = sys.maxsize  # a budget the settings do not name
 CHUNK_THRESHOLD = 16 * 1024 * 1024  # files <= 16 MiB stored whole; larger chunked with whole digest
 CHUNK_SIZE = 4 * 1024 * 1024
 CAPTION_FILE_MOST = 64 * 1024
@@ -1517,20 +1517,20 @@ def positive_budget(phone, key, scale, allow_zero=False):
 
 def read_phone(settings):
     phone = settings.get("phone")
-    if not isinstance(phone, dict) or phone.get("policy_revision") is None or "outbox_items" not in phone:
+    if not isinstance(phone, dict) or phone.get("policy_revision") is None:
         raise Stop("refused", "settings.invalid")
     pr = phone["policy_revision"]
     if isinstance(pr, bool) or (isinstance(pr, str) and not pr.strip()):
         raise Stop("refused", "settings.invalid")
-    items = phone["outbox_items"]
+    items = phone.get("outbox_items", NO_LIMIT)
     if not isinstance(items, int) or isinstance(items, bool) or items < 0:
         raise Stop("refused", "settings.invalid")
     if "outbox_bytes" in phone and phone["outbox_bytes"] is not None:
-        outbox_bytes = min(positive_budget(phone, "outbox_bytes", 1), FILE_CEILING_MOST)
+        outbox_bytes = positive_budget(phone, "outbox_bytes", 1)
     elif "outbox_mib" in phone and phone["outbox_mib"] is not None:
-        outbox_bytes = min(positive_budget(phone, "outbox_mib", 1024 * 1024), FILE_CEILING_MOST)
+        outbox_bytes = positive_budget(phone, "outbox_mib", 1024 * 1024)
     else:
-        outbox_bytes = FILE_DEFAULT_MOST
+        outbox_bytes = NO_LIMIT
     if "photo_bytes" in phone and phone["photo_bytes"] is not None:
         photo_bytes = positive_budget(phone, "photo_bytes", 1, allow_zero=True)
     elif "photo_mib" in phone and phone["photo_mib"] is not None:
@@ -1548,6 +1548,7 @@ def read_phone(settings):
         chunk_bytes = CHUNK_SIZE
         chunk_threshold = CHUNK_THRESHOLD
     budgets = {
+        "outbox_items": items,
         "outbox_bytes": outbox_bytes,
         "photo_bytes": photo_bytes,
         "panel_px": panel_px,
@@ -1760,7 +1761,7 @@ def preflight(raw):
                 found = [each for each in found if scanner.passes(each, tally)]
         finally:
             scanner.close()
-        items = planned(found, send, phone["outbox_items"], tally)
+        items = planned(found, send, budgets["outbox_items"], tally)
         if dry:
             return answer("waiting", "dry:" + tally.text())
         if not items:

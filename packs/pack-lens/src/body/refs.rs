@@ -80,7 +80,8 @@ impl LensBody {
         }
         // A snippet is cut from words alone: a row that is no text gives none.
         let shown = covered(&read.text, &reference.locator).filter(|_| read.words).unwrap_or_default();
-        let snippet: String = String::from_utf8_lossy(shown).chars().take(self.number(cx, &keys::REF_SNIPPET_CHARS)).collect();
+        let most = self.most(cx, &keys::REF_SNIPPET_CHARS);
+        let snippet: String = String::from_utf8_lossy(shown).chars().take(most).collect();
         done(&RefResolved { row: reference.row, locator: reference.locator, snippet }, Batch::new())
     }
 }

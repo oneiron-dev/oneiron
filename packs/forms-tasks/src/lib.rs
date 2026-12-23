@@ -265,7 +265,7 @@ pub struct CreateArgs {
     pub type_ref: Option<Id>,
     /// Someone on the project's roster; `None` leaves it open.
     pub assignee: Option<Id>,
-    /// `None` reads the key `tasks.open_to_take`.
+    /// `None` reads the key `tasks.open_to_take` (on by default; a watcher is never opened by it).
     pub open_to_take: Option<bool>,
     /// A watcher: at `due` the pack writes its result, and what waits on it is ready.
     pub watch: bool,

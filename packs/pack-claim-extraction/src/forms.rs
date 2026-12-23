@@ -135,7 +135,7 @@ pub enum UnreadWhy {
     NoTags,
     /// The row is of a kind the pack does not read.
     NotEligible,
-    /// Every piece of its text is of a speaker `extract.speakers` does not admit.
+    /// Every piece of its text is of a speaker `extract.speakers` does not admit (not set, it admits every one).
     SpeakerNotAdmitted,
     /// No saved tags, and no reading by a model was served (no offer bound, a refusal, a reply outside its contract).
     NotRead,

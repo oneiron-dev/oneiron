@@ -170,10 +170,10 @@ beside() {
     stated="set by M1_DREAMER_WRAP_AFTER_MS"
   fi
   ask "setting.read of $M1_WRAP_KEY on A" "$T/mwr" oa call setting.read "\"$M1_WRAP_KEY\"" || return 1
-  local wrap_ms; wrap_ms=$(jget "$T/mwr" value | tr -dc '0-9')
-  [ -n "$wrap_ms" ] || { WHY="setting.read of $M1_WRAP_KEY on A gave no whole number: $(first "$T/mwr")"; return 1; }
+  local wrap_ms; wrap_ms=$(deadline_ms "$T/mwr") || { WHY="setting.read of $M1_WRAP_KEY on A gave no whole number: $(first "$T/mwr")"; return 1; }
   [ -z "$wrap" ] || [ "$wrap_ms" = "$wrap" ] || { WHY="$M1_WRAP_KEY reads $wrap_ms on A after setting.set of $wrap: $(first "$T/mwr")"; return 1; }
-  local wrap_line="wrap_after_ms $wrap_ms ($stated)"
+  [ -n "$wrap_ms" ] || stated="$stated: not set, no deadline"
+  local wrap_line="wrap_after_ms ${wrap_ms:+$wrap_ms }($stated)"
   ask "setting.set of wire_chat.own_server on A" "$T/m0" oa call setting.set "$(fill "$M1_OWN_SERVER_SET" SERVER "$M1_MODEL_SERVER")" || return 1
   # the catalogue's rows are put in the world the pass runs in: model.offers reads them there
   ask "model.provider.put on A" "$T/m1" oa call model.provider.put --place "$PLACE" "$(fill "$M1_PROVIDER" SERVER "$M1_MODEL_SERVER")" || return 1
@@ -243,7 +243,7 @@ beside() {
   if [ -z "$M1_HOST_B" ]; then
     WHY="the door answered while the model call was open between two hosts ON THIS MACHINE; no second machine: M1_HOST_B is not set (nor in $M1_CONF_FILE)"; return 1
   fi
-  PASS_RESULT="dreamer.pass was held, the same call told again answered done, and its dreamer.note $dn was read; $M1_MODEL_ID at $M1_MODEL_SERVER was asked once; the model's answer came $took s after the pass was told, $( [ $(( took * 1000 )) -le "$wrap_ms" ] && echo inside || echo past ) $wrap_line"
+  PASS_RESULT="dreamer.pass was held, the same call told again answered done, and its dreamer.note $dn was read; $M1_MODEL_ID at $M1_MODEL_SERVER was asked once; the model's answer came $took s after the pass was told, $( in_time "$took" "$wrap_ms" && echo inside || echo past ) $wrap_line"
 }
 
 # M2_MODEL_HOLD_SECS: the seconds the check's model server holds its answer (30; more than 60 holds the call open past

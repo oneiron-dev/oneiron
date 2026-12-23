@@ -8,7 +8,7 @@ mod read;
 mod review;
 mod verdict;
 
-use crate::declaration::{EDIT_BYTES_MAX, FLAW_KIND_BYTES_MAX, ID_BYTES_MAX, LENS_BYTES_MAX, REF_BYTES_MAX, declaration};
+use crate::declaration::declaration;
 use crate::forms::ReviewBody;
 use crate::rules::Bounds;
 use crate::{keys, verbs, words};
@@ -98,15 +98,21 @@ fn no_entry(name: &Name) -> Refusal {
     Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is no entry of the critic pack"))
 }
 
-/// The bounds in force for this act, each from its key (the old number is the key's default).
+/// The bounds in force for this act, each from its key; a key that is not set bounds nothing.
 fn bounds(cx: &ActContext) -> Bounds {
-    let int = |key: &Name, default: i64| usize::try_from(setting_int(cx, key, default)).unwrap_or(0);
+    let most = |key: &Name| match cx.settings.get(key) {
+        None | Some(Value::Absent) => usize::MAX,
+        Some(value) => {
+            let most = value.as_int().and_then(|most| usize::try_from(most).ok());
+            most.unwrap_or(0)
+        }
+    };
     Bounds {
-        ref_bytes: int(&keys::REF_BYTES_MAX, REF_BYTES_MAX),
-        id_bytes: int(&keys::ID_BYTES_MAX, ID_BYTES_MAX),
-        flaw_kind_bytes: int(&keys::FLAW_KIND_BYTES_MAX, FLAW_KIND_BYTES_MAX),
-        lens_bytes: int(&keys::LENS_BYTES_MAX, LENS_BYTES_MAX),
-        edit_bytes: int(&keys::EDIT_BYTES_MAX, EDIT_BYTES_MAX),
+        ref_bytes: most(&keys::REF_BYTES_MAX),
+        id_bytes: most(&keys::ID_BYTES_MAX),
+        flaw_kind_bytes: most(&keys::FLAW_KIND_BYTES_MAX),
+        lens_bytes: most(&keys::LENS_BYTES_MAX),
+        edit_bytes: most(&keys::EDIT_BYTES_MAX),
     }
 }
 
@@ -118,7 +124,10 @@ fn setting_int(cx: &ActContext, key: &Name, default: i64) -> i64 {
 }
 
 fn needs_anchor(cx: &ActContext) -> bool {
-    !matches!(cx.settings.get(&keys::OUTCOME_NEEDS_ANCHOR), Some(Value::Bool(false)))
+    matches!(
+        cx.settings.get(&keys::OUTCOME_NEEDS_ANCHOR),
+        Some(Value::Bool(true))
+    )
 }
 
 /// Who writes: the act's PROVED writer, as Memory's door reads it (a human, an agent, or outside the vault's

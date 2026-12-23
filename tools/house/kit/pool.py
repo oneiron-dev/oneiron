@@ -11,7 +11,8 @@ def ready_heads(lanes):
 
 
 def astra(lanes, slots, aging_s):
-    if sum(lane["running"] for lane in lanes.values()) >= slots:
+    # Slots the house does not name are no limit.
+    if slots is not None and sum(lane["running"] for lane in lanes.values()) >= slots:
         return
 
     # Inactive lanes still contribute both their allowance and their starts.

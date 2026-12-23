@@ -100,7 +100,11 @@ fn todays_build_refuses_the_dreamers_jobs_for_the_agent_the_pack_does_not_bring_
 #[test]
 fn the_declarations_keys_hold_across_a_close_and_a_reopen_and_a_tick_owes_nothing() {
     let mut vault = vault();
-    assert_eq!(owner_reads(&mut vault, &keys::WAKE_WRAP_AFTER_MS).value, Value::Int(180_000), "the default before the set");
+    assert_eq!(
+        owner_reads(&mut vault, &keys::WAKE_WRAP_AFTER_MS).value,
+        Value::Absent,
+        "no wrap time before the set"
+    );
     for (key, value) in [(keys::WAKE_WRAP_AFTER_MS, Value::Int(1)), (model_switch::KEY, Value::Name(model_switch::SECOND))] {
         let set = vault.set_signed(None, key, value);
         vault.done_or_confirmed(set, &SET);

@@ -1,9 +1,10 @@
 //! The three bounds of the wire, handed in as one value. Their numbers are Settings of the pack
-//! (`lens.text_max`, `lens.token_max`, `lens.prop_expression_depth`); the old wire held them as constants.
+//! (`lens.text_max`, `lens.token_max`, `lens.prop_expression_depth`), not set by default: a bound nobody set is
+//! `usize::MAX`. The old wire held them as constants.
 //!
 //! A decode cannot be handed a value, so the bounds are held in two steps:
-//! 1. while a type decodes or is constructed it holds [`WireBounds::CEILING`], a ceiling in code that keeps the
-//!    process alive and is no policy;
+//! 1. while a type decodes or is constructed it holds [`WireBounds::CEILING`]: how deep an expression nests, so that no
+//!    file a stranger hands in crashes the reader. A text and a token have no ceiling in code;
 //! 2. every door of the pack then calls [`check_wire_bounds`] on what it decoded, with the Settings' values.
 //!
 //! [`check_wire_bounds`] finds every bounded part by itself: a text, a token, a `$state` path and a component's
@@ -27,10 +28,16 @@ pub struct WireBounds {
 }
 
 impl WireBounds {
-    /// Today's numbers: the defaults of the three keys.
+    /// The old wire's numbers, a set of bounds an Owner may set; the text's is also the size of the spans a long
+    /// literal decodes into, all of which are kept.
     pub const TODAY: WireBounds = WireBounds { text_max: 16 * 1024, token_max: 128, prop_expression_depth: 8 };
-    /// The ceiling in code, held while a value decodes. A Setting above it has no effect.
-    pub const CEILING: WireBounds = WireBounds { text_max: 4 * 1024 * 1024, token_max: 4 * 1024, prop_expression_depth: 64 };
+    /// The ceiling in code, held while a value decodes: the nesting alone. A Setting above it has no effect. A text and
+    /// a token have none: their Settings alone bind.
+    pub const CEILING: WireBounds = WireBounds {
+        text_max: usize::MAX,
+        token_max: usize::MAX,
+        prop_expression_depth: 64,
+    };
 }
 
 /// The bytes a `$state` patch path is longer than a token: the pointer prefix `/$state/`.

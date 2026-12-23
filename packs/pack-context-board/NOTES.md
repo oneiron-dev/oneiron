@@ -92,8 +92,13 @@ Rules of the old files that changed on the way, each on purpose:
   ladder, rows below each section's pinned floor are cut from the end, last rendered first, never a pinned or held
   row. The renderer reports it; the assembly names it in one line under the legend and renders again with that line
   until the line says what the render did, so the line is counted inside the cap.
-- The cap no longer refuses a frame and no caller raises it: the smaller of `board.budget.total` and the caller's own
-  cap holds. The old forceful override is the Owner's Setting now.
+- The cap no longer refuses a frame. `board.budget.total` (1200) is how much a frame shows unasked and no limit: while
+  nobody set it a caller that asks for more tokens has them, and a view says a total of its own. Where somebody set it
+  the smaller of it and the caller's own cap holds. The one limit, `board.context.ceiling`, is not set by default.
+- `board.rows.section` (16, tasks 100) is how many rows a section shows first and no limit: a reader's own layout that
+  gives the section a share is served that many rows (`worlds` too), the frame says how many there are, and the
+  pack behind the section lists them all. No constant stands above it. `board.fold.attention_rows` (3) is how many
+  rows a fold line names; `+N` and the open command stand beside them.
 - The collapse order is a Setting (`board.collapse_order`); the old fixed order is its default.
 - The open command of a fold line names the new verb: `open: board.layout.set({unfold: "<key>"})`.
 - A filter of a layout (whose rows, which states) is handed to the section's filler; the board filters no rows itself.

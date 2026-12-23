@@ -7,6 +7,10 @@ use core_pack_api::base::Id;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+/// The rows a page holds when its caller names no count and no ceiling is set: a first page, never a
+/// ceiling. A call that names more gets it.
+pub const FIRST_PAGE_ROWS: usize = 256;
+
 /// The rows one room thread list renders at most.
 pub const THREAD_LIST_ROWS: usize = 64;
 
@@ -135,6 +139,12 @@ mod tests {
         assert_eq!(served_page_rows(None, 256, 64), Ok(64));
         assert_eq!(served_page_rows(Some(5), 256, 0), Ok(1));
         assert_eq!(served_page_rows(None, 256, 256), Ok(256));
+        // No ceiling is set: the caller's count stands, and a call that names none gets a first page.
+        assert_eq!(
+            served_page_rows(Some(10_000), FIRST_PAGE_ROWS, i64::MAX),
+            Ok(10_000)
+        );
+        assert_eq!(served_page_rows(None, FIRST_PAGE_ROWS, i64::MAX), Ok(256));
     }
 
     #[test]

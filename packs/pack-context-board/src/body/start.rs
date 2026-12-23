@@ -25,7 +25,7 @@ pub(crate) fn plan(
     let now = layout_rows::in_force(row.as_ref(), false, &args.turn, asked.opened);
     let mut view = view::of(call, &kinds::START_VIEW, &now.views, asked)?;
     let caller = args.budget_tokens;
-    let cap = view.keep_to(0);
+    let cap = view.keep_to(0, caller);
     view.room.caller = caller;
     view.room.cap = u32::try_from(cap).unwrap_or(u32::MAX);
     let turn = asked.turn.unwrap_or(1);

@@ -149,7 +149,7 @@ pub struct ResultTaken {
 /// ANSWERED with an end through the entry, so a repeat of its try is answered the same (its own commit was lost);
 /// `unanswered`: the tries that ended here with no try of the dispatcher answered so yet (a detach ended it, or a try
 /// of another run came), each kept with its end until its run's next try is answered with it, oldest first; never
-/// dropped: with the carried try they stay within `seatattach.ended_kept`, and while they fill it no new run is
+/// dropped: where `seatattach.ended_kept` is set, they and the carried try stay within it, and while they fill it no new run is
 /// carried. A run whose end was answered needs no id here: the dispatcher's record holds
 /// it over once that try landed, and a try of the same bytes that did not land is handed the earlier answer by the
 /// core (`agent-dispatch`'s names, CHANGED-6). No vault holds a row of an earlier form: the move has not shipped.

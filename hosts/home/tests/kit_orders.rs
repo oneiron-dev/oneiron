@@ -699,7 +699,7 @@ impl Lab {
         let mut defaults = read["output"]["value"].clone();
         let fields = defaults["Map"]["helpers"]["Map"].as_object_mut().unwrap();
         for (key, value) in change.as_object().unwrap() {
-            fields.insert(key.clone(), json!({"Int": value})).unwrap();
+            fields.insert(key.clone(), json!({"Int": value}));
         }
         let values: BTreeMap<_, _> = fields.iter().map(|(k, v)| (k, v["Int"].clone())).collect();
         self.helpers.replace(json!(values));

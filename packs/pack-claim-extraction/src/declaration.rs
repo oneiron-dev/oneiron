@@ -7,7 +7,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::schedule::JobDecl;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Loss, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{
@@ -29,10 +29,6 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// state) and `talk` gives no thread order to read the turns before from (NAMES-GAP[talk]). Every span would read as
 /// wholly novel, so the axis would rank nothing. The Owner may weigh it again; it comes back when a window can be read.
 pub const SCREEN_WEIGHTS_DEFAULT: [(&str, i64); 5] = [("len", 200), ("ttr", 150), ("entity_density", 300), ("novelty", 0), ("role", 100)];
-
-/// Whose words count by default: a person's and an agent's own, and a counterparty's, marked imported. The
-/// system's, a tool's, injected and unknown text are out (brief, section 2).
-pub const SPEAKERS_DEFAULT: [&str; 3] = ["person", "agent", "counterparty"];
 
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
@@ -109,14 +105,26 @@ fn declared_verbs() -> Vec<VerbDecl> {
 }
 
 fn declared_keys() -> Vec<KeyDecl> {
-    let weights = Value::Map(SCREEN_WEIGHTS_DEFAULT.iter().map(|(axis, w)| (axis.to_string(), Value::Int(*w))).collect::<BTreeMap<_, _>>());
-    let speakers = Value::List(SPEAKERS_DEFAULT.iter().map(|s| Value::Text(s.to_string())).collect());
+    let weights = Value::Map(
+        SCREEN_WEIGHTS_DEFAULT
+            .iter()
+            .map(|(axis, w)| (axis.to_string(), Value::Int(*w)))
+            .collect::<BTreeMap<_, _>>(),
+    );
     vec![
         // Nothing is skipped by default (CHOICE[EXTR-3]); a skipped span stays listed.
         KeyDecl::new(keys::SCREEN_FLOOR, Value::Int(0), Value::Int(1000), CompareRule::LargerIsStricter),
         KeyDecl::new(keys::SCREEN_WEIGHTS, weights.clone(), weights, CompareRule::NotComparable),
-        // Ruling (a): outside text steering an agent; changed by the Owner or a Grant that names it.
-        KeyDecl::new(keys::SPEAKERS, speakers, Value::List(Vec::new()), CompareRule::SubsetIsStricter).risky(),
+        // Ruling (a): outside text steering an agent; changed by the Owner or a Grant that names it. Not set: the
+        // words of every speaker are read, and each candidate says who spoke them.
+        KeyDecl::new(
+            keys::SPEAKERS,
+            Value::Absent,
+            Value::List(Vec::new()),
+            CompareRule::SubsetIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::List)
+        .risky(),
         // Old `batch/lexical_query_hints.rs`: eight asked; every hint returned is kept (no silent stop).
         KeyDecl::new(keys::HINTS_ASK, Value::Int(8), Value::Int(8), CompareRule::NotComparable),
     ]

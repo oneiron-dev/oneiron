@@ -142,13 +142,23 @@ fn words_of_the_system_a_tool_or_injected_text_give_no_candidate_a_counterpartys
     let system = tagged_turn(&mut vault, "s1", "system", WORDS);
     let tool = tagged_turn(&mut vault, "s2", "tool", WORDS);
     let injected = tagged_turn(&mut vault, "s3", "injected", WORDS);
+    let theirs = tagged_turn(&mut vault, "c1", "counterparty", WORDS);
+    // While `extract.speakers` is not set each of them is read, and its candidate keeps that nobody proved who spoke.
+    let every = [&system, &tool, &injected, &theirs].map(SourceAt::clone);
+    let found = candidates(&mut vault, every.into());
+    assert!(found.unread.is_empty(), "{found:?}");
+    let speakers: Vec<Speaker> = found.candidates.iter().map(|c| c.speaker).collect();
+    assert_eq!(speakers, vec![Speaker::Unknown; 4], "{found:?}");
+
+    // The Owner names whose words count.
+    let named = ["person", "agent", "counterparty"].map(|word| Value::Text(word.into()));
+    set(&mut vault, keys::SPEAKERS, Value::List(named.into()));
     let found = candidates(&mut vault, vec![system, tool, injected]);
     assert!(found.candidates.is_empty(), "{found:?}");
     assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![UnreadWhy::SpeakerNotAdmitted; 3]);
 
     // A counterparty's words carry no proof of their writer's class in the form `talk` gives (NAMES-GAP[talk]):
     // not admitted, even with `side` saying so.
-    let theirs = tagged_turn(&mut vault, "c1", "counterparty", WORDS);
     assert_eq!(candidates(&mut vault, vec![theirs]).unread[0].why, UnreadWhy::SpeakerNotAdmitted);
 
     // A member who is no Owner does not change the risky key; the Owner does, and his change is in force.
@@ -164,10 +174,18 @@ fn words_of_the_system_a_tool_or_injected_text_give_no_candidate_a_counterpartys
     let refusal = refused(answer);
     assert_eq!(refusal.word.as_str(), "setting.risky_needs_owner", "{refusal:?}");
     assert_eq!(candidates(&mut vault, vec![own.clone()]).candidates.len(), 1, "unchanged by her");
-    assert_eq!(changes_of_speakers(&mut vault), 0, "her refused change is not in the list of changes");
+    assert_eq!(
+        changes_of_speakers(&mut vault),
+        1,
+        "her refused change is not in the list of changes"
+    );
     let answer = vault.set_signed(None, keys::SPEAKERS, only_agents);
     vault.done_or_confirmed(answer, &Name::new("setting.set"));
-    assert_eq!(changes_of_speakers(&mut vault), 1, "the Owner's change stands in the list of changes");
+    assert_eq!(
+        changes_of_speakers(&mut vault),
+        2,
+        "the Owner's change stands in the list of changes"
+    );
     assert_eq!(candidates(&mut vault, vec![own]).unread[0].why, UnreadWhy::SpeakerNotAdmitted, "the Owner's change is in force");
 }
 
@@ -406,9 +424,25 @@ fn a_turn_a_connector_writes_under_the_persons_side_gives_no_candidate_as_the_pe
     vault.exchange_with(&mut second);
     let version = vault.stored_rows().into_iter().find(|(key, _)| key == &turn).map(|(_, row)| row.version()).expect("the turn arrived");
     vault.reopen();
-    let found = candidates(&mut vault, vec![SourceAt { key: turn, version }]);
+    let sources = vec![SourceAt { key: turn, version }];
+    let found = candidates(&mut vault, sources.clone());
+    let speakers: Vec<Speaker> = found.candidates.iter().map(|c| c.speaker).collect();
+    assert_eq!(
+        speakers,
+        vec![Speaker::Unknown],
+        "read, and not as the person's: {found:?}"
+    );
+    let people = Value::List(vec![Value::Text("person".into())]);
+    let answer = vault.set_signed(None, keys::SPEAKERS, people);
+    vault.done_or_confirmed(answer, &Name::new("setting.set"));
+    let found = candidates(&mut vault, sources);
     assert!(found.candidates.is_empty(), "{found:?}");
-    assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![UnreadWhy::SpeakerNotAdmitted]);
+    let why: Vec<UnreadWhy> = found.unread.iter().map(|u| u.why).collect();
+    assert_eq!(
+        why,
+        vec![UnreadWhy::SpeakerNotAdmitted],
+        "where people alone are admitted"
+    );
 }
 
 /// The guide's mistake 15: the forms of `tag.read` as this pack spells them are byte for byte the landed pack's,

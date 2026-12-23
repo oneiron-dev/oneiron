@@ -320,9 +320,14 @@ A second reader read the first build; this run mended its lines. What changed, i
   moves no head either: the old `conversation/turn_actions.rs` queued an attempt and wrote no turn, so the head
   stayed where it was. The request turn follows the head its caller's machine reads (in a thread: the thread's
   tip) as a child off the main line; the reader moves the head with `talk.head.move`.
-- The four ceilings are Setting keys, NORMAL, at the old numbers, and a refusal names its key and the value:
-  `talk.turn.addressed_max` 4096, `talk.turn.parts_max` 4096, `talk.stream.parts_max` 1048576 (all three refuse
-  `talk.too_many`), `talk.read.room_page_max` 256 (a larger ask is served that many, the rest by the cursor).
+- The four ceilings are Setting keys, NORMAL, not set by default: the caller's count stands. Once the Owner sets one,
+  a refusal names its key and the value: `talk.turn.addressed_max`, `talk.turn.parts_max`, `talk.stream.parts_max`
+  (all three refuse `talk.too_many`), `talk.read.room_page_max` (a larger ask is served that many, the rest by the
+  cursor). A room read that names no count gets a first page of 256 and the rest by the cursor.
+- `talk.stream.idle_after` is not set by default: an idle stream is not ended, and no deadline is armed for it.
+- `talk.lead.defaults` names no budget by default, and one it does not name is no limit. It holds paces alone (when the
+  kit looks again, marks or tells), whose readers take them from this map and hold no number of their own. The names
+  stand in `lead_defaults.rs`; the readers are `tools/house/kit` and the MCP host (`mcp.poll_ms`).
   The old 1 MiB on one stream's saved text is the key `talk.message.split_at` (default 1048576): past it the text
   is split at the turn and nothing is refused (the brief's choice).
 - An Int key whose value does not read as a number of 0 or more reads at its declared default, never at 0.
@@ -439,7 +444,7 @@ Rules of the old stream code, case by case:
   started leaves nothing (FIX 3152: an end with no saved text writes no turn); one quote for a message (FIX 2028),
   proved when the turn is written; a refused end is that stream's alone and its rows stay (FIX 9974); a turn is
   made again only from a live turn of the same writer in the same room, and a post that goes on makes nothing
-  again (FIX 3152, FIX 5972); the idle end after a time that is a Setting (30 s today).
+  again (FIX 3152, FIX 5972); the idle end after a time that is a Setting (not set by default: no idle end).
 - CHANGED by the design: a text over 1 MiB is split, not refused (`MAX_MESSAGE_STREAM_BYTES`); the idle end is one
   armed deadline, not a pump every second; the text is saved part by part in rows, not kept in memory with a
   checkpoint.

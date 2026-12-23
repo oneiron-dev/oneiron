@@ -73,6 +73,16 @@ fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
     written(output, ClaimState::Live, batch)
 }
 
+/// Whom `persona.case.accept_by` lets make a case live.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AcceptBy {
+    /// Whoever holds `persona.case.accept`: nobody is singled out.
+    Holder,
+    /// The person the case is about, and an Owner.
+    Person,
+    Owner,
+}
+
 fn owners_alone() -> Refusal {
     Refusal::new(words::ACCEPT_IS_THE_OWNERS, format!("the Setting {} is `{ACCEPT_BY_OWNER}`: an Owner alone makes a case live; `{ACCEPT_BY_PERSON}` lets the person state its own", keys::CASE_ACCEPT_BY))
 }
@@ -342,9 +352,18 @@ impl ClaimWrite<'_> {
         read(&Rulings { rulings, cut: not_the_packs(KitSection::Ruling, cut) })
     }
 
-    /// True unless the Setting in force says `person`: the default and every unknown value are the Owner's side.
-    fn accept_by_owner(&self) -> bool {
-        self.cx.settings.get(&keys::CASE_ACCEPT_BY).and_then(Value::as_text) != Some(ACCEPT_BY_PERSON)
+    /// Who the Setting in force singles out: nobody while it is empty; every unknown value is the Owner's side.
+    fn accept_by(&self) -> AcceptBy {
+        match self
+            .cx
+            .settings
+            .get(&keys::CASE_ACCEPT_BY)
+            .and_then(Value::as_text)
+        {
+            Some("") => AcceptBy::Holder,
+            Some(ACCEPT_BY_PERSON) => AcceptBy::Person,
+            _ => AcceptBy::Owner,
+        }
     }
 
     /// `persona.case.propose`: each quote passes the quote door, then the case is stated as ONE claim of Memory's
@@ -354,16 +373,18 @@ impl ClaimWrite<'_> {
             return Err(Refusal::new(words::VALUE_REFUSED, why));
         }
         let cx = self.write_context();
-        let by_owner = self.accept_by_owner();
+        let by = self.accept_by();
         // Who states it is judged before any turn is read: a refusal tells nothing of a document.
         let stance = match cx.writer.class {
             // Memory approves a person's word at birth: where an Owner alone makes a case live, only he states one.
-            WriterClass::Human if by_owner && !super::direct_owner_access(self.core) => {
+            WriterClass::Human
+                if by == AcceptBy::Owner && !super::direct_owner_access(self.core) =>
+            {
                 return Err(owners_alone());
             }
             // Under `person` a person's word is live at birth in their OWN casebook; into another's, an Owner's alone.
             WriterClass::Human
-                if !by_owner
+                if by == AcceptBy::Person
                     && cx.writer.id != args.person
                     && !super::direct_owner_access(self.core) =>
             {
@@ -378,7 +399,14 @@ impl ClaimWrite<'_> {
             WriterClass::Human => Stance { source: Source::UserStated, stake: Stake::Critical },
             // CHOICE[who-promotes-a-case]: under `person`, nothing critical hangs on a case the person states about
             // itself and Memory approves it at birth; every other case of an agent waits for an accept.
-            WriterClass::Agent => Stance { source: Source::Generated, stake: if !by_owner && cx.writer.id == args.person { Stake::Ordinary } else { Stake::Critical } },
+            WriterClass::Agent => Stance {
+                source: Source::Generated,
+                stake: if by == AcceptBy::Person && cx.writer.id == args.person {
+                    Stake::Ordinary
+                } else {
+                    Stake::Critical
+                },
+            },
             _ => Stance { source: Source::ToolOutput, stake: Stake::Critical },
         };
         let shelf = self.shelf();
@@ -395,9 +423,10 @@ impl ClaimWrite<'_> {
         written(&CaseWritten { claim, state }, state, batch)
     }
 
-    /// `persona.case.accept`: a case that waits becomes live. Who may: an Owner, under both values; under `person`
-    /// also the person the case is about, for their own casebook. An agent's accept under `person` (the person
-    /// itself, a companion) is not built: Memory takes an accept from a human alone, and the refusal names that need.
+    /// `persona.case.accept`: a case that waits becomes live. Who may: whoever holds the power while
+    /// `persona.case.accept_by` singles nobody out; an Owner, whatever it says; under `person` also the person the
+    /// case is about, for their own casebook. An agent's accept is not built: Memory takes an accept from a human
+    /// alone, and the refusal names that need.
     fn accept_case_subject_check(
         &self,
         kind: &KindDecl,
@@ -421,20 +450,17 @@ impl ClaimWrite<'_> {
     }
 
     pub fn case_accept(&self, kind: &KindDecl, args: CaseRef) -> Result<Answer, Refusal> {
-        let by_owner = self.accept_by_owner();
-        if by_owner && !super::direct_owner_access(self.core) {
+        let by = self.accept_by();
+        if by == AcceptBy::Owner && !super::direct_owner_access(self.core) {
             return Err(owners_alone());
         }
         if self.write_context().writer.class != WriterClass::Human {
             return Err(Refusal::new(
                 words::AGENT_ACCEPT_NOT_BUILT,
-                format!(
-                    "under {} = `{ACCEPT_BY_PERSON}` an agent's accept of a case is not built: Memory takes an accept from a human alone (need CASE-ACCEPT-AGENT)",
-                    keys::CASE_ACCEPT_BY
-                ),
+                "an agent's accept of a case is not built: Memory takes an accept from a human alone (need CASE-ACCEPT-AGENT)",
             ));
         }
-        self.accept_case_subject_check(kind, &args.claim, by_owner)?;
+        self.accept_case_subject_check(kind, &args.claim, by != AcceptBy::Person)?;
         let (claim, batch) = self.accept(kind, &args.claim, false)?;
         written(&CaseWritten { claim, state: ClaimState::Live }, ClaimState::Live, batch)
     }

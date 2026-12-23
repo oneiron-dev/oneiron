@@ -135,13 +135,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_token_refuses_empty_long_and_foreign_bytes_with_the_old_texts() {
+    fn a_token_refuses_empty_and_foreign_bytes_with_the_old_texts_and_no_length() {
         assert_eq!(
             LensAtomId::new("").unwrap_err(),
             Error::InvalidConfig("lens atom id must not be empty".into())
         );
-        let long = "a".repeat(super::super::validate::MAX_LENS_TOKEN_BYTES + 1);
-        assert!(LensAtomId::new(long).unwrap_err().to_string().contains("must be at most"));
+        let long = "a".repeat(4 * 1024 + 1);
+        assert_eq!(LensAtomId::new(long.clone()).unwrap().as_str(), long);
         assert_eq!(
             LensAtomId::new("a b").unwrap_err(),
             Error::InvalidConfig("lens atom id must use only ASCII alnum, '.', '_', or '-'".into())

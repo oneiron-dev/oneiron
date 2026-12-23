@@ -19,8 +19,6 @@ use crate::team_shape::{CoordinationPattern, TEAM_SHAPE_LESSONS, TeamShape};
 
 /// The longest candidate id kept as written; a longer one is replaced by `candidate:` and its digest.
 pub const CANDIDATE_TOKEN_BYTES_MAX: usize = 256;
-/// The most candidates one plan quotes: a ceiling that keeps the process alive, no policy.
-pub const QUOTES_MAX: usize = 1 << 16;
 /// The most alternatives a plan keeps beside its pick.
 pub const ALTERNATIVES_KEPT: usize = 3;
 
@@ -373,8 +371,8 @@ fn quote(need: &SpawnNeed, of: QuoteOf<'_>, budget: PlanBudget, digest: &dyn Fn(
 ///
 /// # Errors
 ///
-/// A pinned model no seat carries (before "no seats"), no seats, a seat with no solo rate or no card read, more
-/// than [`QUOTES_MAX`] candidates, or pins no candidate can run.
+/// A pinned model no seat carries (before "no seats"), no seats, a seat with no solo rate or no card read, or pins no
+/// candidate can run.
 pub fn ranked_quotes(need: &SpawnNeed, evidence: &PlannerEvidence, digest: &dyn Fn(&[u8]) -> String) -> Result<Vec<ShapeQuote>, PlanRefusal> {
     let seatable: Vec<&AvailableModel> = match need.pinned_model() {
         Some(pinned) => vec![
@@ -401,9 +399,6 @@ pub fn ranked_quotes(need: &SpawnNeed, evidence: &PlannerEvidence, digest: &dyn 
         for seat in &seatable {
             let rate = candidate.rates.get(&seat.model).copied().ok_or(PlanRefusal::NoCardReadForSeat)?;
             for width in candidate_widths(need, candidate) {
-                if quotes.len() >= QUOTES_MAX {
-                    return Err(PlanRefusal::TooManyCandidates);
-                }
                 let of = QuoteOf {
                     shape: TeamShape { pattern: candidate.pattern, width },
                     seat,

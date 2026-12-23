@@ -3,9 +3,6 @@
 //! with no answer that someone holds the line of, and each one with no answer and no claim that names the reader.
 //! A told holder lets no one speak: the claim rows and the hook stay the authority.
 
-/// The ceiling in code on `room.who.turns_max`: a larger value reads this many turns.
-pub const TURNS_READ_CEILING: usize = 1 << 12;
-
 /// Who a turn's claim names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaimHolder<A> {
@@ -35,7 +32,7 @@ pub struct AwaitedAnswer<T, A> {
 }
 
 /// The turns among `newest_first` that wait for an answer, newest first, reading at most `turns_max` of them (the
-/// Setting `room.who.turns_max`, default 16; at most [`TURNS_READ_CEILING`]). An answered turn is passed over; a
+/// Setting `room.who.turns_max`; `usize::MAX` where it is not set). An answered turn is passed over; a
 /// claimed one is listed with its holder, except a claim that names no one, which holds the turn and lists no row;
 /// an unclaimed one is listed only when it names the reader. Which of them the reader may read is the view's.
 pub fn turns_awaiting_answer<T: Clone, A: Clone>(
@@ -44,7 +41,7 @@ pub fn turns_awaiting_answer<T: Clone, A: Clone>(
 ) -> Vec<AwaitedAnswer<T, A>> {
     newest_first
         .iter()
-        .take(turns_max.min(TURNS_READ_CEILING))
+        .take(turns_max)
         .filter(|recent| !recent.answered)
         .filter_map(|recent| match &recent.claim {
             Some(ClaimHolder::NamesNoOne) => None,
@@ -79,7 +76,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_newest_turns_max_turns_are_read_and_the_ceiling_bounds_the_setting() {
+    fn only_the_newest_turns_max_turns_are_read_and_every_one_where_no_number_is_set() {
         let turns: Vec<_> = (0..=255u8)
             .rev()
             .map(|turn| recent(turn, false, None, true))
@@ -93,5 +90,8 @@ mod tests {
         );
         assert_eq!(turns_awaiting_answer(&turns, 0), Vec::new());
         assert_eq!(turns_awaiting_answer(&turns, usize::MAX).len(), 256);
+        let many = vec![recent(1, false, None, true); 5_000];
+        assert_eq!(turns_awaiting_answer(&many, usize::MAX).len(), 5_000);
+        assert_eq!(turns_awaiting_answer(&many, 4_500).len(), 4_500);
     }
 }

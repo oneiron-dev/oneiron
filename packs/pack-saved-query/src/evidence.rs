@@ -31,7 +31,7 @@ pub struct Definition {
 
 impl Definition {
     /// Reads a definition; a filter that does not parse is refused as the put refuses it.
-    /// `text_max`: the longest text of a term, in bytes (a put: the Setting; a stored definition: the ceiling).
+    /// `text_max`: the longest text of a term, in bytes (a put: the Setting; a stored definition: none, `usize::MAX`).
     pub fn read(view: QueryView, text_max: usize) -> Result<Definition, filter::Refused> {
         let filter = filter::parse(&view.filter, text_max)?;
         let matcher = match &view.matcher {

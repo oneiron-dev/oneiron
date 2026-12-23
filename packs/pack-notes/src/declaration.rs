@@ -1,7 +1,6 @@
 //! The declaration of the notes pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::note_write_floor::AUTO_NOTE_MIN_CHARS_DEFAULT;
 use crate::{EFFECT_ROWS, HOOK_SEALED_HEAD, PACK, jobs, keys, kinds, leans_on, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
@@ -205,7 +204,15 @@ fn declared_keys() -> Vec<KeyDecl> {
         by_kind(word(keys::KIND_LEVEL)),
         // Days; unset: the kind's own time, and a kind with none is not archived by time.
         by_kind(KeyDecl::new(keys::KIND_ARCHIVE_AFTER, Value::Absent, Value::Int(1), CompareRule::SmallerIsStricter).absent(AbsentEnd::Loosest, ValueType::Int)),
-        KeyDecl::new(keys::AUTO_MIN_CHARS, Value::Int(AUTO_NOTE_MIN_CHARS_DEFAULT as i64), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&[PlaceKind::Vault, PlaceKind::Project]),
+        // No floor: an agent's own note may be as short as it likes until somebody sets one.
+        KeyDecl::new(
+            keys::AUTO_MIN_CHARS,
+            Value::Absent,
+            Value::Int(i64::MAX),
+            CompareRule::LargerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+        .at(&[PlaceKind::Vault, PlaceKind::Project]),
         cadence(keys::AGE_EVERY, jobs::AGE, 7),
         // The old review ran once a calendar month; a cadence is a period here: 30 days.
         cadence(keys::TOMBSTONE_REVIEW_EVERY, jobs::TOMBSTONE_REVIEW, 30),

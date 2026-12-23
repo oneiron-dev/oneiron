@@ -200,7 +200,7 @@ impl SeatEndpoint {
         // before any send. A kit that serves NO row does not: the try runs without its person and its receipt says
         // so (below). An endpoint with a host the Owner chose is served the kit as one on his own machines is (the
         // Owner is sovereign in his own vault). The seat knows no window of the endpoint, so it names no room: the
-        // kit's own Setting bounds it.
+        // kit's own Setting bounds it where the Owner set one.
         let kit = match &seen.fields.persona_hole {
             None => None,
             Some(_) => {

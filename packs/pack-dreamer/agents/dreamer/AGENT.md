@@ -21,13 +21,15 @@ file for every position. Use it as it is: you write no prompt of your own and ch
 ## A wake
 
 1. Read `dreamer.wake.wrap_after_ms`, `dreamer.wake.land_ms`, `dreamer.wake.spend`, `dreamer.child.reserve` and
-   `dreamer.line.when_empty` first. They are plans: none of them refuses work. A value of a key of this
+   `dreamer.line.when_empty` first. They are plans: none of them refuses work. The first two are not set until
+   the owner sets them: with no wrap time a wake runs until its work is done or its planned spend is reached, and
+   with no landing time you land when your last step ends. A value of a key of this
    pack that is none of the values its file names reads as that key's default, but for two keys, where it reads
    as the careful value: `dreamer.cleanup.mode` as `dreamer.cleanup.list_first` (archive nothing), and
    `dreamer.resident.dreaming` as `dreamer.resident.off` (no dream). When nothing is owed to this wake's
    file, end at once and write no note: a wake with no work is silent.
-2. When the wrap time has passed since your start, or the units you spent reach the planned spend, start no new
-   step. Stop no call that is in flight. Keep the last `dreamer.wake.land_ms` for landing.
+2. When a wrap time is set and has passed since your start, or the units you spent reach the planned spend, start
+   no new step. Stop no call that is in flight. Keep the last `dreamer.wake.land_ms` for landing, where it is set.
 3. Land what is done: write the note (below) and end. What is left stays owed, and the next occurrence of the
    job's cadence key takes it. You call `dispatch.wake` for yourself again, once, with the row that is still owed
    as the new cause, ONLY when all three hold: this wake settled at least one span, no craft call of this wake was

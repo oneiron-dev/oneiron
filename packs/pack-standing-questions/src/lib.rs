@@ -106,13 +106,13 @@ pub mod keys {
     pub const REFRESH_EVERY: Name = Name::new("standq.refresh.every");
     /// Seconds a question waits after a refresh that failed (old `FAILED_REFRESH_HOLD_SECS`, 300).
     pub const REFRESH_RETRY: Name = Name::new("standq.refresh.retry");
-    /// Seconds one ask over an artifact's units may take (old `ASK_DEADLINE`, 300).
+    /// Seconds one ask over an artifact's units may take (old `ASK_DEADLINE`, 300). Not set by default: no deadline.
     pub const ASK_DEADLINE: Name = Name::new("standq.ask.deadline");
     /// Readable neighbours of a unit one answer may rest on (old `MAX_NEIGHBORS`, 16).
     pub const ASK_NEIGHBOURS: Name = Name::new("standq.ask.neighbours");
-    /// Neighbours looked at to find them (old `MAX_NEIGHBOR_SCAN`, 4096).
+    /// Neighbours looked at to find them (old `MAX_NEIGHBOR_SCAN`, 4096). Not set by default: every one.
     pub const ASK_NEIGHBOUR_SCAN: Name = Name::new("standq.ask.neighbour_scan");
-    /// Bytes of sources handed to one decision (old `MAX_SOURCE_BYTES`, 1048576).
+    /// Bytes of sources handed to one decision (old `MAX_SOURCE_BYTES`, 1048576). Not set by default: any size.
     pub const ASK_SOURCE_BYTES: Name = Name::new("standq.ask.source_bytes");
 }
 

@@ -101,11 +101,12 @@ It is the keeper's word, kept verbatim. The pack does not check it, look up the 
 the recipe, and it changes nothing about which files are accepted. `keepsake.read` and the
 `record` of a copy return it. `keepsake.list` never does.
 
-The vault setting `keepsake.stated_bytes` (default `65536`, not risky) is the most UTF-8 bytes
-that all its texts may hold together. Zero or less allows only empty texts. A longer one is
-refused when proposed, before the file is stored. A later change to the setting does not
-affect a draft or a kept model that already has a stated training. `settings_at_keep` always
-records the limit in force at the keep, even when nothing is stated.
+The vault setting `keepsake.stated_bytes` (not set by default, not risky) is the most UTF-8 bytes
+that all its texts may hold together. While it is not set they may be of any length. Zero or
+less allows only empty texts. A longer one is refused when proposed, before the file is stored.
+A later change to the setting does not affect a draft or a kept model that already has a stated
+training. `settings_at_keep` always records the limit in force at the keep, or that none was
+set, even when nothing is stated.
 
 ## Talk
 `keepsake.talk` hands the model's whole verified file and your text to the model slot of this

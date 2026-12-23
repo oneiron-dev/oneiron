@@ -81,9 +81,9 @@ pub mod keys {
     pub const BAR: Name = Name::new("room.bar");
     /// Seconds after which a room-wide card with no engagement ages out (default 86400).
     pub const OFFER_IDLE_AFTER: Name = Name::new("room.offer.idle_after");
-    /// How many recent turns `room.who` reads for who holds the next answer (default 16).
+    /// How many recent turns `room.who` reads for who holds the next answer (not set by default: every one asked).
     pub const WHO_TURNS_MAX: Name = Name::new("room.who.turns_max");
-    /// The guard of the hook (default true); off: an agent's post is not skipped for the line.
+    /// The guard of the hook. Off (the default): an agent's post is not skipped for the line.
     pub const CLAIM_BEFORE_SPEAKING: Name = Name::new("room.claim_before_speaking");
 }
 

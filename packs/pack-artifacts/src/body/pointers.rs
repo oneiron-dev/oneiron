@@ -157,7 +157,7 @@ impl Act<'_> {
         if staged != hash || file.bytes.len() as u64 != bytes {
             return Err(refuse(words::FILLER_UNREADABLE, "the file the filler made is not the one it pins"));
         }
-        let bound = |key| usize::try_from(self.int(key)).unwrap_or(0);
+        let bound = |key| self.most(key);
         if !export_presentation_well_formed(&file.name, &file.media_type, bound(&keys::EXPORT_NAME_MAX_BYTES), bound(&keys::EXPORT_MEDIA_TYPE_MAX_BYTES)) {
             return Err(refuse(words::FORM_REFUSED, format!("a pinned file's name and media type are not empty and within {} and {}", keys::EXPORT_NAME_MAX_BYTES, keys::EXPORT_MEDIA_TYPE_MAX_BYTES)));
         }

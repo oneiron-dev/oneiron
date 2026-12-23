@@ -1,7 +1,7 @@
 //! The declaration and the pure parts, on their own. Each property is a rule of an old file the port keeps.
 
 use crate::evidence::{Decision, Definition, cut_why, decide, fingerprint, hidden_undecides};
-use crate::filter::{self, Comparison, Evidence, Filter, Hidden, RANKED_OPERATORS, Refused, TEXT_BYTES_CEILING};
+use crate::filter::{self, Comparison, Evidence, Filter, Hidden, RANKED_OPERATORS, Refused};
 use crate::forms::{Matcher, QueryState, QueryView};
 use crate::{body, declaration, kinds};
 use core_pack_api::CompiledBody;
@@ -12,8 +12,8 @@ use proptest::prelude::*;
 
 const TEST: Purpose = Purpose::new("savedquery.unit_test");
 
-/// The default of `savedquery.filter.text_max_bytes` (old `MAX_TEXT_BYTES`).
-const TEXT_MAX: usize = crate::declaration::FILTER_TEXT_MAX_BYTES as usize;
+/// A value somebody set of `savedquery.filter.text_max_bytes` (old `MAX_TEXT_BYTES`); by default it is not set.
+const TEXT_MAX: usize = 512;
 
 fn parse(text: &str) -> Result<Filter, Refused> {
     filter::parse(text, TEXT_MAX)
@@ -28,6 +28,16 @@ fn the_declaration_validates_and_the_body_is_pinned_to_it() {
     // CHOICE[SQ-2]: changes travel, verdicts do not.
     let travels = |name: Name| d.kinds.iter().find(|k| k.name == name).expect("declared").travels();
     assert!(!travels(kinds::VERDICT) && travels(kinds::CHANGE));
+    let text_max = d
+        .keys
+        .iter()
+        .find(|k| k.name == crate::keys::FILTER_TEXT_MAX_BYTES);
+    let nothing = core_pack_api::decls::setting::Value::Absent;
+    assert_eq!(
+        text_max.map(|k| &k.default),
+        Some(&nothing),
+        "no longest text until somebody sets one"
+    );
 }
 
 /// Sentence 9, its second half, ON THE DECLARATION ONLY (what is declared, not what is reached through the host): a
@@ -92,8 +102,8 @@ proptest! {
     }
 
     /// Old `validate_bounded_text`: a name over 512 bytes, empty, or with a control character is refused. The 512
-    /// are the Setting's default: its refusal names the Setting, a larger value of it lets the text through, and
-    /// over the ceiling in code no value does (the refusal names the ceiling).
+    /// are a value the Setting was given: its refusal names the Setting, a larger value of it lets the text through,
+    /// and while it is not set (`usize::MAX`) a text of any length is taken.
     #[test]
     fn a_name_out_of_bounds_is_refused(extra in 1usize..64) {
         let long = field(&"a".repeat(TEXT_MAX + extra), "exists", "");
@@ -101,9 +111,8 @@ proptest! {
         prop_assert!(why.contains("savedquery.filter.text_max_bytes"), "{}", why);
         prop_assert!(filter::parse(&long, TEXT_MAX + extra).is_ok(), "the Setting lets it through");
         prop_assert!(parse(&field(&"a".repeat(TEXT_MAX), "exists", "")).is_ok());
-        let over = field("city", "eq", &"a".repeat(TEXT_BYTES_CEILING + extra));
-        let Err(Refused::Unreadable(why)) = filter::parse(&over, usize::MAX) else { panic!("an operand over the ceiling is refused") };
-        prop_assert!(why.contains("TEXT_BYTES_CEILING"), "{}", why);
+        let long = field("city", "eq", &"a".repeat(100_000 + extra));
+        prop_assert!(filter::parse(&long, usize::MAX).is_ok(), "no Setting: no ceiling in code");
     }
 
     /// Old filter.rs lines 347 and 364: an operand that is absent matched no text. A comparison with no value is

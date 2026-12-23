@@ -112,12 +112,12 @@ fn clear(vault: &mut Vault) {
 }
 
 /// Every key the pack declares, with the two parent keys at their default.
-fn settings(yes_required: bool, most: i64) -> SettingsInForce {
+fn settings(yes_required: bool, most: Option<i64>) -> SettingsInForce {
     SettingsInForce::from([
         (PARENTS_YES_REQUIRED, Value::Bool(yes_required)),
         (NO_PARENT_COPY, Value::Bool(false)),
         (PARENT_ERASE_TAKES_IT, Value::Bool(false)),
-        (STATED_BYTES, Value::Int(most)),
+        (STATED_BYTES, most.map_or(Value::Absent, Value::Int)),
     ])
 }
 
@@ -224,11 +224,19 @@ fn the_budget_is_exact_and_live_but_never_reprices_an_admitted_draft() {
         assert!(vault.large_bytes_holding(b"never taken in").is_empty());
         vault.reopen();
     };
+    let taken = |vault: &mut Vault, tag: &[u8]| {
+        let answer = propose(vault, Some(of_bytes(70_000)), tag);
+        let reply: Reply = decode(&done(answer, &verbs::PROPOSE).0);
+        assert_eq!(read(vault, reply.id).stated, Some(of_bytes(70_000)));
+    };
+    // Nothing is set: more than the 65,536 bytes that were once the most are taken.
+    taken(&mut vault, b"no limit is set");
+    set(&mut vault, 65_536);
     check_edge(&mut vault, 65_536);
     set(&mut vault, 200);
     check_edge(&mut vault, 200);
     clear(&mut vault);
-    check_edge(&mut vault, 65_536);
+    taken(&mut vault, b"and none again");
 
     let wordless = |base| Stated {
         base,
@@ -279,7 +287,7 @@ fn the_budget_is_exact_and_live_but_never_reprices_an_admitted_draft() {
     assert_eq!(last.state, ReplyState::Kept);
     let promoted = read(&mut vault, id);
     assert_eq!(promoted.stated, Some(of_bytes(300)));
-    assert_eq!(promoted.settings_at_keep, Some(settings(true, 1)));
+    assert_eq!(promoted.settings_at_keep, Some(settings(true, Some(1))));
 }
 
 #[test]
@@ -292,7 +300,7 @@ fn the_settings_at_keep_name_the_limit_of_that_moment_even_when_nothing_is_state
     assert_eq!(first.state, ReplyState::Kept);
     let kept = read(&mut vault, first.id);
     assert_eq!(kept.stated, None);
-    assert_eq!(kept.settings_at_keep, Some(settings(false, 65_536)));
+    assert_eq!(kept.settings_at_keep, Some(settings(false, None)));
 
     // A draft takes the limit in force at its keep, not the one it was proposed under.
     require_yes(&mut vault);
@@ -304,7 +312,7 @@ fn the_settings_at_keep_name_the_limit_of_that_moment_even_when_nothing_is_state
     assert_eq!(last.state, ReplyState::Kept);
     let promoted = read(&mut vault, second.id);
     assert_eq!(promoted.stated, None);
-    assert_eq!(promoted.settings_at_keep, Some(settings(true, 7)));
+    assert_eq!(promoted.settings_at_keep, Some(settings(true, Some(7))));
 
     clear(&mut vault);
     assert_eq!(read(&mut vault, first.id), kept);

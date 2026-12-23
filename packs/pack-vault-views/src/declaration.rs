@@ -6,7 +6,7 @@ use crate::{EFFECT_ROWS, PACK, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::{owner_open_key, powers::READ as MEMORY_READ};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
     BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl,
@@ -20,9 +20,6 @@ pub const VERSION: Version = Version::new(0, 2, 0);
 pub const PAGE_DEFAULT: i64 = 100;
 /// Rows one window reads: the same file, `INBOX_SCAN_WINDOW`.
 pub const SCAN_WINDOW: i64 = 256;
-/// Bytes of a quoted text in a row of the board's section: old `crates/oneiron/src/context_board/inbox.rs`,
-/// `REVIEW_REASON_SHOWN_BYTES`.
-pub const SECTION_REASON_BYTES: i64 = 160;
 
 /// The core's kind of a person or an agent: a reader's marks go with that row's erase.
 pub const PERSON: Name = Name::new("people.person");
@@ -127,7 +124,16 @@ fn declared_keys() -> Vec<KeyDecl> {
         // page ends at the first thread boundary at or past it.
         int_key(keys::PAGE_DEFAULT, PAGE_DEFAULT),
         int_key(keys::SCAN_WINDOW, SCAN_WINDOW),
-        int_key(keys::SECTION_REASON_BYTES, SECTION_REASON_BYTES),
+        // Not set: a line is quoted whole in a row of the board's section (old
+        // `crates/oneiron/src/context_board/inbox.rs`, `REVIEW_REASON_SHOWN_BYTES`, cut at 160).
+        KeyDecl::new(
+            keys::SECTION_REASON_BYTES,
+            Value::Absent,
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+        .at(&[PlaceKind::Vault]),
         KeyDecl::new(
             owner_open_key(verbs::AGENT_INBOX.as_str())
                 .expect("views.agent_inbox has an opening key"),

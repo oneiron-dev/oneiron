@@ -8,7 +8,7 @@ use crate::{
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
 use core_pack_api::decls::grant::roles;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Loss, Value, ValueType};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
     BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version,
@@ -70,10 +70,11 @@ pub fn declaration() -> Declaration {
         .risky(),
         KeyDecl::new(
             STATED_BYTES,
-            Value::Int(65_536),
+            Value::Absent,
             Value::Int(0),
             CompareRule::SmallerIsStricter,
-        ),
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int),
         KeyDecl::new(
             NO_DELETE,
             Value::Bool(false),

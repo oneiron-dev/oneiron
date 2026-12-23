@@ -12,7 +12,7 @@ use crate::dreamer_note_text::dreamer_note_text;
 use crate::note_edit::changed_span;
 use crate::note_kinds::{Level, NoteOverrides, check_overrides, note_defaults};
 use crate::note_lifecycle::{SealedHeadAnswer, seal_once, sealed_head_answer};
-use crate::note_write_floor::{AUTO_NOTE_MIN_CHARS_DEFAULT, check_note_birth};
+use crate::note_write_floor::check_note_birth;
 use crate::{keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -128,8 +128,8 @@ impl Act<'_> {
     }
 }
 
-/// `notes.create`. It asks no model and waits for none (NOTE-I1): only an agent's own note has a shortest length,
-/// and only here, at its birth.
+/// `notes.create`. It asks no model and waits for none (NOTE-I1): only an agent's own note can have a shortest length
+/// (`notes.auto.min_chars`, not set by default), and only here, at its birth.
 pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
     within(args.tags.len(), "tags")?;
     within(args.about.len(), "targets")?;
@@ -145,7 +145,10 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
     check_overrides(&overrides).map_err(|_| by_rule("days are named exactly with an archive_after_days override, and are positive"))?;
     let in_force = note_defaults(kind, &overrides);
     let bytes = within_the_cap(act, &args.text)?;
-    let min_chars = act.setting_int(&keys::AUTO_MIN_CHARS).map_or(AUTO_NOTE_MIN_CHARS_DEFAULT, |n| u64::try_from(n).unwrap_or(0));
+    // Not set: no floor.
+    let min_chars = act
+        .setting_int(&keys::AUTO_MIN_CHARS)
+        .map_or(0, |n| u64::try_from(n).unwrap_or(0));
     let by_agent = act.writer().class == WriterClass::Agent;
     check_note_birth(by_agent, Some(&in_force), min_chars, &args.text).map_err(|_| Refusal::new(words::TOO_SHORT, format!("an agent's own note holds at least {min_chars} characters at its birth ({})", keys::AUTO_MIN_CHARS)))?;
     // A note of this pack named as a source is one this reader is given by this pack's own reads: another writer's

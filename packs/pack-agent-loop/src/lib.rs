@@ -68,9 +68,12 @@ pub mod keys {
     pub const RETRY_WAITS: Name = Name::new("loop.retry_waits");
     pub const STEPS_PAGE_DEFAULT: Name = Name::new("loop.steps.page_default");
     pub const STEPS_PAGE_MAX: Name = Name::new("loop.steps.page_max");
+    /// The most bytes a page shows of a kept reply. Not set by default: whole.
     pub const REPLY_KEPT_BYTES_MAX: Name = Name::new("loop.reply.kept_bytes_max");
+    /// The most bytes a page shows of a console. Not set by default: whole.
     pub const CONSOLE_INLINE_BYTES: Name = Name::new("loop.console.inline_bytes");
-    /// The Owner's deadline of one try at the door, in ms from the bind (the call's one deadline).
+    /// The Owner's deadline of one try at the door, in ms from the bind (the call's one deadline). Not set by
+    /// default: no deadline.
     pub const TRY_WRAP_AFTER_MS: Name = Name::new("loop.try.wrap_after_ms");
 }
 

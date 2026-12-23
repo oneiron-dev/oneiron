@@ -70,7 +70,7 @@ pub(crate) struct Meta {
     /// A callable's contract: the path of its program, and the JSON shapes of its arguments and its answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<(String, String, String)>,
-    /// The fit step's analysis at its birth, cut to `skills.fit.analysis_bytes`.
+    /// The fit step's analysis at its birth, cut to `skills.fit.analysis_bytes` where it is set.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fit: String,
 }
@@ -198,6 +198,7 @@ impl Act<'_> {
     fn setting(&self, key: &Name) -> Option<Value> {
         let decl = self.decl.keys.iter().find(|decl| &decl.name == key)?;
         Some(match self.cx.settings.get(key) {
+            Some(Value::Absent) if decl.absent.is_some() => Value::Absent,
             Some(value) if core_pack_api::decls::setting::ValueType::of(value) == decl.value_type => value.clone(),
             Some(_) => decl.strictest.clone(),
             None => decl.default.clone(),
@@ -210,6 +211,14 @@ impl Act<'_> {
 
     pub fn int(&self, key: &Name) -> usize {
         self.setting(key).and_then(|value| value.as_int()).map_or(0, |n| usize::try_from(n.max(0)).unwrap_or(usize::MAX))
+    }
+
+    /// A bound of the pack's: its number, or any size while it is not set.
+    pub fn bound(&self, key: &Name) -> usize {
+        match self.setting(key) {
+            Some(Value::Absent) => usize::MAX,
+            _ => self.int(key),
+        }
     }
 
     pub fn name(&self, key: &Name) -> Option<Name> {

@@ -158,22 +158,28 @@ impl Hook {
             room,
         );
         let own_open = |t: &Value, person: &Value| matcher.stops_scan(t, person);
-        let limit = late_end::EndLimit::enter(self, handed, session);
+        let mut limit = late_end::EndLimit::enter(self, handed, session);
         // The whole log first: the turn names what the vault keeps it as, whatever becomes of the turn.
         handed.log.deliver(self);
         let mut partial = None;
+        let mut read = RoomRead::Done;
         let (turns, head, person) = match self.room_turns(room, own_open) {
             Ok(read) => read,
             // Private material is never posted, whatever the read: no open turn to mark.
             Err(_) if restricted => (Vec::new(), Value::Null, Value::Null),
-            Err(e) if refusal_code(&e).is_some_and(|code| !code.starts_with("host.")) => {
+            Err(e) => {
+                read = match refusal_code(&e) {
+                    Some(code) if !code.starts_with("host.") => RoomRead::Refused,
+                    // Late, not lost: the turn is never dropped for the part that came too late.
+                    _ if limit.passed() => RoomRead::Late,
+                    _ => return (limit.unkept(&e, false), false),
+                };
                 partial = Some(partial_line(&[Unread::of(
                     "the room's turns, so no open turn of this session is gone on with",
                     &e,
                 )]));
                 (Vec::new(), Value::Null, Value::Null)
             }
-            Err(e) => return (limit.unkept(&e, false), false),
         };
         let open = matcher.pick_open(&turns, &person);
         if let Some(open) = open {
@@ -186,16 +192,14 @@ impl Hook {
         // the writes its session noted that no turn of the room names (row
         // hole-end-without-start-books-its-writes: a start that never reached the vault leaves them
         // in no turn else).
-        let room_refused = partial.is_some();
         let wrote = match open {
             Some(open) => self.wrote_since(&person, &open["row"]["at"], session, took),
-            None if !room_refused => {
+            None if read == RoomRead::Done => {
                 self.wrote_without_turn(&person, session, asked.as_deref(), took, &turns)
             }
             None => String::new(),
         };
-        let told = !limit.passed();
-        let posted = self.post_end(room, &head, open, handed, &wrote, room_refused);
+        let posted = limit.keep(|| self.post_end(room, &head, open, handed, &wrote, read));
         // Keep the partial-read report, but never prefix a refusal receipt with it.
         if let Some(line) = partial {
             match posted {
@@ -210,14 +214,9 @@ impl Hook {
             }
             EndPost::Refused(why) => return self.refused_end(room, &head, open, why, &limit),
             // The post may stand: it is told no second time, and no turn is named kept.
-            EndPost::Unknown(digest) if told => {
+            EndPost::Unknown(digest) => {
                 handed.log.unsure(room, digest.as_deref());
-                let unknown = format!("{POST} not confirmed: read the room before sending again");
-                return (limit.unkept(&unknown, true), false);
-            }
-            // The deadline had passed before the post: it never left.
-            EndPost::Unknown(_) => {
-                return (limit.unkept(&format!("{POST} not sent"), false), false);
+                return (limit.unkept(late_end::UNCONFIRMED, true), false);
             }
         };
         // An open turn of another session is left as it is; the end says so by its own session's
@@ -253,10 +252,15 @@ impl Hook {
                 true,
             );
         }
-        if room_refused {
+        let unread = match read {
+            RoomRead::Done => None,
+            RoomRead::Refused => Some("the room read was refused"),
+            RoomRead::Late => Some("the room was not read in time"),
+        };
+        if let Some(why) = unread {
             return (
                 said(&format!(
-                    "{NOT_KEPT_WHOLE}: the room read was refused; the turn is NOT Complete"
+                    "{NOT_KEPT_WHOLE}: {why}; the turn is NOT Complete"
                 )),
                 true,
             );

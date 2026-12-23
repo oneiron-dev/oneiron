@@ -5,6 +5,7 @@ pub(crate) mod files;
 pub(crate) mod pointers;
 pub(crate) mod threads;
 
+use crate::reattach_rules::offers_listed;
 use crate::{PACK, fills, keys, kinds, port, tables, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -122,10 +123,23 @@ impl Act<'_> {
         (WriteContext { writer, at: self.cx.at }, source)
     }
 
-    /// An Int key of this pack's as a count of bytes or places; a value that does not read is the default.
-    pub fn int(&self, key: &Name) -> i64 {
-        let declared = || self.body.0.keys.iter().find(|decl| &decl.name == key).and_then(|decl| decl.default.as_int()).unwrap_or(0);
-        self.cx.settings.get(key).and_then(Value::as_int).unwrap_or_else(declared)
+    /// The most bytes an Int key of this pack's allows; a key that is not set allows any number.
+    pub fn most(&self, key: &Name) -> usize {
+        match self.cx.settings.get(key) {
+            None | Some(Value::Absent) => usize::MAX,
+            Some(value) => {
+                let most = value.as_int().and_then(|most| usize::try_from(most).ok());
+                most.unwrap_or(0)
+            }
+        }
+    }
+
+    /// How many places a detached comment is offered; `artifacts.carry.offers` not set: every place.
+    pub fn most_offers(&self) -> usize {
+        match self.cx.settings.get(&keys::CARRY_OFFERS) {
+            None | Some(Value::Absent) => usize::MAX,
+            Some(value) => offers_listed(value.as_int()),
+        }
     }
 }
 

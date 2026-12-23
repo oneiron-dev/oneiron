@@ -13,6 +13,7 @@ use crate::forms::{
 use crate::rungs::{self, Stored};
 use crate::{keys, kinds, words};
 use core_pack_api::base::register::Refusal;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{EntityBody, EntityId, NewEntity, Source, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Row, RowKey, View};
@@ -298,9 +299,16 @@ impl ResolveBody {
 
     /// `resolve.recheck`: the late pass. Need G9: with no question on the core's path and no answer handed back,
     /// no case is answered, so no hint is made and nothing is settled; the pass counts the unsure links it read,
-    /// at most `resolve.recheck.turns_per_run` of them.
+    /// at most `resolve.recheck.turns_per_run` of them where it is set.
     pub(super) fn recheck(&self, cx: &ActContext, view: &dyn View, _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let most = cx.settings.get(&keys::RECHECK_TURNS_PER_RUN).and_then(|value| value.as_int()).unwrap_or(1).max(1) as usize;
+        let most = match cx.settings.get(&keys::RECHECK_TURNS_PER_RUN) {
+            None | Some(Value::Absent) => usize::MAX,
+            Some(value) => value
+                .as_int()
+                .and_then(|most| usize::try_from(most).ok())
+                .unwrap_or(1)
+                .max(1),
+        };
         let unsure = links_where(view, &cx.place, |link| link.state != LinkState::Settled && !matches!(link.binding, Binding::Known(_))).len().min(most);
         done(&RecheckOutput { read: unsure as u32, ..RecheckOutput::default() }, Batch::new())
     }

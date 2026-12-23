@@ -6,7 +6,9 @@ use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WOR
 use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, ChangeHook, CompareRule, KeyDecl, Value, ValueType,
+};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
@@ -16,8 +18,6 @@ pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The cadence of the late pass: one day.
 pub const DAY_MS: u64 = 86_400_000;
-/// Today's `dreamer.identity.scan_turns`.
-pub const RECHECK_TURNS_PER_RUN: i64 = 2048;
 
 /// The text for models.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -87,7 +87,15 @@ fn declared_keys() -> Vec<KeyDecl> {
     vec![
         KeyDecl::new(keys::RECHECK_EVERY, daily.clone(), daily, CompareRule::NotComparable)
             .on_change(ChangeHook { jobs_armed_again: vec![verbs::RECHECK], waits_cleared: Vec::new() }),
-        KeyDecl::new(keys::RECHECK_TURNS_PER_RUN, Value::Int(RECHECK_TURNS_PER_RUN), Value::Int(1), CompareRule::SmallerIsStricter),
+        // Not set: a run reads every unsure link. Each run starts at the first one, so what a number cut off (2048,
+        // today's `dreamer.identity.scan_turns`) no later run would have read.
+        KeyDecl::new(
+            keys::RECHECK_TURNS_PER_RUN,
+            Value::Absent,
+            Value::Int(1),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int),
     ]
 }
 

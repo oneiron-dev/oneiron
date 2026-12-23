@@ -1,13 +1,16 @@
 //! THE END GIVES UP IN TIME (row hook-end-gives-up-in-time-and-says-so): a slow or hung door no
-//! longer holds a harness at its turn's end. Every door call of an end obeys ONE deadline, the
+//! longer holds a harness at its turn's end. The door calls of an end obey ONE deadline, the
 //! start's own setting ([`stream::LIMIT`]) read as a start reads it, else [`stream::DEFAULT_MS`].
-//! An end that runs out of it exits 0, as every end does, says in its one line on the standard
-//! error that the turn was not kept and why ([`NOT_KEPT_IN_TIME`]), and leaves ONE mark in the
-//! seat's key folder ([`END_NOT_KEPT`]). The seat's next start says that mark's line and takes the
-//! mark away. An end in time says what it always said and leaves no mark.
+//! NO TURN IS DROPPED FOR IT (row limits-not-set-in-agent-packs): a room read that is late is gone
+//! on without, and the post that keeps the turn is told however late it is; its answer is waited
+//! for as long again ([`EndLimit::keep`]). An end whose turn the door did not confirm exits 0, as
+//! every end does, says so and why in its one line on the standard error ([`NOT_KEPT_IN_TIME`]),
+//! and leaves ONE mark in the seat's key folder ([`END_NOT_KEPT`]). The seat's next start says that
+//! mark's line and takes the mark away. An end in time says what it always said and leaves no mark.
+use super::end_notice::EndPost;
 use super::{Handed, Hook, one_line, resumed, said, seconds_of, stream, utc_text};
 use crate::door;
-use host_door_client::Deadline;
+use host_door_client::{AnswerWait, Deadline};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -21,6 +24,9 @@ pub const NOT_KEPT_IN_TIME: &str = "hook.turn_not_kept_in_time";
 pub const END_NOT_KEPT: &str = "end-not-kept";
 /// The first words of that line.
 const LAST_END: &str = "the last turn's end was ";
+/// What an end says of a post of its turn that no answer confirmed: it may stand.
+pub(super) const UNCONFIRMED: &str =
+    "talk.turn.post not confirmed: read the room before sending again";
 
 /// The time an end has at the door, and what the end says when it keeps no turn. While this is
 /// held, each door call on the thread obeys the deadline, its proof and its retries with it.
@@ -31,7 +37,9 @@ pub(super) struct EndLimit<'a> {
     /// closed, and a later one tries again: the seat gets no mark of it.
     closing: bool,
     ms: u64,
-    _held: Deadline,
+    until: Instant,
+    /// The deadline as the door calls of this thread are held to it; none while the turn is posted.
+    held: Option<Deadline>,
 }
 
 impl<'a> EndLimit<'a> {
@@ -52,11 +60,36 @@ impl<'a> EndLimit<'a> {
             session,
             closing: resumed::is_killed_closing(handed),
             ms,
-            _held: Deadline::enter(until),
+            until,
+            held: Some(Deadline::enter(until)),
         }
     }
 
-    /// Whether the deadline has passed: nothing more is sent to the door.
+    /// Does `post`, which keeps the turn itself: told whatever the time, for a turn is never dropped
+    /// for a deadline. The door goes on with a post it was told, so its answer alone has an end: as
+    /// long again as the deadline gave, past it or past a later telling. The harness may end this
+    /// hook while a slow door still works, so an end that is late already leaves its mark first,
+    /// and takes it away once the turn is kept.
+    pub(super) fn keep(&mut self, post: impl FnOnce() -> EndPost) -> EndPost {
+        let late = self.passed() && !self.closing;
+        let marked = late
+            .then(|| self.mark(&self.why(UNCONFIRMED, true)))
+            .flatten();
+        self.held = None;
+        let posted = {
+            let _again = AnswerWait::enter(self.until, Duration::from_millis(self.ms));
+            post()
+        };
+        self.held = Some(Deadline::enter(self.until));
+        if let (EndPost::Kept(_), Some(line)) = (&posted, marked)
+            && let Some(folder) = self.hook.folder.as_deref()
+        {
+            clear(folder, &line);
+        }
+        posted
+    }
+
+    /// Whether the deadline has passed: nothing more is sent to the door, save the turn itself.
     pub(super) fn passed(&self) -> bool {
         Deadline::remaining() == Some(Duration::ZERO)
     }
@@ -69,14 +102,8 @@ impl<'a> EndLimit<'a> {
         if !self.passed() && !self.hook.silent.get() {
             return said(line);
         }
-        let why = format!(
-            "{}: timeout: the door did not answer in time (the deadline is {} ms, {}): {}",
-            if told { "not kept in time" } else { "not kept" },
-            self.ms,
-            stream::LIMIT,
-            one_line(line, 400)
-        );
-        let next = if !self.closing && self.mark(&why) {
+        let why = self.why(line, told);
+        let next = if !self.closing && self.mark(&why).is_some() {
             "; the seat's next start says so"
         } else {
             ""
@@ -84,16 +111,28 @@ impl<'a> EndLimit<'a> {
         said(&format!("{NOT_KEPT_IN_TIME}: the turn was {why}{next}"))
     }
 
-    /// Whether the seat's key folder now marks this end, in place of an end it marked before.
-    fn mark(&self, why: &str) -> bool {
+    /// `line` as an end that ran out of time says it.
+    fn why(&self, line: &str, told: bool) -> String {
+        format!(
+            "{}: timeout: the door did not answer in time (the deadline is {} ms, {}): {}",
+            if told { "not kept in time" } else { "not kept" },
+            self.ms,
+            stream::LIMIT,
+            one_line(line, 400)
+        )
+    }
+
+    /// The line by which the seat's key folder now marks this end, in place of an end it marked
+    /// before; none when the folder does not take it.
+    fn mark(&self, why: &str) -> Option<String> {
         let whose = self.session.map(|id| format!("session {id}, "));
         let line = format!(
             "{LAST_END}{why} ({}at {})",
             whose.unwrap_or_default(),
             utc_text(seconds_of(SystemTime::now()))
         );
-        let folder = self.hook.folder.as_deref();
-        folder.is_some_and(|folder| keep(folder, &line))
+        let folder = self.hook.folder.as_deref()?;
+        keep(folder, &line).then_some(line)
     }
 }
 

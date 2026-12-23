@@ -26,7 +26,14 @@ fn the_declaration_is_true_and_its_pin_is_stable() {
     // Nothing is declared that no code reads: the three keys of the roster's run are not here yet.
     assert!(d.keys.iter().all(|key| !["room.unnamed_wake", "room.host", "room.nudge_after"].contains(&key.name.as_str())));
     let default = |name| d.keys.iter().find(|key| key.name == name).expect("declared").default.clone();
-    assert_eq!((default(keys::OFFER_IDLE_AFTER), default(keys::WHO_TURNS_MAX), default(keys::CLAIM_BEFORE_SPEAKING)), (Value::Int(86_400), Value::Int(16), Value::Bool(true)));
+    assert_eq!(
+        (
+            default(keys::OFFER_IDLE_AFTER),
+            default(keys::WHO_TURNS_MAX),
+            default(keys::CLAIM_BEFORE_SPEAKING)
+        ),
+        (Value::Int(86_400), Value::Absent, Value::Bool(false))
+    );
     // No key of `talk` is declared twice: its freshness key is read by its published name.
     assert!(d.keys.iter().all(|key| key.name != leans_on::TALK_THREAD_FRESH_FOR));
     // Every undo names a declared verb, and a power is a declared verb's name.
@@ -446,6 +453,87 @@ fn the_key_of_a_claim_row_is_the_published_form_with_the_generation_in_it() {
     assert_eq!(key(258, true).key, [&published[..published.len() - 2], b"/f"].concat());
     assert_eq!(turn.to_stored().len(), 33);
     assert!(key(255, true) < key(256, false) && key(256, false) < key(65_536, false), "one agent's keys sort by generation");
+}
+
+/// `room.who` gives every card the table holds, however many: no count cuts the cards part or refuses it.
+#[test]
+fn who_gives_every_card_of_a_table_that_holds_more_than_one_read_used_to_take() {
+    use crate::forms::{CardRef, OfferStored, PURPOSE_CARD, Who, WhoArgs};
+    use core_pack_api::ActContext;
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::base::register::Name;
+    use core_pack_api::decls::grant::Holder;
+    use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+    use core_pack_api::rows::store::{Draft, Row, RowKey, Stamp, View};
+
+    struct Cards(Vec<(Vec<u8>, Row)>);
+    impl View for Cards {
+        fn get(&self, _: &RowKey) -> Option<Row> {
+            None
+        }
+        fn scan(&self, table: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            if *table == kinds::OFFER {
+                self.0.clone()
+            } else {
+                Vec::new()
+            }
+        }
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+
+    let id = |of: &[u8]| Id::of(PURPOSE_CARD, &[of]);
+    let (room, place) = (id(b"a room"), Place::whole_world(id(b"a home")));
+    let stamp = Stamp {
+        who: room,
+        when: Moment(1),
+        basis: room,
+        machine: room,
+    };
+    let card = |n: u32| {
+        let agent = id(&n.to_be_bytes());
+        let stored = OfferStored {
+            room,
+            thread: None,
+            agent,
+            offers: "one line".into(),
+            artifact: None,
+            epoch: 1,
+            source: RowKey::by_id(leans_on::TALK_TURN, room),
+            posted_at: Moment(1),
+            engaged_at: Moment(1),
+            deadline: None,
+            ended: None,
+        };
+        let key = crate::card_key(&CardRef {
+            room,
+            thread: None,
+            agent,
+        });
+        let draft = Draft::in_form(key, kinds::OFFER, place, &stored).expect("plain data");
+        let (key, row) = draft.stamped(&stamp);
+        (key.key, row)
+    };
+    let view = Cards((0..4_097).map(card).collect());
+    let reader = Holder::person(room);
+    let cx = ActContext {
+        actor: reader,
+        for_whom: reader,
+        place,
+        settings: Default::default(),
+        at: Moment(2),
+        act: room,
+        scope: ScopeValue::nothing(room, Moment(2)),
+    };
+    let args = WhoArgs {
+        room,
+        thread: None,
+        turns: Vec::new(),
+    };
+    let answer = crate::body::who::who(&crate::body(), &cx, &view, args).expect("answered");
+    let who: Who = postcard::from_bytes(&answer.output).expect("the answer's form");
+    assert_eq!((who.cards.len(), who.cards_refused), (4_097, None));
 }
 
 /// A turn's line grows by one row for each claim and release, and its ceiling refuses with its key: the refusal of

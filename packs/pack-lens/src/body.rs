@@ -54,9 +54,21 @@ impl LensBody {
         self.value(cx, key).as_int().and_then(|n| usize::try_from(n).ok()).unwrap_or(0)
     }
 
+    /// A bound in force: none for a key that is not set.
+    fn most(&self, cx: &ActContext, key: &Name) -> usize {
+        match self.value(cx, key) {
+            Value::Absent => usize::MAX,
+            _ => self.number(cx, key),
+        }
+    }
+
     /// The three bounds of the wire, as the Settings in force give them.
     fn bounds(&self, cx: &ActContext) -> WireBounds {
-        WireBounds { text_max: self.number(cx, &keys::TEXT_MAX), token_max: self.number(cx, &keys::TOKEN_MAX), prop_expression_depth: self.number(cx, &keys::PROP_EXPRESSION_DEPTH) }
+        WireBounds {
+            text_max: self.most(cx, &keys::TEXT_MAX),
+            token_max: self.most(cx, &keys::TOKEN_MAX),
+            prop_expression_depth: self.most(cx, &keys::PROP_EXPRESSION_DEPTH),
+        }
     }
 
     /// The guard before a secret leaving: on unless the value in force is a plain "off".

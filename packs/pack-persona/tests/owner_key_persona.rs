@@ -117,6 +117,7 @@ fn prepare(v: &mut Vault) -> Book {
     sets(v, keys::STANDING_NAME, Value::Text("core-rules".into()));
     sets(v, keys::STANDING_RESERVE, Value::Int(4_000));
     sets(v, keys::SEAT_ADMIT_WITHOUT_VERDICT, Value::Bool(true));
+    sets(v, keys::CASE_ACCEPT_BY, Value::Text("owner".into()));
     sets(v, keys::SNAPSHOT_RESTRICTED, Value::Bool(true));
     let agent = v.let_in_agent("Kestrel", Some(home()));
     v.grant(

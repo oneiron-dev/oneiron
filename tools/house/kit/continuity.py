@@ -113,8 +113,10 @@ def check_frame(op, frame):
     data, settings = frame.get("input"), frame.get("settings")
     require(isinstance(data, dict) and isinstance(settings, dict), "invalid input or settings")
     require(data.get("kit") in ("neon", "claude"), "invalid kit")
-    memory = settings.get("memory")
-    require(isinstance(memory, dict) and all(number(memory.get(key)) for key in MEMORY_LIMITS),
+    # A limit the settings do not name is no limit; one they name is a number.
+    memory = settings.get("memory", {})
+    require(isinstance(memory, dict)
+            and all(number(memory[key]) for key in MEMORY_LIMITS if key in memory),
             "invalid settings.memory")
     # A restart can precede session allocation. Other phases use a session key,
     # but only the clock needs clock settings, and only a turn needs turn counts.
@@ -308,7 +310,7 @@ def board_faults(board, lead, budget):
     found = [f"board row {number}: needs status, line and next as text, and who as the lead"
              for number, row in enumerate(board, 1) if not sound_row(row, lead)]
     size = len(wire(board))
-    if size > budget:
+    if budget is not None and size > budget:
         found.append(f"board: {size} bytes, over board_bytes {budget}")
     return found
 
@@ -316,8 +318,8 @@ def board_faults(board, lead, budget):
 def faults(snapshot, frame, broken=None):
     """What makes the snapshot unsafe to reset from, one line each; none when it is sound. A
     snapshot that failed its own checks (broken) is one fault. No board given is no board fault."""
-    limits, board = frame["settings"]["memory"], frame["input"].get("board", [])
-    found = board_faults(board, frame["lead"], limits["board_bytes"])
+    limits, board = frame["settings"].get("memory", {}), frame["input"].get("board", [])
+    found = board_faults(board, frame["lead"], limits.get("board_bytes"))
     if snapshot is None:
         return [f"unsafe snapshot: {broken}", *found]
     pages = snapshot.pages

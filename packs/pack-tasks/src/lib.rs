@@ -164,7 +164,7 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// Definition names, independently selected by fork kind.
     pub const FORK_TEMPLATE: Name = Name::new("tasks.fork_template");
-    /// A new task may be taken by a member without an assign. Off.
+    /// A new task may be taken by a member without an assign. On by default.
     pub const OPEN_TO_TAKE: Name = Name::new("tasks.open_to_take");
     /// The partner written at create and assign for a task a person leads: `companion`, `lead` or `none`.
     pub const PARTNER: Name = Name::new("tasks.partner");

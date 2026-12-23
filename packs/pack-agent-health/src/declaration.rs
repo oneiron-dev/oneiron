@@ -5,7 +5,9 @@ use crate::{EFFECT_HEALTH_ROWS, EFFECT_WAKE_DRAFTER, PACK, keys, kinds, others, 
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, ChangeHook, CompareRule, KeyDecl, PlaceKind, Value, ValueType,
+};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
@@ -29,7 +31,6 @@ pub const DENIALS: i64 = 3;
 pub const COST_PER_MILLE: i64 = 3_000;
 pub const COST_AFTER_RUNS: i64 = 10;
 pub const DUPLICATE_MIN_COST: i64 = 2_000;
-pub const READ_LIMIT: i64 = 500;
 /// The audit rate, 5 in 100 (the owner's ruling of 1 Oct 2026); its range is 1 to 1000 per mille (G207).
 pub const AUDIT_RATE_PER_MILLE: i64 = 50;
 /// A style number moved past a fifth (of the older value, or 200 points of a share) makes a card. The 2 Dec switch
@@ -134,7 +135,15 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::SIGN_DUPLICATE_MIN_COST, DUPLICATE_MIN_COST, CompareRule::NotComparable),
         KeyDecl::new(keys::CARD_OWNER_COPY, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable).at(&vault),
         KeyDecl::new(keys::CARD_DRAFTER, Value::Name(COACH), Value::Name(COACH), CompareRule::NotComparable).at(&vault),
-        int(keys::CARDS_READ_LIMIT, READ_LIMIT, CompareRule::SmallerIsStricter),
+        // Not set: a read gives every card. The strictest gives one: a read of none would say nothing.
+        KeyDecl::new(
+            keys::CARDS_READ_LIMIT,
+            Value::Absent,
+            Value::Int(1),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+        .at(&vault),
         int(keys::AUDIT_RATE, AUDIT_RATE_PER_MILLE, CompareRule::NotComparable),
         int(keys::STYLE_DRIFT, STYLE_DRIFT_PER_MILLE, CompareRule::NotComparable),
         KeyDecl::new(keys::STYLE_HEDGES, hedges(), hedges(), CompareRule::NotComparable).at(&vault),

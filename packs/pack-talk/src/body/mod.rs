@@ -59,18 +59,26 @@ impl TalkBody {
             .ok_or_else(|| no_entry(key))
     }
 
-    /// A ceiling's value as a count: a stored 0 or less reads as 1, as the strictest value of the key.
+    /// A ceiling's value as a count: a stored 0 or less reads as 1, as the strictest value of the key, and a
+    /// ceiling that is not set as `usize::MAX`.
     pub(crate) fn most(&self, cx: &ActContext, key: &Name) -> Result<usize, Refusal> {
         crate::declaration::ceiling_in_force(&self.decl.keys, cx.settings.get(key), key)
             .ok_or_else(|| no_entry(key))
     }
 
-    /// The rows a page is served at: the ask, cut to the Setting `key`'s value; a zero ask is refused.
+    /// The rows a page is served at: the ask, cut to the Setting `key`'s value where one is set; a zero ask is
+    /// refused. A call that names no count is served that ceiling, or without one a first page of 256; either
+    /// way the rest is behind the cursor.
     fn page_rows(&self, cx: &ActContext, asked: Option<u32>, key: &Name) -> Result<usize, Refusal> {
         let most = self.most(cx, key)?;
+        let unasked = if most == usize::MAX {
+            crate::room_pages::FIRST_PAGE_ROWS
+        } else {
+            most
+        };
         crate::room_pages::served_page_rows(
             asked.map(u64::from),
-            most,
+            unasked,
             i64::try_from(most).unwrap_or(i64::MAX),
         )
         .map_err(|refused| refuse(words::PAGE_REFUSED, refused.reason().into()))

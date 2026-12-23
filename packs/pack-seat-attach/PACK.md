@@ -22,8 +22,9 @@ A carried try whose harness makes no recorded `alive`, no ack and no result for 
 passes its own end (`wrap_at`) with no result, ends as "seat gone" at the dispatcher's next try. Until that try, an
 ack and a result still land, whether the lease lapsed or the deadline passed. A try that ended here before the
 dispatcher heard it (a detach, or a try of another run) is answered with its kept end at its run's next try. A run
-that ended once on this seat is never carried again, and no end is dropped: while `seatattach.ended_kept` ends wait
-unheard (the carried try counted), a new run is given back (`GaveBack`) until the dispatcher hears one.
+that ended once on this seat is never carried again, and no end is dropped. Where the Setting `seatattach.ended_kept`
+is set (it is not by default) and that many ends wait unheard (the carried try counted), a new run is given back
+(`GaveBack`) until the dispatcher hears one.
 
 THE HARNESS'S DUTY. A harness that calls as the agent sees, in the answer of its own ack or result call, whether the
 vault did it at once or HELD it for the Owner's yes (an agent's one-way write asks the Owner when he is silent). A

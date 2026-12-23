@@ -20,7 +20,7 @@ Known by their ids, not filed again:
 - G142 | a Grant over the class of Settings `engine.controls` that other packs declare | 6.6
 - G83 | the context names the run and the line that pays for work no person started | 6.9
 - G195 | the warning of what stops when the pack is switched off | can wait
-- G207 | a key with a range (`coach.improve.min_outcomes` above 0; a reader treats a value at or below 0 as the default) | can wait
+- G207 | a key with a range (`coach.improve.min_outcomes` at 0 or above; a value below 0 asks for no outcome, as 0 does) | can wait
 - G76 | "not by the doer nor its lineage" on the crafts' check, judge and admit verbs | 6.4 (declared by the crafts)
 - G194 | keys of a bodyless build declaration | BUILT; proved here
 - MARK | a key's RISKY or NORMAL mark | BUILT (`KeyDecl::risky`); used here

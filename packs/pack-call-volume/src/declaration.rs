@@ -7,7 +7,7 @@ use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::grant::roles::{ADMIN, STEWARD};
 use core_pack_api::decls::schedule::{JobDecl, LapseAfter, Trigger, When};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Value, ValueType};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
@@ -20,8 +20,6 @@ pub const PER_CALLER: i64 = 1_000_000;
 pub const SWEEP_EVERY_MS: u64 = 15_000;
 pub const SWEEP_PAGE: i64 = 256;
 pub const ANSWER_COVERS_SECONDS: i64 = 3_600;
-pub const OUTCOME_HORIZON_SECONDS: i64 = 30 * 86_400;
-pub const QUESTION_MAX_NAMES: i64 = 16;
 
 /// The text for models (`PACK.md`).
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -95,9 +93,21 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::SWEEP_EVERY, every.clone(), every, CompareRule::NotComparable),
         int(keys::SWEEP_PAGE, SWEEP_PAGE),
         int(keys::ANSWER_COVERS_SECONDS, ANSWER_COVERS_SECONDS),
-        int(keys::OUTCOME_HORIZON_SECONDS, OUTCOME_HORIZON_SECONDS),
-        KeyDecl::new(keys::QUESTION_MAX_NAMES, Value::Int(QUESTION_MAX_NAMES), Value::Int(QUESTION_MAX_NAMES), CompareRule::SmallerIsStricter),
+        // Not set: a label may be written at any time, and a question keeps every name.
+        not_set(keys::OUTCOME_HORIZON_SECONDS),
+        not_set(keys::QUESTION_MAX_NAMES),
     ]
+}
+
+/// A limit nobody set: `Absent`, the loosest. A smaller number is stricter, and 0 the strictest.
+fn not_set(name: Name) -> KeyDecl {
+    KeyDecl::new(
+        name,
+        Value::Absent,
+        Value::Int(0),
+        CompareRule::SmallerIsStricter,
+    )
+    .absent(AbsentEnd::Loosest, ValueType::Int)
 }
 
 /// Admin holds the reads and the label (the Owner holds every power); Steward holds the reads.

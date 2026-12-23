@@ -220,6 +220,18 @@ pub(crate) struct Kinds<'a> {
     pub finding: &'a KindDecl,
 }
 
+/// How long after its bind a pass's model call may take; no end while `dreamer.wake.wrap_after_ms` is not set.
+fn wrap_ms(cx: &ActContext) -> Option<u64> {
+    match cx.settings.get(&keys::WAKE_WRAP_AFTER_MS) {
+        None | Some(Value::Absent) => None,
+        Some(wrap) => Some(
+            wrap.as_int()
+                .and_then(|ms| u64::try_from(ms).ok())
+                .unwrap_or(0),
+        ),
+    }
+}
+
 fn int_key(cx: &ActContext, key: &Name, default: i64) -> i64 {
     match cx.settings.get(key) {
         Some(Value::Int(n)) => *n,
@@ -374,7 +386,6 @@ pub(crate) fn ask(cx: &ActContext, core: &dyn CoreCalls, over_an_import: bool, l
     // 4. ASK ONCE, with the instruction as it is in force now; where it is not to be had nothing is asked.
     let plan = core.text_in_force(crate::files::PASS, PASS_TEXT)?;
     let system = instruction(&plan.text, over_an_import).to_string();
-    let wrap_ms = u64::try_from(int_key(cx, &keys::WAKE_WRAP_AFTER_MS, 180_000)).unwrap_or(0);
     let mut params = BTreeMap::new();
     params.insert("temperature".to_string(), thousandths(row.sampler.temperature));
     params.insert("top_p".to_string(), thousandths(row.sampler.top_p));
@@ -388,9 +399,9 @@ pub(crate) fn ask(cx: &ActContext, core: &dyn CoreCalls, over_an_import: bool, l
         tools: Vec::new(),
         params,
         schema: None,
-        // The one deadline of the call, counted from the moment of the bind: the same at the first run and at the run
-        // again, so the pass that runs again asks with the request it waited on.
-        deadline: Some(Moment(bound.at.0.saturating_add(wrap_ms))),
+        // The one deadline of the call, where one is set, counted from the moment of the bind: the same at the first
+        // run and at the run again, so the pass that runs again asks with the request it waited on.
+        deadline: wrap_ms(cx).map(|ms| Moment(bound.at.0.saturating_add(ms))),
         nobody_waits: false,
         voice: None,
     };

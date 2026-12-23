@@ -124,7 +124,7 @@ pub mod keys {
     pub const SHAPE_PRIOR_RUNS: Name = Name::new("plan.shape.prior_runs");
     /// Per mille: the mean that line stands for.
     pub const SHAPE_PRIOR_MEAN: Name = Name::new("plan.shape.prior_mean");
-    /// The most models one answer of `plan.shape` lists.
+    /// The most models one ask of `plan.shape` names. Not set by default, as the four bounds below: any number.
     pub const SHAPE_MODELS_MAX: Name = Name::new("plan.shape.models_max");
     /// Per mille: the part of a market's pool kept for the bounty.
     pub const MARKET_BOUNTY_SHARE: Name = Name::new("plan.market.bounty_share");
@@ -277,12 +277,6 @@ pub mod ceilings {
     pub const DEFINITIONS: usize = 1_024;
     /// The most rows of Memory one cut names as its sources.
     pub const SOURCES: usize = 64;
-    // NAMES[tasks]: what `tasks.create` refuses for its size (a line of 1,024 bytes, a list of the brief of 64
-    // entries). A cut is held to them when it is stored, so that no apply stops at a task the tasks pack refuses.
-    pub const TASK_LINE_BYTES: usize = 1_024;
-    pub const TASK_LIST: usize = 64;
-    /// The bytes of one brief, all its texts together (the objective and every entry of its lists): 16,384.
-    pub const TASK_BRIEF_BYTES: usize = 16_384;
 }
 
 /// The key a task of a plan is made under (`tasks.create`, `caller_key`): the plan's stored id, `/`, the task's

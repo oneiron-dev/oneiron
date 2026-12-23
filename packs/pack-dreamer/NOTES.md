@@ -241,6 +241,9 @@ test: the pack has none).
   `the_strictest_of_the_cleanup_mode_is_list_first_and_of_a_residents_dreaming_is_off_and_the_defaults_stay`
   (it reads the declared values and the three texts; that the core reads an unreadable row as `strictest` is the
   core's promise and is not proved again here).
+- `dreamer.wake.wrap_after_ms`, `dreamer.wake.land_ms` and the two reminder bounds are NOT SET by default: no wrap,
+  no landing time, a quote and a wording of any length, until the owner sets a number (the old engine's were
+  180,000 ms, 15,000 ms, 400 characters and 4,096 bytes).
 - From the brief's section 2 ("today's values"): the wrap time 180,000 ms, the landing 15,000 ms, the planned spend
   400,000, a child's reserve 8,000, one turn, 128 spans, 16 partitions, 50 records, one hour quiet, 5 in a hundred.
   NOT READ FROM THE OLD FILES: the old code ships these in three JSON files
@@ -256,8 +259,8 @@ test: the pack has none).
 - `// CHOICE[R1-KEYS]`: the five numbers of the handed code under `dreamer.stewardship.`, in milliseconds like the
   pack's other waits (the old keys were in seconds). The old code let only the owner raise the two reminder bounds;
   here they are NORMAL by the reconciler's ruling, and a draft waits for the owner's yes whatever they are.
-- The core takes no bound on a pack's key, so the files say how an out-of-range value reads: at or below 0, or
-  outside 1 to 65,536 for the two reminder bounds, it reads as the default; a follow-up interval below 1000 ms
+- The core takes no bound on a pack's key, so the files say how an out-of-range value reads: at or below 0 it reads
+  as the default (for the two reminder bounds: as not set); a follow-up interval below 1000 ms
   reads as the default (the old keys were whole seconds, one at least).
 - TWO OLD RULES OF THE FOLLOW-UP KEYS ARE NOT CARRIED (old `human_task/setting_keys.rs`, its header and `check`):
   the old code REFUSED a value outside 1 to 2^53 - 1 seconds at the write, and an agent's change of a follow-up key

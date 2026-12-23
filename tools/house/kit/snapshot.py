@@ -272,18 +272,19 @@ def role_of(path):
     return "spoke"
 
 
-# These limits are the lead's memory settings. A link budget applies to
-# a whole index line, not to a filename or to the text of a plan.
-DEFAULTS = {"index_bytes": 8000, "link_bytes": 200, "page_bytes": 4000}
+# These limits are the lead's memory settings; one the settings do not name is
+# no limit. A link budget applies to a whole index line, not to a filename or to
+# the text of a plan.
+LIMITS = ("index_bytes", "link_bytes", "page_bytes")
 LINK = re.compile(r"\[\[.+?\]\]|\[[^\]]*\]\([^)]*\)")
 HUB = re.compile(r"(?m)^\s*type:\s*['\"]?hub['\"]?\s*(?:#.*)?$")
 
 
 def limits_of(settings):
     memory = settings.get("memory", {})
-    limits = {key: memory.get(key, default) for key, default in DEFAULTS.items()}
-    require(all(type(n) is int and n >= 0 for n in limits.values()), "invalid byte limit")
-    return limits
+    require(all(type(memory[key]) is int and memory[key] >= 0 for key in LIMITS if key in memory),
+            "invalid byte limit")
+    return {key: memory.get(key) for key in LIMITS}
 
 
 def opened(folder, name, info, flags):
@@ -368,8 +369,9 @@ def read_file(folder, name, info, role, limits):
         text = data.decode()
     except UnicodeDecodeError:
         return None, "not UTF-8"
-    if role == "index" and any(len(line.encode()) > limits["link_bytes"] and LINK.search(line)
-                               for line in text.splitlines()):
+    link = limits["link_bytes"]
+    if role == "index" and link is not None and any(len(line.encode()) > link and LINK.search(line)
+                                                    for line in text.splitlines()):
         return None, "over link byte limit"
     return text, None
 

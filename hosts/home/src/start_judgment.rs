@@ -5,7 +5,6 @@ use host_node::hook::stream::{self, Hit, Judgment, Profile, Request, Settings, f
 use pack_typed_judgments::{
     defaults,
     start::{self, Accepted, Group, Tier},
-    state::cut_text,
     values::{DecisionAnswer, DecisionBand, DecisionQuestion, Rung},
     walk::{Policy, Read, Reader, ask_up_permille},
 };
@@ -225,9 +224,8 @@ pub fn judge(req: &Request<'_>, hit: &Hit) -> Option<Judgment> {
     }
     let mut group = admission.group();
     let policy = policy(req.settings);
-    let quote = |s: &str| cut_text(s, Some(defaults::NOTE_TASK_MAX_BYTES as usize)).to_owned();
-    let state =
-        fields!({"quoted_data":{"task":quote(req.task),"candidate":quote(&hit.text)}}).to_string();
+    // Both texts whole: no number cuts what is judged.
+    let state = fields!({"quoted_data":{"task":req.task,"candidate":&hit.text}}).to_string();
     let mut reader = Seated {
         seat,
         admission,

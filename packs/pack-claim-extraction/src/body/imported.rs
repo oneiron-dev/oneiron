@@ -20,7 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The feature that marks an imported turn's owed row: such a turn is owed whatever the screen's floor.
 pub const FEATURE: &str = "import";
 
-/// Every speaker: whose words a candidate of an import may rest on.
+/// Every speaker: whose words a candidate of an import may rest on, and one of live talk while `extract.speakers` is
+/// not set.
 pub const EVERY_SPEAKER: [Speaker; 7] = [
     Speaker::Person,
     Speaker::Agent,

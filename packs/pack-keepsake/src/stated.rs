@@ -76,8 +76,9 @@ pub(crate) fn check_budget(
     let Some(stated) = stated else {
         return Ok(());
     };
-    // A value that is not positive allows no bytes, and so does one that cannot be read.
+    // Not set: any number of bytes. A value that is not positive allows none, and so does one that cannot be read.
     let most = match settings.get(&STATED_BYTES) {
+        Some(Value::Absent) => return Ok(()),
         Some(Value::Int(most)) => u64::try_from(*most).unwrap_or(0),
         _ => 0,
     };
@@ -179,6 +180,8 @@ mod unit_tests {
                 prop_assert_eq!(refusal.word, words::INVALID);
                 prop_assert!(refusal.why.contains("keepsake.stated_bytes"));
             }
+            let not_set = SettingsInForce::from([(STATED_BYTES, Value::Absent)]);
+            prop_assert_eq!(check(&not_set), Ok(()));
             let unreadable = SettingsInForce::from([(STATED_BYTES, Value::Bool(true))]);
             for none_allowed in [settings(low), unreadable, SettingsInForce::new()] {
                 prop_assert_eq!(check(&none_allowed).is_ok(), bytes == 0);

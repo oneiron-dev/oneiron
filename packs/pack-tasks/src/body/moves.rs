@@ -69,10 +69,18 @@ impl Act<'_> {
         Ok((id, batch))
     }
 
-    fn fits_a_brief(&self, brief: &Brief) -> Result<(), Refusal> {
-        let lists = [&brief.limits, &brief.read_first, &brief.done_means, &brief.ask_when];
-        self.fits("the brief", brief.objective.len() + brief.intent.len() + lists.iter().flat_map(|list| list.iter()).map(String::len).sum::<usize>(), ceilings::TEXT_BYTES)?;
-        self.fits("a list of the brief", lists.iter().map(|list| list.len()).max().unwrap_or(0), ceilings::LIST_ITEMS)
+    /// The answer a steering close writes into a question's brief holds the ceiling of a text beside the rest of the
+    /// brief; a brief that stood over it before is answered all the same (the close's result has its own ceiling).
+    /// A task's line and brief have no ceiling: a task is made and revised at any size.
+    fn fits_an_answer(&self, before: &[Brief], done_means: &[String]) -> Result<(), Refusal> {
+        let bytes = |list: &[String]| list.iter().map(String::len).sum::<usize>();
+        let held = before.last().cloned().unwrap_or_default();
+        let lists = bytes(&held.limits) + bytes(&held.read_first) + bytes(&held.ask_when);
+        let rest = held.objective.len() + held.intent.len() + lists;
+        if rest > ceilings::TEXT_BYTES {
+            return Ok(());
+        }
+        self.fits("the brief", rest + bytes(done_means), ceilings::TEXT_BYTES)
     }
 
     /// `tasks.revise`: the line, the parts of the brief and the priority, each left as it is when not named. A
@@ -116,7 +124,6 @@ impl Act<'_> {
         }
         let line = args.line.as_deref().unwrap_or(&task.line);
         self.not_blank("a task's line", line)?;
-        self.fits("the line", line.len(), ceilings::LINE_BYTES)?;
         self.write_revision(task, args, self.checked_briefs(task)?)
     }
 
@@ -147,7 +154,6 @@ impl Act<'_> {
             done_means: args.done_means.unwrap_or_else(|| held.done_means.clone()),
             ask_when: args.ask_when.unwrap_or_else(|| held.ask_when.clone()),
         };
-        self.fits_a_brief(&brief)?;
         let priority = args.priority.or(task.meta.priority);
         // The wiring (what it waits on, whether it is open to take): the owner's alone, as the brief is.
         let waits_on = args.waits_on.unwrap_or_else(|| task.meta.waits_on.clone());
@@ -315,11 +321,9 @@ impl Act<'_> {
         priority: Option<u8>,
     ) -> Result<(Created, Batch), Refusal> {
         self.not_blank("a task's line", &args.line)?;
-        self.fits("the line", args.line.len(), ceilings::LINE_BYTES)?;
         if args.due.is_some_and(|due| due <= self.cx.at) {
             return Err(refuse(words::INPUT_UNREADABLE, "a task's due time must be in the future"));
         }
-        self.fits_a_brief(&args.brief)?;
         self.fits("what it waits on", args.waits_on.len(), ceilings::WAITS_ON)?;
         self.fits("the rows it is written from", args.written_from.len(), ceilings::SOURCES)?;
         self.fits_a_callers_key(args.caller_key.as_deref())?;
@@ -336,7 +340,12 @@ impl Act<'_> {
         if !tree::may_be_child_of(args.role, parent.as_ref().map(|parent| parent.meta.role)) {
             return Err(refuse(words::ROLE_NOT_A_CHILD, format!("a {} does not hang there", args.role.word())));
         }
-        let open_to_take = args.open_to_take.unwrap_or_else(|| self.cx.settings.get(&keys::OPEN_TO_TAKE).and_then(Value::as_bool).unwrap_or(false));
+        // A watcher's work is its own job's, so no default opens one.
+        let open_to_take = args.open_to_take.unwrap_or_else(|| {
+            let default = crate::declaration::defaults::OPEN_TO_TAKE;
+            let open = self.cx.settings.get(&keys::OPEN_TO_TAKE);
+            !args.watch && open.map_or(default, |open| open.as_bool().unwrap_or(false))
+        });
         // NEED[roster]: the partner of a task a person leads (the key `tasks.partner`: the person's companion, else
         // the project's lead) is no value a body can read, so no partner is written.
         let meta = Meta {
@@ -654,6 +663,7 @@ impl Act<'_> {
         if reason != format!("answered: {answer}") {
             return Err(refuse(words::INPUT_UNREADABLE, "the reason must name this answer"));
         }
+        self.fits_an_answer(&before, &done_means)?;
         let args = ReviseArgs { done_means: Some(done_means), ..ReviseArgs::of(id) };
         let (_, batch) = self.write_revision(&task, args, before)?;
         self.close(&task, reason, batch)
@@ -706,8 +716,10 @@ impl Act<'_> {
             }
         };
         let reason = format!("answered: {answer}");
+        let done_means = vec![default, answer];
+        self.fits_an_answer(&before, &done_means)?;
         let args = ReviseArgs {
-            done_means: Some(vec![default, answer]),
+            done_means: Some(done_means),
             ..ReviseArgs::of(id)
         };
         let (_, batch) = self.write_revision(&task, args, before)?;

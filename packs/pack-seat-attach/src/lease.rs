@@ -14,11 +14,13 @@ pub fn lease_of(lease_ms: i64) -> u64 {
     if lease_ms > 0 { lease_ms as u64 } else { crate::declaration::LEASE_MS as u64 }
 }
 
-/// How many ended tries may wait unanswered, the carried try counted, computed ONCE from `seatattach.ended_kept`: 0
-/// or below reads as the default (the key has no range yet). No end is ever dropped: while they are full, no new run
-/// is carried (`hand_over` gives it back).
-pub fn kept_of(ended_kept: i64) -> usize {
-    if ended_kept > 0 { ended_kept as usize } else { crate::declaration::ENDED_KEPT as usize }
+/// How many ended tries may wait unanswered, the carried try counted, computed ONCE from `seatattach.ended_kept`:
+/// `None` (the key is not set) is any number, and a value below 1 reads as 1, the least with which a seat carries a
+/// try. No end is ever dropped: while they are full, no new run is carried (`hand_over` gives it back).
+pub fn kept_of(ended_kept: Option<i64>) -> usize {
+    ended_kept.map_or(usize::MAX, |kept| {
+        usize::try_from(kept.max(1)).unwrap_or(usize::MAX)
+    })
 }
 
 /// True when more than `lease` ms passed since `last_call` (the newest of the harness's last recorded `alive`, ack or

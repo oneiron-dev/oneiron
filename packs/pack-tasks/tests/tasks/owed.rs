@@ -1,9 +1,10 @@
 //! The table of a task's moves, and the ask between agents.
 
 use crate::laboratory::*;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use pack_tasks::forms::*;
-use pack_tasks::{kinds, verbs, words};
+use pack_tasks::{keys, kinds, verbs, words};
 
 /// Each move writes its row and the task reads the state the table says; a move out of turn, or by another than the
 /// one whose move it is, is refused in the pack's own word.
@@ -248,6 +249,31 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     with_bea.sort();
     expected.sort();
     assert_eq!(with_bea, expected);
+}
+
+/// A member takes a new task whose maker said nothing about it, and a watcher's work stays its own job's. With the key
+/// off, a task made then waits for an assign.
+#[test]
+fn a_new_task_is_open_to_take_until_the_owner_turns_the_key_off_and_a_watcher_never_is() {
+    let mut t = Tasks::open();
+    let bea = t.member("Bea");
+    let dig = t.create(None, &CreateArgs::line("dig the bed"));
+    let watcher = CreateArgs {
+        watch: true,
+        due: Some(Moment(t.v.now() + HOUR)),
+        ..CreateArgs::line("the frost is over")
+    };
+    let watcher = t.create(None, &watcher);
+    assert!(!t.get(watcher).open_to_take);
+    let taken = t.moved(Some(&bea), verbs::TAKE, &of(dig));
+    assert_eq!(taken.state, TaskState::Taken);
+
+    t.v.put_setting(keys::OPEN_TO_TAKE, Value::Bool(false));
+    let turn = t.create(None, &CreateArgs::line("turn the compost"));
+    assert_eq!(
+        t.no(Some(&bea), verbs::TAKE, &of(turn)),
+        words::NOT_ASSIGNEE
+    );
 }
 
 /// A consult is an ask between agents: answered with evidence, or with "I cannot tell"; at its cutoff no answer came.

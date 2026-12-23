@@ -24,18 +24,18 @@ The list "Left for the spine" below is kept as it was written: `NOTES.md`, "NOT 
   `pub fn check_offer_count(value: i64) -> Result<u32, OfferCountRefused>`; `pub fn offers_listed(value: Option<i64>) -> usize`;
   `pub fn take_offers<P>(places: impl IntoIterator<Item = P>, listed: usize) -> Vec<P>`;
   `pub fn any_words_kept<'a>(kept_words: impl IntoIterator<Item = Option<&'a str>>) -> bool`;
-  `pub fn check_reattach(asked: &ReattachAsked<'_>) -> Result<(), ReattachRefused>`; `DEFAULT_MAX_OFFERS` (16), `FEWEST_OFFERS` (1).
+  `pub fn check_reattach(asked: &ReattachAsked<'_>) -> Result<(), ReattachRefused>`; `FEWEST_OFFERS` (1).
   Not kept: the search for the exact words inside a version (`find_text` of `anchor_text.rs`: the kind's); a masked
   reader's check of secret marks over the two spans (the Gate's view masks: it is the input `shown_at_both`); the key's
   declaration (`artifacts.carry.offers`, NORMAL, a person's: the spine's declaration).
 - `thread_text` (DONE): `anchored_annotation/threads.rs` lines 867-899 and `anchored_annotation/threads/brief_text.rs`
   lines 1-80 (113 old lines).
   `pub fn check_comment_text(text: &str) -> Result<(), CommentRefused>`; `pub fn comment_order<K: Ord>(a: (u64, K), b: (u64, K)) -> Ordering`;
-  `pub fn thread_transcript(comments: &[&str]) -> Result<String, TranscriptRefused>`;
-  `pub fn thread_briefing(head: &BriefingHead<'_>, transcript: &str, max_bytes: usize) -> String`;
-  `BRIEFING_MAX_BYTES` (8,192, the old `CONTEXT_SPEC_MAX_TEXT_BYTES`), `TRANSCRIPT_BYTES_CEILING`.
-  Not kept: the hold on the machine's memory budget that the old transcript and briefing returned to the caller (no
-  state kept by the process: a code ceiling of 256 MiB instead); the name `brief:<thread>` of the task (the caller
+  `pub fn thread_transcript(comments: &[&str]) -> String`;
+  `pub fn thread_briefing(head: &BriefingHead<'_>, transcript: &str, max_bytes: usize) -> String`.
+  Not kept: the old `CONTEXT_SPEC_MAX_TEXT_BYTES` (`artifacts.briefing.max_bytes`, not set by default); the hold on the
+  machine's memory budget that the old transcript and briefing returned to the caller (no
+  state kept by the process); the name `brief:<thread>` of the task (the caller
   makes and names the task, CHOICE[ART-4]).
 - `version_numbering` (DONE): `blob_artifact/versions/append.rs` lines 440-497 (the module of `blob_artifact/versions.rs`),
   `blob_artifact/versions.rs` lines 828-841, `blob_artifact/family.rs` lines 63-85, `anchored_annotation/threads.rs`
@@ -57,8 +57,8 @@ The list "Left for the spine" below is kept as it was written: `NOTES.md`, "NOT 
   `pub fn publish_taint_stamp(state: TaintState, stale_publish_allowed: bool) -> Result<bool, TaintRefused>`;
   `pub fn serve_passes_taint(state: TaintState, pointer_stamped: bool, stale_publish_allowed: bool) -> bool`;
   `pub fn check_artifact_path(path: &str) -> Result<(), PathRefused>`; `pub fn export_path_answers(path: &str, export_name: &str) -> bool`;
-  `pub fn export_presentation_well_formed(name: &str, media_type: &str) -> bool`; `LINK_TOKEN_PURPOSE`, `PATH_BYTES_CEILING`,
-  `EXPORT_NAME_MAX_BYTES` (512), `EXPORT_MEDIA_TYPE_MAX_BYTES` (256).
+  `pub fn export_presentation_well_formed(name: &str, media_type: &str, name_max_bytes: usize, media_type_max_bytes: usize) -> bool`;
+  `LINK_TOKEN_PURPOSE`, `PATH_BYTES_CEILING`. The two bounds are Settings, not set by default.
   Not kept: the old link digest (`blake3::derive_key("oneiron artifact link token v1", token)`, in
   `oneiron-verb-wire`): the core's one fingerprint, `Id::of_secret` with the purpose `artifacts.link_token`, takes its
   place (a1), so an old link's token does not match a new digest (no old link is carried); the 4,096-byte bound of a
@@ -101,7 +101,7 @@ The list "Left for the spine" below is kept as it was written: `NOTES.md`, "NOT 
   The diff is the crate `similar` 2.7.0 (the old manifest's `2.7`), without default features; the workspace held no diff.
 
 Ceilings added in code (each keeps the process alive and refuses naming itself; none is a policy): `BLOCKS_CEILING`
-(1,048,576 blocks), `PRIOR_STEPS_CEILING` (1,048,576 steps), `TRANSCRIPT_BYTES_CEILING` (256 MiB), `PATH_BYTES_CEILING`
+(1,048,576 blocks), `PRIOR_STEPS_CEILING` (1,048,576 steps), `PATH_BYTES_CEILING`
 (65,536 bytes), `DIFF_UNITS_CEILING` (16,384 units compared per carry). Kept old bounds the spine must place (a Setting with today's number, or a code ceiling): the briefing's
 8,192 bytes, an export's name 512 bytes and media type 256 bytes.
 

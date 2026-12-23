@@ -161,8 +161,8 @@ the forms sent to other packs byte for byte, the saved workflow, the shapes, the
   Gate asks at the run and at the acts below it:
   `reading::an_agents_run_of_a_workflow_waits_for_the_owner_takes_no_hold_and_its_nested_asks_name_the_workflow`.
 - THE APPLY adopts a task that stands under the plan's key only when it reads with the cut's fields and names the
-  plan among its sources (`plan.task_not_the_plans` otherwise). A cut is held to the tasks pack's own ceilings of
-  a brief (16,384 bytes of text, 64 entries of a list).
+  plan among its sources (`plan.task_not_the_plans` otherwise). A cut's line and brief have no size until an Owner
+  sets `plan.cut.*` (23 Dec 2026); the tasks pack's own ceilings on them are gone too, so no apply stops half-way.
 - THE WORKFLOW. An edit is called at the workflow's own place (`plan.not_at_the_workflows_place`); a run names
   its revision (0 is refused) and starts its first step alone.
 - UNDO. `plan.team.vote` and `plan.workflow.save` name no undo.
@@ -232,8 +232,8 @@ with the old file: `team_shape` (whole), `tally_choices` (the old `observed_tall
 
 ## The old files handed over by other packs
 - From `agent-definitions`: `agent_def/workflow.rs` (168): taken, the saved workflow above.
-- From `tasks`, by the lead's ruling: `task_verb/compose.rs` (460): its three bounds are keys with today's values
-  (`plan.cut.line_bytes_max` 2,000, `plan.cut.brief_bytes_max` 8,000, `plan.cut.read_first_max` 16). LEFT: the
+- From `tasks`, by the lead's ruling: `task_verb/compose.rs` (460): its three bounds are keys that are not set by
+  default (`plan.cut.line_bytes_max`, 2,000 there; `plan.cut.brief_bytes_max`, 8,000; `plan.cut.read_first_max`, 16). LEFT: the
   model's call. The draft's pure parts (`draft_schema`, `draft_input`, `brief_from_draft`, `kept_lines`, `cut`)
   are ported in `src/compose.rs` by the ports run and wait for that call.
 - The list "taken by work-planning" in the brief of `tasks`: TAKEN AS CASES: `task_verb/wave_port.rs` (a cut becomes

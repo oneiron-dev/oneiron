@@ -17,6 +17,21 @@ import time
 
 
 CLIENTS = {"files": ("files", "file"), "alerts": ("desk", "alert"), "stack": ("desk", "stack")}
+# Every name a group of the lead's map may hold (packs/pack-talk/src/lead_defaults.rs). A budget the
+# map does not name is no limit; a place's own entry that holds another name is malformed.
+NAMES = {
+    "memory": {"index_bytes", "link_bytes", "page_bytes"},
+    "desk": {"report_lines_per_day", "refresh_min", "blocks_wakes", "blocks_min", "stale_hours",
+             "stack_delay_min", "gap_min", "research_refresh_hours"},
+    "bus": {"title_chars", "task_chars", "message_chars", "cancel_chars", "max_parts",
+            "writes_per_min", "tasks_per_day", "messages_per_day", "pending_per_receiver",
+            "outbox_files_per_turn", "company_outbox_files_per_turn", "company_outside_messages"},
+    "helpers": {"intake_min", "request_id_chars", "default_min", "pool_slots", "ageing_min",
+                "fable_kib", "fable_settle_min"},
+    "phone": {"working_min", "short_reply_chars", "outbox_items", "outbox_mib", "photo_mib",
+              "panel_px"},
+    "mcp": {"poll_ms"},
+}
 TICK = 0.25
 DOOR_TIMEOUT = 2
 INVALID = (KeyError, TypeError, ValueError, AttributeError, OSError, subprocess.SubprocessError)
@@ -101,14 +116,15 @@ class Permission:
         for key in ("room", "lead"):
             require(entry[key] == {"Text": p[key]})
         defaults = self.setting("talk.lead.defaults")
-        require(defaults)
         settings = {}
-        for group, fields in defaults.items():
+        for group in {**NAMES, **defaults}:
             # A malformed group is unavailable, not a reason to substitute some
-            # built-in policy or stop clients of an unrelated group.
+            # built-in policy or stop clients of an unrelated group. A group the map
+            # does not name holds no budget, and its clients run.
             with contextlib.suppress(KeyError, TypeError, ValueError, AttributeError):
+                fields = defaults.get(group, {"Map": {}})["Map"]
                 local = entry.get(group, {"Map": {}})["Map"]
-                settings[group] = limits(fields["Map"], local)
+                settings[group] = limits(group, fields, local)
         require(settings)
         wake = self.call("carrier", "talk.wake.read", {"room": p["room"], "lead": p["lead"]})
         clock = wake["clock"]
@@ -117,7 +133,7 @@ class Permission:
 
     def enabled(self, stream):
         group = "phone" if stream == "files" else "desk"
-        return bool(self.settings.get(group)) and self.switches.get(stream, {}).get("Bool") is True
+        return group in self.settings and self.switches.get(stream, {}).get("Bool") is True
 
     def check(self, stream):
         entry, settings, clock = self.read()
@@ -125,11 +141,12 @@ class Permission:
         require(clock["stop_revision"] == self.revision and time.monotonic() < self.deadline)
 
 
-def limits(defaults, local):
+def limits(group, defaults, local):
     values = {key: field["Int"] for key, field in defaults.items()}
     # Pool limits are issuer-wide, not a fresh allowance at each place.
     for key, field in local.items():
-        require(key in defaults and key not in ("pool_slots", "writes_per_min"))
+        require(key in defaults or key in NAMES.get(group, ()))
+        require(key not in ("pool_slots", "writes_per_min"))
         values[key] = field["Int"]
     require(all(type(n) is int and n >= 0 for n in values.values()))
     return values
@@ -203,7 +220,8 @@ def due(p, job, queued, settings, answered):
         # Only an answer on record releases a files job: at its `after` step or at a later tick.
         return answered and p["phase"] in ("after", "tick")
     if job["class"] == "stack":
-        delay = settings["desk"]["stack_delay_min"] * 60
+        # A delay nobody named holds nothing back.
+        delay = settings["desk"].get("stack_delay_min", 0) * 60
         return (job["input"].get("important") is True or time.time() - queued >= delay
                 or (p["phase"] == "before" and p["opening"]))
     return True

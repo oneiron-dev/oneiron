@@ -90,9 +90,9 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// The size, in tokens, of the one line per skill that `find` and `list` answer.
     pub const INDEX_LINE_TOKENS: Name = Name::new("skills.load.index_line_tokens");
-    /// The hook asks a person when a candidate names more needs than the version in use.
+    /// The hook asks a person when a candidate names more needs than the version in use. Off by default.
     pub const ASK_ON_MORE_NEEDS: Name = Name::new("skills.admit.ask_on_more_needs");
-    /// RISKY: lets an agent admit a protected skill.
+    /// RISKY: lets an agent admit a protected skill. On by default.
     pub const PROTECTED_AGENT_ADMIT: Name = Name::new("skills.protected.agent_or_verdict_admit");
     /// RISKY: which fit a save runs (`skills.fit.rule_fit`, `skills.fit.owner_asked`, `skills.fit.unread`).
     pub const FIT_KIND: Name = Name::new("skills.fit.kind");
@@ -101,9 +101,9 @@ pub mod keys {
     /// analysis carries the core's warning `pack.code_not_tested_yet`. The pack's own copy of the core's Setting
     /// `pack.hold_code_until_its_tests_pass`, which a body cannot read (need SKILLS-READ-CORE-HOLD).
     pub const HOLD_CODE_UNTIL_ITS_TESTS_PASS: Name = Name::new("skills.hold_code_until_its_tests_pass");
-    /// RISKY: a dependency advisory on taken bytes lands them as a candidate.
+    /// RISKY: a dependency advisory on taken bytes lands them as a candidate. Off by default.
     pub const FIT_ADVISORY_ASK: Name = Name::new("skills.fit.advisory_ask");
-    /// Bytes of the fit's analysis kept with its decision.
+    /// Bytes of the fit's analysis kept with its decision. Not set by default: the whole of it.
     pub const FIT_ANALYSIS_BYTES: Name = Name::new("skills.fit.analysis_bytes");
     /// The pack that fills `skills.rank` for `skills.find`; [`super::NO_FILLER`] names none.
     pub const RANK_FILLER: Name = Name::new("skills.rank.filler");

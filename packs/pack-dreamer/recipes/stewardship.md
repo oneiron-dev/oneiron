@@ -56,12 +56,13 @@ do not call it. Nothing is sent before the owner's yes, and the send is the send
     yourself gets no wake: name it in the note as due.
 12. A draft proposes a delivery; it does not restate the obligation: which commitment, which phase and when it is
     due are read from the commitment, never written anew by you.
-13. The reminder quotes the promise's own words from its pinned source and nothing else: at most
-    `dreamer.stewardship.reminder.quoted_chars` characters, cut at a character and never inside one. Name that
+13. The reminder quotes the promise's own words from its pinned source and nothing else: all of them, or, where
+    `dreamer.stewardship.reminder.quoted_chars` is set, that many characters, cut at a character. Name that
     source in `written_from` of the draft: a draft whose source changed since is stale and is written again. Words
     you may not hand on for a wording are withheld, and that is said as such: it is not "no reminder".
-14. The whole wording is at most `dreamer.stewardship.reminder.wording_bytes` bytes. A wording over it is written
-    again shorter, never cut. Each of the two bounds is 1 to 65,536: a value outside reads as the key's default.
+14. The wording is as long as it needs to be. Where `dreamer.stewardship.reminder.wording_bytes` is set, a wording
+    over that many bytes is written again shorter, never cut. Neither bound is set until the owner sets it, any
+    number from 1 up is taken, and a value below 1 reads as not set.
 15. The owner's yes is to the words he saw. A wording written after his yes is a new draft beside the old one and
     is never sent in its place.
 16. Quiet hours, the channel and the moment of the send are the send's own: draft now, and leave when it leaves

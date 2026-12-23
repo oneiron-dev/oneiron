@@ -153,7 +153,7 @@ impl Act<'_> {
     /// bound to the version's row, and both rows name the file as their source, so they are read by its readers
     /// and go with it. A version made from another artifact names that artifact too: a copy goes with its original.
     fn add_version(&self, target: Target, name: &str, media_type: &str, bytes: &[u8], fork_from: Option<u64>, made_from: Option<VersionAsked>) -> Result<(Uploaded, Batch), Refusal> {
-        let bound = |key| usize::try_from(self.int(key)).unwrap_or(0);
+        let bound = |key| self.most(key);
         if !export_presentation_well_formed(name, media_type, bound(&keys::EXPORT_NAME_MAX_BYTES), bound(&keys::EXPORT_MEDIA_TYPE_MAX_BYTES)) {
             return Err(refuse(words::FORM_REFUSED, format!("a name and a media type are not empty and within {} and {}", keys::EXPORT_NAME_MAX_BYTES, keys::EXPORT_MEDIA_TYPE_MAX_BYTES)));
         }

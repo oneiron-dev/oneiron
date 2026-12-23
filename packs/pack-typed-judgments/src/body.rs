@@ -1,6 +1,6 @@
 //! The compiled body of the judge pack. A read answers an empty batch; the job's verb answers counts.
 
-use crate::declaration::{DEFAULT_RUNGS, FIT_PAIRS_ENOUGH, declaration};
+use crate::declaration::{DEFAULT_RUNGS, declaration};
 use crate::forms::{FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer, LabelsAsked, LabelsShown, RungSeated, RungsSeated};
 use crate::model_forms::{self, Bind, CallKind, OffersAsked};
 use crate::values::Rung;
@@ -187,7 +187,8 @@ impl JudgeBody {
         let mut batch = Batch::new();
         let mut kept = BTreeSet::new();
         for (place, labelled) in &by_place {
-            for row in fit::fit_all(labelled, FIT_PAIRS_ENOUGH, cx.at) {
+            // No bar above the structural floor: a thin fit says how thin it is (`fit_pairs`, `check_pairs`).
+            for row in fit::fit_all(labelled, fit::MIN_FIT_PAIRS, cx.at) {
                 let key = fit_row_key(place, &row.key);
                 let draft = Draft::in_form(key.clone(), kinds::FIT, *place, &row)
                     .map_err(|e| Refusal::new(words::ROW_UNREADABLE, format!("a fit row does not encode: {e}")))?;

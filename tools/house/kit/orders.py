@@ -66,6 +66,10 @@ FRAME = {"vault", "place", "room", "lead", "phase", "source", "revision", "setti
 NEEDED = {"lane", "id", "helper", "need", "type", "difficulty", "row", "brief", "inputs"}
 OPTIONAL = {"deadline": None, "effort": None, "role": None, "route": None, "roots": []}
 HELPERS = ("astra", "fable")
+# Every name the group `helpers` of the lead's map may hold (packs/pack-talk/src/lead_defaults.rs). A budget the map
+# does not name is no limit, and a wait it does not name holds nothing back.
+SETTINGS = {"intake_min", "request_id_chars", "default_min", "pool_slots", "ageing_min", "fable_kib",
+            "fable_settle_min"}
 PRODUCTS = {"result": "Result", "review": "Review", "ideas": "Ideas"}
 DIFFICULTIES = ("easy", "medium", "hard", "hardest")
 EFFORTS = (None, "light", "medium", "high", "xhigh", "max")
@@ -455,12 +459,12 @@ class Lane:
         self.enrolled = (entry.get("room") == {"Text": self.config["room"]}
                          and entry.get("lead") == {"Text": self.lead})
         self.on = self.enrolled and entry.get("orders") == {"Bool": True}
-        house = self.vault.setting(self.place, "talk.lead.defaults")["helpers"]["Map"]
+        house = self.vault.setting(self.place, "talk.lead.defaults").get("helpers", {"Map": {}})["Map"]
         local = entry.get("helpers", {}).get("Map", {}) if self.enrolled else {}
         self.house, self.values = ({key: field["Int"] for key, field in fields.items()}
                                    for fields in (house, {**house, **local}))
         # The pool is one for all lanes: no place may set its size for itself.
-        require("pool_slots" not in local and set(local) <= set(house)
+        require("pool_slots" not in local and set(local) <= SETTINGS | set(house)
                 and all(is_count(value) for value in self.values.values()), "settings")
         self.notes = {}
         for note in self.call("notes.list", {"kind": "observation", "tag": f"orders-lane-{self.slug}",
@@ -548,8 +552,9 @@ class Lane:
                 and order["difficulty"] in DIFFICULTIES and order["need"].strip() != order["brief"].strip()
                 and (order["deadline"] is None or is_count(order["deadline"], 1) and order["deadline"] <= WEEK),
                 "order")
+        longest = self.values.get("request_id_chars")
         require(isinstance(order["id"], str) and NAME.fullmatch(order["id"])
-                and len(order["id"]) <= self.values["request_id_chars"], "id")
+                and (longest is None or len(order["id"]) <= longest), "id")
         worker = self.profile["workers"][order["helper"]]
         require(self.config.get(order["helper"]), "lane_not_approved")
         require(is_id(order["row"]), "row")
@@ -691,7 +696,7 @@ class Lane:
         except Stop as stop:
             return stop.reason
         outcome = order.tries[-1][1] if order.tries else None
-        if outcome and now - outcome["written"] < self.values["intake_min"] * MINUTE_MS:
+        if outcome and now - outcome["written"] < self.values.get("intake_min", 0) * MINUTE_MS:
             return self.why(outcome)
         return self.short(order, now)
 
@@ -857,7 +862,7 @@ class Lane:
             "outputs": [asked["type"].upper(), "VERDICT", "COMPLETE"], "retry_safe": False,
             "resumable": False}, order.release["note"])["workload"]
         runs = body["minutes"] * MINUTE_MS
-        until = now + max(1, self.values["ageing_min"]) * MINUTE_MS
+        until = now + max(1, self.values.get("ageing_min", 0)) * MINUTE_MS
         seen = self.given(asked["row"])
         prompt = asked["brief"]
         if asked["roots"]:
@@ -977,11 +982,12 @@ def filed(desk, lane, order, door):
     if order["id"] not in lane.orders:
         body = {"door": door, "source": desk.frame["source"], "revision": desk.frame["revision"],
                 "order": order, "role": role_of(desk, order), "pack": None,
-                "minutes": order["deadline"] or lane.values["default_min"]}
+                "minutes": order["deadline"] or lane.values.get("default_min", 0)}
         require(body["minutes"] > 0, "settings")
         row = lane.given(order["row"])
         body["row"] = {field: row[field] for field in ("given", "revision", "digest")}
-        most = lane.values["fable_kib"] * 1024 if order["helper"] == "fable" else None
+        kib = lane.values.get("fable_kib") if order["helper"] == "fable" else None
+        most = None if kib is None else kib * 1024
         files = [(name, *lane.file(name, most)) for name in order["inputs"]]
         body["inputs"] = [[name, blake3(data)] for name, data, _ in files]
         title = f"Helper order {lane.slug}/{order['id']}"
@@ -1000,7 +1006,7 @@ def filed(desk, lane, order, door):
 def scan(desk, lane, order, name, data, changed, title):
     """A review's one file: at rest, within the house's size, and past the vault's own secret scan. The scan
     judges the very bytes the order pins, at their write as a Note, and what it refuses is kept nowhere."""
-    if desk.now - changed < lane.values["fable_settle_min"] * MINUTE_MS:
+    if desk.now - changed < lane.values.get("fable_settle_min", 0) * MINUTE_MS:
         raise Stop("pack_settling", "waiting")
     try:
         text = data.decode()
@@ -1199,8 +1205,8 @@ def pool_of(desk, helper):
 
 def ranked(helper, view, house):
     """The word of the shipped ranker, run as its own program: {lane, borrowed}, or None."""
-    snapshot = {"kind": helper, "lanes": view, "slots": house["pool_slots"],
-                "aging_s": house["ageing_min"] * 60}
+    snapshot = {"kind": helper, "lanes": view, "slots": house.get("pool_slots"),
+                "aging_s": house.get("ageing_min", 0) * 60}
     try:
         done = subprocess.run([sys.executable, "-I", str(POOL)], input=encode(snapshot).encode(), check=True,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, timeout=CALL_SECONDS)
@@ -1231,14 +1237,15 @@ def serve(desk):
                 heads, view = pool_of(desk, helper)
                 head = heads[lane.slug]
                 if lane.house == house and head and head.id == chosen:
-                    body = lane.give_slot(head, pick["borrowed"], view[lane.slug], house["pool_slots"],
-                                          desk.now)
+                    body = lane.give_slot(head, pick["borrowed"], view[lane.slug],
+                                          house.get("pool_slots"), desk.now)
                     lines.append(order_ref(head, "accepted", "accepted",
                                            {"waited_s": body["waited_s"], "borrowed": body["borrowed"]}))
                     lane.look()
                     heads, view = pool_of(desk, helper)
                 house = lane.house
-            full = sum(share["running"] for share in view.values()) >= house["pool_slots"]
+            slots = house.get("pool_slots")
+            full = slots is not None and sum(share["running"] for share in view.values()) >= slots
             left[helper] = "pool_full" if helper == "astra" and full else "day_spent"
         for lane in desk.lanes.values():
             reasons = {order.id: lane.waits(order, desk.now) or left[order.helper]

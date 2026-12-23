@@ -16,7 +16,7 @@
 #           record that names no build is red
 # Configuration beyond the environment: the file $M1_CONFIG (default ~/.config/oneiron/m1.env), lines NAME=value, for
 # M1_HOST_B, M1_MODEL_SERVER (host:port of a chat-completions server of our own), M1_MODEL_ID and M1_DAY_DIR; step 5 reads
-# M1_DREAMER_WRAP_AFTER_MS there too (the Owner's dreamer.wake.wrap_after_ms for the pass; unset, the vault's own 180000).
+# M1_DREAMER_WRAP_AFTER_MS there too (the Owner's dreamer.wake.wrap_after_ms for the pass; unset, the vault's own: no deadline).
 # --keep leaves both hosts' folders (their paths on standard error). Exit 0 when every step asked is green, else 1; 2 usage.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -80,7 +80,7 @@ step4() {
 S4_ROOM=""; S4_TURN=""
 
 # ---- STEP 5: one Dreamer pass against a model of our own (design (e)5, MODEL-CALL-DESIGN (c) and (e))
-# The pass's deadline is the Owner's setting dreamer.wake.wrap_after_ms (the pack's default 180000 ms). The step states it:
+# The pass's deadline is the Owner's setting dreamer.wake.wrap_after_ms (not set by default: no deadline). The step states it:
 # M1_DREAMER_WRAP_AFTER_MS (the environment, else $M1_CONFIG, where M1_MODEL_ID is read) is set on the step's own vault
 # before the pass, as the Owner sets it (setting.set); unset, nothing is set and the vault's own value holds. The value in
 # force is read back and printed in the step's line, with the seconds from the pass told to its answer.
@@ -111,10 +111,10 @@ step5() {
     fi
   fi
   ask "setting.read of $M1_WRAP_KEY on A" "$T/mwr" oa call setting.read "\"$M1_WRAP_KEY\"" || return 1
-  local wrap_ms; wrap_ms=$(jget "$T/mwr" value | tr -dc '0-9')
-  [ -n "$wrap_ms" ] || { WHY="setting.read of $M1_WRAP_KEY on A gave no whole number: $(first "$T/mwr")"; return 1; }
+  local wrap_ms; wrap_ms=$(deadline_ms "$T/mwr") || { WHY="setting.read of $M1_WRAP_KEY on A gave no whole number: $(first "$T/mwr")"; return 1; }
   [ -z "$wrap" ] || [ "$wrap_ms" = "$wrap" ] || { WHY="$M1_WRAP_KEY reads $wrap_ms on A after setting.set of $wrap: $(first "$T/mwr")"; return 1; }
-  local wrap_line="wrap_after_ms $wrap_ms ($stated)"
+  [ -n "$wrap_ms" ] || stated="$stated: not set, no deadline"
+  local wrap_line="wrap_after_ms ${wrap_ms:+$wrap_ms }($stated)"
   ask "setting.set of wire_chat.own_server on A" "$T/m0" oa call setting.set "$(fill "$M1_OWN_SERVER_SET" SERVER "$M1_MODEL_SERVER")" || return 1
   # the catalogue's rows are put in the world the pass runs in: model.offers reads them there
   ask "model.provider.put on A" "$T/m1" oa call model.provider.put --place "$PLACE" "$(fill "$M1_PROVIDER" SERVER "$M1_MODEL_SERVER")" || return 1
@@ -151,7 +151,7 @@ step5() {
   fi
   if [ "$ok" = no ]; then
     # a pass that ended after its deadline says so first, with both numbers and the variable that states the deadline
-    [ $(( took * 1000 )) -le "$wrap_ms" ] \
+    in_time "$took" "$wrap_ms" \
       || WHY="the pass's answer came after its deadline: dreamer.pass ended $took s after it was told, past $M1_WRAP_KEY $wrap_ms ms ($(( wrap_ms / 1000 )) s, $stated); the Owner's deadline is stated by M1_DREAMER_WRAP_AFTER_MS (the environment or $M1_CONF_FILE). $WHY"
     return 1
   fi
@@ -166,7 +166,7 @@ step5() {
     asked="$M1_MODEL_ID at $M1_MODEL_SERVER was asked once: the server's own record shows exactly one POST ($M1_MODEL_SEEN)"
   fi
   S5_NOTE=$dn
-  WHY="dreamer.pass was held, the same call told again answered done, and its dreamer.note $dn was read; $asked; the model's answer came $took s after the pass was told, $( [ $(( took * 1000 )) -le "$wrap_ms" ] && echo inside || echo past ) $wrap_line"
+  WHY="dreamer.pass was held, the same call told again answered done, and its dreamer.note $dn was read; $asked; the model's answer came $took s after the pass was told, $( in_time "$took" "$wrap_ms" && echo inside || echo past ) $wrap_line"
 }
 S5_NOTE=""
 

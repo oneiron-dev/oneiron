@@ -49,8 +49,8 @@ pub enum PartyKind {
     ThirdParty,
 }
 
-/// What is promised: a text (not empty, at most `commitments.text_max` bytes) and, if any, a reference to a
-/// payload (not empty, at most `commitments.reference_max` bytes).
+/// What is promised: a text (not empty) and, if any, a reference to a payload (not empty). Neither has a limit
+/// until `commitments.text_max` or `commitments.reference_max` is set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Content {

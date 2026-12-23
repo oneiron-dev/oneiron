@@ -7,7 +7,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::store::{KindDecl, Shape, Travel};
 use core_pack_api::{
     BodyForm, BoundVerbDecl, Declaration, EffectDecl, EventShape, PlaceFrom, RolePreset,
@@ -31,16 +31,12 @@ pub const VERSION: Version = Version::new(0, 23, 0);
 
 /// Today's values of the keys (the old constants; the design's part 5).
 pub const SESSION_IDLE_AFTER_S: i64 = 1200;
-pub const STREAM_IDLE_AFTER_S: i64 = 30;
 pub const MESSAGE_SPLIT_AT_BYTES: i64 = 1_048_576;
 pub const THREAD_FRESH_FOR_S: i64 = 604_800;
 pub const REPLY_STRIPS_PAGE_MAX: i64 = 256;
 pub const READ_TURN_MODELS_MAX: i64 = 256;
-/// Today's values of the four ceilings: each refusal or cut names its key.
-pub const TURN_ADDRESSED_MAX: i64 = 4_096;
-pub const TURN_PARTS_MAX: i64 = 4_096;
-pub const STREAM_PARTS_MAX: i64 = 1_048_576;
-pub const READ_ROOM_PAGE_MAX: i64 = 256;
+/// What a number key that is not set reads as: no limit.
+pub const NO_LIMIT: i64 = i64::MAX;
 
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
@@ -525,8 +521,15 @@ fn declared_keys() -> Vec<KeyDecl> {
             .at(&[PlaceKind::Vault, PlaceKind::Project]),
         // No `talk.stream.default`: no verb takes a choice of whole or parts (a caller asks for parts by calling
         // `talk.stream.begin`), so a key would decide nothing (the second reading of talk-6, LOW declaration.rs:135).
-        int(keys::STREAM_IDLE_AFTER, STREAM_IDLE_AFTER_S)
-            .at(&[PlaceKind::Vault, PlaceKind::Person]),
+        // Not set: an idle stream is not ended. The strictest is one second, never 0: that would end every stream.
+        KeyDecl::new(
+            keys::STREAM_IDLE_AFTER,
+            Value::Absent,
+            Value::Int(1),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+        .at(&[PlaceKind::Vault, PlaceKind::Person]),
         int(keys::MESSAGE_SPLIT_AT, MESSAGE_SPLIT_AT_BYTES).at(&[PlaceKind::Vault]),
         int(keys::THREAD_FRESH_FOR, THREAD_FRESH_FOR_S).at(&[PlaceKind::Vault, PlaceKind::Project]),
         // Today's `conversation_dag.reply_strips.max_page`: smaller is stricter, and a stored 0 reads as 1.
@@ -538,11 +541,11 @@ fn declared_keys() -> Vec<KeyDecl> {
         )
         .at(&[PlaceKind::Vault]),
         int(keys::READ_TURN_MODELS_MAX, READ_TURN_MODELS_MAX).at(&[PlaceKind::Vault]),
-        // The four ceilings on a count a caller chooses (the old constants in code): smaller is stricter.
-        ceiling(keys::TURN_ADDRESSED_MAX, TURN_ADDRESSED_MAX),
-        ceiling(keys::TURN_PARTS_MAX, TURN_PARTS_MAX),
-        ceiling(keys::STREAM_PARTS_MAX, STREAM_PARTS_MAX),
-        ceiling(keys::READ_ROOM_PAGE_MAX, READ_ROOM_PAGE_MAX),
+        // The four ceilings on a count a caller chooses: none is set, and a refusal or a cut names its key.
+        ceiling(keys::TURN_ADDRESSED_MAX),
+        ceiling(keys::TURN_PARTS_MAX),
+        ceiling(keys::STREAM_PARTS_MAX),
+        ceiling(keys::READ_ROOM_PAGE_MAX),
         KeyDecl::new(
             keys::WAKE_CLOCK,
             Value::Map(Default::default()),
@@ -596,38 +599,44 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-fn ceiling(name: Name, value: i64) -> KeyDecl {
+/// Not set by default: the caller's count stands. A smaller value is stricter.
+fn ceiling(name: Name) -> KeyDecl {
     KeyDecl::new(
         name,
-        Value::Int(value),
+        Value::Absent,
         Value::Int(1),
         CompareRule::SmallerIsStricter,
     )
+    .absent(AbsentEnd::Loosest, ValueType::Int)
     .at(&[PlaceKind::Vault])
 }
 
 /// The number an Int key of `keys` reads at: the value in force when it is an Int of 0 or more (every Int key of
-/// this pack is a count or a duration), else the key's declared default. Never 0 for a value that does not read:
-/// a deadline read as 0 would end its stream at the next tick.
+/// this pack is a count or a duration), else the key's declared default, [`NO_LIMIT`] for a key that is not set.
+/// Never 0 for a value that does not read: a deadline read as 0 would end its stream at the next tick.
 pub fn int_in_force(keys: &[KeyDecl], in_force: Option<&Value>, key: &Name) -> Option<i64> {
     let declared = keys
         .iter()
         .find(|decl| decl.name == *key)
         .map(|decl| &decl.default);
     match (in_force, declared) {
-        (Some(Value::Int(n)), Some(Value::Int(_))) if *n >= 0 => Some(*n),
+        (Some(Value::Int(n)), Some(Value::Int(_) | Value::Absent)) if *n >= 0 => Some(*n),
         (_, Some(Value::Int(default))) => Some(*default),
+        (_, Some(Value::Absent)) => Some(NO_LIMIT),
         _ => None,
     }
 }
 
 /// A ceiling's value as a count, never below 1: a stored 0 and a stored negative number both read as 1, the
 /// strictest value of a `SmallerIsStricter` key (a negative number is below every count, so it is no way to the
-/// loosest value). A value that is no Int reads as the key's declared default.
+/// loosest value). A value that is no Int reads as the key's declared default, `usize::MAX` for one not set.
 pub fn ceiling_in_force(keys: &[KeyDecl], in_force: Option<&Value>, key: &Name) -> Option<usize> {
     let number = match in_force {
         Some(Value::Int(n)) => int_in_force(keys, None, key).map(|_| *n),
         _ => int_in_force(keys, None, key),
     };
-    number.map(|n| usize::try_from(n.max(1)).unwrap_or(usize::MAX))
+    number.map(|n| match n {
+        NO_LIMIT => usize::MAX,
+        n => usize::try_from(n.max(1)).unwrap_or(usize::MAX),
+    })
 }

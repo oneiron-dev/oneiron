@@ -1,18 +1,14 @@
 // PORTED FROM crates/oneiron/src/note/write_gate.rs @ fc850abbb26
 //! The cheap write gate (NOTE-I1): writing a note asks no model and waits for none; only an
-//! agent's own note has a shortest length, and only at its birth; an edit meets none. Also ported
-//! from `crates/oneiron/src/note/setting_keys.rs` (the key's default; the key is
-//! `notes.auto.min_chars` now, `note.birth.agent_min_chars` before).
+//! agent's own note can have a shortest length, where `notes.auto.min_chars` is set
+//! (`note.birth.agent_min_chars` before), and only at its birth; an edit meets none.
 
 use crate::note_kinds::{Extraction, KindDefaults, Retention};
 
-/// `notes.auto.min_chars`'s default: Unicode scalar values of the trimmed text.
-pub const AUTO_NOTE_MIN_CHARS_DEFAULT: u64 = 16;
-
-/// The floor a kind sets on an agent's note at birth, where the Setting holds `min_chars`. The
-/// floor guards extraction, so a kind that never feeds it (disabled, private only) sets none, and a
-/// session-sealed kind (the scratchpad) bounds its own lines. A kind with no row (`None`) has the
-/// Setting's floor.
+/// The floor a kind sets on an agent's note at birth, where the Setting holds `min_chars` (Unicode
+/// scalar values of the trimmed text). The floor guards extraction, so a kind that never feeds it
+/// (disabled, private only) sets none, and a session-sealed kind (the scratchpad) bounds its own
+/// lines. A kind with no row (`None`) has the Setting's floor.
 pub fn auto_note_floor(kind: Option<&KindDefaults>, min_chars: u64) -> Option<u64> {
     match kind {
         Some(kind) if kind.retention == Retention::SessionSealed || matches!(kind.extraction, Extraction::Disabled | Extraction::PrivateOnly) => None,

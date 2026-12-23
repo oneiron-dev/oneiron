@@ -1,7 +1,8 @@
 """The bus box: typed bus Notes to and from one box, in one role per launch.
 
 `after`, in the lead's view: after a clean turn with both answer files present, post the oldest
-regular BUS-OUTBOX/*.json requests (at most settings.bus.outbox_files) as private bus-in Notes,
+regular BUS-OUTBOX/*.json requests (settings.bus.outbox_files at most, all when it is not set) as
+private bus-in Notes,
 then, on the broker's pinned decision only, move each to sent/ with a thread and part receipt or
 to refused/ with its rule line. `tick` and `before`, in the receiver's view: file each pinned
 result, decline and message delivery once, as an immutable data file in INBOX-FROM-THE-BUS/;
@@ -131,14 +132,17 @@ def check_frame(frame, op):
         "deliveries are ordered {note, pin} pairs")
 
 
-def setting(settings, group, key):
-    """settings.<group>.<key> from the frame, nested or by its dotted name; never compiled in."""
+def setting(settings, group, key, needed=True):
+    """settings.<group>.<key> from the frame, nested or by its dotted name; never compiled in. One
+    that is not needed and not named is None."""
     require(isinstance(settings, dict), "the settings are not an object")
     found = []
     if isinstance(settings.get(group), dict) and key in settings[group]:
         found.append(settings[group][key])
     if f"{group}.{key}" in settings:
         found.append(settings[f"{group}.{key}"])
+    if not found and not needed:
+        return None
     require(found and all(same(value, found[0]) for value in found),
             f"settings.{group}.{key} is missing")
     return found[0]
@@ -635,7 +639,8 @@ class Box:
 
     def plan(self):
         """The turn's batch, journaled before any write: the oldest names first, links refused
-        without a slot, at most outbox_files regular requests; a relaunch keeps its batch."""
+        without a slot, outbox_files regular requests at most, all of them when it is not set; a
+        relaunch keeps its batch."""
         batches = self.state["batches"]
         if self.source in batches:
             return batches[self.source]
@@ -654,7 +659,7 @@ class Box:
                                        "a symlink is refused and never followed"))
             elif stat.S_ISREG(info.st_mode) and name.endswith(".json"):
                 requests.append(name)
-        if requests and not self.limit:
+        if requests and self.limit == 0:
             raise Waiting("no outbox capacity this turn")
         for name in requests[:self.limit]:
             item = self.request(folder, name)
@@ -911,9 +916,11 @@ def main():
     control = control_fd()
     profile = read_profile()
     check_roster(frame, profile)
-    limit = setting(frame["settings"], "bus", "outbox_files")
+    # A budget the settings do not name is no limit.
+    limit = setting(frame["settings"], "bus", "outbox_files", needed=False)
     gap = setting(frame["settings"], "desk", "bus_gap_minutes")
-    require(type(limit) is int and limit >= 0, "settings.bus.outbox_files is not a whole number")
+    require(limit is None or type(limit) is int and limit >= 0,
+            "settings.bus.outbox_files is not a whole number")
     require(seconds(gap), "settings.desk.bus_gap_minutes is not a whole number")
     door = Door(frame["lead"], op == "after")
     check_source(door, frame, profile)

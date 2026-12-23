@@ -40,9 +40,9 @@ they meet a moment.
   -> UnitAdmission`; `pick_neighbours<C>(candidates, body_len: impl Fn(&C) -> Option<usize>, bounds: &ContextBounds) ->
   Vec<C>`; `fit_neighbours<N, Reason>(anchored: bool, neighbours: Vec<N>, id_of: impl Fn(&N) -> EntityId, judge: impl
   FnMut(&N) -> NeighbourFit<Reason>) -> Option<(Vec<N>, Vec<OmittedNeighbour<Reason>>)>`; `omission_notice(omitted:
-  usize) -> String`; `sources_still_stand<F: PartialEq>(read: &[F], now: &[Option<F>]) -> bool`; constants
-  `NEIGHBOURS_DEFAULT` (16), `NEIGHBOUR_SCAN_DEFAULT` (4096), `SOURCE_BYTES_DEFAULT` (1,048,576), the three Settings'
-  defaults, and their ceilings | NOT KEPT: the scope law that says whether two sources can share one answer (facet,
+  usize) -> String`; `sources_still_stand<F: PartialEq>(read: &[F], now: &[Option<F>]) -> bool`; constant
+  `NEIGHBOURS_DEFAULT` (16), the default of `standq.ask.neighbours` | NOT KEPT: the old 4,096 of the scan and 1,048,576
+  bytes of a source (their Settings are not set by default, and no ceiling stands above the three); the scope law that says whether two sources can share one answer (facet,
   project, world, relationship, scope terms, asker: `Q/standing.rs` lines 1136-1353) is the old federation's; the spine
   hands the new one in as `judge`.
 - `refresh_plan` | `Q/refresh/execution.rs` lines 21-128 and 178-187; `Q/refresh.rs` line 73; `Q/refresh/pump.rs` lines

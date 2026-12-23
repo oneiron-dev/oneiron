@@ -12,6 +12,7 @@ use crate::ladder::{self, Rung, Thresholds};
 use crate::{keys, kinds, outside, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
@@ -111,7 +112,16 @@ impl VolumeBody {
             per_verb: ladder::threshold_or_default(self.int(cx, &keys::PER_VERB), PER_VERB),
             per_caller: ladder::threshold_or_default(self.int(cx, &keys::PER_CALLER), PER_CALLER),
             covers_seconds: u(&keys::ANSWER_COVERS_SECONDS),
-            max_names: usize::try_from(self.int(cx, &keys::QUESTION_MAX_NAMES)).unwrap_or(0),
+            max_names: usize::try_from(self.most(cx, &keys::QUESTION_MAX_NAMES))
+                .unwrap_or(usize::MAX),
+        }
+    }
+
+    /// The number of a limit; one that is not set is no limit.
+    fn most(&self, cx: &ActContext, key: &Name) -> u64 {
+        match cx.settings.get(key) {
+            None | Some(Value::Absent) => u64::MAX,
+            Some(_) => u64::try_from(self.int(cx, key)).unwrap_or(0),
         }
     }
 
@@ -293,13 +303,14 @@ impl VolumeBody {
         Ok(Answer { output: encode(&swept), batch, ..Answer::default() })
     }
 
-    /// `volume.label`: what happened next, while `volume.outcome.horizon_seconds` allows. It changes no Grant.
+    /// `volume.label`: what happened next, while `volume.outcome.horizon_seconds` allows (not set: at any time).
+    /// It changes no Grant.
     // CHOICE[vol-4]: the answer "a bot" changes no Grant; a person acts on it.
     fn label(&self, cx: &ActContext, view: &dyn View, args: LabelArgs) -> Result<Answer, Refusal> {
         let Some((read, mut q)) = question_at(view, &cx.place, &args.question)? else {
             return Err(Refusal::new(words::NO_SUCH_QUESTION, "no such question here"));
         };
-        let horizon = u64::try_from(self.int(cx, &keys::OUTCOME_HORIZON_SECONDS)).unwrap_or(0);
+        let horizon = self.most(cx, &keys::OUTCOME_HORIZON_SECONDS);
         if !ladder::label_in_horizon(&q, cx.at, horizon) {
             return Err(Refusal::new(
                 words::PAST_HORIZON,

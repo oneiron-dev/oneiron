@@ -15,9 +15,27 @@ use core_pack_api::rows::store::RowKey;
 use proptest::prelude::*;
 use std::collections::{BTreeSet};
 
-/// The default of `seatattach.ended_kept`.
+/// The default of `seatattach.ended_kept`: not set, so any number.
 fn kept() -> usize {
-    kept_of(0)
+    kept_of(None)
+}
+
+/// Not set, `seatattach.ended_kept` gives no new run back, however many ends wait unheard; a number holds as set, and
+/// one below 1 holds as 1 (a seat that carries nothing would be no seat).
+#[test]
+fn no_new_run_is_given_back_while_no_number_of_kept_ends_is_set() {
+    assert_eq!(
+        [Some(3), Some(1), Some(0), Some(-4)].map(kept_of),
+        [3, 1, 1, 1]
+    );
+    let mut row = a_row();
+    for run in 1..=100 {
+        let at = Moment(u64::from(run) * 1_000);
+        let (answer, _) =
+            hand_over(&mut row, a_try(0, run), at, 100, kept(), None).expect("carried");
+        assert_ne!(answer.end, SeatEnd::GaveBack, "run {run}");
+    }
+    assert_eq!(row.unanswered.len(), 99, "every end nobody heard is kept");
 }
 
 fn id(n: u32) -> Id {

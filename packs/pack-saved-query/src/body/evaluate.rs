@@ -16,7 +16,7 @@
 use super::query::{refused, verdict_key};
 use super::{Act, Query, done, end_of, page_limit, pair_key, query_key, seen};
 use crate::evidence::{Decision, Definition, cut_why, decide, fingerprint, hidden_undecides};
-use crate::filter::{Evidence, Hidden, TEXT_BYTES_CEILING};
+use crate::filter::{Evidence, Hidden};
 use crate::forms::{Cause, Change, ChangesArgs, DecidedBy, EvaluateAnswer, EvaluateArgs, PAGE_ROWS_CEILING, QueryState, SweepArgs, Transition, Verdict, VerdictsArgs};
 use crate::{PACK, declaration, keys, kinds, purposes, words};
 use core_pack_api::base::fingerprint::Id;
@@ -285,7 +285,7 @@ impl Act<'_> {
             seen(&query, version)?;
         }
         // A stored definition was bounded by the Setting when it was put: it is read under the ceiling alone.
-        let definition = Definition::read(query.view(), TEXT_BYTES_CEILING).map_err(refused)?;
+        let definition = Definition::read(query.view(), usize::MAX).map_err(refused)?;
         let mut answer = EvaluateAnswer::default();
         let entities = match entity {
             Some(entity) => vec![entity],

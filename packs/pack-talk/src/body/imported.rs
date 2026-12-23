@@ -819,7 +819,9 @@ pub(super) fn read(call: &Call<'_>, args: ReadSessionArgs) -> Result<Answer, Ref
     };
     let mut messages = Vec::new();
     let mut next = None;
-    let limit = call.body.most(call.cx, &keys::READ_ROOM_PAGE_MAX)?;
+    let limit = call
+        .body
+        .page_rows(call.cx, None, &keys::READ_ROOM_PAGE_MAX)?;
     for (i, a) in members.iter().enumerate().skip(start) {
         let (tk, mk) = a.keys(c);
         let Some(m) = message(call, &mk) else {

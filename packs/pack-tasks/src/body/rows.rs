@@ -22,11 +22,13 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The ceilings of what a caller hands in and of what one read walks. No Setting lifts them.
+/// The ceilings of what a caller hands in and of what one read walks. No Setting lifts them. None stands on a task's
+/// own line and brief: `plan.cut.*` of `work-planning` bounds a cut's, where it is set, and nothing else does.
 pub mod ceilings {
+    /// One label of a pause, a note or a carried event.
     pub const LINE_BYTES: usize = 1_024;
+    /// One report, one result or the answer of a question.
     pub const TEXT_BYTES: usize = 16_384;
-    pub const LIST_ITEMS: usize = 64;
     /// The most tasks one task waits on (today's 256 of a wait set).
     pub const WAITS_ON: usize = 256;
     /// The most rows of Memory one task is written from.

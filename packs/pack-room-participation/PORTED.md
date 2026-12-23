@@ -32,7 +32,8 @@ tests 0.55 s (0.51 to 0.59).
 - `turns_awaiting_answer` | `crates/oneiron/src/workspace_roster/rooms/speaking.rs` (101) | `turns_awaiting_answer<T:
   Clone, A: Clone>(newest_first: &[RecentTurn<T, A>], turns_max: usize) -> Vec<AwaitedAnswer<T, A>>` (FIX 15646) | not
   kept: the empty answer outside a project's home room (an ordinary conversation kept no claim receipts; every room has
-  claim rows now); which turns the reader may read is the view's; the constant 16 is the default of `room.who.turns_max`.
+  claim rows now); which turns the reader may read is the view's; the constant 16 (`room.who.turns_max` is not set by
+  default).
 - `thread_liveness` | `crates/oneiron/src/workspace_roster/rooms/liveness.rs` (557, lines 47-150 and 290-480),
   `offer_liveness.rs` (170, lines 125-170) | `is_thread_root<T: PartialEq>(thread_of: Option<&T>, reply_to: Option<&T>)
   -> bool`; `thread_roots<T: Ord + Clone, K>(turns: &[RoomTurnLinks<T, K>]) -> Result<BTreeMap<T, T>, LivenessRefusal>`;
@@ -72,7 +73,7 @@ tests 0.55 s (0.51 to 0.59).
   host that may not chime is still the host and nobody is woken.
 
 A ceiling in code on every list a caller hands in, each refused with its own word: `PARTICIPANT_FOLD_CEILING`,
-`TURNS_READ_CEILING` (bounds `room.who.turns_max`), `LIVENESS_FOLD_CEILING`, `SLOT_ROWS_CEILING`,
+`LIVENESS_FOLD_CEILING`, `SLOT_ROWS_CEILING`,
 `PROJECTS_WALKED_CEILING`, `PRESENT_CEILING`, `WAKE_NAMES_CEILING`. No scan is quadratic: the root walk remembers every
 path it took.
 

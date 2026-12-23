@@ -27,9 +27,6 @@ use forms_talk::{End, PartArgs, PostArgs, TurnPlacing};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-/// The default of `loop.try.wrap_after_ms`: the try's one deadline, counted from the bind.
-pub const WRAP_AFTER_MS: i64 = 900_000;
-
 const SEAT_TEXT: &str = "You are an agent on our own seat, inside the vault. You act only by writing calls, one call a line, and nothing else:\nNOTE <title> | <text>    writes a note with that title and text\nSAY <text>    posts your turn in the room\nDo the task you are given with as few calls as it takes, then SAY done.";
 
 /// notes' `CreateArgs`, spelt as pack-notes' `forms.rs` writes it (postcard: fields in order): notes' forms have no crate
@@ -171,9 +168,13 @@ pub fn entry(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &[u8]
         InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(words::NOT_CONFIRMED, "this try was bound before and its binding is not at hand")),
         InnerCall::Refused(refusal) => return Err(refusal),
     };
-    let wrap = match cx.settings.get(&keys::TRY_WRAP_AFTER_MS) {
-        Some(Value::Int(ms)) => *ms,
-        _ => WRAP_AFTER_MS,
+    // `loop.try.wrap_after_ms`, the try's one deadline, counted from the bind; not set: none.
+    let deadline = match cx.settings.get(&keys::TRY_WRAP_AFTER_MS) {
+        Some(Value::Int(ms)) => {
+            let wrap = u64::try_from(*ms).unwrap_or(0);
+            Some(Moment(bound.at.0.saturating_add(wrap)))
+        }
+        _ => None,
     };
     let call = CallAsked {
         bind: Bind::Role(role),
@@ -184,7 +185,7 @@ pub fn entry(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &[u8]
         tools: Vec::new(),
         params: BTreeMap::from([("max_output_tokens".to_string(), "2048".to_string())]),
         schema: None,
-        deadline: Some(Moment(bound.at.0.saturating_add(u64::try_from(wrap).unwrap_or(0)))),
+        deadline,
         nobody_waits: false,
         voice: None,
     };

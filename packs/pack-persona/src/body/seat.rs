@@ -158,7 +158,7 @@ impl ClaimWrite<'_> {
     /// `persona.seat.admit`: THE GATE of a model change. An Owner admits a person on a model; the admit is refused
     /// unless the verdict named stands in the experiment loop (`experiment.verdict.get`), is of this person's seat,
     /// is for the hash of this (model, kit), compared it with the seat in use now, and says `better`. The one way
-    /// past is the risky Setting `persona.seat.admit_without_verdict`, which every refusal names.
+    /// past is the risky Setting `persona.seat.admit_without_verdict` (on by default), which every refusal names.
     pub fn seat_admit(&self, kind: &KindDecl, args: SeatAdmitArgs) -> Result<Answer, Refusal> {
         if !super::direct_owner_access(self.core) {
             return Err(Refusal::new(words::SEAT_IS_THE_OWNERS, "an Owner admits a person on a model"));

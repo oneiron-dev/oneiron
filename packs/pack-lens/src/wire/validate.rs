@@ -14,9 +14,6 @@ use super::generated_ui::GENERATED_UI_WIRE_VERSION;
 use super::self_ui::SelfUiOption;
 use super::wire_ids::SelfUiOptionValue;
 
-/// The ceiling held while a token decodes; the Setting `lens.token_max` is held by `check_wire_bounds`.
-pub(super) const MAX_LENS_TOKEN_BYTES: usize = crate::wire::bounds::WireBounds::CEILING.token_max;
-
 /// Validates the whole tree, at any width or depth (FIX 9900): every node id
 /// is unique, every node's text and atom are valid, and every result set's
 /// handles and action ids hold. The walk keeps its own stack, so depth costs
@@ -169,14 +166,11 @@ pub(super) fn validate_selected_option(
     )))
 }
 
+/// A token is not empty and of the token's letters; its length is the Setting `lens.token_max`'s, where that is
+/// set, and `check_wire_bounds` holds it.
 pub fn validate_lens_token(context: &str, value: &str) -> Result<()> {
     if value.is_empty() {
         return Err(Error::InvalidConfig(format!("{context} must not be empty")));
-    }
-    if value.len() > MAX_LENS_TOKEN_BYTES {
-        return Err(Error::InvalidConfig(format!(
-            "{context} must be at most {MAX_LENS_TOKEN_BYTES} bytes"
-        )));
     }
     if !value
         .bytes()

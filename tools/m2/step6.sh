@@ -7,8 +7,8 @@
 # The model is M1's step 5's: M1_MODEL_SERVER and M1_MODEL_ID (the environment, else ~/.config/oneiron/m1.env); one try at a
 # time, a small prompt. THE DEADLINE of the try is the Owner's setting $M2_WRAP_KEY, stated as step 5 states the Dreamer's:
 # M2_SEAT_WRAP_AFTER_MS (the environment, else m1.env) is set on the step's own vault with setting.set before the wake;
-# unset, the vault's own value holds. The value in force is read back and printed; a try that ends past it is red and says
-# it came late.
+# unset, the vault's own value holds (no deadline until one is set). The value in force is read back and printed; a try
+# that ends past it is red and says it came late.
 # What runs, in order (each the Owner's act at his own door, except the agent's):
 #   1 the packs notes, talk, model, wire_chat and agentdef; the lane's page note, and a room made by the Owner
 #   2 agentdef.save of a builder's definition, agentdef.admit of one agent from it (the agent: a person of People's)
@@ -127,10 +127,10 @@ step6() {
     stated="set by M2_SEAT_WRAP_AFTER_MS"
   fi
   ask "setting.read of $M2_WRAP_KEY on A" "$T/wr" oa call setting.read "\"$M2_WRAP_KEY\"" || return 1
-  local wrap_ms; wrap_ms=$(jget "$T/wr" value | tr -dc '0-9')
-  [ -n "$wrap_ms" ] || { WHY="setting.read of $M2_WRAP_KEY on A gave no whole number: $(first "$T/wr")"; return 1; }
+  local wrap_ms; wrap_ms=$(deadline_ms "$T/wr") || { WHY="setting.read of $M2_WRAP_KEY on A gave no whole number: $(first "$T/wr")"; return 1; }
   [ -z "$wrap" ] || [ "$wrap_ms" = "$wrap" ] || { WHY="$M2_WRAP_KEY reads $wrap_ms on A after setting.set of $wrap"; return 1; }
-  local deadline="$M2_WRAP_KEY $wrap_ms ms ($stated)"
+  [ -n "$wrap_ms" ] || stated="$stated: not set, no deadline"
+  local deadline="$M2_WRAP_KEY ${wrap_ms:+$wrap_ms ms }($stated)"
 
   # -- the model of our own, bound to the loop's role `chat` (step 5's rows)
   ask "setting.set of wire_chat.own_server on A" "$T/m0" oa call setting.set "$(fill "$M1_OWN_SERVER_SET" SERVER "$M1_MODEL_SERVER")" || return 1
@@ -151,7 +151,8 @@ ks = [k for k in d["receipt"]["changed"] if k["table"] == "memory.message"]
 print(json.dumps(ks[0]))' "$T/tk" 2>/dev/null) || { WHY="talk.turn.post's receipt names no memory.message of the task: $(first "$T/tk")"; return 1; }
   PROG="$PROG; the task posted in the room"
   local t0 secs ends took; t0=$(date +%s)
-  secs=${M2_SEAT_SECS:-$(( wrap_ms / 1000 + 60 ))}; ends=$(( t0 + secs ))
+  # with no deadline set, what ends a try is the Gate's own wait for an awaited send (600000 ms by default)
+  secs=${M2_SEAT_SECS:-$(( ${wrap_ms:-600000} / 1000 + 60 ))}; ends=$(( t0 + secs ))
   # THE WAKE: the agent's own call of loop.try, told again (the same call) while it is held on the model's answer
   local args; args=$(fill "$M2_TRY" ROOM "$room" TURN "$turn" ROW "$row" PAGE "$(entity_key "$page")")
   local name="m2-try-$(basename "$T")" ok=yes
@@ -162,7 +163,7 @@ print(json.dumps(ks[0]))' "$T/tk" 2>/dev/null) || { WHY="talk.turn.post's receip
     M1_CALL_SECS=$secs ask "loop.try on A --as the agent, the same call told again" "$T/try" oa --as "$T/agent" call loop.try --place "$PLACE" --call "$name" "$args" || ok=no
   done
   local asked_s=$(( $(date +%s) - t0 ))
-  [ "$ok" = yes ] || { [ $(( asked_s * 1000 )) -le "$wrap_ms" ] || WHY="the try's answer came late: $asked_s s after the wake, past $deadline. $WHY"; return 1; }
+  [ "$ok" = yes ] || { in_time "$asked_s" "$wrap_ms" || WHY="the try's answer came late: $asked_s s after the wake, past $deadline. $WHY"; return 1; }
   [ "$(answer_of "$T/try")" = done ] || { WHY="loop.try on A did not answer done: $(first "$T/try")"; return 1; }
   unwrap < "$T/try" > "$T/try.json"
   local calls model prog; calls=$(jget "$T/try.json" model_calls) || calls=0; model=$(jget "$T/try.json" model) || model="?"
@@ -181,7 +182,7 @@ print(json.dumps(ks[0]))' "$T/tk" 2>/dev/null) || { WHY="talk.turn.post's receip
   done
   took=$(( $(date +%s) - t0 ))
   local late=""
-  [ $(( took * 1000 )) -le "$wrap_ms" ] || late="the try's answer came late: it ended $took s after the wake, past $deadline. "
+  in_time "$took" "$wrap_ms" || late="the try's answer came late: it ended $took s after the wake, past $deadline. "
   if [ "$found" != yes ]; then WHY="${late}no note titled $TITLE is found by notes.find $took s after the wake (program $prog): $(first "$T/nf")"; return 1; fi
   if [ "$turned" != yes ]; then WHY="${late}the agent ${agent:0:12} has no turn saying done in the room's thread $took s after the wake ($calls model calls): $(first "$T/th")"; return 1; fi
   # the found note titled $TITLE: its id and its writer by the stamp (notes' NoteSeen)

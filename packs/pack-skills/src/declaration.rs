@@ -5,7 +5,7 @@ use crate::{EFFECT_SKILL_ROWS, HOOK_ASK_ON_MORE_NEEDS, NO_FILLER, PACK, fit_kind
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
 use core_pack_api::{ActorClass, BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words};
@@ -88,20 +88,48 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
-/// Every number and switch the old code held as a constant, with today's value as the default.
+/// Every number and switch the old code held as a constant. None that holds or cuts what somebody asked is on by
+/// default (23 Dec 2026).
 fn declared_keys() -> Vec<KeyDecl> {
     let vault = [PlaceKind::Vault];
     let flag = |name: Name, default: bool, strictest: bool, rule: CompareRule| KeyDecl::new(name, Value::Bool(default), Value::Bool(strictest), rule).at(&vault);
     vec![
         KeyDecl::new(keys::INDEX_LINE_TOKENS, Value::Int(INDEX_LINE_TOKENS_DEFAULT), Value::Int(0), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault, PlaceKind::Project]),
-        flag(keys::ASK_ON_MORE_NEEDS, true, true, CompareRule::TrueIsStricter).risky(),
+        // Off: more needs than the version in use ask nobody by this key (Check-in's own hold of the admit is its own).
+        flag(
+            keys::ASK_ON_MORE_NEEDS,
+            false,
+            true,
+            CompareRule::TrueIsStricter,
+        )
+        .risky(),
         // CHOICE[skills-risky-keys]: text of the identity tier and text and code from outside steer an agent, so the
         // four keys that let them land with no person's word are risky.
-        flag(keys::PROTECTED_AGENT_ADMIT, false, false, CompareRule::FalseIsStricter).risky(),
+        flag(
+            keys::PROTECTED_AGENT_ADMIT,
+            true,
+            false,
+            CompareRule::FalseIsStricter,
+        )
+        .risky(),
         KeyDecl::new(keys::FIT_KIND, Value::Name(fit_kinds::RULE_FIT), Value::Name(fit_kinds::OWNER_ASKED), CompareRule::NotComparable).at(&vault).risky(),
         flag(keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, false, true, CompareRule::TrueIsStricter).risky(),
-        flag(keys::FIT_ADVISORY_ASK, true, true, CompareRule::TrueIsStricter).risky(),
-        KeyDecl::new(keys::FIT_ANALYSIS_BYTES, Value::Int(crate::fit_rule::FIT_ANALYSIS_BYTES_DEFAULT as i64), Value::Int(0), CompareRule::SmallerIsStricter).at(&vault),
+        flag(
+            keys::FIT_ADVISORY_ASK,
+            false,
+            true,
+            CompareRule::TrueIsStricter,
+        )
+        .risky(),
+        // Not set: the analysis is kept whole. (No call could read what a cut left out.)
+        KeyDecl::new(
+            keys::FIT_ANALYSIS_BYTES,
+            Value::Absent,
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+        .at(&vault),
         KeyDecl::new(keys::RANK_FILLER, Value::Name(NO_FILLER), Value::Name(NO_FILLER), CompareRule::NotComparable).at(&vault),
     ]
 }

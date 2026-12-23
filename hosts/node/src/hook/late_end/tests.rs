@@ -189,6 +189,97 @@ fn an_end_cut_at_the_notice_of_a_refused_reply_keeps_both_reasons() {
     );
 }
 
+/// The room's turns never come: the end goes on without them, and the turn is kept whole as one of its own, however long
+/// the door then takes to let it be told.
+#[test]
+fn a_turn_is_kept_when_the_rooms_turns_come_too_late() {
+    let seat = Seat::new();
+    let before = seat.files();
+    let slow = Duration::from_millis(MS * 5 / 2);
+    let late = AtomicBool::new(false);
+    let door = seat.at_a_door(MS, move |verb, _| match verb {
+        "talk.read.room" => {
+            late.store(true, Ordering::SeqCst);
+            Nothing
+        }
+        "challenge" if late.load(Ordering::SeqCst) => {
+            std::thread::sleep(slow);
+            Well
+        }
+        _ => Well,
+    });
+    let (out, err, took) = seat.hook(END, TURN);
+    assert!(took >= Duration::from_millis(MS) + slow, "{took:?}");
+    assert!(
+        out.starts_with("partial: not read: the room's turns, so no open turn of this session is gone on with (talk.read.room: "),
+        "{out}"
+    );
+    assert_eq!(
+        err,
+        "oneiron hook: hook.turn_not_kept_whole: the room was not read in time; the turn is NOT Complete\n"
+    );
+    let posts = door.told("talk.turn.post");
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0]["args"]["end"], "Incomplete");
+    let post = posts[0].to_string();
+    assert!(
+        post.contains("walnuts") && post.contains("in nets, in the shed"),
+        "{post}"
+    );
+    assert_eq!(seat.files(), before);
+}
+
+/// The post that keeps the turn is still at work at the deadline: it is waited for, not cut.
+#[test]
+fn a_turn_the_door_keeps_past_the_deadline_is_kept() {
+    let seat = Seat::new();
+    let before = seat.files();
+    let slow = Duration::from_millis(MS + 500);
+    let door = seat.at_a_door(MS, move |verb, _| {
+        if verb == "talk.turn.post" {
+            std::thread::sleep(slow);
+        }
+        Well
+    });
+    let (out, err, took) = seat.hook(END, TURN);
+    assert!(took >= slow, "{took:?}");
+    assert_eq!(
+        (out.as_str(), err.as_str()),
+        ("kept turn ab12 in room r1\n", "")
+    );
+    assert_eq!(door.told("talk.turn.post").len(), 1);
+    assert_eq!(seat.files(), before);
+}
+
+/// An answer to the post that never comes is waited for as long again, and no longer. The turn may stand: it is told
+/// once, and the next start is told of it.
+#[test]
+fn an_answer_that_never_comes_ends_the_wait_and_not_the_post() {
+    let seat = Seat::new();
+    let before = seat.files();
+    let door = seat.at_a_door(MS, |verb, _| match verb {
+        "talk.turn.post" => Nothing,
+        _ => Well,
+    });
+    let (out, err, took) = seat.hook(END, TURN);
+    let deadline = Duration::from_millis(MS);
+    assert!(took >= deadline * 2 && took < deadline * 4, "{took:?}");
+    assert_eq!(
+        (out, err),
+        (
+            String::new(),
+            format!(
+                "oneiron hook: hook.turn_not_kept_in_time: the turn was not kept in time: \
+                 timeout: the door did not answer in time (the deadline is {MS} ms, \
+                 board.start.deadline_ms): {UNCONFIRMED}; the seat's next start says so\n"
+            )
+        )
+    );
+    assert_eq!(door.told("talk.turn.post").len(), 1);
+    let left: Vec<PathBuf> = seat.files().difference(&before).cloned().collect();
+    assert_eq!(left, [seat.folder().join(END_NOT_KEPT)]);
+}
+
 /// An end that ends in time says what became of the turn, and leaves no mark.
 #[test]
 fn an_end_in_time_is_as_it_was_and_leaves_no_mark() {

@@ -178,11 +178,13 @@ post; a refusal is not a shorter successful recording.
 Neither asks a model. Both also read `ONEIRON_ROOM` (the person's room), or `--place` and `--room`. A hook that cannot
 reach the door, or is refused, says one line on the standard error and exits 0: it never blocks the harness.
 
-An end waits on the door no longer than a start's deadline: `board.start.deadline_ms`, ten seconds unless the vault sets
-another. When that runs out the turn is not kept. The end exits 0 and says so on the standard error, with the call it was
-cut at (`hook.turn_not_kept_in_time`), and leaves one file, `end-not-kept`, in the seat's key folder. The seat's next
-start prints that file's line, once, and removes it. A line that says the post is `not confirmed` means the turn may
-stand all the same: read the room before sending it again.
+An end waits for what stands beside its turn no longer than a start's deadline: `board.start.deadline_ms`, ten seconds
+unless the vault sets another. When the room's turns come too late, the end goes on without them: the turn is kept whole
+as one of its own, not Complete, and the end says so (`hook.turn_not_kept_whole`). The post that keeps the turn is told
+however late it is, and its answer is waited for as long again. An end whose turn the door did not confirm exits 0 and
+says so on the standard error (`hook.turn_not_kept_in_time`), and leaves one file, `end-not-kept`, in the seat's key folder.
+The seat's next start prints that file's line, once, and removes it. A line that says the post is `not confirmed` means
+the turn may stand all the same: read the room before sending it again.
 
 ### Native Claude Code: install once in an approved seat copy
 

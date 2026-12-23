@@ -40,8 +40,6 @@ pub struct PackReply {
 const IMAGES_HEADER: &str = "typesafe-danger-zone-images";
 /// Old `TOKEN_CAP_STOP`: the top-level `stop` of a reply whose read stopped at its token cap (ruling L9-19-WIRE).
 pub const TOKEN_CAP_STOP: &str = "token_cap";
-/// Old `MAX_DECISION_QUESTION_TEXT_BYTES` of `oneiron-store/src/model_decision/types.rs`.
-const QUESTION_TEXT_MAX_BYTES: usize = 16_384;
 
 fn invalid(detail: &str) -> Failure {
     Failure { detail: detail.into(), ..Failure::of(FailureClass::InvalidRequest) }
@@ -59,9 +57,14 @@ enum Contract {
 }
 
 /// A question row as the old `validate_remote` admits it: its text and a valid contract, or none (a local
-/// abstention, never a refusal of the pack).
+/// abstention, never a refusal of the pack). A text of any length is asked (old `MAX_DECISION_QUESTION_TEXT_BYTES`
+/// dropped one over 16,384 bytes).
 fn contract_of(row: &PackQuestion) -> Option<(&str, Contract)> {
-    let text = row.question.get("text")?.as_str().filter(|text| !text.trim().is_empty() && text.len() <= QUESTION_TEXT_MAX_BYTES)?;
+    let text = row
+        .question
+        .get("text")?
+        .as_str()
+        .filter(|text| !text.trim().is_empty())?;
     let contract = row.question.get("contract")?;
     let contract = match contract.get("kind")?.as_str()? {
         "noul" => Contract::Noul,

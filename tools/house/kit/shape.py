@@ -122,8 +122,9 @@ def check(pages, limits):
         notices.add((INDEX, "missing"))
     for name, text in pages.items():
         index = name == INDEX
-        limit = limits["index_bytes" if index else "page_bytes"]
-        if len(text.encode("utf-8")) > limit:
+        # A limit the settings do not name is no limit.
+        limit = limits.get("index_bytes" if index else "page_bytes")
+        if limit is not None and len(text.encode("utf-8")) > limit:
             notices.add((name, "size"))
 
         header, lines = split_note(text)
@@ -134,7 +135,8 @@ def check(pages, limits):
         links = set()
         for line, targets in linked_lines(lines):
             links.update(targets)
-            if index and len(line.encode("utf-8")) > limits["link_bytes"]:
+            most = limits.get("link_bytes") if index else None
+            if most is not None and len(line.encode("utf-8")) > most:
                 notices.add((name, "line"))
         if index and any(LOG.fullmatch(target) for target in links):
             notices.add((name, "log"))

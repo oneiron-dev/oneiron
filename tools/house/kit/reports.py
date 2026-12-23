@@ -14,7 +14,7 @@ select nothing and must match them.
 
 - report: the lead's dated report as one active note on the shared desk route, one for each
   lead and day. A same-day revision updates that active note in place rather than duplicating it.
-  Its lines fit the desk's line budget from `settings`; its long `needs` stays behind a private
+  Its lines fit the desk's line budget where `settings` names one; its long `needs` stays behind a private
   reference to the lead's own note.
 - desk: an urgent line held as an addressed Talk ask on the duty route, keyed by the lead's lane
   and the incident: the same incident again keeps that one line.
@@ -77,7 +77,8 @@ KINDS = {'report': ('report',), 'desk': ('urgent',), 'question': ('design', 'wor
          'reply': ('reply',), 'letter': ('letter', 'order')}
 REPORT_FIELDS = ('moved', 'quote', 'time', 'waits', 'next')
 # The lead kit's own name of the budget (packs/pack-talk/src/lead_defaults.rs) comes first; the
-# shorter spelling is read only when it is absent. Neither has a value of its own here.
+# shorter spelling is read only when it is absent. Neither has a value of its own here, and a
+# budget the settings do not name is no limit.
 LINE_BUDGET = ('report_lines_per_day', 'lines')
 IDENTIFIER = re.compile('01[0-9a-f]{64}')
 DAY = re.compile('[0-9]{4}-[0-9]{2}-[0-9]{2}')
@@ -252,6 +253,7 @@ def report_text(frame, data, route):
 
 
 def line_budget(settings):
+    """The most lines a report may have, or None: no limit."""
     root = unwrap_map(settings)
     require(isinstance(root, dict))
     desk = root.get('desk')
@@ -265,8 +267,7 @@ def line_budget(settings):
         dotted = f'desk.{name}'
         if dotted in root:
             found.append(unwrap_int(root[dotted]))
-    require(bool(found))
-    return min(found)
+    return min(found, default=None)
 
 
 class Door:
@@ -572,7 +573,7 @@ def report(frame, route, vault, writer):
     data = frame['input']
     text = report_text(frame, data, route)
     budget = line_budget(frame['settings'])
-    require(text.count('\n') + 1 <= budget, 'over-limit')
+    require(budget is None or text.count('\n') + 1 <= budget, 'over-limit')
     day = digest('desk-report', frame['vault'], frame['lead'], data['day'])
     tags = ['desk-report', f'desk-report-{day}']
     view = {'title': f"report {data['day']} {frame['lead']}", 'tags': tags,

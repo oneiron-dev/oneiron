@@ -147,7 +147,8 @@ pub struct BuildArgs {
     pub part: Part,
     /// The new message: `Some` on the query part, `None` on the state part.
     pub message: Option<String>,
-    /// A cap of the caller's own, in tokens; the smaller of it and `board.budget.total` holds.
+    /// A cap of the caller's own, in tokens. Where somebody set `board.budget.total`, or a view says a total, the
+    /// smaller holds; until then a larger one holds too, up to `board.context.ceiling`.
     pub budget_tokens: Option<u32>,
     /// An earlier frame of this run to answer a delta against; unknown, folded or sealed: a full frame.
     pub base: Option<Id>,

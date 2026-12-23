@@ -4,7 +4,9 @@ use crate::{PACK, effects, form_names as form, keys, kinds, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, ChangeHook, CompareRule, KeyDecl, PlaceKind, Value, ValueType,
+};
 use core_pack_api::rows::memory::{KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
@@ -20,8 +22,6 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 pub mod defaults {
     /// `Q/refresh.rs` line 73, `FAILED_REFRESH_HOLD_SECS`.
     pub const REFRESH_RETRY_SECONDS: i64 = 300;
-    /// `Q/artifact_refresh.rs` line 53, `ASK_DEADLINE`.
-    pub const ASK_DEADLINE_SECONDS: i64 = 300;
     /// The refresh's cadence: one day (the brief's section 2: "one day, at night"). A wall time names a zone, and the
     /// vault's zone is the Owner's: he sets the key to a wall time at night in his zone (`Trigger::Civil`); the
     /// default runs every day from the install.
@@ -98,20 +98,33 @@ fn declared_verbs() -> Vec<VerbDecl> {
 }
 
 fn declared_keys() -> Vec<KeyDecl> {
-    use crate::unit_context::{NEIGHBOURS_DEFAULT, NEIGHBOUR_SCAN_DEFAULT, SOURCE_BYTES_DEFAULT};
+    use crate::unit_context::NEIGHBOURS_DEFAULT;
     let vault = [PlaceKind::Vault];
     let int = |n: i64| Value::Int(n);
     let whole = |name, n: i64| KeyDecl::new(name, int(n), int(n), CompareRule::NotComparable).at(&vault);
+    // A limit nobody set: `Absent`, the loosest. A smaller number is stricter, down to `strictest`.
+    let not_set = |name, strictest: i64| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            int(strictest),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+        .at(&vault)
+    };
     let nightly = Trigger::Every { period_ms: defaults::REFRESH_EVERY_MS, first: None }.to_value();
     vec![
         KeyDecl::new(keys::REFRESH_EVERY, nightly.clone(), nightly, CompareRule::NotComparable)
             .at(&vault)
             .on_change(ChangeHook { jobs_armed_again: vec![verbs::REFRESH], waits_cleared: Vec::new() }),
         whole(keys::REFRESH_RETRY, defaults::REFRESH_RETRY_SECONDS),
-        whole(keys::ASK_DEADLINE, defaults::ASK_DEADLINE_SECONDS),
+        not_set(keys::ASK_DEADLINE, 1),
+        // A number the engine chooses for an answer's context: the answer tells how many it left out, each stays
+        // readable, and no ceiling stands above the key.
         whole(keys::ASK_NEIGHBOURS, NEIGHBOURS_DEFAULT as i64),
-        whole(keys::ASK_NEIGHBOUR_SCAN, NEIGHBOUR_SCAN_DEFAULT as i64),
-        whole(keys::ASK_SOURCE_BYTES, SOURCE_BYTES_DEFAULT as i64),
+        not_set(keys::ASK_NEIGHBOUR_SCAN, 0),
+        not_set(keys::ASK_SOURCE_BYTES, 0),
     ]
 }
 

@@ -2,9 +2,12 @@
 
 use crate::set_up::{Fills, LEDGE, SHELF, home, lines, note, owner_confirming, owner_sets, rows_in, run, step, vault};
 use core_pack_api::decls::setting::Value;
-use pack_context_board::forms::{Dropped, Frame, FrameRef, LayoutEdit, LayoutEdits, LayoutStaged, Part, PinArgs, Pinned, SectionView};
+use pack_context_board::forms::{
+    BuildArgs, Dropped, Frame, FrameRef, LayoutEdit, LayoutEdits, LayoutStaged, Part, PinArgs,
+    Pinned, SectionView,
+};
 use pack_context_board::{keys, kinds, verbs};
-use proofs_host::refused;
+use proofs_host::{Vault, refused};
 
 /// Sentence 2.
 #[test]
@@ -230,4 +233,78 @@ fn project_loosens_board_budget_total_past_shipped_default_while_vault_and_other
     assert_eq!(frame_p.budget_tokens, 5_000, "board build in P receives 5_000, not 1_200");
     assert_eq!(frame_vault.budget_tokens, 1_200, "board build at vault keeps default 1_200");
     assert_eq!(frame_q.budget_tokens, 1_200, "board build in Q keeps default 1_200");
+}
+
+/// A build of the shelf's section by a caller that asks for `tokens`.
+fn asks(vault: &mut Vault, name: &str, tokens: u32) -> Frame {
+    let args = BuildArgs {
+        budget_tokens: Some(tokens),
+        ..step(name, Part::State, Some(SHELF))
+    };
+    vault.owner(verbs::FRAME_BUILD, &args, home())
+}
+
+/// What a frame takes unasked is no limit: it is what the preset gives while nobody set a total.
+#[test]
+fn a_caller_that_asks_for_more_tokens_has_them_until_the_owner_sets_a_ceiling_or_a_total() {
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
+    let long = "a long line about the garden beds and the seeds. ".repeat(10);
+    for number in 0..16 {
+        note(&mut vault, &format!("note number {number}: {long}"), home());
+    }
+    let unasked: Frame = vault.owner(
+        verbs::FRAME_BUILD,
+        &step("unasked", Part::State, Some(SHELF)),
+        home(),
+    );
+    assert_eq!(unasked.budget_tokens, 1_200);
+    assert_ne!(unasked.cut, Default::default(), "it has not room for all");
+    let more = asks(&mut vault, "more", 4_000);
+    assert_eq!((more.budget_tokens, more.cut), (4_000, Default::default()));
+    assert!(more.rendered_tokens > 1_200, "{}", more.rendered_tokens);
+    assert_eq!(asks(&mut vault, "less", 300).budget_tokens, 300);
+
+    owner_sets(&mut vault, keys::CONTEXT_CEILING, Value::Int(2_000));
+    let under = asks(&mut vault, "under the ceiling", 4_000);
+    assert_eq!(under.budget_tokens, 2_000);
+    owner_sets(&mut vault, keys::BUDGET_TOTAL, Value::Int(1_500));
+    let under = asks(&mut vault, "under the total", 4_000);
+    assert_eq!(under.budget_tokens, 1_500);
+}
+
+/// No number in code stands above the rows the Owner sets.
+#[test]
+fn a_section_shows_and_a_fold_line_names_as_many_rows_as_the_owner_sets() {
+    let mut vault = vault(&[(SHELF, Fills::OneNoteTimes(1_200))]);
+    note(&mut vault, "buy seeds", home());
+    let rows = [("shelf".to_owned(), Value::Int(1_100))];
+    owner_sets(
+        &mut vault,
+        keys::ROWS_SECTION,
+        Value::Map(rows.into_iter().collect()),
+    );
+    owner_sets(&mut vault, keys::FOLD_ATTENTION_ROWS, Value::Int(100));
+    let shelf = |frame: Frame| {
+        let mut sections = frame.sections.into_iter();
+        let shelf = sections.find(|section| section.key == "shelf");
+        shelf.expect("the shelf's section")
+    };
+    let open = shelf(asks(&mut vault, "open", 100_000));
+    let drawn: Vec<_> = open
+        .lines
+        .iter()
+        .filter(|line| line.row.is_some())
+        .collect();
+    assert_eq!(drawn.len(), 1_100);
+    let fold = LayoutEdit::Fold {
+        section: "shelf".into(),
+        note: None,
+        keep: Vec::new(),
+    };
+    let edits = LayoutEdits { edits: vec![fold] };
+    let _: LayoutStaged = vault.owner(verbs::LAYOUT_SET, &edits, home());
+    let line = shelf(asks(&mut vault, "folded", 100_000)).heading;
+    let handle = drawn[0].text.split(' ').next().expect("a handle");
+    assert_eq!(line.matches(handle).count(), 100, "{line}");
+    assert!(line.contains("+1100"), "and says how many more: {line}");
 }

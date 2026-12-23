@@ -17,11 +17,11 @@ For an agent that speaks in a room:
   `room.not_addressed` means the turn is not yours to answer: you claim a turn that names you, or one of a thread
   whose open task you hold, and no other, also when the turn names nobody.
   You call it as yourself: a call that names another agent is refused (`room.not_the_actor`). A post that carries
-  no `once_for` is skipped while `room.claim_before_speaking` is on.
+  no `once_for` is skipped while `room.claim_before_speaking` is on (it is off by default).
 - When you have answered, or decided to stay silent, call `room.release`. Silence is a valid end.
 - To come into a thread you are not part of, post a card with `room.offer.post`: one line of what you offer. People
   of the room answer it; a card nobody engages with ages out and can be reopened.
 - `room.who` says who holds the line of which turn, the open cards, and the recent human turns with no answer.
 
 Settings (all normal): `room.posture` (`chime`, `asked_only`, `silent`), `room.bar`, `room.offer.idle_after`,
-`room.who.turns_max`, `room.claim_before_speaking`.
+`room.who.turns_max` (not set by default: no cut), `room.claim_before_speaking` (off by default).

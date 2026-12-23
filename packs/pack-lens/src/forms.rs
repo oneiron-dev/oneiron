@@ -323,7 +323,7 @@ pub struct LensRef {
 pub struct RefResolved {
     pub row: RowKey,
     pub locator: Locator,
-    /// The first `lens.ref.snippet_chars` characters of what the locator covers.
+    /// What the locator covers: all of it, or its first `lens.ref.snippet_chars` characters where that is set.
     pub snippet: String,
 }
 

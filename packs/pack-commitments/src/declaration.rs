@@ -7,7 +7,7 @@ use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WOR
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
 use core_pack_api::decls::grant::{owner_open_key, powers};
 use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
 use core_pack_api::{
@@ -22,12 +22,6 @@ pub const VERSION: Version = Version::new(0, 2, 0);
 pub mod defaults {
     /// `DEFAULT_LEAD`: 86,400 seconds before due.
     pub const LEAD_SECONDS: i64 = 86_400;
-    /// `MAX_COMMITMENT_TEXT_BYTES`: 8 KiB.
-    pub const TEXT_MAX: i64 = 8 * 1024;
-    /// `MAX_COMMITMENT_PAYLOAD_REF_BYTES` and `MAX_COMMITMENT_BIRTH_REFERENCE_BYTES`: 1,024 bytes each.
-    pub const REFERENCE_MAX: i64 = 1_024;
-    /// `COMMITMENT_SCHEDULE_STRING_MAX_BYTES`: 1,024 bytes.
-    pub const SCHEDULE_TEXT_MAX: i64 = 1_024;
     /// `COMMITMENT_QUOTA_SLOTS_PER_PASS`: 100.
     pub const SLOTS_PER_PASS: i64 = 100;
 }
@@ -193,6 +187,17 @@ fn declared_keys() -> Vec<KeyDecl> {
         )
         .at(&[PlaceKind::Vault])
     };
+    // A size nobody set a limit on: `Absent`, the loosest. A smaller number is stricter, and 0 the strictest.
+    let not_set = |name| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+        .at(&[PlaceKind::Vault])
+    };
     // The lead is read when an occurrence's phases are armed: in a write at the caller's place and in the jobs,
     // which read the vault's values alone; so it is offered at the vault only (the guide: a key the job reads
     // sits at the vault alone). One promise's own lead is a field of the promise (`Promise::lead_seconds`).
@@ -205,9 +210,9 @@ fn declared_keys() -> Vec<KeyDecl> {
     .at(&[PlaceKind::Vault]);
     vec![
         lead,
-        bound(keys::TEXT_MAX, defaults::TEXT_MAX),
-        bound(keys::REFERENCE_MAX, defaults::REFERENCE_MAX),
-        bound(keys::SCHEDULE_TEXT_MAX, defaults::SCHEDULE_TEXT_MAX),
+        not_set(keys::TEXT_MAX),
+        not_set(keys::REFERENCE_MAX),
+        not_set(keys::SCHEDULE_TEXT_MAX),
         bound(keys::SLOTS_PER_PASS, defaults::SLOTS_PER_PASS),
         owner_open(verbs::MAKE),
         owner_open(verbs::LINK),

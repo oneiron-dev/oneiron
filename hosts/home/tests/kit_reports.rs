@@ -101,7 +101,7 @@ fn kit_piece() {
         ["/place", routes["desk"]["place"], "not-authorized"],
         ["/revision", "stale", "not-authorized"],
         ["/input/action", "Water tray 9", "not-authorized"],
-        ["/settings/desk", {}, "invalid-request"],
+        ["/settings/desk", [], "invalid-request"],
         ["/settings/desk/report_lines_per_day", 4, "over-limit"]
     ])) {
         let reply = desk.run("report", &put(&frame, text(&pointer), value));

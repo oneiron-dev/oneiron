@@ -113,9 +113,9 @@ pub struct FindingArgs {
     /// The answer to the lens's hard check: given exactly when the lens has one.
     pub hard_check_passed: Option<bool>,
     pub out_of_scope: bool,
-    /// References to evidence, each 1 to `critic.ref_bytes_max` bytes; their count refuses nothing.
+    /// References to evidence, none of them empty (`critic.ref_bytes_max` can bound each); their count refuses nothing.
     pub evidence: Vec<String>,
-    /// The edit the critic proposes, 1 to `critic.edit_bytes_max` bytes.
+    /// The edit the critic proposes, not empty (`critic.edit_bytes_max` can bound it).
     pub suggested_edit: Option<String>,
     /// The rows of Memory's the critic's run was served and drew on: each is a further source of the finding, so
     /// the erase of any of them takes the finding. A key that is no record or entity of Memory's at hand in the
@@ -195,7 +195,7 @@ pub struct OwnerVerdictArgs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutcomeRecorded {
     pub outcome: Id,
-    /// False when written with no anchor (the key `critic.outcome.needs_anchor` off).
+    /// False when written with no anchor (`critic.outcome.needs_anchor` refuses such an outcome where it is on).
     pub anchored: bool,
 }
 

@@ -284,7 +284,7 @@ pub struct StepsShown {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StepShown {
-    /// The reply is cut to `loop.reply.kept_bytes_max` bytes for the reader.
+    /// The reply is cut to `loop.reply.kept_bytes_max` bytes for the reader where that key is set, else whole.
     Whole { step: u64, opened: Option<StepOpened>, closed: Option<StepClosed> },
     Console { step: u64, console: Option<String> },
     Acts { step: u64, acts: Vec<Id>, turn: Option<Id> },

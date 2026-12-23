@@ -56,6 +56,8 @@ pub enum Fills {
     OneLongText,
     /// The notes, each with two such cells: the row is over the ceiling, and the section shows its counts.
     TwoLongTexts,
+    /// The first of the notes so many times over, each time a row and a row that needs attention.
+    OneNoteTimes(usize),
     /// It refuses.
     Refuses,
 }
@@ -93,6 +95,11 @@ impl CompiledBody for Shelf {
         let asked_word = request.message.as_deref().and_then(|message| message.split_whitespace().last()).unwrap_or_default().trim_end_matches('?').to_string();
         let mut seen = core.memory().read_rows(view, &TABLE_RECORD, &filter, 0);
         seen.retain(|seen| request.part == Part::State || (!asked_word.is_empty() && text_of(&seen.row).contains(&asked_word)));
+        let mut attention = Vec::new();
+        if let Fills::OneNoteTimes(times) = self.1 {
+            seen = seen.iter().take(1).cycle().take(times).cloned().collect();
+            attention = seen.iter().map(|seen| seen.key.clone()).collect();
+        }
         let verb = if self.1 == Fills::VerbOfAnotherPack { Name::new("notes.note.archive") } else { under(&self.0.name, "open") };
         let long = |row: &core_pack_api::rows::store::Row| CellValue::Text(format!("{} {}", text_of(row), "x".repeat(20_000)));
         let cells = |row: &core_pack_api::rows::store::Row| match self.1 {
@@ -101,7 +108,15 @@ impl CompiledBody for Shelf {
             _ => vec![Cell { label: "text".into(), value: CellValue::Text(text_of(row)) }],
         };
         let rows: Vec<TypedRow> = seen.iter().take(request.rows_max as usize).map(|seen| TypedRow { key: seen.key.clone(), cells: cells(&seen.row), verbs: vec![verb.clone()], pinned: false }).collect();
-        let answer = SectionAnswer { rows, total: seen.len() as u64, counts: vec![Count { label: "open".into(), count: seen.len() as u64, rows: Vec::new() }] };
+        let answer = SectionAnswer {
+            rows,
+            total: seen.len() as u64,
+            counts: vec![Count {
+                label: "open".into(),
+                count: seen.len() as u64,
+                rows: attention,
+            }],
+        };
         Ok(Answer { output: postcard::to_allocvec(&answer).expect("plain data"), ..Answer::default() })
     }
 
