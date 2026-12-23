@@ -3,6 +3,7 @@
 
 mod base;
 mod gpu_order;
+mod inputs;
 mod receipt;
 mod recipe;
 mod returned;
@@ -16,9 +17,9 @@ use crate::formats;
 use crate::forms::{
     Base, CheckpointPin, ComputeAsk, ComputeKey, ComputeState, Content, Destination, FileKind,
     PartPin, PinDispatchArgs, PinnedPlan, PrepareArgs, PrepareChoices, PrepareChosen, Prepared,
-    RunDetails, RunOutcome, RunRef, RunRow, RunSeen, RunState, Runs, RunsOn, SET_MEDIA_TYPE,
-    SET_OCCURRENCES, Score, Selected, SetSide, StartArgs, StartInput, StartOutsideArgs,
-    TrainerSpec, gpu,
+    RunDetails, RunOutcome, RunRef, RunRow, RunSeen, RunState, Runs, RunsOn, SET_BYTES,
+    SET_MEDIA_TYPE, SET_OCCURRENCES, Score, Selected, SetSide, StartArgs, StartInput,
+    StartOutsideArgs, TRAINER_SCOPE, TrainerSpec, gpu,
 };
 use crate::pure::{self, Side};
 use crate::set_layout::{self, Laid, Layout, Places, Split};
@@ -578,6 +579,7 @@ impl TrainBody {
             place: cx.place,
             text: format!("train.set {part}"),
             fields: [
+                (SET_BYTES.to_string(), side.bytes.len().to_string()),
                 (SET_MEDIA_TYPE.to_string(), media_type.to_string()),
                 (SET_OCCURRENCES.to_string(), named.join(" ")),
             ]
@@ -764,7 +766,7 @@ impl TrainBody {
     ) -> gpu::WorkloadPin {
         gpu::WorkloadPin {
             spec: postcard::to_allocvec(named).expect("a trainer's spec encodes"),
-            scope_form: Name::new("train.scope.trainer"),
+            scope_form: TRAINER_SCOPE,
             args,
             request,
             network: Name::new("none"),
@@ -1546,6 +1548,8 @@ impl CompiledBody for TrainBody {
             self.read(cx, view, core, run_ref(self)?)
         } else if name == &verbs::LIST {
             self.list(cx, view, core)
+        } else if name == &verbs::INPUTS {
+            self.inputs(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::RESULT_FILE {
             self.result_file(cx, view, core, self.args(name, cx, input)?)
         } else if [verbs::TEST, verbs::BIND, verbs::UNBIND].contains(name) {

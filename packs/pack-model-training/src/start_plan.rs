@@ -82,6 +82,16 @@ pub struct Layout {
     pub base: Option<String>,
 }
 
+impl Layout {
+    /// The name a file of the base has in the run's folder.
+    pub fn of_base(&self, file: &str) -> String {
+        match &self.base {
+            Some(folder) => format!("{folder}/{file}"),
+            None => file.to_string(),
+        }
+    }
+}
+
 /// Where a run is sent, chosen on the call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Destination {

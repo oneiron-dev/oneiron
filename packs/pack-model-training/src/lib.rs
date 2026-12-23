@@ -54,6 +54,8 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const READ: Name = Name::new("train.read");
     pub const LIST: Name = Name::new("train.list");
+    /// What a run is trained from: the manifest it pinned, or a stretch of one input of it.
+    pub const INPUTS: Name = Name::new("train.inputs");
     /// One stretch of one file a take kept as a run's result, with the pins the run holds of it.
     pub const RESULT_FILE: Name = Name::new("train.result.file");
     pub const PREPARE: Name = Name::new("train.prepare");
@@ -89,7 +91,8 @@ pub mod keys {
     /// read takes as long as it takes.
     pub const TRIAL_READ_BUDGET_SECS: Name = Name::new("train.trial.read_budget_secs");
     /// The most divergences the drafter's evaluation follows (old `MAX_FOLLOWED_DIVERGENCES`, 8). Not set: every one.
-    pub const DRAFTER_FOLLOWED_DIVERGENCES_MAX: Name = Name::new("train.drafter.followed_divergences_max");
+    pub const DRAFTER_FOLLOWED_DIVERGENCES_MAX: Name =
+        Name::new("train.drafter.followed_divergences_max");
     /// The one wait for a drafter to be ready (one case, and the activation), in seconds (old: 30 minutes). Not set:
     /// no deadline.
     pub const DRAFTER_READY_DEADLINE_SECS: Name = Name::new("train.drafter.ready_deadline_secs");

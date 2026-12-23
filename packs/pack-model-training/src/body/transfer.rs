@@ -62,7 +62,7 @@ fn pin_and_parts(row: &Row) -> Option<(FilePin, Vec<BlobHash>)> {
 
 /// The `len` bytes from `from` of a file in parts of `size` bytes, its last part of any length. No part is opened that
 /// holds none of them, and what of a stretch lies past the file's end is asked of the last part, whose `read` refuses it.
-fn across<P>(
+pub(super) fn across<P>(
     parts: &[P],
     size: u64,
     mut from: u64,

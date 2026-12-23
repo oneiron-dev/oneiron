@@ -7,8 +7,12 @@
 //! A scope installed with this node's own load reader ([`install_measured`], the program's way)
 //! reports the reading as this machine and takes a fresh one under the journal's lock right before
 //! a unit runs: a machine over the Owner's marks lets nothing go, and the order hears the word.
+//!
+//! A trainer's workload runs here as the same unit: the offer names its form, and the meter and the
+//! launch go by one translation of it ([`training`]).
 
 pub mod measure;
+pub mod training;
 
 use crate::outside::job_journal::{
     self, Environment, Facts, Journal, Probe, Record, Request as JournalRequest, Resource,
@@ -52,6 +56,7 @@ use pack_gpu_jobs::fleet::admission::{
     self, AdmissionRecord, EffectiveMarks, Observations, VerifiedMark,
 };
 use pack_gpu_jobs::fleet::snapshot::{Load, Sample, Snapshot, Stamp};
+use pack_gpu_jobs::fleet::switch as gpu_switch;
 use pack_gpu_jobs::fleet::{self, STALE_AFTER_MS};
 use pack_gpu_jobs::forms::{
     AttemptPhase, AttemptRef, AttemptRow, CancelRow, ChargeRef, End as GpuEnd, EndEvidence, Finish,
@@ -59,11 +64,11 @@ use pack_gpu_jobs::forms::{
     RunningHere, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSeen,
     ScopeSignal, ScopeState, ScopeStop, ScopeTold, StopKind, Wait, WorkloadPin, WorkloadRow,
 };
-use pack_gpu_jobs::fleet::switch as gpu_switch;
 use pack_gpu_jobs::{
     fit, jobs as gpu_jobs, keys as gpu_keys, kinds as gpu_kinds, pin as gpu_pin, scope_bounds,
     stop as gpu_stop, verbs as gpu_verbs, words as gpu_words,
 };
+use pack_model_training::forms::TRAINER_SCOPE;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -1053,13 +1058,12 @@ impl LocalScopePort {
                         })
                     })
                     .collect();
-                let worker_model = if attempt_end.cause == gpu_words::EXITED
-                    && attempt_end.exit == Some(0)
-                {
-                    meta.verified_outcome.as_ref().map(|(_, m)| m.clone())
-                } else {
-                    None
-                };
+                let worker_model =
+                    if attempt_end.cause == gpu_words::EXITED && attempt_end.exit == Some(0) {
+                        meta.verified_outcome.as_ref().map(|(_, m)| m.clone())
+                    } else {
+                        None
+                    };
                 let charge = ChargeRef {
                     line: reading.admission.lease.line.0,
                     generation: reading.admission.lease.generation,
@@ -1067,7 +1071,9 @@ impl LocalScopePort {
                     take: reading.admission.lease.take,
                     effect: reading.admission.lease.effect,
                     receipt: settlement_receipt,
-                    unit: core_line::read_line(&snapshot, &reading.admission.lease.line).map(|l| l.unit.name.as_str().to_string()).unwrap_or_else(|| self.scope.unit.as_str().to_string()),
+                    unit: core_line::read_line(&snapshot, &reading.admission.lease.line)
+                        .map(|l| l.unit.name.as_str().to_string())
+                        .unwrap_or_else(|| self.scope.unit.as_str().to_string()),
                 };
                 let ev = EndEvidence {
                     attempt: AttemptRef { order, n },
@@ -1162,14 +1168,15 @@ impl LocalScopePort {
         }
     }
 
-    /// `ask` with only the bounds its unit must keep: a measured scope keeps the reader's itself.
-    fn asked_of_the_unit(&self, ask: &ScopeLaunch) -> ScopeLaunch {
-        let mut ask = ask.clone();
+    /// `ask` as the unit it runs as (a trainer's workload is translated, [`training::unit`]), with only the bounds that
+    /// unit must keep: a measured scope keeps the reader's itself.
+    fn asked_of_the_unit(&self, ask: &ScopeLaunch) -> Result<ScopeLaunch, Refusal> {
+        let mut ask = training::unit(&self.scope.mirror, ask)?;
         if self.node.is_some() {
             ask.require
                 .retain(|bound| *bound != admission::READER_BOUND);
         }
-        ask
+        Ok(ask)
     }
 
     fn handle_describe(&self, payload: &[u8]) -> SendOutcome {
@@ -1197,7 +1204,7 @@ impl LocalScopePort {
 
         let facts = ScopeFacts {
             machine: self.scope.machine,
-            scopes: vec![UNIT],
+            scopes: vec![UNIT, TRAINER_SCOPE],
             bounds,
             tools: Vec::new(),
             warm: Vec::new(),
@@ -1277,13 +1284,12 @@ impl LocalScopePort {
                 why: "launch binding does not satisfy local constraints".into(),
             };
         }
-        let unit_ask = self.asked_of_the_unit(&ask);
-        let Ok(validated) = validate_launch_inputs(
-            &self.scope,
-            &unit_ask,
-            now,
-            rt.facts.placements.get(&ask.key),
-        ) else {
+        let unit = self.asked_of_the_unit(&ask).and_then(|unit_ask| {
+            let placement = rt.facts.placements.get(&ask.key);
+            let validated = validate_launch_inputs(&self.scope, &unit_ask, now, placement)?;
+            Ok((unit_ask.args, validated))
+        });
+        let Ok((args, validated)) = unit else {
             return SendOutcome::Failed {
                 why: "launch failed local validation".into(),
             };
@@ -1372,7 +1378,7 @@ impl LocalScopePort {
             memory_bytes: validated.memory_bytes,
             disk_bytes: validated.disk_bytes,
             entry: self.scope.mirror.join(&validated.spec.entry),
-            args: ask.args.clone(),
+            args: args.clone(),
             valid_from: now,
             // Allow stop requests even after cutoff if unit observation lags.
             expires: Moment(u64::MAX / 2),
@@ -1383,7 +1389,7 @@ impl LocalScopePort {
             mirror: self.scope.mirror.clone(),
             entry: PathBuf::from(&validated.spec.entry),
             pin: validated.spec.pin,
-            args: ask.args.clone(),
+            args,
             inputs: validated
                 .spec
                 .inputs
@@ -1906,11 +1912,13 @@ impl OutsidePort for LocalScopePort {
         // Strictly validate unit spec, bounds, pins, and deadline before taking any hold.
         let validated = validate_launch_inputs(
             &self.scope,
-            &self.asked_of_the_unit(&ask),
+            &self.asked_of_the_unit(&ask)?,
             now,
             Some(&(order_id, attempt_n, Some(bound_ticket.deadline))),
         )?;
-        let selection_stands = bound_ticket.rule.starts_with(crate::detached::PLAN_V1_PREFIX)
+        let selection_stands = bound_ticket
+            .rule
+            .starts_with(crate::detached::PLAN_V1_PREFIX)
             && detached_launch_matches_ticket(&ask, &validated.spec, &bound_ticket)
             && crate::detached::validate_live_selection(read, &bound_ticket, now);
         let vault_authority_stands = request_note_stands(view, &bound_ticket)
@@ -1934,7 +1942,11 @@ impl OutsidePort for LocalScopePort {
                 return Err(Refusal::new(gpu_words::INVALID_BINDING, why));
             }
         }
-        if bound_ticket.rule.starts_with(crate::detached::PLAN_V1_PREFIX) && !selection_stands {
+        if bound_ticket
+            .rule
+            .starts_with(crate::detached::PLAN_V1_PREFIX)
+            && !selection_stands
+        {
             return Err(Refusal::new(
                 gpu_words::INVALID_BINDING,
                 "detached worker selection or manifest no longer stands",
@@ -3674,7 +3686,10 @@ fn read_execution_setting_value(
         return None;
     }
     let view: &dyn View = &read.snapshot;
-    if let Some(row) = view.get(&setting_row_key(&gpu_keys::MACHINE_EXECUTION, Some(machine))) {
+    if let Some(row) = view.get(&setting_row_key(
+        &gpu_keys::MACHINE_EXECUTION,
+        Some(machine),
+    )) {
         if !is_direct_owner_write(view, owners, &row)
             && !is_paired_machine_execution_write(read, owners, machine, &row)
         {
@@ -3707,7 +3722,10 @@ fn execution_set_by_owner_or_paired_switch(
         return false;
     }
     let view: &dyn View = &read.snapshot;
-    if let Some(row) = view.get(&setting_row_key(&gpu_keys::MACHINE_EXECUTION, Some(machine))) {
+    if let Some(row) = view.get(&setting_row_key(
+        &gpu_keys::MACHINE_EXECUTION,
+        Some(machine),
+    )) {
         return is_direct_owner_write(view, owners, &row)
             || is_paired_machine_execution_write(read, owners, machine, &row);
     }
@@ -3757,8 +3775,8 @@ fn is_paired_machine_execution_write_on_gate(
     let Some(mode) = gpu_switch::SwitchMode::from_setting_name(val_name.as_str()) else {
         return false;
     };
-    let Some((setting_act, who)) = gate
-        .setting_slot_signed_act(&gpu_keys::MACHINE_EXECUTION, SettingPlace::Machine(machine))
+    let Some((setting_act, who)) =
+        gate.setting_slot_signed_act(&gpu_keys::MACHINE_EXECUTION, SettingPlace::Machine(machine))
     else {
         return false;
     };
@@ -3780,11 +3798,13 @@ fn is_paired_machine_execution_write_on_gate(
     if !act_writes_slot {
         return false;
     }
-    let Some((_, req, _)) =
-        crate::outside::machine_switch::verified_request_with(view, machine, |person, place, at| {
+    let Some((_, req, _)) = crate::outside::machine_switch::verified_request_with(
+        view,
+        machine,
+        |person, place, at| {
             gate.person_may_change_risky_setting(person, &gpu_keys::MACHINE_EXECUTION, place, at)
-        })
-    else {
+        },
+    ) else {
         return false;
     };
     if req.mode != mode {
@@ -3812,9 +3832,10 @@ pub fn execution_on_authorized(gate: &Gate, machine: Id) -> bool {
     ) {
         return false;
     }
-    let value = if let Some(row) =
-        view.get(&setting_row_key(&gpu_keys::MACHINE_EXECUTION, Some(machine)))
-    {
+    let value = if let Some(row) = view.get(&setting_row_key(
+        &gpu_keys::MACHINE_EXECUTION,
+        Some(machine),
+    )) {
         if !is_direct_owner_write_on_gate(gate, view, &row)
             && !is_paired_machine_execution_write_on_gate(gate, view, machine, &row)
         {
@@ -4015,9 +4036,7 @@ fn request_note_stands(view: &dyn View, ticket: &JobTicket) -> bool {
     let Some(note) = core_memory::narrowed::read_row(view, &key) else {
         return false;
     };
-    if note.kind.as_str() != "notes.note"
-        || note.place != path.place
-        || note.stamp.who != path.lead
+    if note.kind.as_str() != "notes.note" || note.place != path.place || note.stamp.who != path.lead
     {
         return false;
     }
@@ -4044,10 +4063,7 @@ fn request_note_stands(view: &dyn View, ticket: &JobTicket) -> bool {
             .all(|want| tags.lines().any(|tag| tag == *want))
 }
 
-fn task_versions_still_stand(
-    view: &dyn View,
-    seen: &pack_gpu_jobs::forms::DispatchSeen,
-) -> bool {
+fn task_versions_still_stand(view: &dyn View, seen: &pack_gpu_jobs::forms::DispatchSeen) -> bool {
     let task_key = RowKey::by_id(TABLE_ENTITY, seen.task);
     if seen.versions.is_empty() {
         return view.get(&task_key).is_none();

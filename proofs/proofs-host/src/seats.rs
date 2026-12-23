@@ -44,7 +44,7 @@ use std::ops::Deref;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -561,18 +561,7 @@ impl Company {
             grant: text(&facts[format!("grant of {label}")]).to_owned(),
         };
         let (team, rival, unit) = (team("lead-pine"), team("rival"), Arc::new(Unit::default()));
-        let scope = LocalScope {
-            machine: read(&facts["machine"]),
-            place: read(&home.place),
-            room: read(&team.room),
-            lead: read(&team.lead.id),
-            mirror: home.file("mirror"),
-            state: home.file("state"),
-            scratch: home.file("scratch"),
-            account: "worker-acct".into(),
-            line: read(&facts["line"]),
-            unit: Name::new("second"),
-        };
+        let scope = scope_of(&home, &facts["machine"], &team, &facts["line"]);
         let backend = unit.clone();
         let change = move |opening: &mut Opening| {
             local_scope::install(opening, scope.clone(), backend.clone()).expect("the local scope")
@@ -584,6 +573,11 @@ impl Company {
             line: facts["line"].clone(),
             unit,
         }
+    }
+
+    /// The local scope this machine serves: what `run --local-scope` reads, as its own type.
+    pub fn scope(&self) -> LocalScope {
+        scope_of(self, &self.status["machine"], &self.team, &self.line)
     }
 
     /// The files of a company, and the ids of what is in it.
@@ -802,6 +796,22 @@ impl Company {
     }
 }
 
+/// The local scope of a company's machine: its folders are the home's, and its jobs the team's.
+fn scope_of(home: &Home, machine: &Value, team: &Team, line: &Value) -> LocalScope {
+    LocalScope {
+        machine: read(machine),
+        place: read(&home.place),
+        room: read(&team.room),
+        lead: read(&team.lead.id),
+        mirror: home.file("mirror"),
+        state: home.file("state"),
+        scratch: home.file("scratch"),
+        account: "worker-acct".into(),
+        line: read(line),
+        unit: Name::new("second"),
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn private(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -810,7 +820,8 @@ pub(crate) fn private(path: &Path) {
 }
 
 /// The stand-in for the machine's service manager: it starts nothing, keeps what it was asked, and shows each unit
-/// as a test says ([`Unit::end`], [`Unit::show`]); live when nothing was said.
+/// as a test says ([`Unit::end`], [`Unit::show`]); live when nothing was said. A test that tells it to
+/// ([`Unit::runs_entries`]) has each launched entry really run, on this machine's own CPU.
 #[derive(Default)]
 pub struct Unit(Mutex<Units>);
 
@@ -821,6 +832,9 @@ struct Units {
     seen: BTreeMap<Id, Observation>,
     /// The answer of the next launch is lost.
     lost: bool,
+    /// Whether a launch runs its entry, and what each that ran has printed.
+    runs: bool,
+    ran: BTreeMap<Id, Output>,
 }
 
 impl Unit {
@@ -872,6 +886,40 @@ impl Unit {
     pub fn loses_the_next_answer(&self) {
         self.units().lost = true;
     }
+
+    /// From now on a launch runs the unit's entry to its end before it answers, and the unit ended as the entry did.
+    pub fn runs_entries(&self) {
+        self.units().runs = true;
+    }
+
+    /// What this attempt's entry printed, and how it ended; `None` when none ran.
+    pub fn ran(&self, attempt: Id) -> Option<Output> {
+        self.units().ran.get(&attempt).cloned()
+    }
+}
+
+/// Runs the entry of `plan` to its end: in the plan's working folder, with its words and a bare environment, and, as
+/// behind the machine's fence, with no file of the mirror in reach but the entry and the inputs that it pins.
+fn run_entry(plan: &Plan) -> Output {
+    let asked = &plan.request;
+    let shown = asked
+        .mirror
+        .with_file_name(format!("shown-{}", asked.key.to_hex()));
+    let inputs = asked.inputs.iter().map(|(file, _)| file);
+    for file in inputs.chain([&asked.entry]) {
+        let at = shown.join(file);
+        std::fs::create_dir_all(at.parent().expect("a file's folder")).expect("a folder");
+        // A link, not a copy: a file this process wrote just now may still be open for writing in a child of its own,
+        // and then it does not start.
+        std::fs::hard_link(asked.mirror.join(file), at).expect("a pinned file");
+    }
+    let mut entry = Command::new(shown.join(&asked.entry));
+    entry.args(&asked.args).current_dir(&asked.scratch);
+    entry
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null());
+    entry.output().expect("the entry runs")
 }
 
 impl Backend for Unit {
@@ -892,6 +940,14 @@ impl Backend for Unit {
             return Err(Error::Unknown);
         }
         units.seen.entry(key).or_insert(Observation::Live);
+        let runs = units.runs;
+        drop(units);
+        if runs {
+            let output = run_entry(plan);
+            let exit = output.status.code();
+            self.units().ran.insert(key, output);
+            self.end(key, Cause::Exited, exit, 1);
+        }
         Ok(())
     }
 

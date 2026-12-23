@@ -176,6 +176,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     vec![
         VerbDecl::read(verbs::READ, form::RUN_REF, form::RUN_SEEN),
         VerbDecl::read(verbs::LIST, form::NOTHING, form::RUNS),
+        VerbDecl::read(verbs::INPUTS, form::INPUTS_ASK, form::INPUTS_SEEN),
         VerbDecl::read(verbs::RESULT_FILE, form::RESULT_ASK, form::RESULT_SEEN),
         VerbDecl::write(
             verbs::PREPARE,
@@ -294,7 +295,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 }
 
 /// A member reads the runs they started (the body shows a run to its starter and to an Owner); every other verb is
-/// in no preset (an Owner holds every power).
+/// in no preset (an Owner holds every power), `train.inputs` too: it hands out the bytes themselves.
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::MEMBER;
     vec![RolePreset {

@@ -2,13 +2,15 @@
 //! `oneiron install <pack>` is the Owner's `pack.install` of one of them at the door. `oneiron --as <folder> mcp` is
 //! the door over MCP for a harness ([`host_mcp`]), each call proved by the key in that folder.
 //! `oneiron session-messages <session>` prints a stored session as one Messages history, its secrets taken out
-//! ([`session_out`]).
+//! ([`session_out`]). `oneiron --as <folder> train-stage <run> --local-scope <file>` lays out the files a training run
+//! pinned for the unit that trains it ([`training`]).
 
 mod inference;
 mod resident_command;
 mod session_out;
 pub mod start_judgment;
 mod start_rank;
+mod training;
 
 use host_home::linked;
 use std::os::unix::fs::FileTypeExt;
@@ -34,6 +36,9 @@ fn main() -> ExitCode {
         return code;
     }
     if let Some(code) = session_out::command(&args) {
+        return code;
+    }
+    if let Some(code) = training::command(&args) {
         return code;
     }
     if let Some(code) = host_mcp::command(&args, || linked::linked().forms) {

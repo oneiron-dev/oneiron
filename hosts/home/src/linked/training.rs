@@ -43,6 +43,8 @@ pub(super) fn train<W: FormWalker>(w: &mut W) {
     w.form::<RunOutcome>(names::RUN_OUTCOME);
     w.form::<RunSeen>(names::RUN_SEEN);
     w.form::<Runs>(names::RUNS);
+    w.form::<InputsAsk>(names::INPUTS_ASK);
+    w.form::<InputsSeen>(names::INPUTS_SEEN);
     w.form::<ResultAsk>(names::RESULT_ASK);
     w.form::<ResultSeen>(names::RESULT_SEEN);
     w.form::<PrepareChosen>(names::PREPARE_ARGS);

@@ -5,7 +5,7 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::{BlobHash, RowKey};
+use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -29,6 +29,8 @@ pub mod names {
     pub const RUN_OUTCOME: Name = Name::new("train.form.run_outcome");
     pub const RUN_SEEN: Name = Name::new("train.form.run_seen");
     pub const RUNS: Name = Name::new("train.form.runs");
+    pub const INPUTS_ASK: Name = Name::new("train.form.inputs_ask");
+    pub const INPUTS_SEEN: Name = Name::new("train.form.inputs_seen");
     pub const RESULT_ASK: Name = Name::new("train.form.result_ask");
     pub const RESULT_SEEN: Name = Name::new("train.form.result_seen");
     pub const PREPARE_ARGS: Name = Name::new("train.form.prepare_args");
@@ -340,8 +342,10 @@ pub struct OccurrencePin {
     pub side: SetSide,
 }
 
-/// The fields of a part's record: the media type of the part's bytes, and the hashes (hex, a space between two) of
-/// the large bytes that hold its [`OccurrencePin`]s, in order.
+/// The fields of a part's record: the length of the part's bytes in decimal (a record prepared before it told one has
+/// none), their media type, and the hashes (hex, a space between two) of the large bytes that hold its
+/// [`OccurrencePin`]s, in order.
+pub const SET_BYTES: &str = "bytes";
 pub const SET_MEDIA_TYPE: &str = "media_type";
 pub const SET_OCCURRENCES: &str = "occurrences";
 
@@ -586,18 +590,42 @@ pub enum ComputeState {
     CannotTell,
 }
 
+/// What `train.inputs` is asked: a stretch of one input of the run, named as the run's folder names it. With no input
+/// named the answer is the whole manifest, and `range` is not read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputsAsk {
+    pub run: Id,
+    pub input: Option<String>,
+    pub range: ByteRange,
+}
+
+/// What `train.inputs` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputsSeen {
+    /// The run's spec: the fingerprint of all that the manifest is made of.
+    pub spec: Id,
+    /// Every file of the run's folder; of an input asked for by its name, that one alone.
+    pub manifest: Vec<FilePin>,
+    /// The stretch asked for.
+    #[serde(with = "core_pack_api::rows::form::bytes")]
+    pub bytes: Vec<u8>,
+}
+
+/// The scope a trainer's workload runs in, whose spec is a [`TrainerSpec`].
+pub const TRAINER_SCOPE: Name = Name::new("train.scope.trainer");
+
 /// The spec bytes of the trainer's workload (`WorkloadPin.spec`, opaque to `gpu-jobs` and handed whole to the filler
-/// of `gpu.scope` for `train.scope.trainer`; gpu-jobs' names page: no other field can name a base). The training
+/// of `gpu.scope` for [`TRAINER_SCOPE`]; gpu-jobs' names page: no other field can name a base). The training
 /// part's reference alone (its hash and its record), the base pin, the recipe: never the held-out part.
-// NAMES[gpu-jobs]: the trainer scope's own reading of these bytes is not published (no filler is designed).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrainerSpec {
     pub spec: Id,
     pub training: (BlobHash, Id),
     pub base: CheckpointPin,
     pub recipe: String,
-    /// A run that pinned a skill: its plan. The scope reads the program with `skills.get` by the version the plan
-    /// pins: no file of it lies in the workload, which no erase of the skill reaches.
+    /// A run that pinned a skill: its plan. The run's starter lays the program out for the scope (`train.inputs`), and
+    /// the scope judges it by the hash the plan pins: no file of it lies in the workload, which no erase of the skill
+    /// reaches.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

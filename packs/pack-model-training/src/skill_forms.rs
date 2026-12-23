@@ -6,6 +6,9 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 
+/// The file every version of a skill has beside those `skills.get` lists.
+pub const SKILL_FILE: &str = "SKILL.md";
+
 /// `skills.get`: one version by its id; `text`: with its `SKILL.md` and the files beside it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetArgs {

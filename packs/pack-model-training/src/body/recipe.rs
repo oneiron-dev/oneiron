@@ -24,8 +24,6 @@ const ARGV_BYTES_MAX: usize = 2_048;
 const SETTINGS_BYTES_MAX: usize = 64 << 10;
 /// The most places one plan names.
 const PLACES_MAX: usize = 64;
-/// The file every version of a skill has beside those `skills.get` lists.
-const SKILL_FILE: &str = "SKILL.md";
 /// The model's name in the arguments of a run from scratch.
 const SCRATCH: &str = "scratch";
 
@@ -309,7 +307,7 @@ impl TrainBody {
         let entry = entry(&plan.argv, &program.files)?;
         let mut files = program.files.iter().map(|file| file.path.as_str());
         let names = in_the_folder(&plan);
-        if names.iter().any(|name| *name == SKILL_FILE)
+        if names.iter().any(|name| *name == skills::SKILL_FILE)
             || files.any(|path| names.iter().any(|name| *name == path))
         {
             return refuse(

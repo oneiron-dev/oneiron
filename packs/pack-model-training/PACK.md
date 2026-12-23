@@ -39,3 +39,11 @@ order. The workload's arguments hold what the ticket has to name: the entry, the
 program's hash as the revision, the evaluation's harness as the rule, and each input's name with its hash after it.
 Then `train.start` again, `train.take` or `train.cancel` by the lead follows the ticket to its order. A cancel before the
 order stands withdraws the workload, so the ticket can place none; so does the Owner's `train.give_up`.
+
+Such a run is trained by the machine's local scope, in a fenced unit that reads its files from the scope's mirror. The
+lead puts them there before the order is placed: `oneiron --as <folder> train-stage <run> --local-scope <file>`, with
+the file that `oneiron run --local-scope` reads. It reads them with `train.inputs`, for the run's starter and the
+Owner at the run's own place alone: with no `input` the manifest (the program's files, the rows, the settings and the
+base's files, each by its name in the run's folder with its length and hash), and with one the `range` of its bytes.
+The unit then runs `argv` as it was pinned. It is shown these files alone, and starts only when each is still the one
+the run pinned.
