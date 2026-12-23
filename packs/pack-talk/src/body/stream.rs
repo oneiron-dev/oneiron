@@ -163,7 +163,7 @@ pub(crate) fn append(call: &Call<'_>, args: StreamAppendArgs) -> Result<Answer, 
 }
 
 /// When a stream that took a part in this act is ended as idle: `talk.stream.idle_after` from now, and never while
-/// that key is not set.
+/// that key is not set. For its writer's acts alone: the values of the pack's own act hold no person's (`next_look`).
 fn next_idle_end(call: &Call<'_>) -> Result<Moment, Refusal> {
     let after = call.body.int(call.cx, &keys::STREAM_IDLE_AFTER)?;
     Ok(idle_at(call.cx.at, after))
@@ -224,18 +224,19 @@ pub(crate) fn end_by_its_writer(call: &Call<'_>, args: StreamEndArgs, by: HandOv
 }
 
 /// `talk.stream.end_idle`, the firing of a stream's deadline: the turn from the saved text, incomplete. A stream
-/// that ended since, or that took a part since this deadline was armed, is left alone: its own deadline stands. So
-/// is one whose deadline was armed before `talk.stream.idle_after` was cleared: an idle stream is not ended then.
+/// that ended since, or that took a part since this deadline was armed, is left alone: its own deadline stands. The
+/// stream's ROW decides, by the moment its writer's last act stored and was answered. `talk.stream.idle_after` is not
+/// asked again: this is the pack's own act, whose values are the vault's alone, so a value a person set for themself
+/// reads here as not set. A deadline armed before the key was cleared ends its stream too.
 pub(crate) fn end_idle(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     if !call.cx.is_own_act_of(&PACK) {
         return Err(refuse(words::NO_SUCH_STREAM, "a deadline's firing ends an idle stream; its writer ends it with talk.stream.cancel".into()));
     }
     let key = armed_about(input)?;
-    if next_idle_end(call)? == NEVER {
-        return Ok(done(&StreamEnded { posted: None }, Batch::new()));
-    }
     match open_stream(call, &key) {
-        Some((stored, row)) if row.idle_at <= call.cx.at => end_stream(call, key, stored, row, HandOver::IdleFiring),
+        Some((stored, row)) if row.idle_at <= call.cx.at && row.idle_at != NEVER => {
+            end_stream(call, key, stored, row, HandOver::IdleFiring)
+        }
         _ => Ok(done(&StreamEnded { posted: None }, Batch::new())),
     }
 }
@@ -272,17 +273,32 @@ fn ended_with_no_turn(key: &RowKey, version: Id, parts: Vec<RowKey>) -> Answer {
     done(&StreamEnded { posted: None }, batch.delete(key.clone()))
 }
 
-/// An idle stream waits on: its row with the deadline moved to `talk.stream.idle_after` after this act, and that
-/// same deadline armed again. No new key and no expiry: the text is posted at the first firing that finds its
-/// writer of the room again, and it goes with the writer's erase.
+/// An idle stream waits on: its row with the deadline moved to `next_look`, and that same deadline armed again. No
+/// new key and no expiry: the text is posted at the first firing that finds its writer of the room again, and it
+/// goes with the writer's erase.
 fn waiting_on(call: &Call<'_>, key: &RowKey, stored: &Row, mut row: StreamRow) -> Result<Answer, Refusal> {
-    row.idle_at = next_idle_end(call)?;
+    row.idle_at = next_look(call, stored, &row);
     let batch = Batch::new().expect(key.clone(), Expected::Version(stored.version())).put(put(key, stored.place, &row)?);
     Ok(armed(
         done(&StreamEnded { posted: None }, batch),
         key.clone(),
         row.idle_at,
     ))
+}
+
+/// When a stream whose text waits is looked at again: `talk.stream.idle_after` from now, as it is in force for the
+/// stream's WRITER. Where none is set for them any more, the idle time the row was stored with goes on, so a text
+/// that waits is always looked at again.
+fn next_look(call: &Call<'_>, stored: &Row, row: &StreamRow) -> Moment {
+    let key = &keys::STREAM_IDLE_AFTER;
+    let own = call.core.setting_of_person(key, row.writer).ok();
+    let after = crate::declaration::int_in_force(&call.body.decl.keys, own.as_ref(), key);
+    let next = idle_at(call.cx.at, after.unwrap_or(crate::declaration::NO_LIMIT));
+    if next != NEVER {
+        return next;
+    }
+    let idle_ms = row.idle_at.0.saturating_sub(stored.stamp.when.0);
+    Moment(call.cx.at.0.saturating_add(idle_ms))
 }
 
 #[cfg(test)]

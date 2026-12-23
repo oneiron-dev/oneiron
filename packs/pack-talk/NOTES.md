@@ -289,7 +289,8 @@ turn is written. Two rules guard it when its writer is no longer on the room's r
   is the writer's own word to drop their own text; nobody else finds the row (its key begins with the writer's
   id), and the batch expects the stream's row as the cancel read it.
 - The idle firing that finds its writer off the roster posts nothing and drops nothing: it arms the SAME deadline
-  again at `talk.stream.idle_after` (no new key, no expiry). So the text is posted, incomplete, at the first
+  again at the writer's own `talk.stream.idle_after`, or, where none is set for them any more, at the idle time the
+  stream's row was stored with (no new key, no expiry). So the text is posted, incomplete, at the first
   firing after the writer is of the room again; until then it stays saved under its writer, and it goes with the
   writer's erase.
 A `talk.stream.finish` and a flush by a writer who left are refused `talk.not_in_room` and change nothing.
@@ -369,7 +370,10 @@ A second reader read the first build; this run mended its lines. What changed, i
   a refusal names its key and the value: `talk.turn.addressed_max`, `talk.turn.parts_max`, `talk.stream.parts_max`
   (all three refuse `talk.too_many`), `talk.read.room_page_max` (a larger ask is served that many, the rest by the
   cursor). A room read that names no count gets a first page of 256 and the rest by the cursor.
-- `talk.stream.idle_after` is not set by default: an idle stream is not ended, and no deadline is armed for it.
+- `talk.stream.idle_after` is not set by default: an idle stream is not ended, and no deadline is armed for it. It is
+  set at the vault, or by a person for themself, and read in the writer's acts, which store the moment in the stream's
+  row (`idle_at`). The deadline's firing goes by that row and does not ask the key again: it is the pack's own act,
+  whose values hold no person's. So a deadline armed before the key was cleared still ends its stream.
 - `talk.lead.defaults` names no budget by default, and one it does not name is no limit. It holds paces alone (when the
   kit looks again, marks or tells), whose readers take them from this map and hold no number of their own. The names
   stand in `lead_defaults.rs`; the readers are `tools/house/kit` and the MCP host (`mcp.poll_ms`).

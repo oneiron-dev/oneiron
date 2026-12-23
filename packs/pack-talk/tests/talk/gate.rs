@@ -1,11 +1,13 @@
+use core_gate::core_body::part_a::setting::SET;
 use core_gate::types::CallAnswer;
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::decls::grant::HolderKind;
+use core_pack_api::decls::grant::{Holder, HolderKind, Reach};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Row, RowKey};
 use pack_talk::forms::{AskAgain, AskAgainArgs, AskHow, StreamAppendArgs, StreamBeginArgs, StreamEndArgs, StreamSeen, TurnPlacing};
-use core_pack_api::decls::setting::Value;
+use core_pack_api::decls::setting::{SettingPlace, Value};
+use pack_talk::stream_text::stream_key;
 use pack_talk::{body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, holds, refused};
 use serde::Serialize;
@@ -131,6 +133,67 @@ fn a_quiet_stream_is_not_ended_while_no_idle_time_is_set() {
         2,
         "and it goes on"
     );
+}
+
+/// Two idle streams of `writer` at their deadlines: the one that saved no text is dropped, and the text of the other
+/// waits (no roster names its writer here) and is looked at again `next_ms` after that firing.
+fn end_idle_and_look_again(
+    vault: &mut Vault,
+    writer: Id,
+    [empty, waiting]: [&StreamSeen; 2],
+    next_ms: u64,
+) {
+    assert_eq!(idle_ends_at(vault, waiting.idle_at), 2, "both fire");
+    let rows = rows_of_the_pack(vault);
+    let stands = |stream: &StreamSeen| {
+        let key = stream_key(writer, stream.stream);
+        rows.iter().any(|(stored, _)| *stored == key)
+    };
+    assert!(!stands(empty), "a stream with no text is dropped");
+    assert!(stands(waiting), "a saved text is not");
+    // They fired at the first tick past the deadline, half a second late (`idle_ends_at`).
+    let again = Moment(waiting.idle_at.0 + 500 + next_ms);
+    assert_eq!(idle_ends_at(vault, again), 1, "the text is looked at again");
+}
+
+// The firing is the pack's own act, whose values hold no person's: the moment stored in the stream's row ends it, and
+// a text that waits is looked at again at the value its writer has by then.
+#[test]
+fn an_idle_time_a_person_set_for_themself_alone_ends_their_streams_and_paces_the_next_look() {
+    let mut vault = vault();
+    let mia = vault.let_in("mia", Some(home()));
+    vault.give(Holder::person(mia.person), None, &[SET], Reach::Vault);
+    vault.never_ask_for_reversible_work();
+    let set = |vault: &mut Vault, seconds: i64| {
+        let own = SettingPlace::Person(mia.person.0);
+        let value = Value::Int(seconds);
+        let set = vault.set_signed_at(Some(mia.key), keys::STREAM_IDLE_AFTER, own, value);
+        done(set, &SET);
+    };
+    set(&mut vault, 30);
+    let owners = begun(&mut vault, None);
+    assert_eq!(owners.idle_at, Moment(u64::MAX), "the vault's is not set");
+    let empty = begun(&mut vault, Some(mia.key));
+    let waiting = begun(&mut vault, Some(mia.key));
+    let waiting = appended(&mut vault, Some(mia.key), waiting.stream, PARTS[0]);
+    set(&mut vault, 20);
+    end_idle_and_look_again(&mut vault, mia.person.0, [&empty, &waiting], 20_000);
+}
+
+// The stream's row decides also once the key is cleared: its writer was told that moment. A text that waits is looked
+// at again after the idle time its row was stored with.
+#[test]
+fn a_deadline_armed_before_the_idle_time_was_cleared_still_ends_its_stream() {
+    let mut vault = vault();
+    vault.put_setting(keys::STREAM_IDLE_AFTER, Value::Int(30));
+    let empty = begun(&mut vault, None);
+    let waiting = begun(&mut vault, None);
+    let waiting = appended(&mut vault, None, waiting.stream, PARTS[0]);
+    vault.clear_setting(keys::STREAM_IDLE_AFTER);
+    let after = begun(&mut vault, None);
+    assert_eq!(after.idle_at, Moment(u64::MAX), "the key is cleared");
+    let owner = vault.owner_person().0;
+    end_idle_and_look_again(&mut vault, owner, [&empty, &waiting], IDLE_MS);
 }
 
 // Sentence 7, the half that stands today: the scan meets a part before it is stored.

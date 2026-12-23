@@ -386,6 +386,17 @@ proptest! {
     }
 }
 
+/// A horizon that is not set reaches the rule as `u64::MAX` seconds: a label may be written at the last moment there
+/// is, and neither the milliseconds nor the sum overflows.
+#[test]
+fn a_label_is_in_horizon_at_any_moment_while_no_horizon_is_set() {
+    let (mut row, _) = ladder::fold(None, &report(caller(3), 2_000_000), Moment(1), &t());
+    assert!(ladder::label_in_horizon(&row, Moment(u64::MAX), u64::MAX));
+    let (verdict, by, at) = (Verdict::ABot, AnsweredBy::Rule, Moment(2));
+    row.state = QuestionState::Answered { verdict, by, at };
+    assert!(ladder::label_in_horizon(&row, Moment(u64::MAX), u64::MAX));
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
