@@ -165,3 +165,9 @@ undo is one-way, so a call that is not the Owner's may be held.
 eg-1 | CONTRACT-GAP | heavy | G33: a hook is handed no text of a send; a decide pattern that does not warn, or a rule that holds, refuses every send at its place.
 eg-3 | SILENT | light | The tests use the mail pack's own harness by path (`tests/egress/main.rs`), not a copy: a change there reaches these tests (need of the test set-up filed with the lead).
 eg-4 | SILENT | light | Two rules of one name at a parent and a child place meet as two entries and the set is refused (`egress.rule_unreadable`): fails closed.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: egress.help.read answers only help rows at or inside the call's place; a row out of reach reads as not there. Guard: `tests::a_help_row_out_of_reach_of_the_calls_place_reads_as_not_there`. Break: in `src/body.rs`, `help_read`, `.filter(|row| row.place.is_inside(&cx.place))` becomes `.filter(|row| true || row.place.is_inside(&cx.place))`.

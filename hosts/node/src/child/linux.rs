@@ -730,3 +730,29 @@ pub(super) fn ended_unreaped(pid: u32) -> bool {
     // `si_pid` is at 16 of `siginfo_t`; it stays 0 while the child runs.
     waited.is_ok() && info[16..20] != [0; 4]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::sealed_copy;
+    use std::io::{Read, Seek, Write};
+
+    // Guards against other bytes being substituted for the pinned build before exec.
+    #[test]
+    fn a_sealed_copy_can_be_neither_written_nor_resized() {
+        let payload = b"pinned bytes";
+        let mut copy = sealed_copy(payload).expect("sealed copy");
+        assert!(
+            copy.write_all(b"x").is_err(),
+            "the sealed copy accepted a write"
+        );
+        assert!(
+            copy.set_len(payload.len() as u64 + 1).is_err(),
+            "the sealed copy accepted growth"
+        );
+        assert!(copy.set_len(0).is_err(), "the sealed copy accepted shrinking");
+        copy.rewind().expect("rewind");
+        let mut got = Vec::new();
+        copy.read_to_end(&mut got).expect("read sealed copy");
+        assert_eq!(got, payload, "the sealed copy holds exactly its bytes");
+    }
+}

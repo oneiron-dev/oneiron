@@ -341,6 +341,20 @@ fn t1_vaults_rule_reads_an_acts_parts_and_keeps_the_root_by_key_id() {
     assert_eq!(by_act.succession(), by_parts.succession());
 }
 
+// A forged act in a restored log must not be handed on as if its signature was verified.
+#[test]
+fn the_fold_frame_hands_on_the_parts_of_a_verified_act_only() {
+    let (ks, k, chain, _) = rooted();
+    let first = chain.first().clone();
+    let (part, verdicts) = fold(&[first.clone()], None);
+    assert!(verdicts.iter().all(|(_, r)| r.is_ok()), "{verdicts:?}");
+    let genuine = signed(&ks, &k, chain.vault(), OTHER_KIND, &1u8, 2, vec![first.id()]);
+    let mut forged = genuine.clone();
+    forged.body.payload = vec![9];
+    assert_eq!(fold_frame(&mut part.clone(), &forged).unwrap_err().word, words::BAD_SIGNATURE, "a forged act");
+    assert!(fold_frame(&mut part.clone(), &genuine).is_ok(), "a verified act");
+}
+
 #[test]
 fn va_7_a_root_is_appointed_only_by_the_owners_kit_on_a_vault_he_roots_and_never_by_our_host() {
     let mut ks = Keystore::in_memory();
@@ -641,4 +655,64 @@ fn va4_a_deleted_vault_serves_nothing_and_an_unreadable_end_fails_closed() {
     broken.apply(Batch::new().put(row));
     assert_eq!(end::read_end(&broken.view()).unwrap_err().word, words::END_UNREADABLE);
     assert_eq!(end::ask(&broken.view(), EndAct::Delete, Moment(1)).unwrap_err().word, words::END_UNREADABLE, "no move over a row that does not read");
+}
+
+// Another key's proof at the binding act must not pin this key's post-quantum keys for good.
+#[test]
+fn a_key_pins_its_own_keys_in_the_act_that_binds_it_by_its_own_proof_only() {
+    let (mut ks, _, chain, _) = rooted();
+    let (base, _) = fold(chain.acts(), None);
+    let ((k, k_pub), (other, _)) = (key(&mut ks), key(&mut ks));
+    let binding = ActId(Id::of(Purpose::new("test.own_pins"), &[b"the accept"]));
+    let mut forged = base.clone();
+    assert!(!part::pin_at_own_binding(&mut forged, &k_pub, &signer_pinned(&ks, &other, chain.vault()).unwrap(), binding), "another key's proof pins nothing");
+    assert!(forged.pins_of(&k_pub).is_none());
+    let mut own = base;
+    assert!(part::pin_at_own_binding(&mut own, &k_pub, &signer_pinned(&ks, &k, chain.vault()).unwrap(), binding), "the key's own proof pins it");
+    assert_eq!(own.pinned_by(&k_pub.id()), Some(binding));
+    assert!(!part::pin_at_own_binding(&mut own, &k_pub, &signer_pinned(&ks, &k, chain.vault()).unwrap(), binding), "a pin is never made twice");
+}
+
+// Guards against a second first act overwriting the identity already held here.
+#[test]
+fn a_vault_that_has_its_first_act_refuses_a_second_first_act() {
+    let mut ks = Keystore::in_memory();
+    let (k, _) = key(&mut ks);
+    let a = start::start_a(&ks, &k, [1; 32], Moment(1)).unwrap();
+    let b = start::start_a(&ks, &k, [2; 32], Moment(1)).unwrap();
+    let mut m = Machine::new();
+    m.apply(a.rooting_batch(&m.view()).unwrap());
+    assert_eq!(log::identity(&m.view()).unwrap().vault, a.vault());
+    assert_eq!(log::append(&m.view(), b.first()).unwrap_err().word, words::SECOND_FIRST_ACT);
+}
+
+// Guards against an unpinned machine taking in an act before it has any vault.
+#[test]
+fn a_vault_with_no_root_takes_nothing_in() {
+    let m = Machine::new();
+    assert_eq!(log::may_take_in(&m.view()).unwrap_err().word, words::NOT_ROOTED);
+}
+
+// Guards against a root handing on from a fork that never saw the act that made it root.
+#[test]
+fn an_act_of_the_root_counts_only_when_the_act_that_made_it_root_is_among_its_ancestors() {
+    let mut ks = Keystore::in_memory();
+    let (k, _) = key(&mut ks);
+    let (l, lp) = key(&mut ks);
+    let (_, np) = key(&mut ks);
+    let chain = start::start_a(&ks, &k, [10; 32], Moment(1)).unwrap();
+    let v = chain.vault();
+    let f = chain.first().clone();
+    let h1 = handed_on(&ks, &k, v, lp, 2, vec![f.id()]);
+    let early = handed_on(&ks, &l, v, np, 1, vec![f.id()]);
+    let ancestry = Ancestry::of(&[f.clone(), h1.clone(), early.clone()]);
+    let handed = Handed { ancestry: &ancestry, kit_anchor: None };
+    let mut part = VaultPart::made();
+    for act in [chain.first(), &h1] {
+        fold_frame(&mut part, act).unwrap();
+        fold_act(&mut part, act, &handed).unwrap();
+    }
+    assert_eq!(part.root().unwrap().key, lp);
+    assert_eq!(fold_act(&mut part, &early, &handed).unwrap_err().word, words::NOT_ON_ROOT_CHAIN);
+    assert_eq!(part.root().unwrap().key, lp, "an act that counts for nothing changes nothing");
 }

@@ -4,9 +4,21 @@
 mod assignment;
 
 use assignment::{DoorReader, Stop, Target, Verified, brief_digest, verify};
-use pack_tasks::forms::{Brief, TaskState};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::hex;
+use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::scope::{Axis, Place};
+use core_pack_api::rows::store::RowKey;
+use host_node::door;
+use pack_tasks::forms::{Brief, BriefSeen, DispatchSeen, Role, TaskSeen, TaskState};
 use proofs_host::program::{Home, Seat, read, task, with, world};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Write as _};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 struct Table {
     home: Home,
@@ -147,4 +159,183 @@ fn native_assignment() {
         table.check(builder, &foreign),
         Err(Stop::TryMismatch { .. })
     ));
+}
+
+fn id(label: &str) -> Id {
+    Id::of(
+        Purpose::new("host.tests.native_assignment"),
+        &[label.as_bytes()],
+    )
+}
+
+struct MockDoor {
+    sock: PathBuf,
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    _dir: tempfile::TempDir,
+}
+
+impl MockDoor {
+    fn start(replies: Vec<Value>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("mock-seats");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let mut queue: VecDeque<Value> = replies.into();
+        let challenge = json!({
+            "vault": null,
+            "machine": id("mock-machine"),
+            "nonce": vec![7u8; 32],
+            "at": 1,
+        });
+        let handle = std::thread::spawn(move || {
+            for incoming in listener.incoming() {
+                if stop_thread.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut stream) = incoming else {
+                    break;
+                };
+                let mut line = String::new();
+                if BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap_or(0)
+                    == 0
+                {
+                    continue;
+                }
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let reply = match req["method"].as_str().unwrap_or("") {
+                    "beat" => json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true}}),
+                    "challenge" => json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {"challenges": [{"challenge": challenge}]}
+                    }),
+                    "call" => queue.pop_front().unwrap_or_else(|| {
+                        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "unexpected extra call"}})
+                    }),
+                    _ => json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "unexpected"}}),
+                };
+                let _ = writeln!(stream, "{reply}");
+                let _ = stream.flush();
+            }
+        });
+        Self {
+            sock,
+            stop,
+            handle: Some(handle),
+            _dir: dir,
+        }
+    }
+}
+
+impl Drop for MockDoor {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = UnixStream::connect(&self.sock);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+// Guards against work proceeding at a table the dispatch never confirmed.
+#[test]
+fn a_wrong_place_dispatch_does_not_verify_at_the_requested_table() {
+    let table = Place::whole_world(id("table-world"));
+    let sub_place = Place {
+        facet: Axis::One(id("sub-facet")),
+        ..table
+    };
+    let (task_id, builder) = (id("task"), id("builder"));
+    let brief = Brief {
+        objective: "Bind".into(),
+        intent: "verify the dispatch place".into(),
+        limits: vec!["no claim".into()],
+        done_means: vec!["bound".into()],
+        ..Default::default()
+    };
+    let (digest, _) = brief_digest(&brief).unwrap();
+    let seen = TaskSeen {
+        task: task_id,
+        line: "Bind the book".into(),
+        role: Role::Task,
+        state: TaskState::Assigned,
+        ready: true,
+        parent: None,
+        waits_on: vec![],
+        due: None,
+        type_ref: None,
+        owner: Some(id("owner")),
+        assignee: Some(builder),
+        holder: None,
+        attempt: None,
+        partner: None,
+        open_to_take: false,
+        watch: false,
+        blocked_on: vec![],
+        fork: None,
+        brief: Some(brief.clone()),
+        result: None,
+        ask: None,
+        key: RowKey::by_id(TABLE_ENTITY, task_id),
+        done_at: None,
+    };
+    let dispatch = DispatchSeen {
+        task: task_id,
+        place: sub_place,
+        given: id("given"),
+        by: id("owner"),
+        to: builder,
+        attempt: None,
+        revision: 1,
+        digest,
+        versions: vec![],
+    };
+    let mut task_bytes = postcard::to_allocvec(&seen).unwrap();
+    let view = postcard::to_allocvec(&Some(dispatch)).unwrap();
+    let view_len = u32::try_from(view.len()).unwrap();
+    task_bytes.extend(view);
+    task_bytes.extend(view_len.to_le_bytes());
+    let brief_seen = BriefSeen {
+        task: task_id,
+        revision: 1,
+        newest: 1,
+        brief: brief.clone(),
+        priority: None,
+    };
+    let brief_hex = hex::encode(&postcard::to_allocvec(&brief_seen).unwrap());
+    let done = |verb: &str, output_raw: String| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "answer": "done",
+                "output_raw": output_raw,
+                "receipt": {"verb": verb, "end": "Applied", "place": table, "changed": [], "acts": []}
+            }
+        })
+    };
+    let mock = MockDoor::start(vec![
+        done("tasks.get", hex::encode(&task_bytes)),
+        done("tasks.brief", brief_hex.clone()),
+        done("tasks.brief", brief_hex),
+    ]);
+    let key_dir = tempfile::tempdir().unwrap();
+    let key = door::OwnKey::make(&key_dir.path().join("key")).unwrap();
+    let target = Target {
+        table,
+        task: task_id,
+        builder,
+        revision: 1,
+        digest,
+        claimed_try: None,
+    };
+    let mut reader = DoorReader::new(&mock.sock, &key);
+    assert!(
+        matches!(verify(&mut reader, &target), Err(Stop::WrongPlace(_))),
+        "a dispatch naming another place verified at the requested table"
+    );
 }

@@ -185,3 +185,26 @@ fn a_period_is_refused_while_an_arc_in_it_is_stale_and_is_made_again_once_the_se
     assert!(matches!(again, Requested::Landed { .. }), "the period is made again from the arc made again: {again:?}");
     assert_eq!(calls.load(Ordering::SeqCst), 7);
 }
+
+// Guards against a machine edit replacing a person's standing edit while keeping the person's-edit mark.
+#[test]
+fn an_edit_by_a_machine_is_refused_with_summary_persons_edit_stands_while_a_persons_edit_stands_and_the_persons_words_stay() {
+    use core_grant::Reach;
+    use core_pack_api::decls::grant::powers;
+    use pack_span_summary::forms::{Changed, EditAsked};
+
+    let (mut vault, _) = vault(true);
+    let note: Id = vault.owner(NOTE_PUT, &NotePut { name: "gate".into(), text: "The garden gate squeaks.".into() }, home());
+    let summary = landed(&mut vault, &request(Span::Notes { notes: vec![note] }));
+    let _: Changed = vault.owner(verbs::EDIT, &EditAsked { summary, text: "My own words on the gate.".into() }, home());
+    vault.never_ask_for_reversible_work();
+    let mut second = vault.pair_a_second_machine();
+    let machine = second.this_machine();
+    vault.give(machine, None, &[verbs::EDIT.clone(), verbs::READ.clone(), powers::READ], Reach::Vault);
+    vault.give_a_full_copy(&mut second);
+    let refusal = refused(second.as_this_machine(verbs::EDIT.clone(), &EditAsked { summary, text: "A machine's words on the gate.".into() }, home()));
+    assert_eq!(refusal.word, pack_span_summary::words::PERSONS_EDIT_STANDS, "the machine's edit over a person's edit: {}", refusal.why);
+    let (shown, _) = proofs_host::done(second.as_this_machine(verbs::READ.clone(), &SummaryNamed { summary }, home()), &verbs::READ);
+    assert_eq!(proofs_host::decode::<SummaryRead>(&shown).text.as_deref(), Some("My own words on the gate."), "the person's words stand");
+    assert!(second.tables_holding(b"A machine's words").is_empty(), "and the machine's words are stored nowhere");
+}

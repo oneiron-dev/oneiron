@@ -152,4 +152,91 @@ mod tests {
         assert_eq!(command(&asked), "git worktree add -b 'seat/a' '/tmp/it'\\''s here' 'main' && git -C '/tmp/it'\\''s here' rev-parse --verify HEAD");
         assert_eq!(quoted("$(rm -rf /)"), "'$(rm -rf /)'", "a word in single quotes is never run");
     }
+    // Guards against a seat, agent or calling body getting git run as the host user on the host machine.
+    #[test]
+    fn only_the_owners_own_direct_act_runs_a_worktree_as_the_host_user() {
+        use core_pack_api::base::fingerprint::{Id, Purpose};
+        use core_pack_api::decls::grant::Holder;
+        use core_pack_api::rows::memory::MemoryCalls;
+        use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+        use core_pack_api::rows::store::{BlobHash, ByteRange, Row};
+        use core_pack_api::{BoundEnvelope, PortAnswer, RequestKey};
+        use std::cell::RefCell;
+
+        fn id(label: &str) -> Id {
+            Id::of(Purpose::new("git.worktree_test"), &[label.as_bytes()])
+        }
+
+        struct NoRows;
+        impl View for NoRows {
+            fn get(&self, _: &RowKey) -> Option<Row> {
+                None
+            }
+            fn scan(&self, _: &core_pack_api::base::register::Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
+                Vec::new()
+            }
+            fn seq(&self) -> u64 {
+                0
+            }
+        }
+
+        struct Capturing {
+            owner: Id,
+            nested: bool,
+            sent: RefCell<Option<ProcessRequest>>,
+        }
+        impl CoreCalls for Capturing {
+            fn call_verb(&self, _: &core_pack_api::base::register::Name, _: &[u8]) -> core_pack_api::InnerCall {
+                unreachable!("a worktree making calls no verb")
+            }
+            fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+                None
+            }
+            fn call_port(&self, call: &PortCall, bytes: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer {
+                assert_eq!(call, &PortCall::new(leaned::PROCESS_PORT, leaned::PROCESS_RUN));
+                assert!(bound.is_none());
+                let frame = RequestFrame::read(bytes).expect("the sent request reads");
+                let run: ProcessRequest = serde_json::from_slice(&frame.body).expect("the sent run reads");
+                assert!(self.sent.replace(Some(run)).is_none(), "one run is sent");
+                PortAnswer::Journalled(RequestKey { act: id("act"), number: 0 })
+            }
+            fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+                unreachable!("a worktree making stages no bytes")
+            }
+            fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
+                unreachable!("a worktree making reads no bytes")
+            }
+            fn memory(&self) -> &dyn MemoryCalls {
+                unreachable!("a worktree making reads no row of Memory's")
+            }
+            fn owners(&self) -> Result<Vec<Id>, Refusal> {
+                Ok(vec![self.owner])
+            }
+            fn called_by_a_body(&self) -> bool {
+                self.nested
+            }
+        }
+
+        fn owners_flag(actor: Id, nested: bool) -> bool {
+            let core = Capturing { owner: id("owner"), nested, sent: RefCell::new(None) };
+            let holder = Holder::person(actor);
+            let cx = ActContext {
+                actor: holder,
+                for_whom: holder,
+                place: Place::whole_world(id("world")),
+                settings: Default::default(),
+                at: Moment(0),
+                act: id("act"),
+                scope: ScopeValue::nothing(holder.id, Moment(0)),
+            };
+            let asked = WorktreeArgs { repository: "/repo".into(), branch: "seat/a".into(), worktree: "/wt/a".into(), base: "main".into() };
+            make(&cx, &NoRows, &core, asked).expect("the making is journalled to the host's port");
+            core.sent.borrow().as_ref().expect("one run was sent").owners
+        }
+
+        let (owner, seat) = (id("owner"), id("seat"));
+        assert!(!owners_flag(seat, false), "a seat's or agent's worktree runs confined, not as the host user");
+        assert!(!owners_flag(owner, true), "a body calling for the owner is not the owner's direct act");
+        assert!(owners_flag(owner, false), "the owner's own direct act runs as the host user");
+    }
 }

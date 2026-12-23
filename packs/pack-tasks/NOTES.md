@@ -425,3 +425,9 @@ tasks-8 | CONTRADICTION | light | The key `tasks.tracker.filler` is not in the b
 tasks-6 | SILENT | light | The first `cargo test` of a fresh worktree took 2 min 47 s on the builders' machine: the warm build folder held no test build of the test set-up.
 tasks-9 | SILENT | medium | An ask about a person is written from that person's row, so it is read where that row is read: a member asked about another member who is not shown that member's row neither sees nor answers the ask. The Owners are shown it (call-volume asks them). An erase-only bind would lift this: TASK-ABOUT-READ.
 tasks-10 | SILENT | light | `tasks.consult` does not share `AskSpec` (its form is `ConsultArgs`), so it has no `about`: unchanged, as the lead's line allows.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: tasks.tries shows a declined report's text only to the actor who wrote it. Guard: `tests/tasks/main.rs::owed::the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_refused`. Break: in `src/body/read.rs`, `tries`, `.filter(|(seen, _)| seen.kind == ReportKind::Declined && seen.by == caller)` becomes `.filter(|(seen, _)| seen.kind == ReportKind::Declined)`.

@@ -216,3 +216,38 @@ fn the_ingest_reads_commonjs_files_too_and_relates_a_file_to_the_file_it_require
     assert!(edges.iter().any(|(from, relation, to)| from == "run" && relation == "code.calls" && to == "help"), "run calls help: {edges:?}");
     assert!(edges.iter().any(|(_, relation, _)| relation == "code.imports"), "a.cjs imports the module of b.cjs: {edges:?}");
 }
+
+// Guards against bytes that do not hash to the tree's named hash being counted as captured while the true bytes stay outside.
+#[test]
+fn a_capture_handing_bytes_the_tree_does_not_name_for_the_path_is_refused() {
+    let mut vault = vault();
+    let named: RepositoryNamed = call(&mut vault, verbs::REPO_REGISTER, &RegisterArgs { name: "engine".into(), kept: Kept::ByPointer { folder: "/outside/engine".into() }, came_from: String::new() });
+    let repository = named.repository;
+    let of = [("src/a.rs", "fn a() {}\n"), ("README.md", "hello\n")];
+    let recorded: CommitRecorded = call(&mut vault, verbs::COMMIT_RECORD, &CommitRecordArgs { repository, parent: None, message: "imported".into(), tree: TreeHanded::Hashes(hashes(&of)), evidence: Vec::new() });
+    let capture = |files: Vec<FileBytes>| CaptureArgs { repository, commit: recorded.commit, files };
+    assert_eq!(word(asked(&mut vault, verbs::REPO_CAPTURE, &capture(files(&[("src/a.rs", "fn b() {}\n")])))), words::INVALID, "bytes that are not the tree's for their path are refused");
+    assert_eq!(word(asked(&mut vault, verbs::REPO_CAPTURE, &capture(files(&[("other.rs", "fn a() {}\n")])))), words::INVALID, "a path the tree does not name is refused");
+    let part: Captured = call(&mut vault, verbs::REPO_CAPTURE, &capture(files(&of[..1])));
+    assert_eq!(part, Captured { commit: recorded.commit, files: 1, left_outside: 1 });
+    let whole: Captured = call(&mut vault, verbs::REPO_CAPTURE, &capture(files(&of[1..])));
+    assert_eq!(whole, Captured { commit: recorded.commit, files: 1, left_outside: 0 });
+    vault.reopen();
+    for (path, text) in of {
+        assert_eq!(file_at(&mut vault, repository, recorded.commit, path), text.as_bytes(), "{path} is read from the vault");
+    }
+}
+
+// Loss: a second advance from the same old commit overwrites the first, and the ingest follows the wrong head.
+#[test]
+fn a_pointer_advance_with_a_stale_expected_commit_is_refused_and_writes_nothing() {
+    let mut vault = vault();
+    let repository = repository(&mut vault);
+    let first = commit(&mut vault, repository, None, "first", &[("a.txt", "one")]);
+    advance(&mut vault, repository, POINTER_HEAD, None, first);
+    let second = commit(&mut vault, repository, Some(first), "second", &[("a.txt", "two")]);
+    let third = commit(&mut vault, repository, Some(first), "third", &[("a.txt", "three")]);
+    advance(&mut vault, repository, POINTER_HEAD, Some(first), second);
+    assert_eq!(word(asked(&mut vault, verbs::POINTER_ADVANCE, &advance_args(repository, POINTER_HEAD, Some(first), third))), words::POINTER_MOVED);
+    assert_eq!(pointer(&mut vault, repository, POINTER_HEAD), Some(PointerSeen { to: second, from: Some(first), moves: 2 }));
+}

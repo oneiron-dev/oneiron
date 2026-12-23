@@ -311,3 +311,11 @@ tree's hash (64 hex characters in LOWER case only, in a conflict as in a locator
 `code.chain_too_long` joined. THE WRITER of a commit (`CommitSeen.writer`, `UnitBlame.writer`) is answered only to a
 caller whose view shows that person's row; until need CODEH-N2 that is the Owner: a project member is told `None`.
 The versions entry (`VersionSeen.writer`, the form of `artifacts`) holds `reads::writer_withheld()` in that case.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **sole-copy data lost**: A pointer advance naming a stale expected commit is refused and writes nothing. Guard: `tests/code_history/main.rs::gate::a_pointer_advance_with_a_stale_expected_commit_is_refused_and_writes_nothing`. Break: in `src/body/writes.rs`, `pointer_advance`, `if from != args.expected {` becomes `if false && from != args.expected {`.
+- **sole-copy data lost**: A tree handed in by hashes names bytes only; a file document is handed by its entity and read in the act. Guard: `tests/code_history/main.rs::commit_over_documents::a_tree_handed_by_hashes_never_names_a_file_document_it_names_bytes_only`. Break: in `src/body/writes.rs`, `tree_handed`, `if hashes.values().any(|entry| matches!(entry, TreePath::Document { .. })) {` becomes `if false && hashes.values().any(|entry| matches!(entry, TreePath::Document { .. })) {`.
+- **sole-copy data lost**: Capture copies into the vault exactly the bytes the commit's tree names for each path, or refuses. Guard: `tests/code_history/main.rs::gate::a_capture_handing_bytes_the_tree_does_not_name_for_the_path_is_refused`. Break: in `src/body/writes.rs`, `capture`, `if !matches!(tree.get(&file.path), Some(TreePath::Bytes { hash: named, .. }) if *named == hash) {` becomes `if false && !matches!(tree.get(&file.path), Some(TreePath::Bytes { hash: named, .. }) if *named == hash) {`.

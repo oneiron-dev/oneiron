@@ -162,3 +162,9 @@ nested call from another pack's act, its answer read as that crate's pairs:
 `standq_labels_is_served_to_a_nested_call_and_reads_as_typed_judgments_pairs`). A label is shown
 only to the readers of its answer and its fact (`ReaderRule::ReadersOfSources`). `typed-judgments`' fit job calls it
 nested, so its Grant names the power `standq.labels`. A task's "done means" is `QuestionCriteria`.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: Only a question's own asker may edit, pause, resume, end, ask or withdraw it. Guard: `tests/standq/main.rs::gate::a_question_is_edited_paused_and_asked_by_its_own_asker_alone`. Break: in `src/body/mod.rs`, `owned`, `if current.asker != cx.for_whom.id {` becomes `if false && current.asker != cx.for_whom.id {`.

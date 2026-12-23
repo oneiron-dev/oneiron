@@ -72,6 +72,20 @@ fn bytes_whose_hash_is_not_the_pin_are_dropped_with_pin_mismatch_and_no_package_
     assert_eq!(calls.iter().map(|fetched| (fetched.content_hash.clone(), fetched.hub_ref.clone())).collect::<Vec<_>>(), vec![(hash, format!("{HUB_NAME}:{REF}"))]);
 }
 
+// Guards against drifted bytes being kept and taken as the pinned-commit package.
+#[test]
+fn bytes_fetched_for_a_commit_pinned_ref_are_dropped_when_the_hub_revision_is_not_that_commit() {
+    let mut vault = Vault::installed();
+    let hub = vault.put_hub(HUB_NAME, market::HOST_A, HubTrust::Community);
+    let pinned = "c".repeat(40);
+    let set = RefSet { hub, ref_string: REF.into(), pin: HubPin::Commit(pinned.clone()), policy: HubSyncPolicy::PinnedCommit, take_updates: false, kind: Name::new("skills.skill"), taker: Name::new("skills") };
+    vault.owner::<_, HubDone>(verbs::REF_SET, &set, home());
+    vault.shelve(REF, &"e".repeat(40), skill_files());
+    let refused = vault.owner_answer(verbs::FETCH, &RefArgs { hub, ref_string: REF.into() }, home());
+    assert_eq!(word_of(refused), words::PIN_MISMATCH.to_string(), "the bytes came from another revision than the pinned commit");
+    assert_eq!((vault.stored_in(&kinds::PACKAGE), vault.stored_in(&kinds::ORIGIN)), (0, 0), "nothing was kept");
+}
+
 /// Nothing set, a hub's listing and its package are as large as the hub serves them. A number the Owner sets binds,
 /// and the refusal names its key.
 #[test]

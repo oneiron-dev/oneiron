@@ -120,6 +120,27 @@ fn a_host_or_a_port_that_does_not_read_its_one_way_is_refused() {
     }
 }
 
+// Guards against a kept login going out in clear text to an internet host.
+#[test]
+fn plain_http_reaches_a_literal_loopback_address_alone() {
+    for url in [
+        "http://127.0.0.1",
+        "http://127.8.9.10:9000/",
+        "http://[::1]:8080/v1",
+    ] {
+        read(&[("url", url), ("transport", "json")]);
+    }
+    for url in [
+        "http://box.example",
+        "http://localhost:8080",
+        "http://10.0.0.1",
+        "http://[2001:db8::1]",
+    ] {
+        assert_eq!(url_word(url), words::SCHEME, "{url}");
+    }
+    read(&[("url", "https://box.example"), ("transport", "json")]);
+}
+
 /// One handle without the other, a handle that is not an id's hex, another transport or none, a
 /// usage URL with a credential, and an entry of another shape are refused with their own words,
 /// repeating nothing.
@@ -232,5 +253,27 @@ fn price(amount: u64) -> Price {
     Price {
         amount,
         unit: Name::new("model.unit.micro_usd"),
+    }
+}
+
+// A dot segment would send the request outside the declared base path.
+#[test]
+fn a_request_path_and_an_endpoint_base_have_no_dot_segment() {
+    let nested = read(&[
+        ("url", "https://box.example/infer/v1/"),
+        ("transport", "json"),
+    ]);
+    assert_eq!(
+        nested.path("/chat/completions").as_deref(),
+        Ok("/infer/v1/chat/completions")
+    );
+    for suffix in ["/./elsewhere", "/v1/../elsewhere", "/v1/./elsewhere"] {
+        assert_eq!(word_of(nested.path(suffix)), words::PATH, "{suffix:?}");
+    }
+    for url in [
+        "https://box.example/./elsewhere",
+        "https://box.example/v1/../elsewhere",
+    ] {
+        assert_eq!(url_word(url), words::PATH, "{url}");
     }
 }

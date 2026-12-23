@@ -551,6 +551,76 @@ mod tests {
         assert_eq!(err.word, crate::words::CALL_ID_REUSED);
     }
 
+    // Guards against a spent write proof being replayed to bind a connection for its key.
+    #[test]
+    fn a_handshake_with_a_spent_nonce_cannot_bind_a_connection() {
+        use crate::core_body::part_b::secret as secret_verbs;
+        use crate::types::{ActHeader, CommitPlan, Origin};
+        use core_rows::store::{Batch, RowKey};
+        use core_secret::broker::{Binding, Destination, Placement};
+        let mut gate = open_bench();
+        let owner_key = gate
+            .keystore
+            .public(&gate.signing_key.expect("owner key"))
+            .expect("owner pub");
+        let put_args = secret_verbs::PutArgs {
+            bindings: vec![Binding {
+                account: Id::of(crate::judge::PURPOSE_EFFECT, &[b"acct"]),
+                destination: Destination {
+                    host: "api.example.com".into(),
+                    subdomains: false,
+                },
+                purpose: Name::new("test.purpose"),
+            }],
+            placement: Placement::BearerHeader,
+            paid: false,
+            value: b"connection-bound-secret-value-0123456789".to_vec(),
+        };
+        done(owner_call(
+            &mut gate,
+            "bound write",
+            secret_verbs::PUT,
+            &put_args,
+            at(1_520),
+        ));
+        let write_call = CallId::of(&[b"bound write"]);
+        assert!(
+            gate.store
+                .snapshot()
+                .get(&core_grant::replay::nonce_key(owner_key.id(), write_call.0))
+                .is_some(),
+            "the write spent the nonce"
+        );
+        let actor = Holder::machine(gate.machine);
+        let drop = CommitPlan {
+            header: ActHeader {
+                call: CallId::of(&[b"drop call key"]),
+                verb: Name::new("test.setup"),
+                actor,
+                for_whom: actor,
+                place: place(),
+                under: Vec::new(),
+                origin: Origin::Host,
+                proved: None,
+            },
+            end: ReceiptEnd::Applied,
+            word: None,
+            batch: Batch::new().delete(RowKey::by_id(crate::kinds::TABLE_CALL, write_call.0)),
+            arrived: Vec::new(),
+            acts: Vec::new(),
+            clear: Vec::new(),
+            keep_answer: None,
+        };
+        commit::commit_at(&mut gate, drop, at(1_540)).expect("setup deletes call key");
+        let replayed = gate
+            .present_signing_key(write_call, at(1_545))
+            .expect("owner signs");
+        let err = gate
+            .bind_key(write_call, &replayed, at(1_545))
+            .expect_err("spent write nonce cannot bind a connection");
+        assert_eq!(err.word, core_grant::words::NONCE_SPENT);
+    }
+
     /// `check_bound` says of a key what the next `call_bound` with it is answered, word and
     /// sentence, and writes nothing: a key that stands, one taken off, one that speaks for
     /// somebody else now, and one bound on another vault's Gate.
@@ -715,5 +785,44 @@ mod tests {
         assert!(answered.may_have(&fresh, Moment(100)), "it may be that one");
         assert!(!answered.may_have(&fresh, Moment(101)));
         assert!(answered.may_have(&read(1), Moment(101)), "still listed");
+    }
+
+    // A key handed in on another machine is no key for this machine, same vault or not.
+    #[test]
+    fn a_key_bound_on_one_machine_is_refused_on_another_machine_of_the_same_vault() {
+        let mut gate = open_bench();
+        let handshake = CallId::of(&[b"bound on one machine"]);
+        let presented = gate
+            .present_signing_key(handshake, at(1_100))
+            .expect("owner signs");
+        let bound = gate
+            .bind_key(handshake, &presented, at(1_100))
+            .expect("owner binds");
+        done(gate.call_bound(
+            &bound,
+            bound_req("on its own machine", vault_verbs::READ, &()),
+            at(1_110),
+        ));
+        gate.machine = Id::of(
+            core_base::fingerprint::Purpose::new("test.other_machine"),
+            &[b"another machine"],
+        );
+        assert_ne!(
+            gate.machine, bound.machine,
+            "the Gate now stands on another machine"
+        );
+        let seq = gate.seq();
+        let (refusal, receipt) = refused(gate.call_bound(
+            &bound,
+            bound_req("on another machine", vault_verbs::READ, &()),
+            at(1_120),
+        ));
+        assert_eq!(
+            refusal.word,
+            core_people::words::BAD_PROOF,
+            "a key bound on one machine is refused on another"
+        );
+        assert!(receipt.is_none());
+        assert_eq!(gate.seq(), seq, "its refusal writes nothing");
     }
 }

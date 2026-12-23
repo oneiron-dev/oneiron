@@ -2667,6 +2667,31 @@ mod handover_settle_tests {
         fake.state = AskState::Bound;
         assert_eq!(settled_go(&fake), None);
     }
+
+    // Guards CK-3: a co-owner's objection must hold a device hand-over from settling.
+    #[test]
+    fn a_hand_over_held_by_a_co_owners_objection_cannot_settle() {
+        let (store, mut writer) = Store::open_in_memory();
+        let owner = PersonId::of(&[b"owner"]);
+        let other = PersonId::of(&[b"other"]);
+        let (ask, effect) = open_handover(&store, &mut writer, owner, None);
+        let (mut row, prior) = read_ask(&store.snapshot(), ask).unwrap();
+        row.state = AskState::HeldByObjection;
+        row.objections.insert(other);
+        apply(&mut writer, put_ask(&row, Some(&prior)), 150);
+        assert_eq!(
+            settle_handover(
+                &store.snapshot(),
+                &given(ask, owner, Reply::ApproveOnce, effect),
+                tid("c-obj"),
+                &here(200)
+            )
+            .unwrap_err()
+            .word,
+            words::HELD_BY_OBJECTION,
+            "the objection holds the hand-over"
+        );
+    }
 }
 
 #[cfg(test)]

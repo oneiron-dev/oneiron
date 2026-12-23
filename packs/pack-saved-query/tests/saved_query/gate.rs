@@ -172,3 +172,43 @@ fn a_shown_entered_after_a_hidden_entered_and_a_hidden_left_reads_to_a_second_re
     assert_eq!(plain(&third), plain(&first), "the entered after a hidden entry reads as a first entered");
     assert_ne!(third.epoch, hidden_epoch, "another entry than the hidden one");
 }
+
+// Guards against an agent's wider-place put widening a narrow query's reach to the whole vault.
+#[test]
+fn a_new_version_sent_from_a_wider_place_leaves_the_stored_querys_place_as_it_was() {
+    use core_pack_api::base::fingerprint::Purpose;
+    use core_pack_api::rows::scope::{Axis, Place};
+    use pack_saved_query::forms::PutAnswer;
+
+    let nook = Place { relationship: Axis::One(Id::of(Purpose::new("savedquery.door_test"), &[b"a nook"])), ..home() };
+    let mut vault = opened();
+    let put: PutAnswer = owner_at(&mut vault, verbs::PUT, &put_args(None, 0, IN_BERLIN), nook.clone());
+    let place_of = |vault: &mut proofs_host::Vault| -> Place {
+        let rows = vault.stored_rows();
+        vault.reopen();
+        rows.into_iter().find(|(key, _)| *key == entity_key(put.query)).expect("the query's row").1.place
+    };
+    assert_eq!(place_of(&mut vault), nook, "the first put takes the call's place");
+    let v2: PutAnswer = owner(&mut vault, verbs::PUT, &put_args(Some(put.query), 1, IN_BERLIN));
+    assert_eq!(v2.version, 2);
+    assert_eq!(place_of(&mut vault), nook, "a new version from a wider place does not move the query");
+}
+
+// Guards: a stale read must not archive or rewrite the current query version.
+#[test]
+fn a_pause_resume_or_archive_on_a_stale_version_is_refused() {
+    let mut vault = opened();
+    let query = put_query(&mut vault, IN_BERLIN).query;
+    let v2: pack_saved_query::forms::PutAnswer = owner(&mut vault, verbs::PUT, &put_args(Some(query), 1, IN_BERLIN));
+    assert_eq!(v2.version, 2);
+    for verb in [verbs::PAUSE, verbs::RESUME, verbs::ARCHIVE] {
+        for stale in [1, 3] {
+            let answer = vault.owner_answer(verb.clone(), &StateArgs { query, seen_version: stale }, home());
+            assert_eq!(word_of(answer), words::STALE_VERSION.as_str(), "{verb} that saw version {stale}");
+        }
+    }
+    let read: pack_saved_query::forms::QueryView = owner(&mut vault, verbs::READ, &QueryRef { query });
+    assert_eq!((read.state, read.version), (QueryState::Active, 2), "a stale call changed nothing");
+    let archived: StateAnswer = owner(&mut vault, verbs::ARCHIVE, &StateArgs { query, seen_version: 2 });
+    assert_eq!((archived.state, archived.version), (QueryState::Archived, 3), "the archive is a new version");
+}

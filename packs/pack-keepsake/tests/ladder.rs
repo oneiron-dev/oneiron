@@ -446,3 +446,26 @@ fn each_verb_takes_its_own_grant_and_no_role_gives_one() {
         );
     }
 }
+
+// Guards: while keepsake.no_delete is on, the kept model is not deleted.
+#[test]
+fn while_no_delete_is_on_delete_is_refused_and_the_kept_model_stands() {
+    let (mut vault, _) = open();
+    let mine = vec![vault.owner_person().0];
+    let id = keep(&mut vault, "Before", mine, &gguf_v3(b"blocked"), home());
+    set(&mut vault, pack_keepsake::NO_DELETE, true);
+    let before = root(&mut vault, id);
+    let denial = refused(vault.owner_answer(verbs::DELETE, &WhichArgs { id }, home()));
+    assert_eq!(denial.word, pack_keepsake::words::UNAVAILABLE);
+    assert!(
+        denial.why.contains(pack_keepsake::NO_DELETE.as_str()),
+        "{denial:?}"
+    );
+    assert_eq!(root(&mut vault, id), before, "the kept model stands");
+    set(&mut vault, pack_keepsake::NO_DELETE, false);
+    run(&mut vault, None, &verbs::DELETE, id, home());
+    assert!(
+        row(&mut vault, &kept_key(id)).is_none(),
+        "with the block off the delete goes through"
+    );
+}

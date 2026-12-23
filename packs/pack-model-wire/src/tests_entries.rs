@@ -123,6 +123,21 @@ fn cartesias_look_and_delete_name_its_version_and_the_look_follows_the_own_voice
     assert_eq!((sent[2].method.as_str(), sent[2].path.as_str()), ("DELETE", "/voices/voice-b"));
 }
 
+// A 404 delete proves no end and must never be told as deleted.
+#[test]
+fn a_delete_the_provider_answers_404_is_told_neither_deleted_nor_not_deleted() {
+    let wire = Wire::SpeechHosted;
+    let login = Some(LoginHandle { login: id("login"), account: id("account") });
+    for status in [404_u16, 410] {
+        let route = Route { provider: "elevenlabs".into(), codec: "elevenlabs.speech".into(), host: Some(requests::hosts::ELEVENLABS.into()), base_path: String::new(), login: login.clone() };
+        let core = Scripted::answering(vec![far(status, json!({"detail": {"status": "voice_not_found"}}))]);
+        let delete = CloneDelete { provider: Name::new("elevenlabs"), route, provider_voice_id: "voice-b".into(), act: id("the drop") };
+        let deleted: CloneDeleted = call(wire, wire.name("clone_delete"), &delete, &[], &core);
+        assert!(!deleted.deleted, "a {status} delete proves neither end: {deleted:?}");
+        assert_eq!(core.sent.borrow().iter().map(|request| (request.method.as_str(), request.path.as_str())).collect::<Vec<_>>(), vec![("DELETE", "/v1/voices/voice-b")]);
+    }
+}
+
 /// Past the Setting's bound of pages the look answers that it cannot tell, never that the voice is not there.
 #[test]
 fn a_look_past_its_bound_of_pages_cannot_tell() {

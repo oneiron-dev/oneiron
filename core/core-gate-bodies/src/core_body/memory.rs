@@ -3158,6 +3158,74 @@ mod tests {
             .unwrap_err();
         assert_eq!(pack_err.word, super::super::words::ROW_OF_A_PACKS_KIND);
     }
+
+    // Guards against moving a row judged at one place from another place.
+    #[test]
+    fn a_move_on_a_row_outside_the_acts_place_is_refused() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        b.owner(ana);
+        let key: RowKey = output(
+            &b.call(
+                &PUT_RECORD,
+                ana,
+                project("garden"),
+                &record_input("a note", Source::Observed),
+            )
+            .unwrap(),
+        );
+        let refused = b.call(&DELETE, ana, project("kitchen"), &key).unwrap_err();
+        assert_eq!(refused.word, super::super::words::OUTSIDE_THE_PLACE);
+        b.call(&DELETE, ana, world(), &key).unwrap();
+    }
+
+    // Guards against erasing a shown row from a place the act was not judged at.
+    #[test]
+    fn an_erase_of_a_row_outside_the_acts_place_is_refused() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        b.owner(ana);
+        let key: RowKey = output(
+            &b.call(
+                &PUT_RECORD,
+                ana,
+                project("garden"),
+                &record_input("a note", Source::Observed),
+            )
+            .unwrap(),
+        );
+        let refused = b.call(&ERASE, ana, project("kitchen"), &key).unwrap_err();
+        assert_eq!(refused.word, super::super::words::OUTSIDE_THE_PLACE);
+        b.call(&ERASE, ana, world(), &key).unwrap();
+    }
+
+    // A write must not plant a lineage link to a row its caller is not shown.
+    #[test]
+    fn a_memory_write_may_not_hang_on_a_source_row_the_caller_is_not_shown() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        b.owner(ana);
+        let source: RowKey = output(
+            &b.call(
+                &PUT_RECORD,
+                ana,
+                world(),
+                &record_input("secret", Source::Observed),
+            )
+            .unwrap(),
+        );
+        let bob = b.person("bob", PersonKind::Human);
+        let shown_to_bob: Option<SeenRow> =
+            output(&b.call(&READ_ROW, bob, world(), &source).unwrap());
+        assert_eq!(shown_to_bob, None, "bob is not shown ana's row");
+        let mut derived = record_input("summary of secret", Source::Inferred);
+        derived.written_from = vec![source];
+        let refused = b.call(&PUT_RECORD, bob, world(), &derived);
+        assert_eq!(
+            refused.unwrap_err().word,
+            core_memory::words::SOURCE_NOT_SHOWN
+        );
+    }
 }
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).

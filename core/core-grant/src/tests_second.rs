@@ -223,6 +223,16 @@ impl HostedVault {
     }
 }
 
+// Guards against a stranger key counting as the first Owner's on a hosted vault.
+#[test]
+fn only_our_host_key_stands_for_the_first_owner_while_no_owner_key_exists() {
+    let mut v = HostedVault::new();
+    assert_eq!(person_signing(&v.part, &v.people, &v.rooting, &v.host_key), Ok(v.first));
+    let stranger = v.ks.generate();
+    let give = v.give_act(&stranger, Holder::machine(id("machine b")), &[powers::READ]);
+    assert_eq!(v.fold_handed(&give).unwrap_err().word, words::SIGNER_UNKNOWN);
+}
+
 // --- Item 2: a pack's own Grant, and the take-back of a holder ------------------------------------
 
 // --- Item 3: rows the part no longer holds, and what travels --------------------------------------

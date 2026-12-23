@@ -114,3 +114,15 @@ mod erased {
         }
     }
 }
+
+// Loss: cancel mail is drafted and sent to a person who was never invited, speaking for the owner outside the vault.
+#[test]
+fn a_cancel_goes_only_to_a_recipient_an_invitation_was_actually_sent_for() {
+    let mut invited = opened_to_invite_whoever_is_named();
+    let asked = frame_to(&invited, false, vec![to(GUEST)]);
+    assert!(invite_as_member(&mut invited, asked).is_empty());
+    for reached in [vec![to(GUEST)], vec![to("stranger@example.org")]] {
+        let asked = frame_to(&invited, true, reached);
+        assert_eq!(invite_as_member(&mut invited, asked), vec![pack_calendar::words::NOT_INVITED], "no cancel goes to someone the invitation has not reached");
+    }
+}

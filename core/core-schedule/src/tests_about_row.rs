@@ -54,3 +54,18 @@ fn the_firings_own_arming_of_its_moment_fires_once_more_and_no_more() {
     b.apply(finish(&b.view(), &key, m(113)));
     assert!(b.row(&key).is_none(), "two firings, then the one-time row leaves");
 }
+
+// Loss guarded: a disarmed job fires again at the arming made during its run.
+#[test]
+fn a_disarm_in_flight_leaves_nothing_armed_when_the_run_ends() {
+    let job = JobDecl::new(Name::new("calendar.pull"), When::PerArming).at_its_subject();
+    let account = RowKey::new(Name::new("calendar.account"), b"one".to_vec());
+    let key = due_key_about(&job.name, &account);
+    let mut b = Bench::new();
+    b.apply(arm_about(&b.view(), &job, &account, m(100), &arming(0)));
+    b.apply(start(&b.view(), &key, m(100), &here()));
+    b.apply(arm_about(&b.view(), &job, &account, m(900), &arming(100)));
+    b.apply(forget_arming_in_flight(&b.view(), &key, m(100)));
+    b.apply(finish(&b.view(), &key, m(110)));
+    assert!(b.row(&key).is_none(), "the run's end leaves nothing armed");
+}

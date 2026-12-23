@@ -290,3 +290,31 @@ fn jobs_json_id_is_not_coupled_to_manifest_jobs() {
         }
     }
 }
+
+// Guards against a settled paid request being reissued and charged twice.
+#[test]
+fn pending_item_with_a_receipt_is_held_not_reconciled() {
+    let folder = tempfile::tempdir().unwrap();
+    let copy = folder.path().join("Neon");
+    put(&copy, "turns/t1/FETCH.json", r#"[{"url":"blue"}]"#);
+    let mut item = entry("t1", "FETCH", r#"{"url":"blue"}"#, Some("paid-proof"));
+    item["state"] = json!("pending");
+    let both = ledger(&copy, json!([item]), json!([]));
+    check(&copy, &both, &both, false);
+}
+
+// Guards against private files outside the roots being copied through a linked path.
+#[test]
+fn cutover_refuses_a_symlinked_root_argument() {
+    let folder = tempfile::tempdir().unwrap();
+    let copy = folder.path().join("Neon");
+    put(&copy, "HANDOVER.md", "sheet seven\n");
+    let good = ledger(&copy, json!([]), json!([]));
+    check(&copy, &good, &good, true);
+    let linked_copy = folder.path().join("linked-copy");
+    std::os::unix::fs::symlink(&copy, &linked_copy).unwrap();
+    check(&linked_copy, &good, &good, false);
+    let linked_parent = folder.path().join("linked-parent");
+    std::os::unix::fs::symlink(folder.path(), &linked_parent).unwrap();
+    check(&linked_parent.join("Neon"), &good, &good, false);
+}

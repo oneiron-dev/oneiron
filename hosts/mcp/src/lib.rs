@@ -2306,6 +2306,40 @@ mod tests {
         }
     }
 
+    // An inherited seat would let the hook open signing as another seat.
+    #[test]
+    fn a_server_with_no_key_folder_starts_its_hook_without_an_inherited_as() {
+        let start = server().hook_start("oneiron".into(), &Replies::new(0));
+        let inherited = start
+            .get_envs()
+            .any(|(name, value)| name == AS_VAR && value.is_some());
+        let removed = start
+            .get_envs()
+            .any(|(name, value)| name == AS_VAR && value.is_none());
+        assert!(
+            !inherited,
+            "the hook child is given an inherited seat folder"
+        );
+        assert!(
+            removed,
+            "the hook child does not drop the inherited seat folder"
+        );
+    }
+
+    // A harness session must not become the door session's own start session.
+    #[test]
+    fn the_hook_start_child_never_inherits_the_servers_session() {
+        let start = server().hook_start("oneiron".into(), &Replies::new(0));
+        let inherited = start
+            .get_envs()
+            .any(|(name, value)| name == SESSION_VAR && value.is_some());
+        let removed = start
+            .get_envs()
+            .any(|(name, value)| name == SESSION_VAR && value.is_none());
+        assert!(!inherited, "the hook child is given a harness session");
+        assert!(removed, "the hook child does not drop the harness session");
+    }
+
     #[test]
     fn a_tool_is_a_verb_of_the_listing_named_without_dots() {
         let verbs = vec![
@@ -2511,6 +2545,28 @@ mod tests {
             assert_eq!(full, view == View::Whole);
         }
         assert_eq!(told(&Replies::new(0)).as_deref(), Some("model"));
+    }
+
+    // Guards a keyless server signing its hook start as the seat the environment names.
+    #[test]
+    fn a_server_with_no_key_folder_starts_its_hook_without_the_servers_as() {
+        let start = server().hook_start("oneiron".into(), &Replies::new(0));
+        let as_env = start.get_envs().find(|(name, _)| *name == AS_VAR);
+        assert!(
+            matches!(as_env, Some((_, None))),
+            "the hook start child inherits ONEIRON_AS from this process: {as_env:?}"
+        );
+    }
+
+    // Guards the door start opening its turn in the harness session the environment names.
+    #[test]
+    fn the_hook_start_child_does_not_inherit_the_servers_session() {
+        let start = server().hook_start("oneiron".into(), &Replies::new(0));
+        let session_env = start.get_envs().find(|(name, _)| *name == SESSION_VAR);
+        assert!(
+            matches!(session_env, Some((_, None))),
+            "the hook start child inherits ONEIRON_SESSION from this process: {session_env:?}"
+        );
     }
 
     /// Row hole-reply-budget-with-the-door-start: a first reply over the budget with the start comes in parts whose
@@ -2772,6 +2828,31 @@ mod tests {
             "a call whose name does not read reaches no door"
         );
         let _ = std::fs::remove_file(&at);
+    }
+
+    /// Two keyed seats naming one write must not meet at the door under one name.
+    #[test]
+    fn a_keyed_seats_call_name_is_under_its_key() {
+        let base = std::env::temp_dir().join(format!("host-mcp-seat-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let named = ["seat-a", "seat-b"].map(|seat| {
+            let key = OwnKey::make(&base.join(seat)).unwrap();
+            let id = key.public().id().to_hex();
+            let s = Server {
+                key: Some(key),
+                ..server()
+            };
+            (id, s.call_name(&json!("retry-01")).unwrap())
+        });
+        assert_eq!(named[0].1, Some(format!("mcp:{}:retry-01", named[0].0)));
+        assert_eq!(named[1].1, Some(format!("mcp:{}:retry-01", named[1].0)));
+        assert_ne!(named[0].1, named[1].1, "two seats, one name asked twice");
+        assert_eq!(
+            server().call_name(&json!("retry-01")).unwrap(),
+            Some("retry-01".to_string()),
+            "a seat with no key keeps the name as it is"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Row hole-mcp-no-args-empty-object: a verb whose form takes nothing (a unit, or an object without fields) lists

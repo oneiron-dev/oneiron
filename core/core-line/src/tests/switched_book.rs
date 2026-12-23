@@ -170,3 +170,23 @@ fn an_acts_own_hold_comes_in_at_its_take() {
         .expect("spent like any other hold");
     assert_eq!(word(import(&w, 9, 3)), words::ACT_HAS_A_HOLD);
 }
+
+// Loss guarded: two writers issue holds on one line across a switch.
+#[test]
+fn an_open_book_is_handed_to_nobody() {
+    let mut w = World::new();
+    let (a, b) = (w.a, w.b);
+    let line = w.open(credit(), Some(a));
+    let cut = id("cut");
+    w.book(a, |v, h| freeze_book(v, h, &line)).expect("frozen");
+    w.book(a, |v, h| begin_cut(v, h, &line, cut, 0))
+        .expect("an empty cut");
+    w.book(a, |v, h| open_book(v, h, &line, cut, 1))
+        .expect("open");
+    for basis in [HandOnBasis::EndOfGeneration, HandOnBasis::EveryHoldSettled] {
+        assert_eq!(
+            word(w.with(a, |v, h| move_issuer(v, h, &line, b, basis))),
+            words::BOOK_OPEN
+        );
+    }
+}

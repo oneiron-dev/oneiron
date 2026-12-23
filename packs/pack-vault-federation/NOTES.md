@@ -278,3 +278,9 @@ it, so a hearing pack whose reader may read the person was handed the link. Now 
 No port, no kind that another pack hears. `build-cache` will call `fed.offer.make` (input `OfferArgs { terms:
 PactTerms }`, answer `OfferAnswer { offer, pact, epoch, state, origin, changed }`); today only the Owner's own call passes. An answer
 with `state: Open` means "prepared, not live": a pact's state is read from Grant, never from a row of `fed`.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A call another pack's body makes inside an owner's act is not the owner's own call for offers, invites and links. Guard: `tests::a_nested_call_is_not_the_owners_own::a_nested_bodys_read_of_offers_invites_and_links_is_not_the_owners_own_call`. Break: in `src/body/mod.rs`, `access`, `if act.core.called_by_a_body() {` becomes `if false && act.core.called_by_a_body() {`.

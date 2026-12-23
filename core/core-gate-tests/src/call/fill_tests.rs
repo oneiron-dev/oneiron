@@ -56,6 +56,8 @@ const SHOW_POST: Name = Name::new("board.show_post");
 /// A verb that shows its answer to an audience and asks a VERB of its own pack, which counts the records it is given.
 const SHOW_COUNT: Name = Name::new("board.show_count");
 const COUNT: Name = Name::new("board.count");
+/// A verb shown to an audience that calls `SHOW_COUNT`, which calls `COUNT`: the count is two levels down.
+const DEEP_COUNT: Name = Name::new("board.deep_count");
 /// A verb and a job of the caller's own that says whose act it is, and asks the same of a filler and of its own entry.
 const WHOSE: Name = Name::new("board.whose");
 /// The request an entry answers by saying whether the act is its own pack's.
@@ -101,8 +103,9 @@ fn board() -> Declaration {
     d.grant_asked.powers.insert(DESCRIBE_OWN);
     let shown = |contacts: bool, verb: VerbDecl| VerbDecl { shows_to: core_pack_api::ShownTo::Input { people: true, contacts }, ..verb };
     d.verbs.extend([shown(false, work(SHOW).calling(PLATFORM, DESCRIBE)), shown(true, work(SHOW_ENCODE).calling(PLATFORM, ENCODE)), shown(true, work(SHOW_POST).calling(PLATFORM, POST))]);
-    d.verbs.extend([shown(true, work(SHOW_COUNT)), work(COUNT)]);
+    d.verbs.extend([shown(true, work(SHOW_COUNT)), shown(true, work(DEEP_COUNT)), work(COUNT)]);
     d.grant_asked.powers.insert(COUNT);
+    d.grant_asked.powers.insert(SHOW_COUNT);
     // Memory's read, so that a record Memory keeps is in the sights of every pack on the way.
     d.grant_asked.powers.insert(core_decls::grant::powers::READ);
     // The calling pack holds the power of ONE verb its fillers call onward (`beta.stamp`), and not of the other.
@@ -165,6 +168,13 @@ impl CompiledBody for BoardBody {
         }
         if name == &COUNT {
             return Ok(Answer { output: format!("{} records", view.scan(&core_rows::memory::TABLE_RECORD, b"").len()).into_bytes(), ..Answer::default() });
+        }
+        if name == &DEEP_COUNT {
+            return match core.call_verb(&SHOW_COUNT, &ActInput::default().encode()) {
+                InnerCall::Done(output) => Ok(Answer { output, ..Answer::default() }),
+                InnerCall::Refused(refusal) => Err(refusal),
+                _ => Err(Refusal::new(Name::new("board.bad_input"), "the count did not answer")),
+            };
         }
         if name == &SHOW_COUNT {
             // A nested VERB call inside an act that is shown to an audience.
@@ -494,4 +504,20 @@ fn g1_a_called_verbs_origin_keeps_its_audience_and_its_depth_through_the_frozen_
     assert!(matches!(&thawed, Origin::Nested { outer: o, fills: None, in_fill: 3, audience: a, .. } if *o == outer && *a == audience), "{thawed:?}");
     let plain = Origin::Nested { outer, chain: Vec::new(), fills: None, in_fill: 0, audience: Vec::new(), bound: Vec::new(), read: Vec::new(), carried: None };
     assert_eq!(FrozenOrigin::freeze(&plain), FrozenOrigin::Nested { outer, chain: Vec::new() }, "nothing carried: the case that stood before");
+}
+
+// Guards against a verb two levels down reading rows for a person the outer caller excluded.
+#[test]
+fn g1_the_outer_acts_audience_narrows_the_view_of_a_verb_two_levels_down() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let record = crate::core_body::part_a::memory::PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "for the Owner".into(), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"record 1".to_vec(), occurred: None };
+    done(call(&mut gate, "a record", "memory.put_record", &record, home(), at(1_500)));
+    let contact = core_pack_api::Audience::Contact(Id::of(Purpose::new("test.gate.fill"), &[b"a contact with no scope"]));
+    let shown = |gate: &mut Gate, name: &str, audience: Vec<core_pack_api::Audience>, ms: u64| {
+        let args = postcard::to_allocvec(&(String::new(), String::new())).expect("a test value encodes");
+        said(call_framed(gate, name, &DEEP_COUNT, ActInput { audience, args, ..ActInput::default() }, home(), at(ms)))
+    };
+    assert_eq!(shown(&mut gate, "to its caller alone", Vec::new(), 2_000), "1 records");
+    assert_eq!(shown(&mut gate, "to a contact", vec![contact], 2_100), "0 records", "the inner verb's view was not narrowed by the outer audience");
 }

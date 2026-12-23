@@ -196,3 +196,23 @@ fn a_row_that_names_a_host_is_never_read_past() {
     }
     read_page(&mut g, exit_call(), &get("search.example", "/about")).expect("no row covers it");
 }
+
+// Loss: a private row leaves in the body or a header of a GET under the any-host floor, with no admission for it.
+#[test]
+fn a_request_with_a_body_or_its_own_header_is_no_plain_read() {
+    let (mut g, exit) = gate_of_pages(any_host(), OUTSIDE);
+    let bare = get("news.example", "/a");
+    let cases = [
+        RequestFrame {
+            headers: vec![("cookie".into(), "a=b".into())],
+            ..bare.clone()
+        },
+        RequestFrame {
+            body: b"a private row".to_vec(),
+            ..bare
+        },
+    ];
+    for asked in cases {
+        refused_at_the_door(&mut g, &exit, &asked, words::READ_NOT_A_READ);
+    }
+}

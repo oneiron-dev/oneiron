@@ -17,11 +17,13 @@ use core_decls::grant::powers;
 use core_decls::schedule::{JobDecl, When};
 use core_decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_line::{HoldRow, LineId, LineSpec, Unit, UnitClass};
-use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, MoneyOut, PayerLine, Pin, Quote, Undo, VerbDecl, Version};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, MoneyOut, PayerLine, Pin, Quote, Undo, VerbDecl, Version, FarAnswer, PortCall, PortDecl, PortOperation, Reach, RequestFrame};
 use core_rows::scope::Place;
 use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_secret::Keystore;
 use std::sync::Arc;
+use core_decls::secret::{RequestClass, RequestShape};
+use crate::effect::{LookUp, OutsidePort, SendOutcome};
 
 const PACK: Name = Name::new("linecase");
 /// The verb, and the paid job of the same name whose firing calls it.
@@ -32,6 +34,10 @@ const FORM: Name = Name::new("linecase.form");
 const UNIT: Name = Name::new("linecase.credit");
 /// The Setting that holds the amount of one send.
 const PRICE: Name = Name::new("linecase.price");
+const EXIT: Name = Name::new("linecase.exit");
+const ASK: Name = Name::new("linecase.exit.ask");
+/// The moment at which the body first makes a charged paid read and then refuses.
+const PAID_REFUSING: u64 = 3_888;
 
 /// The one moment of the test's clock at which the pack's body refuses, with this word.
 const REFUSING: u64 = 3_777;
@@ -52,7 +58,10 @@ fn declaration_of(undo: Undo, hooked: bool) -> Declaration {
     let mut send = VerbDecl::write(SEND, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, undo, &[KEEP]);
     send.losses = vec![Loss::MoneyLeaving];
     send.money = Some(MoneyOut { quote: Quote::Setting { key: PRICE, unit: UNIT }, payer: PayerLine::OfPlace });
+    send = send.calling(EXIT, ASK);
     d.verbs = vec![send];
+    d.ports_offered = vec![PortDecl::new(EXIT, FORM, FORM).with(PortOperation::new(ASK, Reach::ReadOutside, FORM, FORM))];
+    d.requests.shapes = vec![RequestShape { host: "api.linecase.example".into(), method: "POST".into(), path: "/search".into(), class: RequestClass::Pay }];
     d.jobs = vec![JobDecl::new(SEND, When::Every { period_ms: 3_600_000 }).under_power(powers::WORK).paid().may_be_taken_again()];
     d.grant_asked.powers.insert(powers::WORK);
     if hooked {
@@ -69,7 +78,12 @@ impl CompiledBody for Body {
     fn pin(&self) -> Pin {
         declaration_of(self.0.clone(), self.1).pin()
     }
-    fn call(&self, _: &Name, cx: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, _: &Name, cx: &ActContext, _: &dyn View, _: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if cx.at.0 == PAID_REFUSING {
+            let request = RequestFrame { host: "api.linecase.example".into(), method: "POST".into(), path: "/search".into(), body: b"grey herons".to_vec(), ..Default::default() };
+            let _ = core.call_port(&PortCall::new(EXIT, ASK), &request.encode(), None).answered();
+            return Err(Refusal::new(BODY_REFUSED, "the body refuses after its paid read"));
+        }
         if cx.at.0 == REFUSING {
             return Err(Refusal::new(BODY_REFUSED, "the body refuses every act of this one moment of the test's clock"));
         }
@@ -87,6 +101,18 @@ impl CompiledBody for Body {
     }
 }
 
+/// The far side: it answers every paid read at once, charged.
+struct Far;
+
+impl OutsidePort for Far {
+    fn send(&self, _: Id, _request: &[u8]) -> SendOutcome {
+        SendOutcome::Sent { answer: FarAnswer { status: 200, body: b"hits".to_vec(), ..Default::default() }.encode() }
+    }
+    fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
+        LookUp::CannotTell
+    }
+}
+
 /// A world of the vault for content.
 fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("test.gate.line_of_place"), &[b"home world"]))
@@ -99,12 +125,14 @@ fn candidate(dir: &tempfile::TempDir) -> Gate {
 
 /// The vault's folder opened: the first time it makes the vault, and after a stop of the machine it is the same vault.
 fn opened(dir: &tempfile::TempDir, undo: Undo, hooked: bool, t: Times) -> Gate {
+    let mut ports = Ports::default();
+    ports.outside.insert(EXIT, Arc::new(Far));
     let args = OpenArgs {
         store: StoreAt::Folder(dir.path().join("vault")),
         keystore: Keystore::open(&dir.path().join("keys")).expect("the keystore opens"),
         compiled: vec![declaration_of(undo.clone(), hooked)],
         bodies: vec![Arc::new(Body(undo, hooked, Default::default()))],
-        ports: Ports::default(),
+        ports,
         start: Start::OwnersKey,
         first_person: "Ann".to_string(),
         times: t,
@@ -257,4 +285,19 @@ fn a_paid_occurrence_whose_price_changed_between_two_tries_runs_at_the_new_price
     assert_eq!(sent(&gate), 1, "the second try's act landed: {refused:?}");
     assert_eq!(holds(&gate).iter().map(|h| (h.line, h.amount, h.take)).collect::<Vec<_>>(), [(line, 3, 1)], "the act's hold, taken again at the new price");
     assert_eq!(counted(&mut gate, "read", line, at(REFUSING + 9_000_000)), (0, 3), "one spend at the new price, nothing left held");
+}
+
+// Loss: the tick hands the hold back as surely not sent, releasing charged money for the next firing to spend again.
+#[test]
+fn a_paid_firing_that_may_have_paid_for_a_read_holds_its_hold_when_refused() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = candidate(&dir);
+    gate.tick(at(1_110), TickBudget::default());
+    let line = open_line(&mut gate, "line", judge::pack_holder(&PACK).id, vault_place(), at(2_100));
+    let report = gate.tick(at(PAID_REFUSING), TickBudget::default());
+    assert!(report.refused.iter().any(|r| r.word == BODY_REFUSED), "the act was refused after its paid read: {:?}", report.refused);
+    let held = holds(&gate);
+    assert_eq!(held.len(), 1, "the tick took the firing's hold: {:?}", report.refused);
+    assert_eq!((held[0].stage, held[0].given_back), (core_line::HoldStage::Held, None), "a read that may have been paid keeps its hold");
+    assert_eq!(counted(&mut gate, "read", line, at(PAID_REFUSING + 100)), (5, 0), "the charged hold still stands on the payer's line");
 }

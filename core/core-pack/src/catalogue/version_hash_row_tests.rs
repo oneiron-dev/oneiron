@@ -2,14 +2,14 @@
 //! upgrade or reinstall deletes or changes it, so no path through those verbs brings another hash in under a version.
 //! And card T13, PK-2: code switched off before its tick owes its test run again at switch-on.
 use super::{
-    accept_upgrade_given, forget, install_given, lift_hold, remove, upgrade,
-    version_hash_key,
+    WORK_TEST_RUN, accept_upgrade_given, forget, install_given, lift_hold, pins_owed_a_test_run,
+    read_row, remove, switch_off, switch_on, upgrade, version_hash_key,
 };
 use crate::declaration::{ContentHash, Declaration, Version};
 use crate::tests::{apply, mail, place, refused_with, store_with_core};
 use crate::words;
 use core_base::register::Name;
-use core_rows::store::{View};
+use core_rows::store::{View, Want};
 
 fn changed(d: &Declaration) -> Declaration {
     let mut d = d.clone();
@@ -72,4 +72,17 @@ fn cf_13_a_version_keeps_the_first_hash_that_stood_under_it_on_every_path() {
     apply(&mut w, remove(&store.snapshot(), &a.name, place()).unwrap());
     assert!(store.snapshot().get(&version_hash_key(&a.name, a.version)).is_none());
     install_given(&store.snapshot(), &changed(&a), true, place()).expect("a candidate that never stood is free to change");
+}
+
+// Guards PK-2: code switched off before its tick must owe its test run again at switch-on.
+#[test]
+fn code_switched_off_before_its_tick_owes_its_test_run_again_at_switch_on() {
+    let (store, mut w) = store_with_core();
+    let a = mail(Version::new(1, 0, 0));
+    apply(&mut w, install_given(&store.snapshot(), &a, false, place()).unwrap().1);
+    apply(&mut w, switch_off(&store.snapshot(), &a.name, place()).unwrap());
+    let on = switch_on(&store.snapshot(), &a.name, place()).unwrap();
+    assert!(on.wants.iter().any(|want| matches!(want, Want::Owe { work, .. } if *work == WORK_TEST_RUN)), "the run is owed at switch-on: no verdict for the hash in force");
+    apply(&mut w, on);
+    assert_eq!(pins_owed_a_test_run(&read_row(&store.snapshot(), &a.name).unwrap().unwrap().1), vec![a.pin()]);
 }

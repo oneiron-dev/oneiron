@@ -106,3 +106,32 @@ fn gr29_every_grant_row_body_reads_back_from_the_stored_form_by_its_one_reader()
     let broken = Row { body: vec![1, 0xff, 0xff], ..in_form(&GrantRow::Vault { grant: v.part.all().next().unwrap().0.clone(), state: GrantState::Standing }) };
     assert_eq!(read_body::<GrantRow>(&broken), None, "a body that reads as neither form gives nothing");
 }
+
+// Guards against deferred work running beyond the grant it was admitted under.
+#[test]
+fn deferred_work_runs_only_under_its_exact_admitted_grant() {
+    let mut v = Log::new(&["alice", "bob"]);
+    let bob = v.holder("bob");
+    let work = v.give("alice", bob, None, &[powers::WORK], vec![v.root]);
+    let invite = v.give("alice", bob, None, &[powers::INVITE], vec![work.id()]);
+    let t = v.table();
+    let under = |power: &Name, grant: GrantId| judge_under(grant, &bob, power, &Reach::Vault, &v.part, t.as_ref(), &v.people, &no_chain(), Moment(50));
+    assert!(under(&powers::WORK, grant_of(&work)).is_yes(), "under the admitted grant");
+    assert!(under(&powers::INVITE, grant_of(&invite)).is_yes(), "under its own grant");
+    assert!(v.judge_now(&bob, &powers::INVITE).is_yes(), "bob holds the power through another Grant");
+    assert_eq!(word_of(under(&powers::INVITE, grant_of(&work))), words::MISSING_POWER, "never under another Grant it holds");
+}
+
+// Guards against a stranger in the vault taking back a Grant that is not theirs to end.
+#[test]
+fn taking_back_a_grant_needs_its_giver_an_owner_its_holder_or_the_take_back_power() {
+    let mut v = Log::new(&["alice", "bob", "carol"]);
+    let (bob, carol) = (v.holder("bob"), v.holder("carol"));
+    let to_bob = v.give("alice", bob, None, &[powers::WORK], vec![v.root]);
+    let to_carol = v.give("alice", carol, Some(roles::MEMBER), &[], vec![to_bob.id()]);
+    let by_carol = v.sign("carol", act_kinds::TAKE_BACK, payload(&TakeBack { grant: grant_of(&to_bob) }), vec![to_carol.id()]);
+    assert_eq!(v.fold(&by_carol).unwrap_err().word, words::NOT_YOURS_TO_TAKE_BACK, "a Member holds no power over bob's Grant");
+    let up = v.sign("bob", act_kinds::TAKE_BACK, payload(&TakeBack { grant: grant_of(&to_bob) }), vec![to_carol.id()]);
+    v.fold(&up).unwrap();
+    assert_eq!(v.part.end_of(&grant_of(&to_bob)).map(|e| e.cause), Some(crate::EndCause::GivenUp));
+}

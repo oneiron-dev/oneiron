@@ -95,8 +95,8 @@ fn past_the_deadline_at_the_first_run() -> core_pack_api::InnerCall {
     refused("model.failure.timeout")
 }
 
-/// One try on the hand-written core: the port's answer, the word its receipt ends in, and the verbs called.
-fn try_on(attempt: fn() -> core_pack_api::InnerCall) -> (SeatEnded, Option<Name>, Vec<Name>) {
+/// One try on the hand-written core, as the entry answers it: a done answer or a refusal, and the verbs called.
+fn run_on(attempt: fn() -> core_pack_api::InnerCall) -> (Result<core_pack_api::Answer, core_pack_api::base::register::Refusal>, Vec<Name>) {
     let core = RepeatedTry { calls: Default::default(), attempt };
     let run = SeatRun {
         run: RunRef::OfAgent {
@@ -113,8 +113,15 @@ fn try_on(attempt: fn() -> core_pack_api::InnerCall) -> (SeatEnded, Option<Name>
         child: None,
         left: None,
     };
-    let answer = crate::body().run(&core, core_pack_api::rows::scope::Place::whole_world(id("world")), &postcard::to_allocvec(&run).unwrap()).expect("an answer");
-    (postcard::from_bytes(&answer.output).unwrap(), answer.ends_in, core.calls.into_inner())
+    let answer = crate::body().run(&core, core_pack_api::rows::scope::Place::whole_world(id("world")), &postcard::to_allocvec(&run).unwrap());
+    (answer, core.calls.into_inner())
+}
+
+/// One try on the hand-written core: the port's answer, the word its receipt ends in, and the verbs called.
+fn try_on(attempt: fn() -> core_pack_api::InnerCall) -> (SeatEnded, Option<Name>, Vec<Name>) {
+    let (answer, calls) = run_on(attempt);
+    let answer = answer.expect("an answer");
+    (postcard::from_bytes(&answer.output).unwrap(), answer.ends_in, calls)
 }
 
 impl core_pack_api::CoreCalls for RepeatedTry {
@@ -173,6 +180,50 @@ fn on_a_hand_written_core_an_attempt_not_confirmed_is_not_tried_again_and_never_
     let (ended, receipt, _) = try_on(past_the_deadline_at_the_first_run);
     assert_eq!(ended.end, SeatEnd::Failed { word: Name::new("model.failure.timeout") });
     assert_eq!(receipt, None);
+}
+
+fn failed_answer(class: FailureClass) -> core_pack_api::InnerCall {
+    let answered = AttemptAnswered { answer: SlotAnswer::Failed(Failure { detail: "provider detail".into(), ..Failure::of(class) }), model: "m".into(), locality: Locality::ThirdParty, cost: None, attempt: id("attempt") };
+    core_pack_api::InnerCall::Done(postcard::to_allocvec(&answered).unwrap())
+}
+
+fn cut_after_send() -> core_pack_api::InnerCall {
+    failed_answer(FailureClass::CutAfterSend)
+}
+
+fn server_error() -> core_pack_api::InnerCall {
+    failed_answer(FailureClass::ServerError)
+}
+
+fn held_attempt() -> core_pack_api::InnerCall {
+    core_pack_api::InnerCall::Held(core_pack_api::HeldAct(id("held attempt")))
+}
+
+// Loss guarded: a cut after the send reads as nothing sent and is paid for twice.
+#[test]
+fn a_cut_after_send_failure_ends_with_the_end_not_known_receipt_word() {
+    let (ended, receipt, calls) = try_on(cut_after_send);
+    assert_eq!(ended, SeatEnded { end: SeatEnd::Failed { word: FailureClass::CutAfterSend.word() }, undone: Vec::new(), streams: Vec::new() }, "no provider text is handed on");
+    assert_eq!(receipt, Some(words::END_NOT_KNOWN), "the end is not known, never nothing sent");
+    assert_eq!(calls.iter().filter(|verb| *verb == &crate::outside::MODEL_ATTEMPT_FREE_UNKEPT).count(), 1, "one attempt: {calls:?}");
+}
+
+// Loss guarded: an endpoint refusal reads as nothing sent and is paid for again.
+#[test]
+fn a_server_error_failure_ends_with_the_refused_by_endpoint_receipt_word() {
+    let (ended, receipt, calls) = try_on(server_error);
+    assert_eq!(ended, SeatEnded { end: SeatEnd::Failed { word: FailureClass::ServerError.word() }, undone: Vec::new(), streams: Vec::new() }, "no provider text is handed on");
+    assert_eq!(receipt, Some(words::REFUSED_BY_ENDPOINT), "the endpoint refused a reached request");
+    assert_eq!(calls.iter().filter(|verb| *verb == &crate::outside::MODEL_ATTEMPT_FREE_UNKEPT).count(), 1, "one attempt: {calls:?}");
+}
+
+// Loss guarded: a held attempt survives its ended try and sends when a later yes answers it.
+#[test]
+fn a_try_whose_attempt_was_held_for_an_ask_ends_refused_and_sends_nothing_again() {
+    let (answer, calls) = run_on(held_attempt);
+    let refusal = answer.expect_err("the entry ends refused, not done with a failed word");
+    assert_eq!(refusal.word, words::CALL_HELD_FOR_AN_ASK, "the core drops the held call with its ask");
+    assert_eq!(calls.iter().filter(|verb| *verb == &crate::outside::MODEL_ATTEMPT_FREE_UNKEPT).count(), 1, "one attempt and no second send: {calls:?}");
 }
 
 // ---- The persona hole (the continuity plan, N3) ----

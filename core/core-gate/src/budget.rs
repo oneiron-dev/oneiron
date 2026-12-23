@@ -1222,4 +1222,112 @@ mod tests {
         assert_eq!(gate.store.markers(&core_checkin::WORK_NOTICE).len(), 1);
         assert_eq!(gate.store.snapshot().scan(&FACT, b"h").len(), 1);
     }
+
+    // Guards against spending past a cap lowered after the draw was judged.
+    #[test]
+    fn a_stale_draw_publishes_no_hit_and_holds_nothing() {
+        let times = Times {
+            recording: Moment(1000),
+            authority: Moment(1000),
+        };
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: core_secret::Keystore::in_memory(),
+            compiled: vec![],
+            bodies: vec![],
+            ports: Default::default(),
+            start: Start::NoRootYet,
+            first_person: "Anne".into(),
+            times,
+        })
+        .unwrap();
+        let plan = CoreCommit::new(&gate, EVENT, b"open");
+        let place = plan.place;
+        let unit = core_line::Unit::new(core_line::UnitClass::Cash, Name::new("test.usd"));
+        let spec = core_line::LineSpec {
+            payer: gate.machine,
+            issuer: Some(core_machine::MachineId(gate.machine)),
+            place,
+            unit: unit.clone(),
+        };
+        let here = crate::effect::this_machine(&gate);
+        let (line, open) =
+            core_line::open_line(&gate.store.snapshot(), &here, &spec, gate.machine).unwrap();
+        let set = core_setting::set(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &core_line::KEY_CAP,
+            core_line::cap_place(&line),
+            core_setting::Value::Int(9),
+        )
+        .unwrap();
+        land(&mut gate, plan.batch(open.and(set)), times).unwrap();
+        let header = ActHeader {
+            call: CallId(Id::of(PURPOSE, &[b"draw"])),
+            verb: EVENT,
+            actor: Holder::machine(gate.machine),
+            for_whom: Holder::machine(gate.machine),
+            place,
+            under: Vec::new(),
+            origin: crate::Origin::Host,
+            proved: None,
+        };
+        let permission = core_line::PayerPermission::new();
+        let maxima = std::collections::BTreeMap::new();
+        let caller = core_line::Caller {
+            person: gate.machine,
+            permission: &permission,
+            maxima: &maxima,
+        };
+        let request = core_line::HoldRequest {
+            line,
+            amount: 9,
+            unit,
+            held_for: core_line::HeldFor::Act(gate.machine),
+        };
+        let judged = draw(&gate, &header, &caller, &request, None, times)
+            .expect("the draw fits the cap in force");
+        let Draw::Held(batch, _) = judged else {
+            panic!("the draw is held")
+        };
+        let lowered = core_setting::set(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &core_line::KEY_CAP,
+            core_line::cap_place(&line),
+            core_setting::Value::Int(5),
+        )
+        .unwrap();
+        let lower_plan = CoreCommit::new(&gate, EVENT, b"lower").batch(lowered);
+        land(&mut gate, lower_plan, times).unwrap();
+        let plan = crate::types::CommitPlan {
+            header,
+            end: ReceiptEnd::Applied,
+            word: None,
+            batch,
+            arrived: Vec::new(),
+            acts: Vec::new(),
+            clear: Vec::new(),
+            keep_answer: None,
+        };
+        let landed = commit::commit_at(&mut gate, plan, times);
+        assert!(
+            matches!(landed, Err(ref r) if r.word == crate::words::STALE),
+            "{landed:?}"
+        );
+        let after = gate.store.snapshot();
+        assert!(
+            after.scan(&FACT, b"h").is_empty(),
+            "a stale draw publishes no hit"
+        );
+        assert!(
+            after.scan(&core_checkin::TABLE_ASK, b"").is_empty(),
+            "no review ask is opened"
+        );
+        assert_eq!(
+            core_line::read_line_count(&after, &line).unwrap().held,
+            0,
+            "it holds nothing"
+        );
+    }
 }

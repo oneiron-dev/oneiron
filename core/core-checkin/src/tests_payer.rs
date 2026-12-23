@@ -65,3 +65,30 @@ fn the_payers_own_answer_is_a_rung_that_only_the_payer_answers() {
         }
     }
 }
+
+// A line payer without the spend power must not alone settle a spend above the cap.
+#[test]
+fn a_payer_on_a_later_rung_settles_with_one_yes_only_when_it_could_do_the_act_itself() {
+    let a = act(classes::SPEND_ABOVE_CAP, &[], Undo::OneWay);
+    let l = Ladder {
+        rungs: vec![
+            Rung { kind: RungKind::Payer, people: vec![person("payer")], waits_ms: None },
+            Rung { kind: RungKind::Holders, people: vec![person("payer"), person("holder")], waits_ms: Some(1_000) },
+        ],
+        skipped: Vec::new(),
+    };
+    for may_answer in [true, false] {
+        let mut v = Vault::new();
+        let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("agent"), l.clone(), 0);
+        let now_values = AnswererNow { may_answer, live_holders: BTreeSet::new() };
+        let yes = answer(&v.view(), &given(ask, "payer", Reply::ApproveOnce), &now_values, &here(1)).unwrap();
+        v.apply(yes.batch).unwrap();
+        let row = v.ask(ask);
+        if may_answer {
+            assert_eq!(row.settlement.map(|s| (s.reply, s.by)), Some((Reply::ApproveOnce, vec![person("payer")])));
+        } else {
+            assert_eq!((row.state, row.rung, row.settlement), (AskState::Open, 1, None));
+            assert_eq!(v.settled_markers(), 0);
+        }
+    }
+}

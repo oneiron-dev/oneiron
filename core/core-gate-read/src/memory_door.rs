@@ -1517,6 +1517,10 @@ mod tests {
     use core_rows::time::{Step, StepObserver};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use core_pack_api::{Declaration, Version};
+    use core_rows::scope::Place;
+    use core_rows::store::Shape;
+    use core_store::Store;
 
     /// The profile of a call whose body walks the graph through this door tells the walk's time as a walk's, and the
     /// rows the walk read on its way as no read of their own.
@@ -1561,5 +1565,50 @@ mod tests {
         assert!(walk > 0, "{times:?}");
         assert_eq!([rows, words, vector, time], [0; 4], "{times:?}");
         assert!(times.reads > 0, "the walk read rows: {times:?}");
+    }
+
+    const P: Purpose = Purpose::new("test.gate.memory_door");
+
+    fn id(s: &str) -> Id {
+        Id::of(P, &[s.as_bytes()])
+    }
+
+    fn n(s: &'static str) -> Name {
+        Name::new(s)
+    }
+
+    // Guards against a pack writing rows of another pack's kind.
+    #[test]
+    fn a_pack_body_writes_no_kind_another_pack_declared() {
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+        let mut notes = Declaration::new(n("notes"), Version::new(1, 0, 0));
+        notes.kinds = vec![KindDecl::new(n("notes.note"), n("notes.note"), Shape::Table)];
+        let mut mail = Declaration::new(n("mail"), Version::new(1, 0, 0));
+        mail.kinds = vec![KindDecl::new(n("mail.message"), n("mail.message"), Shape::Table)];
+        let tables = Arc::new(core_pack::put_together(&core, &[notes, mail]).expect("the test build puts together"));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("the kinds are set");
+        drop(write);
+        let read = ReadState {
+            snapshot: store.snapshot(),
+            folded: Folded::empty(),
+            tables: tables.clone(),
+            verbs: Arc::new(VerbTable::default()),
+            copy: CopyState { storage: id("copy"), joined: true },
+            machine: id("this machine"),
+            times: Times { recording: Moment(1), authority: Moment(1) },
+        };
+        let view = NarrowedView::new(&read, BodyOf::Pack(n("notes")), Reader::Everything { reader: id("owner"), at: Moment(1) }, Vec::new());
+        let door = view.memory();
+        let cx = WriteContext { writer: Writer { id: id("owner"), class: WriterClass::Human }, at: Moment(1) };
+        let place = Place::whole_world(id("a"));
+        let own = tables.kinds.get(&n("notes.note")).expect("the pack's own kind is declared").clone();
+        let own_row = Draft::of(RowKey::new(n("notes.note"), b"n1".to_vec()), n("notes.note"), place, &"a note".to_string());
+        assert!(door.put_table_row(&view, &own, &cx, own_row, &[]).is_ok(), "a row of its own kind goes");
+        let other = tables.kinds.get(&n("mail.message")).expect("the other pack's kind is declared").clone();
+        let other_row = Draft::of(RowKey::new(n("mail.message"), b"m1".to_vec()), n("mail.message"), place, &"a message".to_string());
+        let refused = door.put_table_row(&view, &other, &cx, other_row, &[]).expect_err("a row of another pack's kind is refused");
+        assert_eq!(refused.word, words::WRONG_SHAPE);
     }
 }

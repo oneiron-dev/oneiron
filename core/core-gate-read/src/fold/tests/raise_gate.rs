@@ -4,7 +4,7 @@
 //! `secret.policy_line_raise_not_built`, whoever signed it and however it came. Each way to line 2 is walked here on
 //! the real fold: after each the line in force is 1 and no key but the root holds pins.
 
-use super::policy_line::{pinned_root_and_a_grant_holder, policy_act};
+use super::policy_line::{dual_act, pinned_root_and_a_grant_holder, policy_act};
 use super::*;
 use core_decls::setting::Value;
 use core_secret::policy::{KEY_CRYPTO_POLICY, Policy};
@@ -100,5 +100,19 @@ fn a_grant_holders_act_asking_line_2_counts_for_nothing_under_the_default_build(
     line_1_stands(
         &here,
         &[a.s.ks.public(&holder).expect("a key of this test")],
+    );
+}
+
+// Guards against the root's raise entering line 2 on a default build.
+#[test]
+fn the_pinned_roots_raise_counts_for_nothing_under_the_default_build() {
+    let (m, mut a, _holder, base) = pinned_root_and_a_grant_holder();
+    let root = a.owner;
+    let raised = dual_act(&mut a, &root, &line_2(), &[], log::heads(&m.view()));
+    let here = every_arrival_order_on(&default_tables(), &base, &[raised.clone()]);
+    assert_eq!(
+        log::verdict(&here.view(), &raised.id()),
+        not_built(),
+        "the pinned root's raise counts for nothing here"
     );
 }

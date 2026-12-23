@@ -15,6 +15,17 @@ fn version(minor: u32, agents: Vec<AgentBrought>) -> Declaration {
     d
 }
 
+// Guards PK-6: a changed agent definition must widen an upgrade even at the same powers.
+#[test]
+fn a_changed_agent_with_no_wider_powers_still_widens_an_upgrade() {
+    let old = version(1, vec![agent("scouts.reader", "Reads.", &["read"]), agent("scouts.writer", "Writes.", &["read"])]);
+    let new = version(2, vec![agent("scouts.reader", "Reads.", &["read"]), agent("scouts.writer", "Writes and files.", &["read"])]);
+    let wider = widening(&old, &new);
+    let names: Vec<&str> = wider.agents.iter().map(|n| n.as_str()).collect();
+    assert_eq!(names, vec!["scouts.writer"], "the changed agent; not the unchanged reader");
+    assert!(!wider.is_empty(), "an upgrade that brings a changed agent asks again");
+}
+
 #[test]
 fn an_upgrade_that_keeps_or_narrows_its_agents_asks_nothing_for_them() {
     let old = version(1, vec![agent("scouts.reader", "Reads.", &["read", "work"])]);

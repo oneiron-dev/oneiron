@@ -217,3 +217,153 @@ fn g38_a_tree_whose_live_manifest_cannot_be_read_stays_and_refuses_every_proof()
         folder_words::ERASE_OWED
     );
 }
+
+// Leftover erased bytes must not bind again without an act staging them.
+#[test]
+fn bytes_owed_by_an_erase_bind_only_under_an_acts_staging() {
+    let dir = tempfile::tempdir().unwrap();
+    let fk = Arc::new(FileKey::generate());
+    let a = {
+        let (_store, mut w) = JOURNAL.open(dir.path(), &fk);
+        let a = source(&mut w, "src-a", "a.txt", b"bytes of a");
+        ops(&mut w, vec![put_op("area")]).unwrap();
+        a
+    };
+    left_on_disk(dir.path(), &lease("area"), "lease", &[(&a, b"bytes of a")]);
+    let blob = dir.path().join("blobs").join(a.hash.to_hex());
+    let (_store, mut w) = JOURNAL.open(dir.path(), &fk);
+    let saved = std::fs::read(&blob).unwrap();
+    ops(&mut w, vec![Op::Delete { key: key("src-a") }]).unwrap();
+    assert!(!blob.exists(), "the erase removed the staged file");
+    // The file is left on disk again, as after a removal that failed.
+    std::fs::write(&blob, &saved).unwrap();
+    assert_eq!(
+        ops(
+            &mut w,
+            vec![Op::UseBlobFor {
+                key: key("area"),
+                hash: a.hash
+            }]
+        )
+        .unwrap_err()
+        .word,
+        words::BLOB_MISSING,
+        "bytes owed by the erase bind with no act staging"
+    );
+    assert_eq!(w.stage_blob(b"bytes of a").unwrap(), a.hash);
+    ops(
+        &mut w,
+        vec![Op::UseBlobFor {
+            key: key("area"),
+            hash: a.hash,
+        }],
+    )
+    .unwrap();
+}
+
+/// Files whose stat of large bytes fails while `fail` stands; every other call goes to the folder.
+struct BlobStatsFailFiles {
+    inner: FolderFiles,
+    fail: std::sync::atomic::AtomicBool,
+}
+
+impl BlobStatsFailFiles {
+    fn new(dir: &Path) -> BlobStatsFailFiles {
+        BlobStatsFailFiles {
+            inner: FolderFiles::new(dir),
+            fail: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
+}
+
+impl StoreFiles for BlobStatsFailFiles {
+    fn read(&self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+        self.inner.read(name)
+    }
+    fn exists(&self, name: &str) -> std::io::Result<bool> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) && name.starts_with("blobs/") {
+            Err(std::io::Error::other("a stat that fails"))
+        } else {
+            self.inner.exists(name)
+        }
+    }
+    fn list(&self, under: &str) -> std::io::Result<Vec<String>> {
+        self.inner.list(under)
+    }
+    fn make_folder(&self, under: &str) -> std::io::Result<()> {
+        self.inner.make_folder(under)
+    }
+    fn write_new(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        self.inner.write_new(name, bytes)
+    }
+    fn append(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        self.inner.append(name, bytes)
+    }
+    fn flush(&self, name: &str) -> std::io::Result<()> {
+        self.inner.flush(name)
+    }
+    fn cut(&self, name: &str, len: u64) -> std::io::Result<()> {
+        self.inner.cut(name, len)
+    }
+    fn rename(&self, from: &str, to: &str) -> std::io::Result<()> {
+        self.inner.rename(from, to)
+    }
+    fn remove(&self, name: &str) -> std::io::Result<()> {
+        self.inner.remove(name)
+    }
+    fn flush_folder(&self, under: &str) -> std::io::Result<()> {
+        self.inner.flush_folder(under)
+    }
+    fn list_folders(&self, under: &str) -> std::io::Result<Vec<String>> {
+        self.inner.list_folders(under)
+    }
+    fn remove_tree(&self, under: &str) -> std::io::Result<()> {
+        self.inner.remove_tree(under)
+    }
+    fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, core_base::register::Refusal> {
+        self.inner.lock_writer()
+    }
+    fn lock_writer_beside_another(&self) -> Result<LockTaken, core_base::register::Refusal> {
+        self.inner.lock_writer_beside_another()
+    }
+    fn folder(&self) -> Option<&Path> {
+        self.inner.folder()
+    }
+}
+
+// Guards against an erase being reported done while its sealed bytes are still on disk.
+#[test]
+fn an_erase_debt_stays_while_a_stat_of_its_bytes_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let fk = Arc::new(FileKey::generate());
+    let a = source(
+        &mut JOURNAL.open(dir.path(), &fk).1,
+        "src-a",
+        "a.txt",
+        b"bytes an erase takes",
+    );
+    let area = lease("area");
+    left_on_disk(dir.path(), &area, "lease", &[(&a, b"bytes an erase takes")]);
+    let blob = dir.path().join("blobs").join(a.hash.to_hex());
+    let sealed = std::fs::read(&blob).unwrap();
+    {
+        let (_store, mut w) = JOURNAL.open(dir.path(), &fk);
+        ops(&mut w, vec![Op::Delete { key: key("src-a") }]).unwrap();
+    }
+    std::fs::rename(
+        manifest(dir.path(), &area, "lease"),
+        manifest(dir.path(), &area, "owed"),
+    )
+    .unwrap();
+    std::fs::write(&blob, &sealed).unwrap();
+    let files = Arc::new(BlobStatsFailFiles::new(dir.path()));
+    let (_store, mut w) = Store::open_on(files.clone(), fk.clone(), BUILD).unwrap();
+    assert_eq!(
+        w.folder_copies_of(&key("src-a")).unwrap_err().word,
+        folder_words::ERASE_OWED,
+        "a stat that fails reads as a file still there"
+    );
+    files.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    w.reach_folders();
+    assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![]);
+}

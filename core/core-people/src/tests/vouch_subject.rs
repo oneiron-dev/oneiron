@@ -15,6 +15,17 @@ fn invitee_of(v: &Vault, id: &InvitationId) -> PersonId {
     read_invitation(&v.store.snapshot(), id).unwrap().0.person
 }
 
+// Guards a vouch naming no account proving a member whose record binds one.
+#[test]
+fn d16_a_vouch_naming_no_account_proves_no_member_whose_record_binds_one() {
+    let (mut v, hh, id) = hosted_with_account_invitation();
+    let here = v.signed_in_here();
+    let (member, _) = v.accept_with_account(&hh, id, &here).unwrap();
+    let ch = challenge(40);
+    assert_eq!(prove(&v.part, &v.rooting, &ch, &v.w.sign_in_to(&hh, member, subject("member"), &ch)).unwrap().person, member);
+    assert_eq!(word(prove(&v.part, &v.rooting, &ch, &v.w.sign_in(&hh, member, &ch))), words::OTHER_ACCOUNT);
+}
+
 /// An OPEN DOOR, not a promise: the compare of D16 is skipped for the first Owner, whose record
 /// binds no account. This test holds the door as it stands, so that closing it (start B binding
 /// the first Owner's account) changes this test and not a silent behaviour.

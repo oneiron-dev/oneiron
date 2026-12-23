@@ -81,6 +81,31 @@ fn a_key_directory_inside_a_vault_is_refused_before_it_is_made() {
     assert_eq!(made, keys.canonicalize().expect("the made directory"));
 }
 
+// Guards against key files made inside a vault under another spelling of it.
+#[cfg(unix)]
+#[test]
+fn the_vault_check_compares_directories_not_only_their_spellings() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let base = root.path().canonicalize().expect("the root resolves");
+    let vault = base.join("vault");
+    fs::create_dir(&vault).expect("the vault directory");
+    let alias = base.join("alias");
+    std::os::unix::fs::symlink(&vault, &alias).expect("another name for the vault");
+    for dir in [
+        alias.clone(),
+        alias.join("keys"),
+        alias.join("a").join("keys"),
+    ] {
+        assert_eq!(
+            refuse_inside_vaults(&dir, &[&vault]),
+            Err(KeystoreError::Unavailable(INSIDE_A_VAULT)),
+            "{}",
+            dir.display()
+        );
+    }
+    assert_eq!(refuse_inside_vaults(&base.join("keys"), &[&vault]), Ok(()));
+}
+
 /// Review of #10420: a vault directory reached through a dangling link
 /// (one whose target is missing) stands for that target as it will be
 /// made, so a key directory inside it is refused before anything is

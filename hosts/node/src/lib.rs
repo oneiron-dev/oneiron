@@ -1747,4 +1747,61 @@ mod tests {
                 && Arc::ptr_eq(&outside[&Name::new("p.wire")], &hosts)
         );
     }
+
+    // Guards against an unsolicited piece being kept and later handed to the Gate for an ask.
+    #[test]
+    fn a_piece_is_kept_only_from_a_machine_whose_run_waits_here_for_a_piece() {
+        let dir = tempfile::tempdir().unwrap();
+        let opening = Opening::on_this_machine(dir.path().join("data"), dir.path().join("keys"));
+        let mut host = Host::open(Opening {
+            first_person: "Owner".into(),
+            ..opening
+        })
+        .unwrap();
+        let from = MachineId::of(&[b"sender"]);
+        let ask = b"the ask".to_vec();
+        host.kept_back
+            .push((from, super::frame::piece(&ask, b"the piece")));
+        host.receive();
+        assert!(
+            host.pieces
+                .get(&from)
+                .is_none_or(|pieces| !pieces.contains_key(&ask)),
+            "an unsolicited piece was kept"
+        );
+        host.waiting.insert(
+            from,
+            super::Run {
+                from,
+                at: None,
+                units: Vec::new(),
+                split: false,
+            },
+        );
+        host.kept_back
+            .push((from, super::frame::piece(&ask, b"the piece")));
+        host.receive();
+        assert_eq!(
+            host.pieces
+                .get(&from)
+                .and_then(|pieces| pieces.get(&ask))
+                .map(Vec::as_slice),
+            Some(&b"the piece"[..])
+        );
+    }
+
+    // Guards against the kit seed being readable by any local process.
+    #[cfg(unix)]
+    #[test]
+    fn a_recovery_kit_file_is_readable_by_its_owner_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("kit.txt");
+        write_kit(&at, "kit text\n").unwrap();
+        assert_eq!(
+            std::fs::metadata(&at).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), "kit text\n");
+    }
 }

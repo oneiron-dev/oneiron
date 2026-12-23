@@ -108,3 +108,19 @@ fn a_stricter_row_landed_at_a_wider_place_after_a_narrow_one_binds_a_send_at_the
     assert_eq!(refused(c.call(None, verbs::RULES_LOOSEN, &RulesChange { rows: vec![only_wide] }, narrow)).word, words::NO_SUCH_RULE);
     assert_eq!(stored_rule_rows(&mut c), 3, "nothing was stored at the narrow place for it");
 }
+
+// Loss guarded: a looser rule lands through the tighten door with no Owner yes.
+#[test]
+fn a_looser_row_through_tighten_is_refused() {
+    let mut c = Compliance::installed();
+    land_the_seed(&mut c);
+    done(c.call(None, verbs::RULES_TIGHTEN, &RulesChange { rows: vec![uk_source_row()] }, home()), &verbs::RULES_TIGHTEN);
+    let mut looser = uk_source_row();
+    looser.prohibited_list_sources.clear();
+    looser.version += 1;
+    assert_eq!(refused(c.call(None, verbs::RULES_TIGHTEN, &RulesChange { rows: vec![looser] }, home())).word, words::NOT_TIGHTER);
+    let mut unknown_list = receiver(Some("UK"));
+    unknown_list.list_source = None;
+    let verdict = c.judge(vec![unknown_list], sender(), "email").remove(0);
+    assert!(verdict.asks.iter().any(|ask| ask.reason == AskReason::UnknownListSource), "the tighter row in force still binds: {verdict:?}");
+}

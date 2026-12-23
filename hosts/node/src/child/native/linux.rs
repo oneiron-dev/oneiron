@@ -910,3 +910,33 @@ pub(super) fn recv_exact_io(
     }
     check_revoked_result(Ok(()), &is_revoked)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
+    // Guards against a same-user impostor binding the worker socket instead of the guest.
+    #[test]
+    fn a_socket_peer_outside_the_guests_namespace_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let run_dir = root.path().join("run");
+        std::fs::create_dir(&run_dir).unwrap();
+        std::fs::set_permissions(&run_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket = run_dir.join("worker.sock");
+        let _impostor = UnixListener::bind(&socket).unwrap();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut guest = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let refused = verify_socket_and_connect(&run_dir, &socket, guest.id(), || true);
+        let _ = guest.kill();
+        let _ = guest.wait();
+        let err = refused
+            .err()
+            .expect("a peer outside the guest namespace is refused");
+        assert!(err.contains("not correlated"), "{err}");
+    }
+}

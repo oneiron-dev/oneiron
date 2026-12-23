@@ -158,3 +158,26 @@ fn a_text_file_and_its_title_land_whole_until_the_owner_sets_a_bound() {
         )
     );
 }
+
+// Unlanded bytes whose file cannot be kept must not be taken without a declaration.
+#[test]
+fn a_run_with_unlanded_bytes_that_cannot_be_kept_is_refused_unless_the_caller_declares_the_loss() {
+    let log = [
+        r#"{"type":"user","uuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:00Z","message":{"role":"user","content":"Task for Friday: pay the plumber 500 and send him the receipt."}}"#,
+        r#"{"type":"assistant","uuid":"a-1","parentUuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"I am sending the mail now."},{"type":"tool_use","id":"t-1","name":"mail.message.send","input":{"to":"plumber@example.com","body":"The money is on its way"}}]}}"#,
+    ]
+    .join("\n");
+    let mut vault = installed();
+    let source = attach(&mut vault, Adapter::Shipped(Format::ClaudeCodeLog), false);
+    let ran = run(&mut vault, source, log.as_bytes(), Some("s-1"));
+    assert_eq!((ran.upload_kept, ran.not_landed.tool_calls > 0), (true, true), "the first run keeps the file holding the unlanded tool arguments");
+    let thread = documents_of(&mut vault, ran.batch)[0];
+    switch(&mut vault, core_pack::verbs::SWITCH_OFF);
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, thread), home());
+    switch(&mut vault, core_pack::verbs::SWITCH_ON);
+    let again = upload(&mut vault, log.as_bytes());
+    let refused_run = Run { source, upload: Some(again), file_stem: Some("s-1".to_owned()), lose_unlanded: false };
+    let refusal = proofs_host::refused(vault.owner_answer(verbs::RUN, &refused_run, home()));
+    assert_eq!(refusal.word, pack_source_import::words::UPLOAD_CANNOT_BE_KEPT, "{}", refusal.why);
+    assert_eq!(uploads(&mut vault), 1, "the refused run took and deleted nothing");
+}

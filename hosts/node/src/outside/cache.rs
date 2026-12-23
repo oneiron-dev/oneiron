@@ -891,3 +891,88 @@ fn ended(pick: &Pick, end: End) -> Ended {
         end,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Command;
+
+    const TOP: &str = "CACHE_MEASURE_GUARD_TOP";
+    const SUB: &str = "CACHE_MEASURE_GUARD_SUB";
+
+    // A reclaim must not cross into a mounted volume inside its tree.
+    #[test]
+    fn measuring_a_tree_with_a_mounted_volume_inside_refuses_it() {
+        if let Ok(top) = std::env::var(TOP) {
+            // This run is already in its own user and mount namespace (`unshare -rm`
+            // below): mount the other volume, then measure as a caller measures.
+            let sub = PathBuf::from(std::env::var(SUB).expect("the mounted folder is named"));
+            let source = CString::new("tmpfs").expect("a volume name");
+            let target = CString::new(sub.as_os_str().as_bytes()).expect("a folder name");
+            let kind = CString::new("tmpfs").expect("a volume kind");
+            let mounted = unsafe {
+                libc::mount(
+                    source.as_ptr(),
+                    target.as_ptr(),
+                    kind.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            assert_eq!(
+                mounted,
+                0,
+                "tmpfs mounts at {}: {}",
+                sub.display(),
+                io::Error::last_os_error()
+            );
+            let top = Path::new(&top);
+            assert_ne!(
+                fs::symlink_metadata(top).expect("the tree").dev(),
+                fs::symlink_metadata(&sub)
+                    .expect("the mounted folder")
+                    .dev(),
+                "no other volume is mounted inside the tree"
+            );
+            std::fs::write(sub.join("on another volume"), b"x")
+                .expect("a file on the other volume");
+            let refused = measure(top, &Inodes::new(), &mut Inodes::new())
+                .err()
+                .expect("measuring crossed into the mounted volume");
+            assert!(
+                refused
+                    .to_string()
+                    .contains("another volume is mounted in the tree"),
+                "{refused}"
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().expect("a folder");
+        let top = dir.path().join("tree");
+        let sub = top.join("sub");
+        std::fs::create_dir_all(&sub).expect("a tree with a folder inside it");
+        std::fs::write(top.join("in the tree"), b"x").expect("a file in the tree");
+        let exe = std::env::current_exe().expect("this test program");
+        let out = Command::new("unshare")
+            .args([
+                "-rm",
+                exe.to_str().expect("this test program's path"),
+                "measuring_a_tree_with_a_mounted_volume_inside_refuses_it",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(TOP, &top)
+            .env(SUB, &sub)
+            .output()
+            .expect("unshare runs the mounted measure");
+        assert!(
+            out.status.success(),
+            "the mounted measure was not refused: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

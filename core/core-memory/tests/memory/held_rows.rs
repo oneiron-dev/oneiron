@@ -96,3 +96,21 @@ fn a_walk_crosses_no_row_its_reader_is_not_given() {
     v.apply(&ann, batch);
     assert_eq!(reached(&v, "ann"), [pages[0]]);
 }
+
+// Guards against a row written from a held row being read by someone the source does not name.
+#[test]
+fn a_row_written_from_a_held_row_is_read_by_its_holders_and_the_owner_alone() {
+    let mut v = Vault::new();
+    let key = anns_page(&mut v, &held());
+    let ann = person("ann", 60);
+    let record_kind = kinds().into_iter().find(|k| k.name == core_memory::shapes::KIND_RECORD).expect("Memory's record kind");
+    let summary = NewRecord { place: whole(), text: "a summary of the diary".into(), fields: Default::default(), source: Source::Inferred, level: 0, written_from: vec![key.clone()], origin: b"summary".to_vec(), occurred: None };
+    let (rid, batch) = put_record(&v.view(), &record_kind, &ann, summary).expect("ann writes a summary of her page");
+    v.apply(&ann, batch);
+    let row = record_key(rid);
+    let view = v.view();
+    assert!(read_row(&view, &member("ann"), &row).is_some(), "ann, the source's holder, reads the summary");
+    assert!(read_row(&view, &member("bo"), &row).is_none(), "bo, not named by the source, does not read the summary");
+    assert!(read_row(&view, &owner(), &row).is_some(), "the Owner reads the summary");
+}
+

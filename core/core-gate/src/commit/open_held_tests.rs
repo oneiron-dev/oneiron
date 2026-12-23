@@ -2044,3 +2044,98 @@ fn non_content_holders_row_seal_refusal_idempotency_and_holders_erased_with_comp
         "companion memory.holders row must stay intact"
     );
 }
+
+// Opening a held row clears named-holder locks only, so a row under a roster floor is refused and stands unchanged.
+#[test]
+fn opening_a_held_row_under_a_roster_floor_is_refused() {
+    use core_base::register::RegisterBuilder;
+    use core_rows::store::{Change, Stamp};
+
+    let (store, mut writer) = core_store::Store::open_in_memory();
+    let place = home();
+    let alice = id("alice");
+    let machine = id("machine-1");
+    let floored = Some(Readers::named([alice]).meet(&Readers::roster(id("room"))));
+
+    let mut reg = RegisterBuilder::<KindDecl>::new("kind");
+    for k in core_memory::kinds() {
+        reg.declare(&core_pack::CORE, k.name.clone(), k)
+            .expect("core kind");
+    }
+    let table_held =
+        KindDecl::new(KIND_TABLE_HELD, TABLE_HELD_PLAIN, Shape::Table).read_by(ReaderRule::Holders);
+    let table_open = KindDecl::new(KIND_TABLE_OPEN, TABLE_HELD_PLAIN, Shape::Table)
+        .read_by(ReaderRule::AnyoneInThePlace);
+    for k in [table_held, table_open] {
+        reg.declare(&PACK, k.name.clone(), k).expect("pack kind");
+    }
+    let kinds = reg.close();
+
+    let key = RowKey::by_id(TABLE_HELD_PLAIN, id("plain-floored"));
+    writer
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(
+                    Draft::of(
+                        key.clone(),
+                        KIND_TABLE_HELD,
+                        place,
+                        &"held under a roster floor".to_string(),
+                    )
+                    .with_readers(floored.clone()),
+                )
+                .put(
+                    Draft::of(
+                        core_memory::holders_key(&key),
+                        KIND_HOLDERS,
+                        place,
+                        &Holders::of_writer(alice),
+                    )
+                    .with_readers(Some(Readers::named([alice]))),
+                ),
+            &Stamp {
+                who: alice,
+                when: Moment(1_000),
+                basis: id("setup"),
+                machine,
+            },
+        ))
+        .expect("the floored held row stands");
+
+    let owner_reader = crate::view::Reader::Everything {
+        reader: id("owner"),
+        at: Moment(5_000),
+    };
+    let err = plan_open_held(
+        &store.snapshot(),
+        &kinds,
+        machine,
+        id("try-floored"),
+        Moment(2_000),
+        place,
+        std::slice::from_ref(&owner_reader),
+        true,
+        &OpenHeldArgs {
+            key: key.clone(),
+            open_kind: Some(KIND_TABLE_OPEN),
+            clear_writer_only_field: None,
+            only_if_source: None,
+            only_if_field_in: None,
+        },
+    )
+    .err()
+    .expect("opening clears named-holder locks only, never a roster floor");
+    assert_eq!(err.word, core_memory::words::WRONG_SHAPE);
+    let standing = store.snapshot().get(&key).expect("the row stands");
+    assert_eq!(
+        standing.readers, floored,
+        "the roster floor is not stripped"
+    );
+    assert!(
+        store
+            .snapshot()
+            .get(&core_memory::holders_key(&key))
+            .is_some(),
+        "the holders row stands"
+    );
+}

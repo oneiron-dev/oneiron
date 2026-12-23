@@ -93,3 +93,28 @@ fn a_reader_at_the_same_place_is_shown_no_unit_out_of_reach_and_one_elsewhere_no
     let refusal = refused(vault.call_as(&member.key, verbs::READ, &asked, home()));
     assert!(refusal.word.as_str().starts_with("grant."), "the member holds no power at the question's place: {refusal:?}");
 }
+
+// Guards: another member must not take over the owner's standing question.
+#[test]
+fn a_question_is_edited_paused_and_asked_by_its_own_asker_alone() {
+    use pack_standing_questions::forms::QuestionEdited;
+    let mut vault = vault();
+    let written = create(&mut vault, &question(WORDS_1, ten_units(), Keeping::Once), home());
+    let member = vault.let_in("a member here", Some(home()));
+    let shown: QuestionShown = done_as(vault.call_as(&member.key, verbs::READ, &QuestionAsked { question: written.question, version: None }, home()));
+    assert_eq!(shown.row.version, 1, "a reader of the place reads it");
+    let named = QuestionNamed { question: written.question };
+    let edit = QuestionEdited { question: written.question, from_version: 1, authored: question(WORDS_2, ten_units(), Keeping::Once) };
+    for answer in [
+        vault.call_as(&member.key, verbs::EDIT, &edit, home()),
+        vault.call_as(&member.key, verbs::PAUSE, &named, home()),
+        vault.call_as(&member.key, verbs::ASK, &AskAsked { question: written.question, units: None }, home()),
+    ] {
+        assert_eq!(refused(answer).word.as_str(), "standq.no_such_question");
+    }
+    let shown: QuestionShown = vault.owner(verbs::READ, &QuestionAsked { question: written.question, version: None }, home());
+    assert_eq!((shown.row.version, shown.state, shown.row.authored.words.as_str()), (1, QuestionState::Running, WORDS_1), "nothing of the member's calls was written");
+    let mine: QuestionWritten = done_as(vault.call_as(&member.key, verbs::CREATE, &question(WORDS_2, ten_units(), Keeping::Once), home()));
+    let paused: QuestionWritten = done_as(vault.call_as(&member.key, verbs::PAUSE, &QuestionNamed { question: mine.question }, home()));
+    assert_eq!(paused.state, QuestionState::Paused, "the member writes on their own question");
+}

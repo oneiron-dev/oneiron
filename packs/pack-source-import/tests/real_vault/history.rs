@@ -12,6 +12,34 @@ fn ledger(words: &[u8]) -> Vec<u8> {
     zip_of(&[("ledgers/curlew.md", words)], &[])
 }
 
+const MARCH: &[u8] = b"---\ntitle: Godwit ledger\n---\nThe sandpiper count was forty.\n";
+const APRIL: &[u8] = b"---\ntitle: Godwit ledger\n---\nThe sandpiper count was forty-two.\n";
+const MAY: &[u8] = b"---\ntitle: Godwit ledger\n---\nThe sandpiper count was fifty-one.\n";
+
+// Guards against an erasure being undone by the next import run.
+#[test]
+fn an_erased_document_does_not_land_again_from_its_source_with_the_same_words_or_new_ones() {
+    use crate::fixtures::stored_documents;
+    use core_pack_api::rows::memory::TABLE_ENTITY;
+    use core_pack_api::rows::store::RowKey;
+    let mut vault = installed();
+    let source = crate::fixtures::folder(&mut vault, true);
+    run(&mut vault, source, &ledger(MARCH), None);
+    let april = run(&mut vault, source, &ledger(APRIL), None);
+    assert_eq!(april.counts, Counts { seen: 1, superseded: 1, ..Counts::default() });
+    let erased = documents_of(&mut vault, april.batch)[0];
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, erased), home());
+    assert_eq!(undo(&mut vault, april.batch).archived, 0, "nothing of the erased version is left to undo");
+    let again = run(&mut vault, source, &ledger(APRIL), None);
+    assert_eq!(again.counts, Counts { seen: 1, known: 1, ..Counts::default() }, "the erased words do not land again");
+    let changed = run(&mut vault, source, &ledger(MAY), None);
+    assert_eq!(changed.counts, Counts { seen: 1, known: 1, ..Counts::default() }, "nor do new words for the erased item");
+    let held = vault.tables_holding(b"forty-two");
+    vault.reopen();
+    assert!(held.is_empty(), "rows that hold a word of the erased version: {held:?}");
+    assert_eq!(stored_documents(&mut vault), ["Godwit ledger"], "the first version is the one stored row");
+}
+
 fn undo(vault: &mut Vault, batch: Id) -> Undone {
     vault.owner(verbs::BATCH_UNDO, &BatchNamed { batch }, home())
 }

@@ -173,7 +173,75 @@ fn a_value_that_is_no_name_reads_as_the_callers_history_and_the_other_reaches_ar
     assert_eq!(force, CallReach::of(None));
 }
 
-/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+// An erased number's callers could be read back after the erase meant to take them.
+#[test]
+fn a_call_of_a_line_that_no_longer_stands_reads_as_no_call() {
+    use crate::forms::identity::{self, AddressSeen};
+    use crate::{body, call_id, call_key, kinds, verbs};
+    use core_pack_api::base::register::Refusal;
+    use core_pack_api::decls::grant::{Holder, HolderKind};
+    use core_pack_api::rows::scope::{Place, ScopeValue};
+    use core_pack_api::rows::store::{Draft, Row, RowKey, Stamp, View};
+    use core_pack_api::{ActContext, ActInput, CompiledBody, CoreCalls, InnerCall, SettingsInForce};
+
+    struct OneCall(Option<Row>);
+    impl View for OneCall {
+        fn get(&self, _: &RowKey) -> Option<Row> {
+            self.0.clone()
+        }
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            match &self.0 {
+                Some(row) if *table == kinds::CALL && row_key_bytes().starts_with(prefix) => vec![(row_key_bytes(), row.clone())],
+                _ => Vec::new(),
+            }
+        }
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+    fn row_key_bytes() -> Vec<u8> {
+        call_key(id("agent"), call_id(id("line"), "call-1")).key.clone()
+    }
+    struct Identity(bool);
+    impl CoreCalls for Identity {
+        fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
+            assert_eq!(verb, &identity::READ, "only the line's standing is asked");
+            let rows = self.0.then(|| AddressSeen { identity: id("line"), platform: crate::body::PLATFORM, address: "+15550100".into(), shape: provider::AddressShape::OwnAddress, face: identity::Face::AgentNamedAddress, speaks_for: id("agent"), facet: None, provider: Some(BRIDGE), state: identity::StateSeen::Provisioned, held_back_until: None, standing: identity::Standing::Good, start_mode: None });
+            InnerCall::Done(postcard::to_allocvec(&identity::ReadAnswer::Addresses(rows.into_iter().collect())).expect("the answer encodes"))
+        }
+        fn stage_blob(&self, _: &[u8]) -> Result<core_pack_api::rows::store::BlobHash, Refusal> {
+            Err(Refusal::new(Name::new("phone.test.no_blob"), "no bytes in this test"))
+        }
+        fn read_blob(&self, _: &dyn View, _: &RowKey, _: &core_pack_api::rows::store::BlobHash, _: core_pack_api::rows::store::ByteRange) -> Result<Vec<u8>, Refusal> {
+            Err(Refusal::new(Name::new("phone.test.no_blob"), "no bytes in this test"))
+        }
+        fn fill_outcome(&self, _: &core_pack_api::PortCall) -> Option<core_pack_api::PortAnswer> {
+            None
+        }
+        fn call_port(&self, call: &core_pack_api::PortCall, _: &[u8], _: Option<&core_pack_api::BoundEnvelope>) -> core_pack_api::PortAnswer {
+            panic!("no port in this test: {}", call.port)
+        }
+        fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
+            panic!("no memory in this test")
+        }
+    }
+    let place = Place::whole_world(id("home"));
+    let stamp = Stamp { who: id("agent"), when: Moment(1), basis: id("act"), machine: id("machine") };
+    let draft = Draft::in_form(call_key(id("agent"), call_id(id("line"), "call-1")), kinds::CALL, place, &row(CallState::Rang)).expect("the call row encodes");
+    let stored = Row::new(draft.kind, draft.place, stamp, draft.body);
+    let actor = Holder { kind: HolderKind::Person, id: id("owner") };
+    let cx = ActContext { actor, for_whom: actor, place, settings: SettingsInForce::new(), at: Moment(1), act: id("act"), scope: ScopeValue::nothing(actor.id, Moment(1)) };
+    let args = postcard::to_allocvec(&crate::forms::ReadArgs { line: None, not_reviewed_only: false }).expect("the arguments encode");
+    let input = ActInput { args, ..Default::default() }.encode();
+    let read = |stands: bool| {
+        let answer = body().call(&verbs::READ, &cx, &OneCall(Some(stored.clone())), &input, &Identity(stands)).expect("the read is answered");
+        postcard::from_bytes::<crate::forms::Calls>(&answer.output).expect("the calls read")
+    };
+    assert_eq!(read(false).calls, Vec::new(), "a call of a line that no longer stands reads as no call");
+    assert_eq!(read(true).calls.len(), 1, "a call of a standing line is listed");
+}
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with this VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
@@ -185,3 +253,29 @@ fn declaration_pin() {
 
 #[path = "../../declaration_pin.rs"]
 mod declaration_pin;
+
+// Loss guarded: a fallback place's reach widens an outside caller's reach.
+#[test]
+fn only_the_exact_item_source_can_widen_reach() {
+    use core_pack_api::decls::setting::{SettingPlace, SlotStanding, Source, ValueInForce};
+    let (line, other) = (id("line"), id("other"));
+    let mut found = ValueInForce {
+        key: crate::keys::REACH,
+        value: Value::Name(reach::WHOLE_VAULT),
+        source: Source::Row(SettingPlace::Item(line)),
+        standing: SlotStanding::Settled,
+        mark: None,
+    };
+    assert_eq!(reach::for_line(Some(&found), line), reach::WHOLE_VAULT);
+    assert_eq!(reach::for_line(Some(&found), other), reach::CALLER_HISTORY);
+    assert_eq!(reach::for_line(None, line), reach::CALLER_HISTORY);
+    for source in [
+        Source::Default,
+        Source::Row(SettingPlace::Vault),
+        Source::Row(SettingPlace::Item(other)),
+        Source::Row(SettingPlace::Person(line)),
+    ] {
+        found.source = source;
+        assert_eq!(reach::for_line(Some(&found), line), reach::CALLER_HISTORY, "{source:?}");
+    }
+}

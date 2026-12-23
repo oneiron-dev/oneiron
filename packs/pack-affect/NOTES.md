@@ -150,3 +150,9 @@ are the real pack's (`forms-tag`), so the real `tag.read` answer cannot drift fr
 - The coping claim's text form (`sums::coping_text`, PACK.md) and the two new refusal words: published again.
 - `// CHOICE[AFFECT-processed]`: `affect.processed` and `affect.processed.mark` stay here; their reader is an open
   question of the leads.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A caller not shown the person cannot record or look up coping claims about that person. Guard: `tests/affect/main.rs::gate::a_person_the_caller_is_not_shown_is_refused_at_the_record_and_at_the_lookup`. Break: in `src/body/coping.rs`, `person_shown`, `shown.then_some(()).ok_or_else(|| refuse(words::NO_SUCH_ROW, "the person is not shown to this act".into()))` becomes `let _ = shown; Ok(())`.

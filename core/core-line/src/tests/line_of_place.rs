@@ -54,6 +54,15 @@ fn the_nearest_line_of_the_unit_is_found_and_two_equally_near_are_refused_by_nam
     assert_eq!(of(&[other_unit, elsewhere]), Ok(None), "another unit's, and one that is not above the place");
 }
 
+// Guards against charging work at a place to an ancestor place's line.
+#[test]
+fn a_place_with_its_own_line_uses_that_line_not_an_ancestors() {
+    let mut w = World::new();
+    w.open_at(id("payer"), usd(), project("parent"));
+    let at = w.open_at(id("payer"), usd(), project("here"));
+    assert_eq!(w.line_of(&usd()), Ok(Some(at)), "the line at the place itself is nearest");
+}
+
 /// The reach of the lookup's refusal for a row that does not read: the lookup reads every line row of the machine,
 /// so one line row that cannot be read, of whatever unit and wherever it sits, refuses the lookup for every place
 /// (its unit and place cannot be told, so it may be the nearest). A line that is named is read by its own row alone

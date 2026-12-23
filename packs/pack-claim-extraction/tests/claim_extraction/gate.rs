@@ -257,3 +257,24 @@ fn a_phrase_wholly_before_1970_is_refused_and_not_answered_as_the_epoch() {
     );
     assert!(refusal.why.contains("1970"), "{refusal:?}");
 }
+
+// Loss: tool output stored as a note is read as the owner's own words, and candidates are attributed to the owner.
+#[test]
+fn a_note_the_owner_writes_as_a_tools_output_is_not_his_own_words() {
+    use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+    use core_pack_api::rows::memory::Source;
+    let mut vault = vault();
+    let args = PutRecordInput { kind: core_pack_api::base::register::Name::new("notes.note"), text: WORDS.into(), fields: Default::default(), source: Source::ToolOutput, level: core_pack_api::rows::scope::level::PRIVATE, written_from: vec![], origin: format!("extract-test-note-{}", WORDS.len()).into_bytes(), occurred: None };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&args).expect("plain"), ..core_pack_api::ActInput::default() };
+    let tool: core_pack_api::rows::store::RowKey = postcard::from_bytes(&done(vault.owner_frame(PUT_RECORD, frame, home()), &PUT_RECORD).0).expect("the record's key");
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let version = rows.iter().find(|(key, _)| key == &tool).map(|(_, row)| row.version()).expect("stored");
+    // Only the owner's own words are admitted as his: a tool's output counted as his would be read.
+    done(vault.set(None, keys::SPEAKERS, SettingValue::List(vec![SettingValue::Text("person".into())])), &core_pack_api::base::register::Name::new("setting.set"));
+    let asked = pack_claim_extraction::forms::CandidatesAsked { sources: vec![SourceAt { key: tool, version }] };
+    let found: pack_claim_extraction::forms::CandidatesFound = vault.owner(verbs::CANDIDATES, &asked, home());
+    assert!(found.candidates.is_empty(), "{found:?}");
+    let why = pack_claim_extraction::forms::UnreadWhy::SpeakerNotAdmitted;
+    assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![why], "{found:?}");
+}

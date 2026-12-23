@@ -25,6 +25,16 @@ fn installed_with_the_hub_and_used_with_no_step_by_hand() {
     assert_eq!(mine.clips[0].label, Some((LabelBy::Person, "a name the person said".to_string())));
 }
 
+// Guards against keeping a person's speech the vault was told not to keep.
+#[test]
+fn while_asr_retain_audio_is_off_nothing_of_the_persons_speech_is_kept() {
+    let mut vault = installed();
+    let off = refused(keep(&mut vault, None, "while-off"));
+    assert_eq!(off.word, words::AUDIO_NOT_RETAINED, "the refusal names the guard: {off:?}");
+    assert!(off.why.contains("asr.retain_audio"), "the refusal names the key: {off:?}");
+    assert!(rows_in(&mut vault, &kinds::CLIP).is_empty(), "no clip row holds the speech");
+}
+
 #[test]
 fn closed_reopened_and_ticked_the_clips_and_labels_stand_once() {
     let mut vault = installed();

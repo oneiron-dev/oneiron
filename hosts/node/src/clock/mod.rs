@@ -2088,4 +2088,62 @@ mod hold_defect_tests {
             (&json!("stopped"), &json!(15))
         );
     }
+
+    // Guards against the harness inheriting the gate and files the runner held.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn runner_marks_inherited_descriptors_close_on_exec() {
+        use std::io::Write as _;
+        if std::env::var_os("ONEIRON_CLOCK_RUNNER_PROBE").is_some() {
+            let at = std::ffi::CString::new("/dev/null").unwrap();
+            // SAFETY: a plain open of a fixed path, then a flag query on its descriptor.
+            let fd = unsafe { libc::open(at.as_ptr(), libc::O_RDONLY) };
+            let _ = runner();
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            std::process::exit(if flags >= 0 && flags & libc::FD_CLOEXEC != 0 {
+                0
+            } else {
+                4
+            });
+        }
+        let input = RunnerInput {
+            harness_protocol: HarnessProtocol::ClaudeCode,
+            turn: turn::Turn {
+                program: PathBuf::from("/nonexistent/program"),
+                harness: PathBuf::from("/nonexistent/harness"),
+                new: PathBuf::from("/nonexistent/workspace"),
+                seats: PathBuf::from("/nonexistent/seats"),
+                lead_key: PathBuf::from("/nonexistent/lead-key"),
+                place: "{}".into(),
+                room: "room".into(),
+                lead: "lead".into(),
+                resume: "resume".into(),
+                session: "session".into(),
+                task: "task".into(),
+                table: None,
+            },
+            launch: turn::TurnLaunch::default(),
+        };
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("runner_marks_inherited_descriptors_close_on_exec")
+            .env("ONEIRON_CLOCK_RUNNER_PROBE", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(serde_json::to_string(&input).unwrap().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }

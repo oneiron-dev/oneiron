@@ -1454,6 +1454,25 @@ pub(crate) mod tests {
         assert_eq!(tables.pins, vec![core().pin()]);
     }
 
+    // Guards against a stored default that does not fit keeping preset powers for every role.
+    #[test]
+    fn a_stored_default_of_the_role_table_that_does_not_fit_the_key_folds_as_the_strictest() {
+        let (store, mut w) = Store::open_in_memory();
+        let tables = build_tables(&core(), &[], &store.snapshot()).expect("the tables of the core alone");
+        let keys = &tables.keys;
+        apply(&mut w, core_setting::first_commit(keys));
+        let key = core_grant::KEY_ROLE_TABLE;
+        let in_force = |store: &Store| core_setting::value_in_force(&store.snapshot(), keys, &key, &core_setting::ReadAt::vault()).expect("the role table reads").value;
+        assert_eq!(in_force(&store), core_grant::default_role_table(), "the accepted default is in force");
+        let Value::Map(mut rows) = core_grant::default_role_table() else { panic!("the role table is a map") };
+        let Some(Value::List(powers)) = rows.values_mut().next() else { panic!("a role's powers are a list") };
+        powers.push(powers[0].clone());
+        let row = core_setting::DefaultRow { key: key.clone(), value: Value::Map(rows) };
+        let draft = core_rows::store::Draft::of(core_setting::default_row_key(&key), core_setting::KIND_DEFAULT, core_setting::store_place(&core_setting::SettingPlace::Vault), &row);
+        apply(&mut w, Batch::new().put(draft));
+        assert_eq!(in_force(&store), Value::Map(BTreeMap::new()), "no role holds a power");
+    }
+
     /// J3: the core's declaration as `open` builds it holds every word and purpose of every Gate
     /// module (the four entries' included), Replica's joined lists, the jobs and the Settings the
     /// Gate declares for the notions that cannot; the counts printed again.
@@ -1581,6 +1600,25 @@ pub(crate) mod tests {
         assert!(opened.tables.kinds.contains(&n("other.note")), "the pack that fits is in");
         assert!(!opened.tables.kinds.contains(&n("notes.extra.note")));
         assert_eq!(opened.core_row, CoreRow::Same);
+    }
+
+    // Loss: a sign-in alone, or a member with ordinary powers, switches sign-in-alone risky changes on.
+    #[test]
+    fn sign_in_changes_risky_settings_is_a_risky_setting() {
+        let (store, _w) = Store::open_in_memory();
+        let tables = build_tables(&core(), &[], &store.snapshot()).expect("the tables of the core alone");
+        let key = &keys::SIGN_IN_CHANGES_RISKY_SETTINGS;
+        let mark = core_setting::mark_in_force(&store.snapshot(), &tables.keys, key).expect("the mark reads");
+        assert_eq!(mark, core_decls::setting::SetBy::Risky, "the key is declared risky");
+        let nobody = core_setting::Caller { is_owner: false, owner_grants: &[] };
+        let refused = core_setting::may_change(key, mark, &nobody).expect_err("no Owner and no Grant naming the key");
+        assert_eq!(refused.word, core_setting::words::RISKY_NEEDS_OWNER, "{refused}");
+        let grant = Id::of(P, &[b"the grant"]);
+        let named = [core_setting::OwnerGrant { grant, keys: vec![key.clone()] }];
+        let under = core_setting::Caller { is_owner: false, owner_grants: &named };
+        assert_eq!(core_setting::may_change(key, mark, &under), Ok(core_setting::MayChange::UnderOwnerGrant(grant)), "a Grant naming the key changes it");
+        let owner = core_setting::Caller { is_owner: true, owner_grants: &[] };
+        assert_eq!(core_setting::may_change(key, mark, &owner), Ok(core_setting::MayChange::Owner), "the Owner changes it");
     }
 
     #[test]

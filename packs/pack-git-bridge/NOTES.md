@@ -113,3 +113,10 @@ No pack leans on this one. The forms (`forms.rs`): `RefsArgs`, `RefsSeen`, `Orig
 (with `RefUpdate`; also `git.push.force`'s), `Pushed`, `OriginMoveArgs`, `OriginMoved`, `LfsRow`, `LfsPutArgs`, `LfsPut`,
 `LfsGetArgs`, `LfsBytes`, `LfsVerifyArgs`, `LfsVerified`.
 
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: Only the owner's own direct act runs a worktree as the host user; a seat's or agent's worktree runs confined. Guard: `worktree::tests::only_the_owners_own_direct_act_runs_a_worktree_as_the_host_user`. Break: in `src/worktree.rs`, `make`, `let owners = cx.actor_is_owner(&core.owners()?) && !core.called_by_a_body();` becomes `let owners = true;`.
+- **sole-copy data lost**: A non-owner git.push takes creates only; every move of a standing ref goes through git.push.force and its guarded ask. Guard: `tests/owner_key_origin.rs::opening_signal_origin`. Break: in `src/body.rs`, `push`, `.any(|update| update.old_oid.is_some() || update.new_oid.is_none())` becomes `.any(|update| update.old_oid.is_some() && update.new_oid.is_none())`.
+- **sole-copy data lost**: A push lands nothing when a ref name is outside git's grammar, proposed twice, or under refs/replace/. Guard: `tests::a_name_twice_under_refs_replace_or_outside_the_grammar_lands_nothing`. Break: in `src/ref_landing_rules.rs`, `check_ref_moves`, `if !reasons.is_empty() {` becomes `if false && !reasons.is_empty() {`.

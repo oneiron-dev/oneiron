@@ -467,6 +467,158 @@ mod with_the_core {
         able: Vec<OfferAble>,
         unable: Vec<()>,
     }
+
+    use super::{a_batch, id};
+    use crate::body::{ShareBody, purge};
+    use crate::forms::{BatchRow, BatchState, CodeRow, WithdrawArgs};
+    use crate::{kinds, verbs};
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::decls::grant::Holder;
+    use core_pack_api::decls::grant::powers::DELETE_OWN;
+    use core_pack_api::rows::memory::{MemoryCalls, TABLE_RECORD};
+    use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+    use core_pack_api::rows::store::{BlobHash, ByteRange, Draft, Row, RowKey, Stamp, View};
+    use core_pack_api::{ActContext, ActInput, BoundEnvelope, CompiledBody, CoreCalls, InnerCall, PortAnswer, PortCall, RequestFrame, RequestKey};
+    use std::cell::RefCell;
+
+    const NOT_HERE: Name = Name::new("share.unit_test_not_here");
+
+    /// A core whose `memory.delete_own` answers by the piece it is handed, recording every verb asked.
+    struct PurgeCalls {
+        asked: RefCell<Vec<(Name, Vec<u8>)>>,
+    }
+
+    impl CoreCalls for PurgeCalls {
+        fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
+            self.asked.borrow_mut().push((verb.clone(), input.to_vec()));
+            let key: RowKey = postcard::from_bytes(&postcard::from_bytes::<ActInput>(input).unwrap().args).unwrap();
+            match key.key.as_slice() {
+                b"p1" => InnerCall::Done(Vec::new()),
+                b"p2" => InnerCall::Refused(Refusal::new(Name::new("memory.not_shown"), "gone")),
+                _ => InnerCall::Refused(Refusal::new(Name::new("gate.not_own_row"), "another's")),
+            }
+        }
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
+        fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
+            PortAnswer::Refused(Refusal::new(NOT_HERE, "no port in this test"))
+        }
+        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+            Err(Refusal::new(NOT_HERE, "no large bytes in this test"))
+        }
+        fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
+            Err(Refusal::new(NOT_HERE, "no large bytes in this test"))
+        }
+        fn memory(&self) -> &dyn MemoryCalls {
+            panic!("no move of Memory's is made in this test")
+        }
+    }
+
+    // Guards against purged pieces staying stored as records the Admin already removed from the batch.
+    #[test]
+    fn pieces_owed_to_the_purge_are_deleted_and_only_the_standing_ones_stay_owed() {
+        let place = Place::whole_world(Id::of(super::T, &[b"world"]));
+        let core = PurgeCalls { asked: RefCell::default() };
+        let mut row = BatchRow { purge_owed: vec![b"p1".to_vec(), b"p2".to_vec(), b"p3".to_vec()], ..a_batch() };
+        purge(place.clone(), &core, &mut row).unwrap();
+        assert_eq!(row.purge_owed, vec![b"p3".to_vec()], "a deleted or gone piece is owed no more; a refused one still stands");
+        let asked = core.asked.borrow();
+        assert_eq!(asked.len(), 3, "every owed piece was asked to be deleted");
+        assert!(asked.iter().all(|(verb, _)| *verb == DELETE_OWN), "each deletion is the core's delete_own");
+        let first: ActInput = postcard::from_bytes(&asked[0].1).unwrap();
+        assert_eq!((first.place, postcard::from_bytes::<RowKey>(&first.args).unwrap()), (Some(place), RowKey::new(TABLE_RECORD, b"p1".to_vec())));
+    }
+
+    /// Rows of one batch and its codes, as a view gives them.
+    struct Rows {
+        rows: Vec<(RowKey, Row)>,
+    }
+
+    impl View for Rows {
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            self.rows.iter().find(|(k, _)| k == key).map(|(_, row)| row.clone())
+        }
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            self.rows.iter().filter(|(k, _)| &k.table == table && k.key.starts_with(prefix)).map(|(k, row)| (k.key.clone(), row.clone())).collect()
+        }
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+
+    /// A core that journals the withdrawal request, keeping the frame it was handed.
+    struct Intake {
+        act: Id,
+        sent: RefCell<Option<Vec<u8>>>,
+    }
+
+    impl CoreCalls for Intake {
+        fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
+            InnerCall::Refused(Refusal::new(NOT_HERE, format!("no verb {verb} in this test")))
+        }
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
+        fn call_port(&self, call: &PortCall, bytes: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer {
+            assert_eq!(call, &PortCall::new(crate::ports::INTAKE, crate::ports::SEND));
+            assert!(bound.is_none());
+            let frame = RequestFrame::read(bytes).expect("the withdrawal request reads");
+            assert!(self.sent.replace(Some(frame.body)).is_none(), "one withdrawal request is sent");
+            PortAnswer::Journalled(RequestKey { act: self.act, number: 0 })
+        }
+        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+            Err(Refusal::new(NOT_HERE, "no large bytes in this test"))
+        }
+        fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
+            Err(Refusal::new(NOT_HERE, "no large bytes in this test"))
+        }
+        fn memory(&self) -> &dyn MemoryCalls {
+            panic!("no move of Memory's is made in this test")
+        }
+    }
+
+    fn row_of(key: RowKey, kind: &Name, place: Place, value: &impl serde::Serialize) -> (RowKey, Row) {
+        let stamp = Stamp { who: id(1), when: Moment(0), basis: id(2), machine: id(3) };
+        Draft::in_form(key, kind.clone(), place, value).expect("a row encodes").stamped(&stamp)
+    }
+
+    // Guards against withdrawing one source deleting every source's pieces at the intake.
+    #[test]
+    fn a_withdrawal_after_the_send_names_to_the_intake_only_the_sources_it_names() {
+        let place = Place::whole_world(Id::of(super::T, &[b"world"]));
+        let batch = id(42);
+        let (code_s1, code_s2) = ("aa".repeat(32), "bb".repeat(32));
+        let code_row = |piece: &[u8], source: &[u8], code: &str| {
+            let key = RowKey::new(kinds::CODE, [batch.to_stored().as_slice(), b"/", piece].concat());
+            row_of(key, &kinds::CODE, place.clone(), &CodeRow { batch, piece: piece.to_vec(), source: source.to_vec(), code: code.to_string() })
+        };
+        let view = Rows {
+            rows: vec![
+                row_of(RowKey::by_id(kinds::BATCH, batch), &kinds::BATCH, place.clone(), &BatchRow { state: BatchState::Sent, ..a_batch() }),
+                code_row(b"p1", b"s1", &code_s1),
+                code_row(b"p2", b"s2", &code_s2),
+            ],
+        };
+        let actor = Holder::person(id(7));
+        let cx = ActContext {
+            actor,
+            for_whom: actor,
+            place: place.clone(),
+            settings: Default::default(),
+            at: Moment(0),
+            act: id(9),
+            scope: ScopeValue::nothing(actor.id, Moment(0)),
+        };
+        let core = Intake { act: cx.act, sent: RefCell::new(None) };
+        let args = WithdrawArgs { batch, sources: vec![b"s2".to_vec()] };
+        let input = ActInput { args: postcard::to_allocvec(&args).unwrap(), ..ActInput::default() }.encode();
+        ShareBody::new().call(&verbs::WITHDRAW, &cx, &view, &input, &core).expect("the withdrawal is journalled");
+        let sent = String::from_utf8(core.sent.borrow().clone().expect("one request was sent")).unwrap();
+        assert!(sent.contains(&code_s2), "the named source's code is sent to the intake: {sent}");
+        assert!(!sent.contains(&code_s1), "no other source's code is sent to the intake: {sent}");
+    }
 }
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).

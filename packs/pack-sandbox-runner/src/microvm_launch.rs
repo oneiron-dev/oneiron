@@ -328,6 +328,22 @@ mod tests {
         }
     }
 
+    // Guards against a guest writing the host's rootfs image instead of running behind a read-only root.
+    #[test]
+    fn the_machine_has_a_read_only_root_and_no_network_device() {
+        let config = machine_config(
+            2,
+            GuestBudget {
+                wall_clock_secs: 30,
+                mem_mib: 512,
+                pids: 64,
+            },
+        );
+        assert_eq!(config["drives"][0]["is_read_only"], true);
+        assert_eq!(config["drives"][0]["is_root_device"], true);
+        assert!(config.get("network-interfaces").is_none());
+    }
+
     #[test]
     fn the_three_cgroup_controllers_must_be_named_as_words() {
         assert_eq!(

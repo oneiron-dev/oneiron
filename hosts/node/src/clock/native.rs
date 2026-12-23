@@ -1444,6 +1444,38 @@ mod tests {
         }
     }
 
+    // Guards against an assignment built by another person being accepted for the lead.
+    #[test]
+    fn an_assignment_built_by_another_person_is_not_accepted() {
+        let lead = id("lead").to_hex();
+        let place = Place::whole_world(id("world"));
+        let table = json!(place);
+        let profile: Profile = serde_json::from_value(json!({
+            "vault": id("vault").to_hex(),
+            "place": table,
+            "room": id("room").to_hex(),
+            "lead": lead,
+            "carrier": id("carrier").to_hex(),
+            "seats": "/seats",
+            "carrier_key": "/carrier-key",
+            "new": "/new",
+            "lead_key": "/lead-key",
+        }))
+        .unwrap();
+        let assignment = |builder: &str| {
+            let value = json!({
+                "table": table,
+                "task": id("task").to_hex(),
+                "builder": builder,
+                "revision": 1,
+                "digest": "a".repeat(64),
+            });
+            serde_json::to_vec(&value).unwrap()
+        };
+        assert!(validate_assignment(&profile, &assignment(&lead)).is_ok());
+        assert!(validate_assignment(&profile, &assignment(&id("another").to_hex())).is_err());
+    }
+
     /// The lead and the carrier each hold a Grant with no role at the place, and neither of them a role or a Grant of the
     /// whole vault that stands.
     #[test]

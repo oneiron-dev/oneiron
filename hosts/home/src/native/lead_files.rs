@@ -267,3 +267,64 @@ fn blob(root: &File, pin: &str, path: &str, limit: u64) -> Option<Vec<u8>> {
     let status = process.wait().ok()?;
     (status.success() && read.ok()? as u64 == size).then_some(bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The git child must start with none of this process's environment.
+    #[test]
+    #[allow(unsafe_code)]
+    fn the_git_child_inherits_no_environment_from_this_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = dir.path().join("repo");
+        let init = Command::new("/usr/bin/git")
+            .env_clear()
+            .args(["init", "-q", "--bare"])
+            .arg(&bare)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("git init runs");
+        assert!(
+            init.status.success(),
+            "git init failed: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        let repo = File::open(&bare).unwrap();
+        unsafe {
+            std::env::set_var("GIT_CONFIG_COUNT", "1");
+            std::env::set_var("GIT_CONFIG_KEY_0", "user.guardmarker");
+            std::env::set_var("GIT_CONFIG_VALUE_0", "guard-env-marker-value");
+            std::env::set_var("GIT_TRACE", "1");
+        }
+        let ran = git(&repo)
+            .args(["config", "--list"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output();
+        unsafe {
+            std::env::remove_var("GIT_CONFIG_COUNT");
+            std::env::remove_var("GIT_CONFIG_KEY_0");
+            std::env::remove_var("GIT_CONFIG_VALUE_0");
+            std::env::remove_var("GIT_TRACE");
+        }
+        let ran = ran.expect("the git child runs");
+        assert!(
+            ran.status.success(),
+            "git config --list failed: {}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        let shown = String::from_utf8_lossy(&ran.stdout);
+        assert!(shown.contains("core.hookspath=/dev/null"), "{shown}");
+        assert!(
+            !shown.contains("guard-env-marker-value"),
+            "the git child inherited this process's environment: {shown}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&ran.stderr).contains("trace:"),
+            "the git child inherited this process's environment"
+        );
+    }
+}

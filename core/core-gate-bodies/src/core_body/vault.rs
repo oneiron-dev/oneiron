@@ -425,7 +425,7 @@ mod tests {
     }
 
     /// A receipt head as the Gate stores it (its form with names), keyed by its id, with one line when it `wrote`.
-    fn stored_receipt(bed: &mut Bed, name: &str, at: u64, wrote: bool) -> Receipt {
+    fn stored_receipt(bed: &mut Bed, name: &str, at: u64, wrote: bool, under: Vec<core_base::fingerprint::Id>) -> Receipt {
         let ann = Holder::person(person("ann"));
         let receipt = Receipt {
             id: ReceiptId(id(name)),
@@ -436,7 +436,7 @@ mod tests {
             place: place(),
             at: Moment(at),
             machine: id("machine one"),
-            under: Vec::new(),
+            under,
             end: ReceiptEnd::Applied,
             word: None,
             changed: Vec::new(),
@@ -462,9 +462,9 @@ mod tests {
     #[test]
     fn the_owner_lists_the_receipts_of_a_stretch_in_time_order_and_no_one_else_does() {
         let mut bed = Bed::with_owner("ann");
-        let late = stored_receipt(&mut bed, "late", 3_000, false);
-        let early = stored_receipt(&mut bed, "early", 1_000, true);
-        stored_receipt(&mut bed, "after", 9_000, false);
+        let late = stored_receipt(&mut bed, "late", 3_000, false, Vec::new());
+        let early = stored_receipt(&mut bed, "early", 1_000, true, Vec::new());
+        stored_receipt(&mut bed, "after", 9_000, false, Vec::new());
         let ask = ReceiptsAsk { from: Moment(500), to: Moment(5_000), after: None };
         let page: ReceiptsPage = postcard::from_bytes(&bed.run(&verb("vault.receipts"), person("ann"), "r", &ask).unwrap().output).unwrap();
         let listed: Vec<(ReceiptId, Did)> = page.receipts.iter().map(|r| (r.receipt, r.did)).collect();
@@ -475,11 +475,24 @@ mod tests {
         assert_eq!(bobs, ReceiptsPage { receipts: Vec::new(), next: None }, "anyone else is given the page of a stretch with no receipt");
     }
 
+    // Naming a Grant must not let a non-owner learn the receipts under it.
+    #[test]
+    fn a_non_owner_gets_an_empty_page_even_with_a_grant_filter() {
+        let mut bed = Bed::with_owner("ann");
+        let grant = id("grant one");
+        stored_receipt(&mut bed, "under grant", 1_000, false, vec![grant]);
+        let ask = ReceiptsByGrantAsk { from: Moment(500), to: Moment(5_000), after: None, under: Some(grant) };
+        let owners: ReceiptsPage = postcard::from_bytes(&bed.run(&verb("vault.receipts"), person("ann"), "r", &ask).unwrap().output).unwrap();
+        assert_eq!(owners.receipts.len(), 1, "the Owner sees the receipt under that Grant");
+        let bobs: ReceiptsPage = postcard::from_bytes(&bed.run(&verb("vault.receipts"), person("bob"), "r", &ask).unwrap().output).unwrap();
+        assert_eq!(bobs, ReceiptsPage { receipts: Vec::new(), next: None }, "a non-owner naming a Grant learns no receipt");
+    }
+
     #[test]
     fn a_page_holds_at_most_five_hundred_and_the_cursor_gives_the_rest() {
         let mut bed = Bed::with_owner("ann");
         for n in 0..RECEIPTS_PAGE + 2 {
-            stored_receipt(&mut bed, &format!("r{n}"), 1_000 + n as u64, false);
+            stored_receipt(&mut bed, &format!("r{n}"), 1_000 + n as u64, false, Vec::new());
         }
         let mut ask = ReceiptsAsk { from: Moment(0), to: Moment(u64::MAX), after: None };
         let first: ReceiptsPage = postcard::from_bytes(&bed.run(&verb("vault.receipts"), person("ann"), "r", &ask).unwrap().output).unwrap();

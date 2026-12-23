@@ -7,7 +7,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_rows::memory::Query;
 use core_memory::index::{self};
 use core_rows::memory::{TABLE_CLAIM, TABLE_RECORD};
-use core_memory::shapes::{KIND_ERASE_MARK, KIND_RECORD, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE, TABLE_ERASE_SWEPT, TABLE_LINEAGE, TABLE_MARK};
+use core_memory::shapes::{KIND_ERASE_MARK, KIND_RECORD, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE, TABLE_ERASE_SWEPT, TABLE_LINEAGE, TABLE_MARK, KIND_REDACTION_MARK};
 use core_memory::*;
 use core_base::register::Name;
 use core_rows::scope::{Axis, Moment, Place, Window};
@@ -125,6 +125,25 @@ fn sees_all() -> ScopeValue {
 // Item 2: a redaction that arrives (replica-23; R5; ME-13)
 // ---------------------------------------------------------------------------------------------
 
+// A locally derived summary must not keep unredacted words after the source redaction arrives.
+#[test]
+fn a_redaction_that_arrives_seals_what_was_derived_here() {
+    use std::collections::BTreeSet;
+    let mut v = Vault::new();
+    let r = record(&mut v, &human(10), whole(), "the memo of alder", vec![], "act-10/1");
+    let d = record(&mut v, &agent(11), whole(), "a summary quoting alder", vec![r.clone()], "act-11/1");
+    let d2 = record(&mut v, &agent(12), whole(), "a digest quoting alder again", vec![d.clone()], "act-12/1");
+    let (mk, mrow) = arriving(&r, KIND_REDACTION_MARK, &Mark::Redacted { at: Moment(20) }, 20);
+    let a = redaction_arrived(&v.view(), &mk, &mrow, MarkLanding::InBatch).unwrap();
+    assert_eq!(a.sealed.iter().collect::<BTreeSet<_>>(), BTreeSet::from([&d, &d2]), "derived here is sealed by the arrival, at any depth");
+    v.apply(21, a.batch);
+    let view = v.view();
+    for k in [&d, &d2] {
+        assert_eq!(presence(&view, k), Some(PresenceState::Sealed), "sealed in the commit that lands the redaction");
+        assert!(read_row(&view, &sees_all(), k).is_none(), "read by no one: {k:?}");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Item 3: no shared count row (gate-j7c-1)
 // ---------------------------------------------------------------------------------------------
@@ -166,4 +185,45 @@ fn writer(name: &str, from: u64) -> (WriteContext, ScopeValue) {
 
 fn for_reader(reader: &ReaderScope) -> narrowed::ScopedMemory<'static> {
     narrowed::ScopedMemory::for_reader(reader.clone())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Item 1 (a): a repeat of an arriving erase changes nothing (RP-2)
+// ---------------------------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------------------------
+// Item 1 (b): two erases whose reaches overlap each keep their own case, in either order
+// ---------------------------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------------------------
+// Item 2: a redaction that arrives (replica-23; R5; ME-13)
+// ---------------------------------------------------------------------------------------------
+
+fn arriving_redaction(marked: &RowKey, at: u64) -> (RowKey, Row) {
+    arriving(marked, core_memory::shapes::KIND_REDACTION_MARK, &Mark::Redacted { at: Moment(at) }, at)
+}
+
+// Guards against an erased or deleted row returning when a weaker mark replaces its mark.
+#[test]
+fn an_arriving_redaction_never_weakens_a_delete_or_erase_mark() {
+    let mut v = Vault::new();
+    let r = record(&mut v, &human(10), whole(), "the memo", vec![], "act-10/1");
+    let b = delete(&v.view(), &human(12), &r, DeleteCause::Asked).unwrap();
+    v.apply(12, b);
+    assert!(matches!(mark_of(&v.view(), &r), Some(Mark::Deleted { .. })), "the delete mark stands first");
+    let (mk, mrow) = arriving_redaction(&r, 20);
+    let a = redaction_arrived(&v.view(), &mk, &mrow, MarkLanding::InBatch).unwrap();
+    v.apply(21, a.batch);
+    assert!(matches!(mark_of(&v.view(), &r), Some(Mark::Deleted { .. })), "a redaction never weakens a delete");
+
+    let mut v = Vault::new();
+    let r = record(&mut v, &human(10), whole(), "the memo", vec![], "act-10/1");
+    let (_, b) = erase_taken(&v.view(), &human(12), &r).unwrap();
+    v.apply(12, b);
+    assert!(matches!(mark_of(&v.view(), &r), Some(Mark::Erased { .. })), "the erase mark stands first");
+    let (mk, mrow) = arriving_redaction(&r, 20);
+    let a = redaction_arrived(&v.view(), &mk, &mrow, MarkLanding::InBatch).unwrap();
+    v.apply(21, a.batch);
+    assert!(matches!(mark_of(&v.view(), &r), Some(Mark::Erased { .. })), "a redaction never weakens an erase");
+
 }

@@ -96,3 +96,17 @@ fn a_rename_of_a_file_document_keeps_its_symbols_ids_and_their_edges_across_the_
     assert_eq!(kept(&after), kept(&before), "the rename kept each symbol's id and its edges");
     assert!(after.iter().all(|symbol| symbol.path == "src/new.rs"), "each symbol stands at the new path: {after:?}");
 }
+
+// Guards against a caller pinning a file document's version as history without handing or checking its bytes in this act.
+#[test]
+fn a_tree_handed_by_hashes_never_names_a_file_document_it_names_bytes_only() {
+    let mut vault = vault_with_documents();
+    let repository = repository(&mut vault);
+    let mine = file(&mut vault, repository, "src/a.rs", "mine\n");
+    let committed = commit_documents(&mut vault, repository, None, "mine", &[("src/a.rs", mine)]);
+    let (_, tree) = tree_at(&mut vault, repository, At::Commit(committed));
+    let handed = CommitRecordArgs { repository, parent: Some(committed), message: "by hand".into(), tree: TreeHanded::Hashes(tree), evidence: Vec::new() };
+    let refusal = proofs_host::refused(asked(&mut vault, verbs::COMMIT_RECORD, &handed));
+    assert_eq!(refusal.word, pack_code_history::words::INVALID, "a pin named by a caller is refused: {}", refusal.why);
+    assert!(refusal.why.contains("names bytes only"), "{}", refusal.why);
+}

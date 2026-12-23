@@ -802,6 +802,30 @@ fn stop_asking_writes_a_rung_0_row() {
     assert_eq!(word(answer(&v.view(), &given(ask, "holder1", Reply::StopAsking), &live(), &here(1))), words::FLOOR_NOT_LOOSENED);
 }
 
+// Guards against a stop-asking row letting a guarded act go with no ask.
+#[test]
+fn a_standing_row_never_covers_a_guarded_act() {
+    let about = Subject::Class(classes::REVERSIBLE_WORK);
+    let at = Reach::At(project_place("p1"));
+    let whom = Whom::Everyone;
+    let author = Author::StopAsking(person("holder1"));
+    let row = ModeRow { id: mode_row_id(&about, &at, &whom, &author), about, at, whom, mode: Mode::NeverAsk, author };
+    let rows = ModeRows { rows: vec![row.clone()], unreadable: 0 };
+    let agent = actor("ag", PersonKind::Agent, roles::MEMBER);
+    let chain = chain_of("p1", None);
+    let plain = act(classes::REVERSIBLE_WORK, &[], Undo::Undoable);
+    assert_eq!(standing_row(&rows, &plain, &agent, &chain), Some(row.id), "the standing row covers this unguarded act");
+    // The same act now reaches a guarded effect, as after a pack upgrade binds a new effect to it.
+    let guarded = act(classes::REVERSIBLE_WORK, &[effects::ERASE], Undo::Undoable);
+    assert_eq!(standing_row(&rows, &guarded, &agent, &chain), None, "a standing row covers no guarded act");
+    let declared = act_classes();
+    let class = declared.iter().find(|c| c.class == guarded.class);
+    let m = mode_in(Mode::AlwaysAsk);
+    let standing = standing_row(&rows, &guarded, &agent, &chain);
+    let input = DecideIn { act: &guarded, actor: &agent, power: &yes(), mode: &m, class, standing, model: None, live_owners: 1, veto_window_ms: 1 };
+    assert!(matches!(decide_with_guards(&input, &Guards::default()), Decision::Ask(_)), "a guarded act under a standing row still asks");
+}
+
 #[test]
 fn a_go_inside_its_window_waits_for_the_window_and_stops_the_climb() {
     let mut v = Vault::new();

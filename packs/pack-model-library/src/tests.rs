@@ -277,6 +277,55 @@ fn lead_can_tighten_but_not_retarget_or_remove_protections_or_owner_references()
     assert_eq!(saved.digest, next2.digest);
 }
 
+// Guards against a nested body writing an owner take inside the owner's act.
+#[test]
+fn an_inner_call_cannot_write_an_owner_take_even_when_the_owner_started_the_call() {
+    use proofs_host::calling_pack::{CALL, Called, calling};
+    let (caller, caller_body) = calling(PUT);
+    let build = proofs_host::Build::default()
+        .with_pack(declaration(), body())
+        .with_pack(caller.clone(), caller_body);
+    let mut v = Vault::open(build);
+    v.install(&declaration());
+    v.install(&caller);
+    v.never_ask_for_reversible_work();
+    let mut p = plan();
+    p.entries[0].owner_take = Some("note:owner".into());
+    let result: Called = v.owner(CALL, &p, place());
+    assert_eq!(
+        result.refused.as_deref(),
+        Some(OWNER_REQUIRED.as_str()),
+        "a nested call is not the owner's decision: {result:?}"
+    );
+    assert_eq!(
+        v.owner::<_, List>(READ, &Read::default(), place()).plan,
+        None,
+        "no revision was written"
+    );
+}
+
+// Guards against a plan proposing bytes past the owner's library budget cap.
+#[test]
+fn a_put_past_the_owners_byte_cap_is_refused() {
+    let mut v = installed();
+    let mut p = plan();
+    let saved: PutResult = v.owner(PUT, &p, place());
+    p.expected = Some(saved.digest);
+    let answer = v.set(None, BUDGET, Value::Int(10));
+    v.done_or_confirmed(answer, &Name::new("setting.set"));
+    assert_eq!(
+        refused(v.owner_answer(PUT, &p, place())).word,
+        INVALID_PLAN,
+        "the proposed bytes exceed the cap"
+    );
+    let list: List = v.owner(READ, &Read::default(), place());
+    assert_eq!(
+        list.plan.unwrap().digest,
+        saved.digest,
+        "the refused put wrote no revision"
+    );
+}
+
 trait LetDrop {
     fn let_drop(self);
 }

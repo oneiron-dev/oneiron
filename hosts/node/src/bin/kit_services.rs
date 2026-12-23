@@ -1283,4 +1283,119 @@ mod receiver {
             }
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn id(byte: u8) -> Id {
+            let mut raw = [byte; 33];
+            raw[0] = 1;
+            Id::from_stored(&raw).unwrap()
+        }
+
+        fn terms() -> Terms {
+            Terms {
+                service: id(21),
+                exchange: Place::whole_world(id(22)),
+                power: Name::new("gpu.order"),
+                account: "own".into(),
+                charge: None,
+            }
+        }
+
+        fn binding() -> Binding {
+            Binding {
+                key: ItemKey {
+                    vault: id(1),
+                    place: Place::whole_world(id(2)),
+                    room: id(3),
+                    kind: "fetch".into(),
+                    item: id(4),
+                },
+                asker: id(5),
+                source: [9; 32],
+                messages: vec![id(6)],
+                lead: id(5),
+                carrier: id(8),
+                handler: id(9),
+                rule: id(10),
+            }
+        }
+
+        // Guards against uncleared inputs being staged by the external queue service.
+        #[test]
+        fn queue_order_names_only_inputs_cleared_for_its_workload() {
+            let services = Services {
+                docs: None,
+                research: None,
+                picture: None,
+                queue_order: Some(Approval {
+                    terms: terms(),
+                    expires: Moment(10_000),
+                    share: 4,
+                    stopped: false,
+                    allows: Queue {
+                        workloads: BTreeMap::from([(
+                            "bench".to_string(),
+                            BTreeSet::from(["trays".to_string()]),
+                        )]),
+                        cards: BTreeMap::from([("card-7".to_string(), Moment(9_000))]),
+                        wait_ms: 3_600_000,
+                        store: "hub://lab/".into(),
+                    },
+                }),
+            };
+            let order = |inputs: Value| {
+                json!({"workload":"bench", "inputs":inputs, "account":"own",
+                    "card":{"held":"card-7"},
+                    "checkpoint":"hub://lab/run/checkpoint",
+                    "result":"hub://lab/run/result"})
+                .to_string()
+            };
+            assert!(
+                permit(
+                    &services,
+                    "queue-order",
+                    &order(json!(["trays"])),
+                    Moment(1_000)
+                )
+                .is_ok()
+            );
+            let stop = permit(
+                &services,
+                "queue-order",
+                &order(json!(["trays", "inbox"])),
+                Moment(1_000),
+            )
+            .err()
+            .expect("an uncleared input is refused");
+            assert_eq!(stop.why, "inputs-not-clean");
+            assert_eq!(stop.fault, Fault::Denied);
+        }
+
+        // Guards against a share being counted settled on another binding's receipt.
+        #[test]
+        fn receipt_file_counts_only_when_it_is_the_receipt_of_its_binding() {
+            let binding = binding();
+            let receipt = |accepted: Id| Receipt {
+                accepted: Acceptance {
+                    binding: binding.clone(),
+                    receipt: accepted,
+                },
+                text: id(31),
+                terms: terms(),
+                grant: id(32),
+            };
+            for (held, counts) in [
+                (receipt(receipt_of(&binding)), true),
+                (receipt(id(99)), false),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let shelf = Shelf(dir.path().to_path_buf());
+                assert!(shelf.put(&binding.key, "receipt", &held).is_ok());
+                assert_eq!(shelf.receipts().is_ok(), counts);
+            }
+        }
+    }
 }

@@ -527,3 +527,72 @@ fn a_former_owners_take_back_of_an_owners_role_signed_at_parents_from_before_the
         "the third person is still an Owner, the second is none"
     );
 }
+
+/// An owner-grade key alone must never empower its former Owner, or removals land with no Owner behind them.
+#[test]
+fn a_former_owner_made_an_admin_reaches_no_owner_with_the_old_owner_key() {
+    let AdminAndOwner {
+        mut m,
+        mut a,
+        admin,
+        owner,
+        owner_key,
+        ..
+    } = an_admin_and_a_second_owner();
+    let p2 = PersonId::of(&[b"second"]);
+    let give =
+        a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, owners_role(p2));
+    assert_eq!(m.take(&give), FoldOutcome::Counted);
+    let (old_key, _) = an_owner_key_from_their_kit(&mut a, &mut m, p2, &admin);
+    assert_eq!(m.folded.owners().len(), 3, "three Owners");
+    let take_back = a.s.next(
+        &m,
+        &a.owner,
+        a.vault,
+        grant_kinds::TAKE_BACK,
+        grant_payload(&TakeBack {
+            grant: GrantId::of(&[&give.id().0.to_stored()]),
+        }),
+    );
+    m.take(&take_back);
+    assert_eq!(
+        log::verdict(&m.view(), &take_back.id()),
+        Some(Verdict::Proved),
+        "the role as Owner is taken back"
+    );
+    assert!(
+        m.folded.owners().len() == 2 && !m.folded.owners().contains(&p2),
+        "the second person is an Owner no more"
+    );
+    let put_out =
+        a.s.next(&m, &old_key, a.vault, KIND_PERSON_PUT_OUT, remove(owner));
+    m.take(&put_out);
+    let key_gone = a.s.next(
+        &m,
+        &old_key,
+        a.vault,
+        KIND_KEY_REMOVED,
+        bytes(&KeyRemoval {
+            person: owner,
+            key: owner_key,
+        }),
+    );
+    m.take(&key_gone);
+    let not_an_owner_key = Some(Verdict::CountsForNothing(
+        core_people::words::NOT_AN_OWNER_KEY,
+    ));
+    assert_eq!(
+        log::verdict(&m.view(), &put_out.id()),
+        not_an_owner_key,
+        "the put-out reaches no Owner"
+    );
+    assert_eq!(
+        log::verdict(&m.view(), &key_gone.id()),
+        not_an_owner_key,
+        "the key removal reaches no Owner"
+    );
+    assert!(
+        m.folded.people.is_in(&owner) && m.folded.people.person_of_key(&owner_key) == Some(owner),
+        "the Owner is in with their key"
+    );
+}

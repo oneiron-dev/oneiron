@@ -1,7 +1,7 @@
 //! A tuning run through the real `gpu-jobs`: one order, local only, and a run that waits while no GPU of the vault
 //! is ready.
 
-use super::{other_offer, place, runtime, scope};
+use super::{other_offer, place, runtime, scope, rows_in};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use pack_gpu_jobs::forms::{DeviceClaim, Request, Sharing, WorkloadPin, WorkloadRef};
@@ -177,6 +177,56 @@ fn transcribed_by(vault: &mut Vault, who: Option<&core_secret::KeyHandle>) -> (S
         Some(key) => proofs_host::decode(&done(vault.call_as(key, pack_model_routing::verbs::TRANSCRIBE, &asked, place()), &pack_model_routing::verbs::TRANSCRIBE).0),
     };
     (answered.served.offer, answered.served.model_answered)
+}
+
+/// A teacher offer of the hub for the role `asr_teacher`, filled by the other stand-in, outside this machine.
+fn outside_teacher(vault: &mut Vault) -> String {
+    use pack_model_routing::forms::{CacheWindows, CallKind, Locality, Model, Offer, PaidBy, Prices, Provider, RowsChanged};
+    use std::collections::BTreeMap;
+    let provider = Provider {
+        name: "teacher-outside".into(),
+        filler: other_offer::PACK,
+        locality: Locality::ThirdParty,
+        host: Some("teacher.example.com".into()),
+        base_path: String::new(),
+        login: None,
+        codecs: BTreeMap::from([(CallKind::Transcribe, "local".to_string())]),
+        requests_a_minute: 0,
+        cache: CacheWindows::default(),
+        prepaid: false,
+        sends_output_cap: false,
+        max_output_tokens: 0,
+    };
+    let model = Model { id: "family/teacher-outside".into(), kinds: vec![CallKind::Transcribe], takes_images: false, takes_audio: true, context_tokens: 0, max_output_tokens: 0, prices: Prices::default(), descriptions: ["a teacher".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
+    let offer = Offer { name: "offer-teacher-outside".into(), model: model.id.clone(), provider: "teacher-outside".into(), wire_model: other_offer::MODEL.into(), kinds: vec![CallKind::Transcribe], paid: PaidBy::Free };
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::PROVIDER_PUT, &provider, place());
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::MODEL_PUT, &model, place());
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::OFFER_PUT, &offer, place());
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::HERE_REPORT, &(), place());
+    offer.name
+}
+
+fn asked_of(vault: &mut Vault, model: &str) -> u64 {
+    let rows = rows_in(vault, &other_offer::ASKED);
+    rows.iter().filter(|(key, _)| key.key == model.as_bytes()).filter_map(|(_, row)| row.read::<u64>()).sum()
+}
+
+// Guards against a private recording being sent to an outside teacher without the owner's key.
+#[test]
+fn a_teacher_label_is_not_made_at_an_outside_route_while_asr_teacher_outside_is_off() {
+    let mut vault = serving();
+    let outside = outside_teacher(&mut vault);
+    let roles = Value::Map(std::collections::BTreeMap::from([("asr_teacher".to_string(), Value::List(vec![Value::Text(outside)]))]));
+    let answer = vault.set(None, pack_model_routing::keys::ROLES, roles);
+    vault.done_or_confirmed(answer, &super::SET);
+    let _ = super::kept(super::keep(&mut vault, None, "teach-1"));
+    vault.tick_after(3_600_000);
+    vault.ticks(4);
+    assert_eq!(asked_of(&mut vault, other_offer::MODEL), 0, "no request to the outside teacher");
+    assert!(vault.open_asks().is_empty(), "nobody is asked to send the clip anywhere");
+    let listed: pack_personal_asr::forms::ClipsListed = vault.owner(verbs::CLIPS_LIST, &(), place());
+    assert_eq!(listed.unlabelled, 1, "the clip waits unlabelled");
+    assert!(listed.clips.iter().all(|c| c.label.is_none()), "no label was made at the outside route");
 }
 
 #[test]

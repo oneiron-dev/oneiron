@@ -411,6 +411,23 @@ fn giving_needs_someone_who_holds_what_is_given_and_a_delegate_cannot_pass_it_on
     assert_eq!(v.give("dave", "bob", None, &[powers::WORK]).unwrap_err().word, words::GIVER_LACKS_POWER);
 }
 
+// Guards against a Delegate keeping power after its parent grant is narrowed away from it.
+#[test]
+fn a_delegate_never_holds_more_than_its_grantor_holds_now() {
+    let mut v = Vault::new(&["alice", "bob", "carol"]);
+    let bob_admin = v.give("alice", "bob", Some(roles::ADMIN), &[]).unwrap();
+    let carol = v.holder("carol");
+    let d = v.give_act("bob", carol, None, &[powers::WORK], Reach::Vault, GrantKind::Delegate { ends: Moment(1_000_000) });
+    v.fold(&d).unwrap();
+    assert!(v.judge("carol", &powers::WORK, &Reach::Vault, 50).is_yes());
+    let n = Narrow { grant: bob_admin, at: Reach::Vault, removes: set(&[powers::WORK]), lower_maxima: BTreeMap::new() };
+    let act = v.sign("alice", act_kinds::NARROW, payload(&n), 60);
+    v.fold(&act).unwrap();
+    let delegate = GrantId::of(&[&d.id().0.to_stored()]);
+    assert_eq!(v.part.grant(&delegate).unwrap().1, GrantState::Standing, "no cascade write");
+    assert_eq!(word_of(v.judge("carol", &powers::WORK, &Reach::Vault, 50)), words::MISSING_POWER);
+}
+
 #[test]
 fn a_sub_projects_slice_is_no_wider_than_each_parents() {
     let mut v = Vault::new(&["alice", "bob"]);

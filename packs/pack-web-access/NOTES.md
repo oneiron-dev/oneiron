@@ -161,3 +161,10 @@ outside, sent once for its act); the port `web.render` (operation `web.render.re
 (`web.source.describe`: `Nothing` -> `SourceDescribed`; `web.source.query`: `SourceQuery` -> `Hits`), named by
 `web.search.provider`; the kind `web.page`; the effects `web.page_request`, `web.search_request`, `web.page_rows`,
 `web.account_rows`.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: A NAT64-spelled IPv4 floor address such as 64:ff9b::169.254.169.254 is judged as the IPv4 address it carries and refused. Guard: `tests/gate/main.rs::one_floor::the_pack_and_the_gate_judge_an_address_alike`. Break: in `src/address.rs`, `carried_ipv4`, `let nat64 = s[..6] == [0x64, 0xff9b, 0, 0, 0, 0];` becomes `let nat64 = false;`.
+- **read/write beyond grant**: web.crawl may leave the seed's origin only when the caller asks AND the Owner setting web.crawl.other_sites is on. Guard: `tests/gate/main.rs::sentences::a_walk_that_asks_for_other_sites_follows_them_until_the_owner_turns_that_off`. Break: in `src/body/mod.rs`, `call`, `let other_sites = asked.other_sites && matches!(self.setting(cx, &keys::CRAWL_OTHER_SITES), Value::Bool(true));` becomes `let other_sites = asked.other_sites || matches!(self.setting(cx, &keys::CRAWL_OTHER_SITES), Value::Bool(true));`.

@@ -2548,6 +2548,35 @@ mod tests {
             None
         );
     }
+
+    // A mover judged at another place must not move this room's roster.
+    #[test]
+    fn a_move_on_a_room_outside_the_acts_place_is_refused() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let bob = b.person("bob", PersonKind::Human);
+        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
+        let elsewhere = Place {
+            relationship: Axis::One(id("another place")),
+            ..world()
+        };
+        let add = RoomAdd {
+            room,
+            who: bob.id,
+            history: History::FromNow,
+            role: None,
+        };
+        assert_eq!(
+            b.call(&ADD_TO_ROOM, ana, elsewhere, &add).unwrap_err().word,
+            words::OUTSIDE_THE_PLACE,
+            "a move judged outside the room's place is refused"
+        );
+        let roster: Roster = output(&b.call(&ADD_TO_ROOM, ana, room_place(), &add).unwrap());
+        assert!(
+            roster.member(&bob.id).is_some(),
+            "the same move at the room's place lands"
+        );
+    }
 }
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).

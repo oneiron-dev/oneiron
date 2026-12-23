@@ -123,3 +123,37 @@ impl serde::Serialize for RawArgs {
         tuple.end()
     }
 }
+
+// Guards against sending revised words under an approval of the earlier version.
+#[test]
+fn a_send_naming_an_earlier_outgoing_version_than_the_approved_one_is_refused() {
+    use core_pack_api::ActInput;
+    use pack_mail::forms::SendArgs;
+    let mut vault = with_the_mailbox_imported();
+    let approved = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
+    let revised = vault.draft(None, Some(approved.outgoing), "mallory@example.net", "Sunday", "Changed words.");
+    assert_eq!(revised.revision, 2);
+    assert_ne!(revised.version, approved.version, "the revision is another version of the outgoing row");
+    // Everything but the outgoing version named is the revised draft's, as read now: only the version can refuse.
+    let args = postcard::to_allocvec(&SendArgs { outgoing: approved.outgoing, version: approved.version, draft_version: revised.draft_version }).expect("plain data");
+    let answer = vault.call(None, verbs::MESSAGE_SEND, ActInput { args, recipients: revised.recipients.clone(), ..ActInput::default() }, home());
+    let denial = refused(answer);
+    assert_eq!(denial.word, pack_mail::words::DRAFT_CHANGED, "{denial:?}");
+    assert_eq!(vault.sends_seen(), 0, "nothing leaves under the earlier approval");
+    assert_eq!(vault.read_draft(approved.outgoing).state, pack_mail::forms::OutgoingState::Drafted, "the revised draft waits for its own approval");
+}
+
+// A message that has left must not leave a second time.
+#[test]
+fn a_message_that_has_left_is_not_sent_again() {
+    let mut vault = with_the_mailbox_imported();
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday at the lake", "I bring the telescope on Sunday.");
+    assert!(matches!(vault.send(None, &draft), CallAnswer::Done { .. }), "the first send is journalled");
+    vault.ticks(6);
+    let sent = vault.read_draft(draft.outgoing);
+    assert_eq!((vault.sends_seen(), sent.state), (1, pack_mail::forms::OutgoingState::Sent), "one send reached the provider and settled as sent");
+    let again = refused(vault.send(None, &sent));
+    assert_eq!(again.word, pack_mail::words::WRONG_STATE, "{}", again.why);
+    vault.ticks(3);
+    assert_eq!(vault.sends_seen(), 1, "no second copy leaves");
+}

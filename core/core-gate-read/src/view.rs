@@ -2903,4 +2903,283 @@ mod tests {
             given.body
         );
     }
+
+    // Guards against one reader being given another reader's kept corpus sum.
+    #[test]
+    fn a_kept_corpus_is_not_given_to_another_reader() {
+        let ann = || person("ann", &[world("a")], level::PRIVATE);
+        let (mut kept, mut fresh) = (vault(), vault());
+        for v in [&mut kept, &mut fresh] {
+            put(v, owner(), world("a"), level::PRIVATE, "the harbour lights", "a1").expect("a row ann sees");
+            put(v, owner(), world("a"), level::PRIVATE, "harbour cranes and harbour gulls over a quiet street", "a2").expect("a second one");
+            put(v, owner(), world("b"), level::PRIVATE, "harbour of another world", "b1").expect("another world");
+        }
+        let first = search(&view(&kept, ann()), "harbour");
+        assert_eq!(first.len(), 2, "ann sees her two rows");
+        assert_eq!(search(&view(&kept, ann()), "harbour"), first, "ann's second search uses her kept sum");
+        assert_eq!(
+            search(&view(&kept, owner()), "harbour"),
+            search(&view(&fresh, owner()), "harbour"),
+            "the Owner is not given ann's sum"
+        );
+    }
+
+    // A row lowered after it was read must still be judged at the band it was served at, or the shown floor drops.
+    #[test]
+    fn a_row_lowered_after_it_was_read_is_judged_at_the_band_it_was_served() {
+        let mut v = vault();
+        let key = put(&mut v, owner(), world("a"), level::RESTRICTED, "the harbour plans", "n1").expect("the note lands");
+        let view = view(&v, owner());
+        view.get(&key).expect("the body reads the note");
+        let row = v.store.snapshot().get(&key).expect("the note");
+        let mut body: RecordBody = row.read().expect("a record");
+        body.level = level::PUBLIC;
+        let stamp = Stamp { who: id("owner"), when: Moment(60), basis: id("the inner act's receipt"), machine: id("this machine") };
+        v.write.apply(Change::from_batch(Batch::new().put(Draft::of(key.clone(), row.kind.clone(), row.place, &body)), &stamp)).expect("the inner act lowers the note");
+        view.see_own_inner_commit(v.store.snapshot());
+        assert_eq!(view.shown().iter().map(|s| s.level).collect::<Vec<_>>(), vec![level::RESTRICTED], "the band it was served at");
+    }
+
+    // A document with one edit the reader is not shown must never be given partly, or an edit proceeds on a shorter text.
+    #[test]
+    fn a_document_with_a_withheld_newest_edit_is_not_given_partly() {
+        use core_rows::document::{DocumentId, TextChange};
+        use core_rows::memory::{MemoryCalls, NewEntity};
+        let mut v = vault();
+        let kind = v.tables.kinds.get(&PAGE).expect("the page kind").clone();
+        let cx = WriteContext { writer: Writer { id: id("owner"), class: WriterClass::Human }, at: Moment(10) };
+        let stamp = |when: u64| Stamp { who: id("owner"), when: Moment(when), basis: id("receipt"), machine: id("this machine") };
+        let new = NewEntity { origin: b"act-1/note".to_vec(), place: world("a"), label: "field notes".into(), fields: BTreeMap::new(), level: level::PUBLIC, document: Some("the heron stands".into()), source: Source::UserStated, written_from: Vec::new() };
+        let (entity, batch) = core_memory::put_entity_with_document(&v.store.snapshot(), &|_: &RowKey| true, &kind, &cx, new).expect("the note");
+        v.write.apply(Change::from_batch(batch, &stamp(10))).expect("the note lands");
+        let source = put(&mut v, owner(), world("a"), level::RESTRICTED, "seen at dusk", "act-2/1").expect("the source lands");
+        let change = core_memory::DocumentChange { offset: 16, remove: 0, insert: " at dusk".into(), source: Source::UserStated, written_from: vec![source] };
+        let batch = core_memory::edit_document(&v.store.snapshot(), &kind, &cx, entity, change).expect("the edit lands");
+        v.write.apply(Change::from_batch(batch, &stamp(30))).expect("applied");
+        let snapshot = v.store.snapshot();
+        let whole_view = view(&v, person("reader", &[world("a")], level::RESTRICTED));
+        let whole = whole_view.memory();
+        assert_eq!(whole.read_document(&snapshot, entity).as_deref(), Some("the heron stands at dusk"), "a reader shown every edit reads the whole text");
+        let reader_view = view(&v, person("reader", &[world("a")], level::SENSITIVE));
+        assert!(reader_view.get(&core_memory::entity_key(entity)).is_some(), "the entity itself is still shown");
+        let door = reader_view.memory();
+        assert_eq!(door.read_document(&snapshot, entity), None, "one withheld edit withholds the document whole");
+        let owner_view = view(&v, owner());
+        let read = owner_view.memory().read_at(&snapshot, DocumentId::head(entity), None).expect("the Owner reads the document whole");
+        let refusal = door.edit(&snapshot, &kind, &cx, DocumentId::head(entity), &read.version, vec![TextChange { from: read.cursor(0), to: read.cursor(0), insert: "x".into() }], Source::UserStated, &[]).expect_err("no edit of a document not given whole");
+        assert_eq!(refusal.word, core_memory::words::NOT_SHOWN, "refused as not shown whole, never by editing a shorter text");
+    }
+
+    // Guards forged human provenance written by an act no human made.
+    #[test]
+    fn an_act_no_human_made_never_writes_as_human_through_the_memory_door() {
+        use core_rows::memory::{MemoryCalls, RecordBody, TABLE_RECORD};
+        let mut v = vault();
+        let kind = v
+            .tables
+            .kinds
+            .get(&NOTE)
+            .expect("the note kind is declared")
+            .clone();
+        let view = view(&v, owner()).written_by(Writer {
+            id: id("agent"),
+            class: WriterClass::Agent,
+        });
+        let cx = WriteContext {
+            writer: Writer { id: id("ann"), class: WriterClass::Human },
+            at: Moment(50),
+        };
+        let new = NewRecord {
+            place: world("a"),
+            text: "words an agent brought in".into(),
+            fields: BTreeMap::new(),
+            source: Source::ToolOutput,
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+            origin: b"agent words".to_vec(),
+            occurred: None,
+        };
+        let (rid, batch) = view
+            .memory()
+            .put_record(&view, &kind, &cx, new)
+            .expect("the agent's record is put");
+        let stamp = Stamp {
+            who: id("agent"),
+            when: Moment(50),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+        v.write
+            .apply(Change::from_batch(batch, &stamp))
+            .expect("applied");
+        let row = v
+            .store
+            .snapshot()
+            .get(&RowKey::by_id(TABLE_RECORD, rid.0))
+            .expect("the record row");
+        let body = row.read::<RecordBody>().expect("the record reads");
+        assert_eq!(body.writer.id, id("agent"), "the proved writer's id");
+        assert_eq!(
+            body.writer.class,
+            WriterClass::Agent,
+            "the proved writer's class, not the body's Human"
+        );
+    }
+
+    // A row whose lineage stopped reading, or that a holders term holds, gives no index entry to a scan or a search.
+    #[test]
+    fn no_index_entry_is_given_for_a_row_whose_lineage_no_longer_reads_or_that_is_held() {
+        let mut v = vault();
+        let stale = put(
+            &mut v,
+            owner(),
+            world("a"),
+            level::PRIVATE,
+            "harbour with a lineage that broke",
+            "a1",
+        )
+        .expect("the row whose lineage will break");
+        let held = put(
+            &mut v,
+            owner(),
+            world("a"),
+            level::PRIVATE,
+            "harbour held by its writer",
+            "a2",
+        )
+        .expect("the row that will be held");
+        let kept = put(
+            &mut v,
+            owner(),
+            world("a"),
+            level::PRIVATE,
+            "harbour that still reads",
+            "a3",
+        )
+        .expect("the row that still reads");
+        let posting = |key: &RowKey| ix::posting_key(&ix::term_id("harbour"), &ix::encode_row_key(key));
+        let before = view(&v, owner());
+        assert!(before.get(&posting(&stale)).is_some(), "given while its lineage reads");
+        assert!(before.get(&posting(&held)).is_some(), "given while no holders term holds it");
+        let unreadable = Draft::new(
+            core_memory::lineage_key(&stale),
+            core_rows::memory::KIND_LINEAGE,
+            world("a"),
+            vec![0xff; 3],
+        );
+        let holders = Draft::of(
+            core_memory::holders_key(&held),
+            core_rows::memory::KIND_HOLDERS,
+            world("a"),
+            &core_rows::memory::Holders::of_writer(id("owner")),
+        );
+        let stamp = Stamp {
+            who: id("owner"),
+            when: Moment(60),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+        v.write
+            .apply(Change::from_batch(Batch::new().put(unreadable).put(holders), &stamp))
+            .expect("the lineage breaks and the holders term stands");
+        let after = view(&v, owner());
+        assert_eq!(
+            after.get(&posting(&stale)),
+            None,
+            "no posting of a row whose lineage no longer reads"
+        );
+        assert_eq!(after.get(&posting(&held)), None, "no posting of a held row");
+        assert_eq!(
+            search(&after, "harbour").into_iter().map(|(k, _)| k).collect::<Vec<_>>(),
+            vec![kept],
+            "only the row that reads and is not held is found"
+        );
+    }
+
+    // A row read again after its own inner act raised, moved and rewrote it is judged at both readings in shown().
+    #[test]
+    fn a_row_read_again_at_a_new_version_is_judged_in_shown_at_the_new_band_place_and_moment() {
+        let mut v = vault();
+        let key = put(
+            &mut v,
+            owner(),
+            world("a"),
+            level::PUBLIC,
+            "the harbour plans",
+            "n1",
+        )
+        .expect("the note lands");
+        let view = view(&v, owner());
+        view.get(&key).expect("the body reads the note");
+        let row = v.store.snapshot().get(&key).expect("the note");
+        let mut body: RecordBody = row.read().expect("a record");
+        body.level = level::RESTRICTED;
+        let stamp = Stamp {
+            who: id("owner"),
+            when: Moment(60),
+            basis: id("the inner act's receipt"),
+            machine: id("this machine"),
+        };
+        v.write
+            .apply(Change::from_batch(
+                Batch::new().put(Draft::of(key.clone(), row.kind.clone(), world("b"), &body)),
+                &stamp,
+            ))
+            .expect("the inner act raises and moves the note");
+        view.see_own_inner_commit(v.store.snapshot());
+        view.get(&key).expect("the body reads the note again");
+        let shown = view.shown();
+        assert!(
+            shown.iter().any(|s| s.level == level::PUBLIC && s.place == world("a") && s.written == Moment(50)),
+            "judged as it was read first: {shown:?}"
+        );
+        assert!(
+            shown.iter().any(|s| s.level == level::RESTRICTED && s.place == world("b") && s.written == Moment(60)),
+            "judged as it was read again, at the higher band, new place and later moment: {shown:?}"
+        );
+    }
+
+    // A turn is shown at the band its keeper stamped, so a reader below that band is given nothing of it.
+    #[test]
+    fn a_turn_is_shown_at_the_band_its_keeper_stamped_and_given_to_no_reader_below_it() {
+        use core_rows::conversation::{ConversationId, SessionId, TABLE_TURN, TurnBody, TurnId};
+        let mut v = vault();
+        let key = core_rows::conversation::turn_key(
+            ConversationId::of(&[b"c"]),
+            TurnId::of(&[b"a sealed turn"]),
+        );
+        let body = TurnBody {
+            conversation: ConversationId::of(&[b"c"]),
+            session: SessionId::of(&[b"s"]),
+            author: id("owner"),
+            at: Moment(50),
+            follows: None,
+            thread: None,
+            text: "the harbour plans".into(),
+            level: level::SEALED,
+            kept: Vec::new(),
+        };
+        let stamp = Stamp {
+            who: id("owner"),
+            when: Moment(50),
+            basis: id("the keeper's receipt"),
+            machine: id("this machine"),
+        };
+        let draft = Draft::in_form(key.clone(), TABLE_TURN, world("a"), &body).expect("a turn encodes");
+        v.write
+            .apply(Change::from_batch(Batch::new().put(draft), &stamp))
+            .expect("the turn lands");
+        let owners = view(&v, owner());
+        owners.get(&key).expect("the Owner opens the sealed turn");
+        assert_eq!(
+            owners.shown().iter().map(|s| s.level).collect::<Vec<_>>(),
+            vec![level::SEALED],
+            "shown at the band it was stamped"
+        );
+        let below = view(&v, person("bea", &[world("a")], level::RESTRICTED));
+        assert!(
+            below.get(&key).is_none() && below.scan(&TABLE_TURN, &[]).is_empty(),
+            "a reader below its band is given nothing"
+        );
+    }
 }

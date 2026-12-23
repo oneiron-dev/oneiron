@@ -419,3 +419,82 @@ pub(in crate::clock::handoff) fn reconcile_reports(p: &Profile, store: &crate::c
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::ItemKey;
+    use core_base::fingerprint::Purpose;
+    use core_rows::scope::Place;
+    use pack_talk::forms::{
+        Addressed, BoundJobEnd, End as TalkEnd, PartArgs, PostArgs, TurnPlacing,
+    };
+
+    fn id(n: u8) -> Id {
+        Id::of(Purpose::new("clock.handoff.test"), &[&[n]])
+    }
+
+    // Guards against a report for another request being delivered as this item's result.
+    #[test]
+    fn a_job_end_report_for_another_request_is_not_delivered() {
+        let (item, other, room, vault, lead, order, result, report) =
+            (id(1), id(2), id(3), id(4), id(5), id(6), id(7), id(8));
+        let binding = Binding {
+            key: ItemKey {
+                vault,
+                place: Place::whole_world(id(9)),
+                room,
+                kind: "job".into(),
+                item,
+            },
+            asker: id(10),
+            source: [0; 32],
+            messages: vec![],
+            lead,
+            carrier: id(11),
+            handler: id(12),
+            rule: id(13),
+        };
+        let report_for = |request| {
+            let text = format!(
+                "answer to request {} (job): {}\nverdict kept",
+                item.to_hex(),
+                result.to_hex()
+            );
+            let bound = BoundJobEnd {
+                post: PostArgs {
+                    placing: TurnPlacing {
+                        room,
+                        thread: None,
+                        head: None,
+                        answers: None,
+                        addressed: vec![Addressed::Person(lead)],
+                        once_for: None,
+                        continues: None,
+                        regenerates: None,
+                        started_session: None,
+                    },
+                    parts: vec![PartArgs {
+                        text,
+                        quote: None,
+                    }],
+                    end: TalkEnd::Complete,
+                    level: None,
+                },
+                order,
+                request,
+                result,
+                report,
+            };
+            Report {
+                id: report,
+                order,
+                call: format!("job-end/{}/{}", vault.to_hex(), order.to_hex()),
+                args: postcard::to_allocvec(&bound).unwrap(),
+                status: Delivery::Due,
+            }
+        };
+        assert_eq!(report_for(item).matches(&binding, order), Some(()));
+        assert_eq!(report_for(other).matches(&binding, order), None);
+    }
+}

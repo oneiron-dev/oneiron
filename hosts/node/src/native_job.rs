@@ -1421,4 +1421,86 @@ mod tests {
             }
         }
     }
+
+    // Guards against a carrier launching the lead's bound job under its own name.
+    #[test]
+    fn a_launch_by_anyone_but_the_ordering_person_is_refused() {
+        let Fixture {
+            _folder,
+            scope,
+            request,
+            win,
+        } = fixture();
+        let ticket = request.ticket.clone();
+        let spec = request.spec.clone();
+        let bound = bind(&scope, &request).unwrap();
+        arm(&scope, bound.key, win.clone()).unwrap();
+        let mut args = vec![bound.pin.entry.clone()];
+        for (name, hash) in &bound.inputs {
+            args.push(name.clone());
+            args.push(core_base::hex::encode(&hash.0));
+        }
+        let ask = ScopeLaunch {
+            key: bound.key,
+            scope_form: Name::new("test.scope"),
+            spec: Vec::new(),
+            args,
+            request: Default::default(),
+            devices: Vec::new(),
+            cutoff_at: None,
+            require: Vec::new(),
+            network: Name::new("none"),
+            outputs: vec![
+                bound.deliverable.clone(),
+                VERDICT_FILE.into(),
+                COMPLETE_FILE.into(),
+            ],
+        };
+        let resumed_notes: BTreeMap<Place, Id> = win.stop_revisions.iter().copied().collect();
+        let launch = |beneficiary| {
+            check_launch(
+                &scope,
+                bound.key,
+                bound.order,
+                bound.attempt,
+                beneficiary,
+                &ask,
+                &spec,
+                Some(&ticket),
+                true,
+                true,
+                &resumed_notes,
+            )
+        };
+        assert!(matches!(
+            launch(Some(bound.ordering_person)),
+            LaunchGuard::Allow
+        ));
+        assert!(matches!(launch(None), LaunchGuard::Allow));
+        assert!(matches!(
+            launch(Some(bound.carrier)),
+            LaunchGuard::Refuse("native job binding or persona mismatch")
+        ));
+    }
+
+    // Guards against spending the lead's plan account on work the lead never armed.
+    #[test]
+    fn a_win_from_another_ordering_person_arms_no_bound_job() {
+        let Fixture {
+            _folder,
+            scope,
+            request,
+            win,
+        } = fixture();
+        let bound = bind(&scope, &request).unwrap();
+        let mut other_person = win.clone();
+        other_person.ordering_person = id("third person");
+        assert_ne!(other_person.ordering_person, bound.ordering_person);
+        assert_ne!(other_person.ordering_person, other_person.carrier);
+        assert_eq!(arm(&scope, bound.key, other_person), Err(Error::Invalid));
+        assert_eq!(
+            arm(&scope, bound.key, win.clone()).unwrap().armed,
+            Some(win)
+        );
+    }
 }

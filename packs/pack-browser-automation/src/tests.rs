@@ -51,6 +51,21 @@ mod the_verb_of_a_click {
             }
         }
     }
+
+    // A payment could move behind an unnamed control on a signed-in origin.
+    #[test]
+    fn a_control_with_no_name_is_the_strictest_on_a_signed_in_origin_when_the_owner_asks() {
+        use crate::effect_class::EFFECT_UNKNOWN;
+        for (signed_in, unlisted_asks) in [(true, true), (true, false), (false, true), (false, false)] {
+            let control = Control { name: "", address: Some("https://shop.example/account"), listed: None, signed_in, unlisted_asks };
+            let got = class_of_click(&control).expect("within the ceiling");
+            if signed_in && unlisted_asks {
+                assert_eq!(got, Some(EFFECT_UNKNOWN), "signed in and the owner asks: the strictest class");
+            } else {
+                assert_eq!(got, None, "signed_in={signed_in}, unlisted_asks={unlisted_asks}: no class");
+            }
+        }
+    }
 }
 
 #[test]

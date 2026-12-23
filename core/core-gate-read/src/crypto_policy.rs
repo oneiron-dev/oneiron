@@ -239,3 +239,42 @@ pub fn not_under_read(view: &dyn View, policy: &PolicyRead) -> Inventory {
     inventory.live.retain(|registration| !policy.reads_under_read_alone(registration));
     inventory
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_secret::policy::Policy;
+
+    fn key(seed: u8) -> core_secret::PublicKey {
+        let mut stored = [core_secret::SIGNATURE_FORMAT; 33];
+        stored[1..].fill(seed);
+        core_secret::PublicKey::from_stored(&stored).expect("a key of this test")
+    }
+
+    // Guards against a raise that locks out an Owner whose key holds no pins.
+    #[test]
+    fn the_line_is_raised_to_format_2_only_while_every_owners_key_holds_pins() {
+        let pinned_key = key(1);
+        let keys = [pinned_key, key(2)];
+        let raise = Policy { signed_as: 2, ..Policy::default_of_the_build().next_revision() }.to_value();
+        assert_eq!(
+            owners_pinned_for_a_raise(&[raise.clone()], &[], &keys, |key| *key == pinned_key).unwrap_err().word,
+            core_secret::words::POLICY_LINE_OWNER_KEY_NOT_PINNED,
+            "a second Owner's key holds no pins"
+        );
+        assert_eq!(
+            owners_pinned_for_a_raise(&[raise.clone()], &[], &[], |_| true).unwrap_err().word,
+            core_secret::words::POLICY_LINE_OWNER_KEY_NOT_PINNED,
+            "no key signs as an Owner"
+        );
+        assert!(
+            owners_pinned_for_a_raise(&[raise], &[], &keys[..1], |key| *key == pinned_key).is_ok(),
+            "every Owner's key holds pins"
+        );
+        let keep = Policy::default_of_the_build().next_revision().to_value();
+        assert!(
+            owners_pinned_for_a_raise(&[keep], &[], &[], |_| false).is_ok(),
+            "an act that does not raise the line is not judged here"
+        );
+    }
+}

@@ -357,6 +357,20 @@ mod tests {
         assert_eq!(shown(json!([glued])), json!([REDACTED.repeat(2)]));
     }
 
+    // An escaped secret must not survive in a printed session.
+    #[test]
+    fn a_secret_behind_json_escapes_is_replaced_and_the_text_stays_json() {
+        let inner = json!({"file": "a\\b\n\"c\"", "private_key": block("\n"), "id": 7});
+        let text = inner.to_string();
+        let left = shown(json!({"output": text}));
+        let left: Value = serde_json::from_str(left["output"].as_str().expect("a string"))
+            .expect("the payload is still JSON");
+        assert_eq!(
+            left,
+            json!({"file": "a\\b\n\"c\"", "private_key": REDACTED, "id": 7})
+        );
+    }
+
     #[test]
     fn a_recovery_phrase_in_a_list_of_words_is_replaced_word_by_word() {
         // The public test phrase of BIP39 (entropy all zero).
@@ -377,6 +391,21 @@ mod tests {
             shown(said),
             json!({REDACTED: 1, "[redacted]-2": 2, "plain": 3})
         );
+    }
+
+    // A secret learned only from a field name must not survive elsewhere in the export.
+    #[test]
+    fn a_secret_known_by_its_fields_name_is_replaced_wherever_it_stands() {
+        let word = "hunter".repeat(2) + "42";
+        let said = json!([
+            {"env": {"DB_PASSWORD": word, "user": "ann"}},
+            {"output": format!("ann signed in with {word}!")},
+        ]);
+        let kept = json!([
+            {"env": {"DB_PASSWORD": REDACTED, "user": "ann"}},
+            {"output": "ann signed in with [redacted]!"},
+        ]);
+        assert_eq!(shown(said), kept);
     }
 
     /// A payload of any shape, with the names and signs the scan looks for among its words.

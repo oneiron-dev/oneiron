@@ -279,3 +279,17 @@ fn an_unbind_a_rebind_and_a_push_keep_the_edit_number_tasks_told() {
     assert_eq!((link.issue.is_some(), link.told_edits), (true, 1), "settled, the edit number kept");
     assert_eq!(created.lock().expect("list").len(), 1);
 }
+
+// Guards: a push approved under one login must not leave under a login connected after the ask.
+#[test]
+fn a_push_approved_under_one_login_leaves_only_under_that_login() {
+    let created = Arc::new(Mutex::new(Vec::new()));
+    let service = linear(created.clone());
+    let mut vault = connected(&service);
+    let task = a_bound_task(&mut vault, "mirror me");
+    let args = push_args(&mut vault, task);
+    let _: Connected = vault.owner(verbs::CONNECT, &ConnectArgs { login: Id::of(crate::TEST, &[b"another login"]) }, home());
+    assert_eq!(proofs_host::refused(vault_push(&mut vault, &args)).word, words::ACCOUNT_CHANGED, "another login");
+    vault.ticks(4);
+    assert_eq!(created.lock().expect("list").len(), 0, "nothing left");
+}

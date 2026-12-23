@@ -144,3 +144,14 @@ fn an_armed_job_that_arms_itself_again_for_the_very_moment_it_was_due_at_fires_o
         assert_eq!(rearm_fired(&mut vault), fired, "a firing late by {late_by_ms} ms that arms the job again for its own moment");
     }
 }
+
+// Loss: a vault-owned address is reserved and made for a human, speaking for them, instead of refused before anything is asked.
+#[test]
+fn an_address_of_the_vaults_own_for_a_human_is_refused_before_a_row_is_reserved_or_a_make_asked() {
+    let mut vault = open(Provides::AtOnce);
+    let human = vault.let_in("Bea", Some(home()));
+    let refused = refusal(&mut vault, None, verbs::REQUEST, &request_for(id_of(&human), "bea@example.net"));
+    assert_eq!(refused.word, words::NOT_AN_AGENTS, "{refused:?}");
+    assert_eq!(provider_count(&mut vault, "provisions"), 0, "no make was asked of the provider");
+    assert!(stored::<AddressRow>(&mut vault, &kinds::ADDRESS).is_empty(), "and no row was written");
+}

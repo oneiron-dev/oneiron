@@ -225,3 +225,47 @@ fn a_contact_is_a_kind_kept_here_and_not_a_person() {
     assert!(contacts_for_address(&v.view(), "address-of-the-bank").is_empty());
     assert!(v.view().scan(&TABLE_CLAIM, b"").is_empty(), "its claims went with it");
 }
+
+// Superseding must keep the old claim's value as history, not clear it in place.
+#[test]
+fn replacing_a_belief_never_rewrites_the_old_claim() {
+    let mut v = Vault::new();
+    let e = entity(&mut v, &human(1), whole(), "Alder");
+    let (c1, k1) = claim(&mut v, &human(10), new_claim(e, "test.lives_in", "Kyoto", Source::UserStated, Stake::Ordinary, "c1"));
+    let (c2, b) = supersede_claim(&v.view(), &kind(KIND_CLAIM), &human(20), c1, new_claim(e, "test.lives_in", "Osaka", Source::UserStated, Stake::Ordinary, "c2")).unwrap();
+    v.apply(&human(20), b);
+    let old = body_of(&v, &k1);
+    assert_eq!(old.value, "Kyoto", "the old claim keeps what it believed");
+    assert_eq!((old.belief, old.replaced_by, old.believed.until), (BeliefState::Replaced, Some(c2), Some(Moment(20))), "only the close changed in place");
+}
+
+// Guards against a model closing a person's stated claim as replaced.
+#[test]
+fn a_models_claim_never_replaces_what_a_person_stated() {
+    let mut v = Vault::new();
+    let e = entity(&mut v, &human(1), whole(), "Alder");
+    let (c1, _) = claim(&mut v, &human(10), new_claim(e, "test.lives_in", "Kyoto", Source::UserStated, Stake::Ordinary, "c1"));
+    let over = supersede_claim(&v.view(), &kind(KIND_CLAIM), &agent(20), c1, new_claim(e, "test.lives_in", "Osaka", Source::Generated, Stake::Ordinary, "c2"));
+    assert_eq!(over.unwrap_err().word, w::MODEL_OVER_PERSON);
+    let fix = supersede_claim(&v.view(), &kind(KIND_CLAIM), &human(21), c1, new_claim(e, "test.lives_in", "Osaka", Source::UserStated, Stake::Ordinary, "c3"));
+    assert!(fix.is_ok(), "a person may replace what a person stated");
+}
+
+// Guards against unaccepted belief becoming a proved source of a derived row.
+#[test]
+fn a_row_is_not_built_on_a_proposed_or_rejected_claim() {
+    let mut v = Vault::new();
+    let e = entity(&mut v, &human(1), whole(), "Alder");
+    let (c, k) = claim(&mut v, &agent(10), new_claim(e, "test.salary", "x", Source::Inferred, Stake::Critical, "c"));
+    assert_eq!(body_of(&v, &k).approval, ApprovalState::Proposed);
+    let build = |v: &Vault| put_record(&v.view(), &kind(KIND_RECORD), &agent(11), NewRecord {
+        place: whole(), text: "t".into(), fields: Default::default(), source: Source::Inferred, level: 0,
+        written_from: vec![k.clone()], origin: b"d".to_vec(),
+        occurred: None,
+    });
+    assert_eq!(build(&v).unwrap_err().word, w::SOURCE_NOT_APPROVED);
+    let b = reject_claim(&v.view(), e, c).unwrap();
+    v.apply(&human(12), b);
+    assert_eq!(body_of(&v, &k).approval, ApprovalState::Rejected);
+    assert_eq!(build(&v).unwrap_err().word, w::SOURCE_NOT_APPROVED);
+}

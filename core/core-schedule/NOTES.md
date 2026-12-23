@@ -237,3 +237,11 @@ Code 1,522 lines (`src/*.rs` without the tests), tests 567 lines (`src/tests.rs`
 
 - TAG-N7 | FAULT | heavy | mended: an arming made again under a start marker (`arm_about` in flight, `arm_again` from a changed key) moved `next_due`, by which Run finds the work of the firing in flight; `armed_again` now leaves `next_due` alone under a marker and keeps the new trigger, and `finish` takes the next due time from it. A failure in between backs off and fires the same occurrence again. No field was added to the stored form.
 - TAG-N7-2 | FAULT | light | mended: a lapse of the occurrence in flight removed a one-time row whole, and with it an arming made again under its marker; `lapse` now keeps the row, due at that arming, as `finish` does; `tests_about_row.rs`.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A disarm that meets a run in flight forgets the arming made again during that run, so the run's end leaves nothing armed. Guard: `tests::about_row::a_disarm_in_flight_leaves_nothing_armed_when_the_run_ends`. Break: in `src/moves.rs`, `forget_arming_in_flight`, `row.armed_again_in_flight = false;` becomes `row.armed_again_in_flight = true;`.
+- **read/write beyond grant**: after an owner's restore, no missed repeat runs, not even once; a one-time deadline stands. Guard: `tests::t5_a_due_row_keeps_its_jobs_location_the_vault_or_its_subject_through_every_move`. Break: in `src/row.rs`, `rebased`, `return Ok(None);` becomes `let mut row = self.clone(); row.next_due = now; return Ok(Some(row));`.
+- **cash leaves**: after an owner's restore, no missed repeat runs, not even once; a one-time deadline stands. Guard: `tests::sc_4_after_an_owners_restore_no_missed_repeat_runs_and_a_deadline_stands`. Break: in `src/row.rs`, `rebased`, `row.next_due = next_due;` becomes `let _ = next_due;`.

@@ -3820,6 +3820,8 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use std::collections::BTreeMap;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     static CLI_GUARD_TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -3891,6 +3893,51 @@ mod tests {
             Err(err) => err,
         };
         assert_eq!(err.word, crate::child::CHILD_REVOKED);
+    }
+
+    // Guards against a guest request running a program outside the run folder.
+    #[test]
+    fn the_guest_runner_runs_no_program_outside_the_runs_folder() {
+        // When its program ends, the runner kills every process its own process still has below it. In the process of
+        // all tests those are the children of other tests, so it runs in a process of its own.
+        const ALONE: &str = "ONEIRON_TEST_GUEST_RUNNER_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let test =
+                "sandbox_run::tests::the_guest_runner_runs_no_program_outside_the_runs_folder";
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture"])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(
+                ran.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let sub = run.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let write = |at: &Path, word: &str| {
+            fs::write(at, format!("#!/bin/sh\necho {word}\n")).unwrap();
+            fs::set_permissions(at, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        write(&run.join("prog"), "inside");
+        write(&sub.join("prog"), "outside");
+        let (watch, _) = GuestWatch::new(false, false);
+        let inside = run_one(&run, &["prog".to_string()], &watch);
+        assert_eq!(inside["last"], "inside", "{inside}");
+        let escaped = run_one(&run, &["sub/prog".to_string()], &watch);
+        assert!(
+            escaped["exit"].is_null()
+                && escaped["last"]
+                    .as_str()
+                    .is_some_and(|last| last.contains(COMMAND_NOT_IN_RUN.as_str())),
+            "{escaped}"
+        );
     }
 
     #[test]

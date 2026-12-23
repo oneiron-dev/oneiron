@@ -121,3 +121,10 @@ code row (an opaque code, home machine) and a receipt row (the intake's state fo
 
 None (brief, section 8). The names are in `src/lib.rs` and `src/forms.rs`; the port `share.intake` is filled by the
 base host.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: Pieces owed to the purge are deleted by the job's memory.delete_own calls; only pieces still standing stay owed. Guard: `tests::with_the_core::pieces_owed_to_the_purge_are_deleted_and_only_the_standing_ones_stay_owed`. Break: in `src/body.rs`, `purge`, `row.purge_owed = left;` becomes `row.purge_owed = Vec::new();`.
+- **sole-copy data lost**: share.withdraw naming sources asks the intake to remove only those sources' pieces. Guard: `tests::with_the_core::a_withdrawal_after_the_send_names_to_the_intake_only_the_sources_it_names`. Break: in `src/body.rs`, `withdraw`, `.filter(|c| c.batch == args.batch && (args.sources.is_empty() || args.sources.contains(&c.source)))` becomes `.filter(|c| c.batch == args.batch)`.

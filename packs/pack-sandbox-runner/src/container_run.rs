@@ -140,6 +140,19 @@ mod tests {
         );
     }
 
+    // Guards against a failed guest's proposals being collected and applied over the caller's files.
+    #[test]
+    fn only_a_guest_that_exited_0_leaves_proposals_to_collect() {
+        assert_eq!(
+            container_run_end(Ok(exit(0)), false, false),
+            ContainerRunEnd::Exited { exit: exit(0), keep_proposals: true }
+        );
+        assert_eq!(
+            container_run_end(Ok(exit(3)), false, false),
+            ContainerRunEnd::Exited { exit: exit(3), keep_proposals: false }
+        );
+    }
+
     #[test]
     fn fix_7650_and_8674_a_run_the_host_ended_keeps_its_own_outcome() {
         for refusal in [ExchangeRefusal::DiskFloor, ExchangeRefusal::OutOfMemory] {

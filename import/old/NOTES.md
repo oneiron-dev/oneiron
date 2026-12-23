@@ -12,3 +12,11 @@ io-7 | SILENT | light | a removal that fails after a fault of the copy is not re
 io-8 | DOCS-DIFFER | light | the old reader allowed a type byte followed by fifteen 0xFF as an entity id when the type had no short prefix; this reader refuses it for every type byte (stricter, never wider)
 io-9 | DOCS-DIFFER | light | the old six-axis Scope was read through serde from MessagePack, which also accepts a struct as an array; this reader takes the named map the encoder wrote and refuses the array form
 io-10 | CONTRACT-GAP | light | the map's properties FP2, SC15, SC18, SC22, VA7, GR29 and GR30 are proved here by example tests, not yet as proptest properties under their ids
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: Each copied archive member is re-measured, so the new folder holds exactly the checked bytes. Guard: `archive::tests::a_member_changed_after_the_first_read_is_refused_in_the_second`. Break: in `src/archive.rs`, `copy_into_new_folder`, `if again.bytes != member.bytes || again.blake3 != member.blake3 {` becomes `if false && (again.bytes != member.bytes || again.blake3 != member.blake3) {`.
+- **read/write beyond grant**: A grant body whose principal was erased reads with no principal and grants nothing. Guard: `grant_body_tests::an_erased_principal_reads_as_inert_history`. Break: in `src/grant_body.rs`, `decode_old_grant_body`, `Some(ERASED_PRINCIPAL) => None,` becomes `Some(ERASED_PRINCIPAL) => Some(OldEntityId([1; 16])),`.
+- **owner locked out**: A genesis entry's hash is BLAKE3 over its exact signed bytes, matching its vault id. Guard: `signed_log_tests::the_hash_of_a_genesis_is_the_blake3_of_its_signed_bytes`. Break: in `src/signed_log.rs`, `old_log_entry_hash`, `*blake3::hash(bytes).as_bytes()` becomes `*blake3::hash(&bytes[..bytes.len().saturating_sub(1)]).as_bytes()`.

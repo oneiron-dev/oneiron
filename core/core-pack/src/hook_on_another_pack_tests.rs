@@ -90,3 +90,32 @@ fn a_blocking_hook_on_a_verb_in_force_is_checked_again_when_an_upgrade_gives_the
     upgrades(&[run_before(&send)], Some("mail.message.list")).expect("the power to run before the verb, whatever power the verb is judged under");
     upgrades(&[send.clone(), n("mail.message.list")], Some("mail.message.list")).expect("the new power");
 }
+
+// A waiting blocking hook the arriving pack never checks would be passed over on every act of its verb.
+#[test]
+fn a_blocking_hook_that_waited_for_a_verb_is_checked_against_its_power_when_the_verbs_pack_arrives() {
+    let courier = {
+        let mut d = Declaration::new(n("courier"), Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.effects = vec![EffectDecl { name: n("courier.rows"), guarded: false }];
+        let mut send = VerbDecl::write(n("courier.send"), n("courier.form"), n("courier.form"), n("checkin.class.reversible_work"), Undo::Unstated, &[n("courier.rows")]);
+        send.power = n("courier.dispatch");
+        d.verbs = vec![send];
+        d
+    };
+    let arrives = |selector: VerbSelector, asks: &[Name]| {
+        let waits = judge(HookAt::Before(selector), asks);
+        let tables = put_together(&core(), &[waits.clone()]).expect("the hook waits for its verb's pack");
+        let asked = waits.grant_asked.powers.clone();
+        hooks_that_waited_ask_the_power(&tables, &courier, &|pack| if *pack == n("judge") { asked.clone() } else { Default::default() })
+    };
+    let exact_refused = refused_with(arrives(on("courier.send"), &[n("courier.send")]), words::BLOCKING_HOOK_ASKS_NO_POWER);
+    assert!(exact_refused.why.contains("courier.send"), "exact arrival names the waited-for verb: {exact_refused}");
+    arrives(on("courier.send"), &[run_before(&n("courier.send"))]).expect("exact arrival: the power to run before the verb");
+    arrives(on("courier.send"), &[n("courier.dispatch")]).expect("exact arrival: the power the verb is judged under");
+    let under = || VerbSelector { verbs: vec![VerbPattern::Under(n("courier"))], keys: vec![] };
+    let prefix_refused = refused_with(arrives(under(), &[]), words::BLOCKING_HOOK_ASKS_NO_POWER);
+    assert!(prefix_refused.why.contains("courier.send"), "prefix arrival names the verb brought under it: {prefix_refused}");
+    arrives(under(), &[run_before(&n("courier.send"))]).expect("prefix arrival: the power to run before the verb");
+    arrives(under(), &[n("courier.dispatch")]).expect("prefix arrival: the power the verb is judged under");
+}

@@ -736,4 +736,17 @@ mod owner_access_tests {
         }
         .is_proposal());
     }
+
+    // Guards against support access never running out by time.
+    #[test]
+    fn a_support_grant_ends_at_the_moment_it_names() {
+        for kind in [
+            GrantKind::Support { ends: Moment(42) },
+            GrantKind::Delegate { ends: Moment(42) },
+            GrantKind::ComputePermit { ends: Moment(42) },
+        ] {
+            assert_eq!(kind.ends(), Some(Moment(42)), "{kind:?}");
+        }
+        assert_eq!(GrantKind::Ordinary.ends(), None);
+    }
 }

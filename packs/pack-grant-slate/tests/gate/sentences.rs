@@ -139,3 +139,29 @@ fn a_slate_accepted_reads_the_same_once_after_a_close_a_reopen_and_a_tick() {
 fn proofs_reach(place: Place) -> core_grant::Reach {
     core_grant::Reach::At(place)
 }
+
+// Loss guarded: rows edited after review go live under the acceptor's old yes.
+#[test]
+fn an_accept_with_the_rows_hash_from_before_an_edit_is_refused() {
+    use proofs_host::refused;
+    let mut vault = with_slate();
+    let drafted = draft_of(&mut vault, read_send_delete());
+    let reviewed_rows = drafted.rows_hash;
+    let edited: SlateAnswer = owner_write(&mut vault, verbs::EDIT, &EditArgs { slate: drafted.slate, rows_hash: reviewed_rows, changes: vec![(Subject::Thing("send_message".into()), Some(Mode::AlwaysAsk))] });
+    assert_ne!(edited.rows_hash, reviewed_rows, "the edit changed the rows");
+    let stale = AcceptArgs { slate: drafted.slate, description_hash: edited.description_hash, rows_hash: reviewed_rows, charter: None };
+    assert_eq!(refused(vault.owner_answer(verbs::ACCEPT, &stale, home())).word, pack_grant_slate::words::HASH_DIFFERS, "the yes names rows the acceptor did not see");
+    assert_eq!(accept(&mut vault, &edited).state, SlateState::Accepted, "a yes naming the rows as they stand still passes");
+}
+
+// Guards: a charter recompiled wider after review is not stamped in force on the old yes.
+#[test]
+fn a_charter_changed_between_the_review_and_the_yes_is_not_stamped() {
+    let mut vault = with_slate();
+    let agent = Id::of(TEST, &[b"own agent"]);
+    let reviewed_one = compile(&mut vault, agent, "never delete\n");
+    let slate = agent_slate(&mut vault, agent);
+    compile(&mut vault, agent, "never delete\nnever send\n");
+    assert_eq!(proofs_host::refused(vault.owner_answer(verbs::ACCEPT, &yes(&slate, reviewed(&reviewed_one)), home())).word, pack_grant_slate::words::HASH_DIFFERS);
+    assert_eq!(charter_of(&mut vault, reviewed_one.charter).in_force, None, "nothing was stamped");
+}

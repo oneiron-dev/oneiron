@@ -174,3 +174,17 @@ fn skill_n4_a_hooks_note_and_a_hooks_work_are_scanned_and_the_act_goes_on() {
 fn framed_key() -> Vec<u8> {
     core_rows::form::encode(&(aws_shaped(), 65u8)).expect("a pair encodes")
 }
+
+// Guards against a secret-shaped value being kept in queued work and reaching the pack's next try.
+#[test]
+fn skill_n4_the_key_and_bytes_of_work_a_pack_enqueues_are_scanned_too() {
+    use crate::tick::pack_work_tests::{GRIND, installed, order, queued};
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let in_bytes = refused(order(&mut gate, "a key in work's bytes", &GRIND, "sack", &aws_shaped(), 2_000));
+    assert!(in_bytes.word == CONTENT_HOLDS_A_SECRET && in_bytes.why.contains(AWS_ACCESS_KEY_ID.as_str()) && in_bytes.why.contains("work 0"), "{in_bytes}");
+    let in_key = refused(order(&mut gate, "a key in work's key", &GRIND, &github_shaped(), "plain", 2_100));
+    assert!(in_key.word == CONTENT_HOLDS_A_SECRET && in_key.why.contains(GITHUB_TOKEN.as_str()) && in_key.why.contains("the key of work 0"), "{in_key}");
+    assert_eq!(queued(&gate), 0, "no work is queued");
+    done(order(&mut gate, "clean work", &GRIND, "sack", "plain", 2_200));
+}

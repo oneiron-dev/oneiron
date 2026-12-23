@@ -293,3 +293,29 @@ fn an_inbox_takes_every_note_of_the_hour_until_the_owner_sets_a_count() {
     let arrived: Vec<ArrivedSeen> = vault.owner(verbs::ARRIVED_LIST, &ListArgs::default(), inbox());
     assert_eq!(arrived.len(), 22, "every note but the two that were shed");
 }
+
+// Guards: an unusable recogniser answer must not mark unfiltered bytes as filtered.
+#[test]
+fn a_recogniser_answer_out_of_shape_leaves_the_bundle_as_written_and_not_filtered() {
+    let holds = |bytes: &[u8], words: &str| bytes.windows(words.len()).any(|window| window == words.as_bytes());
+    let mut vault = Vault::installed_with_a_tagger();
+    let note = format!("{NOTE} ({})", crate::tagger::UNREADABLE);
+    let kept = vault.with_a_preview_of(None, &note);
+    assert_eq!(kept.previewed.filter, FilterState::NotFiltered);
+    let shown = vault.read_bundle(None, kept.previewed.bundle);
+    assert!(holds(&shown.bytes, "quillfeather herons") && holds(&shown.bytes, "the zanzibar shore"), "no text is half filtered: the bundle stays as written");
+    assert!(!holds(&shown.bytes, "[place]") && !holds(&shown.bytes, "[org]"));
+}
+
+// Changed report words must stop the frozen preview bytes from leaving.
+#[test]
+fn the_notes_of_a_previewed_report_changed_since_the_preview_are_not_sent() {
+    let mut vault = Vault::installed();
+    let mia = vault.let_in("Mia", Some(home()));
+    let kept = vault.with_a_preview(Some(mia.key.clone()));
+    vault.change_the_note(kept.issue, "At dawn too. ");
+    let stale = refused(vault.send(None, kept.previewed.bundle, &kept.previewed.digest));
+    assert_eq!(stale.word, words::NOTE_CHANGED, "{}", stale.why);
+    vault.ticks(3);
+    assert_eq!(vault.sends_seen(), 0, "the changed note's earlier bytes never leave");
+}

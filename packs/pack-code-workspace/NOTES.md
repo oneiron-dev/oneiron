@@ -144,3 +144,9 @@ LEFT, one line a piece:
 ## Names other packs lean on
 The port `workspace.form` and its three members, the verbs and the row: NAMES.md of this run (the job folder), the
 same as `src/forms.rs` and `src/lib.rs`. `git-bridge` fills `workspace.form` for the form `git` as the pack `git`.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **sole-copy data lost**: Only the holder of the open try an area is held by, acting as that try, may save or close the area. Guard: `tests/workspace/main.rs::gate::a_new_try_cannot_save_an_area_still_held_by_the_old_try_before_it_adopts_it`. Break: in `src/body.rs`, `caller_holds`, `Some(Some((holder, attempt))) if holder == self.cx.actor.id && attempt == area.held_by_try && acting_as == attempt => Ok(()),` becomes `Some(Some((holder, attempt))) if holder == self.cx.actor.id && acting_as == attempt => Ok(()),`.

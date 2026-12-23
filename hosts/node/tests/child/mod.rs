@@ -233,3 +233,68 @@ fn a_child_behind_the_landlock_fence_reads_writes_and_reaches_nothing_outside_it
         assert_eq!(answer, manages.repeat(14));
     }
 }
+
+// Guards against a replaced program file running as an organ when its bytes are not the pin.
+#[test]
+fn a_program_whose_bytes_are_not_its_pin_is_refused() {
+    let mut tampered = pinned("/bin/cat", &[]);
+    tampered.hash = ContentHash::of(b"the declared bytes");
+    let supervisor = Supervisor::new(vec![tampered.clone()], vec![Fence::process()]);
+    let refusal = supervisor
+        .start(&organ(&tampered, 10_000, 1 << 20))
+        .err()
+        .expect("bytes that are not the pin are refused");
+    assert_eq!(refusal.word, CHILD_BUILD_NOT_PINNED);
+}
+
+/// A Grant taken back keeps this supervisor from starting a new child under it.
+#[test]
+fn a_revoked_grant_starts_no_new_child() {
+    let cat = pinned("/bin/cat", &[]);
+    let supervisor = Supervisor::new(vec![cat.clone()], vec![Fence::process()]);
+    let spec = organ(&cat, 10_000, 1 << 20);
+    assert_eq!(supervisor.revoke(&spec.grant), 0);
+    let refusal = supervisor
+        .start(&spec)
+        .err()
+        .expect("a revoked grant starts no new child");
+    assert_eq!(refusal.word, CHILD_REVOKED);
+}
+
+// Guards against a guest running unfenced as the host user behind the process fence.
+#[test]
+fn a_guest_is_never_started_behind_the_process_fence() {
+    let cat = pinned("/bin/cat", &[]);
+    let supervisor = Supervisor::new(vec![cat.clone()], vec![Fence::process()]);
+    let spec = ChildSpec {
+        policy: ChildPolicy::Guest,
+        ..organ(&cat, 10_000, 1 << 20)
+    };
+    match supervisor.start(&spec) {
+        Err(refusal) => assert_eq!(refusal.word, FENCE_NOT_PROVED),
+        Ok(lease) => {
+            let pid = lease.process_id();
+            drop(lease);
+            panic!("a guest started behind the process fence as pid {pid}");
+        }
+    }
+}
+
+// Guards against a stale or forged answer being taken as the current step's result.
+#[test]
+fn an_answer_that_begins_with_no_fresh_tag_ends_the_child() {
+    let script = format!(
+        r"printf '\025\000\000\000\000{}stale'; exec sleep 30",
+        "s".repeat(16)
+    );
+    let early = pinned("/bin/sh", &["-c", &script]);
+    let supervisor = Supervisor::new(vec![early.clone()], vec![Fence::process()]);
+    let mut lease = supervisor.start(&organ(&early, 10_000, 1 << 20)).unwrap();
+    let pid = lease.process_id();
+    assert_eq!(
+        lease.step(b"a request").unwrap_err().word,
+        CHILD_ENDED,
+        "an answer written before its request, under no fresh tag"
+    );
+    assert!(gone(pid), "the child that answered out of turn is ended");
+}

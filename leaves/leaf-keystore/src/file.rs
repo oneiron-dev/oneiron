@@ -428,6 +428,44 @@ mod tests {
         assert_eq!(keys.get(&slot()).unwrap(), None);
     }
 
+    // A symlink at the slot would put the new secret at a path that was never the slot's.
+    #[test]
+    fn replacing_a_slot_through_a_symlink_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let keys = LocalFileKeystore::open(&root.path().join("keys"), &[]).unwrap();
+        keys.create(&slot(), &[1; 32]).unwrap();
+        let path = keys.path(&slot());
+        fs::remove_file(&path).unwrap();
+        let target = root.path().join("elsewhere.key");
+        fs::write(&target, [9; 32]).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert_eq!(
+            keys.replace(&slot(), &[2; 32]).unwrap_err(),
+            KeystoreError::Corrupt("the slot is not a file")
+        );
+        assert!(
+            fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the slot path was renamed over instead of refused"
+        );
+        assert_eq!(fs::read(&target).unwrap(), [9; 32]);
+    }
+
+    // An open key directory would let another user plant a known slot seed.
+    #[test]
+    fn an_open_key_directory_is_refused_on_open() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("keys");
+        LocalFileKeystore::open(&dir, &[]).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            LocalFileKeystore::open(&dir, &[]).unwrap_err(),
+            KeystoreError::Corrupt("the key directory is open to others")
+        );
+    }
+
     /// FIX 8019 after a pid is handed on (review of #10401): a writer that
     /// died between its link and its unlink left a copy of the seed under a
     /// pid the system now gives another live process. The slot's delete
@@ -513,5 +551,45 @@ mod tests {
             !copy.exists(),
             "the dead writer's copy of the sealed value is removed"
         );
+    }
+
+    // Loss: an erased seed survives in a dead writer's copy under this pid.
+    #[test]
+    fn delete_removes_a_dead_writers_copy_of_the_seed_under_this_process_pid() {
+        let root = tempfile::tempdir().unwrap();
+        let keys = LocalFileKeystore::open(&root.path().join("keys"), &[]).unwrap();
+        keys.create(&slot(), &[1; 32]).unwrap();
+        let copy = keys
+            .dir
+            .join(format!(".{}.{}.1.tmp", slot().name(), std::process::id()));
+        fs::hard_link(keys.path(&slot()), &copy).unwrap();
+        keys.delete(&slot()).unwrap();
+        assert!(
+            !copy.exists(),
+            "the dead writer's copy under this pid is removed"
+        );
+    }
+
+    // Loss: an erase reports success while a stale copy of the seed stays.
+    #[test]
+    fn an_erase_whose_lock_file_does_not_open_reports_it() {
+        let root = tempfile::tempdir().unwrap();
+        let keys = LocalFileKeystore::open(&root.path().join("keys"), &[]).unwrap();
+        keys.create(&slot(), &[1; 32]).unwrap();
+        let copy = keys
+            .dir
+            .join(format!(".{}.4294967295.1.tmp", slot().name()));
+        fs::hard_link(keys.path(&slot()), &copy).unwrap();
+        let lock = keys.dir.join(key_dir::TEMP_WRITERS_LOCK);
+        fs::remove_file(&lock).unwrap();
+        std::os::unix::fs::symlink(keys.dir.join("missing-parent").join("lock"), &lock).unwrap();
+        assert!(matches!(
+            keys.delete(&slot()),
+            Err(KeystoreError::Platform("io", _))
+        ));
+        assert!(copy.exists(), "the reported erase left the copy");
+        fs::remove_file(&lock).unwrap();
+        keys.delete(&slot()).unwrap();
+        assert!(!copy.exists(), "the next erase removed the copy");
     }
 }

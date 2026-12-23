@@ -363,3 +363,408 @@ pub fn line_bound(
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::folded::Folded;
+    use crate::types::Times;
+    use crate::verbs::{VerbBody, VerbRow, VerbTable};
+    use core_pack::VerbEntry;
+    use core_pack_api::{ContentHash, Declaration, Undo, VerbDecl, Version};
+    use core_rows::replica::CopyState;
+    use core_rows::store::{Change, Draft, KindDecl, Shape, Stamp};
+    use core_store::Store;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    const P: Purpose = Purpose::new("test.gate.carry");
+
+    fn id(text: &str) -> Id {
+        Id::of(P, &[text.as_bytes()])
+    }
+
+    fn pin() -> Pin {
+        Pin {
+            name: Name::new("test.bridge"),
+            version: Version::new(1, 0, 0),
+            hash: ContentHash::of(b"the bridge"),
+        }
+    }
+
+    fn session(reads_only: bool) -> CarrySession {
+        CarrySession {
+            id: CarrySessionId(id("session")),
+            caller: Holder::person(id("caller")),
+            sign_in_alone: false,
+            bridge: Name::new("test.bridge"),
+            pin: pin(),
+            work: id("work"),
+            opened_by: id("opened by"),
+            place: Place::whole_world(id("home")),
+            targets: Vec::new(),
+            reads_only,
+            seat: None,
+            opened: Moment(1),
+        }
+    }
+
+    fn verb_row(decl: VerbDecl) -> VerbRow {
+        VerbRow {
+            entry: VerbEntry {
+                decl,
+                holds_on_silence: false,
+                direct_only: false,
+                direct_only_in_program: false,
+                runs_caller_program: false,
+                room_seat: None,
+                marks: BTreeSet::new(),
+            },
+            owner: Name::new("test"),
+            body: VerbBody::NotHere,
+        }
+    }
+
+    fn read_state(
+        snapshot: core_store::Snapshot,
+        tables: Arc<core_pack::Tables>,
+        verbs: VerbTable,
+    ) -> ReadState {
+        ReadState {
+            snapshot,
+            folded: Folded::empty(),
+            tables,
+            verbs: Arc::new(verbs),
+            copy: CopyState {
+                storage: id("copy"),
+                joined: true,
+            },
+            machine: id("machine"),
+            times: Times {
+                recording: Moment(100),
+                authority: Moment(100),
+            },
+        }
+    }
+
+    // Guards against a reads-only bridge forwarding a write as the session caller.
+    #[test]
+    fn a_reads_only_carry_reaches_no_verb_that_writes() {
+        let write = Name::new("test.write");
+        let read = Name::new("test.read");
+        let verbs = VerbTable::from_rows(BTreeMap::from([
+            (
+                write.clone(),
+                verb_row(VerbDecl::write(
+                    write.clone(),
+                    Name::new("test.in"),
+                    Name::new("test.out"),
+                    Name::new("test.work"),
+                    Undo::Unstated,
+                    &[Name::new("test.keep")],
+                )),
+            ),
+            (
+                read.clone(),
+                verb_row(VerbDecl::read(
+                    read.clone(),
+                    Name::new("test.in"),
+                    Name::new("test.out"),
+                )),
+            ),
+        ]));
+        let (store, _write) = Store::open_in_memory();
+        let tables = Arc::new(
+            core_pack::put_together(
+                &Declaration::new(Name::new("core"), Version::new(1, 0, 0)),
+                &[],
+            )
+            .expect("the tables"),
+        );
+        let state = read_state(store.snapshot(), tables, verbs);
+        assert_eq!(
+            reads_only_refused(&state, &session(true), &write)
+                .unwrap_err()
+                .word,
+            words::CARRY_NOT_A_READ,
+            "a write is refused under a reads-only carry"
+        );
+        assert!(
+            reads_only_refused(&state, &session(true), &read).is_ok(),
+            "a read still passes"
+        );
+        assert!(
+            reads_only_refused(&state, &session(false), &write).is_ok(),
+            "a carry that is not reads-only is not narrowed"
+        );
+    }
+
+    // Guards against a forward paying from a line other than the line of the session's place.
+    #[test]
+    fn a_forward_pays_only_from_the_line_of_the_sessions_place() {
+        let home = Place::whole_world(id("home"));
+        let unit_name = Name::new("test.credit");
+        let unit = core_line::Unit::new(core_line::UnitClass::Credit, unit_name.clone());
+        let machine = core_machine::MachineId(id("machine"));
+        let bound = core_line::LineRow {
+            line: core_line::LineId::of(&[b"the sessions line"]),
+            payer: id("payer"),
+            unit: unit.clone(),
+            place: home,
+            issuer: machine,
+            generation: 1,
+        };
+        let other = core_line::LineRow {
+            line: core_line::LineId::of(&[b"another line"]),
+            place: Place::whole_world(id("inner")),
+            ..bound.clone()
+        };
+        let work = core_run::WorkId::of(&[b"the work"]);
+        let opened_by = id("opened by");
+        let mut session = session(false);
+        session.id = session_id(work, CallId(opened_by));
+        session.work = work.0;
+        session.opened_by = opened_by;
+        session.place = home;
+        let mut core = Declaration::new(Name::new("core"), Version::new(1, 0, 0));
+        core.kinds = core_run::kinds();
+        core.kinds.extend(core_line::kinds());
+        core.kinds.push(KindDecl::new(
+            KIND_CARRY_SESSION,
+            TABLE_CARRY_SESSION,
+            Shape::Table,
+        ));
+        let mut tables = core_pack::put_together(&core, &[]).expect("the tables");
+        tables.pins.push(pin());
+        let tables = Arc::new(tables);
+        let (store, mut writer) = Store::open_in_memory();
+        writer.set_kinds(&tables.kinds).expect("the kinds are set");
+        let here = core_run::Here {
+            machine,
+            copy: CopyState {
+                storage: id("copy"),
+                joined: true,
+            },
+            now: Moment(10),
+        };
+        let new_work = core_run::NewWork {
+            work,
+            kind: core_run::WorkKind::new(Name::new("test.work")),
+            place: home,
+            paid: false,
+            named: BTreeSet::from([machine]),
+            root: None,
+            started_under: core_run::StartedUnder {
+                act: opened_by,
+                grant: None,
+            },
+            parent: None,
+        };
+        let holder = core_run::Holder::worker(machine, id("worker"), id("boot"));
+        let empty = store.snapshot();
+        let (_, started) =
+            core_run::enqueue_and_start(&empty, &here, new_work, holder, 60_000, true, None)
+                .expect("the work is started");
+        let batch = started
+            .put(
+                Draft::in_form(session_key(work), KIND_CARRY_SESSION, home, &session)
+                    .expect("the session encodes"),
+            )
+            .put(Draft::of(
+                core_line::line_key(&bound.line),
+                core_line::KIND_LINE,
+                home,
+                &bound,
+            ));
+        let stamp = Stamp {
+            who: id("gate"),
+            when: Moment(10),
+            basis: id("receipt"),
+            machine: id("machine"),
+        };
+        writer
+            .apply(Change::from_batch(batch, &stamp))
+            .expect("the rows land");
+        let read = read_state(store.snapshot(), tables, VerbTable::default());
+        let carried = CarriedBy {
+            session: session.id,
+            bridge: session.bridge.clone(),
+            pin: pin(),
+            step: CallId(id("step")),
+            work: work.0,
+        };
+        let money = |line: core_line::LineRow| crate::judge::Money::Hold {
+            line,
+            amount: 5,
+            unit: unit_name.clone(),
+            cap: core_line::Cap::Uncapped,
+            person: id("caller"),
+        };
+        assert_eq!(
+            line_bound(&read, &carried, work, &money(other))
+                .unwrap_err()
+                .word,
+            words::CARRY_PAYER_NOT_BOUND,
+            "a line other than the line of the session's place does not pay"
+        );
+        assert!(
+            line_bound(&read, &carried, work, &money(bound)).is_ok(),
+            "the line of the session's place pays"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests_of_refusals {
+    use super::*;
+    use crate::folded::Folded;
+    use crate::types::{CallId, Times};
+    use crate::verbs::{VerbBody, VerbRow, VerbTable};
+    use core_decls::grant::{Holder, HolderKind};
+    use core_pack::VerbEntry;
+    use core_pack_api::{Declaration, VerbDecl, Version};
+    use core_rows::replica::CopyState;
+    use core_rows::store::{Draft, Row, Stamp};
+    use core_store::Store;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    const P: Purpose = Purpose::new("test.gate.carry");
+    fn id(s: &str) -> Id {
+        Id::of(P, &[s.as_bytes()])
+    }
+    fn n(s: &'static str) -> Name {
+        Name::new(s)
+    }
+    fn place() -> Place {
+        Place::whole_world(id("a"))
+    }
+    fn pin() -> Pin {
+        Declaration::new(n("relay"), Version::new(1, 0, 0)).pin()
+    }
+    fn work() -> WorkId {
+        core_run::pack_work_id(&n("relay"), &n("relay.step"), b"key")
+    }
+    fn session() -> CarrySession {
+        let call = CallId::of(&[b"call".as_slice()]);
+        CarrySession {
+            id: session_id(work(), call),
+            caller: Holder {
+                kind: HolderKind::Person,
+                id: id("caller"),
+            },
+            sign_in_alone: false,
+            bridge: n("relay"),
+            pin: pin(),
+            work: work().0,
+            opened_by: call.0,
+            place: place(),
+            targets: vec![
+                VerbPattern::Exact(n("relay.erase")),
+                VerbPattern::Exact(n("relay.read_note")),
+            ],
+            reads_only: false,
+            seat: None,
+            opened: Moment(1),
+        }
+    }
+    fn verb_row(name: Name, direct_only: bool) -> VerbRow {
+        VerbRow {
+            entry: VerbEntry {
+                decl: VerbDecl::read(name, n("relay.input"), n("relay.output")),
+                holds_on_silence: false,
+                direct_only,
+                direct_only_in_program: false,
+                runs_caller_program: false,
+                room_seat: None,
+                marks: BTreeSet::new(),
+            },
+            owner: n("relay"),
+            body: VerbBody::NotHere,
+        }
+    }
+    fn read_state() -> (Store, ReadState) {
+        let (store, _write) = Store::open_in_memory();
+        let mut rows = BTreeMap::new();
+        rows.insert(n("relay.erase"), verb_row(n("relay.erase"), true));
+        rows.insert(n("relay.read_note"), verb_row(n("relay.read_note"), false));
+        let read = ReadState {
+            snapshot: store.snapshot(),
+            folded: Folded::empty(),
+            tables: Arc::new(
+                core_pack::put_together(&core_pack::declaration_part(), &[]).expect("tables"),
+            ),
+            verbs: Arc::new(VerbTable::from_rows(rows)),
+            copy: CopyState {
+                storage: id("copy"),
+                joined: true,
+            },
+            machine: id("this machine"),
+            times: Times {
+                recording: Moment(1),
+                authority: Moment(1),
+            },
+        };
+        (store, read)
+    }
+
+    // A direct-only verb must be refused at a forward, or the bridge's step exercises the caller's power on a verb the caller must call themselves.
+    #[test]
+    fn a_direct_only_verb_is_refused_at_a_forward() {
+        let (_store, read) = read_state();
+        let session = session();
+        let refusal = target_admitted(&read, &session, &n("relay.erase"))
+            .expect_err("the forward is refused");
+        assert_eq!(refusal.word, words::DIRECT_ONLY, "refused as direct-only");
+        assert!(
+            target_admitted(&read, &session, &n("relay.read_note")).is_ok(),
+            "a target that is not direct-only is admitted"
+        );
+    }
+
+    struct OneRowView(BTreeMap<RowKey, Row>);
+    impl View for OneRowView {
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            self.0.get(key).cloned()
+        }
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            self.0
+                .iter()
+                .filter(|(k, _)| &k.table == table && k.key.starts_with(prefix))
+                .map(|(k, r)| (k.key.clone(), r.clone()))
+                .collect()
+        }
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+
+    // A forward over a session whose bound run has ended must be refused, or acts land under a dead session the caller no longer stands behind.
+    #[test]
+    fn a_forward_over_a_session_whose_run_has_ended_is_refused_session_ended() {
+        let session = session();
+        let draft = Draft::in_form(session_key(work()), KIND_CARRY_SESSION, place(), &session)
+            .expect("the session encodes");
+        let stamp = Stamp {
+            who: id("caller"),
+            when: Moment(1),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+        let (key, row) = draft.stamped(&stamp);
+        let view = OneRowView(BTreeMap::from([(key, row)]));
+        let refusal = live_session_in(&view, &[pin()], work()).expect_err("the forward is refused");
+        assert_eq!(
+            refusal.word,
+            words::CARRY_SESSION_ENDED,
+            "refused as session ended, though the pin still stands"
+        );
+        let empty = OneRowView(BTreeMap::new());
+        let absent = live_session_in(&empty, &[pin()], work()).expect_err("no session stands");
+        assert_eq!(
+            absent.word,
+            words::NOT_A_CARRY_ENTRY,
+            "a missing session row is another refusal entirely"
+        );
+    }
+}

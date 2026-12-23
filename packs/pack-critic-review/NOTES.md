@@ -153,3 +153,9 @@ anchored, so nothing the result said stays (proved in the feed's test: 1 outcome
 ## Names others lean on
 `critic.get` (`GetArgs { review }` -> `ReviewSeen`) and `critic.list`, read by `work-planning`. Forms in `src/forms.rs`.
 Receipt words: `critic.reviewing`, `critic.found`, `critic.triaged`, `critic.anchored`.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A finding is written only by a caller proved to be a critic run of that review. Guard: `tests/critic_review/main.rs::gate::a_finding_from_a_caller_not_proved_to_be_a_critics_run_of_the_review_is_refused`. Break: in `src/body/review.rs`, `proved_critic`, `Err(Refusal::new(words::NOT_A_CRITIC_HERE, "no caller is proved to be a critic's run of this review: the core hands a body no run of its act (G76, G31)"))` becomes `Ok(0)`.

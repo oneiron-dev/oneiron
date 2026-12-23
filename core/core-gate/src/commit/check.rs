@@ -1194,6 +1194,27 @@ mod tests {
         refused(check_batch(&NOTES, &write_verb(), &batch, &t));
     }
 
+    // Guards against erased content being put again at its key by a hand-drafted row.
+    #[test]
+    fn a_hand_drafted_put_at_an_erased_key_is_refused() {
+        let t = tables();
+        let (store, mut w, note, _) = store(&t);
+        let home = Place::whole_world(id("home"));
+        let original = store.snapshot().get(&note).expect("the note");
+        let (_, erased_batch) = core_memory::erase_taken(&store.snapshot(), &cx(), &note).expect("the erase is taken");
+        apply(&mut w, erased_batch).expect("the erase lands");
+        let snap = store.snapshot();
+        assert!(snap.get(&note).is_none(), "the erased row is gone");
+        assert!(matches!(core_memory::mark_of(&snap, &note), Some(core_memory::Mark::Erased { .. })), "its key is closed by an erase mark");
+        let resurrect = Draft { key: note.clone(), kind: NOTE, place: home.clone(), body: original.body.clone(), readers: None };
+        let readers = [crate::view::Reader::Everything { reader: id("ann"), at: Moment(50) }];
+        let refusal = check_side_rows_over(&snap, Within::Judged(&home), &NOTES, &write_verb(), &Batch::new().put(resurrect), &t, &|_| true, &Default::default(), Moment(50), &readers, false)
+            .expect_err("a hand-drafted put at the erased key is refused");
+        assert_eq!(refusal.word, core_memory::words::ROW_ERASED, "refused for the closed key, not for its shape or table");
+        let fresh = Draft { key: RowKey::new(TABLE_RECORD, b"fresh".to_vec()), kind: NOTE, place: home.clone(), body: original.body.clone(), readers: None };
+        check_side_rows_over(&snap, Within::Judged(&home), &NOTES, &write_verb(), &Batch::new().put(fresh), &t, &|_| true, &Default::default(), Moment(50), &readers, false).expect("a hand-drafted put at an open key passes");
+    }
+
     fn edge_pack(name: Name, node: Name, edge: Name, edge_shape: Shape) -> Declaration {
         let mut d = Declaration::new(name, Version::new(1, 0, 0));
         d.body = BodyForm::Compiled;
@@ -1481,6 +1502,30 @@ mod tests {
                 &plain_entry,
             ));
         refused(check_batch(&plain, &write_verb(), &plain_batch, &t));
+    }
+
+    // Guards against a second body overwriting standing conversation or turn words.
+    #[test]
+    fn a_kept_row_is_born_once_and_never_rewritten() {
+        use core_rows::conversation::{ConversationId, PORT_CONVERSATION_KEEPER, SessionId, TABLE_TURN, TurnBody, TurnId, turn_key};
+        use core_rows::store::Expected;
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+        core.ports_offered.push(core_pack_api::PortDecl::new(PORT_CONVERSATION_KEEPER, TABLE_TURN, TABLE_TURN));
+        let keeper = Name::new("keeper");
+        let mut filler = Declaration::new(keeper.clone(), Version::new(1, 0, 0));
+        filler.body = BodyForm::Compiled;
+        filler.ports_filled = vec![PORT_CONVERSATION_KEEPER];
+        let t = put_together(&core, &[filler]).expect("one keeper fills the port");
+        let conversation = ConversationId::of(&[b"a conversation"]);
+        let turn = TurnBody { conversation, session: SessionId::of(&[b"s"]), author: id("ana"), at: Moment(1), follows: None, thread: None, text: "the words".into(), level: level::PRIVATE, kept: Vec::new() };
+        let key = turn_key(conversation, TurnId::of(&[b"t"]));
+        let draft = Draft::in_form(key.clone(), TABLE_TURN, Place::whole_world(id("home")), &turn).expect("a form encodes");
+        check_batch(&keeper, &write_verb(), &Batch::new().expect(key.clone(), Expected::Absent).put(draft.clone()), &t).expect("a kept row born once");
+        let refusal = check_batch(&keeper, &write_verb(), &Batch::new().put(draft.clone()), &t).expect_err("a standing kept row rewritten");
+        assert_eq!(refusal.word, KEPT_ROW_BORN_ONCE);
+        let refusal = check_batch(&keeper, &write_verb(), &Batch::new().expect(key, Expected::Absent).put(draft.clone()).put(draft), &t).expect_err("a kept row put twice");
+        assert_eq!(refusal.word, KEPT_ROW_BORN_ONCE);
     }
 
     #[test]

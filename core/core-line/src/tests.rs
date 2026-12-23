@@ -530,6 +530,24 @@ fn an_issuer_removed_for_good_hands_its_holds_to_the_machine_that_takes_the_line
     assert_eq!(w.count(&line), LineCount { held: 0, spent: 0 });
 }
 
+// A hold judged on the old issuer must not land after the hand-on from the same view.
+#[test]
+fn a_hold_and_a_hand_on_from_one_view_do_not_both_land() {
+    let mut w = World::new();
+    let line = w.open(usd(), Some(machine("a")));
+    w.set_cap(&line, 100);
+    let (a, b) = (w.a, w.b);
+    let view = w.view();
+    let act = w.act();
+    let request = w.request(&line, 10, HeldFor::Act(act));
+    let Ok(HoldAnswer::Held { batch: held, .. }) = w.with(a, |_, here| hold(&view, here, &request, w.cap(&line), None)) else {
+        panic!("held");
+    };
+    let moved = w.with(a, |_, here| move_issuer(&view, here, &line, b, HandOnBasis::EveryHoldSettled)).expect("nothing is out yet");
+    w.apply(moved, a).expect("the hand-on lands");
+    assert_eq!(word(w.apply(held, a)), core_rows::store::words::STALE, "the hold judged on the old issuer does not land");
+}
+
 // ---------------------------------------------------------------------------------------------
 // The rest of the notion
 // ---------------------------------------------------------------------------------------------
@@ -570,6 +588,28 @@ fn a_grant_maximum_bounds_each_hold_beside_the_cap() {
     ask(&mut w, 45).expect("within both");
     ask(&mut w, 45).expect("the maximum bounds one hold, not their sum");
     assert_eq!(word(ask(&mut w, 45)), words::OVER_CAP, "the cap bounds the sum");
+}
+
+// Guards against slipping the caller's grant maximum on another payer's line.
+#[test]
+fn a_permitted_hold_on_another_payers_line_never_passes_the_callers_maximum() {
+    let mut w = World::new();
+    let (me, other) = (id("me"), id("someone else"));
+    let theirs = w.open_for(other, usd(), None);
+    let permission = PayerPermission::from([(theirs, other)]);
+    let maxima: BTreeMap<Id, u64> = [(theirs.0, 10)].into_iter().collect();
+    let caller = Caller { person: me, permission: &permission, maxima: &maxima };
+    let act = w.act();
+    let request = w.request(&theirs, 30, HeldFor::Act(act));
+    assert_eq!(
+        word(w.with(w.a, |view, here| hold_as(view, here, &caller, &request, Cap::Uncapped))),
+        words::OVER_GRANT_MAXIMUM
+    );
+    assert!(read_hold_row(&w.view(), &HeldFor::Act(act).hold_id()).is_none(), "nothing is held over the maximum");
+    let within_act = w.act();
+    let within = w.request(&theirs, 10, HeldFor::Act(within_act));
+    let answer = w.with(w.a, |view, here| hold_as(view, here, &caller, &within, Cap::Uncapped)).expect("within the maximum");
+    assert!(matches!(answer, CallerHoldAnswer::Answer(HoldAnswer::Held { .. })), "a permitted hold within the maximum is held: {answer:?}");
 }
 
 /// LN18, the part the core keeps: a hold is quoted in the line's exact unit, or refused; the terms, the offer, the route

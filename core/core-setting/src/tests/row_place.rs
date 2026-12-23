@@ -59,3 +59,25 @@ pub(super) fn at_account(act_name: &str, name: &str, write: SlotWrite) -> core_r
 pub(super) fn reader(row: Option<RowPlace>) -> ReadAt {
     ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: Some(id("m")), item: None, row }
 }
+
+// Fresh proofs must not raise a row write from a proposal to in force.
+#[test]
+fn a_recount_lowers_a_write_at_a_row_and_never_raises_it() {
+    use core_rows::act::FoldRule;
+    use std::collections::BTreeMap;
+    let keys = row_keys();
+    let row = row_place_id(&ACCOUNT, &key_of(&ACCOUNT, "a"), Some(&made()));
+    let slot = SlotId { key: ROW_CAP, place: SettingPlace::Row(row) };
+    let (proofs, none_before, proved) = (owner_proofs(), BTreeSet::new(), BTreeMap::from([(row, ACCOUNT)]));
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved, rootings_batch: false };
+    let mut part = SettingPart::new();
+    for (name, value) in [("five", 5), ("three", 3)] {
+        SettingFold.fold_act(&mut part, &at_account(name, "a", SlotWrite::set(ROW_CAP, slot.place, &Value::Int(value), vec![])), &owner).unwrap();
+    }
+    let read = |part: &SettingPart| part.read(&slot, &keys, &SlotRead::NoRow).unwrap();
+    assert_eq!(read(&part), (SlotRead::Value(Value::Int(3)), SlotStanding::Settled));
+    recount(&mut part, &id("three"), &ActProofs { power_live: false, ..owner_proofs() }, &keys).unwrap();
+    assert_eq!(read(&part), (SlotRead::Value(Value::Int(5)), SlotStanding::Pending));
+    recount(&mut part, &id("three"), &proofs, &keys).unwrap();
+    assert_eq!(read(&part), (SlotRead::Value(Value::Int(5)), SlotStanding::Pending));
+}

@@ -123,3 +123,10 @@ None })`; `seal.identity.set` under a name that stands is refused with `seal.ide
 No outside service is reached by this build, so no stand-in of a provider. The tests' stand-in of the offering pack
 `esign` (`tests/document_seal/esign_stand_in.rs`) declares the port as `esign`'s own declaration does and calls the
 entries with the request handed to it, byte for byte; it goes when `esign` lands and becomes a dev-dependency.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: The sealing key is asked to sign only the three signed attributes for this place's own digest and signer. Guard: `tests::binding::an_ask_naming_another_digest_is_refused_before_secret_is_asked`. Break: in `src/binding.rs`, `signed_attributes`, `if set != expected_attributes(content, signer) {` becomes `if false && set != expected_attributes(content, signer) {`.
+- **read/write beyond grant**: The sealing key signs only for the ByteRange of a signature place of this call, and a mismatched ask is refused before Secret is asked. Guard: `tests::binding::an_ask_naming_another_byte_range_is_refused_before_secret_is_asked`. Break: in `src/binding.rs`, `sign_ask`, `if ask.byte_range != revision.byte_range {` becomes `if ask.byte_range != revision.byte_range && false {`.

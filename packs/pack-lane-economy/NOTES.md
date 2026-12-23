@@ -292,3 +292,10 @@ file of values: no code applies it, and an Owner who accepts it sets each key. A
 None: no pack leans on `lane`. It leans on `gpu` by two names of verbs its hook stands before
 (`gpu.order.place`, `gpu.order.place_open`) and by the input form of that verb, read in `body/mod.rs`
 (`// NAMES[gpu-jobs]`) and compared byte for byte with that pack's own form in `src/tests.rs`.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **cash leaves**: A claim's draws never take more seconds from a pool than that pool has room left in the period. Guard: `room::tests::a_demand_claim_draws_its_hold_then_its_floor_then_the_market`. Break: in `src/room.rs`, `plan_draws`, `let take = left.min(remaining);` becomes `let take = remaining;`.
+- **cash leaves**: draws from a period pool never add up to more seconds than that pool holds. Guard: `room::tests::a_demand_claim_draws_its_hold_then_its_floor_then_the_market`. Break: in `src/room.rs`, `left`, `self.capacity(pool).saturating_sub(self.used(pool))` becomes `self.capacity(pool)`.

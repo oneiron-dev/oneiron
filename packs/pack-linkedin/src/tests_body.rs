@@ -604,6 +604,15 @@ fn a_session_that_ended_presses_nothing_and_the_send_and_the_pull_are_refused_wi
     assert!(bench.pressed() == 0 && bench.journal().is_empty());
 }
 
+// Guards against reading another person's messages as the member's own.
+#[test]
+fn a_pull_is_refused_when_the_page_shows_another_account_signed_in() {
+    let mut bench = Bench::new(Site::OtherAccount);
+    let pull = bench.act(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor: None }, Vec::new()).unwrap_err();
+    assert_eq!(pull.word, words::OTHER_ACCOUNT, "the page shows another account: {pull:?}");
+    assert_eq!((bench.typed(), bench.pressed(), bench.journal().len()), (0, 0, 0), "nothing was typed, pressed or journalled");
+}
+
 /// HIGH body.rs:130 (A3), the entry's half: a seat taken back is UNBOUND at the same key with its moment (a put,
 /// which travels), not deleted; a send and a pull for it are refused as for no seat. Two machines: `tests/`.
 #[test]

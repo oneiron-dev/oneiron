@@ -326,3 +326,44 @@ fn with_first(first: &Value, params: &str) -> String {
         format!("{},{rest}", &first[..first.len() - 1])
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::BufRead;
+    use std::os::unix::net::UnixListener;
+
+    // A done reply with no receipt must not be acted on as a committed call.
+    #[test]
+    fn a_done_reply_with_a_null_receipt_is_not_reached() {
+        let dir = tempfile::tempdir().unwrap();
+        let door = dir.path().join("door.sock");
+        let listener = UnixListener::bind(&door).unwrap();
+        let server = std::thread::spawn(move || {
+            for receipt in ["null", "{\"row\":1}"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = String::new();
+                std::io::BufReader::new(&stream)
+                    .read_line(&mut request)
+                    .unwrap();
+                writeln!(
+                    stream,
+                    "{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"answer\":\"done\",\"receipt\":{receipt},\"held\":null,\"output_raw\":\"6869\"}}}}"
+                )
+                .unwrap();
+            }
+        });
+        let refused = raw_call(&door, "{\"call\":\"one-call\"}");
+        assert!(
+            matches!(&refused, Err(e) if e.kind() == io::ErrorKind::InvalidData),
+            "a done reply with a null receipt was taken as reached: {refused:?}"
+        );
+        match raw_call(&door, "{\"call\":\"one-call\"}") {
+            Ok(RawAnswer::Reached { output, .. }) => {
+                assert_eq!(output, Some(b"hi".to_vec()), "the receipted output differs")
+            }
+            other => panic!("a done reply with a receipt was not reached: {other:?}"),
+        }
+        server.join().unwrap();
+    }
+}

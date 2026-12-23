@@ -519,3 +519,11 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
   `import.tools.land` (Bool, normal; its default was off then and is on now); `import.run` declares the loss "data with no copy"; a source is
   run by its importer or an Owner (`import.not_the_importers`); an item with no reader from a filler that says it
   names its readers is left out.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: an item whose source names its readers, or with no reader from a source that says it names its readers, is left out and never landed for everyone at the place. Guard: `tests/real_vault/main.rs::uploads::a_kept_slack_export_whose_conversations_name_their_readers_is_written_from_no_document_and_an_erase_at_its_place_leaves_every_byte_of_it`. Break: in `src/body/run.rs`, `keep_readers`, `.partition(|given| !named.contains(&given.own_id));` becomes `.partition(|given| true);`.
+- **sole-copy data lost**: An erased document does not land again from its source, with the same words or with new ones. Guard: `tests/real_vault/main.rs::history::an_erased_document_does_not_land_again_from_its_source_with_the_same_words_or_new_ones`. Break: in `src/body/run.rs`, `run_at`, `Some((_, None)) => {` becomes `Some((_, None)) if false => {`.
+- **sole-copy data lost**: An upload with unlanded bytes that cannot be kept is refused unless the caller declares lose_unlanded. Guard: `tests/real_vault/main.rs::uploads::a_run_with_unlanded_bytes_that_cannot_be_kept_is_refused_unless_the_caller_declares_the_loss`. Break: in `src/body/run.rs`, `run_at`, `if holds_unlanded && !args.lose_unlanded {` becomes `if false && holds_unlanded && !args.lose_unlanded {`.

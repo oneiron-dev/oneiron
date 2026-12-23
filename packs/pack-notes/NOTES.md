@@ -266,3 +266,9 @@ entry `"notes.note": notes`).
   index finds by a form of its own). A hit costs one more read of its document, after the cut at `count`.
 - `notes.list` knows a note of the Engine's own starts by its tag (`leans_on::START_BOOKKEEPING_TAGS`), whoever wrote
   it, and leaves it out before the cut. `notes.find` gives such a note as before.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: A writer-only locked note is given by a read by name only to its writer. Guard: `tests/notes/main.rs::gate::a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_section_answers_the_newest_lines_whole_and_after_its_seal_notes_review_next_gives_the_keep_line_and_the_unmarked_line_and_not_the_scratch_line`. Break: in `src/body/note.rs`, `note_read_by`, `if self.writer_only(&note) && note.row.stamp.who != reader {` becomes `if false && self.writer_only(&note) && note.row.stamp.who != reader {`.

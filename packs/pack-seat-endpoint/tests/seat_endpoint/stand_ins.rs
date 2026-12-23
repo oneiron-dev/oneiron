@@ -132,7 +132,7 @@ pub fn definition(seat: Option<&str>, models: &[&str]) -> Definition {
     }
 }
 
-pub struct Agentdef(Declaration, Definition);
+pub struct Agentdef(Declaration, Definition, bool, bool);
 
 impl CompiledBody for Agentdef {
     fn pin(&self) -> Pin {
@@ -145,7 +145,7 @@ impl CompiledBody for Agentdef {
             return Err(Refusal::new(Name::new("agentdef.no_such_definition"), "no such definition"));
         }
         let made = VersionRef { definition: agent(), version: 1 };
-        let seen = DefinitionSeen { made, version_id: agent(), newest: 1, on: true, retired: false, forked_from: None, place: cx.place, saved_at: Moment(0), saved_by: agent(), fields: self.1.clone() };
+        let seen = DefinitionSeen { made, version_id: agent(), newest: 1, on: !self.2, retired: self.3, forked_from: None, place: cx.place, saved_at: Moment(0), saved_by: agent(), fields: self.1.clone() };
         Ok(Answer { output: postcard::to_allocvec(&seen).expect("plain data"), ..Answer::default() })
     }
 
@@ -233,10 +233,14 @@ pub struct Setup {
     pub persona: bool,
     /// Where the endpoint's provider runs: at a provider with a host unless a test says `OnDevice` (no host).
     pub locality: Locality,
+    /// The definition as `agentdef.get` shows it is switched off.
+    pub off: bool,
+    /// The definition as `agentdef.get` shows it is retired.
+    pub retired: bool,
 }
 
 pub fn setup(script: Script) -> Setup {
-    Setup { definition: definition(Some("seatendpoint"), &[SLUG]), script, paid: PaidBy::Free, asks_first: false, keeps_its_answer: false, marked: false, persona: false, locality: Locality::ThirdParty }
+    Setup { definition: definition(Some("seatendpoint"), &[SLUG]), script, paid: PaidBy::Free, asks_first: false, keeps_its_answer: false, marked: false, persona: false, locality: Locality::ThirdParty, off: false, retired: false }
 }
 
 /// A rooted vault with model-routing, the endpoint's filler, the two stand-ins, tasks and this pack, each installed
@@ -247,7 +251,7 @@ pub fn vault(setup: Setup) -> Vault {
     let build = Build::default()
         .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
         .with_pack(wire_d.clone(), Wire(wire_d.clone(), setup.script))
-        .with_pack(agentdef(), Agentdef(agentdef(), setup.definition))
+        .with_pack(agentdef(), Agentdef(agentdef(), setup.definition, setup.off, setup.retired))
         .with_pack(dispatch(), Dispatch(dispatch()))
         .with_pack(pack_tasks::declaration(), pack_tasks::body())
         .with_pack(pack_seat_endpoint::declaration(), pack_seat_endpoint::body());

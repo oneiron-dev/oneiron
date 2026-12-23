@@ -111,6 +111,89 @@ fn the_bridge_hands_a_framed_import_as_args_when_a_body_asked_for_the_act() {
     assert_eq!(frame_of(&list, &bytes, std::slice::from_ref(&list), false), bytes, "the door's own call: the frame whole");
 }
 
+// A body-called run could keep the guest's framed list and craft whole frames on a later resume.
+#[test]
+fn a_body_asked_run_never_writes_a_framed_import_list() {
+    use crate::forms::{CodeSource, ExecuteInput};
+    use crate::typed_prepare::ProgramLanguage;
+    use crate::verbs;
+    use core_pack_api::base::register::Refusal;
+    use core_pack_api::decls::grant::Holder;
+    use core_pack_api::rows::memory::{Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, WriteContext};
+    use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+    use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, View};
+    use core_pack_api::{ActContext, ActInput, CompiledBody, CoreCalls, InnerCall, PortAnswer, PortCall, SettingsInForce};
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    struct Captured(RefCell<Option<BTreeMap<String, String>>>);
+    struct CapturingMemory(Captured);
+    impl MemoryCalls for CapturingMemory {
+        fn archive(&self, _: &dyn View, _: &WriteContext, _: &RowKey) -> Result<Batch, Refusal> {
+            unreachable!("this test archives nothing")
+        }
+        fn read_row(&self, _: &dyn View, _: &RowKey) -> Option<Row> {
+            None
+        }
+        fn read_rows(&self, _: &dyn View, _: &Name, _: &Filter, _: usize) -> Vec<Seen> {
+            Vec::new()
+        }
+        fn plain_search(&self, _: &dyn View, _: &Query) -> Vec<Found> {
+            Vec::new()
+        }
+        fn put_record(&self, _: &dyn View, _: &KindDecl, _: &WriteContext, new: NewRecord) -> Result<(RecordId, Batch), Refusal> {
+            *self.0 .0.borrow_mut() = Some(new.fields.clone());
+            Err(Refusal::new(Name::new("codemode.test.captured"), "the run record was captured"))
+        }
+    }
+    struct ByBody(CapturingMemory);
+    impl CoreCalls for ByBody {
+        fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
+            InnerCall::Refused(Refusal::new(Name::new("codemode.test.no_call"), format!("no verb {verb} in this test")))
+        }
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
+        fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&core_pack_api::BoundEnvelope>) -> PortAnswer {
+            PortAnswer::Refused(Refusal::new(Name::new("codemode.test.no_call"), format!("no port {} in this test", call.port)))
+        }
+        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+            Err(Refusal::new(Name::new("codemode.test.no_call"), "no bytes in this test"))
+        }
+        fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
+            Err(Refusal::new(Name::new("codemode.test.no_call"), "no bytes in this test"))
+        }
+        fn memory(&self) -> &dyn MemoryCalls {
+            &self.0
+        }
+        fn called_by_a_body(&self) -> bool {
+            true
+        }
+    }
+    struct NoRows;
+    impl View for NoRows {
+        fn get(&self, _: &RowKey) -> Option<Row> {
+            None
+        }
+        fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            Vec::new()
+        }
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+    let list = Name::new("notes.note.list");
+    let actor = Holder::person(Id::of(TEST, &[b"starter"]));
+    let cx = ActContext { actor, for_whom: actor, place: Place::whole_world(Id::of(TEST, &[b"home"])), settings: SettingsInForce::new(), at: Moment(1), act: Id::of(TEST, &[b"act"]), scope: ScopeValue::nothing(actor.id, Moment(1)) };
+    let args = ExecuteInput { code: "# framed\n".into(), input: Vec::new(), imports: vec![list.clone()], source: CodeSource::Outside { origin: "a body".into() }, framed: vec![list.clone()], language: ProgramLanguage::Python, model_ids: false };
+    let input = ActInput { args: postcard::to_allocvec(&args).expect("the arguments encode"), ..Default::default() }.encode();
+    let core = ByBody(CapturingMemory(Captured(RefCell::new(None))));
+    let _ = crate::body().call(&verbs::EXECUTE, &cx, &NoRows, &input, &core);
+    let fields = core.0 .0 .0.borrow().clone().expect("the run record was put");
+    assert!(!fields.contains_key("framed"), "a body-asked run writes no framed list: {fields:?}");
+    assert_eq!(fields.get("imports").map(String::as_str), Some("notes.note.list"), "the import itself is kept, as args: {fields:?}");
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

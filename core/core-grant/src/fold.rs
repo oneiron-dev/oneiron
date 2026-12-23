@@ -2636,4 +2636,38 @@ mod proposal_tests {
         env.fold(&l_act).expect("proposal grant lapses at end");
         assert_eq!(env.part.grant(&prop_id).unwrap().1, GrantState::Ended);
     }
+
+    // Guards against a proposal Grant reading as an Owner's open key for a risky Setting key.
+    #[test]
+    fn a_proposal_grant_is_never_an_owners_grant_naming_a_setting_key() {
+        let mut env = Env::new(&["ada", "ben"], &["scout"]);
+        let scout = env.holder("scout");
+        let key = Name::new("checkin.guard.erase");
+        let key_power = crate::judge::setting_key_power(&key).expect("key power");
+        let p_give = Give::new(scout, None, BTreeSet::from([powers::WORK, key_power.clone()]), Reach::Vault, GrantKind::Proposal { end: EndChoice::Never });
+        let p_act = env.sign("ada", act_kinds::GIVE, payload(&p_give), 10);
+        env.fold(&p_act).expect("proposal grant");
+        let naming = |part: &GrantPart, people: &PeoplePart| crate::judge::owner_grants_naming(&scout, &key, &Reach::Vault, part, people, &ParentChain::default(), Moment(20));
+        assert!(naming(&env.part, &env.people).is_empty(), "a proposal never names an Owner's open key");
+        let o_give = Give::new(scout, None, BTreeSet::from([key_power]), Reach::Vault, GrantKind::Ordinary);
+        let o_act = env.sign("ada", act_kinds::GIVE, payload(&o_give), 15);
+        env.fold(&o_act).expect("ordinary grant");
+        assert_eq!(naming(&env.part, &env.people), vec![GrantId::of(&[&o_act.id().0.to_stored()])]);
+    }
+
+    // Guards against an agent delegating a proposal Grant's powers onward as if granted.
+    #[test]
+    fn a_delegate_under_a_proposal_grant_gives_no_power() {
+        let mut env = Env::new(&["ada", "ben"], &["scout"]);
+        let (scout, ben) = (env.holder("scout"), env.holder("ben"));
+        let p_give = Give::new(scout, None, BTreeSet::from([powers::WORK]), Reach::Vault, GrantKind::Proposal { end: EndChoice::Never });
+        let p_act = env.sign("ada", act_kinds::GIVE, payload(&p_give), 10);
+        env.fold(&p_act).expect("proposal grant");
+        let prop_id = GrantId::of(&[&p_act.id().0.to_stored()]);
+        let mut crafted = env.part.clone();
+        let del = Grant::new(GrantId::of(&[b"crafted-delegate"]), ben, None, BTreeSet::from([powers::WORK]), Reach::Vault, Giver::Person(env.person("scout")), Some(prop_id), GrantKind::Delegate { ends: Moment(999) });
+        crafted.insert(del, GrantState::Standing, None);
+        let verdict = judge(&ben, &powers::WORK, &Reach::Vault, &crafted, &env.table, &env.people, &ParentChain::default(), Moment(30));
+        assert_eq!(verdict.into_result().unwrap_err().word, words::MISSING_POWER);
+    }
 }

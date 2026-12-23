@@ -231,3 +231,12 @@ digest, added `Execute::framed` and the word `codemode.script_refused`. Run 4 CH
 `strict_replay_answer(entry, number, verb)`, `Divergence { NumberDrift, OtherVerb }`; the module `request_identity`
 and the purpose `codemode.call_request` are gone, and of `reach_evidence` only `GuestTier`, `SourceTrust`, `Lane` and
 `lane_for` stay.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A program a body asked for hands its imports args only; the guest never writes the framed list of a run. Guard: `tests::a_body_asked_run_never_writes_a_framed_import_list`. Break: in `src/body.rs`, `execute`, `args.framed.clear();` becomes `let _ = &args.framed;`.
+- **read/write beyond grant**: Only an owner's own record written from no other row takes the free lane; a record written from a row parks for review while the review key is on. Guard: `tests/code_mode/main.rs::mend_two::an_owners_record_written_from_a_row_is_parked_while_the_key_is_on`. Break: in `src/body.rs`, `program_of_record`, `.is_none_or(|sources| sources.shown.is_empty() && sources.not_shown == 0);` becomes `.is_none_or(|sources| sources.shown.is_empty() && sources.not_shown == 0 || true);`.
+- **read/write beyond grant**: only a run's starter resumes it. Guard: `tests/owner_key_held_id.rs::an_opening_changes_no_other_rule_of_a_run`. Break: in `src/body.rs`, `resume`, `_ if stored.starter != cx.actor.id => {` becomes `_ if false && stored.starter != cx.actor.id => {`.
+- **read/write beyond grant**: A builtin name bound anywhere at module level makes a call to it inside a function refuse the screen as unverifiable. Guard: `python_screen::tests::a_builtin_shadowed_anywhere_in_the_module_refuses_inside_a_function`. Break: in `src/python_screen.rs`, `check_call_target`, `None if self.module_bindings.contains(&called) => Err("call outside the sandbox: shadowed builtin".into()),` becomes `None if false && self.module_bindings.contains(&called) => Err("call outside the sandbox: shadowed builtin".into()),`.

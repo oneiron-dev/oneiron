@@ -1119,3 +1119,13 @@ compete. Any other order is as it was: its rent is a person's call, by the ordin
   apart as an unknown box.
 - NOT HERE: who calls `admit` (no loop does yet), what a box cost in the end (the reservation stands until the
   issuer settles it), and an extension of a box (its end is never moved).
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **cash leaves**: A rent is refused when the provider terms it was quoted from are older than gpu.quote.valid_ms allows. Guard: `body::tests::a_rent_quoted_from_stale_terms_is_refused_and_no_box_is_asked`. Break: in `src/body/renting.rs`, `quoted`, `if !left && quote::is_stale(&terms, now, call.setting_int(&keys::QUOTE_VALID_MS, 600_000)) {` becomes `if !left && quote::is_stale(&terms, now, call.setting_int(&keys::QUOTE_VALID_MS, 600_000)) && false {`.
+- **cash leaves**: A rent takes its money only from the line the order named. Guard: `tests/gpu_jobs/main.rs::money::a_rent_takes_its_money_only_from_the_line_the_order_named`. Break: in `src/body/renting.rs`, `wanted`, `if order.rent_from != Some(line) {` becomes `if false && order.rent_from != Some(line) {`.
+- **cash leaves**: Only one rented box stands for one attempt of an order; a second rent is refused. Guard: `tests/gpu_jobs/main.rs::money::a_second_rent_for_the_same_attempt_is_refused`. Break: in `src/body/renting.rs`, `wanted`, `if call.rows::<BoxRow>(&kinds::BOX, &[]).iter().any(|(_, row)| stands(row)) {` becomes `if false && call.rows::<BoxRow>(&kinds::BOX, &[]).iter().any(|(_, row)| stands(row)) {`.
+- **cash leaves**: Only the box's own provider, in an act of its own, tells the word on its create. Guard: `tests/gpu_jobs/main.rs::money::the_word_on_a_create_is_heard_only_from_the_boxs_own_provider`. Break: in `src/body/renting.rs`, `up_told`, `if !call.cx.is_own_act_of(&row.provider) {` becomes `if false && !call.cx.is_own_act_of(&row.provider) {`.
+- **cash leaves**: A claim rent is refused when the offer's maximum is above the ticket budget. Guard: `tests/rental_claim.rs::a_rent_whose_maximum_is_above_the_tickets_budget_is_refused` (in `host-node`). Break: in `src/body/renting/claim.rs`, `rent`, `if offer.maximum > bound.ticket.budget {` becomes `if false && offer.maximum > bound.ticket.budget {`.

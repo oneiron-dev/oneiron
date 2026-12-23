@@ -129,3 +129,15 @@ fn an_outcome_is_written_from_its_triage_and_the_erase_of_the_triage_takes_it_wi
     assert!(left.is_empty(), "no stored row of the vault keeps the outcome's reference: {left:?}");
     assert_eq!(rows_in(&mut vault, &kinds::REVIEW), 1, "the review, written from the reviewed row only, stands");
 }
+
+// Loss guarded: any caller holding the finding power forges a finding as critic zero.
+#[test]
+fn a_finding_from_a_caller_not_proved_to_be_a_critics_run_of_the_review_is_refused() {
+    use pack_critic_review::forms::{FindingArgs, Severity, Verdict};
+    let mut vault = open();
+    let work = put_work(&mut vault, "work no person may add findings to");
+    let started = review(&mut vault, &work);
+    let args = FindingArgs { review: started.review, flaw: None, verdict: Verdict::Discard, severity: Severity::High, hard_check_passed: None, out_of_scope: false, evidence: vec![], suggested_edit: None, served: vec![] };
+    assert_eq!(refused(vault.owner_answer(verbs::FINDING_ADD, &args, home())).word, words::NOT_A_CRITIC_HERE);
+    assert_eq!(rows_in(&mut vault, &kinds::FINDING), 0, "no finding row was written");
+}

@@ -271,3 +271,91 @@ fn declaration_pin() {
 
 #[path = "../../declaration_pin.rs"]
 mod declaration_pin;
+
+mod land_reviewed_by_a_nested_body {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::decls::grant::{GrantBasis, GrantId, Holder};
+    use core_pack_api::rows::memory::MemoryCalls;
+    use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+    use core_pack_api::rows::store::{BlobHash, ByteRange, Row, RowKey, View};
+    use core_pack_api::{ActContext, ActInput, BoundEnvelope, CompiledBody, CoreCalls, InnerCall, PortAnswer, PortCall};
+    use crate::{body, verbs, words};
+    use crate::forms::ProposalRef;
+
+    const TEST: Purpose = Purpose::new("queue.test.nested");
+
+    fn test_id(text: &str) -> Id {
+        Id::of(TEST, &[text.as_bytes()])
+    }
+
+    struct EmptyView;
+
+    impl View for EmptyView {
+        fn get(&self, _: &RowKey) -> Option<Row> {
+            None
+        }
+        fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            Vec::new()
+        }
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+
+    /// A core whose call came from the Gate's door or from another body, with the Owner access named.
+    struct TestCore {
+        nested: bool,
+        access: GrantBasis,
+    }
+
+    impl CoreCalls for TestCore {
+        fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
+            InnerCall::Refused(Refusal::new(Name::new("test.no_call"), format!("no verb {verb} in this test")))
+        }
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
+        fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
+            PortAnswer::Refused(Refusal::new(Name::new("test.no_call"), format!("no port {} in this test", call.port)))
+        }
+        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+            Err(Refusal::new(Name::new("test.no_call"), "no bytes in this test"))
+        }
+        fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
+            Err(Refusal::new(Name::new("test.no_call"), "no bytes in this test"))
+        }
+        fn memory(&self) -> &dyn MemoryCalls {
+            unreachable!("this check reaches no Memory move")
+        }
+        fn owners(&self) -> Result<Vec<Id>, Refusal> {
+            Ok(Vec::new())
+        }
+        fn called_by_a_body(&self) -> bool {
+            self.nested
+        }
+        fn grant_basis(&self) -> GrantBasis {
+            self.access.clone()
+        }
+    }
+
+    fn context(actor: Id, place: Place) -> ActContext {
+        let holder = Holder::person(actor);
+        ActContext { actor: holder, for_whom: holder, place, settings: Default::default(), at: Moment(1), act: test_id("act"), scope: ScopeValue::nothing(actor, Moment(1)) }
+    }
+
+    // Another body's nested call must not land in a person's name.
+    #[test]
+    fn a_body_nested_in_a_persons_act_cannot_land_a_reviewed_change() {
+        let place = Place::whole_world(test_id("world"));
+        let cx = context(test_id("person"), place);
+        let asked = ProposalRef { repository: test_id("repository"), proposal: test_id("proposal") };
+        let frame = ActInput { place: Some(place), args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() }.encode();
+        let nested = TestCore { nested: true, access: GrantBasis::Owner { grant: GrantId(test_id("grant")) } };
+        let refused = body().call(&verbs::LAND_REVIEWED, &cx, &EmptyView, &frame, &nested).unwrap_err();
+        assert_eq!(refused.word, words::NOT_READY, "{}", refused.why);
+        let direct = TestCore { nested: false, access: GrantBasis::Owner { grant: GrantId(test_id("grant")) } };
+        let through = body().call(&verbs::LAND_REVIEWED, &cx, &EmptyView, &frame, &direct).unwrap_err();
+        assert_eq!(through.word, words::NO_SUCH_ROW, "a person's own call goes past this check to the repository: {}", through.why);
+    }
+}

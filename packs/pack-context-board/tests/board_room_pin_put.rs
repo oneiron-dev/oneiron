@@ -196,3 +196,57 @@ fn memory_refuses_a_hidden_source_and_a_pin_cannot_make_it_readable() {
     assert!(!built.sections.iter().any(|s| s.key == "pins"));
     assert!(!built.state_text.contains(&args.reason));
 }
+
+// Loss: any room member reading the room's pins gets the key, reason and byline of a pin on a row they may not read.
+#[test]
+fn a_pin_of_a_row_the_reader_may_not_read_is_left_out_whole() {
+    let (mut vault, args) = setup();
+    let ada = member(&mut vault, args.room, "Ada");
+    let visible: RoomPin = decode(
+        &done(
+            vault.signed_in(ada, verbs::ROOM_PIN_PUT, &args, place()),
+            &verbs::ROOM_PIN_PUT,
+        )
+        .0,
+    );
+    let east = Place::whole_world(id("east"));
+    let hidden = RoomPinPutArgs {
+        room: args.room,
+        row: note(&mut vault, east),
+        reason: "east only".into(),
+    };
+    let _: RoomPin = vault.owner(verbs::ROOM_PIN_PUT, &hidden, place());
+    // A pin of a row in Ada's world, archived after the pin: the Gate still gives her the pin row, her view no longer gives the pinned row.
+    let kept = RoomPinPutArgs {
+        room: args.room,
+        row: note(&mut vault, place()),
+        reason: "kept only".into(),
+    };
+    let _: RoomPin = vault.owner(verbs::ROOM_PIN_PUT, &kept, place());
+    let frame = ActInput {
+        place: Some(place()),
+        args: postcard::to_allocvec(&kept.row).expect("plain data"),
+        ..ActInput::default()
+    };
+    done(
+        vault.owner_frame(
+            core_gate::core_body::part_a::memory::ARCHIVE,
+            frame,
+            place(),
+        ),
+        &core_gate::core_body::part_a::memory::ARCHIVE,
+    );
+    let read: pack_context_board::forms::RoomPins = decode(
+        &done(
+            vault.signed_in(
+                ada,
+                verbs::ROOM_PIN_READ,
+                &pack_context_board::forms::RoomPinReadArgs { room: args.room },
+                place(),
+            ),
+            &verbs::ROOM_PIN_READ,
+        )
+        .0,
+    );
+    assert_eq!(read.pins, vec![visible]);
+}

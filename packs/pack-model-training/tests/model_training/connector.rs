@@ -56,6 +56,8 @@ pub struct Faults {
     /// The train call reaches the service, which takes the run, and then its act is refused: as a stop between the
     /// service taking the run and the caller's commit.
     pub refused_after_train: bool,
+    /// A poll answers `CannotTell` (the service may hold the run and cannot say).
+    pub cannot_tell_on_poll: bool,
 }
 
 pub struct Connector {
@@ -138,6 +140,8 @@ impl CompiledBody for Connector {
             } else if name == &TRAIN && self.faults.failed_on_train {
                 ComputeState::Failed { word: Name::new("trainshop.out_of_memory") }
             } else if name == &TRAIN && self.faults.cannot_tell_on_train {
+                ComputeState::CannotTell
+            } else if name == &POLL && self.faults.cannot_tell_on_poll {
                 ComputeState::CannotTell
             } else if name == &TRAIN {
                 ComputeState::Running

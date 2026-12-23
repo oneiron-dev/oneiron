@@ -1038,6 +1038,73 @@ mod tests {
         );
     }
 
+    // A send priced in one unit must not leave on a hold taken in another unit.
+    #[test]
+    fn a_send_priced_in_one_unit_is_refused_on_a_hold_of_another_unit() {
+        let mut gate = open_gate();
+        let place = core_vault::log::log_place();
+        let owner = gate.first_person().unwrap().0;
+        let cases = [
+            ("priced-right-unit", Unit::new(UnitClass::Cash, UNIT), true),
+            (
+                "priced-wrong-unit",
+                Unit::new(UnitClass::Credit, Name::new("egressfix.seconds")),
+                false,
+            ),
+        ];
+        for (index, (tag, unit, passes)) in cases.into_iter().enumerate() {
+            let ms = 1200 + 10 * index as u64;
+            let call = CallId::of(&[tag.as_bytes()]);
+            let spec = LineSpec {
+                payer: owner,
+                issuer: Some(MachineId(gate.machine)),
+                unit,
+                place,
+            };
+            let (line, open_batch) = core_line::open_line(
+                &gate.store.snapshot(),
+                &effect::this_machine(&gate),
+                &spec,
+                call.0,
+            )
+            .unwrap();
+            let open_commit =
+                CoreCommit::new(&gate, Name::new("test.line"), tag.as_bytes()).batch(open_batch);
+            tick::land(&mut gate, open_commit, at(ms)).unwrap();
+            let Ok(core_line::HoldAnswer::Held { batch, hold }) = core_line::hold(
+                &gate.store.snapshot(),
+                &effect::this_machine(&gate),
+                &HoldRequest {
+                    line,
+                    amount: 10,
+                    unit: spec.unit.clone(),
+                    held_for: HeldFor::Act(call.0),
+                },
+                core_line::Cap::Uncapped,
+                None,
+            ) else {
+                panic!("held");
+            };
+            let hold_commit =
+                CoreCommit::new(&gate, Name::new("test.hold"), tag.as_bytes()).batch(batch);
+            tick::land(&mut gate, hold_commit, at(ms + 1)).unwrap();
+            let intent = intent_row(
+                &gate,
+                tag,
+                VERB_PRICED,
+                Some(OP_SEND),
+                "/charge",
+                Some(hold.hold),
+            );
+            let got = before_send(&gate, &gate.store.snapshot(), &intent, at(ms + 2));
+            if passes {
+                got.unwrap();
+            } else {
+                assert_eq!(got.unwrap_err().word, conflict().word);
+            }
+        }
+    }
+
     #[test]
     fn budget_bound_integer_shortfall_and_overflow_laws_hold() {
         use proofs_harness::proptest::prelude::any;

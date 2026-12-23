@@ -347,3 +347,9 @@ settled (above); the stored row is the core's to take.
 `NAMES.md` in the job folder: `resolve.need` (a sender goes ahead only on `Need::Settled`), the kind `resolve.link`
 (a plain table of this pack's own; its key and `Link` form), `resolve.read` (`Turns` or `Entity`), the four receipt
 words, and what `resolve.someone` is.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: Resolve answers name only entities the caller is shown; an entity not shown counts as absent. Guard: `tests/real_vault/main.rs::resolve_read_names_no_entity_the_reader_is_not_shown`. Break: in `src/body/mod.rs`, `shows`, `core.memory().read_row(view, &entity_key(entity)).is_some()` becomes `{ let _ = (view, core, entity); true }`.

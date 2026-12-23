@@ -310,3 +310,9 @@ request outside to `EncodeRequest::source` at `source_revision`, and keeps what 
 
 Files opened outside the crate in the second mend run: about 30 (the guide, the twelve shared pages on the core,
 the rows seam's memory and store files, the contract's declaration, the test set-up's vault, nine old files).
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A send frame must name exactly the thread's contacts, each once as To, before the platform is called. Guard: `tests/channels/main.rs::gate::a_send_naming_outside_recipients_is_refused_before_the_platform_is_called`. Break: in `src/body/send.rs`, `audience_is_the_threads`, `if named == contacts && named.len() == recipients.len() {` becomes `if named.len() == recipients.len() {`.

@@ -268,3 +268,11 @@ See the job folder's `NAMES.md` (the whole page, fifth issue): the four entries 
 and how an account's id is made, the three keys, the four kinds, the port's label on every box. One key is newer than
 that page: `rented.gce.source.level` at an account's row, how far that ONE account is trusted as a source, a name,
 `standard` until it is set. It is normal and no permission, and nothing of the pack reads it.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **cash leaves**: A GCE create is refused unless the quoted terms say the provider ends the box and the end is enforceable at that time. Guard: `tests::a_box_is_not_created_when_the_provider_cannot_enforce_the_asked_end`. Break: in `src/gce/body.rs`, `up`, `terms.provider_ends_box && wire::end_is_enforceable(cx.at, ask.ends_at)` becomes `true`.
+- **cash leaves**: Up rents only on quoted terms whose class and zone are exactly the class and zone asked for. Guard: `tests/gate/main.rs::gate::up_with_terms_of_another_class_or_zone_asks_for_no_box`. Break: in `src/gce/body.rs`, `up`, `let terms = ask.terms.as_ref().filter(|terms| terms.class == ask.class && terms.region == ask.region);` becomes `let terms = ask.terms.as_ref().filter(|_| true);`.
+- **sole-copy data lost**: A box is ours only when it carries both the vault tag label and this key's label; a box missing either is never adopted nor deleted. Guard: `tests::a_listing_proves_not_there_only_when_it_is_whole`. Break: in `src/gce/wire.rs`, `seen_instance`, `if label(VAULT_LABEL) != Some(labels.tag.as_str()) || label(KEY_LABEL) != Some(labels.key.as_str()) {` becomes `if label(VAULT_LABEL) != Some(labels.tag.as_str()) && label(KEY_LABEL) != Some(labels.key.as_str()) {`.

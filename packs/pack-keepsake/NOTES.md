@@ -1,0 +1,9 @@
+# pack-keepsake: notes
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: an archived kept model's file is not opened; every route to its bytes refuses until it is restored. Guard: `tests/branches.rs::only_an_active_kept_model_of_this_very_place_talks`. Break: in `src/custody.rs`, `file_bytes`, `if root.is_some_and(|root: KeptRow| root.is_archived()) {` becomes `if false && root.is_some_and(|root: KeptRow| root.is_archived()) {`.
+- **read/write beyond grant**: While no-parent-copy is on, a parent copy of a kept model's bytes is refused. Guard: `tests/copies.rs::while_no_parent_copy_is_on_a_parent_copy_of_a_kept_model_is_refused`. Break: in `src/custody/copies.rs`, `release`, `if parent_only && cx.settings.get(&NO_PARENT_COPY) == Some(&Value::Bool(true)) {` becomes `if false && parent_only && cx.settings.get(&NO_PARENT_COPY) == Some(&Value::Bool(true)) {`.
+- **sole-copy data lost**: While keepsake.no_delete is on, keepsake.delete is refused and the kept model stands. Guard: `tests/ladder.rs::while_no_delete_is_on_delete_is_refused_and_the_kept_model_stands`. Break: in `src/custody/ladder.rs`, `delete`, `if cx.settings.get(&NO_DELETE) == Some(&Value::Bool(true)) {` becomes `if cx.settings.get(&NO_DELETE) == Some(&Value::Bool(true)) && false {`.

@@ -171,3 +171,9 @@ The job folder's `NAMES.md` of the fourth mend run. It added the table `lensadop
 alone; no other pack leans on it), dropped the slot row's `Made` entry, and `GenerateRequest`'s pair is now always
 the installed lens's (never (0, 0)). The forms of
 lens it calls with are those of `forms-lens`.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A regeneration is rolled back when the generator names a read verb the caller did not allow. Guard: `tests/gate/main.rs::rules::a_regeneration_naming_a_read_verb_the_caller_did_not_allow_is_rolled_back_with_nothing_kept`. Break: in `src/body.rs`, `regen`, `if generated.reads.iter().any(|read| !a.read_verbs.contains(&read.verb)) {` becomes `if generated.reads.iter().any(|read| !a.read_verbs.contains(&read.verb)) && false {`.

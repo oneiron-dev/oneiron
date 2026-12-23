@@ -2,7 +2,7 @@
 //! writes a row's slot only from the row's own place, a row out of the caller's reach gives no place, and a removed
 //! row's values are the only ones ended with it. The stored bytes of the acts of before are held by fixed bytes.
 
-use super::row_place::{ACCOUNT, KEEP, ROOM, ROOM_HOST, ROW_CAP, key_of, made, make_row, opened_with_rows, reader, standing};
+use super::row_place::{ACCOUNT, KEEP, ROOM, ROOM_HOST, ROW_CAP, key_of, made, make_row, opened_with_rows, reader, standing, row_keys};
 use super::*;
 use core_rows::act::FoldRule;
 use core_rows::store::RowKey;
@@ -128,4 +128,31 @@ fn the_values_at_a_removed_row_are_ended_with_it_and_nothing_else_is() {
     let in_force = read(&store, &keys, &KEEP, &reader(Some(again)));
     assert_eq!((in_force.value, in_force.source), (text("the vault's"), Source::Row(SettingPlace::Vault)));
     assert_eq!(read(&store, &keys, &KEEP, &reader(Some(other))).value, text("the other account's"));
+}
+
+// Guards against a signed write setting a value at a row the signer never reached.
+#[test]
+fn a_signed_write_at_a_row_counts_only_for_a_proved_row_of_a_declared_kind() {
+    let keys = row_keys();
+    let a = key_of(&ACCOUNT, "a");
+    let at_a = SettingPlace::Row(row_place_id(&ACCOUNT, &a, Some(&made())));
+    let slot = SlotId { key: ROW_CAP, place: at_a };
+    let five = RowWrite::naming(&ACCOUNT, &a, &made(), SlotWrite::set(ROW_CAP, at_a, &Value::Int(5), vec![])).unwrap();
+    let (proofs, none_before) = (owner_proofs(), BTreeSet::new());
+    let place_id = row_place_id(&ACCOUNT, &a, Some(&made()));
+    let (no_rows, wrong_kind, proved) = (
+        BTreeMap::new(),
+        BTreeMap::from([(place_id.clone(), ROOM.clone())]),
+        BTreeMap::from([(place_id, ACCOUNT)]),
+    );
+    for rows in [&no_rows, &wrong_kind] {
+        let handed = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows, rootings_batch: false };
+        let mut part = SettingPart::new();
+        SettingFold.fold_act(&mut part, &signed("five", &five), &handed).unwrap();
+        assert_eq!(part, SettingPart::new(), "an unproved row or an undeclared kind holds nothing");
+    }
+    let handed = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved, rootings_batch: false };
+    let mut part = SettingPart::new();
+    SettingFold.fold_act(&mut part, &signed("five", &five), &handed).unwrap();
+    assert_eq!(part.read(&slot, &keys, &SlotRead::NoRow).unwrap(), (SlotRead::Value(Value::Int(5)), SlotStanding::Settled));
 }

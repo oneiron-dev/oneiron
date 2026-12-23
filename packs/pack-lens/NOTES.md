@@ -343,3 +343,9 @@ Open after this run:
 - `src/wire/generated_ui/genui_card.rs` and its neighbours: the lines of the earlier readings that stay not done
   (four files over 800 lines, `carry_state` reached by no door, `lens.list` reading every version for each page,
   `DoneNotAtHand` with no word of its own, the three small ones).
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: While lens.refuse_addresses_in_leaves is on, a tree whose leaf holds an address, script or network call is refused. Guard: `body::stand_in_tests::a_tree_whose_leaf_holds_an_address_is_refused_while_the_guard_is_on`. Break: in `src/body.rs`, `refuses_addresses`, `self.value(cx, &keys::REFUSE_ADDRESSES_IN_LEAVES).as_bool() != Some(false)` becomes `false && self.value(cx, &keys::REFUSE_ADDRESSES_IN_LEAVES).as_bool() != Some(false)`.

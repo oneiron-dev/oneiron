@@ -1512,4 +1512,55 @@ mod tests {
             assert_eq!(shows_only_its_mark(text, secret), passes, "{text:?}");
         }
     }
+
+    // Guards against a marked secret reaching the observing agent in readable form.
+    #[test]
+    fn a_marked_secret_field_never_shows_a_readable_value_while_masking_is_on() {
+        let row = |value: &str| Row {
+            target: "e4".into(),
+            locator: "card field".into(),
+            role: "textbox".into(),
+            name: "Card number".into(),
+            value: Some(value.into()),
+            states: Vec::new(),
+            depth: 0,
+            href: None,
+            level: None,
+            datetimes: Vec::new(),
+            unavailable: Vec::new(),
+            secret: Some(RowSecret {
+                kind: SecretKind::Card,
+                handle: Some("sc2".into()),
+                note: None,
+            }),
+            quote: None,
+            item_id: None,
+            item_from: None,
+        };
+        let page = PageKnown {
+            address: "https://example.org/",
+            origin: None,
+            signed_in: false,
+            unlisted_asks: true,
+            listed: BTreeMap::new(),
+        };
+        let mut masked_here = 0;
+        let shown_row =
+            shown(row("4111111111111111"), &page, true, &mut masked_here).expect("a row shown");
+        assert_eq!(
+            shown_row.value.as_deref(),
+            Some(SECRET_MARK),
+            "the readable number is masked"
+        );
+        assert_eq!(masked_here, 1);
+        let mut masked_here = 0;
+        let already =
+            shown(row("[secret sc2]"), &page, true, &mut masked_here).expect("a row shown");
+        assert_eq!(
+            already.value.as_deref(),
+            Some("[secret sc2]"),
+            "the mark's own form passes"
+        );
+        assert_eq!(masked_here, 0);
+    }
 }

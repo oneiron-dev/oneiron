@@ -3072,6 +3072,77 @@ mod tests {
             core_checkin::words::OTHER_EFFECT
         );
     }
+
+    // Guards against installing untested code when the hold value cannot be read.
+    #[test]
+    fn an_unreadable_value_of_the_hold_reads_on_and_code_lands_as_a_candidate() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let slot = core_setting::value_row_key(
+            &HOLD_CODE_UNTIL_ITS_TESTS_PASS,
+            &core_setting::SettingPlace::Vault,
+        );
+        b.apply(
+            owner.id,
+            Batch::new().put(core_rows::store::Draft::new(
+                slot,
+                core_setting::KIND_VALUE,
+                world(),
+                vec![0xff, 0x00, 0xfe],
+            )),
+        )
+        .unwrap();
+        let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
+        let installed: CatalogueAnswer = output(
+            &b.call_raw(&pv::INSTALL, owner, world(), tasks.encode())
+                .unwrap(),
+        );
+        assert_eq!(
+            (installed.row.map(|r| r.state), installed.warnings),
+            (Some(PackState::Candidate), vec![])
+        );
+    }
+
+    // Guards against held code coming into force from inside a pack's act.
+    #[test]
+    fn a_nested_install_reads_the_owners_value_of_the_hold() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        hold_on(&mut b, owner);
+        let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
+        let caller = Name::new("scouts");
+        let facts = crate::types::CoreFacts {
+            called_by: Some(&caller),
+            ..b.facts()
+        };
+        let decl = pack_verb(&pv::INSTALL);
+        let frame = core_pack_api::ActInput {
+            place: (decl.place == PlaceFrom::Input).then_some(world()),
+            args: tasks.encode(),
+            ..Default::default()
+        };
+        let cx = ActContext {
+            actor: owner,
+            for_whom: owner,
+            place: world(),
+            settings: [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())]
+                .into_iter()
+                .collect(),
+            at: core_rows::scope::Moment(100),
+            act: super::super::testing::id("nested install"),
+            scope: b.scope_the_gate_hands(&owner, &world()),
+        };
+        let answer: CatalogueAnswer = output(
+            &install(&cx, &b.store.snapshot(), &frame.encode(), &facts)
+                .expect("the nested install goes"),
+        );
+        assert_eq!(
+            (answer.row.map(|r| r.state), answer.warnings),
+            (Some(PackState::Candidate), vec![])
+        );
+    }
 }
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).

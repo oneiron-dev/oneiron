@@ -134,3 +134,19 @@ fn the_index_entries_and_the_large_bytes_of_a_members_row_left_out_stay_out_with
     let manifest: Manifest = serde_json::from_slice(&left_out.files()[FILE_MANIFEST]).expect("the manifest reads");
     assert!(!manifest.missing.iter().any(|m| matches!(m, Missing::AttachedFileNotHere { .. })), "a file left out is not called missing on this machine");
 }
+
+// Guards against a member's private row held retained going out in the owner's archive.
+#[test]
+fn a_retained_row_is_judged_by_the_kind_and_place_of_the_row_it_holds() {
+    let (s, kinds) = (source_with_mailboxes(), kinds_with_mailboxes());
+    let carried = take_judged(&s, &kinds, &[SETTING], true).archive;
+    let (target, mut twh) = new_store("target");
+    let cx = BringIn { kinds: &kinds, owner_keys: &BTreeSet::new(), now: Moment(10_000), by: id("owner") };
+    let brought = bring_in(&target.snapshot(), &carried, &cx).expect("someone else's archive is retained");
+    apply(&mut twh, brought.batch());
+    assert!(retained_rows(&target.snapshot(), brought.report.brought_back).iter().any(|(_, r)| r.kind == MAILBOX && r.place == world_of("member")), "control: the member's mailbox is held retained");
+    let off = take_from(&target.snapshot(), &s, &kinds, &[], true, &[], &|_| Vec::new());
+    assert!(holds(&off.archive, "owner@example.test"), "control: the exporter's retained row is carried");
+    assert!(!holds(&off.archive, "member@example.test"), "the member's bytes do not go out inside a retained row");
+    assert_eq!(withheld(&off.archive), vec![line(MAILBOX, Some("member"))], "named under the kind and person of the row it holds");
+}

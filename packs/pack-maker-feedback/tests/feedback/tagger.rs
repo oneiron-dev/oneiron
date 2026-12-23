@@ -29,6 +29,9 @@ pub const KNOWN: [(&str, &str); 2] = [("quillfeather", "org"), ("zanzibar", "pla
 /// A word that makes the recogniser answer a span past the end of the text.
 pub const OUT_OF_SHAPE: &str = "malformed-answer";
 
+/// A word that makes the recogniser answer text that is not its spans form.
+pub const UNREADABLE: &str = "unreadable-answer";
+
 pub struct Tagger(Declaration);
 
 pub fn declaration() -> Declaration {
@@ -112,7 +115,11 @@ impl CompiledBody for Tagger {
         if lower.contains(OUT_OF_SHAPE) {
             spans.push(serde_json::json!({ "message": 0, "start": 0, "end": text.len() + 9, "label": "org", "confidence": 0.9 }));
         }
-        let answer = serde_json::json!({ "spans": spans, "links": [] }).to_string();
+        let answer = if lower.contains(UNREADABLE) {
+            "no spans in this answer".to_string()
+        } else {
+            serde_json::json!({ "spans": spans, "links": [] }).to_string()
+        };
         let answered = SlotAnswer::Served { parts: vec![Part::Text { text: answer, signature: None }], terminal: Terminal { finish: Finish::Stop, usage: None, model_answered: None, partial: None } };
         let row = Draft::of(RowKey::new(CALLS, cx.act.to_stored().to_vec()), CALLS, cx.place, &(text.len() as u64));
         done(postcard::to_allocvec(&answered).expect("plain data"), Batch::new().put(row))

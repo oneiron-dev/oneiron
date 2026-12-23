@@ -69,3 +69,10 @@ MW-P1-3 | TYPE-GAP | light | `FarAnswer` carries no headers: the old Gmail wire 
 MW-P1-4 | TYPE-GAP | light | A frame and an answer are read strictly (`core_rows::form::decode`): bytes that are not exactly what `encode` writes are no frame, so a pack's opaque request cannot read as a request that names a login by chance.
 MW-P1-5 | CONTRACT-GAP | light | Helpers added for declarations: `PortOperation::new`, `PortDecl::with`, `VerbDecl::calling`. The value `Destination` is `core_decls::secret::Destination`; whether a host goes there is Secret's rule (`core_secret::broker::destination_admits`).
 MW-P1-6 | ORDER | light | Three numbers after the mail wave's change (`RUNS=1 JOBS=6 tools/crate_seconds.sh core-pack-api`, on the builders' host): check 0.32 s, test 0.73 s, 2,081 lines of Rust.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: Plain HTTP reaches a literal loopback address alone; every other host needs TLS. Guard: `tests/named_frame.rs::plain_http_reaches_a_literal_loopback_address_alone`. Break: in `src/outside/named.rs`, `read`, `if !tls && !host.loopback {` becomes `if false && !tls && !host.loopback {`.
+- **read/write beyond grant**: An endpoint base and a request path are plain segments with no dot segment. Guard: `tests/named_frame.rs::a_request_path_and_an_endpoint_base_have_no_dot_segment`. Break: in `src/outside/named.rs`, `plain_segment`, `plain && !segment.is_empty() && segment != "." && segment != ".."` becomes `plain && !segment.is_empty()`.

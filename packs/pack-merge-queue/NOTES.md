@@ -632,3 +632,10 @@ others with their forms; the error words, among them `queue.red` and `queue.widt
 `forms-code-history` but for the arguments of the last (`src/body/leaned.rs`: the published form takes a whole tree, the
 queue asks for changes), and on `tasks.create` and `tasks.get` of the pack `tasks`, whose forms are the types of
 `forms-tasks`, the crate it publishes them in (their bytes are kept there, in `kept_bytes.tsv`).
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A filler answer claiming more votes than the request asked for is could-not-run and lands nothing under review. Guard: `tests/queue/main.rs::step::a_fillers_answer_with_more_votes_than_the_request_asked_for_is_could_not_run_and_lands_nothing_under_review`. Break: in `src/body/step.rs`, `check`, `&& answer.accepts <= answer.votes && answer.votes <= request.votes => answer,` becomes `=> answer,`.
+- **read/write beyond grant**: queue.land_reviewed is a person's own act; a call another body makes inside someone's act lands nothing. Guard: `tests::land_reviewed_by_a_nested_body::a_body_nested_in_a_persons_act_cannot_land_a_reviewed_change`. Break: in `src/body/step.rs`, `land_reviewed`, `if act.cx.actor.kind != HolderKind::Person || act.core.called_by_a_body() {` becomes `if act.cx.actor.kind != HolderKind::Person || false && act.core.called_by_a_body() {`.

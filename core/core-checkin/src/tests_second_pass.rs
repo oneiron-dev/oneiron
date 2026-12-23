@@ -121,6 +121,26 @@ fn decide_guarded(act: &Act, actor: &Actor, owners: usize, guards: &Guards) -> D
     decide_under(act, actor, &yes(), &mode_in(Mode::NeverAsk), None, owners, guards)
 }
 
+// Guards against a guard-off erase skipping the other owners' veto window.
+#[test]
+fn a_guard_switched_off_never_skips_the_veto_window_for_an_erase() {
+    let owner1 = actor("owner1", PersonKind::Human, roles::OWNER);
+    let off = Guards { off: [GuardedEffect::Erase].into_iter().collect(), granted: BTreeSet::new() };
+    assert_eq!(decide_guarded(&erase(), &owner1, 1, &off), Decision::Go(GoBasis::GuardOff(vec![GuardedEffect::Erase])));
+    let Decision::Ask(plan) = decide_guarded(&erase(), &owner1, 2, &off) else { panic!("the veto window still runs") };
+    assert_eq!((plan.to, plan.proof.answer, plan.proof.window_ms), (AskTo::OtherOwners, None, Some(7 * DAY_MS as u64)));
+}
+
+// Guards against a risky change that cannot be compared landing with no ask.
+#[test]
+fn a_risky_setting_change_that_cannot_be_compared_reaches_the_guarded_effect() {
+    let off: BTreeSet<Name> = [effects::SECURITY_CONTROL_OFF].into_iter().collect();
+    assert_eq!(setting_change_reaches(SetBy::Risky, Direction::CannotCompare), off);
+    assert_eq!(setting_change_reaches(SetBy::Risky, Direction::Loosens), off);
+    assert!(setting_change_reaches(SetBy::Risky, Direction::Tightens).is_empty(), "tightening is free");
+    assert!(setting_change_reaches(SetBy::Normal, Direction::CannotCompare).is_empty(), "a normal key is no security control");
+}
+
 /// checkin-20, card T15: a mode row meets the guard by what it does: an Owner's loosening of a guarded
 /// effect switches a security control off; a tightening of the same effect reaches nothing.
 #[test]

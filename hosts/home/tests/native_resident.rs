@@ -131,3 +131,114 @@ fn native_resident() {
     );
     assert!(desk.prove(&second, &of_second).is_err());
 }
+
+// A kit must not stand in for a resident's own key.
+#[test]
+fn a_recovery_kit_never_proves_a_resident() {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::scope::Place;
+    use host_node::door::OwnKey;
+    use pack_agent_definitions::{admitted_agent_id, agent_name};
+    use std::collections::BTreeSet;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().expect("a folder");
+    let kit_at = dir.path().join("kit");
+    std::fs::write(
+        &kit_at,
+        format!("{}\n{}\n", host_node::RECOVERY_KIT_HEAD, "5e".repeat(32)),
+    )
+    .expect("a kit file");
+    let kit = OwnKey::of_kit(&kit_at).expect("the kit's keys");
+
+    let id = |label: &str| Id::of(Purpose::new("test.resident_kit"), &[label.as_bytes()]);
+    let (vault, definition) = (id("vault"), id("definition"));
+    let digest = ContentHash::of(b"a definition");
+    let asked = core_pack_api::AdmitOfActArgs {
+        agent: agent_name(&definition),
+        digest,
+        label: String::new(),
+        grant: core_pack_api::GrantAsked::default(),
+    };
+    let reference = Reference {
+        vault,
+        place: Place::whole_world(id("world")),
+        person: admitted_agent_id(&asked),
+        definition,
+        version: 1,
+        digest,
+        max_powers: BTreeSet::from([Name::new("memory.read")]),
+    };
+
+    let door = dir.path().join("door.sock");
+    let listener = UnixListener::bind(&door).expect("a door socket");
+    listener.set_nonblocking(true).expect("a polling door");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let machine = serde_json::to_value(id("machine")).expect("a machine in JSON");
+    let server = {
+        let (seen, stop) = (Arc::clone(&seen), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let (seen, machine) = (Arc::clone(&seen), machine.clone());
+                        std::thread::spawn(move || {
+                            let mut answers =
+                                BufReader::new(stream.try_clone().expect("the door's other half"));
+                            let mut line = String::new();
+                            if answers.read_line(&mut line).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let request: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                            let method = request
+                                .get("method")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            seen.lock().unwrap().push(method.clone());
+                            let reply = match method.as_str() {
+                                "beat" => json!({"jsonrpc": "2.0", "id": 0, "result": {}}),
+                                "challenge" => {
+                                    json!({"jsonrpc": "2.0", "id": 1, "result": {"challenges": [{"challenge": {"vault": null, "machine": machine, "nonce": vec![7u8; 32], "at": 20}}]}})
+                                }
+                                _ => {
+                                    json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "refused"}})
+                                }
+                            };
+                            let _ = writeln!(stream, "{reply}");
+                            let _ = stream.flush();
+                        });
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        })
+    };
+
+    let proved = prove(&door, &kit, &reference);
+    stop.store(true, Ordering::SeqCst);
+    let _ = server.join();
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.iter().any(|m| m == "challenge"),
+        "no challenge at the door: {seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|m| m == "call"),
+        "a call went out under the kit: {seen:?}"
+    );
+    let why = proved.expect_err("a recovery kit proved the resident");
+    assert!(
+        why.contains("recovery kit is not a resident own key"),
+        "{why}"
+    );
+}

@@ -251,3 +251,33 @@ fn a_save_expects_the_state_it_read_and_a_label_nobody_took() {
     let (_, stands) = stands.expect("the definition has a state");
     assert_eq!(expected(state), [Expected::Version(stands.version())]);
 }
+
+// Loss guarded: a place-bound definition is widened to a Grant at the whole vault.
+#[test]
+fn an_admit_from_a_bound_that_names_places_is_refused_and_names_its_need() {
+    let mut v = vault();
+    let mut said = heron_counter();
+    said.bound.places = vec![home()];
+    let saved = save(&mut v, None, &fields(None, said));
+    let refusal = refused(v.owner_answer(
+        verbs::ADMIT,
+        &AdmitArgs {
+            definition: saved.made.definition,
+            version: saved.made.version,
+        },
+        home(),
+    ));
+    assert!(
+        refusal.word == words::NOT_BUILT && refusal.why.contains("places"),
+        "{refusal:?}"
+    );
+    let made: Vec<MadeSeen> = call(
+        &mut v,
+        None,
+        verbs::MADE_FROM,
+        &MadeFromArgs {
+            definition: saved.made.definition,
+        },
+    );
+    assert!(made.is_empty(), "nobody was admitted: {made:?}");
+}

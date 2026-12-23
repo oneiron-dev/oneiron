@@ -75,6 +75,20 @@ fn only_the_forcing_push_declares_the_protected_ref_guarded_effect() {
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
+// Guards: a push naming a ref twice, under refs/replace/ or outside git's grammar lands nothing.
+#[test]
+fn a_name_twice_under_refs_replace_or_outside_the_grammar_lands_nothing() {
+    let here = BTreeSet::from([oid(1)]);
+    for moves in [
+        vec![update("refs/heads/a", None, Some(1)), update("refs/heads/a", None, Some(1))],
+        vec![update("refs/replace/0123", None, Some(1))],
+        vec![update("refs/heads/a..b", None, Some(1))],
+        vec![update("HEAD", None, Some(1))],
+    ] {
+        assert!(matches!(check_ref_moves(&moves, &BTreeMap::new(), &here), Err(RefLandingRefusal::Unlandable(_))), "{moves:?}");
+    }
+}
+
 #[test]
 fn declaration_pin() {
     declaration_pin::holds(

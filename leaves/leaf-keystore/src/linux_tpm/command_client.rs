@@ -378,6 +378,24 @@ mod tests {
         0x00, 0x00, 0x00, 0x09, 0x40, 0x00, 0x00, 0x09, 0x00, 0x00, 0x01, 0x00, 0x00,
     ];
 
+    // Guards against a device PIN key sealed under an empty auth value.
+    #[test]
+    fn a_create_carries_the_auth_value_before_the_secret() {
+        let bytes = create_command(0x8000_0000, false, &AUTH, &SECRET)
+            .finish()
+            .to_vec();
+        let mut needle = vec![0x00, 0x20];
+        needle.extend_from_slice(&AUTH);
+        needle.extend_from_slice(&[0x00, 0x20]);
+        needle.extend_from_slice(&SECRET);
+        assert!(
+            bytes
+                .windows(needle.len())
+                .any(|window| window == needle.as_slice()),
+            "the create does not carry the auth value before the secret"
+        );
+    }
+
     /// A slot's `TPM2_Create` is byte for byte what it was before this row:
     /// no auth value, the exempt template.
     #[test]
@@ -395,6 +413,39 @@ mod tests {
                 .finish()
                 .to_vec(),
             expected
+        );
+    }
+
+    // Loss: slot objects are refused during lockout instead of opening.
+    #[test]
+    fn only_a_slots_template_is_exempt_from_the_lockout_count() {
+        let exempt = [
+            0x00, 0x08, 0x00, 0x0b, 0x00, 0x00, 0x04, 0x52, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00,
+        ];
+        let counted = [
+            0x00, 0x08, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x52, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00,
+        ];
+        let carries = |no_da: bool, auth: &[u8], template: &[u8; 14]| {
+            create_command(0x8000_0000, no_da, auth, &SECRET)
+                .finish()
+                .windows(template.len())
+                .any(|window| window == template.as_slice())
+        };
+        assert!(
+            carries(true, &[], &exempt),
+            "a slot's create carries the exempt template"
+        );
+        assert!(
+            !carries(true, &[], &counted),
+            "a slot's create carries no counted template"
+        );
+        assert!(
+            carries(false, &AUTH, &counted),
+            "a counted create carries the counted template"
+        );
+        assert!(
+            !carries(false, &AUTH, &exempt),
+            "a counted create carries no exempt template"
         );
     }
 

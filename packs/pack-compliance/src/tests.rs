@@ -358,6 +358,51 @@ fn the_hook_goes_on_with_no_note_when_no_receiver_is_governed_and_asks_naming_ea
     }
 }
 
+/// A view that gives no row: the hook reads none.
+struct NoRows;
+
+impl core_pack_api::rows::store::View for NoRows {
+    fn get(&self, _: &core_pack_api::rows::store::RowKey) -> Option<core_pack_api::rows::store::Row> {
+        None
+    }
+    fn scan(&self, _: &core_pack_api::base::register::Name, _: &[u8]) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
+        Vec::new()
+    }
+    fn seq(&self) -> u64 {
+        0
+    }
+}
+
+// Guards against a governed send with an unreadable frame reaching receivers no law row was asked about.
+#[test]
+fn a_send_whose_frame_cannot_be_read_asks_before_sending_and_never_passes_in_silence() {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::decls::grant::Holder;
+    use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+    use core_pack_api::{ActContext, ActInput, CompiledBody, HookOutcome, HookPoint, Phase};
+
+    let id = Id::of(Purpose::new("compliance.test"), &[b"hook"]);
+    let actor = Holder::person(id);
+    let cx = ActContext {
+        actor,
+        for_whom: actor,
+        place: Place::whole_world(id),
+        settings: Default::default(),
+        at: Moment(0),
+        act: id,
+        scope: ScopeValue::nothing(id, Moment(0)),
+    };
+    let hook = |args: Vec<u8>| {
+        let point = HookPoint { verb: crate::sends::MAIL_SEND.clone(), phase: Phase::Before, args, result: None };
+        crate::ComplianceBody.hook(&crate::HOOK_BEFORE_SEND, &cx, &NoRows, &point).expect("the hook answers")
+    };
+    match hook(vec![0xff, 0xff, 0xff]).as_slice() {
+        [HookOutcome::Ask { question }] => assert!(question.contains("cannot read the receivers") && question.contains(crate::sends::MAIL_SEND.as_str()), "{question}"),
+        other => panic!("an unreadable frame asks before the send: {other:?}"),
+    }
+    assert_eq!(hook(ActInput::default().encode()), vec![HookOutcome::Continue], "a readable frame with no governed receiver goes on");
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

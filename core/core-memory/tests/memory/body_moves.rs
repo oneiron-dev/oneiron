@@ -6,6 +6,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_memory::index::INDEX_PREFIX;
 use core_memory::shapes::{KIND_RECORD};
+use core_memory::words as w;
 use core_memory::*;
 use core_rows::scope::{Moment, Place, Window, level};
 use core_rows::store::{Batch, Change, DocumentForm, KindDecl, ReaderRule, RowKey, Shape, Stamp, View, Want};
@@ -96,4 +97,20 @@ pub(super) fn word(r: Result<impl Sized, core_base::register::Refusal>) -> Name 
 }
 pub(super) fn everyone() -> ScopeValue {
     ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: whole(), window: Window::ALWAYS, floor: level::RESTRICTED }] }
+}
+
+// A claim about a private entity must not confirm that entity stands or attach statements to it.
+#[test]
+fn a_claim_about_an_entity_its_reader_is_not_shown_is_refused() {
+    let mut v = Vault::new();
+    let all = |_: &RowKey| true;
+    let (subject, b) = put_entity_with_document(&v.view(), &all, &page_kind(), &human(20), page("act-2/1", None, vec![])).expect("the shown subject");
+    v.apply(&human(20), b);
+    let (hidden_entity, b) = put_entity_with_document(&v.view(), &all, &page_kind(), &human(21), page("act-2/2", None, vec![])).expect("the unshown entity");
+    v.apply(&human(21), b);
+    let hidden_key = entity_key(hidden_entity);
+    let shown = move |key: &RowKey| *key != hidden_key;
+    let view = v.view();
+    assert_eq!(word(state_claim_from_shown(&view, &shown, &claim_kind(), &human(30), claim(hidden_entity, vec![], "act-3/3"))), w::SOURCE_NOT_SHOWN, "a claim about an entity its reader is not shown");
+    assert!(state_claim_from_shown(&view, &shown, &claim_kind(), &human(31), claim(subject, vec![], "act-3/4")).is_ok(), "a claim about a shown entity is stated");
 }

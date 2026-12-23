@@ -930,6 +930,17 @@ impl Rig {
         rent_from: Option<Id>,
         options: Option<JobOptions>,
     ) -> BoundOrder {
+        self.bound_with_budget(label, rent_from, options, 500)
+    }
+
+    /// The same, with the budget the lead binds in his ticket.
+    fn bound_with_budget(
+        &mut self,
+        label: &str,
+        rent_from: Option<Id>,
+        options: Option<JobOptions>,
+        budget: u64,
+    ) -> BoundOrder {
         let (lead, carrier) = (self.lead, self.carrier);
         let by_lead = Some(lead.key);
         let dispatch = id(&format!("the dispatch of {label}"));
@@ -968,7 +979,7 @@ impl Rig {
             prompt: format!("score {label}"),
             difficulty: Difficulty::Easy,
             deliverable: "score.txt".into(),
-            budget: 500,
+            budget,
             unit: UNIT_OF_PAYER.to_string(),
             deadline: Moment(self.vault.now() + 24 * WINDOW),
             entry: "score".into(),
@@ -1937,4 +1948,36 @@ fn a_round_is_not_counted_against_what_the_one_before_it_gave_back() {
     let offer = rig.quote(&bound).unwrap();
     rig.claimed(&bound, &offer);
     assert_eq!(rig.counted(), (MAXIMUM, 0));
+}
+
+// Guards against a carrier renting past the budget the lead set for this order.
+#[test]
+fn a_rent_whose_maximum_is_above_the_tickets_budget_is_refused() {
+    let mut rig = Rig::new();
+    rig.occupy("what the home works on");
+    let line = rig.line.0;
+    let bound = rig.bound_with_budget("over the ticket budget", Some(line), None, MAXIMUM - 1);
+    rig.pass(1);
+    let since = rig
+        .claim(&bound)
+        .expect("the wait for capacity is kept")
+        .busy_since
+        .0;
+    rig.until(since + 600 * SECOND);
+    assert_eq!(rig.state(&bound), ClaimState::Proposed);
+    let offer = rig.quote(&bound).unwrap();
+    assert_eq!(offer.maximum, MAXIMUM);
+    assert!(
+        offer.maximum > bound.ticket.budget,
+        "the offer is above the ticket's budget: {offer:?}"
+    );
+    let args = Rig::args(&bound);
+    let exact = [enc(&args), enc(&offer)].concat();
+    let refusal = refused(rig.direct(exact, offer.maximum));
+    assert_eq!(refusal.word, words::QUOTE_SHORT, "{refusal:?}");
+    assert_eq!(
+        (rig.counted(), rig.sent()),
+        ((0, 0), 0),
+        "nothing was charged and no create left"
+    );
 }

@@ -290,3 +290,9 @@ forms, the read `loop.steps`, the four moments, the six keys, the words.
   The digest covers them, so what the step opened with is what is sent, or the step closes `loop.request_changed`.
 - The doors are `tests/fork_context.rs`. Their `agentdef.resolve` is a stand-in at its published wire, in the real
   agent-definitions' body: it goes when that pack answers the read itself.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **cash leaves**: A model request that may have left is never sent again by the loop. Guard: `tests/agent_loop/main.rs::gate::a_request_that_may_have_left_is_never_sent_again`. Break: in `src/body/run.rs`, `send`, `if opened.calls_at < self.run.landed {` becomes `if false && opened.calls_at < self.run.landed {`.

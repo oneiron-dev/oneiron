@@ -706,6 +706,20 @@ mod tests {
         assert_eq!(word(again), core_people::words::INVITATION_CLOSED);
     }
 
+    // The sole Owner being put out would leave no one who can ever sign for the vault.
+    #[test]
+    fn the_last_owner_cannot_be_put_out() {
+        for rooted in [false, true] {
+            let mut bed = Bed::with_owner("ann");
+            bed.folded.rooted = rooted;
+            let ann = person("ann");
+            for how in [PutOutHow::Leave, PutOutHow::Remove] {
+                let r = bed.run(&verb("people.put_out"), ann, "out", &PutOutArgs { person: ann, how });
+                assert_eq!(word(r), core_grant::words::LAST_OWNER, "rooted: {rooted}");
+            }
+        }
+    }
+
     #[test]
     fn a_key_move_is_a_signed_act_and_needs_a_root() {
         let bed = Bed::with_owner("ann");

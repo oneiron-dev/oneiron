@@ -291,6 +291,63 @@ fn ma_2_removal_is_final_whichever_branch_wins() {
     assert_eq!(word(w.fold(&paired, PLAIN)), words::REMOVED);
 }
 
+// A removed machine's unseen act must not count for it.
+#[test]
+fn a_proved_removal_end_reaches_a_concurrent_act_of_the_removed_machine() {
+    let mut w = World::start_a();
+    let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, Some(LinkAnswer { owner: w.owner, class: MachineClass::Work }), None);
+    let base = w.head.unwrap();
+    let seen = w.sign(&laptop_key, World::profile(laptop, w.owner, MachineClass::Yours, 2), vec![base], 20);
+    let removal = w.sign(&w.owner_key.clone(), ActDraft::of(KIND_REMOVED, &Removal { machine: laptop, reason: RemovalReason::ByOwner }), vec![seen.id()], 20);
+    let concurrent = w.sign(&laptop_key, World::profile(laptop, w.owner, MachineClass::Yours, 2), vec![base], 20);
+    let ancestry = Ancestry::of(w.acts.iter().chain([&seen, &removal, &concurrent]));
+    let mut part = w.part.clone();
+    part.hold_end(laptop, removal.id());
+    assert!(!part.stood_for(&laptop, &concurrent.id(), &concurrent.body.parents, &ancestry));
+    assert!(part.stood_for(&laptop, &seen.id(), &seen.body.parents, &ancestry));
+}
+
+// A spent pairing link must not admit a second machine in the log.
+#[test]
+fn a_pairing_link_admits_no_second_machine_in_the_log() {
+    let mut w = World::start_a();
+    let link = w.show(1, Reach::Vault, None, None);
+    let key = w.ks.generate();
+    let reply = answer_pin(&w.ks, &key, &link.offer()).unwrap();
+    let redeemed = redeem(&w.store.snapshot(), w.home, &reply).unwrap();
+    apply(&mut w.wh, redeemed.batch).unwrap();
+    let first = w.sign_next(&w.owner_key.clone(), redeemed.acts[0].clone());
+    w.fold(&first, PLAIN).unwrap();
+    let other = w.ks.generate();
+    let other_reply = answer_pin(&w.ks, &other, &link.offer()).unwrap();
+    let other_machine = MachineId::of_key(&other_reply.key);
+    let replay = Paired {
+        key: other_reply.key,
+        link: link.id,
+        challenge: link.challenge,
+        pin_print: link.offer().print(),
+        possession: other_reply.possession,
+        admitted_on: w.home,
+        temporary: None,
+        device: DeviceClass::Computer,
+    };
+    let second = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_PAIRED, &replay));
+    assert_eq!(word(w.fold(&second, PLAIN)), words::LINK_USED);
+    assert_eq!(w.part.state(&other_machine), MachineState::New);
+}
+
+// A pairing link must not be redeemed by a machine that did not show it.
+#[test]
+fn a_pairing_link_is_admitted_only_on_the_machine_that_showed_it() {
+    let mut w = World::start_a();
+    let link = w.show(1, Reach::Vault, None, None);
+    let key = w.ks.generate();
+    let reply = answer_pin(&w.ks, &key, &link.offer()).unwrap();
+    let elsewhere = MachineId::of(&[b"elsewhere"]);
+    assert_eq!(word(redeem(&w.store.snapshot(), elsewhere, &reply)), words::LINK_NOT_HERE);
+    assert!(redeem(&w.store.snapshot(), w.home, &reply).is_ok());
+}
+
 /// Old-fix property MA2 (brief 12): the joiner gains no root and no power from the pin.
 #[test]
 fn ma_4_pairing_alone_never_makes_a_machine_run_work() {
@@ -321,6 +378,19 @@ fn ma_4_pairing_alone_never_makes_a_machine_run_work() {
     assert_eq!(w.part.home(), None, "pairing picks no home machine");
     assert!(w.part.named.keys().all(|(_, m)| *m != laptop), "pairing names the machine for no agent");
     assert_eq!(w.part.class_in_force(&laptop), None, "pairing gives no class");
+}
+
+// Pairing alone must not let a fresh machine judge yes for work.
+#[test]
+fn pairing_alone_gives_a_machine_only_the_power_to_hold() {
+    let mut w = World::start_a();
+    let (laptop, _, signed) = w.pair(1, Reach::Vault, None, None);
+    let give: Give = postcard::from_bytes(&signed[1].body.payload).unwrap();
+    assert_eq!(give.powers, [powers::HOLD].into_iter().collect::<BTreeSet<_>>());
+    let me = Holder::machine(laptop.0);
+    let yes = |power: &Name| judge(&me, power, &Reach::Vault, &w.grants, &default_role_table(), &w.people, &ParentChain::default(), Moment(100)).is_yes();
+    assert!(yes(&powers::HOLD), "pairing gives the power to hold");
+    assert!(!yes(&Name::new("memory.write")), "pairing alone gives no work power");
 }
 
 /// Old-fix property MA6 (brief 12): a machine gains no authority from a role until the Owner answers whose machine it is.

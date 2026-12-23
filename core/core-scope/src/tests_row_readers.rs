@@ -1,7 +1,7 @@
 //! The judge of a row's readers field (D1): every term must admit the reader; a value only the Owner passes admits
 //! nobody else; the Owner reads beside the judge; a reader who passes a meet passes each side; absence passes everyone.
 
-use super::{HeldAt, field_admits, member_now_or_at, row_readers_admit};
+use super::{HeldAt, field_admits, member_now_or_at, row_readers_admit, field_admits_as};
 use crate::log::History;
 use crate::reader::{Proved, reader_scope};
 use crate::roles::RoomRoles;
@@ -26,6 +26,15 @@ fn owner() -> ScopeValue {
 }
 fn on_no_roster(_: Id, _: Id, _: Moment) -> bool {
     false
+}
+
+// Loss guarded: a pack reads a named-held row for a caller who is not named.
+#[test]
+fn a_pack_acting_for_an_unnamed_caller_is_refused_by_a_named_readers_field() {
+    let pack = member("pack", level::RESTRICTED);
+    let held = Readers::named([id("a")]).meet(&Readers::level(level::RESTRICTED));
+    assert!(!field_admits_as(&pack, &member("b", level::RESTRICTED), Some(&held), at(), &on_no_roster), "the pack's sights pass place and band, but its caller is not named");
+    assert!(field_admits_as(&pack, &member("a", level::RESTRICTED), Some(&held), at(), &on_no_roster), "the caller is named");
 }
 
 #[test]
@@ -69,6 +78,33 @@ fn a_roster_term_admits_a_member_now_and_one_who_was_in_at_the_rows_moment() {
     assert!(!judge("never"), "never in");
     assert!(!row_readers_admit(&member("first", level::RESTRICTED), Some(id("first")), &Readers::roster(id("another room")), at(), &on), "a term whose id is not this room's");
     assert!(!member_now_or_at(room, None, None, id("first"), Moment(5)), "no roster row admits no one");
+}
+
+// Guards against a pack handing a room-only row to a caller outside the room.
+#[test]
+fn a_roster_term_as_a_caller_admits_only_a_caller_on_the_roster_or_the_owner() {
+    let room_only = Readers::roster(id("room"));
+    let on = |_: Id, person: Id, _: Moment| person == id("insider");
+    let reader = member("reader", level::RESTRICTED);
+    assert!(field_admits_as(&reader, &member("insider", level::RESTRICTED), Some(&room_only), at(), &on), "the caller on the roster passes the roster term");
+    assert!(field_admits_as(&reader, &owner(), Some(&room_only), at(), &on), "the Owner caller passes the roster term");
+    assert!(!field_admits_as(&reader, &member("outsider", level::RESTRICTED), Some(&room_only), at(), &on), "a caller off the roster passes no roster term");
+}
+
+// Guards SP-3: a former member must not read a roster row written after their removal.
+#[test]
+fn a_roster_term_does_not_admit_a_former_member_for_a_row_written_after_their_removal() {
+    let first = human(id("first"));
+    let room = id("room");
+    let r = RoomRoster::make(room, Place::whole_world(world()), RoomRoles::shipped(), &first, Moment(1)).unwrap().roster;
+    let r = r.add(&first, id("left"), History::Full, None, Moment(2)).unwrap().roster;
+    let r = r.remove_by(&first, VaultStanding::Other, id("left"), Moment(7)).unwrap().roster;
+    let bytes = r.to_bytes();
+    let on = |of: Id, person: Id, written: Moment| member_now_or_at(of, Some(&bytes), None, person, written);
+    let judge = |who: &str, written: Moment| row_readers_admit(&member(who, level::RESTRICTED), Some(id(who)), &Readers::roster(room), HeldAt { written, ..at() }, &on);
+    assert!(judge("left", Moment(5)), "written while in");
+    assert!(!judge("left", Moment(9)), "written after removal");
+    assert!(judge("first", Moment(9)), "still in now");
 }
 
 fn readers() -> impl Strategy<Value = Readers> {

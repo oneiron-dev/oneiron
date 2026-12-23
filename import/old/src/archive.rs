@@ -756,3 +756,71 @@ fn private_file(path: &Path) -> std::io::Result<File> {
     }
     options.open(path)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn archive(manifest_record: &[u8], record: &[u8]) -> Vec<u8> {
+        let manifest = serde_json::json!({
+            "manifest_version": 6,
+            "format": "oneiron-vault-archive",
+            "serializer": {"name": "made-up-serializer", "version": 1},
+            "secrets_nulled": true,
+            "source_vault": {"vault_id": "made-up-vault", "exported_at": 1_700_000_000_u64},
+            "storage": {"made_up": true},
+            "import_omissions": [],
+            "import_refusals": [],
+            "bundle_omissions": [],
+            "source_boundaries": [],
+            "records": [{
+                "path": "records/edge.jsonl",
+                "kind": "edge",
+                "rows": 1,
+                "bytes": manifest_record.len(),
+                "blake3": blake3::hash(manifest_record).to_hex().to_string(),
+            }],
+            "files": [],
+            "diary_holds": [],
+            "secrets_included": false,
+            "fold_only_secrets": [],
+            "embedding_setup_withheld": {},
+            "side_rows_withheld": [],
+        });
+        let members = [
+            ("manifest.json", serde_json::to_vec_pretty(&manifest).unwrap()),
+            ("records/edge.jsonl", record.to_vec()),
+        ];
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::FileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .large_file(true);
+        for (name, body) in &members {
+            out.start_file(*name, options).unwrap();
+            out.write_all(body).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    }
+
+    // Guards against forged members copied under a verified manifest.
+    #[test]
+    fn a_member_changed_after_the_first_read_is_refused_in_the_second() {
+        let checked_record: &[u8] = b"{\"id\":\"made-up-1\"}\n";
+        let forged_record: &[u8] = b"{\"id\":\"forged-01\"}\n";
+        assert_eq!(checked_record.len(), forged_record.len());
+        let (_zip, checked) =
+            check_archive(Cursor::new(archive(checked_record, checked_record)), &CEILINGS)
+                .expect("the first read");
+        let mut changed =
+            ZipArchive::new(Cursor::new(archive(checked_record, forged_record)))
+                .expect("the changed archive");
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().join("new-folder");
+        assert_eq!(
+            copy_into_new_folder(&mut changed, &checked.members, &destination),
+            Err(ImportRefusal::SourceChanged("records/edge.jsonl".to_owned()))
+        );
+        assert!(!destination.exists(), "a changed member was left as a verified folder");
+    }
+}

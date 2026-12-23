@@ -165,3 +165,17 @@ fn an_update_asked_again_after_it_landed_answers_done_with_the_claim_that_stands
     assert_eq!(again, landed, "the repeat answers the claim that stands");
     assert_eq!(coping_claims(&mut vault).len(), 2, "no second supersede");
 }
+
+// Loss: a member who cannot read the person records or looks up that person's coping claims from readings they may not see.
+#[test]
+fn a_person_the_caller_is_not_shown_is_refused_at_the_record_and_at_the_lookup() {
+    let mut vault = with_affect();
+    let (_, before, after, _) = one_outcome_and_its_baseline(&mut vault);
+    let stranger = person(&mut vault, "a person of another world", elsewhere());
+    let here = vault.let_in("a member here", Some(home()));
+    let record = vault.call_as(&here.key, verbs::COPING_RECORD, &CopingRecordArgs { person: stranger, way: Way::SitSel, before, after: after.clone(), confidence: 500 }, home());
+    assert_eq!(refused(record).word, pack_affect::words::NO_SUCH_ROW);
+    let lookup = vault.call_as(&here.key, verbs::COPING_LOOKUP, &LookupArgs { person: stranger, turn: after }, home());
+    assert_eq!(refused(lookup).word, pack_affect::words::NO_SUCH_ROW);
+    assert_eq!(coping_claims(&mut vault).len(), 1, "only the first outcome's claim");
+}

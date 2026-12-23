@@ -272,3 +272,9 @@ Three ports, each with its operations and forms, in `src/forms.rs` (postcard, fi
   entity table), `pack_hubs::ref_key(<hub>, <ref>)` (table `hubs.ref`), `pack_hubs::package_key(<hash>, <hub>, <ref>)`
   (table `hubs.package`, key `<the hub's stored id>/package/<the ref's fingerprint>/<the 64 hex bytes>`).
 - The content hash of a package is the old tree hash: `package_tree::tree_hash`.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: Bytes fetched for a commit-pinned ref are kept only when the hub revision they came from is that pinned commit. Guard: `tests/hubs/main.rs::sentences::bytes_fetched_for_a_commit_pinned_ref_are_dropped_when_the_hub_revision_is_not_that_commit`. Break: in `src/body/package.rs`, `check_pin`, `HubPin::Commit(pinned) if pinned != revision => Err(mismatch("commit")),` becomes `HubPin::Commit(pinned) if pinned != revision && pinned == revision => Err(mismatch("commit")),`.

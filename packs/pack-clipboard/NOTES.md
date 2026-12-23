@@ -98,3 +98,9 @@ an asked row holds the id of a held act and no word of the clip.
 clipboard.find (read; FindArgs { words, limit } -> Vec<ClipFound { clip: ClipSeen, score }>), drawn by recall-ranking.
 clipboard.remove answers Removed { removed, waiting, refused } since the second mend run. The kind clipboard.clip (a record of Memory's,
 sealed). Full list: the job folder's NAMES.md.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: A copy carrying a private or transient mark writes no clip. Guard: `tests/clipboard/main.rs::gate::a_capture_with_a_private_mark_writes_no_clip`. Break: in `src/body.rs`, `capture`, `if is_private(&args.marks, &private_marks, self.flag(cx, &keys::TRANSIENT_IS_PRIVATE)) {` becomes `if false && is_private(&args.marks, &private_marks, self.flag(cx, &keys::TRANSIENT_IS_PRIVATE)) {`.

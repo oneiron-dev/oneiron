@@ -182,3 +182,18 @@ fn a_compare_signed_before_the_grant_narrowed_no_longer_makes_its_copy_full() {
     assert_eq!(judge(everything, &narrowed), Err(words::NOT_A_FULL_COPY), "the Grant was narrowed since");
     assert_eq!(judge(less, &whole), Err(words::NOT_A_FULL_COPY), "the level in force is capped now");
 }
+
+// Guards: a lesser copy taking the home role while the old home retires lacking its rows.
+#[test]
+fn only_a_full_copy_may_become_the_home_machine() {
+    let mut ks = Keystore::in_memory();
+    let (a, b, mut machines) = two_in_step(&mut ks);
+    let k = kinds();
+    let point = point_at_home(&a.store.snapshot(), &k, a.machine, Moment(9));
+    let signed = compare_with_home(&b.store.snapshot(), &k, &point, b.machine, &ks, &b.key).expect("b holds it");
+    let both = countersign_compare(&point, &signed, &machines, &ks, &a.key).expect("both sign");
+    judge_compare(&a.store.snapshot(), &machines, &both).expect("a full copy is judged full");
+    let thin = MachineRecord { residence: Residence(1), ..*machines.record(&b.machine).expect("b is in") };
+    machines.admit(thin);
+    assert_eq!(judge_compare(&a.store.snapshot(), &machines, &both).unwrap_err().word, words::NOT_A_FULL_COPY, "a level that may not become home is not a full copy");
+}

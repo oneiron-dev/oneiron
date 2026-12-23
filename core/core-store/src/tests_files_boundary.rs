@@ -99,3 +99,21 @@ fn the_stores_folders_and_files_are_the_owners_alone() {
         assert_eq!(mode & 0o077, 0, "{} is open to others: {mode:o}", at.display());
     }
 }
+
+// A closed files value must not write into the folder its successor replaced.
+#[test]
+fn after_its_store_closed_a_files_value_writes_nothing_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let fk = Arc::new(FileKey::generate());
+    let kept = Arc::new(FolderFiles::new(dir.path()));
+    let (first, mut w) = Store::open_on(kept.clone(), fk.clone(), BUILD).unwrap();
+    commit(&mut w, put("a", "1"));
+    drop((first, w));
+    let (_store, mut w) = Store::open(dir.path(), fk, BUILD).unwrap();
+    commit(&mut w, put("b", "1"));
+    let length = journal_len(dir.path());
+    assert!(kept.append(JOURNAL_FILE, b"a commit that would be lost").is_err(), "a closed files value appends to the journal");
+    assert!(kept.write_new("oneiron.journal.tmp", b"x").is_err(), "a closed files value writes a new file");
+    assert_eq!(journal_len(dir.path()), length, "nothing moved on disk");
+    assert!(!dir.path().join("oneiron.journal.tmp").exists(), "no new file was written");
+}

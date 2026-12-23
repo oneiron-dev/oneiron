@@ -566,3 +566,108 @@ fn declaration_pin() {
 
 #[path = "../../declaration_pin.rs"]
 mod declaration_pin;
+
+mod acts_for_the_proved_actor {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::decls::grant::{GrantBasis, Holder};
+    use core_pack_api::rows::memory::MemoryCalls;
+    use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+    use core_pack_api::rows::store::{BlobHash, ByteRange, Row, RowKey, View};
+    use core_pack_api::{ActContext, ActInput, BoundEnvelope, CompiledBody, CoreCalls, InnerCall, PortAnswer, PortCall};
+    use crate::forms::{CardRef, ClaimArgs, OfferPostArgs, ReleaseArgs};
+    use crate::{body, verbs, words};
+
+    const TEST: Purpose = Purpose::new("room.test.actor");
+
+    fn test_id(text: &str) -> Id {
+        Id::of(TEST, &[text.as_bytes()])
+    }
+
+    fn frame(place: Place, args: Vec<u8>) -> Vec<u8> {
+        ActInput { place: Some(place), args, ..ActInput::default() }.encode()
+    }
+
+    fn enc<T: serde::Serialize>(value: &T) -> Vec<u8> {
+        postcard::to_allocvec(value).expect("plain data")
+    }
+
+    struct EmptyView;
+
+    impl View for EmptyView {
+        fn get(&self, _: &RowKey) -> Option<Row> {
+            None
+        }
+        fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            Vec::new()
+        }
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+
+    /// A core whose call came from the Gate's door or from another body, with the Owner access named.
+    struct TestCore {
+        nested: bool,
+        access: GrantBasis,
+    }
+
+    impl CoreCalls for TestCore {
+        fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
+            InnerCall::Refused(Refusal::new(Name::new("test.no_call"), format!("no verb {verb} in this test")))
+        }
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
+        fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
+            PortAnswer::Refused(Refusal::new(Name::new("test.no_call"), format!("no port {} in this test", call.port)))
+        }
+        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+            Err(Refusal::new(Name::new("test.no_call"), "no bytes in this test"))
+        }
+        fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
+            Err(Refusal::new(Name::new("test.no_call"), "no bytes in this test"))
+        }
+        fn memory(&self) -> &dyn MemoryCalls {
+            unreachable!("this check reaches no Memory move")
+        }
+        fn owners(&self) -> Result<Vec<Id>, Refusal> {
+            Ok(Vec::new())
+        }
+        fn called_by_a_body(&self) -> bool {
+            self.nested
+        }
+        fn grant_basis(&self) -> GrantBasis {
+            self.access.clone()
+        }
+    }
+
+    fn context(actor: Id, place: Place) -> ActContext {
+        let holder = Holder::person(actor);
+        ActContext { actor: holder, for_whom: holder, place, settings: Default::default(), at: Moment(1), act: test_id("act"), scope: ScopeValue::nothing(actor, Moment(1)) }
+    }
+
+    // Naming another agent must not claim, free, post or withdraw in their name.
+    #[test]
+    fn an_input_naming_another_agent_is_refused_on_claim_release_post_and_withdraw() {
+        let place = Place::whole_world(test_id("world"));
+        let (me, other) = (test_id("me"), test_id("other"));
+        let cx = context(me, place);
+        let core = TestCore { nested: false, access: GrantBasis::None };
+        let turn = RowKey::by_id(Name::new("talk.turn"), test_id("turn"));
+        let mine = ClaimArgs { room: test_id("room"), thread: None, turn: turn.clone(), agent: other };
+        let calls: Vec<(Name, Vec<u8>)> = vec![
+            (verbs::CLAIM, enc(&mine)),
+            (verbs::RELEASE, enc(&ReleaseArgs { room: test_id("room"), thread: None, turn: turn.clone(), agent: other, generation: 1 })),
+            (verbs::OFFER_POST, enc(&OfferPostArgs { room: test_id("room"), thread: None, source: turn.clone(), agent: other, offers: "an offer".into(), artifact: None, share: 0, deadline: None })),
+            (verbs::OFFER_WITHDRAW, enc(&CardRef { room: test_id("room"), thread: None, agent: other })),
+        ];
+        for (verb, args) in &calls {
+            let refused = body().call(verb, &cx, &EmptyView, &frame(place, args.clone()), &core).unwrap_err();
+            assert_eq!(refused.word, words::NOT_THE_ACTOR, "{verb}: {}", refused.why);
+        }
+        let own = ClaimArgs { agent: me, ..mine };
+        let past = body().call(&verbs::CLAIM, &cx, &EmptyView, &frame(place, enc(&own)), &core).unwrap_err();
+        assert_eq!(past.word, words::NOT_IN_THREAD, "naming oneself goes past this check to the turn: {}", past.why);
+    }
+}

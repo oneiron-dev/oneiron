@@ -128,3 +128,15 @@ fn a_clip_is_sealed_from_a_member_who_reads_the_clips_place_through_the_cores_re
     assert!(vault.done_by::<_, Vec<pack_clipboard::forms::ClipFound>>(Some(mia.key), verbs::FIND, &find, home()).is_empty(), "nor does its find");
     assert_eq!(list(&mut vault).len(), 3, "the three clips stand, for the person whose they are");
 }
+
+// Loss guarded: a concealed password copy is captured and kept as a clip.
+#[test]
+fn a_capture_with_a_private_mark_writes_no_clip() {
+    let mut vault = installed();
+    let refusal = proofs_host::refused(capture(&mut vault, "a stand-in secret copy", 1_000, &["org.nspasteboard.ConcealedType"]));
+    assert_eq!(refusal.word, pack_clipboard::words::PRIVATE_COPY);
+    assert!(holding(&mut vault, b"a stand-in secret copy").is_empty(), "no row holds the private copy");
+    assert!(list(&mut vault).is_empty());
+    assert!(matches!(capture(&mut vault, "an ordinary copy", 1_000, &[]), CallAnswer::Done { .. }), "an unmarked copy is captured");
+    assert_eq!(texts(&list(&mut vault)), ["an ordinary copy"]);
+}

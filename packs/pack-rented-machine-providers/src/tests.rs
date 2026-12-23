@@ -569,6 +569,161 @@ fn a_starts_ask_reads_whole_with_and_without_its_last_fields() {
     }
 }
 
+// A box nobody ends could keep billing the owner's cloud account past the asked end.
+#[test]
+fn a_box_is_not_created_when_the_provider_cannot_enforce_the_asked_end() {
+    use crate::gce::body::account_id;
+    use crate::gce::forms::AccountRow;
+    use crate::gce::{keys as gce_keys, kinds, verbs as gce_verbs};
+    use crate::rent_port::{BOX_HAS_NO_END, RentState, RentTerms, RentUp};
+    use core_pack_api::base::register::Refusal;
+    use core_pack_api::decls::grant::Holder;
+    use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+    use core_pack_api::rows::store::{Draft, Row, RowKey, Stamp, View};
+    use core_pack_api::{
+        ActContext, ActInput, CompiledBody, CoreCalls, InnerCall, PortAnswer, PortCall,
+        SettingsInForce,
+    };
+
+    struct OneRow(Option<Row>);
+    impl View for OneRow {
+        fn get(&self, _: &RowKey) -> Option<Row> {
+            self.0.clone()
+        }
+        fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            Vec::new()
+        }
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+    struct NoCore;
+    impl CoreCalls for NoCore {
+        fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
+            panic!("no verb in this test: {verb}")
+        }
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
+        fn call_port(
+            &self,
+            call: &PortCall,
+            _: &[u8],
+            _: Option<&core_pack_api::BoundEnvelope>,
+        ) -> PortAnswer {
+            panic!("nothing leaves in this test: {}", call.port)
+        }
+        fn stage_blob(&self, _: &[u8]) -> Result<core_pack_api::rows::store::BlobHash, Refusal> {
+            Err(Refusal::new(
+                Name::new("rented.gce.test.no_blob"),
+                "no bytes in this test",
+            ))
+        }
+        fn read_blob(
+            &self,
+            _: &dyn View,
+            _: &RowKey,
+            _: &core_pack_api::rows::store::BlobHash,
+            _: core_pack_api::rows::store::ByteRange,
+        ) -> Result<Vec<u8>, Refusal> {
+            Err(Refusal::new(
+                Name::new("rented.gce.test.no_blob"),
+                "no bytes in this test",
+            ))
+        }
+        fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
+            panic!("no memory in this test")
+        }
+    }
+    let id = |text: &str| Id::of(Purpose::new("rented.gce.test.up"), &[text.as_bytes()]);
+    let place = Place::whole_world(id("home"));
+    let at = Moment(1_700_000_000_000);
+    let actor = Holder::person(id("owner"));
+    let mut settings = SettingsInForce::new();
+    settings.insert(
+        gce_keys::CLASSES,
+        classes_value("g2-standard-8", "us-east1", 3, "list", "us-east1-b"),
+    );
+    let cx = ActContext {
+        actor,
+        for_whom: actor,
+        place,
+        settings,
+        at,
+        act: id("act"),
+        scope: ScopeValue::nothing(actor.id, at),
+    };
+    let account_row = AccountRow {
+        project: "example-project".into(),
+        login: id("login"),
+    };
+    let draft = Draft::in_form(
+        RowKey::by_id(kinds::ACCOUNT, account_id("example-project")),
+        kinds::ACCOUNT,
+        place,
+        &account_row,
+    )
+    .expect("the account row encodes");
+    let stamp = Stamp {
+        who: actor.id,
+        when: at,
+        basis: id("act"),
+        machine: id("machine"),
+    };
+    let view = OneRow(Some(Row::new(draft.kind, draft.place, stamp, draft.body)));
+    let ask = |provider_ends_box: bool, ends_at: Moment| {
+        let terms = RentTerms {
+            class: "g2-standard-8".into(),
+            region: "us-east1-b".into(),
+            rate: 3,
+            startup_ms: 0,
+            teardown_ms: 0,
+            rounding_ms: 0,
+            provider_ends_box,
+            quoted_at: at,
+            kept_disk_rate: None,
+        };
+        RentUp {
+            key: id("box key"),
+            account: account_id("example-project"),
+            class: "g2-standard-8".into(),
+            region: "us-east1-b".into(),
+            ends_at,
+            link: b"pair:stand-in".to_vec(),
+            terms: Some(terms),
+        }
+    };
+    for (ends_box, ends_at, why) in [
+        (
+            false,
+            Moment(at.0 + 3_600_000),
+            "the provider does not end the box",
+        ),
+        (
+            true,
+            Moment(at.0 + 29_000),
+            "the end is inside GCE's least notice",
+        ),
+    ] {
+        let input = ActInput {
+            args: postcard::to_allocvec(&ask(ends_box, ends_at)).expect("the ask encodes"),
+            ..Default::default()
+        }
+        .encode();
+        let answer = body()
+            .call(&gce_verbs::UP, &cx, &view, &input, &NoCore)
+            .expect("the start is answered");
+        let state: RentState = postcard::from_bytes(&answer.output).expect("the state reads");
+        assert_eq!(
+            state,
+            RentState::Refused {
+                word: BOX_HAS_NO_END
+            },
+            "{why}"
+        );
+    }
+}
+
 /// Pin all three declarations in order under their shared VERSION.
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

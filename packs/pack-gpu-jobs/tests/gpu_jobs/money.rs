@@ -282,3 +282,128 @@ fn a_down_held_for_an_ask_stands_as_one_ask_for_its_box_through_four_passes_of_i
     assert_eq!((row.state, marks), (BoxState::Gone, 0));
     assert_eq!((r.v.open_asks().len(), r.downs().len()), (0, 1));
 }
+
+// Guards: a second rent for one attempt must not spend for a second box.
+#[test]
+fn a_second_rent_for_the_same_attempt_is_refused() {
+    let mut r = renting(2_000_000, None);
+    let _rented = r.rented();
+    assert_eq!(
+        refused(r.rent(AMOUNT)).word,
+        words::BOX_STANDS,
+        "one attempt, one box"
+    );
+    assert_eq!(
+        r.scope.known().boxes.len(),
+        1,
+        "the provider was asked for one box"
+    );
+    assert_eq!(
+        r.counted(),
+        (0, AMOUNT),
+        "and the line counts one amount, not two"
+    );
+}
+
+// Guards against charging a line the order never assigned to its rent.
+#[test]
+fn a_rent_takes_its_money_only_from_the_line_the_order_named() {
+    let mut r = renting(AMOUNT, None);
+    let owner = r.v.owner_person();
+    let unit = Unit::new(UnitClass::Cash, UNIT_OF_PAYER);
+    let other = r.v.open_line_with_cap(owner, unit, world(), AMOUNT as i64);
+    // The account is named for both lines: only the order's own word decides which one may pay for it.
+    let account = format!("{STAND_IN}/{}", id("account").to_hex());
+    let lines = Value::List(vec![
+        Value::Text(r.line.0.to_hex()),
+        Value::Text(other.0.to_hex()),
+    ]);
+    r.v.put_setting(keys::RENT_ACCOUNTS, Value::Map([(account, lines)].into()));
+    let told = ActInput {
+        payer: Some(other.0),
+        amount: Some(AMOUNT),
+        ..frame(bytes(&r.args()))
+    };
+    let refusal = refused(r.v.owner_frame(verbs::BOX_RENT, told, world()));
+    assert_eq!(refusal.word, words::NOT_THE_ORDERS_LINE, "{refusal:?}");
+    assert!(r.scope.known().boxes.is_empty(), "no box was asked for");
+    assert_eq!(r.counted(), (0, 0), "the named line counted nothing");
+    let seen: LineSeen =
+        r.v.owner(Name::new("line.read"), &other, core_vault::log::log_place());
+    assert_eq!(
+        (seen.held, seen.spent),
+        (0, 0),
+        "the other line counted nothing"
+    );
+}
+
+// Guards against another provider's word settling whether a box was made.
+#[test]
+fn the_word_on_a_create_is_heard_only_from_the_boxs_own_provider() {
+    use core_pack_api::decls::grant::{Holder, pack_holder};
+    use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
+    let box_id = id("a box");
+    let row = BoxRow {
+        provider: STAND_IN,
+        account: id("account"),
+        line: id("line"),
+        order: id("order"),
+        n: 1,
+        state: BoxState::Asked,
+        resource: None,
+        machine: None,
+        ends_at: Moment(1_000_000),
+        keep_until: None,
+        rate: RATE,
+        quote: RATE,
+        hold: None,
+        up_told: None,
+        let_go_owed: false,
+        rented_at: None,
+        downs: 0,
+        down_at: None,
+    };
+    let key = RowKey::by_id(kinds::BOX, box_id);
+    let mut rows = Rows::new([]);
+    rows.apply(Batch::new().put(Draft::in_form(key.clone(), kinds::BOX, world(), &row).unwrap()))
+        .unwrap();
+    let told = UpTold {
+        key: box_id,
+        sent: true,
+        word: String::new(),
+        not_confirmed: false,
+    };
+    for actor in [
+        pack_holder(&Name::new("another-provider")),
+        Holder::person(id("a person")),
+    ] {
+        let refusal = rows
+            .call(actor, world(), verbs::BOX_UP_TOLD, &told)
+            .unwrap_err();
+        assert_eq!(refusal.word, words::NO_SUCH_BOX, "{refusal:?}");
+        let now: BoxRow = rows
+            .store
+            .snapshot()
+            .get(&key)
+            .unwrap()
+            .read_in_form()
+            .unwrap();
+        assert_eq!(now.up_told, None, "the word was not written on the box");
+    }
+    let answer = rows
+        .call(pack_holder(&STAND_IN), world(), verbs::BOX_UP_TOLD, &told)
+        .unwrap();
+    rows.apply(answer.batch).unwrap();
+    let now: BoxRow = rows
+        .store
+        .snapshot()
+        .get(&key)
+        .unwrap()
+        .read_in_form()
+        .unwrap();
+    assert_eq!(
+        now.up_told,
+        Some(true),
+        "the box's own provider in its own act is heard"
+    );
+}

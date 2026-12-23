@@ -441,6 +441,21 @@ mod tests {
         );
     }
 
+    // Guards against an errored run's partial proposals being collected and applied to the caller's workspace.
+    #[test]
+    fn a_guest_step_error_drops_every_proposal_and_rolls_the_tree_back_to_the_snapshot() {
+        let base = receiver().tree().0.clone();
+        let mut receiver = receiver();
+        receiver.receive(GuestFrame::Delete { path: BASE.into() }).unwrap();
+        receiver.receive(GuestFrame::WriteOpen { path: "/mnt/workspace/n".into() }).unwrap();
+        let step = receiver.receive(GuestFrame::StepError { message: "boom".into() });
+        assert_eq!(receiver.tree().0, base, "the tree is the snapshot again after the step error");
+        assert_eq!(step, Ok(ReceiverStep::DropSpool(parse_guest_path("/mnt/workspace/n").unwrap())));
+        let Ok(ReceiverStep::Finished(exit)) = receiver.receive(GuestFrame::Finish { status: 1 }) else { panic!("a nonzero finish follows the step error") };
+        assert_eq!((exit.guest_error.as_deref(), exit.changes.len()), (Some("boom"), 0), "no proposal of the errored run is handed to the caller");
+        assert_eq!(receiver.tree().0, base);
+    }
+
     #[test]
     fn output_names_a_known_target_fits_one_chunk_and_a_file_is_under_outputs() {
         let text = |target: &str| GuestFrame::OutputText {
@@ -475,5 +490,22 @@ mod tests {
             receiver().receive(bytes("/mnt/outputs/o", MAX_CHUNK_BYTES)),
             Ok(ReceiverStep::Output { .. })
         ));
+    }
+
+    // Guards: a guest write outside the workspace must not overwrite a caller file.
+    #[test]
+    fn a_guest_proposal_is_kept_only_under_the_workspace() {
+        for outside in ["/mnt/skills/kept.txt", "/mnt/uploads/kept.txt", "/mnt/outputs/kept.txt"] {
+            assert_eq!(
+                receiver().receive(GuestFrame::WriteOpen { path: outside.into() }),
+                Err("guest proposal path or duplicate refused"),
+                "{outside} is not the workspace"
+            );
+        }
+        let inside = "/mnt/workspace/new.txt";
+        assert_eq!(
+            receiver().receive(GuestFrame::WriteOpen { path: inside.into() }),
+            Ok(ReceiverStep::OpenSpool(parse_guest_path(inside).unwrap()))
+        );
     }
 }

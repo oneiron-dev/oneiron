@@ -3,17 +3,17 @@
 //! halving of a red batch, the survivors and green. The Owner's row "reversible work never asks" stands in every
 //! test here: without it the queue's nested calls are held for a person (need G10).
 
-use crate::check_filler::{self, Checker, MARK_RED, RUNS, SET_ACCEPTS, SET_UNDECIDED};
+use crate::check_filler::{self, Checker, MARK_RED, RUNS, SET_ACCEPTS, SET_UNDECIDED, SET_OVERCLAIMS};
 use crate::code_stand_in::{self, CodeStandIn, POINTER_ADVANCE, PointerAdvanceArgs, PointerAdvanced, commit_id};
 use crate::{a_try, base, change, hold_of, home, id, owner, owner_answer, pointer, repository, run, run_and_words, status};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::setting::Value;
+use pack_merge_queue::{body, declaration, keys, verbs, words};
+use proofs_host::{Build, Vault, done, refused};
 use pack_merge_queue::forms::{
     BatchState, CheckOutcome, CheckPhase, DriveArgs, Driven, Moved, ProposalRef, ProposalState,
     RecheckArgs, Rechecked,
 };
-use pack_merge_queue::{body, declaration, keys, verbs, words};
-use proofs_host::{Build, Vault, done, refused};
 
 /// A rooted vault with the stand-in of `code-history`, the filler `checker` and this pack; `fast` and `slow` are
 /// the repository's two lists, set by the Owner at the vault.
@@ -249,6 +249,24 @@ fn a_review_collects_every_vote_until_the_owner_sets_how_many() {
         assert_eq!(after.verdicts[0].accepts, collected);
         assert_eq!(after.proposals[0].state, state, "{most:?}");
     }
+}
+
+// Guards against a review landing on votes nobody asked for.
+#[test]
+fn a_fillers_answer_with_more_votes_than_the_request_asked_for_is_could_not_run_and_lands_nothing_under_review() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    done(vault.set(None, keys::REVIEW, Value::Text("review".into())), &keys::REVIEW);
+    done(vault.set(None, keys::REVIEW_FILLER, Value::Text("checker".into())), &keys::REVIEW_FILLER);
+    done(vault.set(None, keys::REVIEW_VOTES, Value::Int(2)), &keys::REVIEW_VOTES);
+    let tree = commit_id(repository, base(), &[id("change one")]);
+    // The request asks for two votes; this filler answers three accepting votes of three.
+    let _: () = owner(&mut vault, SET_OVERCLAIMS, &(tree, 3_u32));
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 8);
+    let seen = status(&mut vault, repository);
+    assert_eq!(seen.verdicts.iter().map(|row| (row.outcome, row.accepts)).collect::<Vec<_>>(), vec![(CheckOutcome::CouldNotRun, 0)], "the answer is not taken: could not run, and none of its count is kept");
+    assert_eq!((seen.batches[0].state, seen.proposals[0].state), (BatchState::Staged, ProposalState::Staged), "nothing lands and nothing goes back");
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "the head did not move");
 }
 
 /// The brief's PORT row "a real overlap becomes a task", with the REAL pack `tasks` in the vault. Two changes

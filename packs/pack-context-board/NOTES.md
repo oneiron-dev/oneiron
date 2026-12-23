@@ -345,7 +345,6 @@ so no put again of it drops one.
   Owner's default in force there, and lay their own edits over it.
 - A row a fold keeps open goes along by key and is named to a section's filler only when the child's own view gives it.
 - The tests are `tests/fork_layout.rs`: children opened by the real `dispatch.spawn`, in a real vault, with a stand-in seat.
-
 ## 13. What a pin shows
 
 A person pins a note so that the agent sees the note.
@@ -384,3 +383,9 @@ A person pins a note so that the agent sees the note.
   part 5 holds for the edits that are named: a frame that shows a row, and a page with an edit written from an OLDER
   state of that row, is read by nobody after it is kept. A row that its reader pinned and a room pinned too has a line,
   with its words, for each. A pins block with a size of its own takes nothing from a pin's line, as before.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: A room pin is shown only while the reader's view gives its pinned row; a pin of a row the reader may not read is left out whole. Guard: `tests/board_room_pin_put.rs::a_pin_of_a_row_the_reader_may_not_read_is_left_out_whole`. Break: in `src/body/pins.rs`, `read_room`, `.filter(|pin| pin.room == args.room && call.view.get(&pin.row).is_some())` becomes `.filter(|pin| pin.room == args.room)`.

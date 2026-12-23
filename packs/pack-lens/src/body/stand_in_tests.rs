@@ -4,7 +4,7 @@
 use super::LensBody;
 use super::versions::version_key;
 use crate::forms::{LensFile, LiveAnswer, ReadDecl, ReadRole, RenderArgs, RenderWhat, Slot, VersionArgs};
-use crate::wire::atom::{LensAtom, LensNode, LensText, SectionAtom};
+use crate::wire::atom::{LensAtom, LensNode, LensText, SectionAtom, LensTextSpan, TextBlockAtom};
 use crate::wire::generated_ui::GeneratedLens;
 use crate::wire::wire_ids::LensAtomId;
 use crate::{PACK, PURPOSE_REF, keys, kinds, words};
@@ -132,4 +132,27 @@ fn a_drawing_whose_inner_read_is_held_waits_on_that_act_and_answers_no_rows() {
     let answer = LensBody::new().render(&cx(), &NoRows, &core, RenderArgs { what: RenderWhat::Version(version), surface: String::new() }).expect("a held read is no refusal");
     assert_eq!(answer.waits_on, Some(held), "the drawing waits on the act its read is held under");
     assert!(answer.output.is_empty(), "a drawing that waits answers nothing yet");
+}
+
+/// A file whose one leaf is a text block holding `words`.
+fn file_with(words: &str) -> LensFile {
+    let text = |words: &str| LensText::new(words).expect("a text");
+    let mut root = LensNode::with_fallback_text(LensAtomId::new("root").expect("an id"), LensAtom::DossierSection(SectionAtom { title: text("title"), lines: Vec::new() }), text("title"));
+    root.children = vec![LensNode::with_fallback_text(LensAtomId::new("a").expect("an id"), LensAtom::TextBlock(TextBlockAtom { spans: vec![LensTextSpan::Literal(text(words))] }), text("words"))];
+    let tree = serde_json::to_string(&GeneratedLens::new(root).expect("a tree")).expect("plain data");
+    LensFile { slot: Slot { pack: PACK, view: "view".into() }, tree, reads: Vec::new(), actions: Vec::new(), intent: String::new() }
+}
+
+// Guards against a leaf address leaving the vault while the guard is on.
+#[test]
+fn a_tree_whose_leaf_holds_an_address_is_refused_while_the_guard_is_on() {
+    let with_address = file_with("see https://example.org/track.png for more");
+    let refusal = LensBody::new().check(&cx(), with_address.clone()).expect_err("a leaf address is refused");
+    assert_eq!(refusal.word, words::ADDRESS_IN_LEAF);
+    assert!(refusal.why.contains(keys::REFUSE_ADDRESSES_IN_LEAVES.as_str()), "{}", refusal.why);
+    // With the guard switched off the same tree is checked, and a plain tree is checked with it on.
+    let mut off = cx();
+    off.settings.insert(keys::REFUSE_ADDRESSES_IN_LEAVES, Value::Bool(false));
+    assert!(LensBody::new().check(&off, with_address).is_ok());
+    assert!(LensBody::new().check(&cx(), file_with("every note")).is_ok());
 }

@@ -78,6 +78,16 @@ fn grant() -> Limit {
     }
 }
 
+fn personal() -> Limit {
+    let mut limit = grant();
+    limit.kind = Kind::Ceiling;
+    limit.scope.person = Some(id("worker"));
+    limit.scope.tree = Some(id("root"));
+    limit.cap = 12;
+    limit.slots = Some(2);
+    limit
+}
+
 fn worker() -> Scope {
     let mut scope = grant().scope;
     scope.line.provider = "ac".into();
@@ -102,4 +112,38 @@ fn another_payers_cash_authority_cannot_authorize_even_zero() {
     let denied = show_amount(&copy, &q, 0).unwrap();
     assert!(denied.effective.is_empty());
     assert_eq!((denied.room, denied.allowed), (Some(0), false));
+}
+
+// Loss guarded: a cash amount is allowed at any size past a matching price ceiling.
+#[test]
+fn a_matching_time_price_ceiling_denies_an_unpriced_amount_charge() {
+    let mut copy = Snapshot::default();
+    issue(&mut copy, "house", grant());
+    let mut ceiling = personal();
+    ceiling.max_price = Some(Tariff {
+        quantum_ms: 1000,
+        units: 2,
+    });
+    issue(&mut copy, "price", ceiling);
+    let q = QueryContext {
+        scope: &worker(),
+        ancestors: &[id("root")],
+        at: Moment(60),
+        line_cap: None,
+        usage: &[],
+    };
+    let denied = show_amount(&copy, &q, 4).unwrap();
+    assert_eq!(
+        (denied.quote, denied.room, denied.allowed),
+        (4, Some(12), false),
+        "the ceiling prices the amount out"
+    );
+    assert_eq!(
+        denied.effective, copy.history,
+        "the denying limit stays in the evidence"
+    );
+    assert!(
+        !show_amount(&copy, &q, 0).unwrap().allowed,
+        "an unpriced amount is denied even at zero"
+    );
 }

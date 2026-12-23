@@ -3,6 +3,7 @@
 //! an erase's progress, what each residence level is sent from a machine's own word, the
 //! protected tables, the cut of a removed machine by the log's ancestry, the switch of
 //! replica-19, and the archive's fullness, files and secrets.
+#![allow(unused_imports)]
 
 use core_schedule::JobDeclRules;
 use crate::behind::{Level, PeerWants, exchanged, move_copy, units_for_peer};
@@ -158,6 +159,32 @@ fn grant_row(c: &mut Copy, n: &str, holder: MachineId, power: Name, reach: Reach
 // ---------------------------------------------------------------------------------------------
 // 5b. The protected tables; 5c. the cut of a removed machine by the log's ancestry
 // ---------------------------------------------------------------------------------------------
+
+// A peer's delete mark must not take a project's signed revisions off this machine.
+#[test]
+fn a_delete_mark_from_another_machine_for_a_projects_revisions_is_refused() {
+    let mut v = Vault::of(&["a", "b"]);
+    v.protected = protected_tables();
+    let mut b = Copy::new("b", true, true);
+    let revision = RowKey::new(Name::new("project.revision"), b"rev-1".to_vec());
+    b.write(1, Batch::new().put(Draft::of(revision.clone(), Name::new("project.revision"), world("w1"), &1u8)));
+    assert_eq!(b.take(&v, mid("a"), &delete_mark_unit("a", 20, &revision, world("w1"))).unwrap().0, Outcome::KeptAsEvidence);
+    assert!(b.view().get(&revision).is_some(), "the revision stays");
+    assert!(b.view().get(&mark_key_in(TABLE_DELETE_MARK, &revision)).is_none(), "the mark is not in force");
+}
+
+// Guards against a removed machine's unseen row landing as if it stood in the vault.
+#[test]
+fn a_removed_machine_is_believed_only_for_a_row_whose_basis_the_remover_saw() {
+    let mut v = Vault::of(&["a", "b", "x"]);
+    v.machines.remove(&mid("x"));
+    let mut a = Copy::new("a", true, true);
+    let unit = note_unit("x", 50, "nx", "written by x");
+    let unseen = BTreeMap::from([(mid("x"), RemovalCut::Seen(BTreeSet::from([id("other")])))]);
+    assert_eq!(take_cut(&mut a, &v, mid("b"), &unit, &unseen).unwrap_err().word, words::WRITTEN_AFTER_REMOVAL, "the remover never saw its basis");
+    let seen = BTreeMap::from([(mid("x"), RemovalCut::Seen(BTreeSet::from([id("act")])))]);
+    assert_eq!(take_cut(&mut a, &v, mid("b"), &unit, &seen), Ok(Outcome::Applied), "its basis lies in the remover's past");
+}
 
 // ---------------------------------------------------------------------------------------------
 // 6. A restore over a live vault: RP-3 against ME-9, one switch (replica-19)

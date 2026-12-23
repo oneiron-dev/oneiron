@@ -69,3 +69,32 @@ fn a_ring_whose_rest_closes_a_cycle_is_left_as_it_stands() {
         (p, q)
     });
 }
+
+// Guards against writing a ring fold that never rests within its passes.
+#[test]
+fn a_ring_with_no_rest_ends_and_is_left_as_it_stands() {
+    in_both_id_orders(|p_name, q_name| {
+        let v = Vault::new();
+        let (mut a, mut b) = (Machine::new("a"), Machine::new("b"));
+        let root = rooted(&v, &mut [&mut a]);
+        let q = start(&v, &mut [&mut a], plan(q_name, &[root], None, &["bob"], &[]));
+        let p = start(&v, &mut [&mut a], plan(p_name, &[q], None, &["cat"], &[]));
+        let p_to_root = change(&v, &a, p, "bob", |r| {
+            r.seats.parents = vec![root];
+            r.seats.board.push(person("dan"));
+        });
+        a.apply(revise(&a.view(), &p_to_root, &v.handed()).expect("q's board moves p to the root and seats dan"));
+        let q_under_p = change(&v, &a, q, "ann", |r| r.seats.parents = vec![p]);
+        a.apply(revise(&a.view(), &q_under_p, &v.handed()).expect("the Owner moves q under p"));
+        let bob_off_q = change(&v, &a, q, "dan", |r| r.seats.board.retain(|b| *b != person("bob")));
+        a.apply(revise(&a.view(), &bob_off_q, &v.handed()).expect("dan, through p, takes bob off q's board"));
+        let rows: Vec<_> = [p, q].iter().map(|x| read_in_force(&a.view(), *x)).collect();
+
+        fold_once_and_hold_no_cycle(&mut a, &v.handed());
+        assert_eq!([p, q].iter().map(|x| read_in_force(&a.view(), *x)).collect::<Vec<_>>(), rows, "the first machine keeps its rows");
+        carry(&a, &mut b);
+        fold_once_and_hold_no_cycle(&mut b, &v.handed());
+        assert_eq!([p, q].iter().map(|x| read_in_force(&b.view(), *x)).collect::<Vec<_>>(), vec![None, None], "the paired machine keeps no flipping row");
+        (p, q)
+    });
+}

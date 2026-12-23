@@ -574,6 +574,13 @@ mod tests {
         assert!(screen("x = (1).real\n", &[]).is_err());
     }
 
+    // Loss: a module-level binding shadows an allowed builtin, and a call inside a function runs it as that binding.
+    #[test]
+    fn a_builtin_shadowed_anywhere_in_the_module_refuses_inside_a_function() {
+        let script = "def f():\n    return print(1)\nprint = 2\n";
+        assert_eq!(screen(script, &["print"]), Err("call outside the sandbox: shadowed builtin".into()));
+    }
+
     #[test]
     fn nested_async_typed_and_annotated_forms_refuse() {
         assert_eq!(screen("def f():\n    def g():\n        return 1\n", &[]), Err("unsupported Python nested function".into()));

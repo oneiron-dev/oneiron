@@ -28,3 +28,23 @@ fn mail_3_a_framed_answer_that_says_the_login_back_is_stripped_in_its_body_and_s
         assert!(!contains(&r.body, FAKE_KEY.as_bytes()), "no row holds the login: {}", k.table);
     }
 }
+
+/// Guards a provider error status being recorded as a delivered send and its hold settled.
+#[test]
+fn a_status_outside_2xx_and_4xx_is_unknown_not_sent() {
+    let outcome_at = |status: u16| {
+        let script = Script::new().on_send(vec![answered(status)]).on_look_up(vec![LookUp::CannotTell]);
+        let mut g = gate(&script);
+        let hold = hold_for(&mut g, "act");
+        journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
+        tick(&mut g, 1_000);
+        (intent(&g, key("act", 0)), hold_state(&g, &hold), script.sends(), script.look_ups())
+    };
+    let (taken, hold, sends, look_ups) = outcome_at(200);
+    let Some(IntentOutcome::Sent { answer }) = taken.outcome else { panic!("a 2xx is sent: {:?}", taken.outcome) };
+    assert_eq!(FarAnswer::read(&answer).map(|far| far.status), Some(200), "the answer is kept in the contract's form");
+    assert_eq!((hold, sends, look_ups), (HoldState::Spent, 1, 0));
+    let (unsure, hold, sends, look_ups) = outcome_at(503);
+    assert_eq!((unsure.outcome, unsure.state), (None, IntentState::Unknown), "nobody can tell: no outcome yet");
+    assert_eq!((hold, sends, look_ups), (HoldState::Held, 1, 1), "looked up once, not sent again, the hold stays");
+}

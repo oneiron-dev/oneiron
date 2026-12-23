@@ -4309,6 +4309,17 @@ mod tests {
         )
     }
 
+    // Guards against a scratch folder inside the state or the mirror: a wipe of the scratch would take them with it.
+    #[test]
+    fn mirror_state_and_scratch_never_hold_one_another() {
+        let three =
+            |a: &str, b: &str, c: &str| disjoint_three(&[Path::new(a), Path::new(b), Path::new(c)]);
+        assert!(three("/w/mirror", "/w/state", "/w/state-scratch"));
+        assert!(!three("/w/mirror", "/w/state", "/w/state/scratch"));
+        assert!(!three("/w/state/mirror", "/w/state", "/w/scratch"));
+        assert!(!three("/w/mirror", "/w/state", "/w/mirror"));
+    }
+
     /// The attempts of a state as version 1 first wrote them, and as it wrote them with the detached job of each.
     fn states() -> (LegacyDurableStateV1, DurableState) {
         let end = ObservedEnd {
@@ -4694,6 +4705,136 @@ mod tests {
         assert_eq!(rt.stops[&record.key].kind, force);
     }
 
+    /// A unit that is still live: it takes what it is asked and never ends.
+    struct StillLive;
+
+    impl Backend for StillLive {
+        fn isolate(&self, _: &host_job_unit::Plan) -> Result<(), UnitError> {
+            Ok(())
+        }
+
+        fn arm(&self, _: &host_job_unit::Plan, _: &Path) -> Result<(), UnitError> {
+            Ok(())
+        }
+
+        fn exec(&self, _: &host_job_unit::Plan) -> Result<(), UnitError> {
+            Ok(())
+        }
+
+        fn observe(
+            &self,
+            _: &host_job_unit::Plan,
+        ) -> Result<host_job_unit::Observation, UnitError> {
+            Ok(host_job_unit::Observation::Live)
+        }
+
+        fn stop(&self, _: &host_job_unit::Plan) -> Result<(), UnitError> {
+            Ok(())
+        }
+
+        fn kill(&self, _: &host_job_unit::Plan) -> Result<(), UnitError> {
+            Ok(())
+        }
+    }
+
+    /// A forget before the end was seen must not wipe the scratch holding the only copy of the outputs.
+    #[test]
+    fn forget_before_the_end_keeps_scratch_and_after_it_wipes() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let unit = AskedUnit::default();
+        let (mut rt, record) = running_unit(root.path(), &unit);
+        let key = record.key;
+        let scratch_root = root.path().join("forget-scratch");
+        let scratch = scratch_root.join(key.to_hex());
+        fs::create_dir_all(&scratch).unwrap();
+        fs::write(scratch.join("RESULT"), b"the only copy").unwrap();
+        rt.durable.attempts.insert(
+            key,
+            AttemptMeta {
+                order: tid("order"),
+                attempt: 1,
+                cutoff_at: Moment(20_000),
+                outputs: vec!["RESULT".into()],
+                observed_end: None,
+                settlement_receipt: None,
+                forgotten: false,
+                detached: None,
+                verified_outcome: None,
+            },
+        );
+        let state = root.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        let port = LocalScopePort {
+            scope: LocalScope {
+                machine: tid("machine"),
+                place: Place::whole_world(tid("world")),
+                room: tid("room"),
+                lead: tid("lead"),
+                mirror: root.path().join("mirror"),
+                state,
+                scratch: scratch_root,
+                account: "worker".into(),
+                line: tid("line"),
+                unit: Name::new("second"),
+            },
+            backend: Arc::new(StillLive),
+            clock: Arc::new(At(0)),
+            node: None,
+            runtime: Mutex::new(Some(rt)),
+        };
+        let forget = |number: u16| {
+            let wire = WireRequest {
+                act: tid("forget-act"),
+                number,
+                destination: HOST_PORT.into(),
+                method: "POST".into(),
+                path: "/scope/forget".into(),
+                query: Vec::new(),
+                headers: Vec::new(),
+                header: None,
+                payload: encode(&ScopeKey { key }),
+                is_look_up: false,
+                within_ms: None,
+            };
+            port.handle_forget(&wire)
+        };
+        assert!(matches!(forget(0), SendOutcome::Sent { .. }));
+        assert_eq!(
+            fs::read(scratch.join("RESULT")).unwrap(),
+            b"the only copy",
+            "the scratch is kept until the end was observed"
+        );
+        {
+            let guard = port.lock_runtime();
+            let meta = &guard.as_ref().unwrap().durable.attempts[&key];
+            assert!(!meta.forgotten, "not forgotten before its end was observed");
+            assert!(meta.observed_end.is_none());
+        }
+        port.lock_runtime()
+            .as_mut()
+            .unwrap()
+            .durable
+            .attempts
+            .get_mut(&key)
+            .unwrap()
+            .observed_end = Some(ObservedEnd {
+            key,
+            unit: "unit".into(),
+            start: Moment(1_000),
+            empty: Moment(5_000),
+            cause: StoredCause::Exited,
+            exit: Some(0),
+            release: tid("release"),
+        });
+        assert!(matches!(forget(1), SendOutcome::Sent { .. }));
+        assert!(
+            !scratch.exists(),
+            "after its end was observed, the scratch is wiped"
+        );
+        let guard = port.lock_runtime();
+        assert!(guard.as_ref().unwrap().durable.attempts[&key].forgotten);
+    }
+
     /// The tick leaves a resumable job the time for its checkpoint. A job that no loop told of it within the window
     /// of a silent machine and its own grace is stopped as it is.
     #[test]
@@ -4829,5 +4970,162 @@ mod tests {
                 assert!(!launched, "{rent_from:?}, change {n}");
             }
         }
+    }
+
+    // Guards against a workload symlink in scratch leading the host read outside it.
+    #[test]
+    fn scope_output_slice_does_not_follow_a_symlink_out_of_scratch() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("scratch");
+        let outside = root.path().join("outside");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("secret"), b"kept").unwrap();
+        std::fs::write(base.join("plain"), b"plain bytes").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret"), base.join("link")).unwrap();
+        std::os::unix::fs::symlink(&outside, base.join("linkdir")).unwrap();
+        assert_eq!(
+            read_regular_slice(&base, Path::new("plain"), 0, 5).as_deref(),
+            Some(&b"plain"[..])
+        );
+        assert_eq!(read_regular_slice(&base, Path::new("link"), 0, 4), None);
+        assert_eq!(
+            read_regular_slice(&base, Path::new("linkdir/secret"), 0, 4),
+            None
+        );
+    }
+    /// Records what the launch-path facts say after every vault change, as the Gate hands
+    /// each change to the ports that observe the vault.
+    struct ExecutionProbe {
+        scope: LocalScope,
+        seen: Arc<Mutex<bool>>,
+    }
+
+    impl OutsidePort for ExecutionProbe {
+        fn send(&self, _act: Id, _request: &[u8]) -> SendOutcome {
+            SendOutcome::Unknown
+        }
+
+        fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {
+            LookUp::CannotTell
+        }
+
+        fn observes_vault(&self) -> bool {
+            true
+        }
+
+        fn observe_vault(&self, read: &ReadState) {
+            *self.seen.lock().unwrap() =
+                collect_vault_facts(read, &self.scope, read.machine).execution_on;
+        }
+    }
+
+    // Guards against a machine turning execution on by itself under cover of an earlier switch's ack.
+    #[test]
+    fn a_machine_switch_ack_counts_only_for_the_setting_act_it_acknowledged() {
+        use core_gate::core_body::part_a::setting::{SET, SlotValue};
+        use core_grant::Reach;
+        use pack_gpu_jobs::fleet::switch::{
+            EXECUTION_KEY_POWER, SWITCH, SWITCH_ACK, SwitchMode, SwitchRequest, SwitchStatus,
+        };
+        use pack_gpu_jobs::keys;
+        use proofs_host::{Build, Vault, done};
+
+        let place = core_vault::log::log_place();
+        let seen = Arc::new(Mutex::new(false));
+        let probe_scope = LocalScope {
+            machine: tid("machine"),
+            place,
+            room: tid("room"),
+            lead: tid("lead"),
+            mirror: PathBuf::from("/mirror"),
+            state: PathBuf::from("/state"),
+            scratch: PathBuf::from("/scratch"),
+            account: "test".into(),
+            line: tid("line"),
+            unit: UNIT,
+        };
+        let probe = Arc::new(ExecutionProbe {
+            scope: probe_scope,
+            seen: seen.clone(),
+        });
+        let build = Build::default()
+            .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
+            .opening_with(move |opening| {
+                opening
+                    .ports
+                    .outside
+                    .insert(Name::new("test.execution_probe"), probe.clone());
+            });
+        let mut home = Vault::open(build);
+        home.install(&pack_gpu_jobs::declaration());
+        home.never_ask_for_reversible_work();
+        let me = home.this_machine();
+        let home_id = me.id;
+        home.give(
+            me,
+            None,
+            &[SET, EXECUTION_KEY_POWER, SWITCH_ACK],
+            Reach::Vault,
+        );
+        let asked: SwitchStatus = home.owner(
+            SWITCH,
+            &SwitchRequest {
+                machine: home_id,
+                expected_revision: None,
+                mode: SwitchMode::On,
+                reason: None,
+            },
+            place,
+        );
+        assert!(!asked.acked);
+        let outcome = home.host().drive_machine_switch();
+        assert!(
+            format!("{outcome:?}").starts_with("Acked"),
+            "the home machine takes the owner's switch on: {outcome:?}"
+        );
+        assert!(*seen.lock().unwrap(), "the acked switch act itself counts");
+        let pause = home.set_signed_at(
+            None,
+            keys::MACHINE_EXECUTION,
+            SettingPlace::Machine(home_id),
+            Value::Name(Name::new("paused")),
+        );
+        home.done_or_confirmed(pause, &SET);
+        assert!(!*seen.lock().unwrap(), "the owner's pause stops it");
+        let rogue_now = Moment(home.now());
+        let rogue_times = Times {
+            recording: rogue_now,
+            authority: rogue_now,
+        };
+        let rogue_call = CallId::of(&[b"rogue-home-on"]);
+        let rogue_presented = home
+            .host()
+            .gate()
+            .present_machine_key(rogue_call, rogue_times)
+            .unwrap();
+        let rogue_input = ActInput {
+            args: postcard::to_allocvec(&SlotValue {
+                key: keys::MACHINE_EXECUTION,
+                place: SettingPlace::Machine(home_id),
+                value: Value::Name(Name::new("on")),
+            })
+            .unwrap(),
+            ..ActInput::default()
+        }
+        .encode();
+        let rogue_ans = home.host().call(core_gate::types::CallReq {
+            call: rogue_call,
+            verb: SET,
+            input: rogue_input,
+            presented: rogue_presented,
+            for_whom: None,
+            place,
+        });
+        done(rogue_ans, &SET);
+        assert!(
+            !*seen.lock().unwrap(),
+            "a setting act the ack never acknowledged does not turn execution on"
+        );
     }
 }

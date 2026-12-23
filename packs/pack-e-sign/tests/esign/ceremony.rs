@@ -105,3 +105,75 @@ fn an_agent_fills_its_field_and_its_yes_is_refused_as_no_signature() {
     }
     assert_eq!(act(YES).unwrap_err(), words::NEEDS_A_HUMAN);
 }
+
+// Guards against one person's signature image becoming another person's signature evidence in the sealed copy.
+#[test]
+fn a_signature_field_saves_only_an_image_bound_to_this_recipient_of_this_request() {
+    let mut vault = vault();
+    let (signer_a, signer_b) = (vault.let_in("signer-a", Some(home())), vault.let_in("signer-b", Some(home())));
+    let mut doc = document(&vault, false, &[("signer-a", &signer_a), ("signer-b", &signer_b)], 3_600);
+    for field in &mut doc.fields {
+        field.meta = FieldMeta::Signature;
+    }
+    let request = send_document(&mut vault, doc);
+    // signer-b's image, bound to signer-b of this request when it was put.
+    let b_put: SignaturePut = vault.done_by(Some(signer_b.key), verbs::SIGNATURE_PUT, &SignatureArgs { request, recipient: reference("signer-b"), image: png() }, home());
+    // signer-a names signer-b's image for signer-a's own signature field.
+    let stolen = SignArgs {
+        request,
+        recipient: reference("signer-a"),
+        action: SignAction::SaveField { field: reference("signer-a/place"), value: FieldValue::Signature { image_ref: b_put.image_ref.clone() } },
+        shown: None,
+        next: None,
+    };
+    let refusal = refused(vault.call_as(&signer_a.key, verbs::SIGN, &stolen, home()));
+    assert_eq!(refusal.word, words::REQUEST_INVALID, "an image bound to another recipient is refused: {}", refusal.why);
+    assert!(refusal.why.contains("not bound"), "the refusal names the unbound image: {}", refusal.why);
+    assert!(shown(&mut vault, request).values.is_empty(), "no signature was saved in signer-a's name");
+    // signer-a's own bound image saves on signer-a's field.
+    let a_put: SignaturePut = vault.done_by(Some(signer_a.key), verbs::SIGNATURE_PUT, &SignatureArgs { request, recipient: reference("signer-a"), image: png() }, home());
+    let own = SignAction::SaveField { field: reference("signer-a/place"), value: FieldValue::Signature { image_ref: a_put.image_ref } };
+    assert_eq!(step(&mut vault, &signer_a, request, "signer-a", own).step, Step::Page, "an image bound to this recipient saves");
+}
+
+// Loss: an agent signs for a recipient the sender did not open to automated signing, binding the owner with no human signature.
+#[test]
+fn an_agent_may_sign_only_when_the_dial_is_open_and_the_request_opened_this_recipient() {
+    let mut vault = vault();
+    let agent = vault.let_in_agent("agent-a", Some(home()));
+    let request = sent(&mut vault, false, &[("agent-a", &agent)], 3_600);
+    done(vault.set(None, pack_e_sign::keys::AGENT_MAY_SIGN, core_pack_api::decls::setting::Value::Bool(true)), &core_pack_api::base::register::Name::new("setting.set"));
+    let saved = SignAction::SaveField { field: reference("agent-a/place"), value: FieldValue::Text("Orchard Lane".to_string()) };
+    let mut act = |action| {
+        let args = step_args(&mut vault, &agent, request, "agent-a", action);
+        let answer = vault.call_as(&agent.key, verbs::SIGN, &args, home());
+        vault.settled(answer).map_err(|(refusal, _)| refusal.word)
+    };
+    assert!(act(saved).is_ok());
+    assert!(act(SignAction::Review).is_ok());
+    assert_eq!(act(YES).unwrap_err(), words::NEEDS_A_HUMAN);
+    assert!(!words_of(&shown(&mut vault, request)).contains(&"signed"), "nothing is signed while this recipient is not opened to an automated sign act");
+}
+
+// Loss: a pack holding esign.sign puts a forged value into a person's name, and the request holds it as the signer's own.
+#[test]
+fn a_pack_that_holds_esign_sign_cannot_save_a_field_in_a_persons_name() {
+    use proofs_host::calling_pack::{CALL, Called, TABLE_CALLED, calling};
+    let (build, mut declarations) = build();
+    let (caller, caller_body) = calling(verbs::SIGN);
+    declarations.push(caller.clone());
+    let mut vault = installed(build.with_pack(caller, caller_body), &declarations);
+    let signer = vault.let_in("signer-a", Some(home()));
+    vault.give(Holder::person(signer.person.0), None, &[CALL], Reach::Vault);
+    let request = sent(&mut vault, false, &[("signer-a", &signer)], 3_600);
+    vault.tick_after(1_000);
+    let saved = SignAction::SaveField { field: reference("signer-a/place"), value: FieldValue::Text("Orchard Lane".to_string()) };
+    let args = step_args(&mut vault, &signer, request, "signer-a", saved);
+    let answer = vault.call_as(&signer.key, CALL, &args, home());
+    vault.done_or_confirmed(answer, &CALL);
+    let called_rows: Vec<Called> = vault.rows_of(&TABLE_CALLED);
+    vault.reopen();
+    let called = called_rows.last().expect("the calling pack kept its call");
+    assert_eq!(called.refused.as_deref(), Some("esign.not_a_direct_act"), "{called:?}");
+    assert_eq!(words_of(&shown(&mut vault, request)), ["drafted", "frozen"], "nothing was saved in the signer's name");
+}

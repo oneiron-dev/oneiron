@@ -294,6 +294,25 @@ fn failed_upgrade_sends_no_application_bytes_and_never_tries_unix() {
     host.join().unwrap();
 }
 
+// A duplicated challenge field must not harvest this key's proof for replay.
+#[test]
+fn a_challenge_with_a_duplicate_field_gets_no_proof_or_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = OwnKey::make(dir.path()).unwrap();
+    let (client, mut server) = pair();
+    let fresh = Challenge {
+        vault: None,
+        machine: own.public().id(),
+        nonce: host_door_client::fresh_bytes(),
+        at: Default::default(),
+    };
+    let json = serde_json::to_string(&fresh).unwrap();
+    writeln!(server, "{{\"at\":1,{}", &json[1..]).unwrap();
+    server.shutdown(std::net::Shutdown::Write).unwrap();
+    assert!(Wire::open(client, URI, &own, LIMIT).is_err());
+    assert_eq!(server.read(&mut [0; 1]).unwrap(), 0);
+}
+
 #[test]
 fn only_one_unambiguous_map_and_binary_payload() {
     let base = fields("rpc.response", 3, b"bytes");
@@ -314,4 +333,27 @@ fn only_one_unambiguous_map_and_binary_payload() {
     }
     assert!(Frame::decode(&pack(Value::Array(vec![]))).is_err());
     assert!(Frame::decode(&pack(Value::Map(base[1..].to_vec()))).is_err());
+}
+
+/// A lost reply must carry the call's name, or its retry is taken for a new act.
+#[test]
+fn a_lost_ws_answer_keeps_its_call_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = OwnKey::make(dir.path()).unwrap();
+    let key = own.public();
+    let (client, server) = pair();
+    let host = thread::spawn(move || {
+        let mut ws = peer(server, key, &[]);
+        expect(&mut ws, "rpc.request", 5, b"sent");
+        // The peer goes away with the request in flight: no answer comes.
+    });
+    let mut wire = Wire::open(client, URI, &own, LIMIT).unwrap();
+    let answer = wire
+        .raw_call(&own, 5, "may have committed", b"sent")
+        .unwrap();
+    assert!(
+        matches!(&answer, RawAnswer::NotReached { call } if call == "may have committed"),
+        "{answer:?}"
+    );
+    host.join().unwrap();
 }

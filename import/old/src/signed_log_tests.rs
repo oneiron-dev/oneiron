@@ -182,6 +182,15 @@ fn frame_refused(bytes: &[u8]) -> &'static str {
     }
 }
 
+// Loss: a genuine genesis hashes to the wrong vault id.
+#[test]
+fn the_hash_of_a_genesis_is_the_blake3_of_its_signed_bytes() {
+    let bytes = genesis_bytes();
+    let expected = *blake3::hash(&bytes).as_bytes();
+    assert_eq!(crate::old_log_entry_hash(&bytes), expected);
+    assert_eq!(decode_old_log_entry(&bytes).unwrap().hash, expected);
+}
+
 #[test]
 fn every_kind_not_checked_yet_is_refused_by_its_name_and_never_passed() {
     assert_eq!(OLD_LOG_KINDS.len(), 49);

@@ -1187,6 +1187,26 @@ mod tests {
             assert_eq!(read(owner, elsewhere, item), within, "{verb}: the Owner's Grant reaches the item's row from anywhere");
         }
     }
+
+    // Guards against lowering the picked home's residence level generically.
+    #[test]
+    fn a_generic_set_of_the_level_of_the_picked_home_is_refused() {
+        use core_machine::{MachineClass, MachineId, MachineRecord, MachineStanding, Residence};
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let mut ks = core_secret::Keystore::in_memory();
+        let h = ks.generate();
+        let this = MachineId(b.machine);
+        b.folded.machine.admit(MachineRecord { id: this, key: ks.public(&h).unwrap(), class: MachineClass::Yours, residence: Residence(6), standing: MachineStanding::In });
+        let slot = SettingPlace::Machine(b.machine);
+        let thin = SlotValue { key: core_machine::KEY_RESIDENCE, place: slot, value: Value::Int(1) };
+        b.call(&SET, owner, world(), &thin).expect("a machine that is not the home takes a lower level");
+        b.folded.machine.set_home(this);
+        assert_eq!(b.call(&SET, owner, world(), &thin).unwrap_err().word, core_machine::words::HOME_KEEPS_EVERYTHING);
+        let back = Slot { key: core_machine::KEY_RESIDENCE, place: slot };
+        assert_eq!(b.call(&CLEAR, owner, world(), &back).unwrap_err().word, core_machine::words::HOME_KEEPS_EVERYTHING, "a clear returns to the default, which is not everything");
+    }
 }
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).

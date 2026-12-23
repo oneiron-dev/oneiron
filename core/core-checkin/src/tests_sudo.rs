@@ -47,3 +47,16 @@ fn a_fresh_login_opens_the_mode_once_and_only_within_five_minutes_of_its_moment(
     assert_eq!(word(open(&v, Some(Moment(HOUR)), HOUR + 2_000)), words::NOT_A_SUDO_PROOF, "the same login again");
     v.apply(open(&v, Some(Moment(HOUR + 3_000)), HOUR + 4_000).unwrap()).unwrap();
 }
+
+// A risky change at the exact lapse moment must not go through on a stale sudo mode.
+#[test]
+fn a_sudo_mode_is_not_in_force_at_its_length_or_with_a_length_of_zero() {
+    let mut v = Vault::new();
+    let owner = person("owner1");
+    v.apply(open_sudo(&v.view(), owner, ProofKind::FreshLogin, Strength::HostWord, Some(Moment(5 * HOUR)), Moment(5 * HOUR), owner_place()).unwrap()).unwrap();
+    let row = || read_sudo(&v.view(), owner);
+    assert!(sudo_in_force(row(), Moment(5 * HOUR), 2 * HOUR).is_some());
+    assert_eq!(sudo_in_force(row(), Moment(HOUR), 2 * HOUR), None, "a last use later than now is not in force");
+    assert_eq!(sudo_in_force(row(), Moment(7 * HOUR), 2 * HOUR), None, "exactly the length after the last use, it has lapsed");
+    assert_eq!(sudo_in_force(row(), Moment(5 * HOUR), 0), None, "a length of 0 keeps no mode in force");
+}

@@ -126,3 +126,13 @@ service: the request never leaves the vault.
 ## Names others lean on
 In `NAMES.md` of the job: the entries `seatendpoint.seat.{describe,run,note}`, the verb `seatendpoint.describe`, the
 role `seat_endpoint`, the words.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **cash leaves**: A cut after send ends with the end-not-known receipt word, never as nothing sent. Guard: `tests::a_cut_after_send_failure_ends_with_the_end_not_known_receipt_word`. Break: in `src/body.rs`, `receipt_of_a_failure`, `Timeout | CutAfterSend => Some(words::END_NOT_KNOWN),` becomes `Timeout | CutAfterSend => None,`.
+- **cash leaves**: A held attempt ends the entry refused so no request leaves for the ended try. Guard: `tests::a_try_whose_attempt_was_held_for_an_ask_ends_refused_and_sends_nothing_again`. Break: in `src/body.rs`, `done_bytes`, `InnerCall::Held(_) => Err(Refusal::new(words::CALL_HELD_FOR_AN_ASK, "a call of this try was held for an ask: the try ends and nothing is sent")),` becomes `InnerCall::Held(_) => Ok(Err(words::ANSWER_NOT_AT_HAND)),`.
+- **cash leaves**: A server error from the endpoint ends with the refused-by-endpoint receipt word. Guard: `tests::a_server_error_failure_ends_with_the_refused_by_endpoint_receipt_word`. Break: in `src/body.rs`, `receipt_of_a_failure`, `RateLimited | QuotaSpent | ServerError | Auth | SeatSignedOut | Empty | ContextExceeded | ContentFiltered => Some(words::REFUSED_BY_ENDPOINT),` becomes `RateLimited | QuotaSpent | ServerError | Auth | SeatSignedOut | Empty | ContextExceeded | ContentFiltered => None,`.
+- **cash leaves**: A try for a switched-off or retired agent ends agent_off and sends nothing. Guard: `tests/seat_endpoint/main.rs::gate::a_try_for_an_agent_switched_off_or_retired_ends_agent_off_and_sends_nothing`. Break: in `src/body.rs`, `run`, `if !seen.on || seen.retired {` becomes `if false && (!seen.on || seen.retired) {`.
+- **cash leaves**: A try is sent to an endpoint only when the agent's definition names this seat. Guard: `tests/seat_endpoint/main.rs::gate::a_definition_that_names_another_seat_sends_nothing`. Break: in `src/body.rs`, `run`, `if seen.fields.seat.as_ref() != Some(&PACK) {` becomes `if false && seen.fields.seat.as_ref() != Some(&PACK) {`.

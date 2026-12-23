@@ -75,6 +75,18 @@ fn a_live_old_grant_reads_with_its_six_axis_scope() {
     assert_eq!(read.authority_scope.sensitivity, Some("private"));
 }
 
+// An erased principal must not come back as a live holder of the grant.
+#[test]
+fn an_erased_principal_reads_as_inert_history() {
+    let read = decode_old_grant_body(&grant(|e| set(e, "principal_ref", Value::from("erased")))).unwrap();
+    assert_eq!(read.principal, None);
+    // An erased body still pairs its scope and capability.
+    refused(&grant(|e| {
+        set(e, "principal_ref", Value::from("erased"));
+        set(e, "capability", Value::from("summaries.read"));
+    }));
+}
+
 #[test]
 fn the_eleven_keys_are_each_required_once_and_no_other() {
     refused(&grant(|e| e.retain(|(k, _)| k.as_str() != Some("witness_read_history"))));

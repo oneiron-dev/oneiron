@@ -129,3 +129,10 @@ a second reader who must not see does not see (`gate::s2_...`: a member at the s
 `model.form.slot_answer`, `answer_not_kept`) and `asr.slot.describe`; `voice` calls `asr.clip.keep`
 (MENDED: `ClipKeepArgs { audio, media_type, microphone }`, the audio a RIFF/WAVE sound; -> `ClipKept { clip, split, bytes }`); a host fills
 `asr.runtime.decode` (`DecodeAsked` -> `Decoded`) and `asr.runtime.describe` (`()` -> `RuntimeDescribed`).
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: While asr.retain_audio is off for a person, nothing of their speech is kept. Guard: `tests/personal_asr/main.rs::gate::while_asr_retain_audio_is_off_nothing_of_the_persons_speech_is_kept`. Break: in `src/body/clips.rs`, `clip_keep`, `if !self.flag(cx, &keys::RETAIN_AUDIO) {` becomes `if false && !self.flag(cx, &keys::RETAIN_AUDIO) {`.
+- **secret leaves**: A teacher label is made at a route on this machine or not at all, unless asr.teacher.outside is on. Guard: `tests/personal_asr/main.rs::tuning::a_teacher_label_is_not_made_at_an_outside_route_while_asr_teacher_outside_is_off`. Break: in `src/body/tuning.rs`, `label_owed`, `.or_else(|| able.first().filter(|_| outside))` becomes `.or_else(|| able.first())`.

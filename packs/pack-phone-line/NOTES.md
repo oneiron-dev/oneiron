@@ -134,3 +134,10 @@ A line's bridge (the provider pack that holds its number) reports a call through
 operation `phone.bridge.arrived`, filled by `phone` (`PortCall::new(BRIDGE, ARRIVED).filled_by(phone)`): request
 `phone.form.report` (`Report { line, call, caller, what }`), answer `phone.form.call_changed`. Its other forms are in
 the job folder's `NAMES.md`.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: Only this line's own item row can widen a call's reach beyond caller_history. Guard: `tests::only_the_exact_item_source_can_widen_reach`. Break: in `src/reach.rs`, `for_line`, `Some(v) if v.source == Source::Row(SettingPlace::Item(line)) => name_of(Some(&v.value)),` becomes `Some(v) => name_of(Some(&v.value)),`.
+- **sole-copy data lost**: phone.read lists no call of a line that no longer stands; a call of an erased number reads as no call. Guard: `tests::a_call_of_a_line_that_no_longer_stands_reads_as_no_call`. Break: in `src/body.rs`, `read`, `.filter(|(_, row)| stands(row.line))` becomes `.filter(|(_, row)| true)`.

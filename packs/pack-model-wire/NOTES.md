@@ -503,6 +503,12 @@ CHANGED by the seventh run: `CloneDelete` takes the offerer's `act: Id` at its e
 (the make and the delete entry name it too); a rerank's later batch that left ends its partial `CutAfterSend`, one
 held is waited on, only one refused ends `NotSent`.
 
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A voice delete answered 404 or 410 proves neither end and is told as not known, never as deleted. Guard: `tests_entries::a_delete_the_provider_answers_404_is_told_neither_deleted_nor_not_deleted`. Break: in `src/body.rs`, `delete_end`, `404 | 410 | 500.. => None,` becomes `404 | 410 => Some(true), 500.. => None,`.
+
 ## A question told from a document (`the-host-tells-an-embedder-whether-a-text-is-a-question`)
 - `EmbedShape::documents_as` takes the role of the texts (`EmbedRole`) and the offer's two prefixes (`EmbedPrefixes`).
   `documents` stays, for a call that says no role (`model.embed`: the port's request has no field for one): documents,

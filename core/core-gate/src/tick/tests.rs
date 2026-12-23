@@ -23,13 +23,16 @@ use core_memory::index::{Embedder, WORK_INDEX_OWED, WORK_VECTOR, encode_row_key,
 use core_people::{PersonId, PersonKind};
 use core_rows::store::{Draft, Indexed, KindDecl, RowKey, Shape, View};
 use core_run::{TryRef, TryState};
-use core_schedule::{Arming, DueItem, DueKey, DueRow, InForce};
+use core_schedule::{ArmedBy, Arming, DueItem, DueKey, DueRow, InForce, Trigger};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const P: Purpose = Purpose::new("test.g7_tick");
 
 const TRIAL_JOB: Name = Name::new("gate.trial_tick_job");
+/// A job a person arms under a power no holder here holds.
+const TRIAL_PERSON_JOB: Name = Name::new("gate.trial_person_job");
+const TRIAL_ARM_POWER: Name = Name::new("gate.trial_arm");
 /// A job that may be taken again and whose move always fails.
 const TRIAL_RETRIED: Name = Name::new("gate.trial_retried_job");
 const TRIAL_FAILS: Name = Name::new("gate.trial_fails");
@@ -74,6 +77,11 @@ fn test_tables_with(more: &[KindDecl]) -> core_pack::Tables {
         .push(JobDecl::new(TRIAL_JOB, When::Every { period_ms: 100 }));
     d.jobs
         .push(JobDecl::new(TRIAL_RETRIED, When::Every { period_ms: 10_000 }).may_be_taken_again());
+    d.jobs.push(
+        JobDecl::new(TRIAL_PERSON_JOB, When::PerArming)
+            .armed_under(TRIAL_ARM_POWER.clone())
+            .under_power(TRIAL_ARM_POWER.clone()),
+    );
     d.kinds
         .push(KindDecl::new(KIND_RAN, KIND_RAN, Shape::Table));
     d.kinds
@@ -195,6 +203,13 @@ const TRIAL_JOBS: &[CoreJob] = &[
         declare: None,
         taken_again: false,
         run: trial_fails,
+    },
+    CoreJob {
+        job: TRIAL_PERSON_JOB,
+        what: "the test's person-armed job: one row per firing, keyed by the occurrence",
+        declare: None,
+        taken_again: false,
+        run: trial_move,
     },
 ];
 
@@ -596,6 +611,59 @@ fn an_ask_that_still_waits_keeps_its_marker_and_calls_nothing() {
     assert_eq!(report.drained, 0);
 }
 
+// Loss: a go read before the erase resumes a send made from the erased row, under the earlier approval.
+#[test]
+fn a_settled_erase_is_taken_on_before_another_settled_go() {
+    let mut g = gate();
+    let (one, two) = (id("settled one"), id("settled two"));
+    let (go, erase) = if one.to_stored() < two.to_stored() {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    let settle = |g: &mut Gate, ask: AskId, held: Id, class: Name, at: u64| {
+        let mut row = ask_row(ask, AskState::Answered, Some(Reply::ApproveOnce));
+        row.act.held_act = held;
+        row.act.class = class;
+        let batch = Batch::new()
+            .put(Draft::of(
+                core_checkin::ask_key(ask),
+                core_checkin::KIND_ASK,
+                place(),
+                &row,
+            ))
+            .owe(core_checkin::WORK_SETTLED, ask.0.to_stored().to_vec());
+        write(g, batch, at);
+    };
+    settle(
+        &mut g,
+        AskId(go),
+        id("held go"),
+        core_checkin::classes::REVERSIBLE_WORK,
+        1,
+    );
+    settle(
+        &mut g,
+        AskId(erase),
+        id("held erase"),
+        core_checkin::classes::ERASE.clone(),
+        2,
+    );
+    let report = tick(&mut g, 10);
+    let settled: Vec<CallId> = report
+        .receipts
+        .iter()
+        .filter(|r| r.verb == core_checkin::WORK_SETTLED)
+        .map(|r| r.call)
+        .collect();
+    let call_of = |ask: Id| core_call(&core_checkin::WORK_SETTLED, &ask.to_stored(), Moment(10));
+    assert_eq!(
+        settled,
+        vec![call_of(erase), call_of(go)],
+        "the erase is taken on first, though its marker stands after the go's: {report:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // Step 3: what is due
 // ---------------------------------------------------------------------------------------------
@@ -654,6 +722,234 @@ fn sc_6_a_due_core_job_runs_once_as_a_run_and_has_a_next_due_time() {
     tick(&mut g, 100);
     assert_eq!(firings(&g), vec![(0, 1), (100, 1)]);
     assert_eq!(due_row(&g, None).next_due(), Moment(200));
+}
+
+/// Guards a firing running on a Grant that no longer stands behind its arming.
+#[test]
+fn sc_7_a_core_armed_firing_whose_armer_grant_no_longer_stands_runs_nothing() {
+    let mut g = gate();
+    let copy = own(&g);
+    let job = g
+        .tables
+        .jobs
+        .get(&TRIAL_JOB)
+        .expect("the test's job is declared")
+        .clone();
+    let arming = Arming {
+        now: Moment(0),
+        place: place(),
+        this_copy: copy,
+        armed_by: Some(ArmedBy {
+            who: ada().id,
+            grant: Some(id("a grant that does not stand")),
+            by_arming_power: false,
+        }),
+    };
+    let batch = core_schedule::arm(
+        &g.store.snapshot(),
+        &job,
+        None,
+        None,
+        &InForce::new(),
+        &arming,
+    )
+    .expect("armed");
+    write(&mut g, batch, 0);
+    tick(&mut g, 10);
+    assert!(
+        firings(&g).is_empty(),
+        "the firing ran on a Grant that does not stand: {:?}",
+        firings(&g)
+    );
+}
+
+/// Guards a person-armed firing running after its armer lost the arming power.
+#[test]
+fn sc_7_a_person_armed_firing_whose_armer_holds_no_power_runs_nothing() {
+    let mut g = gate();
+    let copy = own(&g);
+    let job = g
+        .tables
+        .jobs
+        .get(&TRIAL_PERSON_JOB)
+        .expect("the test's job is declared")
+        .clone();
+    let arming = Arming {
+        now: Moment(0),
+        place: place(),
+        this_copy: copy,
+        armed_by: Some(ArmedBy {
+            who: ada().id,
+            grant: None,
+            by_arming_power: true,
+        }),
+    };
+    let batch = core_schedule::arm(
+        &g.store.snapshot(),
+        &job,
+        None,
+        Some(Trigger::At(Moment(0))),
+        &InForce::new(),
+        &arming,
+    )
+    .expect("armed");
+    write(&mut g, batch, 0);
+    tick(&mut g, 10);
+    assert!(
+        firings(&g).is_empty(),
+        "the firing ran on an arming whose power its armer does not hold: {:?}",
+        firings(&g)
+    );
+}
+
+/// Guards the same money being freed twice when a possibly paid read's hold is given back on grant loss.
+#[test]
+fn a_hold_whose_paid_read_may_have_been_paid_is_not_given_back_on_grant_loss() {
+    use core_line::{
+        Cap, HeldFor, HoldAnswer, HoldRequest, HoldState, LineSpec, ThisMachine, Unit, UnitClass,
+    };
+    let mut g = gate();
+    let copy = own(&g);
+    let job = g
+        .tables
+        .jobs
+        .get(&TRIAL_JOB)
+        .expect("the test's job is declared")
+        .clone();
+    let arming = Arming {
+        now: Moment(0),
+        place: place(),
+        this_copy: copy,
+        armed_by: Some(ArmedBy {
+            who: ada().id,
+            grant: Some(id("a grant that does not stand")),
+            by_arming_power: false,
+        }),
+    };
+    let batch = core_schedule::arm(
+        &g.store.snapshot(),
+        &job,
+        None,
+        None,
+        &InForce::new(),
+        &arming,
+    )
+    .expect("armed");
+    write(&mut g, batch, 0);
+    let items = core_schedule::due(&g.store.snapshot(), Moment(10), &super::due::this_copy(&g));
+    let item = items
+        .into_iter()
+        .find(|item| item.key.job == TRIAL_JOB)
+        .expect("the firing is due");
+    let work = core_run::work_of_due(&item);
+    let act = Id::of(PURPOSE_TICK, &[b"firing", &work.0.to_stored()]);
+    // A hold left held for the firing's act, as an earlier tick left it.
+    let unit = Unit::new(UnitClass::Cash, Name::new("usd"));
+    let spec = LineSpec {
+        payer: id("payer"),
+        unit: unit.clone(),
+        place: place(),
+        issuer: None,
+    };
+    let here = ThisMachine {
+        machine: MachineId(g.machine),
+        machines: &g.folded.machine,
+    };
+    let (line, batch) =
+        core_line::open_line(&g.store.snapshot(), &here, &spec, id("the firing's line"))
+            .expect("a line opens");
+    write(&mut g, batch, 1);
+    let here = ThisMachine {
+        machine: MachineId(g.machine),
+        machines: &g.folded.machine,
+    };
+    let ask = HoldRequest {
+        line,
+        amount: 50,
+        unit,
+        held_for: HeldFor::Act(act),
+    };
+    let HoldAnswer::Held { batch, hold } =
+        core_line::hold(&g.store.snapshot(), &here, &ask, Cap::AtMost(10_000), None)
+            .expect("a hold")
+    else {
+        panic!("this machine is the issuer, so the hold is written here")
+    };
+    write(&mut g, batch, 2);
+    let hold = hold.hold;
+    // The act's paid read left and no answer is at hand: it may have been paid for.
+    let paid = crate::effect::PaidRead {
+        call: CallId(act),
+        verb: TRIAL_JOB,
+        actor: ada(),
+        for_whom: ada(),
+        place: place(),
+        port: Name::new("gate.trial_port"),
+        operation: Name::new("gate.trial_port.read"),
+        request: id("the paid read"),
+        hold: Some(hold),
+        written: Moment(3),
+        read: Vec::new(),
+        answer: None,
+        used: None,
+        act_request: None,
+        pricing: None,
+    };
+    let paid_key = RowKey::by_id(crate::kinds::TABLE_PAID_READ, act);
+    let paid_draft = Draft::in_form(paid_key, crate::kinds::KIND_PAID_READ, place(), &paid)
+        .expect("a paid read has a stored form");
+    write(&mut g, Batch::new().put(paid_draft), 3);
+    tick(&mut g, 10);
+    assert_eq!(
+        due_row(&g, None).failures(),
+        1,
+        "the row was refused as the Grant's loss"
+    );
+    assert!(
+        firings(&g).is_empty(),
+        "the firing ran nothing: {:?}",
+        firings(&g)
+    );
+    assert_eq!(
+        core_line::read_hold(&g.store.snapshot(), &hold)
+            .expect("the hold is stored")
+            .state,
+        HoldState::Held,
+        "the hold stays held: the paid read may have been paid"
+    );
+}
+
+/// Guards an owed purge being lost when only its marker is cleared at tick.
+#[test]
+fn an_owed_purge_lands_at_tick_and_is_not_only_cleared() {
+    let mut g = gate();
+    let row = memo(&mut g, 1);
+    let cx = core_rows::memory::WriteContext {
+        writer: core_rows::memory::Writer {
+            id: ada().id,
+            class: core_rows::memory::WriterClass::Human,
+        },
+        at: Moment(2),
+    };
+    let (_, batch) =
+        core_memory::erase_begin(&g.store.snapshot(), &cx, &row).expect("the erase begins");
+    write(&mut g, batch, 2);
+    assert_eq!(
+        g.store.markers(&core_memory::words::WORK_ERASE_PURGE).len(),
+        1,
+        "the purge is owed on disk"
+    );
+    tick(&mut g, 3);
+    assert!(
+        g.store.snapshot().get(&row).is_none(),
+        "the purge landed: the erased row is gone"
+    );
+    assert!(
+        g.store
+            .markers(&core_memory::words::WORK_ERASE_PURGE)
+            .is_empty(),
+        "the marker went with the purge"
+    );
 }
 
 #[test]

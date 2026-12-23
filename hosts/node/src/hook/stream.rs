@@ -699,4 +699,20 @@ mod tests {
         assert_eq!(judged(7), Some(("trial", fit["Map"].clone(), 7)));
         assert!(judged(0).is_none());
     }
+
+    // Guards against a start paying for model calls nobody with owner authority approved.
+    #[test]
+    fn a_judge_setting_without_the_risky_mark_installs_no_judging() {
+        let fit = json!({"value": {"Map": {"a scope's pin": {"Text": "the map fitted to it"}}}});
+        let labels = json!({"value": {"Int": 7}});
+        let unmarked = json!({"mark": "Ordinary", "value": {"Text": "trial"}});
+        assert!(Settings::read(&unmarked, &fit, &labels).is_none());
+        let absent = json!({"value": {"Text": "trial"}});
+        assert!(Settings::read(&absent, &fit, &labels).is_none());
+        let marked = json!({"mark": "Risky", "value": {"Text": "trial"}});
+        assert_eq!(
+            Settings::read(&marked, &fit, &labels).map(|read| read.mode),
+            Some("trial")
+        );
+    }
 }

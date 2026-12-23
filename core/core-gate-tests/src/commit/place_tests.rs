@@ -7,6 +7,7 @@
 //! ARGUMENTS name (the fault of a body that takes its target from its input), and its job `shelf.tidy`, declared
 //! at the vault's level, writes one row beside every book at that book's place.
 
+use super::words::OUTSIDE_THE_PLACE;
 use crate::Gate;
 use crate::g1::{at, call, call_framed, call_signed_at, done, refused, second_person};
 use crate::open::{OpenArgs, Start, StoreAt, vault_place};
@@ -182,4 +183,19 @@ fn a_packs_expectation_at_a_key_it_neither_writes_nor_was_shown_tells_nothing() 
     *PROBE.lock().expect("the probe's lock") = None;
     assert_eq!(words, vec![crate::words::NOT_YOUR_TABLE, crate::words::NOT_YOUR_TABLE], "one word, whether the row stands or not");
     assert_eq!(place_of(&gate, "probe"), None);
+}
+
+// Guards against a vault-level job writing a new row at a place its act read nothing at.
+#[test]
+fn a_job_at_the_vaults_level_writes_no_new_row_at_a_place_its_view_served_nothing_at() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let bob = bob_at_home(&mut gate);
+    done(bob.calls(&mut gate, "plant at home", &PUT_AT, &ask("plant", None), home(), at(2_000)));
+    let mut refusals = Vec::new();
+    for ms in [2_500, 3_700_000] {
+        refusals.extend(gate.tick(at(ms), TickBudget::default()).refused);
+    }
+    assert_eq!(place_of(&gate, "planted"), None, "nothing landed in the world nobody was judged in");
+    assert!(refusals.iter().any(|r| r.word == OUTSIDE_THE_PLACE), "the job's act was refused with the place rule: {refusals:?}");
 }

@@ -287,6 +287,15 @@ fn pk_5_a_name_declared_by_two_packs_is_refused_naming_both() {
     refused_with(put_together(&c, &[a]), words::DECLARED_TWICE);
 }
 
+// A build that declares the core twice must not let the second overwrite the first in the tables.
+#[test]
+fn pk_5_a_name_declared_by_two_core_declarations_is_refused() {
+    let mut second = Declaration::new(n("core"), Version::new(1, 0, 0));
+    second.kinds = vec![KindDecl::new(n("pack.catalogue"), n("pack.other"), Shape::Table)];
+    let e = refused_with(put_together(&core(), &[second]), words::DECLARED_TWICE);
+    assert!(e.why.contains("pack.catalogue"), "{e}");
+}
+
 #[test]
 fn pk_5_a_clashing_install_is_left_out_and_the_vault_still_opens() {
     let compiled = [mail(Version::new(1, 0, 0))];
@@ -442,6 +451,28 @@ fn two_installs_that_did_not_see_each_other_keep_the_pin_both_saw() {
     assert_eq!(here(&row, &[BodyHere { name: n("mail"), version: m2.version, hash: m2.content_hash() }]), Here::PassedOn);
     row.apart = Some(PinChoice::first(v(3)));
     assert_eq!(here(&row, &[]), Here::NoPinInForce);
+}
+
+// Held bytes for another pin must not prove a row whose chosen pin no install act named.
+#[test]
+fn pk_7_a_catalogue_row_is_proved_by_the_install_act_that_names_its_hash() {
+    let d = notes();
+    let mut other = d.clone();
+    other.words.error_words.push(n("notes.other"));
+    let row = CatalogueRow {
+        choice: PinChoice::first(d.pin()),
+        apart: None,
+        held: [(d.content_hash(), d.encode()), (other.content_hash(), other.encode())].into_iter().collect(),
+        state: PackState::Active,
+        verdict: None,
+        upgrade: None,
+        gives: Default::default(),
+        came_with: Default::default(),
+        in_force: Default::default(),
+        fills_since: Default::default(),
+    };
+    check_proof(&row, &InstallAct { pin: d.pin() }).expect("proved by the act that names its pin");
+    refused_with(check_proof(&row, &InstallAct { pin: other.pin() }), words::NOT_PROVED);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -795,3 +826,30 @@ fn pk10_two_request_shapes_that_can_match_one_request_with_two_classes_are_refus
 
 #[path = "tests_job_call.rs"]
 mod job_call;
+
+// An upgrade wanting new powers must not gain them without the owner's ask settling.
+#[test]
+fn an_upgrade_that_wants_more_powers_waits_for_the_ask_to_be_answered() {
+    let (store, mut w) = store_with_core();
+    let m1 = mail(Version::new(1, 0, 0));
+    apply(&mut w, install(&store.snapshot(), &m1, place()).unwrap().1);
+    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m1.content_hash(), passed: true }, place()).unwrap());
+    let mut m2 = mail(Version::new(1, 1, 0));
+    m2.grant_asked.powers.insert(n("mail.message.send"));
+    let (wider, b) = upgrade(&store.snapshot(), &m2, place()).unwrap();
+    assert!(!wider.powers.is_empty());
+    apply(&mut w, b);
+    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m2.content_hash(), passed: true }, place()).unwrap());
+    refused_with(accept_upgrade(&store.snapshot(), &n("mail"), false, place()), words::UPGRADE_WAITS);
+    apply(&mut w, accept_upgrade(&store.snapshot(), &n("mail"), true, place()).unwrap());
+    let (_, row) = read_row(&store.snapshot(), &n("mail")).unwrap().unwrap();
+    assert_eq!(row.pin_in_force(), Some(m2.pin()));
+}
+
+// A write naming no effect would go under the mode with no ask.
+#[test]
+fn validate_refuses_a_write_that_names_no_effect_it_can_reach() {
+    let mut d = mail(Version::new(1, 0, 0));
+    d.verbs[1].effects.clear();
+    refused_with(validate(&d), words::WRITE_WITHOUT_EFFECT);
+}

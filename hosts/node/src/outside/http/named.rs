@@ -1260,7 +1260,7 @@ impl Drop for Live {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Network, unchunked};
+    use super::super::{Network, Resolver, unchunked};
     use super::*;
     use core_base::fingerprint::Purpose;
     use core_pack_api::decls::setting::Value;
@@ -1535,5 +1535,39 @@ mod tests {
             line.end(End::Answered);
             assert_eq!(Live(line).drain(), [Event::End(told)]);
         }
+    }
+
+    // Guards against the placed login and payload leaving in the clear to a named host.
+    #[test]
+    fn a_named_send_in_the_clear_reaches_a_literal_loopback_alone_never_a_name() {
+        let mut endpoint = endpoint("https://mail.example:8443/infer/v1");
+        endpoint.tls = false;
+        let act = Id::of(Purpose::new("test.host.named"), &[b"one act"]);
+        let request = WireRequest {
+            act,
+            number: 0,
+            destination: endpoint.host.clone(),
+            method: "POST".into(),
+            path: "/infer/v1/chat".into(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            header: Some(("authorization".into(), b"Bearer stand-in".to_vec())),
+            payload: b"payload".to_vec(),
+            is_look_up: false,
+            within_ms: None,
+        };
+        let wire = postcard::to_allocvec(&request).unwrap();
+        let port = HttpPort::new(Network {
+            deadline: Duration::from_secs(5),
+            largest_answer: 1_024,
+            resolver: Resolver::Fixed(Default::default()),
+            ..Network::reaching_nothing()
+        });
+        let mut job = start(&port, &endpoint, act, &wire);
+        let events = job.drain();
+        assert!(
+            matches!(&events[..], [Event::End(End::BeforeBytes { why })] if why.contains("in the clear") && why.contains("never a name")),
+            "{events:?}"
+        );
     }
 }

@@ -21,6 +21,20 @@ fn a_generated_file_with_the_same_reads_and_layout_and_other_words_is_offered_an
     assert_ne!(edit, base.version);
 }
 
+// Guards against a version going live reading rows outside the caller's allowed read verbs.
+#[test]
+fn a_regeneration_naming_a_read_verb_the_caller_did_not_allow_is_rolled_back_with_nothing_kept() {
+    let mut vault = vault();
+    let line = line(&mut vault);
+    assert_eq!(
+        regen(&mut vault, line, "a verb it may not name"),
+        Regenerated::RolledBack { phase: pack_lens_adoption::forms::RegenPhase::Validate, generator: generator::PACK },
+        "a read verb outside the allowed set rolls the candidate back"
+    );
+    assert!(offers(&mut vault).offers.is_empty(), "nothing is offered");
+    assert_eq!(live(&mut vault).version, None, "nothing goes live");
+}
+
 #[test]
 fn with_the_default_keys_an_owner_selects_the_version_they_proposed_and_lens_draws_it() {
     let mut vault = vault();

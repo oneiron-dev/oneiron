@@ -188,6 +188,18 @@ fn reference(server: &str, account: &str) -> Vec<u8> {
 
 /// HIGH 2: a key that opens the session but is no member of the management account ends in the pack's word: the
 /// login cannot manage accounts on this server (`not_manager`); nothing is made.
+// Guards against making an arbitrary mailbox beyond the derived identity mailbox.
+#[test]
+fn a_provision_of_a_name_that_is_not_derived_is_refused_before_any_make() {
+    let core = scripted(None);
+    let refusal = call(&core, entries::PROVISION, &provision("agent")).unwrap_err();
+    assert_eq!(refusal.word, crate::body::NAME_NOT_DERIVED, "{refusal:?}");
+    assert!(core.sent.borrow().is_empty(), "nothing is read and no make is journalled");
+    let standing = scripted(Some("agent"));
+    assert_eq!(call(&standing, entries::PROVISION, &provision("agent")).unwrap_err().word, crate::body::NAME_NOT_DERIVED);
+    assert!(standing.sent.borrow().is_empty());
+}
+
 #[test]
 fn a_login_that_is_no_member_of_the_management_account_makes_nothing() {
     let core = Scripted { member: false, ..scripted(None) };

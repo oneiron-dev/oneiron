@@ -184,3 +184,26 @@ fn a_start_with_another_request_on_a_slot_with_kept_steps_diverges() {
     };
     assert_ne!(instance, first);
 }
+
+// Guards against untrusted guest code receiving a host import it was never granted.
+#[test]
+fn an_import_the_start_does_not_name_ends_the_guest() {
+    let (mut bindings, mut local) = (Bindings::default(), OneImport::default());
+    let RunnerStep::Import { instance, .. } = start(&mut bindings, &mut local, 0, b"in") else {
+        panic!("an import")
+    };
+    let slot = bindings.slots.get_mut(&handle(0)).expect("bound");
+    let unnamed = RunnerStep::Import {
+        instance,
+        step: 2,
+        import: Name::new("code.tool.write"),
+        args: Vec::new(),
+    };
+    assert_eq!(
+        slot.after(unnamed),
+        RunnerStep::Trapped {
+            word: runner::IMPORT_NOT_NAMED
+        }
+    );
+    assert_eq!(slot.waits, Some(1), "the step it waited on is unchanged");
+}

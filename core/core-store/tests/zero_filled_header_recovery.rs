@@ -129,3 +129,13 @@ fn bad_header_followed_by_an_intact_frame_refuses() {
     bytes.extend_from_slice(&journal.later);
     journal.check_refused(&bytes);
 }
+
+// A damaged head must refuse, not be rewritten over the records after it.
+#[test]
+fn a_damaged_journal_head_with_records_after_it_refuses_the_open() {
+    let journal = Journal::written(&[]);
+    let mut bytes = journal.prefix.clone();
+    bytes[4..LENGTH_HEAD].fill(0);
+    assert!(!valid_header(&bytes), "the head bytes are damaged");
+    journal.check_refused(&bytes);
+}

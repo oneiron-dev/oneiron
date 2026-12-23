@@ -259,3 +259,10 @@ since mend run 8, the field `read` taken out). Failure words of `Provisioned::Fa
 include `not_manager`. The server's login handle: `server_login(host)` =
 `Id::of(Purpose::new("nativemail.server_login"), &[host trimmed, ASCII lower case])`, bound once for each of
 `nativemail.provision` and `nativemail.prove` (`skills/setup/SKILL.md`).
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: Only the mailbox this pack derives for an identity (mail- plus 32 hex digits) is ever made on the vault's mail server. Guard: `tests_body::a_provision_of_a_name_that_is_not_derived_is_refused_before_any_make`. Break: in `src/body.rs`, `provision`, `if matches!(wire::mailbox_parts(&asked.address, asked.identity), Ok((name, _)) if name != derived) {` becomes `if false && matches!(wire::mailbox_parts(&asked.address, asked.identity), Ok((name, _)) if name != derived) {`.
+- **read/write beyond grant**: A derived mail-<hex> local part may be used only for the identity it was derived from. Guard: `tests::a_report_is_told_only_of_the_identitys_own_email_mailbox_on_the_servers_domain`. Break: in `src/wire.rs`, `mailbox_parts`, `&& local != derived_local_part(identity)` becomes `&& false`.

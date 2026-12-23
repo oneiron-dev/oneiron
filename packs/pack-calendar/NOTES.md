@@ -716,3 +716,9 @@ zone data stays in this pack alone until the contract shows civil time (BOOK-N1)
 - The port `calendar.wire`: `discover`, `list`, `fetch`, `put`, `remove`, `look_up`, each `Reach::Inside`; the
   account's row names the pack that fills it. An account's id:
   `Id::of("calendar.account", [the place in postcard, the connector's name, the system])`.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A cancel invitation goes only to recipients an invitation of this event was actually sent for. Guard: `tests/calendar/main.rs::invite::a_cancel_goes_only_to_a_recipient_an_invitation_was_actually_sent_for`. Break: in `src/body/invite.rs`, `send`, `if named.cancel && !recipients.iter().all(|recipient| invited.contains(&address_mark(&normal(recipient)))) {` becomes `if false && named.cancel && !recipients.iter().all(|recipient| invited.contains(&address_mark(&normal(recipient)))) {`.

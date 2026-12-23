@@ -3456,6 +3456,20 @@ mod tests {
     use core_base::register::{Name, Refusal};
     use core_gate::words::{OPENING_REQUIRED, STALE};
 
+    // Guards against a second host taking the door socket of a living host.
+    #[test]
+    fn binding_the_door_refuses_a_living_hosts_socket_but_takes_a_stale_one() {
+        use super::bind;
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("door");
+        let living = UnixListener::bind(&at).unwrap();
+        assert!(matches!(bind(&at), Err(e) if e.kind() == std::io::ErrorKind::AddrInUse));
+        assert!(at.exists());
+        drop(living);
+        assert!(bind(&at).is_ok());
+    }
+
     /// Ruling 0015 at the door: a refused call's data carries `opening_key` for
     /// `gate.opening_required` alone, made from the word and the verb called, never from the why.
     #[test]
@@ -3477,6 +3491,92 @@ mod tests {
         let data = data.expect("a refused call has data");
         assert_eq!(data.get("opening_key"), None);
         assert_eq!(data["word"], "gate.stale");
+    }
+
+    // Guards against learning an opening key from an unrelated refusal receipt.
+    #[test]
+    fn an_opening_key_needs_a_matching_opening_required_receipt() {
+        use core_gate::types::{Receipt, ReceiptEnd, ReceiptId};
+        use core_pack_api::decls::grant::Holder;
+        use core_rows::scope::Moment;
+        use serde_json::json;
+        use super::{CallId, Id, Place, Purpose};
+        let person = Id::of(Purpose::new("test.door.opening_receipt"), &[b"person"]);
+        let receipt = |verb: Name, word: Option<Name>| Receipt {
+            versions_beside: Vec::new(),
+            id: ReceiptId(person.clone()),
+            call: CallId::of(&[b"a call"]),
+            verb,
+            actor: Holder::person(person.clone()),
+            for_whom: Holder::person(person.clone()),
+            place: Place::whole_world(person.clone()),
+            at: Moment(1),
+            machine: person.clone(),
+            under: Vec::new(),
+            end: ReceiptEnd::Refused,
+            word,
+            changed: Vec::new(),
+            acts: Vec::new(),
+            outer: None,
+            proved: None,
+            made_with: None,
+            carried: None,
+            cost: None,
+            partial: false,
+        };
+        let called = Name::new("opening_probe.write");
+        let why = "An Owner opening is required for opening_probe.owner_open.write.";
+        let required = Refusal::new(OPENING_REQUIRED, why);
+        let opening_key = |with: Option<Receipt>| {
+            let (_, _, data) = refused_call(&called, required.clone(), with);
+            data.expect("a refused call has data").get("opening_key").cloned()
+        };
+        assert_eq!(
+            opening_key(Some(receipt(called.clone(), Some(OPENING_REQUIRED)))),
+            Some(json!("opening_probe.owner_open.write"))
+        );
+        assert_eq!(
+            opening_key(Some(receipt(Name::new("opening_probe.other"), Some(OPENING_REQUIRED)))),
+            None
+        );
+        assert_eq!(
+            opening_key(Some(receipt(called.clone(), Some(STALE)))),
+            None
+        );
+        assert_eq!(opening_key(Some(receipt(called.clone(), None))), None);
+    }
+
+    // Guards against a seats caller sealing a row to its machine or speaking with the machine's key.
+    #[test]
+    fn the_seats_side_never_seals_a_row_or_lends_the_machines_key() {
+        use crate::{Host, Opening};
+        use serde_json::{Value, json};
+        use super::Side;
+        let dir = tempfile::tempdir().unwrap();
+        let opening = Opening::on_this_machine(dir.path().join("data"), dir.path().join("keys"));
+        let mut host = Host::open(Opening {
+            first_person: "Ann".into(),
+            ..opening
+        })
+        .unwrap();
+        let mut ask = |method: &str, params: Value| {
+            let line = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+            let (reply, stop) = host.answer_line(&line.to_string(), Side::Seats, None);
+            assert!(stop.is_none());
+            serde_json::from_str::<Value>(&reply).unwrap()
+        };
+        let sealed = ask("seal_row", json!({}));
+        assert_eq!(sealed["error"]["data"]["word"], "host.door_not_the_owners_side", "{sealed}");
+        assert!(
+            sealed["error"]["message"].as_str().unwrap().contains("seal_row"),
+            "{sealed}"
+        );
+        let called = ask("call", json!({"verb": "people.read_own", "call": "seats probe"}));
+        assert_eq!(called["error"]["data"]["word"], "host.door_not_the_owners_side", "{called}");
+        assert!(
+            called["error"]["message"].as_str().unwrap().contains("never lends this machine's key"),
+            "{called}"
+        );
     }
 
     #[test]
@@ -3532,6 +3632,234 @@ mod tests {
                 proof_may_come(&out, behind(looked)),
                 may_come,
                 "handed out at {handed_out:?}, last looked at {looked}"
+            );
+        }
+    }
+
+    // Guards against any local process reaching the Owner side through a world-accessible socket.
+    #[test]
+    fn a_supplied_door_listener_is_served_only_when_its_socket_is_mode_0600() {
+        use super::supplied;
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bind = |name: &str, mode: u32| {
+            let at = dir.path().join(name);
+            let listener = UnixListener::bind(&at).unwrap();
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
+            (at, listener)
+        };
+        let (open_at, open_listener) = bind("door-open", 0o644);
+        let refused = supplied(&open_at, None, vec![open_listener]);
+        let why = refused.unwrap_err();
+        assert_eq!(why.kind(), std::io::ErrorKind::InvalidInput, "{why}");
+        assert!(why.to_string().contains("mode 644"), "{why}");
+        let (right_at, right_listener) = bind("door-right", 0o600);
+        let served = supplied(&right_at, None, vec![right_listener]).unwrap();
+        assert_eq!(served.len(), 1);
+    }
+
+    // A take-back on unreconciled state leaves the revoked reader still reading.
+    #[test]
+    fn grant_take_back_reconciles_handed_in_reports_before_it_runs() {
+        assert!(super::needs_report_reconcile(&Name::new("grant.take_back")));
+        assert!(!super::needs_report_reconcile(&Name::new("notes.find")));
+    }
+
+    // A caller on the seats socket must not be able to stop the serving host.
+    #[test]
+    fn only_the_owners_side_may_stop_the_host() {
+        use super::Side;
+        use crate::{Host, Opening};
+        use serde_json::{Value, json};
+        let dir = tempfile::tempdir().unwrap();
+        let opening = Opening::on_this_machine(dir.path().join("data"), dir.path().join("keys"));
+        let mut host = Host::open(Opening {
+            first_person: "Owner".into(),
+            ..opening
+        })
+        .unwrap();
+        for method in ["stop", "stop_if_idle"] {
+            let line = json!({"jsonrpc": "2.0", "id": 1, "method": method}).to_string();
+            let (reply, stop) = host.answer_line(&line, Side::Seats, None);
+            assert!(
+                stop.is_none(),
+                "{method} from the seats side must not stop the host"
+            );
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(
+                reply["error"]["data"]["word"],
+                super::NOT_THE_OWNERS_SIDE,
+                "{method} from the seats side: {reply}"
+            );
+        }
+        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "stop"}).to_string();
+        let (_, stop) = host.answer_line(&line, Side::Owners, None);
+        assert!(stop.is_some(), "stop from the Owner's side is taken");
+    }
+
+    // A seats caller must not feed machine units or take this machine's peer proof.
+    #[test]
+    fn the_seats_side_has_no_give_or_prove_channel() {
+        use crate::outside::Given;
+        use crate::{Host, Opening};
+        use serde_json::{Value, json};
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixStream;
+        use std::path::Path;
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let keys = dir.path().join("keys");
+        let owner = super::door_in(&keys);
+        let seats = dir.path().join("seats-door");
+        let given = Given::default();
+        let opening = Opening::on_this_machine(dir.path().join("data"), keys);
+        let mut host = Host::open(Opening {
+            first_person: "Owner".into(),
+            ..opening
+        })
+        .unwrap();
+        host.hear_at_door(given.clone());
+        let (owner_at, seats_at) = (owner.clone(), seats.clone());
+        let serving =
+            std::thread::spawn(move || host.serve_with_seats(&owner_at, Some(&seats_at)));
+        let open_by = Instant::now() + Duration::from_secs(10);
+        while UnixStream::connect(&owner).is_err() || UnixStream::connect(&seats).is_err() {
+            assert!(Instant::now() < open_by, "the doors did not open");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let ask = |at: &Path, method: &str, params: Value| -> Value {
+            let mut stream = UnixStream::connect(at).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            writeln!(
+                stream,
+                "{}",
+                json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+            )
+            .unwrap();
+            stream.flush().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(!line.is_empty(), "{method} got no answer");
+            serde_json::from_str(&line).unwrap()
+        };
+        let from = core_machine::MachineId(core_base::fingerprint::Id::of(
+            core_base::fingerprint::Purpose::new("test.peer"),
+            &[b"sender"],
+        ));
+        let from = serde_json::to_value(from).unwrap();
+        let units = json!({"from": from.clone(), "units": ["ab"]});
+        let taken = ask(&owner, "give", units.clone());
+        assert_eq!(taken["result"]["taken"], 1, "give on the Owner's side: {taken}");
+        let _ = given.take();
+        let refused = ask(&seats, "give", units);
+        assert_eq!(
+            refused["error"]["data"]["word"],
+            super::NOT_THE_OWNERS_SIDE,
+            "give on the seats side: {refused}"
+        );
+        assert!(given.take().is_empty(), "a seats give handed in units");
+        let proof = ask(
+            &seats,
+            "prove",
+            json!({"from": from, "nonce": "aa".repeat(32)}),
+        );
+        assert_eq!(
+            proof["error"]["data"]["word"],
+            super::NOT_THE_OWNERS_SIDE,
+            "prove on the seats side: {proof}"
+        );
+        let stopped = ask(&owner, "stop", json!({}));
+        assert_eq!(stopped["result"]["stopping"], true, "{stopped}");
+        let _ = serving.join();
+    }
+
+    // Guards against telling a caller to set a key no declaration admits for its verb.
+    #[test]
+    fn a_refused_call_tells_no_opening_key_no_declaration_admits_for_the_verb_called() {
+        use core_pack_api::{BodyForm, Declaration, VerbDecl, Version};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = Name::new("opening_probe.write");
+        let nested = Name::new("opening_probe.nested");
+        let mut decl = Declaration::new(Name::new("opening_probe"), Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        let tag = Name::new("opening_probe.tag");
+        let out = Name::new("opening_probe.out");
+        decl.verbs = vec![
+            VerbDecl::read(write.clone(), tag.clone(), out.clone()),
+            VerbDecl::read(nested.clone(), tag, out),
+        ];
+        decl.keys = vec![
+            core_setting::KeyDecl::new(
+                Name::new("opening_probe.owner_open.write"),
+                core_setting::Value::Bool(false),
+                core_setting::Value::Bool(false),
+                core_setting::CompareRule::FalseIsStricter,
+            )
+            .at(&[core_setting::PlaceKind::Vault])
+            .risky(),
+        ];
+        let host = crate::Host::open(crate::Opening {
+            first_person: "Ann".into(),
+            compiled: vec![decl],
+            ..crate::Opening::on_this_machine(dir.path().join("data"), dir.path().join("keys"))
+        })
+        .expect("host opens");
+        let refused = |verb: Name| {
+            host.call_answer(
+                verb,
+                core_gate::types::CallAnswer::Refused {
+                    refusal: Refusal::new(
+                        OPENING_REQUIRED,
+                        "An Owner opening is required for opening_probe.owner_open.write.",
+                    ),
+                    receipt: None,
+                },
+            )
+            .expect_err("refused")
+            .2
+            .expect("data")
+        };
+        assert_eq!(
+            refused(write)["opening_key"], "opening_probe.owner_open.write",
+            "the key the verb's declaration admits"
+        );
+        assert_eq!(
+            refused(nested).get("opening_key"),
+            None,
+            "a key no declaration admits for this verb"
+        );
+    }
+
+    // Guards against a seats-side caller reaching the Owner-only sealed-row and pairing methods.
+    #[test]
+    fn open_sealed_row_and_answer_pairing_are_refused_on_the_seats_side_of_the_door() {
+        use serde_json::{Value, json};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut host = crate::Host::open(crate::Opening {
+            first_person: "Ann".into(),
+            ..crate::Opening::on_this_machine(dir.path().join("data"), dir.path().join("keys"))
+        })
+        .expect("host opens");
+        for method in ["open_sealed_row", "answer_pairing"] {
+            let line =
+                json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}).to_string();
+            let (seats, _) = host.answer_line(&line, super::Side::Seats, None);
+            let seats: Value = serde_json::from_str(&seats).expect("seats reply reads");
+            assert_eq!(
+                seats["error"]["data"]["word"].as_str(),
+                Some(super::NOT_THE_OWNERS_SIDE),
+                "{method} on the seats side: {seats}"
+            );
+            let (owners, _) = host.answer_line(&line, super::Side::Owners, None);
+            let owners: Value = serde_json::from_str(&owners).expect("owners reply reads");
+            assert_eq!(
+                owners["error"]["code"], -32602,
+                "{method} on the owners side reaches its params: {owners}"
             );
         }
     }

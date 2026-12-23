@@ -89,5 +89,31 @@ fn t23_peoples_answer_for_a_signed_in_member_is_the_actor_grant_judges() {
     assert_eq!(part.grant(&grant_of(&hers)).map(|(g, _)| g.giver), Some(Giver::Person(member)));
 }
 
+// Guards against a sign-in by an Owner making new Owners.
+#[test]
+fn a_sign_in_by_an_owner_makes_no_new_owner() {
+    let mut v = log();
+    let (bob, carol) = (v.person("bob"), v.holder("carol"));
+    let made = v.give("alice", v.holder("bob"), Some(roles::OWNER), &[], vec![v.root]);
+    let act = v.sign("host", act_kinds::GIVE, give_of(carol, Some(roles::OWNER), &[]), vec![made.id()]);
+    v.ancestry.add(&act);
+    let mut part = v.part.clone();
+    assert_eq!(fold_proved(&v, &mut part, &act, &by_sign_in(bob)), Err(words::OWNER_KEY_REQUIRED));
+    assert_eq!(part, v.part);
+}
+
+// Guards against a sign-in giving away the power to sign people in.
+#[test]
+fn giving_the_power_to_sign_people_in_is_an_owning_act() {
+    let mut v = log();
+    let bob = v.person("bob");
+    let made = v.give("alice", v.holder("bob"), Some(roles::OWNER), &[], vec![v.root]);
+    let act = v.sign("host", act_kinds::GIVE, give_of(Holder::machine(id("machine a")), None, &[powers::SIGN_PEOPLE_IN]), vec![made.id()]);
+    v.ancestry.add(&act);
+    let mut part = v.part.clone();
+    assert_eq!(fold_proved(&v, &mut part, &act, &by_sign_in(bob)), Err(words::OWNER_KEY_REQUIRED));
+    assert_eq!(part, v.part);
+}
+
 #[path = "tests_owning.rs"]
 mod owning;

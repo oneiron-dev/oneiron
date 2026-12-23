@@ -295,3 +295,10 @@ of a pack's table with its lineage (need SQ-DELETE); the core's delete verb is a
 - `put_named` still ends a pair undecided on ANY refusal of Memory's (the second MED line of the fourth reading,
   SQ-N9): not done in the fourth mend run.
 - A row of the pack's that does not read in its form (a change, a verdict) is skipped, not refused.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A new version of a query is written at the query row's own place, so a put from a wider place never widens its reach. Guard: `tests/saved_query/main.rs::gate::a_new_version_sent_from_a_wider_place_leaves_the_stored_querys_place_as_it_was`. Break: in `src/body/query.rs`, `put`, `(old.stored.origin, old.stored.version + 1, old.stored.version, old.row.place)` becomes `(old.stored.origin, old.stored.version + 1, old.stored.version, self.cx.place)`.
+- **sole-copy data lost**: Pause, resume, archive, a new version and a versioned evaluate act only on the exact query version seen. Guard: `tests/saved_query/main.rs::gate::a_pause_resume_or_archive_on_a_stale_version_is_refused`. Break: in `src/body/mod.rs`, `seen`, `if seen_version == query.stored.version {` becomes `if true || seen_version == query.stored.version {`.

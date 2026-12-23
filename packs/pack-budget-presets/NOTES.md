@@ -121,3 +121,9 @@ written in a real vault today, so neither is proved at a door (sentence 8, above
 ## Names other packs lean on
 None lean on it, and it offers no read verb: no row of `budget.told` is for another pack. The hook reads `BudgetHit`'s
 args as `{ line: bytes, period: u64, held: u64, spent: u64, cap: u64 }` until the core gives the form (G54).
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **cash leaves**: A matching time-price ceiling denies an unpriced amount charge. Guard: `tests/quoted_amount.rs::a_matching_time_price_ceiling_denies_an_unpriced_amount_charge`. Break: in `src/policy.rs`, `within`, `Self::Amount(_) => Ok(false),` becomes `Self::Amount(_) => Ok(true),`.

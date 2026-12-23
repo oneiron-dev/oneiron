@@ -395,3 +395,10 @@ turn's `once_for`.
 The stand-in of the door tests answers as a speech wire does in the hub's forms (`tests/voice/stand_ins.rs`): a speech
 call with ONE audio part, a RIFF/WAVE clip in standard base64; a hearing call and a reply with one text part. The
 shapes are read from the hub's forms and from the old `voice_cascade/media/mod.rs`; no provider is reached.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: When voice.transcripts.keep is switched off during a call, turns owed are dropped and never written. Guard: `spine_tests::keeping::keeping_switched_off_during_a_call_drops_the_turns_owed`. Break: in `src/body/session.rs`, `post_owed`, `state.owed.clear();` becomes `let _ = &state.owed;`.
+- **read/write beyond grant**: A handed-back call state is taken only from the actor it was handed to, at the place it was handed to. Guard: `spine_tests::state::a_state_handed_back_by_another_actor_is_not_taken`. Break: in `src/body/session.rs`, `state_handed_back`, `if state.actor != self.cx.actor.id || state.place != self.cx.place {` becomes `if false && state.actor != self.cx.actor.id || state.place != self.cx.place {`.

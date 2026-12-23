@@ -1551,3 +1551,136 @@ mod fallback_poll {
 
 #[cfg(not(target_os = "linux"))]
 use fallback_poll::{connect_to, poll_socket_or_wake};
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Network, Resolver};
+    use super::*;
+    use core_base::fingerprint::Purpose;
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::outside::socket::SocketTerms;
+
+    fn endpoint(url: &str) -> Endpoint {
+        let entry = [("url", url), ("transport", "sse")];
+        let entry = entry.map(|(key, text)| (key.to_string(), Value::Text(text.to_string())));
+        Endpoint::parse(&Value::Map(entry.into())).unwrap()
+    }
+
+    fn act() -> Id {
+        Id::of(Purpose::new("test.host.duplex"), &[b"one act"])
+    }
+
+    fn port() -> HttpPort {
+        HttpPort::new(Network {
+            deadline: Duration::from_secs(5),
+            largest_answer: 1_024,
+            resolver: Resolver::Fixed(BTreeMap::new()),
+            ..Network::reaching_nothing()
+        })
+    }
+
+    fn wire(endpoint: &Endpoint, path: &str) -> Vec<u8> {
+        let request = WireRequest {
+            act: act(),
+            number: 0,
+            destination: endpoint.host.clone(),
+            method: "GET".into(),
+            path: path.into(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            header: Some(("authorization".into(), b"Bearer stand-in".to_vec())),
+            payload: Vec::new(),
+            is_look_up: false,
+            within_ms: Some(5_000),
+        };
+        postcard::to_allocvec(&request).unwrap()
+    }
+
+    fn with_terms(mut endpoint: Endpoint) -> Endpoint {
+        endpoint.socket = Some(SocketTerms {
+            rotate_ms: 1_000,
+            lifetime_ms: 60_000,
+            max_active: 1,
+            stream_lanes: false,
+        });
+        endpoint
+    }
+
+    // Guards against the broker login leaving in the clear in a duplex upgrade to a named host.
+    #[test]
+    fn a_duplex_upgrade_in_the_clear_reaches_a_literal_loopback_alone_never_a_name() {
+        let mut endpoint = endpoint("https://mail.example:8443/infer/v1");
+        endpoint.tls = false;
+        let endpoint = with_terms(endpoint);
+        let mut conn = connect(
+            &port(),
+            &Pool::new(),
+            &endpoint,
+            1,
+            act(),
+            1_024,
+            &wire(&endpoint, "/infer/v1/chat"),
+        );
+        let events = conn.poll();
+        assert!(
+            matches!(&events[..], [DuplexEvent::End(DuplexEnd::BeforeCreate { why })] if why.contains("in the clear") && why.contains("never a name")),
+            "{events:?}"
+        );
+    }
+
+    // Guards against messages for one destination going over another destination's warm socket.
+    #[test]
+    fn a_pooled_duplex_socket_is_reused_only_for_the_exact_endpoint_it_was_admitted_to() {
+        let endpoint = with_terms(endpoint("http://127.0.0.1:19090/api"));
+        let entry = Arc::new(SocketEntry {
+            endpoint_key: EndpointKey {
+                host: endpoint.host.clone(),
+                server_name: endpoint.server_name.clone(),
+                port: endpoint.port,
+                tls: endpoint.tls,
+                path: "/api/one".into(),
+            },
+            max_message_bytes: 1_024,
+            lifetime_until: Instant::now() + Duration::from_secs(60),
+            correlated: false,
+            max_active: 1,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            wake_pending: AtomicBool::new(false),
+            wake_tx: Mutex::new(None),
+            tcp_shutdown: Mutex::new(None),
+            shared: Mutex::new(Shared {
+                phase: Phase::Open,
+                next_token: 1,
+                calls: BTreeMap::new(),
+                outbound: VecDeque::new(),
+            }),
+        });
+        let pool = Pool::new();
+        pool.lock().sockets.insert(7, Arc::clone(&entry));
+        let http = port();
+        let mut wrong = connect(
+            &http,
+            &pool,
+            &endpoint,
+            7,
+            act(),
+            1_024,
+            &wire(&endpoint, "/api/other"),
+        );
+        let events = wrong.poll();
+        assert!(
+            matches!(&events[..], [DuplexEvent::End(DuplexEnd::BeforeCreate { why })] if why.contains("does not match the admitted endpoint")),
+            "{events:?}"
+        );
+        let mut right = connect(
+            &http,
+            &pool,
+            &endpoint,
+            7,
+            act(),
+            1_024,
+            &wire(&endpoint, "/api/one"),
+        );
+        assert_eq!(right.poll(), vec![DuplexEvent::Open { reused: true }]);
+    }
+}

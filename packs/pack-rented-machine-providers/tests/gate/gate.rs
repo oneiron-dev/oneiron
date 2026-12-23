@@ -86,3 +86,17 @@ fn a_member_with_no_power_causes_no_request_and_the_key_is_in_no_row() {
         assert!(answers.iter().all(|answer| !format!("{answer:?}").contains(value)), "nor in an answer");
     }
 }
+
+// Guards: mismatched quoted terms must not rent or bill a box that was never quoted for.
+#[test]
+fn up_with_terms_of_another_class_or_zone_asks_for_no_box() {
+    let mut vault = offered(true);
+    let mut ask = up_ask(&vault, "attempt 1");
+    ask.class = "g2-standard-16".into();
+    assert_eq!(refused(vault.owner_answer(CALL_UP, &ask, home())).word, pack_rented_machine_providers::gce::words::TERMS_NOT_HANDED, "the terms are for g2-standard-8, not the class asked");
+    let mut ask = up_ask(&vault, "attempt 2");
+    ask.region = "europe-west1-b".into();
+    assert_eq!(refused(vault.owner_answer(CALL_UP, &ask, home())).word, pack_rented_machine_providers::gce::words::TERMS_NOT_HANDED, "the terms are for another zone than the zone asked");
+    vault.ticks(3);
+    assert!(vault.compute_requests().is_empty() && vault.far.lock().unwrap().inserts.is_empty(), "no request left for the provider");
+}

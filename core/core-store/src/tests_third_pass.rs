@@ -92,3 +92,16 @@ fn lmdb_a_process_opens_more_than_1024_stores_one_after_another() {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }
+
+// A reader of the old kind or place must be told the row left there, or it keeps serving the row.
+#[test]
+fn a_put_that_changes_kind_or_place_tells_readers_of_the_old_kind_or_place_the_row_left() {
+    let (store, mut w) = Store::open_in_memory();
+    commit(&mut w, put("a", "known"));
+    let c = commit(&mut w, Batch::new().put(foreign("a")));
+    assert_eq!(entries(&store.feed_since(c.seq - 1)), [("a".into(), K, true), ("a".into(), UNKNOWN, false)], "a put under another kind tells a reader of the old kind the row left, then puts it under the new");
+    commit(&mut w, put("b", "1"));
+    let c = commit(&mut w, Batch::new().put(Draft::new(key("b"), K, other_place(), vec![3])));
+    let items = store.feed_items_since(c.seq - 1);
+    assert_eq!(items.iter().map(|i| (i.entry.deleted, i.place.clone())).collect::<Vec<_>>(), [(true, place()), (false, other_place())], "a put in another place tells a reader of the old place the row left, then puts it in the new");
+}

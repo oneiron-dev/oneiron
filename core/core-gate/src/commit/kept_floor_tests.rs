@@ -1321,3 +1321,16 @@ fn private_thread_anchor_read_enforces_exact_judged_place_and_bound_destination_
         "b reads the legitimately committed private-thread turn"
     );
 }
+
+// A kept row must not carry words read at a stricter band at a wider band.
+#[test]
+fn a_kept_row_below_the_strictest_band_its_act_read_is_refused() {
+    let (store, _w) = Store::open_in_memory();
+    let (batch, _) = born("a person's own", None, place("home"));
+    let shown = |band| core_scope::audience::Shown { row: id("a source"), place: place("home"), written: Moment(1), level: band };
+    let check = |shown: &[core_scope::audience::Shown], sources: &Sources| check_kept_rows_over(&store.snapshot(), &KeptAct { place: place("home"), destination: None, people: None }, &batch, shown, sources, &[]).map_err(|r| r.word);
+    assert_eq!(check(&[shown(level::PRIVATE)], &Sources::Proved(Vec::new())), Ok(()), "stamped at the band it read, a kept put lands");
+    assert_eq!(check(&[shown(level::RESTRICTED)], &Sources::Proved(Vec::new())), Err(KEPT_ROW_BELOW_ITS_READING), "stamped below a row it was shown, a kept put is refused");
+    let inner = Sources::Proved(vec![core_scope::reader::Source { shown: shown(level::SEALED), to: None }]);
+    assert_eq!(check(&[], &inner), Err(KEPT_ROW_BELOW_ITS_READING), "stamped below a source an inner act handed back, a kept put is refused");
+}

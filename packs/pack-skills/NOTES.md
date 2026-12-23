@@ -380,3 +380,11 @@ which only the core calls, through the board's port; and the entries `skills.tar
 `skills.target.compare`, which the experiment loop alone calls, through its port, for a campaign whose target names the
 filler `skills`. An outside crate: `url` at 2.5.9, brought by the first run for a site's origins (already in the
 workspace's lock; no new build).
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: An admit made by another pack's body inside a person's act is no person's decision and is refused. Guard: `tests/real_vault/main.rs::other_packs::an_admit_a_body_makes_inside_a_persons_act_is_no_persons_decision`. Break: in `src/body/mod.rs`, `by_a_person`, `self.in_a_persons_act() && !self.core.called_by_a_body()` becomes `self.in_a_persons_act()`.
+- **read/write beyond grant**: A body save in a person's act lands in use only when clean, codeless and unprotected; otherwise it waits as a candidate. Guard: `tests/real_vault/main.rs::other_packs::a_body_save_with_code_over_a_protected_name_or_shipped_waits_as_a_candidate`. Break: in `src/body/write.rs`, `birth`, `let a_body_may = act.in_a_persons_act() && !shipped && !code && (protected != Some(true) || act.flag(&keys::PROTECTED_AGENT_ADMIT));` becomes `let a_body_may = act.in_a_persons_act();`.
+- **read/write beyond grant**: An agent may not admit a candidate of a protected name while the agent-admit setting is off; only a person admits it. Guard: `tests/real_vault/main.rs::gate::an_agents_admit_of_a_protected_skill_is_refused`. Break: in `src/body/write.rs`, `life_move`, `if !by_a_person && version.tier == Some(true) && !act.flag(&keys::PROTECTED_AGENT_ADMIT) {` becomes `if false && !by_a_person && version.tier == Some(true) && !act.flag(&keys::PROTECTED_AGENT_ADMIT) {`.

@@ -455,6 +455,45 @@ fn pj_5_no_tap_no_project_and_a_confirm_sent_twice_makes_one_project() {
     assert_eq!(confirm(&a.view(), bobs, &birth, &v.start_values(), &v.handed()).unwrap_err().word, core_grant::words::MISSING_POWER);
 }
 
+// Guards against a resolution installing unchecked parents or a wider slice.
+#[test]
+fn a_resolution_cannot_widen_past_a_parent_or_move_to_an_unknown_parent() {
+    use core_decls::grant::powers::{READ, WORK};
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let a = start(&v, &mut [&mut m], NewCard { slice: powers_slice(&[READ]), ..plan("a", &[root], None, &["ann"], &[]) });
+    let x = start(&v, &mut [&mut m], NewCard { slice: powers_slice(&[READ]), ..plan("x", &[a], Some("lou"), &["bob", "cat"], &["mia", "nia"]) });
+    let by_bob = change(&v, &m, x, "bob", |r| r.seats.members.push(person("dan")));
+    let by_cat = change(&v, &m, x, "cat", |r| {
+        r.seats.members.retain(|p| *p != person("nia"));
+        r.seats.members.push(person("eve"));
+    });
+    for r in [&by_bob, &by_cat] {
+        let b = receive(&m.view(), r, &v.handed()).expect("it arrives");
+        m.apply(b);
+    }
+    let f = read_in_force(&m.view(), x).expect("in force");
+    assert_eq!(f.state, ProjectState::Forked);
+    let fork = f.fork.clone().expect("a fork");
+    let body = Revision {
+        project: x,
+        kind: RevisionKind::Resolution { seen: fork.branches.iter().copied().collect() },
+        follows: fork.anchor,
+        seats: f.seats.clone(),
+        goal: f.goal.clone(),
+        home_room: f.home_room,
+        place: f.place,
+        slice: powers_slice(&[READ, WORK]),
+        at: Moment(11),
+    };
+    assert_eq!(resolve(&m.view(), &v.sign(body.clone(), "bob"), &v.handed()).unwrap_err().word, words::SLICE_WIDER);
+    let mut moved = body;
+    moved.slice = f.slice.clone();
+    moved.seats.parents = vec![ProjectId::of(&[b"no such parent"])];
+    assert_eq!(resolve(&m.view(), &v.sign(moved, "bob"), &v.handed()).unwrap_err().word, words::UNKNOWN_PROJECT);
+}
+
 #[test]
 fn pj_7_a_projects_signed_history_outlives_its_row() {
     let v = Vault::new();
@@ -477,6 +516,13 @@ fn pj_7_a_projects_signed_history_outlives_its_row() {
     m.apply(receive(&m.view(), &late, &v.handed()).expect("it arrives"));
     assert_eq!(history(&m.view(), x).len(), held + 1);
     assert_eq!(read_seats(&m.view(), &x), None);
+}
+
+// Guards against a restore rolling back live signed revision rows.
+#[test]
+fn a_restore_keeps_live_project_revisions_over_an_images_rows() {
+    let revision = kinds().into_iter().find(|k| k.name == KIND_REVISION).expect("the revision kind");
+    assert_eq!(revision.over_live, core_rows::store::OverLive::Live);
 }
 
 #[test]
@@ -770,6 +816,22 @@ fn pj4_a_card_that_names_a_person_put_out_cannot_become_a_project() {
     assert!(card(&a.view(), card_id).is_some(), "the card stays as history");
 }
 
+// A mere member of a parent must not rank Board on its child.
+#[test]
+fn only_a_parents_lead_and_board_not_its_mere_members_sit_on_a_childs_board_through_it() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let a = start(&v, &mut [&mut m], plan("a", &[root], Some("lou"), &["bob"], &["mia"]));
+    let c = start(&v, &mut [&mut m], plan("c", &[a], None, &["cat"], &[]));
+    let seated = through_parent(&m.view(), [a]);
+    let through_a = &seated[&a];
+    assert!(through_a.contains(&person("lou")) && through_a.contains(&person("bob")), "the parent's lead and board sit on the child");
+    assert!(!through_a.contains(&person("mia")), "a mere member of the parent does not");
+    let by_mere_member = change(&v, &m, c, "mia", |r| r.seats.members.push(person("dan")));
+    assert_eq!(revise(&m.view(), &by_mere_member, &v.handed()).unwrap_err().word, words::HOLDS_NO_SEAT);
+}
+
 /// Property PJ9 (H8, old fix 11122): parents are settled before their descendants, and a child's
 /// fold reads their settled state in force; it folds no parent again. Who sits on the child's board
 /// through a parent follows the parent's revision in force: its new lead ranks Board on the child,
@@ -835,4 +897,83 @@ fn pj1_the_rootings_seal_keeps_the_lead_the_board_named() {
     let body = draft_seal(&m.view(), root, Moment(2), &v.handed()).expect("a seal's draft");
     m.apply(seal(&m.view(), &v.sign(body, "ann"), &v.handed()).expect("the rooting seals the root"));
     assert_eq!(read_seats(&m.view(), &root).expect("the root").lead, Some(person("lou")));
+}
+
+// Guards against one branch in a tie moving a project under a new parent.
+#[test]
+fn a_tie_keeps_the_anchor_parents_when_branches_disagree() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let q = start(&v, &mut [&mut m], plan("q", &[root], None, &["bob"], &[]));
+    let x = start(&v, &mut [&mut m], plan("x", &[root], None, &["bob", "cat"], &["mia"]));
+    let keeper = change(&v, &m, x, "cat", |r| r.seats.members.push(person("eve")));
+    let mut attacker = change(&v, &m, x, "bob", |r| r.seats.parents = vec![q]);
+    for n in 0..64 {
+        if attacker.id() < keeper.id() {
+            break;
+        }
+        let at = Moment(100 + n);
+        attacker = change(&v, &m, x, "bob", |r| {
+            r.seats.parents = vec![q];
+            r.at = at;
+        });
+    }
+    assert!(attacker.id() < keeper.id(), "the moving branch is first by revision id");
+    m.apply(revise(&m.view(), &keeper, &v.handed()).expect("the board keeps x at the root"));
+    m.apply(receive(&m.view(), &attacker, &v.handed()).expect("the other branch arrives"));
+    let f = read_in_force(&m.view(), x).expect("in force");
+    assert_eq!(f.state, ProjectState::Forked, "the two board branches tie");
+    assert_eq!(f.seats.parents, vec![root], "a tie keeps the anchor parents");
+}
+
+// Guards against a change moving a project into another project's home room.
+#[test]
+fn a_change_cannot_move_the_projects_home_room() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let x = start(&v, &mut [&mut m], plan("x", &[root], None, &["bob"], &["mia"]));
+    let room = read_in_force(&m.view(), x).expect("in force").home_room;
+    let moved = change(&v, &m, x, "bob", |r| {
+        r.seats.members.push(person("eve"));
+        r.home_room = id("another room");
+    });
+    let refused = revise(&m.view(), &moved, &v.handed()).unwrap_err();
+    assert_eq!(refused.word, words::HOME_ROOM_FIXED);
+    assert_eq!(read_in_force(&m.view(), x).expect("in force").home_room, room);
+}
+
+// Guards against a revision seating someone who is put out of the vault.
+#[test]
+fn a_revision_cannot_seat_a_person_put_out_of_the_vault() {
+    let mut v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let x = start(&v, &mut [&mut m], plan("x", &[root], None, &["bob"], &["mia"]));
+    v.people.put_out(&person("eve"));
+    let seating = change(&v, &m, x, "bob", |r| r.seats.members.push(person("eve")));
+    let refused = revise(&m.view(), &seating, &v.handed()).unwrap_err();
+    assert_eq!(refused.word, words::NOT_IN_VAULT);
+    assert_eq!(read_seats(&m.view(), &x).expect("in force").members, people_of(&["mia"]));
+}
+
+// Guards against a non-owner seal arriving by receive and replacing the project's history.
+#[test]
+fn a_seal_from_a_non_owner_arriving_by_receive_does_not_reroot_the_project() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let x = start(&v, &mut [&mut m], plan("x", &[root], Some("lou"), &["bob"], &["mia"]));
+    let before = read_in_force(&m.view(), x).expect("in force");
+    let mut body = draft_seal(&m.view(), x, Moment(12), &v.handed()).expect("a seal's draft");
+    body.seats.members.push(person("eve"));
+    body.seats = normalized(&body.seats);
+    let forged_seal = v.sign(body, "bob");
+    let batch = receive(&m.view(), &forged_seal, &v.handed()).expect("the seal arrives and is held");
+    m.apply(batch);
+    let after = read_in_force(&m.view(), x).expect("in force after the arrival");
+    assert_eq!(after.head, before.head, "the project's head is unchanged by a non-owner seal");
+    assert_eq!(after.seats, before.seats, "the seats in force do not take the seal's seats");
+    assert!(after.quarantined.contains(&(forged_seal.id(), words::SEAL_OWNER_ONLY)), "the seal is set aside as not an Owner's");
 }

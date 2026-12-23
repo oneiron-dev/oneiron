@@ -5129,6 +5129,122 @@ mod tests {
         );
     }
 
+    // Guards a proposal power turned into a standing grant by passing it on.
+    #[test]
+    fn a_proposal_holder_cannot_pass_on_power_with_give_give_role_or_make_pass() {
+        use core_grant::EndChoice;
+        let v = vault();
+        let mut p = People::new(&["ann", "ben"], &["scout"]);
+        let scout = p.holder("scout");
+        let ben = p.holder("ben");
+        let g = Give {
+            holder: scout,
+            role: None,
+            powers: [powers::GIVE, powers::ASSIGN_ROLE].into(),
+            reach: Reach::At(world("a")),
+            kind: GrantKind::Proposal {
+                end: EndChoice::Never,
+            },
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        };
+        p.fold("ann", act_kinds::GIVE, payload(&g))
+            .expect("the Owner gives a proposal");
+        let give = Give {
+            holder: ben,
+            role: None,
+            powers: [n("notes.write")].into(),
+            reach: Reach::At(world("a")),
+            kind: GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        };
+        let args = payload(&give);
+        let mut read = read_state(&v, &p, MachinePart::default(), true);
+        let base_entry = read
+            .verbs
+            .get(&n("notes.list"))
+            .expect("the notes verbs are in the table")
+            .entry
+            .clone();
+        let pass_on = [
+            ("grant.give", powers::GIVE),
+            ("grant.give_role", powers::ASSIGN_ROLE),
+            ("grant.make_pass", powers::GIVE),
+        ];
+        for (verb, power) in &pass_on {
+            let mut decl = VerbDecl::write(
+                n(verb),
+                n("grant.give"),
+                n("grant.nothing"),
+                classes::WIDEN_OTHERS_GRANT,
+                Undo::ByVerb {
+                    verb: n("grant.take_back"),
+                },
+                &[n("notes.keep")],
+            );
+            decl.power = power.clone();
+            let mut entry = base_entry.clone();
+            entry.decl = decl;
+            let mut rows: BTreeMap<Name, VerbRow> = read
+                .verbs
+                .iter()
+                .map(|r| (r.entry.decl.name.clone(), r.clone()))
+                .collect();
+            rows.insert(
+                n(verb),
+                VerbRow {
+                    entry,
+                    owner: core_pack::CORE,
+                    body: VerbBody::NotHere,
+                },
+            );
+            read.verbs = Arc::new(VerbTable::from_rows(rows));
+        }
+        for (verb, _) in &pass_on {
+            let frame = ActInput {
+                args: args.clone(),
+                ..ActInput::default()
+            };
+            let req = request(&p, "scout", verb, frame);
+            assert_eq!(
+                word_of(judged(&read, &req)),
+                core_grant::words::GIVER_LACKS_POWER,
+                "{verb}"
+            );
+        }
+    }
+
+    // Guards a write committing under a proof key removed after judgement.
+    #[test]
+    fn at_the_write_the_key_a_person_was_proved_by_must_still_speak_for_them() {
+        let v = vault();
+        let mut p = People::new(&["ann", "bob"], &[]);
+        let bob = p.holder("bob");
+        p.give(bob, &[n("notes.write")], Reach::At(world("a")));
+        let first = read_state(&v, &p, MachinePart::default(), true);
+        let j = judged(
+            &first,
+            &request(&p, "bob", "notes.write", ActInput::default()),
+        )
+        .expect("bob holds the power at the call");
+        assert!(
+            judge_again(&first, &j).is_ok(),
+            "the key still speaks for bob"
+        );
+        let bob_handle = p.keys["bob"].1;
+        let bob_key = p.ks.public(&bob_handle).expect("bob's key");
+        p.people.unbind_key(&bob_key);
+        let newer = read_state(&v, &p, MachinePart::default(), true);
+        let r = judge_again(&newer, &j).expect_err("the proof key no longer speaks for bob");
+        assert_eq!(r.word, crate::words::POWER_ENDED);
+        assert!(
+            r.why.contains("no longer speaks for"),
+            "the reason names the key: {}",
+            r.why
+        );
+    }
+
     /// Row checkin-reversible-work-never-asks: an agent let in with its powers by name (no role, no mode row) is asked
     /// nothing for reversible work, and is asked as before for work that reaches an effect its pack declares guarded.
     /// A machine and a pack are handed to Check-in as such an agent (gate-g3-15) and are none: the same write of
@@ -5923,6 +6039,148 @@ mod tests {
         assert_eq!(j.actor.holder(), pack_holder(&n("notes")));
     }
 
+    // Guards against a guarded effect going on one holder's Grant alone.
+    #[test]
+    fn a_guard_granted_to_one_holder_on_the_way_does_not_cover_another_holder() {
+        let guard = GuardedEffect::KeysOrRecoveryChange;
+        let key = guard.switch_key().expect("the guard has a switch");
+        let reached: BTreeSet<Name> = [guard.name()].into_iter().collect();
+        let mut p = People::new(&["ann", "bob", "cy"], &[]);
+        let (bob, cy) = (p.holder("bob"), p.holder("cy"));
+        p.give(
+            bob,
+            &[
+                n("notes.write"),
+                core_grant::judge::setting_key_power(&key).expect("the key is named by a power"),
+            ],
+            Reach::Vault,
+        );
+        p.give(cy, &[n("notes.write")], Reach::Vault);
+        let v = vault();
+        let read = read_state(&v, &p, MachinePart::default(), true);
+        let waits = |caller: &str, for_whom: Option<Holder>| {
+            let mut req = request(&p, caller, "notes.write", ActInput::default());
+            req.for_whom = for_whom;
+            let j = judged(&read, &req).expect("every holder on the way holds the power");
+            let facts = wait_facts_reaching(
+                &read, j.call, &j.verb, &req.input, &j.actor, &j.power, &reached, None,
+            );
+            does_it_wait(&read, &facts, &j.power, None).expect("Check-in decides")
+        };
+        assert_eq!(
+            waits("bob", None),
+            Waits::Go(GoBasis::GuardGranted(vec![guard])),
+            "the named holder alone goes"
+        );
+        assert!(
+            matches!(waits("bob", Some(cy)), Waits::Ask { .. }),
+            "cy on the way has no naming Grant: an ask"
+        );
+        assert!(
+            matches!(waits("cy", Some(bob)), Waits::Ask { .. }),
+            "cy as caller has no naming Grant: an ask"
+        );
+    }
+
+    // Guards against a forged machine proof riding on a known machine id.
+    #[test]
+    fn a_machine_whose_signature_over_the_challenge_does_not_verify_is_not_proved() {
+        let v = vault();
+        let p = People::new(&["ann"], &[]);
+        let mut ks = Keystore::in_memory();
+        let h = ks.generate();
+        let key = ks.public(&h).expect("the machine's key");
+        let mut machines = MachinePart::default();
+        let mid = MachineId::of_key(&key);
+        machines.admit(MachineRecord {
+            id: mid,
+            key,
+            class: MachineClass::Yours,
+            residence: Residence(0),
+            standing: MachineStanding::In,
+        });
+        let read = read_state(&v, &p, machines, true);
+        let mut req = request(&p, "ann", "notes.write", ActInput::default());
+        req.presented = Presented::Key {
+            key,
+            signature: ks
+                .sign(
+                    &h,
+                    core_people::proof::PURPOSE_CALLER_PROOF,
+                    &challenge().message(),
+                )
+                .expect("signs"),
+        };
+        assert_eq!(
+            prove_actor(&read, &req, &Origin::Host, &challenge()),
+            Ok(ProvedActor::Machine(mid)),
+            "a signing machine is proved"
+        );
+        req.presented = Presented::Key {
+            key,
+            signature: ks
+                .sign(
+                    &h,
+                    core_people::proof::PURPOSE_CALLER_PROOF,
+                    b"a different message",
+                )
+                .expect("signs"),
+        };
+        assert_eq!(
+            word_of(prove_actor(&read, &req, &Origin::Host, &challenge())),
+            core_people::words::BAD_PROOF,
+            "a signature over another message proves no machine"
+        );
+    }
+
+    // Guards against a downgraded write committing on a proposal Grant alone.
+    #[test]
+    fn a_write_judged_under_an_ordinary_grant_does_not_commit_when_only_a_proposal_grant_stays() {
+        use core_grant::EndChoice;
+        let v = vault();
+        let mut p = People::new(&["ann"], &["scout"]);
+        let scout = p.holder("scout");
+        let proposal = {
+            let g = Give {
+                holder: scout,
+                role: None,
+                powers: [n("notes.write")].into(),
+                reach: Reach::At(world("a")),
+                kind: GrantKind::Proposal {
+                    end: EndChoice::Never,
+                },
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            };
+            let act = p
+                .fold("ann", act_kinds::GIVE, payload(&g))
+                .expect("the Owner gives a proposal Grant");
+            GrantId::of(&[&act.0.to_stored()])
+        };
+        let _ = proposal;
+        let ordinary = p.give(scout, &[n("notes.write")], Reach::At(world("a")));
+        let read = read_state(&v, &p, MachinePart::default(), true);
+        let req = request(&p, "scout", "notes.write", ActInput::default());
+        let j = judged(&read, &req).expect("scout holds the power");
+        assert!(
+            !j.power.is_proposal_grant(),
+            "judged under the ordinary Grant"
+        );
+        assert!(
+            judge_again(&read, &j).is_ok(),
+            "it commits while the ordinary Grant stands"
+        );
+        p.take_back("ann", ordinary);
+        let after = read_state(&v, &p, MachinePart::default(), true);
+        let live = judged(&after, &req).expect("the proposal Grant still gives the power");
+        assert!(
+            live.power.is_proposal_grant(),
+            "live judgement now stands on the proposal Grant alone"
+        );
+        let refused = judge_again(&after, &j).expect_err("a downgraded write must not commit");
+        assert_eq!(refused.word, crate::words::POWER_ENDED);
+    }
+
     #[test]
     fn the_words_of_this_module_are_declared_names() {
         let w = words::words();
@@ -5992,6 +6250,93 @@ mod tests {
             does_it_wait(&read, &r_facts, &r_j.power, None),
             Ok(Waits::Go(GoBasis::Read))
         ));
+    }
+
+    // A write-only Grant must never widen a holder's sights, or its view reads rows its Grant never gave it to read.
+    #[test]
+    fn a_write_only_grant_gives_no_sight_and_no_every_world_read() {
+        let v = vault();
+        let mut p = People::new(&["ann", "bob", "cy"], &[]);
+        let bob = p.holder("bob");
+        p.give(bob, &[n("notes.write")], Reach::Vault);
+        p.give(bob, &[n("notes.write")], Reach::At(world("a")));
+        p.give(p.holder("cy"), &[powers::READ], Reach::Vault);
+        let read = read_state(&v, &p, MachinePart::default(), true);
+        let scope = scope_of(&read, &bob, read.folded.role_value());
+        assert!(
+            !matches!(scope, Reader::EveryWorld { .. }),
+            "a write-only vault Grant is no every-world read"
+        );
+        let Reader::Value(value) = &scope else {
+            panic!("a holder with no read Grant reads by sights alone")
+        };
+        assert!(
+            value.sights.iter().all(|s| s.place != world("a")),
+            "a write-only place Grant gives no sight at its place"
+        );
+        assert!(
+            matches!(
+                scope_of(&read, &p.holder("cy"), read.folded.role_value()),
+                Reader::EveryWorld { .. }
+            ),
+            "a read Grant at the vault still reads every world"
+        );
+    }
+
+    // An agent on a machine not named for it must wait for a holder tap, or its writes execute with no owner ask.
+    #[test]
+    fn an_agent_on_a_machine_not_named_for_it_waits_for_a_holder_tap() {
+        let v = vault();
+        let mut p = People::new(&["ann"], &["scribe"]);
+        p.give(
+            p.holder("scribe"),
+            &[n("notes.write")],
+            Reach::At(world("a")),
+        );
+        let mut read = read_state(&v, &p, MachinePart::default(), true);
+        let owner_key = p.ks.public(&p.keys["ann"].1).expect("the Owner's key");
+        let first = SignedAct::sign(
+            ActBody {
+                vault: None,
+                kind: core_vault::part::KIND_FIRST_ACT,
+                payload: postcard::to_allocvec(&core_vault::part::FirstAct {
+                    nonce: [7; 32],
+                    rooted_by: core_vault::part::RootedBy::OwnerKey,
+                })
+                .expect("the first act encodes"),
+                signer: owner_key,
+                seq: 1,
+                parents: Vec::new(),
+                at: Moment(1),
+                actor: None,
+            },
+            &p.ks,
+            &p.keys["ann"].1,
+        )
+        .expect("the first act signs");
+        let mut vault_part = core_vault::VaultPart::made();
+        let ancestry = core_vault::Ancestry::of(std::iter::empty::<&SignedAct>());
+        core_vault::part::fold_act(
+            &mut vault_part,
+            &first,
+            &core_vault::part::Handed {
+                ancestry: &ancestry,
+                kit_anchor: None,
+            },
+        )
+        .expect("the vault is rooted");
+        read.folded.vault = vault_part.into();
+        let req = request(&p, "scribe", "notes.write", ActInput::default());
+        let j = judged(&read, &req).expect("the agent holds the power");
+        assert_eq!(
+            j.power.agent,
+            AgentReach::Proposes,
+            "no machine is named for the agent on this machine"
+        );
+        assert!(
+            matches!(j.wait, Waits::Ask { .. }),
+            "its write waits for a holder tap"
+        );
     }
 
     #[test]

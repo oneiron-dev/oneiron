@@ -916,3 +916,68 @@ pub(crate) fn window_count(
     count.spent = count.spent.checked_add(more.spent).ok_or_else(no_room)?;
     Ok((count, checks.and(pinned)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_rows::store::{Batch, Change, Stamp};
+    use core_setting::{CompareRule, KeyDecl, KeyTable, PlaceKind, SetBy, Value};
+    use core_store::Store;
+
+    fn land(write: &mut core_store::WriteHandle, batch: Batch, when: u64) {
+        let who = Id::of(core_base::Purpose::new("test.window"), &[b"owner"]);
+        let stamp = Stamp {
+            who,
+            when: Moment(when),
+            basis: who,
+            machine: who,
+        };
+        write.apply(Change::from_batch(batch, &stamp)).unwrap();
+    }
+
+    // A window whose mark stands at normal is not the owner's signed window.
+    #[test]
+    fn a_window_whose_mark_was_moved_to_normal_never_parses_as_signed() {
+        let key = Name::new("test.window");
+        let decl = KeyDecl::new(
+            key.clone(),
+            Value::Map(Default::default()),
+            Value::Map(Default::default()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Item])
+        .risky();
+        let keys = KeyTable::build([(key.clone(), decl)]).unwrap();
+        let line = LineId(Id::of(core_base::Purpose::new("test.line"), &[b"line"]));
+        let place = core_setting::SettingPlace::Item(line.0);
+        let (store, mut write) = Store::open_in_memory();
+        land(&mut write, core_setting::first_commit(&keys), 1);
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("from".to_string(), Value::Int(100));
+        map.insert("until".to_string(), Value::Int(200));
+        map.insert("cap".to_string(), Value::Int(5));
+        map.insert("provider".to_string(), Value::Text("recording".into()));
+        land(
+            &mut write,
+            core_setting::set(&store.snapshot(), &keys, &key, place, Value::Map(map)).unwrap(),
+            2,
+        );
+        let row_key = core_setting::value_row_key(&key, &place);
+        let signed = parse_window_in_keys(&keys, &store.snapshot(), line, &row_key).unwrap();
+        assert_eq!(signed.cap, 5, "under the risky mark the window parses");
+        let caller = core_setting::Caller {
+            is_owner: true,
+            owner_grants: &[],
+        };
+        land(
+            &mut write,
+            core_setting::move_mark(&store.snapshot(), &keys, &key, SetBy::Normal, &caller)
+                .unwrap(),
+            3,
+        );
+        assert!(
+            parse_window_in_keys(&keys, &store.snapshot(), line, &row_key).is_err(),
+            "moved to normal, the same row never parses as signed"
+        );
+    }
+}

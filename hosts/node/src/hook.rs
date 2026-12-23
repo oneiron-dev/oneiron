@@ -7658,4 +7658,42 @@ mod tests {
             proptest::prop_assert!(jh.whole().is_empty());
         }
     }
+
+    // Guards against a transcript holding private material being posted whole to the room.
+    #[test]
+    fn private_material_in_an_end_is_never_posted_to_the_room() {
+        let done = |output: Value| json!({"result": {"answer": "done", "output": output, "receipt": {"actor": {"id": "me"}}}});
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("door");
+        let door = crate::test_door::TestDoor::open(&at, move |verb, _call| {
+            Some(match verb {
+                "setting.read" => done(json!({"value": {"Int": 1000}})),
+                "talk.read.room" => done(json!({"turns": [], "head": null, "next_after": null})),
+                POST => done(json!({"turn": "ab12"})),
+                _ => done(json!([])),
+            })
+        });
+        let hook = Hook {
+            started: Instant::now(),
+            count_set: false,
+            initial_limit: RefCell::new(None),
+            notice: RefCell::new(None),
+            silent: Default::default(),
+            door: at,
+            key: None,
+            folder: None,
+            place: Some("{}".to_string()),
+            room: Some("r1".to_string()),
+            table: None,
+            handoff: Handoff::default(),
+        };
+        let event = json!({"asked": "read", "said": "done", "session": "s1", "exchange_parts": [
+            {"type": "tool_call", "id": "one", "name": "read", "input": {"password": "hunter2"}}
+        ]});
+        let handed = Handed::of(&event.to_string());
+        assert!(handed.restricted());
+        let (_code, kept) = hook.end(&handed, Some("s1"), &[]);
+        assert!(!kept);
+        assert!(door.told(POST).is_empty(), "{:?}", door.told(POST));
+    }
 }

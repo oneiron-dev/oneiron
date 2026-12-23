@@ -334,3 +334,65 @@ fn a_granted_agent_reviews_program_copy_and_ungranted_callers_are_refused_identi
     crm.vault.ticks(3);
     assert_eq!(crm.sent(), 1, "the message sent after the granted agent's review");
 }
+
+// A step could be drafted and sent to a receiver compliance asked about, with no lawful basis.
+#[test]
+fn a_receiver_compliance_asks_about_is_refused_before_anything_is_drafted() {
+    let mut crm = Crm::opened();
+    let bare = crm.contact("lead 9c1d");
+    crm.core_claim(bare, "memory.contact.address", "lead-9c1d@example.org", "address of lead 9c1d");
+    let (campaign, step) = crm.campaign(None, 0, true);
+    crm.launch(campaign);
+    assert_eq!(crm.enroll(campaign, bare).armed, 1);
+    crm.vault.ticks(6);
+    assert_eq!(refused(crm.send(campaign, bare, step, "lead-9c1d@example.org")).word, words::COMPLIANCE_ASKS);
+    assert_eq!(crm.sent(), 0, "nothing left");
+    let outgoing = crm.stored().into_iter().filter(|(key, _)| key.table.as_str().starts_with("mail.outgoing")).count();
+    assert_eq!(outgoing, 0, "no draft of mail's was written");
+}
+
+// Reviewed copy could be delivered to an address the frame names instead of the member's own.
+#[test]
+fn a_send_naming_another_address_than_the_members_own_is_refused() {
+    let mut crm = Crm::opened();
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    let (campaign, step) = crm.campaign(None, 0, true);
+    crm.launch(campaign);
+    assert_eq!(crm.enroll(campaign, person).armed, 1);
+    crm.vault.ticks(6);
+    assert_eq!(refused(crm.send(campaign, person, step, "someone-else@example.org")).word, words::RECIPIENT_MISMATCH);
+    assert_eq!(crm.sent(), 0, "nothing left");
+    let outgoing = crm.stored().into_iter().filter(|(key, _)| key.table.as_str().starts_with("mail.outgoing")).count();
+    assert_eq!(outgoing, 0, "no draft of mail's was written");
+}
+
+// Guards: a stop in one campaign forbids a send from another campaign the person is enrolled in.
+#[test]
+fn a_stop_in_one_campaign_forbids_a_send_from_another_campaign_the_person_is_enrolled_in() {
+    use pack_crm::kinds::MEMBER;
+    use pack_saved_query::forms::{Matcher, PutAnswer, PutArgs, SweepArgs};
+    let mut crm = Crm::opened();
+    let hold = crm.vault.set(None, core_pack_api::base::register::Name::new("memory.hold_outside_claims"), core_pack_api::decls::setting::Value::Bool(true));
+    crm.vault.done_or_confirmed(hold, &core_pack_api::base::register::Name::new("setting.set"));
+    let query: PutAnswer = crm.owner(pack_saved_query::verbs::PUT, &PutArgs { query: None, seen_version: 0, label: "gold tier".into(), entity_kind: core_memory::contact::KIND_CONTACT, filter: r#"{"op":"claim","predicate":"tier","cmp":"eq","value":"gold"}"#.into(), matcher: Matcher::Hard { expression: r#"{"op":"field","name":"city","cmp":"exists"}"#.into() } });
+    let (campaign, step) = crm.campaign(Some(query.query), 3_600, true);
+    crm.launch(campaign);
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    crm.core_claim(person, "tier", "gold", "his tier");
+    let swept: pack_saved_query::forms::EvaluateAnswer = crm.owner(pack_saved_query::verbs::SWEEP, &SweepArgs { query: query.query, version: 0, after: None });
+    crm.vault.machine.later(30_000);
+    crm.vault.ticks(6);
+    assert_eq!(swept.entered, 1);
+    let waiting = crm.waiting(&MEMBER);
+    assert_eq!(waiting.len(), 1, "the query proposed the enrolment into this campaign");
+    let (other, _) = crm.campaign(None, 3_600, true);
+    crm.launch(other);
+    // The stop is taken in the other campaign while this enrolment still waits for a person.
+    crm.enroll(other, person);
+    let stopped: Suppressed = crm.owner(verbs::MEMBER_SUPPRESS, &PersonRef { person });
+    assert_eq!(stopped.memberships, 1, "the stop stands in the other campaign");
+    // Accepting the waiting enrolment enrols the person here, under a stop standing elsewhere.
+    let _: Claimed = crm.owner(verbs::PROPOSAL_ACCEPT, &ProposalRef { person, claim: waiting[0].1 });
+    assert_eq!(refused(crm.send(campaign, person, step, CONTACT)).word, words::MEMBER_NOT_DUE, "the stop forbids the send from this campaign too");
+    assert_eq!(crm.sent(), 0, "nothing was sent");
+}

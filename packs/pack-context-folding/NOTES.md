@@ -450,3 +450,9 @@ and landing, plus a declaration the old code did not have.
 Every verb, form, word and key, written out in full: `NAMES.md` of the builder's hand-in (published beside the pack's names).
 The port filled: `board.section` by `fold.section.fill` (each line's key is the first turn of its span). The call
 made: `board.frame.fold` with `FoldArgs { reader, run, turns }`, once per landed epoch, in the try after it.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: A sealed row is folded by no one and nothing is written from it. Guard: `tests/fold/main.rs::levels::a_packet_written_from_a_sealed_row_is_refused_and_nothing_is_written`. Break: in `src/body/seat_sources.rs`, `band_of_rows`, `if band == level::SEALED {` becomes `if false && band == level::SEALED {`.

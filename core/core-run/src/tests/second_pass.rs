@@ -107,6 +107,21 @@ fn due_again(b: &Bench, from: u64) -> (u64, core_schedule::DueItem) {
 // 1. Fewer commits per try
 // ---------------------------------------------------------------------------------------------
 
+// Loss guarded: two starts land and the same send work runs twice.
+#[test]
+fn of_two_claim_and_start_batches_from_one_view_exactly_one_lands() {
+    let mut a = Bench::a();
+    let t1 = a.enqueue(new_work("w", effect()), 0);
+    let holder = worker(ma(), "boot 1");
+    let view = a.view();
+    let one = claim_and_start(&view, &a.here(1), t1, holder, LEASE, true, None).unwrap();
+    let two = claim_and_start(&view, &a.here(1), t1, Holder::worker(ma(), id("worker 2"), id("boot 1")), LEASE, true, None).unwrap();
+    a.try_apply(one, 1).unwrap();
+    assert_eq!(a.try_apply(two, 1).unwrap_err().word, core_rows::store::words::STALE);
+    let tr = a.tr(t1);
+    assert_eq!((tr.state(), tr.holder(), tr.started()), (TryState::Running, Some(holder), true));
+}
+
 // ---------------------------------------------------------------------------------------------
 // 2. A next try after an unknown outcome
 // ---------------------------------------------------------------------------------------------
@@ -129,6 +144,34 @@ fn rn_4_neither_needs_an_owners_answer_which_writes_the_unconfirmed_try_off_and_
     a.apply(lease_over(&a.view(), &a.here(LEASE), t3).map(|(_, b)| b), LEASE);
     a.apply(cancel(&a.view(), &a.here(LEASE + 1), send), LEASE + 1);
     assert_eq!(word(next_try_after_unknown(&a.view(), &a.here(LEASE + 2), send, answered, LEASE)), words::CANCELLED);
+}
+
+// Loss guarded: a running try is read as unknown and its work runs again beside it.
+#[test]
+fn next_try_after_unknown_refuses_a_try_that_is_still_running() {
+    let mut a = Bench::a();
+    let work = WorkId::of(&[b"sweep"]);
+    a.running(new_work("sweep", retaken()), 0);
+    assert_eq!(
+        word(next_try_after_unknown(&a.view(), &a.here(1), work, AfterUnknown::MayBeTakenAgain, LEASE)),
+        words::OPEN_TRY
+    );
+}
+
+// Loss guarded: the resend pays again under a different act id.
+#[test]
+fn an_idempotent_resend_under_another_act_is_refused() {
+    let mut a = Bench::a();
+    let work = WorkId::of(&[b"send"]);
+    let holder = worker(ma(), "boot 1");
+    let t1 = a.running(new_work("send", effect()), 0);
+    a.apply(outcome_unknown(&a.view(), &a.here(1), a.tr(t1).reference(), &holder).map(|(_, b)| b), 1);
+    assert_eq!(a.tr(t1).state(), TryState::Unconfirmed);
+    assert_eq!(
+        word(next_try_after_unknown(&a.view(), &a.here(2), work, AfterUnknown::Idempotent { act: id("another act") }, LEASE)),
+        words::NOT_THE_SAME_ACT
+    );
+    assert!(next_try_after_unknown(&a.view(), &a.here(2), work, AfterUnknown::Idempotent { act: id("act") }, LEASE).is_ok());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -212,6 +255,30 @@ fn rn_6_an_end_is_carried_by_the_signature_of_the_machine_that_ran_it() {
     assert_eq!(word(arriving_end_carried(None, &c.work(WorkId::of(&[b"u"])), Some(&unsigned), &none)), words::END_NOT_SIGNED);
 }
 
+// Loss guarded: another machine's verdict closes the try as the runner's end.
+#[test]
+fn an_arriving_end_is_carried_only_by_the_runners_signed_end_of_that_try() {
+    let (mut a, mut b) = (Bench::a(), Bench::b());
+    let work = WorkId::of(&[b"w"]);
+    let holder = worker(ma(), "boot 1");
+    let t1 = a.running(new_work("w", retaken()), 0);
+    carry(&a, &mut b, work, 0);
+    let none = MachinePart::default();
+    let claim = EndClaim::of(&a.tr(t1), EndHow::Done);
+    let verdict = EndVerdict { act: id("end"), signer: ma(), claim: claim.clone() };
+    a.apply(end_signed(&a.view(), &a.here(1), a.tr(t1).reference(), &holder, &verdict, &none), 1);
+    let arriving = a.work(work);
+    let local = b.work(work);
+    let by_other = EndVerdict { signer: mb(), ..verdict.clone() };
+    let other_try = EndVerdict {
+        signer: ma(),
+        claim: EndClaim { try_id: TryId::of(&[b"earlier try"]), ..claim },
+        ..verdict
+    };
+    assert_eq!(word(arriving_end_carried(Some(&local), &arriving, Some(&by_other), &none)), words::END_NOT_SIGNED);
+    assert_eq!(word(arriving_end_carried(Some(&local), &arriving, Some(&other_try), &none)), words::END_NOT_SIGNED);
+}
+
 // ---------------------------------------------------------------------------------------------
 // 7. The two crash cases, from hand-made rows
 // ---------------------------------------------------------------------------------------------
@@ -259,6 +326,37 @@ fn rn_9_a_repeating_job_whose_try_stands_unconfirmed_fires_again_once_declared_m
     let claimed = claim_due(&a.view(), &a.here(t), &item, &job, &MachinePart::default(), due_start(ma())).unwrap();
     a.apply(Ok(claimed.batch), t);
     assert_eq!((claimed.work, a.tr(claimed.try_id).goes_on_from()), (work, Some(made.try_id)));
+}
+
+// Loss guarded: work that may have acted is started again with no receipt or person.
+#[test]
+fn an_unconfirmed_try_of_a_kind_that_may_not_be_taken_again_gets_no_next_try() {
+    let mut a = Bench::a();
+    let old_kind = WorkKind::new(Name::new("test.sweep")).tried_again_on(Name::new("test.flaky"));
+    let made = hand_made(&mut a, WorkId::of(&[b"sweep"]), old_kind.clone(), TryState::Unconfirmed, true, "boot 1", 50, 0);
+    assert_eq!(word(take_again_unconfirmed(&a.view(), &a.here(100), made.try_id, &old_kind, LEASE)), words::NEEDS_A_PERSON);
+    assert!(take_again_unconfirmed(&a.view(), &a.here(100), made.try_id, &retaken(), LEASE).is_ok());
+}
+
+// Loss guarded: a started job that may not be taken again runs again on the timer alone.
+#[test]
+fn a_started_job_that_may_not_be_taken_again_is_not_fired_again() {
+    let mut a = Bench::a();
+    let job = job("test.upkeep");
+    arm_job(&mut a, &job, 0);
+    let item = due_now(&a, 1_000).remove(0);
+    let claimed = claim_due(&a.view(), &a.here(1_000), &item, &job, &MachinePart::default(), due_start(ma())).unwrap();
+    a.apply(Ok(claimed.batch), 1_000);
+    a.start(claimed.try_id, worker(ma(), "boot 1"), 1_001);
+    a.apply(revoke(&a.view(), &a.here(1_002), claimed.try_id), 1_002);
+    assert_eq!(answer_for_schedule(&a.view(), claimed.work).unwrap(), ScheduleAnswer::Refuse);
+    a.apply(schedule_answer_batch(&a.view(), &item.key, Moment(1_002), ScheduleAnswer::Refuse).map(|b| b.unwrap()), 1_002);
+    let (t, again) = due_again(&a, 1_003);
+    assert_eq!(work_of_due(&again), claimed.work);
+    assert_eq!(
+        word(claim_due(&a.view(), &a.here(t), &again, &job, &MachinePart::default(), due_start(ma()))),
+        words::NEEDS_A_PERSON
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -58,3 +58,9 @@ D02-2 | TYPE-GAP | medium | `JobPlace::Subject` says that an arming names its su
 D02-3 | CONTRACT-GAP | medium | "Paid" is one flag. The amount and the line of a paid run are those of the verb the job runs; a job that pays with no verb of its own has no way to quote. Left as the card says.
 D02-4 | TABLE-GAP | light | T30, position only: a key's power and its class are names of T15's tables and belong on `KeyDecl` as two optional items; "absent" is an `Option` at the read, not a seventh `Value`; a rule across keys is a declared item of its own (the keys and one closed rule), never code. None is built here.
 D02-5 | TYPE-GAP | light | `PlaceKind::Vault` (Setting's kinds of place) now names `Location::Vault` in its doc and is not yet the same value.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A support Grant ends at the moment it names, like the other kinds that name an end. Guard: `grant::owner_access_tests::a_support_grant_ends_at_the_moment_it_names`. Break: in `src/grant.rs`, `ends`, `GrantKind::Delegate { ends } | GrantKind::Support { ends } | GrantKind::ComputePermit { ends } => { Some(*ends) }` becomes `GrantKind::Delegate { ends } | GrantKind::ComputePermit { ends } => { Some(*ends) } GrantKind::Support { .. } => None,`.

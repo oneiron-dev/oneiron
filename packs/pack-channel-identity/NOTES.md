@@ -374,3 +374,9 @@ written, and an answer is read in that exact form. Ids: `address_id(platform, ad
 Choices: `// CHOICE[chid-passport-row]` (the passport is a row of a table read by the thread's readers, not a
 Claim: a thread is another pack's row, and one key per thread is what makes "one passport" hold);
 `identity.settle` is an armed job, not a verb the Gate calls with an outcome (`// CHOICE[chid-settle]`).
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: An address of the vault's own is refused for anyone who is not an agent of the vault in standing. Guard: `tests/identity/main.rs::gate::an_address_of_the_vaults_own_for_a_human_is_refused_before_a_row_is_reserved_or_a_make_asked`. Break: in `src/body/address.rs`, `check_an_agents`, `person.kind == PERSON && fact("kind") == Some("agent") && fact("standing") == Some("in")` becomes `person.kind == PERSON && fact("standing") == Some("in")`.

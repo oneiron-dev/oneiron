@@ -581,3 +581,31 @@ fn s2_only_the_offer_the_binding_vouched_for_pins_in_any_order() {
         walked.sequences, walked.states
     );
 }
+
+/// An owner key bound with no pins while line 2 stands would lock the Owner out of the policy, so the binding counts for nothing.
+#[test]
+fn an_owner_key_is_not_bound_unpinned_while_line_2_stands() {
+    let (mut m, mut a, _, _) = super::enrolment_pins::raised_by_the_pinned_root();
+    let (key, key_pub) = a.s.key();
+    let root = a.owner;
+    let bind = a.s.sign(
+        &root,
+        a.vault,
+        KIND_KEY_ENROLLED,
+        enrolment_of(&a, &key, first_person()),
+        log::heads(&m.view()),
+    );
+    m.take(&bind);
+    assert_eq!(
+        log::verdict(&m.view(), &bind.id()),
+        Some(Verdict::CountsForNothing(
+            core_secret::words::POLICY_LINE_OWNER_KEY_NOT_PINNED
+        )),
+        "the binding counts for nothing"
+    );
+    assert_eq!(
+        m.folded.people.person_of_key(&key_pub),
+        None,
+        "the unpinned owner key is not bound"
+    );
+}

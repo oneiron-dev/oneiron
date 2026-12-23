@@ -396,6 +396,21 @@ fn a_pack_writing_another_packs_table_is_refused() {
     assert_eq!(refusal.word, words::KIND_NOT_DECLARED);
 }
 
+// Guards against a read-scoped caller landing writes with no write judgement or hold.
+#[test]
+fn a_read_that_writes_is_refused() {
+    let t = tables();
+    let read = verb(&NOTES_READ);
+    check_batch(&NOTES, &read, &Batch::new(), &t).expect("an empty batch");
+    let refusal = check_batch(&NOTES, &read, &Batch::new().put(note("a", "x")), &t).expect_err("a read wrote");
+    assert_eq!(refusal.word, gate_words::READ_WROTE);
+    let refusal = check_batch(&NOTES, &read, &Batch::new().expect(RowKey::new(NOTES_NOTE, b"a".to_vec()), Expected::Present), &t).expect_err("a read has no batch");
+    assert_eq!(refusal.word, gate_words::READ_WROTE);
+    let key = RowKey::new(NOTES_NOTE, b"a".to_vec());
+    let refusal = check_batch(&NOTES, &read, &Batch::new().use_blob(key, core_rows::store::BlobHash::of(b"bytes")), &t).expect_err("a read uses no bytes");
+    assert_eq!(refusal.word, gate_words::READ_WROTE);
+}
+
 #[test]
 fn a_pack_writing_grant_grant_is_refused() {
     let t = tables();
@@ -465,6 +480,16 @@ fn a_pack_writes_its_own_kinds_in_memorys_tables_through_memorys_moves() {
     assert_eq!(refusal.word, gate_words::NOT_YOUR_TABLE);
     // And it lands, stamped by the actor it names.
     commit_at(&mut g, plan("c21", ReceiptEnd::Applied, batch), times(50)).expect("lands");
+}
+
+// Guards against a pack rewriting another person's Memory row under a forged writer.
+#[test]
+fn a_row_naming_another_writer_than_the_actor_is_refused() {
+    let mut g = gate();
+    let (_, batch) = memo_batch(&g, person("mallory").id, b"memo-2", Vec::new());
+    let refusal = commit_at(&mut g, plan("c22", ReceiptEnd::Applied, batch), times(51)).expect_err("another writer");
+    assert_eq!(refusal.word, words::WRITER_MISMATCH);
+    assert_eq!(g.store.snapshot().seq(), 0);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -541,6 +566,60 @@ fn chain(g: &Gate, drafts: Vec<(Name, Vec<u8>)>, at: u64) -> Vec<core_vault::Sig
 fn admit(p: core_people::PersonId) -> (Name, Vec<u8>) {
     let a = core_people::acts::Admitted { person: p, kind: core_people::PersonKind::Human, invitation: None, rooting: false, first: false };
     (core_people::acts::KIND_PERSON_ADMITTED, postcard::to_allocvec(&a).expect("encodes"))
+}
+
+// A take-back folded in the same plan ends the Grant its write runs under, so the write is refused and nothing lands.
+#[test]
+fn a_write_under_a_grant_ended_in_the_same_plan_is_refused_with_nothing_landed() {
+    let mut g = rooted();
+    let p2 = core_people::PersonId::of(&[b"second"]);
+    let give = core_grant::fold::Give {
+        holder: Holder::person(p2),
+        role: None,
+        powers: [core_decls::grant::powers::READ].into(),
+        reach: core_grant::Reach::Vault,
+        kind: core_grant::GrantKind::Ordinary,
+        line_maxima: Default::default(),
+        widens: None,
+    };
+    let give_draft = (core_grant::fold::act_kinds::GIVE, core_grant::fold::payload(&give));
+    let acts = chain(&g, vec![admit(p2), give_draft], 50);
+    let given = core_grant::GrantId::of(&[&acts[1].id().0.to_stored()]);
+    let who = Holder::person(g.folded.people.first_person().expect("the first person"));
+    let mut first = plan("give", ReceiptEnd::Applied, Batch::new());
+    first.header.actor = who;
+    first.header.for_whom = who;
+    first.header.under = Vec::new();
+    first.header.place = core_vault::log::log_place();
+    first.acts = acts;
+    commit_at(&mut g, first, times(50)).expect("the admission and the give land");
+    assert_ne!(
+        g.folded.grant.grant(&given).map(|(_, s)| s),
+        Some(core_grant::GrantState::Ended),
+        "the Grant stands before the take-back"
+    );
+
+    let take_back = (
+        core_grant::fold::act_kinds::TAKE_BACK,
+        core_grant::fold::payload(&core_grant::fold::TakeBack { grant: given }),
+    );
+    let mut late = plan("late", ReceiptEnd::Applied, Batch::new().put(note("late", "under an ended Grant")));
+    late.header.under = vec![given.0];
+    late.acts = chain(&g, vec![take_back], 51);
+    let seq = g.store.snapshot().seq();
+    let refusal = commit_at(&mut g, late, times(51))
+        .expect_err("a take-back folded in this plan ends the Grant the write runs under");
+    assert_eq!(refusal.word, gate_words::POWER_ENDED);
+    assert_eq!(g.store.snapshot().seq(), seq, "nothing landed");
+    assert!(
+        g.store.snapshot().get(&RowKey::new(NOTES_NOTE, b"late".to_vec())).is_none(),
+        "the write under the ended Grant did not land"
+    );
+    assert_ne!(
+        g.folded.grant.grant(&given).map(|(_, s)| s),
+        Some(core_grant::GrantState::Ended),
+        "the take-back itself did not land"
+    );
 }
 
 #[test]

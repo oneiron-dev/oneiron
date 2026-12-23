@@ -256,3 +256,10 @@ read as open again; the entry that hears the evidence go arms its deadlines agai
 meetings) with the forms of `src/forms.rs`; the kind `commitments.due` (a record of Memory's; whoever reminds hears it,
 takes the record's id from the heard key and reads `DueRow` through `commitments.get_due`, the promise through
 `commitments.get`); the field `commitments.releases` of a record that releases a promise.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: An open promise ends only on the word of the one it is owed to, in a record that counterpart wrote naming it. Guard: `tests/real_vault/main.rs::a_release_on_the_debtors_own_word_about_the_promise_is_refused`. Break: in `src/body/writes.rs`, `word_of_the_counterpart`, `.filter(|row| key.table == TABLE_RECORD && row.stamp.who == counterpart)?;` becomes `.filter(|row| key.table == TABLE_RECORD && (row.stamp.who == counterpart || true))?;`.
+- **read/write beyond grant**: what an agent or outside writer states another owes is a proposal until a person opens it, never an open promise in that person's name. Guard: `tests/owner_key_commitments.rs::the_parties_tie_their_own_promise_and_an_opening_ties_only_the_owners`. Break: in `src/body/writes.rs`, `make`, `let proposal = extracted || !states_their_own(cx, core, &promise);` becomes `let proposal = extracted && false;`.

@@ -939,4 +939,33 @@ mod tests {
         drop(conn);
         server.join().unwrap();
     }
+
+    // A reply holding both a result and an error must never pass as a completed call.
+    #[test]
+    fn a_reply_with_both_result_and_error_is_no_completed_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let door = door_in(dir.path());
+        let listener = UnixListener::bind(&door).unwrap();
+        let conn = Connection::connect(&door).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut reader = BufReader::new(peer.try_clone().unwrap());
+            let mut req = String::new();
+            reader.read_line(&mut req).unwrap();
+            let parsed: Value = serde_json::from_str(&req).unwrap();
+            let id = parsed["id"].as_u64().unwrap();
+            writeln!(
+                peer,
+                "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"ok\":true}},\"error\":{{\"code\":-32000,\"message\":\"refused\"}}}}"
+            )
+            .unwrap();
+            peer.flush().unwrap();
+        });
+        let err = conn.ask("status", "{}").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+        assert!(err.to_string().contains("exactly one"), "{err}");
+        drop(conn);
+        server.join().unwrap();
+    }
 }

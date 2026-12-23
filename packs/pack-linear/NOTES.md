@@ -218,3 +218,9 @@ Linear's page cursor) and `linear.account` (a login handle) hold no content of p
 ## Names others lean on
 None lean on it. Its send verb is `linear.push` (`PushArgs`); it fills `tasks.tracker` with `linear.task_changed`; its
 kinds are heard by nobody; the account id is `account_id()`. The full list: `NAMES.md` of the builder's hand-in.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A push approved under one kept login leaves only under that login; a login connected after the ask refuses the push. Guard: `tests/linear/main.rs::send::a_push_approved_under_one_login_leaves_only_under_that_login`. Break: in `src/body.rs`, `push`, `if self.login(view)? != args.login {` becomes `if false && self.login(view)? != args.login {`.

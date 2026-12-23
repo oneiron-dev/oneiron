@@ -560,4 +560,34 @@ mod tests {
             assert!(!part.counted(&at_another_place.id) && !part.counted(&made_after_its_line.id));
         }
     }
+
+    // Loss guarded: a concurrent second start substitutes the thread audience under the same id.
+    #[test]
+    fn a_thread_start_that_is_not_the_checked_making_of_its_id_is_refused() {
+        let room_place = Place { relationship: Axis::One(id("the room's place")), ..Place::whole_world(id("world")) };
+        let thread_place = Place { relationship: Axis::One(id("the thread's place")), ..Place::whole_world(id("world")) };
+        let made = RoomRoster::make_at(room_place, RoomRoles::shipped(), &human(id("first")), Moment(1)).unwrap().roster;
+        let room = made.room();
+        let added = made.add(&human(id("first")), id("second"), History::Full, None, Moment(2)).unwrap();
+        let r1 = act(ACT_ROOM_MADE, 1, head_payload(&made), &[]);
+        let r2 = act(ACT_ROOM_LINE, 2, line_payload(room, &added.line), &[&r1]);
+        let thread = PrivateThread::start_in(&added.roster, thread_place.clone(), &human(id("first")), VaultStanding::Other, Moment(4)).unwrap().roster;
+        let mut part = Rosters::default();
+        for a in [&r1, &r2] {
+            RosterActs.fold_act(&mut part, a, &person(id("first"))).unwrap();
+        }
+        RosterActs.fold_act(&mut part, &act(ACT_THREAD_STARTED, 4, head_payload(&thread), &[&r2]), &person(id("first"))).unwrap();
+        let before = part.clone();
+        // Concurrent second starts bound to the same thread id, written after the room acts only:
+        // one by another starter in the room, one at another place by the first starter.
+        let by_second = PrivateThread::start(thread.thread(), room, thread_place.clone(), &human(id("second")), Moment(4)).unwrap().roster;
+        let elsewhere = Place { relationship: Axis::One(id("another place")), ..Place::whole_world(id("world")) };
+        let at_another_place = PrivateThread::start(thread.thread(), room, elsewhere, &human(id("first")), Moment(4)).unwrap().roster;
+        for (n, by, second) in [(5, id("second"), by_second), (6, id("first"), at_another_place)] {
+            let refused = RosterActs.fold_act(&mut part, &act(ACT_THREAD_STARTED, n, head_payload(&second), &[&r2]), &person(by));
+            assert_eq!(refused.unwrap_err().word, words::LOG_LINE_ALTERED, "a start that is not the checked making of its id");
+        }
+        assert_eq!(part.threads[&thread.thread()], thread, "one thread id keeps its one start");
+        assert_eq!(part, before);
+    }
 }

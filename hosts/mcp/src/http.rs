@@ -665,6 +665,63 @@ mod tests {
         assert_eq!((spy.lookups, spy.seat_calls), (0, 0));
     }
 
+    // A bad-subject token must not reach a seat and call the door under its key.
+    #[test]
+    fn a_token_with_an_empty_or_control_subject_never_reaches_its_seat() {
+        let host = resource();
+        let secret = "opaque-bad-subject-token-31";
+        let auth = format!("Bearer {secret}");
+        let notice = json!({
+            "jsonrpc": "2.0",
+            "method": "tools/list",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {}
+                }
+            }
+        })
+        .to_string();
+        for subject in ["", "a\u{1}b"] {
+            let token = Token {
+                subject: subject.into(),
+                ..valid_token(&host)
+            };
+            let seat = Seat {
+                issuer: host.issuer.clone(),
+                subject: subject.into(),
+                scope: host.scope.clone(),
+                server: Server {
+                    door: PathBuf::from("/nonexistent-door-never-touched"),
+                    key: Some(make_key("bad-subject")),
+                    folder: None,
+                    place: Some(r#"{"world":"home"}"#.into()),
+                    forms: Forms::walked(&[]),
+                },
+                replies: Replies::new(0),
+            };
+            let mut spy = SpyAccess::with_token_and_seat(Some(token), Some(seat));
+            let resp = handle(
+                &host,
+                Request {
+                    method: "POST",
+                    target: "/mcp",
+                    headers: &[
+                        ("Host", "mcp.example.test"),
+                        ("Content-Type", "application/json"),
+                        ("Authorization", &auth),
+                    ],
+                    body: &notice,
+                },
+                NOW,
+                &mut spy,
+            );
+            assert_eq!(resp.status, 401, "subject {subject:?}: {}", resp.body);
+            assert_eq!((spy.lookups, spy.seat_calls), (1, 0), "subject {subject:?}");
+            assert_no_bearer_leak(&resp, secret);
+        }
+    }
+
     #[test]
     fn token_and_seat_checks_reject_unverifiable_expired_mismatched_and_unkeyed() {
         let host = resource();
@@ -1686,5 +1743,57 @@ mod tests {
             assert_eq!(resp.status, expected_status, "{label}: {}", resp.body);
         }
         assert_eq!((spy.lookups, spy.seat_calls), (0, 0));
+    }
+
+    // One of several required scopes must not admit a token by itself.
+    #[test]
+    fn a_token_with_only_one_of_the_required_scopes_is_not_admitted() {
+        let mut host = resource();
+        host.scope = "notes.read notes.write".into();
+        let auth = "Bearer opaque-token".to_string();
+        let list = tools_list_body();
+        let post = Request {
+            method: "POST",
+            target: "/mcp",
+            headers: &[
+                ("Host", "mcp.example.test"),
+                ("Content-Type", "application/json"),
+                ("Authorization", &auth),
+            ],
+            body: &list,
+        };
+        for granted in [
+            vec!["notes.read".to_string()],
+            vec!["notes.write".to_string()],
+        ] {
+            let token = Token {
+                scopes: granted.clone(),
+                ..valid_token(&host)
+            };
+            let mut spy = SpyAccess::with_token_and_seat(Some(token), None);
+            let resp = handle(&host, post, NOW, &mut spy);
+            assert_eq!(
+                resp.status, 403,
+                "only {granted:?} of {}: {}",
+                host.scope, resp.body
+            );
+            assert_eq!(
+                (spy.lookups, spy.seat_calls),
+                (1, 0),
+                "only {granted:?} reached a seat"
+            );
+        }
+        let both = vec!["notes.read".to_string(), "notes.write".to_string()];
+        let token = Token {
+            scopes: both.clone(),
+            ..valid_token(&host)
+        };
+        let mut spy = SpyAccess::with_token_and_seat(Some(token), None);
+        let resp = handle(&host, post, NOW, &mut spy);
+        assert_eq!(
+            spy.seat_calls, 1,
+            "every required scope reaches the seat lookup: {}",
+            resp.body
+        );
     }
 }

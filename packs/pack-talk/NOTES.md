@@ -652,3 +652,10 @@ Rules of the old stream code, case by case:
 - A member who left reads what was written while they were in, nothing after: the pin is turned.
 - The band floor counts the roster read (an inner call): mended, as above. talk-5's band doors stand.
 - The window: measured again, as above. No window is built.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: the raw spans of an imported session are answered only to the ingester or the owner. Guard: `tests/kept_session.rs::continuation_keeps_its_revision_and_only_a_match_is_masked`. Break: in `src/body/imported.rs`, `read`, `&& (call.cx.actor.id == latest.ingester || call.cx.actor_is_owner(&call.core.owners()?))` becomes `&& true`.
+- **secret leaves**: A private thread's message is quoted only inside that thread. Guard: `tests::a_quote_names_text_the_writer_reads_on_its_own_branch_and_a_private_threads_message_only_inside_it`. Break: in `src/turn_plan.rs`, `check_quotes`, `if quoted.private_thread.is_some() && quoted.private_thread != placing.thread {` becomes `if false && quoted.private_thread.is_some() && quoted.private_thread != placing.thread {`.

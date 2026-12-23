@@ -95,3 +95,17 @@ fn our_hosts_key_cannot_demote_or_remove_a_machine_the_owner_answered_for() {
     assert_eq!(w.part.class_in_force(&laptop), Some(MachineClass::Yours));
     assert!(w.part.is_in(&laptop) && w.part.ends_held(&laptop).next().is_none());
 }
+
+// A second statement must not leave two generation-1 records that conflict.
+#[test]
+fn a_machine_never_replaces_its_stated_receiving_key() {
+    let mut w = World::start_a();
+    let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let key = receiving_key();
+    let stated_key = w.sign_next(&laptop_key, receiving_key_draft(laptop, key.clone()));
+    w.fold(&stated_key, PLAIN).unwrap();
+    assert_eq!(w.part.receiving_key(&laptop), Some(&key));
+    let other = w.sign_next(&laptop_key, receiving_key_draft(laptop, receiving_key()));
+    assert_eq!(word(w.fold(&other, PLAIN)), words::KNOWN_KEY);
+    assert_eq!(w.part.receiving_key(&laptop), Some(&key));
+}

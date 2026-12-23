@@ -229,3 +229,27 @@ pub fn call_from_folder(door: &Path, folder: &Path, params: &str) -> io::Result<
         .map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, reason))?;
     crate::answers::call_as(door, &key, params)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A remade key would lock out every grant enrolled for the key it replaces.
+    #[test]
+    fn making_a_key_where_one_is_named_keeps_the_existing_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("seat");
+        let first = OwnKey::make(&folder).unwrap();
+        let named = std::fs::read_to_string(folder.join(OWN_KEY_FILE)).unwrap();
+        assert!(
+            OwnKey::make(&folder).is_err(),
+            "a second key was made over the first"
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.join(OWN_KEY_FILE)).unwrap(),
+            named,
+            "the named key was rewritten"
+        );
+        assert_eq!(OwnKey::open(&folder).unwrap().public(), first.public());
+    }
+}

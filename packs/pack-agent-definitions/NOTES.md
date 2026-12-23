@@ -311,3 +311,9 @@ definition names answers `agentdef.no_such_agent` (`seat_of_an_agent_no_definiti
 look-up by the agent reads the `made` table at the place (keyed by the definition first, then the agent; a linear
 scan, kept). It fills `hubs.taker` (operation `hubs.taker.take`) with `agentdef.take_fetched`.
 The whole list: `NAMES.md` of the run.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A definition whose bound names places is refused at admit instead of being widened to a Grant at the whole vault. Guard: `tests/definition_lines.rs::saves::an_admit_from_a_bound_that_names_places_is_refused_and_names_its_need`. Break: in `src/body/admit.rs`, `admission_of`, `if !definition.bound.places.is_empty() || definition.bound.propose_only {` becomes `if definition.bound.propose_only {`.

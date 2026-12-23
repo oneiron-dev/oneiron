@@ -50,6 +50,21 @@ fn pe_12_a_rented_nodes_sign_in_proves_nobody() {
     assert_eq!(word(prove(&b.part, &b.rooting, &ch, &b.w.sign_in(&other, b.first, &ch))), words::BAD_PROOF);
 }
 
+// Guards our host's own key being enrolled for a person, where staff-held material would speak as them.
+#[test]
+fn pe_13_a_key_our_host_holds_is_nobodys() {
+    let (mut v, hh) = start_b();
+    let host = v.w.ks.public(&hh).unwrap();
+    let h = v.as_owner();
+    let enrol_itself = ActDraft::of(KIND_KEY_ENROLLED, &KeyEnrolment { person: v.first, key: host, class: KeyClass::Device, possession: None });
+    assert_eq!(word(v.fold(&hh, enrol_itself, &h)), words::HOST_ALONE);
+    let (dh, _) = first_owner_key_on_host(&mut v, &hh);
+    let poss = v.w.possession(&hh, v.first, KeyClass::RecoveryRoot);
+    let as_root = ActDraft::of(KIND_RECOVERY_ROOT_SET, &RecoveryRootSet { person: v.first, root: host, possession: Some(poss), anchor: v.w.key().1 });
+    assert_eq!(word(v.fold(&dh, as_root, &h)), words::HOST_ALONE);
+    assert_eq!(v.part.person_of_key(&host), None);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Card T2: ends, and the joins with Vault, Project and Scope
 // ---------------------------------------------------------------------------------------------
@@ -114,4 +129,33 @@ fn the_first_persons_row_is_the_same_bytes_on_every_machine() {
     let (here, there) = (stored("here"), stored("there"));
     assert_eq!((&here.0, &here.1, &here.2), (&there.0, &there.1, &there.2));
     assert_ne!(here.3, there.3);
+}
+
+// Guards against a hold ending at its own stamp, landing at once and enrolling and removing keys with no wait.
+#[test]
+fn a_hold_ends_at_its_stamp_plus_the_wait_in_force() {
+    let (mut v, _, _, rh) = hosted_with_kit();
+    let h = Handed { now: Moment(0), recovery_wait: Some(1_000), ..v.as_owner() };
+    let (a, _) = ask(&mut v, vec![]);
+    let start = open_hold(&v.part, a, Moment(0), 0, machine("here")).unwrap();
+    assert_eq!(word(v.fold(&rh, start.act, &h)), words::WAIT_NOT_IN_FORCE);
+    let (a, _) = ask(&mut v, vec![]);
+    let start = open_hold(&v.part, a, Moment(0), 1_000, machine("here")).unwrap();
+    assert!(v.fold(&rh, start.act, &h).is_ok());
+}
+
+// Guards against the box-released key alone enrolling a new owner key or removing the owner's keys at once.
+#[test]
+fn the_boxs_key_alone_enrols_nothing_and_removes_nothing() {
+    let (mut v, _, dh, rh) = hosted_with_kit();
+    let h = v.as_owner();
+    let device = v.w.ks.public(&dh).unwrap();
+    let (nh, nk) = v.w.key();
+    let poss = v.w.possession(&nh, v.first, KeyClass::Device);
+    let enrol = enrol_key(&v.part, v.first, nk, KeyClass::Device, Some(poss)).unwrap();
+    assert_eq!(word(v.fold(&rh, enrol, &h)), words::BOX_OPENS_A_HOLD_ONLY);
+    assert_eq!(word(v.fold(&rh, remove_key(&v.part, v.first, device).unwrap(), &h)), words::BOX_OPENS_A_HOLD_ONLY);
+    let (nh, nk) = v.w.key();
+    let poss = v.w.possession(&nh, v.first, KeyClass::Device);
+    v.fold_kit(&rh, enrol_key(&v.part, v.first, nk, KeyClass::Device, Some(poss)).unwrap(), &h).unwrap();
 }

@@ -906,6 +906,35 @@ mod tests {
         }
     }
 
+    // Guards against one Owner row loosening a guarded act for the whole vault.
+    #[test]
+    fn an_owner_loosening_for_one_project_never_the_vault() {
+        let mut bed = Bed::with_owner("ann");
+        let project = Reach::At(place());
+        let landed = bed
+            .run(
+                &verb("checkin.write_mode_row"),
+                person("ann"),
+                "row",
+                &ModeChange::Put(loosening(project, guarded::ERASE)),
+            )
+            .expect("a loosening at one project lands");
+        bed.apply(landed.batch);
+        assert_eq!(
+            core_checkin::read_mode_rows(&bed.store.snapshot())
+                .rows
+                .len(),
+            1
+        );
+        let refused = bed.run(
+            &verb("checkin.write_mode_row"),
+            person("ann"),
+            "row2",
+            &ModeChange::Put(loosening(Reach::Vault, guarded::ERASE)),
+        );
+        assert_eq!(word(refused), core_checkin::words::NEVER_THE_VAULT);
+    }
+
     #[test]
     fn a_member_writes_no_owners_loosening() {
         let mut bed = Bed::with_owner("ann");

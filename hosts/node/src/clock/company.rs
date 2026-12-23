@@ -937,3 +937,53 @@ impl BoxTurn {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Guards against a boxed turn mounting a folder that covers the lead key folder.
+    #[test]
+    fn a_mount_overlapping_a_private_path_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let lead_key = base.join("lead-key");
+        let inside = lead_key.join("sub");
+        let workspace = base.join("workspace");
+        let view = base.join("view");
+        for dir in [&lead_key, &inside, &workspace, &view] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let turn = |new: PathBuf, views: Vec<PathBuf>| BoxTurn {
+            program: base.join("program"),
+            harness: base.join("harness"),
+            new,
+            seats: base.join("seats"),
+            lead_key: lead_key.clone(),
+            views,
+            place: "place".into(),
+            room: "room".into(),
+            lead: "lead".into(),
+            session: "session".into(),
+            model: "model".into(),
+            choices: "choices".into(),
+            task: "task".into(),
+        };
+        assert!(
+            turn(workspace.clone(), vec![view])
+                .validate_mounts(&[&lead_key])
+                .is_ok()
+        );
+        for overlapping in [
+            turn(workspace.clone(), vec![base.clone()]),
+            turn(workspace.clone(), vec![inside.clone()]),
+            turn(base.clone(), vec![]),
+        ] {
+            let err = overlapping.validate_mounts(&[&lead_key]).unwrap_err();
+            assert!(
+                err.to_string().contains("private path overlaps mount"),
+                "{err}"
+            );
+        }
+    }
+}

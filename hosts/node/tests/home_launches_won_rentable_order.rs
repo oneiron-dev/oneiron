@@ -513,3 +513,85 @@ fn an_attempt_both_go_for_is_launched_once() {
     home.passes(4);
     assert_eq!((home.launches(key), home.boxes()), ((1, 0), 0));
 }
+
+/// A signed Pause limit over this launch refuses its quote, so no hold is taken while paused.
+#[test]
+fn a_signed_pause_limit_refuses_the_meter_quote() {
+    let mut home = Home::open();
+    let here = home.here;
+    let (_, key) = home.ordered("paused at home", false, vec![here]);
+    home.launched_here(key);
+    let owner = home.s.v.owner_person().0;
+    let pause = policy::Limit {
+        scope: policy::Scope {
+            line: policy::LineKey {
+                provider: pack_linux_scope::PACK.to_string(),
+                payer: owner,
+                class: policy::Class::ComputeSeconds,
+                unit: Name::new("second"),
+            },
+            place: place(),
+            account: None,
+            person: None,
+            tree: None,
+            project: None,
+            purpose: None,
+        },
+        aliases: Vec::new(),
+        owner,
+        kind: policy::Kind::Pause,
+        from: Moment(0),
+        until: Moment(u64::MAX / 4),
+        zone: "UTC".into(),
+        windows: Vec::new(),
+        cap: PLENTY,
+        max_price: None,
+        slots: None,
+        permission: id("the Owner's word"),
+    };
+    let change = policy::Change {
+        source: "pause the home".into(),
+        place: place(),
+        revision: 1,
+        replaces: None,
+        words: "Compute spend is paused.".into(),
+        spoken_at: Moment(home.s.v.now()),
+        limits: vec![pause],
+    };
+    let verb = pack_budget_presets::verbs::LIMITS_CHANGE;
+    let _: policy::Entry = home.s.v.owner(verb, &change, place());
+    let launch = ScopeLaunch {
+        key,
+        scope_form: UNIT,
+        spec: bytes(&UnitSpec {
+            entry: "score".into(),
+            pin: ContentHash::of(WORKER),
+            inputs: Vec::new(),
+            tasks: 16,
+            grace_ms: SECOND,
+        }),
+        args: Vec::new(),
+        request: Request {
+            threads: 1,
+            memory_mib: 64,
+            disk_mib: 128,
+            ..Request::default()
+        },
+        devices: Vec::new(),
+        cutoff_at: Some(Moment(home.s.v.now() + RUN)),
+        require: REQUIRE_DEFAULT.to_vec(),
+        network: NETWORK_NONE,
+        outputs: Vec::new(),
+    };
+    home.question.lock().unwrap().launch = Some(launch);
+    home.passes(1);
+    let answer = home.question.lock().unwrap().answer.take();
+    let (quoted, _) = answer.expect("the home was asked");
+    let refused = quoted.expect_err("a signed pause limit refuses the quote");
+    assert_eq!(
+        refused.word,
+        Name::new("gate.meter_unavailable"),
+        "{refused:?}"
+    );
+    assert!(refused.why.contains("pause"), "{refused:?}");
+}

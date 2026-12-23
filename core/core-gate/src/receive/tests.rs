@@ -443,6 +443,34 @@ fn two_rows_of_one_partition_that_arrive_in_one_receive_leave_the_writers_shared
     assert_eq!(index_bodies(&f.a), index_bodies(&f.b), "B's index entries and shared counts are A's");
 }
 
+/// Guards a receive run landing a batch whose expectations no longer hold.
+#[test]
+fn a_receive_run_whose_expectation_no_longer_holds_lands_nothing() {
+    let (o, mut a) = open_a(true);
+    let key = put_note(&mut a, &o, "k", "w1", "first words", 50);
+    let from = me(&a);
+    let cx = Receiving { from, call: receive_call(from, t(80)), times: t(80) };
+    let mut run = RowRun::start(&a, &cx);
+    let held_row = raw(&a, &key).expect("the note is there");
+    run.units.push(Unit::Row(CarriedRow::new(key.clone(), held_row, MergeRule::LaterStamp, Vec::new())));
+    let judged_version = raw(&a, &key).expect("the note is there").version();
+    let batch = Batch::new()
+        .expect(key.clone(), Expected::Version(judged_version))
+        .put(Draft::of(key.clone(), NOTE, world("w1"), &"stale copy".to_string()));
+    run.lay(Vec::new(), batch);
+    // The row is written again after the run judged it: the expectation no longer holds.
+    put_note(&mut a, &o, "k", "w1", "live words", 71);
+    let mut report = ReceiveReport::default();
+    flush(&mut a, &mut Some(run), &cx, &mut report, &mut None);
+    assert!(
+        report.refused.iter().any(|r| r.word == crate::words::STALE),
+        "the run is refused whole: {:?}",
+        report.refused
+    );
+    let row = raw(&a, &key).expect("the live row stands");
+    assert_eq!(row.read::<String>().expect("the note's text"), "live words", "the stale copy was not merged over it");
+}
+
 #[test]
 fn a_signed_act_that_arrives_before_its_parent_is_held_aside_and_counts_when_the_parent_arrives() {
     let mut f = fixture(true, Reach::Vault);

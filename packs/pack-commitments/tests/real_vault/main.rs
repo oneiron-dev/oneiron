@@ -272,3 +272,16 @@ fn a_promise_archived_while_open_never_lapses_and_its_phases_are_dropped() {
     vault.reopen();
     assert_eq!(made_since, 1, "and its series makes no further occurrence");
 }
+
+// Loss: the one who owes ends his own debt on a record he wrote himself, without the counterpart's word.
+#[test]
+fn a_release_on_the_debtors_own_word_about_the_promise_is_refused() {
+    let mut vault = vault();
+    let ben = vault.let_in("Ben", Some(home()));
+    let due = due_in(&vault, 2 * DAY);
+    let made = make(&mut vault, promise(WORDS, ben.person.into(), due), Vec::new());
+    let own_word_about_it = record(&mut vault, "I say it is released", &[(FIELD_RELEASES, made.promise.to_hex())]);
+    let release = refused(vault.owner_answer(verbs::RELEASE, &ReleaseArgs { promise: made.promise, word: Some(own_word_about_it) }, home()));
+    assert_eq!(release.word, words::NO_EVIDENCE);
+    assert_eq!(state_of(&mut vault, made.promise).state, Stated::Open);
+}

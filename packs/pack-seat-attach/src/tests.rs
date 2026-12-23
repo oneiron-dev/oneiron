@@ -305,3 +305,14 @@ fn declaration_pin() {
 
 #[path = "../../declaration_pin.rs"]
 mod declaration_pin;
+
+// Guards against another person silently taking over a standing attachment and its wakes.
+#[test]
+fn a_second_person_cannot_attach_over_a_standing_attachment_of_another_person() {
+    let row = a_row();
+    let refusal = lease::attach(Some(&row), row.agent, id(1002), "another tool".into(), row.place.clone(), Moment(1)).unwrap_err();
+    assert_eq!(refusal.word, crate::words::ATTACHED_BY_ANOTHER, "{refusal:?}");
+    // The standing attacher re-attaching (no try carried) still lands, with its own harness name.
+    let again = lease::attach(Some(&row), row.agent, row.by, "a tool".into(), row.place.clone(), Moment(1)).expect("the same person's re-attach lands");
+    assert_eq!((again.by, again.harness.as_str(), again.attached), (row.by, "a tool", true));
+}

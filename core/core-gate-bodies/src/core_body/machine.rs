@@ -515,6 +515,16 @@ mod tests {
         assert_eq!(a.acts.iter().map(|d| d.kind.clone()).collect::<Vec<_>>(), vec![core_setting::ACT_SET]);
     }
 
+    // A machine with no Grant on the whole vault must not be made a full copy.
+    #[test]
+    fn a_full_copy_needs_a_grant_on_the_whole_vault() {
+        let mut bed = Bed::with_owner("ann");
+        let mut ks = core_secret::Keystore::in_memory();
+        let m = machine_in(&mut bed, &mut ks);
+        let r = bed.run(&verb("machine.set_residence"), person("ann"), "res", &ResidenceArgs { machine: m, level: ResidenceLevel::FullCopy });
+        assert_eq!(word(r), core_machine::words::HOLDS_NOTHING, "a machine with no Grant holds nothing");
+    }
+
     #[test]
     fn read_lists_the_machines_in() {
         let mut bed = Bed::with_owner("ann");

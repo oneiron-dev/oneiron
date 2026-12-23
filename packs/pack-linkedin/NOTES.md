@@ -238,3 +238,9 @@ None (no pack leans on this one). The port's entries, the verbs, the kinds, the 
 `forms-browser`, `forms-channel-identity`), compared byte for byte with the channels pack's in
 `the_forms_of_the_port_read_byte_for_byte_as_the_channels_packs_own` and with the channel-identity pack's in
 `the_forms_of_the_identity_read_read_byte_for_byte_as_the_channel_identity_packs_own`.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A pull proceeds only when the page shows the member's own LinkedIn account signed in. Guard: `tests_body::a_pull_is_refused_when_the_page_shows_another_account_signed_in`. Break: in `src/body.rs`, `signed_in_as`, `Some(shown) if shown.eq_ignore_ascii_case(member) => Ok(()),` becomes `Some(shown) if shown.eq_ignore_ascii_case(member) || true => Ok(()),`.

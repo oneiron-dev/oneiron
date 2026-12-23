@@ -474,6 +474,57 @@ fn reentering_a_pending_mutation_keeps_the_first_request() {
     }
 }
 
+// Loss guarded: a retried launch reaches the host a second time and is billed twice.
+#[test]
+fn a_repeat_launch_under_the_same_key_while_an_effect_is_pending_sends_nothing_to_the_host() {
+    let key = id("scope key");
+    let request = RequestKey {
+        act: id("this act"),
+        number: 3,
+    };
+    let gate = Gate::answering(PortAnswer::Journalled(request));
+    let running_row = JournalRow {
+        key,
+        state: running(),
+        pending: None,
+        updated_at: Moment(1),
+    };
+    let stopped = run(
+        Op::Stop,
+        &cx(5),
+        &Journal::holding(&running_row),
+        postcard::to_allocvec(&ScopeKey { key }).unwrap(),
+        &gate,
+    )
+    .unwrap();
+    let asked = written(&stopped).expect("the stop is journalled as pending");
+    assert_eq!(
+        gate.sent.take().len(),
+        1,
+        "the first effect reached the host once"
+    );
+    let mut later = cx(9);
+    later.act = id("second act");
+    let answer = run(
+        Op::Launch,
+        &later,
+        &Journal::holding(&asked),
+        postcard::to_allocvec(&launch(key)).unwrap(),
+        &gate,
+    )
+    .unwrap();
+    assert_eq!(
+        answer.output,
+        postcard::to_allocvec(&ScopeState::NotKnown).unwrap(),
+        "the repeat reads as the pending launch did"
+    );
+    assert_eq!(written(&answer), None, "no second intent is journalled");
+    assert!(
+        gate.sent.borrow().is_empty(),
+        "nothing reaches the host a second time"
+    );
+}
+
 /// A force passes a graceful stop that is pending and one the host took, and is asked until the unit is seen to have
 /// ended. Nothing passes a pending force: not a graceful stop, and not the late answer to the one before it.
 #[test]

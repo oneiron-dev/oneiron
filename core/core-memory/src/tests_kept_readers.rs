@@ -892,3 +892,23 @@ fn pack_on_way_reads_room_turn_and_derived_plain_row_only_for_admitted_caller() 
         &[false, true, false],
     ));
 }
+
+// Absence must not open a private turn to a vault-wide reader.
+#[test]
+fn a_threads_turn_before_its_roster_is_folded_is_the_owners_alone() {
+    use crate::kept_readers::{given_to_the_owner_alone, roster_admits_row};
+    let (store, mut handle) = Store::open_in_memory();
+    let turn = say(&mut handle, 5, place("thread"), "the private word");
+    let orphan = turn_key(ConversationId::of(&[b"not here"]), TurnId::of(&[b"an orphan"]));
+    let body = TurnBody { conversation: ConversationId::of(&[b"not here"]), session: SessionId::of(&[b"s"]), author: id("ana"), at: Moment(6), follows: None, thread: None, text: "an orphan".into(), level: level::PRIVATE, kept: Vec::new() };
+    apply(&mut handle, 6, Batch::new().put(Draft::in_form(orphan.clone(), TABLE_TURN, place("elsewhere"), &body).expect("a form encodes")));
+    let view = store.snapshot();
+    let owner = reader_scope(id("owner"), Moment(100), Proved::Owner { worlds: &[world()] });
+    let admin = reader_scope(id("eve"), Moment(100), Proved::Sights(&[Sight { place: Place::whole_world(world()), window: Window::ALWAYS, floor: level::RESTRICTED }]));
+    for key in [&turn, &orphan] {
+        assert!(read_row_by_one_reader(&view, &owner, key).is_some(), "the Owner reads {key:?}");
+        assert!(read_row_by_one_reader(&view, &admin, key).is_none(), "a vault-wide reader is given nothing of {key:?}");
+        assert!(!roster_admits_row(&view, &admin, key), "the roster judge admits no vault-wide reader to {key:?}");
+        assert!(given_to_the_owner_alone(&view, key), "{key:?} is the Owner's alone");
+    }
+}

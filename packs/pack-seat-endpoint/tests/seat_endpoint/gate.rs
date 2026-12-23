@@ -102,6 +102,14 @@ fn a_try_at_an_endpoint_paid_by_use_ends_refused_with_paid_not_carried_and_nothi
     assert_eq!(requests(&mut vault), 0);
 }
 
+// A definition bound to another seat must not spend this endpoint.
+#[test]
+fn a_definition_that_names_another_seat_sends_nothing() {
+    let mut vault = vault(Setup { definition: definition(Some("loop"), &[SLUG]), ..setup(answers) });
+    assert_eq!(try_once(&mut vault).end, SeatEnd::Failed { word: words::NOT_THIS_SEAT });
+    assert_eq!(requests(&mut vault), 0);
+}
+
 // Sentence 6, the secret's host part, against the real hub: an endpoint whose host carries a login (user info, a
 // query token) is REFUSED with the hub's word when the Owner puts it, the refusal names nothing of the value, and no
 // stored row holds the token. The seat adds no rule of its own (the brief's ruling (a)).
@@ -174,4 +182,16 @@ fn a_hosted_endpoint_is_handed_the_owners_words_about_the_agent() {
     let kit: Kit = persona(&mut vault, pack_persona::verbs::KIT_COMPILE, &KitCompileArgs { person: agent(), situation: String::new(), room_tokens: u32::MAX, reader: SLUG.to_string(), leaves_to: LeavesTo::Hosted });
     assert!(!kit.text.is_empty() && !kit.parts.is_empty(), "{kit:?}");
     assert!(!kit.cut.iter().any(|cut| cut.why.as_str() == "persona.may_leave_not_built"), "no row is cut for leaving: {kit:?}");
+}
+
+// Guards against spending the owner's endpoint money on a definition turned off.
+#[test]
+fn a_try_for_an_agent_switched_off_or_retired_ends_agent_off_and_sends_nothing() {
+    for (off, retired) in [(true, false), (false, true)] {
+        let mut vault = vault(Setup { off, retired, ..setup(answers) });
+        let ended = try_once(&mut vault);
+        assert_eq!(ended.end, SeatEnd::Failed { word: words::AGENT_OFF }, "off: {off}, retired: {retired}");
+        assert!(ended.streams.is_empty());
+        assert_eq!(requests(&mut vault), 0, "off: {off}, retired: {retired}");
+    }
 }

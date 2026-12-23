@@ -847,6 +847,41 @@ fn a_guess_at_a_kept_value_ends_the_act_with_the_word_whatever_the_body_does_wit
     no_row_holds(&b.gate, FAKE_KEY);
 }
 
+// Guards against a pack body learning a kept value by guessing through an inner verb.
+#[test]
+fn a_guess_through_a_nested_verb_ends_the_outer_act_with_its_word() {
+    let script = Script::answering(Vec::new());
+    let mut b = open_with_mail(&script);
+    put_value(&mut b, "put", secret_verbs::USE, at(1_900));
+    let give = core_grant::fold::Give {
+        holder: crate::judge::pack_holder(&MAIL),
+        role: None,
+        powers: [MAIL_SEND].into_iter().collect(),
+        reach: Reach::Vault,
+        kind: core_grant::GrantKind::Ordinary,
+        line_maxima: BTreeMap::new(),
+        widens: None,
+    };
+    done(b.call("give mail", grant_verbs::GIVE, &give, at(1_910)));
+    let carries = crate::effect::words::REQUEST_CARRIES_LOGIN;
+    let guess = format!("guess {}", String::from_utf8_lossy(FAKE_KEY));
+    let (refusal, receipt) = refused(b.call(
+        "a guess through another verb",
+        MAIL_RELAY,
+        &guess,
+        at(2_000),
+    ));
+    assert_eq!(
+        refusal.word, carries,
+        "the outer act ends with the word: {refusal:?}"
+    );
+    let receipt = receipt.expect("the guess leaves a trace: the outer act's receipt");
+    assert_eq!(
+        (receipt.verb, receipt.end, receipt.word),
+        (MAIL_RELAY, ReceiptEnd::Refused, Some(carries))
+    );
+}
+
 /// gate-j1-17 mended (J2): `markers::settle_one` hands every settled ask to `effect::route_settled`
 /// first, so the Owner's "send again" reaches the intent through `tick`.
 #[test]
@@ -900,6 +935,35 @@ fn owners_send_again_after_an_unknown_send(through_tick: bool) {
 // ---------------------------------------------------------------------------------------------
 // 3. A due job through `run`
 // ---------------------------------------------------------------------------------------------
+
+// Guards against a job being judged and run under another pack's contract and grant reach.
+#[test]
+fn a_job_firing_another_packs_verb_is_refused() {
+    let script = Script::answering(Vec::new());
+    let mut b = open_with_mail(&script);
+    let work = Id::of(crate::judge::PURPOSE_EFFECT, &[b"work"]);
+    let seq = b.gate.seq();
+    let req = CallReq {
+        call: CallId::of(&[b"not its"]),
+        verb: Name::new("mail.other"),
+        input: frame(&"x".to_string()),
+        presented: Presented::OneMachine,
+        for_whom: None,
+        place: place(),
+    };
+    let (refusal, receipt) = refused(run(
+        &mut b.gate,
+        req,
+        Origin::Job {
+            pack: Name::new("other"),
+            job: MAIL_SEND,
+            work,
+        },
+        at(2_000),
+    ));
+    assert_eq!((refusal.word, receipt), (words::JOB_NOT_THE_PACKS, None));
+    assert_eq!(b.gate.seq(), seq, "nothing written");
+}
 
 // ---------------------------------------------------------------------------------------------
 // 4. The second person

@@ -260,3 +260,14 @@ fn memo(gate: &mut Gate, origin: &str, ms: u64) {
     };
     done(call(gate, origin, "memory.put_record", &memo, home(), at(ms)));
 }
+
+// Loss: the pack's entry receives the key and kind of a row it may not read, and can log them out.
+#[test]
+fn a_row_the_pack_may_not_read_is_not_told() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    done(call(&mut gate, "a slip", FILE.as_str(), &"hidden from ear".to_string(), home(), at(2_000)));
+    quiet_tick(&mut gate, 2_100);
+    quiet_tick(&mut gate, 2_200);
+    assert!(log(&gate).is_empty(), "the change of desk's own row was not told: {:?}", log(&gate));
+}

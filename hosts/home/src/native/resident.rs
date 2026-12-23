@@ -453,3 +453,68 @@ fn check_required_p_grants(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_pack_api::base::fingerprint::Purpose;
+    use serde_json::json;
+
+    fn grant(id: &Id, person: &Id, reach: Value, powers: &[&str]) -> Value {
+        json!({
+            "id": serde_json::to_value(id).unwrap(),
+            "holder": {"kind": "Person", "id": serde_json::to_value(person).unwrap()},
+            "role": null,
+            "powers": powers,
+            "reach": reach,
+            "giver": "Root",
+            "parent": null,
+            "kind": "Ordinary",
+            "line_maxima": {},
+            "narrowings": []
+        })
+    }
+
+    // A resident still holding vault-wide reach beside its at-place grant must not be proved.
+    #[test]
+    fn a_resident_still_holding_a_vault_wide_grant_is_not_proved_over_its_grants() {
+        let person = Id::of(Purpose::new("host.tests.resident_grants"), &[b"person"]);
+        let place = Place::whole_world(Id::of(
+            Purpose::new("host.tests.resident_grants"),
+            &[b"world"],
+        ));
+        let required = ["memory.read", "agentdef.seat_of", "agentdef.get"];
+        let reference = Reference {
+            vault: Id::of(Purpose::new("host.tests.resident_grants"), &[b"vault"]),
+            place,
+            person: PersonId(person),
+            definition: Id::of(Purpose::new("host.tests.resident_grants"), &[b"definition"]),
+            version: 1,
+            digest: ContentHash::of(b"digest"),
+            max_powers: required.iter().map(|power| Name::new(power)).collect(),
+        };
+        let shown = |vault_wide: bool| -> Shown {
+            let at_place = Id::of(Purpose::new("host.tests.resident_grants"), &[b"at-place"]);
+            let mut grants = vec![grant(
+                &at_place,
+                &person,
+                json!({"At": serde_json::to_value(place).unwrap()}),
+                &required,
+            )];
+            if vault_wide {
+                let wide = Id::of(Purpose::new("host.tests.resident_grants"), &[b"vault-wide"]);
+                grants.push(grant(&wide, &person, json!("Vault"), &["memory.read"]));
+            }
+            serde_json::from_value(json!({
+                "grants": grants.iter().map(|grant| json!([grant, "Standing"])).collect::<Vec<_>>()
+            }))
+            .expect("the shown grants read as grant.show reads them")
+        };
+        assert!(
+            check_live_grants(&shown(false), &reference, &BTreeSet::new()).is_ok(),
+            "a resident with only its at-place grant proves over its grants"
+        );
+        let refused = check_live_grants(&shown(true), &reference, &BTreeSet::new()).unwrap_err();
+        assert!(refused.contains("vault-wide"), "{refused}");
+    }
+}

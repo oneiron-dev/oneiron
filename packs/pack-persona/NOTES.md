@@ -505,3 +505,11 @@ for a contact is refused `persona.contact_card_not_built`; a struck row in a kep
 with an empty value and no sources; the identity line is struck by `card::identity_key(subject)` in `strike`. A person
 proposing a preference about another is refused `persona.not_the_subject`; a pack's accepted proposal acts and is
 answered `inferred`. The standing block is ordered by whose word, then by moment, then by key.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: A card is previewed and exported only by the person it is of. Guard: `tests::a_card_is_previewed_and_exported_only_by_the_person_it_is_of`. Break: in `src/body/cards.rs`, `compile`, `if self.cx.actor.id != args.subject {` becomes `if false && self.cx.actor.id != args.subject {`.
+- **secret leaves**: A claim of an unclear band never enters a persona card. Guard: `tests::the_card::a_claim_of_an_unclear_band_never_enters_a_card`. Break: in `src/card.rs`, `admits`, `None => false,` becomes `None => true,`.
+- **secret leaves**: restricted-band and above claims enter a card only for a live Owner with the restricted key on (and top_band above restricted). Guard: `tests/owner_key_persona.rs::owner_key_persona`. Break: in `src/card.rs`, `admits`, `self.of_a_live_owner && self.restricted` becomes `self.restricted`.

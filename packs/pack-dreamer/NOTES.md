@@ -335,3 +335,9 @@ None leans on this pack. Its own names are constants of `src/lib.rs`: the kinds 
 the keys, the model's switch with its positions, the files' paths, the jobs, the agent, and `agent::CALLS`, every
 verb of another pack a file tells the Dreamer to call, with where its owner publishes it. `// NAMES[agent-dispatch]`
 and `// NAMES[memory-consolidation]` mark the two spelled from a page that may still move.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **sole-copy data lost**: A dreamer note is written from every row it read, so an erase of a source takes the note and a reader not shown a source cannot read it. Guard: `tests/session_claims.rs::an_erase_of_a_message_takes_its_finding_and_the_rest_of_the_turn_is_read_again`. Break: in `src/body.rs`, `write_note`, `written_from: rows.to_vec(),` becomes `written_from: Vec::new(),`.

@@ -306,3 +306,11 @@ After the merge of the core's tree (the hearing of another pack's rows) and of m
   the old FIX 11514; since then only where the Owner set how many there are); the way out's language is the receiver's latest observation, the weight plays no part (old
   `K/compliance/opt_out_language.rs` lines 82 to 95 and `select_jurisdiction`); `crm.program.review` names no undo
   (`Undo::Unstated`: a put of the same words keeps a review).
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: A person's crm.step.send names exactly the member's own address as To; any other recipient frame is refused. Guard: `tests/crm/main.rs::gate::a_send_naming_another_address_than_the_members_own_is_refused`. Break: in `src/body/send.rs`, `hand_to_sender`, `!named[0].address.trim().eq_ignore_ascii_case(address.trim())` becomes `false && !named[0].address.trim().eq_ignore_ascii_case(address.trim())`.
+- **read/write beyond grant**: A step is not handed to the sending pack when compliance asks about the receiver; nothing is drafted. Guard: `tests/crm/main.rs::gate::a_receiver_compliance_asks_about_is_refused_before_anything_is_drafted`. Break: in `src/body/send.rs`, `hand_to_sender`, `if !verdict.asks.is_empty() {` becomes `if false && !verdict.asks.is_empty() {`.
+- **read/write beyond grant**: A stop standing for a person forbids every later send to them, including from another campaign. Guard: `tests/crm/main.rs::gate::a_stop_in_one_campaign_forbids_a_send_from_another_campaign_the_person_is_enrolled_in`. Break: in `src/body/send.rs`, `standing`, `if member::stopped(call, entry.person) {` becomes `if false && member::stopped(call, entry.person) {`.

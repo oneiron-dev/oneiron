@@ -73,3 +73,23 @@ fn a_sealer_that_names_its_capsule_again_still_ends_it_with_its_own_release() {
     let retire = w.sign_next(&owner, key_retirement_draft(one.id()));
     fold_by_the_log(&mut w, &retire).unwrap();
 }
+
+// Guards KR-5: a release must not end a capsule by records its own act never saw stated.
+#[test]
+fn a_release_proves_it_opens_a_capsule_only_by_the_key_records_it_saw_stated() {
+    let mut w = World::start_a();
+    let (_, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let (phone, phone_key, _) = w.pair(2, Reach::Vault, None, None);
+    let before_the_statement: Vec<_> = w.head.into_iter().collect();
+    let said = w.sign_next(&phone_key, receiving_key_draft(phone, core_secret::Keystore::in_memory().receiving_key().unwrap()));
+    w.fold(&said, PLAIN).unwrap();
+    let phones: Vec<Id> = w.part.key_records_of(&Recipient::machine(phone)).iter().map(|r| r.id.0).collect();
+    let to_the_phone = capsule(b"sealed to the phone");
+    let naming = w.sign(&laptop_key, key_records_named_draft(to_the_phone, &phones), before_the_statement, 20);
+    w.fold(&naming, PLAIN).unwrap();
+    let blind = w.sign(&phone_key, key_records_released_draft(to_the_phone), vec![naming.id()], 30);
+    assert_eq!(word(w.fold(&blind, PLAIN)), words::KEY_SIGNER_NOT_ON_TRUST_PATH, "the statement folded here first proves nothing the release did not see");
+    let seeing = w.sign(&phone_key, key_records_released_draft(to_the_phone), vec![naming.id(), said.id()], 40);
+    w.fold(&seeing, PLAIN).unwrap();
+    assert!(w.part.live_capsules_now().records.is_empty(), "a release that saw the statement ends the capsule");
+}

@@ -493,6 +493,24 @@ mod tests {
         assert_eq!(z.state_of(&id("friend")), RoomState::In);
     }
 
+    // Guards SP-4: an add needing a promotion must fall with it when the logs meet.
+    #[test]
+    fn an_add_that_needed_a_promotion_falls_with_the_promotion_when_the_logs_meet() {
+        let (maker, second, member) = (human(id("maker")), human(id("second owner")), human(id("member")));
+        let base = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &maker, Moment(1)).unwrap().roster;
+        let base = base.add(&maker, second.who, History::Full, Some(roles::OWNER), Moment(2)).unwrap().roster;
+        let base = base.add(&maker, member.who, History::Full, None, Moment(3)).unwrap().roster;
+        let x = base.remove(&maker, second.who, Moment(10)).unwrap().roster;
+        let y = base.set_role(&second, member.who, roles::OWNER, Moment(12)).unwrap().roster;
+        let y = y.add(&member, id("by the promotion"), History::Full, Some(roles::ADMIN), Moment(13)).unwrap().roster;
+        let y = y.add(&member, id("by the member"), History::Full, None, Moment(14)).unwrap().roster;
+        assert_eq!(y.state_of(&id("by the promotion")), RoomState::In, "counted alone, before the logs meet");
+        let xy = x.merge(&y).unwrap();
+        assert_eq!(xy.role_of(&member.who), Some(roles::MEMBER), "the promotion falls with its maker");
+        assert_eq!(xy.state_of(&id("by the promotion")), RoomState::NotIn, "an add needing the promotion falls with it");
+        assert_eq!(xy.state_of(&id("by the member")), RoomState::In, "a plain member add stands");
+    }
+
     #[test]
     fn sc_5_an_erased_person_is_never_restored_by_a_late_add_both_ways_round() {
         let base = a_room();
@@ -514,5 +532,23 @@ mod tests {
         let t = t.erase(id("second"), id("first"), Moment(3)).roster.merge(&late).unwrap();
         assert!(t.sights_of(&id("second")).is_empty());
         assert_eq!(t.add(&human(id("first")), id("second"), History::Full, Moment(4)).unwrap_err().word, words::PERSON_ERASED);
+    }
+
+    // Guards against a guest added under a fallen promotion still reading the room.
+    #[test]
+    fn sp_4_an_add_that_needed_a_promotion_falls_with_it() {
+        let (maker, second, member) = (human(id("maker")), human(id("second")), human(id("member")));
+        let base = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &maker, Moment(1)).unwrap().roster;
+        let base = base.add(&maker, second.who, History::Full, Some(roles::OWNER), Moment(2)).unwrap().roster;
+        let base = base.add(&maker, member.who, History::Full, None, Moment(3)).unwrap().roster;
+        let x = base.remove(&maker, second.who, Moment(10)).unwrap().roster;
+        let y = base.set_role(&second, member.who, roles::OWNER, Moment(11)).unwrap().roster;
+        let y = y.add(&member, id("by the promotion"), History::Full, Some(roles::ADMIN), Moment(12)).unwrap().roster;
+        let y = y.add(&member, id("by the member"), History::Full, None, Moment(13)).unwrap().roster;
+        assert_eq!(y.state_of(&id("by the promotion")), RoomState::In, "the promotion carries it on its own machine");
+        let xy = x.merge(&y).unwrap();
+        assert_eq!(xy.role_of(&member.who), Some(roles::MEMBER), "the promotion by someone removed counts for nothing");
+        assert_eq!(xy.state_of(&id("by the promotion")), RoomState::NotIn);
+        assert_eq!(xy.state_of(&id("by the member")), RoomState::In, "an add needing no promotion stands");
     }
 }

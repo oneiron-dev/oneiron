@@ -110,3 +110,21 @@ pub fn parse_guest_path(path: &str) -> Result<GuestPath, &'static str> {
         mount,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A dotdot component must not climb out of its mount.
+    #[test]
+    fn a_guest_path_with_a_dotdot_component_is_refused() {
+        assert_eq!(
+            parse_guest_path("/mnt/workspace/../skills/x"),
+            Err("sandbox virtual path must be canonical")
+        );
+        assert_eq!(
+            parse_guest_path("/mnt/workspace/skills/x").map(|path| path.mount()),
+            Ok(GuestMount::Workspace)
+        );
+    }
+}

@@ -95,3 +95,28 @@ fn the_last_machine_that_keeps_everything_is_removed_only_with_its_risky_setting
     assert!(allows_removing_last_full_copy(&setting));
     guard(&w, &none, allows_removing_last_full_copy(&setting), &w.home).unwrap();
 }
+
+// Guards MA-1: a machine's own key and our host's key must never pick the home.
+#[test]
+fn a_machine_key_and_our_hosts_key_never_pick_the_home() {
+    let mut ks = core_secret::Keystore::in_memory();
+    let owner_key = ks.generate();
+    let host = ks.generate();
+    let host_pub = ks.public(&host).unwrap();
+    let mut w = World::with(ks, owner_key, core_people::Rooting::Hosted { host: host_pub }, MachineClass::Hosted);
+    let hosted = first_machine_draft(&w.ks, &w.home_key, w.vault, w.owner, MachineClass::Hosted).unwrap();
+    let a = w.sign_next(&host, hosted);
+    w.fold(&a, PLAIN).unwrap();
+    let owner_key = w.owner_key.clone();
+    let pick = |machine| ActDraft::of(KIND_HOME_PICKED, &HomePick { machine });
+    let yours = Some(LinkAnswer { owner: w.owner, class: MachineClass::Yours });
+    let (laptop, laptop_key, signed) = w.pair(1, Reach::Vault, yours, None);
+    w.fold_grant(&signed[1]).unwrap();
+    let by_machine = w.sign_next(&laptop_key, pick(laptop));
+    assert_eq!(word(w.fold(&by_machine, PLAIN)), words::NOT_AN_OWNER, "a machine's own key picks no home");
+    let by_host = w.sign_next(&host, pick(laptop));
+    assert_eq!(word(w.fold(&by_host, PLAIN)), words::NOT_AN_OWNER, "our host's key picks no home");
+    let by_owner = w.sign_next(&owner_key, pick(laptop));
+    w.fold(&by_owner, PLAIN).unwrap();
+    assert_eq!(w.part.home(), Some(laptop), "the Owner's pick stands");
+}

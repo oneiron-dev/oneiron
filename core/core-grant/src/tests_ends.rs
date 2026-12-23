@@ -44,3 +44,21 @@ fn t2_an_end_does_not_reach_an_act_it_had_seen() {
     let after = v.act_of_another_notion("bob", vec![take.id()]);
     assert_eq!(word_of(v.judge_act(&bob, &powers::INVITE, &after, &ends)), words::MISSING_POWER);
 }
+
+// Guards a removed power still being judged held for an act the narrowing had not seen.
+#[test]
+fn t2_a_folded_narrowing_reaches_only_acts_it_had_not_seen() {
+    let mut v = Log::new(&["alice", "bob"]);
+    let bob = v.holder("bob");
+    let give = v.give("alice", bob, Some(roles::MEMBER), &[], vec![v.root]);
+    let gid = grant_of(&give);
+    let seen = v.act_of_another_notion("bob", vec![give.id()]);
+    let blind = v.act_of_another_notion("bob", vec![give.id()]);
+    let n = Narrow { grant: gid, at: Reach::Vault, removes: set(&[powers::WORK]), lower_maxima: BTreeMap::new() };
+    let narrow = v.sign("alice", act_kinds::NARROW, payload(&n), vec![seen.id()]);
+    v.ancestry.add(&narrow);
+    let ends = [proved(&narrow)];
+    v.fold(&narrow).unwrap();
+    assert_eq!(word_of(v.judge_act(&bob, &powers::WORK, &blind, &ends)), words::MISSING_POWER);
+    assert!(v.judge_act(&bob, &powers::WORK, &seen, &ends).is_yes());
+}

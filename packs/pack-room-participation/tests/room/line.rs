@@ -151,3 +151,24 @@ fn a_reader_with_no_power_is_refused_and_a_member_of_another_place_is_told_nothi
     assert_eq!(write_as(&mut vault, &resident, verbs::CLAIM, &claim(&far, agent)).expect_err("not shown").word.as_str(), "room.not_in_thread");
     assert_eq!(rows_of_the_pack(&mut vault)[0], 1);
 }
+
+// Guards: a silenced agent must not claim the line and speak in the room.
+#[test]
+fn an_agent_whose_posture_is_silent_takes_no_line() {
+    use core_pack_api::base::register::Name;
+    use core_pack_api::decls::setting::Value;
+    use pack_room_participation::keys;
+    let mut vault = vault();
+    let resident = agent(&mut vault, "an agent");
+    let holder = resident.person.0;
+    let turn = turn(&mut vault, "who can look at the pump");
+    task_from(&mut vault, &turn, &resident);
+    vault.put_setting(keys::POSTURE, Value::Name(Name::new("silent")));
+    let held_back = write_as(&mut vault, &resident, verbs::CLAIM, &claim(&turn, holder)).expect_err("a silent agent takes no line");
+    assert_eq!(held_back.word.as_str(), "room.posture_holds");
+    assert!(held_back.why.contains(keys::POSTURE.as_str()), "the refusal names the key: {}", held_back.why);
+    assert_eq!(rows_of_the_pack(&mut vault)[0], 0, "no claim was written");
+    vault.put_setting(keys::POSTURE, Value::Name(Name::new("chime")));
+    write_as(&mut vault, &resident, verbs::CLAIM, &claim(&turn, holder)).expect("back at chime the same claim is taken");
+    assert_eq!(rows_of_the_pack(&mut vault)[0], 1);
+}

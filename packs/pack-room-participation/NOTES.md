@@ -277,3 +277,10 @@ turn of a room before ROOM-N3.
   `TasksSeen` the length of its list and, where it is empty, `next`), whose two forms the crate `forms-tasks` does not
   hold yet: they are spelt again in `src/forms.rs`, marked `NAMES[tasks]`, and the bytes of `ListArgs` and of an empty
   `TasksSeen` are compared with `tasks`' own forms in the tests.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: An agent whose posture at the place is silent takes no line in the room. Guard: `tests/room/main.rs::line::an_agent_whose_posture_is_silent_takes_no_line`. Break: in `src/body/claim.rs`, `claim`, `if body.posture(cx, core, agent).mode == PostureMode::Silent {` becomes `if false && body.posture(cx, core, agent).mode == PostureMode::Silent {`.
+- **read/write beyond grant**: Claim, release, offer post and card withdraw act only for the proved actor: the input must name the actor themselves. Guard: `tests::acts_for_the_proved_actor::an_input_naming_another_agent_is_refused_on_claim_release_post_and_withdraw`. Break: in `src/body/mod.rs`, `acts_for`, `if cx.actor.kind == HolderKind::Person && cx.actor.id == named {` becomes `if true || (cx.actor.kind == HolderKind::Person && cx.actor.id == named) {`.

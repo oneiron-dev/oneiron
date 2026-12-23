@@ -263,6 +263,62 @@ mod tests {
         Id::of(Purpose::new("clock.handoff.test"), &[&[n]])
     }
 
+    // Guards against a planted intent naming a receiver other than the binding's handler.
+    #[test]
+    fn a_loaded_intent_whose_person_destination_is_not_the_handler_is_refused() {
+        let binding = Binding {
+            key: ItemKey {
+                vault: id(1),
+                place: Place::whole_world(id(2)),
+                room: id(3),
+                kind: "fetch".into(),
+                item: id(4),
+            },
+            asker: id(5),
+            source: [6; 32],
+            messages: vec![],
+            lead: id(5),
+            carrier: id(7),
+            handler: id(8),
+            rule: id(9),
+        };
+        let place = binding.key.place;
+        let profile: Profile = serde_json::from_value(serde_json::json!({
+            "vault": id(1).to_hex(),
+            "place": place,
+            "room": id(3).to_hex(),
+            "lead": id(5).to_hex(),
+            "carrier": id(7).to_hex(),
+            "seats": "/seats",
+            "carrier_key": "/carrier-key",
+            "new": "/new",
+            "lead_key": "/lead-key",
+        }))
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(
+            dir.path(),
+            &binding.key.vault.to_hex(),
+            &place.world.to_hex(),
+        )
+        .unwrap();
+        let good = Receiver {
+            person: binding.handler,
+            socket: PathBuf::from("/receiver"),
+        };
+        let intent = Intent::new(binding.clone(), Destination::Person(good));
+        intent.save(&store).unwrap();
+        let path = store.dir.join(&intent.name);
+        assert!(Intent::load(&path, &store, &profile).is_ok());
+        let wrong = Receiver {
+            person: id(99),
+            socket: PathBuf::from("/receiver"),
+        };
+        let planted = Intent::new(binding, Destination::Person(wrong));
+        planted.save(&store).unwrap();
+        assert!(Intent::load(&path, &store, &profile).is_err());
+    }
+
     #[test]
     fn only_the_bound_receipt_can_finish_an_uncertain_send() {
         let binding = Binding {

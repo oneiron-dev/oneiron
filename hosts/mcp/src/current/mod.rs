@@ -839,6 +839,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&keys);
     }
 
+    // Guards against a keyless page released to another folder or door.
     #[test]
     fn a_page_is_released_to_the_reader_it_was_cut_for_alone() {
         let at = folder("pages");
@@ -852,6 +853,18 @@ mod tests {
         let elsewhere = Server {
             folder: Some(at.clone()),
             place: Some(r#"{"room":"b"}"#.into()),
+            ..server()
+        };
+        let other_folder_at = folder("pages-other-folder");
+        let other_folder = Server {
+            folder: Some(other_folder_at.clone()),
+            place: reader.place.clone(),
+            ..server()
+        };
+        let other_door = Server {
+            door: PathBuf::from("/nonexistent/other-door"),
+            folder: Some(at.clone()),
+            place: reader.place.clone(),
             ..server()
         };
         let keys = folder("pages-key");
@@ -883,9 +896,14 @@ mod tests {
                 &format!(r#""name":"{MORE_TOOL}","arguments":{{"cursor":"{handle}"}}"#),
             )
         };
-        for other in [&elsewhere, &keyed] {
+        for (label, other) in [
+            ("another place", &elsewhere),
+            ("keyed", &keyed),
+            ("another folder", &other_folder),
+            ("another door", &other_door),
+        ] {
             let refused = answer(other, &replies, &more(2, &handle));
-            assert_eq!(refused["result"]["isError"], true, "{refused}");
+            assert_eq!(refused["result"]["isError"], true, "{label}: {refused}");
             assert_eq!(refused["result"]["resultType"], "complete");
             assert_eq!(
                 refused["result"]["structuredContent"]["error"]["word"],
@@ -923,7 +941,11 @@ mod tests {
             id += 1;
         }
         assert_eq!(joined, map, "the pages joined are the reply byte for byte");
-        let _ = (std::fs::remove_dir_all(&at), std::fs::remove_dir_all(&keys));
+        let _ = (
+            std::fs::remove_dir_all(&at),
+            std::fs::remove_dir_all(&other_folder_at),
+            std::fs::remove_dir_all(&keys),
+        );
     }
 
     #[test]

@@ -975,6 +975,49 @@ mod tests {
         assert!(completed(&bare).get(VIEW_FIELD).is_none());
     }
 
+    // Approval for one effect must not complete a call carrying another.
+    #[test]
+    fn request_state_changes_with_the_exact_effect_bytes_of_the_call() {
+        let server = fake_server(None, None);
+        let call = |raw: &str| CallParams {
+            name: TASKS_CREATE_TOOL.into(),
+            arguments: Some(RawValue::from_string(raw.to_string()).unwrap()),
+        };
+        let base_raw = r#"{"args":{"role":"Task","brief":{"objective":"obj-1","intent":""}}}"#;
+        let base = call(base_raw);
+        let parsed = parse_call(&server, &base).expect("a call that may be offered the form");
+        let form = inspect_with_schema(
+            TASKS_CREATE_VERB.into(),
+            "tasks.form.create_args".into(),
+            true,
+            fake_schema(),
+            &parsed.args_map,
+        )
+        .unwrap();
+        let state = request_state(&server, &base.name, &parsed, &form);
+        let same = call(base_raw);
+        let parsed_same = parse_call(&server, &same).unwrap();
+        assert_eq!(
+            state,
+            request_state(&server, &same.name, &parsed_same, &form)
+        );
+
+        // Another effect under the same call name and form, and the same effect
+        // in other bytes, are other calls than the one the state was issued for.
+        for raw in [
+            r#"{"args":{"role":"Task","brief":{"objective":"obj-2","intent":""}}}"#,
+            r#"{"args": {"brief": {"intent": "", "objective": "obj-1"}, "role": "Task"}}"#,
+        ] {
+            let other = call(raw);
+            let parsed_other = parse_call(&server, &other).expect("the other bytes still parse");
+            assert_ne!(
+                state,
+                request_state(&server, &other.name, &parsed_other, &form),
+                "the state also binds these effect bytes: {raw}"
+            );
+        }
+    }
+
     #[test]
     fn id_validation_accepts_rule_one_hex_or_bytes_only() {
         let valid_hex = format!("01{}", "a0".repeat(32));
@@ -989,5 +1032,41 @@ mod tests {
         assert!(is_valid_id(&json!(bytes)));
         bytes[0] = 0;
         assert!(!is_valid_id(&json!(bytes)));
+    }
+
+    /// Answers given for one place must not complete the call at another place.
+    #[test]
+    fn request_state_binds_the_effective_place() {
+        let server = fake_server(None, None);
+        let state_at = |place: &str| {
+            let arguments = json!({
+                "args": {"role": "Task", "brief": {"objective": "obj-1", "intent": ""}},
+                "place": serde_json::from_str::<Value>(place).unwrap(),
+            });
+            let call = CallParams {
+                name: TASKS_CREATE_TOOL.into(),
+                arguments: Some(RawValue::from_string(arguments.to_string()).unwrap()),
+            };
+            let parsed = parse_call(&server, &call).expect("a call that may be offered the form");
+            let form = inspect_with_schema(
+                TASKS_CREATE_VERB.into(),
+                "tasks.form.create_args".into(),
+                true,
+                fake_schema(),
+                &parsed.args_map,
+            )
+            .unwrap();
+            request_state(&server, TASKS_CREATE_TOOL, &parsed, &form)
+        };
+        assert_eq!(
+            state_at(r#"{"world":"a"}"#),
+            state_at(r#"{"world":"a"}"#),
+            "the same place, the same state"
+        );
+        assert_ne!(
+            state_at(r#"{"world":"a"}"#),
+            state_at(r#"{"world":"b"}"#),
+            "answers for one place do not complete a call at another"
+        );
     }
 }

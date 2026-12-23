@@ -1005,6 +1005,22 @@ mod tests {
         }
     }
 
+    // Guards against an own header in another case displacing a header the host writes.
+    #[test]
+    fn an_own_header_naming_a_written_header_in_any_case_is_not_sent() {
+        let port = port(NOWHERE.parse().unwrap(), false);
+        for name in ["AUTHORIZATION", "HOST"] {
+            let headers = vec![(name.to_string(), "two".to_string())];
+            let header = Some(("authorization".to_string(), b"Bearer stand-in".to_vec()));
+            let wire = WireRequest { act: act(), number: 0, destination: MAIL.into(), method: "POST".into(), path: "/send".into(), query: Vec::new(), headers, header, payload: Vec::new(), is_look_up: false, within_ms: None };
+            let wire = postcard::to_allocvec(&wire).unwrap();
+            match port.send(act(), &wire) {
+                SendOutcome::Failed { why } => assert!(why.contains(&format!("{name:?}")), "{name}: {why}"),
+                other => panic!("{name}: the send ends as failed, before any byte: {other:?}"),
+            }
+        }
+    }
+
     /// A login, and a kept value in a body, leave in the clear for this machine alone, unless the destination's row says
     /// otherwise; a request whose own headers name one that the host or the broker writes is not sent.
     #[test]
@@ -1188,6 +1204,16 @@ mod tests {
                 body.len()
             );
         }
+    }
+
+    // Guards against a far side's cookie or challenge reaching the act's answer.
+    #[test]
+    fn only_named_headers_from_a_far_sides_answer_are_handed_on() {
+        let written = b"HTTP/1.1 200 -\r\nContent-Type: text/plain\r\nSet-Cookie: session=chosen\r\nWWW-Authenticate: Bearer realm=\"mail\"\r\nRetry-After: 30\r\nContent-Length: 5\r\n\r\nhello".to_vec();
+        let port = port(NOWHERE.parse().unwrap(), false);
+        let mut far = Far { answer: written, asked: Vec::new() };
+        let answer = port.exchange(&mut far, "POST", HEAD, b"").ok().expect("a whole answer");
+        assert_eq!(answer.headers, vec![("Content-Type".to_string(), "text/plain".to_string()), ("Retry-After".to_string(), "30".to_string())]);
     }
 
     fn chunked(coded: &str) -> String {

@@ -46,6 +46,7 @@ const NOTES_WRITE: Name = Name::new("notes.write");
 const NOTES_LIST: Name = Name::new("notes.list");
 const NOTES_TRESPASS: Name = Name::new("notes.trespass");
 const NOTES_RELAY: Name = Name::new("notes.relay");
+const NOTES_QUIET: Name = Name::new("notes.quiet");
 const OTHER: Name = Name::new("other");
 const OTHER_THING: Name = Name::new("other.thing");
 
@@ -99,10 +100,13 @@ fn notes() -> Declaration {
             &[Name::new("notes.keep")],
         )
     };
+    let mut quiet = write(NOTES_QUIET);
+    quiet.answer_not_kept = true;
     d.verbs = vec![
         write(NOTES_WRITE),
         write(NOTES_TRESPASS),
         write(NOTES_RELAY),
+        quiet,
         VerbDecl::read(
             NOTES_LIST,
             Name::new("notes.query"),
@@ -113,6 +117,7 @@ fn notes() -> Declaration {
     d.jobs = vec![
         core_decls::schedule::JobDecl::new(NOTES_WRITE, core_decls::schedule::When::PerArming),
         core_decls::schedule::JobDecl::new(NOTES_LIST, core_decls::schedule::When::PerArming),
+        core_decls::schedule::JobDecl::new(NOTES_QUIET, core_decls::schedule::When::PerArming),
     ];
     d.hooks = vec![core_pack_api::HookDecl {
         name: Name::new("notes.guard"),
@@ -169,6 +174,12 @@ impl CompiledBody for NotesBody {
             "notes.write" => Ok(Answer {
                 output: b"written".to_vec(),
                 batch: note(&text_of(input)?),
+                waits_on: None,
+                ..Answer::default()
+            }),
+            "notes.quiet" => Ok(Answer {
+                output: b"off the record".to_vec(),
+                batch: Batch::new(),
                 waits_on: None,
                 ..Answer::default()
             }),
@@ -831,6 +842,174 @@ fn ga_4_a_held_act_is_admitted_once_and_the_second_resume_is_refused() {
         at(52),
     ));
     assert_eq!(again, b"written".to_vec());
+}
+
+/// Guards an answer declared not kept being stored for a repeat of its call.
+#[test]
+fn an_unkept_answer_is_not_kept_for_a_repeat_of_its_call() {
+    let mut gate = bench();
+    give(
+        &mut gate,
+        "give notes",
+        judge::pack_holder(&NOTES),
+        &[NOTES_QUIET],
+    );
+    let (output, _) = done(run(
+        &mut gate,
+        req("quiet write", NOTES_QUIET, text_frame("words"), None),
+        job(NOTES_QUIET),
+        at(30),
+    ));
+    assert_eq!(
+        output,
+        b"off the record".to_vec(),
+        "the answer is handed back once"
+    );
+    let kept = commit::find_call(&gate.store.snapshot(), &CallId::of(&[b"quiet write"]))
+        .expect("the key of the call");
+    assert_eq!(kept.answer, None, "and stored nowhere");
+    let (again, _) = done(run(
+        &mut gate,
+        req("quiet write", NOTES_QUIET, text_frame("words"), None),
+        job(NOTES_QUIET),
+        at(31),
+    ));
+    assert!(
+        again.is_empty(),
+        "a repeat is given no kept answer: {again:?}"
+    );
+}
+
+/// Guards a held act being admitted for a different frozen input than was asked about.
+#[test]
+fn a_held_act_is_not_admitted_for_another_frozen_input_than_the_one_asked_about() {
+    let mut gate = pack_gate();
+    let (held, _) = held_of(run(
+        &mut gate,
+        req("job write", NOTES_WRITE, text_frame("by the job"), None),
+        job(NOTES_WRITE),
+        at(30),
+    ));
+    approve(&mut gate, "approve", &held);
+    // The held row's frozen input rewritten to another text, its asked-about effect unchanged.
+    let snap = gate.store.snapshot();
+    let (mut row, version) = read_held(&snap, &held).expect("the held act is a row");
+    row.input = text_frame("another job");
+    let key = held_key(&held);
+    let plan = CommitPlan {
+        header: ActHeader {
+            call: CallId(id("tamper")),
+            verb: NOTES_WRITE,
+            actor: Holder::person(ann()),
+            for_whom: Holder::person(ann()),
+            place: world(),
+            under: Vec::new(),
+            origin: Origin::Host,
+            proved: None,
+        },
+        end: ReceiptEnd::Applied,
+        word: None,
+        batch: Batch::new()
+            .expect(key.clone(), Expected::Version(version))
+            .put(Draft::of(key, crate::kinds::KIND_HELD, world(), &row)),
+        arrived: Vec::new(),
+        acts: Vec::new(),
+        clear: Vec::new(),
+        keep_answer: None,
+    };
+    commit::commit_at(&mut gate, plan, at(41)).expect("the test rewrites the held row");
+    let (refusal, _) = refused(resume_held(&mut gate, held, at(50)));
+    assert_eq!(refusal.word, core_checkin::words::OTHER_EFFECT, "{refusal}");
+    let snap = gate.store.snapshot();
+    assert!(
+        snap.get(&RowKey::new(NOTE, b"another job".to_vec()))
+            .is_none(),
+        "the other effect never landed"
+    );
+    assert!(
+        snap.get(&RowKey::new(NOTE, b"by the job".to_vec()))
+            .is_none(),
+        "nothing of the act landed"
+    );
+}
+
+/// Guards two admissions of one held act through a held row changed under the resume.
+#[test]
+fn a_resumed_held_act_whose_row_changed_under_it_lands_nothing() {
+    let mut gate = pack_gate();
+    let (held, _) = held_of(run(
+        &mut gate,
+        req("job write", NOTES_WRITE, text_frame("by the job"), None),
+        job(NOTES_WRITE),
+        at(30),
+    ));
+    approve(&mut gate, "approve", &held);
+    let (row, version) = read_held(&gate.store.snapshot(), &held).expect("the held act is a row");
+    let read = gate.read_state(at(42));
+    let verb = read
+        .verbs
+        .get(&row.verb)
+        .cloned()
+        .expect("the verb is in force");
+    let flight = Flight {
+        call: row.call,
+        row: verb,
+        origin: row.origin.thaw(),
+        actor: row.actor.thaw(),
+        request: row.request,
+        input: row.input.clone(),
+        place: row.place,
+        for_whom: row.for_whom,
+        resumed: Some((row.clone(), version)),
+        hold: None,
+        clear: Vec::new(),
+        waited: None,
+        notes: Vec::new(),
+        from_outer: FromOuter::of_row(&row.origin),
+        heard: None,
+        hooks_floor: None,
+    };
+    let judged = judge_flight(&gate, &read, &flight, false).expect("the resumed act judges");
+    let Ran::Answered(out) = run_body(&mut gate, &flight, &judged, at(42)).expect("the body ran")
+    else {
+        panic!("the body waits on no inner act");
+    };
+    // The held row is written again between the body and the commit: a second admission's row.
+    let key = held_key(&held);
+    let plan = CommitPlan {
+        header: ActHeader {
+            call: CallId(id("tamper")),
+            verb: NOTES_WRITE,
+            actor: Holder::person(ann()),
+            for_whom: Holder::person(ann()),
+            place: world(),
+            under: Vec::new(),
+            origin: Origin::Host,
+            proved: None,
+        },
+        end: ReceiptEnd::Applied,
+        word: None,
+        batch: Batch::new()
+            .expect(key.clone(), Expected::Version(version))
+            .put(Draft::of(key, crate::kinds::KIND_HELD, world(), &row)),
+        arrived: Vec::new(),
+        acts: Vec::new(),
+        clear: Vec::new(),
+        keep_answer: None,
+    };
+    commit::commit_at(&mut gate, plan, at(41)).expect("the test rewrites the held row");
+    let (refusal, _) = refused(write(&mut gate, &flight, &judged, out, Vec::new(), at(43)));
+    assert_eq!(refusal.word, crate::words::STALE, "{refusal}");
+    let snap = gate.store.snapshot();
+    assert!(
+        snap.get(&RowKey::new(NOTE, b"by the job".to_vec()))
+            .is_none(),
+        "nothing of the act landed"
+    );
+    assert!(
+        read_held(&snap, &held).is_some(),
+        "the changed held row stands"
+    );
 }
 
 /// Need MQ-N9 on every resume path: a row the held call named (`ActInput::binds`), put by another act between the

@@ -197,3 +197,31 @@ fn the_undo_a_request_declares_never_takes_the_state_another_request_wrote() {
     assert!(keys.contains(&"first".to_owned()), "request 1's key stands after request 2's declared undo: {keys:?}");
     assert_eq!(undo, core_pack_api::Undo::Unstated, "app.handle declares no undo");
 }
+
+// Loss guarded: a repointed published tree runs with no enable-holder's pin.
+#[test]
+fn a_request_after_a_repoint_runs_no_handler_until_enabled_again() {
+    use pack_artifacts::forms::Repoint;
+    let script = Arc::new(Script::default());
+    let mut vault = vault_running(&script);
+    let artifact = artifact(&mut vault, &format!("write ran one{}write ran two", super::trees::THEN));
+    let preview = Publish { artifact: artifact.clone(), version: 1, pointer: Pointer::Preview, tier: Some(Tier::Private) };
+    let binds = vec![artifact.clone(), pack_artifacts::pointer_key(&artifact, Pointer::Preview)];
+    let previewed = vault.owner_frame(pack_artifacts::verbs::PUBLISH, ActInput { binds, args: postcard::to_allocvec(&preview).expect("plain data"), ..ActInput::default() }, home());
+    vault.done_or_confirmed(previewed, &pack_artifacts::verbs::PUBLISH);
+    assert_eq!(enable(&mut vault, &artifact).version, 1);
+    let repoint = Repoint { artifact: artifact.clone(), pointer: Pointer::Published, expected: 1, version: 2 };
+    let binds = vec![artifact.clone(), pack_artifacts::pointer_key(&artifact, Pointer::Published)];
+    let moved = vault.owner_frame(pack_artifacts::verbs::REPOINT, ActInput { binds, args: postcard::to_allocvec(&repoint).expect("plain data"), ..ActInput::default() }, home());
+    vault.done_or_confirmed(moved, &pack_artifacts::verbs::REPOINT);
+    let rows = rows_of_the_app(&mut vault);
+    let moved = vault.owner_answer(verbs::HANDLE, &request(&artifact), home());
+    assert_eq!(script.loaded.load(Ordering::SeqCst), 0, "no guest was started: not version 1's through the preview pointer, not version 2's");
+    assert_eq!(word(moved), words::PIN_NOT_PUBLISHED, "the published tree is not the pinned one");
+    assert_eq!(rows_of_the_app(&mut vault), rows, "the refused request wrote nothing");
+    let _: BackendState = vault.owner(verbs::DISABLE, &AppNamed { artifact: artifact.clone() }, home());
+    assert_eq!(enable(&mut vault, &artifact).version, 2, "an enable pins the version the pointer pins now");
+    let _: AppResponse = vault.owner(verbs::HANDLE, &request(&artifact), home());
+    let seen = state(&mut vault, &artifact);
+    assert_eq!(seen.iter().map(|s| (s.key.as_str(), s.value.as_slice())).collect::<Vec<_>>(), [("ran", b"two".as_slice())], "version 2's handler ran");
+}

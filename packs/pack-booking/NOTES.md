@@ -337,3 +337,10 @@ private receipts and side tables; the hand-over by lists; the private list of du
   `mail.draft.discard`, `mail.message.send`); without them calendar's nested calls are refused
   `grant.missing_power`. `pack-mail` is a dev-dependency for the invitation's doors.
 - One outside crate: `serde_json` (the old constraint parser's; the terms' document and the preset row are JSON).
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A press on a booking page must prove the published page token. Guard: `tests/booking/main.rs::doors::a_press_with_a_forged_page_token_writes_nothing`. Break: in `src/body/mod.rs`, `open_page`, `|| state.token_digest != Some(token_digest(token))` becomes `|| false && state.token_digest != Some(token_digest(token))`.
+- **read/write beyond grant**: only the booking's own cancel or move token opens that press; another token opens nothing. Guard: `tests/owner_key_booking.rs::owner_key_booking`. Break: in `src/body/moves.rs`, `booking_for`, `if kept.digest != token_digest(token) {` becomes `if false && kept.digest != token_digest(token) {`.

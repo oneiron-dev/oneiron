@@ -100,3 +100,20 @@ fn an_old_version_a_fork_or_a_cursor_never_shows_an_erased_word() {
     assert!(fork_document(&v.view(), &page_kind(), &human(96), head, &with_word).is_err(), "no fork at a missing version");
     assert_eq!(read_at(&v.view(), head, Some(&r.version)).map(|r| r.text), Some("meet at noon".into()), "a version before it still reads");
 }
+
+// A forged operation must not insert words a writer never wrote into a document.
+#[test]
+fn a_document_operation_whose_id_is_not_its_content_s_hash_reads_as_missing() {
+    let mut v = Vault::new();
+    let head = a_page(&mut v, "act-1/page", "the plan");
+    let before = read(&v, head, None);
+    let (version, _) = edit(&mut v, 20, head, &before.version, vec![replace(&before, 8, 8, " zebra-quartz")]);
+    assert_eq!(read_at(&v.view(), head, Some(&version)).map(|r| r.text), Some("the plan zebra-quartz".into()), "the writer's operation reads");
+    let key = op_key(head.entity, version.heads[0]);
+    let row = v.view().get(&key).expect("the operation's row");
+    let mut forged: OpRow = row.read().expect("an operation");
+    forged.op.insert = " other-words".into();
+    v.apply(&human(40), Batch::new().put(core_memory::stored::draft(key, KIND_DOCUMENT_OP, row.place, &forged)));
+    assert_eq!(read_at(&v.view(), head, Some(&version)), None, "a forged operation is no operation");
+    assert_eq!(read_at(&v.view(), head, Some(&before.version)).map(|r| r.text), Some("the plan".into()), "the version before it still reads");
+}

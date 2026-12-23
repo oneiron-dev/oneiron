@@ -109,3 +109,37 @@ fn t12_an_intent_is_a_stored_form_and_a_field_that_says_nothing_is_not_in_its_by
     assert!(contains(&with.body, b"look_up") && contains(&with.body, b"operation"));
     assert_eq!(with.read_in_form::<IntentRow>().expect("it reads").look_up, Some(true));
 }
+
+/// Guards an unframed port answer being recorded as a delivered send.
+#[test]
+fn an_unframed_port_answer_is_unknown_not_sent() {
+    let unframed = || b"ok".to_vec();
+    let script = Script::new()
+        .on_send(vec![SendOutcome::Sent { answer: unframed() }])
+        .on_look_up(vec![LookUp::Sent { answer: unframed() }]);
+    let mut g = gate(&script);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    let row = intent(&g, key("act", 0));
+    assert!(row.outcome.is_none(), "not recorded as sent: {:?}", row.outcome);
+    assert_eq!((script.sends(), script.look_ups()), (1, 1), "unknown: looked up, not sent again");
+    assert!(row.ask.is_some(), "the look-up's bytes are no form either: the Owner is asked");
+}
+
+// Guards against a kept value echoed between non-text bytes being stored raw.
+#[test]
+fn a_known_value_in_an_answer_that_is_not_text_is_masked_before_the_answer_is_kept() {
+    let body = [&[0xff, 0xfe, 0x00][..], FAKE_KEY.as_bytes(), &[0xff, 0x80][..]].concat();
+    let script = Script::new().on_send(vec![SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body, ..Default::default() }.encode() }]);
+    let mut g = gate(&script);
+    keep_what_was_sent(&mut g);
+    kept_secret(&mut g);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    let Some(IntentOutcome::Sent { answer }) = intent(&g, key("act", 0)).outcome else { panic!("sent") };
+    let far = core_pack_api::FarAnswer::read(&answer).expect("the screened answer is still the contract's form");
+    assert!(far.body.starts_with(&[0xff, 0xfe, 0x00]) && far.body.ends_with(&[0xff, 0x80]), "the bytes that are no text stay: {:?}", far.body);
+    for (k, r) in g.store.snapshot().raw_rows() {
+        assert!(!contains(&r.body, FAKE_KEY.as_bytes()), "no row holds the known value: {}", k.table);
+    }
+}

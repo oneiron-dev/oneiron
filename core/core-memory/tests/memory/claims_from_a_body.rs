@@ -2,7 +2,7 @@
 //! A1 and R1, saved-query SQ-N5, correction-record CORR-WITHHELD), at Memory's edge: each move is judged over what
 //! the reader is SHOWN, and answers nothing of a row that is not.
 
-use super::body_moves::{Vault, card_kind, human, id, record, whole};
+use super::body_moves::{Vault, card_kind, human, id, record, whole, page, page_kind};
 use core_base::register::Name;
 use core_memory::narrowed::ScopedMemory;
 use core_memory::*;
@@ -19,6 +19,31 @@ fn agent(at: u64) -> WriteContext {
 }
 fn body_of(v: &Vault, key: &RowKey) -> ClaimBody {
     v.view().get(key).and_then(|row| row.read::<ClaimBody>()).expect("the claim reads")
+}
+
+/// A topic, and a claim about it that waits for approval: an agent's, with something critical hanging on it.
+fn a_proposed_claim(v: &mut Vault) -> (EntityId, ClaimId, RowKey) {
+    let (topic, batch) = put_entity_with_document(&v.view(), &|_: &RowKey| true, &page_kind(), &human(10), page("act-1/topic", None, vec![])).expect("the topic");
+    v.apply(&human(10), batch);
+    let new = NewClaim { subject: topic, predicate: Name::new("test.prefers"), value: "tea".into(), holds: Window::ALWAYS, place: whole(), source: Source::Inferred, stake: Stake::Critical, level: 0, written_from: vec![], origin: b"act-2/claim".to_vec() };
+    let (claim, batch) = state_claim(&v.view(), &fact_kind(), &agent(20), new).expect("the claim is stated");
+    v.apply(&agent(20), batch);
+    (topic, claim, claim_key(topic, claim))
+}
+
+// Loss guarded: an agent accepts a held claim with no person ever approving it.
+#[test]
+fn a_body_accepts_a_proposed_claim_its_reader_is_shown_for_a_person_and_no_other() {
+    let mut v = Vault::new();
+    let (topic, claim, key) = a_proposed_claim(&mut v);
+    assert_eq!(body_of(&v, &key).approval, ApprovalState::Proposed);
+    let all = |_: &RowKey| true;
+    assert_eq!(accept_claim_shown(&v.view(), &all, &fact_kind(), &agent(30), topic, claim).expect_err("an agent's accept is refused").word, core_memory::words::MODEL_OVER_PERSON, "a claim held for approval is accepted only by a person");
+    assert_eq!(body_of(&v, &key).approval, ApprovalState::Proposed, "the refusal changed nothing");
+    let batch = accept_claim_shown(&v.view(), &all, &fact_kind(), &human(30), topic, claim).expect("a person accepts it");
+    v.apply(&human(30), batch);
+    let accepted = body_of(&v, &key);
+    assert!(accepted.approval == ApprovalState::Approved && accepted.believed_at(Moment(30)) && !accepted.believed_at(Moment(29)), "believed from the person's accept on");
 }
 
 /// The promise "a body tells evidence that is out of its reader's reach from evidence that is no more": a card

@@ -134,3 +134,10 @@ In `src/lib.rs` and `src/forms.rs`: `summary.request` (`RequestAsked` -> `Reques
 `summary.withheld` are new and `summary.source_moved` is out; the key `summary.page_share` is out; `summary.proposal`
 is an Entity with a text document (it was a Record). NEW in the second mend run: the error word
 `summary.persons_edit_stands` (an edit by an actor that is no human while a person's edit stands).
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: While a person's edit of a summary stands, an edit by an agent, pack or machine is refused and the person's words stay. Guard: `tests/span_summary/main.rs::gate::an_edit_by_a_machine_is_refused_with_summary_persons_edit_stands_while_a_persons_edit_stands_and_the_persons_words_stay`. Break: in `src/body/request.rs`, `edit`, `if !human && s.entity.fields.contains_key(F_EDITED) {` becomes `if false && !human && s.entity.fields.contains_key(F_EDITED) {`.
+- **cash leaves**: A second summary.request with the same span, purpose and covers unchanged answers summary.unchanged and calls no writer. Guard: `tests/span_summary/main.rs::gate::after_a_close_a_reopen_and_a_tick_one_summary_stands_for_the_span`. Break: in `src/body/compose_work.rs`, `composed`, `if s.state() == Some(State::Landed) && self.cover_list(s.id).as_deref() == Some(covers.as_slice()) {` becomes `if false && s.state() == Some(State::Landed) && self.cover_list(s.id).as_deref() == Some(covers.as_slice()) {`.

@@ -322,3 +322,117 @@ pub(super) fn returning(
     }
     (!stopping()).then_some(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_door::TestDoor;
+    use core_base::fingerprint::Purpose;
+    use core_rows::scope::Place;
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    fn tid(n: u8) -> Id {
+        Id::of(Purpose::new("clock.handoff.projection.test"), &[&[n]])
+    }
+
+    // Guards against a closed handoff retrying under a setting that is not the Risky settled route.
+    #[test]
+    fn a_closed_handoff_retries_only_under_the_original_route_marked_risky() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = tid(1);
+        let place = Place::whole_world(tid(2));
+        let room = tid(3);
+        let lead = tid(4);
+        let handler = tid(8);
+        let key_dir = dir.path().join("lead-key");
+        OwnKey::make(&key_dir).unwrap();
+        let lead_hex = lead.to_hex();
+        let room_hex = room.to_hex();
+        let handler_hex = handler.to_hex();
+        let world_hex = place.world.to_hex();
+        let mark = Arc::new(Mutex::new("Risky".to_string()));
+        let door = TestDoor::open(&dir.path().join("door"), {
+            let mark = mark.clone();
+            let lead_hex = lead_hex.clone();
+            let room_hex = room_hex.clone();
+            let handler_hex = handler_hex.clone();
+            let world_hex = world_hex.clone();
+            move |verb, call| {
+                if verb != "setting.read" {
+                    return Some(json!({"result": {}}));
+                }
+                let name = call["call"].as_str().unwrap_or_default();
+                let receipt = json!({
+                    "id": tid(7),
+                    "call": CallId::of(&[name.as_bytes()]),
+                    "verb": verb,
+                    "actor": {"kind": "Person", "id": lead_hex},
+                    "for_whom": {"kind": "Person", "id": lead_hex},
+                    "place": place,
+                    "at": 1,
+                    "machine": tid(9),
+                    "under": [tid(10)],
+                    "end": "Applied",
+                    "word": null,
+                    "changed": [],
+                    "acts": [],
+                    "outer": null,
+                });
+                let output = json!({
+                    "mark": *mark.lock().unwrap(),
+                    "standing": "Settled",
+                    "value": {"Map": {format!("{world_hex}:*:*:*"): {"Map": {
+                        "room": {"Text": room_hex},
+                        "lead": {"Text": lead_hex},
+                        "handlers": {"Map": {"fetch": {"Map": {
+                            "via": {"Text": "person"},
+                            "to": {"Text": handler_hex},
+                            "accepts": {"List": [{"Text": "fetch"}]},
+                        }}}},
+                    }}}},
+                });
+                Some(json!({"result": {"answer": "done", "receipt": receipt, "output": output}}))
+            }
+        });
+        let profile: Profile = serde_json::from_value(json!({
+            "vault": vault.to_hex(),
+            "place": place,
+            "room": room_hex,
+            "lead": lead_hex,
+            "carrier": tid(6).to_hex(),
+            "seats": dir.path().join("door"),
+            "carrier_key": dir.path().join("carrier-key"),
+            "new": dir.path().join("new"),
+            "lead_key": key_dir,
+            "table": null,
+        }))
+        .unwrap();
+        let binding = Binding {
+            key: ItemKey {
+                vault,
+                place,
+                room,
+                kind: "fetch".into(),
+                item: tid(5),
+            },
+            asker: lead,
+            source: [0; 32],
+            messages: vec![],
+            lead,
+            carrier: tid(6),
+            handler,
+            rule: tid(11),
+        };
+        assert!(
+            same_route(&profile, &binding).is_some(),
+            "the original Risky settled route retries"
+        );
+        *mark.lock().unwrap() = "Owner".to_string();
+        assert!(
+            same_route(&profile, &binding).is_none(),
+            "a route not marked Risky does not retry a closed handoff"
+        );
+        drop(door);
+    }
+}

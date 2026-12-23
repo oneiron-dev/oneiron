@@ -226,6 +226,30 @@ fn a_value_row_takes_the_kind_of_its_restore_class() {
     assert_eq!(v.get(&value_row_key(&CAP, &SettingPlace::Vault)).unwrap().kind, KIND_VALUE);
 }
 
+// A set judged on an earlier view must not overwrite a tightening that landed after it.
+#[test]
+fn sg_3_a_set_judged_on_an_earlier_view_is_stale_when_the_row_has_moved() {
+    let (store, mut w, keys) = opened();
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(30));
+    let judged = store.snapshot();
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(3));
+    let stale = set(&judged, &keys, &CAP, SettingPlace::Vault, Value::Int(20)).unwrap();
+    let err = w.apply(Change::from_batch(stale, &stamp("late"))).unwrap_err();
+    assert_eq!(err.word, core_rows::store::words::STALE);
+}
+
+// A clear judged on an earlier view must not delete a tightening that landed after it.
+#[test]
+fn sg_3_a_clear_judged_on_an_earlier_view_is_stale_when_the_row_has_moved() {
+    let (store, mut w, keys) = opened();
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(30));
+    let judged = store.snapshot();
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(3));
+    let stale = clear(&judged, &keys, &CAP, SettingPlace::Vault).unwrap();
+    let err = w.apply(Change::from_batch(stale, &stamp("late"))).unwrap_err();
+    assert_eq!(err.word, core_rows::store::words::STALE);
+}
+
 #[test]
 fn a_new_key_in_a_build_gets_its_default_and_a_lost_one_is_not_written_again() {
     let (store, mut w, _old) = opened();

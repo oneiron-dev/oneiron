@@ -661,6 +661,44 @@ fn rp_14_a_write_that_gives_way_when_a_part_is_replaced_is_kept_for_its_writer()
     assert!(!BEHIND_LIFE.allows(BehindState::Behind, BehindMove::TakeReplacement), "only a copy behind an erase is replaced");
 }
 
+// The writer's own held write must survive in the conflict copy, not vanish beside its holders list.
+#[test]
+fn rp_14_a_held_write_that_gives_way_when_a_part_is_replaced_is_kept_for_its_writer() {
+    use core_memory::holders_key;
+    use core_rows::memory::{Holders, KIND_HOLDERS};
+    let mut b = Copy::new("b", true, true);
+    let key = note_key("n2");
+    b.write(10, Batch::new()
+        .put(Draft::of(key.clone(), NOTE, world("w1"), &"mine, earlier".to_string()))
+        .put(Draft::of(holders_key(&key), KIND_HOLDERS, world("w1"), &Holders::of_writer(id("ann")))));
+    b.write(11, move_copy(&b.view(), mid("a"), BehindMove::Fill, BehindState::Behind, None).unwrap());
+    b.write(12, move_copy(&b.view(), mid("a"), BehindMove::FallBehindErase, BehindState::BehindErase, None).unwrap());
+    let taken = take_replacement(&b.view(), mid("a"), &Carriage::whole_vault(), &vec![note_unit("a", 20, "n2", "theirs, later")], &BTreeSet::from([key.clone()])).unwrap();
+    b.handle.apply(taken.into_change(&b.stamp(30))).unwrap();
+    assert_eq!(b.view().get(&key).unwrap().read::<String>().unwrap(), "theirs, later", "the part is replaced");
+    let conflicts: Vec<crate::behind::Conflict> = b.view().scan(&TABLE_CONFLICT, b"").into_iter().filter_map(|(_, r)| r.read_in_form().ok()).collect();
+    assert_eq!(conflicts.len(), 1, "the held write that gave way is kept");
+    assert_eq!(conflicts[0].key, key);
+    assert_eq!(conflicts[0].row.read::<String>().unwrap(), "mine, earlier", "and shown to its writer");
+}
+
+// Guards against a giving-way unsent write vanishing instead of being kept for its writer.
+#[test]
+fn rp_14_an_unsent_write_that_gives_way_is_kept_for_its_writer() {
+    let mut b = Copy::new("b", true, true);
+    let key = note_key("n2");
+    b.write(10, Batch::new().put(Draft::of(key.clone(), NOTE, world("w1"), &"mine, earlier".to_string())));
+    b.write(11, move_copy(&b.view(), mid("a"), BehindMove::Fill, BehindState::Behind, None).unwrap());
+    b.write(12, move_copy(&b.view(), mid("a"), BehindMove::FallBehindErase, BehindState::BehindErase, None).unwrap());
+    let taken = take_replacement(&b.view(), mid("a"), &Carriage::whole_vault(), &vec![note_unit("a", 20, "n2", "theirs, later")], &BTreeSet::from([key.clone()])).unwrap();
+    b.handle.apply(taken.into_change(&b.stamp(30))).unwrap();
+    assert_eq!(b.view().get(&key).unwrap().read::<String>().unwrap(), "theirs, later", "the part is replaced");
+    let conflicts: Vec<crate::behind::Conflict> = b.view().scan(&TABLE_CONFLICT, b"").into_iter().filter_map(|(_, r)| r.read_in_form().ok()).collect();
+    assert_eq!(conflicts.len(), 1, "the write that gave way is kept");
+    assert_eq!(conflicts[0].key, key);
+    assert_eq!(conflicts[0].row.read::<String>().unwrap(), "mine, earlier", "and shown to its writer");
+}
+
 // ---------------------------------------------------------------------------------------------
 // RP-6, RP-7: what a peer is sent, decided by the machine that sends
 // ---------------------------------------------------------------------------------------------
@@ -723,6 +761,21 @@ fn rp_6_a_machine_is_sent_only_what_its_grant_admits() {
     assert_eq!(b.take(&v2, mid("a"), &note_unit("a", 1, "n", "x")).unwrap_err().word, words::SENDER_MAY_NOT_CARRY);
 }
 
+// A machine whose grant was taken back must receive no new acts, catalogue rows or other rows.
+#[test]
+fn rp_6_a_machine_whose_grant_was_taken_back_is_sent_nothing_new() {
+    let v = Vault::of(&["a", "b"]);
+    let mut a = Copy::new("a", true, true);
+    let catalogue = RowKey::new(CATALOGUE, b"notes".to_vec());
+    a.write(10, Batch::new()
+        .put(Draft::of(catalogue.clone(), Name::new("pack.catalogue_entry"), core_vault::log::log_place(), &"a declaration".to_string()))
+        .put(Draft::of(note_key("n1"), NOTE, world("w1"), &"x".to_string())));
+    let mut wants = v.full(mid("b"));
+    assert!(units_for_peer(&a.view(), &v.machines, &wants, Some(&CATALOGUE)).iter().any(|u| matches!(u, Unit::Catalogue(c) if c.key == catalogue)), "admitted, the catalogue row travels");
+    wants.carriage = Carriage::nothing();
+    assert!(units_for_peer(&a.view(), &v.machines, &wants, Some(&CATALOGUE)).is_empty(), "grant taken back: nothing new is sent");
+}
+
 #[test]
 fn rp_7_dropping_a_local_copy_is_never_a_delete() {
     let v = Vault::of(&["a", "b"]);
@@ -738,6 +791,19 @@ fn rp_7_dropping_a_local_copy_is_never_a_delete() {
     assert!(!back.iter().any(|u| matches!(u, Unit::DeleteMark(_) | Unit::EraseMark(_))));
     a.take_all(&v, mid("b"), &back);
     assert!(a.view().get(&note_key("n1")).is_some(), "the peer keeps its row");
+}
+
+// Guards against dropping this machine's copy deleting the peer's own row for good.
+#[test]
+fn rp_7_dropping_a_local_copy_writes_no_travelling_delete_mark() {
+    let v = Vault::of(&["a", "b"]);
+    let mut b = Copy::new("b", true, false);
+    b.write(10, Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &"x".to_string())));
+    b.write(20, eviction(&b.view(), &[note_key("n1")]));
+    assert!(b.view().get(&note_key("n1")).is_none(), "the local copy is dropped");
+    assert!(b.view().scan(&TABLE_DELETE_MARK, b"").is_empty(), "no delete mark is written");
+    let sent = units_for_peer(&b.view(), &v.machines, &v.full(mid("a")), None);
+    assert!(!sent.iter().any(|u| matches!(u, Unit::DeleteMark(_) | Unit::EraseMark(_))), "no delete travels to the peer");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -929,4 +995,14 @@ fn the_predicted_level_asks_memorys_graph_walk() {
     assert!(predicted.contains(&core_memory::entity_key(e2)), "{predicted:?}");
     let nothing = ScopeValue::nothing(a.me.0, Moment(3));
     assert!(predict(&a.view(), &nothing, &[e1.0], 3, 10).iter().all(|k| k != &core_memory::entity_key(e2)), "what the machine may not hold is not predicted");
+}
+
+// Guards: a removed machine's rows landing as live content after its power was taken back.
+#[test]
+fn a_row_from_a_machine_not_in_the_vault_is_refused() {
+    let mut v = Vault::of(&["a", "b", "c"]);
+    v.machines.remove(&mid("c"));
+    let mut b = Copy::new("b", true, false);
+    assert_eq!(b.take(&v, mid("c"), &note_unit("c", 10, "n1", "x")).unwrap_err().word, words::SENDER_REMOVED, "the sender is not in the vault");
+    assert_eq!(b.take(&v, mid("a"), &note_unit("a", 10, "n1", "x")).unwrap().0, Outcome::Applied, "the same row from a machine in the vault lands");
 }

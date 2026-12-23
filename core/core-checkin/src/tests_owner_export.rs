@@ -30,3 +30,13 @@ fn every_mode_that_asks() -> Vec<(ModeInForce, Option<port::Sureness>, usize)> {
     }
     all
 }
+
+// Guards against another person's data leaving past that person's own answer.
+#[test]
+fn the_owners_export_of_another_persons_data_is_not_his_own_export() {
+    let owner = actor("owner1", PersonKind::Human, roles::OWNER);
+    let mut theirs = export(false, true);
+    theirs.own_data = Some(OwnData { about: person("member1"), standing_yes: false });
+    let d = decide_for(&theirs, &owner, &yes(), &mode_in(Mode::AlwaysAsk), None, 1);
+    assert!(matches!(d, Decision::Ask(ref p) if p.to == AskTo::OwnData(person("member1"))), "{d:?}");
+}

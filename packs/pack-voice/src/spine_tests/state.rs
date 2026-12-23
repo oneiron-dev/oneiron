@@ -20,3 +20,23 @@ proptest! {
         }
     }
 }
+
+// Another caller holding the handed-back bytes could continue the call as its audience.
+#[test]
+fn a_state_handed_back_by_another_actor_is_not_taken() {
+    let mut call = Call::started(Script::default());
+    call.part(1_000, utterance(500));
+    let handed_to = call.actor;
+    call.actor = Holder::person(id("another caller"));
+    let refused = call.part_heard_by(2_000, PartIn::Roster, &[]).unwrap_err();
+    assert_eq!(
+        refused.word,
+        words::STATE_UNREADABLE,
+        "the state was handed to another actor: {refused}"
+    );
+    call.actor = handed_to;
+    let (parts, _) = call
+        .part_heard_by(2_000, PartIn::Roster, &[])
+        .expect("the actor it was handed to continues the call");
+    assert!(parts.is_empty(), "{parts:?}");
+}

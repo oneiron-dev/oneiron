@@ -102,3 +102,32 @@ fn a_paid_offer_is_never_called_and_the_seat_holds_no_paid_power() {
     l.drive(&mut woken_by(&cause));
     assert!(l.sent().is_empty());
 }
+
+// Guards: a request that may have left must not be paid for or run twice.
+#[test]
+fn a_request_that_may_have_left_is_never_sent_again() {
+    let mut l = Loop::open(|_| replies("const answer = 4271;"));
+    let cause = l.message("wakes", "a request that may have left");
+    let mut run = woken_by(&cause);
+    let dispatch_try = Name::new("dispatch.try");
+    let opened: pack_agent_loop::forms::SeatEnded = l.v.owner(dispatch_try.clone(), &run, home());
+    assert!(
+        matches!(opened.end, SeatEnd::Parked { after_ms: 0, .. }),
+        "the first try opens the step and sends nothing: {:?}",
+        opened.end
+    );
+    // A later try than the one the open step names: that try may have sent, and its closing part never landed.
+    run.landed = 2;
+    let again: pack_agent_loop::forms::SeatEnded = l.v.owner(dispatch_try, &run, home());
+    assert_eq!(
+        again.end,
+        SeatEnd::Failed {
+            word: words::NOT_CONFIRMED
+        }
+    );
+    assert!(
+        l.sent().is_empty(),
+        "the request was not sent again: {} sent",
+        l.sent().len()
+    );
+}

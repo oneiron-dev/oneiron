@@ -49,3 +49,18 @@ fn sentence_8_after_one_persons_new_try_adopts_the_area_a_late_save_naming_the_o
 fn salvage(vault: &mut Vault) {
     vault.tick_after(pack_code_workspace::declaration::SALVAGE_EVERY_MS + 1);
 }
+
+// Loss: the same person's next try saves over the area their old try still holds, without adopting it first.
+#[test]
+fn a_new_try_cannot_save_an_area_still_held_by_the_old_try_before_it_adopts_it() {
+    let mut vault = vault();
+    let (repository, commit) = repository(&mut vault);
+    let member = vault.let_in("a member", Some(home()));
+    let (task, old_try) = a_try_taken_by(&mut vault, &member.key, "work taken again");
+    let area = open(&mut vault, Some(&member.key), repository, commit, task);
+    give_back(&mut vault, Some(&member.key), task);
+    salvage(&mut vault);
+    let new_try = take(&mut vault, Some(&member.key), task);
+    assert_ne!(new_try, old_try);
+    assert_eq!(refused_word(&call(&mut vault, Some(&member.key), verbs::SAVE, &HeldAreaRef { area, acting_as: new_try }, home())), words::HELD_BY_ANOTHER.to_string());
+}

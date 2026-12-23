@@ -385,3 +385,9 @@ kinds, the keys, the words.
   it would find the role pointed at an offer that is not in their catalogue.
 - NOT DONE. No local server in this tree takes a kept result yet: `train_winning_seat` serves it from the laboratory's
   (`proofs-host`, `models::decision_server`). Until one does, a bind is refused `train.not_served`.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **cash leaves**: A dispatching outside run whose service cannot tell whether it holds the run is settled with nothing sent again under its key. Guard: `tests/model_training/main.rs::dispatch::a_start_where_the_service_cannot_tell_whether_it_holds_the_run_settles_with_nothing_sent_again_under_its_key`. Break: in `src/body/mod.rs`, `start_outside`, `Some(ComputeState::CannotTell) | None => { return done( &RunOutcome { run, state: body.state, }, Batch::new(), ); }` becomes `Some(ComputeState::CannotTell) | None => {}`.

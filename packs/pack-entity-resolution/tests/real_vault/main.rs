@@ -178,3 +178,22 @@ fn a_batch_of_this_pack_that_writes_a_claim_or_merges_two_entities_is_refused_by
     let labels: Vec<String> = stored.iter().filter(|(_, row)| row.kind == tag_stand_in::PERSON).filter_map(|(_, row)| row.read::<core_pack_api::rows::memory::EntityBody>()).map(|body| body.label).collect();
     assert!(labels.len() == 2 && labels.contains(&"Ann Lee".to_string()) && labels.contains(&"Ann Li".to_string()), "both entities stand as they were: {labels:?}");
 }
+
+// Guards: resolve names no entity to a reader who is not shown that entity.
+#[test]
+fn resolve_read_names_no_entity_the_reader_is_not_shown() {
+    let mut vault = vault();
+    let unseen = person(&mut vault, "Ann Lee", home());
+    let said = turn(&mut vault, "I met Ann Lee today");
+    let mentions = observe(&mut vault, &said, &[(6, 13)]);
+    vault.tick_after(1_000);
+    assert_eq!(read(&mut vault, &said)[0].1, Binding::Known(unseen), "the Owner is shown the contact and reads it known");
+    // The contact archived: the member's place still reaches it, her view no longer shows it.
+    let entity = RowKey::by_id(TABLE_ENTITY, unseen.0);
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&entity).expect("plain data"), ..core_pack_api::ActInput::default() };
+    proofs_host::done(vault.owner_frame(core_pack_api::base::register::Name::new("memory.archive"), frame, home()), &core_pack_api::base::register::Name::new("memory.archive"));
+    let member = vault.let_in("a member at home", Some(home()));
+    let answer = vault.call_as(&member.key, verbs::READ, &ReadArgs::Turns(vec![said.clone()]), home());
+    let read_out: ReadOutput = proofs_host::decode(&proofs_host::done(answer, &verbs::READ).0);
+    assert_eq!(read_out.links.iter().map(|link| (&link.mention, &link.binding)).collect::<Vec<_>>(), vec![(&mentions[0], &Binding::Candidates(vec![]))], "the member is served the mention as if the contact were absent");
+}

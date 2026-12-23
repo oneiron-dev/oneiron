@@ -89,9 +89,30 @@ impl Host {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Side;
+    use super::super::{NOT_THE_OWNERS_SIDE, Side};
     use crate::{Host, Opening};
     use serde_json::{Value, json};
+
+    // Guards against the seats side minting signed project frames meant for the Owner alone.
+    #[test]
+    fn project_frame_requests_from_the_seats_side_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let opening = Opening::on_this_machine(dir.path().join("data"), dir.path().join("keys"));
+        let mut host = Host::open(Opening {
+            first_person: "Owner".into(),
+            ..opening
+        })
+        .unwrap();
+        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "project_frame", "params": {}});
+        let (reply, _) = host.answer_line(&line.to_string(), Side::Seats, None);
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        assert!(reply.get("result").is_none(), "{reply}");
+        assert_eq!(
+            reply.pointer("/error/data/word").and_then(Value::as_str),
+            Some(NOT_THE_OWNERS_SIDE),
+            "{reply}"
+        );
+    }
 
     /// The Owner's side frames what starting a proposed project and naming the root's lead take, and each is done as
     /// framed.

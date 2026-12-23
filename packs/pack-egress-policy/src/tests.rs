@@ -389,6 +389,42 @@ fn a_route_to_help_needs_the_row_the_text_comes_from_and_an_act_for_a_person() {
     assert_eq!(refusal.word, words::NO_PERSON_CONCERNED);
 }
 
+// A caller at one place could be handed another place's help row, naming who was concerned.
+#[test]
+fn a_help_row_out_of_reach_of_the_calls_place_reads_as_not_there() {
+    use core_pack_api::rows::store::{Draft, Row, Stamp};
+    struct OneRow(Option<Row>);
+    impl core_pack_api::rows::store::View for OneRow {
+        fn get(&self, _: &core_pack_api::rows::store::RowKey) -> Option<Row> {
+            self.0.clone()
+        }
+        fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            Vec::new()
+        }
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+    let act = cx(SettingsInForce::new());
+    let stamp = Stamp { who: id("ann"), when: Moment(1), basis: id("act"), machine: id("machine") };
+    let help_row = |place: Place| {
+        let row = crate::forms::HelpRow { act: id("judged"), rule: "concern-words".into(), tier: Tier::Concern, person: id("ann") };
+        let draft = Draft::in_form(core_pack_api::rows::store::RowKey::by_id(kinds::HELP, id("judged")), kinds::HELP, place, &row).expect("the help row encodes");
+        Row::new(draft.kind, draft.place, stamp, draft.body)
+    };
+    let read = |place: Place| {
+        let key = core_pack_api::rows::store::RowKey::by_id(kinds::HELP, id("judged"));
+        let args = postcard::to_allocvec(&crate::forms::HelpReadArgs { key }).expect("the arguments encode");
+        let input = postcard::to_allocvec(&core_pack_api::ActInput { args, ..Default::default() }).expect("the frame encodes");
+        let answer = body().call(&verbs::HELP_READ, &act, &OneRow(Some(help_row(place))), &input, &NoCore).expect("the read is answered");
+        postcard::from_bytes::<Vec<crate::forms::HelpRow>>(&answer.output).expect("the help rows read")
+    };
+    let mut outside = act.place;
+    outside.project = Axis::One(id("other project"));
+    assert_eq!(read(outside), Vec::<crate::forms::HelpRow>::new(), "a row out of reach reads as not there");
+    assert_eq!(read(act.place).len(), 1, "a row at the call's place is answered");
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

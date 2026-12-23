@@ -263,6 +263,26 @@ mod the_card {
             }
         }
     }
+
+    // An unclear band must never enter a handed-on card.
+    #[test]
+    fn a_claim_of_an_unclear_band_never_enters_a_card() {
+        let candidate = |level: Option<u8>, value: &str| Candidate {
+            claim: RowKey::new(Name::new("memory.claim"), value.as_bytes().to_vec()),
+            version: Id::of(T, &[b"v"]),
+            predicate: Name::new("persona.expression.style"),
+            value: value.to_owned(),
+            sources: Vec::new(),
+            level,
+            third_person: None,
+        };
+        let every_key = Clamp { of_a_live_owner: true, restricted: true, top_band: true };
+        let caps = Caps { claims: 10, per_relation: 10 };
+        let rows = card::rows(&[candidate(None, "unclear-value"), candidate(Some(level::UNSTAMPED), "plain-value")], every_key, caps, &[], &[]);
+        let values: Vec<&str> = rows.iter().map(|row| row.value.as_str()).collect();
+        assert_eq!(values, ["plain-value"], "an unclear band is excluded even with every key on, while an unstamped claim still enters");
+    }
+
 }
 
 /// A card's preview and export read the restricted band only when the Owner decided the call: an Owner's act that
@@ -497,6 +517,85 @@ mod kit {
 }
 
 mod seat;
+
+// Another person could take the subject's stated and observed values into a card record.
+#[test]
+fn a_card_is_previewed_and_exported_only_by_the_person_it_is_of() {
+    use crate::forms::{CardArgs, CardExportArgs};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::base::register::Refusal;
+    use core_pack_api::decls::grant::Holder;
+    use core_pack_api::rows::memory::{Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, WriteContext, Writer, WriterClass};
+    use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+    use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, View};
+    use core_pack_api::{ActContext, ActInput, CompiledBody, CoreCalls, InnerCall, PortAnswer, PortCall, SettingsInForce};
+
+    struct NoMemory;
+    impl MemoryCalls for NoMemory {
+        fn writer(&self) -> Option<Writer> {
+            Some(Writer { id: Id::of(Purpose::new("persona.test.card_subject"), &[&[2u8]]), class: WriterClass::Human })
+        }
+        fn archive(&self, _: &dyn View, _: &WriteContext, _: &RowKey) -> Result<Batch, Refusal> {
+            unreachable!("this test archives nothing")
+        }
+        fn read_row(&self, _: &dyn View, _: &RowKey) -> Option<Row> {
+            None
+        }
+        fn read_rows(&self, _: &dyn View, _: &Name, _: &Filter, _: usize) -> Vec<Seen> {
+            Vec::new()
+        }
+        fn plain_search(&self, _: &dyn View, _: &Query) -> Vec<Found> {
+            Vec::new()
+        }
+        fn put_record(&self, _: &dyn View, _: &KindDecl, _: &WriteContext, _: NewRecord) -> Result<(RecordId, Batch), Refusal> {
+            Err(Refusal::new(Name::new("persona.test.no_record"), "no record in this test"))
+        }
+    }
+    struct NoCore(NoMemory);
+    impl CoreCalls for NoCore {
+        fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
+            InnerCall::Refused(Refusal::new(Name::new("persona.test.no_call"), format!("no verb {verb} in this test")))
+        }
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
+        fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&core_pack_api::BoundEnvelope>) -> PortAnswer {
+            PortAnswer::Refused(Refusal::new(Name::new("persona.test.no_call"), format!("no port {} in this test", call.port)))
+        }
+        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+            Err(Refusal::new(Name::new("persona.test.no_call"), "no bytes in this test"))
+        }
+        fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
+            Err(Refusal::new(Name::new("persona.test.no_call"), "no bytes in this test"))
+        }
+        fn memory(&self) -> &dyn MemoryCalls {
+            &self.0
+        }
+    }
+    struct NoRows;
+    impl View for NoRows {
+        fn get(&self, _: &RowKey) -> Option<Row> {
+            None
+        }
+        fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            Vec::new()
+        }
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+    let id = |n: u8| Id::of(Purpose::new("persona.test.card_subject"), &[&[n]]);
+    let (subject, other) = (id(1), id(2));
+    let actor = Holder::person(other);
+    let cx = ActContext { actor, for_whom: actor, place: Place::whole_world(id(9)), settings: SettingsInForce::new(), at: Moment(1), act: id(3), scope: ScopeValue::nothing(actor.id, Moment(1)) };
+    let card = CardArgs { subject, for_contact: None, add: Vec::new(), strike: Vec::new() };
+    let frame = |args: Vec<u8>| ActInput { place: Some(cx.place), args, ..Default::default() }.encode();
+    let preview = body().call(&verbs::SNAPSHOT_PREVIEW, &cx, &NoRows, &frame(postcard::to_allocvec(&card).expect("the card encodes")), &NoCore(NoMemory));
+    assert_eq!(preview.expect_err("another person's preview is refused").word, words::NOT_THE_SUBJECT);
+    let export = CardExportArgs { card, stamp: id(4) };
+    let exported = body().call(&verbs::SNAPSHOT_EXPORT, &cx, &NoRows, &frame(postcard::to_allocvec(&export).expect("the export encodes")), &NoCore(NoMemory));
+    assert_eq!(exported.expect_err("another person's export is refused").word, words::NOT_THE_SUBJECT);
+}
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.

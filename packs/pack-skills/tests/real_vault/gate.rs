@@ -116,9 +116,30 @@ pub fn hold_code(vault: &mut Vault) {
     set(vault, keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, true);
 }
 
-fn set(vault: &mut Vault, key: core_pack_api::base::register::Name, value: bool) {
+pub fn set(vault: &mut Vault, key: core_pack_api::base::register::Name, value: bool) {
     use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue};
     let slot = SlotValue { key, place: core_setting::SettingPlace::Vault, value: core_pack_api::decls::setting::Value::Bool(value) };
     let answer = vault.owner_answer(setting_verbs::SET, &slot, core_vault::log::log_place());
     vault.done_or_confirmed(answer, &setting_verbs::SET);
+}
+
+// Guards: an agent admit must not replace the protected in-use version.
+#[test]
+fn an_agents_admit_of_a_protected_skill_is_refused() {
+    use core_pack_api::decls::grant::{Holder, Reach};
+    use pack_skills::forms::VersionArgs;
+    let mut vault = installed();
+    let protected: Saved = vault.owner(verbs::SAVE, &SaveArgs { protected: true, ..save_args(skill_file("triage-inbox", "Read the newest ten.")) }, home());
+    hold_code(&mut vault);
+    set(&mut vault, keys::PROTECTED_AGENT_ADMIT, false);
+    let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(skill_file_at("triage-inbox", "1.0.1", "Run the script.")) };
+    let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());
+    assert!(candidate.state == SkillState::Candidate && get(&mut vault, candidate.skill).seen.protected, "a later version of a protected name is a protected candidate");
+    let judge = vault.let_in_agent("Judge", Some(home()));
+    vault.give(Holder::person(judge.person), None, &[verbs::ADMIT], Reach::At(home()));
+    let answer = vault.call_as(&judge.key, verbs::ADMIT, &VersionArgs { skill: candidate.skill }, home());
+    let refusal = ended(&mut vault, answer).expect_err("an agent does not admit a protected skill");
+    assert_eq!(refusal.word, words::PROTECTED);
+    assert!(refusal.why.contains("skills.protected.agent_or_verdict_admit"), "the refusal names the setting: {}", refusal.why);
+    assert_eq!((get(&mut vault, protected.skill).seen.state, get(&mut vault, candidate.skill).seen.state), (SkillState::InUse, SkillState::Candidate), "the protected version stays in use");
 }

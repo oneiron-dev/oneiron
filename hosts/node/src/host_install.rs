@@ -259,4 +259,22 @@ mod tests {
         assert!(parse_options(&["--shells", "--shells", "--to", "/tmp/engine"]).is_err());
         assert!(parse_options(&["--shells", "--to", "--no-shell-changes"]).is_err());
     }
+
+    // Guards against a later install silently swapping the copy already installed.
+    #[test]
+    fn publishing_never_replaces_a_copy_already_installed_at_the_target() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("oneiron");
+        publish(b"the first copy".as_slice(), &target, 0o755).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"the first copy");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o711)).unwrap();
+        publish(b"another copy".as_slice(), &target, 0o755).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"the first copy");
+        #[cfg(unix)]
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o711
+        );
+    }
 }

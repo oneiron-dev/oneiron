@@ -103,6 +103,33 @@ mod tests {
         (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
     }
 
+    // A confined program must not stop or start the user's units through its bus.
+    #[test]
+    fn a_confined_program_cannot_reach_the_service_manager_bus() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let runtime = dir.path().join("runtime");
+        let bus = runtime.join("bus");
+        std::fs::create_dir_all(&runtime).expect("a folder");
+        std::fs::write(&bus, "").expect("a bus socket stands there");
+        let saved = std::env::var_os("XDG_RUNTIME_DIR");
+        // SAFETY: the value is restored below before any assertion, and this test's
+        // folder stays in place while the arguments are read.
+        unsafe { std::env::set_var("XDG_RUNTIME_DIR", &runtime) };
+        let args = Confine::default().args("sh", &["-c", "true"], None);
+        // SAFETY: restores the value this test set, on this thread.
+        unsafe {
+            match &saved {
+                Some(value) => std::env::set_var("XDG_RUNTIME_DIR", value),
+                None => std::env::remove_var("XDG_RUNTIME_DIR"),
+            }
+        }
+        let shown: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let at = shown
+            .windows(3)
+            .position(|w| w[0] == "--ro-bind" && w[1] == "/dev/null" && w[2] == bus.to_string_lossy());
+        assert!(at.is_some(), "the bus is left visible in {shown:?}");
+    }
+
     #[test]
     fn a_confined_program_neither_reads_nor_writes_a_hidden_folder_nor_sees_the_host_and_works_in_its_folder() {
         let dir = tempfile::tempdir().expect("a folder");

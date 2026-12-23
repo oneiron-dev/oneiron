@@ -8,10 +8,11 @@ use super::erased_with::{declared, register};
 use core_memory::words as w;
 use core_memory::*;
 use core_base::register::Name;
-use core_rows::scope::{Moment, level};
+use core_rows::scope::{Moment, level, Window};
 use core_memory::shapes::{KIND_DELETE_MARK, KIND_ERASE_MARK, KIND_REDACTION_MARK};
 use core_rows::store::{Row, RowKey, Stamp, View};
 use std::collections::{BTreeMap, BTreeSet};
+use core_scope::{ScopeValue, Sight};
 
 fn record_at(v: &mut Vault, at: u64, text: &str, level: u8, from: Vec<RowKey>, origin: &str) -> RowKey {
     let new = NewRecord {
@@ -27,6 +28,11 @@ fn record_at(v: &mut Vault, at: u64, text: &str, level: u8, from: Vec<RowKey>, o
     let (rid, b) = put_record(&v.view(), &record_kind(), &human(at), new).expect("the record is put");
     v.apply(&human(at), b);
     record_key(rid)
+}
+
+/// A reader of the whole world up to the band "private".
+fn up_to_private() -> ScopeValue {
+    ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: whole(), window: Window::ALWAYS, floor: level::PRIVATE }] }
 }
 
 /// The promise "an erase mark absorbs every other state; its mark is kept for good" (RP-3) at the door of a
@@ -77,4 +83,26 @@ fn a_mark_that_arrives_for_a_lineage_row_is_refused_and_the_derived_row_keeps_it
         }
     }
     assert_eq!(lineage_of(&v.view(), &d).expect("the lineage stands").written_from, BTreeSet::from([s]));
+}
+
+// Deleting a lineage row alone would leave its row reading as ground content past its source's band.
+#[test]
+fn a_delete_of_a_lineage_row_is_refused_and_the_derived_row_keeps_its_sources() {
+    let mut v = Vault::new();
+    let in_force = register(declared());
+    let s = record_at(&mut v, 10, "the restricted source", level::RESTRICTED, vec![], "act-1/s");
+    let d = record_at(&mut v, 20, "a summary of it", level::PUBLIC, vec![s.clone()], "act-2/d");
+    assert!(read_row(&v.view(), &up_to_private(), &d).is_none(), "the derived row is withheld by its source's band");
+    for (door, refused) in [
+        ("a delete", delete(&v.view(), &human(30), &lineage_key(&d), DeleteCause::Asked).map(|_| ())),
+        ("a delete with kinds in force", delete_with(&v.view(), &in_force, &human(30), &lineage_key(&d), DeleteCause::Asked).map(|_| ())),
+        ("an erase", erase_taken(&v.view(), &human(30), &lineage_key(&d)).map(|_| ())),
+        ("an erase with kinds in force", erase_taken_with(&v.view(), &in_force, &human(30), &lineage_key(&d)).map(|_| ())),
+        ("an erase begun", erase_begin(&v.view(), &human(30), &lineage_key(&d)).map(|_| ())),
+    ] {
+        assert_eq!(word(refused), w::NO_SUCH_ROW, "{door} asked for a lineage row by its own key");
+    }
+    assert_eq!(lineage_of(&v.view(), &d).expect("the lineage stands").written_from, BTreeSet::from([s.clone()]));
+    assert!(read_row(&v.view(), &up_to_private(), &d).is_none(), "and its reader is still judged by the source");
+    assert!(erase_statement(&v.view(), &s).keys().contains(&d), "an erase of the source still reaches the derived row");
 }

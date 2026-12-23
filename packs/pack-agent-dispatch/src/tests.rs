@@ -749,6 +749,27 @@ mod hold_defect_unit_tests {
             .unwrap_err();
         assert_eq!(err_next.word, words::OUTCOME_UNKNOWN);
     }
+
+    // Guards against a former holder advancing a run another holder now holds.
+    #[test]
+    fn only_the_tasks_current_holder_can_advance_its_run() {
+        let f = Fixture::new("not-holder");
+        let view = f.base_view(f.place_p, f.place_p);
+        let other = Id::of(Purpose::new("dispatch.tests.hold_defects"), &[b"not-holder", b"other"]);
+        let mut seen = f.live_seen();
+        seen.holder = Some(other);
+        let core = UnitCore::new(f.agent, seen);
+        // The advance a former holder would take, if the holder check were gone: reserve, run the seat to its end, settle.
+        core.push_cursor_move(InnerCall::Done(postcard::to_allocvec(&CursorMoved::Prepared { generation: 1, landed: 0, left: None }).expect("Prepared encodes")));
+        core.push_port_answer(PortAnswer::Answered(postcard::to_allocvec(&SeatEnded { end: SeatEnd::Ended, undone: Vec::new(), streams: Vec::new() }).expect("SeatEnded encodes")));
+        core.push_cursor_move(InnerCall::Done(postcard::to_allocvec(&CursorMoved::Settled { landed: 1 }).expect("Settled encodes")));
+
+        let result = body().call(&verbs::ADVANCE, &f.cx(f.place_p, f.act1), &view, &f.advance_input(0), &core);
+        let refused = result.expect_err("a caller whom tasks.get no longer shows as holder does not advance the run");
+        assert_eq!(refused.word, words::NOT_HOLDER, "only the current holder advances: {refused:?}");
+        assert!(core.recorded_moves.borrow().is_empty(), "no try was reserved");
+        assert_eq!(*core.port_calls.borrow(), 0, "the seat was not handed over");
+    }
 }
 
 mod room_wake_unit_tests {

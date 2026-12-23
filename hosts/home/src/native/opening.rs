@@ -445,6 +445,9 @@ fn whole(t: &TurnSeen) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
 
     const START: &str = "the whole start the Board framed\n";
 
@@ -524,5 +527,92 @@ mod tests {
         assert!(framed(&own).is_err());
         assert!(framed(&but("epoch", json!("epoch-1"))).is_ok());
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    // A done read naming another actor must not be taken as the builder's own read.
+    #[test]
+    fn a_done_read_whose_receipt_names_another_actor_is_not_the_builders() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_folder = dir.path().join("seat");
+        let own = OwnKey::make(&key_folder).unwrap();
+        let builder = "builder".to_string();
+        let other = "someone-else".to_string();
+        let door = dir.path().join("door.sock");
+        let listener = UnixListener::bind(&door).unwrap();
+        let challenge = json!({
+            "vault": null,
+            "machine": serde_json::to_value(own.public().id()).unwrap(),
+            "nonce": Value::Array(vec![Value::from(0); 32]),
+            "at": 0
+        });
+        drop(own);
+        let good = builder.clone();
+        let bad = other.clone();
+        std::thread::spawn(move || {
+            let mut calls = 0usize;
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let Ok(copy) = stream.try_clone() else {
+                    continue;
+                };
+                let mut reader = BufReader::new(copy);
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let request: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                let id = request["id"].clone();
+                let reply = match request["method"].as_str() {
+                    Some("challenge") => {
+                        json!({"jsonrpc": "2.0", "id": id, "result": {"challenge": challenge.clone()}})
+                    }
+                    Some("call") => {
+                        let actor = if calls == 0 { &good } else { &bad };
+                        calls += 1;
+                        json!({"jsonrpc": "2.0", "id": id, "result": {"answer": "done", "receipt": {"actor": {"id": actor}}, "output": {"ok": true}}})
+                    }
+                    _ => json!({"jsonrpc": "2.0", "id": 0, "result": null}),
+                };
+                let _ = writeln!(stream, "{reply}");
+                let _ = stream.flush();
+            }
+        });
+        let input = Input {
+            program: Path::new("oneiron"),
+            door: &door,
+            key: &key_folder,
+            builder: &builder,
+            place: "{}",
+            room: "room",
+            table: "{}",
+            session: "session",
+            instructions: "instructions",
+            contract: "contract",
+            entries: "entries",
+            notice: None,
+            reason: "reason",
+            brief: "brief",
+            extracts: &[],
+            window: 1_000_000,
+            reserve: 0,
+            measure: |system, data| system.len() + data.len(),
+        };
+        let seat = Seat {
+            i: &input,
+            key: OwnKey::open(&key_folder).unwrap(),
+            place: json!({}),
+            table: json!({}),
+        };
+        let place = json!({});
+        assert_eq!(
+            seat.read(&place, "talk.read.room", json!({})).unwrap(),
+            json!({"ok": true}),
+            "a done read for the builder is the builder's read"
+        );
+        let refused = seat.read(&place, "talk.read.room", json!({})).unwrap_err();
+        assert!(
+            refused.contains("not answered for the builder"),
+            "{refused}"
+        );
     }
 }

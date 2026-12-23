@@ -146,3 +146,9 @@ the landing: `Enable` is `{ artifact }` (no handler; the form `Handler` is gone)
 `app.manifest_unreadable` is new; a caller the artifact does not admit gets `app.no_such_artifact` (was
 `app.no_backend`); `app.handle` can end `gate.runner_replay_diverged`. A runner pack: the guest's input `GuestRequest`,
 its output `AppResponse`, its imports `app.import.*`. All in the job's NAMES.md and `src/forms.rs`.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: An app request runs only the handler tree app.enable pinned; after a repoint it runs nothing until app.enable again. Guard: `tests/app_runtime/main.rs::guest::a_request_after_a_repoint_runs_no_handler_until_enabled_again`. Break: in `src/body.rs`, `handle`, `if (published.version, &published.manifest, &published.handler) != (pin.version, &pin.manifest, &pin.handler) {` becomes `if false && (published.version, &published.manifest, &published.handler) != (pin.version, &pin.manifest, &pin.handler) {`.

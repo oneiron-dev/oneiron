@@ -560,3 +560,60 @@ fn a_derived_entry_whose_source_the_reader_may_not_see_adds_nothing_to_any_hit_c
     assert_eq!(counts.len(), 2);
     assert_eq!(counts.iter().map(|c| c.documents).sum::<u64>(), 4);
 }
+
+/// A view narrowed as the Gate narrows a body's view: an index row only where its entry admits the reader.
+struct Narrowed<'a> {
+    inner: &'a Snapshot,
+    scope: ScopeValue,
+}
+impl Narrowed<'_> {
+    fn gives(&self, key: &RowKey, row: &Row) -> bool {
+        !key.table.is_under(&INDEX_PREFIX) || entry_admitted(&self.scope, key, row)
+    }
+}
+impl core_rows::store::View for Narrowed<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.inner.get(key).filter(|r| self.gives(key, r))
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.inner.scan(table, prefix).into_iter().filter(|(k, r)| self.gives(&RowKey::new(table.clone(), k.clone()), r)).collect()
+    }
+    fn seq(&self) -> u64 {
+        self.inner.seq()
+    }
+}
+
+// A narrowed search must count and score only rows its reader may see.
+#[test]
+fn a_narrowed_search_counts_only_rows_the_reader_may_see() {
+    let visible = [
+        doc(&key(&NOTE, "r1"), room("a"), 150, 0, "the river runs north past the mill", &[("n1", "n2", 1.0)]),
+        doc(&key(&NOTE, "r2"), room("a"), 160, 0, "river mill road", &[("n2", "n3", 2.0)]),
+    ];
+    let hidden = key(&NOTE, "hidden");
+    let hidden_doc = doc(&hidden, room("z"), 150, 0, "river river mill north", &[("n1", "n4", 5.0)]);
+    let scope = reader(vec![sight(room("a"), None, 1)]);
+    let query = Query { words: Some("river mill north".to_string()), limit: 10, ..Query::default() };
+    let build = |extra: Option<&IndexDoc>| {
+        let (store, mut w) = Store::open_in_memory();
+        for d in visible.iter().chain(extra) {
+            index(&store, &mut w, d);
+        }
+        store.snapshot()
+    };
+    let without = build(None);
+    let with = build(Some(&hidden_doc));
+    for (k, row) in with.scan(&TABLE_POSTING, &[]) {
+        let key = RowKey::new(TABLE_POSTING.clone(), k);
+        match names(&TABLE_POSTING, &row) {
+            Some(r) if r == hidden => assert!(!entry_admitted(&scope, &key, &row), "an entry of a row the reader may not see is not given to the reader"),
+            Some(r) if r == visible[0].row || r == visible[1].row => assert!(entry_admitted(&scope, &key, &row), "an entry of a row the reader may see is given to the reader"),
+            _ => {}
+        }
+    }
+    let narrowed = Narrowed { inner: &with, scope: scope.clone() };
+    let hits = search_narrowed(&narrowed, &query);
+    assert!(!hits.is_empty() && hits.iter().all(|hit| hit.row != hidden), "no hit names a row the reader may not see: {hits:?}");
+    assert_eq!(hits, search(&without, &scope, &query), "a hidden row adds nothing to hits or scores");
+    assert_ne!(search(&with, &sees_all(), &query), search(&without, &sees_all(), &query), "the test can tell: a reader who sees the row gets other scores");
+}

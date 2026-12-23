@@ -254,3 +254,11 @@ other row.
   until G93 lands the seed as rows at the install.
 - COMP-CC1 (the input form of `memory.withdraw_claim`) is no longer needed: the body calls no verb.
 - No outside service: the pack has no wire and no stand-in.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A send whose frame cannot be read asks before sending and never passes compliance in silence. Guard: `tests::a_send_whose_frame_cannot_be_read_asks_before_sending_and_never_passes_in_silence`. Break: in `src/body.rs`, `hook`, `return Ok(vec![HookOutcome::Ask { question: format!("compliance cannot read the receivers of {}; send it anyway?", point.verb) }]);` becomes `return Ok(vec![HookOutcome::Continue]);`.
+- **read/write beyond grant**: Only a tightening or refresh lands through compliance.rules.tighten; a looser row takes compliance.rules.loosen with an Owner's yes. Guard: `tests/compliance/main.rs::gate::a_looser_row_through_tighten_is_refused`. Break: in `src/body.rs`, `change`, `if name == &verbs::RULES_TIGHTEN && class == ChangeClass::LooseningOrUnordered {` becomes `if false && name == &verbs::RULES_TIGHTEN && class == ChangeClass::LooseningOrUnordered {`.
+- **read/write beyond grant**: compliance.governed.unmark withdraws only a mark its own writer made or a mark of the pack it works for. Guard: `tests/compliance/main.rs::claims::compliance_governed_unmark_withdraws_only_a_mark_its_own_writer_made`. Break: in `src/body.rs`, `unmark`, `body.writer.id == by.writer.id || works(body)` becomes `true || works(body)`.

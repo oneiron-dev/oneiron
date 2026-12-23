@@ -298,6 +298,13 @@ fn kinds_words_act_kinds_and_purposes_are_declared_once() {
     }
 }
 
+// Guards a restore putting back person rows that would revive a put-out person.
+#[test]
+fn va_8_a_restore_never_rolls_back_person_standing_rows() {
+    let decl = kinds().into_iter().find(|k| k.name == KIND_PERSON).expect("the person kind is declared");
+    assert_eq!(decl.over_live, core_rows::store::OverLive::Live, "live person rows stand over an image's rows");
+}
+
 #[test]
 fn pe_1_one_roster_for_humans_and_agents_one_record_per_person() {
     let (mut v, oh, _) = start_a();
@@ -373,6 +380,19 @@ fn pe_4_an_invitation_is_accepted_at_most_once_and_never_after_withdraw_or_end()
     assert_eq!(word(d.batch(Some(wrong), place())), words::ADMISSION_MISMATCH);
 }
 
+// Guards against a holder accepting an invitation on a machine other than the one it names.
+#[test]
+fn pe_5_an_invitation_is_admitted_only_on_the_machine_it_names() {
+    let (mut v, oh, _) = start_a();
+    let nonce = v.w.next_nonce();
+    let d = invite(&v.part, v.first, PersonKind::Agent, "x", machine("here"), Moment(10), 100, nonce, true).unwrap();
+    let id = d.invitation.id;
+    let signed = v.w.sign(&oh, d.admission.clone().unwrap(), 10);
+    apply(&mut v.wh, d.batch(Some(signed), place()).unwrap()).unwrap();
+    assert_eq!(word(accept(&v.store.snapshot(), &id, machine("elsewhere"), Moment(20), place())), words::WRONG_MACHINE);
+    assert!(accept(&v.store.snapshot(), &id, machine("here"), Moment(20), place()).is_ok(), "the named machine admits it");
+}
+
 #[test]
 fn pe_7_once_an_owner_key_was_held_a_sign_in_alone_no_longer_vouches() {
     let (mut v, hh) = start_b();
@@ -391,6 +411,20 @@ fn pe_7_once_an_owner_key_was_held_a_sign_in_alone_no_longer_vouches() {
     // A key enrolled later, which the switch did not see, arms the vault again.
     let (nh, nk) = v.enrol(&hh, v.first, KeyClass::Device, &h).unwrap();
     v.fold(&nh, bind_own_key(&v.part, v.first, nk).unwrap(), &h).unwrap();
+    assert!(!prove(&v.part, &v.rooting, &ch, &v.w.sign_in(&hh, v.first, &ch)).unwrap().owner_grade);
+}
+
+// Guards a switch turning sign-in vouching on for an owner key it never saw.
+#[test]
+fn pe_7_the_switch_speaks_only_for_the_owner_keys_it_saw() {
+    let (mut v, hh) = start_b();
+    let (dh, _) = first_owner_key_on_host(&mut v, &hh);
+    let h = v.as_owner();
+    v.enrol(&dh, v.first, KeyClass::Device, &h).unwrap();
+    let saw = vec![v.w.ks.public(&dh).unwrap()];
+    v.fold(&dh, ActDraft::of(KIND_SIGN_IN_SWITCH, &SignInSwitch { saw }), &h).unwrap();
+    assert!(v.part.owner_key_required(), "an owner key the switch did not saw still arms the vault");
+    let ch = challenge(3);
     assert!(!prove(&v.part, &v.rooting, &ch, &v.w.sign_in(&hh, v.first, &ch)).unwrap().owner_grade);
 }
 
@@ -602,6 +636,29 @@ fn a_refused_act_leaves_the_part_unchanged() {
     let garbled = ActDraft { kind: KIND_KEY_REMOVED, payload: vec![0xff] };
     assert_eq!(word(v.fold(&oh, garbled, &v.handed())), words::BAD_PAYLOAD);
     assert_eq!(v.part, before);
+}
+
+// Guards against a commit removing the last Owner's keys and recovery root, locking the Owner out for good.
+#[test]
+fn a_commit_that_leaves_no_owner_with_a_way_to_own_is_refused() {
+    let (mut v, oh, rh) = start_a();
+    let h = v.as_owner();
+    check_commit(&v.part, &v.rooting, &[v.first]).unwrap();
+    let rk = v.w.ks.public(&rh).unwrap();
+    let ok = v.w.ks.public(&oh).unwrap();
+    v.fold(&oh, remove_key(&v.part, v.first, rk).unwrap(), &h).unwrap();
+    v.fold(&oh, remove_key(&v.part, v.first, ok).unwrap(), &h).unwrap();
+    assert_eq!(word(check_commit(&v.part, &v.rooting, &[v.first])), words::NO_WAY_TO_OWN);
+}
+
+// Guards against an admin enrolling a further bound key for a person who already holds keys, speaking for them.
+#[test]
+fn a_power_holder_vouches_for_a_new_key_only_for_a_person_with_no_key() {
+    let (mut v, oh, _) = start_a();
+    let second = v.invite_and_accept(&oh, v.first, PersonKind::Human);
+    let owner_with_power = Handed { power: Power::Holds, ..v.as_owner() };
+    v.enrol(&oh, second, KeyClass::Device, &owner_with_power).unwrap();
+    assert_eq!(word(v.enrol(&oh, second, KeyClass::Device, &owner_with_power)), words::NO_VOUCHER);
 }
 
 mod team_rotation;

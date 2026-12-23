@@ -182,3 +182,20 @@ fn a_pact_with_its_moves_reads_back_from_its_stored_form() {
     assert_eq!(row.read_in_form::<Pact>().ok(), Some(pact.clone()), "in the stored form with names");
     assert_eq!(rows::read_body::<Pact>(&row), Some(pact));
 }
+
+// Guards against an epoch 1 pact going live on terms the peer Owner never signed.
+#[test]
+fn a_match_needs_both_owners_proofs_over_the_exact_terms() {
+    let mut t = Two::new();
+    let terms = t.terms(1, &[("north", R)], &[("south", R)]);
+    let [ours, theirs] = t.both(&terms);
+    let half = t.signed(&terms, [ours.clone(), ours.clone()]);
+    assert_eq!(t.fold(&half).unwrap_err().word, words::PACT_PROOF_INVALID);
+    let [_, other_epoch] = t.both(&t.terms(2, &[("north", R)], &[("south", R)]));
+    let replayed = t.signed(&terms, [ours.clone(), other_epoch]);
+    assert_eq!(t.fold(&replayed).unwrap_err().word, words::PACT_PROOF_INVALID);
+    assert!(t.v.part.pact(&t.pact()).is_none(), "nothing was recorded");
+    let good = t.signed(&terms, [theirs, ours]);
+    t.fold(&good).unwrap();
+    assert_eq!(t.state(), PactState::Live);
+}

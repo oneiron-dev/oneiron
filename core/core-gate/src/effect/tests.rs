@@ -33,6 +33,7 @@ const P: Purpose = Purpose::new("test.g7_effect");
 const MAIL: Name = Name::new("mail");
 const MAIL_SEND: Name = Name::new("mail.send");
 const MAIL_SEND_IDEMPOTENT: Name = Name::new("mail.send_idempotent");
+const MAIL_SEND_UNKEPT: Name = Name::new("mail.send_unkept");
 const SMTP: Name = Name::new("mail.smtp");
 /// A made-up value for the tests: never a real key.
 const FAKE_KEY: &str = "sk-trialfake-0123456789abcdefABCDEF";
@@ -142,7 +143,9 @@ fn tables_declaring(send: bool) -> Tables {
     };
     let mut idempotent = verb(MAIL_SEND_IDEMPOTENT);
     idempotent.ports = vec![core_pack_api::PortCall::new(SMTP, Name::new("mail.smtp.send_once"))];
-    mail.verbs = vec![verb(MAIL_SEND), idempotent];
+    let mut unkept = verb(MAIL_SEND_UNKEPT);
+    unkept.answer_not_kept = true;
+    mail.verbs = vec![verb(MAIL_SEND), idempotent, unkept];
     let mut smtp = PortDecl::new(SMTP, Name::new("mail.message"), Name::new("mail.sent"));
     smtp.operations = vec![core_pack_api::PortOperation {
         name: Name::new("mail.smtp.send_once"),
@@ -451,6 +454,24 @@ fn ga_3_a_repeat_of_the_call_finds_the_far_sides_answer_kept() {
     let answer: Vec<(u16, IntentOutcome)> = postcard::from_bytes(&kept.answer.expect("an answer is kept")).expect("it reads");
     assert_eq!(answer, vec![(0, IntentOutcome::Sent { answer: framed(b"queued as 42") })]);
     assert_eq!(script.sends(), 1);
+}
+
+/// Guards an unkept intent answer reaching the store as a repeat's kept answer.
+#[test]
+fn an_unkept_intent_answer_is_not_kept_for_a_repeat_of_its_call() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    keep_what_was_sent(&mut g);
+    let h = header("act", MAIL_SEND_UNKEPT, Origin::Host);
+    let batch = journal(&g.store.snapshot(), &h, &[request(b"hello")], None, times(100)).expect("the intents journal");
+    let plan = CommitPlan { header: h, end: ReceiptEnd::IntentWritten, word: None, batch, arrived: Vec::new(), acts: Vec::new(), clear: Vec::new(), keep_answer: None };
+    commit::commit_call_at(&mut g, plan, times(100), id("request digest")).expect("the act's commit lands");
+    let receipts = work(&mut g, times(1_000));
+    assert_eq!(receipts.last().map(|r| r.end), Some(ReceiptEnd::OutcomeRecorded));
+    assert_eq!(script.sends(), 1, "the send was made once");
+    let kept = commit::find_call(&g.store.snapshot(), &CallId(id("act"))).expect("the key of the call");
+    assert_eq!(kept.end, ReceiptEnd::OutcomeRecorded);
+    assert_eq!(kept.answer, None, "the verb's answer is not kept for a repeat");
 }
 
 #[test]
@@ -879,6 +900,32 @@ fn t12_a_recorded_outcome_is_owed_as_work_in_run_and_ends_when_its_pack_is_remov
     assert_eq!(done.receipt.verb, crate::tick::OUTCOME_LET_GO);
     assert!(core_run::outcomes_owed(&g.store.snapshot()).is_empty());
     assert_eq!(cancelled(&g, &let_go), Some(core_run::WorkOutcome::Cancelled));
+}
+
+/// A clock that steps on by far more than a try's lease at every reading, so the moment the
+/// started try is checked before the send is already past its lease.
+struct AdvancingClock(Mutex<u64>);
+
+impl crate::host::Clock for AdvancingClock {
+    fn now(&self) -> Times {
+        let mut at = self.0.lock().expect("the clock's lock");
+        let now = times(*at);
+        *at += 2_000_000;
+        now
+    }
+}
+
+// Guards against a stalled boot sending again once its fence no longer stands.
+#[test]
+fn a_started_try_past_its_lease_is_not_sent() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    g.ports.clock = Some(Arc::new(AdvancingClock(Mutex::new(1_000))));
+    let report = tick(&mut g, 1_000);
+    assert_eq!(script.sends(), 0, "nothing is sent under a fence that no longer stands");
+    assert_eq!(report.fenced, vec![key("act", 0)]);
+    assert!(report.refused.iter().any(|r| r.word == core_run::words::LEASE_OVER), "{:?}", report.refused);
 }
 
 // Card T12 and the pack contract's answer form: what the far side's status says of an effect.

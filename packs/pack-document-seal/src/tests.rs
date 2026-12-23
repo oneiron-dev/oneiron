@@ -210,6 +210,24 @@ mod binding {
         }
     }
 
+    // Guards against the seal key signing for bytes outside the place this call froze.
+    #[test]
+    fn an_ask_naming_another_byte_range_is_refused_before_secret_is_asked() {
+        let revisions = vec![place(FROZEN, b"\n1 0 obj /Contents ", 8, b" endobj")];
+        let mut binding = Binding::new(operation(), FROZEN, &revisions, signer()).unwrap();
+        let set = expected_attributes(&content_of(FROZEN, b"\n1 0 obj /Contents ", b" endobj"), &signer());
+        let good = ask(&revisions[0], 0, implicit(&set));
+        for shift in [1_u64, 2] {
+            let mut bad = good.clone();
+            bad.byte_range[1] -= shift;
+            bad.byte_range[3] += shift;
+            let asked = std::cell::Cell::new(0);
+            assert!(binding.sign_ask(&bad, |_| { asked.set(1); Ok(Vec::new()) }).is_err(), "a range that is not the place's");
+            assert_eq!(asked.get(), 0, "Secret is not asked");
+        }
+        assert!(binding.sign_ask(&good, |_| Ok(b"sig".to_vec())).is_ok(), "a refused ask spends no place");
+    }
+
     #[test]
     fn a_sealed_output_is_admitted_only_with_the_issued_signature_in_its_hole_and_its_bytes_unchanged_outside() {
         let (before, after) = (b"\n9 0 obj << /Contents ".as_slice(), b" >> endobj\n%%EOF\n".as_slice());
@@ -235,6 +253,21 @@ mod binding {
         let longer = [output.as_slice(), b"\n% validation data"].concat();
         assert!(binding.admit(&longer, false).is_err());
         assert!(binding.admit(&longer, true).is_ok());
+    }
+
+    // Loss: Secret signs attributes naming another digest, and the result is admitted as this place's seal.
+    #[test]
+    fn an_ask_naming_another_digest_is_refused_before_secret_is_asked() {
+        let revisions = vec![place(FROZEN, b"\n1 0 obj /Contents ", 8, b" endobj")];
+        let mut binding = Binding::new(operation(), FROZEN, &revisions, signer()).unwrap();
+        let bad = ask(&revisions[0], 0, implicit(&expected_attributes(&[7; 32], &signer())));
+        let asked = std::cell::Cell::new(0);
+        let answer = binding.sign_ask(&bad, |_| {
+            asked.set(1);
+            Ok(Vec::new())
+        });
+        assert!(answer.is_err());
+        assert_eq!(asked.get(), 0, "Secret is not asked");
     }
 }
 

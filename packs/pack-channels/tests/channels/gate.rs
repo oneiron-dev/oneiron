@@ -68,3 +68,18 @@ fn a_word_the_platform_says_costs_money_is_refused_before_the_platforms_send_ent
     assert_eq!((at_the_service.len(), at_the_service[0].word.as_str()), (1, "send_media"), "only the word that costs nothing left");
     assert_eq!(deliveries(&mut vault).len(), 1, "the refused send wrote no delivery");
 }
+
+// Loss guarded: words reach the thread contacts who were not the framed audience.
+#[test]
+fn a_send_naming_outside_recipients_is_refused_before_the_platform_is_called() {
+    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
+    let args = send_args("send", &thread, &turn);
+    let refusal = refused(vault.owner_frame(verbs::SEND, frame_naming(&args, home(), &["someone-else@platform.example"]), home()));
+    assert_eq!(refusal.word, words::RECIPIENTS_DIFFER, "{refusal}");
+    assert!(!refusal.why.contains("someone-else"), "the refusal names no address: {refusal}");
+    assert!(taken(&mut vault, "test-platform").is_empty() && deliveries(&mut vault).is_empty(), "nothing was sent or written");
+    vault.reopen();
+    assert_eq!(send_under(&mut vault, "one send", &args).state, DeliveryState::Delivered);
+    assert_eq!(taken(&mut vault, "test-platform").len(), 1);
+}

@@ -263,6 +263,49 @@ fn pending_paid_read_rejects_unrelated_act_and_preserves_first_answer() {
     ));
 }
 
+// Guards against a paid answer staying after its act lands or its source row is erased.
+#[test]
+fn the_first_answer_leaves_its_row_when_the_act_lands_and_with_an_erased_row_it_was_made_from() {
+    let script = Script::new();
+    let mut g = gate_that_searches(&script);
+    let read = core_line::hold_key(&hold_for(&mut g, "a row to read"));
+    let version = g
+        .store
+        .snapshot()
+        .get(&read)
+        .expect("a stored row")
+        .version();
+    let made_from = [(read.clone(), version)];
+    let of_the_act = OfItsAct {
+        read: &made_from,
+        ..OfItsAct::default()
+    };
+    let request = search(b"grey herons", None);
+    let left = |g: &Gate, call: &str| paid_row(g, call).answer;
+    let kept = Some(FirstAnswer::NotKept { status: 200 });
+    let lands = act("lands");
+    ask(&mut g, &lands, OfItsAct::default(), &request).expect("sent");
+    ask(&mut g, &act("made from it"), of_the_act, &request).expect("sent");
+    let landed = paid_read_landed(
+        &g.store.snapshot(),
+        &lands.call,
+        &lands.verb,
+        lands.actor,
+        lands.for_whom,
+        lands.place,
+        None,
+    );
+    commit_rows(&mut g, landed, 200);
+    assert_eq!(left(&g, "lands"), kept);
+    assert!(matches!(
+        left(&g, "made from it"),
+        Some(FirstAnswer::AtHand { .. })
+    ));
+    let swept = crate::effect::drop_kept_of_row(&g.store.snapshot(), &read);
+    commit_rows(&mut g, swept, 210);
+    assert_eq!(left(&g, "made from it"), kept);
+}
+
 /// H3, used once: the paid read of ONE act. Its takers are the persons and the requests the act's id is told with;
 /// the far side answers every request it is sent with another answer.
 struct PaidReadOfOneAct;

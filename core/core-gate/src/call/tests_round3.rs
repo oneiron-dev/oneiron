@@ -237,3 +237,136 @@ fn gr11_the_nonce_of_the_callers_proof_is_spent_in_the_admitting_commit_and_a_re
         "the replay kept no second value"
     );
 }
+
+// Guards against acts landing in a vault whose end row does not read.
+#[test]
+fn no_act_is_admitted_when_the_vaults_end_row_does_not_read() {
+    let mut gate = open();
+    let end = RowKey {
+        table: core_vault::end::TABLE_END,
+        key: b"vault".to_vec(),
+    };
+    set_up(
+        &mut gate,
+        Batch::new().put(core_rows::store::Draft::of(
+            end,
+            core_vault::end::KIND_END,
+            place(),
+            &"not an end row",
+        )),
+        at(2_000),
+    );
+    let seq = gate.store.snapshot().seq();
+    match call(&mut gate, "put", secret_verbs::PUT, &put_args(), at(2_100)) {
+        CallAnswer::Refused { refusal, receipt } => {
+            assert_eq!(refusal.word, core_vault::words::END_UNREADABLE);
+            assert!(receipt.is_none());
+        }
+        other => panic!("the vault serves nothing: {other:?}"),
+    }
+    assert_eq!(gate.store.snapshot().seq(), seq, "nothing is written");
+}
+
+// Guards against ordinary verbs landing in a deleted vault that should serve nothing.
+#[test]
+fn no_act_is_admitted_in_a_deleted_vault_but_the_verb_that_returns_it() {
+    use core_vault::end::{EndAct, KIND_END, TABLE_END, VaultEnd};
+    use core_vault::life::EndState;
+    let ended = |state: EndState| {
+        let mut gate = open();
+        let end = VaultEnd {
+            act: EndAct::Delete,
+            state,
+            wait_ends: Moment(0),
+            objections: BTreeSet::new(),
+        };
+        let row = core_rows::store::Draft::in_form(
+            RowKey {
+                table: TABLE_END,
+                key: b"vault".to_vec(),
+            },
+            KIND_END,
+            place(),
+            &end,
+        )
+        .expect("the end row has a stored form");
+        set_up(&mut gate, Batch::new().put(row), at(2_000));
+        gate
+    };
+    let says_deleted = |answer: &CallAnswer| matches!(answer, CallAnswer::Refused { refusal, receipt: None } if refusal.word == core_vault::words::DELETED);
+    let mut deleted = ended(EndState::Deleted);
+    let seq = deleted.store.snapshot().seq();
+    assert!(
+        says_deleted(&call(
+            &mut deleted,
+            "put",
+            secret_verbs::PUT,
+            &put_args(),
+            at(2_100)
+        )),
+        "a verb of a deleted vault is refused"
+    );
+    assert_eq!(deleted.store.snapshot().seq(), seq, "nothing is written");
+    let returned = call(&mut deleted, "return", RETURN_DELETED, &(), at(2_200));
+    assert!(
+        !says_deleted(&returned),
+        "the return passes the vault's end: {returned:?}"
+    );
+    let mut gone = ended(EndState::Gone);
+    assert!(
+        says_deleted(&call(&mut gone, "return", RETURN_DELETED, &(), at(2_200))),
+        "a vault that is gone is returned by nothing"
+    );
+}
+
+// Guards against the owner being locked out of restoring a merely deleted vault forever.
+#[test]
+fn va13_a_deleted_vault_admits_the_verb_that_returns_it_and_no_other() {
+    use core_vault::end::{EndAct, KIND_END, TABLE_END, VaultEnd};
+    use core_vault::life::EndState;
+    let ended = |state: EndState| {
+        let mut gate = open();
+        let end = VaultEnd {
+            act: EndAct::Delete,
+            state,
+            wait_ends: Moment(0),
+            objections: std::collections::BTreeSet::new(),
+        };
+        let row = core_rows::store::Draft::in_form(
+            core_rows::store::RowKey {
+                table: TABLE_END,
+                key: b"vault".to_vec(),
+            },
+            KIND_END,
+            place(),
+            &end,
+        )
+        .expect("the end row has a stored form");
+        set_up(&mut gate, Batch::new().put(row), at(2_000));
+        gate
+    };
+    let says_deleted = |answer: &CallAnswer| matches!(answer, CallAnswer::Refused { refusal, receipt: None } if refusal.word == core_vault::words::DELETED);
+    let mut deleted = ended(EndState::Deleted);
+    let seq = deleted.store.snapshot().seq();
+    assert!(
+        says_deleted(&call(
+            &mut deleted,
+            "put",
+            secret_verbs::PUT,
+            &put_args(),
+            at(2_100)
+        )),
+        "a verb of a deleted vault is refused"
+    );
+    assert_eq!(deleted.store.snapshot().seq(), seq, "nothing is written");
+    let returned = call(&mut deleted, "return", RETURN_DELETED, &(), at(2_200));
+    assert!(
+        !says_deleted(&returned),
+        "the return passes the vault's end: {returned:?}"
+    );
+    let mut gone = ended(EndState::Gone);
+    assert!(
+        says_deleted(&call(&mut gone, "return", RETURN_DELETED, &(), at(2_200))),
+        "a vault that is gone is returned by nothing"
+    );
+}

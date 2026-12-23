@@ -197,3 +197,9 @@ state. The FOURTH mend run changed (13c96656; NAMES line in `LEAD.md`, the page 
 Row one-reader-of-time-phrases changed: `extract.phrase.read` reads through `leaf-temporal` (`core_pack_api::temporal`;
 the pack's own copy is gone), and a phrase wholly before 1970 (`60 years ago`) is refused
 `extract.reference_out_of_range`, where it was answered the one second 0 to 0.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A note the owner figure saved as a tool's output is not the owner's own words. Guard: `tests/claim_extraction/main.rs::gate::a_note_the_owner_writes_as_a_tools_output_is_not_his_own_words`. Break: in `src/talk.rs`, `note_speaker`, `(_, Source::ToolOutput) => Speaker::Tool,` becomes `(WriterClass::Human, Source::ToolOutput) => Speaker::Person, (_, Source::ToolOutput) => Speaker::Tool,`.

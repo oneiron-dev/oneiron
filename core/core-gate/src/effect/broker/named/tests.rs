@@ -605,6 +605,51 @@ fn a_named_request_resolves_under_its_own_packs_map_by_its_own_packs_verb_alone(
     );
 }
 
+// Guards against a pack's shipped default directing sends to a server the owner never wrote.
+#[test]
+fn a_default_map_names_no_server_for_a_named_send() {
+    let mut b = Bench::new();
+    let preset_map = Name::new("preset.servers");
+    let preset_serve = Name::new("preset.serve");
+    let target = endpoint(&entry(URL, None));
+    let bytes = frame(&preset_map, BOX, &target).encode();
+    let refused = b
+        .check(&intent(&preset_serve, &bytes, None))
+        .expect_err("a preset names none");
+    assert_eq!(refused.word, words::REQUEST_NOT_DECLARED);
+    b.write(&preset_map, vec![(BOX, entry(URL, None))]);
+    b.check(&intent(&preset_serve, &bytes, None))
+        .expect("the vault's own entry names it");
+}
+
+// Guards against a paid named send being charged with no hold judging the spend.
+#[test]
+fn a_paid_named_send_without_a_login_still_needs_a_hold_on_its_line() {
+    let mut b = Bench::new();
+    b.write(&MAP, vec![(BOX, entry(URL, None))]);
+    let mut tables = tables();
+    tables
+        .requests
+        .entry(WIRE.clone())
+        .or_default()
+        .shapes
+        .push(RequestShape::at_the_host_a_setting_names(
+            &MAP,
+            "POST",
+            SUFFIX,
+            RequestClass::Pay,
+        ));
+    b.g.tables = Arc::new(tables);
+    let target = endpoint(&entry(URL, None));
+    let bytes = frame(&MAP, BOX, &target).encode();
+    let refused = b
+        .check(&intent(&SERVE, &bytes, None))
+        .expect_err("a paid row with no hold");
+    assert_eq!(refused.word, core_secret::words::PAID_WITHOUT_HOLD);
+    b.check(&intent(&SERVE, &bytes, Some(HoldId(id("hold")))))
+        .expect("the same send on a hold");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Forged frames
 // ---------------------------------------------------------------------------------------------
@@ -970,4 +1015,114 @@ fn loopback_http_default_https_port_empty_base_and_json_transport_are_bound_stri
         assert_eq!(wire.path, ep.path(SUFFIX).unwrap(), "{name}");
     }
     assert_eq!((stand.starts(), stand.sends()), (3, 0));
+}
+
+// Guards against a pack body spoofing Host or framing headers on a named send.
+#[test]
+fn a_named_requests_own_headers_name_none_of_the_headers_the_host_writes() {
+    let mut b = Bench::new();
+    let written = entry(URL, None);
+    b.write(&MAP, vec![(BOX, written.clone())]);
+    let f = frame(&MAP, BOX, &endpoint(&written));
+    for name in [
+        "Host",
+        "Content-Length",
+        "Connection",
+        "Transfer-Encoding",
+        "Idempotency-Key",
+    ] {
+        let bad = with_header(&f, name, "spoofed").encode();
+        let refused = b.check(&intent(&SERVE, &bad, None)).expect_err(name);
+        assert_eq!(refused.word, words::REQUEST_CARRIES_LOGIN, "{name}");
+    }
+}
+
+fn intent_under(verb: &Name, request: &[u8], hold: Option<HoldId>, under: Vec<Id>) -> IntentRow {
+    IntentRow {
+        under,
+        ..intent(verb, request, hold)
+    }
+}
+
+// Loss: a forged frame keeps the entry's name but sends its body to an attacker's host and port.
+#[test]
+fn a_named_request_to_another_host_or_port_than_its_entrys_is_refused() {
+    let mut b = Bench::new();
+    b.kept(HOST, Placement::BearerHeader, false);
+    let written = entry(URL, None);
+    b.write(&MAP, vec![(BOX, written.clone())]);
+    let f = frame(&MAP, BOX, &endpoint(&written));
+    b.check(&intent(&SERVE, &f.encode(), None))
+        .expect("the frame as its entry names it");
+    for host in ["box.example:443", "evil.example:9443"] {
+        let forged = forged(&f, |frame| frame.request.host = host.into()).encode();
+        let refused = b.check(&intent(&SERVE, &forged, None)).expect_err(host);
+        assert_eq!(
+            refused.word,
+            words::REQUEST_NOT_DECLARED,
+            "{host}: {refused}"
+        );
+    }
+}
+
+// Loss: a grant taken back after the check still starts the named send under the ended power.
+#[test]
+fn a_grant_ended_in_the_view_refuses_a_named_start_after_the_check() {
+    let mut b = Bench::new();
+    let written = entry(URL, None);
+    b.write(&MAP, vec![(BOX, written.clone())]);
+    let f = frame(&MAP, BOX, &endpoint(&written));
+    let encoded = f.encode();
+    let grant_id = core_grant::GrantId(id("view grant"));
+    let grant = core_grant::Grant::new(
+        grant_id,
+        ada(),
+        None,
+        std::collections::BTreeSet::from([SERVE.clone()]),
+        core_grant::Reach::Vault,
+        core_grant::Giver::Root,
+        None,
+        core_grant::GrantKind::Ordinary,
+    );
+    let gk = RowKey::by_id(core_grant::rows::TABLE_GRANT, grant_id.0);
+    let standing_row = Draft::of(
+        gk.clone(),
+        core_grant::rows::KIND_GRANT,
+        world(),
+        &core_grant::rows::GrantRow::vault(grant.clone(), core_grant::GrantState::Standing),
+    );
+    b.commit(
+        Batch::new()
+            .expect(gk.clone(), Expected::Absent)
+            .put(standing_row),
+    );
+    let granted = intent_under(&SERVE, &encoded, None, vec![grant_id.0]);
+    let checked = b.check(&granted).expect("a standing grant passes");
+    let stand = Stand::default();
+    b.start(&granted, &checked, &stand)
+        .expect("a standing grant starts");
+    assert_eq!((stand.starts(), stand.sends()), (1, 0));
+    let v =
+        b.g.store
+            .snapshot()
+            .get(&gk)
+            .expect("the grant row")
+            .version();
+    let ended_row = Draft::of(
+        gk.clone(),
+        core_grant::rows::KIND_GRANT,
+        world(),
+        &core_grant::rows::GrantRow::vault(grant, core_grant::GrantState::Ended),
+    );
+    b.commit(Batch::new().expect(gk, Expected::Version(v)).put(ended_row));
+    let refused = b
+        .start(&granted, &checked, &stand)
+        .err()
+        .expect("an ended grant in the view refuses the start");
+    assert_eq!(refused.word, crate::words::POWER_ENDED, "{refused}");
+    assert_eq!(
+        (stand.starts(), stand.sends()),
+        (1, 0),
+        "nothing more started"
+    );
 }

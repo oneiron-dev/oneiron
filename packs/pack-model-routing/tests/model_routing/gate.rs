@@ -197,3 +197,18 @@ fn project_overrides_vault_model_prefer_local_true_to_false_while_vault_and_othe
         "project P overrides prefer_local = false and keeps season order"
     );
 }
+
+// Loss guarded: an off-the-record call reaches a filler that keeps its answer.
+#[test]
+fn an_unkept_call_is_not_handed_to_a_filler_that_keeps_its_answer() {
+    let kept = Offered { keeps_answer: true, ..offered("filler-a", serves) };
+    let mut vault = vault_with(&[kept, offered("filler-b", serves)]);
+    assert!(vault.tick_after(24 * HOUR_MS).refused.is_empty());
+    let answered: CallAnswered = vault.owner(verbs::GENERATE_UNKEPT, &chat(), home());
+    assert_eq!((answered.served.offer.clone(), answered.served.passed_over.clone()), (offer_of("filler-b"), vec![passed("filler-a", Unable::AnswerKept)]));
+    assert_eq!(vault.tables_holding(ANSWER_WORDS.as_bytes()), Vec::<String>::new(), "no row holds the answer of the call off the record");
+    vault.reopen();
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (0, 1), "the filler that keeps its answer was not called");
+    let on_record: CallAnswered = vault.owner(verbs::GENERATE, &chat(), home());
+    assert_eq!(on_record.served.offer, offer_of("filler-a"), "on the record the same filler serves");
+}

@@ -346,3 +346,11 @@ A pack whose body calls a verb on a seat (`browser.seat.read`, `browser.observe`
 the core's `read` in its own Grant beside the verbs' powers: without it the seat is answered `browser.no_such_seat`,
 and the step's record its press names in `binds` is shown on the ask as a row not there for it.
 It declares no "never sent again" of its own: this pack lists `browser.driver.press` and `browser.driver.act`.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **secret leaves**: A field the driver marked as a secret never shows a readable value to the agent when masking is on. Guard: `body::page::tests::a_marked_secret_field_never_shows_a_readable_value_while_masking_is_on`. Break: in `src/body/page.rs`, `shown`, `Some(marked) => !shows_only_its_mark(text, marked),` becomes `Some(marked) => !shows_only_its_mark(text, marked) && false,`.
+- **secret leaves**: Text that reads as a secret is refused as plain typed text and must be handled by its secret handle, never sent as text. Guard: `tests/browser/main.rs::gate::a_typed_secret_is_refused_as_text`. Break: in `src/body/page.rs`, `act`, `if typed_secret_kind(row, &text)` becomes `if false && typed_secret_kind(row, &text)`.
+- **cash leaves**: A control that cannot be classed on a signed-in origin, with the owner's unlisted-effect setting asking, is of the strictest class. Guard: `tests::the_verb_of_a_click::a_control_with_no_name_is_the_strictest_on_a_signed_in_origin_when_the_owner_asks`. Break: in `src/press.rs`, `class_of_click`, `.filter(|_| control.signed_in && control.unlisted_asks)` becomes `.filter(|_| false)`.

@@ -177,3 +177,9 @@ limit: the try the detach ended does not come back (the dispatcher was told "sea
 
 ## Names other packs lean on
 The job folder's `NAMES.md` (verbs, forms, the three entries of `dispatch.seat`, keys, words).
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A second person cannot attach over another person's standing attachment. Guard: `tests::a_second_person_cannot_attach_over_a_standing_attachment_of_another_person`. Break: in `src/lease.rs`, `attach`, `Some(a) if a.attached && a.by != by => Err(Refusal::new(words::ATTACHED_BY_ANOTHER, "another person's attachment of that agent stands here: it detaches first")),` becomes `Some(a) if false && a.attached && a.by != by => Err(Refusal::new(words::ATTACHED_BY_ANOTHER, "another person's attachment of that agent stands here: it detaches first")),`.

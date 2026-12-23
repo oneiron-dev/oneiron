@@ -101,6 +101,28 @@ fn an_invitee_with_the_links_secret_and_a_new_key_is_in_after_one_act() {
     assert_eq!(power_judged_for(&before, &act), Some(v.first));
 }
 
+// Guards a late-signed accept admitting a person after the invitation ended.
+#[test]
+fn pe_4_an_accept_signed_at_or_after_the_invitation_ends_counts_for_nothing() {
+    let (mut v, oh, _) = start_a();
+    let id = v.invite_by_link(&oh, v.first, PersonKind::Human, None);
+    let (nh, _) = v.w.key();
+    let ch = Challenge { vault: Some(v.w.vault), machine: machine("here"), nonce: [9; 32], at: Moment(20) };
+    let proved = prove_invitee(&v.store.snapshot(), &v.present(&nh, id, SECRET, &ch), &ch).unwrap();
+    let draft = invitee_accept_draft(&v.store.snapshot(), &proved, SECRET, KeyClass::Device).unwrap();
+    // The invitation was made at 10 for 1,000, so it ends at 1,010: an accept in time counts.
+    let on_time = v.w.sign(&nh, draft.clone(), 1_009);
+    let mut in_time = v.part.clone();
+    fold_act(&mut in_time, &on_time, &v.with_power()).unwrap();
+    assert!(in_time.is_in(&proved.person));
+    // The same accept signed at the end counts for nothing in the fold, whatever its door proved.
+    let late = v.w.sign(&nh, draft, 1_010);
+    let mut part = v.part.clone();
+    let h = Handed { now: Moment(1_010), ..v.with_power() };
+    assert_eq!(word(fold_act(&mut part, &late, &h)), words::INVITATION_RAN_OUT);
+    assert!(!part.is_in(&proved.person));
+}
+
 #[test]
 fn an_agent_invitee_whose_key_its_machine_made_is_named_at_the_invite() {
     let (mut v, oh, _) = start_a();

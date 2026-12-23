@@ -249,6 +249,38 @@ fn rn_11_the_work_row_travels_and_everything_of_a_try_stays() {
 // One Store
 // ---------------------------------------------------------------------------------------------
 
+// Loss guarded: two claims land and two workers run the same try.
+#[test]
+fn of_two_claims_from_one_view_exactly_one_lands() {
+    let mut a = Bench::a();
+    let t1 = a.enqueue(new_work("w", effect()), 0);
+    let view = a.view();
+    let one = claim(
+        &view,
+        &a.here(1),
+        t1,
+        Holder::worker(ma(), id("worker 1"), id("boot")),
+        LEASE,
+        None,
+    )
+    .unwrap();
+    let two = claim(
+        &view,
+        &a.here(1),
+        t1,
+        Holder::worker(ma(), id("worker 2"), id("boot")),
+        LEASE,
+        None,
+    )
+    .unwrap();
+    a.try_apply(one, 1).unwrap();
+    assert_eq!(
+        a.try_apply(two, 1).unwrap_err().word,
+        core_rows::store::words::STALE
+    );
+    assert_eq!(a.tr(t1).holder().map(|h| h.worker), Some(id("worker 1")));
+}
+
 /// Old-fix property RN3: a Run with an unconfirmed try keeps its outcome unknown and starts no successor until a receipt or an Owner's write-off.
 #[test]
 fn rn_4_an_unconfirmed_try_blocks_the_next_try_until_an_owners_write_off() {
@@ -312,6 +344,75 @@ fn rn_4_a_late_receipt_closes_an_unconfirmed_try() {
     a.apply(confirm(&a.view(), &a.here(150), t1, EndHow::Done), 150);
     assert_eq!(a.tr(t1).closed_as(), Some(&ClosedAs::Ended(EndHow::Done)));
     assert_eq!(a.work(work).outcome(), Some(&WorkOutcome::Done));
+}
+
+// Loss guarded: the Schedule finishes an unconfirmed occurrence and its effect is lost.
+#[test]
+fn an_unconfirmed_try_is_answered_wait_by_the_schedule() {
+    let mut a = Bench::a();
+    let work = WorkId::of(&[b"w"]);
+    let t1 = a.running(new_work("w", effect()), 0);
+    a.apply(
+        lease_over(&a.view(), &a.here(LEASE), t1).map(|(_, b)| b),
+        LEASE,
+    );
+    assert_eq!(a.tr(t1).state(), TryState::Unconfirmed);
+    assert_eq!(
+        answer_for_schedule(&a.view(), work).unwrap(),
+        ScheduleAnswer::Wait
+    );
+}
+
+// Loss guarded: lapsed work that may not be taken again runs again with nobody asking.
+#[test]
+fn the_core_makes_no_next_try_after_a_lapse_of_a_kind_that_may_not_be_taken_again() {
+    let mut a = Bench::a();
+    let work = WorkId::of(&[b"send"]);
+    let t1 = a.enqueue(new_work("send", effect()), 0);
+    a.claim(t1, worker(ma(), "boot 1"), 0);
+    a.apply(renew_executor(&a.view(), &a.here(50), work, LEASE), 50);
+    let (next, batch) = lease_over(&a.view(), &a.here(LEASE), t1).unwrap();
+    assert_eq!(next, None);
+    a.apply(Ok(batch), LEASE);
+    assert_eq!(a.tr(t1).closed_as(), Some(&ClosedAs::Lapsed));
+    assert_eq!(
+        word(next_try(&a.view(), &a.here(101), work, Asker::Core)),
+        words::NEEDS_A_PERSON
+    );
+}
+
+// Loss guarded: a stale holder's move lands as if made under the standing fence.
+#[test]
+fn a_holder_move_that_names_another_fence_changes_nothing() {
+    let mut a = Bench::a();
+    let t1 = a.running(new_work("w", effect()), 0);
+    let wrong = TryRef {
+        try_id: t1,
+        fence: 7,
+    };
+    assert_eq!(
+        word(renew(
+            &a.view(),
+            &a.here(1),
+            wrong,
+            &worker(ma(), "boot 1"),
+            LEASE
+        )),
+        words::FENCE_STOOD_DOWN
+    );
+}
+
+// Loss guarded: a revoked try's result lands as if its Grant still stood.
+#[test]
+fn a_revoked_try_lands_nothing_when_its_grant_was_taken_back() {
+    let mut a = Bench::a();
+    let stopped = a.running(new_work("stopped", effect()), 0);
+    a.apply(revoke(&a.view(), &a.here(1), stopped), 1);
+    assert_eq!(a.tr(stopped).closed_as(), Some(&ClosedAs::Revoked));
+    assert_eq!(
+        result_lands(&a.tr(stopped), GrantNow::TakenBack).unwrap(),
+        Landing::Nothing
+    );
 }
 
 /// Old-fix property RN18: only the currently bound Run root settles its associated work, under the recorded authority and only after durably recording its own outcome.
@@ -434,6 +535,33 @@ fn rn_17_the_rows_a_run_owns_are_closed_in_the_commit_that_ends_it() {
 // ---------------------------------------------------------------------------------------------
 // The run's record, a paid try, a child
 // ---------------------------------------------------------------------------------------------
+
+// Loss guarded: a stood-down holder sends again under the old fence and the effect goes twice.
+#[test]
+fn fence_check_refuses_a_try_whose_fence_no_longer_stands() {
+    let mut a = Bench::a();
+    let root = WorkId::of(&[b"root"]);
+    a.running(new_work("root", retaken()), 0);
+    let mut child = new_work("child", retaken());
+    child.root = Some(root);
+    let c1 = a.running(child, 1);
+    a.apply(
+        renew(
+            &a.view(),
+            &a.here(50),
+            a.tr(c1).reference(),
+            &worker(ma(), "boot 1"),
+            LEASE,
+        ),
+        50,
+    );
+    let (_, batch) = take_again(&a.view(), &a.here(101), root, LEASE).unwrap();
+    a.apply(Ok(batch), 101);
+    assert_eq!(
+        word(fence_check(&a.view(), &a.here(110), a.tr(c1).reference())),
+        words::FENCE_STOOD_DOWN
+    );
+}
 
 /// Old-fix property RN18: only the currently bound Run root settles its associated work, under the recorded authority and only after durably recording its own outcome.
 #[test]
@@ -576,6 +704,91 @@ fn rp_12_on_a_copy_that_has_not_joined_no_work_that_came_with_the_image_is_claim
         )
         .is_ok()
     );
+}
+
+// Another machine must not run cancelled work just because the executor lease ran out.
+#[test]
+fn a_cancelled_work_is_never_taken_over_after_its_lease_runs_out() {
+    let (mut a, mut b) = (Bench::a(), Bench::b());
+    let work = WorkId::of(&[b"w"]);
+    let t1 = a.running(new_work("w", retaken()), 0);
+    a.apply(cancel(&a.view(), &a.here(1), work), 1);
+    let (next, batch) = lease_over(&a.view(), &a.here(LEASE), t1).unwrap();
+    a.apply(Ok(batch), LEASE);
+    assert_eq!(
+        (next, a.tr(t1).closed_as()),
+        (None, Some(&ClosedAs::Cancelled))
+    );
+    carry(&a, &mut b, work, LEASE);
+    assert_eq!(
+        word(take_over(
+            &b.view(),
+            &b.here(500),
+            work,
+            &MachinePart::default(),
+            0,
+            LEASE
+        )),
+        words::CANCELLED
+    );
+}
+
+// A machine whose executor lease ran out must not send the outside effect.
+#[test]
+fn no_effect_goes_out_after_the_executor_lease_runs_out() {
+    let mut a = Bench::a();
+    let t1 = a.enqueue(new_work("w", effect()), 0);
+    let holder = worker(ma(), "boot 1");
+    a.claim(t1, holder, 50);
+    a.start(t1, holder, 50);
+    let at = a.tr(t1).reference();
+    assert!(fence_check(&a.view(), &a.here(LEASE - 1), at).is_ok());
+    assert_eq!(
+        word(fence_check(&a.view(), &a.here(LEASE), at)),
+        words::LEASE_OVER
+    );
+}
+
+// Money must not leave with no hold held behind it.
+#[test]
+fn a_paid_try_is_claimed_and_started_only_with_a_hold_that_is_held() {
+    let mut a = Bench::a();
+    let mut paid = new_work("paid", effect());
+    paid.paid = true;
+    let t1 = a.enqueue(paid, 0);
+    let holder = worker(ma(), "boot 1");
+    assert_eq!(
+        word(claim(
+            &a.view(),
+            &a.here(1),
+            t1,
+            holder,
+            LEASE,
+            Some(&hold(HoldState::Spent, id("act")))
+        )),
+        words::HOLD_NOT_HELD
+    );
+    let held = hold(HoldState::Held, id("act"));
+    a.apply(
+        claim(&a.view(), &a.here(1), t1, holder, LEASE, Some(&held)),
+        1,
+    );
+    let at = a.tr(t1).reference();
+    assert_eq!(
+        word(start(
+            &a.view(),
+            &a.here(2),
+            at,
+            &holder,
+            true,
+            Some(&hold(HoldState::GivenBack, id("act")))
+        )),
+        words::HOLD_NOT_HELD
+    );
+    assert!(matches!(
+        start(&a.view(), &a.here(2), at, &holder, true, Some(&held)),
+        Ok(Started::Running(_))
+    ));
 }
 
 // The second pass: its moves, tested on the same bench.

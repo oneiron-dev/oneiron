@@ -112,3 +112,20 @@ fn a_daily_cap_fills_its_day_and_a_long_window_is_answered_in_pages() {
     assert_eq!((second.slots.len(), second.next), (32, None));
     assert!(first.slots.last().expect("a slot").start_utc < second.slots[0].start_utc, "the pages go on in the solver's order");
 }
+
+// Loss guarded: a forged page token reads slots and makes holds on another's page.
+#[test]
+fn a_press_with_a_forged_page_token_writes_nothing() {
+    let mut vault = vault();
+    let page = published_page(&mut vault);
+    let day = tomorrow(&vault);
+    let forged = Page { page: page.page, token: "bkp_00000000000000000000000000000000".to_owned(), event_type: page.event_type };
+    let before = own_rows(&mut vault);
+    let refusal = refused(vault.owner_answer(verbs::HOLD, &hold_ask(&forged, "eve", day + 9 * HOUR), home()));
+    assert_eq!(refusal.word, words::PAGE_GONE);
+    let query = SlotsQuery { page: page.page, page_token: forged.token.clone(), event_type: page.event_type, from_utc: day, to_utc: day + DAY - 1, visitor_zone: "UTC".to_owned(), duration_min: None, cursor: None };
+    assert_eq!(refusal_word(vault.owner_answer(verbs::SLOTS, &query, home())), words::PAGE_GONE.as_str());
+    assert_eq!(own_rows(&mut vault), before, "the forged press wrote nothing");
+    let held = hold(&mut vault, &page, "ada", day + 9 * HOUR);
+    assert!(!held.hold_token.is_empty(), "the true token holds the slot");
+}

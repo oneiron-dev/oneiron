@@ -234,3 +234,16 @@ fn the_recorded_trail_carries_each_acts_operands_and_never_the_text_of_a_typed_s
     let whole = String::from_utf8_lossy(&recorded.trail);
     assert!(!whole.contains(PASSWORD) && !whole.contains(CARD), "no text of a typed secret is handed on");
 }
+
+// Loss guarded: a typed password or card number is sent to the driver as plain text.
+#[test]
+fn a_typed_secret_is_refused_as_text() {
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    let typed = refused(vault.act(None, seat, Act::Type { target: "e3".into(), text: PASSWORD.into(), clear: true }));
+    assert_eq!(typed.word, words::USE_FILL_SECRET, "{}", typed.why);
+    let card = refused(vault.act(None, seat, Act::Type { target: "e2".into(), text: CARD.into(), clear: false }));
+    assert_eq!(card.word, words::USE_FILL_SECRET, "{}", card.why);
+    assert_eq!(vault.acts_seen(), 0, "nothing reached the driver");
+    assert!(vault.tables_holding(PASSWORD.as_bytes()).is_empty() && vault.tables_holding(CARD.as_bytes()).is_empty(), "the secret is in no stored row");
+}

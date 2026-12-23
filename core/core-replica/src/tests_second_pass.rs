@@ -266,3 +266,22 @@ fn a_store_with_a_row_beside_its_delete_mark() -> Copy {
     s.write(11, Batch::new().put(mark));
     s
 }
+
+// Guards: an unjoined copy serving its image rows to a peer, or confirming an erase it still holds.
+#[test]
+fn a_restored_copy_that_has_not_joined_sends_nothing_and_confirms_no_erase() {
+    let v = Vault::of(&["a", "x"]);
+    let mut a = Copy::new("a", true, true);
+    let (r, batch) = memo(&a, 10, "r1", "words");
+    a.write(10, batch);
+    a.write(11, Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &"a note".to_string())));
+    let mut x = landed_from(&a, "x", true);
+    assert!(!copy_state(&x.view()).joined, "restored, not joined");
+    assert!(x.view().get(&r).is_some(), "the image row is here as a bound");
+    assert!(units_for_peer(&x.view(), &v.machines, &v.full(a.me), None).is_empty(), "an unjoined copy sends nothing to a peer");
+    assert!(confirm_here(&x.view(), &r, x.me, Moment(701)).is_empty(), "an unjoined copy confirms no erase");
+    join_on_word(&mut x, 800);
+    assert!(copy_state(&x.view()).joined, "joined on the owner's word");
+    assert!(!units_for_peer(&x.view(), &v.machines, &v.full(a.me), None).is_empty(), "once joined, it sends");
+    assert!(!confirm_here(&x.view(), &r, x.me, Moment(801)).is_empty(), "once joined, it confirms");
+}

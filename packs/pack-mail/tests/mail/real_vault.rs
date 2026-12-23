@@ -63,6 +63,34 @@ fn a_reply_goes_to_the_sender_of_the_message_it_answers_in_its_thread() {
     assert!(holds(&sent.body, br#""threadId":"tm1""#), "the send names the thread it answers");
 }
 
+// Loss guarded: a send nobody proved is believed delivered and never sent again.
+#[test]
+fn a_send_answered_with_a_success_that_names_no_message_settles_as_not_confirmed() {
+    use core_gate::types::CallAnswer;
+    use pack_mail::forms::{OutgoingRow, OutgoingState};
+    let mut vault = with_mail();
+    vault.far.lock().expect("the mailbox").names_no_sent_message = true;
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
+    assert!(matches!(vault.send(None, &draft), CallAnswer::Done { .. }), "the Owner's send is journalled");
+    vault.ticks(6);
+    let row = vault.rows_of::<OutgoingRow>(&pack_mail::kinds::TABLE_OUTGOING).remove(0);
+    assert_eq!((row.state, row.provider_id, row.failed_with), (OutgoingState::NotConfirmed, None, Some(pack_mail::words::SENT_NOT_PROVED)), "a success naming no message proves nothing");
+}
+
+// Loss guarded: a reply leaves as a new thread after its answered message is erased.
+#[test]
+fn a_reply_sent_after_the_message_it_answers_is_gone_is_refused_and_nothing_leaves() {
+    use pack_mail::forms::{DraftArgs, DraftOutput};
+    let mut vault = with_mail();
+    let answered = vault.find("herons")[0].message.message;
+    let put: DraftOutput = vault.owner(pack_mail::verbs::DRAFT_PUT, &DraftArgs { outgoing: None, account: Vault::account(), recipients: Vec::new(), subject: "Re: Heron count at the lake".into(), text: "Fourteen, agreed.".into(), answers: Some(answered) }, home());
+    let draft = vault.read_draft(put.outgoing);
+    vault.erase(&record_key(RecordId(answered)));
+    assert_eq!(refused(vault.send(None, &draft)).word, pack_mail::words::ANSWERED_MESSAGE_GONE, "the reply is refused, never sent as a new thread");
+    vault.ticks(3);
+    assert_eq!(vault.sends_seen(), 0, "nothing leaves without the message it answers");
+}
+
 /// Who may use mail is the role table's word, and mail's presets are rows of it: a person let in with no role
 /// is refused; a member, given the role and no power by name, holds what mail's preset for a member lists and
 /// nothing an admin's preset adds.
@@ -233,4 +261,19 @@ fn a_login_rotated_to_another_mailbox_between_two_steps_copies_nothing_more() {
     let after: Vec<String> = vault.service.seen()[asked..].iter().map(|seen| seen.path.clone()).collect();
     assert!(after.len() >= 3 && after.iter().all(|path| path.ends_with("/profile")), "each use asked for the profile and nothing else: {after:?}");
     assert!(vault.find("kingfisher").is_empty(), "and the search landed nothing");
+}
+
+// Guards against an approved draft leaving from a reconnected account's new login.
+#[test]
+fn a_send_after_the_account_login_changed_is_refused_account_changed() {
+    use pack_mail::forms::{AccountRef, AccountSeen};
+    let mut vault = with_mail();
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
+    let _: AccountSeen = vault.owner(pack_mail::verbs::ACCOUNT_DISCONNECT, &AccountRef { account: Vault::account() }, home());
+    vault.connect(Placement::BearerHeader, b"stand-in-token-0002");
+    // The new login opens the same mailbox, so nothing but the kept login can refuse this send.
+    let denial = refused(vault.send(None, &draft));
+    assert_eq!(denial.word, pack_mail::words::ACCOUNT_CHANGED, "{denial:?}");
+    assert_eq!(vault.sends_seen(), 0, "nothing leaves from the new login's mailbox");
+    assert_eq!(vault.read_draft(draft.outgoing).state, pack_mail::forms::OutgoingState::Drafted, "the draft waits to be drafted again");
 }

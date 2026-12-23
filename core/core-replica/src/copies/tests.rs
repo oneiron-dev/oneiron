@@ -3282,3 +3282,97 @@ fn resolve_both_stand_decl_never_lets_imaged_none_kind_mask_live_refuse_kind() {
         .expect_err("restore MUST fail closed honoring live OverLive::Refuse mark");
     assert_eq!(err.word, words::RESTORE_REFUSED);
 }
+
+// Guards against an unjoined copy claiming work and writing holds beside the live vault.
+#[test]
+fn on_a_copy_that_has_not_joined_no_work_is_claimed_sent_or_held() {
+    let (store, mut wh) = new_store("unjoined");
+    let state = super::rows::CopyStateRow { storage: id("copy"), joined: false, image_of: id("source"), brought_back: id("image"), enrolment: None, joined_by: None };
+    apply(&mut wh, Batch::new().put(super::rows::copy_state_draft(&state)));
+    let view = store.snapshot();
+    assert!(!copy_state(&view).joined, "control: this copy has not joined");
+    for work in [WorkOnCopy::Claim, WorkOnCopy::Send, WorkOnCopy::Hold] {
+        assert_eq!(may_run(&view, work).unwrap_err().word, words::WAITS_FOR_JOIN, "{work:?} waits");
+    }
+    assert!(may_run(&view, WorkOnCopy::Read).is_ok(), "a read still runs");
+}
+
+// Guards: another install's choice governing this machine after landing in an empty place.
+#[test]
+fn a_copy_landed_in_an_empty_place_brings_no_choice_of_one_install() {
+    let (store, mut wh) = new_store("source");
+    put(&mut wh, row(NOTE, "a", &"first note".to_string()));
+    put(&mut wh, row(INSTALL_CHOICE, "c", &"this laptop only".to_string()));
+    let key = FileKey::generate();
+    let image = image_of(&store, &key);
+    let (copy, _) = landed_copy("copy", &image, &key);
+    let after = copy.snapshot();
+    assert!(after.get(&RowKey::new(INSTALL_CHOICE, b"c".to_vec())).is_none(), "a choice of one install does not come back");
+    assert!(after.get(&RowKey::new(NOTE, b"a".to_vec())).is_some(), "an ordinary travelling row does land");
+}
+
+// Guards against a saved image overwriting a live vault.
+#[test]
+fn an_image_lands_into_an_empty_place_only() {
+    let (store, mut wh) = new_store("live");
+    put(&mut wh, row(NOTE, "a", &"stale".to_string()));
+    let key = FileKey::generate();
+    let image = image_of(&store, &key);
+    put(&mut wh, row(NOTE, "a", &"live".to_string()));
+    let kinds = kinds_here();
+    let custody = KeyCustody::default();
+    let facts = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(9), by: id("owner"), zones: &core_schedule::NO_ZONE };
+    assert_eq!(land_into_empty(&store.snapshot(), &image, &key, &facts).unwrap_err().word, words::NOT_AN_EMPTY_PLACE);
+}
+
+// Guards against the next home adopting an image the old home did not seal.
+#[test]
+fn the_next_home_adopts_only_the_image_the_old_home_sealed() {
+    let mut t = two_machines();
+    let kinds = kinds_here();
+    let record = t.compare((&t.a, t.ma), (&t.b, t.mb), 5);
+    let facts = HandOverOnCompare { kinds: &kinds, local: &[], machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
+    let handed = hand_over_on_compare(&t.a.snapshot(), &facts, &t.seal(), &t.ks, &t.ka, Moment(7)).expect("hand over");
+    apply(&mut t.awh, handed.batch.clone());
+    apply(&mut t.bwh, handed.batch.clone());
+    let (offer, left) = offer_leaves(&t.a.snapshot(), &handed.record, &t.ks, &t.ka).expect("the offer leaves");
+    apply(&mut t.awh, left.clone());
+    apply(&mut t.bwh, left);
+    let custody = KeyCustody::default();
+    let rf = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(9), by: id("owner"), zones: &core_schedule::NO_ZONE };
+    let other_image = rows::HandOverRecord { image: Some(Id::of(Purpose::new("test.replica_other_image"), &[b"other"])), ..offer.clone() };
+    let statement = super::home::sealed_statement(offer.id, offer.compare, handed.image.content);
+    let not_froms = t.ks.sign(&t.kb, super::home::PURPOSE_HANDOVER_SEALED, &statement).expect("b signs");
+    let not_sealed_by_from = rows::HandOverRecord { sealed_by_from: Some(not_froms), ..offer.clone() };
+    for forged in [&other_image, &not_sealed_by_from] {
+        assert_eq!(
+            adopt(&t.b.snapshot(), forged, &handed.image, &OpenHere(&t.eb), &rf, &t.machines, t.mb, &t.ks, &t.kb).unwrap_err().word,
+            words::HANDOVER_STATE,
+            "an image the old home did not seal for this hand-over"
+        );
+    }
+    let (adopted, _) = adopt(&t.b.snapshot(), &offer, &handed.image, &OpenHere(&t.eb), &rf, &t.machines, t.mb, &t.ks, &t.kb).expect("the image the old home sealed");
+    assert_eq!(adopted.state, HomeState::HomeIsB);
+}
+
+// Guards against a forged archive landing live as the owner's own.
+#[test]
+fn an_archive_is_the_owners_only_when_its_manifest_signature_verifies() {
+    let s = source();
+    let archive = take(&s, Fullness::ProvedFull, &[]);
+    let mut files = archive.files().clone();
+    let mut manifest: super::open_form::Manifest = serde_json::from_slice(&files["manifest.json"]).expect("the manifest reads");
+    manifest.signature = None;
+    let unsigned = serde_json::to_vec(&manifest).expect("a manifest encodes");
+    let mut attacker = Keystore::in_memory();
+    let forged_key = attacker.generate();
+    manifest.signature = Some(attacker.sign(&forged_key, super::archive::PURPOSE_ARCHIVE_MANIFEST, &unsigned).expect("the attacker signs"));
+    files.insert("manifest.json".to_string(), serde_json::to_vec_pretty(&manifest).expect("a manifest encodes"));
+    let forged = VaultArchive::from_files(files);
+    let (target, _) = new_store("target");
+    let kinds = kinds_here();
+    let keys = owner_keys(&s);
+    let cx = BringIn { kinds: &kinds, owner_keys: &keys, now: Moment(10_000), by: id("owner") };
+    assert_eq!(bring_in(&target.snapshot(), &forged, &cx).unwrap_err().word, words::ARCHIVE_NOT_SIGNED);
+    assert!(bring_in(&target.snapshot(), &archive, &cx).expect("the owner's archive").report.own, "the owner's own archive verifies");
+}

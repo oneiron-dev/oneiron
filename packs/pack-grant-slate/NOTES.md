@@ -226,3 +226,10 @@ Rules of the old files and where they stand:
 `WordsState` (`Read`, `NotAtHand`, `Broken`), the word `slate.words_not_at_hand`, the states `Drafted`, `Accepted`, `Discarded`,
 and the refusal words in `src/lib.rs`. No port, no heard kind. The full list is in the job's `NAMES.md` at the
 builders' lead.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+
+- **read/write beyond grant**: A charter is stamped in force only with the exact text and rows hashes the owner reviewed at the yes. Guard: `tests/gate/main.rs::sentences::a_charter_changed_between_the_review_and_the_yes_is_not_stamped`. Break: in `src/body/mod.rs`, `stamp`, `if !charter::in_force(Some((yes.text_hash, yes.rows_hash)), &text, &staged.block.rows) {` becomes `if !charter::in_force(Some((yes.text_hash, yes.rows_hash)), &text, &staged.block.rows) && false {`.
+- **read/write beyond grant**: An accept naming the rows hash from before an edit is refused as hash differs. Guard: `tests/gate/main.rs::sentences::an_accept_with_the_rows_hash_from_before_an_edit_is_refused`. Break: in `src/body/mod.rs`, `accept`, `if s.rows_hash != args.rows_hash {` becomes `if false && s.rows_hash != args.rows_hash {`.

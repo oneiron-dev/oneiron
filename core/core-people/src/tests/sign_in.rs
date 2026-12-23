@@ -134,6 +134,58 @@ fn t23_an_owner_is_not_made_by_an_account_and_an_owner_by_sign_in_alone_is_asked
     asks_more_than_a_sign_in(&Rooting::SelfHosted { root: host }, HowProved::MachineWord).unwrap();
 }
 
+// Guards against a machine without the power to sign people in, or a different machine, admitting an invitee by account.
+#[test]
+fn an_accept_by_account_counts_only_from_the_named_signing_machine() {
+    let (mut v, hh, id) = hosted_with_account_invitation();
+    assert!(v.account_accept_verdict(&hh, id, &v.signed_in_here()).is_ok());
+    let no_power = Handed { signs_people_in: None, ..v.with_power() };
+    assert_eq!(word(v.account_accept_verdict(&hh, id, &no_power)), words::NOT_SIGNED_IN_HERE);
+    let elsewhere = Handed { signs_people_in: Some(machine("rented")), ..v.with_power() };
+    assert_eq!(word(v.account_accept_verdict(&hh, id, &elsewhere)), words::NOT_SIGNED_IN_HERE);
+}
+
+// Guards against the host's word for one person counting for an act about another, putting the victim out.
+#[test]
+fn our_hosts_word_for_one_person_vouches_for_no_act_about_another() {
+    let (mut v, hh, id) = hosted_with_account_invitation();
+    let here = v.signed_in_here();
+    let (member, _) = v.accept_with_account(&hh, id, &here).unwrap();
+    let other = v.invite_and_accept(&hh, v.first, PersonKind::Human);
+    let h = v.handed();
+    let leave = || ActDraft::of(KIND_PERSON_PUT_OUT, &PutOut { person: member, how: PutOutHow::Leave });
+    v.w.actor = Some(other);
+    assert_eq!(word(v.fold(&hh, leave(), &h)), words::SIGNER_LACKS_POWER);
+    v.w.actor = Some(member);
+    v.fold(&hh, leave(), &h).unwrap();
+    assert!(!v.part.is_in(&member));
+}
+
+// Guards against a named-key invitation being admitted by an account sign-in instead.
+#[test]
+fn an_invitation_that_names_its_invitees_key_cannot_be_switched_to_asking_for_an_account() {
+    let (mut v, _hh) = start_b();
+    let (_, named) = v.w.key();
+    let args = LinkInvite {
+        inviter: v.first,
+        kind: PersonKind::Human,
+        label: "someone".into(),
+        machine: machine("here"),
+        now: Moment(10),
+        lasts: 1_000,
+        nonce: v.w.next_nonce(),
+        secret: SECRET,
+        invitee_key: Some(named),
+        vault: Some(v.w.vault),
+    };
+    let named_invite = invite_by_link(&v.part, args.clone()).unwrap();
+    assert_eq!(named_invite.terms.as_ref().unwrap().invitee_key, Some(named));
+    assert_eq!(word(named_invite.asking_account()), words::OTHER_PROOF_ASKED);
+    // The same invitation asking for no named key can be switched to an account.
+    let unnamed = invite_by_link(&v.part, LinkInvite { invitee_key: None, ..args }).unwrap();
+    assert!(unnamed.asking_account().is_ok());
+}
+
 #[path = "sign_in_mend.rs"]
 mod mend;
 

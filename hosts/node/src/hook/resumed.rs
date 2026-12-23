@@ -1427,6 +1427,19 @@ mod tests {
         assert!(read == Some(record) && !kept.contains("ask Y"));
     }
 
+    // Guards against an end in another room closing an adopted mark and losing its opening.
+    #[test]
+    fn an_adopted_door_mark_binds_the_room_of_the_door_turn_it_adopts() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let door = format!("{DOOR_SESSION}77-abc");
+        bind_open_mark(folder, &door, None, "r1", "t-door-1", "");
+        adopt_door_mark(folder, "s1", &door, None, Some("r2"), "adopted hook task");
+        let mark = OpenMark::read(folder, "s1").unwrap();
+        assert_eq!(mark.room.as_deref(), Some("r1"));
+        assert_eq!(mark.took, vec![door]);
+    }
+
     /// The event of a harness that failed or was interrupted is an end that could not be read, whatever was half said.
     #[test]
     fn failure_event_json_takes_unread_path_without_stop() {
