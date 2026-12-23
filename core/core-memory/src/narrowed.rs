@@ -527,6 +527,35 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         }
         crate::layout_ops::edit_layout(view, kind, cx, document, at, changes, source, written_from)
     }
+    /// Of this door's pack's kinds alone, its sources read as `put_table_row_in_batch` reads them; a line that stands,
+    /// only where this door's reader is given the document whole.
+    #[allow(clippy::too_many_arguments)]
+    fn edit_layout_in_batch(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, on: core_rows::memory::LayoutOn, changes: Vec<core_rows::layout::LayoutChange>, source: crate::Source, written_from: &[RowKey], batch: &core_rows::store::Batch) -> Result<(DocumentId, Version, core_rows::store::Batch), core_base::register::Refusal> {
+        let (side, pack) = self.side.as_ref().ok_or_else(side_rows_not_handed)?;
+        if !kind.name.is_under(pack) {
+            let why = format!(
+                "the kind {} is not a kind of the pack {pack}, and this door was made for that pack",
+                kind.name
+            );
+            return Err(core_base::register::Refusal::new(crate::words::WRONG_SHAPE, why));
+        }
+        if let core_rows::memory::LayoutOn::Line(document, _) = &on {
+            self.read_at(view, *document, None).ok_or_else(crate::text_ops::missing)?;
+        }
+        let sees_reading = |place: &Place, at: Moment, band: u8| {
+            let scope = opened(&self.reader);
+            scope.is_some_and(|scope| core_scope::ScopeValueRules::admits(scope, place, at, band))
+        };
+        let shown = |key: &RowKey| self.gives(view, side.0, key);
+        let judged = crate::layout_ops::InBatch {
+            side: *side,
+            shown: &shown,
+            could_see: &|_, _| false,
+            sees_reading: &sees_reading,
+            own_kind: &|kind| kind.is_under(pack),
+        };
+        crate::layout_ops::edit_layout_in_batch(view, &judged, kind, cx, on, changes, source, written_from, batch)
+    }
     /// The version alone is given where the layout would be: to a reader given the document whole. A kind without a
     /// layout is answered from its declaration, and no row is read.
     fn layout_now(&self, view: &dyn View, kind: &KindDecl, document: DocumentId) -> Result<Option<Version>, core_base::register::Refusal> {
@@ -685,6 +714,10 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     }
     #[allow(clippy::too_many_arguments)]
     fn edit_layout(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: DocumentId, _: &Version, _: Vec<core_rows::layout::LayoutChange>, _: crate::Source, _: &[RowKey]) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
+        Err(no_write_on_a_document())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn edit_layout_in_batch(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: core_rows::memory::LayoutOn, _: Vec<core_rows::layout::LayoutChange>, _: crate::Source, _: &[RowKey], _: &core_rows::store::Batch) -> Result<(DocumentId, Version, core_rows::store::Batch), core_base::register::Refusal> {
         Err(no_write_on_a_document())
     }
     fn import_layout(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: DocumentId, _: DocumentId, _: &DocumentCut) -> Result<(DocumentCut, core_rows::store::Batch), core_base::register::Refusal> {

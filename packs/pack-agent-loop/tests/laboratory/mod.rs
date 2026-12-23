@@ -211,10 +211,11 @@ pub fn goes_on(_: &SlotRequest) -> SlotAnswer {
     replies("<exec>\n<exec>\nconsole.log(\"MUST-NOT-RUN\");\n</exec>\n</exec>")
 }
 
-/// The agent-definitions pack as this vault has it: none, or the real one, or the real one beside the read
-/// `agentdef.resolve` it does not have yet, which answers these contexts by the child they were recorded for.
+/// The agent-definitions pack as this vault has it: none, or one from before the read `agentdef.resolve`, or the real
+/// one, or the real one whose read answers these contexts by the child they were recorded for.
 pub enum Definitions {
     Absent,
+    Before,
     Landed,
     Resolving(BTreeMap<Id, Vec<u8>>),
 }
@@ -319,13 +320,14 @@ impl Loop {
         let real = pack_agent_definitions::body();
         build = match definitions {
             Definitions::Absent => build,
+            Definitions::Before => {
+                let read = outside::AGENTDEF_RESOLVE;
+                agentdef.verbs.retain(|verb| verb.name != read);
+                let nothing = BTreeMap::new();
+                build.with_pack(agentdef.clone(), Resolving(agentdef, real, nothing))
+            }
             Definitions::Landed => build.with_pack(agentdef, real),
             Definitions::Resolving(contexts) => {
-                let asked = Name::new("agentdef.form.resolve_asked");
-                let told = Name::new("agentdef.form.resolved");
-                let mut resolve = VerbDecl::read(outside::AGENTDEF_RESOLVE, asked, told);
-                resolve.power = pack_agent_definitions::powers::READ;
-                agentdef.verbs.push(resolve);
                 build.with_pack(agentdef.clone(), Resolving(agentdef, real, contexts))
             }
         };

@@ -346,7 +346,13 @@ impl Vault {
     /// [`Vault::call_signed`] with a whole frame, or the Owner's call (`None`).
     pub fn call_frame_signed(&mut self, who: Option<KeyHandle>, verb: Name, frame: ActInput, place: Place) -> CallAnswer {
         let Some(key) = &who else { return self.call(None, verb, frame, place) };
-        let (call, input) = (self.step(), frame.encode());
+        let call = self.step();
+        self.tell_signed(call, key, verb, frame, place)
+    }
+
+    /// The call `call` told and signed as [`Vault::call_signed`] says.
+    fn tell_signed(&mut self, call: CallId, key: &KeyHandle, verb: Name, frame: ActInput, place: Place) -> CallAnswer {
+        let input = frame.encode();
         for _round in 0..8 {
             let answer = self.tell(call, key, verb.clone(), input.clone(), place);
             // The frames are read as the device key's own (the readout is the asking seat's alone).
@@ -538,21 +544,40 @@ impl Vault {
 
     /// The same by another person's key (`None`: the Owner's): their device signs the once-yes the Gate asks of it.
     fn answer_as(&mut self, who: Option<KeyHandle>, ask: &OpenAskSeen) {
-        let confirm = AnswerArgs { ask: ask.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: ask.effect };
-        let place = core_vault::log::log_place();
-        let answer = self.call_frame_signed(who, checkin_verbs::ANSWER, frame_of(&confirm), place);
-        done(answer, &checkin_verbs::ANSWER);
+        done(self.reply_to(who, ask, Reply::ApproveOnce), &checkin_verbs::ANSWER);
     }
 
     /// The Owner answers `ask` with `reply` (ApproveOnce, Deny, etc.) over its exact effect.
     pub fn answer_ask_with(&mut self, ask: &OpenAskSeen, reply: Reply) -> CallAnswer {
+        self.reply_to(None, ask, reply)
+    }
+
+    /// One answer to `ask` by hand, over its exact effect. An ask for a power that its asker lacks takes one call
+    /// alone for each reply: the one it offers (`OpenAskSeen::opening`), made at the place it was asked from.
+    fn reply_to(&mut self, who: Option<KeyHandle>, ask: &OpenAskSeen, reply: Reply) -> CallAnswer {
+        let proof = ProofKind::ConfirmByHand;
         let args = AnswerArgs {
             ask: ask.ask,
             reply,
-            proof: ProofKind::ConfirmByHand,
+            proof,
             effect: ask.effect,
         };
-        self.owner_answer(checkin_verbs::ANSWER, &args, core_vault::log::log_place())
+        let (verb, frame) = (checkin_verbs::ANSWER, frame_of(&args));
+        let offered = ask.opening.as_ref().and_then(|asked| {
+            let mut choices = asked.choices.iter();
+            let offer = choices.find(|offer| offer.choice == reply && offer.proof == proof)?;
+            Some((offer.call_id, asked.place))
+        });
+        let Some((call, place)) = offered else {
+            return self.call_frame_signed(who, verb, frame, core_vault::log::log_place());
+        };
+        match &who {
+            Some(key) => {
+                self.machine.later(10);
+                self.tell_signed(call, key, verb, frame, place)
+            }
+            None => self.call_with_id(None, call, verb, frame, place),
+        }
     }
 
     /// The Owner confirms his one open ask. No tick.

@@ -1,51 +1,86 @@
 //! The compiled body of the agent-definitions pack. Every entry is called by the Gate after it judged the power; it
 //! answers output bytes and a `Batch`. Rows of its own tables are cut to the call's place for a read; a write is
 //! called at the definition's own place and lands there (the chief's rule 4: an act stays where it was judged).
+//!
+//! What a definition says is one document (`document`), read together with the versions it is made from (`projection`);
+//! a version saved before its definition had one is read as it was written (`legacy`).
 
 mod admit;
 mod bind;
+mod document;
+mod legacy;
+mod projection;
 mod read;
+mod resolve;
 mod write;
 
 pub use admit::{admitted_agent_id, agent_name};
 #[cfg(test)]
 pub(crate) use bind::{LinkDecision, decide_link};
+pub(crate) use document::BLOCKS;
+pub use document::document_key;
 
 use crate::declaration::declaration;
-use crate::forms::{Bound, DialValue, SkillRef, VersionRef, version_origin};
-use crate::{kinds, verbs, words};
+use crate::definition_forms::{ListInput, ResolveInput, SaveInput};
+use crate::forms::{
+    Bound, DialValue, EntryLabel, ForkArgs, MadeAs, MadeSeen, SkillRef, VersionRef, version_origin,
+};
+use crate::{kinds, powers, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{EntityId, MemoryCalls, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_pack_api::definition::Cut;
+use core_pack_api::rows::form;
+use core_pack_api::rows::memory::{
+    EntityId, MemoryCalls, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass, entity_id,
+};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Expected, KindDecl, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
+use core_pack_api::{
+    ActContext, ActInput, Answer, CompiledBody, ContentHash, CoreCalls, Declaration, HookOutcome,
+    HookPoint, MadeOn, Pin, read_input,
+};
+use document::{Exact, VersionRow, labels_id};
+use read::Reads;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
-/// The row of `agentdef.state`, one per definition: ids, numbers and states only (no word of the definition).
+/// The row of `agentdef.state`, one per definition: ids, numbers and states only (no word of the definition). The first
+/// save and each switch write it. A later save does not, so one made on a machine that has not seen a switch does not
+/// undo it: what a save says of the state stands in its own row ([`document::VersionRow::stopped`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StateRow {
     pub definition: Id,
+    /// The newest version when the row was written. The rows of the saves tell of the later ones.
     pub newest: u32,
     pub on: bool,
     pub retired: bool,
     pub forked_from: Option<VersionRef>,
+    /// The cut `forked_from` was read at; `None` beside one: that version was saved before its definition had a
+    /// document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_at: Option<Cut>,
+    /// The saves that had stopped the definition when it was last switched on, by their ids.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen_stops: Vec<Id>,
 }
 
-/// The row of `agentdef.form`: one version's references, with who saved it and when. No word of content: the name
-/// is the entity's label, the description, voice and persona hole its fields, the instructions its document. Goes
-/// with the version's erase.
+/// The row of `agentdef.form`, beside a version's entity and gone with its erase: who saved the version and when, and
+/// what of it is not in the entity. That is the cut of the definition's document. Of a version saved before its
+/// definition had one it is the references, and the rest is the entity's: the name its label, the description, voice,
+/// persona hole and the labels of its models its fields, the instructions its document.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FormRow {
     pub made: VersionRef,
     pub saved_by: Id,
     pub saved_at: Moment,
     pub references: References,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<Cut>,
 }
 
 /// The fields of a version that are references, not content.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct References {
     pub skills: Vec<SkillRef>,
     pub connectors: Vec<String>,
@@ -55,14 +90,90 @@ pub struct References {
     pub dials: Vec<DialValue>,
 }
 
-/// The entity's fields that hold a version's small content.
+/// The row of `agentdef.made`: what [`MadeSeen`] shows, and exactly what the agent was made from. Its label may stand
+/// for more by now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MadeRow {
+    pub from: VersionRef,
+    pub made: Id,
+    pub made_as: MadeAs,
+    pub by: Id,
+    pub at: Moment,
+    /// Every version it is made of, from the root to `from`. Empty in a row from before versions had cuts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<Exact>,
+    /// The digest of what they said together, as an admission shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<ContentHash>,
+}
+
+impl MadeRow {
+    fn seen(self) -> MadeSeen {
+        MadeSeen {
+            from: self.from,
+            made: self.made,
+            made_as: self.made_as,
+            by: self.by,
+            at: self.at,
+        }
+    }
+
+    /// [`Self::chain`], of a row from before versions had cuts too: the one version that stood under its label then.
+    fn versions(&self) -> Vec<Exact> {
+        if !self.chain.is_empty() {
+            return self.chain.clone();
+        }
+        vec![Exact {
+            version: self.from,
+            cut: None,
+        }]
+    }
+}
+
+/// The fields of an entity that hold a version's small content: of its own, where it was saved before its definition had
+/// a document.
 pub mod entity_fields {
     pub const DESCRIPTION: &str = "description";
     pub const VOICE: &str = "voice";
     pub const PERSONA_HOLE: &str = "persona_hole";
-    /// Before the number (from 1) of a model in the version's references, then `.name` and `.when`: the label of
-    /// that model. Every model of a version has both, or none has either (a list of ids alone).
+    /// Before the number (from 1) of a model in the version's list, then `.name` and `.when`: the label of that model.
+    /// Every model of a version has both, or none has either (a list of ids alone). Of a version of a document they are
+    /// the fields of [`crate::kinds::MODEL_LABELS`].
     pub const MODEL_ENTRIES: &str = "model_entries.";
+}
+
+fn label_field(at: usize, part: &str) -> String {
+    format!("{}{at}.{part}", entity_fields::MODEL_ENTRIES)
+}
+
+/// `labels`, one for each model of a list, as the fields of an entity.
+fn label_fields(labels: &[EntryLabel]) -> BTreeMap<String, String> {
+    let fields = labels.iter().zip(1..).flat_map(|(label, at)| {
+        let (name, when) = (label.name.clone(), label.when.clone());
+        [
+            (label_field(at, "name"), name),
+            (label_field(at, "when"), when),
+        ]
+    });
+    fields.collect()
+}
+
+/// The labels in the fields of an entity: one for each of `models` models, or none for a list of ids alone. A list of
+/// which some have one does not read, so no part of it is answered as the whole.
+fn labels_in(fields: &BTreeMap<String, String>, models: usize) -> Result<Vec<EntryLabel>, Refusal> {
+    let said = |at, part| fields.get(&label_field(at, part)).cloned();
+    let label = |at| {
+        Some(EntryLabel {
+            name: said(at, "name")?,
+            when: said(at, "when")?,
+        })
+    };
+    let labels: Vec<EntryLabel> = (1..=models).filter_map(label).collect();
+    if labels.is_empty() || labels.len() == models {
+        return Ok(labels);
+    }
+    let why = "a version names some of its models and not all";
+    Err(Refusal::new(words::STORED_UNREADABLE, why))
 }
 
 /// The key of a definition's state row.
@@ -72,7 +183,8 @@ pub fn state_key(definition: &Id) -> RowKey {
 
 /// The id of a version's entity.
 pub fn version_id(made: &VersionRef) -> EntityId {
-    EntityId::of(&[kinds::DEFINITION.as_str().as_bytes(), &version_origin(&made.definition, made.version)])
+    let origin = version_origin(&made.definition, made.version);
+    entity_id(&kinds::DEFINITION, &origin)
 }
 
 /// The key of a version's entity row.
@@ -107,19 +219,26 @@ impl AgentDefinitionsBody {
     }
 
     fn kind(&self, name: &Name) -> &KindDecl {
-        self.declaration.kinds.iter().find(|k| &k.name == name).expect("the body names only kinds its declaration declares")
+        let kind = self.declaration.kinds.iter().find(|k| &k.name == name);
+        kind.expect("the body names only kinds its declaration declares")
     }
 
-    fn args_of<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
-        let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
+    fn args_of<T: DeserializeOwned>(
+        &self,
+        verb: &Name,
+        cx: &ActContext,
+        input: &[u8],
+    ) -> Result<T, Refusal> {
+        let decl = self.declaration.verbs.iter().find(|v| &v.name == verb);
+        let decl = decl.ok_or_else(|| no_such_entry(verb))?;
         let frame = read_input(decl, &cx.place, input)?;
         match postcard::take_from_bytes(&frame.args) {
             // A save's fields end in an optional part: what stands behind it is a broken one, not a later field.
             Ok((args, rest)) if rest.is_empty() || verb != &verbs::SAVE => Ok(args),
-            _ => Err(Refusal::new(
-                words::INPUT_UNREADABLE,
-                format!("the arguments of {verb} do not read as its input form"),
-            )),
+            _ => {
+                let why = format!("the arguments of {verb} do not read as its input form");
+                Err(Refusal::new(words::INPUT_UNREADABLE, why))
+            }
         }
     }
 }
@@ -135,42 +254,124 @@ impl CompiledBody for AgentDefinitionsBody {
         self.pin.clone()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let memory = core.memory();
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let reads = Reads {
+            cx,
+            view,
+            memory: core.memory(),
+        };
         if name == &verbs::SAVE {
-            self.save(cx, view, core, self.args_of(name, cx, input)?)
+            self.save(reads, core, self.args_of::<SaveInput>(name, cx, input)?)
         } else if name == &verbs::FORK {
-            self.fork(cx, view, memory, self.args_of(name, cx, input)?)
+            self.fork(reads, core, self.args_of(name, cx, input)?)
         } else if name == &verbs::SET_OFF || name == &verbs::SET_ON || name == &verbs::RETIRE {
-            self.switch(name, cx, view, memory, self.args_of(name, cx, input)?)
+            self.switch(name, reads, self.args_of(name, cx, input)?)
         } else if name == &verbs::ADMIT {
-            self.admit(cx, view, core, self.args_of(name, cx, input)?)
+            self.admit(reads, core, self.args_of(name, cx, input)?)
         } else if name == &verbs::BIND {
-            self.bind(cx, view, core, self.args_of(name, cx, input)?)
+            self.bind(reads, core, self.args_of(name, cx, input)?)
         } else if name == &verbs::GET {
-            self.get(cx, view, memory, self.args_of(name, cx, input)?)
+            self.get(reads, self.args_of(name, cx, input)?)
         } else if name == &verbs::LIST {
-            self.list(cx, view, self.args_of(name, cx, input)?)
+            self.list(reads, self.args_of::<ListInput>(name, cx, input)?)
+        } else if name == &verbs::RESOLVE {
+            self.resolve(reads, core, self.args_of::<ResolveInput>(name, cx, input)?)
         } else if name == &verbs::MADE_FROM {
-            self.made_from(cx, view, self.args_of(name, cx, input)?)
+            self.made_from(reads, self.args_of(name, cx, input)?)
         } else if name == &verbs::SEAT_OF {
-            self.seat_of(cx, view, self.args_of(name, cx, input)?)
+            self.seat_of(reads, self.args_of(name, cx, input)?)
         } else if name == &verbs::TAKE_FETCHED {
-            self.take_fetched(cx, view, memory, self.args_of(name, cx, input)?)
+            self.take_fetched(reads, core, self.args_of(name, cx, input)?)
         } else {
             Err(no_such_entry(name))
         }
     }
 
-    fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    fn hook(
+        &self,
+        hook: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
         Err(no_such_entry(hook))
     }
+
+    /// A save or a fork is asked for by whoever has no power to make it: nobody is asked about one that does not read.
+    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+        fn reads<T: DeserializeOwned>(input: &[u8]) -> bool {
+            let frame = postcard::from_bytes::<ActInput>(input);
+            frame.is_ok_and(|frame| whole::<T>(&frame.args).is_some())
+        }
+        if verb == &verbs::SAVE {
+            reads::<SaveInput>(input)
+        } else if verb == &verbs::FORK {
+            reads::<ForkArgs>(input)
+        } else {
+            true
+        }
+    }
+
+    /// A save of a further version, a partial one and a fork are made on versions that stand; a first save and the
+    /// promotion of a run are not.
+    fn made_on(&self, verb: &Name, args: &[u8]) -> Option<MadeOn> {
+        let rows = if verb == &verbs::SAVE {
+            let on = whole::<SaveInput>(args)?.made_on()?;
+            let rows = |made: VersionRef| [state_key(&made.definition), version_key(&made)];
+            on.into_iter().flat_map(rows).collect()
+        } else if verb == &verbs::FORK {
+            let fork: ForkArgs = whole(args)?;
+            let definition = fork.from;
+            let named = fork.version.map(|version| VersionRef {
+                definition,
+                version,
+            });
+            let named = named.map(|made| version_key(&made));
+            [state_key(&definition)].into_iter().chain(named).collect()
+        } else {
+            return None;
+        };
+        Some(MadeOn {
+            read: powers::READ,
+            rows,
+        })
+    }
+
+    /// The document of a definition, and what each save of it calls its models.
+    fn words_of(&self, view: &dyn View, kept: Id) -> Vec<RowKey> {
+        let saves = view.scan(&kinds::VERSION, &kept.to_stored());
+        let labels = saves.iter().filter_map(|(_, row)| {
+            let save = stored::<VersionRow>(row).and_then(|save| save.id()).ok()?;
+            Some(RowKey::by_id(TABLE_ENTITY, labels_id(&save).0))
+        });
+        labels.chain([document_key(&kept)]).collect()
+    }
+}
+
+/// The arguments of a call, where they read as this form to their last byte.
+fn whole<T: DeserializeOwned>(args: &[u8]) -> Option<T> {
+    let (read, rest) = postcard::take_from_bytes(args).ok()?;
+    rest.is_empty().then_some(read)
 }
 
 /// The writer of an act's rows: the proved actor with its class, as Memory reads it for this act (a human, an
 /// agent, or outside the vault's people). A Memory made for no act names none: then the act's actor, as outside.
 fn writer(cx: &ActContext, memory: &dyn MemoryCalls) -> WriteContext {
-    WriteContext { writer: memory.writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside }), at: cx.at }
+    let outside = Writer {
+        id: cx.actor.id,
+        class: WriterClass::Outside,
+    };
+    WriteContext {
+        writer: memory.writer().unwrap_or(outside),
+        at: cx.at,
+    }
 }
 
 /// The source of what an act states, from its writer's class: a person's own statement, a model's output, or what
@@ -183,35 +384,50 @@ fn source_of(writer: &WriteContext) -> Source {
     }
 }
 
-/// The state row of a definition for a write, and what the batch expects of it. A write is called at the
-/// definition's own place: from any other place, a wider one too, it is refused with the place to call at, so no
-/// write moves a row (the chief's rule 4).
-fn state_to_write(view: &dyn View, cx: &ActContext, definition: &Id) -> Result<(StateRow, Expected), Refusal> {
-    let row = own_row(view, &cx.place, &state_key(definition)).ok_or_else(|| no_such_definition(definition))?;
-    if row.place != cx.place {
-        return Err(Refusal::new(words::NOT_AT_ITS_PLACE, format!("the definition {} lives at {:?}: call there", definition.short(), row.place)));
-    }
-    Ok((stored(&row)?, Expected::Version(row.version())))
-}
-
-/// A row of the pack's own table, as the call may see it: read through the view and cut to the call's place. A row
-/// out of reach reads as one that is not there.
-fn own_row(view: &dyn View, place: &Place, key: &RowKey) -> Option<Row> {
-    view.get(key).filter(|row| row.place.is_inside(place))
-}
-
 fn stored<T: Serialize + DeserializeOwned>(row: &Row) -> Result<T, Refusal> {
-    row.read_in_form().map_err(|_| Refusal::new(words::STORED_UNREADABLE, format!("a stored row of {} does not read as its form", row.kind)))
+    row.read_in_form().map_err(|_| {
+        let why = format!("a stored row of {} does not read as its form", row.kind);
+        Refusal::new(words::STORED_UNREADABLE, why)
+    })
+}
+
+/// A row of the pack's own, in its stored form.
+fn drafted<T: Serialize>(
+    key: RowKey,
+    kind: Name,
+    place: Place,
+    value: &T,
+) -> Result<Draft, Refusal> {
+    Ok(Draft::new(key, kind, place, encoded_in_form(value)?))
+}
+
+/// The stored form of a value: what the pack's rows and the cells of a document hold.
+fn encoded_in_form<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, Refusal> {
+    form::encode(value).map_err(|_| {
+        let why = "a value of the pack does not encode in its stored form";
+        Refusal::new(words::STORED_UNREADABLE, why)
+    })
 }
 
 fn encoded<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("the pack's forms encode: every field is plain data")
 }
 
+/// The answer `output`, with the rows the act writes.
+fn answering<T: Serialize>(output: &T, batch: Batch) -> Answer {
+    Answer {
+        output: encoded(output),
+        batch,
+        ..Answer::default()
+    }
+}
+
 fn no_such_entry(name: &Name) -> Refusal {
-    Refusal::new(words::NO_SUCH_ENTRY, format!("the agent-definitions pack has no entry {name}"))
+    let why = format!("the agent-definitions pack has no entry {name}");
+    Refusal::new(words::NO_SUCH_ENTRY, why)
 }
 
 fn no_such_definition(definition: &Id) -> Refusal {
-    Refusal::new(words::NO_SUCH_DEFINITION, format!("no definition {} at the call's place", definition.short()))
+    let why = format!("no definition {} at the call's place", definition.short());
+    Refusal::new(words::NO_SUCH_DEFINITION, why)
 }

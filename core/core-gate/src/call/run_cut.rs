@@ -609,7 +609,8 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
     let mut inputs = args
         .spawn
         .as_ref()
-        .map(spawn::forks::inputs_only)
+        .map(|spawn| spawn::forks::inputs_only(read, spawn))
+        .transpose()?
         .unwrap_or_default();
     let mut ceilings = Vec::new();
     let mut parent_id = None;

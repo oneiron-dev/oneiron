@@ -45,7 +45,7 @@ use core_rows::act::MadeWith;
 use core_rows::document::{DocumentId, DocumentRead, TextChange, TextCursor, Version};
 use core_rows::layout::{CutWritten, DocumentCut, DocumentEdits, LayoutChange, LayoutRead};
 use core_rows::memory::{
-    ByClocks, ClaimId, EntityId, Filter, Found, MemoryCalls, NewClaim, NewEdge, NewEntity,
+    ByClocks, ClaimId, EntityId, Filter, Found, LayoutOn, MemoryCalls, NewClaim, NewEdge, NewEntity,
     NewRecord, Newest, Query, RecordId, Seen, Source, SourcesOf, SourcesSeen, WriteContext, Writer,
 };
 use core_rows::scope::{Moment, Place};
@@ -375,6 +375,17 @@ impl MemoryCalls for ReadOnlyMemory<'_> {
         self.poison()
     }
 
+    fn put_entity_in_batch(
+        &self,
+        _view: &dyn View,
+        _kind: &KindDecl,
+        _cx: &WriteContext,
+        _new: NewEntity,
+        _batch: &Batch,
+    ) -> Result<(EntityId, Batch), Refusal> {
+        self.poison()
+    }
+
     fn put_edge_in_batch(
         &self,
         _view: &dyn View,
@@ -608,6 +619,21 @@ impl MemoryCalls for ReadOnlyMemory<'_> {
         _source: Source,
         _written_from: &[RowKey],
     ) -> Result<(Version, Batch), Refusal> {
+        self.poison()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn edit_layout_in_batch(
+        &self,
+        _view: &dyn View,
+        _kind: &KindDecl,
+        _cx: &WriteContext,
+        _on: LayoutOn,
+        _changes: Vec<LayoutChange>,
+        _source: Source,
+        _written_from: &[RowKey],
+        _batch: &Batch,
+    ) -> Result<(DocumentId, Version, Batch), Refusal> {
         self.poison()
     }
 

@@ -1,162 +1,479 @@
-//! The reads: get, list, made_from, and the read of one version. Each gives only what the call's view gives, cut to
-//! the call's place.
+//! The reads: get, list, made_from and seat_of, and what every entry of the pack reads a definition by ([`Reads`]).
+//! Each gives only what the call's view gives, cut to the call's place.
 
-use super::{AgentDefinitionsBody, FormRow, StateRow, encoded, entity_fields, form_key, no_such_definition, own_row, state_key, stored, version_id, version_key};
+use super::admit::made_key;
+use super::document::{self, Exact, Sheet, VersionRow, document_key, labels_id, line_of, together};
+use super::projection::Fit;
+use super::resolve::content_of;
+use super::{
+    AgentDefinitionsBody, MadeRow, StateRow, answering, labels_in, legacy, no_such_definition,
+    state_key, stored, version_id, version_key,
+};
 use crate::declaration::DEFAULT_SEAT;
-use crate::forms::{Definition, DefinitionListed, DefinitionSeen, GetArgs, ListArgs, MadeFromArgs, MadeSeen, SeatOf, SeatOfArgs, VersionRef};
-use crate::forms::{DefinitionWithEntries, EntryLabel};
+use crate::definition_forms::{ListInput, selector};
+use crate::forms::{
+    DefinitionListed, DefinitionSeen, GetArgs, MadeFromArgs, MadeSeen, SeatOf, SeatOfArgs,
+    VersionRef,
+};
 use crate::{keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
+use core_pack_api::definition::{self as shared, Cut, DefinitionError, DefinitionReader};
 use core_pack_api::rows::memory::{MemoryCalls, read_entity};
-use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::View;
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::{Batch, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
+
+/// The reads of one call: what its view gives, cut to its place. A row out of reach reads as one that is not there.
+#[derive(Clone, Copy)]
+pub(super) struct Reads<'a> {
+    pub cx: &'a ActContext,
+    pub view: &'a dyn View,
+    pub memory: &'a dyn MemoryCalls,
+}
+
+/// A definition as the call may see it: its state, and the row of each save.
+pub(super) struct Stands {
+    pub state: StateRow,
+    pub place: Place,
+    /// What a batch expects of the state row for it to be as read.
+    pub as_read: Expected,
+    /// By label, then by their own ids: in one order on every machine.
+    saves: Vec<(Id, VersionRow)>,
+}
+
+impl Stands {
+    /// The newest version's number. The state row alone does not tell it: a save writes none, for of two that machines
+    /// write apart one alone would stand.
+    pub(super) fn newest(&self) -> u32 {
+        let saved = self.saves.last().map_or(0, |(_, save)| save.made.version);
+        saved.max(self.state.newest)
+    }
+
+    /// Switched on, and no save has stopped it since that whoever switched it on did not know of.
+    pub(super) fn on(&self) -> bool {
+        self.state.on
+            && self
+                .stops()
+                .all(|save| self.state.seen_stops.contains(&save))
+    }
+
+    /// Every save of it, by its id.
+    pub(super) fn saves(&self) -> impl Iterator<Item = Id> {
+        self.saves.iter().map(|(id, _)| *id)
+    }
+
+    /// The saves that stopped it, by their ids.
+    pub(super) fn stops(&self) -> impl Iterator<Item = Id> {
+        self.saves
+            .iter()
+            .filter(|(_, save)| save.stopped)
+            .map(|(id, _)| *id)
+    }
+
+    /// The saves under a label: none for a version saved before the definition had a document, and several where
+    /// machines that did not know of each other each made one.
+    pub(super) fn under(&self, version: u32) -> impl Iterator<Item = &VersionRow> {
+        let saves = self.saves.iter().map(|(_, save)| save);
+        saves.filter(move |save| save.made.version == version)
+    }
+
+    /// The saves under a label and every one before it.
+    pub(super) fn up_to(&self, version: u32) -> impl Iterator<Item = &VersionRow> {
+        let saves = self.saves.iter().map(|(_, save)| save);
+        saves.take_while(move |save| save.made.version <= version)
+    }
+
+    /// What stands under a label: the cut of its save, or of its several saves together.
+    pub(super) fn exact(&self, version: u32) -> Exact {
+        let definition = self.state.definition;
+        Exact {
+            version: VersionRef {
+                definition,
+                version,
+            },
+            cut: together(self.under(version).map(|save| &save.cut)),
+        }
+    }
+}
+
+/// One version by itself: what it says, before what it stands on is read with it.
+#[derive(Clone)]
+pub(super) struct Link {
+    pub exact: Exact,
+    pub sheet: Sheet,
+    /// It was read as the newest of its definition, and not by its label or its cut.
+    pub followed: bool,
+}
+
+impl<'a> Reads<'a> {
+    /// A row of the pack's own, or of an entity it keeps.
+    pub(super) fn row(&self, key: &RowKey) -> Option<Row> {
+        let row = self.view.get(key);
+        row.filter(|row| row.place.is_inside(&self.cx.place))
+    }
+
+    /// The rows of a table of the pack's own under a key prefix.
+    fn scanned(&self, table: &Name, prefix: &[u8]) -> impl Iterator<Item = Row> + use<'a> {
+        let place = self.cx.place;
+        let rows = self
+            .view
+            .scan(table, prefix)
+            .into_iter()
+            .map(|(_, row)| row);
+        rows.filter(move |row| row.place.is_inside(&place))
+    }
+
+    /// [`Self::scanned`], read as their form. A row that does not read as it is left out.
+    pub(super) fn rows<T>(
+        &self,
+        table: &Name,
+        prefix: &[u8],
+    ) -> impl Iterator<Item = T> + use<'a, T>
+    where
+        T: Serialize + DeserializeOwned,
+    {
+        self.scanned(table, prefix)
+            .filter_map(|row| stored(&row).ok())
+    }
+
+    /// A definition the call may read.
+    pub(super) fn stands(&self, definition: &Id) -> Result<Stands, Refusal> {
+        let row = self.row(&state_key(definition));
+        self.stands_by(&row.ok_or_else(|| no_such_definition(definition))?)
+    }
+
+    /// Every definition at the call's place. One whose rows do not read is left out.
+    pub(super) fn all(&self) -> impl Iterator<Item = Stands> + use<'a> {
+        let reads = *self;
+        let rows = self.scanned(&kinds::STATE, b"");
+        rows.filter_map(move |row| reads.stands_by(&row).ok())
+    }
+
+    /// The definition whose state row is `row`. A save that does not read is not left out: its label would be given
+    /// again.
+    fn stands_by(&self, row: &Row) -> Result<Stands, Refusal> {
+        let state: StateRow = stored(row)?;
+        let under = state.definition.to_stored();
+        let saves = self.scanned(&kinds::VERSION, &under).map(|row| {
+            let save: VersionRow = stored(&row)?;
+            Ok((save.id()?, save))
+        });
+        let mut saves = saves.collect::<Result<Vec<(Id, VersionRow)>, Refusal>>()?;
+        saves.sort_by_key(|(id, save)| (save.made.version, *id));
+        Ok(Stands {
+            place: row.place,
+            as_read: Expected::Version(row.version()),
+            state,
+            saves,
+        })
+    }
+
+    /// A definition for a write. A write is called at the definition's own place: from any other place, a wider one
+    /// too, it is refused with the place to call at, so no write moves a row (the chief's rule 4).
+    pub(super) fn to_write(&self, definition: &Id) -> Result<Stands, Refusal> {
+        let stands = self.stands(definition)?;
+        if stands.place != self.cx.place {
+            let (id, place) = (definition.short(), stands.place);
+            let why = format!("the definition {id} lives at {place:?}: call there");
+            return Err(Refusal::new(words::NOT_AT_ITS_PLACE, why));
+        }
+        Ok(stands)
+    }
+
+    /// The newest version the view shows (an erase takes a version; its number is not given again).
+    pub(super) fn newest_shown(&self, stands: &Stands) -> Option<VersionRef> {
+        let definition = stands.state.definition;
+        let document = self.row(&document_key(&definition)).is_some();
+        let versions = (1..=stands.newest()).rev().map(|version| VersionRef {
+            definition,
+            version,
+        });
+        let mut shown = versions.filter(|made| {
+            let of_the_document = stands.under(made.version).next().is_some();
+            (document || !of_the_document) && self.row(&version_key(made)).is_some()
+        });
+        shown.next()
+    }
+
+    /// The document of a definition at `cut`, or as it stands: with every save of it, whichever machine made it.
+    pub(super) fn document(
+        &self,
+        definition: &Id,
+        cut: Option<&Cut>,
+    ) -> Result<shared::Definition, Refusal> {
+        let line = line_of(definition);
+        if cut.is_some_and(|cut| cut.line != line) {
+            return Err(no_such_definition(definition));
+        }
+        let reader = DefinitionReader {
+            memory: self.memory,
+            view: self.view,
+        };
+        let read = reader.read(&kinds::DOCUMENT, line, cut.map(|cut| &cut.at));
+        read.map_err(|why| match why {
+            DefinitionError::NotShown(_) => no_such_definition(definition),
+            DefinitionError::Memory(refusal) => refusal,
+            why => document::does_not_read(why),
+        })
+    }
+
+    /// What a document says, with what the save it names beside it calls the models.
+    fn sheet(&self, document: &shared::Definition) -> Result<Sheet, Refusal> {
+        let mut sheet = document::sheet_of(document)?;
+        if let Some(models) = &mut sheet.said.models
+            && let Some(save) = models.labelled_by
+        {
+            let labels = read_entity(self.view, &labels_id(&save));
+            let labels = labels.filter(|(row, _)| row.place.is_inside(&self.cx.place));
+            let fields = labels.map(|(_, labels)| labels.fields).unwrap_or_default();
+            models.labels = labels_in(&fields, models.ids.len())?;
+        }
+        Ok(sheet)
+    }
+
+    /// One exact version, given only where the view gives its entity.
+    pub(super) fn version(&self, exact: &Exact) -> Result<Link, Refusal> {
+        let made = &exact.version;
+        if self.row(&version_key(made)).is_none() {
+            return Err(no_such_definition(&made.definition));
+        }
+        let sheet = match &exact.cut {
+            Some(cut) => self.sheet(&self.document(&made.definition, Some(cut))?)?,
+            // It was saved before its definition had a document.
+            None => Sheet::whole(&legacy::read(self, made)?),
+        };
+        Ok(Link {
+            exact: exact.clone(),
+            sheet,
+            followed: false,
+        })
+    }
+
+    /// What a label stands for: the version saved under it, after every version it takes its words from. An agent is
+    /// given the versions it was made from as they were then, whatever has been saved under their labels since.
+    pub(super) fn under_label(&self, version: &VersionRef, fit: Fit) -> Result<Vec<Link>, Refusal> {
+        let made = self.row(&made_key(&version.definition, &self.cx.actor.id));
+        let made = made.and_then(|row| stored::<MadeRow>(&row).ok());
+        if let Some(made) = made.filter(|made| made.from == *version) {
+            return made
+                .versions()
+                .iter()
+                .map(|exact| self.version(exact))
+                .collect();
+        }
+        let exact = self.stands(&version.definition)?.exact(version.version);
+        self.chain(self.version(&exact)?, fit)
+    }
+
+    /// A definition as it stands, under its newest label. Two saves that did not know of each other are both in it.
+    pub(super) fn latest(&self, stands: &Stands) -> Result<Link, Refusal> {
+        let newest = self.newest_shown(stands);
+        let version = newest.ok_or_else(|| no_such_definition(&stands.state.definition))?;
+        let mut exact = stands.exact(version.version);
+        if exact.cut.is_none() {
+            let link = self.version(&exact)?;
+            return Ok(Link {
+                followed: true,
+                ..link
+            });
+        }
+        let document = self.document(&version.definition, None)?;
+        let sheet = self.sheet(&document)?;
+        exact.cut = Some(document.cut);
+        Ok(Link {
+            exact,
+            sheet,
+            followed: true,
+        })
+    }
+
+    /// Who saved what stands under a label, and when: of several saves the last.
+    fn saved(&self, stands: &Stands, made: &VersionRef) -> Result<(Id, Moment), Refusal> {
+        let last = stands
+            .under(made.version)
+            .max_by_key(|save| (save.saved_at, save.act));
+        if let Some(save) = last {
+            return Ok((save.saved_by, save.saved_at));
+        }
+        let form = legacy::form(self, made)?;
+        Ok((form.saved_by, form.saved_at))
+    }
+
+    /// True for the definition a launch names by `name`: its name to the letter, or its selector.
+    pub(super) fn is_called(&self, stands: &Stands, name: &str) -> bool {
+        let newest = || self.newest_shown(stands);
+        let called = || newest().and_then(|newest| self.name(stands, &newest));
+        selector(&stands.state.definition) == name || called().as_deref() == Some(name)
+    }
+
+    /// The name of a definition: of its newest version, where one machine alone made each. Else the name as the saves
+    /// together give it, for the label of the version's entity is that of one of them.
+    fn name(&self, stands: &Stands, newest: &VersionRef) -> Option<String> {
+        let (_, entity) = read_entity(self.view, &version_id(newest))?;
+        let labels = stands.saves.iter().map(|(_, save)| save.made.version);
+        let one_each = labels
+            .clone()
+            .zip(labels.skip(1))
+            .all(|(one, next)| one != next);
+        if one_each {
+            return Some(entity.label);
+        }
+        let chain = self.chain(self.latest(stands).ok()?, Fit::Rest).ok()?;
+        let content = content_of(&chain, Fit::Rest).ok()?;
+        Some(content.fields.name)
+    }
+}
 
 impl AgentDefinitionsBody {
-    pub(super) fn get(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: GetArgs) -> Result<Answer, Refusal> {
-        let (state, place) = self.state_seen(view, cx, &args.definition)?;
-        let made = match args.version {
-            Some(version) if (1..=state.newest).contains(&version) => VersionRef { definition: args.definition, version },
-            Some(_) => return Err(no_such_definition(&args.definition)),
-            None => self.newest_shown(view, cx, &state).ok_or_else(|| no_such_definition(&args.definition))?,
+    pub(super) fn get(&self, reads: Reads<'_>, args: GetArgs) -> Result<Answer, Refusal> {
+        let definition = args.definition;
+        let stands = reads.stands(&definition)?;
+        let labelled = args.version.map(|version| VersionRef {
+            definition,
+            version,
+        });
+        let chain = match labelled {
+            Some(version) => reads.under_label(&version, Fit::Rest)?,
+            None => reads.chain(reads.latest(&stands)?, Fit::Rest)?,
         };
+        let leaf = chain
+            .last()
+            .ok_or_else(|| no_such_definition(&definition))?;
+        let made = leaf.exact.version;
+        let (saved_by, saved_at) = reads.saved(&stands, &made)?;
         // The seat as saved (none when the version names none), so a get, edit, save round trip pins no default; the
         // seat resolved with `agentdef.default_seat` is `agentdef.seat_of`'s answer alone.
-        let (fields, form) = self.version_of(view, cx, memory, &made)?;
+        let fields = content_of(&chain, Fit::Rest)?.answered();
         let seen = DefinitionSeen {
             made,
             version_id: version_id(&made).0,
-            newest: state.newest,
-            on: state.on,
-            retired: state.retired,
-            forked_from: state.forked_from,
-            place,
-            saved_at: form.saved_at,
-            saved_by: form.saved_by,
+            newest: stands.newest(),
+            on: stands.on(),
+            retired: stands.state.retired,
+            forked_from: stands.state.forked_from,
+            place: stands.place,
+            saved_at,
+            saved_by,
             fields,
         };
-        Ok(Answer { output: encoded(&seen), ..Answer::default() })
+        Ok(answering(&seen, Batch::new()))
     }
 
-    pub(super) fn list(&self, cx: &ActContext, view: &dyn View, args: ListArgs) -> Result<Answer, Refusal> {
+    pub(super) fn list(&self, reads: Reads<'_>, input: ListInput) -> Result<Answer, Refusal> {
+        let ListInput { args, usable } = input;
         let words = args.words.as_deref().map(str::to_lowercase);
         let mut listed = Vec::new();
-        for state in own_rows::<StateRow>(view, cx, &kinds::STATE, b"") {
-            if state.retired && !args.with_retired {
+        for stands in reads.all() {
+            let retired = stands.state.retired;
+            if (retired && !args.with_retired) || (usable && !reads.usable(&stands)) {
                 continue;
             }
             // The newest version the reader is shown; a definition whose every version is erased is not listed.
-            let Some(newest) = self.newest_shown(view, cx, &state) else { continue };
-            let Some((_, entity)) = read_entity(view, &version_id(&newest)) else { continue };
-            if words.as_ref().is_some_and(|w| !entity.label.to_lowercase().contains(w.as_str())) {
+            let Some(newest) = reads.newest_shown(&stands) else {
                 continue;
+            };
+            let Some(name) = reads.name(&stands, &newest) else {
+                continue;
+            };
+            let said = |words: &String| usable || name.to_lowercase().contains(words.as_str());
+            if words.as_ref().is_none_or(said) {
+                listed.push(DefinitionListed {
+                    newest,
+                    name,
+                    on: stands.on(),
+                    retired,
+                });
             }
-            listed.push(DefinitionListed { newest, name: entity.label, on: state.on, retired: state.retired });
         }
-        Ok(Answer { output: encoded(&listed), ..Answer::default() })
+        if usable {
+            listed = to_choose_from(listed, args.words.as_deref());
+        }
+        Ok(answering(&listed, Batch::new()))
     }
 
-    pub(super) fn made_from(&self, cx: &ActContext, view: &dyn View, args: MadeFromArgs) -> Result<Answer, Refusal> {
-        self.state_seen(view, cx, &args.definition)?;
-        let made = own_rows::<MadeSeen>(view, cx, &kinds::MADE, &args.definition.to_stored()).collect::<Vec<_>>();
-        Ok(Answer { output: encoded(&made), ..Answer::default() })
+    pub(super) fn made_from(
+        &self,
+        reads: Reads<'_>,
+        args: MadeFromArgs,
+    ) -> Result<Answer, Refusal> {
+        reads.stands(&args.definition)?;
+        let made: Vec<MadeSeen> = reads.made(&args.definition).collect();
+        Ok(answering(&made, Batch::new()))
     }
 
     /// Which definition, version, state and seat an agent runs from: read from the `made` row that names it at the
     /// call's place (the admit writes one for a resident; a spawn's is `agent-dispatch`'s); none answers
     /// `agentdef.no_such_agent`. The rows are keyed by the definition first, then the agent: a look-up by the agent
     /// reads the table at the place.
-    pub(super) fn seat_of(&self, cx: &ActContext, view: &dyn View, args: SeatOfArgs) -> Result<Answer, Refusal> {
-        let made = own_rows::<MadeSeen>(view, cx, &kinds::MADE, b"")
-            .find(|m| m.made == args.agent)
-            .ok_or_else(|| Refusal::new(words::NO_SUCH_AGENT, format!("no definition at the call's place names the agent {} as made from it", args.agent.short())))?;
-        let (state, _) = self.state_seen(view, cx, &made.from.definition)?;
-        let missing = || no_such_definition(&made.from.definition);
-        own_row(view, &cx.place, &version_key(&made.from)).ok_or_else(missing)?;
-        let form: FormRow = stored(&own_row(view, &cx.place, &form_key(&made.from)).ok_or_else(missing)?)?;
-        let out = SeatOf { definition: made.from.definition, version: made.from.version, on: state.on, retired: state.retired, seat: seat_in_force(cx, form.references.seat) };
-        Ok(Answer { output: encoded(&out), ..Answer::default() })
-    }
-
-    /// The ids of the residents and runs made from a definition, as the call may see them: the `made` rows under
-    /// the definition's id.
-    pub(super) fn made_ids(&self, view: &dyn View, cx: &ActContext, definition: &Id) -> Vec<Id> {
-        own_rows::<MadeSeen>(view, cx, &kinds::MADE, &definition.to_stored()).map(|m| m.made).collect()
-    }
-
-    /// The state row of a definition the call may read, and the definition's own place.
-    fn state_seen(&self, view: &dyn View, cx: &ActContext, definition: &Id) -> Result<(StateRow, Place), Refusal> {
-        let row = own_row(view, &cx.place, &state_key(definition)).ok_or_else(|| no_such_definition(definition))?;
-        Ok((stored(&row)?, row.place))
-    }
-
-    /// The newest version of a definition the view shows (an erase takes a version; the state row keeps its count).
-    pub(super) fn newest_shown(&self, view: &dyn View, cx: &ActContext, state: &StateRow) -> Option<VersionRef> {
-        (1..=state.newest)
-            .rev()
-            .map(|version| VersionRef { definition: state.definition, version })
-            .find(|made| own_row(view, &cx.place, &version_key(made)).is_some())
-    }
-
-    /// One version, whole, given only when the view gives the version's entity itself: its label, fields and
-    /// document (Memory's `read_document`, the only copy of the instructions), and its form row of references,
-    /// which the version's own sight decides (ADEF-NEW-4).
-    pub(super) fn version_of(&self, view: &dyn View, cx: &ActContext, memory: &dyn MemoryCalls, made: &VersionRef) -> Result<(DefinitionWithEntries, FormRow), Refusal> {
-        let missing = || no_such_definition(&made.definition);
-        let id = version_id(made);
-        let (_, entity) = read_entity(view, &id).filter(|(row, _)| row.place.is_inside(&cx.place)).ok_or_else(missing)?;
-        let form: FormRow = stored(&own_row(view, &cx.place, &form_key(made)).ok_or_else(missing)?)?;
-        let instructions = memory.read_document(view, id).ok_or_else(missing)?;
-        let field = |name: &str| entity.fields.get(name).cloned();
-        let r = form.references.clone();
-        let fields = Definition {
-            name: entity.label,
-            description: field(entity_fields::DESCRIPTION).unwrap_or_default(),
-            instructions,
-            skills: r.skills,
-            connectors: r.connectors,
-            models: r.models,
-            voice: field(entity_fields::VOICE),
-            persona_hole: field(entity_fields::PERSONA_HOLE),
-            seat: r.seat,
-            bound: r.bound,
-            dials: r.dials,
+    pub(super) fn seat_of(&self, reads: Reads<'_>, args: SeatOfArgs) -> Result<Answer, Refusal> {
+        let made = reads.made_row(&args.agent)?;
+        let stands = reads.stands(&made.from.definition)?;
+        let seat = reads.made_of(&made)?.fields.seat;
+        let out = SeatOf {
+            definition: made.from.definition,
+            version: made.from.version,
+            on: stands.on(),
+            retired: stands.state.retired,
+            seat: seat.unwrap_or_else(|| default_seat(reads.cx)),
         };
-        // Every model of a version has its label or none has one: a version with some of them does not read, so no
-        // part of a list is answered as the whole.
-        let part = |at: usize, part| field(&format!("{}{at}.{part}", entity_fields::MODEL_ENTRIES));
-        let label = |at| {
-            Some(EntryLabel {
-                name: part(at, "name")?,
-                when: part(at, "when")?,
-            })
-        };
-        let labels: Vec<_> = (1..=fields.models.len()).filter_map(label).collect();
-        if labels.is_empty() {
-            return Ok((fields.into(), form));
-        }
-        let fields = DefinitionWithEntries::labelled(fields, labels).ok_or_else(|| {
-            Refusal::new(
-                words::STORED_UNREADABLE,
-                "a version names some of its models and not all",
-            )
-        })?;
-        Ok((fields, form))
+        Ok(answering(&out, Batch::new()))
     }
 }
 
-/// The seat a definition runs on: its own, or the default seat in force at the call when it names none.
-fn seat_in_force(cx: &ActContext, seat: Option<core_pack_api::base::register::Name>) -> core_pack_api::base::register::Name {
-    seat.unwrap_or_else(|| match cx.settings.get(&keys::DEFAULT_SEAT) {
+impl Reads<'_> {
+    /// The residents and runs made from a definition, as the call may see them.
+    pub(super) fn made(&self, definition: &Id) -> impl Iterator<Item = MadeSeen> {
+        let made = self.rows::<MadeRow>(&kinds::MADE, &definition.to_stored());
+        made.map(MadeRow::seen)
+    }
+
+    /// What an agent was made from.
+    fn made_row(&self, agent: &Id) -> Result<MadeRow, Refusal> {
+        let mut made = self.rows::<MadeRow>(&kinds::MADE, b"");
+        made.find(|row| row.made == *agent).ok_or_else(|| {
+            let agent = agent.short();
+            let why = format!("no definition at the call's place names {agent} as made from it");
+            Refusal::new(words::NO_SUCH_AGENT, why)
+        })
+    }
+
+    /// The version the caller itself is made from: what a change that names no base changes.
+    pub(super) fn own_version(&self) -> Result<Exact, Refusal> {
+        let made = self.made_row(&self.cx.actor.id)?;
+        let last = made.versions().pop();
+        last.ok_or_else(|| no_such_definition(&made.from.definition))
+    }
+}
+
+/// `listed` as a launch chooses among them: those of the name or with the selector `named`, all of them where it is
+/// `None`. One whose name another has too is listed by its selector.
+fn to_choose_from(listed: Vec<DefinitionListed>, named: Option<&str>) -> Vec<DefinitionListed> {
+    let mut of_a_name: BTreeMap<String, usize> = BTreeMap::new();
+    for one in &listed {
+        *of_a_name.entry(one.name.clone()).or_default() += 1;
+    }
+    let chosen = |one: &DefinitionListed| {
+        let selector = selector(&one.newest.definition);
+        named.is_none_or(|named| named == one.name || named == selector)
+    };
+    let shown = |mut one: DefinitionListed| {
+        if of_a_name[&one.name] > 1 {
+            one.name = selector(&one.newest.definition);
+        }
+        one
+    };
+    listed.into_iter().filter(chosen).map(shown).collect()
+}
+
+/// The seat of a definition that names none: the default seat in force at the call.
+pub(super) fn default_seat(cx: &ActContext) -> Name {
+    match cx.settings.get(&keys::DEFAULT_SEAT) {
         Some(Value::Name(seat)) => seat.clone(),
         _ => DEFAULT_SEAT,
-    })
-}
-
-/// The rows of a table of the pack's own under a key prefix, cut to the call's place. A row that does not read as
-/// its form is left out.
-fn own_rows<'a, T: serde::Serialize + serde::de::DeserializeOwned + 'a>(view: &'a dyn View, cx: &'a ActContext, table: &core_pack_api::base::register::Name, prefix: &[u8]) -> impl Iterator<Item = T> + 'a {
-    view.scan(table, prefix).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place)).filter_map(|(_, row)| stored::<T>(&row).ok())
+    }
 }

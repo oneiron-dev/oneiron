@@ -1,6 +1,6 @@
 //! A project with a run under way in it, and what a test has that run do.
 
-use crate::definitions::{self, Asked, Definitions, Desk, Patch, RESOLVE, bytes};
+use crate::definitions::{Asked, Definitions, Desk, Patch, RESOLVE, bytes};
 use crate::seat::*;
 use core_gate::types::{CallAnswer, Receipt, ReceiptEnd};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -148,14 +148,14 @@ pub struct Bench {
 }
 
 impl Bench {
-    /// The packs as they are today, all of them real.
+    /// The packs of `runs` and nothing beside them, all of them real.
     pub fn today(fields: Definition) -> Bench {
         let script = ScriptedSeat::new();
         let vault = open_vault(script.clone());
         Bench::start(vault, script, Desk::default(), fields, None)
     }
 
-    /// The same beside the read of `definitions` and the pack that has the Setting.
+    /// The same with the desk of `definitions` and the pack that has the Setting.
     pub fn with_the_read(fields: Definition) -> Bench {
         Bench::under(fields, None)
     }
@@ -182,14 +182,17 @@ impl Bench {
         let (script, desk) = (ScriptedSeat::new(), Desk::default());
         let seat = pack_agent_loop::body::body_with_local_steps(script.clone());
         let build = build
-            .with_pack(definitions::declaration(), Definitions::new(desk.clone()))
+            .with_pack(
+                pack_agent_definitions::declaration(),
+                Definitions::new(desk.clone()),
+            )
             .with_pack(pack_agent_dispatch::declaration(), dispatch)
             .with_pack(pack_agent_loop::declaration(), seat)
             .with_pack(pack_notes::declaration(), pack_notes::body())
             .with_pack(pack_tasks::declaration(), pack_tasks::body());
         let mut vault = Vault::open(build);
         let packs = [
-            definitions::declaration(),
+            pack_agent_definitions::declaration(),
             pack_agent_dispatch::declaration(),
             pack_agent_loop::declaration(),
             pack_notes::declaration(),
@@ -325,9 +328,7 @@ impl Bench {
     /// Saves a definition nobody admits, for a template to name.
     pub fn save(&mut self, name: &str, verbs: &[Name]) -> VersionRef {
         let fields = definition_fields(name, verbs.to_vec(), None);
-        let saved = self.save_after(None, fields);
-        self.desk.name(name, saved.definition);
-        saved
+        self.save_after(None, fields)
     }
 
     pub fn save_after(&mut self, before: Option<VersionRef>, fields: Definition) -> VersionRef {

@@ -33,10 +33,10 @@ use core_pack_api::decls::grant::{
 };
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::View;
+use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome,
-    HookPoint, LookUpVerdict, Pin, TestRun,
+    HookPoint, LookUpVerdict, MadeOn, Pin, TestRun,
 };
 use core_vault::log::log_place;
 use serde::Serialize;
@@ -222,6 +222,14 @@ where
         at: &core_pack_api::layout::DocumentCut,
     ) -> Option<(Name, Vec<u8>)> {
         self.body.settles_update(line, at)
+    }
+
+    fn made_on(&self, verb: &Name, args: &[u8]) -> Option<MadeOn> {
+        self.body.made_on(verb, args)
+    }
+
+    fn words_of(&self, view: &dyn View, kept: Id) -> Vec<RowKey> {
+        self.body.words_of(view, kept)
     }
 }
 

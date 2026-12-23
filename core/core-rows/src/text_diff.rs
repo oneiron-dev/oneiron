@@ -95,3 +95,59 @@ pub fn changed_runs(base: &str, text: &str) -> Option<Vec<ChangedRun>> {
     }
     Some(runs)
 }
+
+/// The runs that differ between `base` and `text`, none of them parting a word: two that stand in one word are one run,
+/// with the letters between them. Where the whole diff is not found, the one smallest change. For a text that two
+/// writers change at one moment: the runs of both are put together, and each word stays one of theirs.
+pub fn changed_words(base: &str, text: &str) -> Vec<ChangedRun> {
+    let Some(runs) = changed_runs(base, text) else {
+        let (from, to, insert) = smallest_change(base, text);
+        let text = (from, from + insert.chars().count());
+        let base = (from, to);
+        return vec![ChangedRun { base, text }];
+    };
+    let letters: Vec<char> = base.chars().collect();
+    let mut words: Vec<ChangedRun> = Vec::new();
+    for run in runs {
+        match words.last_mut() {
+            Some(word)
+                if !letters[word.base.1..run.base.0]
+                    .iter()
+                    .any(|c| c.is_whitespace()) =>
+            {
+                (word.base.1, word.text.1) = (run.base.1, run.text.1);
+            }
+            _ => words.push(run),
+        }
+    }
+    words
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Few letters in short words, so that much of two texts is the same.
+    const TEXT: &str = "([a-c]{0,3}[ \n]){0,5}[a-c]{0,3}";
+
+    proptest! {
+        /// The runs put into the old text make the new one, and between two of them a word of it ends.
+        #[test]
+        fn the_changed_words_make_the_new_text_and_part_no_word(base in TEXT, text in TEXT) {
+            let old: Vec<char> = base.chars().collect();
+            let new: Vec<char> = text.chars().collect();
+            let mut made = String::new();
+            let mut before = None;
+            for run in changed_words(&base, &text) {
+                let kept = &old[before.unwrap_or(0)..run.base.0];
+                prop_assert!(before.is_none() || kept.iter().any(|c| c.is_whitespace()));
+                made.extend(kept);
+                made.extend(&new[run.text.0..run.text.1]);
+                before = Some(run.base.1);
+            }
+            made.extend(&old[before.unwrap_or(0)..]);
+            prop_assert_eq!(made, text);
+        }
+    }
+}

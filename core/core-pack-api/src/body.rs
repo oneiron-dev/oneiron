@@ -686,12 +686,40 @@ pub trait CompiledBody {
         None
     }
 
+    /// What a call of this pack's verb `verb` was made on, read off `args`, the arguments inside its frame: rows that
+    /// stand, and the power that reads them. The Gate asks it where the caller holds no power for the call and no Grant
+    /// of theirs may ask for it: whoever may read all of it may still ask, and a holder of the power is asked for this
+    /// one call as it came. A PURE entry; `None` (the default): the call was made on nothing that stands, and it is
+    /// refused for the missing power.
+    fn made_on(&self, verb: &Name, args: &[u8]) -> Option<MadeOn> {
+        let _ = (verb, args);
+        None
+    }
+
+    /// Of the pack that keeps what a run is started from: the rows of Memory that hold the words of `kept`, beside the
+    /// row of the very version the run is made of. The Gate gives them, with its prompt, to a run that reads nothing
+    /// else of Memory, and takes only rows of this pack's own kinds. `view` is what the agent of that run sees of this
+    /// pack at its start. It writes nothing and asks nothing of the core; the default: no other row holds any.
+    fn words_of(&self, view: &dyn View, kept: Id) -> Vec<RowKey> {
+        let _ = (view, kept);
+        Vec::new()
+    }
+
     /// Pure installed-codec hook for resolving model-window catalogue facts and reproducing or
     /// projecting request bytes from Gate-witnessed inputs alone without granting new reads.
     /// `None` (the default): this body provides no window codec.
     fn window_codec(&self) -> Option<&dyn WindowCodec> {
         None
     }
+}
+
+/// What a call was made on ([`CompiledBody::made_on`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MadeOn {
+    /// The power that reads it.
+    pub read: Name,
+    /// The rows it stands in.
+    pub rows: Vec<RowKey>,
 }
 
 /// How one request of an act that left the Store ended, as the core tells the pack that sent it (card T12): the

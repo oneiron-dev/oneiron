@@ -1,22 +1,18 @@
-//! The REAL agent-definitions beside the one read it does not have yet, `agentdef.resolve`, at its published wire and
-//! under its published power. A version is read by the real body through the act's own view, the text is edited by the
-//! pack's own `Definition::fork_tree`, and a launch that was recorded is read back from `CoreCalls::fork_context` and
-//! held to the digest recorded with it. It stands here until agent-definitions has the read.
+//! The real agent-definitions, with a desk beside it that keeps what `agentdef.resolve` was asked and what it answered.
+//! The desk reads the published wire of that read, written here from its text and not from the pack's own types.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::View;
+use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{
-    ActContext, ActInput, Answer, CompiledBody, ContentHash, CoreCalls, Declaration, HookOutcome,
-    HookPoint, Pin, VerbDecl,
+    ActContext, ActInput, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, MadeOn, Pin,
 };
-use pack_agent_definitions::forms::{Definition, DefinitionSeen, GetArgs, VersionRef};
+use pack_agent_definitions::AgentDefinitionsBody;
+use pack_agent_definitions::forms::{Definition, VersionRef};
 use pack_agent_definitions::rules::tree::{Edit, Entry};
-use pack_agent_definitions::{AgentDefinitionsBody, powers, verbs, words};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 pub const RESOLVE: Name = Name::new("agentdef.resolve");
@@ -61,19 +57,6 @@ pub struct Resolved {
     pub from_child: Option<Id>,
 }
 
-/// What the Gate recorded of a launch, as `CoreCalls::fork_context` gives it: child, asker, parent, anchor, kind,
-/// chain, change, digest.
-type Recorded = (
-    Id,
-    Id,
-    Option<Id>,
-    VersionRef,
-    String,
-    Vec<VersionRef>,
-    Option<Patch>,
-    ContentHash,
-);
-
 pub fn bytes<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data encodes")
 }
@@ -82,23 +65,13 @@ pub fn read<T: DeserializeOwned>(bytes: &[u8]) -> T {
     postcard::from_bytes(bytes).expect("the published form reads")
 }
 
-/// Every question the read answered, with its answer, in order.
-type Answers = Arc<Mutex<Vec<(Asked, Option<Resolved>)>>>;
-
-/// The definitions a template can name, and what the read was asked. A test keeps one and hands the pack another.
+/// Every question the read answered, with its answer, in order. A test keeps one and hands the pack another.
 #[derive(Clone, Default)]
 pub struct Desk {
-    names: Arc<Mutex<BTreeMap<String, Id>>>,
-    answers: Answers,
+    answers: Arc<Mutex<Vec<(Asked, Option<Resolved>)>>>,
 }
 
 impl Desk {
-    /// `name` is now the name of the saved definition `definition`.
-    pub fn name(&self, name: &str, definition: Id) {
-        let mut names = self.names.lock().expect("one thread");
-        names.insert(name.to_owned(), definition);
-    }
-
     fn answers(&self) -> Vec<(Asked, Option<Resolved>)> {
         self.answers.lock().expect("one thread").clone()
     }
@@ -131,17 +104,7 @@ impl Desk {
     }
 }
 
-pub fn declaration() -> Declaration {
-    let mut d = pack_agent_definitions::declaration();
-    let asked = Name::new("agentdef.form.resolve_asked");
-    let mut resolve = VerbDecl::read(RESOLVE, asked, Name::new("agentdef.form.resolved"));
-    resolve.power = powers::READ;
-    d.verbs.push(resolve);
-    d
-}
-
 pub struct Definitions {
-    pin: Pin,
     real: AgentDefinitionsBody,
     desk: Desk,
 }
@@ -149,124 +112,15 @@ pub struct Definitions {
 impl Definitions {
     pub fn new(desk: Desk) -> Definitions {
         Definitions {
-            pin: declaration().pin(),
             real: pack_agent_definitions::body(),
             desk,
         }
     }
 }
 
-struct At<'a> {
-    cx: &'a ActContext,
-    view: &'a dyn View,
-    core: &'a dyn CoreCalls,
-}
-
-fn no_such(what: &str) -> Refusal {
-    Refusal::new(words::NO_SUCH_DEFINITION, what.to_owned())
-}
-
-impl Definitions {
-    /// One version by the real `agentdef.get`, through this act's view; `None`: the newest.
-    fn version(&self, at: &At<'_>, definition: Id, version: Option<u32>) -> Answered {
-        let args = bytes(&GetArgs {
-            definition,
-            version,
-        });
-        let frame = ActInput {
-            args,
-            ..ActInput::default()
-        };
-        let seen = (self.real).call(&verbs::GET, at.cx, at.view, &frame.encode(), at.core)?;
-        Ok(read(&seen.output))
-    }
-
-    /// The version `chain` ends in, changed by `delta`: what a run of it is told and may ask for.
-    fn made(
-        &self,
-        at: &At<'_>,
-        kind: String,
-        chain: Vec<VersionRef>,
-        delta: Option<Patch>,
-    ) -> Result<Resolved, Refusal> {
-        let leaf = chain.last().ok_or_else(|| no_such("an empty chain"))?;
-        let mut fields = self
-            .version(at, leaf.definition, Some(leaf.version))?
-            .fields;
-        let change = delta.clone().unwrap_or_default();
-        let tree = fields.fork_tree(None, change.edits)?;
-        let entries = tree.entries.iter().map(|entry| Entry {
-            id: entry.id.clone(),
-            parent: entry.parent.clone(),
-            key: entry.key.clone(),
-            labels: entry.labels.clone(),
-            text: entry.text.map(|text| tree.texts[&text].clone()),
-        });
-        let entries = entries.collect();
-        fields.instructions = tree.rendered.clone();
-        fields.models = change.models.unwrap_or(fields.models);
-        fields.connectors = change.connectors.unwrap_or(fields.connectors);
-        fields.bound.verbs = change.verbs.unwrap_or(fields.bound.verbs);
-        fields.bound.places = change.places.unwrap_or(fields.bound.places);
-        Ok(Resolved {
-            kind,
-            chain,
-            fields,
-            entries,
-            delta,
-            from_child: None,
-        })
-    }
-
-    fn resolve(&self, at: &At<'_>, asked: Asked) -> Result<Option<Resolved>, Refusal> {
-        let (kind, base, delta) = match asked {
-            Asked::Inspect { version } => ("solo".to_owned(), version, None),
-            Asked::Select {
-                own,
-                kind,
-                template,
-                one_shot,
-            } => {
-                // A named template and a base that is not pinned are followed to their newest version.
-                let (base, pinned) = match (&one_shot, &template) {
-                    (Some(change), _) => (change.base.unwrap_or(own), change.pin),
-                    (None, None) => (own, true),
-                    (None, Some(name)) => {
-                        let names = self.desk.names.lock().expect("one thread");
-                        let named = names.get(name).copied();
-                        let definition = named.ok_or_else(|| no_such("no such template"))?;
-                        let first = VersionRef {
-                            definition,
-                            version: 1,
-                        };
-                        (first, false)
-                    }
-                };
-                let version = pinned.then_some(base.version);
-                let made = self.version(at, base.definition, version)?.made;
-                (kind, made, one_shot)
-            }
-            Asked::Run { child } => {
-                let Some(recorded) = at.core.fork_context(child)? else {
-                    return Ok(None);
-                };
-                let (of, _, _, _, kind, chain, change, digest): Recorded = read(&recorded);
-                assert_eq!(of, child, "the record is the one that was asked for");
-                let made = self.made(at, kind, chain, change)?;
-                let again = ContentHash::of(&bytes(&(&made.fields, &made.entries)));
-                assert_eq!(again, digest, "what is read back is what was launched");
-                return Ok(Some(made));
-            }
-        };
-        self.made(at, kind, vec![base], delta).map(Some)
-    }
-}
-
-type Answered = Result<DefinitionSeen, Refusal>;
-
 impl CompiledBody for Definitions {
     fn pin(&self) -> Pin {
-        self.pin.clone()
+        self.real.pin()
     }
 
     fn call(
@@ -277,19 +131,13 @@ impl CompiledBody for Definitions {
         input: &[u8],
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        if name != &RESOLVE {
-            return self.real.call(name, cx, view, input, core);
+        let answer = self.real.call(name, cx, view, input, core)?;
+        if name == &RESOLVE {
+            let frame: ActInput = read(input);
+            let answered = (read(&frame.args), read(&answer.output));
+            self.desk.answers.lock().expect("one thread").push(answered);
         }
-        let frame: ActInput = read(input);
-        let asked: Asked = read(&frame.args);
-        let answer = self.resolve(&At { cx, view, core }, asked.clone())?;
-        let output = bytes(&answer);
-        let mut answers = self.desk.answers.lock().expect("one thread");
-        answers.push((asked, answer));
-        Ok(Answer {
-            output,
-            ..Answer::default()
-        })
+        Ok(answer)
     }
 
     fn hook(
@@ -300,5 +148,17 @@ impl CompiledBody for Definitions {
         point: &HookPoint,
     ) -> Result<Vec<HookOutcome>, Refusal> {
         self.real.hook(hook, cx, view, point)
+    }
+
+    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+        self.real.reads_input(verb, input)
+    }
+
+    fn made_on(&self, verb: &Name, args: &[u8]) -> Option<MadeOn> {
+        self.real.made_on(verb, args)
+    }
+
+    fn words_of(&self, view: &dyn View, kept: Id) -> Vec<RowKey> {
+        self.real.words_of(view, kept)
     }
 }

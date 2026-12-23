@@ -2,7 +2,8 @@
 //! output bytes of each verb, encoded with postcard (fields in the order written here). The core never reads them;
 //! their names in the declaration are [`names`]. `DefinitionSeen` is what `agent-dispatch`, `agent-loop` and
 //! `work-planning` read through `agentdef.get`: it stays as it is from the names commit on. What a save and a get say
-//! of a version's models beyond their ids stands behind its last byte ([`DefinitionWithEntries`]).
+//! of a version's models beyond their ids stands behind its last byte ([`DefinitionWithEntries`]). What a save, a list
+//! and a resolve may say beside these is in [`crate::definition_forms`].
 //!
 //! Ids. A definition's id is `Id::of(purposes::DEFINITION, &[act])`, `act` the stored bytes of the act that first
 //! saved it (or forked it, or took it in). A version is numbered from 1; its id is Memory's entity id of the kind
@@ -31,6 +32,8 @@ pub mod names {
     pub const DEFINITION_SEEN: Name = Name::new("agentdef.form.definition_seen");
     pub const LIST_ARGS: Name = Name::new("agentdef.form.list_args");
     pub const LISTED: Name = Name::new("agentdef.form.listed");
+    pub const RESOLVE_ASKED: Name = Name::new("agentdef.form.resolve_asked");
+    pub const RESOLVED: Name = Name::new("agentdef.form.resolved");
     pub const MADE_FROM_ARGS: Name = Name::new("agentdef.form.made_from_args");
     pub const MADE_SEEN: Name = Name::new("agentdef.form.made_seen");
     pub const SEAT_OF_ARGS: Name = Name::new("agentdef.form.seat_of_args");
@@ -362,8 +365,9 @@ pub struct VersionRef {
 }
 
 /// `agentdef.save`: a new definition (`definition: None`) or a new version of one. `after` is the newest version
-/// the caller read; a save after another save is refused `agentdef.not_the_newest`. The verb reads the fields as
-/// [`DefinitionWithEntries`], whose old bytes are a [`Definition`]'s.
+/// the caller read; a save after another save is refused `agentdef.not_the_newest`, and one that waited for a yes while
+/// another came is joined to it. The verb reads the fields as [`DefinitionWithEntries`], whose old bytes are a
+/// [`Definition`]'s.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveArgs<F = Definition> {
     pub definition: Option<Id>,
@@ -383,7 +387,8 @@ pub struct Saved {
     /// Those made from it that this act narrowed, and those still to be narrowed by someone who may.
     pub narrowed: Vec<Id>,
     pub still_to_narrow: Vec<Id>,
-    /// The definition's state after the act: off after a widening save by anyone but the Owner, and after a take.
+    /// The definition's state after the act: off after a take, and after a save that widens its models by anyone but the
+    /// Owner or somebody he opened that to.
     pub on: bool,
 }
 
@@ -497,7 +502,7 @@ pub enum MadeAs {
     Run,
 }
 
-/// One `agentdef.made` row as `made_from` gives it, and as it is stored.
+/// One `agentdef.made` row as `made_from` gives it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MadeSeen {
     pub from: VersionRef,

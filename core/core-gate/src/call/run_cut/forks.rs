@@ -3,7 +3,9 @@
 use super::*;
 use crate::call::{Flight, run_cut};
 use crate::kinds::TABLE_RUN_FORK;
+use crate::verbs::VerbBody;
 use crate::view::inputs::InputsOnly;
+use crate::view::{BodyOf, NarrowedView};
 use core_rows::memory::{EntityId, TABLE_ENTITY};
 use core_rows::store::{Draft, Expected};
 use core_setting::KEY_FORK_TEMPLATE;
@@ -529,11 +531,36 @@ fn anchor(spawn: &SpawnBinding) -> VersionRef {
 const FUNCTION: &str = "function";
 
 /// The bound a start puts on what its run reads of Memory. Only a fork of the kind [`FUNCTION`] has one.
-pub(crate) fn inputs_only(spawn: &SpawnBinding) -> InputsOnly {
-    match &spawn.fork {
-        Some(fork) if fork.kind == FUNCTION => InputsOnly::default().given(sources(spawn, fork)),
-        _ => InputsOnly::default(),
-    }
+pub(crate) fn inputs_only(read: &ReadState, spawn: &SpawnBinding) -> Result<InputsOnly, Refusal> {
+    let Some(fork) = spawn.fork.as_ref().filter(|fork| fork.kind == FUNCTION) else {
+        return Ok(InputsOnly::default());
+    };
+    let words = words_of(read, spawn, fork)?;
+    Ok(InputsOnly::default().given(sources(spawn, fork).into_iter().chain(words)))
+}
+
+/// Where the words of the versions a run was made from stand, beside the row of each: the pack that keeps the
+/// definitions names those rows, of its own kinds alone, by what the agent of the run sees of them at this start.
+fn words_of(read: &ReadState, spawn: &SpawnBinding, fork: &Record) -> Result<Vec<RowKey>, Refusal> {
+    let row = read.verbs.get(&AGENTDEF_GET).ok_or_else(run_narrowed)?;
+    let VerbBody::Pack(body) = &row.body else {
+        return Err(run_narrowed());
+    };
+    let agent = Holder::person(PersonId(spawn.agent));
+    let parents = judge::parent_chain_of(read, &spawn.launch_place)?;
+    let role_table = judge::role_table_in_force(read, &parents)?;
+    let agent = judge::scope_of(read, &agent, &role_table);
+    let view = NarrowedView::new(read, BodyOf::Pack(row.owner.clone()), agent, Vec::new());
+    let chain = fork.chain.iter().map(|version| version.definition);
+    let made_from: BTreeSet<Id> = chain.chain([spawn.definition]).collect();
+    let named = made_from
+        .into_iter()
+        .flat_map(|kept| body.words_of(&view, kept));
+    let of_the_pack = |key: &RowKey| {
+        let stands = read.snapshot.get(key);
+        stands.is_some_and(|stands| stands.kind.is_under(&row.owner))
+    };
+    Ok(named.filter(of_the_pack).collect())
 }
 
 /// True when `verb` asks, with `input`, for what the fork `spawn` was launched with and for nothing else: the recorded

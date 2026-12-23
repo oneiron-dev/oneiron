@@ -64,7 +64,7 @@ pub use body::{
     ActContext, ActInput, ActRun, Amount, Answer, AnswerNotAtHand, ArmMove, AskedToRead,
     AttachmentEvidence, Audience, BoundEnvelope, ChildPick, CompiledBody, CoreCalls, Cost,
     EnqueueWork, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome, HookPoint,
-    InnerCall, InputRead, LineRead, MODELS_OF_ACTS_PAGE, ModelOfAct, MoneyRead, NextMove,
+    InnerCall, InputRead, LineRead, MODELS_OF_ACTS_PAGE, MadeOn, ModelOfAct, MoneyRead, NextMove,
     OutcomeTold, OutsideOutcome, READ_MODELS_OF_ACTS, ReadLogged, Recipient, RecipientRole,
     ServedLink, SettingsInForce, TestRun, TextBranch, TextInForce, ViewRead, WorkAbout, WorkTry,
     armed_about, check_outcomes, read_input,

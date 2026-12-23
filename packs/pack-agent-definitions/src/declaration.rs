@@ -1,5 +1,6 @@
 //! The declaration of the agent-definitions pack: everything the core carries it by. Data only.
 
+use crate::body::BLOCKS;
 use crate::forms::names as form;
 use crate::{
     EFFECT_ROWS, HUB_TAKER, HUB_TAKER_TAKE, PACK, keys, kinds, powers, purposes, receipt_words,
@@ -11,11 +12,12 @@ use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::grant::powers::INVITE;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::layout::DocumentLayout;
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{
-    BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, ShownTo, Undo, VerbDecl, Version,
-    Words,
+    BodyForm, Declaration, DefinitionDecl, EffectDecl, FileDecl, RolePreset, ShownTo, Undo,
+    VerbDecl, Version, Words,
 };
 use std::collections::BTreeMap;
 
@@ -33,6 +35,7 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
+    d.definitions = vec![DefinitionDecl::new(kinds::DOCUMENT, &BLOCKS)];
     d.effects = vec![EffectDecl {
         name: EFFECT_ROWS,
         guarded: false,
@@ -57,30 +60,35 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The kinds: a version is an entity of Memory's with its instructions as the document; its structured fields go
-/// with it on an erase; the state row and the `made` row are plain tables of the pack's own.
+/// The kinds: a definition is one text entity of Memory's laid out as a tree, and each of its versions an entity that
+/// stands for it, with a row beside it that goes with its erase; what a save calls its models is an entity too; the
+/// rows of the saves, the state row and the `made` row are plain tables of the pack's own.
 fn declared_kinds() -> Vec<KindDecl> {
-    let mut definition = KindDecl::new(
-        kinds::DEFINITION,
-        TABLE_ENTITY,
-        Shape::Entity {
-            document: Some(DocumentForm::Text),
-        },
-    );
-    definition.indexed = Indexed {
-        words: true,
-        vector: false,
-        graph: false,
+    let words = |name, document| {
+        let mut kind = KindDecl::new(name, TABLE_ENTITY, Shape::Entity { document });
+        kind.indexed = Indexed {
+            words: true,
+            vector: false,
+            graph: false,
+        };
+        kind.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+        kind
     };
-    definition.erased_with = vec![kinds::FORM, KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    // The version's references: a row keyed by the version's stored id, so an erase of the version takes it. It
-    // holds no word of content (that is the entity's label, fields and document). It names the version as its source
-    // (`put_table_row_in_batch`, the core's page 14): its readers are the version's.
+    let text = Some(DocumentForm::Text);
+    // Of a version saved before its definition had a document, the instructions are its own text: the shape stays.
+    let mut definition = words(kinds::DEFINITION, text);
+    definition.erased_with.insert(0, kinds::FORM);
+    let document = words(kinds::DOCUMENT, text).laid_out_as(DocumentLayout::Tree);
+    let labels = words(kinds::MODEL_LABELS, None);
+    // Beside a version: a row keyed by the version's stored id, so an erase of the version takes it. It holds no word
+    // of content. It names the version as its source (`put_table_row_in_batch`, the core's page 14): its readers are
+    // the version's.
     let form = KindDecl::new(kinds::FORM, kinds::FORM, Shape::Table);
-    // Ids, numbers and states only: no word of a definition. Cut to the call's place by the body.
+    // Ids, numbers, cuts and states only: no word of a definition. Cut to the call's place by the body.
+    let version = KindDecl::new(kinds::VERSION, kinds::VERSION, Shape::Table);
     let state = KindDecl::new(kinds::STATE, kinds::STATE, Shape::Table);
     let made = KindDecl::new(kinds::MADE, kinds::MADE, Shape::Table);
-    vec![definition, form, state, made]
+    vec![definition, document, labels, form, version, state, made]
 }
 
 /// The verbs, their classes and undos, and the power each is under.
@@ -194,6 +202,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         bind,
         read(verbs::GET, form::GET_ARGS, form::DEFINITION_SEEN),
         read(verbs::LIST, form::LIST_ARGS, form::LISTED),
+        read(verbs::RESOLVE, form::RESOLVE_ASKED, form::RESOLVED),
         read(verbs::MADE_FROM, form::MADE_FROM_ARGS, form::MADE_SEEN),
         seat_of,
         take,

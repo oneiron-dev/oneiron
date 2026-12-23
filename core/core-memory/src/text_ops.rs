@@ -574,7 +574,13 @@ pub(crate) struct Written<'a> {
 
 impl<'a> Written<'a> {
     pub(crate) fn over(view: &'a dyn View, batch: &core_rows::store::Batch, entity: EntityId) -> Written<'a> {
-        let stamp = core_rows::store::Stamp { who: entity.0, when: Moment::default(), basis: entity.0, machine: entity.0 };
+        Written::stamped(view, batch, entity.0, Moment::default())
+    }
+
+    /// [`Written::over`], each row stamped by the writer and at the moment the act will stamp it with: for a move that
+    /// reads an entity it puts itself as that entity will stand.
+    pub(crate) fn stamped(view: &'a dyn View, batch: &core_rows::store::Batch, who: Id, when: Moment) -> Written<'a> {
+        let stamp = core_rows::store::Stamp { who, when, basis: who, machine: who };
         let puts = batch.wants.iter().filter_map(|want| match want {
             core_rows::store::Want::Put(draft) => Some(draft.clone().stamped(&stamp)),
             _ => None,

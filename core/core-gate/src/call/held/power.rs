@@ -13,7 +13,7 @@ use crate::Gate;
 use crate::call::{Flight, Stage, hands, opening, refuse, session};
 use crate::core_body::part_a::pack::opening_control;
 use crate::core_body::part_b::opening_request::words as req_words;
-use crate::judge::{self, Judged, Power, ProvedActor};
+use crate::judge::{self, Judged, Power, ProvedActor, definition_proposal};
 use crate::kinds::KIND_HELD;
 use crate::life::{ActMove, ActState, GATE_LIFE};
 use crate::types::{CallAnswer, CommitPlan, HeldId, Origin, ReadState, ReceiptEnd, Times};
@@ -856,6 +856,56 @@ fn lawful_proposal_view(
     } else {
         view
     }
+}
+
+/// Row agent-saves-a-document-version: the ask for a call its pack says was made on something that stands (a change of a
+/// saved agent definition), whose caller, a live person or agent calling for itself from its host, may read all of that
+/// and holds no power to make it. `None`: no such call, and it is refused for its missing power as every other. The
+/// holder is asked for the call as it came: its input keeps the exact words and the version they were written on.
+/// Nothing is granted, and the call is judged again on the yes.
+pub(crate) fn request_change(
+    gate: &mut Gate,
+    read: &ReadState,
+    f: &Flight,
+    times: Times,
+) -> Option<CallAnswer> {
+    if f.went_on_before() || !matches!(f.origin, Origin::Host) {
+        return None;
+    }
+    let VerbBody::Pack(body) = &f.row.body else {
+        return None;
+    };
+    let verb = &f.row.entry.decl;
+    let input = judge::read_input(verb, &f.as_request()).ok()?;
+    let on = body.made_on(&verb.name, &input.args)?;
+    let requester = definition_proposal::reader(read, &f.actor, f.for_whom, &input.place, &on)?;
+    let chain = judge::parent_chain_of(read, &input.place).ok()?;
+    let role_table = judge::role_table_in_force(read, &chain).ok()?;
+    let own_view = lawful_proposal_view(read, f, requester, &role_table, input.place);
+    if !definition_proposal::is_shown(&on, &own_view, &input.place) {
+        return None;
+    }
+    let hold = PowerHold {
+        requester,
+        power: verb.power.clone(),
+        cause: RiskCause::MissingPower,
+        legacy_key: None,
+        effective_place: input.place,
+        reach: Reach::At(input.place),
+        reaches: verb.effects.iter().cloned().collect(),
+        reason: None,
+        source: OpeningSource::Direct,
+        program_meta: None,
+        attached: true,
+        independent_wait: false,
+        wrap_opening_outcome: false,
+        under: Vec::new(),
+        seq: read.snapshot.seq(),
+        plan_and_ladder: None,
+        caller_view: None,
+        callee_view: None,
+    };
+    Some(hold_for_power(gate, read, f, &hold, times))
 }
 
 /// True when `held` is a resumed direct `hold_for_power` target (`legacy_key.is_none()`) settled

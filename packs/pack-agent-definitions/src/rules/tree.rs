@@ -2,7 +2,9 @@
 //! rendered as one text.
 //!
 //! [`Definition::fork_tree`] is the one builder: the code that stores a version and the code that
-//! reads one both go through it, and so does the old one-text document, as a single block.
+//! reads one both go through it, and so does the old one-text document, as a single block. It lays
+//! nothing out itself: the shared planner of definitions (`core_pack_api::definition::resolve`)
+//! says where each entry stands, and this module names the entry a refusal is about.
 //!
 //! Beside it stands the block pool of a version, for the code that owns the version's rows.
 //! [`Tree::stage`] stages each distinct text once, [`StagedBlocks::attach`] makes the new version's
@@ -12,10 +14,13 @@
 use crate::forms::Definition;
 use crate::words;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::definition::{
+    Block, BlockId, BlockKind, Field, FieldValue, Fields, Layers, Placed, Room, Sparse, resolve,
+};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, RowKey, View};
 use core_pack_api::{ContentHash, CoreCalls};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 /// The id of the one block that the old one-text instructions become.
@@ -79,21 +84,174 @@ impl Definition {
         entries: Option<Vec<Entry>>,
         edits: Vec<Edit>,
     ) -> Result<Tree, Refusal> {
-        let one_text = || Entry {
+        let items = match entries {
+            Some(entries) => entries.into_iter().map(Item::from).collect(),
+            None => vec![Item::one_text(self.instructions.clone())],
+        };
+        planned(items, edits.into_iter().map(Change::from).collect()).map(|items| built(&items))
+    }
+}
+
+/// One thing that stands in a definition: an entry of its instructions, or a block that a reader asks for when it
+/// shows it. Both stand in one tree, in the one order of (key, id).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Item {
+    pub id: String,
+    pub parent: Option<String>,
+    pub key: String,
+    pub labels: Vec<String>,
+    pub what: What,
+    /// What is said of how it is shown, and of a live block what it asks. An entry says nothing of it.
+    pub fields: Fields,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum What {
+    /// It holds others.
+    Zone,
+    Words(String),
+    /// A query, a program or a reference. Nothing in this pack runs one: it is data here.
+    Live(BlockKind),
+}
+
+/// [`Edit`], of anything that stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Change {
+    Replace(String, String),
+    Drop(String),
+    Add(Item),
+}
+
+impl Item {
+    /// The one block that a definition of one text is.
+    pub(crate) fn one_text(words: String) -> Item {
+        Item {
             id: LEGACY_ID.into(),
             parent: None,
             key: LEGACY_ID.into(),
             labels: Vec::new(),
-            text: Some(self.instructions.clone()),
-        };
-        let standing = edited(entries.unwrap_or_else(|| vec![one_text()]), edits)?;
-        Ok(built(&walked(&standing)?))
+            what: What::Words(words),
+            fields: Fields::default(),
+        }
     }
+
+    pub(crate) fn words(&self) -> Option<&str> {
+        match &self.what {
+            What::Words(words) => Some(words),
+            What::Zone | What::Live(_) => None,
+        }
+    }
+
+    /// Two entries were added under one id where nobody knew of the other: what the second says stands under what this
+    /// one does.
+    pub(crate) fn and_the_words_of(&mut self, other: &Item) {
+        if let (What::Words(words), Some(others)) = (&mut self.what, other.words())
+            && words != others
+        {
+            words.push('\n');
+            words.push_str(others);
+        }
+    }
+
+    /// The block it is to a reader of definitions.
+    pub(crate) fn block(&self) -> Block {
+        let mut fields = self.fields.clone();
+        let kind = match &self.what {
+            What::Zone => None,
+            What::Words(words) => {
+                fields.set(FieldValue::Text(words.clone()));
+                Some(BlockKind::Text)
+            }
+            What::Live(kind) => Some(*kind),
+        };
+        let zone = self.parent.as_deref().map_or(BlockId::WHOLE, BlockId::from);
+        let id = BlockId(self.id.clone());
+        Block {
+            id,
+            kind,
+            zone,
+            fields,
+        }
+    }
+
+    /// The entry it is; `None`: a live block, which no list of entries has a place for.
+    pub(crate) fn entry(&self) -> Option<Entry> {
+        (!matches!(self.what, What::Live(_))).then(|| Entry {
+            id: self.id.clone(),
+            parent: self.parent.clone(),
+            key: self.key.clone(),
+            labels: self.labels.clone(),
+            text: self.words().map(str::to_owned),
+        })
+    }
+}
+
+impl From<Entry> for Item {
+    fn from(entry: Entry) -> Item {
+        Item {
+            id: entry.id,
+            parent: entry.parent,
+            key: entry.key,
+            labels: entry.labels,
+            what: entry.text.map_or(What::Zone, What::Words),
+            fields: Fields::default(),
+        }
+    }
+}
+
+/// A block says no key: it has its id for one.
+impl From<Block> for Item {
+    fn from(block: Block) -> Item {
+        let mut fields = block.fields;
+        let words = match fields.get(Field::Text) {
+            Some(FieldValue::Text(words)) => words.clone(),
+            _ => String::new(),
+        };
+        fields.clear(Field::Text);
+        Item {
+            key: block.id.0.clone(),
+            id: block.id.0,
+            parent: (!block.zone.is_whole()).then_some(block.zone.0),
+            labels: Vec::new(),
+            what: match block.kind {
+                None => What::Zone,
+                Some(BlockKind::Text) => What::Words(words),
+                Some(kind) => What::Live(kind),
+            },
+            fields,
+        }
+    }
+}
+
+impl Change {
+    /// The id of what it changes.
+    pub(crate) fn id(&self) -> &str {
+        match self {
+            Change::Replace(id, _) | Change::Drop(id) => id,
+            Change::Add(item) => &item.id,
+        }
+    }
+}
+
+impl From<Edit> for Change {
+    fn from(edit: Edit) -> Change {
+        match edit {
+            Edit::Replace(id, words) => Change::Replace(id, words),
+            Edit::Drop(id) => Change::Drop(id),
+            Edit::Add(entry) => Change::Add(entry.into()),
+        }
+    }
+}
+
+/// The instructions as one text: the texts of the blocks in their order, joined by one line feed.
+pub(crate) fn rendered(items: &[Item]) -> String {
+    let texts: Vec<&str> = items.iter().filter_map(Item::words).collect();
+    texts.join("\n")
 }
 
 /// Where the caller wrote an entry or an edit. A refusal points there and repeats no word of it.
 /// The edits come before the entries: of several places at fault, the edit is the one named.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct At(&'static str, usize);
 
 impl fmt::Display for At {
@@ -102,39 +260,42 @@ impl fmt::Display for At {
     }
 }
 
-type Placed = (At, Entry);
-
-fn malformed(why: String) -> Refusal {
+pub(crate) fn malformed(why: String) -> Refusal {
     Refusal::new(
         words::INPUT_UNREADABLE,
         format!("the instruction tree is malformed: {why}"),
     )
 }
 
-/// The entries that stand after the last edit, by id. Until then two may stand under one id, and an
-/// edit names the one that has stood longest: a block added elsewhere under its own id and dropped
-/// after that has moved, as when it is dropped first.
-fn edited(entries: Vec<Entry>, edits: Vec<Edit>) -> Result<BTreeMap<String, Placed>, Refusal> {
-    let mut standing: BTreeMap<String, VecDeque<Placed>> = BTreeMap::new();
-    let given = entries.into_iter().map(Edit::Add).enumerate();
-    let given = given.map(|(n, entry)| (At("entries", n), entry));
-    let edits = edits.into_iter().enumerate();
-    for (at, edit) in given.chain(edits.map(|(n, edit)| (At("edits", n), edit))) {
+/// What stands after the last change, in the one order: depth first, siblings by (key, id).
+///
+/// Here only the names are followed: which of the things given each change is of. Until the last change two may stand
+/// under one id, and a change names the one that has stood longest: a block added elsewhere under its own id and
+/// dropped after that has moved, as when it is dropped first. Where each stands, and what cannot stand where it asks
+/// to, is the shared planner's to say ([`laid`]).
+pub(crate) fn planned(items: Vec<Item>, changes: Vec<Change>) -> Result<Vec<Item>, Refusal> {
+    let mut standing: BTreeMap<String, VecDeque<(At, Item)>> = BTreeMap::new();
+    let given = items.into_iter().map(Change::Add).enumerate();
+    let given = given.map(|(n, item)| (At("entries", n), item));
+    let changes = changes.into_iter().enumerate();
+    for (at, change) in given.chain(changes.map(|(n, change)| (At("edits", n), change))) {
         let unknown = || malformed(format!("{at} names an id that no entry has"));
-        match edit {
-            Edit::Replace(id, text) => {
+        match change {
+            Change::Replace(id, words) => {
                 let named = standing.get_mut(&id).and_then(VecDeque::front_mut);
-                let (_, entry) = named.ok_or_else(unknown)?;
-                let zone = || malformed(format!("{at} gives a text to a zone"));
-                *entry.text.as_mut().ok_or_else(zone)? = text;
+                let (_, item) = named.ok_or_else(unknown)?;
+                if !matches!(item.what, What::Words(_)) {
+                    return Err(malformed(format!("{at} gives a text to a zone")));
+                }
+                item.what = What::Words(words);
             }
-            Edit::Drop(id) => {
+            Change::Drop(id) => {
                 let named = standing.get_mut(&id).and_then(VecDeque::pop_front);
                 named.ok_or_else(unknown)?;
             }
-            Edit::Add(entry) => {
-                let same_id = standing.entry(entry.id.clone()).or_default();
-                same_id.push_back((at, entry));
+            Change::Add(item) => {
+                let same_id = standing.entry(item.id.clone()).or_default();
+                same_id.push_back((at, item));
             }
         }
     }
@@ -150,66 +311,177 @@ fn edited(entries: Vec<Entry>, edits: Vec<Edit>) -> Result<BTreeMap<String, Plac
         }
         by_id.insert(id, placed);
     }
-    Ok(by_id)
+    laid(by_id)
 }
 
-/// The entries depth first, siblings by (key, id). The walk keeps its own stack: a tree may be as
-/// deep as its author made it.
-fn walked(standing: &BTreeMap<String, Placed>) -> Result<Vec<&Entry>, Refusal> {
-    let mut inside: BTreeMap<Option<&str>, BTreeMap<(&str, &str), &Entry>> = BTreeMap::new();
-    for (at, entry) in standing.values() {
-        let zone = entry.parent.as_deref();
-        if let Some(parent) = zone {
-            let gone = || malformed(format!("{at} names a parent that is not in the tree"));
-            let (_, parent) = standing.get(parent).ok_or_else(gone)?;
-            if parent.text.is_some() {
+/// `standing` as the shared planner orders it (`definition::resolve`), for a reader that is shown everything: one call
+/// that lays every item at the top, then each in its zone. A live block is laid as what it is to a list, a place in the
+/// order: nothing of it is asked here.
+fn laid(mut standing: BTreeMap<String, (At, Item)>) -> Result<Vec<Item>, Refusal> {
+    let block = |id: &str| BlockId(format!("={id}"));
+    let first_in = |id: &str| BlockId(format!("<{id}"));
+    let mut siblings: Vec<(&String, &Item)> =
+        standing.iter().map(|(id, (_, item))| (id, item)).collect();
+    siblings.sort_by(|(one, a), (other, b)| (&a.key, one).cmp(&(&b.key, other)));
+    let mut call = Sparse::default();
+    for (id, item) in &siblings {
+        let is_zone = item.what == What::Zone;
+        let placed = |block, kind, zone| Placed {
+            block,
+            new: true,
+            kind,
+            zone,
+            after: Vec::new(),
+        };
+        let kind = (!is_zone).then_some(BlockKind::Text);
+        call.placed.push(placed(block(id), kind, BlockId::WHOLE));
+        // A plan lists what is shown: a zone is found in it by a mark that stands first in the zone.
+        let shown = if is_zone {
+            let mark = Some(BlockKind::Text);
+            call.placed.push(placed(first_in(id), mark, block(id)));
+            first_in(id)
+        } else {
+            block(id)
+        };
+        call = call.saying(&shown.0, FieldValue::Text(String::new()));
+    }
+    let mut before: BTreeMap<Option<&str>, BlockId> = BTreeMap::new();
+    for (id, item) in &siblings {
+        let zone = item.parent.as_deref();
+        let first = zone.map(first_in);
+        let after = before.insert(zone, block(id)).or(first);
+        call.placed.push(Placed {
+            block: block(id),
+            new: false,
+            kind: None,
+            zone: zone.map_or(BlockId::WHOLE, block),
+            after: after.into_iter().collect(),
+        });
+    }
+    let layers = Layers {
+        call,
+        ..Layers::default()
+    };
+    let plan = resolve(&layers, &Room::default(), &|_| Ok(None))
+        .map_err(|why| malformed(why.to_string()))?;
+    let id_of = |block: &BlockId| block.0[1..].to_owned();
+    let unplaced = plan.left_out.iter().filter_map(|left| left.path.last());
+    let unplaced: BTreeSet<String> = unplaced.map(id_of).collect();
+    for id in &unplaced {
+        let (at, item) = &standing[id];
+        let zone = item.parent.as_ref().and_then(|zone| standing.get(zone));
+        match zone {
+            None => {
+                let why = format!("{at} names a parent that is not in the tree");
+                return Err(malformed(why));
+            }
+            Some((_, zone)) if zone.what != What::Zone => {
                 let why = format!("{at} stands in a block, and only a zone holds entries");
                 return Err(malformed(why));
             }
+            Some(_) => {}
         }
-        let siblings = inside.entry(zone).or_default();
-        siblings.insert((entry.key.as_str(), entry.id.as_str()), entry);
     }
-    let mut order = Vec::with_capacity(standing.len());
-    let mut next: Vec<Option<&Entry>> = vec![None];
-    while let Some(entry) = next.pop() {
-        order.extend(entry);
-        let entries = inside.remove(&entry.map(|zone| zone.id.as_str()));
-        let entries = entries.into_iter().flat_map(BTreeMap::into_values);
-        next.extend(entries.rev().map(Some));
+    // The planner leaves one zone of a ring where it stood; all that hangs from that one is apart from the root.
+    let apart = |path: &[BlockId]| path.iter().any(|block| unplaced.contains(&id_of(block)));
+    let apart = plan.blocks.iter().filter(|block| apart(&block.path));
+    let apart = apart.filter_map(|block| standing.get(&id_of(block.path.last()?)));
+    if let Some(at) = apart.map(|(at, _)| *at).min() {
+        let why = format!("{at} stands in zones that hold each other, apart from the root");
+        return Err(malformed(why));
     }
-    // Every parent is a zone of the tree, so what the walk did not reach hangs from a ring.
-    let unreached = inside.into_values().flat_map(BTreeMap::into_keys);
-    match unreached.map(|(_, id)| standing[id].0).min() {
-        Some(at) => {
-            let why = format!("{at} stands in zones that hold each other, apart from the root");
-            Err(malformed(why))
-        }
-        None => Ok(order),
-    }
+    let order = plan.blocks.iter().filter_map(|block| block.path.last());
+    let order: Vec<String> = order.map(id_of).collect();
+    let items = order.iter().filter_map(|id| standing.remove(id));
+    Ok(items.map(|(_, item)| item).collect())
 }
 
-/// The tree of entries that stand in the order of the walk.
-fn built(order: &[&Entry]) -> Tree {
+/// `changes` as they fit `items`: for what was saved and is read again beside something that moved since, by a base
+/// that is followed or by two saves joined. Nothing is refused, so what stands can be read and mended. What a change
+/// names and is gone stays gone; what was added and has lost its zone stands at the top, where it is seen; what the
+/// items hold in a zone that was dropped went with it.
+pub(crate) fn fitting(items: &[Item], changes: Vec<Change>) -> Vec<Change> {
+    let base: BTreeMap<&str, &Item> = items.iter().map(|item| (&*item.id, item)).collect();
+    let mut dropped: BTreeSet<String> = BTreeSet::new();
+    let (mut words, mut added) = (Vec::new(), Vec::new());
+    for change in changes {
+        match change {
+            Change::Drop(id) if base.contains_key(&*id) => {
+                dropped.insert(id);
+            }
+            Change::Drop(_) => {}
+            Change::Replace(id, text) => words.push((id, text)),
+            Change::Add(item) => added.push(item),
+        }
+    }
+    let twice = added.iter().filter(|item| base.contains_key(&*item.id));
+    dropped.extend(twice.map(|item| item.id.clone()));
+    let zone = |item: &Item| (item.what == What::Zone).then(|| item.id.clone());
+    loop {
+        let stays = items.iter().filter(|item| !dropped.contains(&item.id));
+        let zones: BTreeSet<String> = stays.clone().chain(&added).filter_map(zone).collect();
+        let lost = |item: &&Item| item.parent.as_ref().is_some_and(|p| !zones.contains(p));
+        let gone: Vec<String> = stays.filter(lost).map(|item| item.id.clone()).collect();
+        if gone.is_empty() {
+            let lost = added.iter_mut().filter(|item| lost(&&**item));
+            lost.for_each(|item| item.parent = None);
+            break;
+        }
+        dropped.extend(gone);
+    }
+    // Two saves joined can put two zones in each other: the first added of a ring stands at the top.
+    loop {
+        let stays = items.iter().filter(|item| !dropped.contains(&item.id));
+        let parents: BTreeMap<&str, Option<&str>> = stays
+            .chain(&added)
+            .map(|item| (&*item.id, item.parent.as_deref()))
+            .collect();
+        let in_ring = |item: &Item| {
+            let mut around = item.parent.as_deref();
+            for _ in 0..parents.len() {
+                match around {
+                    None => return false,
+                    Some(zone) if zone == item.id => return true,
+                    Some(zone) => around = parents.get(zone).copied().flatten(),
+                }
+            }
+            false
+        };
+        let Some(first) = added.iter().position(in_ring) else {
+            break;
+        };
+        added[first].parent = None;
+    }
+    let is_text = |id: &str| base.get(id).is_some_and(|item| item.words().is_some());
+    let words = words.into_iter();
+    let words = words.filter(|(id, _)| is_text(id) && !dropped.contains(id));
+    let words = words.map(|(id, text)| Change::Replace(id, text));
+    let changes = dropped.iter().cloned().map(Change::Drop);
+    changes
+        .chain(words)
+        .chain(added.into_iter().map(Change::Add))
+        .collect()
+}
+
+/// The tree of the entries among `items`, which stand in their order.
+fn built(items: &[Item]) -> Tree {
     let mut texts = BTreeMap::new();
-    let mut blocks = Vec::new();
-    let mut entries = Vec::with_capacity(order.len());
-    for entry in order {
-        let text = entry.text.as_ref().map(|text| {
+    let entries = items.iter().filter_map(Item::entry).map(|entry| {
+        let text = entry.text.map(|text| {
             let hash = ContentHash::of(text.as_bytes());
-            texts.entry(hash).or_insert_with(|| text.clone());
-            blocks.push(text.as_str());
+            texts.entry(hash).or_insert(text);
             hash
         });
-        entries.push(CanonicalEntry {
-            id: entry.id.clone(),
-            parent: entry.parent.clone(),
-            key: entry.key.clone(),
-            labels: entry.labels.clone(),
+        CanonicalEntry {
+            id: entry.id,
+            parent: entry.parent,
+            key: entry.key,
+            labels: entry.labels,
             text,
-        });
-    }
-    let rendered = blocks.join("\n");
+        }
+    });
+    let entries = entries.collect();
+    let rendered = rendered(items);
     Tree {
         entries,
         texts,

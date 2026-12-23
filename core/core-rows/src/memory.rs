@@ -505,6 +505,16 @@ pub struct NewEntity {
     pub written_from: Vec<RowKey>,
 }
 
+/// What ONE save of a laid-out document is made on ([`MemoryCalls::edit_layout_in_batch`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LayoutOn {
+    /// An entity the save puts itself. What it is laid out as is all it says: it brings no text of its own
+    /// ([`NewEntity::document`]).
+    New(NewEntity),
+    /// This line, at this version of its layout.
+    Line(DocumentId, Version),
+}
+
 /// The word of a refusal by a [`MemoryCalls`] that does not make the move asked (a stand-in of a test).
 pub const MOVE_NOT_MADE: Name = Name::new("memory.move_not_made");
 
@@ -702,6 +712,15 @@ pub trait MemoryCalls {
     /// `batch` writes. A Memory that does not make it: `memory.move_not_made`.
     fn put_record_in_batch(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewRecord, _batch: &Batch) -> Result<(RecordId, Batch), Refusal> {
         move_not_made("put_record_in_batch")
+    }
+    /// Row agent-saves-a-document-version: [`MemoryCalls::put_entity`] for an entity written FROM a row the SAME batch
+    /// puts (what a save says beside the row that stands for that save), so an erase of that row takes it. `batch` is
+    /// what the act's body has so far; the answer is the entity, its lineage and its index entries, to join to `batch`.
+    /// Each source is read and refused as [`MemoryCalls::put_table_row_in_batch`] reads and refuses it. It can NOT
+    /// reach: a row the reader is not shown, a row of another pack's kind, a looser reading of a source than `batch`
+    /// writes. A Memory that does not make it: `memory.move_not_made`.
+    fn put_entity_in_batch(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewEntity, _batch: &Batch) -> Result<(EntityId, Batch), Refusal> {
+        move_not_made("put_entity_in_batch")
     }
     /// Need SI-EDGE: an edge of the calling pack's own kind (a kind in `memory.edge`) between two entities of the
     /// pack's own kinds that `batch` puts, or that stand and the reader is shown. `batch` is what the act's body has
@@ -1025,6 +1044,17 @@ pub trait MemoryCalls {
     #[allow(clippy::too_many_arguments)]
     fn edit_layout(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _document: DocumentId, _at: &Version, _changes: Vec<LayoutChange>, _source: Source, _written_from: &[RowKey]) -> Result<(Version, Batch), Refusal> {
         move_not_made("edit_layout")
+    }
+    /// Row agent-saves-a-document-version: [`MemoryCalls::edit_layout`] written FROM a row the SAME batch puts (`batch`:
+    /// what the act's body has so far), on a line that stands or on an entity the move puts itself ([`LayoutOn::New`]),
+    /// in ONE batch with one index entry. Each source is read as [`MemoryCalls::put_table_row_in_batch`] reads one, so
+    /// an erase of that row takes the operations written from it and no other. The answer: the line, the version of its
+    /// layout, and the rows of this move alone, to join to `batch` (none of `batch` is among them). Refused as
+    /// `edit_layout` is, a new entity as [`MemoryCalls::put_entity`] is, and: one that stands already
+    /// (`memory.row_exists`), one that brings a text. It can NOT reach more than those moves reach.
+    #[allow(clippy::too_many_arguments)]
+    fn edit_layout_in_batch(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _on: LayoutOn, _changes: Vec<LayoutChange>, _source: Source, _written_from: &[RowKey], _batch: &Batch) -> Result<(DocumentId, Version, Batch), Refusal> {
+        move_not_made("edit_layout_in_batch")
     }
     /// Puts a NEW entity as [`MemoryCalls::put_entity`] does and lays its document out as [`MemoryCalls::edit_layout`]
     /// does, in ONE batch, so that nobody reads the one without the other: `laid` is asked for the changes, given the

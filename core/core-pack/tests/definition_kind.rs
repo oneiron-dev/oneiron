@@ -9,6 +9,7 @@ use core_base::register::Name;
 use core_decls::schedule::ArgSource;
 use core_memory::layout_ops::KIND_LAYOUT_OP;
 use core_memory::narrowed::{ScopeSeal, ScopedMemory};
+use core_memory::{SideRows, entity_key};
 use core_pack::{declaration_part, first_commit, install, read_row, validate, words};
 use core_pack_api::definition::*;
 use core_pack_api::{Declaration, FileDecl, FormNames, FormWalker, VerbDecl, named_by};
@@ -18,7 +19,7 @@ use core_rows::memory::{
     MemoryCalls, NewEntity, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass,
 };
 use core_rows::scope::{Location, Moment, Place, ReaderScope, ScopeValue, Sight, Window, level};
-use core_rows::store::{Batch, Change as Commit, DocumentForm, KindDecl, Shape, Stamp, Want};
+use core_rows::store::{Batch, Change as Commit, DocumentForm, KindDecl, Shape, Stamp, View, Want};
 use core_store::{Store, WriteHandle};
 use proptest::prelude::*;
 use serde_json::json;
@@ -64,18 +65,23 @@ fn room() -> Place {
     Place::whole_world(ann())
 }
 
-/// Memory as a body of a reader who sees up to `floor` is handed it.
-fn memory(floor: u8) -> ScopedMemory<'static> {
+/// Ann, as a reader who sees up to `floor`.
+fn reader(floor: u8) -> ReaderScope {
     let sights = vec![Sight {
         place: room(),
         window: Window::ALWAYS,
         floor,
     }];
-    ScopedMemory::for_reader(ReaderScope::sealed(ScopeValue {
+    ReaderScope::sealed(ScopeValue {
         reader: ann(),
         at: Moment(9_000),
         sights,
-    }))
+    })
+}
+
+/// Memory as a body of a reader who sees up to `floor` is handed it.
+fn memory(floor: u8) -> ScopedMemory<'static> {
+    ScopedMemory::for_reader(reader(floor))
 }
 
 struct Vault {
@@ -859,6 +865,126 @@ fn an_edit_that_does_not_hold_is_refused_before_anything_is_written() {
         DefinitionError::KindNotRead { block, kind }
     );
     assert_eq!(vault.read(line, None), on);
+}
+
+// ---------------------------------------------------------------------------------------------
+// A save from a row of its own act, and two made at one moment
+// ---------------------------------------------------------------------------------------------
+
+impl Vault {
+    /// `blocks`, and what the pack keeps of them, saved from a row that the same act puts: made on `on`, or (`None`) as
+    /// the first of a new definition. Answers the cut it made and all that the act wrote.
+    fn save_from_a_row(
+        &mut self,
+        on: Option<&Definition>,
+        blocks: &[Block],
+        kept: &Kept,
+    ) -> (Cut, Batch) {
+        let new = |origin: String| NewEntity {
+            origin: origin.into_bytes(),
+            place: room(),
+            label: "note".to_string(),
+            fields: BTreeMap::new(),
+            level: level::PRIVATE,
+            document: None,
+            source: Source::UserStated,
+            written_from: Vec::new(),
+        };
+        let (cut, all) = {
+            let (view, kind, cx) = (self.store.snapshot(), tree(START), self.cx());
+            let (side, pack) = (SideRows(&view), Name::new("desk"));
+            let memory = ScopedMemory::for_reader_with_side_rows(reader(level::SEALED), side, pack);
+            let row = new(format!("act-{}/row", self.now));
+            let row = memory.put_entity(&view, &kind, &cx, row);
+            let (row, batch) = row.expect("the row of the act");
+            let writer = DefinitionWriter {
+                memory: &memory,
+                view: &view,
+                kind: &kind,
+                blocks: &EVERY_KIND,
+                cx: &cx,
+                source: Source::UserStated,
+                written_from: &[entity_key(row)],
+            };
+            let save = DefinitionSave {
+                writer,
+                batch: &batch,
+            };
+            let made = match on {
+                Some(on) => save.save(on, blocks, kept),
+                None => save.first(new("desk/line".to_string()), blocks, kept),
+            };
+            let (cut, saved) = made.expect("it is saved");
+            (cut, batch.clone().and(saved))
+        };
+        self.apply(all.clone());
+        (cut, all)
+    }
+}
+
+/// Every row of `batch` that `to` has none of, carried to it as an exchange carries one machine's to another.
+fn carry(batch: Batch, to: &mut Vault) {
+    let wants = {
+        let view = to.store.snapshot();
+        let new = |want: &Want| matches!(want, Want::Put(draft) if view.get(&draft.key).is_none());
+        batch.wants.into_iter().filter(new).collect()
+    };
+    to.apply(Batch {
+        wants,
+        ..Batch::new()
+    });
+}
+
+/// Two machines each make a definition of one identity at one moment. Of a block both made, one is read, the same on
+/// both, and the other is given beside it with all it says; the next save makes them one, on the node that is read.
+/// From then on two saves of its words made at one moment both stand.
+#[test]
+fn a_block_two_machines_made_at_one_moment_is_made_one_again() {
+    let (mut here, mut there) = (Vault::new(), Vault::new());
+    there.now += 500;
+    let note = BlockId::from("note");
+    let kept = |word: &str| {
+        let said = BTreeMap::from([("desk.said".to_string(), word.to_string())]);
+        Kept::from([(note.clone(), said)])
+    };
+    let mine = [text("note", "the heron stands"), text("here", "a pond")];
+    let yours = [text("note", "the heron waits"), text("there", "a lake")];
+    let (cut, by_me) = here.save_from_a_row(None, &mine, &kept("mine"));
+    let (_, by_you) = there.save_from_a_row(None, &yours, &kept("yours"));
+    carry(by_me, &mut there);
+    carry(by_you, &mut here);
+    let met = here.read(cut.line, None);
+    assert_eq!(there.read(cut.line, None), met);
+    let mut said = vec![(met.block(&note), met.kept.get(&note))];
+    let twins = met.twins.iter();
+    said.extend(twins.map(|twin| (Some(&twin.block), Some(&twin.kept))));
+    assert_eq!((met.blocks.len(), said.len()), (3, 2), "{:?}", met.twins);
+    for (blocks, word) in [(&mine, "mine"), (&yours, "yours")] {
+        let all = kept(word);
+        let all = (Some(&blocks[0]), all.get(&note));
+        assert!(said.contains(&all), "{word} is not there: {said:?}");
+    }
+
+    let joined = |words: &str| [text("note", words), mine[1].clone(), yours[1].clone()];
+    let blocks = joined("the heron stands and waits");
+    let (_, one) = here.save_from_a_row(Some(&met), &blocks, &kept("both"));
+    carry(one, &mut there);
+    let one = there.read(cut.line, None);
+    assert_eq!((&one.blocks[..], &one.kept), (&blocks[..], &kept("both")));
+    assert_eq!((one.twins.len(), one.unread.len()), (0, 0));
+    assert_eq!(one.node(&note), met.node(&note));
+
+    let blocks = joined("a heron stands and waits");
+    let (_, by_me) = here.save_from_a_row(Some(&one), &blocks, &one.kept);
+    let blocks = joined("the heron stands and sleeps");
+    let (_, by_you) = there.save_from_a_row(Some(&one), &blocks, &one.kept);
+    carry(by_me, &mut there);
+    carry(by_you, &mut here);
+    let both = here.read(cut.line, None);
+    assert_eq!(both.blocks, joined("a heron stands and sleeps"));
+    assert_eq!(there.read(cut.line, None), both);
+    let (same, _) = here.save_from_a_row(Some(&both), &both.blocks, &both.kept);
+    assert_eq!(same, both.cut, "nothing changed, nothing is written");
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -72,6 +72,7 @@ use core_setting::{ReadAt, value_in_force};
 use core_vault::{RootedBy, VaultPart};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod definition_proposal;
 mod fork_choice;
 mod proposal;
 mod proposal_grant;

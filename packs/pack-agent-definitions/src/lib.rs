@@ -3,21 +3,24 @@
 //! bound. It hides one decision: what a saved agent is made of, and what an agent made from it is given. The Gate
 //! reads no row of it: the bound becomes a Grant at an admit and a run's narrowing at a spawn (ADEF-Q1 A).
 //!
-//! What it declares (every name is a constant below; the forms are in [`forms`]):
-//! - kinds: [`kinds::DEFINITION`], one version of a definition, an entity of Memory's: its name the label, its
-//!   description, voice, persona hole and the labels of its models the entity's fields, its instructions the text
-//!   document (the only copy);
-//!   [`kinds::FORM`], the version's references (skills, connectors, models, seat, bound, dials), a row that goes with
-//!   the version's erase;
+//! What it declares (every name is a constant below; the forms are in [`forms`] and [`definition_forms`]):
+//! - kinds: [`kinds::DOCUMENT`], one document for each definition, laid out as a tree of blocks: all that its versions
+//!   say, once, and each version is a cut of it;
+//!   [`kinds::MODEL_LABELS`], beside it: what a save calls each of its models, and when to pick it;
+//!   [`kinds::DEFINITION`], the entity that stands for one version, its name the label: what an erase of the version
+//!   names. A version saved before its definition had a document says in it all that it says;
+//!   [`kinds::FORM`], beside it and gone with its erase: who saved the version, and the cut;
+//!   [`kinds::VERSION`], one row per save (ids, cuts and states only), which outlives the erase;
 //!   [`kinds::STATE`], one row per definition (on or off, retired, the newest version: ids and states only);
 //!   [`kinds::MADE`], one row per resident or child run made from a version, written once;
-//! - verbs: save, fork, set_off, set_on, retire, admit, get, list, made_from, seat_of ([`verbs`]), under five powers
-//!   ([`powers`]);
+//! - verbs: save, fork, set_off, set_on, retire, admit, bind, get, list, resolve, made_from, seat_of ([`verbs`]), under
+//!   the powers in [`powers`];
 //! - Setting key: the default seat ([`keys`]); a field a caller writes has one ceiling in code ([`rules`]);
 //! - the port it fills: `hubs.taker`, for the kind "agent definition" ([`HUB_TAKER`]).
 
 mod body;
 mod declaration;
+pub mod definition_forms;
 pub mod forms;
 pub mod portable;
 pub mod rules;
@@ -27,8 +30,9 @@ mod tests;
 
 pub use body::AgentDefinitionsBody;
 /// The keys of a definition's rows, for a caller that names them in `ActInput::binds` (the core's landings 61 and
-/// 70): the state row (on or off, retired, the newest version), a version's entity and a version's form row.
-pub use body::{admitted_agent_id, agent_name, form_key, state_key, version_key};
+/// 70): the state row (on or off, retired, the newest version), its document, a version's entity and a version's form
+/// row.
+pub use body::{admitted_agent_id, agent_name, document_key, form_key, state_key, version_key};
 pub use declaration::{DEFAULT_SEAT, VERSION, declaration};
 
 use core_pack_api::base::fingerprint::Purpose;
@@ -40,17 +44,32 @@ pub const PACK: Name = Name::new("agentdef");
 /// Its kinds of row and the tables of its own.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// One version of a definition: an entity of Memory's shape whose text document is the instructions. A newer
-    /// version stands beside the old one; none is changed in place (ADEF-I4).
+    /// The entity that stands for one version of a definition, its name the label. A newer version stands beside the old
+    /// one; none is changed in place (ADEF-I4). What the version says of the document is written from it, so its erase
+    /// takes those words. One saved before its definition had a document holds the version itself: the description,
+    /// voice, persona hole and the labels of its models its fields, the instructions its text.
     pub const DEFINITION: Name = Name::new("agentdef.definition");
-    /// The references of one version (skills, connectors, models, seat, bound, dials): no word of its content.
-    /// Keyed `<version's stored id>/form`, erased with it; read only by this body, and only when the view shows the
-    /// version itself. The kind's name is its table's.
+    /// The document of one definition, by the definition's id: a tree of blocks (`Declaration::definitions`). It is
+    /// what every version of it says; a version is a cut of it.
+    pub const DOCUMENT: Name = Name::new("agentdef.document");
+    /// What one save says of its models beside their ids: what each is called, and when to pick it. One entity for each
+    /// save that says any of it, by that save's id, written from its version's entity and gone with its erase. The
+    /// document holds the ids, and names the save that labels them.
+    pub const MODEL_LABELS: Name = Name::new("agentdef.model_labels");
+    /// One row per save: the version it made, the cut of the document, who and in which act. Ids, cuts and states
+    /// only. Keyed by the definition's stored id, then `/` and an id of its own, so two saves that did not know of
+    /// each other both stand though they gave one number. Never written again.
+    pub const VERSION: Name = Name::new("agentdef.version");
+    /// Beside a version's entity: who saved it, and the cut; of one saved before its definition had a document, its
+    /// references (skills, connectors, models, seat, bound, dials). No word of its content. Keyed `<version's stored
+    /// id>/form`, erased with it; read only by this body, and only when the view shows the version itself. The kind's
+    /// name is its table's.
     pub const FORM: Name = Name::new("agentdef.form");
     /// One row per definition: on or off, retired, its newest version. Ids, numbers and states only.
     pub const STATE: Name = Name::new("agentdef.state");
-    /// This resident, or this child run, was made from this version, by whom. Written once, keyed by the
-    /// definition's id first, then the agent's. `agentdef.admit` writes it for a resident; a spawn is `agent-dispatch`'s.
+    /// This resident, or this child run, was made from this version, by whom, and from which cuts. Written once, keyed
+    /// by the definition's id first, then the agent's. `agentdef.admit` writes it for a resident; a spawn is
+    /// `agent-dispatch`'s.
     pub const MADE: Name = Name::new("agentdef.made");
 }
 
@@ -66,6 +85,9 @@ pub mod verbs {
     pub const BIND: Name = Name::new("agentdef.bind");
     pub const GET: Name = Name::new("agentdef.get");
     pub const LIST: Name = Name::new("agentdef.list");
+    /// What a launch runs on, expanded from its root, and any exact version (asked by `agent-dispatch`, the Gate, and
+    /// whoever shows a run its context).
+    pub const RESOLVE: Name = Name::new("agentdef.resolve");
     pub const MADE_FROM: Name = Name::new("agentdef.made_from");
     /// Which definition, version, state and seat an agent runs from, by the agent's id (asked by `agent-dispatch`).
     pub const SEAT_OF: Name = Name::new("agentdef.seat_of");
@@ -73,10 +95,11 @@ pub mod verbs {
     pub const TAKE_FETCHED: Name = Name::new("agentdef.take_fetched");
 }
 
-/// The four powers (ADEF-I3: saving, admitting and switching on are separate powers; reading is the fourth).
+/// Its powers (ADEF-I3: saving, admitting and switching on are separate powers; reading is another).
 pub mod powers {
     use core_pack_api::base::register::Name;
-    /// save, fork, set_off, retire.
+    /// save, fork, set_off, retire: a person's or an agent's alike. Who has it not and may ask is asked for: the save
+    /// is made when a holder of it says yes.
     pub const SAVE: Name = Name::new("agentdef.save");
     /// set_on (#8850: a model list that leaves what the version before names also waits for it). The Owner holds
     /// it by his own proof; he hands it on by a Grant that names it. The brief's `agentdef.enable`: the core resolves
@@ -86,7 +109,8 @@ pub mod powers {
     pub const ADMIT: Name = Name::new("agentdef.admit");
     /// bind a live resident agent to a saved version (Owner by default; no role preset).
     pub const BIND: Name = Name::new("agentdef.bind");
-    /// get, list, made_from. The brief's `agentdef.read`: a power is a verb's name in the core, so it is `get`'s.
+    /// get, list, resolve, made_from. The brief's `agentdef.read`: a power is a verb's name in the core, so it is
+    /// `get`'s.
     pub const READ: Name = Name::new("agentdef.get");
     /// seat_of, under its own name (as `agent-dispatch` asks it).
     pub const SEAT_OF: Name = Name::new("agentdef.seat_of");
@@ -115,7 +139,12 @@ pub mod purposes {
     use super::{Name, Purpose};
     /// A definition's id: of the act that first saved it (or forked it, or took it in).
     pub const DEFINITION: Purpose = Purpose::new("agentdef.definition");
-    pub const ALL: &[Name] = &[Name::new("agentdef.definition")];
+    /// The id of a save: of the version it made and its act.
+    pub const VERSION: Purpose = Purpose::new("agentdef.version");
+    pub const ALL: &[Name] = &[
+        Name::new("agentdef.definition"),
+        Name::new("agentdef.version"),
+    ];
 }
 
 /// The words a done act's receipt ends in (`Answer::ending_in`). The brief's `narrowed` waits for the narrowing
@@ -127,8 +156,9 @@ pub mod receipt_words {
     pub const ON: Name = Name::new("agentdef.receipt.on");
     pub const OFF: Name = Name::new("agentdef.receipt.off");
     pub const RETIRED: Name = Name::new("agentdef.receipt.retired");
-    /// An agent's new definition that names a model choice or reaches past the act's slice: saved off, a proposal
-    /// no dispatch runs until the Owner's `agentdef.set_on` (old `agent_def/doors.rs`, FIX 4472).
+    /// A new definition that names more than its author can lend (a model choice, a tool, a seat, a place past the act's
+    /// slice): saved off, a proposal no dispatch runs until the `agentdef.set_on` of somebody who holds that power (old
+    /// `agent_def/doors.rs`, FIX 4472).
     pub const PROPOSED: Name = Name::new("agentdef.receipt.proposed");
     /// One agent was admitted from a version, in the caller's own act (`agentdef.admit`).
     pub const ADMITTED: Name = Name::new("agentdef.receipt.admitted");
@@ -162,9 +192,13 @@ pub mod words {
     /// The definition is off: nothing is made from it until the Owner's `agentdef.set_on` (an admit here; a spawn
     /// is `agent-dispatch`'s).
     pub const OFF: Name = Name::new("agentdef.off");
-    /// An agent's save only creates: it saves no new version of a stored definition and forks none (old
-    /// `agent_def/doors.rs`: "agent-authored definitions cannot assert fork lineage").
+    /// What an agent's save of a stored definition, and its fork, were once refused with. No act ends in it any more:
+    /// the power decides, not who writes. It stays declared for the receipts that hold it.
     pub const AGENT_CREATES_ONLY: Name = Name::new("agentdef.agent_creates_only");
+    /// Several definitions a launch could use have the name it gives: the message names each by its selector.
+    pub const NAME_NOT_ONE: Name = Name::new("agentdef.name_not_one");
+    /// The run named was started with no change of its own to keep, or before a launch recorded what it ran on.
+    pub const NO_RECORDED_CHANGE: Name = Name::new("agentdef.no_recorded_change");
     /// A move the core does not offer a pack yet (a need of the core, filed by its id).
     pub const NOT_BUILT: Name = Name::new("agentdef.not_built");
     /// A stored row of the pack does not read as its form.
@@ -183,6 +217,8 @@ pub mod words {
         RETIRED,
         OFF,
         AGENT_CREATES_ONLY,
+        NAME_NOT_ONE,
+        NO_RECORDED_CHANGE,
         NOT_BUILT,
         STORED_UNREADABLE,
         NO_SUCH_ENTRY,
@@ -197,9 +233,10 @@ pub fn body() -> AgentDefinitionsBody {
 /// Every form this pack's declaration names, once each, with its Rust type (the FormWalker seam): a host that links
 /// the pack reads and writes its verbs' arguments as text at the door through it.
 pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    use definition_forms::{ListInput, ResolveAnswer, ResolveInput, SaveInput};
     use forms::names as n;
     use forms::*;
-    w.form::<SaveArgs<DefinitionWithEntries>>(n::SAVE_ARGS);
+    w.form::<SaveInput>(n::SAVE_ARGS);
     w.form::<Saved>(n::SAVED);
     w.form::<ForkArgs>(n::FORK_ARGS);
     w.form::<SwitchArgs>(n::SWITCH_ARGS);
@@ -209,8 +246,10 @@ pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<BindArgs>(n::BIND_ARGS);
     w.form::<GetArgs>(n::GET_ARGS);
     w.form::<DefinitionSeen<DefinitionWithEntries>>(n::DEFINITION_SEEN);
-    w.form::<ListArgs>(n::LIST_ARGS);
+    w.form::<ListInput>(n::LIST_ARGS);
     w.form::<Vec<DefinitionListed>>(n::LISTED);
+    w.form::<ResolveInput>(n::RESOLVE_ASKED);
+    w.form::<ResolveAnswer>(n::RESOLVED);
     w.form::<MadeFromArgs>(n::MADE_FROM_ARGS);
     w.form::<Vec<MadeSeen>>(n::MADE_SEEN);
     w.form::<SeatOfArgs>(n::SEAT_OF_ARGS);

@@ -166,7 +166,7 @@ pub use shapes::{
     level_of, record_id, record_key,
 };
 pub use source_in_batch::{
-    SeesReading, put_edge_in_batch, put_entity_with_claims_from_own_rows,
+    SeesReading, put_edge_in_batch, put_entity_in_batch, put_entity_with_claims_from_own_rows,
     put_entity_with_claims_from_own_rows_holding_outside, put_record_in_batch,
     put_table_row_in_batch, put_table_row_in_batch_for, put_table_row_in_batch_judged,
     sources_read_as_the_batch_writes,

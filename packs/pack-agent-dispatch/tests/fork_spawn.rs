@@ -1,8 +1,8 @@
 //! `dispatch.spawn` with no definition: a run starts its own exact resident once more, for a role or with one change.
 //!
 //! Every launch is forwarded by a run that is already under way in a project, through the production Gate, the real
-//! dispatch and the scripted seat of `runs`. [`a_fork_of_its_own_is_the_callers_exact_resident`] needs nothing else.
-//! The others add the one read that agent-definitions does not have yet (`fork_spawn/definitions.rs`).
+//! dispatch, the real agent-definitions and the scripted seat of `runs`. A desk keeps what the choice of each launch was
+//! asked by and answered (`fork_spawn/definitions.rs`).
 
 #[path = "fork_spawn/bench.rs"]
 mod bench;
@@ -36,9 +36,9 @@ use seat::{create_note, definition_fields, receipts_for};
 const APPLIED: (ReceiptEnd, Option<String>) = (ReceiptEnd::Applied, None);
 const NARROWED: &str = "gate.run_narrowed";
 
-/// The packs of today and nothing else. A run that is under way in a project starts itself again without naming a
+/// The packs of `runs` and nothing else. A run that is under way in a project starts itself again without naming a
 /// definition: the same resident and version, under the run that asked, and its act lands. Nobody admits anybody. A
-/// role needs the read that is not there, and says so.
+/// role that nobody saved a definition for starts nothing, and says so.
 #[test]
 fn a_fork_of_its_own_is_the_callers_exact_resident() {
     let mut bench = Bench::today(lead(&[CREATE]));
@@ -61,7 +61,8 @@ fn a_fork_of_its_own_is_the_callers_exact_resident() {
     assert_eq!(bench.ends(&CREATE), [APPLIED]);
 
     assert!(bench.tries(bench.child("role")).is_empty());
-    assert_eq!(bench.refused(&SPAWN, "gate.no_such_verb"), 1);
+    let unsaved = refusals::NO_SUCH_DEFINITION;
+    assert_eq!(bench.refused(&SPAWN, unsaved.as_str()), 1);
     assert_eq!(bench.ends(&SPAWN).len(), 2);
 
     let definition = bench.lead.definition;

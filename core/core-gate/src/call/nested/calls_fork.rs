@@ -6,6 +6,9 @@ macro_rules! slot_fork_context {
         ) -> Result<Option<Vec<u8>>, Refusal> {
             self.recorded_fork(child)
         }
+        fn settled(&self) -> bool {
+            self.settled
+        }
     };
 }
 pub(super) use slot_fork_context;

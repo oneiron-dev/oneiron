@@ -172,7 +172,7 @@ fn the_configured_order_is_walked_and_an_offer_outside_it_is_never_tried() {
 /// instructions before the teaching, its own order of models and tools narrowing nothing.
 #[test]
 fn a_child_with_no_recorded_start_is_sent_as_before_with_and_without_the_new_read() {
-    for definitions in [Definitions::Resolving([].into()), Definitions::Landed] {
+    for definitions in [Definitions::Before, Definitions::Landed] {
         let ends = Box::new(|_: &_| replies("const answer = 4271;"));
         let mut l = Loop::of(ends, PaidBy::Free, definitions);
         let save = SaveArgs {

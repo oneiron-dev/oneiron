@@ -1,193 +1,355 @@
-//! The writes: save, fork, set_off, set_on, retire, and the take of a fetched definition. Each makes a new version
-//! (an entity with its document, and its form row that goes with its erase) or changes the state row; none changes
-//! a version in place (ADEF-I4). Each is called at the definition's own place and writes there.
+//! The writes: save in each of its forms, fork, set_off, set_on, retire, and the take of a fetched definition. A save
+//! makes a new version: an entity that stands for it, its changes in the definition's document and what it calls its
+//! models, both written from that entity, and the row of the cut it leaves (`super::document`). None changes a version
+//! (ADEF-I4). Each is called at the definition's own place and writes there.
+//!
+//! WHO MAY. The power to save is the Gate's to judge, of a person and of an agent alike; one who has none and may ask is
+//! asked for by the Gate, and the save is made here when a holder has settled it. What a save lends is judged here: a
+//! new definition that names more than its author can lend is off until somebody who may switch it on does.
 
-use super::{
-    AgentDefinitionsBody, FormRow, References, StateRow, encoded, entity_fields, form_key,
-    no_such_definition, source_of, state_key, state_to_write, version_key, writer,
+use super::document::{
+    BLOCKS, Base, Exact, Sheet, VersionRow, blocks_of, document_key, document_origin, labels_id,
+    labels_origin, save_id,
 };
+use super::projection::{Content, Fit};
+use super::read::{Link, Reads, Stands, default_seat};
+use super::resolve::{content_of, recorded};
+use super::{
+    AgentDefinitionsBody, FormRow, References, StateRow, answering, drafted, form_key,
+    label_fields, source_of, state_key, version_id, version_key, writer,
+};
+use crate::definition_forms::{Patch, SaveInput};
 use crate::forms::{
     Definition, DefinitionWithEntries, FETCHED_KIND, Fetched, ForkArgs, SaveArgs, Saved,
     SwitchArgs, Switched, TAKEN_STATE_OFF, Taken, VersionRef, version_origin,
 };
-use crate::rules::{Change, check_version, compare};
-use crate::{kinds, purposes, receipt_words, verbs, words};
+use crate::rules::tree::malformed;
+use crate::rules::{check_version, compare, models_within};
+use crate::{kinds, powers, purposes, receipt_words, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{MemoryCalls, NewEntity, Source, WriterClass};
-use core_pack_api::rows::scope::{Place, level};
-use core_pack_api::rows::store::{Batch, Draft, Expected, View};
+use core_pack_api::definition::{
+    self as shared, Cut, DefinitionError, DefinitionSave, DefinitionWriter,
+};
+use core_pack_api::rows::memory::{NewEntity, Source, TABLE_ENTITY};
+use core_pack_api::rows::scope::level;
+use core_pack_api::rows::store::{Batch, Expected, RowKey};
 use core_pack_api::{ActContext, Answer, CoreCalls};
+use std::collections::BTreeMap;
+
+/// A call that writes: what it reads by, and the core it asks what its caller may do.
+#[derive(Clone, Copy)]
+struct Call<'a> {
+    reads: Reads<'a>,
+    core: &'a dyn CoreCalls,
+}
+
+impl Call<'_> {
+    /// Whether the caller could switch the definition on in the next act: by a power of their own, which no run they
+    /// started has unless it is given it.
+    fn may_switch_on(&self) -> bool {
+        let caller = self.reads.cx.actor.person_id();
+        let held = |person| self.core.person_has_own_power(person, &powers::ENABLE);
+        self.core.agent_run().is_none() && caller.is_some_and(held)
+    }
+}
+
+/// What a caller wrote over a version it read.
+type Written<'f> = &'f dyn Fn(&Content) -> Result<Content, Refusal>;
+
+/// A new definition, before it is put.
+struct New {
+    sheet: Sheet,
+    content: Content,
+    /// The versions it is made from, whose words are in it.
+    from: Vec<VersionRef>,
+    forked_from: Option<Exact>,
+    on: bool,
+    /// `None`: what its writer states.
+    source: Option<Source>,
+}
+
+/// What a further version of a definition is written over.
+struct Over {
+    stands: Stands,
+    /// The version before: the newest one still shown, as it stands. `None`: an erase took every one.
+    before: Option<Exact>,
+    /// What the document says now, of what (`under`), and the two together (`content`). A definition that has no
+    /// document yet says nothing of its own over its last old version.
+    sheet: Sheet,
+    under: Content,
+    content: Content,
+    document: Option<shared::Definition>,
+    /// The version the caller names, where it is not what stands now.
+    read: Option<Content>,
+    /// The caller may have read what stands now all the same: the label it names is the newest, and another save is
+    /// joined to the one under it.
+    or_now: bool,
+}
+
+impl Over {
+    /// What the caller wrote, on what stands now: what it changed of the version it read, in what the definition has
+    /// by now. Where its label does not tell which of two it read, it is taken to be the one it changes less of.
+    fn written(&self, written: Written<'_>) -> Result<Content, Refusal> {
+        let Some(read) = &self.read else {
+            return written(&self.content);
+        };
+        let wanted = written(read)?;
+        if self.or_now {
+            let on_now = written(&self.content)?;
+            if on_now.apart(&self.content) <= wanted.apart(read) {
+                return Ok(on_now);
+            }
+        }
+        Content::joined(read, wanted, &self.content)
+    }
+}
+
+/// A version, before it is put.
+struct Version<'v> {
+    made: VersionRef,
+    sheet: Sheet,
+    name: String,
+    from: Vec<VersionRef>,
+    stopped: bool,
+    source: Option<Source>,
+    /// The document as it stands; `None`: this version is the first in it.
+    document: Option<&'v shared::Definition>,
+}
 
 impl AgentDefinitionsBody {
     pub(super) fn save(
         &self,
-        cx: &ActContext,
-        view: &dyn View,
+        reads: Reads<'_>,
         core: &dyn CoreCalls,
-        args: SaveArgs<DefinitionWithEntries>,
+        input: SaveInput,
     ) -> Result<Answer, Refusal> {
-        let memory = core.memory();
-        check_version(&args.fields)?;
-        let Some(definition) = args.definition else {
-            // Old `agent_def/doors.rs` (the agent-authored create, FIX 4472 "a grant lends no model choice"): an
-            // agent's new definition that names a model list, or reaches past its author's slice, is a proposal no
-            // dispatch runs: saved off until the Owner's `agentdef.set_on`. A person's lands on.
-            let proposal = is_agent(memory) && past_an_agents_slice(&args.fields, &cx.place);
-            let definition = Id::of(purposes::DEFINITION, &[&cx.act.to_stored()]);
-            let state = StateRow {
+        let call = Call { reads, core };
+        match input {
+            SaveInput::Fields(SaveArgs {
                 definition,
-                newest: 1,
-                on: !proposal,
-                retired: false,
-                forked_from: None,
-            };
-            let saved = self.put_version(
-                cx,
-                view,
-                memory,
-                state,
-                None,
-                Change::default(),
-                args.fields,
-                Expected::Absent,
-                None,
-            )?;
-            return Ok(saved.ending_in(if proposal {
-                receipt_words::PROPOSED
-            } else {
-                receipt_words::SAVED
-            }));
-        };
-        // Old `agent_def/doors.rs` (the agent-authored create): an agent's save makes a new definition only.
-        if is_agent(memory) {
-            return Err(Refusal::new(
-                words::AGENT_CREATES_ONLY,
-                "an agent's save makes a new definition; a new version of a stored one is a person's save",
-            ));
+                after,
+                fields,
+            }) => {
+                let written = |before: &Content| before.retold(fields.clone());
+                self.save_whole(call, definition, after, &fields, &written)
+            }
+            SaveInput::Entries {
+                definition,
+                after,
+                fields,
+                entries,
+            } => {
+                let written =
+                    |before: &Content| before.with_entries(fields.clone(), entries.clone());
+                self.save_whole(call, definition, after, &fields, &written)
+            }
+            SaveInput::Blocks {
+                definition,
+                after,
+                fields,
+                blocks,
+            } => {
+                let written = |before: &Content| before.with_blocks(fields.clone(), blocks.clone());
+                self.save_whole(call, definition, after, &fields, &written)
+            }
+            SaveInput::Partial {
+                definition,
+                after,
+                name,
+                template,
+            } => self.save_partial(call, definition, after, name, template),
+            SaveInput::Promote { name, from_child } => self.promote(call, name, from_child),
         }
-        let (state, expected) = state_to_write(view, cx, &definition)?;
-        if state.retired {
-            return Err(Refusal::new(
-                words::RETIRED,
-                "the definition is retired: it is not saved again",
-            ));
+    }
+
+    /// A save of every field.
+    fn save_whole(
+        &self,
+        call: Call<'_>,
+        definition: Option<Id>,
+        after: Option<u32>,
+        fields: &DefinitionWithEntries,
+        written: Written<'_>,
+    ) -> Result<Answer, Refusal> {
+        check_version(fields)?;
+        if let Some(definition) = definition {
+            let over = self.over(call, &definition, after)?;
+            let content = over.written(written)?;
+            let sheet = over.sheet.saying(&content, &over.under);
+            return self.put_next(call, over, sheet, content, &[], true);
         }
-        if args.after != Some(state.newest) {
-            return Err(Refusal::new(
-                words::NOT_THE_NEWEST,
-                format!(
-                    "the newest version is {}; read it and save after it",
-                    state.newest
-                ),
-            ));
-        }
-        // The version before is the newest one still shown. When an erase took the newest, the models it held are
-        // not known, so the save counts as one that leaves them.
-        let prior = self.newest_shown(view, cx, &state);
-        let mut change = match prior {
-            Some(prior) => compare(
-                Some(&*self.version_of(view, cx, memory, &prior)?.0),
-                &args.fields,
-            ),
-            None => Change::default(),
-        };
-        change.models_widened |= prior.map(|p| p.version) != Some(state.newest);
-        // Only keeping a widened model list on uses the opening. A save never switches an
-        // existing definition on, and an ordinary save must not record an unused opening.
-        let on = state.on && (!change.models_widened || core.owner_access().is_open());
-        let next = StateRow {
-            newest: state.newest + 1,
+        let content = written(&Content::default())?;
+        check_version(&content.answered())?;
+        // Old `agent_def/doors.rs` (the agent-authored create, FIX 4472 "a grant lends no model choice"): a new
+        // definition that names more than its author can lend is a proposal no dispatch runs, off until the
+        // `agentdef.set_on` of somebody who holds that power. One who holds it needs no second act.
+        let lends = lends_more(call.reads.cx, &content.fields, &Definition::default());
+        let on = !lends || call.may_switch_on();
+        let new = New {
+            sheet: Sheet::whole(&content),
+            content,
+            from: Vec::new(),
+            forked_from: None,
             on,
-            ..state
+            source: None,
         };
-        let saved = self.put_version(
-            cx,
-            view,
-            memory,
-            next,
-            prior,
-            change,
-            args.fields,
-            expected,
-            None,
-        )?;
-        Ok(saved.ending_in(receipt_words::SAVED))
+        let (saved, batch) = self.create(call, new)?;
+        Ok(answering(&saved, batch).ending_in(saved_word(on)))
+    }
+
+    /// A save that says only what it changes of another version, and takes the rest from there: at each launch from the
+    /// newest one, or for good from the one named.
+    fn save_partial(
+        &self,
+        call: Call<'_>,
+        definition: Option<Id>,
+        after: Option<u32>,
+        name: String,
+        change: Patch,
+    ) -> Result<Answer, Refusal> {
+        let reads = call.reads;
+        let exact = match change.base {
+            Some(base) => reads.stands(&base.definition)?.exact(base.version),
+            None => reads.own_version()?,
+        };
+        let named = reads.version(&exact)?;
+        let leaf = if change.pin {
+            named
+        } else {
+            reads.latest(&reads.stands(&exact.version.definition)?)?
+        };
+        let chain = reads.chain(leaf, Fit::Whole)?;
+        let itself = |link: &Link| Some(link.exact.version.definition) == definition;
+        if chain.iter().any(|link| link.followed && itself(link)) {
+            return Err(malformed("the definition would follow itself".into()));
+        }
+        let under = content_of(&chain, Fit::Whole)?;
+        let mut content = under.clone().changed(&change)?;
+        content.fields.name = name.clone();
+        check_version(&content.answered())?;
+        let pin = change.pin;
+        let given = Sheet::partial(name, Base { exact, pin }, change);
+        let base_on = reads.all_on(&chain)?;
+        if let Some(definition) = definition {
+            let over = self.over(call, &definition, after)?;
+            let content = over.written(&|_| Ok(content.clone()))?;
+            let sheet = given.saying(&content, &under);
+            return self.put_next(call, over, sheet, content, &chain, base_on);
+        }
+        let sheet = given.saying(&content, &under);
+        self.create_from(call, sheet, content, &under, &chain, base_on)
+    }
+
+    /// Keeps the change a run was started with, under a name, on the very version it ran on. The record is the Gate's,
+    /// read for this caller, and what it gives is held to the digest it was started with.
+    fn promote(&self, call: Call<'_>, name: String, from_child: Id) -> Result<Answer, Refusal> {
+        let reads = call.reads;
+        let nothing_to_keep = || {
+            let why = "no change of its own was recorded when the run was started";
+            Refusal::new(words::NO_RECORDED_CHANGE, why)
+        };
+        let launch = recorded(call.core, from_child)?.ok_or_else(nothing_to_keep)?;
+        let change = launch.one_shot.clone().ok_or_else(nothing_to_keep)?;
+        let (chain, mut content) = reads.launched(&launch)?;
+        let leaf = chain.last().ok_or_else(nothing_to_keep)?;
+        let base = Base {
+            exact: leaf.exact.clone(),
+            pin: true,
+        };
+        let under = content_of(&chain, Fit::Whole)?;
+        content.fields.name = name.clone();
+        check_version(&content.answered())?;
+        let given = Sheet {
+            from_child: Some(from_child),
+            ..Sheet::partial(name, base, change)
+        };
+        let sheet = given.saying(&content, &under);
+        let base_on = reads.all_on(&chain)?;
+        self.create_from(call, sheet, content, &under, &chain, base_on)
+    }
+
+    /// A new definition made of the last of `chain`. It is on where all it stands on is, and it lends no more than that
+    /// does or its author may switch it on.
+    fn create_from(
+        &self,
+        call: Call<'_>,
+        sheet: Sheet,
+        content: Content,
+        under: &Content,
+        chain: &[Link],
+        base_on: bool,
+    ) -> Result<Answer, Refusal> {
+        let lends = lends_more(call.reads.cx, &content.fields, &under.fields);
+        let may_be_on = !lends || call.may_switch_on();
+        let new = New {
+            sheet,
+            content,
+            from: versions(chain),
+            forked_from: chain.last().map(|link| link.exact.clone()),
+            on: base_on && may_be_on,
+            source: None,
+        };
+        let (saved, batch) = self.create(call, new)?;
+        let batch = expect_as_read(call.reads, batch, chain)?;
+        Ok(answering(&saved, batch).ending_in(saved_word(may_be_on)))
     }
 
     pub(super) fn fork(
         &self,
-        cx: &ActContext,
-        view: &dyn View,
-        memory: &dyn MemoryCalls,
+        reads: Reads<'_>,
+        core: &dyn CoreCalls,
         args: ForkArgs,
     ) -> Result<Answer, Refusal> {
-        if is_agent(memory) {
-            return Err(Refusal::new(
-                words::AGENT_CREATES_ONLY,
-                "an agent's definition asserts no fork lineage: it saves a new one",
-            ));
-        }
+        let call = Call { reads, core };
+        let stands = reads.to_write(&args.from)?;
+        let origin = match args.version {
+            Some(version) => reads.version(&stands.exact(version))?,
+            None => reads.latest(&stands)?,
+        };
+        let forked_from = Some(origin.exact.clone());
+        let chain = reads.chain(origin, Fit::Rest)?;
+        let mut content = content_of(&chain, Fit::Rest)?;
+        content.fields.name = args.name;
+        check_version(&content.answered())?;
+        // A fork starts off when its origin is off: a copy does not switch anything on.
+        let new = New {
+            sheet: Sheet::whole(&content),
+            content,
+            from: versions(&chain),
+            forked_from,
+            on: reads.all_on(&chain)?,
+            source: None,
+        };
+        let (saved, batch) = self.create(call, new)?;
         // The fork copies the origin's state as read here: its batch expects that row unchanged, so a fork racing a
         // set_off of its origin is refused rather than landing on.
-        let (state, origin_read) = state_to_write(view, cx, &args.from)?;
-        let from = match args.version {
-            Some(version) => VersionRef {
-                definition: args.from,
-                version,
-            },
-            None => self
-                .newest_shown(view, cx, &state)
-                .ok_or_else(|| no_such_definition(&args.from))?,
-        };
-        let fields = self
-            .version_of(view, cx, memory, &from)?
-            .0
-            .renamed(args.name);
-        check_version(&fields)?;
-        let definition = Id::of(purposes::DEFINITION, &[&cx.act.to_stored()]);
-        // A fork starts off when its origin is off: a copy does not switch anything on.
-        let next = StateRow {
-            definition,
-            newest: 1,
-            on: state.on,
-            retired: false,
-            forked_from: Some(from),
-        };
-        let saved = self.put_version(
-            cx,
-            view,
-            memory,
-            next,
-            Some(from),
-            Change::default(),
-            fields,
-            Expected::Absent,
-            None,
-        )?;
-        let batch = saved.batch.expect(state_key(&args.from), origin_read);
-        Ok(Answer { batch, ..saved }.ending_in(receipt_words::FORKED))
+        let batch = expect_as_read(reads, batch, &chain)?;
+        Ok(answering(&saved, batch).ending_in(receipt_words::FORKED))
     }
 
     pub(super) fn switch(
         &self,
         verb: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        memory: &dyn MemoryCalls,
+        reads: Reads<'_>,
         args: SwitchArgs,
     ) -> Result<Answer, Refusal> {
-        let (state, expected) = state_to_write(view, cx, &args.definition)?;
-        let mut next = state.clone();
+        let definition = args.definition;
+        let stands = reads.to_write(&definition)?;
+        let mut next = StateRow {
+            newest: stands.newest(),
+            ..stands.state.clone()
+        };
         let mut batch = Batch::new();
         let word = if verb == &verbs::SET_ON {
-            if state.retired {
+            if stands.state.retired {
                 return Err(Refusal::new(
                     words::RETIRED,
                     "the definition is retired: switch nothing on",
                 ));
             }
             next.on = true;
+            next.seen_stops = stands.stops().collect();
             receipt_words::ON
         } else if verb == &verbs::SET_OFF {
             next.on = false;
@@ -195,52 +357,51 @@ impl AgentDefinitionsBody {
         } else {
             next.retired = true;
             next.on = false;
-            // Memory's archive of every version: nothing new is made from it, and a search no longer finds it. Every
-            // version stands at the definition's place, where this call stands; one not shown is one erased.
-            for version in 1..=state.newest {
-                let key = version_key(&VersionRef {
-                    definition: args.definition,
-                    version,
-                });
-                if view.get(&key).is_some() {
-                    batch = batch.and(memory.archive(view, &writer(cx, memory), &key)?);
+            // Memory's archive of every version, of the document and of what the saves call their models: nothing new
+            // is made from it, and a search no longer finds it. All of it stands at the definition's place, where this
+            // call stands; one not shown is one erased, or one that is not there.
+            let versions = (1..=next.newest).map(|version| VersionRef {
+                definition,
+                version,
+            });
+            let versions = versions.map(|made| version_key(&made));
+            let labels = stands.saves();
+            let labels = labels.map(|save| RowKey::by_id(TABLE_ENTITY, labels_id(&save).0));
+            for key in versions.chain([document_key(&definition)]).chain(labels) {
+                if reads.view.get(&key).is_some() {
+                    let who = writer(reads.cx, reads.memory);
+                    batch = batch.and(reads.memory.archive(reads.view, &who, &key)?);
                 }
             }
             receipt_words::RETIRED
         };
-        let made = self.made_ids(view, cx, &args.definition);
+        let made: Vec<Id> = reads.made(&definition).map(|made| made.made).collect();
         // NOT PASSED: the narrowing of the living (a standing Grant's narrow, need ADEF-NEW-1; a run's, G31).
         let still_to_narrow = if verb == &verbs::SET_ON {
             Vec::new()
         } else {
             made.clone()
         };
-        let row = Draft::in_form(state_key(&args.definition), kinds::STATE, cx.place, &next)
-            .map_err(stored_form)?;
-        let batch = batch.expect(state_key(&args.definition), expected).put(row);
+        let key = state_key(&definition);
+        let row = drafted(key.clone(), kinds::STATE, reads.cx.place, &next)?;
+        let batch = batch.expect(key, stands.as_read).put(row);
         let out = Switched {
-            definition: args.definition,
+            definition,
             on: next.on,
             retired: next.retired,
             made,
             narrowed: Vec::new(),
             still_to_narrow,
         };
-        Ok(Answer {
-            output: encoded(&out),
-            batch,
-            ..Answer::default()
-        }
-        .ending_in(word))
+        Ok(answering(&out, batch).ending_in(word))
     }
 
     /// The filler's entry of `hubs.taker`: fetched bytes land as a new definition that is off, written as imported.
     /// The bytes give nobody anything: they are data (ADEF-I7).
     pub(super) fn take_fetched(
         &self,
-        cx: &ActContext,
-        view: &dyn View,
-        memory: &dyn MemoryCalls,
+        reads: Reads<'_>,
+        core: &dyn CoreCalls,
         args: Fetched,
     ) -> Result<Answer, Refusal> {
         if args.kind != FETCHED_KIND {
@@ -254,171 +415,325 @@ impl AgentDefinitionsBody {
         }
         let fields = crate::portable::read_portable(&args.bytes)?;
         check_version(&fields)?;
+        let content = Content::of_text(fields.into_parts());
+        let new = New {
+            sheet: Sheet::whole(&content),
+            content,
+            from: Vec::new(),
+            forked_from: None,
+            on: false,
+            source: Some(Source::Imported),
+        };
+        let (saved, batch) = self.create(Call { reads, core }, new)?;
+        let taken = Taken {
+            version: saved.version_id,
+            state: TAKEN_STATE_OFF,
+        };
+        Ok(answering(&taken, batch).ending_in(receipt_words::OFF))
+    }
+
+    /// The first version of a new definition, and its state.
+    fn create(&self, call: Call<'_>, new: New) -> Result<(Saved, Batch), Refusal> {
+        let cx = call.reads.cx;
         let definition = Id::of(purposes::DEFINITION, &[&cx.act.to_stored()]);
+        let made = VersionRef {
+            definition,
+            version: 1,
+        };
+        let batch = self.put_version(
+            call,
+            Version {
+                made,
+                sheet: new.sheet,
+                name: new.content.fields.name,
+                from: new.from,
+                stopped: !new.on,
+                source: new.source,
+                document: None,
+            },
+        )?;
+        let (forked_from, forked_at) = match new.forked_from {
+            Some(Exact { version, cut }) => (Some(version), cut),
+            None => (None, None),
+        };
         let state = StateRow {
             definition,
             newest: 1,
-            on: false,
+            on: new.on,
             retired: false,
-            forked_from: None,
+            forked_from,
+            forked_at,
+            seen_stops: Vec::new(),
         };
-        let answer = self.put_version(
-            cx,
-            view,
-            memory,
-            state,
-            None,
-            Change::default(),
-            fields,
-            Expected::Absent,
-            Some(Source::Imported),
-        )?;
-        let saved: Saved =
-            postcard::from_bytes(&answer.output).expect("put_version answers a Saved");
-        Ok(Answer {
-            output: encoded(&Taken {
-                version: saved.version_id,
-                state: TAKEN_STATE_OFF,
-            }),
-            ..answer
-        }
-        .ending_in(receipt_words::OFF))
+        let key = state_key(&definition);
+        let row = drafted(key.clone(), kinds::STATE, cx.place, &state)?;
+        let saved = Saved {
+            made,
+            version_id: version_id(&made).0,
+            widened: false,
+            tightened: false,
+            narrowed: Vec::new(),
+            still_to_narrow: Vec::new(),
+            on: new.on,
+        };
+        Ok((saved, batch.expect(key, Expected::Absent).put(row)))
     }
 
-    /// One new version: its entity (the name as its label, the description, voice, persona hole and the labels of its
-    /// models as its fields, the instructions as its document; the version before, or the fork's origin, as its
-    /// source, so an erase of the earlier words reaches the later ones), its form row of references, and the state row.
-    #[allow(clippy::too_many_arguments)]
-    fn put_version(
+    /// What the next version of `definition` is written over, for a caller who wrote it on the version `after`.
+    fn over(&self, call: Call<'_>, definition: &Id, after: Option<u32>) -> Result<Over, Refusal> {
+        let reads = call.reads;
+        let stands = reads.to_write(definition)?;
+        if stands.state.retired {
+            return Err(Refusal::new(
+                words::RETIRED,
+                "the definition is retired: it is not saved again",
+            ));
+        }
+        // An act that was asked about was written on what was the newest version then. Its yes can come after another
+        // save, and it is joined to that one; a call nobody was asked about is told to read again.
+        let newest = stands.newest();
+        let asked_on = |after: &u32| call.core.settled() && (1..newest).contains(after);
+        let named = after.filter(|after| *after == newest || asked_on(after));
+        let Some(named) = named.map(|after| stands.exact(after)) else {
+            let why = format!("the newest version is {newest}; read it and save after it");
+            return Err(Refusal::new(words::NOT_THE_NEWEST, why));
+        };
+        let document = reads.row(&document_key(definition)).is_some();
+        let document = document
+            .then(|| reads.document(definition, None))
+            .transpose()?;
+        let mut over = Over {
+            stands,
+            before: None,
+            sheet: Sheet::default(),
+            under: Content::default(),
+            content: Content::default(),
+            document,
+            read: None,
+            or_now: named.version.version == newest,
+        };
+        if reads.newest_shown(&over.stands).is_some() {
+            let leaf = reads.latest(&over.stands)?;
+            let exact = leaf.exact.clone();
+            over.before = Some(exact.clone());
+            let mut chain = reads.chain(leaf, Fit::Rest)?;
+            over.content = content_of(&chain, Fit::Rest)?;
+            let of_the_document = chain.pop().filter(|leaf| leaf.exact.cut.is_some());
+            (over.sheet, over.under) = match of_the_document {
+                Some(leaf) => (leaf.sheet, content_of(&chain, Fit::Rest)?),
+                None => (Sheet::over_old(exact), over.content.clone()),
+            };
+        }
+        // One that an erase took since is not read any more: what is written is then taken as written on what stands.
+        if over.before.as_ref() != Some(&named)
+            && let Ok(link) = reads.version(&named)
+        {
+            let chain = reads.chain(link, Fit::Rest)?;
+            over.read = Some(content_of(&chain, Fit::Rest)?);
+        }
+        Ok(over)
+    }
+
+    /// The next version of a definition, which says `sheet` and reads `content`. `chain`: the versions its words are
+    /// from beside the one before it; `base_on`: whether the definitions of those are on.
+    fn put_next(
         &self,
-        cx: &ActContext,
-        view: &dyn View,
-        memory: &dyn MemoryCalls,
-        state: StateRow,
-        source: Option<VersionRef>,
-        change: Change,
-        fields: DefinitionWithEntries,
-        expected: Expected,
-        origin: Option<Source>,
+        call: Call<'_>,
+        over: Over,
+        sheet: Sheet,
+        content: Content,
+        chain: &[Link],
+        base_on: bool,
     ) -> Result<Answer, Refusal> {
-        let definition = state.definition;
+        let reads = call.reads;
+        check_version(&content.answered())?;
+        let before = over.before.as_ref().map(|exact| exact.version);
+        let (definition, newest) = (over.stands.state.definition, over.stands.newest());
+        // The version before is the newest one still shown. When an erase took the newest, the models it held are
+        // not known, so the save counts as one that leaves them.
+        let prior = before.map(|_| &over.content.fields);
+        let mut change = compare(prior, &content.fields);
+        change.models_widened |= before.map(|before| before.version) != Some(newest);
+        // Only keeping a widened model list on uses the opening. A save never switches an
+        // existing definition on, and an ordinary save must not record an unused opening.
+        let was_on = over.stands.on();
+        let opened = || was_on && call.core.owner_access().is_open();
+        let kept_on = base_on && (!change.models_widened || opened());
         let made = VersionRef {
             definition,
-            version: state.newest,
+            version: newest + 1,
         };
-        let who = writer(cx, memory);
-        let (fields, labels) = fields.into_parts();
-        let labels = labels.into_iter().zip(1..).flat_map(|(label, at)| {
-            let key = |part| format!("{}{at}.{part}", entity_fields::MODEL_ENTRIES);
-            [(key("name"), label.name), (key("when"), label.when)]
-        });
-        let Definition {
-            name,
-            description,
-            instructions,
-            skills,
-            connectors,
-            models,
-            voice,
-            persona_hole,
-            seat,
-            bound,
-            dials,
-        } = fields;
-        let content = [
-            (entity_fields::DESCRIPTION, Some(description)),
-            (entity_fields::VOICE, voice),
-            (entity_fields::PERSONA_HOLE, persona_hole),
-        ];
-        let new = NewEntity {
-            origin: version_origin(&definition, made.version),
-            place: cx.place,
-            label: name,
-            fields: content
-                .into_iter()
-                .filter_map(|(k, v)| v.filter(|v| !v.is_empty()).map(|v| (k.to_string(), v)))
-                .chain(labels)
-                .collect(),
-            level: level::PRIVATE,
-            document: Some(instructions),
-            source: origin.unwrap_or_else(|| source_of(&who)),
-            written_from: source.iter().map(version_key).collect(),
-        };
-        let (version_id, batch) =
-            memory.put_entity(view, self.kind(&kinds::DEFINITION), &who, new)?;
-        // The form row names the version's entity, put in this batch, as its source (the core's page 14, ADEF-NEW-4):
-        // its readers are the version's, and an erase of the version takes it. Looked up by `form_key(made)`.
-        let form = FormRow {
-            made,
-            saved_by: cx.actor.id,
-            saved_at: cx.at,
-            references: References {
-                skills,
-                connectors,
-                models,
-                seat,
-                bound,
-                dials,
+        let batch = self.put_version(
+            call,
+            Version {
+                made,
+                sheet,
+                name: content.fields.name,
+                from: before.into_iter().chain(versions(chain)).collect(),
+                stopped: !kept_on,
+                source: None,
+                document: over.document.as_ref(),
             },
-        };
-        let draft =
-            Draft::in_form(form_key(&made), kinds::FORM, cx.place, &form).map_err(stored_form)?;
-        let beside = memory.put_table_row_in_batch(
-            view,
-            self.kind(&kinds::FORM),
-            &who,
-            draft,
-            &[version_key(&made)],
-            &batch,
         )?;
-        let batch = batch.and(beside);
-        let row = Draft::in_form(state_key(&definition), kinds::STATE, cx.place, &state)
-            .map_err(stored_form)?;
-        let batch = batch.expect(state_key(&definition), expected).put(row);
         let still_to_narrow = if change.tightened {
-            self.made_ids(view, cx, &definition)
+            reads.made(&definition).map(|made| made.made).collect()
         } else {
             Vec::new()
         };
-        let out = Saved {
+        let saved = Saved {
             made,
-            version_id: version_id.0,
+            version_id: version_id(&made).0,
             widened: change.widened(),
             tightened: change.tightened,
             narrowed: Vec::new(),
             still_to_narrow,
-            on: state.on,
+            on: was_on && kept_on,
         };
-        Ok(Answer {
-            output: encoded(&out),
-            batch,
-            ..Answer::default()
-        })
+        // The state row is expected as it was read and not written: a set_off or a retire that came first refuses this
+        // save, and one made meanwhile on a machine that has not seen it is not undone by it.
+        let batch = batch.expect(state_key(&definition), over.stands.as_read);
+        let batch = expect_as_read(reads, batch, chain)?;
+        Ok(answering(&saved, batch).ending_in(receipt_words::SAVED))
+    }
+
+    /// The rows of one version: the entity that stands for it under its label (its name, and the versions it is made
+    /// from as its sources, so an erase of the earlier words reaches the later ones); what it says anew of its models
+    /// beside their ids, and what it changes in the definition's document, both written from that entity, so that an
+    /// erase of it takes exactly those words; its row beside that entity; and the row of the save.
+    fn put_version(&self, call: Call<'_>, new: Version<'_>) -> Result<Batch, Refusal> {
+        let Reads { cx, view, memory } = call.reads;
+        let (who, made) = (writer(cx, memory), new.made);
+        let source = new.source.unwrap_or_else(|| source_of(&who));
+        let entity = |origin: Vec<u8>, label: String, written_from| NewEntity {
+            origin,
+            place: cx.place,
+            label,
+            fields: BTreeMap::new(),
+            level: level::PRIVATE,
+            document: None,
+            source,
+            written_from,
+        };
+        let sources = new.from.iter().map(version_key).collect();
+        let origin = version_origin(&made.definition, made.version);
+        let anchor = entity(origin, new.name, sources);
+        let (_, anchor) = memory.put_entity(view, self.kind(&kinds::DEFINITION), &who, anchor)?;
+        // Two saves on one machine read one newest version: the second finds the label taken.
+        let key = version_key(&made);
+        let anchor = anchor.expect(key.clone(), Expected::Absent);
+        let written_from = [key];
+        let save = save_id(&made, &cx.act)?;
+        let mut sheet = new.sheet;
+        let mut labelled = Batch::new();
+        if let Some(models) = &mut sheet.said.models
+            && models.labelled_by.is_none()
+            && !models.labels.is_empty()
+        {
+            let labels = NewEntity {
+                fields: label_fields(&models.labels),
+                ..entity(labels_origin(&save), String::new(), written_from.to_vec())
+            };
+            let kind = self.kind(&kinds::MODEL_LABELS);
+            (_, labelled) = memory.put_entity_in_batch(view, kind, &who, labels, &anchor)?;
+            models.labelled_by = Some(save);
+        }
+        let writes = DefinitionSave {
+            writer: DefinitionWriter {
+                memory,
+                view,
+                kind: self.kind(&kinds::DOCUMENT),
+                blocks: &BLOCKS,
+                cx: &who,
+                source,
+                written_from: &written_from,
+            },
+            batch: &anchor,
+        };
+        let (blocks, kept) = blocks_of(&sheet, new.document)?;
+        let laid_out: Result<(Cut, Batch), DefinitionError> = match new.document {
+            Some(document) => writes.save(document, &blocks, &kept),
+            None => {
+                let origin = document_origin(&made.definition);
+                writes.first(entity(origin, String::new(), Vec::new()), &blocks, &kept)
+            }
+        };
+        let (cut, laid_out) = laid_out.map_err(|why| match why {
+            DefinitionError::Memory(refusal) => refusal,
+            why => malformed(why.to_string()),
+        })?;
+        let form = FormRow {
+            made,
+            saved_by: cx.actor.id,
+            saved_at: cx.at,
+            references: References::default(),
+            cut: Some(cut.clone()),
+        };
+        let form = drafted(form_key(&made), kinds::FORM, cx.place, &form)?;
+        let kind = self.kind(&kinds::FORM);
+        let beside =
+            memory.put_table_row_in_batch(view, kind, &who, form, &written_from, &anchor)?;
+        let save = VersionRow {
+            made,
+            cut,
+            act: cx.act,
+            saved_by: cx.actor.id,
+            saved_at: cx.at,
+            stopped: new.stopped,
+        };
+        let save = drafted(save.key()?, kinds::VERSION, cx.place, &save)?;
+        Ok(anchor.and(labelled).and(laid_out).and(beside).put(save))
     }
 }
 
-/// What of an agent's new definition its Grant cannot lend: a model choice (FIX 4472), a place past the act's, and the
-/// skills, connectors and verbs a body cannot yet judge against its author's Grant (ADEF-NEW-5): until it can, they
-/// count as past the slice, the side the old code takes when no grant is found.
-fn past_an_agents_slice(fields: &Definition, place: &Place) -> bool {
-    let bound = &fields.bound;
-    !fields.models.is_empty()
-        || !fields.skills.is_empty()
-        || !fields.connectors.is_empty()
-        || !bound.verbs.is_empty()
-        || bound.places.iter().any(|p| p != place)
+impl Reads<'_> {
+    /// Whether every definition that `chain` is made of is on and not retired.
+    fn all_on(&self, chain: &[Link]) -> Result<bool, Refusal> {
+        for link in chain {
+            let stands = self.stands(&link.exact.version.definition)?;
+            if !stands.on() || stands.state.retired {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
-/// Whether the act's writer is an agent, as Memory reads it for this act.
-fn is_agent(memory: &dyn MemoryCalls) -> bool {
-    memory
-        .writer()
-        .is_some_and(|w| w.class == WriterClass::Agent)
+fn versions(chain: &[Link]) -> Vec<VersionRef> {
+    chain.iter().map(|link| link.exact.version).collect()
 }
 
-fn stored_form(_: core_pack_api::rows::form::FormError) -> Refusal {
-    Refusal::new(
-        words::STORED_UNREADABLE,
-        "a row of the pack does not encode in its stored form",
-    )
+/// `batch`, refused where the state of a definition in `chain` is not as this call read it.
+fn expect_as_read(reads: Reads<'_>, batch: Batch, chain: &[Link]) -> Result<Batch, Refusal> {
+    chain.iter().try_fold(batch, |batch, link| {
+        let definition = link.exact.version.definition;
+        let stands = reads.stands(&definition)?;
+        Ok(batch.expect(state_key(&definition), stands.as_read))
+    })
+}
+
+fn saved_word(on: bool) -> Name {
+    if on {
+        receipt_words::SAVED
+    } else {
+        receipt_words::PROPOSED
+    }
+}
+
+/// What of a new definition the power to save it does not lend, beside what `base` has already: a model choice (FIX
+/// 4472), a seat, a place past the act's, and the skills, connectors and verbs a body cannot yet judge against its
+/// author's Grant (ADEF-NEW-5): until it can, they count as more, the side the old code takes when no grant is found.
+fn lends_more(cx: &ActContext, fields: &Definition, base: &Definition) -> bool {
+    fn more<T: PartialEq>(named: &[T], base: &[T]) -> bool {
+        named.iter().any(|one| !base.contains(one))
+    }
+    let (bound, under) = (&fields.bound, &base.bound);
+    let mut places = bound.places.iter();
+    let seat = |seat: &Name| fields.seat != base.seat && *seat != default_seat(cx);
+    !models_within(base, fields)
+        || more(&fields.skills, &base.skills)
+        || more(&fields.connectors, &base.connectors)
+        || more(&bound.verbs, &under.verbs)
+        || places.any(|place| *place != cx.place && !under.places.contains(place))
+        || (under.propose_only && !bound.propose_only)
+        || fields.seat.as_ref().is_some_and(seat)
 }

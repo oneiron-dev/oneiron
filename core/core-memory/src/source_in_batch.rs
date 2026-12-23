@@ -227,6 +227,54 @@ pub fn put_record_in_batch(
     })
 }
 
+/// [`crate::put_entity_with_claims_over`], without a claim, for an entity written FROM a row the SAME batch puts
+/// (`batch`: what the act's body has so far): what a save says, beside the row that stands for that save (row
+/// agent-saves-a-document-version). The answer is the entity, its lineage and its index entries, to join to `batch`.
+/// Each source is read as [`put_table_row_in_batch_judged`] reads it, and refused the same way. Every other rule is the
+/// entity door's.
+#[allow(clippy::too_many_arguments)]
+pub fn put_entity_in_batch(
+    view: &dyn View,
+    side: SideRows<'_>,
+    shown: IsShown<'_>,
+    could_see: &dyn Fn(Option<&Name>, &Place) -> bool,
+    sees_reading: SeesReading<'_>,
+    own_kind: &dyn Fn(&Name) -> bool,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    new: crate::NewEntity,
+    batch: &Batch,
+) -> Result<(crate::EntityId, Batch), Refusal> {
+    let key = crate::entity_key(crate::entity_id(&kind.name, &new.origin));
+    let (reading, in_batch, plain) = read_in_batch(
+        view,
+        side,
+        shown,
+        sees_reading,
+        own_kind,
+        cx,
+        &key,
+        &new.written_from,
+        batch,
+    )?;
+    let given = |key: &RowKey| in_batch.contains(key) || shown(key);
+    let put = crate::body_moves::entity_with_claims(
+        view,
+        side,
+        None,
+        &given,
+        could_see,
+        &crate::moves::admits_none,
+        false,
+        kind,
+        cx,
+        new,
+        Vec::new(),
+        &|from| lineage_read_with_bands(&reading, from, &plain),
+    );
+    put.map(|(id, _, batch)| (id, batch))
+}
+
 /// [`crate::put_entity_with_claims_admitted`] for an entity written FROM a row of the calling pack's own plain table
 /// that stands (need SI-ENTITY-FROM-OWN-ROW: a document written from its import source row). Each source is read and
 /// refused as [`put_table_row_in_batch_judged`] reads a source that stands: a plain one of a kind `own_kind` refuses
@@ -364,7 +412,7 @@ pub fn put_edge_in_batch(
 /// table ([`put_table_row_in_batch_judged`] says what it takes and refuses): the reading, the sources `batch` puts,
 /// and the plain sources.
 #[allow(clippy::too_many_arguments)]
-fn read_in_batch<'a>(
+pub(crate) fn read_in_batch<'a>(
     view: &'a dyn View,
     side: SideRows<'_>,
     shown: IsShown<'_>,

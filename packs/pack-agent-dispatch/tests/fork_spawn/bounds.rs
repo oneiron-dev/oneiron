@@ -178,8 +178,7 @@ fn todays_refusals_stand_and_a_newer_version_adds_none() {
         },
         ..definition_fields("proposer", Vec::new(), None)
     };
-    let proposer = bench.save_after(None, proposes);
-    bench.desk.name("proposer", proposer.definition);
+    bench.save_after(None, proposes);
     let newer = Definition {
         instructions: "the newer words".into(),
         ..lead(&[CREATE])

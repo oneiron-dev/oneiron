@@ -1207,7 +1207,7 @@ pub(super) fn hold_act(
 pub(crate) use shipped_text::{ask_an_owner, no_longer_asked};
 
 pub(crate) use power::{
-    PowerHold, ResolvedPowerHold, hold_for_power, resolve_power_hold, target_power,
+    PowerHold, ResolvedPowerHold, hold_for_power, request_change, resolve_power_hold, target_power,
 };
 
 /// Within cap, needing Owner consent: hold the exact quoted effect in Gate with ONE open Owner

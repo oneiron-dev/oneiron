@@ -17,11 +17,13 @@
 
 mod block_text;
 mod cut;
+mod in_batch;
 mod line;
 mod undo;
 
 pub(crate) use block_text::head_words;
 pub use cut::{edit_cut, fork_cut, freeze, import_cut, laid_out_at_birth, layout_now};
+pub use in_batch::{InBatch, edit_layout_in_batch};
 pub use undo::take_back;
 
 use crate::belief::source_fits_writer;

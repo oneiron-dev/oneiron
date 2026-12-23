@@ -24,8 +24,8 @@ use core_memory::{SideRows, narrowed, words};
 use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
 use core_rows::layout::{CutWritten, DocumentCut, DocumentEdits};
 use core_rows::memory::{
-    ByClocks, ClaimId, EntityId, MemoryCalls, NewClaim, NewEdge, NewEntity, NewRecord, Query,
-    RecordId, Source, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass,
+    ByClocks, ClaimId, EntityId, LayoutOn, MemoryCalls, NewClaim, NewEdge, NewEntity, NewRecord,
+    Query, RecordId, Source, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass,
 };
 use core_rows::shipped::{ShippedBranch, ShippedRef, ShippedText};
 use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Row, RowKey, View};
@@ -674,6 +674,37 @@ impl MemoryCalls for ActMemory<'_> {
         }
         self.kept(answered, |(_, batch)| batch)
     }
+    /// Over the act's own view, with the sources read as [`Self::put_table_row_in_batch`] reads them; the handed batch
+    /// is kept beside the answer the same way, and the entity as [`Self::put_entity`] keeps one.
+    fn put_entity_in_batch(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        new: NewEntity,
+        batch: &Batch,
+    ) -> Result<(EntityId, Batch), Refusal> {
+        let kind = self.own_kind(kind)?;
+        self.puts_no_base(&kind.name)?;
+        self.document_shown(kind, &new)?;
+        self.ops_writable(batch)?;
+        let answered = core_memory::put_entity_in_batch(
+            self.0,
+            SideRows(&self.0.whole()),
+            &|key| self.shown(key),
+            &|kind, place| self.erase_word_seen(kind, place),
+            &|place, at, band| self.0.sees_reading(place, at, band),
+            &|name| self.source_kind_in_batch(name),
+            kind,
+            &self.proved(cx),
+            new,
+            batch,
+        );
+        if answered.is_ok() {
+            self.0.keep_handed(batch);
+        }
+        self.kept_keyed(answered, |(_, batch)| batch)
+    }
     /// Need SI-EDGE: over the act's own view, the ends read as [`Self::put_table_row_in_batch`] reads a source; the
     /// handed batch is kept beside the answer the same way.
     fn put_edge_in_batch(
@@ -1055,6 +1086,58 @@ impl MemoryCalls for ActMemory<'_> {
             ),
             |(_, batch)| batch,
         )
+    }
+    /// Memory's `edit_layout_in_batch` over the act's own view, for a kind the calling pack declared: a line that
+    /// stands, only on a document the view gives whole; the sources read as [`Self::put_table_row_in_batch`] reads
+    /// them, by the proved writer. The handed batch is kept beside the answer the same way, and a new entity is kept as
+    /// [`Self::put_entity`] keeps one: nothing the body made itself is taken for a move's.
+    #[allow(clippy::too_many_arguments)]
+    fn edit_layout_in_batch(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        on: LayoutOn,
+        changes: Vec<core_rows::layout::LayoutChange>,
+        source: Source,
+        written_from: &[RowKey],
+        batch: &Batch,
+    ) -> Result<(DocumentId, Version, Batch), Refusal> {
+        let kind = self.own_kind(kind)?;
+        self.ops_writable(batch)?;
+        let new = matches!(on, LayoutOn::New(_));
+        match &on {
+            LayoutOn::New(_) => self.puts_no_base(&kind.name)?,
+            LayoutOn::Line(document, _) => {
+                self.document_writable(document.entity, &[])?;
+                self.line_writable(&kind.name, *document)?;
+            }
+        }
+        let answered = core_memory::layout_ops::edit_layout_in_batch(
+            self.0,
+            &core_memory::layout_ops::InBatch {
+                side: SideRows(&self.0.whole()),
+                shown: &|key| self.shown(key),
+                could_see: &|kind, place| self.erase_word_seen(kind, place),
+                sees_reading: &|place, at, band| self.0.sees_reading(place, at, band),
+                own_kind: &|name| self.source_kind_in_batch(name),
+            },
+            kind,
+            &self.proved(cx),
+            on,
+            changes,
+            source,
+            written_from,
+            batch,
+        );
+        if answered.is_ok() {
+            self.0.keep_handed(batch);
+        }
+        if new {
+            self.kept_keyed(answered, |(_, _, batch)| batch)
+        } else {
+            self.kept(answered, |(_, _, batch)| batch)
+        }
     }
     /// The entity as [`Self::put_entity`] judges and keeps it, and the layout beside it: one batch, kept whole.
     fn put_entity_laid_out(

@@ -22,7 +22,8 @@ pub mod resolve;
 
 pub use document::{
     Change, Changed, Comparison, Cut, Definition, DefinitionError, DefinitionReader,
-    DefinitionWriter, Edit, Frontiers, ONE_TEXT, Spot, compare, edited, is_one_text, one_text_cells,
+    DefinitionSave, DefinitionWriter, Edit, Frontiers, Kept, ONE_TEXT, Spot, Twin, compare, edited,
+    is_one_text, one_text_cells,
 };
 pub use resolve::{
     Allotment, BlockSource, Bound, BoundCut, Bounded, DefinitionDigest, Layer, Layers, LeftOut,

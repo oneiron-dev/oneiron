@@ -7,6 +7,10 @@
 //! for the root of a tree holds no cells. The words of a text block are its own, or a run of the
 //! entity's text document ([`TextRun`]), which `MemoryCalls::edit` changes and the block follows.
 //!
+//! Or they are characters of the block's own line, which two writers change at one moment without losing a word: so
+//! [`DefinitionSave`] writes them, and a reader gives them as it gives any others. A pack may keep its own words of a
+//! block beside the fields ([`Definition::kept`]): no view shows those.
+//!
 //! A [`Definition`] is what two reads of Memory gave, a value and no second tree:
 //! [`DefinitionWriter`] plans `LayoutChange`s from one and answers the batch that Memory's own move
 //! makes of them.
@@ -14,16 +18,17 @@
 use super::{Basis, Block, BlockId, BlockKind, Field, FieldValue, Fields, Reference, TextRun};
 use core_base::hex;
 use core_base::register::{Name, Refusal};
-use core_rows::document::{DocumentId, DocumentRead, OpId, TextCursor, Version};
+use core_rows::document::{DocumentId, DocumentRead, OpId, TextChange, TextCursor, Version};
 use core_rows::form::{self, FormError};
 use core_rows::layout::{
     CellValue, ChildPlace, ContainerId, ContainerRead, DocumentLayout, LayoutChange,
     change_of_this_call,
 };
 use core_rows::memory::{
-    EntityId, MOVE_NOT_MADE, MemoryCalls, NewEntity, Source, TABLE_ENTITY, WriteContext,
+    EntityId, LayoutOn, MOVE_NOT_MADE, MemoryCalls, NewEntity, Source, TABLE_ENTITY, WriteContext,
 };
 use core_rows::store::{Batch, DocumentForm, KindDecl, RowKey, Shape, View};
+use core_rows::text_diff::{ChangedRun, changed_words};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -205,8 +210,33 @@ pub struct Definition {
     /// that stands already or in no zone) and those with a field it does not know. They stay as
     /// they are, and are named here so that a reader can say so.
     pub unread: BTreeSet<ContainerId>,
+    /// What a pack keeps of a block beside its fields.
+    pub kept: Kept,
+    /// What stands under an id that another block has, each with what is in it: two writers each made the block at one
+    /// moment. The one that comes first is the block, for every reader; these are for a pack that can join what the
+    /// others say to it. [`DefinitionSave`] takes them out.
+    pub twins: Vec<Twin>,
     nodes: BTreeMap<BlockId, ContainerId>,
     runs: BTreeMap<BlockId, TextRun>,
+    /// The text of a block's own line, where one was written.
+    lines: BTreeMap<BlockId, DocumentRead>,
+    /// The text blocks whose words a cell holds: it says them, whatever the block's own line reads.
+    in_cells: BTreeSet<BlockId>,
+    /// Those of `unread` whose id another node stands under: two writers each made the block at one moment.
+    again: BTreeSet<ContainerId>,
+}
+
+/// What a pack keeps of the blocks of a definition beside their fields, by block, then by name: cells of the block's
+/// node whose names stand under the pack's own (`<pack>.<word>`: no field of a block has a dot in its name). They are
+/// data of the pack, which alone knows what they say: no view shows them, no layer lays them, and a reader that knows
+/// none of them reads the block all the same.
+pub type Kept = BTreeMap<BlockId, BTreeMap<String, String>>;
+
+/// A block that is not read as one, for another stands under its id ([`Definition::twins`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Twin {
+    pub block: Block,
+    pub kept: BTreeMap<String, String>,
 }
 
 impl Definition {
@@ -215,12 +245,8 @@ impl Definition {
     /// takes any other. It has no node, so no write is made on it.
     pub fn of_blocks(kind: Name, cut: Cut, blocks: Vec<Block>) -> Definition {
         Definition {
-            kind,
-            cut,
             blocks,
-            unread: BTreeSet::new(),
-            nodes: BTreeMap::new(),
-            runs: BTreeMap::new(),
+            ..Definition::empty(&kind, cut)
         }
     }
 
@@ -232,6 +258,35 @@ impl Definition {
     pub fn node(&self, id: &BlockId) -> Option<ContainerId> {
         self.nodes.get(id).copied()
     }
+
+    /// The definition of `cut` with nothing in it.
+    fn empty(kind: &Name, cut: Cut) -> Definition {
+        Definition {
+            kind: kind.clone(),
+            cut,
+            blocks: Vec::new(),
+            unread: BTreeSet::new(),
+            kept: Kept::new(),
+            twins: Vec::new(),
+            nodes: BTreeMap::new(),
+            runs: BTreeMap::new(),
+            lines: BTreeMap::new(),
+            in_cells: BTreeSet::new(),
+            again: BTreeSet::new(),
+        }
+    }
+}
+
+/// What one node says of its block.
+#[derive(Default)]
+struct Said {
+    fields: Fields,
+    kept: BTreeMap<String, String>,
+    run: Option<TextRun>,
+    /// A cell says its words, and not its own line.
+    in_a_cell: bool,
+    /// It has a cell of a field this build does not know.
+    unknown: bool,
 }
 
 /// The id of the one block of a definition that is a single text: the shipped file of a pack, and each branch a vault
@@ -243,14 +298,7 @@ impl Definition {
     /// where they stand. Every word of the line belongs to the block, those written after its last one too.
     pub fn of_one_text(kind: &Name, cut: Cut, words: String) -> Definition {
         let block = Block::new(ONE_TEXT, BlockKind::Text).with(FieldValue::Text(words));
-        Definition {
-            kind: kind.clone(),
-            cut,
-            blocks: vec![block],
-            unread: BTreeSet::new(),
-            nodes: BTreeMap::new(),
-            runs: BTreeMap::new(),
-        }
+        Definition::of_blocks(kind.clone(), cut, vec![block])
     }
 }
 
@@ -301,65 +349,72 @@ impl DefinitionReader<'_> {
             .memory
             .read_at(self.view, line, at.map(|at| &at.text))
             .ok_or(DefinitionError::NotShown(line))?;
-        let mut read = Definition {
-            kind: kind.clone(),
-            cut: Cut {
-                line,
-                at: Frontiers::of(&layout.version, &text.version),
-            },
-            blocks: Vec::new(),
-            unread: BTreeSet::new(),
-            nodes: BTreeMap::new(),
-            runs: BTreeMap::new(),
-        };
+        let at = Frontiers::of(&layout.version, &text.version);
+        let mut read = Definition::empty(kind, Cut { line, at });
         let root = layout.containers.get(&ContainerId::root(line.entity));
         let top = root.into_iter().flat_map(|root| root.children.iter().rev());
-        let mut open: Vec<(ContainerId, BlockId)> =
-            top.map(|child| (*child, BlockId::WHOLE)).collect();
-        while let Some((node, zone)) = open.pop() {
+        // Each node still to read, with the zone it stands in and whether that zone is a twin's.
+        let mut open: Vec<(ContainerId, BlockId, bool)> =
+            top.map(|child| (*child, BlockId::WHOLE, false)).collect();
+        while let Some((node, zone, in_twin)) = open.pop() {
             let Some(container) = layout.containers.get(&node) else {
                 continue;
             };
-            let stands_once = |id: &BlockId, kind: Option<BlockKind>| {
-                let whole_in_its_place = !id.is_whole() || (zone.is_whole() && kind.is_none());
-                whole_in_its_place && !read.nodes.contains_key(id)
+            let in_its_place = |id: &BlockId, kind: Option<BlockKind>| {
+                !id.is_whole() || (zone.is_whole() && kind.is_none())
             };
-            let Some((id, kind)) = block_of(container).filter(|(id, kind)| stands_once(id, *kind))
-            else {
-                read.unread.insert(node);
+            let block = block_of(container).filter(|(id, kind)| in_its_place(id, *kind));
+            let Some((id, kind)) = block else {
+                read.unread.extend((!in_twin).then_some(node));
                 continue;
             };
-            let mut fields = Fields::default();
-            for (name, cell) in &container.cells {
-                if name == CELL_ID || name == CELL_KIND {
-                    continue;
-                }
-                let Some(field) = Field::ALL.into_iter().find(|field| field.name() == name) else {
-                    read.unread.insert(node);
-                    continue;
-                };
-                let value = match from_cell(cell) {
-                    Some(Held::Value(value)) if value.field() == field => Some(value),
-                    Some(Held::Run(run)) if field == Field::Text => {
-                        read.runs.insert(id.clone(), run);
-                        self.words(line, &text, &run).map(FieldValue::Text)
-                    }
-                    _ => None,
-                };
-                let unreadable = || DefinitionError::Unreadable {
-                    block: id.clone(),
-                    field,
-                };
-                fields.set(value.ok_or_else(unreadable)?);
-            }
+            let words = layout.texts.get(&node);
+            let said = self.said_of(line, &text, container, words, (&id, kind));
             let inside = container.children.iter().rev().copied();
+            if in_twin || read.nodes.contains_key(&id) {
+                if !in_twin {
+                    read.again.insert(node);
+                    read.unread.insert(node);
+                }
+                if let Ok(said) = said {
+                    if kind.is_none() {
+                        open.extend(inside.map(|child| (child, id.clone(), true)));
+                    }
+                    let (fields, kept) = (said.fields, said.kept);
+                    let block = Block {
+                        id,
+                        kind,
+                        zone,
+                        fields,
+                    };
+                    read.twins.push(Twin { block, kept });
+                }
+                continue;
+            }
+            let said = said?;
+            if said.unknown {
+                read.unread.insert(node);
+            }
+            if said.in_a_cell {
+                read.in_cells.insert(id.clone());
+            }
+            if !said.kept.is_empty() {
+                read.kept.insert(id.clone(), said.kept);
+            }
+            read.runs.extend(said.run.map(|run| (id.clone(), run)));
+            read.lines.extend(
+                words
+                    .filter(|_| kind == Some(BlockKind::Text))
+                    .map(|own| (id.clone(), own.clone())),
+            );
             if kind.is_none() && !id.is_whole() {
-                open.extend(inside.map(|child| (child, id.clone())));
+                open.extend(inside.map(|child| (child, id.clone(), false)));
             } else {
                 read.unread.extend(inside);
             }
             read.nodes.insert(id.clone(), node);
             let first = if id.is_whole() { 0 } else { read.blocks.len() };
+            let fields = said.fields;
             read.blocks.insert(
                 first,
                 Block {
@@ -371,6 +426,49 @@ impl DefinitionReader<'_> {
             );
         }
         Ok(read)
+    }
+
+    /// What the cells of one node say of the block `id` of `kind`, and its own words (`own`) where no cell says them.
+    fn said_of(
+        &self,
+        line: DocumentId,
+        text: &DocumentRead,
+        node: &ContainerRead,
+        own: Option<&DocumentRead>,
+        (id, kind): (&BlockId, Option<BlockKind>),
+    ) -> Result<Said, DefinitionError> {
+        let mut said = Said::default();
+        for (name, cell) in &node.cells {
+            if name == CELL_ID || name == CELL_KIND {
+                continue;
+            }
+            if let (true, CellValue::Value(word)) = (name.contains('.'), cell) {
+                said.kept.insert(name.clone(), word.clone());
+                continue;
+            }
+            let Some(field) = Field::ALL.into_iter().find(|field| field.name() == name) else {
+                said.unknown = true;
+                continue;
+            };
+            let value = match from_cell(cell) {
+                Some(Held::Value(value)) if value.field() == field => Some(value),
+                Some(Held::Run(run)) if field == Field::Text => {
+                    said.run = Some(run);
+                    self.words(line, text, &run).map(FieldValue::Text)
+                }
+                _ => None,
+            };
+            let unreadable = || DefinitionError::Unreadable {
+                block: id.clone(),
+                field,
+            };
+            said.fields.set(value.ok_or_else(unreadable)?);
+        }
+        said.in_a_cell = said.fields.get(Field::Text).is_some();
+        if let Some(own) = own.filter(|_| kind == Some(BlockKind::Text) && !said.in_a_cell) {
+            said.fields.set(FieldValue::Text(own.text.clone()));
+        }
+        Ok(said)
     }
 
     /// The definition a reference names, at the version it reads; `None` where the reader is not
@@ -853,18 +951,7 @@ impl DefinitionWriter<'_> {
     /// that is not listed is taken out. Words that follow a run and are listed as they read go on
     /// following it.
     pub fn save(&self, on: &Definition, blocks: &[Block]) -> Result<(Cut, Batch), DefinitionError> {
-        let listed = by_id(blocks);
-        let words = |block: &Block| block.fields.get(Field::Text).cloned();
-        let follows = |id: &BlockId| {
-            let now = listed.get(id).and_then(|block| words(block));
-            now.is_some() && now == on.block(id).and_then(words)
-        };
-        let runs = on.runs.iter().filter(|(id, _)| follows(id));
-        self.write(
-            on,
-            blocks,
-            &runs.map(|(id, run)| (id.clone(), *run)).collect(),
-        )
+        self.write(on, blocks, &following(on, blocks))
     }
 
     /// Opens a line of the definition that starts at `cut`, by Memory's own fork. Memory answers
@@ -884,6 +971,30 @@ impl DefinitionWriter<'_> {
         wanted: &[Block],
         runs: &BTreeMap<BlockId, TextRun>,
     ) -> Result<(Cut, Batch), DefinitionError> {
+        let changes = self.plan(on, wanted, runs, None)?;
+        if changes.is_empty() {
+            return Ok((on.cut.clone(), Batch::new()));
+        }
+        let (layout, batch) = self.edit_layout(on, &changes)?;
+        Ok((
+            Cut {
+                line: on.cut.line,
+                at: Frontiers::of(&layout, &on.cut.at.text),
+            },
+            batch,
+        ))
+    }
+
+    /// The changes [`Self::write`] makes. `kept`: they are made for [`DefinitionSave`], in one call and with what the
+    /// pack keeps of each block: a new node is named by the change that makes it, words are characters of the block's
+    /// own line, and a second node of a block goes.
+    fn plan(
+        &self,
+        on: &Definition,
+        wanted: &[Block],
+        runs: &BTreeMap<BlockId, TextRun>,
+        kept: Option<&Kept>,
+    ) -> Result<Vec<LayoutChange>, DefinitionError> {
         let before = by_id(&on.blocks);
         let kinds = self.stand(on, wanted)?;
         // A block keeps its node for as long as it stands and is of one kind.
@@ -899,7 +1010,8 @@ impl DefinitionWriter<'_> {
         let mut changes: Vec<LayoutChange> = Vec::new();
         let top = BlockId::WHOLE;
         if kinds.contains_key(&top) && !nodes.contains_key(&top) {
-            nodes.insert(top.clone(), self.insert(on, &mut changes, root)?);
+            let node = self.insert(on, &mut changes, root, kept.is_some())?;
+            nodes.insert(top.clone(), node);
         }
         let zones = wanted
             .iter()
@@ -921,7 +1033,7 @@ impl DefinitionWriter<'_> {
                 match nodes.get(id) {
                     Some(child) => changes.push(LayoutChange::Move { child: *child, at }),
                     None => {
-                        let node = self.insert(on, &mut changes, parent)?;
+                        let node = self.insert(on, &mut changes, parent, kept.is_some())?;
                         nodes.insert(id.clone(), node);
                     }
                 }
@@ -934,6 +1046,10 @@ impl DefinitionWriter<'_> {
                     child: on.nodes[&gone.id],
                 });
             }
+        }
+        if kept.is_some() {
+            let again = on.again.iter();
+            changes.extend(again.map(|child| LayoutChange::Remove { child: *child }));
         }
         for block in wanted {
             let map = nodes[&block.id];
@@ -948,25 +1064,45 @@ impl DefinitionWriter<'_> {
                 changes.push(set(CELL_KIND, Some(cell(&block.kind)?)));
             }
             for field in Field::ALL {
-                let now = was.and_then(|was| Held::of(&was.fields, field, on.runs.get(&block.id)));
-                let then = Held::of(&block.fields, field, runs.get(&block.id));
+                let mut now =
+                    was.and_then(|was| Held::of(&was.fields, field, on.runs.get(&block.id)));
+                let mut then = Held::of(&block.fields, field, runs.get(&block.id));
+                let of_words = field == Field::Text && block.kind == Some(BlockKind::Text);
+                if of_words && kept.is_some() && !matches!(then, Some(Held::Run(_))) {
+                    let line = on.lines.get(&block.id).filter(|_| was.is_some());
+                    let said = match &then {
+                        Some(Held::Value(FieldValue::Text(words))) => words.as_str(),
+                        _ => "",
+                    };
+                    let respelled = respelled(line, said);
+                    // What its own line says needs no cell; where it says nothing yet, only empty words do.
+                    if line.is_some() || !respelled.is_empty() {
+                        then = None;
+                    }
+                    if !on.in_cells.contains(&block.id) {
+                        now = None;
+                    }
+                    let respelled = respelled.into_iter();
+                    changes
+                        .extend(respelled.map(|change| LayoutChange::Text { block: map, change }));
+                }
                 if now == then {
                     continue;
                 }
                 changes.push(set(field.name(), then.map(|held| cell(&held)).transpose()?));
             }
+            let Some(kept) = kept else { continue };
+            let nothing = BTreeMap::new();
+            let now = was.and_then(|_| on.kept.get(&block.id)).unwrap_or(&nothing);
+            let then = kept.get(&block.id).unwrap_or(&nothing);
+            for name in now.keys().chain(then.keys()).collect::<BTreeSet<_>>() {
+                if now.get(name) != then.get(name) {
+                    let word = then.get(name).cloned();
+                    changes.push(set(name, word.map(CellValue::Value)));
+                }
+            }
         }
-        if changes.is_empty() {
-            return Ok((on.cut.clone(), Batch::new()));
-        }
-        let (layout, batch) = self.edit_layout(on, &changes)?;
-        Ok((
-            Cut {
-                line: on.cut.line,
-                at: Frontiers::of(&layout, &on.cut.at.text),
-            },
-            batch,
-        ))
+        Ok(changes)
     }
 
     /// Whether `wanted` may stand as one definition after `on`, and the kind of each of its blocks: each
@@ -1015,19 +1151,25 @@ impl DefinitionWriter<'_> {
     /// Adds to `changes` a new node, first under `parent`, and answers its id. An operation's id is
     /// a hash of what it says and of the operation before it, so the same changes with more after
     /// them make the same node: Memory is asked for the changes so far, and only the last answer,
-    /// with all of them, is written.
+    /// with all of them, is written. `in_one_call`: the changes go to Memory together and once, and the
+    /// node is named by the change that makes it.
     fn insert(
         &self,
         on: &Definition,
         changes: &mut Vec<LayoutChange>,
         parent: ContainerId,
+        in_one_call: bool,
     ) -> Result<ContainerId, DefinitionError> {
+        let this = change_of_this_call(changes.len());
         changes.push(LayoutChange::Insert {
             at: ChildPlace {
                 parent,
                 after: None,
             },
         });
+        if in_one_call {
+            return Ok(ContainerId::made_by(this));
+        }
         let (version, _) = self.edit_layout(on, changes)?;
         let made = version.pin().map(ContainerId::made_by);
         made.ok_or_else(|| {
@@ -1056,6 +1198,116 @@ impl DefinitionWriter<'_> {
             )
             .map_err(|refusal| refused(line, refusal))
     }
+}
+
+/// The changes of a block's own line (`None`: it has none) that make it read `words`, one for each stretch that differs:
+/// what another writer puts between two of them at the same moment stands. Empty: it reads so already.
+fn respelled(line: Option<&DocumentRead>, words: &str) -> Vec<TextChange> {
+    let nothing = DocumentRead::default();
+    let line = line.unwrap_or(&nothing);
+    let said: Vec<char> = words.chars().collect();
+    let change = |run: ChangedRun| TextChange {
+        from: line.cursor(run.base.0),
+        to: line.cursor(run.base.1),
+        insert: said[run.text.0..run.text.1].iter().collect(),
+    };
+    changed_words(&line.text, words)
+        .into_iter()
+        .map(change)
+        .collect()
+}
+
+/// One act's save of a definition that is written FROM a row of the same act: the row that stands for the version the
+/// save makes, so that an erase of that row takes what was written with it. No view gives that row before the act is
+/// written, so [`DefinitionWriter::open`] and [`DefinitionWriter::save`] cannot write from it.
+///
+/// It differs from them in three more ways. The words of a text block are written as characters of the block's own
+/// line, so two saves made at one moment keep what each wrote, and a search finds them. What the pack keeps of a block
+/// ([`Definition::kept`]) is saved with it. And a block that two writers made at one moment under one id is made one
+/// again: the node that is read stays.
+#[derive(Clone, Copy)]
+pub struct DefinitionSave<'a> {
+    /// Who writes, and from which rows: each stands where the act's reader is shown it, or in `batch`.
+    pub writer: DefinitionWriter<'a>,
+    /// What the act writes so far. The save reads its sources there and answers rows to join to it.
+    pub batch: &'a Batch,
+}
+
+impl DefinitionSave<'_> {
+    /// Puts the entity `new` and lays it out as `blocks`, listed with a zone before what it holds.
+    pub fn first(
+        &self,
+        new: NewEntity,
+        blocks: &[Block],
+        kept: &Kept,
+    ) -> Result<(Cut, Batch), DefinitionError> {
+        let kind = &self.writer.kind.name;
+        let line = DocumentId::head(EntityId::of(&[kind.as_str().as_bytes(), &new.origin]));
+        let nowhere = Version::default();
+        let at = Frontiers::of(&nowhere, &nowhere);
+        let nothing = Definition::empty(kind, Cut { line, at });
+        self.write(&nothing, LayoutOn::New(new), blocks, kept)
+    }
+
+    /// Makes the definition `blocks`, as [`DefinitionWriter::save`] does. One that changes nothing answers the same cut
+    /// and an empty batch.
+    pub fn save(
+        &self,
+        on: &Definition,
+        blocks: &[Block],
+        kept: &Kept,
+    ) -> Result<(Cut, Batch), DefinitionError> {
+        let line = LayoutOn::Line(on.cut.line, on.cut.at.layout.clone());
+        self.write(on, line, blocks, kept)
+    }
+
+    fn write(
+        &self,
+        on: &Definition,
+        at: LayoutOn,
+        blocks: &[Block],
+        kept: &Kept,
+    ) -> Result<(Cut, Batch), DefinitionError> {
+        let DefinitionWriter {
+            memory,
+            view,
+            kind,
+            cx,
+            source,
+            written_from,
+            ..
+        } = self.writer;
+        let runs = following(on, blocks);
+        let changes = self.writer.plan(on, blocks, &runs, Some(kept))?;
+        if changes.is_empty() && matches!(at, LayoutOn::Line(..)) {
+            return Ok((on.cut.clone(), Batch::new()));
+        }
+        let made = memory.edit_layout_in_batch(
+            view,
+            kind,
+            cx,
+            at,
+            changes,
+            source,
+            written_from,
+            self.batch,
+        );
+        let (line, layout, batch) = made.map_err(|refusal| refused(on.cut.line, refusal))?;
+        let at = Frontiers::of(&layout, &on.cut.at.text);
+        Ok((Cut { line, at }, batch))
+    }
+}
+
+/// The runs the words of `blocks` go on following: those of blocks listed as they read.
+fn following(on: &Definition, blocks: &[Block]) -> BTreeMap<BlockId, TextRun> {
+    let listed = by_id(blocks);
+    let words = |block: &Block| block.fields.get(Field::Text).cloned();
+    let follows = |id: &BlockId| {
+        let now = listed.get(id).and_then(|block| words(block));
+        now.is_some() && now == on.block(id).and_then(words)
+    };
+    let runs = on.runs.iter().filter(|(id, _)| follows(id));
+    runs.map(|(id, run)| (id.clone(), *run)).collect()
 }
 
 /// How many of the last of `then` stand among `now` in this order already, so that they may stay

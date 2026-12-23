@@ -10,10 +10,12 @@
 //! The Gate judges what a step answers as it judges every answer of the pack's: a step can NOT write a row of another
 //! pack, nor commit over a row its own call did not read.
 
+use core_pack_api::MadeOn;
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::document::DocumentId;
 use core_pack_api::layout::DocumentCut;
-use core_pack_api::rows::store::View;
+use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint, LookUpVerdict, Pin, TestRun};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -155,5 +157,13 @@ impl CompiledBody for Steered {
 
     fn settles_update(&self, line: DocumentId, at: &DocumentCut) -> Option<(Name, Vec<u8>)> {
         self.body.settles_update(line, at)
+    }
+
+    fn made_on(&self, verb: &Name, args: &[u8]) -> Option<MadeOn> {
+        self.body.made_on(verb, args)
+    }
+
+    fn words_of(&self, view: &dyn View, kept: Id) -> Vec<RowKey> {
+        self.body.words_of(view, kept)
     }
 }

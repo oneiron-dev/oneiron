@@ -3,14 +3,55 @@
 //! Grant with the key of the person whose act it is, never for a job, an entry that hears or another pack's body.
 //! The agent is named by its definition, its digest is the version's: each version is admitted once.
 
-use super::{AgentDefinitionsBody, encoded, form_key, state_key, state_to_write, version_key};
-use crate::forms::{AdmitArgs, Admitted, DefinitionWithEntries, MadeAs, MadeSeen, VersionRef};
+use super::projection::Fit;
+use super::read::{Link, Reads};
+use super::resolve::content_of;
+use super::{
+    AgentDefinitionsBody, MadeRow, answering, drafted, encoded, form_key, legacy, state_key,
+    version_key,
+};
+use crate::forms::{AdmitArgs, Admitted, DefinitionWithEntries, MadeAs, VersionRef};
 use crate::{PACK, kinds, receipt_words, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::people::PersonId;
-use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
-use core_pack_api::{ADMIT_AGENT_OF_ACT, ActContext, ActInput, AdmitOfActArgs, Answer, ContentHash, CoreCalls, GrantAsked, InnerCall};
+use core_pack_api::rows::store::{Batch, RowKey};
+use core_pack_api::{
+    ADMIT_AGENT_OF_ACT, ActContext, ActInput, AdmitOfActArgs, Answer, ContentHash, CoreCalls,
+    GrantAsked, InnerCall,
+};
+
+impl Reads<'_> {
+    /// What stands under a label as an agent is made from it: whole, with every version it takes its words from.
+    pub(super) fn to_make_from(
+        &self,
+        from: &VersionRef,
+    ) -> Result<(Vec<Link>, DefinitionWithEntries), Refusal> {
+        let chain = self.under_label(from, Fit::Whole)?;
+        let fields = content_of(&chain, Fit::Whole)?.answered();
+        Ok((chain, fields))
+    }
+}
+
+/// The row of a resident made from the last of `chain`: the exact versions and their digest stand in it, so what the
+/// agent was made from is never read off a label that has come to stand for more.
+pub(super) fn resident(
+    cx: &ActContext,
+    agent: Id,
+    from: VersionRef,
+    chain: &[Link],
+    digest: ContentHash,
+) -> MadeRow {
+    MadeRow {
+        from,
+        made: agent,
+        made_as: MadeAs::Resident,
+        by: cx.actor.id,
+        at: cx.at,
+        chain: chain.iter().map(|link| link.exact.clone()).collect(),
+        digest: Some(digest),
+    }
+}
 
 impl AgentDefinitionsBody {
     /// Reads the version's digest, label and bound, asks the core to admit the one agent with the bound's verbs as
@@ -22,37 +63,73 @@ impl AgentDefinitionsBody {
     /// admission not yet applied is refused by the state. A retired definition is refused `agentdef.retired` before
     /// its version is read: retire archives every version and the act's view shows none, so the request cannot be
     /// made again to ask its outcome (an admission applied before a retire gets no row: need ADMIT-RETIRED-OUTCOME).
-    pub(super) fn admit(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AdmitArgs) -> Result<Answer, Refusal> {
-        let (state, _) = state_to_write(view, cx, &args.definition)?;
-        if state.retired {
-            return Err(Refusal::new(words::RETIRED, "the definition is retired: nothing new is made from it"));
+    pub(super) fn admit(
+        &self,
+        reads: Reads<'_>,
+        core: &dyn CoreCalls,
+        args: AdmitArgs,
+    ) -> Result<Answer, Refusal> {
+        let cx = reads.cx;
+        let stands = reads.to_write(&args.definition)?;
+        if stands.state.retired {
+            return Err(Refusal::new(
+                words::RETIRED,
+                "the definition is retired: nothing new is made from it",
+            ));
         }
-        let stopped = (!state.on).then_some(words::OFF);
-        let from = VersionRef { definition: args.definition, version: args.version };
-        let (definition, _) = self.version_of(view, cx, core.memory(), &from)?;
+        let stopped = (!stands.on()).then_some(words::OFF);
+        let from = VersionRef {
+            definition: args.definition,
+            version: args.version,
+        };
+        let (chain, definition) = reads.to_make_from(&from)?;
         let asked = admission_of(&from, &definition)?;
         // The rows the request is made from, named so the yes of a held admission covers them at the revision shown.
-        let binds = vec![state_key(&args.definition), version_key(&from), form_key(&from)];
-        let input = ActInput { args: encoded(&asked), binds, ..ActInput::default() }.encode();
+        let binds = vec![
+            state_key(&args.definition),
+            version_key(&from),
+            form_key(&from),
+        ];
+        let input = ActInput {
+            args: encoded(&asked),
+            binds,
+            ..ActInput::default()
+        }
+        .encode();
         let call = match core.inner_outcome(&ADMIT_AGENT_OF_ACT, &input) {
-            Some(started @ (InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) | InnerCall::Held(_))) => started,
+            Some(
+                started @ (InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) | InnerCall::Held(_)),
+            ) => started,
             Some(InnerCall::Refused(_)) | None => match stopped {
-                Some(word) => return Err(Refusal::new(word, "the definition is off: nothing is made from it until it is switched on (agentdef.set_on)")),
+                Some(word) => {
+                    return Err(Refusal::new(
+                        word,
+                        "the definition is off: nothing is made from it until it is switched on (agentdef.set_on)",
+                    ));
+                }
                 None => core.call_verb(&ADMIT_AGENT_OF_ACT, &input),
             },
         };
         let agent: PersonId = match call {
-            InnerCall::Done(output) => postcard::from_bytes(&output).map_err(|_| Refusal::new(words::STORED_UNREADABLE, "the core's admission did not answer a person"))?,
+            InnerCall::Done(output) => postcard::from_bytes(&output).map_err(|_| {
+                let why = "the core's admission did not answer a person";
+                Refusal::new(words::STORED_UNREADABLE, why)
+            })?,
             // Applied, its answer not at hand: the core names the agent by the pack, its name and the digest.
             InnerCall::DoneNotAtHand(_) => admitted_agent_id(&asked),
             InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
             InnerCall::Refused(refusal) => return Err(refusal),
         };
-        let made = MadeSeen { from, made: agent.0, made_as: MadeAs::Resident, by: cx.actor.id, at: cx.at };
-        let row = Draft::in_form(made_key(&args.definition, &agent.0), kinds::MADE, cx.place, &made)
-            .map_err(|_| Refusal::new(words::STORED_UNREADABLE, "a row of the pack does not encode in its stored form"))?;
-        let out = Admitted { agent: agent.0, from, digest: asked.digest, definition_stopped: stopped };
-        Ok(Answer { output: encoded(&out), batch: Batch::new().put(row), ..Answer::default() }.ending_in(receipt_words::ADMITTED))
+        let made = resident(cx, agent.0, from, &chain, asked.digest);
+        let key = made_key(&args.definition, &agent.0);
+        let row = drafted(key, kinds::MADE, cx.place, &made)?;
+        let out = Admitted {
+            agent: agent.0,
+            from,
+            digest: asked.digest,
+            definition_stopped: stopped,
+        };
+        Ok(answering(&out, Batch::new().put(row)).ending_in(receipt_words::ADMITTED))
     }
 }
 
@@ -69,19 +146,31 @@ pub(crate) fn admission_of(from: &VersionRef, definition: &DefinitionWithEntries
         ));
     }
     let agent = agent_name(&from.definition);
-    let digest = ContentHash::of(&encoded(definition));
-    Ok(AdmitOfActArgs { agent, digest, label: definition.name.clone(), grant: GrantAsked { powers: definition.bound.verbs.iter().cloned().collect() } })
+    let digest = legacy::digest(definition);
+    Ok(AdmitOfActArgs {
+        agent,
+        digest,
+        label: definition.name.clone(),
+        grant: GrantAsked {
+            powers: definition.bound.verbs.iter().cloned().collect(),
+        },
+    })
 }
 
 /// The agent made from a definition, under the pack's own name: one name per definition, one agent per version's digest.
 pub fn agent_name(definition: &Id) -> Name {
-    Name::parse(&format!("{PACK}.def_{}", definition.to_hex())).expect("a pack name, a dot and hex digits make a name")
+    Name::parse(&format!("{PACK}.def_{}", definition.to_hex()))
+        .expect("a pack name, a dot and hex digits make a name")
 }
 
 /// The id the core gives the agent it admits for `asked` (`pack.admit_agent_of_act`): made of the pack's name, the
 /// agent's name and the version's digest, so the `made` row of an admission whose answer is not at hand names it.
 pub fn admitted_agent_id(asked: &AdmitOfActArgs) -> PersonId {
-    PersonId::of(&[PACK.as_str().as_bytes(), asked.agent.as_str().as_bytes(), &asked.digest.0])
+    PersonId::of(&[
+        PACK.as_str().as_bytes(),
+        asked.agent.as_str().as_bytes(),
+        &asked.digest.0,
+    ])
 }
 
 /// The key of a `made` row: the definition's id first (`made_from` reads by it), then the agent's.

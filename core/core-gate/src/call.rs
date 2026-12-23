@@ -2894,6 +2894,10 @@ fn to_the_end(
             }
             return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
         }
+        Err((r, None, Stage::Judging)) if r.word == core_grant::words::MISSING_POWER => {
+            return held::request_change(gate, &read, &f, times)
+                .unwrap_or_else(|| refuse(gate, &f, None, r, Stage::Judging, times));
+        }
         Err((r, judged, stage)) => return refuse(gate, &f, judged.as_deref(), r, stage, times),
     };
     let key = crate::effect::IntentKey {
@@ -3881,7 +3885,8 @@ fn run_body_with_input(
                 )
                 .with_owner_access(owner_decision)
                 .with_waiting_inner(waiting_inner)
-                .with_outer_program_owner(outer_program_owner);
+                .with_outer_program_owner(outer_program_owner)
+                .settled_by_an_answer(f.resumed.is_some());
             let owner = || judge::proved_owner(&read, &f.actor);
             let called = || body.call(verb, &cx, &view, input, calls.as_ref());
             let answer = body_span(steps.as_ref(), owner, called);

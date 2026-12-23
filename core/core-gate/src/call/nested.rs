@@ -297,6 +297,8 @@ pub(crate) struct GateCalls<'g> {
     agent_run: Option<core_pack_api::body::AgentRun>,
     /// Trusted Gate-only provenance when this outer act is a direct sole-Owner caller program.
     outer_program_owner: Option<opening::OuterProgramOwner>,
+    /// True for an act that was asked about and goes on because its ask was answered (`Flight::resumed`).
+    settled: bool,
     /// Write-side producer observations recorded via `CoreCalls::note_run_fact` during this run.
     run_facts: RefCell<Vec<core_pack_api::run_evidence::ProducerFact>>,
     /// Marks the live execution span of a pack body for forwarded run-cut provenance.
@@ -382,6 +384,7 @@ impl<'g> GateCalls<'g> {
             plain_carry_work: None,
             agent_run: None,
             outer_program_owner: None,
+            settled: false,
             run_facts: RefCell::new(Vec::new()),
             _cut_body_scope: super::run_cut::PackBodyScope::enter(outer),
         })
@@ -415,6 +418,11 @@ impl<'g> GateCalls<'g> {
         outer_program_owner: Option<opening::OuterProgramOwner>,
     ) -> &mut Self {
         self.outer_program_owner = outer_program_owner;
+        self
+    }
+    /// Whether the act goes on because its ask was answered, which its body may read (`CoreCalls::settled`).
+    pub(crate) fn settled_by_an_answer(&mut self, settled: bool) -> &mut Self {
+        self.settled = settled;
         self
     }
     /// Row gate-run-session-lanes: the run the act belongs to, which the acts its body starts share.

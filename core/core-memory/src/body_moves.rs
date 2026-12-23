@@ -265,7 +265,7 @@ pub(crate) fn entity_with_claims(
 /// [`closed_by_a_mark_for`] answers it to `could_see`; a delete mark, `memory.row_deleted` where `could_see` holds for
 /// the kind and place the mark keeps, else the one word (a reader who could not see the row learns nothing of it).
 #[allow(clippy::too_many_arguments)]
-fn entity_in(
+pub(crate) fn entity_in(
     view: &dyn View,
     side: SideRows<'_>,
     ix: &mut Upkeep<'_>,
