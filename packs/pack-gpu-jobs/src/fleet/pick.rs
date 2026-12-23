@@ -4,7 +4,7 @@
 //! no port is called and no row is written. Like the loop it goes by the Settings of the machine it runs on, and it
 //! looks at this moment alone: the orders that already wait do not count.
 
-use super::super::body::{Call, answer, blockers_at, rented_from, unplaced};
+use super::super::body::{Call, answer, blockers_at, is_paid_box, rented_from, unplaced};
 use super::cache::Warm;
 use super::disk::{Asker, Book};
 use super::{HEAD, Snapshot, cut, reads_whole};
@@ -193,6 +193,8 @@ impl Question<'_> {
     fn blocked(&self, machine: Id, known: &Known) -> Result<Vec<Blocker>, Refusal> {
         let on = |word| blocker::because(word, Some(machine));
         let mut blocked = match (&known.offer, &known.report) {
+            // As in the loop, the box a claim paid for runs that claim's attempt and nothing else.
+            (Some(offer), _) if is_paid_box(offer) => vec![on(words::NOT_THIS_MACHINE)],
             (Some(offer), _) => blockers_at(
                 self.c,
                 &self.asker,

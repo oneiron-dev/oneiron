@@ -128,6 +128,18 @@ pub(super) fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Re
                     let waited = row
                         .down_at
                         .is_none_or(|at| now.0 >= at.0.saturating_add(wait_ms));
+                    if claim::mismatched(&row, &told) {
+                        let set_apart = BoxRow {
+                            state: BoxState::UpNotTold,
+                            ..row
+                        };
+                        if call.row(&row_key).as_ref() != Some(&set_apart) {
+                            let key = row_key.clone();
+                            let draft = call.draft_beside(&row_key, key, &set_apart)?;
+                            *batch = call.put_as_read(std::mem::take(batch), draft);
+                        }
+                        continue;
+                    }
                     // Some providers identify the observer only on a later Up. Never touch the
                     // box row while a held take-down mark stands; look_up keeps it beside the term.
                     let row = with_observer(row, &told, held.is_some());

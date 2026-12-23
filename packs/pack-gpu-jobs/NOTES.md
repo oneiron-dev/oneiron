@@ -1020,10 +1020,9 @@ An erase of an order takes the order and its rows of the six kinds, with the byt
   an answer (a filler answers while the body runs: no clock is read in between), the wait as a reason until
   `gpu.decide.place_wait_reask_ms`, the after slot.
 - A signal that the scope's filler refuses is not sent again (the old code sent the warning until it was taken).
-- The placing loop does not rent by itself after `gpu.rent.overflow_after_ms`: a paid request cannot ride on the
-  hold of its work (G103), and a rented box's machine cannot be told from the context. The rent and the let-go are
-  verbs a person (or a pack) calls; the keys `gpu.rent.overflow_after_ms` and `gpu.session.renew_lead_ms` are
-  not declared until a body reads them. The renewal of a long session (the old pull request 10521) is not built.
+- The placing loop PROPOSES a box and rents none ("A home or a box" below). The rent and the let-go are verbs a
+  person (or a pack) calls. The key `gpu.session.renew_lead_ms` is not declared until a body reads it: the renewal
+  of a long session (the old pull request 10521) is not built.
 - A box's bill is not settled here (G21).
 - The signals of a running attempt (`step::due`) are sent by the serving loop for every attempt with a cutoff,
   rented or not, through the operation `gpu.scope.signal`. "Since the last pass" is read from the moment of the
@@ -1064,3 +1063,52 @@ of its own; a test ends a workload, makes the scope lose a key, refuse its look-
 payload for good, with a verb of that pack (the machine's side).
 `rent_filler` is a provider with one price that answers a start with "asked" (the box is not up yet) and counts
 what it was asked. No real provider's shapes are claimed: a provider pack's own wire is that pack's.
+
+## A home or a box (row seat-rent-only-after-home-and-a-booking)
+
+An order a lead authorised (H2) that names `rent_from` has ONE next attempt, for which a home and one rented box
+compete. Any other order is as it was: its rent is a person's call, by the ordinary forms, for the ordinary quote.
+
+- WHO HAS THE ATTEMPT is one row, `gpu.claim` (order, attempt). The home branch (`placing::write_starts`) and the
+  rent (`renting::claim::rent`) both write it as they read it, so one of the two commits. The states: `Waiting`
+  (every home that could run the order is only busy, since `busy_since`), `Proposed` (that lasted
+  `gpu.rent.overflow_after_secs`, 600 by default), `CapReached`, `Home`, `Rented`. The first three are nobody's: a
+  proposal costs nothing and a home that is free first takes the attempt.
+- THE WAIT counts only while the order could run: only device, memory or threads that others hold. A home that is
+  off, gone, drained or of another pin, a cap, a hold, a retry's wait, a deadline the run no longer fits before, a
+  task that no longer stands as it was dispatched: each takes the row away, and the wait starts again from nothing.
+  An order limited to named machines or devices is never rented for.
+- WHAT A LEAD BOUND beside his ticket (`fleet/window.rs`) holds for a box as for a home. An end sooner than the ticket's
+  deadline ends the wait, and the box is asked for by it. The daily hours keep the order from both: the wait starts at
+  their opening. An order bound to a storage is never rented for, since a box that is not made yet shows none.
+- AN ACCOUNT IN COOLDOWN (`fleet/boxes.rs`) rents no box by a claim either: it is neither quoted nor rented before the
+  cooldown's moment, by the one rule of both ways to rent (`renting::not_held_off`). The proposal stands meanwhile, and
+  a home that is free takes the attempt.
+- THE PRICE is one amount for everything the box may bill until its disk is let go (`forms/all_in.rs`, the codec of
+  the managed providers: the header `all-in`, version 1, then the form). It is no rate by the second. `gpu.box.quote`
+  answers the ordinary `BoxQuote` with the exact offer after it; `gpu.box.rent` takes `RentArgs` with that offer after
+  it. A call for a bound order without the offer is refused, and a managed provider reads no ordinary frame.
+- THE MONEY is reserved by the line's issuer before the call (`host_node::rental::admit`). The body asks the core
+  what stands under the paid effect (`gate.internal.effect_money`, an internal read of this pack alone) and refuses
+  unless it is this very act's reservation: this line, amount, unit, lead, provider and account. The effect's id is
+  made of the attempt, the round and the operation; it is not the launch's key. A failed draw writes `CapReached`
+  with its account, and the order says `gpu.rented_cap_reached`. No other account is tried; after another whole wait
+  it is a new round.
+  A reservation nothing was sent under (a home took the attempt during a question, the offer changed, the create was
+  stopped before it left) goes back when the issuer's side is asked again, never by time. A held act whose
+  reservation went back ends refused at its yes.
+- THE CREATE is bound to the claim. The provider's fill commits its request before this act commits the claim, so the
+  core lets a paid request that names a bound row leave only after the paying act ended done, and only while the row
+  is as that act wrote it. An order stopped in between writes `stopped` into the claim, and nothing leaves.
+  Nor does it leave, or a held rent go on, once a newer revision of a signed limit it was reserved under stands.
+- THE BOX is `Asked` until its provider says more, with the end it was offered with, also after a yes that came late.
+  A box whose create cannot be confirmed keeps the attempt and the money: no home takes it, past any window. The
+  attempt comes back only when the core says that the create did not leave or did not take.
+- A PLACEMENT on it is written when the provider shows it up under its key AND the machine it names offers itself
+  (`OfferRow.rented`), with `box_id`, `hold` and the attempt's own key. No other order runs there: it is told
+  `gpu.not_this_machine` of it, and `gpu.machine.pick` says the same.
+- LETTING IT GO: every output its run declares is held in the vault, or it never had a run and its order is closed.
+  Time that passed proves nothing. A sweep's report never makes such a box known: what does not match its row is set
+  apart as an unknown box.
+- NOT HERE: who calls `admit` (no loop does yet), what a box cost in the end (the reservation stands until the
+  issuer settles it), and an extension of a box (its end is never moved).

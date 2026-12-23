@@ -1345,9 +1345,102 @@ mod told;
 
 // ---- The forms of the port `gpu.rent`: `forms/rent.rs` ----
 
+pub mod all_in;
 mod rent;
 use rent::absent_at_the_end;
 pub use rent::*;
+
+/// A frame of the port in the ordinary form, or in the managed codec (`all_in`), which its first bytes tell.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum InEither<P, M> {
+    Ordinary(P),
+    AllIn([u8; all_in::HEADER.len()], M),
+}
+
+impl<'de, P, M> Deserialize<'de> for InEither<P, M>
+where
+    P: serde::de::DeserializeOwned,
+    M: Serialize + serde::de::DeserializeOwned,
+{
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        if from.is_human_readable() {
+            #[derive(Deserialize)]
+            #[serde(untagged)]
+            enum Text<P, M> {
+                Ordinary(P),
+                AllIn([u8; all_in::HEADER.len()], M),
+            }
+            return Ok(match Text::deserialize(from)? {
+                Text::Ordinary(value) => InEither::Ordinary(value),
+                Text::AllIn(header, value) => InEither::AllIn(header, value),
+            });
+        }
+        let bytes = remaining_bytes(from)?;
+        if bytes.starts_with(&all_in::HEADER) {
+            let value =
+                all_in::decode(&bytes).ok_or_else(|| D::Error::custom("no all-in frame"))?;
+            return Ok(InEither::AllIn(all_in::HEADER, value));
+        }
+        let (value, rest) = postcard::take_from_bytes(&bytes).map_err(D::Error::custom)?;
+        if !rest.is_empty() {
+            return Err(D::Error::custom("bytes are left over"));
+        }
+        Ok(InEither::Ordinary(value))
+    }
+}
+
+/// `RentArgs`, followed by the exact offer when the order is one a lead authorised: the offer's bytes, with no tag.
+#[derive(Serialize, Deserialize)]
+struct RentAtDoor {
+    order: Id,
+    n: u16,
+    provider: Name,
+    account: Id,
+    class: String,
+    region: String,
+    #[serde(
+        default,
+        serialize_with = "write_offer",
+        deserialize_with = "read_offer"
+    )]
+    offer: Option<all_in::Offer>,
+}
+
+/// `BoxQuote`, followed by the exact offer when the order is one a lead authorised.
+#[derive(Serialize, Deserialize)]
+struct QuoteAtDoor {
+    amount: u64,
+    ends_at: Moment,
+    quoted_at: Moment,
+    #[serde(
+        default,
+        serialize_with = "write_offer",
+        deserialize_with = "read_offer"
+    )]
+    offer: Option<all_in::Offer>,
+}
+
+fn write_offer<S: serde::Serializer>(
+    offer: &Option<all_in::Offer>,
+    to: S,
+) -> Result<S::Ok, S::Error> {
+    match offer {
+        Some(offer) => offer.serialize(to),
+        None => to.serialize_unit(),
+    }
+}
+
+fn read_offer<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<Option<all_in::Offer>, D::Error> {
+    if from.is_human_readable() {
+        Option::deserialize(from)
+    } else {
+        Ok(all_in::Offer::deserialize(from).ok())
+    }
+}
 
 // ---- The forms of the port `gpu.decide` ----
 
@@ -1615,10 +1708,10 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<OutputAsk>(names::OUTPUT_ASK);
     w.form::<OutputsSeen>(names::OUTPUTS_SEEN);
     w.form::<AttemptRef>(names::ATTEMPT_REF);
-    w.form::<RentArgs>(names::RENT_ARGS);
+    w.form::<RentAtDoor>(names::RENT_ARGS);
     w.form::<BoxRef>(names::BOX_REF);
     w.form::<BoxOutcome>(names::BOX_OUTCOME);
-    w.form::<BoxQuote>(names::BOX_QUOTE);
+    w.form::<QuoteAtDoor>(names::BOX_QUOTE);
     w.form::<MachineRef>(names::MACHINE_REF);
     w.form::<AdmissionArgs>(names::ADMISSION_ARGS);
     w.form::<LaneAdmission>(names::LANE_ADMISSION);
@@ -1631,9 +1724,9 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<ScopeOutputAsk>(names::SCOPE_OUTPUT_ASK);
     // Scope returns the output stretch itself, without a postcard length prefix.
     w.bytes(names::SCOPE_OUTPUT_BYTES);
-    w.form::<RentQuoteAsk>(names::RENT_QUOTE_ASK);
-    w.form::<RentTerms>(names::RENT_TERMS);
-    w.form::<RentUp>(names::RENT_UP);
+    w.form::<InEither<RentQuoteAsk, all_in::Ask>>(names::RENT_QUOTE_ASK);
+    w.form::<InEither<RentTerms, all_in::Offer>>(names::RENT_TERMS);
+    w.form::<InEither<RentUp, all_in::Up>>(names::RENT_UP);
     w.form::<RentDown>(names::RENT_DOWN);
     w.form::<RentLookUp>(names::RENT_LOOK_UP);
     w.form::<UpTold>(names::UP_TOLD);

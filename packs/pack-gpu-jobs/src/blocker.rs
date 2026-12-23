@@ -34,7 +34,7 @@ pub fn clearing(word: &Name) -> Clearing {
     let among = |list: &[Name]| list.contains(word);
     if among(&[NO_SUCH_WORKLOAD, WORKLOAD_WITHDRAWN, REQUEST_ABOVE_WORKLOAD, NEEDS_PLACE_OPEN, NO_ACCOUNT]) {
         Clearing::Authority
-    } else if among(&[QUOTE_SHORT]) {
+    } else if among(&[QUOTE_SHORT, RENTED_CAP_REACHED]) {
         Clearing::Money
     } else if among(&[
         MACHINE_NOT_READY,
@@ -83,6 +83,7 @@ pub fn key_of(word: &Name) -> Option<Name> {
         (ATTEMPT_UNCONFIRMED, keys::WRITE_OFF_WAIT_MS),
         (WRITE_OFF_TOO_EARLY, keys::WRITE_OFF_WAIT_MS),
         (NO_ACCOUNT, keys::RENT_ACCOUNTS),
+        (RENTED_CAP_REACHED, keys::RENT_ACCOUNTS),
         (OUTPUTS_NOT_HELD, keys::RENT_KEEP_OUTPUT_MS),
         (PRESSURE_HIGH, keys::MACHINE_PRESSURE_HIGH_PERMILLE),
         (FREE_MEMORY_LOW, keys::MACHINE_FREE_FLOOR_PERMILLE),

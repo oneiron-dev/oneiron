@@ -2706,6 +2706,10 @@ fn go_on_boxed(
     let previous = gate.metered;
     gate.metered = match crate::meter::continuation(gate, &f) {
         Ok(binding) => binding,
+        // A yes that comes after the issuer gave the money back buys nothing, and the held act ends with it.
+        Err(r) if f.resumed.is_some() && crate::meter::given_back(gate, f.call) => {
+            return refuse(gate, &f, None, r, Stage::Body, times);
+        }
         Err(r) => return unstored(r),
     };
     let direct = session::direct_run(gate, &f);

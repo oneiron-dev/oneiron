@@ -17,6 +17,7 @@ const NAMED_CALL: Name = Name::new("gate.internal.named_call");
 const DETACHED_FACTS: Name = Name::new("gate.internal.detached_facts");
 const ORDER_METER_BOOKING: Name = Name::new("gate.internal.order_meter_booking");
 const ORDER_METER_SHORTAGE: Name = Name::new("gate.internal.order_meter_shortage");
+const EFFECT_MONEY: Name = Name::new("gate.internal.effect_money");
 const GPU_AUTHORITY: Name = Name::new("gate.internal.gpu_authority");
 const VERIFY_OPENING_INTAKE: Name = Name::new("gate.internal.verify_opening_intake");
 
@@ -54,6 +55,8 @@ pub(super) fn try_read(nested: &GateCalls<'_>, verb: &Name, input: &[u8]) -> Opt
         Some(order_meter_booking(nested, input))
     } else if *verb == ORDER_METER_SHORTAGE {
         Some(order_meter_shortage(nested, input))
+    } else if *verb == EFFECT_MONEY {
+        Some(effect_money(nested, input))
     } else if *verb == GPU_AUTHORITY {
         Some(gpu_authority(nested, input))
     } else if *verb == VERIFY_OPENING_INTAKE {
@@ -295,6 +298,32 @@ fn order_meter_shortage(nested: &GateCalls<'_>, input: &[u8]) -> InnerCall {
     match crate::meter::probe_shortage(&gate, effect, &ticket_key, place, launch_body, nested.times)
     {
         Ok(short) => encode(&short),
+        Err(refusal) => InnerCall::Refused(refusal),
+    }
+}
+
+/// How money stands for an effect the asking pack derives itself. The pack's own loop is judged for the vault and
+/// names the place its row stands at; any other act reads at its own place.
+fn effect_money(nested: &GateCalls<'_>, input: &[u8]) -> InnerCall {
+    let (effect, place) = match decode_args::<(Id, Place)>(input) {
+        Ok(args) => args,
+        Err(err) => return err,
+    };
+    let own_act = nested.header.act.actor.kind == core_decls::grant::HolderKind::Pack;
+    if nested.pack.as_str() != "gpu"
+        || nested.called_by_a_body()
+        || (place != nested.place && !own_act)
+    {
+        return denied("effect money query is scoped to pack gpu's own acts at their place");
+    }
+    let Ok(gate) = nested.gate.try_borrow() else {
+        return InnerCall::Refused(Refusal::new(
+            crate::call::words::NESTED_TOO_DEEP,
+            "the Gate is already lent to a call of this body",
+        ));
+    };
+    match crate::meter::read_effect_money(&gate, effect, place, nested.header.act.call) {
+        Ok(seen) => encode(&seen),
         Err(refusal) => InnerCall::Refused(refusal),
     }
 }

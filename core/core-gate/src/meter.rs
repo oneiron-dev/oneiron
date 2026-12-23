@@ -18,8 +18,8 @@ use crate::effect::{IntentOutcome, IntentRow};
 use crate::{ActHeader, CallAnswer, CallReq, Gate, Receipt, ReceiptId, Times};
 use crate::{CallId, CommitPlan, Origin, ReceiptEnd, call, commit, effect, judge};
 pub(crate) use binding::{
-    at_entry, attach, before_send_checked, continuation, is_egress_guarded, metered_hold,
-    transition,
+    Release, at_entry, attach, before_send_checked, continuation, given_back, is_egress_guarded,
+    metered_hold, release, transition,
 };
 pub(crate) use checkin::{
     ActiveQuote, QuoteHold, block_quoted_shortfall, check_quote_reply, check_quote_room,
@@ -1100,6 +1100,91 @@ pub(crate) fn read_settlement(
         units: meter.quote.units,
         settled,
     }))
+}
+
+/// What a pack may read of one effect it reserves money for: the lease and the facts it was admitted with.
+/// Generic evidence: ids, amounts and row versions, never what a restriction says.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LeaseSeen {
+    pub line: Id,
+    pub generation: u64,
+    pub hold: Id,
+    pub take: u32,
+    pub amount: u64,
+    pub unit: Name,
+    pub payer: Id,
+    pub person: Id,
+    pub account: String,
+    pub provider: String,
+    /// The Grants the reservation was judged under.
+    pub under: Vec<Id>,
+    /// Each limit it was admitted under: the row and the version read.
+    pub restrictions: Vec<(RowKey, Id)>,
+    /// The act that asks is the one the reservation was made for.
+    pub own: bool,
+}
+
+/// How money stands for one effect at this issuer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum EffectMoney {
+    /// Nothing was ever reserved for it.
+    None,
+    /// The draw did not fit a limit. The effect is never paid under this key.
+    NoRoom,
+    Reserved(LeaseSeen),
+    /// Proved unsent: the hold went back.
+    Returned,
+    Settled(LeaseSeen),
+}
+
+/// `effect` as this issuer's record has it, for the act `asking`, at `place` alone.
+pub(crate) fn read_effect_money(
+    gate: &Gate,
+    effect: Id,
+    place: Place,
+    asking: CallId,
+) -> Result<EffectMoney, Refusal> {
+    gate.serves()?;
+    let view = gate.store.snapshot();
+    let Some((meter, _)) = find(&view, effect)? else {
+        let refused = view
+            .get(&budget::key(budget::FACT, b'x', &effect.to_stored()))
+            .is_some();
+        return Ok(if refused {
+            EffectMoney::NoRoom
+        } else {
+            EffectMoney::None
+        });
+    };
+    if meter.place != place || meter.quote.request.issuer != MachineId(gate.machine) {
+        return Ok(EffectMoney::None);
+    }
+    let lease = &meter.admission.lease;
+    let seen = LeaseSeen {
+        line: lease.line.0,
+        generation: lease.generation,
+        hold: lease.hold.0,
+        take: lease.take,
+        amount: meter.quote.request.hold.amount,
+        unit: meter.quote.request.hold.unit.name.clone(),
+        payer: meter.payer,
+        person: meter.quote.person,
+        account: meter.quote.account.clone(),
+        provider: meter.quote.provider.clone(),
+        under: stored(&view, &meter.admission.receipt)?.under,
+        restrictions: meter
+            .quote
+            .restrictions
+            .iter()
+            .map(|r| (r.row.clone(), r.version))
+            .collect(),
+        own: meter.call == asking,
+    };
+    Ok(match &meter.closed {
+        Some((End::NotSent { .. }, _)) => EffectMoney::Returned,
+        Some(_) => EffectMoney::Settled(seen),
+        None => EffectMoney::Reserved(seen),
+    })
 }
 
 /// Returns `(hold_id, booked_seconds)` for a verified home `ComputeSeconds` meter admission

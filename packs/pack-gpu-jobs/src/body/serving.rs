@@ -76,7 +76,8 @@ pub(super) fn offer_now(call: &Call, facts: ScopeFacts) -> OfferRow {
             .get(&RowKey::by_id(kinds::DRAIN_CLEAR, facts.machine))
             .and_then(|row| row.read_in_form::<DrainClearRow>().ok())
             .map(|clear| clear.at),
-        rented: before.and_then(|offer| offer.rented),
+        rented: super::renting::claim::box_here(call, facts.machine)
+            .or(before.and_then(|offer| offer.rented)),
         seen_at: call.cx.at,
         facts,
     }

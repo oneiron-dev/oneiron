@@ -401,6 +401,18 @@ fn written(
         return not_here(gate, row, times, report);
     };
     let view = gate.store.snapshot();
+    // The claim of the act that pays is in the store before its request leaves, on every way to a first send.
+    match crate::meter::release(&view, &row)? {
+        crate::meter::Release::Go => {}
+        crate::meter::Release::Wait => {
+            report.waiting.push(row.key);
+            return Ok(Next::Stop);
+        }
+        crate::meter::Release::Refuse(refusal) => {
+            let at = current_try(gate, &view, &row);
+            return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
+        }
+    }
     let here = run_here(gate, times);
     // A line whose one book is switched sends nothing on a hold it already has. What was sent is still asked about
     // and its answer taken: the guard stands where a request would leave, never before a look-up or a lapse.

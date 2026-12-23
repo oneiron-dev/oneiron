@@ -267,11 +267,7 @@ impl Meter {
         q.live_try(view, self.call)?;
         let source = stored(view, &self.admission.receipt)?;
         still_authorized(gate, &source.under, now)?;
-        if let Some((ref row_key, rev)) = self.bound_row
-            && view
-                .get(row_key)
-                .is_none_or(|row| row.version() != rev || row.place != self.place)
-        {
+        if !self.bound_row_stands(view) {
             return Err(unavailable());
         }
         if let Some(ref verb_name) = self.authorizer_verb {
@@ -383,6 +379,10 @@ fn policy(
         if !q.includes(&r.scope, q) || view.get(&r.row).is_none_or(|v| v.version() != r.version) {
             return Err(unavailable());
         }
+        // What was reserved under a signed limit is not used once a newer revision of that document stands.
+        if !adding && replaced(view, &r.row) {
+            return Err(unavailable());
+        }
         checks = checks.expect(r.row.clone(), Expected::Version(r.version));
         let used = if r.row.table == core_setting::TABLE_VALUE {
             if window_seen.is_some() {
@@ -402,6 +402,14 @@ fn policy(
     require_window(gate, view, id, window_seen.as_ref())?;
     check_slots(&all, q, adding, room.short())?;
     Ok((checks, room))
+}
+
+fn replaced(view: &dyn View, row: &RowKey) -> bool {
+    row.table != core_setting::TABLE_VALUE
+        && view
+            .scan(&row.table, &[])
+            .into_iter()
+            .any(|(key, _)| period::supersedes(view, row, &RowKey::new(row.table.clone(), key)))
 }
 
 fn check_slots(all: &[Meter], q: &Quote, adding: bool, too_large: bool) -> Result<(), Refusal> {

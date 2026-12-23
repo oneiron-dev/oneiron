@@ -1,10 +1,11 @@
 //! The forms of the port `gpu.rent` (postcard): what a provider's pack is asked and answers, the two operations
 //! this pack fills itself (the word on a create, a sweep's report), and the row of a box no row knows.
 
-use super::Request;
+use super::{Request, all_in};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 /// The request of `gpu.rent.quote`: what the attempt needs of a box. The provider knows its own classes and
@@ -202,4 +203,92 @@ pub struct UnknownBoxRow {
 pub struct UnknownBoxSeen {
     pub unknown: Id,
     pub row: UnknownBoxRow,
+}
+
+// ---- The claim on one attempt of an order that may rent ----
+
+/// The facts a claim stands on, each as the rows gave it when the claim was written: ids and the versions of the
+/// rows. Any of them changed is another decision, and is taken again before money is asked for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimFacts {
+    /// The lead's ticket, its dispatch and when its job is over (`all_in::Ask::limit`); the line that pays.
+    pub ticket: Id,
+    pub dispatch: Id,
+    pub deadline: Moment,
+    pub line: Id,
+    /// The pinned workload.
+    pub pin: Id,
+    /// The versions of the rows of the order, of its open marker, of the lead's authority and of the workload.
+    pub order: Id,
+    pub open: Id,
+    pub authority: Id,
+    pub workload: Id,
+    /// The homes that could run the order and were only busy, each with a digest of what it offers. What a pass
+    /// measures again (free memory, who holds a device, when it was seen) is no part of the digest.
+    pub homes: Vec<(Id, [u8; 32])>,
+}
+
+/// The reservation at the line's issuer that a box is paid from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RentLease {
+    pub line: Id,
+    pub generation: u64,
+    pub hold: Id,
+    pub take: u32,
+    /// The id of the paid effect: made of the attempt, the round and the operation, never the attempt's own key.
+    pub effect: Id,
+    pub amount: u64,
+    pub payer: Id,
+}
+
+/// A box that was paid for, as the claim that paid for it keeps it. Nothing here is written again but `stopped`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rental {
+    pub box_id: Id,
+    /// The key of the attempt the box is for.
+    pub attempt: Id,
+    pub lease: RentLease,
+    /// The offer exactly as it was authorised: the asset, the tariff and the absolute end.
+    pub offer: all_in::Offer,
+    /// The Grants it was authorised under, and each limit it was admitted under at the version read.
+    pub under: Vec<Id>,
+    pub restrictions: Vec<(RowKey, Id)>,
+    /// The order was stopped before the box ran anything: a create that has not left does not leave.
+    pub stopped: bool,
+}
+
+/// Who has one attempt of an order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClaimState {
+    /// Nobody: every home that could run it has been busy since `ClaimRow::busy_since`.
+    Waiting,
+    /// Nobody: a box may be rented. Nothing is paid, and a home that is free first takes the attempt.
+    Proposed,
+    /// Nobody: the reservation for a box did not fit a limit of this account. No other account is tried.
+    CapReached {
+        provider: Name,
+        account: Id,
+        at: Moment,
+    },
+    /// A home machine.
+    Home { machine: Id },
+    /// A box.
+    Rented(Box<Rental>),
+}
+
+/// A `gpu.claim` row, keyed by the order's id, `/`, then the attempt's number. The home branch and the rent write
+/// the same row, each expecting it as it read it, so one of them has the attempt; a create is bound to it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimRow {
+    pub facts: ClaimFacts,
+    pub busy_since: Moment,
+    /// Which try at a reservation this is: a draw that was refused or given back is never paid under its old id.
+    pub round: u32,
+    pub state: ClaimState,
+}
+
+impl ClaimRow {
+    pub fn key(order: Id, n: u16) -> RowKey {
+        crate::body::numbered(crate::kinds::CLAIM, order, n)
+    }
 }

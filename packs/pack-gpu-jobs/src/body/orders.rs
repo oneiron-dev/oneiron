@@ -619,6 +619,9 @@ fn well_addressed(ticket: &JobTicket) -> bool {
         && matches_dispatch(ticket)
 }
 
+/// A ticket's money and time are bounded: a positive most, a cutoff, and a deadline that the whole cutoff fits
+/// before, however long the order waits. One that names a line to rent from says its most in a line's unit; that
+/// allows no rent by itself (`renting::claim`).
 fn within_budget(ticket: &JobTicket, now: Moment) -> bool {
     let order = &ticket.order;
     let Some(cutoff) = order.cutoff_ms else {
@@ -631,7 +634,7 @@ fn within_budget(ticket: &JobTicket, now: Moment) -> bool {
     };
     ticket.budget > 0
         && cutoff > 0
-        && order.rent_from.is_none()
+        && (order.rent_from.is_none() || Name::parse(&ticket.unit).is_ok())
         && ticket.deadline.0.saturating_sub(latest.0) >= cutoff
 }
 
@@ -751,6 +754,11 @@ fn guard_task(call: &Call, seen: &DispatchSeen, mut batch: Batch) -> Result<Batc
         batch = batch.expect(key.clone(), Expected::Version(*version));
     }
     Ok(batch)
+}
+
+/// The task still stands exactly as the lead dispatched it with this ticket.
+pub(super) fn dispatch_stands(call: &Call, seen: &DispatchSeen) -> bool {
+    guard_task(call, seen, Batch::new()).is_ok()
 }
 
 fn prepare_bound(call: &Call, ticket: &JobTicket) -> Result<(OrderRow, Batch), Refusal> {
@@ -1029,6 +1037,8 @@ pub(super) fn cancel(call: &Call) -> Result<Answer, Refusal> {
         Batch::new().expect(part(kinds::OPEN, id, &[]), Expected::Present),
         call.draft_beside(&RowKey::by_id(kinds::ORDER, id), cancel_key, &cancel)?,
     );
+    // A box that is only proposed, or whose create has not left, is given up in the same write.
+    let recorded = super::renting::claim::stop(call, recorded, id)?;
     if attempt_open {
         return Ok(Answer {
             batch: recorded,

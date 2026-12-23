@@ -100,6 +100,17 @@ impl Build {
         self
     }
 
+    /// The same build with the outside port `port` filled by `with`, which is handed every request that leaves through
+    /// it and says what became of each. No other port changes.
+    pub fn with_outside(
+        mut self,
+        port: Name,
+        with: Arc<dyn core_gate::effect::OutsidePort + Send + Sync>,
+    ) -> Build {
+        self.outside.insert(port, with);
+        self
+    }
+
     /// The same build whose openings `prepare` changes last: for a part of the host that installs itself in one.
     pub fn opening_with(mut self, prepare: impl Fn(&mut Opening) + Send + Sync + 'static) -> Build {
         self.prepare = Some(Arc::new(prepare));
@@ -306,6 +317,13 @@ impl Vault {
     pub fn proof_of(&mut self, call: CallId, key: &KeyHandle) -> Presented {
         let challenge = self.host().challenge(call);
         self.device_keys().proof(key, &challenge.message())
+    }
+
+    /// What the device of `key` answers a challenge with, for a function of the host that makes the call by itself
+    /// and asks the caller to prove it.
+    pub fn signer(&self, key: KeyHandle) -> impl Fn(&core_people::Challenge) -> Presented + use<> {
+        let keys = self.device_keys();
+        move |challenge| keys.proof(&key, &challenge.message())
     }
 
     /// One call of the person whose key is on the device, whose device SIGNS the acts the Gate asks of it ("sign

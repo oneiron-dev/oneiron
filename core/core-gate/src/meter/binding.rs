@@ -60,6 +60,15 @@ pub(crate) fn continuation(gate: &Gate, f: &call::Flight) -> Result<Option<Id>, 
     Ok(Some(effect))
 }
 
+/// The reservation this act goes on under was given back unused: the act may only end.
+pub(crate) fn given_back(gate: &Gate, call: CallId) -> bool {
+    let view = gate.store.snapshot();
+    let Ok(Some(effect)) = pointer(&view, &key(b'c', call.0)) else {
+        return false;
+    };
+    load(&view, effect).is_ok_and(|(m, _)| m.went_back())
+}
+
 pub(crate) fn attach(
     gate: &Gate,
     view: &dyn View,
@@ -436,7 +445,75 @@ fn verify_awaited_dispatch(
     Ok(())
 }
 
+/// The row the paying act named to the fill whose request is journalled here, at the version that fill was
+/// admitted at. A fill that was held is journalled under its held act, which keeps the same row.
+fn named_row(view: &dyn View, origin: &Origin) -> Option<(RowKey, Id)> {
+    let of_a_fill = |origin: &Origin| match origin {
+        Origin::Nested {
+            fills: Some(_),
+            bound,
+            ..
+        } => bound.last().cloned(),
+        _ => None,
+    };
+    match origin {
+        Origin::HeldResume(held) => of_a_fill(&call::read_held(view, held)?.0.origin.thaw()),
+        nested => of_a_fill(nested),
+    }
+}
+
+/// Whether the first send of a paid request may start.
+pub(crate) enum Release {
+    Go,
+    /// The act that pays has not ended: its own writes are not in the store yet.
+    Wait,
+    Refuse(Refusal),
+}
+
+/// A fill commits its request before the act that called it commits its own rows. When that act named a row to the
+/// fill, the request leaves only after the act ended done, and only while the row stands as the fill was admitted
+/// with it or as that act itself wrote it. The Gate compares versions and ends; what the row says is its pack's.
+pub(crate) fn release(view: &dyn View, row: &IntentRow) -> Result<Release, Refusal> {
+    let Some(hold) = row.hold.filter(|_| row.tries == 0) else {
+        return Ok(Release::Go);
+    };
+    let Some(effect) = pointer(view, &key(b'h', hold.0))? else {
+        return Ok(Release::Go);
+    };
+    let (m, _) = load(view, effect)?;
+    if m.bound_row.is_none() || m.call == row.key.call {
+        return Ok(Release::Go);
+    }
+    if !m.bound_row_stands(view) {
+        return Ok(Release::Refuse(call::nested::bound_row_changed()));
+    }
+    Ok(
+        match commit::find_call(view, &m.call).map(|kept| kept.end) {
+            Some(ReceiptEnd::Applied | ReceiptEnd::OutcomeRecorded) => Release::Go,
+            Some(ReceiptEnd::Refused | ReceiptEnd::Dropped) => Release::Refuse(conflict()),
+            _ => Release::Wait,
+        },
+    )
+}
+
 impl Meter {
+    /// The row named to the metered fill is the admitted one: at its admitted version, or last written by the act
+    /// that pays, whose own commit expected it so.
+    pub(super) fn bound_row_stands(&self, view: &dyn View) -> bool {
+        let Some((key, version)) = &self.bound_row else {
+            return true;
+        };
+        let written_by_the_payer = |row: &core_rows::store::Row| {
+            self.intent.is_some_and(|i| i.call != self.call)
+                && stored(view, &ReceiptId(row.stamp.basis)).is_ok_and(|r| r.call == self.call)
+        };
+        view.get(key).is_some_and(|row| {
+            row.place == self.place && (row.version() == *version || written_by_the_payer(&row))
+        })
+    }
+    fn went_back(&self) -> bool {
+        matches!(self.closed, Some((End::NotSent { .. }, _)))
+    }
     fn one_bill(&mut self, call: CallId) -> Result<(), Refusal> {
         if *self.bill.get_or_insert(call) != call {
             return Err(conflict());
@@ -466,6 +543,9 @@ impl Meter {
         for d in drafts(&plan.batch).filter(|d| d.kind == crate::kinds::KIND_INTENT) {
             let intent: IntentRow = core_rows::form::decode(&d.body).map_err(|_| unavailable())?;
             self.note_intent(&intent, now)?;
+            if self.bound_row.is_none() && intent.key.call != self.call {
+                self.bound_row = named_row(view, &plan.header.origin);
+            }
             current = Some(intent);
         }
         if plan.end == ReceiptEnd::Applied
@@ -543,6 +623,12 @@ pub(crate) fn transition(
         return Ok(Batch::new());
     };
     let (mut m, version) = load(view, effect)?;
+    // An act whose reservation went back still ends, refused or dropped, and writes no request.
+    let ends = matches!(plan.end, ReceiptEnd::Refused | ReceiptEnd::Dropped)
+        && drafts(batch).all(|d| d.kind != crate::kinds::KIND_INTENT);
+    if ends && linked == Some(effect) && m.went_back() {
+        return Ok(Batch::new());
+    }
     if m.terminal().is_some() || linked.is_some_and(|id| id != effect) {
         return Err(conflict());
     }

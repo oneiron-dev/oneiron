@@ -46,6 +46,7 @@ pub mod pool;
 pub mod pool_io;
 pub mod program;
 mod progress;
+pub mod rental;
 mod report_intake;
 pub mod runner;
 pub mod sandbox_run;

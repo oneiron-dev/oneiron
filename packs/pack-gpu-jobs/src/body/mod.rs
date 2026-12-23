@@ -20,6 +20,7 @@ pub(crate) use orders::{
 };
 pub(crate) use place_exit::{blockers_at, rented_from};
 pub(crate) use placing::attempt_key;
+pub(crate) use renting::claim::is_paid_box;
 pub(crate) use renting::{history as box_history, refusal_seen};
 pub(crate) use results::home_identity;
 pub(crate) use waits::{proved_starts, waits_of};

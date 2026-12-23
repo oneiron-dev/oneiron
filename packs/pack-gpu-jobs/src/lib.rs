@@ -99,6 +99,9 @@ pub mod kinds {
     pub const RESULT_UNREAD: Name = Name::new("gpu.result_unread");
     /// Per-report intake, acknowledgement and explicit successor state beside the order.
     pub const REPORT_PROGRESS: Name = Name::new("gpu.report_progress");
+    /// Who has one attempt of an order that may rent, or since when it only waits for a busy home; keyed as its
+    /// placement. The placing side and the rent write it, each as it read it.
+    pub const CLAIM: Name = Name::new("gpu.claim");
     pub const ALL: &[Name] = &[
         WORKLOAD,
         ORDER,
@@ -123,6 +126,7 @@ pub mod kinds {
         REPORT,
         RESULT_UNREAD,
         REPORT_PROGRESS,
+        CLAIM,
     ];
     /// The rows that go with a box's erase.
     pub const OF_A_BOX: &[Name] = &[BOX_DOWN, LANE_TERM];
@@ -141,6 +145,7 @@ pub mod kinds {
         REPORT,
         RESULT_UNREAD,
         REPORT_PROGRESS,
+        CLAIM,
     ];
 }
 
@@ -282,6 +287,9 @@ pub mod keys {
     pub const QUOTE_VALID_MS: Name = Name::new("gpu.quote.valid_ms");
     /// How long after a request to take a box down the placing loop asks again, when the provider still shows the box.
     pub const RENT_DOWN_AGAIN_AFTER_MS: Name = Name::new("gpu.rent.down_again_after_ms");
+    /// How many seconds every home that could run an order must have been busy, without a break, before a box is
+    /// proposed for it.
+    pub const RENT_OVERFLOW_AFTER_SECS: Name = Name::new("gpu.rent.overflow_after_secs");
     /// RISKY. An offer older than this is the offer of a machine that went away: it is not ready, nothing is placed
     /// on it, and its open attempts are written unconfirmed. A placement no machine took for this long is written
     /// unconfirmed, and its machine starts it no more. A value under two cadences of the serving loop is read as two
@@ -469,6 +477,8 @@ pub mod words {
     /// The frame of a rent carries more than the provider's quote: the amount of a rent is the quote, never a ceiling.
     pub const AMOUNT_NOT_THE_QUOTE: Name = Name::new("gpu.amount_not_the_quote");
     pub const QUOTE_STALE: Name = Name::new("gpu.quote_stale");
+    /// The reservation for a box did not fit a limit of its account: the order is held, and no other account is tried.
+    pub const RENTED_CAP_REACHED: Name = Name::new("gpu.rented_cap_reached");
     /// A caller's key of `gpu.order.place` names an order that stands with another workload, request or limits.
     pub const KEY_OF_ANOTHER_ORDER: Name = Name::new("gpu.key_of_another_order");
     pub const INVALID_BINDING: Name = Name::new("gpu.invalid_binding");
@@ -580,6 +590,7 @@ pub mod words {
         QUOTE_SHORT,
         AMOUNT_NOT_THE_QUOTE,
         QUOTE_STALE,
+        RENTED_CAP_REACHED,
         RENT_TERMS_CHANGED,
         RENT_LABEL_MALFORMED,
         RENT_DELETE_FAILED,

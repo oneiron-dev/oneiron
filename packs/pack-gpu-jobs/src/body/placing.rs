@@ -5,6 +5,7 @@ mod boxes;
 mod candidate;
 mod choice;
 
+use super::renting::claim;
 use super::{Call, answer, numbered, part, parted, refuse};
 use super::{orders, place_exit, renting};
 use crate::after::{AfterPick, RetryPolicy, after_rule};
@@ -15,7 +16,7 @@ use crate::fleet::window::{self, Terms};
 use crate::forms::{
     AttemptPhase, AttemptRef, AttemptRow, Blocker, BoxDownRow, BoxRow, BoxState, CancelRow,
     Decision, End, OfferRow, OpenRow, OrderRow, OrderState, OrderStateRow, PassReport,
-    PlacementRow, RentState, SlotAnswer, SteerLevel, SteerRow, Wait, WorkloadRow,
+    PlacementRow, RentState, Rental, SlotAnswer, SteerLevel, SteerRow, Wait, WorkloadRow,
 };
 use crate::{blocker, fit, keys, kinds, ports, purposes, rank, words};
 use boxes::boxes_looked_up;
@@ -493,6 +494,10 @@ impl PassState<'_> {
                 clears_at: None,
             });
         }
+        // The box of another order's claim is told as one this order may not use. It gives no order up: a home that
+        // offers itself later still takes one.
+        let paid = self.offers.iter().filter(|(_, o)| claim::is_paid_box(o));
+        blocked.extend(paid.map(|(m, _)| blocker::because(words::NOT_THIS_MACHINE, Some(*m))));
         FitOutcome::Blocked(blocked)
     }
 
@@ -606,11 +611,12 @@ impl PassState<'_> {
             let job = by_id[&id];
             let n = job.next;
             let machine = start.chosen.machine;
+            let rental = claim::rental(self.call, id, n);
             let row = PlacementRow {
                 machine,
                 devices: start.devices,
-                box_id: None,
-                hold: None,
+                box_id: rental.as_ref().map(|rental| rental.box_id),
+                hold: rental.as_ref().map(|rental| rental.lease.hold),
                 key: attempt_key(id, n),
                 ranked: choice(
                     &self.lines[&job.scope],
@@ -627,6 +633,11 @@ impl PassState<'_> {
             if expected_evidence.insert(machine) {
                 batch = crate::fleet::expect_slot_evidence(self.call, batch, machine);
             }
+            // Attempt n has one taker: this home, unless its box is the machine that starts it.
+            batch = match rental {
+                Some(_) => self.call.expect_as_read(batch, claim::key(id, n)),
+                None => claim::home_takes(self.call, batch, id, n, &job.order, machine)?,
+            };
             let batch = batch
                 .expect(part(kinds::OPEN, id, &[]), Expected::Present)
                 .expect(numbered(kinds::PLACEMENT, id, n), Expected::Absent);
@@ -643,7 +654,8 @@ impl PassState<'_> {
         let line = self.lines.entry(job.scope).or_default();
         let position = line.len();
         line.push(job.id);
-        if job.expired(self.now) {
+        // An order whose attempt has a box waits for that box, not for a home.
+        if job.expired(self.now) && claim::rental(self.call, job.id, job.next).is_none() {
             return self.record_give_up(job, words::WAIT_OVER);
         }
         if job.terms.is_some() {
@@ -653,7 +665,18 @@ impl PassState<'_> {
         match self.evaluate(job, false)? {
             FitOutcome::Ready(chosen) => self.plan_start(job, chosen, position, weight),
             FitOutcome::GiveUp(why) => self.record_give_up(job, why),
-            FitOutcome::Blocked(blocked) => self.record_blocked(job, blocked),
+            FitOutcome::Blocked(mut blocked) => {
+                let (batch, reason) = claim::elect(
+                    self.call,
+                    std::mem::take(&mut self.batch),
+                    (job.id, job.next, &job.order),
+                    &self.offers,
+                    &blocked,
+                )?;
+                self.batch = batch;
+                blocked.extend(reason);
+                self.record_blocked(job, blocked)
+            }
             FitOutcome::Skip => Ok(()),
         }
     }
@@ -1046,6 +1069,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         state.batch = call.expect_as_read(std::mem::take(&mut state.batch), steer_key.clone());
         let steering = call.row::<SteerRow>(&steer_key);
         if let Some(row) = steering.as_ref().filter(|row| row.held) {
+            let next = last.map_or(1, |n| n + 1);
+            state.batch = claim::interrupted(call, std::mem::take(&mut state.batch), id, next);
             let job = (id, &order, started_before);
             set_aside(
                 call,
@@ -1144,6 +1169,7 @@ fn close(
         ));
     }
     write_state(call, batch, id, state)?;
+    *batch = claim::stop(call, std::mem::take(batch), id)?;
     *batch = std::mem::take(batch).delete(part(kinds::OPEN, id, &[]));
     report.closed.push(id);
     Ok(())

@@ -270,7 +270,7 @@ fn far_answer(status: u16, body: Vec<u8>) -> Vec<u8> {
     .encode()
 }
 
-fn gpu_part(kind: Name, order: Id, rest: &[u8]) -> RowKey {
+pub(crate) fn gpu_part(kind: Name, order: Id, rest: &[u8]) -> RowKey {
     let mut key = order.to_stored().to_vec();
     key.push(b'/');
     key.extend_from_slice(rest);
@@ -283,11 +283,10 @@ fn gpu_parted(key: &[u8]) -> Option<(Id, &[u8])> {
 }
 
 #[derive(Serialize, Deserialize)]
-struct StoredBinding {
-    ticket: JobTicket,
-    #[allow(dead_code)]
-    authorised_by: Id,
-    placed: bool,
+pub(crate) struct StoredBinding {
+    pub(crate) ticket: JobTicket,
+    pub(crate) authorised_by: Id,
+    pub(crate) placed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2454,14 +2453,16 @@ fn recover_missing_attempts(rt: &mut Runtime) -> bool {
     dirty
 }
 
-fn collect_policy_usage(
+/// Every hold on `line` as the signed policy counts it: a metered one by its own quote, any other by the person its
+/// act was for. `account_of` names the account a use is counted at, for a metered one from its quote. With them, the
+/// effects and holds that were seen.
+pub(crate) fn line_usage(
     view: &dyn View,
-    scope: &LocalScope,
+    place: &Place,
     line: &LineRow,
     policy_line: &policy::LineKey,
-    runtime: &Mutex<Option<Runtime>>,
-    current_key: Id,
-) -> Vec<policy::Use> {
+    account_of: impl Fn(Option<&Quote>) -> Option<String>,
+) -> (Vec<policy::Use>, BTreeSet<Id>) {
     let mut usage = Vec::new();
     let mut seen_effects = BTreeSet::new();
     let mut seen_holds = BTreeSet::new();
@@ -2509,11 +2510,11 @@ fn collect_policy_usage(
                 line: policy::LineKey {
                     provider: meter.quote.provider.clone(),
                     payer: meter.payer,
-                    class: policy::Class::ComputeSeconds,
+                    class: policy_line.class.clone(),
                     unit: meter.quote.request.hold.unit.name.clone(),
                 },
                 place: meter.place,
-                account: None,
+                account: account_of(Some(&meter.quote)),
                 person: Some(meter.quote.person),
                 tree: None,
                 project: None,
@@ -2551,17 +2552,17 @@ fn collect_policy_usage(
         let hold_person = commit::read_receipt(view, &ReceiptId(row.stamp.basis))
             .and_then(|r| r.for_whom.person_id())
             .or(Some(row.stamp.who));
-        let hold_place = if row.place.is_inside(&scope.place) {
+        let hold_place = if row.place.is_inside(place) {
             row.place
         } else {
-            scope.place
+            *place
         };
         usage.push(policy::Use {
             key: hold.hold.0,
             scope: policy::Scope {
                 line: policy_line.clone(),
                 place: hold_place,
-                account: None,
+                account: account_of(None),
                 person: hold_person,
                 tree: None,
                 project: None,
@@ -2574,6 +2575,18 @@ fn collect_policy_usage(
             occupied,
         });
     }
+    (usage, seen_effects)
+}
+
+fn collect_policy_usage(
+    view: &dyn View,
+    scope: &LocalScope,
+    line: &LineRow,
+    policy_line: &policy::LineKey,
+    runtime: &Mutex<Option<Runtime>>,
+    current_key: Id,
+) -> Vec<policy::Use> {
+    let (mut usage, mut seen_effects) = line_usage(view, &scope.place, line, policy_line, |_| None);
 
     let guard = runtime.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(rt) = guard.as_ref() {

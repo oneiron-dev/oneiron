@@ -38,6 +38,8 @@ pub mod defaults {
     /// of one box. Four cadences let one delete end before the next is asked, and a delete that did not take costs
     /// two minutes of the box's rate for each try.
     pub const RENT_DOWN_AGAIN_AFTER_MS: i64 = 4 * LOOP_EVERY_MS as i64;
+    /// Ten minutes: the age of an order says nothing, only how long its homes were busy.
+    pub const RENT_OVERFLOW_AFTER_SECS: i64 = 600;
 }
 
 /// The pack's declaration.
@@ -339,6 +341,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::QUOTE_VALID_MS, QUOTE_VALID_MS),
         // A box that is letting go and that its provider still shows is asked to go again after this long.
         int(keys::RENT_DOWN_AGAIN_AFTER_MS, RENT_DOWN_AGAIN_AFTER_MS),
+        // A box is proposed only once every home that could run the order was busy for this long without a break.
+        int(keys::RENT_OVERFLOW_AFTER_SECS, RENT_OVERFLOW_AFTER_SECS),
         // How long an order waits for its first start, and the issuer queue holds a backlog with no start, before
         // each crosses once into the wait history. Zero: at the first observation that may cross.
         int(waits::AFTER_MS, waits::AFTER_MS_DEFAULT),
