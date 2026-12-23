@@ -628,18 +628,87 @@ fn random_replies<'k>(
     }
 }
 
-/// A kept value whose bytes are no text, known only from disk: a far side that writes each of its bytes as a character
-/// shows none of it, in parts of one byte.
+/// A kept value whose bytes are no text, known only from disk: a far side that writes each of its
+/// bytes as a character shows none of it, in parts of one byte, whether held back until `finish()`
+/// (short suffix) or withheld during `feed()` once trailing bytes exceed `KNOWN.len()`.
 #[test]
 fn a_value_read_from_disk_shows_nothing_where_its_bytes_are_written_as_characters() {
     let (_folder, keystore, _) = read_back(true);
+
+    // Short suffix: `KNOWN` on disk holds back the trailing 20 bytes during `feed()`, so nothing
+    // past `data: ` leaves in the loop and `finish()` withholds the stream.
     let mut stream = ReleasePrefix::new(&keystore, None, &[]);
     let mut shown = Vec::new();
+    let mut withheld = None;
     for byte in "data: p\u{ea}che-disk-0012 and more\n".as_bytes() {
         match stream.feed(&[*byte]) {
-            Ok(left) => shown.extend(left),
-            Err(_) => break,
+            Ok(left) => {
+                shown.extend(left);
+                assert!(
+                    b"data: ".starts_with(&shown[..]),
+                    "short suffix: {}",
+                    show(&shown)
+                );
+            }
+            Err(refusal) => {
+                withheld = Some(refusal);
+                break;
+            }
         }
     }
-    assert!(b"data: ".starts_with(&shown[..]), "{}", show(&shown));
+    if let Some(refusal) = withheld {
+        stays_withheld(refusal, stream, "short suffix");
+    } else {
+        match stream.finish() {
+            Ok(left) => panic!("short suffix: finish() was not withheld: {}", show(&left)),
+            Err(refusal) => assert_eq!(
+                refusal.word,
+                words::ANSWER_WITHHELD,
+                "short suffix: finish()"
+            ),
+        }
+    }
+    assert!(
+        b"data: ".starts_with(&shown[..]),
+        "short suffix: {}",
+        show(&shown)
+    );
+
+    // Long suffix: trailing bytes after `p\u{ea}che-disk-0012` exceed `KNOWN.len()`, so `feed()`
+    // itself withholds the stream before the loop finishes and before any byte of the value leaves.
+    let long_reply =
+        "data: p\u{ea}che-disk-0012 and more than twenty-one trailing bytes\n".as_bytes();
+    let mut stream = ReleasePrefix::new(&keystore, None, &[]);
+    let mut shown = Vec::new();
+    let mut withheld = None;
+    let mut fed = 0;
+    for byte in long_reply {
+        fed += 1;
+        match stream.feed(&[*byte]) {
+            Ok(left) => {
+                shown.extend(left);
+                assert!(
+                    b"data: ".starts_with(&shown[..]),
+                    "long suffix: {}",
+                    show(&shown)
+                );
+            }
+            Err(refusal) => {
+                withheld = Some(refusal);
+                break;
+            }
+        }
+    }
+    let refusal = withheld.expect("long suffix: feed() did not withhold");
+    assert!(
+        fed < long_reply.len(),
+        "long suffix: expected withhold before the loop finished ({fed}/{})",
+        long_reply.len()
+    );
+    stays_withheld(refusal, stream, "long suffix");
+    assert!(
+        b"data: ".starts_with(&shown[..]),
+        "long suffix: {}",
+        show(&shown)
+    );
 }
