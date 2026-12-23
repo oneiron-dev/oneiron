@@ -227,9 +227,12 @@ fn a_make_the_provider_refuses_after_the_commit_is_told_not_done_and_the_voice_c
 /// a Deputy, whom the core asks on `checkin.class.delete_items` (the Owner it never asks), drops the voice; the
 /// ONE open ask is of that class; nothing reaches the provider before the yes, and ONE delete after it. The
 /// pointer is the ONE row of the vault that goes; the designed clips and every other row stand as they were.
+/// (Not so three rows of the core's own that the yes moves: named where the rows are compared.)
 #[test]
 fn a_deputys_drop_is_asked_as_a_delete_and_after_the_yes_deletes_the_voice_once_and_removes_no_other_row() {
     use core_grant::{Holder, Reach};
+    use core_pack_api::rows::store::RowKey;
+    use core_vault::log::{TABLE_ACT, TABLE_HEAD, TABLE_SIGNER_SEQ, read_act};
     let service = elevenlabs();
     let (mut vault, login) = vault_reaching(&service, &[ELEVENLABS], &ELEVENLABS_PROVIDER);
     let _ = done(vault.owner_frame(verbs::TARGET_MAKE, make(&ELEVENLABS_PROVIDER, ELEVENLABS, login), home()), &verbs::TARGET_MAKE);
@@ -269,9 +272,24 @@ fn a_deputys_drop_is_asked_as_a_delete_and_after_the_yes_deletes_the_voice_once_
     assert!(of_packs.is_empty(), "the delete entry changed no row of a pack: {of_packs:?}");
     // The rows: the pointer is the one that went; every row stored before the drop but the pointer stands, unchanged.
     let after = vault.stored_rows();
+    // Three rows of the core's own move with the yes, and they alone are left out. The yes is a
+    // signed act of the core's log, the ONE act signed since, and the log ends at it now: the row
+    // of the newest act (`vault.head`) gave way to the yes's, and its signer's last number
+    // (`vault.signer_seq`) is the yes's. And the Gate gives each work a short number: the last
+    // one it gave (`gate.model_number`, `wk`) went up with the works started since.
+    let signed: Vec<_> = after
+        .iter()
+        .filter(|(key, _)| key.table == TABLE_ACT && !before.iter().any(|(was, _)| was == key))
+        .map(|(_, row)| read_act(row).expect("a signed act reads").body.kind)
+        .collect();
+    assert_eq!(signed, [Name::new("checkin.once_yes")], "the yes is the ONE act signed since");
+    let before: Vec<_> = before.into_iter().filter(|(key, _)| key.table != TABLE_HEAD).collect();
     let gone: Vec<_> = before.iter().filter(|(key, _)| !after.iter().any(|(kept, _)| kept == key)).map(|(key, _)| key.clone()).collect();
     assert_eq!(gone.iter().map(|key| key.table.clone()).collect::<Vec<_>>(), vec![kinds::DESIGNED_TARGET], "only the pointer went ({verbs_seen:?})");
-    for (key, row) in before.iter().filter(|(key, _)| key.table != kinds::DESIGNED_TARGET) {
+    let works = RowKey::new(Name::new("gate.model_number"), "wk");
+    let rewritten = |key: &RowKey| key.table == TABLE_SIGNER_SEQ || *key == works;
+    let stood = before.iter().filter(|(key, _)| key.table != kinds::DESIGNED_TARGET);
+    for (key, row) in stood.filter(|(key, _)| !rewritten(key)) {
         assert_eq!(after.iter().find(|(kept, _)| kept == key).map(|(_, kept)| kept), Some(row), "the row {key:?} stands unchanged");
     }
     assert!(before.iter().any(|(key, _)| key.table == kinds::DESIGNED_REF), "the designed clips were there before and stand");

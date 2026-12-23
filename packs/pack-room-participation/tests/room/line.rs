@@ -28,6 +28,9 @@ fn a_claim_judged_at_a_narrower_place_writes_over_no_row_out_of_its_cut_and_no_g
     let resident = agent(&mut vault, "an agent");
     let agent = resident.person.0;
     let turn = turn_at(&mut vault, "who waters the beds", beds);
+    // `tasks` gives a task of a project to someone on its roster alone. A seat is no Grant: what
+    // the agent may do, and the place each claim below is judged at, stay as they were.
+    vault.seat_on_project(beds, resident.person);
     let _: Created = vault.owner(pack_tasks::verbs::CREATE, &CreateArgs { assignee: Some(agent), origin: Some(id_of(&turn)), ..CreateArgs::line("water the beds") }, beds);
     let line = |vault: &mut proofs_host::Vault| {
         let rows: Vec<_> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_room_participation::kinds::CLAIM).collect();

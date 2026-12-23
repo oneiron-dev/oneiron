@@ -20,7 +20,7 @@ fn the_declaration_validates_and_every_name_it_uses_resolves() {
     // whoever makes that change writes the new value here and says the change in the notes.
     assert_eq!(
         d.pin().hash.short(),
-        "cba59004e8e6",
+        "7e73cd76a103",
         "the declaration changed: its pin is no longer the one written down",
     );
 }
