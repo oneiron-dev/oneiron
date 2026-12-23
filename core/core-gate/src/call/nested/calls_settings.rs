@@ -137,44 +137,18 @@ pub(super) use slot_setting_of_person;
 macro_rules! slot_setting_origin {
     () => {
         // Needs AV-3, C-4 and OPS-MARK-READ of the fan-out: the value with the signed acts that set it, each named from
-        // the vault's log of acts (its moment, and the person its frame names, else the person its key speaks for), and
-        // the key's mark. An act whose person People cannot name is left out.
+        // the vault's log of acts (its moment, and the person its frame names, else the person its key speaks for, or
+        // the machine its key stood for), and the key's mark. An act whose signer the vault cannot name is left out.
         fn setting_origin(&self, key: &Name) -> Result<core_pack_api::SettingOrigin, Refusal> {
-            let (view, at) = self.setting_reader(&self.place)?;
-            let gate = self.gate.try_borrow().map_err(|_| {
-                Refusal::new(
-                    super::words::NESTED_TOO_DEEP,
-                    "the Gate is already lent to a call of this body",
-                )
-            })?;
-            let origin = core_setting::value_with_origin(
-                &view.whole(),
-                &gate.folded.setting,
-                &view.tables().keys,
-                &self.pack,
-                key,
-                &at,
-                gate.folded.rooted,
-            )?;
-            let named = |act: &core_base::fingerprint::Id| {
-                let signed = core_vault::log::act(&view.whole(), &core_vault::ActId(*act))?;
-                let who = signed.body.actor.or_else(|| {
-                    gate.folded
-                        .people
-                        .person_of_key(&signed.body.signer)
-                        .map(Into::into)
-                })?;
-                Some(core_pack_api::SigningAct {
-                    act: *act,
-                    at: signed.body.at,
-                    who: Holder::person(who),
-                })
-            };
-            Ok(core_pack_api::SettingOrigin {
-                value: origin.in_force.value,
-                mark: origin.mark,
-                acts: origin.acts.iter().filter_map(named).collect(),
-            })
+            self.setting_origin_read(key, None)
+        }
+
+        fn setting_origin_for_machine(
+            &self,
+            key: &Name,
+            machine: core_base::fingerprint::Id,
+        ) -> Result<core_pack_api::SettingOrigin, Refusal> {
+            self.setting_origin_read(key, Some(machine))
         }
     };
 }

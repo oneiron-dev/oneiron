@@ -57,6 +57,21 @@ macro_rules! methods {
             "this core reads no origin of a Setting",
         ))
     }
+    /// The value in force and signing origin of one of the calling pack's OWN machine-admitting keys
+    /// for a named `machine` of the vault (reading `SettingPlace::Machine(machine)`, falling back to
+    /// vault/place/default by Setting's normal precedence).
+    /// Refused for a key another pack declared (`setting.unknown_key`) or a key that admits no machine slot
+    /// (`setting.place_not_admitted`).
+    fn setting_origin_for_machine(
+        &self,
+        _key: &Name,
+        _machine: Id,
+    ) -> Result<crate::SettingOrigin, Refusal> {
+        Err(Refusal::new(
+            words::NO_SETTING_AT_ROW,
+            "this core reads no machine-specific origin of a Setting",
+        ))
+    }
     };
 }
 pub(super) use methods;

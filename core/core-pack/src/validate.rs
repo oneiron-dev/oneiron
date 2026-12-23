@@ -115,10 +115,20 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
             return not_own("verb", &verb.name);
         }
         seen.once("verb", &verb.name)?;
-        // A pack's verb is guarded by a power of its own: a power named by someone else could be
-        // held by people whose Grant never showed this pack.
-        // TRIAL[pack-12]: the design says only "the power it needs"; built: a pack's verb needs a power under the pack's own name.
-        if !under_own(&prefixes, &verb.power) {
+        // A pack's verb is guarded by a power of its own (or `setting.key.<K>` for one of its own
+        // declared risky Setting keys): a power named by someone else could be held by people whose
+        // Grant never showed this pack.
+        // TRIAL[pack-12]: the design says only "the power it needs"; built: a pack's verb needs a power under the pack's own name (or its own risky Setting key's power).
+        let own_risky_setting_power = verb
+            .power
+            .as_str()
+            .strip_prefix("setting.key.")
+            .is_some_and(|key| {
+                decl.keys
+                    .iter()
+                    .any(|k| k.name.as_str() == key && !k.set_by.is_normal())
+            });
+        if !under_own(&prefixes, &verb.power) && !own_risky_setting_power {
             return not_own("power", &verb.power);
         }
         seen.once_in_list(&verb.name, "effect it reaches", &verb.effects)?;

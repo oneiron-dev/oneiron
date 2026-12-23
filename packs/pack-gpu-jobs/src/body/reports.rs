@@ -130,7 +130,7 @@ fn query_authority(
     .ok()
 }
 
-pub(super) fn has_explicit_machine_list(call: &Call) -> bool {
+pub(crate) fn has_explicit_machine_list(call: &Call) -> bool {
     if call.cx.actor != call.cx.for_whom {
         return false;
     }

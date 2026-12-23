@@ -59,6 +59,7 @@ use pack_gpu_jobs::forms::{
     RunningHere, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSeen,
     ScopeSignal, ScopeState, ScopeStop, ScopeTold, StopKind, Wait, WorkloadPin, WorkloadRow,
 };
+use pack_gpu_jobs::fleet::switch as gpu_switch;
 use pack_gpu_jobs::{
     fit, jobs as gpu_jobs, keys as gpu_keys, kinds as gpu_kinds, pin as gpu_pin, scope_bounds,
     stop as gpu_stop, verbs as gpu_verbs, words as gpu_words,
@@ -1869,7 +1870,7 @@ impl OutsidePort for LocalScopePort {
         let owners = read.folded.owners();
         let room_valid = room_has_lead(read, self.scope.room, self.scope.place, self.scope.lead);
         let resumed_notes = collect_resumed_wake_pause_notes(&read.snapshot, owners);
-        if !owner_settings_active(view, owners, self.scope.machine, self.scope.place)
+        if !owner_settings_active(read, owners, self.scope.machine, self.scope.place)
             || !resumed_notes.contains_key(&self.scope.place)
         {
             return Err(meter_unavailable(
@@ -3206,12 +3207,7 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
         .get(&gpu_keys::MACHINE_EXECUTION)
         .and_then(Value::as_name)
         .is_some_and(|n| n.as_str() == "on")
-        && setting_set_by_owner_at_machine_or_vault(
-            view,
-            &owners,
-            &gpu_keys::MACHINE_EXECUTION,
-            machine,
-        );
+        && execution_set_by_owner_or_paired_switch(read, &owners, machine);
     let filled_by_linux_scope = gpu
         .get(&gpu_keys::SCOPE_FILLED_BY)
         .and_then(Value::as_text)
@@ -3558,11 +3554,277 @@ fn is_direct_owner_write(view: &dyn View, owners: &[PersonId], row: &Row) -> boo
         && owners.contains(&PersonId(receipt.actor.id))
 }
 
-fn owner_settings_active(view: &dyn View, owners: &[PersonId], machine: Id, place: Place) -> bool {
-    let exec_ok =
-        read_owner_machine_or_vault_setting(view, owners, &gpu_keys::MACHINE_EXECUTION, machine)
-            .and_then(|v| v.as_name().cloned())
-            .is_some_and(|n| n.as_str() == "on");
+/// Returns `true` when `row` is `machine`'s own settled `gpu.machine.execution` slot written
+/// by `machine` itself AND paired with both a direct person-signed `gpu.machine.switch` request
+/// (by Owner or holder of a vault-level Owner Grant naming `setting.key.gpu.machine.execution`)
+/// AND `machine`'s direct `gpu.machine.switch_ack` bound to that exact `setting.set` act (Rule A).
+/// A machine acting alone returns `false`.
+fn is_paired_machine_execution_write(
+    read: &ReadState,
+    owners: &[PersonId],
+    machine: Id,
+    row: &Row,
+) -> bool {
+    let view: &dyn View = &read.snapshot;
+    if read
+        .folded
+        .setting
+        .mark(&gpu_keys::MACHINE_EXECUTION)
+        .unwrap_or(SetBy::Risky)
+        != SetBy::Risky
+    {
+        return false;
+    }
+    let Some(stored) = row.read::<StoredSettingValueRow>() else {
+        return false;
+    };
+    if stored.key != gpu_keys::MACHINE_EXECUTION
+        || stored.place != SettingPlace::Machine(machine)
+        || stored.standing != SlotStanding::Settled
+    {
+        return false;
+    }
+    let StoredRowValue::Set(Value::Name(ref val_name)) = stored.value else {
+        return false;
+    };
+    let Some(mode) = gpu_switch::SwitchMode::from_setting_name(val_name.as_str()) else {
+        return false;
+    };
+
+    let heads = read.folded.setting.heads(&core_setting::SlotId {
+        key: gpu_keys::MACHINE_EXECUTION,
+        place: SettingPlace::Machine(machine),
+    });
+    let [setting_act] = heads.as_slice() else {
+        return false;
+    };
+    let Some(signed) = core_vault::log::act(view, &core_vault::ActId(*setting_act)) else {
+        return false;
+    };
+    let target_machine = MachineId(machine);
+    if signed.body.actor.is_some()
+        || read.folded.machine.machine_of_key(&signed.body.signer) != Some(target_machine)
+        || !read.folded.machine.stood_for(
+            &target_machine,
+            &signed.id(),
+            &signed.body.parents,
+            read.folded.ancestry(),
+        )
+    {
+        return false;
+    }
+    let Some(payload) = core_setting::SettingActPayload::decode(&signed.body.payload) else {
+        return false;
+    };
+    let expected_bytes = core_setting::encode_value(&Value::Name(val_name.clone()));
+    let act_writes_slot = payload.writes.iter().any(|w| {
+        w.key == gpu_keys::MACHINE_EXECUTION
+            && w.place == SettingPlace::Machine(machine)
+            && matches!(&w.value, core_setting::Written::Set(bytes) if *bytes == expected_bytes)
+    });
+    if !act_writes_slot {
+        return false;
+    }
+
+    let Some((_, req, _)) = crate::outside::machine_switch::verified_request(read, owners, machine)
+    else {
+        return false;
+    };
+    if req.mode != mode {
+        return false;
+    }
+    let Some(ack) = crate::outside::machine_switch::verified_ack(view, machine, &req) else {
+        return false;
+    };
+    ack.setting_act == *setting_act
+}
+
+fn read_execution_setting_value(
+    read: &ReadState,
+    owners: &[PersonId],
+    machine: Id,
+) -> Option<Value> {
+    if crate::outside::machine_switch::pending_switch_fences(read, owners, machine) {
+        return None;
+    }
+    let view: &dyn View = &read.snapshot;
+    if let Some(row) = view.get(&setting_row_key(&gpu_keys::MACHINE_EXECUTION, Some(machine))) {
+        if !is_direct_owner_write(view, owners, &row)
+            && !is_paired_machine_execution_write(read, owners, machine, &row)
+        {
+            return None;
+        }
+        let stored: StoredSettingValueRow = row.read()?;
+        if stored.standing != SlotStanding::Settled {
+            return None;
+        }
+        return match stored.value {
+            StoredRowValue::Set(v) => Some(v),
+            StoredRowValue::Unreadable => None,
+        };
+    }
+    read_owner_setting_value(view, owners, &gpu_keys::MACHINE_EXECUTION, None)
+}
+
+fn execution_set_by_owner_or_paired_switch(
+    read: &ReadState,
+    owners: &[PersonId],
+    machine: Id,
+) -> bool {
+    if crate::outside::machine_switch::pending_switch_fences(read, owners, machine) {
+        return false;
+    }
+    let view: &dyn View = &read.snapshot;
+    if let Some(row) = view.get(&setting_row_key(&gpu_keys::MACHINE_EXECUTION, Some(machine))) {
+        return is_direct_owner_write(view, owners, &row)
+            || is_paired_machine_execution_write(read, owners, machine, &row);
+    }
+    view.get(&setting_row_key(&gpu_keys::MACHINE_EXECUTION, None))
+        .is_some_and(|row| is_direct_owner_write(view, owners, &row))
+}
+
+fn is_direct_owner_write_on_gate(gate: &Gate, view: &dyn View, row: &Row) -> bool {
+    if !gate.is_owner_person(row.stamp.who) {
+        return false;
+    }
+    let Some(receipt) = commit::read_receipt(view, &ReceiptId(row.stamp.basis)) else {
+        return false;
+    };
+    receipt.outer.is_none()
+        && receipt.carried.is_none()
+        && receipt.actor.kind == HolderKind::Person
+        && receipt.actor.id == row.stamp.who
+        && gate.is_owner_person(receipt.actor.id)
+}
+
+fn is_paired_machine_execution_write_on_gate(
+    gate: &Gate,
+    view: &dyn View,
+    machine: Id,
+    row: &Row,
+) -> bool {
+    if gate
+        .setting_mark(&gpu_keys::MACHINE_EXECUTION)
+        .unwrap_or(SetBy::Risky)
+        != SetBy::Risky
+    {
+        return false;
+    }
+    let Some(stored) = row.read::<StoredSettingValueRow>() else {
+        return false;
+    };
+    if stored.key != gpu_keys::MACHINE_EXECUTION
+        || stored.place != SettingPlace::Machine(machine)
+        || stored.standing != SlotStanding::Settled
+    {
+        return false;
+    }
+    let StoredRowValue::Set(Value::Name(ref val_name)) = stored.value else {
+        return false;
+    };
+    let Some(mode) = gpu_switch::SwitchMode::from_setting_name(val_name.as_str()) else {
+        return false;
+    };
+    let Some((setting_act, who)) = gate
+        .setting_slot_signed_act(&gpu_keys::MACHINE_EXECUTION, SettingPlace::Machine(machine))
+    else {
+        return false;
+    };
+    if who != Holder::machine(machine) {
+        return false;
+    }
+    let Some(signed) = core_vault::log::act(view, &core_vault::ActId(setting_act)) else {
+        return false;
+    };
+    let Some(payload) = core_setting::SettingActPayload::decode(&signed.body.payload) else {
+        return false;
+    };
+    let expected_bytes = core_setting::encode_value(&Value::Name(val_name.clone()));
+    let act_writes_slot = payload.writes.iter().any(|w| {
+        w.key == gpu_keys::MACHINE_EXECUTION
+            && w.place == SettingPlace::Machine(machine)
+            && matches!(&w.value, core_setting::Written::Set(bytes) if *bytes == expected_bytes)
+    });
+    if !act_writes_slot {
+        return false;
+    }
+    let Some((_, req, _)) =
+        crate::outside::machine_switch::verified_request_with(view, machine, |person, place, at| {
+            gate.person_may_change_risky_setting(person, &gpu_keys::MACHINE_EXECUTION, place, at)
+        })
+    else {
+        return false;
+    };
+    if req.mode != mode {
+        return false;
+    }
+    let Some(ack) = crate::outside::machine_switch::verified_ack(view, machine, &req) else {
+        return false;
+    };
+    ack.setting_act == setting_act
+}
+
+/// Checks whether `machine`'s `gpu.machine.execution` Setting on `gate` stands as `"on"`
+/// under either a direct Owner write or Rule A's paired-machine switch proof, with no
+/// pending switch fence standing.
+pub fn execution_on_authorized(gate: &Gate, machine: Id) -> bool {
+    let snapshot = gate.store_snapshot();
+    let view: &dyn View = &snapshot;
+    if crate::outside::machine_switch::pending_switch_fences_with(
+        view,
+        machine,
+        |person, place, at| {
+            gate.person_may_change_risky_setting(person, &gpu_keys::MACHINE_EXECUTION, place, at)
+        },
+        || crate::outside::machine_switch::live_person_setting_act_on_gate(gate, machine),
+    ) {
+        return false;
+    }
+    let value = if let Some(row) =
+        view.get(&setting_row_key(&gpu_keys::MACHINE_EXECUTION, Some(machine)))
+    {
+        if !is_direct_owner_write_on_gate(gate, view, &row)
+            && !is_paired_machine_execution_write_on_gate(gate, view, machine, &row)
+        {
+            return false;
+        }
+        let Some(stored) = row.read::<StoredSettingValueRow>() else {
+            return false;
+        };
+        if stored.standing != SlotStanding::Settled {
+            return false;
+        }
+        match stored.value {
+            StoredRowValue::Set(v) => Some(v),
+            StoredRowValue::Unreadable => None,
+        }
+    } else if let Some(row) = view.get(&setting_row_key(&gpu_keys::MACHINE_EXECUTION, None)) {
+        if !is_direct_owner_write_on_gate(gate, view, &row) {
+            return false;
+        }
+        let Some(stored) = row.read::<StoredSettingValueRow>() else {
+            return false;
+        };
+        if stored.standing != SlotStanding::Settled {
+            return false;
+        }
+        match stored.value {
+            StoredRowValue::Set(v) => Some(v),
+            StoredRowValue::Unreadable => None,
+        }
+    } else {
+        None
+    };
+    value
+        .and_then(|v| v.as_name().cloned())
+        .is_some_and(|n| n.as_str() == "on")
+}
+
+fn owner_settings_active(read: &ReadState, owners: &[PersonId], machine: Id, place: Place) -> bool {
+    let view: &dyn View = &read.snapshot;
+    let exec_ok = read_execution_setting_value(read, owners, machine)
+        .and_then(|v| v.as_name().cloned())
+        .is_some_and(|n| n.as_str() == "on");
     let filler_ok =
         read_owner_machine_or_vault_setting(view, owners, &gpu_keys::SCOPE_FILLED_BY, machine)
             .and_then(|v| v.as_text().map(str::to_owned))

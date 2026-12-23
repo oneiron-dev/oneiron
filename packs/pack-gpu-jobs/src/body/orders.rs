@@ -1262,10 +1262,8 @@ pub(super) fn output_key(order: Id, n: u16, name: &str) -> RowKey {
     key
 }
 
-/// `gpu.machine.clear_drain`: one write records the moment a machine's drain was cleared. A drain that began
-/// before that moment no longer blocks an order; one that begins later does.
-pub(super) fn clear_drain(call: &Call) -> Result<Answer, Refusal> {
-    let MachineRef { machine } = call.args()?;
+/// Shared drain-clear write reused by both `gpu.machine.clear_drain` and `gpu.machine.clear_incident`.
+pub(crate) fn clear_drain_at(call: &Call, machine: Id, at: Moment) -> Result<Batch, Refusal> {
     // An offer lies at the vault's level: the clear is called there, and a call at another place is refused by the
     // Gate, which holds a write to the place its act was judged at.
     let key = RowKey::by_id(kinds::OFFER, machine);
@@ -1283,11 +1281,18 @@ pub(super) fn clear_drain(call: &Call) -> Result<Answer, Refusal> {
     }
     // The offer has one writer, the serving loop on its machine: the clear writes a row of its own beside it, and
     // the loop's next pass reads the moment into its offer.
-    let batch = Batch::new().put(call.draft_beside(
+    Ok(Batch::new().put(call.draft_beside(
         &key,
         RowKey::by_id(kinds::DRAIN_CLEAR, machine),
-        &DrainClearRow { at: call.cx.at },
-    )?);
+        &DrainClearRow { at },
+    )?))
+}
+
+/// `gpu.machine.clear_drain`: one write records the moment a machine's drain was cleared. A drain that began
+/// before that moment no longer blocks an order; one that begins later does.
+pub(super) fn clear_drain(call: &Call) -> Result<Answer, Refusal> {
+    let MachineRef { machine } = call.args()?;
+    let batch = clear_drain_at(call, machine, call.cx.at)?;
     Ok(Answer {
         batch,
         ..answer(&MachineRef { machine })

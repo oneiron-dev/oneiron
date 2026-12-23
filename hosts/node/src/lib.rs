@@ -962,6 +962,12 @@ impl Host {
         report
     }
 
+    /// Applies any pending person-signed `gpu.machine.switch` request targeting THIS machine
+    /// using this machine's own key (never ambient Owner authority).
+    pub fn drive_machine_switch(&mut self) -> crate::outside::machine_switch::SwitchDriveOutcome {
+        crate::outside::machine_switch::drive_pending(&mut self.gate, self.clock.now())
+    }
+
     pub(crate) fn reconcile_report_intake(&mut self) {
         let dir = self
             .came_in
@@ -1466,6 +1472,7 @@ impl Host {
         let _ = self.gate.drain_waiting_if_due();
         let received = self.carry_in(carry());
         let carried_in = Instant::now();
+        let _ = self.drive_machine_switch();
         let tick = self.tick(budget);
         let ticked = Instant::now();
         let mut passes = Vec::new();

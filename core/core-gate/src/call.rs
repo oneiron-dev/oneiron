@@ -2285,7 +2285,18 @@ pub(super) fn act_facts(
             }
         }
         Some(Changed::Mark(_)) => judge::more_than_a_sign_in_for_a_mark(read, &f.actor)?,
-        None => {}
+        None => {
+            if !matches!(f.row.body, VerbBody::Core(_))
+                && let Some(key) = judged
+                    .verb
+                    .power
+                    .as_str()
+                    .strip_prefix("setting.key.")
+                    .and_then(|k| Name::parse(k).ok())
+            {
+                judge::may_change_key(read, &f.actor, &judged.power, &key)?;
+            }
+        }
     }
     // Card T10: "Two of the Owner's own acts take no confirm: switching off the Owner's own guard, and the Owner's own
     // export." A proved Owner's export is handed to Check-in as his own, so it goes before the mode in force is read: no

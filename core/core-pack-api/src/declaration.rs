@@ -1277,13 +1277,24 @@ impl Declaration {
         used
     }
 
-    /// True when this declaration itself declares the name: an effect of its own, a port it offers, or the power
-    /// that is the name of one of its verbs.
+    /// True when this declaration itself declares the name: an effect of its own, a port it offers, the power
+    /// that is the name of one of its verbs, or `setting.key.<K>` for one of its own risky Setting keys.
     pub fn declares(&self, table: NameTable, name: &Name) -> bool {
         match table {
             NameTable::Effect => self.effects.iter().any(|e| &e.name == name),
             NameTable::Port => self.ports_offered.iter().any(|p| &p.name == name),
-            NameTable::Power | NameTable::Verb => self.verbs.iter().any(|v| &v.name == name),
+            NameTable::Power => {
+                self.verbs.iter().any(|v| &v.name == name)
+                    || name
+                        .as_str()
+                        .strip_prefix("setting.key.")
+                        .is_some_and(|key| {
+                            self.keys
+                                .iter()
+                                .any(|k| k.name.as_str() == key && !k.set_by.is_normal())
+                        })
+            }
+            NameTable::Verb => self.verbs.iter().any(|v| &v.name == name),
             NameTable::Kind => self.kinds.iter().any(|k| &k.name == name),
             NameTable::CheckinClass | NameTable::SettingKey => false,
         }

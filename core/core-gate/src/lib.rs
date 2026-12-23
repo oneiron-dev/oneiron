@@ -480,6 +480,93 @@ impl Gate {
         }
     }
 
+    /// The mark in force for Setting `key` in this Gate's fold, if moved from default.
+    pub fn setting_mark(
+        &self,
+        key: &core_base::register::Name,
+    ) -> Option<core_decls::setting::SetBy> {
+        self.folded.setting.mark(key)
+    }
+
+    /// True when `person` holds Owner authority or a standing vault-level Owner Grant naming
+    /// risky Setting `key` at `(place, at)`.
+    pub fn person_may_change_risky_setting(
+        &self,
+        person: core_base::fingerprint::Id,
+        key: &core_base::register::Name,
+        place: core_rows::scope::Place,
+        at: core_rows::scope::Moment,
+    ) -> bool {
+        let pid = core_people::PersonId(person);
+        if self.folded.owners().contains(&pid) {
+            return true;
+        }
+        if !self.folded.people.is_in(&pid) {
+            return false;
+        }
+        let snapshot = self.store.snapshot();
+        let chain = match place.project {
+            core_rows::scope::Axis::One(project) => {
+                core_project::parent_chain(&snapshot, core_project::ProjectId(project))
+                    .unwrap_or_default()
+            }
+            core_rows::scope::Axis::Whole => core_scope::ParentChain::alone(place),
+        };
+        !core_grant::judge::owner_grants_naming(
+            &core_decls::grant::Holder::person(pid),
+            key,
+            &core_grant::Reach::Vault,
+            &self.folded.grant,
+            &self.folded.people,
+            &chain,
+            at,
+        )
+        .is_empty()
+    }
+
+    /// The settled signed act id and verified signer (`Holder`) of one Setting slot on this Gate.
+    pub fn setting_slot_signed_act(
+        &self,
+        key: &core_base::register::Name,
+        place: core_decls::setting::SettingPlace,
+    ) -> Option<(core_base::fingerprint::Id, core_decls::grant::Holder)> {
+        if !self.folded.rooted {
+            return None;
+        }
+        let heads = self.folded.setting.heads(&core_setting::SlotId {
+            key: key.clone(),
+            place,
+        });
+        let [head] = heads.as_slice() else {
+            return None;
+        };
+        let snapshot = self.store.snapshot();
+        let signed = core_vault::log::act(&snapshot, &core_vault::ActId(*head))?;
+        let who = signed
+            .body
+            .actor
+            .or_else(|| {
+                self.folded
+                    .people
+                    .person_of_key(&signed.body.signer)
+                    .map(Into::into)
+            })
+            .map(core_decls::grant::Holder::person)
+            .or_else(|| {
+                let m = self.folded.machine.machine_of_key(&signed.body.signer)?;
+                self.folded
+                    .machine
+                    .stood_for(
+                        &m,
+                        &signed.id(),
+                        &signed.body.parents,
+                        self.folded.ancestry(),
+                    )
+                    .then_some(core_decls::grant::Holder::machine(m.0))
+            })?;
+        Some((*head, who))
+    }
+
     /// True when the named call is currently held for `(place, actor)`.
     pub fn call_is_held_for(
         &self,

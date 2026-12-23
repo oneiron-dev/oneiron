@@ -3508,6 +3508,19 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
         )
         .map_err(live_err)?;
         not_paused(read, &allowed, &chain).map_err(live_err)?;
+        if let Some(key) = judged
+            .verb
+            .power
+            .as_str()
+            .strip_prefix("setting.key.")
+            .and_then(|k| Name::parse(k).ok())
+        {
+            let fresh_power = Power {
+                chain: chain.clone(),
+                ..judged.power.clone()
+            };
+            may_change_key(read, &judged.actor, &fresh_power, &key).map_err(live_err)?;
+        }
         allowed
     };
     if judged.power.agent == AgentReach::Acts

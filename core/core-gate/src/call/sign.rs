@@ -92,7 +92,18 @@ pub(crate) fn signer_for(gate: &Gate, folded: &crate::folded::Folded, actor: &Pr
             return gate.keystore.holds(&KeyHandle(own.id())).then_some((KeyHandle(own.id()), own));
         }
         ProvedActor::Person(_) => false,
-        ProvedActor::Machine(m) => folded.machine.machine_of_key(&public) == Some(*m),
+        ProvedActor::Machine(m) if folded.machine.machine_of_key(&public) == Some(*m) => true,
+        ProvedActor::Machine(m) if m.0 == gate.machine => {
+            let own = folded
+                .machine
+                .record(m)
+                .map(|r| r.key.clone())
+                .or_else(|| crate::open::read_machine_key(&gate.store.snapshot()))
+                .filter(|k| folded.machine.machine_of_key(k) == Some(*m))?;
+            let handle = KeyHandle(own.id());
+            return gate.keystore.holds(&handle).then_some((handle, own));
+        }
+        ProvedActor::Machine(_) => false,
         ProvedActor::Pack(_) | ProvedActor::Carried { .. } | ProvedActor::Invitee { .. } => false,
     };
     speaks.then_some((key, public))

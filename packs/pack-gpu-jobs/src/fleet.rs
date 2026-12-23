@@ -11,6 +11,7 @@ pub mod pick;
 pub mod pool;
 pub mod retire;
 pub mod snapshot;
+pub mod switch;
 pub mod wake;
 pub mod window;
 pub use snapshot::{Snapshot, assess};
@@ -52,7 +53,7 @@ macro_rules! roster {
 }
 
 // The one list of the fleet's parts. A part is a module that declares itself, walks its forms and answers its verbs.
-roster![machine, retire, history, pool, boxes, cache, pick];
+roster![machine, retire, history, pool, boxes, cache, pick, switch];
 
 pub const REPORT: Name = Name::new("gpu.machine.report");
 pub const OBSERVE: Name = Name::new("gpu.machine.observe");
@@ -541,7 +542,7 @@ pub(crate) fn expect_slot_evidence(c: &Call, mut batch: Batch, machine: Id) -> B
             .map_or(Expected::Absent, |row| Expected::Version(row.version()));
         batch = batch.expect(key, is);
     }
-    batch
+    switch::expect_evidence(c, batch, machine)
 }
 
 fn shared_vault_origins(c: &Call, machine: Id, peer: MarkOrigins) -> SharedVaultOrigins {
@@ -774,7 +775,7 @@ pub(crate) fn at_offer(
     } else {
         peer.marks
     };
-    Ok(compose_assessment(
+    let mut blocked = compose_assessment(
         c,
         pin,
         order,
@@ -787,7 +788,23 @@ pub(crate) fn at_offer(
         expected_generation,
         marks,
         asker.claim(pin, &order.request, machine),
-    ))
+    );
+    merge_fence_blockers(
+        &mut blocked,
+        switch::fence_blockers(c, machine, offer, false),
+    );
+    Ok(blocked)
+}
+
+fn merge_fence_blockers(blocked: &mut Vec<Blocker>, fence: Vec<Blocker>) {
+    for b in fence {
+        if !blocked
+            .iter()
+            .any(|existing| existing.word == b.word && existing.machine == b.machine)
+        {
+            blocked.push(b);
+        }
+    }
 }
 
 /// Serving-side composed assessment: re-reads THIS machine's live verified policy
@@ -833,7 +850,7 @@ pub(crate) fn at_offer_live(
     .into_iter()
     .flatten()
     .max();
-    Ok(compose_assessment(
+    let mut blocked = compose_assessment(
         c,
         pin,
         order,
@@ -846,5 +863,10 @@ pub(crate) fn at_offer_live(
         expected_generation,
         marks,
         asker.claim(pin, &order.request, machine),
-    ))
+    );
+    merge_fence_blockers(
+        &mut blocked,
+        switch::fence_blockers(c, machine, offer, true),
+    );
+    Ok(blocked)
 }

@@ -14,26 +14,59 @@ use crate::pin::{PinBounds, check_pin_shape};
 use crate::{blocker, fit, keys, kinds, ports, scope_bounds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::setting::Value;
+use core_pack_api::decls::grant::Holder;
+use core_pack_api::decls::setting::{SetBy, Value};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, RowKey};
 use core_pack_api::{Answer, PortAnswer};
 use std::collections::BTreeSet;
 
+fn execution_origin(call: &Call, machine: Id) -> Option<core_pack_api::SettingOrigin> {
+    call.core
+        .setting_origin_for_machine(&keys::MACHINE_EXECUTION, machine)
+        .ok()
+        .or_else(|| call.core.setting_origin(&keys::MACHINE_EXECUTION).ok())
+}
+
 // An advert's timestamp or the text "draining" would survive a drain -> on -> drain
 // between serving passes. Only a settled signed revision identifies this particular drain.
-fn epoch(call: &Call) -> Option<Id> {
-    let origin = call.core.setting_origin(&keys::MACHINE_EXECUTION).ok()?;
+// Under Rule A, a machine's own `setting.set` at its slot counts ONLY when paired with a
+// matching person-signed `gpu.machine.switch` request AND `gpu.machine.switch_ack` for that act.
+fn epoch_for(call: &Call, machine: Id, serving: bool) -> Option<Id> {
+    let origin = execution_origin(call, machine)?;
+    if origin.mark != SetBy::Risky {
+        return None;
+    }
+    if serving && call.setting(&keys::MACHINE_EXECUTION) != Some(&origin.value) {
+        return None;
+    }
     let [head] = origin.acts.as_slice() else {
         return None;
     };
-    (call.setting(&keys::MACHINE_EXECUTION) == Some(&origin.value)).then_some(head.act)
+    if head.who.person_id().is_some() {
+        return Some(head.act);
+    }
+    if head.who == Holder::machine(machine)
+        && crate::fleet::switch::paired_execution_proof(call, machine, head.act, &origin.value)
+    {
+        return Some(head.act);
+    }
+    None
 }
 
-fn execution<'a>(call: &'a Call) -> &'a str {
+fn execution_for(call: &Call, machine: Id, serving: bool) -> Name {
+    if !serving
+        && let Ok(origin) = call
+            .core
+            .setting_origin_for_machine(&keys::MACHINE_EXECUTION, machine)
+        && let Some(name) = origin.value.as_name()
+    {
+        return name.clone();
+    }
     call.setting(&keys::MACHINE_EXECUTION)
         .and_then(Value::as_name)
-        .map_or("off", Name::as_str)
+        .cloned()
+        .unwrap_or_else(|| Name::new("off"))
 }
 
 // An offer and the execution revision its pass ran under come from one particular
@@ -53,7 +86,7 @@ pub(super) fn acknowledge(
 ) -> Result<Batch, Refusal> {
     let observed = Observation {
         scope: filler.clone(),
-        ack: epoch(call),
+        ack: epoch_for(call, machine, true),
     };
     let key = RowKey::by_id(kinds::DRAIN_ACK, machine);
     let offer = RowKey::by_id(kinds::OFFER, machine);
@@ -63,6 +96,10 @@ pub(super) fn acknowledge(
 fn recorded(call: &Call, machine: Id) -> Option<Observation> {
     let key = RowKey::by_id(kinds::DRAIN_ACK, machine);
     call.view.get(&key)?.read_in_form::<Observation>().ok()
+}
+
+pub(crate) fn recorded_ack(call: &Call, machine: Id) -> Option<Id> {
+    recorded(call, machine).and_then(|o| o.ack)
 }
 
 fn scope_matches(call: &Call, machine: Id, serving: bool) -> bool {
@@ -131,9 +168,18 @@ fn exact_pin(call: &Call, id: Id, pinned: &WorkloadRow, place: Place) -> bool {
 
 // The offer can still be fresh after an Owner tightens a ceiling. Fit both
 // the advertised limits and the settings in force; never refresh seen_at here.
-fn fits_now(call: &Call, order: &OrderRow, pinned: &WorkloadRow, offer: &OfferRow) -> bool {
+fn fits_now(
+    call: &Call,
+    order: &OrderRow,
+    pinned: &WorkloadRow,
+    offer: &OfferRow,
+    serving: bool,
+) -> bool {
     let machine = offer.facts.machine;
-    let current = super::serving::offer_now(call, offer.facts.clone());
+    let mut current = super::serving::offer_now(call, offer.facts.clone());
+    if !serving {
+        current.execution = execution_for(call, machine, false);
+    }
     fit::fit(order, &pinned.pin, machine, &current, call.cx.at).is_empty()
 }
 
@@ -192,16 +238,20 @@ pub(crate) fn blockers_at(
         return Ok(vec![reason(words::LANE_CLOSED)]);
     }
     let role = &order.wishes.role;
-    if execution(call) == fit::EXECUTION_DRAINING {
+    let serving = asker.placed.is_some();
+    let exec = execution_for(call, machine, serving);
+    if exec.as_str() == fit::EXECUTION_DRAINING
+        || offer.execution.as_str() == fit::EXECUTION_DRAINING
+    {
         blocked.push(reason(words::MACHINE_DRAINING));
     } else if !role.is_empty() {
         let has_scope = scope_matches(call, machine, asker.placed.is_some());
-        let allowed = execution(call) == fit::EXECUTION_ON
-            && epoch(call).is_some()
+        let allowed = exec.as_str() == fit::EXECUTION_ON
+            && epoch_for(call, machine, serving).is_some()
             && has_scope
             && usable(call, machine, offer)
             && entries(call, machine, role).contains(&order.workload)
-            && fits_now(call, order, pinned, offer)
+            && fits_now(call, order, pinned, offer, serving)
             && match lies() {
                 Some(place) => {
                     let args = AdmissionArgs {
@@ -209,7 +259,7 @@ pub(crate) fn blockers_at(
                         role: role.clone(),
                         place,
                     };
-                    fits(call, asker, &args, offer, order.workload, pinned)?
+                    fits(call, asker, &args, offer, order.workload, pinned, serving)?
                 }
                 None => false,
             };
@@ -232,6 +282,7 @@ fn fits(
     offer: &OfferRow,
     id: Id,
     row: &WorkloadRow,
+    serving: bool,
 ) -> Result<bool, Refusal> {
     if !exact_pin(call, id, row, args.place) {
         return Ok(false);
@@ -255,7 +306,7 @@ fn fits(
         placed_at: call.cx.at,
     };
     let live = crate::fleet::at_offer(call, asker, None, &row.pin, &order, args.machine, offer)?;
-    Ok(live.is_empty() && fits_now(call, &order, row, offer))
+    Ok(live.is_empty() && fits_now(call, &order, row, offer, serving))
 }
 
 pub(super) fn admission(call: &Call) -> Result<Answer, Refusal> {
@@ -288,9 +339,13 @@ pub(super) fn admission(call: &Call) -> Result<Answer, Refusal> {
         return Ok(answer(&lane));
     }
     let machine = args.machine;
-    lane.epoch = epoch(call);
-    lane.draining = execution(call) == fit::EXECUTION_DRAINING;
     let offer = call.offer(machine);
+    lane.epoch = epoch_for(call, machine, false);
+    let exec = execution_for(call, machine, false);
+    lane.draining = exec.as_str() == fit::EXECUTION_DRAINING
+        || offer
+            .as_ref()
+            .is_some_and(|o| o.execution.as_str() == fit::EXECUTION_DRAINING);
     obligations(call, machine, offer.as_ref(), &mut lane)?;
     lane.accounting_pending = unassigned_boxes(call, args.place)?;
     boxes(call, &args, &mut lane)?;
@@ -300,12 +355,17 @@ pub(super) fn admission(call: &Call) -> Result<Answer, Refusal> {
 
 /// The issuer's projection of one lane, for a check inside another act. It counts no obligations.
 pub(super) fn lane(call: &Call, args: &AdmissionArgs) -> Result<LaneAdmission, Refusal> {
+    let offer = call.offer(args.machine);
+    let exec = execution_for(call, args.machine, false);
     let mut lane = LaneAdmission {
-        epoch: epoch(call),
-        draining: execution(call) == fit::EXECUTION_DRAINING,
+        epoch: epoch_for(call, args.machine, false),
+        draining: exec.as_str() == fit::EXECUTION_DRAINING
+            || offer
+                .as_ref()
+                .is_some_and(|o| o.execution.as_str() == fit::EXECUTION_DRAINING),
         ..Default::default()
     };
-    project(call, args, call.offer(args.machine).as_ref(), &mut lane)?;
+    project(call, args, offer.as_ref(), &mut lane)?;
     Ok(lane)
 }
 
@@ -316,9 +376,10 @@ fn project(
     lane: &mut LaneAdmission,
 ) -> Result<(), Refusal> {
     let machine = args.machine;
+    let exec = execution_for(call, machine, false);
     if lane.draining {
         lane.blockers.push(words::MACHINE_DRAINING);
-    } else if execution(call) != fit::EXECUTION_ON || lane.epoch.is_none() {
+    } else if exec.as_str() != fit::EXECUTION_ON || lane.epoch.is_none() {
         lane.blockers.push(words::EXECUTION_OFF);
     }
     let Some(observed) = recorded(call, machine) else {
@@ -353,7 +414,7 @@ fn project(
     };
     for id in entries(call, machine, &args.role) {
         if let Some(pin) = call.row(&RowKey::by_id(kinds::WORKLOAD, id))
-            && fits(call, &asker, args, offer, id, &pin)?
+            && fits(call, &asker, args, offer, id, &pin, false)?
         {
             lane.allowed.push(id);
         }

@@ -1172,6 +1172,80 @@ impl<'g> GateCalls<'g> {
         ))
     }
 
+    fn setting_origin_read(
+        &self,
+        key: &Name,
+        machine: Option<core_base::fingerprint::Id>,
+    ) -> Result<core_pack_api::SettingOrigin, Refusal> {
+        let (view, mut at) = self.setting_reader(&self.place)?;
+        if let Some(m) = machine {
+            if view.tables().keys.owner_of(key) != Some(&self.pack) {
+                return Err(Refusal::new(
+                    core_setting::words::UNKNOWN_KEY,
+                    format!("the pack {} declares no setting key {key}", self.pack),
+                ));
+            }
+            let decl = view.tables().keys.require(key)?;
+            if !decl.admits(core_decls::setting::PlaceKind::Machine) {
+                return Err(Refusal::new(
+                    core_setting::words::PLACE_NOT_ADMITTED,
+                    format!("the setting key {key} keeps no value at a machine's place"),
+                ));
+            }
+            at.machine = Some(m);
+        }
+        let gate = self.gate.try_borrow().map_err(|_| {
+            Refusal::new(
+                super::words::NESTED_TOO_DEEP,
+                "the Gate is already lent to a call of this body",
+            )
+        })?;
+        let origin = core_setting::value_with_origin(
+            &view.whole(),
+            &gate.folded.setting,
+            &view.tables().keys,
+            &self.pack,
+            key,
+            &at,
+            gate.folded.rooted,
+        )?;
+        let named = |act: &core_base::fingerprint::Id| {
+            let signed = core_vault::log::act(&view.whole(), &core_vault::ActId(*act))?;
+            let who = signed
+                .body
+                .actor
+                .or_else(|| {
+                    gate.folded
+                        .people
+                        .person_of_key(&signed.body.signer)
+                        .map(Into::into)
+                })
+                .map(Holder::person)
+                .or_else(|| {
+                    let m = gate.folded.machine.machine_of_key(&signed.body.signer)?;
+                    gate.folded
+                        .machine
+                        .stood_for(
+                            &m,
+                            &signed.id(),
+                            &signed.body.parents,
+                            gate.folded.ancestry(),
+                        )
+                        .then_some(Holder::machine(m.0))
+                })?;
+            Some(core_pack_api::SigningAct {
+                act: *act,
+                at: signed.body.at,
+                who,
+            })
+        };
+        Ok(core_pack_api::SettingOrigin {
+            value: origin.in_force.value,
+            mark: origin.mark,
+            acts: origin.acts.iter().filter_map(named).collect(),
+        })
+    }
+
     fn check_room_member(
         &self,
         room: core_base::fingerprint::Id,

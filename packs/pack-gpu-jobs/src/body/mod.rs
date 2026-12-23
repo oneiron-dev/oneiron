@@ -3,11 +3,11 @@
 //! place of the call: a row out of reach answers as a row that is not there.
 
 mod detached;
-mod orders;
-mod place_exit;
+pub(crate) mod orders;
+pub(crate) mod place_exit;
 mod placing;
 mod renting;
-mod reports;
+pub(crate) mod reports;
 mod results;
 mod serving;
 mod steer;

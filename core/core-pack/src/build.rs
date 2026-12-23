@@ -109,13 +109,14 @@ pub struct Tables {
 /// The tables of names, read off the lists of a build (card T15): a class resolves in Check-in's one list
 /// (`core_decls::checkin::classes`); an effect, a port and a Setting key resolve where one declaration declares them;
 /// a power is a verb's name, or one of the core's powers of the role table.
-fn holds_name(table: NameTable, name: &Name, effect: bool, verb: bool, port: bool, key: bool, kind: bool) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn holds_name(table: NameTable, name: &Name, effect: bool, power: bool, verb: bool, port: bool, key: bool, kind: bool) -> bool {
     match table {
         NameTable::CheckinClass => core_decls::checkin::classes::ALL.contains(name),
         NameTable::Effect => effect,
         // TRIAL[pack-powers]: card T15 wants every power to be a verb's; the core's powers that no core verb declares yet (memory.derive and four more) stay powers until they get their verb.
         // A power to run before a verb is the power of no verb and needs no declaration (`hooks::run_before`).
-        NameTable::Power => verb || core_decls::grant::powers::CORE.contains(name) || crate::hooks::verb_run_before(name).is_some(),
+        NameTable::Power => power || core_decls::grant::powers::CORE.contains(name) || crate::hooks::verb_run_before(name).is_some(),
         NameTable::Port => port,
         NameTable::SettingKey => key,
         NameTable::Verb => verb,
@@ -125,11 +126,18 @@ fn holds_name(table: NameTable, name: &Name, effect: bool, verb: bool, port: boo
 
 impl NameTables for Tables {
     fn holds(&self, table: NameTable, name: &Name) -> bool {
+        let risky_key_power = name
+            .as_str()
+            .strip_prefix("setting.key.")
+            .and_then(|k| Name::parse(k).ok())
+            .is_some_and(|k| self.keys.get(&k).is_some_and(|d| !d.set_by.is_normal()));
+        let is_verb = self.verbs.get(name).is_some();
         holds_name(
             table,
             name,
             self.effects.get(name).is_some(),
-            self.verbs.get(name).is_some(),
+            is_verb || risky_key_power,
+            is_verb,
             self.ports.get(name).is_some(),
             self.keys.get(name).is_some(),
             self.kinds.get(name).is_some(),
@@ -206,7 +214,7 @@ impl Tables {
         let declares = |table: NameTable, name: &Name| {
             let own = |t: NameTable| newcomer.declares(t, name);
             let key = newcomer.keys.iter().any(|k| &k.name == name);
-            holds_name(table, name, own(NameTable::Effect), own(NameTable::Power), own(NameTable::Port), key, own(NameTable::Kind))
+            holds_name(table, name, own(NameTable::Effect), own(NameTable::Power), own(NameTable::Verb), own(NameTable::Port), key, own(NameTable::Kind))
         };
         let calls_answered = |w: &NameUsed| {
             let Some(port) = newcomer.ports_offered.iter().find(|p| p.name == w.name) else { return true };
@@ -470,11 +478,22 @@ struct TablesBuilder {
 
 impl NameTables for TablesBuilder {
     fn holds(&self, table: NameTable, name: &Name) -> bool {
+        let risky_key_power = name
+            .as_str()
+            .strip_prefix("setting.key.")
+            .and_then(|k| Name::parse(k).ok())
+            .is_some_and(|k| {
+                self.keys
+                    .get(&k)
+                    .is_some_and(|(_, d)| !d.set_by.is_normal())
+            });
+        let is_verb = self.verbs.contains_key(name);
         holds_name(
             table,
             name,
             self.effects.contains_key(name),
-            self.verbs.contains_key(name),
+            is_verb || risky_key_power,
+            is_verb,
             self.ports.contains_key(name),
             self.keys.contains_key(name),
             self.kinds.contains_key(name),
