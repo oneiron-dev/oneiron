@@ -444,26 +444,48 @@ struct ResponsibleSymbols {
 #[cfg(test)]
 static TEST_SYMBOL_OVERRIDE: Mutex<Option<(&'static CStr, &'static CStr)>> = Mutex::new(None);
 
+/// Keeps a planted [`TEST_SYMBOL_OVERRIDE`] apart from the tests that need the real symbols: the
+/// override's guard holds it for writing, each of those tests holds it for reading.
 #[cfg(test)]
-struct SymbolOverrideGuard;
+static TEST_SYMBOL_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// A planted override. It owns the write half of [`TEST_SYMBOL_LOCK`] for its entire lifetime.
+#[cfg(test)]
+struct SymbolOverrideGuard {
+    _exclusive: std::sync::RwLockWriteGuard<'static, ()>,
+}
 
 #[cfg(test)]
 impl SymbolOverrideGuard {
     fn install(set_name: &'static CStr, get_name: &'static CStr) -> Self {
+        let exclusive = TEST_SYMBOL_LOCK
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         *TEST_SYMBOL_OVERRIDE
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some((set_name, get_name));
-        Self
+        Self {
+            _exclusive: exclusive,
+        }
     }
 }
 
 #[cfg(test)]
 impl Drop for SymbolOverrideGuard {
     fn drop(&mut self) {
+        // Fields drop after this body, so the override is gone before the write guard lets go.
         *TEST_SYMBOL_OVERRIDE
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
     }
+}
+
+/// Held by a test that expects the real `dlsym` symbols: no override can be planted meanwhile.
+#[cfg(test)]
+fn lock_real_responsible_symbols() -> std::sync::RwLockReadGuard<'static, ()> {
+    TEST_SYMBOL_LOCK
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 fn dlsym_responsible_pair(set_name: &CStr, get_name: &CStr) -> Option<ResponsibleSymbols> {
@@ -1598,6 +1620,71 @@ int main(void) {
         fence
     }
 
+    /// An unrelated `/bin/sleep 60`, killed and reaped on drop, also when an assertion panics.
+    struct UnrelatedSleep(std::process::Child);
+
+    impl UnrelatedSleep {
+        fn spawn() -> Self {
+            Self(
+                Command::new("/bin/sleep")
+                    .arg("60")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .expect("spawn unrelated sibling"),
+            )
+        }
+
+        fn pid(&self) -> i32 {
+            self.0.id() as i32
+        }
+    }
+
+    impl Drop for UnrelatedSleep {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// 12 busy CPU spinner threads, told to stop and joined on drop, also when an assertion panics.
+    struct BusySpinners {
+        stop_spin: Arc<AtomicBool>,
+        spinners: Vec<std::thread::JoinHandle<()>>,
+    }
+
+    impl BusySpinners {
+        fn start() -> Self {
+            let mut busy = Self {
+                stop_spin: Arc::new(AtomicBool::new(false)),
+                spinners: Vec::new(),
+            };
+            for _ in 0..12 {
+                let stop = Arc::clone(&busy.stop_spin);
+                busy.spinners.push(std::thread::spawn(move || {
+                    let mut x: u64 = 1;
+                    while !stop.load(Ordering::Relaxed) {
+                        for _ in 0..10_000 {
+                            x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        }
+                        std::hint::black_box(x);
+                    }
+                }));
+            }
+            busy
+        }
+    }
+
+    impl Drop for BusySpinners {
+        fn drop(&mut self) {
+            self.stop_spin.store(true, Ordering::SeqCst);
+            for spinner in self.spinners.drain(..) {
+                let _ = spinner.join();
+            }
+        }
+    }
+
     /// (a) Setting OFF: spawn works as today with public calls only, `RLIMIT_CORE = 0`,
     /// guest is NOT disclaimed to itself, and record names `public`.
     #[test]
@@ -1648,6 +1735,7 @@ int main(void) {
     /// process is NEVER killed.
     #[test]
     fn point_b_setting_on_disclaims_kills_double_fork_env_i_daemons_and_spares_unrelated() {
+        let _real_symbols = lock_real_responsible_symbols();
         let tmp = tempfile::tempdir().expect("tempdir");
         let guest_bin = compile_framed_guest(tmp.path());
         let bytes = std::fs::read(&guest_bin).expect("read guest");
@@ -1657,14 +1745,8 @@ int main(void) {
             args: Vec::new(),
         };
 
-        let mut unrelated = Command::new("/bin/sleep")
-            .arg("60")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn unrelated sibling");
-        let unrelated_pid = unrelated.id() as i32;
+        let unrelated = UnrelatedSleep::spawn();
+        let unrelated_pid = unrelated.pid();
 
         // Verify idle case (0 leftovers) + RLIMIT_CORE=0 + disclaimed responsible PID.
         {
@@ -1697,20 +1779,7 @@ int main(void) {
         }
 
         // 12 busy CPU spinner threads to load the Mac's cores during 12 double-fork trials.
-        let stop_spin = Arc::new(AtomicBool::new(false));
-        let mut spinners = Vec::new();
-        for _ in 0..12 {
-            let stop = Arc::clone(&stop_spin);
-            spinners.push(std::thread::spawn(move || {
-                let mut x: u64 = 1;
-                while !stop.load(Ordering::Relaxed) {
-                    for _ in 0..10_000 {
-                        x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
-                    }
-                    std::hint::black_box(x);
-                }
-            }));
-        }
+        let spinners = BusySpinners::start();
 
         let mut leftovers = 0usize;
         for trial in 0..12u32 {
@@ -1745,17 +1814,13 @@ int main(void) {
             }
         }
 
-        stop_spin.store(true, Ordering::SeqCst);
-        for s in spinners {
-            let _ = s.join();
-        }
+        drop(spinners);
 
         assert!(
             pid_alive(unrelated_pid),
             "unrelated sibling process must NEVER be killed"
         );
-        let _ = unrelated.kill();
-        let _ = unrelated.wait();
+        drop(unrelated);
         assert_eq!(
             leftovers, 0,
             "0 double-fork setsid env-i daemons may outlive disclaimed runs"
@@ -1766,10 +1831,6 @@ int main(void) {
     /// NO refusal, and its record states `public_fallback_unavailable`.
     #[test]
     fn point_c_setting_on_missing_symbol_falls_back_without_refusal() {
-        let _override = SymbolOverrideGuard::install(
-            c"oneiron_nonexistent_responsibility_setdisclaim",
-            c"oneiron_nonexistent_responsibility_get_pid",
-        );
         let tmp = tempfile::tempdir().expect("tempdir");
         let guest_bin = compile_framed_guest(tmp.path());
         let bytes = std::fs::read(&guest_bin).expect("read guest");
@@ -1780,6 +1841,10 @@ int main(void) {
         };
         let fence = unproven_fence(tmp.path(), &build);
         let sup = Supervisor::new(vec![build.clone()], vec![fence]);
+        let _override = SymbolOverrideGuard::install(
+            c"oneiron_nonexistent_responsibility_setdisclaim",
+            c"oneiron_nonexistent_responsibility_get_pid",
+        );
         let mut lease = sup
             .start(&ChildSpec {
                 policy: ChildPolicy::GuestDisclaimed,
@@ -1804,6 +1869,7 @@ int main(void) {
     /// chain) is STILL followed and killed by today's public tracker, with 0 leftovers.
     #[test]
     fn point_d_setting_on_self_disclaiming_grandchild_killed_by_public_tracker() {
+        let _real_symbols = lock_real_responsible_symbols();
         let tmp = tempfile::tempdir().expect("tempdir");
         let guest_bin = compile_framed_guest(tmp.path());
         let bytes = std::fs::read(&guest_bin).expect("read guest");
@@ -1939,5 +2005,55 @@ int main(void) {
             assert_eq!(p_val["fence_proved"], false);
             assert_eq!(p_val["tracking"], expected);
         }
+    }
+
+    /// A planted override keeps the tests that expect the real symbols out for as long as it
+    /// lives, and is cleared before the first of them gets in.
+    #[test]
+    fn symbol_override_keeps_real_symbol_tests_out_until_it_is_cleared() {
+        let planted = SymbolOverrideGuard::install(
+            c"oneiron_nonexistent_responsibility_setdisclaim",
+            c"oneiron_nonexistent_responsibility_get_pid",
+        );
+        assert!(lookup_responsible_symbols().is_none());
+        assert!(
+            matches!(
+                TEST_SYMBOL_LOCK.try_read(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ),
+            "a planted override must hold the lock for its entire lifetime"
+        );
+        let real_symbol_test = std::thread::spawn(|| {
+            let _real_symbols = lock_real_responsible_symbols();
+            lookup_responsible_symbols().is_some()
+        });
+        drop(planted);
+        assert!(
+            real_symbol_test.join().expect("join real-symbol test"),
+            "the override must be cleared before its lock is released"
+        );
+    }
+
+    /// An assertion that fails while the unrelated process and the spinners run leaves neither.
+    #[test]
+    fn failed_assertion_leaves_no_unrelated_process_and_no_spinner() {
+        let mut started = None;
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let unrelated = UnrelatedSleep::spawn();
+            let busy = BusySpinners::start();
+            started = Some((unrelated.pid(), Arc::downgrade(&busy.stop_spin)));
+            assert!(!pid_alive(unrelated.pid()), "fails while both run");
+        }));
+        assert!(failed.is_err(), "the assertion must fail mid-test");
+        let (unrelated_pid, stop_spin) = started.expect("both started");
+        assert!(
+            !pid_alive(unrelated_pid),
+            "the unrelated process must be killed and reaped"
+        );
+        assert_eq!(
+            stop_spin.strong_count(),
+            0,
+            "every spinner thread must have ended"
+        );
     }
 }
