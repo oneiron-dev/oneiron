@@ -10,6 +10,7 @@ use core_gate::core_body::part_a::setting::{self, RowSlot, RowSlotValue, SlotVal
 use core_gate::open::vault_place;
 use core_gate::view::run_sight::RunSight;
 use core_pack_api::SettingsInForce;
+use core_pack_api::definition::ContextPatch;
 use core_rows::memory::{EntityBody, EntityId, TABLE_ENTITY, entity_draft};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Change, RowKey, Stamp, View};
@@ -208,6 +209,24 @@ fn projection_is_only_for_installed_unnamed_spawn() {
     let mut lab = Lab::with_packs(vec![dispatch()]);
     let scout = lab.let_in_agent("Scout", &[SPAWN]);
     assert_eq!(chosen(&mut lab, &scout, SPAWN, &wire("solo", &task)), None);
+}
+
+/// A change of the view its child is given picks no definition: the choice that stands for the kind is handed on beside
+/// it, and to a start from a named definition none is, as ever.
+#[test]
+fn a_start_that_changes_the_view_is_handed_the_same_choice() {
+    let mut desk = Desk::new();
+    let task = desk.task.clone();
+    desk.set(SettingPlace::Vault, &[("solo", "vault")]);
+    let (lab, scout) = (&mut desk.lab, &desk.scout);
+    let (none, nothing, need) = (None::<&str>, None::<()>, Name::new("test.need"));
+    let fields = ("solo", none, nothing, need, &task, nothing, nothing);
+    let change = ContextPatch::default();
+    let unnamed = (4_u8, &fields, &change);
+    let standing = Some(names(&[("solo", "vault")]));
+    assert_eq!(chosen(lab, scout, SPAWN, &unnamed), standing);
+    let named = (5_u8, (id("definition"), None::<u32>), &fields, &change);
+    assert_eq!(chosen(lab, scout, SPAWN, &named), None);
 }
 
 #[test]

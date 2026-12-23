@@ -31,8 +31,8 @@ pub use forms_dispatch::{
 /// was started with. Of its questions this pack asks `ResolveInput::Run` alone.
 pub mod agentdef {
     pub use forms_agentdef::{
-        Bound, Definition, DefinitionSeen, DialValue, Edit, Entry, GetArgs, Patch, ResolveInput,
-        Resolved, SkillRef, VersionRef,
+        Bound, Definition, DefinitionSeen, DialValue, Edit, Entry, GetArgs, IN_CONTEXT, Patch,
+        ResolveInput, Resolved, ResolvedInContext, SkillRef, VersionRef,
     };
 }
 

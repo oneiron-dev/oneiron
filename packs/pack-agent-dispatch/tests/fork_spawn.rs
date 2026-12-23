@@ -8,6 +8,8 @@
 mod bench;
 #[path = "fork_spawn/bounds.rs"]
 mod bounds;
+#[path = "fork_spawn/context.rs"]
+mod context;
 #[path = "fork_spawn/definitions.rs"]
 mod definitions;
 #[allow(dead_code, reason = "the harness of `runs`, shared whole")]

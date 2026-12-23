@@ -282,6 +282,7 @@ impl Sheet {
             said: self.said.of(wanted, under),
             described_too: Vec::new(),
             changes: difference(&under.items, &wanted.items, &self.changes),
+            context: self.context.clone(),
         }
     }
 }

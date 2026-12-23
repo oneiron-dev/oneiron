@@ -34,7 +34,13 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<Vec<forms::ResolveInput>, Vec<definition_forms::ResolveInput>>(
         "ResolveInput, every case",
     );
+    kept.holds::<Vec<forms::ResolveInput>, Vec<definition_forms::ResolveInput>>(
+        "ResolveInput, in context",
+    );
     kept.holds::<forms::Resolved, definition_forms::Resolved>("Resolved");
+    kept.holds::<forms::ResolvedInContext, definition_forms::ResolvedInContext>(
+        "ResolvedInContext",
+    );
     kept.holds::<forms::SeatOf, pack_agent_definitions::forms::SeatOf>("SeatOf");
     kept.holds::<forms::SeatOfArgs, pack_agent_definitions::forms::SeatOfArgs>("SeatOfArgs");
     kept.holds::<forms::SkillRef, pack_agent_definitions::forms::SkillRef>("SkillRef");

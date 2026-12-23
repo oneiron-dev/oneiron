@@ -1,11 +1,13 @@
 //! Gate mirror of the two fork codecs and agentdef's selection read. Only
 //! authenticated read answers, never dispatch's seal, determine the cut.
 use super::*;
+use crate::call::run_cut::view::ViewCut;
 use crate::call::{Flight, run_cut};
 use crate::kinds::TABLE_RUN_FORK;
 use crate::verbs::VerbBody;
 use crate::view::inputs::InputsOnly;
 use crate::view::{BodyOf, NarrowedView};
+use core_pack_api::definition::{ContextPatch, ForkedContext, digest_of};
 use core_rows::memory::{EntityId, TABLE_ENTITY};
 use core_rows::store::{Draft, Expected};
 use core_setting::KEY_FORK_TEMPLATE;
@@ -70,6 +72,11 @@ enum Resolve<'a> {
         child: Id,
     },
 }
+
+/// The number of the choice whose call changes the view of the child too, and the tag of an
+/// answer that names such a change.
+const SELECT_IN_CONTEXT: u8 = 6;
+const IN_CONTEXT: u8 = 4;
 
 #[derive(Serialize, Deserialize)]
 struct Resolved {
@@ -151,28 +158,47 @@ fn frame(args: &[u8]) -> Vec<u8> {
 pub(super) struct Launch {
     named: Option<(Id, Option<u32>)>,
     args: ForkArgs,
+    /// What the call changes of the view its child is given.
+    context: Option<ContextPatch>,
     request: ContentHash,
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Option<Launch>, Refusal> {
-    let (named, args) = match bytes {
-        [2, tail @ ..] => (None, decode_exact(tail).ok_or_else(run_narrowed)?),
+    let (named, args, context) = match bytes {
+        [2, tail @ ..] => (None, decode_exact(tail).ok_or_else(run_narrowed)?, None),
         [3, tail @ ..] => {
             let (anchor, args) = decode_exact(tail).ok_or_else(run_narrowed)?;
-            (Some(anchor), args)
+            (Some(anchor), args, None)
+        }
+        [4, tail @ ..] => {
+            let (args, context) = decode_exact(tail).ok_or_else(run_narrowed)?;
+            (None, args, Some(context))
+        }
+        [5, tail @ ..] => {
+            let (anchor, args, context) = decode_exact(tail).ok_or_else(run_narrowed)?;
+            (Some(anchor), args, Some(context))
         }
         _ => return Ok(None),
     };
     Ok(Some(Launch {
         named,
         args,
+        context,
         request: ContentHash::of(bytes),
     }))
 }
 
+/// What the call of a start says itself of its child: of the definition, and of the view.
+#[derive(Clone, Debug)]
+pub(crate) struct Inline {
+    patch: Option<Patch>,
+    context: Option<ContextPatch>,
+}
+
 impl Launch {
-    pub(super) fn inline(self) -> Option<Patch> {
-        self.args.one_shot
+    pub(super) fn inline(self) -> Option<Inline> {
+        let (patch, context) = (self.args.one_shot, self.context);
+        (patch.is_some() || context.is_some()).then_some(Inline { patch, context })
     }
     pub(super) fn id(&self) -> Option<Id> {
         self.args.id
@@ -187,6 +213,7 @@ impl Launch {
         };
         self.named == original.named
             && widened_back == original.args
+            && self.context == original.context
             && narrowing_not_wider(
                 original.args.narrowing.as_ref(),
                 self.args.narrowing.as_ref(),
@@ -226,6 +253,39 @@ pub(crate) struct Record {
     chain: Vec<VersionRef>,
     inline: Option<ContentHash>,
     digest: ContentHash,
+    /// What the start changes of the view its child is given. It is no part of `digest`, and no
+    /// power is judged by it. `None`, as in a record from before there was such a change: nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    view: Option<ViewCut>,
+}
+
+impl Record {
+    pub(in crate::call::run_cut) fn view(&self) -> Option<&ViewCut> {
+        self.view.as_ref()
+    }
+
+    pub(in crate::call::run_cut) fn is_function(&self) -> bool {
+        self.kind == FUNCTION
+    }
+}
+
+/// What agentdef answered a start.
+struct Selected {
+    of: Resolved,
+    context: Option<ForkedContext>,
+    /// The caller, or a choice that stands for the kind, named the definition it is made of.
+    picked: bool,
+}
+
+impl Selected {
+    /// By the same rule as dispatch's seal: of the whole answer.
+    fn resolution(&self) -> Result<ContentHash, Refusal> {
+        let answer = match &self.context {
+            Some(context) => encode(&(&self.of, context))?,
+            None => encode(&self.of)?,
+        };
+        Ok(ContentHash::of(&answer))
+    }
 }
 
 pub(super) struct Proof<'a> {
@@ -297,14 +357,18 @@ impl Proof<'_> {
         ))
     }
 
-    fn select(&self, launch: &Launch, seen: &DefinitionSeen) -> Result<Resolved, Refusal> {
+    fn select(&self, launch: &Launch, seen: &DefinitionSeen) -> Result<Selected, Refusal> {
         let fork = &launch.args;
         // `grants_at_write` has just held this choice against the committing snapshot: it is the Setting in force.
         let standing = self.judged.settings.get(&KEY_FORK_TEMPLATE);
         let mut template = template(fork, launch.named.is_some(), standing, &seen.fields);
         let Some(row) = self.read.verbs.get(&RESOLVE) else {
-            if template.is_none() && fork.one_shot.is_none() {
-                return Ok(plain(&fork.kind, seen));
+            if template.is_none() && fork.one_shot.is_none() && launch.context.is_none() {
+                return Ok(Selected {
+                    of: plain(&fork.kind, seen),
+                    context: None,
+                    picked: launch.named.is_some(),
+                });
             }
             return Err(run_narrowed());
         };
@@ -312,12 +376,18 @@ impl Proof<'_> {
             return Err(run_narrowed());
         }
         let ask = |template| {
-            encode(&Resolve::Select {
-                own: seen.made,
-                kind: &fork.kind,
-                template,
-                one_shot: fork.one_shot.as_ref(),
-            })
+            let (own, kind, one_shot) = (seen.made, &fork.kind, fork.one_shot.as_ref());
+            match &launch.context {
+                None => encode(&Resolve::Select {
+                    own,
+                    kind,
+                    template,
+                    one_shot,
+                }),
+                Some(context) => {
+                    encode(&(SELECT_IN_CONTEXT, own, kind, template, one_shot, context))
+                }
+            }
         };
         // A name the caller did not give, under which nobody saved a definition, is no choice: the caller's own is
         // started. A name the caller did give is the caller's to hear of: agentdef's refusal ended this act before.
@@ -325,23 +395,41 @@ impl Proof<'_> {
             template = None;
         }
         let captured = self.capture(&RESOLVE, &ask(template)?)?;
-        let selected = decode_exact::<Option<Resolved>>(&captured.output)
-            .flatten()
-            .ok_or_else(run_narrowed)?;
+        let answer = match &captured.output[..] {
+            [IN_CONTEXT, answer @ ..] => {
+                let answer = decode_exact::<(Resolved, ForkedContext)>(answer);
+                answer.map(|(of, context)| (of, Some(context)))
+            }
+            answer => decode_exact::<Option<Resolved>>(answer)
+                .flatten()
+                .map(|of| (of, None)),
+        };
+        let (selected, context) = answer.ok_or_else(run_narrowed)?;
         if selected.kind != fork.kind
             || selected.chain.is_empty()
             || selected.fields.bound.propose_only
             || (fork.one_shot.is_some() && selected.delta != fork.one_shot)
+            || context.as_ref().and_then(|context| context.call.as_ref()) != launch.context.as_ref()
         {
             return Err(run_narrowed());
         }
-        Ok(selected)
+        let base = fork.one_shot.as_ref().and_then(|patch| patch.base);
+        Ok(Selected {
+            of: selected,
+            context,
+            picked: launch.named.is_some() || template.is_some() || base.is_some(),
+        })
     }
 
     /// Rebuild the reader chain on the committing snapshot, including the
     /// dispatch pack and the parent's frozen readers. A visibility change
     /// need not change the served row's own version.
-    fn verify_sources(&self, seen: &DefinitionSeen, selected: &Resolved) -> Result<(), Refusal> {
+    fn verify_sources(
+        &self,
+        seen: &DefinitionSeen,
+        selected: &Resolved,
+        changed: Option<&ViewCut>,
+    ) -> Result<(), Refusal> {
         let mut now = self.judged.clone();
         let live = judge::judge_power(
             self.read,
@@ -385,8 +473,9 @@ impl Proof<'_> {
                 return Err(run_narrowed());
             }
         }
-        for v in std::iter::once(&seen.made).chain(&selected.chain) {
-            let key = version_key(v);
+        let versions = std::iter::once(&seen.made).chain(&selected.chain);
+        let changed = changed.into_iter().flat_map(ViewCut::rows);
+        for key in versions.map(version_key).chain(changed) {
             if !view
                 .get(&key)
                 .is_some_and(|r| r.place.is_inside(&now.input.place))
@@ -404,8 +493,17 @@ impl Proof<'_> {
         cut: &mut RunCut,
         powers: &mut BTreeSet<Name>,
     ) -> Result<Record, Refusal> {
-        let selected = self.select(launch, seen)?;
-        self.verify_sources(seen, &selected)?;
+        let selection = self.select(launch, seen)?;
+        let asker = self.flight.actor.holder().id;
+        let changed = ViewCut::of_start(
+            selection.context.as_ref(),
+            selection.picked,
+            ViewCut::handed_on(self.read, self.judged, self.parent),
+            child_id(asker, launch.id().unwrap_or(self.flight.call.0)),
+        );
+        self.verify_sources(seen, &selection.of, changed.as_ref())?;
+        let resolution = selection.resolution()?;
+        let selected = selection.of;
         let bound = &selected.fields.bound;
         powers.retain(|power| bound.verbs.contains(power));
         let places = if bound.places.is_empty() {
@@ -434,7 +532,6 @@ impl Proof<'_> {
                 ..RunCut::default()
             });
         }
-        let resolution = ContentHash::of(&encode(&selected)?);
         let digest = ContentHash::of(&encode(&(&selected.fields, &selected.entries))?);
         Ok(Record {
             seal: ForkSeal {
@@ -448,6 +545,7 @@ impl Proof<'_> {
                 .transpose()?
                 .map(|bytes| ContentHash::of(&bytes)),
             digest,
+            view: changed,
         })
     }
 }
@@ -600,12 +698,20 @@ fn sources(spawn: &SpawnBinding, fork: &Record) -> Vec<RowKey> {
 struct Change {
     child: Id,
     sources: Vec<RowKey>,
+    /// What the call changes of the definition. Empty: nothing.
     #[serde(with = "core_rows::form::bytes")]
     bytes: Vec<u8>,
+    /// What it changes of the view its child is given. Empty: nothing.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "core_rows::form::bytes"
+    )]
+    context: Vec<u8>,
 }
 
 pub(crate) fn protect(bound: &BoundSpawn) -> Result<Batch, Refusal> {
-    let Some(patch) = &bound.inline else {
+    let Some(said) = &bound.inline else {
         return Ok(Batch::new());
     };
     let spawn = &bound.binding;
@@ -617,11 +723,29 @@ pub(crate) fn protect(bound: &BoundSpawn) -> Result<Batch, Refusal> {
     let row = Change {
         child: bound.child,
         sources,
-        bytes: encode(patch)?,
+        bytes: said.patch.as_ref().map_or(Ok(Vec::new()), encode)?,
+        context: said.context.as_ref().map_or(Ok(Vec::new()), encode)?,
     };
     let draft = Draft::in_form(key.clone(), TABLE_RUN_FORK, spawn.launch_place, &row)
         .map_err(|_| run_narrowed())?;
     Ok(Batch::new().expect(key, Expected::Absent).put(draft))
+}
+
+/// What the call that opened `run` at `place` changes of the view, held to the digest that was
+/// recorded of it, and the rows that call is of; `None`: it is not there any more, or is not that one.
+pub(in crate::call::run_cut) fn said_in_call(
+    view: &dyn View,
+    run: Id,
+    place: &Place,
+    digest: &ContentHash,
+) -> Option<(ContextPatch, Vec<RowKey>)> {
+    let row = view.get(&RowKey::by_id(TABLE_RUN_FORK, run))?;
+    let change: Change = row.read_in_form().ok()?;
+    let said: ContextPatch = decode_exact(&change.context)?;
+    let same = row.place == *place
+        && change.child == run
+        && digest_of(std::slice::from_ref(&said)) == *digest;
+    same.then_some((said, change.sources))
 }
 
 pub(crate) fn erased_with(view: &dyn View, erased: &[RowKey]) -> Batch {
@@ -681,7 +805,7 @@ pub(crate) fn context(
     } else {
         None
     };
-    encode(&(
+    let mut recorded = encode(&(
         child,
         spawn.asker.id,
         rec.parent,
@@ -690,8 +814,20 @@ pub(crate) fn context(
         &fork.chain,
         patch,
         &fork.digest,
-    ))
-    .map(Some)
+    ))?;
+    // Behind it, where the start itself changed the view: by what the versions keep, and by its call.
+    if let Some(changed) = &fork.view {
+        let kept = changed.of_definitions();
+        let said = changed.said_by(child).map(|digest| {
+            let said = said_in_call(&read.snapshot, child, &rec.launch_place, digest);
+            said.map(|(said, _)| said).ok_or_else(run_narrowed)
+        });
+        let said = said.transpose()?;
+        if said.is_some() || !kept.is_empty() {
+            recorded.extend(encode(&(&changed.view, kept, said))?);
+        }
+    }
+    Ok(Some(recorded))
 }
 
 #[cfg(test)]
@@ -711,5 +847,40 @@ mod tests {
         );
         assert_eq!(standing(None, Some(&dial), "solo"), Some("scribe"));
         assert_eq!(standing(None, Some(&dial), "reviewer"), None);
+    }
+
+    /// A start that changes no view is recorded in the bytes it always was, and a record from before is read as one.
+    #[test]
+    fn a_record_speaks_of_a_view_only_where_a_start_changed_it() {
+        #[derive(Serialize)]
+        struct Before {
+            seal: ForkSeal,
+            kind: String,
+            chain: Vec<VersionRef>,
+            inline: Option<ContentHash>,
+            digest: ContentHash,
+        }
+        let said = |text: &str| ContentHash::of(text.as_bytes());
+        let record = Record {
+            seal: ForkSeal {
+                request: said("a request"),
+                resolution: said("an answer"),
+            },
+            kind: "solo".into(),
+            chain: Vec::new(),
+            inline: None,
+            digest: said("the fields"),
+            view: None,
+        };
+        let before = Before {
+            seal: record.seal.clone(),
+            kind: record.kind.clone(),
+            chain: Vec::new(),
+            inline: None,
+            digest: said("the fields"),
+        };
+        let stored = core_rows::form::encode(&before).unwrap();
+        assert_eq!(core_rows::form::encode(&record).unwrap(), stored);
+        assert_eq!(core_rows::form::decode::<Record>(&stored).unwrap(), record);
     }
 }

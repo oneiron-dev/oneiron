@@ -1,5 +1,6 @@
 use super::*;
-use crate::definition::{Block, Cut};
+use crate::ContentHash;
+use crate::definition::{Block, ContextPatch, Cut, Layer, Reference};
 use core_rows::store::KEY_PART;
 
 /// Gate-proved identity of the active agent run an act belongs to ([`CoreCalls::agent_run`]).
@@ -47,6 +48,42 @@ pub struct ChildLayout {
     /// The views of the one that opened the child, as they were applied then: whole, so that the
     /// child reads nobody's definition to have them. None where the opener had made none.
     pub views: Vec<AppliedView>,
+    /// What the child's opening changes of the view it is given; `None`: nothing, or the act is made at another place.
+    pub context: Option<ChildContext>,
+}
+
+/// What the opening of a dispatch child changes of the view of one kind it starts with, bound to the child when it was
+/// opened. Until the child makes a view of its own, its view is the given one with these changes laid over it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChildContext {
+    /// The kind of view that is changed.
+    pub view: Name,
+    /// The very version of a view the child starts with, in place of the one the opener was shown.
+    pub pin: Option<Cut>,
+    /// In the order they are laid in.
+    pub changes: Vec<ChildChange>,
+}
+
+/// Changes a child starts with, and whose they are: of the opener's view, of the definition the child was started from, or
+/// of the call that opened it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChildChange {
+    pub layer: Layer,
+    pub says: ChangeSaid,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangeSaid {
+    /// Kept by this version of a definition. They are read there, by whoever is shown it, and held to the digest.
+    Kept { at: Reference, digest: ContentHash },
+    /// Said in the call that opened the child, or in the one that opened its opener, and the rows that call is of: an
+    /// erase of one of them takes what was said.
+    Call {
+        says: ContextPatch,
+        made_from: Vec<RowKey>,
+    },
+    /// Said in such a call, and taken by an erase since. The view it was of is not there to be shown.
+    Erased,
 }
 
 /// One view of the context board as it was applied: what a reader made of a preset of the board, at the

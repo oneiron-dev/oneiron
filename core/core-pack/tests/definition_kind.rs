@@ -1379,3 +1379,51 @@ proptest! {
         prop_assert_eq!(shown(&by_itself), shown(&alone), "with no preset its parent is under it");
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    /// Changes that are laid over a view, one after the other, make of it the view they were made for, in a plan as in
+    /// the blocks a reader goes on from; and a definition of another kind that keeps such changes gives them back as
+    /// they were.
+    #[test]
+    fn changes_laid_over_a_view_make_the_view_they_were_made_for(
+        first in any_definition(),
+        second in any_definition(),
+        third in any_definition(),
+    ) {
+        let cut = || Cut::of_parts(&BOARD, &[b"a view"]);
+        let view = |blocks| Definition::of_blocks(BOARD, cut(), blocks);
+        let [first, second, third] = [first, second, third].map(view);
+        let change = |from: &Definition, to: &Definition, pin| {
+            let Sparse { placed, removed, deleted, said } = Sparse::of(to, Some(from));
+            ContextPatch { pin, placed, removed, deleted, said }
+        };
+        let changes = [change(&first, &second, Some(cut())), change(&second, &third, None)];
+
+        let (blocks, kept) = patches_as_blocks(&START, &changes).unwrap();
+        let mut keeps = Definition::of_blocks(START, cut(), blocks);
+        keeps.kept = kept;
+        let some = changes.iter().filter(|says| !says.is_empty());
+        let some: Vec<ContextPatch> = some.cloned().collect();
+        prop_assert_eq!(patches_in(&keeps), Ok(some));
+
+        let overlay = |(layer, change): (Layer, &ContextPatch)| {
+            Overlay { layer, cut: None, says: change.says() }
+        };
+        let layers = [Layer::Template, Layer::Call].into_iter();
+        let laid: Vec<Overlay> = layers.zip(&changes).map(overlay).collect();
+        prop_assert_eq!(&overlaid(&first, &laid), &third.blocks);
+        let shown = |of: &Definition, laid: &[Overlay]| -> Vec<PlannedBlock> {
+            let layers = Layers { preset: Some(Made::alone(of)), ..Layers::default() };
+            let plan = resolve_over(&layers, laid, &Room::default(), &|_| Ok(None)).unwrap();
+            let blocks = plan.blocks.into_iter();
+            blocks.map(|block| PlannedBlock { reasons: BTreeMap::new(), ..block }).collect()
+        };
+        prop_assert_eq!(shown(&first, &laid), shown(&third, &[]));
+    }
+}

@@ -238,7 +238,8 @@ pub(crate) fn stage(call: &Call<'_>, asked: LayoutCall) -> Result<(LayoutStaged,
         }
     }
     let of_views = row.next.iter().flat_map(|next| &next.views);
-    let of_views: usize = of_views.map(|next| view::waiting(&row.views, next)).sum();
+    let of_views = of_views.map(|next| view::waiting(call, &row.views, next));
+    let of_views = of_views.sum::<Result<usize, Refusal>>()?;
     let staged = u32::try_from(row.staged.len() + of_views).unwrap_or(u32::MAX);
     Ok((LayoutStaged { staged }, batch.and(put(call, &row)?)))
 }

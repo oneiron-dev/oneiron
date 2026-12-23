@@ -12,9 +12,10 @@
 use crate::forms::{Definition, DefinitionWithEntries, EntryLabel, ListArgs, SaveArgs, VersionRef};
 use crate::rules::tree::Entry;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::definition::{Block, Cut};
+use core_pack_api::definition::{Block, ContextPatch, Cut, ForkedContext};
 use core_pack_api::rows::scope::Moment;
-pub use forms_agentdef::{Patch, ResolveInput, Resolved};
+use forms_agentdef::IN_CONTEXT;
+pub use forms_agentdef::{Patch, ResolveInput, Resolved, ResolvedInContext};
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
@@ -48,6 +49,13 @@ pub enum SaveInput {
         fields: DefinitionWithEntries,
         blocks: Vec<Block>,
     },
+    /// Tag 6: what a start from the definition changes of the view its child is given, in place of what it changed
+    /// before; an empty change is none. All else of the definition stays.
+    Context {
+        definition: Id,
+        after: Option<u32>,
+        context: ContextPatch,
+    },
 }
 
 /// A save as text.
@@ -68,6 +76,8 @@ struct SaveText {
     entries: Option<Vec<Entry>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     blocks: Option<Vec<Block>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context: Option<ContextPatch>,
 }
 
 impl SaveInput {
@@ -90,6 +100,9 @@ impl SaveInput {
                 template,
                 ..
             } => (definition, after, template.base),
+            SaveInput::Context {
+                definition, after, ..
+            } => (&Some(*definition), after, None),
             SaveInput::Promote { .. } => return None,
         };
         let mut on = Vec::from_iter(base);
@@ -149,6 +162,14 @@ impl SaveInput {
                 blocks: Some(blocks.clone()),
                 ..of(definition, after)
             },
+            SaveInput::Context {
+                definition,
+                after,
+                context,
+            } => SaveText {
+                context: Some(context.clone()),
+                ..of(&Some(*definition), after)
+            },
         }
     }
 
@@ -162,8 +183,19 @@ impl SaveInput {
             from_child,
             entries,
             blocks,
+            context,
         } = text;
-        match (fields, name, template, from_child, entries, blocks) {
+        let said = (fields, name, template, from_child, entries, blocks);
+        if let Some(context) = context {
+            let alone = said == (None, None, None, None, None, None);
+            let definition = definition.filter(|_| alone);
+            return definition.map(|definition| SaveInput::Context {
+                definition,
+                after,
+                context,
+            });
+        }
+        match said {
             (Some(fields), None, None, None, None, None) => Some(SaveInput::Fields(SaveArgs {
                 definition,
                 after,
@@ -223,6 +255,11 @@ impl Serialize for SaveInput {
                 fields,
                 blocks,
             } => labels_last(s, fields, (5u8, definition, after, &**fields, blocks)),
+            SaveInput::Context {
+                definition,
+                after,
+                context,
+            } => (6u8, definition, after, context).serialize(s),
         }
     }
 }
@@ -243,7 +280,8 @@ impl<'de> Deserialize<'de> for SaveInput {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<SaveInput, D::Error> {
         if d.is_human_readable() {
             let one_form = "a save is its fields, with entries or blocks or neither, \
-                            or a name with a template or with the run it is from";
+                            or a name with a template or with the run it is from, \
+                            or a definition with a context";
             let read = SaveInput::of_text(SaveText::deserialize(d)?);
             return read.ok_or_else(|| D::Error::custom(one_form));
         }
@@ -316,6 +354,11 @@ impl<'de> Visitor<'de> for SaveBytes {
                     fields: with_labels(seq, fields)?,
                 }
             }
+            6 => SaveInput::Context {
+                definition: next(seq)?,
+                after: next(seq)?,
+                context: next(seq)?,
+            },
             _ => return Err(A::Error::custom("no form of a save has this tag")),
         })
     }
@@ -421,6 +464,7 @@ pub struct CutSeen {
 
 /// What `agentdef.resolve` answers: to the first three questions and to `InspectCut` an `Option<Resolved>` and nothing
 /// around it (`None`: a run started before a launch recorded what it ran on), to the others under a tag of their own.
+/// So is a launch that changes the view its child is given: the bytes of every other one are what they were.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolveAnswer {
     Resolved(Option<Resolved>),
@@ -428,6 +472,20 @@ pub enum ResolveAnswer {
     Cuts(Vec<CutSeen>),
     /// Tag 3.
     Blocks(Vec<Block>),
+    /// Tag 4 ([`IN_CONTEXT`]).
+    InContext(Box<ResolvedInContext>),
+}
+
+impl ResolveAnswer {
+    /// What a launch runs on, with what it changes of the view.
+    pub(crate) fn of(resolved: Resolved, context: Option<ForkedContext>) -> ResolveAnswer {
+        match context {
+            Some(context) => {
+                ResolveAnswer::InContext(Box::new(ResolvedInContext { resolved, context }))
+            }
+            None => ResolveAnswer::Resolved(Some(resolved)),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -435,6 +493,7 @@ pub enum ResolveAnswer {
 enum AnswerText {
     Cuts { cuts: Vec<CutSeen> },
     Blocks { blocks: Vec<Block> },
+    InContext(Box<ResolvedInContext>),
     Resolved(Option<Resolved>),
 }
 
@@ -445,6 +504,7 @@ impl Serialize for ResolveAnswer {
                 ResolveAnswer::Resolved(resolved) => AnswerText::Resolved(resolved),
                 ResolveAnswer::Cuts(cuts) => AnswerText::Cuts { cuts },
                 ResolveAnswer::Blocks(blocks) => AnswerText::Blocks { blocks },
+                ResolveAnswer::InContext(answer) => AnswerText::InContext(answer),
             };
             return text.serialize(s);
         }
@@ -452,6 +512,7 @@ impl Serialize for ResolveAnswer {
             ResolveAnswer::Resolved(resolved) => resolved.serialize(s),
             ResolveAnswer::Cuts(cuts) => (2u8, cuts).serialize(s),
             ResolveAnswer::Blocks(blocks) => (3u8, blocks).serialize(s),
+            ResolveAnswer::InContext(answer) => (IN_CONTEXT, answer).serialize(s),
         }
     }
 }
@@ -463,6 +524,7 @@ impl<'de> Deserialize<'de> for ResolveAnswer {
                 AnswerText::Resolved(resolved) => ResolveAnswer::Resolved(resolved),
                 AnswerText::Cuts { cuts } => ResolveAnswer::Cuts(cuts),
                 AnswerText::Blocks { blocks } => ResolveAnswer::Blocks(blocks),
+                AnswerText::InContext(answer) => ResolveAnswer::InContext(answer),
             });
         }
         d.deserialize_tuple(2, AnswerBytes)
@@ -483,6 +545,7 @@ impl<'de> Visitor<'de> for AnswerBytes {
             1 => ResolveAnswer::Resolved(Some(next(seq)?)),
             2 => ResolveAnswer::Cuts(next(seq)?),
             3 => ResolveAnswer::Blocks(next(seq)?),
+            IN_CONTEXT => ResolveAnswer::InContext(next(seq)?),
             _ => return Err(A::Error::custom("no answer has this tag")),
         })
     }

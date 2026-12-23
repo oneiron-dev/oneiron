@@ -535,6 +535,11 @@ impl Outline {
         self.inside.get(zone).map(Vec::as_slice).unwrap_or_default()
     }
 
+    /// The zone `block` stands in.
+    pub(super) fn zone_of(&self, block: &BlockId) -> BlockId {
+        self.zones.get(block).cloned().unwrap_or(BlockId::WHOLE)
+    }
+
     /// Puts `block`, with everything in it, into `zone`: just after the first of `after` that
     /// stands there, else first. False, and nothing is changed, where the zone does not stand or
     /// is inside the block.
@@ -592,7 +597,7 @@ impl Outline {
     }
 
     fn spot(&self, block: &BlockId) -> Spot {
-        let zone = self.zones.get(block).cloned().unwrap_or(BlockId::WHOLE);
+        let zone = self.zone_of(block);
         let siblings = self.inside(&zone);
         let at = siblings.iter().position(|sibling| sibling == block);
         let after = at

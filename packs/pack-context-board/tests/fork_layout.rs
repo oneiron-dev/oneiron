@@ -9,6 +9,8 @@
 )]
 #[path = "board/set_up.rs"]
 mod set_up;
+#[path = "fork_layout/context.rs"]
+mod context;
 
 use core_gate::core_body::part_b::machine::NAME_AGENT;
 use core_machine::MachineId;

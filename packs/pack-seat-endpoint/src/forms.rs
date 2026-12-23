@@ -10,8 +10,8 @@ use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 pub use forms_agentdef::{
-    Bound, Definition, DefinitionSeen, DialValue, GetArgs, ResolveInput, Resolved, SkillRef,
-    VersionRef,
+    Bound, Definition, DefinitionSeen, DialValue, GetArgs, IN_CONTEXT, ResolveInput, Resolved,
+    ResolvedInContext, SkillRef, VersionRef,
 };
 
 pub use forms_dispatch::{

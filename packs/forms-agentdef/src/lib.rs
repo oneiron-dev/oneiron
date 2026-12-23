@@ -10,7 +10,7 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::definition::Cut;
+use core_pack_api::definition::{ContextPatch, Cut, ForkedContext};
 use core_pack_api::rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
 
@@ -219,6 +219,14 @@ pub enum ResolveInput {
         version: VersionRef,
         cut: Option<Cut>,
     },
+    /// `Select` for a launch whose call changes the view its child is given: that change beside the rest.
+    InContext {
+        own: VersionRef,
+        kind: String,
+        template: Option<String>,
+        one_shot: Option<Patch>,
+        context: Box<ContextPatch>,
+    },
 }
 
 /// What a launch runs on: `agentdef.resolve` answers the first three questions with an `Option` of it (`None`: a run
@@ -236,3 +244,15 @@ pub struct Resolved {
     /// The run the leaf was promoted from.
     pub from_child: Option<Id>,
 }
+
+/// What a launch runs on that changes the view its child is given, and what it changes of it. `agentdef.resolve` answers
+/// it behind [`IN_CONTEXT`], where the answer for any other launch begins as an `Option` does: that one's bytes are what
+/// they were.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedInContext {
+    pub resolved: Resolved,
+    pub context: ForkedContext,
+}
+
+/// The first byte of an answer of `agentdef.resolve` that is a [`ResolvedInContext`].
+pub const IN_CONTEXT: u8 = 4;

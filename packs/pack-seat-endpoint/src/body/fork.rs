@@ -6,7 +6,7 @@
 //! child's prompt by reference as it did. A run that is no child's is not asked for at all.
 
 use super::{decode, done_bytes, frame};
-use crate::forms::{ResolveInput, Resolved, RunRef, SeatRun};
+use crate::forms::{IN_CONTEXT, ResolveInput, Resolved, ResolvedInContext, RunRef, SeatRun};
 use crate::outside;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::{CoreCalls, InnerCall};
@@ -32,7 +32,12 @@ pub(super) fn instructions(
         Ok(bytes) => bytes,
         Err(word) => return Ok(Err(word)),
     };
-    let recorded: Option<Resolved> = decode(&bytes, "the answer of agentdef.resolve")?;
+    let what = "the answer of agentdef.resolve";
+    // What a start changed of the view its child is given is the board's to lay, in every frame the child asks it for.
+    let recorded: Option<Resolved> = match bytes.as_slice() {
+        [IN_CONTEXT, answer @ ..] => Some(decode::<ResolvedInContext>(answer, what)?.resolved),
+        _ => decode(&bytes, what)?,
+    };
     Ok(Ok(recorded.map(|recorded| recorded.fields.instructions)))
 }
 
@@ -253,6 +258,21 @@ mod tests {
         };
         let (_, calls) = try_on(&own, || panic!("no context is asked for"));
         assert_eq!(attempted(&calls).1[0], SAVED);
+    }
+
+    /// Behind a tag of its own stands the same answer, and behind that what the start changed of the child's view.
+    #[test]
+    fn a_child_whose_start_changed_its_view_is_sent_the_instructions_it_was_started_with() {
+        let in_context = || {
+            let InnerCall::Done(answer) = recorded() else {
+                panic!("it is recorded")
+            };
+            let view = (Name::new("board.turn"), 0_u8, 0_u8);
+            let view = postcard::to_allocvec(&view).expect("plain data");
+            InnerCall::Done([&[IN_CONTEXT], &answer[1..], &view].concat())
+        };
+        let (_, calls) = try_on(&child_run(), in_context);
+        assert_eq!(attempted(&calls).1[0], RENDERED);
     }
 
     #[test]

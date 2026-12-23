@@ -7,6 +7,7 @@
 //! (`Select`): a template, a base or a dial that moved since the start reaches no step. It writes no rendered word
 //! anywhere: a step keeps references and fingerprints ([`ContextMade`]).
 
+use super::child_view::{Started, answered, change_digest};
 use super::encode;
 use super::offered::{LocalToolSource, Offered, offered};
 use crate::forms::agentdef::{ResolveInput, Resolved, VersionRef};
@@ -14,16 +15,18 @@ use crate::forms::{Bind, ContextMade, RunRef, SeatRun, ToolSpec};
 use crate::{outside, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
+use core_pack_api::definition::ForkedContext;
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY};
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{ActContext, ActInput, CoreCalls, InnerCall};
 
 const PREFIX_DIGEST: Purpose = Purpose::new("loop.prefix.digest");
-const CHANGE_DIGEST: Purpose = Purpose::new("loop.context_change.digest");
 
 /// The recorded context of a run, with the tools this step is given of the connectors it chose.
 pub(super) struct Context {
     resolved: Resolved,
+    /// What the start changed of the view; the board draws it.
+    view: Option<ForkedContext>,
     offered: Offered,
 }
 
@@ -43,16 +46,17 @@ pub(super) fn recorded(
         args: encode(&ResolveInput::Run { child }),
         ..ActInput::default()
     };
-    let resolved = match core.call_verb(&outside::AGENTDEF_RESOLVE, &asked.encode()) {
-        InnerCall::Done(bytes) => postcard::from_bytes::<Option<Resolved>>(&bytes)
-            .map_err(|_| words::DEFINITION_NOT_SHOWN)?,
+    let started = match core.call_verb(&outside::AGENTDEF_RESOLVE, &asked.encode()) {
+        InnerCall::Done(bytes) => answered(&bytes).ok_or(words::DEFINITION_NOT_SHOWN)?,
         InnerCall::Refused(refusal) if refusal.word == outside::NO_SUCH_VERB => None,
         _ => return Err(words::DEFINITION_NOT_SHOWN),
     };
-    Ok(resolved.map(|resolved| Context {
+    let context = |(resolved, view): Started| Context {
         offered: offered(cx, core, tools, &resolved.fields.connectors),
         resolved,
-    }))
+        view,
+    };
+    Ok(started.map(context))
 }
 
 /// The child whose run this is: the one the run's own reference names, as the dispatcher proved it. An id out of a
@@ -117,12 +121,11 @@ impl Context {
 
     /// The evidence of a request whose system text is `system`, the text as it is sent.
     pub(super) fn made(&self, system: &str) -> ContextMade {
-        let change = self.resolved.delta.as_ref();
         ContextMade {
             kind: self.resolved.kind.clone(),
             prefix: Id::of(PREFIX_DIGEST, &[system.as_bytes()]),
             chain: self.resolved.chain.clone(),
-            change: change.map(|change| Id::of(CHANGE_DIGEST, &[&encode(change)])),
+            change: change_digest(&self.resolved, self.view.as_ref()),
             models: self.models().cloned(),
             connectors: self.resolved.fields.connectors.clone(),
             tools: self.offered.named.clone(),

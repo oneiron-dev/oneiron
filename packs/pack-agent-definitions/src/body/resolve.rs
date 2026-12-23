@@ -1,11 +1,13 @@
 //! `agentdef.resolve`: what a launch runs on, expanded from its root. A choice (`Select`) follows what is not pinned to
 //! its newest version, once, when it is made; a recorded launch (`Run`) is read back from the versions the Gate
 //! recorded, held to the digest recorded with them; and any version can be read exactly, as it stands under its label or
-//! at one of its cuts. All of it is a read under the call's own view: it gives nobody anything.
+//! at one of its cuts. All of it is a read under the call's own view: it gives nobody anything. What a launch changes of
+//! the view its child is given is answered beside the rest and is no part of it (`view_pin`).
 
 use super::document::{Exact, together};
 use super::projection::{Content, Fit};
 use super::read::{Link, Reads, Stands};
+use super::view_pin::{RecordedContext, kept_by};
 use super::{AgentDefinitionsBody, MadeRow, answering, legacy, no_such_definition, version_key};
 use crate::definition_forms::{CutSeen, Patch, ResolveAnswer, ResolveInput, Resolved, selector};
 use crate::forms::VersionRef;
@@ -13,7 +15,7 @@ use crate::rules::tree::malformed;
 use crate::words;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::definition::Cut;
+use core_pack_api::definition::{ContextPatch, Cut};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::Batch;
 use core_pack_api::{Answer, ContentHash, CoreCalls};
@@ -33,6 +35,9 @@ pub(super) struct Launch {
     chain: Vec<VersionRef>,
     pub(super) one_shot: Option<Patch>,
     digest: ContentHash,
+    /// Behind all that, where the launch changed the view.
+    #[serde(skip)]
+    pub(super) context: Option<RecordedContext>,
 }
 
 /// The record of the run `child`; `None`: it was started before a launch recorded what it ran on.
@@ -41,10 +46,24 @@ pub(super) fn recorded(core: &dyn CoreCalls, child: Id) -> Result<Option<Launch>
         return Ok(None);
     };
     let read = postcard::take_from_bytes::<Launch>(&bytes).ok();
-    let of_the_run = read.filter(|(launch, rest)| launch.child == child && rest.is_empty());
+    let of_the_run = read.filter(|(launch, _)| launch.child == child);
+    let of_the_run = of_the_run.and_then(|(mut launch, rest)| {
+        if rest.is_empty() {
+            return Some(launch);
+        }
+        let (context, rest) = postcard::take_from_bytes(rest).ok()?;
+        launch.context = Some(context);
+        rest.is_empty().then_some(launch)
+    });
     let why = "what the Gate recorded of the run does not read as a launch";
-    let (launch, _) = of_the_run.ok_or_else(|| Refusal::new(words::STORED_UNREADABLE, why))?;
-    Ok(Some(launch))
+    let unreadable = || Refusal::new(words::STORED_UNREADABLE, why);
+    of_the_run.map(Some).ok_or_else(unreadable)
+}
+
+/// The refusal of a recorded launch whose versions do not say any more what they said then.
+pub(super) fn content_unreadable() -> Refusal {
+    let why = "the versions the run was started on no longer read as they did then";
+    Refusal::new(words::STORED_UNREADABLE, why)
 }
 
 /// What `chain`, the root first, says together.
@@ -171,8 +190,7 @@ impl Reads<'_> {
             };
             (content.digest() == launch.digest).then_some((chain, content))
         });
-        let why = "the versions the run was started on no longer read as they did then";
-        ran.ok_or_else(|| Refusal::new(words::STORED_UNREADABLE, why))
+        ran.ok_or_else(content_unreadable)
     }
 
     /// Every reading a recorded label can stand for, the plainest first: what stands under it; the definition as it
@@ -229,9 +247,31 @@ impl Reads<'_> {
         Ok(content)
     }
 
-    fn ran(&self, launch: Launch) -> Result<Resolved, Refusal> {
+    fn ran(&self, launch: Launch) -> Result<ResolveAnswer, Refusal> {
         let (chain, content) = self.launched(&launch)?;
-        Ok(resolved(launch.kind, &chain, content, launch.one_shot))
+        let context = launch.context.map(|context| self.recorded_context(context));
+        let ran = resolved(launch.kind, &chain, content, launch.one_shot);
+        Ok(ResolveAnswer::of(ran, context.transpose()?))
+    }
+
+    /// The choice of a new launch, with the change of the view that its call says.
+    fn select(
+        &self,
+        own: VersionRef,
+        kind: String,
+        template: Option<&str>,
+        one_shot: Option<Patch>,
+        context: Option<ContextPatch>,
+    ) -> Result<ResolveAnswer, Refusal> {
+        let leaf = chosen(*self, own, template, one_shot.as_ref())?;
+        let (chain, content) = self.to_launch(leaf, Some(own.definition))?;
+        let content = match &one_shot {
+            Some(change) => content.changed(change)?,
+            None => content,
+        };
+        let context = self.context(&chain, context)?;
+        let chosen = resolved(kind, &chain, content, one_shot);
+        Ok(ResolveAnswer::of(chosen, context))
     }
 
     /// A version, as it stands under its label or at one of its cuts, after every version it takes its words from.
@@ -246,7 +286,7 @@ impl Reads<'_> {
 /// One version read by itself.
 fn inspected(chain: &[Link]) -> Result<ResolveAnswer, Refusal> {
     let read = resolved(SOLO.into(), chain, content_of(chain, Fit::Rest)?, None);
-    Ok(ResolveAnswer::Resolved(Some(read)))
+    Ok(ResolveAnswer::of(read, kept_by(chain)?))
 }
 
 fn resolved(kind: String, chain: &[Link], content: Content, one_shot: Option<Patch>) -> Resolved {
@@ -275,19 +315,18 @@ impl AgentDefinitionsBody {
                 kind,
                 template,
                 one_shot,
-            } => {
-                let leaf = chosen(reads, own, template.as_deref(), one_shot.as_ref())?;
-                let (chain, content) = reads.to_launch(leaf, Some(own.definition))?;
-                let content = match &one_shot {
-                    Some(change) => content.changed(change)?,
-                    None => content,
-                };
-                ResolveAnswer::Resolved(Some(resolved(kind, &chain, content, one_shot)))
-            }
-            ResolveInput::Run { child } => {
-                let ran = recorded(core, child)?.map(|launch| reads.ran(launch));
-                ResolveAnswer::Resolved(ran.transpose()?)
-            }
+            } => reads.select(own, kind, template.as_deref(), one_shot, None)?,
+            ResolveInput::InContext {
+                own,
+                kind,
+                template,
+                one_shot,
+                context,
+            } => reads.select(own, kind, template.as_deref(), one_shot, Some(*context))?,
+            ResolveInput::Run { child } => match recorded(core, child)? {
+                Some(launch) => reads.ran(launch)?,
+                None => ResolveAnswer::Resolved(None),
+            },
             ResolveInput::Inspect { version } => inspected(&reads.at(version, None)?)?,
             ResolveInput::InspectCut { version, cut } => inspected(&reads.at(version, Some(cut))?)?,
             ResolveInput::Cuts { version } => ResolveAnswer::Cuts(cuts(reads, version)?),

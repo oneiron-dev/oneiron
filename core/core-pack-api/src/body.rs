@@ -11,7 +11,8 @@
 //! inside the frame are the pack's and the core never reads them.
 
 pub use calls_agent::{
-    AgentRun, AppliedView, BOARD_LAYOUT, ChildLayout, LayoutSeed, NextLayout, board_layout_key,
+    AgentRun, AppliedView, BOARD_LAYOUT, ChangeSaid, ChildChange, ChildContext, ChildLayout,
+    LayoutSeed, NextLayout, board_layout_key,
 };
 pub use calls_text::{TextBranch, TextInForce};
 pub use calls_view::{ServedLink, ViewRead};

@@ -1,8 +1,10 @@
 //! Reference-only fork starts. The Gate proves the same anchor and selection independently.
+use super::view_patch::{Selected, asked, choose};
 use super::*;
 use crate::fork_forms::{Entry, ForkArgs, ForkSeal};
 use core_pack_api::decls::setting::Value;
-use forms_agentdef::{Definition, ResolveInput, Resolved, VersionRef};
+use core_pack_api::definition::ContextPatch;
+use forms_agentdef::{Definition, Resolved, VersionRef};
 
 const TEMPLATE: Name = Name::new("tasks.fork_template");
 
@@ -107,17 +109,14 @@ fn select(
     core: &dyn CoreCalls,
     named: bool,
     fork: &ForkArgs,
+    context: Option<&ContextPatch>,
     seen: &DefinitionSeen,
-) -> Result<Resolved, Refusal> {
+) -> Result<Selected, Refusal> {
     let mut template = template(fork, named, cx.settings.get(&TEMPLATE), &seen.fields);
-    let ask = |template: Option<&str>| -> Result<Option<Resolved>, Refusal> {
-        let req = ResolveInput::Select {
-            own: seen.made,
-            kind: fork.kind.clone(),
-            template: template.map(str::to_owned),
-            one_shot: fork.one_shot.clone(),
-        };
-        call_read(core, &outside::AGENTDEF_RESOLVE, &req, "agentdef.resolve")
+    let ask = |template: Option<&str>| {
+        let (own, kind) = (seen.made, fork.kind.clone());
+        let (template, one_shot) = (template.map(str::to_owned), fork.one_shot.clone());
+        choose(core, &asked(own, kind, template, one_shot, context))
     };
     let mut result = ask(template);
     // A standing choice names a definition the caller never asked for: where nobody saved one under that name, it
@@ -133,16 +132,17 @@ fn select(
         Err(why)
             if why.word.as_str() == "gate.no_such_verb"
                 && template.is_none()
-                && fork.one_shot.is_none() =>
+                && fork.one_shot.is_none()
+                && context.is_none() =>
         {
-            plain(&fork.kind, seen)
+            Selected::plain(plain(&fork.kind, seen))
         }
         other => other?.ok_or_else(unavailable)?,
     };
-    if selected.kind != fork.kind || selected.chain.is_empty() {
+    if selected.of.kind != fork.kind || selected.of.chain.is_empty() {
         return Err(unavailable());
     }
-    if selected.fields.bound.propose_only {
+    if selected.of.fields.bound.propose_only {
         return Err(Refusal::new(
             words::NOT_BUILT,
             "propose-only definition bounds are not supported in dispatch yet",
@@ -157,6 +157,7 @@ pub(super) fn launch(
     core: &dyn CoreCalls,
     anchor: Option<(Id, Option<u32>)>,
     fork: ForkArgs,
+    context: Option<&ContextPatch>,
     request: ContentHash,
 ) -> Result<Answer, Refusal> {
     let child = child_id(&cx.actor.id, &fork.id.unwrap_or(cx.act));
@@ -185,10 +186,10 @@ pub(super) fn launch(
         }
     };
     let saved = read_definition(core, definition, version)?;
-    let selected = select(cx, core, anchor.is_some(), &fork, &saved.seen)?;
+    let selected = select(cx, core, anchor.is_some(), &fork, context, &saved.seen)?;
     let seal = ForkSeal {
         request,
-        resolution: ContentHash::of(&encode(&selected)),
+        resolution: selected.digest(),
     };
     let args = SpawnArgs {
         definition,

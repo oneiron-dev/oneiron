@@ -15,30 +15,37 @@ const TASKS: Name = Name::new("tasks");
 const TASK: Name = Name::new("tasks.task");
 const DISPATCH: Name = Name::new("dispatch");
 const SPAWN: Name = Name::new("dispatch.spawn");
+/// The first byte of the unnamed route, and of the same with a change of the
+/// view the child is given behind it.
+const UNNAMED: u8 = 2;
+const UNNAMED_IN_CONTEXT: u8 = 4;
 
 /// Only the unnamed route without an explicit template or inline patch uses
 /// standing selection. Inspect the option tags before decoding the remainder;
-/// no patch or definition bytes need interpreting here.
+/// no patch or definition bytes need interpreting here. A change of the view
+/// picks no template, and is left unread.
 fn request(bytes: &[u8]) -> Option<(&str, RowKey)> {
-    let (&2, body) = bytes.split_first()? else {
+    let (tag, body) = bytes.split_first()?;
+    if ![UNNAMED, UNNAMED_IN_CONTEXT].contains(tag) {
         return None;
-    };
+    }
     let ((kind, None, None), rest) =
         postcard::take_from_bytes::<(&str, Option<&str>, Option<()>)>(body).ok()?
     else {
         return None;
     };
     type Tail = (Name, RowKey, Option<(Vec<Name>, Vec<Place>)>, Option<Id>);
-    let ((_, prompt, _, _), []) = postcard::take_from_bytes::<Tail>(rest).ok()? else {
-        return None;
-    };
-    Some((kind, prompt))
+    let ((_, prompt, _, _), of_the_view) = postcard::take_from_bytes::<Tail>(rest).ok()?;
+    (of_the_view.is_empty() == (*tag == UNNAMED)).then_some((kind, prompt))
 }
 
 impl Judged {
     /// Legacy and definition-anchored calls keep the ordinary owner-only settings.
     pub fn asks_fork_choice(&self) -> bool {
-        self.owner == DISPATCH && self.verb.name == SPAWN && self.input.args.first() == Some(&2)
+        let unnamed = [UNNAMED, UNNAMED_IN_CONTEXT].map(Some);
+        self.owner == DISPATCH
+            && self.verb.name == SPAWN
+            && unnamed.contains(&self.input.args.first().copied())
     }
 
     /// Apply the same extra sight (if any) as the body before looking up its prompt.

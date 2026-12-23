@@ -328,6 +328,61 @@ impl CompiledBody for ScriptedSlotBody {
     }
 }
 
+/// The rows that lead a run of the loop to the scripted filler: its provider, one model, the offer of that model, and
+/// the season that gives the loop's role to the offer.
+pub fn scripted_catalogue() -> (Provider, Model, OfferRow, Season) {
+    let provider = Provider {
+        name: SCRIPTED_SLOT_PACK.to_owned(),
+        filler: Name::new(SCRIPTED_SLOT_PACK),
+        locality: Locality::ThirdParty,
+        host: Some("scripted.invalid".to_owned()),
+        base_path: "/v1".to_owned(),
+        login: None,
+        codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_owned())]),
+        requests_a_minute: 0,
+        cache: CacheWindows::default(),
+        prepaid: false,
+        sends_output_cap: false,
+        max_output_tokens: 0,
+    };
+    let model = Model {
+        id: "family/scripted".to_owned(),
+        kinds: vec![CallKind::Generate],
+        takes_images: false,
+        takes_audio: false,
+        context_tokens: 100_000,
+        max_output_tokens: 1_000,
+        prices: Prices::default(),
+        descriptions: [
+            "scripted test model".to_owned(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ],
+        scores: Vec::new(),
+        retires_at: None,
+        abilities: Vec::new(),
+    };
+    let offer = OfferRow {
+        name: SCRIPTED_OFFER.to_owned(),
+        model: model.id.clone(),
+        provider: SCRIPTED_SLOT_PACK.to_owned(),
+        wire_model: SCRIPTED_WIRE_MODEL.to_owned(),
+        kinds: vec![CallKind::Generate],
+        paid: PaidBy::Free,
+        outside_agent: false,
+    };
+    let season = Season {
+        name: "latest".to_owned(),
+        roles: BTreeMap::from([(
+            loop_outside::MODEL_ROLE.to_owned(),
+            vec![SCRIPTED_OFFER.to_owned()],
+        )]),
+        replaced: None,
+    };
+    (provider, model, offer, season)
+}
+
 /// Enrolled agent seat with its key folder for `oneiron --as <key_folder>`.
 #[derive(Clone, Debug)]
 pub struct AgentSeat {
@@ -630,55 +685,7 @@ impl DoorSession<'_> {
     }
 
     pub fn configure_scripted_model(&self, place: Place) {
-        let provider = Provider {
-            name: SCRIPTED_SLOT_PACK.to_owned(),
-            filler: Name::new(SCRIPTED_SLOT_PACK),
-            locality: Locality::ThirdParty,
-            host: Some("scripted.invalid".to_owned()),
-            base_path: "/v1".to_owned(),
-            login: None,
-            codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_owned())]),
-            requests_a_minute: 0,
-            cache: CacheWindows::default(),
-            prepaid: false,
-            sends_output_cap: false,
-            max_output_tokens: 0,
-        };
-        let model = Model {
-            id: "family/scripted".to_owned(),
-            kinds: vec![CallKind::Generate],
-            takes_images: false,
-            takes_audio: false,
-            context_tokens: 100_000,
-            max_output_tokens: 1_000,
-            prices: Prices::default(),
-            descriptions: [
-                "scripted test model".to_owned(),
-                String::new(),
-                String::new(),
-                String::new(),
-            ],
-            scores: Vec::new(),
-            retires_at: None,
-            abilities: Vec::new(),
-        };
-        let offer = OfferRow {
-            name: SCRIPTED_OFFER.to_owned(),
-            model: model.id.clone(),
-            provider: SCRIPTED_SLOT_PACK.to_owned(),
-            wire_model: SCRIPTED_WIRE_MODEL.to_owned(),
-            kinds: vec![CallKind::Generate],
-            paid: PaidBy::Free,
-            outside_agent: false,
-        };
-        let season = Season {
-            name: "latest".to_owned(),
-            roles: BTreeMap::from([(
-                loop_outside::MODEL_ROLE.to_owned(),
-                vec![SCRIPTED_OFFER.to_owned()],
-            )]),
-            replaced: None,
-        };
+        let (provider, model, offer, season) = scripted_catalogue();
         self.owner_call_done(
             pack_model_routing::verbs::PROVIDER_PUT.as_str(),
             Some(place),

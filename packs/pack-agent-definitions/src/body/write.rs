@@ -29,7 +29,7 @@ use crate::{kinds, powers, purposes, receipt_words, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::definition::{
-    self as shared, Cut, DefinitionError, DefinitionSave, DefinitionWriter,
+    self as shared, ContextPatch, Cut, DefinitionError, DefinitionSave, DefinitionWriter,
 };
 use core_pack_api::rows::memory::{NewEntity, Source, TABLE_ENTITY};
 use core_pack_api::rows::scope::level;
@@ -160,7 +160,31 @@ impl AgentDefinitionsBody {
                 template,
             } => self.save_partial(call, definition, after, name, template),
             SaveInput::Promote { name, from_child } => self.promote(call, name, from_child),
+            SaveInput::Context {
+                definition,
+                after,
+                context,
+            } => self.save_context(call, definition, after, context),
         }
+    }
+
+    /// A save of what a start from the definition changes of the view its child is given, and of nothing else. An empty
+    /// change is none.
+    fn save_context(
+        &self,
+        call: Call<'_>,
+        definition: Id,
+        after: Option<u32>,
+        context: ContextPatch,
+    ) -> Result<Answer, Refusal> {
+        call.reads.pinned(std::iter::once(&context))?;
+        let over = self.over(call, &definition, after)?;
+        let content = over.content.clone();
+        let sheet = Sheet {
+            context: Vec::from_iter((!context.is_empty()).then_some(context)),
+            ..over.sheet.saying(&content, &over.under)
+        };
+        self.put_next(call, over, sheet, content, &[], true)
     }
 
     /// A save of every field.
@@ -234,7 +258,10 @@ impl AgentDefinitionsBody {
         if let Some(definition) = definition {
             let over = self.over(call, &definition, after)?;
             let content = over.written(&|_| Ok(content.clone()))?;
-            let sheet = given.saying(&content, &under);
+            let sheet = Sheet {
+                context: over.sheet.context.clone(),
+                ..given.saying(&content, &under)
+            };
             return self.put_next(call, over, sheet, content, &chain, base_on);
         }
         let sheet = given.saying(&content, &under);
@@ -250,7 +277,13 @@ impl AgentDefinitionsBody {
             Refusal::new(words::NO_RECORDED_CHANGE, why)
         };
         let launch = recorded(call.core, from_child)?.ok_or_else(nothing_to_keep)?;
-        let change = launch.one_shot.clone().ok_or_else(nothing_to_keep)?;
+        let context = launch.context.as_ref();
+        let context = context.and_then(|context| context.call.clone());
+        let change = match (&launch.one_shot, &context) {
+            (Some(change), _) => change.clone(),
+            (None, Some(_)) => Patch::default(),
+            (None, None) => return Err(nothing_to_keep()),
+        };
         let (chain, mut content) = reads.launched(&launch)?;
         let leaf = chain.last().ok_or_else(nothing_to_keep)?;
         let base = Base {
@@ -262,6 +295,7 @@ impl AgentDefinitionsBody {
         check_version(&content.answered())?;
         let given = Sheet {
             from_child: Some(from_child),
+            context: Vec::from_iter(context),
             ..Sheet::partial(name, base, change)
         };
         let sheet = given.saying(&content, &under);
@@ -312,9 +346,14 @@ impl AgentDefinitionsBody {
         let mut content = content_of(&chain, Fit::Rest)?;
         content.fields.name = args.name;
         check_version(&content.answered())?;
+        // What each version of the chain changes of the view, in the order a start from it lays them.
+        let context = chain.iter().flat_map(|link| link.sheet.context.clone());
         // A fork starts off when its origin is off: a copy does not switch anything on.
         let new = New {
-            sheet: Sheet::whole(&content),
+            sheet: Sheet {
+                context: context.collect(),
+                ..Sheet::whole(&content)
+            },
             content,
             from: versions(&chain),
             forked_from,

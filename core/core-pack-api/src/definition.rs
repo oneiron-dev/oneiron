@@ -13,11 +13,14 @@
 //!   and two compared.
 //! - [`resolve`](mod@resolve): what a call, a template, an agent and a preset say together, as one
 //!   ordered plan for a reader.
+//! - [`patch`]: a change of a view that is kept apart from it, by a definition of an agent or by the
+//!   call that starts one.
 //!
 //! Nothing here runs a query or a program, keeps a row or judges who may write: the reader that is
 //! handed a plan executes its sources, Memory's moves make every write, and the Gate judges them.
 
 pub mod document;
+pub mod patch;
 pub mod resolve;
 
 pub use document::{
@@ -25,10 +28,13 @@ pub use document::{
     DefinitionSave, DefinitionWriter, Edit, Frontiers, Kept, ONE_TEXT, Spot, Twin, compare, edited,
     is_one_text, one_text_cells,
 };
+pub use patch::{
+    ContextPatch, ForkedContext, KeptPatches, digest_of, patches_as_blocks, patches_in,
+};
 pub use resolve::{
     Allotment, BlockSource, Bound, BoundCut, Bounded, DefinitionDigest, Layer, Layers, LeftOut,
-    Made, Origin, Placed, PlannedBlock, PlannedValue, PlannedZone, Reason, ReferenceRead,
-    RenderedDigest, Room, SaidAt, Sparse, ViewPlan, WhyLeftOut, resolve,
+    Made, Origin, Overlay, Placed, PlannedBlock, PlannedValue, PlannedZone, Reason, ReferenceRead,
+    RenderedDigest, Room, SaidAt, Sparse, ViewPlan, WhyLeftOut, overlaid, resolve, resolve_over,
 };
 
 use core_base::register::Name;

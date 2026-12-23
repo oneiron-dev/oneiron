@@ -10,7 +10,9 @@ places it may use, and whether its writes land or wait as proposals) and values 
     shown. Nothing a block asks for is run by a save, a read or an admission;
   - `name` and `template`, only what it changes of another definition: it follows that one's newest version, or with
     `pin` stays on the version named;
-  - `name` and `from_child`, the change a run was started with, kept on the very version it ran on.
+  - `name` and `from_child`, the change a run was started with, kept on the very version it ran on;
+  - `definition` and `context`, what a start from that definition changes of the view of the context board its child is
+    given. All else of the definition stays, and an empty change is none.
 - A person or an agent who may read a definition and not save it sends the same call: it waits for a holder of the
   power, nothing changes until one says yes, and then it lands once, joined to what was saved meanwhile.
 - `agentdef.fork` copies a version under a new name; the copy names the version it came from.

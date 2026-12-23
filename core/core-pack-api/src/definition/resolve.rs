@@ -11,7 +11,7 @@
 
 use super::document::{Changed, Outline, changes};
 use super::{
-    Basis, BlockId, BlockKind, Cut, Definition, DefinitionError, Field, FieldValue, Fields,
+    Basis, Block, BlockId, BlockKind, Cut, Definition, DefinitionError, Field, FieldValue, Fields,
     Placement, Program, Query, Reference, Size, When,
 };
 use core_base::register::Name;
@@ -188,6 +188,16 @@ impl Sparse {
         }
         sparse
     }
+}
+
+/// A change that is laid over the layer of the one who says it, when all that layer holds is laid. It is for one that
+/// is no definition of the view: the start of an agent says it, or the definition the agent is started from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overlay {
+    pub layer: Layer,
+    /// The version of the definition that keeps it; `None`: a call said it.
+    pub cut: Option<Cut>,
+    pub says: Sparse,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -436,6 +446,17 @@ pub fn resolve(
     room: &Room,
     follow: &dyn Fn(&Reference) -> Result<Option<Definition>, DefinitionError>,
 ) -> Result<ViewPlan, DefinitionError> {
+    resolve_over(layers, &[], room, follow)
+}
+
+/// [`resolve`], with `overlays` laid over the layers, those of one layer in their order. With none it is the same plan,
+/// under the same digest.
+pub fn resolve_over(
+    layers: &Layers<'_>,
+    overlays: &[Overlay],
+    room: &Room,
+    follow: &dyn Fn(&Reference) -> Result<Option<Definition>, DefinitionError>,
+) -> Result<ViewPlan, DefinitionError> {
     let mut plan = Planning {
         room,
         blocks: Vec::new(),
@@ -451,6 +472,7 @@ pub fn resolve(
         (Layer::Preset, layers.preset),
         (Layer::Agent, layers.agent),
         (Layer::Template, layers.template),
+        (Layer::Call, None),
     ];
     for (layer, made) in below_the_call {
         let mut line_of_making: Vec<Made<'_>> = Vec::new();
@@ -470,6 +492,16 @@ pub fn resolve(
             };
             plan.lay(&mut laid, &input, &[], !made.definition.unread.is_empty());
             lines.insert(made.definition.cut.line);
+            inputs.push(input);
+        }
+        for overlay in overlays.iter().filter(|overlay| overlay.layer == layer) {
+            let input = Input {
+                layer,
+                cut: overlay.cut.clone(),
+                parent: None,
+                says: overlay.says.clone(),
+            };
+            plan.lay(&mut laid, &input, &[], false);
             inputs.push(input);
         }
     }
@@ -602,6 +634,52 @@ pub fn resolve(
         left_out,
         digest,
     })
+}
+
+/// The blocks of `definition` with `overlays` laid over them, in their order: what a reader's own view is made on when he
+/// first edits one that was changed for him. What finds no block, field or place there is left out.
+pub fn overlaid(definition: &Definition, overlays: &[Overlay]) -> Vec<Block> {
+    let mut laid = Laid::default();
+    let all_of_it = Overlay {
+        layer: Layer::Agent,
+        cut: None,
+        says: Sparse::of(definition, None),
+    };
+    for overlay in std::iter::once(&all_of_it).chain(overlays) {
+        laid.lay(&Input {
+            layer: overlay.layer,
+            cut: None,
+            parent: None,
+            says: overlay.says.clone(),
+        });
+    }
+    let fields_of = |id: &BlockId| {
+        let said = laid.said.get(id).into_iter().flat_map(BTreeMap::values);
+        let values = said.filter_map(|said| said.value.clone());
+        Fields::from(values.collect::<Vec<FieldValue>>())
+    };
+    let mut blocks = Vec::new();
+    let whole = fields_of(&BlockId::WHOLE);
+    if whole != Fields::default() {
+        blocks.push(Block {
+            fields: whole,
+            ..Block::whole()
+        });
+    }
+    let mut open = vec![BlockId::WHOLE];
+    while let Some(zone) = open.pop() {
+        if let Some(kind) = laid.kinds.get(&zone) {
+            let around = laid.outline.zone_of(&zone);
+            blocks.push(Block {
+                fields: fields_of(&zone),
+                id: zone.clone(),
+                kind: *kind,
+                zone: around,
+            });
+        }
+        open.extend(laid.outline.inside(&zone).iter().rev().cloned());
+    }
+    blocks
 }
 
 /// What the layers laid so far say together: of each field, the last that spoke of it.

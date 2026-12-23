@@ -9,6 +9,7 @@
 //! pack or on the core have a marked place below, never a stand-in.
 
 mod board_view;
+mod child_view;
 mod fork;
 mod offered;
 

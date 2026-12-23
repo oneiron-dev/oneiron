@@ -16,7 +16,8 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::definition::{
-    self as shared, Block, BlockId, BlockKind, Cut, Field, FieldValue, Fields, Frontiers, Kept,
+    self as shared, Block, BlockId, BlockKind, ContextPatch, Cut, Field, FieldValue, Fields,
+    Frontiers, Kept, patches_as_blocks, patches_in,
 };
 use core_pack_api::document::{DocumentId, Version};
 use core_pack_api::rows::form;
@@ -149,6 +150,9 @@ pub(super) struct Sheet {
     /// The description again, of another machine that said it for the first time too ([`shared::Twin`]).
     pub described_too: Vec<String>,
     pub changes: Vec<Change>,
+    /// What a start from it changes of the view its child is given, each made on what those before it left. It is no
+    /// content of the definition: no version takes it from another, and no digest of an agent's content is of it.
+    pub context: Vec<ContextPatch>,
 }
 
 /// The models a document says: their ids, and what they are called.
@@ -489,6 +493,10 @@ pub(super) fn blocks_of(
             Change::Add(item) => listing.item(item, &own_zones)?,
         }
     }
+    let context = patches_as_blocks(&kinds::DOCUMENT, &sheet.context);
+    let (context, cells) = context.map_err(does_not_read)?;
+    listing.blocks.extend(context);
+    listing.kept.extend(cells);
     Ok((arranged(listing.blocks, on), listing.kept))
 }
 
@@ -518,7 +526,10 @@ fn arranged(blocks: Vec<Block>, on: Option<&shared::Definition>) -> Vec<Block> {
 
 /// What the document `read` says. What the models are called is not in it ([`Models::labels`]).
 pub(super) fn sheet_of(read: &shared::Definition) -> Result<Sheet, Refusal> {
-    let mut sheet = Sheet::default();
+    let mut sheet = Sheet {
+        context: patches_in(read).map_err(does_not_read)?,
+        ..Sheet::default()
+    };
     let nothing = BTreeMap::new();
     for block in &read.blocks {
         let kept = read.kept.get(&block.id).unwrap_or(&nothing);

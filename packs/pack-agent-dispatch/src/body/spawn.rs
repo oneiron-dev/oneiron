@@ -15,6 +15,8 @@ use serde::Serialize;
 
 #[path = "forks.rs"]
 mod forks;
+#[path = "view_patch.rs"]
+mod view_patch;
 
 /// A saved version as `agentdef.get` answers it, and the bytes behind the form: the labels of the version's models. No
 /// child needs them; the digest its agent was admitted by covers them.
@@ -26,7 +28,7 @@ struct SavedDefinition {
 pub(super) fn decode(bytes: &[u8]) -> Result<SpawnInput, Refusal> {
     let what = "the arguments of dispatch.spawn";
     match bytes.first() {
-        Some(2 | 3) => decode_exact(bytes, what),
+        Some(2..=5) => decode_exact(bytes, what),
         _ => decode_exact(bytes, what).map(SpawnInput::Legacy),
     }
 }
@@ -44,10 +46,18 @@ pub(crate) fn run_spawn(
     core: &dyn CoreCalls,
     args_bytes: &[u8],
 ) -> Result<Answer, Refusal> {
+    let request = ContentHash::of(args_bytes);
     let args = match decode(args_bytes)? {
         SpawnInput::Legacy(args) => args,
         SpawnInput::Fork { anchor, args } => {
-            return forks::launch(cx, view, core, anchor, args, ContentHash::of(args_bytes));
+            return forks::launch(cx, view, core, anchor, args, None, request);
+        }
+        SpawnInput::InContext {
+            anchor,
+            args,
+            context,
+        } => {
+            return forks::launch(cx, view, core, anchor, args, Some(&context), request);
         }
     };
     let saved = read_definition(core, args.definition, args.version)?;

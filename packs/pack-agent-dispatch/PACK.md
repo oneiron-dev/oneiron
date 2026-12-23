@@ -16,6 +16,11 @@ the `dispatch.seat` port.
   definition by name; the Setting `tasks.fork_template` for the kind; the same key among the dials of the caller's
   definition; its own. A Setting or dial naming a definition nobody saved stops no spawn: the caller's own is started. A
   `definition` beside fork options is the resident that is started, and neither the Setting nor the dial is asked.
+- `context`, beside any of these, changes the view of the context board the child is given: whole blocks, or single
+  fields of a block by its id. A field it leaves unsaid is what the chosen definition keeps of such changes, else what
+  the caller's own applied view says, or with `pin` an exact version of a view. It chooses no definition and gives no
+  power, and nothing that is saved or set later moves it. A child of the kind `function` is given no view, so there it
+  changes nothing.
 - A template and a base are content, never an admission. The child has the powers and places that the admission, the
   caller's run, the call's `narrowing` and the choice ALL leave. An empty list of powers is none. A list of connectors
   is what a run is offered, not what it may do: a call of a tool is judged as any call.

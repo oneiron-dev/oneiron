@@ -12,6 +12,7 @@ mod legacy;
 mod projection;
 mod read;
 mod resolve;
+mod view_pin;
 mod write;
 
 pub use admit::{admitted_agent_id, agent_name};

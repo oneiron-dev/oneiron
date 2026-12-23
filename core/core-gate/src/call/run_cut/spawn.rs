@@ -235,7 +235,7 @@ pub(crate) struct BoundSpawn {
     pub(crate) binding: SpawnBinding,
     pub(crate) sign_in_alone: bool,
     pub(crate) child_draft: Option<ChildRecord>,
-    pub(crate) inline: Option<forks::Patch>,
+    pub(crate) inline: Option<forks::Inline>,
 }
 
 /// Authenticated inner read observation captured inside `GateCalls::inner_act`.

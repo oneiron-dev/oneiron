@@ -756,7 +756,7 @@ impl Vault {
     /// When a non-widening compiled pack upgrade already landed automatically at open at this exact
     /// pin, nothing remains to accept.
     pub fn accept_upgrade(&mut self, declaration: &Declaration) {
-        let already = core_pack::read_row(&self.host().gate().store.snapshot(), &declaration.name)
+        let already = core_pack::read_row(&self.host().gate().store_snapshot(), &declaration.name)
             .ok()
             .flatten()
             .is_some_and(|(_, row)| row.pin_in_force() == Some(declaration.pin()));

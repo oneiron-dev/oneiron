@@ -7,6 +7,7 @@
 pub(crate) mod ceiling;
 pub(crate) mod layout;
 pub(crate) mod spawn;
+pub(crate) mod view;
 
 use self::ceiling::{HolderCeiling, LaunchCeiling, PowerCell};
 use super::Flight;

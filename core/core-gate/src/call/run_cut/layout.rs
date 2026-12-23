@@ -8,6 +8,8 @@
 //! parent's rows. An edit made before the run that spawns was opened waits no more: that run was shown
 //! it. Nothing here refuses: with no board, or no layout that can be read, the child opens all the same.
 
+pub(super) mod view_seed;
+
 use super::{ActiveCut, apply_sight, spawn};
 use crate::judge::Judged;
 use crate::kinds::{KIND_RUN_LAYOUT, TABLE_RUN_LAYOUT};
@@ -198,6 +200,20 @@ fn bound(view: &dyn View, cut: &ActiveCut, place: &Place) -> Option<RunLayout> {
     (bound.agent == cut.record.agent && bound.place == *place).then_some(bound)
 }
 
+/// The layout and the views of a reader, or of the run of its that is given, as the act finds them at its place; `None`:
+/// it has set none, or they do not read.
+fn made_by(
+    read: &ReadState,
+    judged: &Judged,
+    parent: Option<&ActiveCut>,
+    (reader, run): (Id, Option<Id>),
+) -> Option<(Layout, Vec<AppliedView>)> {
+    let view = apply_sight(judged.callers_view(read, Some(&BOARD_PACK)), parent);
+    let row = view.get(&board_layout_key(reader, &judged.input.place, run))?;
+    let row: LayoutRow = row.read_in_form().ok()?;
+    Some(row.in_force(parent.map(|cut| cut.record.opened_at)))
+}
+
 /// The batch that binds its start layout to a child that is being opened: the applied layout, at the
 /// child's place, of the run it is opened in when that is a dispatch child itself (its own choice,
 /// else the seed it started with), and of the `starter` otherwise; with no such layout, the board's
@@ -219,11 +235,7 @@ pub(crate) fn bind(
     let (reader, run) = fork.map_or((starter, None), |cut| {
         (cut.record.agent, Some(cut.record.run_id))
     });
-    let view = apply_sight(judged.callers_view(read, Some(&BOARD_PACK)), parent);
-    let own = view
-        .get(&board_layout_key(reader, &place, run))
-        .and_then(|row| row.read_in_form::<LayoutRow>().ok())
-        .map(|row| row.in_force(parent.map(|cut| cut.record.opened_at)));
+    let own = made_by(read, judged, parent, (reader, run));
     let (own, views) = own.map_or((None, Vec::new()), |(layout, views)| (layout.seed(), views));
     let handed = fork.and_then(|cut| bound(&read.snapshot, cut, &place));
     let mut made_from = handed
@@ -273,8 +285,8 @@ fn default_in_force(read: &ReadState, judged: &Judged, agent: Id) -> Option<Valu
     Some(decided.ok()?.value)
 }
 
-/// What the board is told for an act made at `place` in the run of `cut`: the child, its agent, and
-/// the seed bound there. `None`: that run is no dispatch child.
+/// What the board is told for an act made at `place` in the run of `cut`: the child, its agent, the
+/// seed bound there, and what the child's opening changes of it. `None`: that run is no dispatch child.
 pub(crate) fn told(view: &dyn View, cut: &ActiveCut, place: &Place) -> Option<ChildLayout> {
     cut.record.spawn.as_ref()?;
     let bound = bound(view, cut, place);
@@ -284,6 +296,7 @@ pub(crate) fn told(view: &dyn View, cut: &ActiveCut, place: &Place) -> Option<Ch
         agent: cut.record.agent,
         seed,
         views,
+        context: view_seed::told(view, cut, place),
     })
 }
 

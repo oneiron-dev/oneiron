@@ -67,12 +67,20 @@ finish(JSON.stringify({
 With a `definition` beside them the resident of that definition is started, not you, and neither the Setting nor the
 dial is asked. A call with a `definition` and none of them is the start it always was.
 
+`context` stands beside any of these and changes no instruction. It changes the view of the context board the member is
+given: `said` gives fields of a block by its id (`{ aim: [{ Text: "Weigh the newest task first." }] }`), `deleted` names
+fields that count as said by nobody, `placed` puts a block in and `removed` takes one out. A field it leaves unsaid is
+what the definition the member is told from keeps (`agentdef.save({ definition, context })`), else what your own view
+says, or with `pin` an exact version of a view. `board.frame.read` with `explain` tells a member who said each field of
+a board that it kept.
+
 ## Keep one
 
 `agentdef.save({ name, from_child })` keeps the change a member was started with, on the very version it was started on.
-Until then it is a definition nowhere. Only who started the member may save it, and only a `one_shot` start has a change
-to save (`agentdef.no_recorded_change`). `agentdef.resolve` reads it back: `{ Inspect: { version } }` a saved version,
-its base and the child it came from; `{ Run: { child } }` what a member was started on.
+Until then it is a definition nowhere. Only who started the member may save it, and only a start with `one_shot` or
+`context` has a change to save (`agentdef.no_recorded_change`). `agentdef.resolve` reads it back:
+`{ Inspect: { version } }` a saved version, its base and the child it came from; `{ Run: { child } }` what a member was
+started on.
 
 ## Once, not twice
 
@@ -92,3 +100,6 @@ It runs at the seat your own definition names, whatever it is told:
   pack `dispatch` the power `model.offers`. The answer does not come back yet: the run ends `dispatch.seat_unreadable`.
 - `loop`, which runs a definition that names no seat: it asks no model yet. Its first try writes a row, and the Gate
   takes none from the seat of a started child (`gate.carry_answer_not_kept`).
+
+So neither sends a member its view yet. What `context` changed is bound to the member all the same, and the board shows
+it to every call the member makes.

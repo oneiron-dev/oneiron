@@ -4,6 +4,8 @@
 
 #[path = "definition_lines/calls.rs"]
 mod calls;
+#[path = "definition_lines/contexts.rs"]
+mod contexts;
 #[path = "definition_lines/earlier.rs"]
 mod earlier;
 #[path = "definition_lines/forks.rs"]
