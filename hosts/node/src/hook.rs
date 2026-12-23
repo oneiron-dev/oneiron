@@ -172,6 +172,11 @@
 //! the resident knows the picture is partial. A vault that cannot be reached, a key that is refused or a refusal of
 //! every read of a start fails as before. No read is told again: an end that could not read the room keeps the turn
 //! as one of its own with one post, or says it is not kept.
+//!
+//! THE SESSION'S OWN LOG (row seat-ingests-at-end-and-next-start): the event that names a session names its log too. A
+//! start marks where it lies, each end hands the whole of it over (`import.session`), whatever the room shows of the
+//! exchange, and a start hands over what an end did not ([`SESSION_LOGS`]). The room's turn names the session the vault
+//! keeps the log as ([`TRANSCRIPT`]), and the session names the turn.
 
 mod end_notice;
 mod ending;
@@ -179,6 +184,7 @@ mod exchange;
 mod frame;
 mod late_end;
 mod linked_answers;
+mod live_import;
 mod marks;
 mod model_start;
 pub mod outcome;
@@ -186,6 +192,7 @@ mod resumed;
 mod standing;
 pub mod stream;
 pub use late_end::{END_NOT_KEPT, NOT_KEPT_IN_TIME};
+pub use live_import::{LOG_KEPT, SESSION_LOGS, TRANSCRIPT};
 pub use resumed::INTERRUPTED_TURNS;
 
 use crate::code_mode_guide;
@@ -1146,6 +1153,8 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             let id = session
                 .or_else(|| session_of_input(&input))
                 .or_else(env_session);
+            // Where the session's log lies is marked before the door is asked anything.
+            let logged = live_import::opening(&hook, &input, id.as_deref());
             // Rotate before joining an MCP opening: that turn cannot acknowledge this epoch.
             let epoch = standing::epoch(
                 hook.folder.as_deref(),
@@ -1153,16 +1162,20 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
                 compact || standing::compact_event(&input),
             );
             let session = session_named(id);
-            resumed::run_start(&hook, &words, count, session.as_deref(), epoch)
+            let started = resumed::run_start(&hook, &words, count, session.as_deref(), epoch);
+            live_import::recover(&hook, logged.as_deref());
+            started
         }
         "end" => {
-            let handed = Handed::of(&stdin());
-            let session = session_named(
-                session
-                    .or_else(|| handed.session.clone())
-                    .or_else(env_session),
-            );
-            resumed::run_end(&hook, &handed, session.as_deref())
+            let mut handed = Handed::of(&stdin());
+            let id = session
+                .or_else(|| handed.session.clone())
+                .or_else(env_session);
+            let closing = resumed::is_killed_closing(&handed);
+            handed.log.begin(&hook, id.as_deref(), closing);
+            let ended = resumed::run_end(&hook, &handed, session_named(id).as_deref());
+            handed.log.settle(&hook);
+            ended
         }
         _ => usage(),
     }
@@ -1705,8 +1718,13 @@ fn runner(process: &str) -> bool {
             .any(|a| !a.starts_with("--") && a.contains('c')),
         "timeout" | "env" | "nice" | "nohup" | "stdbuf" | "setsid" => true,
         // a hook line's adapter given as code (row m3-door-start-joins-the-seats-open-turn: Antigravity's hooks run the
-        // kit's adapter as `python3 -c <code> start ...`, which ends with its hook): it is no harness either
-        n if n.starts_with("python") => args.get(1).is_some_and(|a| a == "-c"),
+        // kit's adapter as `python3 -c <code> start ...`, which ends with its hook; Claude's far hooks run theirs as
+        // `python3 -I -c <code> ...`): it is no harness either
+        n if n.starts_with("python") => args
+            .iter()
+            .skip(1)
+            .take_while(|a| a.starts_with('-'))
+            .any(|a| a == "-c"),
         _ => false,
     }
 }
@@ -2026,6 +2044,7 @@ fn close_killed_starts(
         if std::fs::rename(&path, &taken).is_err() {
             continue;
         }
+        live_import::killed(hook, folder, &text);
         let (began, last_beat) = (
             mark_began(&text),
             modified
@@ -2913,6 +2932,14 @@ fn scored_text(t: &Value) -> String {
         && stamped_pair(last, SEAT_END).is_some()
         && kept_by_hooks(t)
     {
+        let log = body.rsplit_once('\n');
+        let body = log.map_or(body, |(before, line)| {
+            if line.starts_with(TRANSCRIPT) {
+                before
+            } else {
+                body
+            }
+        });
         text.truncate(body.len());
     }
     text
@@ -6180,6 +6207,8 @@ struct Handed {
     /// Why the harness's transcript could not be read, when it could not (and no field gave what was said): the
     /// end of the turn is not known, so the turn is kept as not Complete, with this reason.
     unread: Option<String>,
+    /// The log of the whole session, whatever of its last exchange stands above.
+    log: live_import::SessionLog,
 }
 
 impl Handed {

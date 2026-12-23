@@ -85,19 +85,21 @@ M2_ANSWER='{"placing":{"room":"@ROOM@","thread":"TURN","head":"TURN","answers":"
 # what the lead said from Antigravity's transcript (JSON lines: USER_INPUT, then PLANNER_RESPONSE rows with content),
 # hands `hook end` what was asked and said, and lets the session stop. A transcript it cannot read (none named, missing,
 # not JSON lines) is no empty answer: it hands `hook end` the reason as `unread`, says it on the standard error, and the
-# turn is kept as not Complete (the next start tells the seat so; row hole-stop-unread-transcript). No single quote in
-# it: it is quoted whole.
+# turn is kept as not Complete (the next start tells the seat so; row hole-stop-unread-transcript). Both events hand the
+# hook what names the conversation and its log (transcriptPath, conversationId, rootConversationId): the whole log goes
+# into the vault by it, whatever this reads of the last exchange. No single quote in it: it is quoted whole.
 M2_ANTIGRAVITY_HOOK='import json, subprocess, sys
 event, run = sys.argv[1], sys.argv[2:] + ["hook", sys.argv[1]]
 hook = json.load(sys.stdin)
 asked, said, session = hook.get("lastUserInput") or "", [], hook.get("conversationId")
+whose = {k: hook[k] for k in ("transcriptPath", "conversationId", "rootConversationId") if hook.get(k)}
 if event == "start":
     invocation, root = hook.get("invocationNum"), hook.get("rootConversationId")
     first = invocation is None or (type(invocation) is int and invocation == 0)
     if not first or (root is not None and root != session):
         print("{}")
         sys.exit(0)
-    recall = subprocess.run(run, input=json.dumps({"prompt": asked, "session_id": session}), stdout=subprocess.PIPE, text=True).stdout
+    recall = subprocess.run(run, input=json.dumps(dict(whose, prompt=asked, session_id=session)), stdout=subprocess.PIPE, text=True).stdout
     print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": recall}}]} if recall.strip() else {}))
 else:
     exchange = []
@@ -124,7 +126,7 @@ else:
     end = {"asked": asked, "unread": unread} if unread else {"asked": asked, "said": "\n".join(said)}
     if not unread and any(p["type"] != "text" for p in exchange):
         end["exchange_parts"] = exchange
-    subprocess.run(run, input=json.dumps(dict(end, session_id=session)), stdout=sys.stderr, text=True)
+    subprocess.run(run, input=json.dumps(dict(whose, **end, session_id=session)), stdout=sys.stderr, text=True)
     print(json.dumps({"decision": "stop"}))'
 # what `hook start` and `hook end` write (hosts/node/src/hook.rs, OPENED and WROTE)
 M2_OPENED="turn started with the vault's recall"
@@ -195,21 +197,33 @@ speaks() {
   done
   [ "$(actor "$out")" = "$LEAD" ] || { WHY="people.read on ${side^^} with the lead's key was answered as $(actor "$out"), not the lead $LEAD"; return 1; }
 }
-# pack_in <pack>: its verbs are in force at A's door (installed now when they are not), and at B's
+# pack_in <pack> [<seconds>]: its verbs are in force at A's door (installed now when they are not), and at B's
 pack_in() {
-  local p=$1 i
+  local p=$1 i secs=${2:-60}
   has() { python3 -I -c 'import json, sys; sys.exit(0 if any(v["name"].startswith(sys.argv[2] + ".") for v in json.load(open(sys.argv[1]))["output"]) else 1)' "$1" "$p" 2>/dev/null; }
   ask "pack.list_verbs on A" "$T/verbs" oa call pack.list_verbs null || return 1
   if ! has "$T/verbs"; then
     ask "\`install $p\` at A's door" "$T/install.$p" oa install "$p" || return 1
     echo "passed: the pack $p was installed at A's door" >&2
   fi
-  for i in $(seq 1 60); do
+  for i in $(seq 1 "$secs"); do
     oa call pack.list_verbs null > "$T/verbs" 2> "$T/verbs.err" && has "$T/verbs" \
       && ob --as "$TB/ann" call pack.list_verbs null > "$T/verbs.b" 2> "$T/verbs.b.err" && has "$T/verbs.b" && return 0
     sleep 1
   done
-  WHY="the verbs of the pack $p are not in force on A and on B 60 s after its install: $(first "$T/verbs.err" "$T/verbs.b.err")"; return 1
+  WHY="the verbs of the pack $p are not in force on A and on B $secs s after its install: $(first "$T/verbs.err" "$T/verbs.b.err")"; return 1
+}
+# reading_packs: a seat's hooks hand its whole sessions to the pack import (import.session, hosts/node/src/hook/live_import.rs);
+# extract lists what in them is owed a reading, and dreamer reads it. The Owner installs them as notes and talk; who may use
+# them where stays as the grants and roles in force say: none is made here. A program or a vault that does not take one of them
+# yet is said, and the seat is attached all the same: its hooks mark the logs they could not hand over, and hand them over once
+# the pack is in, by a later attachment or by the Owner's own `install`
+reading_packs() {
+  local p was=${WHY:-}
+  for p in import extract dreamer; do
+    pack_in "$p" 10 || echo "not brought in: the pack $p, so the seat's sessions wait for it: $WHY" >&2
+  done
+  WHY=$was
 }
 
 # lead_owners_confirm <call name> <args_raw>: lead_a's people.enrol_key on A answered held, in $T/b.enrol;
@@ -264,6 +278,7 @@ attach_acts() {
   { [ ! -e "$KA" ] || definition_key "$name" a; } && { on_b "[ ! -e $(printf %q "$KB") ]" || definition_key "$name" b; } \
     || { WHY="a half-made attachment of $name lies beside the vault (the key folder lead-$name, and no record lead-$name.made): an earlier run ended red; move the folder away on both machines, then attach"; definition_half "$name"; return 1; }
   pack_in notes && pack_in talk || return 1
+  reading_packs
   if [ -n "$DEFINITION_REF" ]; then definition_admit "$name" && definition_home "$name" || return 1
   else company_lead "$name" && company_home "$name" "$LEAD" || return 1; fi
   for k in plan decision result; do
@@ -640,9 +655,9 @@ kit() {
   # rows given to the seat by name with the kit's lines alone; a company's kit has no table and no such variable. A
   # --table, or an ONEIRON_TABLE set at the hook's call after the kit's line, still wins
   [ ! -f "$FA/lead-$1.made" ] || table=$(sed -n 's/^table=//p' "$FA/lead-$1.made" | tail -n 1)
-  python3 -I - "$1" "$PA" "$KA" "$SEAT_A" "$COMPANY" "$ROOM" "$LEAD" "$OWNER" "$(uname -n)" "$M2_ANSWER" "$KB" "${M1_HOST_B:-this machine}" "${A_VAULT:0:12}" "$DOOR_A" "${2:-company}" "${HARNESS:-claude-code}" "$M2_ANTIGRAVITY_HOOK" "$exports" "$table" "${VAULT_HOST:-}" "$(cd "$M2_HERE/../m3" && pwd)/company_asks.sh" <<'PY'
+  python3 -I - "$1" "$PA" "$KA" "$SEAT_A" "$COMPANY" "$ROOM" "$LEAD" "$OWNER" "$(uname -n)" "$M2_ANSWER" "$KB" "${M1_HOST_B:-this machine}" "${A_VAULT:0:12}" "$DOOR_A" "${2:-company}" "${HARNESS:-claude-code}" "$M2_ANTIGRAVITY_HOOK" "$exports" "$table" "${VAULT_HOST:-}" "$(cd "$M2_HERE/../m3" && pwd)/company_asks.sh" "$M2_HERE/session_event.py" <<'PY'
 import json, os, shlex, sys
-name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part, harness, adapter, exports, table, vault_host, asks = sys.argv[1:]
+name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part, harness, adapter, exports, table, vault_host, asks, session_event = sys.argv[1:]
 q = shlex.quote
 # Caller names the actual model of this kit; not a request to choose or start one.
 model = os.environ.get("ONEIRON_MODEL") or "unknown"
@@ -778,7 +793,9 @@ if harness == "antigravity":
     plugin, at = "oneiron-vault", "<workspace>/.agents"
     here = "env " + " ".join(q(f"{k}={v}") for k, v in [("ONEIRON_DOOR", seat), ("ONEIRON_AS", key), ("ONEIRON_PLACE", place), ("ONEIRON_ROOM", room)]
                              + list(identity.items()) + ([("ONEIRON_TABLE", table)] if table else [])) + " " + q(program)
-    there = f"ssh -o BatchMode=yes {host} {q(four + ' ' + q(program))}"
+    # the log lies where the harness runs: session_event.py takes its bytes along, whole in the line but for what it is
+    carries = open(session_event, encoding="utf-8").read().split('"""\n', 1)[1]
+    there = f"python3 -I -c {q(carries)} ssh -o BatchMode=yes {host} {q(four + ' ' + q(program))}"
     hooks = lambda run: json.dumps({"oneiron": {event: [{"type": "command", "command": f"python3 -c {q(adapter)} {word} {run}", "timeout": 60}]
                                                 for event, word in [("PreInvocation", "start"), ("Stop", "end")]}})
     company = company[:3] + [

@@ -70,12 +70,29 @@ _SSH_ADAPTER_RE = re.compile(
     r'host, shlex\.join\(\["env", \*words\]\)\]\)$'
 )
 
+# In a far hook it stands before the ssh: it reads the session's log here, where Claude Code writes it, and hands its
+# bytes over with the event. Its text is the file's after the lines that say what it is.
+EVENT = (Path(__file__).resolve().parents[2] / "tools/m2/session_event.py").read_text(encoding="utf-8").split('"""\n', 1)[1]
+
+# Of a failure it passes on the session, and where its log lies: never what the failure says.
 FAILURE = """import json, subprocess, sys
+event = json.load(sys.stdin)
+session = event["session_id"]
+if not isinstance(session, str) or not session.strip():
+    sys.exit("StopFailure needs a session_id")
+end = {"session_id": session, "unread": "Claude Code reported StopFailure"}
+if event.get("transcript_path"):
+    end["session_log"] = event["transcript_path"]
+sys.exit(subprocess.run(sys.argv[1:], input=json.dumps(end).encode()).returncode)"""
+# Earlier kits passed on the session alone. It is known only to be replaced.
+OLD_FAILURE = """import json, subprocess, sys
 session = json.load(sys.stdin)["session_id"]
 if not isinstance(session, str) or not session.strip():
     sys.exit("StopFailure needs a session_id")
 end = {"session_id": session, "unread": "Claude Code reported StopFailure"}
 sys.exit(subprocess.run(sys.argv[1:], input=json.dumps(end).encode()).returncode)"""
+# The adapters that stand before a hook's own words.
+BEFORE = (EVENT, FAILURE, OLD_FAILURE)
 
 # Entries that agree on these are one seat's, whatever program, model or budget they name.
 SEAT = ("ONEIRON_AS", "ONEIRON_DOOR", "ONEIRON_PLACE", "ONEIRON_ROOM")
@@ -205,7 +222,7 @@ def invocation(line):
         if words[0] in ENV:
             bindings, words = split_bindings(words[1:])
             named.extend(bindings)
-        elif words[:4] == ["python3", "-I", "-c", FAILURE]:
+        elif words[:3] == ["python3", "-I", "-c"] and words[3:4] and words[3] in BEFORE:
             words = words[4:]
         elif words[:3] == ["python3", "-I", "-c"] and len(words) >= 5 and (words[3] in ADAPTERS or _SSH_ADAPTER_RE.fullmatch(words[3])):
             host = words[4]
@@ -385,6 +402,8 @@ def install(
             claim("MCP registration", line, {**inherited, **old.get("env", {})}, mine, program)
     servers["oneiron"] = server
     run = command(host, binding, program, "hook", adapter=adapter)
+    if host:
+        run = ["python3", "-I", "-c", EVENT, *run]
     set_hooks(settings.setdefault("hooks", {}), {
         "UserPromptSubmit": hook_group([*run, "start"]),
         "Stop": hook_group([*run, "end"]),

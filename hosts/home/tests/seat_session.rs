@@ -1,0 +1,1402 @@
+//! A seat's own session goes into the vault at each end, and at the next start when an end was missed (row
+//! `seat-ingests-at-end-and-next-start`). The real program runs its hooks at a real vault. One thing stands in: the
+//! neighbouring service. The door the hooks are told of is a scratch socket that passes every line on to the vault's
+//! own door, but for `import.session`, which it records and answers as that service is to.
+
+use core_pack_api::base::hex;
+use host_node::hook::{
+    AS_VAR, ENDED_WITHOUT_END_MARK, NOT_KEPT_WHOLE, OPEN_TURNS, PLACE_VAR, ROOM_VAR, SESSION_LOGS,
+    SESSION_VAR, TRANSCRIPT, TRANSCRIPT_UNREAD, WROTE,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const ONEIRON: &str = env!("CARGO_BIN_EXE_oneiron");
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+/// The harness of a killed session, as its marks name it: no process of this machine.
+const GONE: &str = "999999999/1";
+/// How long the vault lets a hook keep its harness waiting: enough on a busy machine, and little while a test waits it
+/// out.
+const LONG: Duration = Duration::from_secs(60);
+const SHORT: Duration = Duration::from_secs(20);
+/// How long the vault itself may keep one hook waiting, in milliseconds, before what comes of the hook says more of a
+/// busy machine than of the hook: half of what a start waits before it knows what its vault allows.
+const SLOW: u64 = 5_000;
+
+/// Another harness, as a mark names it, which lives all the while: the process that runs these tests.
+fn another_harness() -> String {
+    let process = std::os::unix::process::parent_id();
+    let stat = fs::read_to_string(format!("/proc/{process}/stat")).unwrap();
+    let (_, facts) = stat.rsplit_once(") ").unwrap();
+    let started = facts.split(' ').nth(19).unwrap();
+    format!("{process}/{started}")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// One `import.session` as it came: the contract's fields and no other.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sent {
+    harness: String,
+    native: String,
+    parent: Option<String>,
+    bytes: Vec<u8>,
+    snapshot: Option<String>,
+    offset: Option<usize>,
+    total: Option<usize>,
+    room: Option<String>,
+    turn: Option<String>,
+    project: Option<String>,
+    actor: Option<String>,
+}
+
+/// The line of a [`Sent`], read as what it is: four million numbers make no tree of values.
+#[derive(Deserialize)]
+struct Importing {
+    id: Value,
+    params: Handed,
+}
+
+#[derive(Deserialize)]
+struct Handed {
+    args: Sent,
+}
+
+/// What the service keeps of one session.
+#[derive(Clone, Debug, Default)]
+struct Kept {
+    id: String,
+    parent: Option<String>,
+    bytes: Vec<u8>,
+    links: Vec<(String, String)>,
+    /// What each whole log it was handed added.
+    added: Vec<usize>,
+}
+
+/// The neighbouring service: a session is one by its harness and native id, a message is a whole line.
+#[derive(Default)]
+struct Service {
+    sent: Vec<Sent>,
+    kept: BTreeMap<(String, String), Kept>,
+    pieces: BTreeMap<String, Vec<u8>>,
+}
+
+impl Service {
+    fn take(&mut self, sent: Sent) -> Value {
+        self.sent.push(sent.clone());
+        let mut bytes = sent.bytes;
+        if let (Some(version), Some(offset), Some(total)) = (sent.snapshot, sent.offset, sent.total)
+        {
+            let got = self.pieces.entry(version).or_default();
+            if offset == got.len() {
+                got.append(&mut bytes);
+            }
+            if got.len() < total {
+                // Past what an earlier hook gave of this version already.
+                return json!({"next": got.len()});
+            }
+            bytes.clone_from(got);
+        }
+        let id = format!("session-{:04}", self.kept.len());
+        let kept = self.kept.entry((sent.harness, sent.native)).or_default();
+        if kept.id.is_empty() {
+            (kept.id, kept.parent) = (id, sent.parent);
+        }
+        let lines = |bytes: &[u8]| -> Vec<Vec<u8>> {
+            let lines = bytes.split_inclusive(|b| *b == b'\n');
+            let whole = lines.filter(|line| line.ends_with(b"\n"));
+            whole.map(<[u8]>::to_vec).collect()
+        };
+        let (old, new) = (lines(&kept.bytes), lines(&bytes));
+        let news = new.iter().enumerate();
+        let added = news.filter(|(n, line)| old.get(*n) != Some(line)).count();
+        kept.bytes = bytes;
+        kept.added.push(added);
+        if let (Some(room), Some(turn)) = (sent.room, sent.turn)
+            && !kept.links.contains(&(room.clone(), turn.clone()))
+        {
+            kept.links.push((room, turn));
+        }
+        json!({"session": kept.id, "added": added})
+    }
+}
+
+/// What becomes of an `import.session` at the door.
+#[derive(Clone, Copy, PartialEq)]
+enum Import {
+    Taken,
+    /// The vault's own answer: it links no such verb.
+    Older,
+    Refused,
+    /// It never answers.
+    Silent,
+    /// It takes the first piece of a log, and then answers no more.
+    Cut,
+}
+
+struct Door {
+    at: PathBuf,
+    vault: PathBuf,
+    person: String,
+    import: Mutex<Import>,
+    /// A post lands in the vault, and its answer never comes back.
+    post_unheard: AtomicBool,
+    posts: AtomicUsize,
+    /// How long the vault itself has kept the hook that runs waiting, in milliseconds.
+    waited: AtomicU64,
+    service: Mutex<Service>,
+    over: AtomicBool,
+}
+
+impl Door {
+    fn open(at: PathBuf, vault: PathBuf, person: &str) -> Arc<Door> {
+        let listener = UnixListener::bind(&at).unwrap();
+        let door = Arc::new(Door {
+            at,
+            vault,
+            person: person.into(),
+            import: Mutex::new(Import::Taken),
+            post_unheard: AtomicBool::default(),
+            posts: AtomicUsize::default(),
+            waited: AtomicU64::default(),
+            service: Mutex::default(),
+            over: AtomicBool::default(),
+        });
+        let serving = Arc::clone(&door);
+        thread::spawn(move || {
+            for line in listener.incoming().map_while(Result::ok) {
+                if serving.over.load(Ordering::SeqCst) {
+                    break;
+                }
+                let door = Arc::clone(&serving);
+                thread::spawn(move || door.serve(line));
+            }
+        });
+        door
+    }
+
+    fn serve(&self, mut hook: UnixStream) -> Option<()> {
+        let asked = BufReader::new(hook.try_clone().ok()?);
+        for line in asked.lines().map_while(Result::ok) {
+            let import = *self.import.lock().unwrap();
+            let importing = line.contains(r#""verb":"import.session""#);
+            let answer = if importing && import != Import::Older {
+                self.import(&line, import)?
+            } else {
+                let answer = self.vault_says(&line)?;
+                // One call, or one of several told together.
+                let posts = line.matches(r#""verb":"talk.turn.post""#).count();
+                self.posts.fetch_add(posts, Ordering::SeqCst);
+                if posts > 0 && self.post_unheard.load(Ordering::SeqCst) {
+                    return self.hold();
+                }
+                answer
+            };
+            hook.write_all(answer.as_bytes()).ok()?;
+        }
+        Some(())
+    }
+
+    /// The vault's own answer, with the time it takes counted while it is waited for.
+    fn vault_says(&self, line: &str) -> Option<String> {
+        let mut since = Instant::now();
+        let mut vault = UnixStream::connect(&self.vault).ok()?;
+        vault.write_all(format!("{line}\n").as_bytes()).ok()?;
+        let look = Some(Duration::from_millis(100));
+        vault.set_read_timeout(look).ok()?;
+        let (mut vault, mut answer) = (BufReader::new(vault), Vec::new());
+        loop {
+            let read = vault.read_until(b'\n', &mut answer);
+            let waited = u64::try_from(since.elapsed().as_millis()).unwrap();
+            self.waited.fetch_add(waited, Ordering::SeqCst);
+            since = Instant::now();
+            match read {
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                read => return read.ok().map(|_| text(&answer)),
+            }
+        }
+    }
+
+    /// The service's own answer to an `import.session`.
+    fn import(&self, line: &str, import: Import) -> Option<String> {
+        let Importing { id, params } = serde_json::from_str(line).unwrap();
+        let mut answer = json!({"jsonrpc": "2.0", "id": id});
+        let mut service = self.service.lock().unwrap();
+        if import == Import::Refused {
+            answer["error"] = json!({"code": -32000, "message": "not now",
+                "data": {"word": "import.not_taken"}});
+        } else if import == Import::Taken || import == Import::Cut && service.pieces.is_empty() {
+            let output = service.take(params.args);
+            answer["result"] = json!({"answer": "done", "output": output,
+                "receipt": {"actor": {"kind": "Person", "id": self.person}}});
+        } else {
+            drop(service);
+            return self.hold();
+        }
+        Some(format!("{answer}\n"))
+    }
+
+    /// Keeps the line open and says nothing on it.
+    fn hold<T>(&self) -> Option<T> {
+        while !self.over.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
+
+    fn does(&self, import: Import) {
+        *self.import.lock().unwrap() = import;
+    }
+
+    /// Every `import.session` since the last look.
+    fn sent(&self) -> Vec<Sent> {
+        std::mem::take(&mut self.service.lock().unwrap().sent)
+    }
+
+    fn kept(&self, harness: &str, native: &str) -> Kept {
+        let service = self.service.lock().unwrap();
+        let kept = service.kept.get(&(harness.into(), native.into()));
+        kept.unwrap_or_else(|| panic!("nothing kept of {harness} {native}: {:?}", service.kept))
+            .clone()
+    }
+
+    fn posts(&self) -> usize {
+        self.posts.load(Ordering::SeqCst)
+    }
+}
+
+/// A vault that the real program made and runs, with a person who owns it.
+struct Vault {
+    dir: tempfile::TempDir,
+    place: String,
+    person: String,
+    host: Option<Child>,
+    seats: AtomicUsize,
+    /// It kept a hook waiting for longer than [`SLOW`].
+    slow: AtomicBool,
+}
+
+impl Vault {
+    fn new() -> Vault {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault {
+            dir,
+            place: String::new(),
+            person: String::new(),
+            host: None,
+            seats: AtomicUsize::default(),
+            slow: AtomicBool::default(),
+        };
+        let (data, keys) = (vault.path("vault"), vault.path("keys"));
+        let made = Command::new(ONEIRON)
+            .arg("make")
+            .args([&data, &keys])
+            .args(["--first-person", "Ann"])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", text(&made.stderr));
+        vault.place = Vault::draw_place();
+        let host = Command::new(ONEIRON)
+            .arg("run")
+            .args([&data, &keys])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        vault.host = Some(host);
+        let since = Instant::now();
+        while UnixStream::connect(vault.door()).is_err() {
+            assert!(since.elapsed() < Duration::from_secs(60), "no door");
+            thread::sleep(Duration::from_millis(20));
+        }
+        for pack in ["notes", "talk"] {
+            assert_eq!(vault.owner(&["install", pack])["answer"], "done");
+        }
+        vault.lets_hooks_wait(LONG);
+        let person = vault.owner(&["status"])["first_person"].clone();
+        vault.person = person.as_str().unwrap().into();
+        vault
+    }
+
+    fn lets_hooks_wait(&self, limit: Duration) {
+        let set = json!({"key": "board.start.deadline_ms", "place": "Vault",
+            "value": {"Int": limit.as_millis()}});
+        self.call(&self.place, "setting.set", &set.to_string());
+    }
+
+    fn draw_place() -> String {
+        let place = Command::new(ONEIRON).arg("id").output().unwrap();
+        text(&place.stdout).trim().into()
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn door(&self) -> PathBuf {
+        self.path("keys").join("door")
+    }
+
+    fn owner(&self, args: &[&str]) -> Value {
+        let mut program = Command::new(ONEIRON);
+        let out = program
+            .args(args)
+            .env("ONEIRON_DOOR", self.door())
+            .env_remove(AS_VAR)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn call(&self, place: &str, verb: &str, args: &str) -> Value {
+        let mut answer = self.owner(&["call", verb, "--place", place, args]);
+        assert_eq!(answer["answer"], "done", "{verb}: {answer}");
+        answer["output"].take()
+    }
+
+    /// A key folder that speaks as the vault's first person.
+    fn key(&self, name: &str) -> PathBuf {
+        let folder = self.path(name);
+        let at = folder.to_str().unwrap();
+        let made = self.owner(&["key", "new", at, "--person", &self.person]);
+        let raw = made["args_raw"].as_str().unwrap();
+        let enrol = [
+            "call",
+            "people.enrol_key",
+            "--call",
+            name,
+            "--args-raw",
+            raw,
+        ];
+        let held = self.owner(&enrol);
+        if held["answer"] == "held" {
+            let asks = self.call(&self.place, "checkin.open_asks", "null");
+            for ask in asks.as_array().unwrap() {
+                let yes = json!({"ask": ask["ask"], "reply": "ApproveOnce",
+                    "proof": "ConfirmByHand", "effect": ask["effect"]});
+                self.call(&self.place, "checkin.answer", &yes.to_string());
+            }
+        }
+        let since = Instant::now();
+        while self.owner(&enrol)["answer"] != "done" {
+            assert!(since.elapsed() < Duration::from_secs(60), "no key");
+            thread::sleep(Duration::from_millis(50));
+        }
+        folder
+    }
+
+    /// A seat of its own, with a place, its room and a door: `key` is copied, so that its marks are its alone.
+    fn seat(&self, name: &str, key: Option<&Path>) -> Seat<'_> {
+        let nth = self.seats.fetch_add(1, Ordering::SeqCst);
+        let home = self.path(&format!("{name}-{nth}"));
+        fs::create_dir_all(home.join("logs")).unwrap();
+        let folder = key.map(|key| {
+            let folder = home.join("key");
+            let copy = Command::new("cp").arg("-a").args([key, &folder]).status();
+            assert!(copy.unwrap().success());
+            folder
+        });
+        let place = Vault::draw_place();
+        let room = self.call(&place, "scope.make_room", "null");
+        Seat {
+            vault: self,
+            folder,
+            place,
+            room: room.as_str().unwrap().into(),
+            door: Door::open(home.join("door"), self.door(), &self.person),
+            home,
+        }
+    }
+}
+
+impl Drop for Vault {
+    fn drop(&mut self) {
+        if let Some(mut host) = self.host.take() {
+            let _ = host.kill();
+            let _ = host.wait();
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Ran {
+    out: String,
+    err: String,
+    took: Duration,
+}
+
+struct Seat<'v> {
+    vault: &'v Vault,
+    folder: Option<PathBuf>,
+    place: String,
+    room: String,
+    home: PathBuf,
+    door: Arc<Door>,
+}
+
+impl Drop for Seat<'_> {
+    fn drop(&mut self) {
+        self.door.over.store(true, Ordering::SeqCst);
+        let _ = UnixStream::connect(&self.door.at);
+    }
+}
+
+impl Seat<'_> {
+    /// The words that run a hook of the seat; the bindings stand on the line, as an unqualified local hook has them.
+    fn words(&self, event: &str) -> Vec<String> {
+        let mut words = vec![ONEIRON.to_string()];
+        if let Some(folder) = &self.folder {
+            words.extend(["--as".into(), folder.display().to_string()]);
+        }
+        let bound = ["--room", &self.room, "--place", &self.place];
+        words.extend(["hook", event].into_iter().chain(bound).map(String::from));
+        words
+    }
+
+    fn run(&self, words: &[String], input: &str, env: &[(&str, &str)]) -> Ran {
+        let since = Instant::now();
+        self.door.waited.store(0, Ordering::SeqCst);
+        let mut hook = Command::new(&words[0]);
+        hook.args(&words[1..])
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", self.home.display()))
+            .env("HOME", &self.home)
+            .env("ONEIRON_DOOR", &self.door.at)
+            .envs(env.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut hook = hook.spawn().unwrap();
+        let mut stdin = hook.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
+        let out = hook.wait_with_output().unwrap();
+        let (out, err) = (out.status, (text(&out.stdout), text(&out.stderr)));
+        assert_eq!(
+            out.code(),
+            Some(0),
+            "a hook never blocks its harness: {err:?}"
+        );
+        let (out, err) = err;
+        let took = since.elapsed();
+        if self.door.waited.load(Ordering::SeqCst) > SLOW {
+            self.vault.slow.store(true, Ordering::SeqCst);
+        }
+        Ran { out, err, took }
+    }
+
+    fn hook(&self, event: &str, input: &Value) -> Ran {
+        self.run(&self.words(event), &input.to_string(), &[])
+    }
+
+    /// A prompt in `session`, whose log is to lie at `log`.
+    fn start(&self, session: &str, log: Option<&Path>, asked: &str) -> Ran {
+        let mut event =
+            json!({"hook_event_name": "UserPromptSubmit", "session_id": session, "prompt": asked});
+        if let Some(log) = log {
+            event["transcript_path"] = json!(log);
+        }
+        self.hook("start", &event)
+    }
+
+    fn stop(&self, session: &str, log: Option<&Path>) -> Ran {
+        let mut event = json!({"hook_event_name": "Stop", "session_id": session,
+            "last_assistant_message": "the last words alone"});
+        if let Some(log) = log {
+            event["transcript_path"] = json!(log);
+        }
+        self.hook("end", &event)
+    }
+
+    /// A Stop at a door that keeps it waiting for all the time it has.
+    fn stop_in_vain(&self, session: &str, log: &Path) -> Ran {
+        self.vault.lets_hooks_wait(SHORT);
+        let ran = self.stop(session, Some(log));
+        self.vault.lets_hooks_wait(LONG);
+        ran
+    }
+
+    /// Claude Code's file of `session`, which need not be there yet.
+    fn log(&self, session: &str) -> PathBuf {
+        self.home.join(format!("logs/{session}.jsonl"))
+    }
+
+    fn turns(&self) -> Vec<Value> {
+        let args = json!({"room": self.room, "after": null, "rows": 200, "order": "OldestFirst"});
+        let args = args.to_string();
+        let mut page = self.vault.call(&self.place, "talk.read.room", &args);
+        serde_json::from_value(page["turns"].take()).unwrap()
+    }
+
+    /// The one turn of the room that holds `words`: its id, its end and its whole text.
+    fn turn(&self, words: &str) -> (String, String, String) {
+        let turns = self.turns();
+        let read = turns.iter().map(|turn| {
+            let parts = turn["messages"].as_array().unwrap().iter();
+            let whole: String = parts.filter_map(|m| m["text"].as_str()).collect();
+            let [id, end] = ["turn", "end"].map(|key| turn[key].as_str().unwrap().to_string());
+            (id, end, whole)
+        });
+        let mut of: Vec<_> = read.filter(|(_, _, whole)| whole.contains(words)).collect();
+        assert_eq!(of.len(), 1, "{words}: {turns:#?}");
+        of.remove(0)
+    }
+
+    /// The import of the folder `from` finds the sessions `natives` as the hooks handed them over, and nothing new.
+    fn import_adds_nothing(&self, harness: &str, from: &str, natives: &[&str]) {
+        let key = self.folder.as_ref().unwrap().display().to_string();
+        let from = self.home.join(from).display().to_string();
+        let words = [ONEIRON, "--as", &key, "import", harness, &from].map(String::from);
+        let ran = self.run(&words, "", &[]);
+        let ids = natives
+            .iter()
+            .map(|native| self.door.kept(harness, native).id);
+        let same = json!({"added": 0, "sessions": ids.collect::<Vec<_>>()});
+        assert_eq!(ran.out, format!("{same}\n"), "{ran:?}");
+    }
+
+    /// The marks of the sessions whose logs the seat still has to do with.
+    fn marks(&self) -> Vec<(PathBuf, Value)> {
+        let folder = self.folder.as_ref().unwrap().join(SESSION_LOGS);
+        let files = fs::read_dir(folder).into_iter().flatten().flatten();
+        let read = files.map(|file| {
+            let mark = fs::read_to_string(file.path()).unwrap();
+            (file.path(), serde_json::from_str(&mark).unwrap())
+        });
+        read.collect()
+    }
+
+    fn mark(&self, session: &str) -> Option<Value> {
+        let marks = self.marks().into_iter().map(|(_, mark)| mark);
+        marks.into_iter().find(|mark| mark["session"] == session)
+    }
+
+    /// The harness of `session` is killed: no end comes, and its marks name a process that is gone.
+    fn kill(&self, session: &str) {
+        self.runs_in(session, GONE);
+    }
+
+    /// The marks of `session` name the process `harness` as the one that runs it, and not this one.
+    fn runs_in(&self, session: &str, harness: &str) {
+        let named = |marked: &str| -> String {
+            let lines = marked
+                .lines()
+                .map(|line| match line.strip_prefix("harness ") {
+                    Some(_) => format!("harness {harness}"),
+                    None => line.into(),
+                });
+            lines.collect::<Vec<_>>().join("\n") + "\n"
+        };
+        for (file, mut mark) in self.marks() {
+            if mark["session"] == session {
+                mark["runs"] = json!(named(mark["runs"].as_str().unwrap()));
+                fs::write(file, mark.to_string()).unwrap();
+            }
+        }
+        let open = self.folder.as_ref().unwrap().join(OPEN_TURNS);
+        let open = open.join(hex::encode(session.as_bytes()));
+        if let Ok(mark) = fs::read_to_string(&open) {
+            fs::write(open, named(&mark)).unwrap();
+        }
+    }
+
+    /// That the session the service keeps as `id` and the turn that holds `words` name each other, and that the turn
+    /// names that session once.
+    fn both_ways(&self, kept: &Kept, words: &str) -> String {
+        let (turn, _, whole) = self.turn(words);
+        let names: Vec<_> = whole
+            .lines()
+            .filter(|l| l.starts_with(TRANSCRIPT))
+            .collect();
+        assert_eq!(names, [format!("{TRANSCRIPT}{}", kept.id)], "{whole}");
+        assert!(
+            kept.links.contains(&(self.room.clone(), turn.clone())),
+            "{kept:?}"
+        );
+        turn
+    }
+}
+
+fn observation(title: &str, words: &str) -> String {
+    json!({"kind": "observation", "title": title, "text": words, "tags": [], "about": [],
+        "source": "Observed", "written_from": [], "origin": null, "overrides": {}})
+    .to_string()
+}
+
+/// One exchange as Claude Code writes it: what was asked, a tool's use and result, and what was said.
+fn exchange(session: &str, asked: &str, said: &str) -> String {
+    let line = |kind: &str, content: Value| {
+        json!({"type": kind, "sessionId": session, "message": {"role": kind, "content": content}})
+            .to_string()
+            + "\n"
+    };
+    // Spaces, escapes and a letter outside ASCII, as no writer of ours would set them.
+    let odd = format!(
+        "{{ \"type\":\"progress\",  \"sessionId\":\"{session}\",\"note\":\"\\u00e9 é\" }}\r\n"
+    );
+    line("user", json!(asked))
+        + &line(
+            "assistant",
+            json!([{"type": "tool_use", "id": "t1", "name": "weigh", "input": {"basket": 9}}]),
+        )
+        + &odd
+        + &line(
+            "user",
+            json!([{"type": "tool_result", "tool_use_id": "t1", "content": "nine"}]),
+        )
+        + &line("assistant", json!([{"type": "text", "text": said}]))
+}
+
+const A: &str = "11111111-aaaa-4aaa-8aaa-000000000001";
+const B: &str = "22222222-bbbb-4bbb-8bbb-000000000002";
+const C: &str = "33333333-cccc-4ccc-8ccc-000000000003";
+
+/// MUST PROVE, at a seat with a key folder and at the unqualified local form of the hook: a Stop hands over the whole
+/// file, byte for byte, with the harness and the session's id; the room has its normal turn; each names the other.
+/// More of the session and another Stop: the same session, and only the tail is new.
+fn a_stop_hands_over_the_whole_session(vault: &Vault, key: &Path) {
+    for (name, key) in [("keyed", Some(key)), ("local", None)] {
+        let seat = vault.seat(name, key);
+        let log = seat.log(A);
+        let first =
+            exchange(A, "count the pears", "eight") + &exchange(A, "and the apples", "nine");
+        fs::write(&log, &first).unwrap();
+        let apples = observation("apples", "The apples lie in the north shed.");
+        vault.call(&seat.place, "notes.create", &apples);
+        let ran = seat.start(A, Some(&log), "and the apples");
+        assert!(ran.out.contains("\"apples\""), "it recalls: {ran:?}");
+        assert!(ran.err.is_empty(), "{name}: {ran:?}");
+        assert!(
+            seat.door.sent().is_empty(),
+            "{name}: a start of a new session owes nothing"
+        );
+        let ran = seat.stop(A, Some(&log));
+        assert!(ran.err.is_empty(), "{name}: {ran:?}");
+
+        let sent = seat.door.sent();
+        for sent in &sent {
+            assert_eq!((&*sent.harness, &*sent.native), ("claude-code", A));
+            assert_eq!((&sent.parent, &sent.snapshot), (&None, &None));
+            assert!(sent.bytes == first.as_bytes(), "{name}: not the file");
+        }
+        let kept = seat.door.kept("claude-code", A);
+        let turn = seat.both_ways(&kept, "and the apples");
+        // One turn, opened by the start and ended as ever, with the last exchange in it.
+        assert_eq!(ran.out, format!("kept turn {turn} in room {}\n", seat.room));
+        let (_, end, said) = seat.turn("and the apples");
+        assert_eq!((seat.turns().len(), &*end), (1, "Complete"));
+        assert!(said.contains("nine") && !said.contains("eight"), "{said}");
+        // The log goes first, for the turn to name it, and is bound to that turn after the post.
+        assert_eq!((&sent[0].room, &sent[0].turn), (&None, &None));
+        let last = sent.last().unwrap();
+        assert_eq!(last.room.as_deref(), Some(&*seat.room));
+        assert_eq!(last.turn.as_deref(), Some(&*turn));
+        assert_eq!(last.actor.as_ref(), Some(&vault.person));
+        assert_eq!(last.project, None, "the place is in no one project");
+
+        let more = first + &exchange(A, "and the plums", "ten");
+        fs::write(&log, &more).unwrap();
+        seat.start(A, Some(&log), "and the plums");
+        seat.stop(A, Some(&log));
+        let grown = seat.door.kept("claude-code", A);
+        assert_eq!(grown.id, kept.id);
+        assert!(grown.bytes == more.as_bytes());
+        // Ten lines, and then the five of the tail; to bind a turn adds none.
+        assert_eq!(
+            (grown.added[0], grown.added.iter().sum()),
+            (10, 15),
+            "{:?}",
+            grown.added
+        );
+        let second = seat.both_ways(&grown, "and the plums");
+        assert_eq!(grown.links.len(), 2, "links are added, none is replaced");
+        assert_ne!(turn, second);
+        // Nothing of the log is kept beside it.
+        for (_, mark) in seat.folder.iter().flat_map(|_| seat.marks()) {
+            let mark = mark.to_string();
+            assert!(!mark.contains("pears") && !mark.contains("nine"), "{mark}");
+        }
+    }
+}
+
+/// MUST PROVE: a session killed without an end is taken up by the next start, under its own name, though its file came
+/// only after its own start; and a start that cannot hand it over leaves it to the one after.
+fn the_next_start_takes_up_a_killed_session(vault: &Vault, key: &Path) {
+    let seat = vault.seat("killed", Some(key));
+    let log = seat.log(A);
+    seat.start(A, Some(&log), "shell the walnuts");
+    // Another session of the seat, open in another harness all the while: no start is to touch it.
+    seat.start(B, Some(&seat.log(B)), "sweep the shed");
+    fs::write(seat.log(B), exchange(B, "sweep the shed", "swept")).unwrap();
+    seat.runs_in(B, &another_harness());
+    let whole = exchange(A, "shell the walnuts", "half are done");
+    fs::write(&log, &whole).unwrap();
+    seat.kill(A);
+
+    seat.door.does(Import::Refused);
+    let ran = seat.start(C, Some(&seat.log(C)), "press the cider");
+    assert!(
+        ran.err.contains(A) && ran.err.contains("import.not_taken"),
+        "{ran:?}"
+    );
+    assert_eq!(ran.err.lines().count(), 1, "{ran:?}");
+    let closed = seat.turn("shell the walnuts");
+    assert_eq!(closed.1, "Complete");
+    assert!(closed.2.contains(ENDED_WITHOUT_END_MARK));
+    assert_eq!(seat.mark(A).unwrap()["owed"], true, "it stays marked");
+
+    seat.door.does(Import::Taken);
+    let ran = seat.start(C, Some(&seat.log(C)), "press the cider");
+    assert!(ran.err.is_empty(), "{ran:?}");
+    let sent = seat.door.sent();
+    assert!(
+        sent.iter()
+            .all(|sent| sent.native == A && sent.bytes == whole.as_bytes())
+    );
+    let kept = seat.door.kept("claude-code", A);
+    assert_eq!(kept.links, [(seat.room.clone(), closed.0)]);
+    assert!(
+        seat.mark(A).is_none(),
+        "nothing is owed, and its harness is gone"
+    );
+    assert_eq!(
+        seat.mark(B).unwrap()["owed"],
+        false,
+        "a session inside its turn is left to its end"
+    );
+
+    // At a door that takes it at once, the turn that closes a killed session names it as well.
+    seat.kill(B);
+    seat.start(C, Some(&seat.log(C)), "press the cider");
+    seat.both_ways(&seat.door.kept("claude-code", B), "sweep the shed");
+    seat.stop(C, None);
+}
+
+/// No hook tells that a turn was interrupted, nor that its harness then went on with another session (`/clear`). The
+/// next start hands the session that was left over, bound to its turn, which stays open for the session to go on.
+fn a_session_its_harness_left_is_taken_up(vault: &Vault, key: &Path) {
+    let seat = vault.seat("left", Some(key));
+    let log = seat.log(A);
+    seat.start(A, Some(&log), "bottle the honey");
+    let part = exchange(A, "bottle the honey", "half of the jars");
+    fs::write(&log, &part).unwrap();
+    let ran = seat.start(B, Some(&seat.log(B)), "label the jars");
+    assert!(ran.err.is_empty(), "{ran:?}");
+    let kept = seat.door.kept("claude-code", A);
+    assert!(kept.bytes == part.as_bytes());
+    let (turn, end, _) = seat.turn("bottle the honey");
+    assert_eq!(kept.links, [(seat.room.clone(), turn)]);
+    assert_eq!(end, "Incomplete", "a log that is handed over ends no turn");
+
+    // Once: what is written after that is for the session's own next hook, or for a start after its harness is gone.
+    let whole = part + &exchange(A, "bottle the rest", "all of the jars");
+    fs::write(&log, &whole).unwrap();
+    seat.door.sent();
+    seat.start(B, Some(&seat.log(B)), "label the lids");
+    assert!(seat.door.sent().is_empty());
+    seat.start(A, Some(&log), "bottle the rest");
+    seat.stop(A, Some(&log));
+    let kept = seat.door.kept("claude-code", A);
+    assert!(kept.bytes == whole.as_bytes());
+    seat.both_ways(&kept, "bottle the rest");
+    assert_eq!(kept.links.len(), 2);
+}
+
+/// The same session goes on after its harness was killed; its Stop then names no path, which its start gave. The log is
+/// handed over as it stands, inside a line too, and what is written after the last hook goes at the next start.
+fn a_session_goes_on_after_it_was_killed(vault: &Vault, key: &Path) {
+    let seat = vault.seat("resumed", Some(key));
+    // Longer than the ids a mark's file is named after.
+    let session = format!("seat-{}", "0123456789".repeat(10));
+    let log = seat.home.join("logs/kept-by-another-name.jsonl");
+    seat.start(&session, Some(&log), "prune the vines");
+    let first = exchange(&session, "prune the vines", "row one");
+    fs::write(&log, &first).unwrap();
+    seat.kill(&session);
+    seat.start(&session, Some(&log), "prune the rest");
+    let kept = seat.door.kept("claude-code", &session);
+    assert!(kept.bytes == first.as_bytes());
+    let cut = seat.turn("prune the vines").0;
+    assert_eq!(kept.links, [(seat.room.clone(), cut)]);
+
+    let part = first + &exchange(&session, "prune the rest", "all rows") + r#"{"type":"system","#;
+    fs::write(&log, &part).unwrap();
+    seat.stop(&session, None);
+    let kept = seat.door.kept("claude-code", &session);
+    assert!(kept.bytes == part.as_bytes());
+    seat.both_ways(&kept, "prune the rest");
+    let late = part + "\"note\":1}\n" + &exchange(&session, "sharpen the shears", "sharp");
+    fs::write(&log, &late).unwrap();
+    seat.kill(&session);
+    seat.start(B, None, "rest a while");
+    let kept = seat.door.kept("claude-code", &session);
+    assert!(kept.bytes == late.as_bytes());
+    assert_eq!(kept.links.len(), 2);
+    assert!(seat.mark(&session).is_none());
+
+    // The id goes whole, however little of it a line of the room shows.
+    let long = format!("seat-{}", "0123456789".repeat(24));
+    seat.stop(&long, Some(&log));
+    assert!(seat.door.kept("claude-code", &long).bytes == late.as_bytes());
+}
+
+/// A vault that does not link the import yet takes the turn as before and fails no hook. The log waits, marked, and the
+/// first start after the upgrade hands it over, bound to the turn that was kept without it.
+fn an_older_vault_gets_the_log_on_its_upgrade(vault: &Vault, key: &Path) {
+    let seat = vault.seat("older", Some(key));
+    seat.door.does(Import::Older);
+    let log = seat.log(A);
+    fs::write(&log, exchange(A, "dry the figs", "on the racks")).unwrap();
+    seat.start(A, Some(&log), "dry the figs");
+    let note = observation("figs", "Dried figs keep a year.");
+    let key = seat.folder.as_ref().unwrap().display().to_string();
+    let words = [
+        ONEIRON,
+        "--as",
+        &key,
+        "call",
+        "notes.create",
+        "--place",
+        &seat.place,
+    ];
+    let words: Vec<String> = words.map(String::from).to_vec();
+    let written = seat.run(&[words, vec![note]].concat(), "", &[(SESSION_VAR, A)]);
+    let written: Value = serde_json::from_str(&written.out).unwrap();
+    let ran = seat.stop(A, Some(&log));
+    let (turn, end, whole) = seat.turn("dry the figs");
+    assert_eq!(ran.out, format!("kept turn {turn} in room {}\n", seat.room));
+    assert!(
+        ran.err.is_empty(),
+        "the mark says it, not the hook: {ran:?}"
+    );
+    let missed = seat.mark(A).unwrap()["missed"].to_string();
+    assert!(missed.contains("gate.no_such_verb"), "{missed}");
+    assert_eq!(end, "Complete");
+    let note = written["output"]["note"].as_str().unwrap();
+    assert!(
+        whole.contains(&format!("\n{WROTE}observation {note}")),
+        "{whole}"
+    );
+    assert!(whole.contains("on the racks") && !whole.contains(TRANSCRIPT));
+
+    let posts = seat.door.posts();
+    seat.door.does(Import::Taken);
+    let ran = seat.start(B, None, "store the figs");
+    assert!(ran.err.is_empty(), "{ran:?}");
+    let kept = seat.door.kept("claude-code", A);
+    assert!(kept.bytes == fs::read(&log).unwrap());
+    assert_eq!(kept.links, [(seat.room.clone(), turn)]);
+    assert_eq!(seat.mark(A).unwrap()["missed"], Value::Null);
+    assert_eq!(
+        seat.door.posts(),
+        posts + 1,
+        "the start tells its own opening alone"
+    );
+}
+
+/// What the room refuses, or cannot be told, is no reason to lose the log: private words, a transcript that is no
+/// JSON lines, a failed stop. The turns stand as each did before.
+fn the_log_goes_whatever_the_room_shows(vault: &Vault, key: &Path) {
+    let seat = vault.seat("restricted", Some(key));
+    let private = "sk-ant-api03-".to_string() + &"Zx9".repeat(31) + "AA";
+    let log = seat.log(A);
+    fs::write(&log, exchange(A, "read the label", &private)).unwrap();
+    seat.start(A, Some(&log), "read the label");
+    let ran = seat.stop(A, Some(&log));
+    assert_eq!(ran.out, format!("{NOT_KEPT_WHOLE}\n"));
+    let kept = seat.door.kept("claude-code", A);
+    assert!(kept.bytes == fs::read(&log).unwrap());
+    let (turn, end, whole) = seat.turn("read the label");
+    assert_eq!((&kept.links[0].1, &*end), (&turn, "Incomplete"));
+    assert!(!whole.contains(&private));
+
+    let log = seat.log(B);
+    fs::write(&log, b"not JSON\n\xff\xfe\n").unwrap();
+    seat.start(B, Some(&log), "read the bark");
+    let event = json!({"hook_event_name": "Stop", "session_id": B, "transcript_path": log});
+    let ran = seat.hook("end", &event);
+    assert!(ran.err.contains(TRANSCRIPT_UNREAD), "{ran:?}");
+    let kept = seat.door.kept("claude-code", B);
+    assert!(kept.bytes == b"not JSON\n\xff\xfe\n");
+    assert_eq!(seat.turn("read the bark").1, "Incomplete");
+    seat.both_ways(&kept, "read the bark");
+
+    let log = seat.log(C);
+    fs::write(&log, exchange(C, "read the wind", "west")).unwrap();
+    seat.start(C, Some(&log), "read the wind");
+    let failure = adapter("FAILURE");
+    let words = ["python3", "-I", "-c", &failure].map(String::from).to_vec();
+    let event = json!({"hook_event_name": "StopFailure", "session_id": C, "transcript_path": log,
+        "error": "private to the seat", "last_assistant_message": "no reply"});
+    seat.run(
+        &[words, seat.words("end")].concat(),
+        &event.to_string(),
+        &[],
+    );
+    let kept = seat.door.kept("claude-code", C);
+    assert!(kept.bytes == fs::read(&log).unwrap());
+    seat.both_ways(&kept, "read the wind");
+    let (_, end, whole) = seat.turn("read the wind");
+    assert_eq!(end, "Incomplete");
+    assert!(!whole.contains("private to") && !whole.contains("no reply"));
+
+    // A log that is not there is said, once, and holds up nothing.
+    let gone = "44444444-dddd-4ddd-8ddd-000000000004";
+    let ran = seat.stop(gone, Some(&seat.log(gone)));
+    assert!(
+        ran.out.starts_with("kept turn ") && ran.err.contains("is not there"),
+        "{ran:?}"
+    );
+}
+
+/// The logs of a session's helpers, which have no hook of their own, are sessions with their parent's name; one the
+/// vault has as it stands is not told again.
+fn helpers_are_children(vault: &Vault, key: &Path) {
+    let seat = vault.seat("helpers", Some(key));
+    let log = seat.log(A);
+    fs::write(&log, exchange(A, "ask the bees", "they know")).unwrap();
+    let folder = seat.home.join("logs").join(A).join("subagents/workflows");
+    fs::create_dir_all(&folder).unwrap();
+    let helper = exchange(A, "go and look", "clover");
+    fs::write(folder.join("agent-bee7.jsonl"), &helper).unwrap();
+    fs::write(folder.join("journal.jsonl"), "{}\n").unwrap();
+    seat.start(A, Some(&log), "ask the bees");
+    seat.stop(A, Some(&log));
+    let kept = seat.door.kept("claude-code", "agent-bee7");
+    assert_eq!(
+        (kept.parent.as_deref(), &*kept.bytes),
+        (Some(A), helper.as_bytes())
+    );
+    assert!(kept.links.is_empty());
+    seat.door.sent();
+    seat.stop(A, Some(&log));
+    let sent = seat.door.sent();
+    assert!(
+        !sent.is_empty() && sent.iter().all(|sent| sent.native == A),
+        "{sent:?}"
+    );
+    seat.import_adds_nothing("claude-code", "logs", &[A, "agent-bee7"]);
+}
+
+/// Tells `scenarios` one after another in one vault, each at a seat of its own, and all of them though one fails. One
+/// that fails while the machine is too busy for the vault to answer a hook in time says nothing of the hooks: it is
+/// told again, twice at most.
+fn at_one_vault(scenarios: &[fn(&Vault, &Path)]) {
+    let vault = Vault::new();
+    let key = vault.key("key");
+    let holds = |tell: &fn(&Vault, &Path)| {
+        vault.slow.store(false, Ordering::SeqCst);
+        let told = || {
+            vault.lets_hooks_wait(LONG);
+            tell(&vault, &key);
+        };
+        catch_unwind(AssertUnwindSafe(told)).is_ok()
+    };
+    let fails = |tell: &&fn(&Vault, &Path)| {
+        let again = || vault.slow.load(Ordering::SeqCst) && holds(tell);
+        !(holds(tell) || again() || again())
+    };
+    let failed = scenarios.iter().filter(fails).count();
+    assert_eq!(failed, 0, "of {} scenarios", scenarios.len());
+}
+
+#[test]
+fn each_end_and_the_next_start_hand_the_session_over() {
+    let scenarios: [fn(&Vault, &Path); 7] = [
+        a_stop_hands_over_the_whole_session,
+        the_next_start_takes_up_a_killed_session,
+        a_session_its_harness_left_is_taken_up,
+        a_session_goes_on_after_it_was_killed,
+        an_older_vault_gets_the_log_on_its_upgrade,
+        the_log_goes_whatever_the_room_shows,
+        helpers_are_children,
+    ];
+    at_one_vault(&scenarios);
+}
+
+/// A door that never answers the import costs the room nothing: the turn is kept within the end's own time, and the
+/// next start hands the log over, bound to it.
+fn a_silent_import_leaves_the_room_its_turn(vault: &Vault, key: &Path) {
+    let seat = vault.seat("silent", Some(key));
+    let log = seat.log(A);
+    fs::write(&log, exchange(A, "ring the bell", "rung")).unwrap();
+    seat.start(A, Some(&log), "ring the bell");
+    seat.door.does(Import::Silent);
+    let ran = seat.stop_in_vain(A, &log);
+    assert!(ran.took < SHORT, "{ran:?}");
+    let (turn, end, _) = seat.turn("ring the bell");
+    assert_eq!(ran.out, format!("kept turn {turn} in room {}\n", seat.room));
+    assert_eq!(end, "Complete");
+    assert!(
+        ran.err.contains("marked for the seat's next start"),
+        "{ran:?}"
+    );
+    seat.door.does(Import::Taken);
+    seat.start(A, Some(&log), "ring it again");
+    let kept = seat.door.kept("claude-code", A);
+    assert_eq!(kept.links, [(seat.room.clone(), turn)]);
+}
+
+/// A log longer than one call goes in pieces that make the identical file. A hook that is cut off between two of them
+/// loses none: the next start goes on where the door says it stands, and binds the turn the room has had meanwhile.
+fn a_long_log_goes_on_piece_by_piece(vault: &Vault, key: &Path) {
+    let seat = vault.seat("long", Some(key));
+    let log = seat.log(A);
+    let grains = exchange(A, "weigh every grain", &"grain ".repeat(20_000));
+    let whole = grains.repeat(5_000_000 / grains.len() + 1);
+    fs::write(&log, &whole).unwrap();
+    seat.start(A, Some(&log), "weigh every grain");
+    seat.door.does(Import::Cut);
+    let ran = seat.stop_in_vain(A, &log);
+    assert!(ran.took < SHORT, "{ran:?}");
+    let turn = seat.turn("weigh every grain").0;
+    assert_eq!(ran.out, format!("kept turn {turn} in room {}\n", seat.room));
+    let had = seat.door.sent()[0].bytes.len();
+
+    seat.door.does(Import::Taken);
+    seat.start(B, None, "sweep the floor");
+    let kept = seat.door.kept("claude-code", A);
+    assert!(
+        kept.bytes == whole.as_bytes(),
+        "the pieces do not make the file"
+    );
+    assert_eq!(kept.links, [(seat.room.clone(), turn)]);
+    let sent = seat.door.sent();
+    let version = &sent[0].snapshot;
+    assert!(version.is_some() && sent.iter().all(|sent| sent.snapshot == *version));
+    assert!(sent.iter().all(|sent| sent.total == Some(whole.len())));
+    assert_eq!((sent[0].offset, sent[1].offset), (Some(0), Some(had)));
+}
+
+/// A post whose answer never came may stand: the next start reads the room, binds the turn that stands there, and
+/// posts nothing again.
+fn an_unheard_post_is_read_and_not_told_again(vault: &Vault, key: &Path) {
+    let seat = vault.seat("unheard", Some(key));
+    let log = seat.log(A);
+    fs::write(&log, exchange(A, "call the ferry", "it comes")).unwrap();
+    seat.door.post_unheard.store(true, Ordering::SeqCst);
+    let ran = seat.stop_in_vain(A, &log);
+    assert!(
+        ran.out.is_empty() && ran.err.contains("not kept in time"),
+        "{ran:?}"
+    );
+    let (turn, ..) = seat.turn("call the ferry");
+    assert!(seat.door.kept("claude-code", A).links.is_empty());
+    let posts = seat.door.posts();
+    seat.door.post_unheard.store(false, Ordering::SeqCst);
+    seat.start(B, None, "look at the river");
+    let kept = seat.door.kept("claude-code", A);
+    assert_eq!(kept.links, [(seat.room.clone(), turn)]);
+    seat.both_ways(&kept, "call the ferry");
+    assert_eq!(
+        seat.door.posts(),
+        posts + 1,
+        "the start tells its own opening alone"
+    );
+}
+
+#[test]
+fn a_door_that_does_not_answer_loses_neither() {
+    let scenarios: [fn(&Vault, &Path); 3] = [
+        a_silent_import_leaves_the_room_its_turn,
+        a_long_log_goes_on_piece_by_piece,
+        an_unheard_post_is_read_and_not_told_again,
+    ];
+    at_one_vault(&scenarios);
+}
+
+/// A text of the Claude kit that travels in its hook lines, as the installer has it.
+fn adapter(name: &str) -> String {
+    let read =
+        "import runpy, sys; print(runpy.run_path('kits/claude/install.py')[sys.argv[1]], end='')";
+    let mut python = Command::new("python3");
+    let out = python
+        .current_dir(ROOT)
+        .args(["-I", "-c", read, name])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    text(&out.stdout)
+}
+
+/// Antigravity's hooks through the kit's adapter: both events name the conversation and its log, the whole log beside
+/// the one they name is handed over under the conversation's own folder, and a later model call starts nothing.
+fn antigravity_hands_its_whole_log_over(vault: &Vault, key: &Path) {
+    let seat = vault.seat("antigravity", Some(key));
+    let kit = fs::read_to_string(format!("{ROOT}/tools/m2/attach.sh")).unwrap();
+    let kit = kit.split_once("M2_ANTIGRAVITY_HOOK='").unwrap().1;
+    let kit = kit.split_once("'\n").unwrap().0;
+    let logs = seat.home.join("brain/brain-7/.system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    let (cut, whole) = (
+        logs.join("transcript.jsonl"),
+        logs.join("transcript_full.jsonl"),
+    );
+    let step = |kind: &str, words: &str| json!({"type": kind, "content": words}).to_string() + "\n";
+    let steps = step("USER_INPUT", "graft the pear") + &step("PLANNER_RESPONSE", "grafted");
+    let full = steps.clone() + &step("CHECKPOINT", "more than the other holds");
+    let send = |event: &str, more: Value| {
+        let mut words = ["python3", "-c", kit, event].map(String::from).to_vec();
+        let hook = seat.words(event);
+        let at = hook.iter().position(|word| word == "hook").unwrap();
+        words.extend_from_slice(&hook[..at]);
+        let mut input = json!({"conversationId": "brain-7", "rootConversationId": "brain-7",
+            "transcriptPath": cut, "lastUserInput": "graft the pear"});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let bound = [(ROOM_VAR, &*seat.room), (PLACE_VAR, &*seat.place)];
+        seat.run(&words, &input.to_string(), &bound)
+    };
+    send("start", json!({"invocationNum": 0}));
+    let mark = seat.mark("brain-7").unwrap();
+    assert_eq!(
+        (&mark["log"], &mark["harness"]),
+        (&json!(cut), &json!("antigravity"))
+    );
+    let started = seat.turns();
+    assert_eq!(send("start", json!({"invocationNum": 1})).out.trim(), "{}");
+    assert_eq!(seat.turns(), started, "the first call alone starts");
+    fs::write(&cut, steps).unwrap();
+    fs::write(&whole, &full).unwrap();
+    let ran = send("end", json!({}));
+    assert_eq!(ran.out.trim(), r#"{"decision": "stop"}"#);
+    let kept = seat.door.kept("antigravity", "brain-7");
+    assert_eq!(
+        (kept.parent.as_deref(), &*kept.bytes),
+        (None, full.as_bytes())
+    );
+    seat.both_ways(&kept, "graft the pear");
+    assert_eq!(seat.turns().len(), 1);
+    seat.import_adds_nothing("antigravity", "brain", &["brain-7"]);
+}
+
+/// Codex's last hook hands over the rollout and nothing else: no turn is made of it, a helper's rollout is a child of
+/// its thread, and another session's rollout is not taken for this one's.
+fn codex_hands_its_rollout_over(vault: &Vault, key: &Path) {
+    let seat = vault.seat("codex", Some(key));
+    let day = seat.home.join("sessions/2026/12/22");
+    fs::create_dir_all(&day).unwrap();
+    let rollout = |id: &str, more: Value| {
+        let log = day.join(format!("rollout-2026-12-22T10-00-00-{id}.jsonl"));
+        let mut meta = json!({"id": id});
+        meta.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let said =
+            json!({"type": "response_item", "payload": {"type": "message", "role": "assistant"}});
+        let meta = json!({"type": "session_meta", "payload": meta});
+        fs::write(&log, format!("{meta}\n{said}\n")).unwrap();
+        log
+    };
+    let log = rollout(A, json!({}));
+    let spawned = json!({"source": {"subagent": {"thread_spawn": {"parent_thread_id": A}}}});
+    let helper = rollout(B, spawned);
+    let other = rollout(C, json!({}));
+    let last = |log: &Path| {
+        let event = json!({"session_id": A, "session_log": log}).to_string();
+        let ran = seat.run(&seat.words("end"), &event, &[("ONEIRON_HARNESS", "codex")]);
+        assert!(ran.out.is_empty(), "{ran:?}");
+        ran
+    };
+    assert!(last(&log).err.is_empty());
+    assert!(seat.door.kept("codex", A).bytes == fs::read(&log).unwrap());
+    let child = seat.door.kept("codex", B);
+    assert_eq!(child.parent.as_deref(), Some(A));
+    assert!(child.bytes == fs::read(helper).unwrap());
+    assert_eq!(seat.door.sent().len(), 2);
+    assert!(last(&log).err.is_empty());
+    assert!(
+        seat.door.sent().is_empty(),
+        "it stands in the vault as it is"
+    );
+    assert!(last(&other).err.contains("is of the session"));
+    assert!(seat.door.sent().is_empty() && seat.turns().is_empty());
+    fs::remove_file(other).unwrap();
+    seat.import_adds_nothing("codex", "sessions", &[A, B]);
+}
+
+/// A kit on another machine reads the log where it lies and sends its bytes on the hook's standard input: no path of
+/// it, and no byte of it in a word of a command. It hands over a killed session's log at its own next start.
+fn a_far_kit_sends_the_bytes(vault: &Vault, key: &Path) {
+    let seat = vault.seat("far", Some(key));
+    // In place of ssh: it notes what crosses, and runs the far command as sshd does, with none of this side's words.
+    let ssh = seat.home.join("ssh");
+    let stand_in = r#"#!/usr/bin/python3 -I
+import json, os, subprocess, sys
+host = sys.argv.index("vault-host")
+event = sys.stdin.read()
+with open(os.path.join(os.environ["HOME"], "crossed"), "a") as crossed:
+    crossed.write(json.dumps([sys.argv, event]) + "\n")
+far = {"HOME": "/", "PATH": "/usr/bin:/bin", "SSH_CONNECTION": "10.0.0.7 5 10.0.0.1 22"}
+sys.exit(subprocess.run(["sh", "-c", " ".join(sys.argv[host + 1:])], input=event, env=far, text=True).returncode)
+"#;
+    fs::write(&ssh, stand_in).unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    let (carries, ssh) = (adapter("EVENT"), adapter("SSH"));
+    let far = |event: &str, session: &str, prompt: &str, log: &Path| {
+        let bound = |name: &str, value: &str| format!("{name}={value}");
+        let key = seat.folder.as_ref().unwrap().display().to_string();
+        let mut words = [
+            "python3",
+            "-I",
+            "-c",
+            &carries,
+            "python3",
+            "-I",
+            "-c",
+            &ssh,
+            "vault-host",
+        ]
+        .map(String::from)
+        .to_vec();
+        words.extend([
+            bound("ONEIRON_DOOR", &seat.door.at.display().to_string()),
+            bound(AS_VAR, &key),
+            bound(PLACE_VAR, &seat.place),
+            bound(ROOM_VAR, &seat.room),
+            bound("ONEIRON_MODEL", "a seat's model"),
+            ONEIRON.into(),
+            "hook".into(),
+            event.into(),
+        ]);
+        let name = ["UserPromptSubmit", "Stop"][usize::from(event == "end")];
+        let mut input =
+            json!({"hook_event_name": name, "session_id": session, "transcript_path": log});
+        if event == "start" {
+            input["prompt"] = json!(prompt);
+        }
+        seat.run(&words, &input.to_string(), &[])
+    };
+    let folder = seat.home.join(".claude/projects/-far");
+    fs::create_dir_all(folder.join(A).join("subagents")).unwrap();
+    let log = folder.join(format!("{A}.jsonl"));
+    let salt = observation("salt", "The salt stands by the door.");
+    vault.call(&seat.place, "notes.create", &salt);
+    let ran = far("start", A, "salt the cheese", &log);
+    assert!(
+        ran.out.contains("\"salt\"") && ran.err.is_empty(),
+        "{ran:?}"
+    );
+    let whole = exchange(A, "salt the cheese", "salted on both sides");
+    fs::write(&log, &whole).unwrap();
+    fs::write(
+        folder.join(A).join("subagents/agent-9.jsonl"),
+        exchange(A, "fetch salt", "fetched"),
+    )
+    .unwrap();
+    let ran = far("end", A, "", &log);
+    // The vault's word that it has the log is the kit's to hear, not the harness's.
+    let kept = seat.door.kept("claude-code", A);
+    let turn = seat.both_ways(&kept, "salt the cheese");
+    assert_eq!(ran.out, format!("kept turn {turn} in room {}\n", seat.room));
+    assert!(ran.err.is_empty(), "{ran:?}");
+    assert!(kept.bytes == whole.as_bytes());
+    assert_eq!(
+        seat.door.kept("claude-code", "agent-9").parent.as_deref(),
+        Some(A)
+    );
+    // The event gave no answer: the turn has the last exchange of the log that came with it.
+    assert!(
+        seat.turn("salt the cheese")
+            .2
+            .contains("salted on both sides")
+    );
+
+    let killed = folder.join(format!("{B}.jsonl"));
+    far("start", B, "turn the cheese", &killed);
+    let part = exchange(B, "turn the cheese", "half turned");
+    fs::write(&killed, &part).unwrap();
+    let marks = seat.home.join(".local/state/oneiron/session-logs");
+    let marks = fs::read_dir(marks).unwrap().next().unwrap().unwrap().path();
+    let mark_of = |session: &str| {
+        let files = fs::read_dir(&marks)
+            .unwrap()
+            .map(|file| file.unwrap().path());
+        let mut files = files.map(|file| {
+            (
+                serde_json::from_slice(&fs::read(&file).unwrap()).unwrap(),
+                file,
+            )
+        });
+        files.find(|(mark, _): &(Value, PathBuf)| mark["session"] == session)
+    };
+    let (mut mark, file) = mark_of(B).unwrap();
+    assert!(!mark.to_string().contains("half turned"), "{mark}");
+    mark["harness"] = json!([999_999_999, 1.0]);
+    fs::write(file, mark.to_string()).unwrap();
+    seat.door.does(Import::Refused);
+    far(
+        "start",
+        C,
+        "wash the cloth",
+        &folder.join(format!("{C}.jsonl")),
+    );
+    assert!(mark_of(B).is_some(), "the vault does not have it yet");
+    seat.door.does(Import::Taken);
+    let ran = far(
+        "start",
+        C,
+        "hang the cloth up",
+        &folder.join(format!("{C}.jsonl")),
+    );
+    assert!(
+        ran.err.is_empty() && !ran.out.contains("session log kept"),
+        "{ran:?}"
+    );
+    let kept = seat.door.kept("claude-code", B);
+    assert!(kept.bytes == part.as_bytes());
+    let (turn, end, _) = seat.turn("turn the cheese");
+    assert_eq!(kept.links, [(seat.room.clone(), turn)]);
+    assert_eq!(end, "Incomplete", "a log that is handed over ends no turn");
+    assert!(mark_of(B).is_none() && mark_of(C).is_some());
+
+    // A session that its harness left inside a turn for another one goes as well.
+    let left = exchange(C, "hang the cloth up", "it drips");
+    fs::write(folder.join(format!("{C}.jsonl")), &left).unwrap();
+    far("start", A, "cut the cheese", &log);
+    let kept = seat.door.kept("claude-code", C);
+    assert!(kept.bytes == left.as_bytes());
+    let (turn, end, _) = seat.turn("hang the cloth up");
+    assert!(kept.links.contains(&(seat.room.clone(), turn)));
+    assert_eq!(end, "Incomplete");
+    assert!(mark_of(C).is_none() && mark_of(A).is_some());
+
+    let crossed = fs::read_to_string(seat.home.join("crossed")).unwrap();
+    let here = seat.home.join(".claude").display().to_string();
+    for line in crossed.lines() {
+        assert!(
+            !line.contains(&here),
+            "a path of the kit's machine crossed: {line}"
+        );
+        let (words, _): (Vec<String>, String) = serde_json::from_str(line).unwrap();
+        assert!(!words.concat().contains("cheese"), "{words:?}");
+    }
+}
+
+#[test]
+fn every_kit_hands_its_own_harness_log_over() {
+    let scenarios: [fn(&Vault, &Path); 3] = [
+        antigravity_hands_its_whole_log_over,
+        codex_hands_its_rollout_over,
+        a_far_kit_sends_the_bytes,
+    ];
+    at_one_vault(&scenarios);
+}

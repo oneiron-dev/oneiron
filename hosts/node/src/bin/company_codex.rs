@@ -1345,20 +1345,26 @@ fn handle_user_prompt_submit(binding: &ValidatedBinding, input: &EventInput) -> 
         None => new_session_state(binding, &input.session_id, None),
     };
     if let Some(prev) = state.open_turn.take() {
+        let log = session_log(&state, input.transcript_path.as_deref(), &input.session_id);
         close_turn_incomplete(
             binding,
             &input.session_id,
             &prev,
             "new prompt submitted before previous turn was closed",
+            log.as_deref(),
         )?;
         state.closed_turns.push(prev.turn_id);
         save_session_state(binding, &state)?;
     }
     let prompt = input.prompt.clone().unwrap_or_default();
+    // Where the rollout lies is marked with the opening, also before Codex has written it; whose it is is read when it
+    // is handed over.
+    let log = state.transcript_path.as_ref();
     let payload = json!({
         "hook_event_name": "UserPromptSubmit",
         "session_id": input.session_id.as_str(),
         "prompt": prompt,
+        "session_log": log.or(input.transcript_path.as_ref()),
     })
     .to_string();
     let out = run_oneiron(
@@ -1412,7 +1418,7 @@ fn handle_stop(binding: &ValidatedBinding, input: &EventInput) -> Result<(), Str
             exchange_count,
             bound_path,
         } => {
-            complete_opened_turn(binding, &input.session_id, &open, &said)?;
+            complete_opened_turn(binding, &input.session_id, &open, &said, &bound_path)?;
             state.open_turn = None;
             state.consumed_exchanges = exchange_count;
             state.closed_turns.push(open.turn_id);
@@ -1428,7 +1434,9 @@ fn handle_stop(binding: &ValidatedBinding, input: &EventInput) -> Result<(), Str
                 "transcript not confirmed"
             };
             eprintln!("company_codex: {kind}: {reason}");
-            close_turn_incomplete(binding, &input.session_id, &open, &reason)?;
+            let named = input.transcript_path.as_deref().filter(|_| !foreign);
+            let log = session_log(&state, named, &input.session_id);
+            close_turn_incomplete(binding, &input.session_id, &open, &reason, log.as_deref())?;
             state.open_turn = None;
             state.closed_turns.push(open.turn_id);
             save_session_state(binding, &state)?;
@@ -1443,15 +1451,19 @@ fn handle_session_end(binding: &ValidatedBinding, input: &EventInput) -> Result<
         println!("{}", json!({"continue": true}));
         return Ok(());
     };
+    let log = session_log(&state, input.transcript_path.as_deref(), &input.session_id);
     if let Some(open) = state.open_turn.take() {
         close_turn_incomplete(
             binding,
             &input.session_id,
             &open,
             "session ended while turn was still open",
+            log.as_deref(),
         )?;
         state.closed_turns.push(open.turn_id);
         save_session_state(binding, &state)?;
+    } else if let Some(log) = &log {
+        hand_over_log(binding, &input.session_id, log);
     }
     let file = state_file_for(binding, &input.session_id);
     if let Err(e) = fs::remove_file(&file)
@@ -1464,6 +1476,35 @@ fn handle_session_end(binding: &ValidatedBinding, input: &EventInput) -> Result<
     }
     println!("{}", json!({"continue": true}));
     Ok(())
+}
+
+/// The rollout of `session` for the vault's import, when what stands in it says it is this session's: the one bound to
+/// the session, else the one its event names. Codex may still be writing its last line, which then says nothing.
+fn session_log(
+    state: &SessionState,
+    event_path: Option<&str>,
+    session: &SessionId,
+) -> Option<String> {
+    let chosen = state.transcript_path.as_deref().or(event_path)?;
+    let canon = fs::canonicalize(chosen).ok().filter(|p| p.is_file())?;
+    let text = fs::read(&canon).ok()?;
+    let lines = text.split(|b| *b == b'\n');
+    let records: Vec<Value> = lines
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect();
+    verify_transcript_session(&records, session).ok()?;
+    Some(canon.to_string_lossy().into_owned())
+}
+
+/// The session's last hook gives the seat the rollout as it stands, before the state that knows it is released: the
+/// end of its last turn was before its last lines. A vault that does not take it holds nothing up; the seat marks it.
+fn hand_over_log(binding: &ValidatedBinding, session: &SessionId, log: &str) {
+    let payload = json!({"session_id": session.as_str(), "session_log": log}).to_string();
+    let args = ["hook", "end", "--session", session.as_str()];
+    match run_oneiron(binding, session, &args, Some(&payload)) {
+        Ok(out) => eprint!("{}", out.stderr),
+        Err(e) => eprintln!("company_codex: the session's log is not handed over: {e}"),
+    }
 }
 
 fn run_oneiron(
@@ -1623,11 +1664,13 @@ fn complete_opened_turn(
     session: &SessionId,
     open: &OpenTurn,
     said: &str,
+    log: &str,
 ) -> Result<(), String> {
     let payload = json!({
         "asked": open.prompt,
         "said": said,
         "session_id": session.as_str(),
+        "session_log": log,
     })
     .to_string();
     let out = run_oneiron(
@@ -1676,11 +1719,13 @@ fn close_turn_incomplete(
     session: &SessionId,
     open: &OpenTurn,
     reason: &str,
+    log: Option<&str>,
 ) -> Result<(), String> {
     let payload = json!({
         "asked": open.prompt,
         "unread": reason,
         "session_id": session.as_str(),
+        "session_log": log,
     })
     .to_string();
     let out = run_oneiron(
@@ -2364,5 +2409,107 @@ mod tests {
             ("s-42", Some("do work"))
         );
         assert!(parse_event_input(HookEvent::Stop, &input).is_err());
+    }
+
+    /// A rollout of `session` in `dir`, whose last line Codex is still writing.
+    fn rollout(dir: &Path, name: &str, session: &str) -> String {
+        let meta = json!({"type": "session_meta", "payload": {"id": session}});
+        let path = dir.join(name);
+        fs::write(&path, format!("{meta}\n{{\"type\":\"resp")).unwrap();
+        let path = fs::canonicalize(path).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    /// A binding in `dir` whose program keeps the words and the input of its run, and then fails.
+    fn recording_binding(dir: &Path) -> ValidatedBinding {
+        let program = dir.join("seat-program");
+        let ran = dir.join("ran").display().to_string();
+        let keeps = format!("#!/bin/sh\n{{ echo \"$*\"; cat; echo; }} >>'{ran}'\nexit 1\n");
+        fs::write(&program, keeps).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        ValidatedBinding {
+            binding_path: dir.join("kit.txt"),
+            binding_dir: dir.to_path_buf(),
+            program,
+            door: dir.join("a.seat"),
+            key_dir: dir.join("key"),
+            key_public: "a public key".into(),
+            place: "{}".into(),
+            room: "r1".into(),
+            table: None,
+            harness: DEFAULT_HARNESS.into(),
+            model: None,
+            fingerprint: "f1".into(),
+        }
+    }
+
+    #[test]
+    fn a_session_log_is_its_own_rollout_and_never_another_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = SessionId::parse("codex-session-1").unwrap();
+        let own = rollout(dir.path(), "own.jsonl", sid.as_str());
+        let foreign = rollout(dir.path(), "foreign.jsonl", "codex-session-OTHER");
+        let binding = recording_binding(dir.path());
+        let log = |bound: Option<&str>, named: Option<&str>| {
+            let state = new_session_state(&binding, &sid, bound.map(str::to_string));
+            session_log(&state, named, &sid)
+        };
+        assert_eq!(log(None, Some(&own)), Some(own.clone()));
+        assert_eq!(log(Some(&own), Some(&foreign)), Some(own.clone()));
+        for other in [Some(&*foreign), Some("/no/such/rollout.jsonl"), None] {
+            assert_eq!(log(None, other), None);
+            assert_eq!(log(other, Some(&own)), other.is_none().then(|| own.clone()));
+        }
+    }
+
+    /// The words of the recording program's one run, and what it was handed.
+    fn ran(dir: &Path) -> (String, Value) {
+        let ran = fs::read_to_string(dir.join("ran")).unwrap();
+        let (words, handed) = ran.split_once('\n').unwrap();
+        (words.to_string(), serde_json::from_str(handed).unwrap())
+    }
+
+    /// A prompt's opening says where its rollout lies, by the event when no session start named it, and also before
+    /// Codex has written it.
+    #[test]
+    fn a_prompt_says_where_its_rollout_lies() {
+        let dir = tempfile::tempdir().unwrap();
+        let binding = recording_binding(dir.path());
+        let log = dir.path().join("rollout-not-yet.jsonl");
+        let event =
+            json!({"session_id": "codex-session-1", "prompt": "count", "transcript_path": log});
+        let input = parse_event_input(HookEvent::UserPromptSubmit, &event.to_string()).unwrap();
+        assert!(handle_user_prompt_submit(&binding, &input).is_err());
+        let (words, handed) = ran(dir.path());
+        assert!(
+            words.ends_with("hook start --session codex-session-1"),
+            "{words}"
+        );
+        assert_eq!(handed["session_log"], json!(log));
+    }
+
+    /// The last hook hands the rollout over with nothing of a turn, while the state that names it still stands, and a
+    /// seat that does not take it holds up neither the harness nor the release.
+    #[test]
+    fn session_end_hands_the_rollout_over_and_releases_the_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = SessionId::parse("codex-session-1").unwrap();
+        let own = rollout(dir.path(), "own.jsonl", sid.as_str());
+        let binding = recording_binding(dir.path());
+        let state = new_session_state(&binding, &sid, Some(own.clone()));
+        save_session_state(&binding, &state).unwrap();
+        let event = json!({"session_id": sid.as_str(), "hook_event_name": "SessionEnd"});
+        let input = parse_event_input(HookEvent::SessionEnd, &event.to_string()).unwrap();
+        handle_session_end(&binding, &input).unwrap();
+        let (words, handed) = ran(dir.path());
+        assert!(
+            words.ends_with("hook end --session codex-session-1"),
+            "{words}"
+        );
+        assert_eq!(
+            handed,
+            json!({"session_id": sid.as_str(), "session_log": own})
+        );
+        assert!(load_session_state(&binding, &sid).unwrap().is_none());
     }
 }

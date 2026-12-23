@@ -1,6 +1,7 @@
 //! Resumed-session opening binding, interrupted-opening reconciliation, and whole-ask end matching
 //! (row m3-resume-keeps-the-right-opening).
 
+use super::live_import::SessionLog;
 use super::{
     DOOR_SESSION, ENDED_WITHOUT_END_MARK, GIVEN_AT_DOOR, HARNESS, HOOK_SESSION, Handed, Hook,
     KEPT_BY, MACHINE, OPEN_TURNS, OPENED, POST_AGAIN, Part, READ_TURN, ROOM_LINE, ROOM_TURNS, TOOK,
@@ -680,6 +681,7 @@ pub(super) fn handed_from_event(event: serde_json::Map<String, Value>) -> Handed
             asked,
             session: session_of(&event),
             unread: explicit.or(Some(reason)),
+            log: SessionLog::of(&event),
             ..Handed::default()
         };
     }

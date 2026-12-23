@@ -122,6 +122,9 @@ impl Hook {
         session: Option<&str>,
         took: &[String],
     ) -> (ExitCode, bool) {
+        if handed.log.alone() && handed.empty() {
+            return (ExitCode::SUCCESS, false);
+        }
         let Some(room) = &self.room else {
             return (
                 said(&format!("no room: give --room <id> or set {ROOM_VAR}")),
@@ -153,6 +156,8 @@ impl Hook {
         );
         let own_open = |t: &Value, person: &Value| matcher.stops_scan(t, person);
         let limit = late_end::EndLimit::enter(self, handed, session);
+        // The whole log first: the turn names what the vault keeps it as, whatever becomes of the turn.
+        handed.log.deliver(self);
         let mut partial = None;
         let (turns, head, person) = match self.room_turns(room, own_open) {
             Ok(read) => read,
@@ -168,6 +173,9 @@ impl Hook {
             Err(e) => return (limit.unkept(&e, false), false),
         };
         let open = matcher.pick_open(&turns, &person);
+        if let Some(open) = open {
+            handed.log.turn(room, &text_of(&open["turn"]));
+        }
         if restricted {
             return self.refused_end(room, &head, open, end_notice::PRIVATE, &limit);
         }
@@ -193,10 +201,14 @@ impl Hook {
             }
         }
         let turn = match posted {
-            EndPost::Kept(turn) => turn,
+            EndPost::Kept(turn) => {
+                handed.log.turn(room, &turn);
+                turn
+            }
             EndPost::Refused(why) => return self.refused_end(room, &head, open, why, &limit),
             // The post may stand: it is told no second time, and no turn is named kept.
             EndPost::Unknown if told => {
+                handed.log.unsure(room);
                 let unknown = format!("{POST} not confirmed: read the room before sending again");
                 return (limit.unkept(&unknown, true), false);
             }

@@ -1,5 +1,6 @@
 //! The public subset shared by Claude Stop and the Antigravity adapter. Never keep
 //! a transcript row or the hook object itself, even when it has no recognized fields.
+use super::live_import::SessionLog;
 use super::{ASKED, Handed, completion_text, flat, one_line, session_of};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -175,6 +176,7 @@ impl Handed {
             unread: field("unread")
                 .map(|why| one_line(why, 600))
                 .filter(|why| !why.is_empty()),
+            log: SessionLog::of(&o),
             ..Self::default()
         };
         let said = field("said")
@@ -190,6 +192,11 @@ impl Handed {
             for part in parts {
                 end.work.block(part);
             }
+        } else if said.is_none()
+            && !end.log.alone()
+            && let Some(log) = end.log.carried()
+        {
+            end.lines(&log);
         }
         // The adapter also supplies a joined summary, empty for tool-only work.
         if let Some(s) = said
@@ -210,6 +217,10 @@ impl Handed {
                 return;
             }
         };
+        self.lines(&log);
+    }
+
+    fn lines(&mut self, log: &str) {
         for line in log.lines().filter(|l| !l.trim().is_empty()) {
             let Ok(Value::Object(entry)) = serde_json::from_str(line) else {
                 self.unread = Some("the transcript could not be read as JSON lines".into());
@@ -318,6 +329,7 @@ impl Handed {
     }
 
     pub(super) fn recording(&self, opened: Option<&str>, wrote: &str, seat: &str) -> Vec<String> {
+        let wrote = &self.log.named(wrote);
         if self.unread.is_some() || (opened.is_none() && !self.plain.is_empty()) {
             let text = opened.map_or_else(|| self.whole(), |o| self.going_on(o));
             return vec![completion_text(text, wrote, seat)];
