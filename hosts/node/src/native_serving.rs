@@ -1,0 +1,474 @@
+//! What the serving host lets a native builder's turn do. One process serves the vault and another keeps the
+//! clock: they share no memory, so nothing said at the door, and nothing kept in the clock's own process, makes an
+//! effect native. This side reads that where both can see it and a caller can write neither: the job bound and armed
+//! for this machine's local scope ([`crate::native_job`]), the standing `resumed` notes of both control places in the
+//! vault, and the intent the Gate kept for the effect. An effect of the bound builder leaves only while that win
+//! stands, is asked again before its first byte and while it waits, and stops with it.
+//!
+//! The Gate keeps no output of an off-the-record model ask. The one hand-over of it is here too: the output of an ask
+//! whose request left through this host's own port, once, to the call that asked it.
+
+use crate::native_job::{self, BoundJob};
+use crate::outside::local_scope::{self, LocalScope};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
+use core_gate::effect::IntentKey;
+use core_gate::effect::rows::read_intent;
+use core_gate::meter::Quote;
+use core_gate::types::{CallId, ReadState, Receipt};
+use core_pack_api::leave::WindowCodec;
+use core_pack_api::outside::{duplex, named};
+use core_pack_api::rows::store::{RowKey, View};
+use core_pack_api::{
+    ActContext, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint, LookUpVerdict,
+    MadeOn, Pin, TestRun,
+};
+use core_rows::document::DocumentId;
+use core_rows::layout::DocumentCut;
+use core_rows::scope::{Moment, Place};
+use pack_model_routing::verbs::ATTEMPT_FREE_UNKEPT;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+use zeroize::Zeroizing;
+
+/// How long an armed win stands after the clock last renewed it: a clock that died stops its builder's effects.
+pub const WIN_LEASE: Duration = Duration::from_secs(5);
+
+/// The most asks whose answer waits here for its one hand-over.
+const MOST_ASKS: usize = 64;
+
+/// Why an effect of a native builder does not leave.
+pub const WIN_DOES_NOT_STAND: &str = "the native builder's win does not stand";
+
+/// What the home side of a program asks of a limit for one model send of a native builder: the Gate judges it.
+pub type QuoteFn = fn(&ReadState, CallId, Id, Place, &[u8]) -> Result<Quote, Refusal>;
+static QUOTE: OnceLock<QuoteFn> = OnceLock::new();
+
+/// This program's serving host admits a native builder's effects, each model send at what `quote` asks for it.
+pub fn install(quote: QuoteFn) {
+    QUOTE.set(quote).expect("one quote per host");
+}
+
+/// The quote this program installed; none: it runs no native builder.
+pub(crate) fn installed() -> Option<QuoteFn> {
+    QUOTE.get().copied()
+}
+
+/// The vault as a port was last shown it.
+struct Seen {
+    snapshot: core_store::Snapshot,
+    seq: u64,
+    /// The standing `resumed` note of each place with a wake control.
+    resumed: BTreeMap<Place, Id>,
+    at: Moment,
+    when: Instant,
+}
+
+/// One model ask of a native builder whose request left through this host's port.
+struct Ask {
+    fill: CallId,
+    output: Option<Zeroizing<Vec<u8>>>,
+    made: Option<Receipt>,
+}
+
+/// Whether an effect may leave, and how it is stopped.
+pub(crate) enum Admission {
+    /// Not a native builder's effect: it leaves as every other does.
+    Ordinary,
+    /// A native builder's effect that may not leave now.
+    Refused(&'static str),
+    /// It may leave, and must stop when this answers `None`, or at the instant it gives.
+    Native(Arc<dyn Fn() -> Option<Instant> + Send + Sync>),
+}
+
+/// The native side of one serving host. Made by the program that opens it with a local scope, never at the door.
+pub struct NativeServing {
+    scope: LocalScope,
+    quote: QuoteFn,
+    seen: Mutex<Option<Seen>>,
+    asks: Mutex<BTreeMap<Id, Ask>>,
+}
+
+impl std::fmt::Debug for NativeServing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeServing")
+            .field("place", &self.scope.place)
+            .finish_non_exhaustive()
+    }
+}
+
+fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl NativeServing {
+    pub fn new(scope: LocalScope, quote: QuoteFn) -> Arc<Self> {
+        Arc::new(Self {
+            scope,
+            quote,
+            seen: Mutex::new(None),
+            asks: Mutex::default(),
+        })
+    }
+
+    /// The vault as the Gate shows it to a port, before each send and at each tick.
+    pub(crate) fn observe(&self, read: &ReadState) {
+        let seq = read.snapshot.seq();
+        let mut seen = held(&self.seen);
+        if let Some(seen) = seen.as_mut().filter(|seen| seen.seq == seq) {
+            (seen.at, seen.when) = (read.times.authority, Instant::now());
+            return;
+        }
+        let resumed = local_scope::resumed_notes(read);
+        *seen = Some(Seen {
+            snapshot: read.snapshot.clone(),
+            seq,
+            resumed,
+            at: read.times.authority,
+            when: Instant::now(),
+        });
+    }
+
+    /// The jobs bound for `builder` whose deadline has not passed: while there is one, the builder's effects are a
+    /// native turn's. `None`: what is bound on this machine cannot be read.
+    fn bound_for(&self, builder: Id) -> Option<Vec<BoundJob>> {
+        let jobs = native_job::jobs_of_builder(&self.scope.state, builder).ok()?;
+        let now = held(&self.seen).as_ref().map_or(Moment(0), |seen| {
+            Moment(
+                seen.at
+                    .0
+                    .saturating_add(seen.when.elapsed().as_millis() as u64),
+            )
+        });
+        Some(jobs.into_iter().filter(|job| now < job.deadline).collect())
+    }
+
+    /// The deadline of `job` while its win stands, as this host last saw both stops; `None`: it does not stand. The
+    /// win, and when its clock last renewed it, are read from the disk each time, so a disarm is seen at the next look.
+    fn until(&self, builder: Id, job: Id) -> Option<Instant> {
+        let renewed = native_job::renewed_at(&self.scope.state, job)?;
+        (SystemTime::now()
+            .duration_since(renewed)
+            .unwrap_or_default()
+            < WIN_LEASE)
+            .then_some(())?;
+        let job = self
+            .bound_for(builder)?
+            .into_iter()
+            .find(|bound| bound.key == job)?;
+        let seen = held(&self.seen);
+        let seen = seen.as_ref()?;
+        native_job::win_stands_now(&job, &seen.resumed).then_some(())?;
+        let left = Duration::from_millis(job.deadline.0.checked_sub(seen.at.0)?)
+            .checked_sub(seen.when.elapsed())?;
+        Instant::now().checked_add(left)
+    }
+
+    fn admission(self: &Arc<Self>, builder: Id) -> Admission {
+        let Some(jobs) = self.bound_for(builder) else {
+            return Admission::Refused("what is bound on this machine cannot be read");
+        };
+        if jobs.is_empty() {
+            return Admission::Ordinary;
+        }
+        let Some(job) = jobs
+            .iter()
+            .find(|job| self.until(builder, job.key).is_some())
+            .map(|job| job.key)
+        else {
+            return Admission::Refused(WIN_DOES_NOT_STAND);
+        };
+        let serving = self.clone();
+        Admission::Native(Arc::new(move || serving.until(builder, job)))
+    }
+
+    /// Whether the run `actor` (the act's proved actor, as hex) asked may start now.
+    pub(crate) fn admit_run(self: &Arc<Self>, actor: &str) -> Admission {
+        let person = core_base::hex::decode_vec(actor).and_then(|bytes| Id::from_stored(&bytes));
+        person.map_or(Admission::Ordinary, |person| self.admission(person))
+    }
+
+    /// Whether the named send under `sent_under` may start now, read from the intent the Gate kept for it. A send
+    /// that may is the one the ask outside it waits for.
+    pub(crate) fn admit_send(self: &Arc<Self>, sent_under: Id) -> Admission {
+        let fill = CallId(sent_under);
+        let kept = held(&self.seen).as_ref().and_then(|seen| {
+            read_intent(
+                &seen.snapshot,
+                &IntentKey {
+                    call: fill,
+                    number: 0,
+                },
+            )
+            .ok()
+            .flatten()
+        });
+        let Some(kept) = kept else {
+            return Admission::Refused("the send has no kept intent");
+        };
+        let Some(person) = kept.for_whom.person_id() else {
+            return Admission::Ordinary;
+        };
+        let admission = self.admission(person);
+        if let (Admission::Native(_), Some(outer)) = (&admission, kept.outer) {
+            let mut asks = held(&self.asks);
+            while asks.len() >= MOST_ASKS {
+                asks.pop_first();
+            }
+            asks.insert(
+                outer.0,
+                Ask {
+                    fill,
+                    output: None,
+                    made: None,
+                },
+            );
+        }
+        admission
+    }
+
+    /// What the home side asks of a limit for the native builder's send; nobody else's send has a quote here.
+    pub(crate) fn quote(
+        self: &Arc<Self>,
+        read: &ReadState,
+        call: CallId,
+        person: Id,
+        place: Place,
+        request: &[u8],
+    ) -> Result<Quote, Refusal> {
+        self.observe(read);
+        match self.admission(person) {
+            Admission::Native(_) => (self.quote)(read, call, person, place, request),
+            Admission::Refused(why) => Err(Refusal::new(core_gate::words::NOT_AVAILABLE_HERE, why)),
+            Admission::Ordinary => Err(Refusal::new(
+                core_gate::words::NOT_AVAILABLE_HERE,
+                "this port provides no metering quote",
+            )),
+        }
+    }
+
+    /// The output of an ask that ended, kept for its one hand-over when its request left through this host's port.
+    fn keep_output(&self, act: Id, output: &[u8]) {
+        if let Some(ask) = held(&self.asks).get_mut(&act) {
+            ask.output = Some(Zeroizing::new(output.to_vec()));
+        }
+    }
+
+    /// The receipts of the acts a tick ended: the asks' own are kept beside their output.
+    pub(crate) fn keep_receipts(&self, receipts: &[Receipt]) {
+        let mut asks = held(&self.asks);
+        for receipt in receipts {
+            if let Some(ask) = asks.get_mut(&receipt.call.0) {
+                ask.made = Some(receipt.clone());
+            }
+        }
+    }
+
+    /// What this host knows of the ask `call` beside the Gate's answer to its caller: the send it waits for, and,
+    /// once it ended, the tick's receipt with the output, handed over this one time.
+    pub(crate) fn told(&self, call: CallId, ended: bool) -> Value {
+        let mut asks = held(&self.asks);
+        let Some(ask) = asks.get(&call.0) else {
+            return Value::Null;
+        };
+        let fill = json!(ask.fill);
+        if !ended || ask.output.is_none() || ask.made.is_none() {
+            return json!({"fill": fill});
+        }
+        let ask = asks.remove(&call.0).expect("the ask was just read");
+        json!({
+            "fill": fill,
+            "made": ask.made,
+            "output_raw": ask.output.map(|output| core_base::hex::encode(&output)),
+        })
+    }
+}
+
+/// The routing pack's own body, its answers to off-the-record asks kept for their one hand-over.
+pub struct Tap {
+    pub body: Arc<dyn CompiledBody + Send + Sync>,
+    pub serving: Arc<NativeServing>,
+}
+
+impl CompiledBody for Tap {
+    fn pin(&self) -> Pin {
+        self.body.pin()
+    }
+
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let answer = self.body.call(name, cx, view, input, core)?;
+        if *name == ATTEMPT_FREE_UNKEPT && !answer.output.is_empty() {
+            self.serving.keep_output(cx.act, &answer.output);
+        }
+        Ok(answer)
+    }
+
+    fn before_wait(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<(), Refusal> {
+        self.body.before_wait(name, cx, view, input, core)
+    }
+
+    fn hook(
+        &self,
+        hook: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        self.body.hook(hook, cx, view, point)
+    }
+
+    fn budget_progress(
+        &self,
+        hook: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        self.body.budget_progress(hook, cx, view, point)
+    }
+
+    fn test_run(&self) -> TestRun {
+        self.body.test_run()
+    }
+
+    fn read_look_up(&self, operation: &Name, answer: &FarAnswer) -> LookUpVerdict {
+        self.body.read_look_up(operation, answer)
+    }
+
+    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+        self.body.reads_input(verb, input)
+    }
+
+    fn named_reader(&self, frame: &named::Frame) -> Option<Box<dyn named::Reader>> {
+        self.body.named_reader(frame)
+    }
+
+    fn session_step(&self, input: duplex::StepInput<'_>) -> Result<duplex::StepOutput, Refusal> {
+        self.body.session_step(input)
+    }
+
+    fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
+        self.body.shipped_files()
+    }
+
+    fn settles_update(&self, line: DocumentId, at: &DocumentCut) -> Option<(Name, Vec<u8>)> {
+        self.body.settles_update(line, at)
+    }
+
+    fn made_on(&self, verb: &Name, args: &[u8]) -> Option<MadeOn> {
+        self.body.made_on(verb, args)
+    }
+
+    fn words_of(&self, view: &dyn View, kept: Id) -> Vec<RowKey> {
+        self.body.words_of(view, kept)
+    }
+
+    fn window_codec(&self) -> Option<&dyn WindowCodec> {
+        self.body.window_codec()
+    }
+}
+
+/// The Gate's id of a native builder's model ask, from its name: the six parts [`CallId::of`] is made of, as
+/// `native.attempt:<session>:<turn>:<ordinal>:<operation>:<digest>`. `None`: the name is an ordinary call's.
+pub(crate) fn id_of_ask(name: &str) -> Option<CallId> {
+    let id = |hex: &str| {
+        core_base::hex::decode_vec(hex)
+            .and_then(|bytes| Id::from_stored(&bytes))
+            .filter(|id| id.to_hex() == hex)
+    };
+    let parts: Vec<&str> = name.split(':').collect();
+    let ["native.attempt", session, turn, ordinal, operation, digest] = parts[..] else {
+        return None;
+    };
+    let number: u32 = ordinal.parse().ok()?;
+    if number.to_string() != ordinal || operation.is_empty() {
+        return None;
+    }
+    Some(CallId::of(&[
+        b"native.attempt",
+        &id(session)?.to_stored(),
+        &id(turn)?.to_stored(),
+        &number.to_le_bytes(),
+        operation.as_bytes(),
+        &id(digest)?.to_stored(),
+    ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_base::fingerprint::Purpose;
+    use proptest::prelude::*;
+
+    /// The entries of a body have defaults: one the tap does not pass on is lost and no build says so.
+    #[test]
+    fn the_tap_passes_on_every_entry_of_a_body() {
+        let entries = |source: &str, head: &str| -> Vec<String> {
+            let (_, block) = source.split_once(head).expect("the block begins");
+            let (block, _) = block.split_once("\n}\n").expect("the block ends");
+            let mut names: Vec<String> = block
+                .lines()
+                .filter_map(|line| line.strip_prefix("    fn ")?.split_once('('))
+                .map(|(name, _)| name.to_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let body = include_str!("../../../core/core-pack-api/src/body.rs");
+        let body = entries(body, "\npub trait CompiledBody {\n");
+        let tap = entries(
+            include_str!("native_serving.rs"),
+            "\nimpl CompiledBody for Tap {\n",
+        );
+        assert!(body.contains(&"call".to_owned()), "{body:?}");
+        assert_eq!(tap, body);
+    }
+
+    proptest! {
+        /// A name in the ask's form is the id of its six parts and of no other name; every other name stays an
+        /// ordinary call's.
+        #[test]
+        fn an_asks_name_is_the_id_of_its_six_parts(
+            seeds in any::<[[u8; 4]; 3]>(),
+            ordinal in any::<u32>(),
+            operation in "[a-z.]{1,12}",
+        ) {
+            let [session, turn, digest] =
+                seeds.map(|seed| Id::of(Purpose::new("test.native.ask"), &[&seed]));
+            let named = |ordinal: &str| {
+                let (session, turn) = (session.to_hex(), turn.to_hex());
+                format!("native.attempt:{session}:{turn}:{ordinal}:{operation}:{}", digest.to_hex())
+            };
+            let name = named(&ordinal.to_string());
+            let parts = CallId::of(&[
+                b"native.attempt",
+                &session.to_stored(),
+                &turn.to_stored(),
+                &ordinal.to_le_bytes(),
+                operation.as_bytes(),
+                &digest.to_stored(),
+            ]);
+            prop_assert_eq!(id_of_ask(&name), Some(parts));
+            prop_assert_ne!(parts, CallId::of(&[name.as_bytes()]));
+            prop_assert_eq!(id_of_ask(&name[1..]), None);
+            prop_assert_eq!(id_of_ask(&format!("{name}:more")), None);
+            prop_assert_eq!(id_of_ask(&named(&format!("0{ordinal}"))), None);
+        }
+    }
+}

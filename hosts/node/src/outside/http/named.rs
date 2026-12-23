@@ -85,6 +85,129 @@ pub(super) fn start(
     Box::new(Live(line))
 }
 
+/// [`start`] for a native builder's send: it is asked again under `permit` before each step and while it waits, and
+/// ends at the instant the permit gives at the latest.
+pub(super) fn start_under(
+    permit: Permit,
+    port: &HttpPort,
+    endpoint: &Endpoint,
+    sent_under: Id,
+    wire_bytes: &[u8],
+) -> Box<dyn Job> {
+    let until = permit();
+    let line = Arc::new(Line {
+        under: Some(Under::new(permit)),
+        ..Line::default()
+    });
+    match leaving(port, endpoint, sent_under, wire_bytes) {
+        Ok(mut leaving) if watched(&line) => {
+            leaving.until = until.map_or(leaving.until, |end| leaving.until.min(end));
+            spawn(leaving, Bounds::of(port), line.clone());
+        }
+        Ok(_) => line.end(End::BeforeBytes {
+            why: NOT_WATCHED.to_string(),
+        }),
+        Err(why) => line.end(End::BeforeBytes { why }),
+    }
+    Box::new(Live(line))
+}
+
+/// The job of a named send that may not leave: it has its end already, and no byte left.
+pub(super) fn refused(why: &str) -> Box<dyn Job> {
+    let line = Arc::new(Line::default());
+    line.end(End::BeforeBytes {
+        why: why.to_string(),
+    });
+    Box::new(Live(line))
+}
+
+/// What a native builder's send is asked again under: `None` stops it.
+type Permit = Arc<dyn Fn() -> Option<Instant> + Send + Sync>;
+
+/// The permit of a send, and whether it went.
+struct Under {
+    permit: Permit,
+    gone: std::sync::OnceLock<()>,
+}
+
+impl Under {
+    fn new(permit: Permit) -> Under {
+        let gone = std::sync::OnceLock::new();
+        Under { permit, gone }
+    }
+}
+
+/// The why of a native builder's send whose permit went before its first byte.
+const PERMIT_GONE: &str = "the native builder's win ended before the first byte of the request";
+
+/// The why of a native builder's send that nothing could watch.
+const NOT_WATCHED: &str = "no watcher was started for the native builder's send";
+
+/// How often a send that waits is asked again under its permit.
+const ASKED_AGAIN: Duration = Duration::from_millis(20);
+
+/// Asks `line` again under its permit until it is over. False: no watcher could be started, and nothing may be sent.
+fn watched(line: &Arc<Line>) -> bool {
+    let watched = line.clone();
+    std::thread::Builder::new()
+        .name("native-send-watch".to_string())
+        .spawn(move || {
+            while !watched.over() {
+                watched.ask_again();
+                std::thread::sleep(ASKED_AGAIN);
+            }
+        })
+        .is_ok()
+}
+
+impl Line {
+    /// Asks a native builder's permit again. When it went, the worker is stopped as by the job's drop: any connect is
+    /// woken, the connection is shut at once, and nothing more is read or sent. The job is still there and hears its
+    /// end ([`Line::after_the_permit`]).
+    fn ask_again(&self) {
+        let Some(under) = &self.under else { return };
+        if (under.permit)().is_some() {
+            return;
+        }
+        let mut shared = self.shared();
+        let _ = under.gone.set(());
+        shared.dropped = true;
+        let (socket, wake) = (shared.socket.take(), shared.wake.take());
+        drop(shared);
+        if let Some(socket) = socket {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        drop(wake);
+        self.drained.notify_all();
+    }
+
+    /// True once nothing more is handed to the job.
+    fn over(&self) -> bool {
+        let shared = self.shared();
+        shared.ended || shared.dropped
+    }
+
+    /// Whether the permit went, and what of `event` the job still hears then: nothing of the answer, and one end. An
+    /// answer that came whole all the same is an end nobody read, so what it cost stays open.
+    fn after_the_permit(&self, shared: &mut Shared, event: &Event) -> bool {
+        let gone = self.under.as_ref().and_then(|under| under.gone.get());
+        if gone.is_none() {
+            return false;
+        }
+        if let Event::End(end) = event
+            && !std::mem::replace(&mut shared.ended, true)
+        {
+            shared.events.push(Event::End(match end {
+                End::BeforeBytes { .. } => End::BeforeBytes {
+                    why: PERMIT_GONE.to_string(),
+                },
+                _ => End::Unknown,
+            }));
+        }
+        true
+    }
+}
+
 /// What of the port a named send is made with beside its TLS session and its deadline: the
 /// resolver and the largest answer. Never the network table.
 struct Bounds {
@@ -968,6 +1091,8 @@ struct Line {
     shared: Mutex<Shared>,
     /// Woken by a drain and by the job's drop: a worker that waits for room reads on, or stops.
     drained: Condvar,
+    /// What a native builder's send is asked again under before each step; none: every other send.
+    under: Option<Under>,
 }
 
 #[derive(Default)]
@@ -1011,6 +1136,7 @@ impl Line {
 
     /// `Err` when the job was dropped before any byte left.
     fn active(&self) -> Result<(), Lost> {
+        self.ask_again();
         match self.dropped() {
             true => Err(Lost::BeforeAnyByte(STOPPED_BEFORE_CONNECT.to_string())),
             false => Ok(()),
@@ -1035,6 +1161,9 @@ impl Line {
     /// Hands the job `event`, unless it has its end or was dropped.
     fn push(&self, event: Event) {
         let mut shared = self.shared();
+        if self.after_the_permit(&mut shared, &event) {
+            return;
+        }
         if shared.ended || shared.dropped {
             return;
         }
@@ -1292,6 +1421,119 @@ mod tests {
             let mut heard = [0; 4];
             listener.accept().unwrap().0.read_exact(&mut heard).unwrap();
             assert_eq!(&heard, b"ping");
+        }
+    }
+
+    /// A request for `listener`, as [`start`] hands it to its worker.
+    fn leaving_for(listener: &std::net::TcpListener) -> (Leaving, Bounds) {
+        let leaving = Leaving {
+            server_name: "127.0.0.1".to_string(),
+            port: listener.local_addr().expect("its address").port(),
+            session: None,
+            method: "POST".to_string(),
+            until: Instant::now() + Duration::from_secs(10),
+            request: Request {
+                head: Zeroizing::new(b"POST / HTTP/1.1\r\n\r\n".to_vec()),
+                payload: Zeroizing::new(b"a prompt".to_vec()),
+            },
+        };
+        let bounds = Bounds {
+            resolver: Resolver::Fixed(std::collections::BTreeMap::new()),
+            largest_answer: 1024,
+        };
+        (leaving, bounds)
+    }
+
+    fn under(permit: impl Fn() -> bool + Send + Sync + 'static) -> Arc<Line> {
+        let permit: Permit = Arc::new(move || permit().then_some(Instant::now()));
+        Arc::new(Line {
+            under: Some(Under::new(permit)),
+            ..Line::default()
+        })
+    }
+
+    fn gone() -> End {
+        End::BeforeBytes {
+            why: PERMIT_GONE.to_string(),
+        }
+    }
+
+    /// A native builder's send is asked again before each of its six steps up to the first byte: whichever of them its
+    /// permit is gone at, no byte leaves, and the job hears why.
+    #[test]
+    fn a_permit_gone_before_the_first_byte_lets_no_byte_leave() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for stands in 0..6 {
+            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .expect("a loopback listener");
+            let asked = AtomicUsize::new(0);
+            let line = under(move || asked.fetch_add(1, Ordering::Relaxed) < stands);
+            let (leaving, bounds) = leaving_for(&listener);
+            Worker(line.clone()).end(exchange(leaving, &bounds, &line));
+            let told = Live(line).drain();
+            assert_eq!(told, [Event::End(gone())], "gone at step {stands}");
+            listener
+                .set_nonblocking(true)
+                .expect("a nonblocking listener");
+            if let Ok((mut far, _)) = listener.accept() {
+                let mut came = Vec::new();
+                far.read_to_end(&mut came).expect("the connection is shut");
+                assert_eq!(came, b"", "gone at step {stands}");
+            }
+        }
+    }
+
+    /// A permit that goes while the answer is waited for shuts the connection at once, and the send ends as one nobody
+    /// can tell of.
+    #[test]
+    fn a_permit_gone_during_the_wait_shuts_the_connection() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .expect("a loopback listener");
+        let stands = Arc::new(AtomicBool::new(true));
+        let still = stands.clone();
+        let line = under(move || still.load(Ordering::Acquire));
+        assert!(watched(&line));
+        let (leaving, bounds) = leaving_for(&listener);
+        let until = leaving.until;
+        spawn(leaving, bounds, line.clone());
+        let mut job = Live(line);
+        let (mut far, _) = listener.accept().expect("the send connects");
+        let mut came = [0; b"POST / HTTP/1.1\r\n\r\na prompt".len()];
+        far.read_exact(&mut came).expect("the request leaves whole");
+        assert!(job.drain().is_empty(), "it waits for its answer");
+        stands.store(false, Ordering::Release);
+        let mut more = Vec::new();
+        far.read_to_end(&mut more).expect("the connection is shut");
+        assert_eq!(more, b"");
+        assert!(Instant::now() < until, "by the permit, not by the deadline");
+        let mut told = Vec::new();
+        while told.is_empty() && Instant::now() < until {
+            told = job.drain();
+            std::thread::sleep(ASKED_AGAIN);
+        }
+        assert_eq!(told, [Event::End(End::Unknown)]);
+    }
+
+    /// An answer that comes whole all the same after the permit went is handed to nobody, and the send is no answered
+    /// one; one of which no byte left still says so. The first end is the one.
+    #[test]
+    fn an_answer_after_the_permit_went_is_handed_to_nobody() {
+        for (end, told) in [
+            (End::Answered, End::Unknown),
+            (gone(), gone()),
+            (End::Unknown, End::Unknown),
+        ] {
+            let line = under(|| false);
+            line.ask_again();
+            line.push(Event::Head {
+                status: 200,
+                headers: vec![],
+            });
+            line.chunk(b"too late");
+            line.end(end);
+            line.end(End::Answered);
+            assert_eq!(Live(line).drain(), [Event::End(told)]);
         }
     }
 }

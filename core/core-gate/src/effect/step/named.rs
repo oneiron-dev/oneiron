@@ -1026,9 +1026,12 @@ impl Gate {
         Ok(lost)
     }
     pub(crate) fn pump_named(&mut self, times: Times) -> Vec<Result<Receipt, Refusal>> {
+        // A send starts at the clock's time (`step`), and an answer that is there at once is settled in the tick the
+        // send left in. That tick's own time is older than the start, and a meter takes no end before its start.
+        let t = super::now(self, times);
         let mut receipts = vec![];
         if !self.sessions.recovered {
-            match self.lost_named(times) {
+            match self.lost_named(t) {
                 Ok(rows) => {
                     self.sessions.recovered = true;
                     for row in rows {
@@ -1039,10 +1042,10 @@ impl Gate {
                                 crate::effect::duplex::DuplexEndRecord::Unknown,
                                 None,
                                 true,
-                                times,
+                                t,
                             ));
                         } else {
-                            receipts.push(finish(self, row, Outcome::Unknown, true, times));
+                            receipts.push(finish(self, row, Outcome::Unknown, true, t));
                         }
                     }
                 }
@@ -1058,7 +1061,7 @@ impl Gate {
                     continue;
                 }
             };
-            let allowed = || access(self, &row, times).is_ok();
+            let allowed = || access(self, &row, t).is_ok();
             if allowed() {
                 let events = pending.started.drain(self);
                 *pending.released.0.lock().unwrap() = events;
@@ -1066,7 +1069,7 @@ impl Gate {
             if let Some(outcome) = live::pump(self, &mut pending.stream, &allowed) {
                 let had_error = pending.started.had_error();
                 row.used = pending.started.used.take();
-                receipts.push(finish(self, row, outcome, had_error, times));
+                receipts.push(finish(self, row, outcome, had_error, t));
             } else {
                 self.sessions.named.insert(key, pending);
             }

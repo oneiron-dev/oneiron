@@ -9,16 +9,20 @@ use core_decls::secret::{RequestClass, RequestShape};
 use core_decls::setting::Value;
 use core_gate::call::read_held;
 use core_gate::core_body::part_b::line::OPEN;
-use core_gate::effect::{IntentKey, LookUp, OutsidePort, SendOutcome};
+use core_gate::effect::rows::read_intent;
+use core_gate::effect::{IntentKey, IntentOutcome, IntentState, LookUp, OutsidePort, SendOutcome};
+use core_gate::host::Clock;
 use core_gate::host::named::*;
 use core_gate::open::vault_place;
-use core_gate::{CallAnswer, CallId, CallReq, Ports, ReadState, judge, live, meter};
+use core_gate::tick::TickBudget;
+use core_gate::{CallAnswer, CallId, CallReq, Ports, ReadState, Times, judge, live, meter};
 use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId, LineSpec, Unit, UnitClass};
 use core_pack_api::outside::named::*;
 use core_pack_api::*;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::View;
 use laboratory::*;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 const MODEL: Name = Name::new("model");
@@ -46,6 +50,18 @@ struct Far {
     events: Mutex<Vec<Event>>,
     launches: Mutex<usize>,
     handed: Mutex<Vec<Outcome>>,
+    /// The host's own clock from its next open on; none, and a tick knows no time but its own.
+    clock: Mutex<Option<Arc<Running>>>,
+}
+
+/// A host's own clock: it goes on while a tick runs, so what a tick does is later than the tick's own time.
+#[derive(Default)]
+struct Running(AtomicU64);
+
+impl Clock for Running {
+    fn now(&self) -> Times {
+        at(self.0.fetch_add(1, SeqCst))
+    }
 }
 
 fn server() -> Value {
@@ -319,6 +335,7 @@ impl Sending {
         let ports = move || Ports {
             outside: [(SEND, Arc::new(Line(host.clone())) as Arc<_>)].into(),
             named_issuer: Some(Arc::new(Ceiling)),
+            clock: host.clock.lock().unwrap().clone().map(|c| c as Arc<_>),
             ..Ports::default()
         };
         let mut lab = Lab::open_on(Rooting::Rooted, packs, Arc::new(ports));
@@ -412,6 +429,58 @@ fn uncovered_usage_no_take_and_no_receiver_needed() {
         panic!("{handed:?}")
     };
     assert_eq!(finished.reported.usage.as_ref().unwrap().output_tokens, 3);
+}
+
+/// A send starts at the clock's time, and the tick it leaves in began before that. An answer that is there before that
+/// tick is over ends the send in it: once, covered or not, with the report it came with, and never as unknown.
+#[test]
+fn an_answer_within_the_tick_its_send_left_in_settles_it() {
+    for covered in [true, false] {
+        let mut send = Sending::new();
+        if covered {
+            send.cap(AMOUNT);
+        }
+        let clock = Arc::new(Running((send.lab.clock + 1_000).into()));
+        *send.far.clock.lock().unwrap() = Some(clock.clone());
+        send.lab = send.lab.reopen();
+        let (req, _seen) = send.begin();
+        send.says(vec![
+            head(),
+            Event::Chunk(b"bc".to_vec()),
+            Event::End(End::Answered),
+        ]);
+
+        let began = clock.now();
+        assert!(began.authority.0 > send.lab.clock);
+        send.lab.gate.tick(began, TickBudget::default());
+        assert_eq!(send.launches(), 1, "covered: {covered}");
+        let key = IntentKey {
+            call: send.call(),
+            number: 0,
+        };
+        let row = read_intent(&send.lab.rows(), &key).unwrap().unwrap();
+        assert_eq!(row.state, IntentState::Closed, "covered: {covered}");
+        assert!(
+            matches!(row.outcome, Some(IntentOutcome::Sent { .. })),
+            "covered: {covered}: {:?}",
+            row.outcome
+        );
+        send.lab.clock = clock.now().authority.0;
+        let metered = send.metered();
+        assert_eq!(metered.is_some(), covered);
+        if let Some(now) = metered {
+            assert_eq!(now.stage, meter::Stage::Settled);
+            assert_eq!((now.count.held, now.count.spent), (0, AMOUNT));
+        }
+
+        assert_eq!(send.ends(&req), b"bc");
+        assert_eq!(send.launches(), 1);
+        let handed = send.far.handed.lock().unwrap();
+        assert!(
+            matches!(handed.as_slice(), [Outcome::Finished(done)] if done.reported.usage.is_some()),
+            "{handed:?}"
+        );
+    }
 }
 
 /// The Owner lowers the ceiling before the send leaves: what was taken is given back and nothing leaves, and no yes to

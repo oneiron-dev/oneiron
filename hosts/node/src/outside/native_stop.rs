@@ -949,6 +949,7 @@ impl Permit {
         let worktree = checked_worktree(&asked.worktree, &port.confine)
             .ok_or_else(|| denied("no valid separate native worktree"))?;
         let runner = runner_exe();
+        let runner = port.program.clone().or(runner);
         let fenced = asked.fenced && !asked.owners;
         if fenced && runner.is_none() {
             return Err(denied("sandbox runner program was not found"));

@@ -32,6 +32,9 @@ pub const MAX_EXCHANGE_BYTES: usize = 65_536;
 const NATIVE_STATE_VERSION: u32 = 1;
 const NATIVE_STATE_FILE: &str = "native_jobs.bin";
 const NATIVE_STATE_NEXT: &str = "native_jobs.bin.next";
+/// The folder of the armed wins: a file for each job, written again while the clock that armed it lives. So no other
+/// job's clock keeps the win of a clock that died.
+const NATIVE_WINS: &str = "native_wins";
 
 static STATE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -269,6 +272,33 @@ fn lock_state() -> std::sync::MutexGuard<'static, ()> {
     STATE_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Held while the bound jobs are read, changed and written again. Every native builder's clock on this machine is a
+/// process of its own and writes the same file, so the state folder is locked besides this process's own threads.
+/// The folder comes first: whoever waits for another process holds up no reader of this one.
+struct Writing {
+    _here: std::sync::MutexGuard<'static, ()>,
+    _folder: File,
+}
+
+fn lock_to_write(state_dir: &Path) -> Result<Writing, Error> {
+    let folder = File::open(state_dir).map_err(|_| Error::Io)?;
+    loop {
+        match folder.lock() {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(Error::Io),
+        }
+    }
+    Ok(Writing {
+        _here: lock_state(),
+        _folder: folder,
+    })
+}
+
+fn win_file(state_dir: &Path, key: Id) -> PathBuf {
+    state_dir.join(NATIVE_WINS).join(key.to_hex())
+}
+
 fn is_zero_id(id: Id) -> bool {
     id.as_bytes() == &[0u8; 32]
 }
@@ -319,7 +349,7 @@ fn validate_win_against_bound(bound: &BoundJob, win: &WinAuthority) -> Result<()
     validate_stop_revisions(win.place, win.control_place, &win.stop_revisions)
 }
 
-fn win_stands_now(bound: &BoundJob, resumed_notes: &BTreeMap<Place, Id>) -> bool {
+pub(crate) fn win_stands_now(bound: &BoundJob, resumed_notes: &BTreeMap<Place, Id>) -> bool {
     let Some(win) = &bound.armed else {
         return false;
     };
@@ -573,7 +603,7 @@ pub fn bind(scope: &LocalScope, req: &BindRequest) -> Result<BoundJob, Error> {
         armed: None,
     };
 
-    let _guard = lock_state();
+    let _writing = lock_to_write(&scope.state)?;
     let mut state = NativeState::load_unlocked(&scope.state)?;
     if state.has_pin_conflict(&canonical_entry, spec.pin) {
         return Err(Error::PinConflict);
@@ -594,7 +624,8 @@ pub fn bind(scope: &LocalScope, req: &BindRequest) -> Result<BoundJob, Error> {
     Ok(candidate)
 }
 
-/// Arms or renews current `WinAuthority` for an already bound native job.
+/// Arms or renews current `WinAuthority` for an already bound native job. A renewal of the same win writes its own
+/// file alone.
 ///
 /// Error shapes:
 /// - `Error::NotFound`: no bound job for `key`.
@@ -602,26 +633,55 @@ pub fn bind(scope: &LocalScope, req: &BindRequest) -> Result<BoundJob, Error> {
 ///   or invalid `stop_revisions` set.
 pub fn arm(scope: &LocalScope, key: Id, win: WinAuthority) -> Result<BoundJob, Error> {
     validate_scope(scope)?;
-    let _guard = lock_state();
+    let _writing = lock_to_write(&scope.state)?;
     let mut state = NativeState::load_unlocked(&scope.state)?;
     let bound = state.jobs.get_mut(&key).ok_or(Error::NotFound)?;
     validate_win_against_bound(bound, &win)?;
+    let renewed = bound.armed.as_ref() == Some(&win);
     bound.armed = Some(win);
     let updated = bound.clone();
-    state.save_unlocked(&scope.state)?;
+    if !renewed {
+        state.save_unlocked(&scope.state)?;
+    }
+    fs::create_dir_all(scope.state.join(NATIVE_WINS))
+        .and_then(|()| fs::write(win_file(&scope.state, key), key.to_hex()))
+        .map_err(|_| Error::Io)?;
     Ok(updated)
 }
 
 /// Revokes current `WinAuthority` (`armed = None`) while keeping the reservation intact.
 pub fn disarm(scope: &LocalScope, key: Id) -> Result<BoundJob, Error> {
     validate_scope(scope)?;
-    let _guard = lock_state();
+    let _writing = lock_to_write(&scope.state)?;
     let mut state = NativeState::load_unlocked(&scope.state)?;
     let bound = state.jobs.get_mut(&key).ok_or(Error::NotFound)?;
     bound.armed = None;
     let updated = bound.clone();
     state.save_unlocked(&scope.state)?;
+    let _ = fs::remove_file(win_file(&scope.state, key));
     Ok(updated)
+}
+
+/// Revokes every `WinAuthority` still armed for a job of `builder`. For the clock that came to own that builder's
+/// wakes and has won none yet: one clock at a time does, so a win it finds armed is of a clock that died.
+pub fn disarm_for_builder(scope: &LocalScope, builder: Id) -> Result<(), Error> {
+    validate_scope(scope)?;
+    let _writing = lock_to_write(&scope.state)?;
+    let mut state = NativeState::load_unlocked(&scope.state)?;
+    let mut left = Vec::new();
+    for job in state.jobs.values_mut() {
+        if job.builder == builder && job.armed.take().is_some() {
+            left.push(job.key);
+        }
+    }
+    if left.is_empty() {
+        return Ok(());
+    }
+    state.save_unlocked(&scope.state)?;
+    for key in left {
+        let _ = fs::remove_file(win_file(&scope.state, key));
+    }
+    Ok(())
 }
 
 /// Recovers a bound native job record strictly for `bound.ordering_person`.
@@ -666,7 +726,7 @@ pub fn record_exchange(
     result: &[u8],
 ) -> Result<ExchangeRecord, Error> {
     validate_scope(scope)?;
-    let _guard = lock_state();
+    let _writing = lock_to_write(&scope.state)?;
     let mut state = NativeState::load_unlocked(&scope.state)?;
     let bound = state.jobs.get(&key).ok_or(Error::NotFound)?;
     let Some(win) = &bound.armed else {
@@ -732,10 +792,51 @@ pub(crate) fn load_for_scope(state_dir: &Path) -> Result<NativeState, Error> {
     NativeState::load_unlocked(state_dir)
 }
 
+/// The jobs bound on this machine for `builder`, whatever became of them.
+pub(crate) fn jobs_of_builder(state_dir: &Path, builder: Id) -> Result<Vec<BoundJob>, Error> {
+    let jobs = load_for_scope(state_dir)?.jobs;
+    Ok(jobs
+        .into_values()
+        .filter(|job| job.builder == builder)
+        .collect())
+}
+
+/// When the win of `key` was last written: the clock that armed it writes it again while it lives. `None`: it is not
+/// armed.
+pub(crate) fn renewed_at(state_dir: &Path, key: Id) -> Option<std::time::SystemTime> {
+    fs::metadata(win_file(state_dir, key)).ok()?.modified().ok()
+}
+
+/// What the last exchange its host kept for a bound job came to: a turn that kept its exchanges here hands in that one
+/// as its product. `None`: the job is not bound, or its host kept none.
+pub(crate) fn handed_for(state_dir: &Path, key: Id) -> Result<Option<[u8; 32]>, Error> {
+    let state = load_for_scope(state_dir)?;
+    Ok(state
+        .exchanges
+        .get(&key)
+        .and_then(|kept| kept.last())
+        .map(|last| last.result_digest))
+}
+
 pub(crate) fn is_bound_job(state_dir: &Path, key: Id) -> Result<bool, Error> {
     let _guard = lock_state();
     let state = NativeState::load_unlocked(state_dir)?;
     Ok(state.jobs.contains_key(&key))
+}
+
+/// Whether the unit of `key` runs on this machine, as the serving host's journal says: it is started, and neither
+/// ended nor being stopped.
+pub fn unit_runs(scope: &LocalScope, key: Id) -> Result<bool, Error> {
+    use crate::outside::job_journal::{State, committed};
+    let kept = committed(&scope.state.join("journal"), key).map_err(|_| Error::Io)?;
+    Ok(kept.is_some_and(|record| matches!(record.state, State::Intent | State::Running)))
+}
+
+/// Where the wake of the armed win of `key` was won, when that is not the order's own place.
+pub(crate) fn won_at(state_dir: &Path, key: Id) -> Option<Place> {
+    let _guard = lock_state();
+    let state = NativeState::load_unlocked(state_dir).ok()?;
+    state.jobs.get(&key)?.armed.as_ref()?.control_place
 }
 
 pub(crate) fn expected_model_for(state_dir: &Path, key: Id) -> Result<Option<String>, Error> {
@@ -1062,6 +1163,86 @@ mod tests {
         assert!(disarm(&scope, bound.key).unwrap().armed.is_none());
         assert_eq!(exchange(2, b"ask", b"answer"), Err(Error::Denied));
         assert!(is_native_pin(&scope, "bin/worker").unwrap());
+    }
+
+    /// Another order of the same builder's.
+    fn another_order(of: &BindRequest) -> BindRequest {
+        let mut other = of.clone();
+        let (ticket, request) = (id("another ticket"), id("another request"));
+        (other.dispatch.ticket, other.ticket.ticket) = (ticket, ticket);
+        other.dispatch.target.request = request;
+        other.ticket.target.request = request;
+        other.dispatch.order.output_to = Some(request);
+        other.ticket.order.output_to = Some(request);
+        other.key = attempt_key_for(order_id_for_ticket(&other.ticket), 1);
+        other
+    }
+
+    /// A win stands renewed by its own clock alone, and the next clock of its builder takes back whatever a dead one
+    /// left armed, whichever order that was for.
+    #[test]
+    fn a_win_is_renewed_for_its_own_job_and_taken_back_for_its_builder() {
+        let Fixture {
+            _folder,
+            scope,
+            request,
+            win,
+        } = fixture();
+        let first = bind(&scope, &request).unwrap().key;
+        let second = bind(&scope, &another_order(&request)).unwrap().key;
+        let state = &scope.state;
+        assert_eq!(renewed_at(state, first), None, "bound is not armed");
+        for key in [first, second] {
+            arm(&scope, key, win.clone()).unwrap();
+        }
+        let long_ago = std::time::SystemTime::UNIX_EPOCH;
+        for key in [first, second] {
+            let win = File::options().write(true).open(win_file(state, key));
+            win.unwrap().set_modified(long_ago).unwrap();
+        }
+        arm(&scope, second, win).unwrap();
+        assert_eq!(renewed_at(state, first), Some(long_ago));
+        assert!(renewed_at(state, second).unwrap() > long_ago);
+
+        disarm_for_builder(&scope, id("somebody else")).unwrap();
+        let armed = || {
+            let jobs = load_for_scope(state).unwrap().jobs;
+            [first, second]
+                .map(|key| (jobs[&key].armed.is_some(), renewed_at(state, key).is_some()))
+        };
+        assert_eq!(
+            armed(),
+            [(true, true); 2],
+            "nobody else's win is taken back"
+        );
+        disarm_for_builder(&scope, request.dispatch.assignment.to).unwrap();
+        assert_eq!(armed(), [(false, false); 2]);
+    }
+
+    /// Two clocks are two processes: while one writes the bound jobs the other waits, and loses nothing of the first's.
+    #[test]
+    fn a_writer_waits_for_the_writer_of_another_process() {
+        let f = fixture();
+        let key = bind(&f.scope, &f.request).unwrap().key;
+        let other = File::open(&f.scope.state).unwrap();
+        other.lock().unwrap();
+        let (scope, win) = (f.scope.clone(), f.win.clone());
+        let (told, armed) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || told.send(arm(&scope, key, win)));
+        let early = armed.recv_timeout(std::time::Duration::from_millis(300));
+        assert!(
+            early.is_err(),
+            "it wrote beside the other process: {early:?}"
+        );
+        assert!(
+            load_for_scope(&f.scope.state).unwrap().jobs[&key]
+                .armed
+                .is_none()
+        );
+        other.unlock().unwrap();
+        let written = armed.recv_timeout(std::time::Duration::from_secs(30));
+        assert_eq!(written.unwrap().unwrap().armed, Some(f.win.clone()));
+        writer.join().unwrap().unwrap();
     }
 
     /// An entry that is bound has one content, and a ticket one job.

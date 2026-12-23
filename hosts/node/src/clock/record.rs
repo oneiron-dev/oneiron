@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 #[path = "native_record.rs"]
 mod native_record;
 #[allow(unused_imports)]
-pub(crate) use native_record::{NativeState, NativeStep};
+pub use native_record::{NativeState, NativeStep};
 
 #[derive(Serialize)]
 pub(crate) struct Request {

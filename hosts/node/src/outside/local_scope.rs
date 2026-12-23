@@ -518,6 +518,8 @@ struct VaultFacts {
     filled_by_linux_scope: bool,
     network_empty: bool,
     k1_resumed: bool,
+    /// The Owner's wake clock as it is set, a map by exact place.
+    wake_clock: Option<Value>,
     room_valid: bool,
     line_generation: Option<u64>,
     cancelled_orders: BTreeSet<Id>,
@@ -746,6 +748,7 @@ impl LocalScopePort {
                 continue;
             }
             let cancelled = rt.facts.cancelled_orders.contains(&meta.order);
+            let paused = paused && !k1_stands(&rt.facts, &self.scope, key);
             let native_paused = match &native_state {
                 Ok(state) => state.must_stop_on_tick(key, &rt.facts.resumed_notes),
                 Err(_) => true,
@@ -1302,7 +1305,7 @@ impl LocalScopePort {
         if !rt.facts.execution_on
             || !rt.facts.filled_by_linux_scope
             || !rt.facts.network_empty
-            || !rt.facts.k1_resumed
+            || !k1_stands(&rt.facts, &self.scope, ask.key)
             || !rt.facts.room_valid
             || rt.facts.cancelled_orders.contains(&validated.order)
         {
@@ -1419,7 +1422,7 @@ impl LocalScopePort {
             enabled: rt.facts.execution_on
                 && rt.facts.filled_by_linux_scope
                 && rt.facts.network_empty,
-            paused: !rt.facts.k1_resumed || !rt.facts.room_valid,
+            paused: !k1_stands(&rt.facts, &self.scope, ask.key) || !rt.facts.room_valid,
             scratch: &self.scope.scratch,
         };
         let threads = host_capacity(&self.scope.scratch).0;
@@ -1875,7 +1878,15 @@ impl OutsidePort for LocalScopePort {
         let owners = read.folded.owners();
         let room_valid = room_has_lead(read, self.scope.room, self.scope.place, self.scope.lead);
         let resumed_notes = collect_resumed_wake_pause_notes(&read.snapshot, owners);
-        if !owner_settings_active(read, owners, self.scope.machine, self.scope.place)
+        // A native job's wake was won at its control place, when it has one: the clock may be set there alone.
+        let clocks = [
+            Some(self.scope.place),
+            crate::native_job::won_at(&self.scope.state, ask.key),
+        ];
+        if !clocks
+            .into_iter()
+            .flatten()
+            .any(|at| owner_settings_active(read, owners, self.scope.machine, at))
             || !resumed_notes.contains_key(&self.scope.place)
         {
             return Err(meter_unavailable(
@@ -2985,8 +2996,10 @@ fn observe_scope_state(
         }
         if let Some(exp) = detached {
             if end.cause == StoredCause::Exited && end.exit == Some(0) {
-                let expected_model = match crate::native_job::expected_model_for(state_root, key) {
-                    Ok(model) => model,
+                let expected = crate::native_job::expected_model_for(state_root, key)
+                    .and_then(|model| Ok((model, crate::native_job::handed_for(state_root, key)?)));
+                let (expected_model, handed) = match expected {
+                    Ok(expected) => expected,
                     Err(_) => {
                         if let Some(meta) = rt.durable.attempts.get_mut(&key) {
                             meta.verified_outcome = None;
@@ -3008,7 +3021,15 @@ fn observe_scope_state(
                     key,
                     &exp,
                     expected_model.as_deref(),
-                ) {
+                )
+                // A native turn's product is what its host kept as handed in, and nothing else.
+                .filter(|(outputs, ..)| {
+                    handed.is_none_or(|digest| {
+                        outputs
+                            .first()
+                            .is_some_and(|product| product.hash == BlobHash(digest))
+                    })
+                }) {
                     Some((outputs, verdict_line, reported_model)) => {
                         if let Some(meta) = rt.durable.attempts.get_mut(&key) {
                             meta.verified_outcome = Some((verdict_line, reported_model));
@@ -3252,6 +3273,8 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
         .is_none_or(|list| list.is_empty());
 
     let k1_clock_ok = k1_wake_clock_setting_ok(read, &owners, scope.place);
+    let clock_key = Name::new("talk.wake.clock");
+    let wake_clock = read_owner_setting_value(&read.snapshot, &owners, &clock_key, None);
     let resumed_notes = collect_resumed_wake_pause_notes(&read.snapshot, &owners);
     let k1_resumed = k1_clock_ok && resumed_notes.contains_key(&scope.place);
     let room_valid = room_has_lead(read, scope.room, scope.place, scope.lead);
@@ -3358,6 +3381,7 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
         filled_by_linux_scope,
         network_empty,
         k1_resumed,
+        wake_clock,
         room_valid,
         line_generation,
         cancelled_orders,
@@ -3904,6 +3928,19 @@ fn k1_wake_clock_setting_ok(read: &ReadState, owners: &[PersonId], place: Place)
     valid_wake_clock_value(&raw, place)
 }
 
+/// Whether the Owner's K1 stands for the attempt `key`: clock and resume at this scope's own place, or, for a native
+/// job whose win is armed, this place's resume with the clock where that win was won. That job's own check asks for
+/// both of its stops besides (`native_job::win_stands_now`).
+fn k1_stands(facts: &VaultFacts, scope: &LocalScope, key: Id) -> bool {
+    let clocked = |at| {
+        let clock = facts.wake_clock.as_ref();
+        clock.is_some_and(|clock| valid_wake_clock_value(clock, at))
+    };
+    facts.k1_resumed
+        || facts.resumed_notes.contains_key(&scope.place)
+            && crate::native_job::won_at(&scope.state, key).is_some_and(clocked)
+}
+
 fn valid_wake_clock_value(value: &Value, place: Place) -> bool {
     let Value::Map(places) = value else {
         return false;
@@ -4008,6 +4045,11 @@ fn k1_wake_pause_resumed_note_id(
         }
     }
     Id::from_stored(&resumed_key.key)
+}
+
+/// The Owner's standing `resumed` note of each place with a wake control, in the vault as `read` shows it.
+pub(crate) fn resumed_notes(read: &ReadState) -> BTreeMap<Place, Id> {
+    collect_resumed_wake_pause_notes(&read.snapshot, read.folded.owners())
 }
 
 fn collect_resumed_wake_pause_notes(
@@ -4558,6 +4600,7 @@ mod tests {
                 filled_by_linux_scope: true,
                 network_empty: true,
                 k1_resumed: true,
+                wake_clock: None,
                 room_valid: true,
                 line_generation: None,
                 cancelled_orders: BTreeSet::new(),

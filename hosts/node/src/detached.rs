@@ -513,6 +513,26 @@ pub(crate) fn live_offer_facts_from_view(
     out
 }
 
+/// What a caller that pins one of `offers` has to know of it beside its name: the model's name at the far side, the
+/// tokens its window takes, and the most it answers with (0: its row names none).
+pub(crate) fn live_pins_from_view(
+    view: &dyn View,
+    place: Place,
+    offers: &[String],
+) -> BTreeMap<String, (String, u64, u64)> {
+    let rows = nearest_rows::<OfferRow>(view, &model_kinds::OFFER, place, |r| r.name.clone());
+    let models = nearest_rows::<Model>(view, &model_kinds::MODEL, place, |r| r.id.clone());
+    offers
+        .iter()
+        .filter_map(|name| {
+            let (_, offer) = rows.get(name)?;
+            let (_, model) = models.get(&offer.model)?;
+            let sizes = (model.context_tokens as u64, model.max_output_tokens as u64);
+            Some((name.clone(), (offer.wire_model.clone(), sizes.0, sizes.1)))
+        })
+        .collect()
+}
+
 fn active_cooldowns(view: &dyn View, place: Place) -> BTreeMap<String, Cooldown> {
     let mut by_offer: BTreeMap<String, Vec<Cooldown>> = BTreeMap::new();
     for (_, row) in view.scan(&model_kinds::COOLDOWN, &[]) {

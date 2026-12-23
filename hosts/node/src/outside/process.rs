@@ -70,6 +70,10 @@ pub struct ProcessPort {
     /// Who each key speaks for: a key folder is carried into a seat's run only for the person its key speaks for.
     pub speakers: Speakers,
     pub(super) native: Option<Arc<super::native_stop::Permit>>,
+    /// What a native builder's runs may do ([`crate::native_serving`]); none: no run here is one.
+    serving: Option<Arc<crate::native_serving::NativeServing>>,
+    /// The program whose `sandbox-run` a fenced run goes through; none: this one.
+    pub(super) program: Option<std::path::PathBuf>,
 }
 
 impl ProcessPort {
@@ -88,6 +92,20 @@ impl ProcessPort {
     /// This port, reading who each key speaks for in `speakers` (the host's own, [`crate::Host`] keeps it current).
     pub fn with_speakers(self, speakers: Speakers) -> ProcessPort {
         ProcessPort { speakers, ..self }
+    }
+
+    /// This port, a native builder's run bound to its own effect as `serving` admits it: told by the program that
+    /// opens the host alone, never by a request.
+    pub fn with_native(
+        self,
+        serving: Option<Arc<crate::native_serving::NativeServing>>,
+    ) -> ProcessPort {
+        ProcessPort { serving, ..self }
+    }
+
+    /// This port, its fenced runs going through the `sandbox-run` of `program` (none: this program's own).
+    pub fn with_program(self, program: Option<std::path::PathBuf>) -> ProcessPort {
+        ProcessPort { program, ..self }
     }
 
     /// THE SEAT'S CARRIAGE (row seat-sandbox-green-behind-fence; q69, direction 4): the words the sandbox runner's
@@ -272,6 +290,30 @@ impl OutsidePort for ProcessPort {
             Ok(asked) => asked,
             Err(e) => return SendOutcome::Failed { why: format!("the request's body is no run: {e}") },
         };
+        // A native builder's run is bound to this one effect, stopped with its win, and asked again while it runs.
+        if let Some(serving) = &self.serving {
+            use crate::native_serving::Admission;
+            match serving.admit_run(&asked.actor) {
+                Admission::Ordinary => {}
+                Admission::Refused(why) => {
+                    let why = why.to_string();
+                    return SendOutcome::Failed { why };
+                }
+                Admission::Native(read) => {
+                    let Some(until) = read() else {
+                        let why = crate::native_serving::WIN_DOES_NOT_STAND.to_string();
+                        return SendOutcome::Failed { why };
+                    };
+                    let port = ProcessPort {
+                        serving: None,
+                        ..self.clone()
+                    };
+                    return port
+                        .with_native_stop(act, request, until, move || read())
+                        .send(act, request);
+                }
+            }
+        }
         if !Path::new(&asked.worktree).is_dir() {
             return SendOutcome::Failed { why: format!("the worktree {} is no folder", asked.worktree) };
         }
@@ -289,6 +331,7 @@ impl OutsidePort for ProcessPort {
             }
         };
         let this = std::env::current_exe().ok();
+        let this = self.program.clone().or(this);
         // a seat's run of a command: the sandbox runner behind the fence, in its worktree (row program-run-fenced); a
         // seat's landing program: bwrap, confined as `Confine` says; the Owner's own: `sh -c` as the host's user
         let fenced = asked.fenced && !asked.owners;

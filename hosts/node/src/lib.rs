@@ -42,6 +42,7 @@ mod launchd;
 pub mod library_job;
 pub mod local_models;
 pub mod native_job;
+pub mod native_serving;
 pub mod outside;
 pub mod pool;
 pub mod pool_io;
@@ -143,6 +144,9 @@ pub struct Opening {
     /// `retrieval_embedder` of the model routes may lead to ([`outside::home_embedder`]). With none, no embedder is
     /// bound; an embedder handed in under `ports` is kept, and these are then not read.
     pub embedders: outside::home_embedder::Programs,
+    /// What a native builder's turn may do through this host's ports ([`native_serving`]); none: this host serves no
+    /// local scope, and nothing here is a native builder's.
+    pub native: Option<Arc<native_serving::NativeServing>>,
 }
 
 pub use host_door_client::RECOVERY_KIT_HEAD;
@@ -337,6 +341,7 @@ impl Opening {
             speakers: outside::Speakers::default(),
             read_wait: core_store::DEFAULT_READ_WAIT,
             embedders: BTreeMap::new(),
+            native: None,
         }
     }
 }
@@ -433,6 +438,7 @@ fn read_came_in(file: &Path) -> Option<(u64, u64, Vec<(u64, core_rows::store::Ro
 
 pub struct Host {
     gate: Gate,
+    native: Option<Arc<native_serving::NativeServing>>,
     started_as: Option<door::inherited::Run>,
     clock: Arc<dyn Clock + Send + Sync>,
     path: SharedPath,
@@ -634,6 +640,7 @@ impl Host {
             speakers,
             read_wait,
             embedders,
+            native,
         } = opening;
         let mut keystore = Keystore::open(&keys)?;
         // The first recovery root of a vault this open makes (start A) is a kit's. Its seed is drawn here; its two
@@ -707,7 +714,7 @@ impl Host {
             fill_leaving_ports(
                 &mut ports.outside,
                 &compiled,
-                Arc::new(HttpPort::new(network)),
+                Arc::new(HttpPort::new(network).with_native(native.clone())),
                 &serving,
                 allow_linux_scope_http,
             );
@@ -740,6 +747,7 @@ impl Host {
         vault_ids.refresh(&gate);
         let mut host = Host {
             gate,
+            native,
             vault_ids,
             asked: challenges::Challenges::left_in(&keys, clock.clone()),
             clock,
@@ -1009,6 +1017,9 @@ impl Host {
             home.follow(&mut self.gate);
         }
         let report = self.gate.tick(self.clock.now(), budget);
+        if let Some(native) = &self.native {
+            native.keep_receipts(&report.receipts);
+        }
         self.reconcile_report_intake();
         report
     }

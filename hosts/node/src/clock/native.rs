@@ -2,14 +2,19 @@
 //! preflight, and one-shot revocable delivery without kit or harness execution.
 
 use super::{
-    ClockError::InvalidProfile, ClockResult, Control, Profile, ResolvedEntry, SECOND, STOP, Store,
-    canon_profile, check_ancestors, check_refusal_actor, current_euid, disjoint, handoff, id,
-    json as parse_json, json_bytes, place, record::Request, stopping, time, valid,
+    ClockError::InvalidProfile, ClockResult, Control, Profile, READ, ROOM, Reply, ResolvedEntry,
+    SECOND, STOP, Store, canon_profile, check_ancestors, check_refusal_actor, current_euid,
+    disjoint, handoff, id, json as parse_json, json_bytes, place, record::Request, stopping, time,
+    valid,
 };
+use crate::detached::Dispatch;
+use crate::outside::local_scope::UnitSpec;
+use core_base::Id;
 use core_base::fingerprint::file_hash;
 use core_gate::types::CallId;
 use core_rows::scope::Place;
-use host_door_client::{OwnKey, fresh_name};
+use host_door_client::{OwnKey, ask, ask_calls, fresh_proofs_as};
+use pack_gpu_jobs::forms::JobTicket;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -22,9 +27,15 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+
+pub use super::record::{NativeState, NativeStep};
 
 const MAX_NATIVE_BYTES: u64 = 64 * 1024;
+const GRANTS: &str = "grant.show";
+
+/// How often the bridge of a turn's journal looks whether the turn is over.
+const BRIDGE_LOOK: Duration = Duration::from_millis(20);
 
 pub fn deserialize_native<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -61,6 +72,121 @@ pub struct NativeTicket {
     pub carrier: String,
     pub role: String,
     pub entries: Vec<String>,
+    /// The approved order this builder's turns run in: a protected file, a [`NativeOrder`]. None: the entries
+    /// stand, and nothing of this machine is run for them.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_assignment"
+    )]
+    pub order: Option<PathBuf>,
+}
+
+/// The one approved order a native builder's turn runs in, and the work it does. Its lead, place and room are
+/// another's: the order alone wakes nobody, and a wake alone runs none of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeOrder {
+    /// The operator's local scope: the file the serving host was started with.
+    pub scope: PathBuf,
+    /// What the ordering lead asked, and the ticket the vault answered.
+    pub dispatch: Dispatch,
+    pub ticket: JobTicket,
+    /// The unit the order's workload pins.
+    pub spec: UnitSpec,
+    /// The standing `resumed` note of the ordering place, and of the builder's own: ending either stops the turn.
+    pub stops: Vec<(Place, Id)>,
+    pub work: NativeWork,
+}
+
+/// The work of the order's task: one file of one worktree, checked by one command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeWork {
+    /// Where the builder's plan and result notes are kept.
+    pub place: Place,
+    pub repo: PathBuf,
+    pub base: String,
+    pub branch: String,
+    /// The one writable file, beneath `repo`.
+    pub file: String,
+    /// The task's done command and the last line it prints when the work is right.
+    pub command: String,
+    pub expect: String,
+    pub route: String,
+}
+
+/// What the protected files of a native profile say, read again together: the same bytes the clock was armed with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeBinding {
+    pub vault: String,
+    pub place: Place,
+    pub room: String,
+    pub builder: String,
+    pub carrier: String,
+    pub seats: PathBuf,
+    /// The builder's own key folder.
+    pub key: PathBuf,
+    pub resident: ResidentReference,
+    pub assignment: Option<AssignmentReference>,
+    pub order: Option<NativeOrder>,
+}
+
+/// When the home side is asked for its proof.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// The clock owns the vault's one store and is not armed yet.
+    Arming,
+    /// A wake is due and not taken.
+    BeforeTake,
+    /// The wake is taken and nothing is released to the builder yet.
+    BeforeRelease,
+}
+
+type Fold = Vec<(NativeStep, Option<NativeState>)>;
+
+enum Ask {
+    Begin(Box<NativeStep>, mpsc::Sender<bool>),
+    End(Box<NativeStep>, NativeState, mpsc::Sender<bool>),
+    Fold(mpsc::Sender<Option<Fold>>),
+}
+
+/// The step journal of the running turn: the clock's own store, asked across the turn. A step is written before its
+/// effect and its observation after it; once the turn is over nothing is written and every answer is no.
+#[derive(Clone, Debug)]
+pub struct Steps {
+    asks: mpsc::Sender<Ask>,
+}
+
+impl std::fmt::Debug for Ask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Ask")
+    }
+}
+
+impl Steps {
+    fn asked<T>(&self, ask: impl FnOnce(mpsc::Sender<T>) -> Ask) -> Option<T> {
+        let (send, answer) = mpsc::channel();
+        self.asks.send(ask(send)).ok()?;
+        answer.recv().ok()
+    }
+
+    /// Writes the intent of `step`. True: this caller alone may make its effect.
+    pub fn begin(&self, step: &NativeStep) -> bool {
+        self.asked(|answer| Ask::Begin(Box::new(step.clone()), answer))
+            .unwrap_or(false)
+    }
+
+    /// Writes what became of `step`.
+    pub fn end(&self, step: &NativeStep, state: NativeState) -> bool {
+        self.asked(|answer| Ask::End(Box::new(step.clone()), state, answer))
+            .unwrap_or(false)
+    }
+
+    /// The steps of this session in the order of their intents.
+    pub fn fold(&self) -> Option<Fold> {
+        self.asked(Ask::Fold).flatten()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,7 +211,7 @@ pub struct AssignmentReference {
 }
 
 #[derive(Debug)]
-struct PermissionState {
+pub(super) struct PermissionState {
     deadline_at: Instant,
     expires: Mutex<Option<Instant>>,
     cancelled: AtomicBool,
@@ -93,6 +219,30 @@ struct PermissionState {
 }
 
 impl PermissionState {
+    /// A permission that ends at `deadline_at` at the latest, and at `expires` when it is not renewed before that.
+    pub(super) fn new(
+        deadline_at: Instant,
+        expires: Instant,
+        host_stop: Option<Arc<AtomicBool>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            deadline_at,
+            expires: Mutex::new(Some(expires)),
+            cancelled: AtomicBool::new(false),
+            host_stop,
+        })
+    }
+
+    /// Puts its end off to `expires` while it lives. One that ran out stays ended, whatever is heard after that.
+    fn renew(&self, expires: Instant) -> bool {
+        let mut end = self.expires.lock().unwrap();
+        let lives = end.is_some_and(|end| Instant::now() < end);
+        if lives {
+            *end = Some(expires);
+        }
+        lives
+    }
+
     fn revoked(&self) -> bool {
         STOP.load(Ordering::Acquire)
             || self
@@ -107,7 +257,7 @@ impl PermissionState {
                 .is_none_or(|end| Instant::now() >= end)
     }
 
-    fn is_live(&self) -> bool {
+    pub(super) fn is_live(&self) -> bool {
         !self.revoked() && Instant::now() < self.deadline_at
     }
 
@@ -154,6 +304,8 @@ pub struct Delivery {
     pub task: String,
     pub deadline: Duration,
     pub permission: Permission,
+    pub binding: Arc<NativeBinding>,
+    pub steps: Steps,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,14 +320,35 @@ pub enum Outcome {
 pub struct NativeHost<'a> {
     pub deliver: &'a mut (dyn FnMut(Delivery) -> Outcome + 'a),
     pub stop: Option<Arc<AtomicBool>>,
+    /// The home side's own proof of the profile's people and work; none: the clock's checks stand alone.
+    prove: Option<&'a mut Prove<'a>>,
 }
+
+type Prove<'a> = dyn FnMut(Stage, &NativeBinding) -> bool + 'a;
 
 impl<'a> NativeHost<'a> {
     pub fn new(deliver: &'a mut (dyn FnMut(Delivery) -> Outcome + 'a)) -> Self {
         Self {
             deliver,
             stop: None,
+            prove: None,
         }
+    }
+
+    /// This host, asking `prove` at each [`Stage`]: what it does not prove is neither armed, taken nor released.
+    pub fn with_proof(
+        mut self,
+        prove: &'a mut (dyn FnMut(Stage, &NativeBinding) -> bool + 'a),
+    ) -> Self {
+        self.prove = Some(prove);
+        self
+    }
+
+    pub(super) fn proves(&mut self, stage: Stage, p: &Profile) -> ClockResult<bool> {
+        let Some(prove) = &mut self.prove else {
+            return Ok(true);
+        };
+        Ok(prove(stage, &binding(p)?))
     }
 
     pub fn with_stop(
@@ -185,6 +358,7 @@ impl<'a> NativeHost<'a> {
         Self {
             deliver,
             stop: Some(stop),
+            prove: None,
         }
     }
 }
@@ -230,6 +404,7 @@ pub(super) struct ValidatedNative {
     resident_id: (u64, u64),
     resident_digest: [u8; 32],
     assignment: Option<(PathBuf, (u64, u64), [u8; 32])>,
+    order: Option<(PathBuf, (u64, u64), [u8; 32])>,
 }
 
 struct ProtectedFile {
@@ -315,7 +490,7 @@ fn read_protected_file(path: &Path, roots: &[PathBuf]) -> ClockResult<ProtectedF
     })
 }
 
-fn validate_ticket(p: &Profile, bytes: &[u8]) -> ClockResult<()> {
+fn validate_ticket(p: &Profile, bytes: &[u8]) -> ClockResult<Option<PathBuf>> {
     let entries = p.entries.as_deref().ok_or(InvalidProfile)?;
     valid(!entries.is_empty())?;
     let raw = json_bytes(bytes)?;
@@ -336,7 +511,51 @@ fn validate_ticket(p: &Profile, bytes: &[u8]) -> ClockResult<()> {
                 .iter()
                 .zip(entries)
                 .all(|(name, entry)| name == &entry.name),
-    )
+    )?;
+    Ok(ticket.order)
+}
+
+/// The order is of the very assignment the profile names, approved by another lead in another place and room, and
+/// is stopped from both places.
+fn validate_order(
+    p: &Profile,
+    assignment: Option<&AssignmentReference>,
+    bytes: &[u8],
+) -> ClockResult<()> {
+    let order: NativeOrder =
+        serde_json::from_value(json_bytes(bytes)?).map_err(|_| InvalidProfile)?;
+    let assigned = assignment.ok_or(InvalidProfile)?;
+    let (ticket, path) = (&order.ticket, &order.ticket.target);
+    valid(
+        path.room.to_hex() != p.room
+            && path.lead.to_hex() != p.lead
+            && ticket.assignment.to.to_hex() == p.lead,
+    )?;
+    valid(
+        ticket.assignment.place == assigned.table
+            && ticket.assignment.task.to_hex() == assigned.task
+            && ticket.assignment.revision == assigned.revision
+            && core_base::hex::encode(&ticket.assignment.digest) == assigned.digest,
+    )?;
+    // One stop at the ordering place, and one more: the resident's own place, or a control place of the Owner's when
+    // both rooms lie in one.
+    let stopped: BTreeSet<Place> = order.stops.iter().map(|(place, _)| *place).collect();
+    valid(order.stops.len() == 2 && stopped.len() == 2)?;
+    valid(stopped.is_superset(&BTreeSet::from([path.place, p.place])))?;
+    let work = &order.work;
+    valid(order.scope.is_absolute() && work.repo.is_absolute())?;
+    valid(
+        [
+            &work.base,
+            &work.branch,
+            &work.file,
+            &work.command,
+            &work.expect,
+        ]
+        .into_iter()
+        .all(|word| !word.trim().is_empty()),
+    )?;
+    valid(crate::detached::is_plain_rel(&work.file))
 }
 
 fn validate_resident(p: &Profile, bytes: &[u8]) -> ClockResult<()> {
@@ -434,13 +653,24 @@ pub(super) fn validate(p: &Profile) -> ClockResult<Option<ValidatedNative>> {
     valid(
         seen_paths.insert(resident.canon.clone()) && seen_ids.insert((resident.dev, resident.ino)),
     )?;
-    validate_ticket(p, &ticket.bytes)?;
+    let order = validate_ticket(p, &ticket.bytes)?;
     validate_resident(p, &resident.bytes)?;
+    let mut assigned = None;
     let assignment = match &reference.assignment {
         Some(path) => {
             let file = read_protected_file(path, &roots)?;
             valid(seen_paths.insert(file.canon.clone()) && seen_ids.insert((file.dev, file.ino)))?;
             validate_assignment(p, &file.bytes)?;
+            assigned = serde_json::from_slice(&file.bytes).ok();
+            Some((file.canon, (file.dev, file.ino), file.digest))
+        }
+        None => None,
+    };
+    let order = match order {
+        Some(path) => {
+            let file = read_protected_file(&path, &roots)?;
+            valid(seen_paths.insert(file.canon.clone()) && seen_ids.insert((file.dev, file.ino)))?;
+            validate_order(p, assigned.as_ref(), &file.bytes)?;
             Some((file.canon, (file.dev, file.ino), file.digest))
         }
         None => None,
@@ -454,7 +684,45 @@ pub(super) fn validate(p: &Profile) -> ClockResult<Option<ValidatedNative>> {
         resident_id: (resident.dev, resident.ino),
         resident_digest: resident.digest,
         assignment,
+        order,
     }))
+}
+
+/// What the protected files say now, when they are the bytes the clock was armed with.
+fn binding(p: &Profile) -> ClockResult<NativeBinding> {
+    let pinned = p.validated_native.as_ref().ok_or(InvalidProfile)?;
+    let roots = forbidden_roots(p)?;
+    let read = |path: &Path, digest: &[u8; 32]| {
+        let file = read_protected_file(path, &roots)?;
+        valid(file.digest == *digest)?;
+        Ok::<_, super::ClockError>(file.bytes)
+    };
+    let resident = read(&pinned.resident_canon, &pinned.resident_digest)?;
+    let assignment = pinned
+        .assignment
+        .as_ref()
+        .map(|(path, _, digest)| read(path, digest))
+        .transpose()?;
+    let order = pinned
+        .order
+        .as_ref()
+        .map(|(path, _, digest)| read(path, digest))
+        .transpose()?;
+    fn parsed<T: serde::de::DeserializeOwned>(bytes: Vec<u8>) -> ClockResult<T> {
+        serde_json::from_slice(&bytes).map_err(|_| InvalidProfile)
+    }
+    Ok(NativeBinding {
+        vault: p.vault.clone(),
+        place: p.place,
+        room: p.room.clone(),
+        builder: p.lead.clone(),
+        carrier: p.carrier.clone(),
+        seats: p.seats.clone(),
+        key: p.lead_key.clone(),
+        resident: parsed(resident)?,
+        assignment: assignment.map(parsed).transpose()?,
+        order: order.map(parsed).transpose()?,
+    })
 }
 
 pub(super) fn check_store_disjoint(p: &Profile, root: &Path, state: &Path) -> ClockResult<()> {
@@ -464,6 +732,7 @@ pub(super) fn check_store_disjoint(p: &Profile, root: &Path, state: &Path) -> Cl
     for path in std::iter::once(&pinned.ticket_canon)
         .chain(std::iter::once(&pinned.resident_canon))
         .chain(pinned.assignment.as_ref().map(|(p, _, _)| p))
+        .chain(pinned.order.as_ref().map(|(p, _, _)| p))
     {
         valid(disjoint(path, root) && disjoint(path, state))?;
     }
@@ -530,71 +799,243 @@ fn evaluate_grants(grants: &[Value], lead: &str, carrier: &str, at: Place) -> Cl
     valid(lead_at_place && carrier_at_place)
 }
 
-pub(super) fn check_grants(p: &Profile) -> ClockResult<()> {
-    let name = fresh_name();
-    let reply = p.call(&p.lead_key, "grant.show", Value::Null, &name)?;
+/// The grants that the answer to `who`'s own call `name` shows; `None`: it was refused.
+fn grants_in<'a>(
+    p: &Profile,
+    who: &str,
+    name: &str,
+    reply: &'a Value,
+) -> ClockResult<Option<&'a [Value]>> {
     if reply["result"]["answer"] != "done" {
-        check_refusal_actor(&reply, &p.lead)?;
-        return Err(InvalidProfile);
+        check_refusal_actor(reply, who)?;
+        return Ok(None);
     }
     let r = &reply["result"]["receipt"];
     let call = CallId::of(&[name.as_bytes()]);
     valid(
-        r["actor"] == json!({"kind": "Person", "id": p.lead})
-            && r["verb"] == "grant.show"
+        r["actor"] == json!({"kind": "Person", "id": who})
+            && r["verb"] == GRANTS
             && r["place"] == json!(p.place)
             && r["call"] == call.id().to_hex(),
     )?;
-    let grants = reply["result"]["output"]["grants"]
-        .as_array()
-        .ok_or(InvalidProfile)?;
-    evaluate_grants(grants, &p.lead, &p.carrier, p.place)?;
-
-    let cname = fresh_name();
-    let creply = p.call(&p.carrier_key, "grant.show", Value::Null, &cname)?;
-    if creply["result"]["answer"] == "done" {
-        let cr = &creply["result"]["receipt"];
-        let ccall = CallId::of(&[cname.as_bytes()]);
-        valid(
-            cr["actor"] == json!({"kind": "Person", "id": p.carrier})
-                && cr["verb"] == "grant.show"
-                && cr["place"] == json!(p.place)
-                && cr["call"] == ccall.id().to_hex(),
-        )?;
-        let cgrants = creply["result"]["output"]["grants"]
-            .as_array()
-            .ok_or(InvalidProfile)?;
-        reject_role_or_vault_grants(cgrants, &p.lead, &p.carrier)?;
-    } else {
-        check_refusal_actor(&creply, &p.carrier)?;
-    }
-    Ok(())
+    let grants = reply["result"]["output"]["grants"].as_array();
+    grants.map(|g| Some(&g[..])).ok_or(InvalidProfile)
 }
 
-struct NativeWatch<'a> {
-    p: &'a Profile,
-    c: &'a Control,
-    store: Mutex<&'a mut Store>,
-    state: Arc<PermissionState>,
+/// What the vault shows a native clock of its wake, and of what that rests on.
+pub(super) struct Shown {
+    /// When the host read it.
+    pub(super) at: Instant,
+    /// Whether the lead reads its room.
+    pub(super) lead: bool,
+    /// The wake, when it was asked for and is not taken.
+    pub(super) wake: Option<super::Wake>,
+}
+
+/// Both at once: two lines wait at the door together, not one after the other.
+fn at_once<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> io::Result<(A, B)> {
+    thread::scope(|scope| {
+        let a = thread::Builder::new().spawn_scoped(scope, a)?;
+        let b = b();
+        let a = a.join().map_err(|_| io::Error::other("nobody asked"))?;
+        Ok((a, b))
+    })
+}
+
+/// When the host judged `answer`: it dates a receipt by the clock of the machine, which is this process's too. That is
+/// no earlier than `asked`, when the answer was asked for, and `asked` is what counts where the date says nothing.
+pub(super) fn judged(answer: &Value, asked: Instant) -> Instant {
+    let at = answer["result"]["receipt"]["at"].as_u64();
+    let at = at.and_then(|at| SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(at)));
+    at.and_then(|at| SystemTime::now().duration_since(at).ok())
+        .and_then(|ago| Instant::now().checked_sub(ago))
+        .map_or(asked, |at| at.max(asked))
+}
+
+/// One question to the vault, ready to be asked: the lead's grants and its room, the carrier's grants and, when it is
+/// asked for, the wake.
+struct Question {
+    names: Vec<String>,
+    calls: Vec<String>,
+}
+
+impl Question {
+    /// Has it proved by the lead and the carrier at the door of `p`, which shows its side and its vault. A proof is
+    /// good only at the host that it was asked of, so the answer is that host's.
+    fn proved(p: &Profile, wake: bool) -> ClockResult<Self> {
+        let proofs = |key: &Path, reads| {
+            let key = OwnKey::open(key).map_err(|_| InvalidProfile)?;
+            Ok::<_, super::ClockError>(fresh_proofs_as(&p.seats, &key, reads)?)
+        };
+        let door = |method: &str| ask(&p.seats, method, &json!({}));
+        let (proofs, side) = at_once(
+            || {
+                at_once(
+                    || proofs(&p.lead_key, 2),
+                    || proofs(&p.carrier_key, 1 + usize::from(wake)),
+                )
+            },
+            || at_once(|| door("call"), || door("status")),
+        )?;
+        let (probe, status) = side?;
+        valid(probe?["error"]["data"]["word"] == "host.door_not_the_owners_side")?;
+        valid(status?["result"]["vault"] == p.vault)?;
+        let (lead, carrier) = proofs?;
+        // A read with no proof of its own is not asked: the wake stands last.
+        let reads = [
+            (GRANTS, Value::Null),
+            (ROOM, p.room_args()),
+            (GRANTS, Value::Null),
+            (READ, p.wake_args(None)),
+        ];
+        let (names, calls) = (reads.into_iter().zip(lead?.into_iter().chain(carrier?)))
+            .map(|((verb, args), (name, proof))| {
+                let call = json!({
+                    "place": p.place, "verb": verb, "args": args, "call": &name, "as": proof,
+                });
+                (name, call.to_string())
+            })
+            .unzip();
+        Ok(Self { names, calls })
+    }
+
+    /// Asks it, in one line at the door.
+    fn shown(&self, p: &Profile) -> ClockResult<Shown> {
+        let asked = Instant::now();
+        let answers = ask_calls(&p.seats, &self.calls)?;
+        let names = &self.names;
+        let grants = grants_in(p, &p.lead, &names[0], &answers[0])?.ok_or(InvalidProfile)?;
+        evaluate_grants(grants, &p.lead, &p.carrier, p.place)?;
+        if let Some(grants) = grants_in(p, &p.carrier, &names[2], &answers[2])? {
+            reject_role_or_vault_grants(grants, &p.lead, &p.carrier)?;
+        }
+        let wake = match names.get(3) {
+            Some(name) => match p.wake_reply(READ, name, &answers[3])? {
+                Reply::Done(w, _) if !w.taken => Some(w),
+                _ => None,
+            },
+            None => None,
+        };
+        Ok(Shown {
+            at: judged(&answers[0], asked),
+            lead: p.reads_room(&names[1], &answers[1])?,
+            wake,
+        })
+    }
+}
+
+/// Reads the door's side, its vault, the lead's and the carrier's grants, the lead's room and, when `wake` says so,
+/// the wake.
+pub(super) fn shown(p: &Profile, wake: bool) -> ClockResult<Shown> {
+    Question::proved(p, wake)?.shown(p)
+}
+
+/// Keeps the permission of one turn while its wake stands.
+pub(super) struct NativeWatch<'a> {
+    pub(super) p: &'a Profile,
+    pub(super) c: &'a Control,
+    pub(super) store: Mutex<&'a mut Store>,
+    pub(super) state: Arc<PermissionState>,
+    pub(super) session: String,
+    /// How long the permission outlives the last word that the wake stands.
+    pub(super) lease: Duration,
+}
+
+/// How long a native permission outlives the last word that its wake stands. An act of the turn's own can hold the
+/// serving host for longer than a tick, and a read that waited behind it is no stop. The host asks for the win and
+/// both stops itself at each effect.
+const NATIVE_LEASE: Duration = Duration::from_secs(10);
+
+/// How long the clock waits for an answer before it looks whether anybody still wants it.
+const ANSWER_LOOK: Duration = Duration::from_millis(250);
+
+/// How long the clock waits, with a wake taken and nothing released for it yet, to hear that the wake stands. What is
+/// not released is lost, and an answer counts from when the host read it: it is as good after a long wait.
+const RELEASE_WAIT: Duration = Duration::from_secs(60);
+
+/// What the clock hears of a wake it won.
+enum Heard {
+    /// It stood at this moment.
+    Stands(Instant, super::Wake),
+    /// No answer yet, or one that says nothing of the wake. Another follows, and the permission ends with its lease.
+    Nothing,
+    /// The wake, its stop or its profile is not what was won.
+    Ended,
+}
+
+/// The vault asked again and again whether a won wake stands, until nobody listens.
+///
+/// It is asked from a thread of its own, so that a slow answer holds up neither a stop nor the end of the turn. A host
+/// does its own work between two looks at its door, and on a loaded machine that takes seconds: so a question is one
+/// line, proved beside the one before it, and waits for that work once. There is one at a time, for a host that is slow
+/// is not to be asked on top of that.
+pub(super) struct Asked(mpsc::Receiver<ClockResult<Shown>>);
+
+impl Asked {
+    pub(super) fn of(p: &Profile) -> io::Result<Self> {
+        let (tell, told) = mpsc::channel();
+        let p = p.clone();
+        thread::Builder::new().spawn(move || {
+            let mut question = Question::proved(&p, true);
+            loop {
+                let began = Instant::now();
+                let shown = || question.and_then(|q| p.installed().and_then(|()| q.shown(&p)));
+                let both = at_once(|| tell.send(shown()), || Question::proved(&p, true));
+                let Ok((Ok(()), next)) = both else {
+                    return;
+                };
+                question = next;
+                thread::sleep(SECOND.saturating_sub(began.elapsed()));
+            }
+        })?;
+        Ok(Self(told))
+    }
+
+    fn heard(&self, c: &Control) -> Heard {
+        match self.0.recv_timeout(ANSWER_LOOK) {
+            Ok(Ok(Shown {
+                at,
+                lead: true,
+                wake: Some(w),
+            })) => match w.live() {
+                Some(now) if now.stop_revision == c.stop_revision => Heard::Stands(at, w),
+                _ => Heard::Ended,
+            },
+            Ok(Err(InvalidProfile)) | Err(mpsc::RecvTimeoutError::Disconnected) => Heard::Ended,
+            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => Heard::Nothing,
+        }
+    }
+
+    /// Whether the wake that was won still stands before anything is released for it: when it did. `None`: it does
+    /// not, the clock stops, or nobody said so within `budget`.
+    pub(super) fn stands(&self, c: &Control, budget: Duration) -> Option<Instant> {
+        let began = Instant::now();
+        while began.elapsed() < budget && !stopping() {
+            match self.heard(c) {
+                Heard::Stands(at, _) => return Some(at),
+                Heard::Ended => return None,
+                Heard::Nothing => {}
+            }
+        }
+        None
+    }
 }
 
 impl NativeWatch<'_> {
-    fn monitor(&self, recv: mpsc::Receiver<Instant>) -> io::Result<()> {
-        let Ok(start) = recv.recv() else {
+    /// Watches by what is `asked` from the moment that `recv` says so, until its sender is gone.
+    pub(super) fn monitor(&self, recv: mpsc::Receiver<()>, asked: Asked) -> io::Result<()> {
+        if recv.recv().is_err() {
             return Ok(());
-        };
-        let mut next = start + SECOND;
-        while recv.recv_timeout(next.saturating_duration_since(Instant::now()))
-            == Err(mpsc::RecvTimeoutError::Timeout)
-        {
-            if self.state.revoked() {
+        }
+        while recv.try_recv() == Err(mpsc::TryRecvError::Empty) && !self.state.revoked() {
+            let (at, w) = match asked.heard(self.c) {
+                Heard::Stands(at, w) => (at, w),
+                Heard::Nothing => continue,
+                Heard::Ended => break,
+            };
+            if !self.state.renew(at + self.lease) {
                 break;
             }
-            let Some(w) = self.p.continuing(self.c) else {
-                break;
-            };
-            next += SECOND;
-            *self.state.expires.lock().unwrap() = Some(next + SECOND);
             if let Some(req) = w.request(self.p, true) {
                 let result = time().and_then(|now| self.store.lock().unwrap().admit(&req, now));
                 if let Err(e) = result {
@@ -605,6 +1046,34 @@ impl NativeWatch<'_> {
         }
         self.state.cancelled.store(true, Ordering::Release);
         Ok(())
+    }
+}
+
+impl NativeWatch<'_> {
+    /// Answers the turn's asks of the journal until `over`: a step it still asks for before that is written, also
+    /// when its permission went, so what an effect left behind is settled.
+    fn bridge(&self, asks: mpsc::Receiver<Ask>, over: &AtomicBool) {
+        loop {
+            let ask = match asks.recv_timeout(BRIDGE_LOOK) {
+                Ok(ask) => ask,
+                Err(mpsc::RecvTimeoutError::Timeout) if !over.load(Ordering::Acquire) => continue,
+                Err(_) => return,
+            };
+            let mut store = self.store.lock().unwrap();
+            match ask {
+                Ask::Begin(step, answer) => {
+                    let _ = answer
+                        .send(!self.state.revoked() && store.native_step(&step, None).is_ok());
+                }
+                Ask::End(step, state, answer) => {
+                    let proved = |kept: &NativeStep| Some((kept.clone(), state.clone()));
+                    let _ = answer.send(store.native_step(&step, Some(&proved)).is_ok());
+                }
+                Ask::Fold(answer) => {
+                    let _ = answer.send(store.native_fold(&self.p.lead, &self.session).ok());
+                }
+            }
+        }
     }
 }
 
@@ -655,7 +1124,7 @@ pub(super) fn run(
         resolved,
         carried_holds,
         host,
-        SECOND,
+        NATIVE_LEASE,
     )
 }
 
@@ -685,12 +1154,17 @@ pub(super) fn run_within(
     };
     let deadline = Duration::from_secs(c.deadline_s);
     let host_stop = host.stop.clone();
-
-    let checked = Instant::now();
-    if p.continuing(c).is_none() {
+    let bound = Arc::new(binding(p)?);
+    if !host.proves(Stage::BeforeRelease, p)? {
         store.close(&req.session, "stopped-before-run", None, None, None)?;
         return Ok(());
     }
+
+    let asked = Asked::of(p)?;
+    let Some(checked) = asked.stands(c, RELEASE_WAIT) else {
+        store.close(&req.session, "stopped-before-run", None, None, None)?;
+        return Ok(());
+    };
     let at = Instant::now();
     store.start_with(&req.session, time()?, &resolved.start)?;
     if checked.elapsed() >= release_budget || stopping() {
@@ -698,12 +1172,8 @@ pub(super) fn run_within(
         return Ok(());
     }
 
-    let state = Arc::new(PermissionState {
-        deadline_at: at + deadline,
-        expires: Mutex::new(Some(at + 2 * SECOND)),
-        cancelled: AtomicBool::new(false),
-        host_stop: host_stop.clone(),
-    });
+    let state = PermissionState::new(at + deadline, checked + NATIVE_LEASE, host_stop.clone());
+    let (ask, asks) = mpsc::channel();
     let delivery = Delivery {
         session: req.session.clone(),
         receipt: receipt.to_owned(),
@@ -720,6 +1190,8 @@ pub(super) fn run_within(
         permission: Permission {
             state: Arc::clone(&state),
         },
+        binding: bound,
+        steps: Steps { asks: ask },
     };
 
     let watch = NativeWatch {
@@ -727,21 +1199,27 @@ pub(super) fn run_within(
         c,
         store: Mutex::new(store),
         state: Arc::clone(&state),
+        session: req.session.clone(),
+        lease: NATIVE_LEASE,
     };
+    let over = AtomicBool::new(false);
     let (outcome, elapsed, monitor_result) = thread::scope(|scope| {
+        scope.spawn(|| watch.bridge(asks, &over));
         let (send, recv) = mpsc::channel();
         let monitor_stop = host_stop.clone();
         let worker = scope.spawn(|| {
             let _guard = HostStopGuard::push(monitor_stop);
-            watch.monitor(recv)
+            watch.monitor(recv, asked)
         });
-        if send.send(at).is_err() {
+        if send.send(()).is_err() {
             state.cancelled.store(true, Ordering::Release);
+            over.store(true, Ordering::Release);
             drop(send);
             let res = worker.join().unwrap();
             return (None, Duration::ZERO, res);
         }
         let outcome = (host.deliver)(delivery);
+        over.store(true, Ordering::Release);
         let elapsed = at.elapsed();
         state.cancelled.store(true, Ordering::Release);
         drop(send);
@@ -770,6 +1248,18 @@ mod tests {
 
     fn id(tag: &str) -> Id {
         Id::of(Purpose::new("clock.native.test"), &[tag.as_bytes()])
+    }
+
+    /// A word that comes too late does not bring back a permission that ran out.
+    #[test]
+    fn a_permission_is_renewed_only_while_it_lives() {
+        let (now, later) = (Instant::now(), Instant::now() + 60 * SECOND);
+        for (expires, renewed) in [(now, false), (now + 30 * SECOND, true)] {
+            let state = PermissionState::new(later, expires, None);
+            assert_eq!(state.renew(later), renewed);
+            let kept = if renewed { later } else { expires };
+            assert_eq!(*state.expires.lock().unwrap(), Some(kept));
+        }
     }
 
     /// The lead and the carrier each hold a Grant with no role at the place, and neither of them a role or a Grant of the

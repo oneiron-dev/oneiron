@@ -97,6 +97,7 @@ pub(crate) mod unit;
 
 use crate::door::{self, DOOR_VAR, OwnKey};
 use crate::forms::{Forms, WalkForms};
+use crate::native_serving::{NativeServing, QuoteFn, Tap};
 use crate::outside::home_embedder;
 use crate::outside::{Address, DoorPath, Network, ProcessPort, Reached, Resolver, SharedPath};
 use crate::{Host, OpenMode, Opening};
@@ -204,6 +205,38 @@ struct Program {
     name: &'static str,
     linked: fn() -> Linked,
     configure_ports: fn(&mut core_gate::Ports),
+    /// What a native builder's model send asks of a limit; none: this program runs no native builder.
+    quote: Option<QuoteFn>,
+    /// How a unit of the local scope runs, when not as this machine's systemd runs it.
+    units: Option<Units>,
+}
+
+/// Another way to run the units of a local scope than this machine's systemd, and the program whose `sandbox-run` a
+/// seat's fenced run goes through when the serving program is not one of this module's.
+pub struct Units {
+    pub backend: Arc<dyn host_job_unit::Backend + Send + Sync>,
+    pub sandbox: PathBuf,
+}
+
+/// Serves a vault as `<name> run <data> <keys> ...` does, with `units` in place of this machine's systemd: for a host
+/// that brings its own.
+pub fn serve_with_units(
+    name: &'static str,
+    linked: fn() -> Linked,
+    configure_ports: fn(&mut core_gate::Ports),
+    quote: QuoteFn,
+    units: Units,
+    [data, keys]: [&str; 2],
+    rest: &[&str],
+) -> ExitCode {
+    let program = Program {
+        name,
+        linked,
+        configure_ports,
+        quote: Some(quote),
+        units: Some(units),
+    };
+    program.run(data, keys, rest, OpenMode::ExistingOnly)
 }
 
 /// Runs the program named `name` that links the packs `linked` gives, on the command line it was started with.
@@ -234,6 +267,8 @@ pub fn main_on(
         name,
         linked,
         configure_ports,
+        quote: crate::native_serving::installed(),
+        units: None,
     };
     match words {
         ["make", data, keys, rest @ ..] => program.make(data, keys, rest),
@@ -567,6 +602,7 @@ impl Program {
         opening.embedders = embedders;
         let _local_models_ready =
             crate::local_models::install_on_opening(&mut opening, &local_models);
+        let mut native = None;
         if let Some(file) = local_scope_file {
             let text = match std::fs::read_to_string(file) {
                 Ok(text) => text,
@@ -582,20 +618,44 @@ impl Program {
                     return ExitCode::from(1);
                 }
             };
+            native = self
+                .quote
+                .map(|quote| NativeServing::new(scope.clone(), quote));
+            let units = self.units.as_ref().map_or_else(
+                || Arc::new(host_job_unit::Linux) as _,
+                |units| units.backend.clone(),
+            );
             if let Err(e) = crate::outside::local_scope::install_measured(
                 &mut opening,
                 scope,
-                Arc::new(host_job_unit::Linux),
+                units,
                 crate::outside::local_scope::measure::Node::proc(),
             ) {
                 eprintln!("host.local_scope_invalid: {e}");
                 return ExitCode::from(1);
             }
         }
+        if let Some(native) = &native {
+            // The Gate keeps no output of an off-the-record ask: the routing pack's own answer is handed over once.
+            let routing = pack_model_routing::declaration().name;
+            for body in opening
+                .bodies
+                .iter_mut()
+                .filter(|body| body.pin().name == routing)
+            {
+                *body = Arc::new(Tap {
+                    body: body.clone(),
+                    serving: native.clone(),
+                });
+            }
+        }
+        opening.native = native.clone();
         switch_step_profile(&mut opening.ports);
         let kept: Vec<&str> = seats.into_iter().collect();
+        let sandbox = self.units.as_ref().map(|units| units.sandbox.clone());
         let port = ProcessPort::of_vault(data, keys, &hidden, &kept)
             .with_speakers(opening.speakers.clone());
+        let port = port.with_native(native).with_program(sandbox);
         opening
             .ports
             .outside

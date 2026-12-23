@@ -2541,6 +2541,7 @@ dependencies = [
  "core-pack-api",
  "host-job-unit",
  "host-mcp",
+ "host-native-tools",
  "host-node",
  "pack-ads",
  "pack-affect",

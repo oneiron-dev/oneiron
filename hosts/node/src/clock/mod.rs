@@ -66,6 +66,7 @@ use std::time::{Duration, Instant, SystemTime};
 const IDLE: Duration = Duration::from_secs(4);
 const SECOND: Duration = Duration::from_secs(1);
 const READ: &str = "talk.wake.read";
+const ROOM: &str = "talk.read.room";
 const TAKE: &str = "talk.wake.take";
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -537,25 +538,33 @@ impl Profile {
     }
 
     fn prove_lead(&self) -> ClockResult<bool> {
+        if self.native.is_some() {
+            return Ok(native::shown(self, false)?.lead);
+        }
         let probe = ask(&self.seats, "call", &json!({}))?;
         valid(probe["error"]["data"]["word"] == "host.door_not_the_owners_side")?;
         let status = ask(&self.seats, "status", &json!({}))?;
         valid(status["result"]["vault"] == self.vault)?;
-        if self.native.is_some() {
-            native::check_grants(self)?;
-        }
         let name = fresh_name();
-        let args = json!({"room":self.room,"after":null,"rows":1});
-        let reply = self.call(&self.lead_key, "talk.read.room", args, &name)?;
+        let reply = self.call(&self.lead_key, ROOM, self.room_args(), &name)?;
+        self.reads_room(&name, &reply)
+    }
+
+    fn room_args(&self) -> Value {
+        json!({"room":self.room,"after":null,"rows":1})
+    }
+
+    /// Whether the answer to the lead's call `name` shows it the room.
+    fn reads_room(&self, name: &str, reply: &Value) -> ClockResult<bool> {
         if reply["result"]["answer"] != "done" {
-            check_refusal_actor(&reply, &self.lead)?;
+            check_refusal_actor(reply, &self.lead)?;
             return Ok(false);
         }
         let r = &reply["result"]["receipt"];
         let call = CallId::of(&[name.as_bytes()]);
         valid(
             r["actor"] == json!({"kind":"Person","id":self.lead})
-                && r["verb"] == "talk.read.room"
+                && r["verb"] == ROOM
                 && r["place"] == json!(self.place)
                 && r["call"] == call.id().to_hex(),
         )?;
@@ -711,6 +720,10 @@ impl Profile {
 
     fn read(&self, prove: bool) -> ClockResult<Option<Wake>> {
         self.installed()?;
+        if prove && self.native.is_some() {
+            let shown = native::shown(self, true)?;
+            return Ok(shown.wake.filter(|_| shown.lead));
+        }
         if prove && !self.prove_lead()? {
             return Ok(None);
         }
@@ -816,6 +829,9 @@ impl Profile {
         }
         let mut store = self.store()?;
         store.recover(None)?;
+        if let Some(host) = host.as_deref_mut() {
+            valid(host.proves(native::Stage::Arming, self)?)?;
+        }
         boxed_turn::tidy_last(self, &store);
         let mut arming = true;
         while !stopping() {
@@ -860,7 +876,7 @@ impl Profile {
         profile_arg: &Path,
         store: &mut Store,
         read: Wake,
-        host: Option<&mut native::NativeHost<'_>>,
+        mut host: Option<&mut native::NativeHost<'_>>,
     ) -> ClockResult<()> {
         // What this lead is already owed comes before anything new, and holds it back.
         if self.native.is_none()
@@ -871,6 +887,12 @@ impl Profile {
         let Some(original) = read.live().filter(|_| read.due().is_some()) else {
             return Ok(());
         };
+        // The home side's proof takes several reads: before the fresh read below, whose second it must not use up.
+        if let Some(host) = host.as_deref_mut()
+            && !host.proves(native::Stage::BeforeTake, self)?
+        {
+            return Ok(());
+        }
         // Sample limits from C's fresh read before take; prove L only when
         // admission would proceed (never polling L while refused by gap or cap).
         let fresh = match self.fresh_within(false, 2 * SECOND) {
@@ -1624,6 +1646,8 @@ mod hold_defect_tests {
     use super::entry_tests::write_private;
     use super::*;
     use crate::test_door::TestDoor;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
     use std::sync::Arc;
 
     fn test_id(byte: u8) -> Id {
@@ -1825,6 +1849,172 @@ mod hold_defect_tests {
         watch.monitor(receive).unwrap();
         assert!(watch.cancelled.load(Ordering::Acquire));
         assert_eq!(*watch.expires.lock().unwrap(), Some(expiry));
+    }
+
+    /// A native clock's profile of the seat's house, at the door `seats`.
+    fn native_profile(seat: &Seat, seats: &Path) -> Profile {
+        let p = &seat.profile;
+        let file = |name: &str, text: Value| {
+            let path = seat.dir.path().join(name);
+            write_private(&path, &text.to_string(), 0o600);
+            path
+        };
+        let ticket = json!({
+            "vault": p.vault, "place": p.place, "room": p.room, "lead": p.lead,
+            "carrier": p.carrier, "role": "native", "entries": ["run"],
+        });
+        let resident = json!({
+            "vault": p.vault, "place": p.place, "person": p.lead, "definition": test_id(0x05),
+            "version": 1, "digest": "a".repeat(64),
+        });
+        let profile = json!({
+            "vault": p.vault, "place": p.place, "room": p.room, "lead": p.lead,
+            "carrier": p.carrier, "seats": seats, "carrier_key": p.carrier_key, "new": p.new,
+            "lead_key": p.lead_key,
+            "entries": [{"name": "run", "when": "go", "args": ["--model", "m"]}],
+            "native": {
+                "ticket": file("ticket.json", ticket),
+                "resident": file("resident.json", resident),
+            },
+        });
+        read_profile(&file("native.json", profile)).unwrap()
+    }
+
+    /// The door of a loaded host: it works for `works` at its own, then answers the lines that wait by then, and so on.
+    /// It answers none while there is no such time.
+    fn busy_door(seat: &Seat, works: Arc<Mutex<Option<Duration>>>) -> PathBuf {
+        let seats = seat.dir.path().join("busy.sock");
+        let listener = UnixListener::bind(&seats).unwrap();
+        let (came, lines) = mpsc::channel();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (mut stream, came) = (stream.unwrap(), came.clone());
+                thread::spawn(move || {
+                    let mut line = String::new();
+                    let _ = BufReader::new(&stream).read_line(&mut line);
+                    let Ok(asked) = serde_json::from_str::<Value>(&line) else {
+                        return;
+                    };
+                    if asked["method"] == host_door_client::BEAT {
+                        let _ = writeln!(stream, "{}", json!({"id": asked["id"], "result": {}}));
+                    } else {
+                        let _ = came.send((asked, stream));
+                    }
+                });
+            }
+        });
+        let p = seat.profile.clone();
+        let lead = json!(OwnKey::open(&p.lead_key).unwrap().public());
+        let told = move |one: &Value| {
+            let who = |leads| if leads { &p.lead } else { &p.carrier };
+            let grants = [true, false].map(|leads| {
+                let holder = json!({"kind": "Person", "id": who(leads)});
+                json!([{"holder": holder, "role": null, "reach": {"At": p.place}}, "Standing"])
+            });
+            let output = match one["verb"].as_str() {
+                Some("grant.show") => json!({"grants": grants}),
+                Some(READ) => json!({
+                    "line": "nothing due", "taken": false, "takes": 0, "rows": 1,
+                    "clock": {"gap_s": 1, "per_hour": 10, "deadline_s": 30, "stop_revision": "rev-1"},
+                }),
+                _ => json!({}),
+            };
+            let call = CallId::of(&[one["call"].as_str().unwrap().as_bytes()]);
+            let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+            json!({"result": {"answer": "done", "output": output, "receipt": {
+                "id": test_id(0x77), "verb": one["verb"], "place": p.place,
+                "actor": {"kind": "Person", "id": who(one["as"]["key"] == lead)},
+                "call": call.id().to_hex(), "at": at.unwrap().as_millis() as u64,
+            }}})
+        };
+        let vault = seat.profile.vault.clone();
+        let answer = move |asked: &Value| {
+            let (params, each) = (&asked["params"], asked["params"]["calls"].as_array());
+            let challenge = json!({"challenge": {
+                "vault": null, "machine": test_id(0x88), "nonce": vec![0u8; 32], "at": 1,
+            }});
+            match (asked["method"].as_str().unwrap(), each) {
+                ("status", _) => json!({"result": {"vault": vault}}),
+                ("challenge", Some(each)) => {
+                    json!({"result": {"challenges": vec![challenge; each.len()]}})
+                }
+                ("challenge", None) => json!({"result": challenge}),
+                ("calls", Some(each)) => {
+                    json!({"result": {"answers": each.iter().map(&told).collect::<Vec<_>>()}})
+                }
+                _ if params["verb"].is_string() => told(params),
+                _ => json!({"error": {"data": {"word": "host.door_not_the_owners_side"}}}),
+            }
+        };
+        thread::spawn(move || {
+            while Arc::strong_count(&works) > 1 {
+                let own = *works.lock().unwrap();
+                thread::sleep(own.unwrap_or(Duration::from_millis(10)));
+                while own.is_some()
+                    && let Ok((asked, mut stream)) = lines.try_recv()
+                {
+                    let _ = writeln!(stream, "{}", answer(&asked));
+                }
+            }
+        });
+        seats
+    }
+
+    /// A host that is slow to answer is no stop: the native permission lives on while the host reads its wake once in a
+    /// lease. Where no answer comes it ends with its lease, and what is heard after that does not bring it back.
+    #[test]
+    fn a_native_permission_lives_on_slow_answers_and_ends_without_any() {
+        let seat = Seat::new("nothing due");
+        // Two such pieces of the host's own work outlast the lease: a question may wait for one of them, and what the
+        // host read after it counts from there.
+        let works = Arc::new(Mutex::new(Some(3 * SECOND)));
+        let lease = 5 * SECOND;
+        let p = native_profile(&seat, &busy_door(&seat, works.clone()));
+        let (mut store, c) = (seat.store(), control(false));
+        let asked = native::Asked::of(&p).unwrap();
+        let known = asked.stands(&c, 60 * SECOND).expect("the wake stands");
+        let state = native::PermissionState::new(known + 60 * SECOND, known + lease, None);
+        let watch = native::NativeWatch {
+            p: &p,
+            c: &c,
+            store: Mutex::new(&mut store),
+            state: state.clone(),
+            session: test_id(0x0B).to_hex(),
+            lease,
+        };
+        let (send, recv) = mpsc::channel();
+        send.send(()).unwrap();
+        thread::scope(|scope| {
+            let watching = scope.spawn(|| watch.monitor(recv, asked));
+            while known.elapsed() < lease + SECOND {
+                assert!(state.is_live(), "ended after {:?}", known.elapsed());
+                thread::sleep(Duration::from_millis(50));
+            }
+            *works.lock().unwrap() = None;
+            let silent = Instant::now();
+            while state.is_live() {
+                assert!(silent.elapsed() < 60 * SECOND, "no answer, no end");
+                thread::sleep(Duration::from_millis(50));
+            }
+            *works.lock().unwrap() = Some(Duration::from_millis(10));
+            watching.join().unwrap().unwrap();
+            assert!(!state.is_live(), "a late answer brought it back");
+        });
+    }
+
+    /// An answer counts from when the host judged it by its own date, and never from before it was asked for.
+    #[test]
+    fn an_answer_counts_from_the_date_of_its_receipt() {
+        let asked = Instant::now().checked_sub(60 * SECOND).unwrap();
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let now = now.unwrap().as_millis() as u64;
+        let dated = |at: Value| native::judged(&json!({"result": {"receipt": {"at": at}}}), asked);
+        let after = dated(json!(now - 20_000)).duration_since(asked);
+        assert!((35..=45).contains(&after.as_secs()), "{after:?}");
+        // From before the question, from a clock that was set back since, and no date at all.
+        for at in [json!(now - 3_600_000), json!(now + 3_600_000), Value::Null] {
+            assert_eq!(dated(at), asked);
+        }
     }
 
     /// A run whose budget was over before its release is written as stopped before it ran, and its program never runs; one

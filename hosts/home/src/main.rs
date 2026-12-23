@@ -7,6 +7,8 @@
 //! runs ([`training_serve`]).
 
 mod inference;
+#[cfg(target_os = "linux")]
+mod native;
 mod resident_command;
 mod session_out;
 pub mod start_judgment;
@@ -26,7 +28,14 @@ fn main() -> ExitCode {
     host_node::heap::hold_large_apart();
     host_node::hook::stream::install(start_rank::blend);
     host_node::hook::stream::install_judge(start_judgment::judge);
+    #[cfg(target_os = "linux")]
+    host_node::native_serving::install(native::ports::quote);
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The home clock is this system's alone, and with it its native builder.
+    #[cfg(target_os = "linux")]
+    if let Some(ended) = native::command(&args) {
+        return ended;
+    }
     if let [prefix @ .., vault, flag, wanted] = args.as_slice()
         && prefix == ["host", "init", "--attach"]
         && flag == "--vault-id"

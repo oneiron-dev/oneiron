@@ -6,25 +6,27 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::Result;
 
+/// The intent of one native step: written before its effect.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct NativeStep {
-    pub(crate) vault: String,
-    pub(crate) resident: String,
-    pub(crate) session: String,
-    pub(crate) turn: Option<String>,
-    pub(crate) order: Option<String>,
-    pub(crate) attempt: Option<u64>,
-    pub(crate) ordinal: u64,
-    pub(crate) operation: String,
-    pub(crate) tool: Option<String>,
-    pub(crate) input: [u8; 32],
-    pub(crate) policy: [u8; 32],
-    pub(crate) call: String,
-    pub(crate) after: Option<String>,
+pub struct NativeStep {
+    pub vault: String,
+    pub resident: String,
+    pub session: String,
+    pub turn: Option<String>,
+    pub order: Option<String>,
+    pub attempt: Option<u64>,
+    pub ordinal: u64,
+    pub operation: String,
+    pub tool: Option<String>,
+    pub input: [u8; 32],
+    pub policy: [u8; 32],
+    pub call: String,
+    pub after: Option<String>,
 }
 
+/// What became of one native step.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) enum NativeState {
+pub enum NativeState {
     Applied {
         effect: String,
         next: String,

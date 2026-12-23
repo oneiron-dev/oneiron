@@ -211,6 +211,8 @@ pub struct HttpPort {
     /// What every TLS session of this port is made with, read once at open. `Err`: a root handed in is no
     /// certificate, and every send over TLS fails with this why.
     tls: Result<Arc<ClientConfig>, String>,
+    /// What a native builder's named send may do ([`crate::native_serving`]); none: no send here is one.
+    native: Option<Arc<crate::native_serving::NativeServing>>,
     /// Host-owned pool of active and warm idle duplex connections keyed by `SessionBook`
     /// generation.
     duplex: Arc<duplex::Pool>,
@@ -356,7 +358,25 @@ impl HttpPort {
         HttpPort {
             tls: tls_settings(&network.more_trusted_roots),
             network,
+            native: None,
             duplex: duplex::Pool::new(),
+        }
+    }
+
+    /// This port, a native builder's named send bound to its own effect as `native` admits it: told by the program
+    /// that opens the host alone, never by a request.
+    pub fn with_native(
+        self,
+        native: Option<Arc<crate::native_serving::NativeServing>>,
+    ) -> HttpPort {
+        HttpPort { native, ..self }
+    }
+
+    /// What the send under `sent_under` is to this port, and whether it may leave now.
+    fn admitted(&self, sent_under: Id) -> crate::native_serving::Admission {
+        match &self.native {
+            Some(native) => native.admit_send(sent_under),
+            None => crate::native_serving::Admission::Ordinary,
         }
     }
 
@@ -584,7 +604,49 @@ impl OutsidePort for HttpPort {
         sent_under: Id,
         wire_bytes: &[u8],
     ) -> Result<Box<dyn Job>, Refusal> {
+        use crate::native_serving::Admission;
+        match self.admitted(sent_under) {
+            Admission::Ordinary => {}
+            Admission::Native(permit) => {
+                return Ok(named::start_under(
+                    permit, self, endpoint, sent_under, wire_bytes,
+                ));
+            }
+            Admission::Refused(why) => return Ok(named::refused(why)),
+        }
         Ok(named::start(self, endpoint, sent_under, wire_bytes))
+    }
+
+    fn observes_vault(&self) -> bool {
+        self.native.is_some()
+    }
+
+    fn observe_vault(&self, read: &core_gate::types::ReadState) {
+        if let Some(native) = &self.native {
+            native.observe(read);
+        }
+    }
+
+    fn on_tick(&self, read: &core_gate::types::ReadState) {
+        self.observe_vault(read);
+    }
+
+    fn meter_quote(
+        &self,
+        read: &core_gate::types::ReadState,
+        call: core_gate::types::CallId,
+        person: Id,
+        place: core_rows::scope::Place,
+        _operation: Option<&core_base::register::Name>,
+        request: &[u8],
+        _now: core_rows::scope::Moment,
+    ) -> Result<core_gate::meter::Quote, Refusal> {
+        let none = || {
+            let word = core_gate::words::NOT_AVAILABLE_HERE;
+            Refusal::new(word, "this port provides no metering quote")
+        };
+        let native = self.native.as_ref().ok_or_else(none)?;
+        native.quote(read, call, person, place, request)
     }
 
     fn connect(
@@ -595,6 +657,13 @@ impl OutsidePort for HttpPort {
         max_message_bytes: usize,
         wire_bytes: &[u8],
     ) -> Result<Box<dyn DuplexConnection>, Refusal> {
+        use crate::native_serving::Admission;
+        // A connection that outlives one send cannot stop with a native builder's win: such a send leaves by
+        // `start_named`, where its frame allows that, or not at all.
+        if !matches!(self.admitted(sent_under), Admission::Ordinary) {
+            let why = "no duplex connection stops with a native builder's win";
+            return Err(Refusal::new(core_gate::words::NOT_AVAILABLE_HERE, why));
+        }
         Ok(duplex::connect(
             self,
             &self.duplex,
@@ -976,6 +1045,38 @@ mod tests {
         assert_eq!(std::str::from_utf8(&head), Ok(expected));
         assert!(head_of("POST", MAIL, "/", &[], &[("x-made-up", b"one\r\nx-second: two")], 0).is_none());
         assert!(head_of("GET", MAIL, "/a HTTP/1.1\r\nx-second: two", &[], &[], 0).is_none());
+    }
+
+    /// The port a native builder's sends go through starts none it was shown no kept intent of: neither by a request of
+    /// its own nor over a connection that outlives it.
+    #[test]
+    fn a_send_with_no_kept_intent_leaves_neither_by_a_request_nor_over_a_connection() {
+        use core_gate::host::named::{End, Event};
+        use core_pack_api::decls::setting::Value;
+        let nowhere = std::path::PathBuf::new;
+        let scope = crate::outside::local_scope::LocalScope {
+            machine: act(),
+            place: core_rows::scope::Place::whole_world(act()),
+            room: act(),
+            lead: act(),
+            mirror: nowhere(),
+            state: nowhere(),
+            scratch: nowhere(),
+            account: String::new(),
+            line: act(),
+            unit: core_base::register::Name::new("second"),
+        };
+        let quote: crate::native_serving::QuoteFn = |_, _, _, _, _| unreachable!();
+        let native = crate::native_serving::NativeServing::new(scope, quote);
+        let port = HttpPort::new(Network::reaching_nothing()).with_native(Some(native));
+        let endpoint = [("url", "http://127.0.0.1:9/infer"), ("transport", "sse")];
+        let endpoint = endpoint.map(|(key, text)| (key.to_string(), Value::Text(text.to_string())));
+        let endpoint = Endpoint::parse(&Value::Map(endpoint.into())).unwrap();
+        let told = port.start_named(&endpoint, act(), &[]).unwrap().drain();
+        let why = "the send has no kept intent".to_string();
+        assert_eq!(told, [Event::End(End::BeforeBytes { why })]);
+        let refused = port.connect(&endpoint, 1, act(), 1_024, &[]).unwrap_err();
+        assert_eq!(refused.word, core_gate::words::NOT_AVAILABLE_HERE);
     }
 
     const HEAD: &[u8] = b"POST /send HTTP/1.1\r\nHost: mail.example\r\nContent-Length: 0\r\n\r\n";

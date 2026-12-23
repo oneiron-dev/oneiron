@@ -1584,6 +1584,14 @@ impl Host {
             let snapshot = self.gate.store_snapshot();
             let offers =
                 crate::detached::live_offer_facts_from_view(&snapshot, place, need, max_ms);
+            // Of the offers this caller was just shown, and of no other.
+            let able: Vec<String> = pack_model_routing::forms::read_whole(&shown_bytes)
+                .map(|shown| shown.offers.able)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|offer| offer.offer)
+                .collect();
+            let pins = crate::detached::live_pins_from_view(&snapshot, place, &able);
             type OfferWire = (
                 String,
                 String,
@@ -1629,6 +1637,7 @@ impl Host {
                 "rule_revision": rule_revision.to_hex(),
                 "shown_raw": shown_raw,
                 "offers_raw": offers_raw,
+                "pins": pins,
             })
         })();
 
@@ -2178,7 +2187,20 @@ impl Host {
                     )
                 }),
         })?;
-        self.answer_in_view(called, answer, model)
+        // What this host knows of a native builder's model ask beside the Gate's own answer to it: the Gate answered
+        // this caller for this very act, so it is told to nobody else.
+        let told = match &answer {
+            CallAnswer::Done { output, receipt } if output.is_empty() => Some((receipt.call, true)),
+            CallAnswer::Held { receipt, .. } => Some((receipt.call, false)),
+            _ => None,
+        };
+        let told = told.filter(|_| called == pack_model_routing::verbs::ATTEMPT_FREE_UNKEPT);
+        let mut answered = self.answer_in_view(called, answer, model);
+        if let (Ok(value), Some((call, ended)), Some(native)) = (&mut answered, told, &self.native)
+        {
+            value["native"] = native.told(call, ended);
+        }
+        answered
     }
 
     fn call_answer(
@@ -2629,9 +2651,13 @@ fn call_id(params: &Params) -> CallId {
     call_named(params.call.as_deref())
 }
 
+/// The name of a native builder's model ask gives the parts its id is made of ([`crate::native_serving`]); every other
+/// name is taken whole, as the names in a list of challenges are: those are reads'.
 fn call_named(name: Option<&str>) -> CallId {
     match name {
-        Some(name) => CallId::of(&[name.as_bytes()]),
+        Some(name) => {
+            crate::native_serving::id_of_ask(name).unwrap_or_else(|| CallId::of(&[name.as_bytes()]))
+        }
         None => CallId::of(&[&fresh_bytes()]),
     }
 }

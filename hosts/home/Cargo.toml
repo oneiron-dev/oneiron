@@ -31,6 +31,7 @@ core-gate = { workspace = true }
 core-line = { workspace = true }
 core-pack-api = { workspace = true }
 host-mcp = { path = "../mcp" }
+host-native-tools = { path = "../native-tools" }
 host-node = { workspace = true }
 pack-ads = { path = "../../packs/pack-ads" }
 pack-affect = { path = "../../packs/pack-affect" }

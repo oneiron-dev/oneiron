@@ -1,5 +1,7 @@
 //! Open one native turn. Authority, the winning reason, the brief and the choice of
 //! extracts come from the caller; neither a model nor a closing hook runs here.
+use core_pack_api::base::{fingerprint::file_hash, hex};
+use host_node::hook::stream::StartReceipt;
 use host_node::{
     door::{self, OwnKey},
     hook,
@@ -47,7 +49,10 @@ pub fn open(i: &Input<'_>) -> Result<First, String> {
         .binding()?
         .ok_or("no new opening for the builder's session")?;
     let system = format!("{}\n{}", i.instructions, i.contract);
-    let mut data = seat.recall(&start)?;
+    let mut data = match seat.receipt(&turn)? {
+        Some(receipt) => seat.framed(&start, &turn, &receipt)?,
+        None => seat.recall(&start)?,
+    };
     let fields = [i.entries]
         .into_iter()
         .chain(i.notice)
@@ -200,6 +205,61 @@ impl<'a> Seat<'a> {
             return Err("session's turn is closed or has a different query".into());
         }
         Ok(Some(t.turn.to_hex()))
+    }
+
+    // A start the Board framed returns before the recall's heading. The host wrote its own receipt of that very
+    // turn: with none, the start is the plain one and every check of it stands.
+    fn receipt(&self, turn: &str) -> Result<Option<StartReceipt>, String> {
+        let file = self
+            .i
+            .key
+            .join("start-receipts")
+            .join(format!("{turn}.json"));
+        match std::fs::read(file) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|_| "unreadable start receipt".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err("start receipt unavailable".into()),
+        }
+    }
+
+    // The frame is whole when the receipt is of this turn, session, scope and epoch, starts from nothing (a new
+    // session has no frame to build on), and names the very bytes the hook wrote. A frame fitted to its bounds says
+    // what it left out; one that ran out of time, or could not read a part, is no opening.
+    fn framed(&self, start: &str, turn: &str, receipt: &StartReceipt) -> Result<String, String> {
+        let scope = json!({
+            "session": self.i.session,
+            "place": self.i.place,
+            "room": self.i.room,
+            "table": self.i.table,
+            "person": self.i.builder,
+        });
+        let session = hex::encode(self.i.session.as_bytes());
+        let epoch = match std::fs::read_to_string(self.i.key.join("start-epochs").join(session)) {
+            Ok(epoch) => epoch,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(_) => return Err("start epoch unavailable".into()),
+        };
+        if receipt.turn != turn
+            || receipt.session.as_deref() != Some(self.i.session)
+            || receipt.scope != scope
+            || receipt.epoch != epoch
+        {
+            return Err("the start receipt is of another opening".into());
+        }
+        if receipt.frame != "keyframe" || receipt.base.is_some() {
+            return Err("a first opening builds on no earlier frame".into());
+        }
+        if !matches!(receipt.outcome.as_str(), "complete" | "cut") {
+            return Err(format!("incomplete framed start: {}", receipt.outcome));
+        }
+        if receipt.bytes != start.len()
+            || receipt.blake3 != hex::encode(&file_hash(start.as_bytes()))
+        {
+            return Err("the start is not the bytes its receipt names".into());
+        }
+        Ok(start.to_owned())
     }
 
     fn check_recall(&self, start: &str) -> Result<(), String> {
@@ -380,4 +440,89 @@ fn whole(t: &TurnSeen) -> Result<String, String> {
         .map(|m| m.text.as_deref())
         .collect::<Option<String>>()
         .ok_or_else(|| "turn not visible in full".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const START: &str = "the whole start the Board framed\n";
+
+    /// A framed start is an opening only as its own receipt says it: every field that names another opening, an earlier
+    /// frame, other bytes or a start that is not whole refuses it.
+    #[test]
+    fn a_framed_start_is_taken_on_its_own_receipt_alone() {
+        let folder = std::env::temp_dir().join(format!("framed-start-{}", door::fresh_name()));
+        OwnKey::make(&folder).unwrap();
+        let input = Input {
+            program: Path::new("/none"),
+            door: Path::new("/none"),
+            key: &folder,
+            builder: "builder",
+            place: "\"own\"",
+            room: "room",
+            table: "\"orders\"",
+            session: "session-1",
+            instructions: "instructions",
+            contract: "contract",
+            entries: "entries",
+            notice: None,
+            reason: "reason",
+            brief: "brief",
+            extracts: &[],
+            window: 0,
+            reserve: 0,
+            measure: |system, data| system.len() + data.len(),
+        };
+        let seat = Seat::new(&input).unwrap();
+        let framed = |receipt: &Value| {
+            let receipt: StartReceipt = serde_json::from_value(receipt.clone()).unwrap();
+            seat.framed(START, "turn-1", &receipt)
+        };
+        let scope = json!({
+            "session": input.session, "place": input.place, "room": input.room, "table": input.table,
+            "person": input.builder,
+        });
+        let own = json!({
+            "turn": "turn-1", "session": input.session, "scope": scope, "epoch": "",
+            "frame": "keyframe", "sequence": 1, "base": null, "bytes": START.len(),
+            "blake3": hex::encode(&file_hash(START.as_bytes())), "bar": 0, "count": 1,
+            "byte_limit": 4096, "sources": null, "deadline_ms": 10_000, "rank_ms": 1,
+            "outcome": "complete", "rank": "ranked", "cuts": null, "model_calls": 0, "judge": "off",
+            "rerank": "skipped", "recall": [], "state": [], "recovery": [],
+        });
+        let but = |field: &str, other: Value| {
+            let mut receipt = own.clone();
+            receipt[field] = other;
+            receipt
+        };
+        assert_eq!(framed(&own).as_deref(), Ok(START));
+        assert_eq!(framed(&but("outcome", json!("cut"))).as_deref(), Ok(START));
+        let mut elsewhere = scope.clone();
+        elsewhere["room"] = json!("another room");
+        for (field, other) in [
+            ("turn", json!("turn-2")),
+            ("session", json!("session-2")),
+            ("session", Value::Null),
+            ("scope", elsewhere),
+            ("epoch", json!("epoch-1")),
+            ("frame", json!("delta")),
+            ("base", json!(1)),
+            ("bytes", json!(START.len() + 1)),
+            ("blake3", json!(hex::encode(&file_hash(b"other words")))),
+            ("outcome", json!("partial")),
+            ("outcome", json!("deadline")),
+        ] {
+            let told = framed(&but(field, other.clone()));
+            assert!(told.is_err(), "{field} {other}");
+        }
+        // The session's epoch is the one its folder names now.
+        let epochs = folder.join("start-epochs");
+        std::fs::create_dir_all(&epochs).unwrap();
+        let epoch = epochs.join(hex::encode(input.session.as_bytes()));
+        std::fs::write(epoch, "epoch-1").unwrap();
+        assert!(framed(&own).is_err());
+        assert!(framed(&but("epoch", json!("epoch-1"))).is_ok());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }
