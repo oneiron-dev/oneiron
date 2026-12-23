@@ -166,7 +166,8 @@ an_erase_of_one_loads_record_takes_the_row_it_is_looked_up_by_and_that_runs_next
   it names; a hash that moved and a version that is not in use refuse; the first load is the record, once per run and
   version (FIX 10110 holds by build: a version's text is never rewritten). NOT KEPT, each for its reason: the load of a
   candidate as a measured arm (FIX 7549, FIX 10306, FIX 10677) is the entry of `experiment.target` that runs a
-  candidate on one case (waits for `experiment-loop`); the resident-bound fork that loads in place of the shared skill
+  candidate on one case, built for a skill a model is trained by alone (its own section, below: an agent that follows
+  a candidate on a case has no runner yet); the resident-bound fork that loads in place of the shared skill
   (FIX 10153) and an agent's own lessons beside its skills (`pack_load/actor_claim.rs`, FIX 9073, FIX 8643) are not
   built; the read set of a load (FIX 7017) is the Gate's; the witness of a delivered body (`skill/delivery.rs`,
   FIX 3608) is the runner's, and `whole` in a load row is the caller's statement; the links of saved text
@@ -179,7 +180,8 @@ an_erase_of_one_loads_record_takes_the_row_it_is_looked_up_by_and_that_runs_next
   versions of a name, read at an admit, at a fork and by every read). The first build read the copy a candidate
   took at its birth, so an agent could admit a candidate born before the mark. No new verb and no new frontmatter
   field marks a tier (the lead's ruling): a skill with no mark is no target of the optimizer, as the old
-  positive-evidence rule has it.
+  positive-evidence rule has it. The entries of `experiment.target` keep the first half of that rule (a skill marked
+  protected is no target) and owe the second: `CHOICE[skills-target]`.
 - The skill file's reader, three lines of the second builder. (1) A nested field of `call:` that is no JSON is bare
   text, as the old reader has it, so `reference: 'run.js'` names a file WITH its quotes and is refused as no file of
   the tree: the old rule is carried in the one place a file is read. (2) The invocation hints of a coding agent are
@@ -195,7 +197,40 @@ board's frame).
 
 ## The Grant the pack asks for itself
 `skills.board_section` (the entry's own power) and the core's read power: the board's rules for a filler ask a filler
-to hold `memory.read` itself, since the entry reads under the filler's own Grant. No job, no hearing entry yet.
+to hold `memory.read` itself, since the entry reads under the filler's own Grant. The three entries of
+`experiment.target`, and two reads of the pack `train`, `train.list` and `train.read`, which `skills.target.run` asks
+inside the caller's act: every holder on the way of a nested call holds its power. No job, no hearing entry yet.
+
+## The port `experiment.target`, for a skill a model is trained by
+A campaign of the pack `experiment` improves a skill as it improves any target. Its thing is ONE VERSION of the skill,
+by its row; its versions are that one and the forks that descend from it, each by its content hash. All three entries
+are reads, in `src/body/training.rs`: what they answer was saved and measured by verbs of its own.
+- `skills.target.make` answers the fork that the change names (`skills.fork` wrote it), its hash and its row. It is a
+  fork of the parent the campaign forks from: the link is the version's own parent, whose hash must be among the
+  request's (`skills.not_a_fork`).
+- `skills.target.compare` answers the text and the program: `SKILL.md` without the name and the version label, which a
+  fork always has other ones of, and every file beside it. A fork that changes nothing else is its parent again, and
+  the loop refuses it.
+- `skills.target.run` answers what is measured already. It asks `train.list` and `train.read` for the runs, and takes
+  the test of this campaign whose run followed the version and whose plan holds the case at the version of its row:
+  the record that `train.test` wrote for the run's own result. It trains nothing and tests nothing. With no such test
+  it is refused `skills.not_measured`, and says what to do. ONE PLAN FOR A CASE: where the campaign's tests asked it by
+  two plans, the versions were not asked alike (`skills.several_plans`). THE FIRST TEST STANDS: a later one of the same
+  version is not picked after it was seen. A run with a held-out row in its training part measures nothing.
+- THE COST is the time the run's machine was taken, over every attempt (`occupied_ms`, as `train` names it), on the
+  axis of that name. The loop's axes are parts of a million, the higher the better: an hour is half, and a dearer run
+  never stands higher. An attempt whose end is not known leaves the axis with no value, so a floor on it says unknown.
+- THE DIGEST IS THE LOOP'S. The records of a test are sealed: an act with a pack on its way is given none, this entry
+  among them, so it answers the record's key and thirty-two zeros. The loop reads the record in the act of a person who
+  may open it: whoever ran the test, or the Owner. Its own job may not, so a person confirms such a candidate by hand.
+- WHO IS SHOWN A RUN: `train` shows it to whoever started it, and to the Owner inside another pack's act only when he
+  turned on `train.owner_open.list` and `train.owner_open.read`. A resident who trained both versions measures them; the
+  Owner who confirms turns the two on first.
+- A run follows a version in use, so a person admits a resident's fork (it has a name of its own and replaces nothing)
+  before it is trained. The verdict brings nothing into use: `skills.admit_on_verdict` is not built.
+- The forms of both packs are spelt again (`src/experiment_forms.rs`, `src/training_forms.rs`), as neither has a forms
+  crate, and are held to those packs' own bytes by tests (`src/body/training/tests.rs`). The whole way through the real
+  packs, with a stand-in for the evaluator's worker: `hosts/home/tests/train_recipe_campaign.rs`.
 
 ## The owner's S44: code runs at once with a warning unless the Owner holds it
 - A person's own save that brings code, a `scripts/` file or a callable's program, comes into use at once after the
@@ -246,6 +281,10 @@ to hold `memory.read` itself, since the entry reads under the filler's own Grant
 - `CHOICE[skills-risky-keys]`: four keys are risky. Declared and read: `skills.fit.kind`,
   `skills.hold_code_until_its_tests_pass`, `skills.fit.advisory_ask`, `skills.protected.agent_or_verdict_admit`.
 - `CHOICE[skills-line]`: a token of the index line is counted as four bytes (the old code names no measure).
+- `CHOICE[skills-target]`: a skill marked protected is no target of a campaign, and an unmarked one is. The rule
+  `life::is_optimizer_target` keeps an unmarked skill out too unless its birth shows an ordinary road, and today that
+  is every skill: no verb writes the mark "standard" nor the two births it asks for. A campaign brings nothing into
+  use, so that half is owed where a verdict would admit without a person (`skills.admit_on_verdict`).
 - `CHOICE[skills-9]`: a name has one version in use at a place. When the rows hold more (two machines each brought
   another version into use before they met), every newcomer READS as a candidate and the version they all replaced
   reads as in use again; two first versions of a name are both candidates. The rule reads the rows alone, so every
@@ -296,10 +335,9 @@ to hold `memory.read` itself, since the entry reads under the filler's own Grant
   places under it); nothing is built round it here.
 - The modules no verb calls yet stay, each waiting for the verb or the pack named: `answer_check.rs` (the check of a
   callable's answer in chunks: the runner of `code-mode` and `sandbox-runner`); `admission_rules.rs` (the held-out
-  win and the tree-only edit: `skills.admit_on_verdict` and the entry of `experiment.target`, pack
-  `experiment-loop`; the ask's surface: the entry of `hubs.taker`, pack `hubs`); `talk_selection.rs`
-  (`skills.from_talk`, pack `talk`); `site_folder.rs`'s `route_matches`, seeds and notes (the site seed of the
-  browser's pack); `life::is_optimizer_target` (the entry of `experiment.target`). About 900 lines of code: count
+  win and the tree-only edit: `skills.admit_on_verdict`; the ask's surface: the entry of `hubs.taker`, pack `hubs`);
+  `talk_selection.rs` (`skills.from_talk`, pack `talk`); `site_folder.rs`'s `route_matches`, seeds and notes (the site
+  seed of the browser's pack); `life::is_optimizer_target` (`skills.admit_on_verdict`). About 900 lines of code: count
   them apart when new lines are set against old ones.
 - `skills.fit.kind` is declared not comparable; the brief has the stricter win (`owner_asked` over `rule_fit`). The
   key is kept at the vault alone today, so no second place can loosen it: the rule is owed the day a second kind of
@@ -312,8 +350,7 @@ to hold `memory.read` itself, since the entry reads under the filler's own Grant
 - Nothing in the pack, its tests or its notes pins a wait of an erase, a final put-out or an end of a Delegate.
 - `skills.admit_on_verdict` and the heard delete of a message: one hearing entry will do both (the guide allows one);
   no kind of `experiment-loop` or `talk` is published, so nothing is declared. `skills.admit.on_verdict` is not declared.
-- The entries that fill `experiment.target` and `hubs.taker`: no form published. Built for them: the fork, the two
-  texts of two versions (`skills.get`), the target rule, the birth through the fit step.
+- The entry that fills `hubs.taker`: no form published. Built for it: the birth through the fit step.
 - Of the board's section (`context_board/capabilities.rs`): "a loaded body stays for the session" is NOT kept. The
   request of `board.section.fill` names no run, so the entry cannot tell which loads are the session's; it answers
   the skills the turn's message finds, on the query part, and no row on the state part. A filter of the reader's
@@ -337,5 +374,8 @@ In full, with every form in field order, in the lead's shared page of this pack'
 named by the Setting `skills.rank.filler`; the read verbs `skills.get`, `skills.list`, `skills.find`, `skills.loads`,
 `skills.call`; the writes `skills.load`, `skills.save`, `skills.fork`, `skills.admit`, `skills.reject`,
 `skills.revert`, `skills.archive`, `skills.restore`, `skills.mark_stale`; the kinds others hear, `skills.skill` and
-the Record `skills.load` (`skills.state` and `skills.load_row` are no longer heard); and the entry `skills.board_section`, which only the core calls, through the board's port. An outside crate: `url` at 2.5.9, brought by the first run for a site's origins (already in the
+the Record `skills.load` (`skills.state` and `skills.load_row` are no longer heard); the entry `skills.board_section`,
+which only the core calls, through the board's port; and the entries `skills.target.make`, `skills.target.run` and
+`skills.target.compare`, which the experiment loop alone calls, through its port, for a campaign whose target names the
+filler `skills`. An outside crate: `url` at 2.5.9, brought by the first run for a site's origins (already in the
 workspace's lock; no new build).

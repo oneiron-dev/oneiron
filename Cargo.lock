@@ -5916,6 +5916,8 @@ dependencies = [
  "core-vault",
  "forms-board",
  "pack-context-board",
+ "pack-experiment-loop",
+ "pack-model-training",
  "postcard",
  "proofs-host",
  "proptest",

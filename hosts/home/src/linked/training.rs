@@ -6,7 +6,8 @@
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{FormWalker, HeardChanges};
 
-/// The forms of `skills`: its verbs', the board's section it fills, and the port `skills.rank` it offers.
+/// The forms of `skills`: its verbs', those of the two ports it fills (the board's section and `experiment.target`),
+/// and those of the port `skills.rank` it offers.
 pub(super) fn skills<W: FormWalker>(w: &mut W) {
     use pack_skills::board_section::{SectionAnswer, SectionRequest};
     use pack_skills::forms::*;
@@ -32,6 +33,7 @@ pub(super) fn skills<W: FormWalker>(w: &mut W) {
     w.form::<SectionAnswer>(names::SECTION_ANSWER);
     w.form::<RankRequest>(names::RANK_REQUEST);
     w.form::<RankAnswer>(names::RANK_ANSWER);
+    target_port(w);
 }
 
 /// The forms of `train`: its verbs' and those of the two ports it offers, `train.compute` and `train.evaluator`.
@@ -126,14 +128,21 @@ fn verdicts<W: FormWalker>(w: &mut W) {
 fn experiment_ports<W: FormWalker>(w: &mut W) {
     use pack_experiment_loop::forms::*;
 
+    target_port(w);
+    w.form::<AxisRequest>(names::AXIS_REQUEST);
+    w.form::<AxisValue>(names::AXIS_VALUE);
+}
+
+/// The port `experiment.target`: `experiment` offers it and `skills` fills it, under the same names.
+fn target_port<W: FormWalker>(w: &mut W) {
+    use pack_experiment_loop::forms::*;
+
     w.form::<MakeRequest>(names::MAKE_REQUEST);
     w.form::<Made>(names::MADE);
     w.form::<RunRequest>(names::RUN_REQUEST);
     w.form::<Ran>(names::RAN);
     w.form::<CompareRequest>(names::COMPARE_REQUEST);
     w.form::<CompareBytes>(names::COMPARE_BYTES);
-    w.form::<AxisRequest>(names::AXIS_REQUEST);
-    w.form::<AxisValue>(names::AXIS_VALUE);
 }
 
 /// The forms of `judge`'s three verbs.

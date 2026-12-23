@@ -43,6 +43,10 @@ pub const BENCH_TEACH_AXIS: Name = Name::new("bench.teach_axis");
 pub const BENCH_VERSION: Name = Name::new("bench.version");
 /// What a run of one version on one case outputs, as a test taught it.
 pub const BENCH_TAUGHT: Name = Name::new("bench.taught");
+/// The row a run of one version on one case answers as its output where a test named one that stood before the run.
+pub const BENCH_STANDING: Name = Name::new("bench.standing");
+/// The verb a test names it by: the version, the case and the row.
+pub const BENCH_TEACH_STANDING: Name = Name::new("bench.teach_standing");
 /// How often one version was run on one case, and how often that run read the case's source row.
 pub const BENCH_RAN: Name = Name::new("bench.ran");
 /// A row the fixture wrote from another: a source with a lineage.
@@ -124,6 +128,7 @@ pub fn bench() -> (Declaration, Bench) {
     let mut d = Declaration::new(BENCH, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.kinds = [BENCH_VERSION, BENCH_TAUGHT, BENCH_RAN, BENCH_AXIS].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table)).collect();
+    d.kinds.push(KindDecl::new(BENCH_STANDING, BENCH_STANDING, Shape::Table));
     d.kinds.push(KindDecl::new(BENCH_DERIVED, core_pack_api::rows::memory::TABLE_RECORD, Shape::Record));
     d.kinds.push(KindDecl::new(BENCH_OUTPUT, core_pack_api::rows::memory::TABLE_RECORD, Shape::Record));
     d.effects = vec![EffectDecl { name: BENCH_ROWS, guarded: false }];
@@ -136,6 +141,7 @@ pub fn bench() -> (Declaration, Bench) {
         VerbDecl::read(Name::new("bench.compare"), form::COMPARE_REQUEST, form::COMPARE_BYTES).filling(target::PORT, target::COMPARE),
         VerbDecl::read(Name::new("bench.axis_value"), form::AXIS_REQUEST, form::AXIS_VALUE).filling(axis::PORT, axis::VALUE),
         write("bench.teach", Name::new("bench.form.teach"), none.clone()),
+        write("bench.teach_standing", Name::new("bench.form.teach_standing"), none.clone()),
         write("bench.teach_axis", Name::new("bench.form.teach_axis"), none.clone()),
         write("bench.derive", Name::new("bench.form.derive"), none),
     ];
@@ -174,6 +180,11 @@ impl CompiledBody for Bench {
             }
             "bench.run" => {
                 let run: RunRequest = read(&request)?;
+                let standing = about(BENCH_STANDING, &run.version, &bytes(&run.case));
+                if let Some(output) = view.get(&standing).and_then(|row| row.read::<RowKey>()) {
+                    let ran = Ran { output, digest: [0; 32], measures: Vec::new() };
+                    return answer(bytes(&ran), Batch::new());
+                }
                 let taught = view.get(&about(BENCH_TAUGHT, &run.version, &bytes(&run.case))).and_then(|row| row.read::<Taught>());
                 let (output, says, measures) = taught.map_or(("an output nobody taught".to_string(), [0; 32], Vec::new()), |taught| (taught.output, taught.says, taught.measures));
                 // A filler reads the case's task under its own view: the fixture reads the source row and counts it.
@@ -200,6 +211,12 @@ impl CompiledBody for Bench {
                 let teach: Teach = read(&request)?;
                 let key = about(BENCH_TAUGHT, &teach.version, &bytes(&teach.case));
                 answer(bytes(&()), Batch::new().put(Draft::of(key, BENCH_TAUGHT, cx.place, &Taught { output: teach.output, says: teach.says, measures: teach.measures })))
+            }
+            "bench.teach_standing" => {
+                let (version, case, output): (VersionHash, RowKey, RowKey) = read(&request)?;
+                let key = about(BENCH_STANDING, &version, &bytes(&case));
+                let row = Draft::of(key, BENCH_STANDING, cx.place, &output);
+                answer(bytes(&()), Batch::new().put(row))
             }
             "bench.derive" => {
                 // A record written from another row: the test's source with a lineage.

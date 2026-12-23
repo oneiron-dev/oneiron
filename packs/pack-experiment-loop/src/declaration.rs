@@ -82,7 +82,8 @@ pub fn declaration() -> Declaration {
     // list of asks is read. And the read of the offers and the unkept free attempt of the pack `model`, which a
     // target's run over a model seat asks under a measure or a confirm (the loop is a holder on its way); the free
     // attempt SENDS the run's request (the case) to the model's filler. No paid attempt, no kept answer, no walk
-    // (`model.generate` and its kin).
+    // (`model.generate` and its kin). And the two reads of the pack `train`, by which a target's run over a trained
+    // version finds what its test measured.
     d.grant_asked.powers = [
         verbs::ADVANCE,
         verbs::HEARD,
@@ -97,6 +98,7 @@ pub fn declaration() -> Declaration {
     ]
     .into_iter()
     .chain(crate::model::RUN_POWERS)
+    .chain(crate::train::RUN_POWERS)
     .collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d

@@ -1,0 +1,231 @@
+//! The three entries that fill the experiment loop's port `experiment.target` for a skill a model is trained by. The
+//! campaign's thing is one version of the skill, by its row, and its versions are that one and the forks that descend
+//! from it, each by its content hash. None of the three writes: `skills.fork` saved the candidate before, and
+//! `train.test` measured both versions. The loop reads the output's row itself and scores it.
+
+use super::read::hash_bytes;
+use super::tree::PinnedFiles;
+use super::{Act, Version, decode, encode, no_such_skill, refuse, skill_key};
+use crate::experiment_forms::{
+    CompareBytes, CompareRequest, Made, MakeRequest, OCCUPIED_MS, Ran, RunMeasure, RunRequest,
+    VersionHash,
+};
+use crate::fork_identity::fork_instruction_text;
+use crate::forms::FilePart;
+use crate::needs::CapabilitySurface;
+use crate::training_forms::{self as training, Outcome, RunSeen, Runs, Test, occurrence};
+use crate::words;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::memory::{RecordId, record_key};
+use core_pack_api::rows::store::RowKey;
+use core_pack_api::{ActInput, Answer, InnerCall};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::iter::successors;
+
+fn answer<T: Serialize>(told: &T) -> Result<Answer, Refusal> {
+    Ok(Answer {
+        output: encode(told),
+        ..Answer::default()
+    })
+}
+
+/// A version of the campaign's skill: its thing, or a fork that descends from it. A skill a person marked protected is
+/// no target, whichever of the two bears the mark and whenever it was made.
+// CHOICE[skills-target]: `life::is_optimizer_target` also keeps out a skill no mark and no birth calls standard. Today
+// every skill is such a one (no verb writes the mark or the birth it asks for), and a campaign brings nothing into use:
+// its verdict waits for an admit. That half of the rule is owed where a verdict would admit without a person.
+fn one_of<'a>(
+    versions: &'a [Version],
+    thing: &RowKey,
+    is_it: impl Fn(&Version) -> bool,
+) -> Result<&'a Version, Refusal> {
+    let root = versions
+        .iter()
+        .find(|version| &skill_key(version.id) == thing)
+        .ok_or_else(no_such_skill)?;
+    let parent = |version: &&'a Version| {
+        let parent = version.parent()?;
+        versions.iter().find(|one| one.id == parent)
+    };
+    let descends = |version: &'a Version| {
+        let mut line = successors(Some(version), parent).take(versions.len());
+        line.any(|one| one.id == root.id)
+    };
+    let found = versions
+        .iter()
+        .find(|version| is_it(version) && descends(version))
+        .ok_or_else(no_such_skill)?;
+    if [root, found].iter().any(|one| one.tier == Some(true)) {
+        let why = "a skill marked protected is no target of a campaign";
+        return refuse(words::PROTECTED, why);
+    }
+    Ok(found)
+}
+
+fn by_hash(hash: VersionHash) -> impl Fn(&Version) -> bool {
+    move |version| hash_bytes(&version.meta.hash) == Some(hash)
+}
+
+/// `experiment.target.make`: the candidate is the fork the change names.
+pub(crate) fn make(act: &Act, args: MakeRequest) -> Result<Answer, Refusal> {
+    let (hash, version) = linked(&act.versions(), &args)?;
+    answer(&Made { hash, version })
+}
+
+/// A fork is linked to the campaign's skill by its line of parents, and to the parent the campaign forks from by that
+/// one's hash.
+fn linked(versions: &[Version], args: &MakeRequest) -> Result<(VersionHash, RowKey), Refusal> {
+    let not_a_fork = |why: &str| Refusal::new(words::NOT_A_FORK, why);
+    let change = args.change.as_ref().ok_or_else(|| {
+        not_a_fork("a candidate is a fork that `skills.fork` wrote: name its row as the change")
+    })?;
+    let fork = one_of(versions, &args.thing, |one| &skill_key(one.id) == change)?;
+    let parent = fork
+        .parent()
+        .ok_or_else(|| not_a_fork("the version named as the change was forked from none"))?;
+    let parent = one_of(versions, &args.thing, |one| one.id == parent)?;
+    if !hash_bytes(&parent.meta.hash).is_some_and(|hash| args.parents.contains(&hash)) {
+        return Err(not_a_fork(
+            "the change was forked from another version than the parent the campaign names",
+        ));
+    }
+    let hash = hash_bytes(&fork.meta.hash).ok_or_else(no_such_skill)?;
+    Ok((hash, change.clone()))
+}
+
+/// `experiment.target.compare`: the text and the program of a version.
+pub(crate) fn compare(act: &Act, args: CompareRequest) -> Result<Answer, Refusal> {
+    let versions = act.versions();
+    let version = one_of(&versions, &args.thing, by_hash(args.version))?;
+    let (text, files) = PinnedFiles::read(act, version)?.into_parts();
+    let bytes = comparable(&text, files, &version.surface())?;
+    answer(&CompareBytes { bytes })
+}
+
+/// A version without its own name and version label, which a fork always has other ones of: two versions are equal when
+/// nothing else sets them apart.
+fn comparable(
+    text: &str,
+    files: Vec<FilePart>,
+    needs: &CapabilitySurface,
+) -> Result<Vec<u8>, Refusal> {
+    let text = fork_instruction_text(text, "", "", needs).or_else(|_| {
+        let why = "the frontmatter of the version's SKILL.md does not read";
+        refuse(words::FILE_UNREADABLE, why)
+    })?;
+    Ok(encode(&(text, files)))
+}
+
+/// `experiment.target.run`: the answer of a version to a case, as a test of this campaign measured it on the run that
+/// followed the version. The digest is the loop's to make, from the output's own row: this entry is not given that row,
+/// which is sealed, and says none.
+pub(crate) fn run(act: &Act, args: RunRequest) -> Result<Answer, Refusal> {
+    let versions = act.versions();
+    let version = one_of(&versions, &args.thing, by_hash(args.version))?;
+    let case = act.view.get(&args.case).ok_or_else(|| {
+        let why = "the row of the case is not shown at this place";
+        Refusal::new(words::NOT_MEASURED, why)
+    })?;
+    let case = occurrence(&args.case, case.version());
+    let Runs { runs } = asked(act, &training::LIST, &())?;
+    let runs = runs
+        .into_iter()
+        .map(|(run, _)| asked(act, &training::READ, &run))
+        .collect::<Result<Vec<RunSeen>, Refusal>>()?;
+    let (output, cost) = measured(&runs, args.campaign, &version.meta.hash, case)?;
+    let cost = cost.map(|occupied_ms| RunMeasure {
+        axis: OCCUPIED_MS.into(),
+        value: cheapness(occupied_ms),
+    });
+    answer(&Ran {
+        output: record_key(RecordId(output)),
+        digest: [0; 32],
+        measures: cost.into_iter().collect(),
+    })
+}
+
+/// A read of the training pack, by the caller of this act: it shows a run to whoever started it, and to the Owner who
+/// opened these reads to calls of other packs.
+fn asked<T: DeserializeOwned>(act: &Act, verb: &Name, args: &impl Serialize) -> Result<T, Refusal> {
+    let input = ActInput {
+        args: encode(args),
+        ..ActInput::default()
+    };
+    match act.core.call_verb(verb, &input.encode()) {
+        InnerCall::Done(told) => decode(&told, "what the training pack tells of a run"),
+        InnerCall::Refused(Refusal { word, why, .. }) => {
+            refuse(words::NOT_MEASURED, format!("{verb}: {word}: {why}"))
+        }
+        InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => {
+            refuse(words::NOT_MEASURED, format!("{verb} gave no answer"))
+        }
+    }
+}
+
+/// The record that holds the answer of the run that followed `recipe` to `case`, and what that run cost. A version's
+/// first test in the campaign stands: no later one is picked after it was seen. A run with a held-out row in its
+/// training part measures nothing.
+fn measured(
+    runs: &[RunSeen],
+    campaign: Id,
+    recipe: &str,
+    case: Id,
+) -> Result<(Id, Option<u64>), Refusal> {
+    let answered = |test: &Test| match &test.outcome {
+        Outcome::Scored(found) if test.campaign == campaign => found
+            .outputs
+            .iter()
+            .find(|one| one.version == test.candidate && one.occurrence == case)
+            .map(|one| one.output),
+        _ => None,
+    };
+    let clean = |run: &&RunSeen| {
+        run.receipt
+            .as_ref()
+            .is_some_and(|cut| cut.exact_overlaps == 0)
+    };
+    let found: Vec<(&RunSeen, &Test, Id)> = runs
+        .iter()
+        .filter(clean)
+        .flat_map(|run| run.tests.iter().map(move |test| (run, test)))
+        .filter_map(|(run, test)| Some((run, test, answered(test)?)))
+        .collect();
+    if found
+        .iter()
+        .any(|(_, test, _)| test.plan != found[0].1.plan)
+    {
+        let why = "the campaign's tests asked this case by more than one plan, so its versions \
+                   were not asked alike: test them by one plan under a campaign of their own";
+        return refuse(words::SEVERAL_PLANS, why);
+    }
+    let of_the_version = found.iter().filter(|(run, ..)| run.recipe == recipe);
+    let first = of_the_version.min_by_key(|(_, test, _)| test.at);
+    let Some((run, _, output)) = first else {
+        let why = "no test of this campaign holds an answer of this version to the case: train a \
+                   run that follows the version, with no held-out row in its training part, then \
+                   call `train.test` with the campaign's id";
+        return refuse(words::NOT_MEASURED, why);
+    };
+    Ok((*output, occupied_ms(run)))
+}
+
+/// What a run cost: the time its machine was taken, over every attempt. `None` where the compute did not tell all of it.
+fn occupied_ms(run: &RunSeen) -> Option<u64> {
+    let attempts = &run.evidence.as_ref()?.attempts;
+    let told = attempts
+        .iter()
+        .map(|one| Some(one.end.as_ref()?.occupied_ms));
+    told.sum::<Option<u64>>().filter(|_| !attempts.is_empty())
+}
+
+/// A cost on the scale of an axis, where a higher part of the million is the better one: nothing is the whole million,
+/// an hour is half of it, and a dearer run never stands higher.
+fn cheapness(occupied_ms: u64) -> u32 {
+    const HOUR: u128 = 3_600_000;
+    (1_000_000 * HOUR / (HOUR + u128::from(occupied_ms))) as u32
+}
+
+#[cfg(test)]
+mod tests;

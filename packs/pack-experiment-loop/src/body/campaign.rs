@@ -19,7 +19,9 @@ use crate::{keys, kinds, target, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, record_key};
+use core_pack_api::rows::memory::{
+    NewRecord, RecordBody, RecordId, Source, WriterClass, record_key,
+};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Row, RowKey};
 
@@ -277,7 +279,11 @@ pub(crate) fn open(call: &Call, args: OpenArgs) -> Result<Answer, Refusal> {
         place,
         text: names,
         fields: Default::default(),
-        source: Source::UserStated,
+        source: match call.writer().writer.class {
+            WriterClass::Human => Source::UserStated,
+            WriterClass::Agent => Source::Generated,
+            _ => Source::Imported,
+        },
         level: level::PRIVATE,
         written_from: vec![rows::campaign_key(id)],
         origin: id.to_stored().to_vec(),

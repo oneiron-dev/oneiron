@@ -33,5 +33,9 @@ core-setting = { workspace = true }
 core-vault = { workspace = true }
 # The real context board: the entry that fills its port `board.section` is proved against it.
 pack-context-board = { path = "../pack-context-board" }
+# The experiment loop, whose port `experiment.target` this pack fills, and the training pack, whose reads the filler
+# asks: the forms spelt again here are held to the bytes of both.
+pack-experiment-loop = { path = "../pack-experiment-loop" }
+pack-model-training = { path = "../pack-model-training" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

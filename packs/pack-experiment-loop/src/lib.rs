@@ -155,6 +155,19 @@ pub mod model {
     pub const RUN_POWERS: [Name; 2] = [OFFERS, ATTEMPT_FREE_UNKEPT];
 }
 
+/// The verbs of the pack `train` that a target's run may ask inside a campaign, spelt again from its published names
+/// as [`model`]'s are: the two reads by which a run of a trained version finds what `train.test` measured. They start
+/// no work and send nothing.
+pub mod train {
+    use core_pack_api::base::register::Name;
+    /// Read: the runs the caller is shown.
+    pub const LIST: Name = Name::new("train.list");
+    /// Read: one run, with every test of its result.
+    pub const READ: Name = Name::new("train.read");
+    /// The two powers of the pack `train` the loop's Grant asks for.
+    pub const RUN_POWERS: [Name; 2] = [LIST, READ];
+}
+
 /// Its Setting keys. Every one is NORMAL.
 pub mod keys {
     use core_pack_api::base::register::Name;

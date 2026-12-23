@@ -101,6 +101,23 @@ fn digest_of_the_output(
     }
 }
 
+/// The digest of an output at its grading: the nested act's, else this act's own reading of the row. An output kept at
+/// the sealed band is given to no act with a pack on its way, so no nested one reads it; the person who may open it is
+/// given it in the act she calls herself, and nobody else is. The nested call is made first every time: an act that
+/// runs again makes the same calls in the same order.
+fn graded_output(
+    call: &Call,
+    place: Place,
+    output: &core_pack_api::rows::store::RowKey,
+) -> Result<Step<VersionHash>, Refusal> {
+    match digest_of_the_output(call, place, output) {
+        Err(refusal) if refusal.word == words::OUTPUT_NOT_SHOWN => cases::text_of(call, output)
+            .map(|text| Step::Got(crate::forms::output_digest(&text)))
+            .ok_or(refusal),
+        told => told,
+    }
+}
+
 /// The run of one version on one case, by a nested call of [`run_keep`]: it answers the kept run when one stands
 /// (the filler is asked for nothing), else it asks the filler and keeps the answer in a commit of its own. The
 /// nested call is made every time, also when this act is shown the kept row: an act that runs again makes the same
@@ -274,7 +291,7 @@ fn score(
             if let Some(label) = case.label {
                 let digest = match ran.digest {
                     Some(digest) => digest,
-                    None => match digest_of_the_output(call, place, &ran.output)? {
+                    None => match graded_output(call, place, &ran.output)? {
                         Step::Got(digest) => digest,
                         Step::Wait(waiting) => return Ok(Step::Wait(waiting)),
                     },

@@ -344,8 +344,9 @@ pub struct RunRow {
     /// The fingerprint of the output's own row, read by the act that kept the run: a labelled case is graded from
     /// it, so a kept run whose output went since (an erase) still grades and blocks no cohort. None: the output
     /// was not shown to that act (or the row was kept before this fact), and the output's row is read at the
-    /// grading. A fingerprint, no word of the output; it goes with the run's row. (Added at the end.)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// grading. A fingerprint, no word of the output; it goes with the run's row. (Added at the end. Written also
+    /// where there is none: `experiment.run.keep` answers this row, and an answer is read by position.)
+    #[serde(default)]
     pub digest: Option<VersionHash>,
 }
 

@@ -2,6 +2,7 @@
 //! what the act's view gives, cut to the call's place; a write answers ids, states and counts and a batch.
 
 mod read;
+mod training;
 mod tree;
 mod write;
 
@@ -92,15 +93,18 @@ pub(crate) struct Version {
 }
 
 impl Version {
+    /// The version it was forked from.
+    pub fn parent(&self) -> Option<Id> {
+        self.meta.parent.as_deref().and_then(unhex).and_then(|bytes| Id::from_stored(&bytes))
+    }
     pub fn seen(&self) -> SkillSeen {
-        let parent = self.meta.parent.as_deref().and_then(unhex).and_then(|bytes| Id::from_stored(&bytes));
         SkillSeen {
             skill: self.id,
             name: self.name.clone(),
             version: self.meta.version.clone(),
             description: self.meta.description.clone(),
             hash: self.meta.hash.clone(),
-            parent,
+            parent: self.parent(),
             role: self.meta.role,
             needs: self.meta.needs.clone(),
             origin: self.meta.origin.clone(),
@@ -362,6 +366,12 @@ impl CompiledBody for SkillsBody {
             read::loads(&act, decode(&args, "the arguments of skills.loads")?)
         } else if name == &verbs::BOARD_SECTION {
             read::board_section(&act, decode(&args, "the request of board.section.fill")?)
+        } else if name == &verbs::TARGET_MAKE {
+            training::make(&act, decode(&args, "the request of experiment.target.make")?)
+        } else if name == &verbs::TARGET_RUN {
+            training::run(&act, decode(&args, "the request of experiment.target.run")?)
+        } else if name == &verbs::TARGET_COMPARE {
+            training::compare(&act, decode(&args, "the request of experiment.target.compare")?)
         } else if name == &verbs::CALL {
             read::call(&act, decode(&args, "the arguments of skills.call")?)
         } else if name == &verbs::LOAD {

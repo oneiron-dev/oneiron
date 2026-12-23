@@ -1,6 +1,8 @@
 //! The declaration of the skills pack: data only. The core installs it, pins it and judges every call from it.
 
+use crate::experiment_forms as target;
 use crate::forms::names as form;
+use crate::training_forms;
 use crate::{EFFECT_SKILL_ROWS, HOOK_ASK_ON_MORE_NEEDS, NO_FILLER, PACK, fit_kinds, keys, kinds, port, receipt_words, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
@@ -37,10 +39,24 @@ pub fn declaration() -> Declaration {
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
     };
-    // The board's port, filled by one entry. The entry runs under the pack's own Grant: its own power, and the
-    // core's read power, which the board's rules for a filler ask the filler to hold itself.
-    d.ports_filled = vec![crate::board_section::PORT];
-    d.grant_asked = GrantAsked { powers: [verbs::BOARD_SECTION, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    // The board's port, filled by one entry, and the experiment loop's, filled by three. An entry runs under the
+    // pack's own Grant: its own power, the core's read power, which the board's rules for a filler ask the filler to
+    // hold itself, and the two reads of the training pack by which the answer of a trained version is found: every
+    // holder on the way of a nested call holds its power.
+    d.ports_filled = vec![crate::board_section::PORT, target::PORT];
+    d.grant_asked = GrantAsked {
+        powers: [
+            verbs::BOARD_SECTION,
+            verbs::TARGET_MAKE,
+            verbs::TARGET_RUN,
+            verbs::TARGET_COMPARE,
+            core_pack_api::decls::grant::powers::READ,
+            training_forms::LIST,
+            training_forms::READ,
+        ]
+        .into_iter()
+        .collect(),
+    };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     // Book-keeping: a run was shown a version of a skill. The skill itself is cited.
     d.cited = vec![(kinds::LOAD, Citation::NotAThing)];
@@ -74,6 +90,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::CALL, form::CALL_ARGS, form::RESOLVED),
         // The entry that fills the board's section of found skills: a read, reached through the port alone.
         VerbDecl::read(verbs::BOARD_SECTION, form::SECTION_REQUEST, form::SECTION_ANSWER).filling(crate::board_section::PORT, crate::board_section::FILL),
+        // The entries that fill the experiment loop's port. Each is a read: the fork was saved and the answers were
+        // measured before the loop asks for them.
+        VerbDecl::read(verbs::TARGET_MAKE, target::names::MAKE_REQUEST, target::names::MADE).filling(target::PORT, target::MAKE),
+        VerbDecl::read(verbs::TARGET_RUN, target::names::RUN_REQUEST, target::names::RAN).filling(target::PORT, target::RUN),
+        VerbDecl::read(verbs::TARGET_COMPARE, target::names::COMPARE_REQUEST, target::names::COMPARE_BYTES).filling(target::PORT, target::COMPARE),
         // A load records what a run was shown: no verb takes that back. The three answers name the content hash, a
         // fingerprint of the text: they are not kept for a repeat of the call, so an erase leaves none behind.
         VerbDecl { answer_not_kept: true, ..write(verbs::LOAD, form::LOAD_ARGS, form::LOADED, Undo::OneWay) },

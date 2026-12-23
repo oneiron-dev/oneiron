@@ -214,7 +214,7 @@ Each mended line has a door through the base host that was run red before its me
 
 | # | Sentence | State | Test (in `tests/experiment/`) or need |
 |---|---|---|---|
-| 1 | a campaign through `experiment.target` writes one verdict for the three keys; `skills.admit_on_verdict` goes ahead on it | PASSED with a fixture filler; NOT PASSED for the real `skills` | `gate::a_campaign_through_the_target_port_forks_measures_readies_exposes_and_confirms_one_verdict_for_the_candidates_hash_the_incumbents_hash_and_the_goals_revision`; waits for the pack `skills` (its entries that fill the port and its admit are not declared) |
+| 1 | a campaign through `experiment.target` writes one verdict for the three keys; `skills.admit_on_verdict` goes ahead on it | PASSED with a fixture filler, and with the real `skills` over a skill a model is trained by; the admit NOT PASSED | `gate::a_campaign_through_the_target_port_forks_measures_readies_exposes_and_confirms_one_verdict_for_the_candidates_hash_the_incumbents_hash_and_the_goals_revision`; `hosts/home/tests/train_recipe_campaign.rs`; waits for the pack `skills` (`skills.admit_on_verdict` is not declared) |
 | 2 | the writer's run is shown no sealed case; its own expose and confirm are refused; the pack's scoring act reads the case | PASSED for the writer as a person AND for a writer-capable bound agent run, its descendants, and sealed/pre-seal/reference source rows across `experiment` and actual source holders (Gate-private `case_sources` negative filter at `NarrowedView` and Gate-proved actor lineage check via `CoreCalls::actor_in_lineage_of`; does not claim all of G76 beyond stored writer + Gate-proved run ancestry, nor G6) | `gate::the_writer_of_a_candidate_is_shown_no_sealed_case_and_her_own_expose_and_confirm_of_it_are_refused_and_the_packs_scoring_act_reads_the_case`; `pack-agent-dispatch --test runs -- writer::sealed_sources_are_absent` |
 | 3 | a close after the exposure and before the verdict | IN PART: one verdict after the reopen and the cohort counted as served are PASSED; "no sealed case was read before the exposure" is proved for the FILLER'S reads only (the fixture filler counts each of its own reads of a case's source); a read by another path (a reader's `experiment.cases.get`, a filler's own read through the Gate) is not counted, and the test set-up offers no record of reads to assert on | `gate::after_a_close_between_the_exposure_and_the_verdict_one_tick_after_the_reopen_writes_one_verdict_and_the_cohort_counts_as_served_and_no_sealed_case_was_read_before_the_exposure_was_committed` |
 | 4 | a served cohort is not served again; an unknown candidate goes to a newer cohort; the reference stays | PASSED; "newer" with an older cohort at hand: `second_reading::a_candidate_whose_verdict_was_unknown_is_not_served_on_an_older_cohort_and_is_served_on_a_newer_one`; and | `gate::a_cohort_that_reached_its_servings_is_not_served_as_held_out_again_and_a_candidate_whose_verdict_was_unknown_is_exposed_on_a_newer_cohort_and_the_reference_cohort_is_still_there` |
@@ -332,8 +332,9 @@ keeps; every one but the two noted in its commit was run red before its mend.
   (`experiment.cases.audit`) lists it. A cohort's members are not pinned by a digest: case rows are written at the cut
   alone and go only with their source's erase.
 - The writer of sentence 2 as a RUN of an agent, the four recipes of the brief's files, a real `skills` filler for
-  sentence 1, the paired estimate at a verdict, the estimator behind `experiment.select`, the overlap floor of a
-  weave: not reached in the mend run (each is a line of the second reading, said one by one in the hand-in).
+  sentence 1 (built since, for a skill a model is trained by), the paired estimate at a verdict, the estimator behind
+  `experiment.select`, the overlap floor of a weave: not reached in the mend run (each is a line of the second reading,
+  said one by one in the hand-in).
 - The ported `audit_rate` and `campaign_taste` are not called: the audit rate is fitted from the axis filler's
   seals, which this pack does not read, and the taste judgment is a blind judge's model call (no model is called).
   Old `autoreason_campaign/config.rs` is not ported: it stands on other packs' types (the lead's ruling).
@@ -417,6 +418,20 @@ exposure of a closed campaign; the job's held confirm names no cohort row.
 CHANGED FOR A CALLER IN THE GROW RUN FOR A MODEL SEAT, no form of a port or of a verb, no new kind, verb, Setting or
 port: the loop's Grant asks for `model.offers` and `model.attempt.free.unkept`, so a filler's run may call those
 two inside a campaign. A run that calls any other verb of the pack `model` is refused `grant.missing_power`.
+
+CHANGED FOR A CALLER IN THE GROW RUN FOR A TRAINED SKILL (the row `train-recipe-as-experiment-target`), no form of a
+port or of a verb, no new kind, verb, Setting or port. (1) The loop's Grant asks for `train.list` and `train.read`
+(`train::RUN_POWERS` in `src/lib.rs`), so a filler's run may find what the test of a trained version measured. (2)
+`experiment.open` keeps the names of the axes under the label of who wrote them, an agent's as a model's output:
+Memory takes no person's words from an agent, so an agent's open was refused. (3) An output at the sealed band is
+graded. No act with a pack on its way is given one, so the nested read of it is refused as before; then the scoring act
+reads it through its own view, which gives it to a person who may open it in the act that person calls: its writer or
+the Owner. The pack's own job is given none, so its confirm of such a candidate stays owed until a person confirms by
+hand. (4) `experiment.run.keep` answers the place of a kept run's digest where there is none too: an answer is read by
+position, and one without it (an output the nested act is not shown) ended every measure
+`experiment.filler_answer_unreadable`. A stored row reads as it did. Doors:
+`trained_target::an_agent_opens_a_campaign_and_its_axes_are_read_back` for (2),
+`trained_target::a_sealed_output_is_graded_for_the_person_who_wrote_it_and_for_no_other_member` for (3) and (4).
 
 ## No cap until somebody sets one
 

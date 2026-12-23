@@ -14,6 +14,7 @@ pub mod admission_rules;
 pub mod answer_check;
 pub mod board_section;
 pub mod callable;
+pub mod experiment_forms;
 pub mod fit_rule;
 pub mod fork_identity;
 pub mod needs;
@@ -25,6 +26,7 @@ mod body;
 mod declaration;
 pub mod forms;
 pub mod life;
+mod training_forms;
 
 #[cfg(test)]
 mod tests;
@@ -75,6 +77,11 @@ pub mod verbs {
     /// The entry that fills the context board's port `board.section`: the skills a turn's message finds. Only the
     /// core calls it.
     pub const BOARD_SECTION: Name = Name::new("skills.board_section");
+    /// The three entries that fill the experiment loop's port `experiment.target` for a skill a model is trained by.
+    /// Only that loop calls them.
+    pub const TARGET_MAKE: Name = Name::new("skills.target.make");
+    pub const TARGET_RUN: Name = Name::new("skills.target.run");
+    pub const TARGET_COMPARE: Name = Name::new("skills.target.compare");
 }
 
 /// The port this pack offers: a filler scores the skills `skills.find` found.
@@ -188,8 +195,35 @@ pub mod words {
     pub const VERSION_KEPT: Name = Name::new("skills.version_kept");
     /// A run's load of a version whose earlier load by that run was erased: the erase closed its key for good.
     pub const LOAD_ERASED: Name = Name::new("skills.load_erased");
+    /// The change a campaign names for a candidate is no fork of the parent it names.
+    pub const NOT_A_FORK: Name = Name::new("skills.not_a_fork");
+    /// No test of the campaign that the caller is shown holds an answer of that version to that case.
+    pub const NOT_MEASURED: Name = Name::new("skills.not_measured");
+    /// The campaign's tests asked one case by more than one plan.
+    pub const SEVERAL_PLANS: Name = Name::new("skills.several_plans");
 
-    pub const ALL: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_SKILL, FILE_UNREADABLE, PAST_CEILING, NOT_IN_LIFE, NOT_IN_USE, HASH_MOVED, SOURCE_GONE, WRITER_ADMITS, PROTECTED, NOT_CALLABLE, ARGUMENTS_UNFIT, NOTHING_EARLIER, FORK_KEEPS_NAME, VERSION_KEPT, LOAD_ERASED];
+    pub const ALL: &[Name] = &[
+        INPUT_UNREADABLE,
+        NO_SUCH_ENTRY,
+        NO_SUCH_SKILL,
+        FILE_UNREADABLE,
+        PAST_CEILING,
+        NOT_IN_LIFE,
+        NOT_IN_USE,
+        HASH_MOVED,
+        SOURCE_GONE,
+        WRITER_ADMITS,
+        PROTECTED,
+        NOT_CALLABLE,
+        ARGUMENTS_UNFIT,
+        NOTHING_EARLIER,
+        FORK_KEEPS_NAME,
+        VERSION_KEPT,
+        LOAD_ERASED,
+        NOT_A_FORK,
+        NOT_MEASURED,
+        SEVERAL_PLANS,
+    ];
 }
 
 /// The compiled body a host adds beside [`declaration`].
