@@ -13,6 +13,7 @@ mod body;
 pub mod calibration;
 mod declaration;
 pub mod drafter;
+pub mod formats;
 pub mod forms;
 pub mod pure;
 pub mod scoring;
@@ -38,7 +39,7 @@ pub mod kinds {
     pub const TABLE_RUN: Name = Name::new("train.run");
     /// One part of a run's data set (training or held-out): a record of Memory's with large bytes.
     pub const SET: Name = Name::new("train.set");
-    /// What came back: the checkpoint's file pins, the producer's measures, the timeline.
+    /// One file that came back, by its kind and pin, with its large bytes in parts ([`crate::formats::KeptFile`]).
     pub const RESULT: Name = Name::new("train.result");
     /// The held-out score of a result and of the model it would replace.
     pub const SCORE: Name = Name::new("train.score");
@@ -141,6 +142,8 @@ pub mod gpu {
     pub const NO_SUCH_ORDER: Name = Name::new("gpu.no_such_order");
     /// The kind of an order's state, heard to wake `train.take`.
     pub const ORDER_STATE: Name = Name::new("gpu.order_state");
+    /// The end of an attempt whose program left by itself: with the exit 0 it succeeded.
+    pub const EXITED: Name = Name::new("gpu.exited");
 }
 
 /// The name of `skills` this pack calls, byte for byte from its published names.

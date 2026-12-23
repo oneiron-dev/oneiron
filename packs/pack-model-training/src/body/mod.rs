@@ -5,11 +5,13 @@ mod base;
 mod gpu_order;
 mod receipt;
 mod recipe;
+mod returned;
 mod sources;
 mod take;
 mod ticket;
 
 use crate::declaration::declaration;
+use crate::formats;
 use crate::forms::{
     Base, CheckpointPin, ComputeAsk, ComputeKey, ComputeState, Content, Destination, FileKind,
     PartPin, PinDispatchArgs, PinnedPlan, PrepareArgs, PrepareChoices, PrepareChosen, Prepared,
@@ -924,7 +926,7 @@ impl TrainBody {
             }
         };
         self.startable(view, core, body, &args.base, &args.recipe)?;
-        pure::writes_well_formed(&args.writes)
+        formats::writes_well_formed(&args.writes)
             .or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
         let spec = Self::spec_of(body, &args.base, &args.recipe, None);
         let workload = Self::workload_of(
@@ -1102,7 +1104,7 @@ impl TrainBody {
         };
         self.startable(view, core, body, &args.base, &args.recipe)?;
         pure::probe_plan_well_formed(&args.probes)
-            .and_then(|()| pure::writes_well_formed(&args.writes))
+            .and_then(|()| formats::writes_well_formed(&args.writes))
             .or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
         let filler = args.filler;
         Ok(Ok(PinDispatchArgs {

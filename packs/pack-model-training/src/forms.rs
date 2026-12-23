@@ -15,7 +15,7 @@ mod run_details;
 pub mod skills;
 #[path = "start_plan.rs"]
 mod start_plan;
-pub use run_details::{RunDetails, RunReceipt};
+pub use run_details::{Attempt, AttemptEnd, Controls, Evidence, RunDetails, RunReceipt};
 pub use start_plan::{
     Base, Destination, Layout, PinnedPlan, PinnedVersion, Selected, SkillStart, StartInput,
     StartPlan,
@@ -418,7 +418,7 @@ pub struct BindArgs {
 }
 
 /// The stored form of a `train.run` row: ids, hashes, states; no content of a person.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunRow {
     pub seat: Seat,
     pub started_by: Id,
@@ -749,13 +749,92 @@ pub mod gpu {
         pub class: OrderClass,
         pub state: OrderState,
     }
-    /// The first three fields of `gpu.order.read`'s `OrderSeen`, read with `postcard::take_from_bytes`: the take
-    /// reads the order's state, and its outputs through `gpu.output.read`.
+    /// The first three fields of `gpu.order.read`'s `OrderSeen`, read with `postcard::take_from_bytes` where the
+    /// order's state is all that is asked for.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub struct OrderSeenHead {
         pub order: Id,
         pub row: OrderRow,
         pub state: OrderStateRow,
+    }
+    /// `gpu.order.read`'s whole answer: what the take reads. An attempt, its placement and its outputs are each
+    /// listed under the attempt's number.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OrderSeen {
+        pub order: Id,
+        pub row: OrderRow,
+        pub state: OrderStateRow,
+        pub cancelled: Option<CancelSeen>,
+        pub placements: Vec<(u16, PlacementRow)>,
+        pub attempts: Vec<(u16, AttemptRow)>,
+        pub outputs: Vec<(u16, String, OutputRow)>,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CancelSeen {
+        pub why: Name,
+        pub at: Moment,
+        pub kind: StopKind,
+        pub checkpoint_asked_at: Option<Moment>,
+        pub checkpoint: Option<CheckpointSeen>,
+        pub sent: Option<StopKind>,
+        pub ended_by: Option<StopKind>,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StopKind {
+        Graceful,
+        Force,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CheckpointSeen {
+        pub digest: BlobHash,
+        pub at: Moment,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PlacementRow {
+        pub machine: Id,
+        pub devices: Vec<String>,
+        pub box_id: Option<Id>,
+        pub hold: Option<Id>,
+        pub key: Id,
+        pub ranked: Decision,
+        pub placed: Decision,
+        pub at: Moment,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Decision {
+        pub options: Vec<String>,
+        pub pick: String,
+        pub by: Name,
+        pub why: String,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AttemptRow {
+        pub phase: AttemptPhase,
+        pub key: Id,
+        pub machine: Id,
+        pub try_number: u32,
+        pub cutoff_at: Option<Moment>,
+        pub started_at: Moment,
+        pub end: Option<End>,
+        pub unconfirmed_since: Option<Moment>,
+        pub launch_not_asked: bool,
+        pub lookup_erred_since: Option<Moment>,
+        pub output_owed_since: Option<Moment>,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum AttemptPhase {
+        Asked,
+        Running,
+        Stopping,
+        Ended,
+        Unconfirmed,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct End {
+        pub cause: Name,
+        pub occupied_ms: u64,
+        pub exit: Option<i32>,
+        pub checkpoint: Option<BlobHash>,
     }
     /// `gpu.order.for_ticket`'s answer to a ticket's lead: when the ticket was authorised, and the order it became.
     /// `gpu.order.bound` then answers that order, and its first bytes are an [`OrderSeenHead`].

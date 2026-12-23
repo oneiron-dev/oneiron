@@ -4,14 +4,16 @@
 //! answer is read by position, so what it gained since its first form stands at its end ([`Tails`]).
 
 use super::{
-    CheckpointPin, FileKind, FilePin, PartPin, PinnedPlan, ProbePlan, RunRow, RunSeen, RunState,
-    RunsOn, Score, Seat,
+    CheckpointPin, FileKind, FilePin, Measure, PartPin, PinnedPlan, ProbeOutcome, ProbePlan,
+    RunRow, RunSeen, RunState, RunsOn, Score, Seat,
 };
+use crate::timeline::DataTimeline;
 use core_pack_api::SettingsInForce;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::BlobHash;
 use serde::de::{Error, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
@@ -23,7 +25,7 @@ use std::marker::PhantomData;
 ///
 /// Every field is always written, an empty one too: the row names its fields, but `train.read` answers them by
 /// position, where a field left out would shift what follows. A field added since stands in the answer's tails.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunReceipt {
     /// Whose act prepared the cut, as the Gate proved it.
     pub prepared_by: Holder,
@@ -47,7 +49,7 @@ pub struct RunReceipt {
 }
 
 /// What one step of a run, its launch or its take, adds to the receipt. `None`: the step did not tell it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunDetails {
     /// The pack's Settings in force for the step, each that is a flag, a number or a name. A value that may hold what a
     /// person typed (a text, a list, a map) is not here.
@@ -65,6 +67,72 @@ pub struct RunDetails {
     /// as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<PinnedPlan>,
+    /// What the compute told of the run when a take found it over, whatever it left. Left out like the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Evidence>,
+}
+
+/// What the compute told of a run beside its files: `gpu-jobs` of the order and every attempt at it, or a service
+/// outside in its report. It is their word: the pack proves none of it, and leaves empty what they did not tell. No
+/// form of either names a teacher, declared or observed, so none is here.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Evidence {
+    pub controls: Option<Controls>,
+    /// Every attempt at the order by its number, a failed one too.
+    pub attempts: Vec<Attempt>,
+    /// The number of the attempt that succeeded: the run's files are this one's and no other's.
+    pub succeeded: Option<u16>,
+    /// The producer's own measures.
+    pub measures: Vec<Measure>,
+    /// Each probe as the trainer read it on the checkpoint and on its export.
+    pub probes: Vec<ProbeOutcome>,
+    /// The phases the recipe planned, and apart from them those that ran, a failed one too.
+    pub phases: Option<DataTimeline>,
+    /// How many measures, probes and timelines the service told that are not here: past `pure::TOLD_MAX`, not
+    /// finite, or a timeline that breaks a rule.
+    pub left_out: u64,
+}
+
+/// The bounds an order ran under, and the stop asked of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Controls {
+    pub threads: u32,
+    pub memory_mib: u64,
+    pub disk_mib: u64,
+    pub whole_machine: bool,
+    /// Each claim: the kind of device, how many, and the memory of each in MiB.
+    pub devices: Vec<(Name, u32, u64)>,
+    pub cutoff_ms: Option<u64>,
+    pub network: Name,
+    /// The causes after which the order asked for another try.
+    pub retry_on: Vec<Name>,
+    /// The word of the stop, and when it was asked.
+    pub stop: Option<(Name, Moment)>,
+}
+
+/// One attempt at a run's order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attempt {
+    pub n: u16,
+    pub machine: Id,
+    /// The devices it was given, each by its id on the machine.
+    pub devices: Vec<String>,
+    /// The rented box it ran in and the hold on the money for it; `None` on the owner's own machine.
+    pub box_id: Option<Id>,
+    pub hold: Option<Id>,
+    pub started_at: Moment,
+    /// `None`: `gpu-jobs` knows of no end.
+    pub end: Option<AttemptEnd>,
+}
+
+/// How an attempt ended, and what it cost: the time its machine was taken.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptEnd {
+    pub cause: Name,
+    pub exit: Option<i32>,
+    pub occupied_ms: u64,
+    /// The digest of its latest complete checkpoint.
+    pub checkpoint: Option<BlobHash>,
 }
 
 impl RunDetails {
@@ -78,6 +146,7 @@ impl RunDetails {
             order,
             result,
             plan,
+            evidence,
         } = told;
         self.settings = self.settings.take().or(settings);
         self.base = self.base.take().or(base);
@@ -86,6 +155,7 @@ impl RunDetails {
         self.order = self.order.or(order);
         self.result = self.result.or(result);
         self.plan = self.plan.take().or(plan);
+        self.evidence = self.evidence.take().or(evidence);
     }
 }
 
@@ -101,19 +171,17 @@ pub(super) struct Answered {
     tails: Tails,
 }
 
-/// What the answer gained since its first form. An answer that ends at the score has none of it, and one of a run that
-/// pinned no plan ends at the files.
+/// What the answer gained since its first form. An answer that ends at the score has none of it; any other is written
+/// and read whole, so one that was cut is refused, and never read as that of a run that pinned no plan or whose take
+/// heard nothing.
 #[derive(Default, Serialize, Deserialize)]
 struct Tails {
     receipt: Option<ReceiptSent>,
     files: Vec<FilePin>,
     /// The plan of the receipt's launch.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "read_tail"
-    )]
     plan: Option<PinnedPlan>,
+    /// The evidence of its take.
+    evidence: Option<Evidence>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -138,7 +206,7 @@ struct ReceiptAnswered {
     take: RunDetails,
 }
 
-/// The same for what one step told. Only a launch pins a plan, and that goes to the tails.
+/// The same for what one step told. Only a launch pins a plan and only a take hears evidence: both go to the tails.
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "RunDetails")]
 struct DetailsAnswered {
@@ -150,6 +218,8 @@ struct DetailsAnswered {
     result: Option<Id>,
     #[serde(skip)]
     plan: Option<PinnedPlan>,
+    #[serde(skip)]
+    evidence: Option<Evidence>,
 }
 
 /// A run's row inside the answer, each field in its published place and always written. It names every field of
@@ -187,9 +257,9 @@ impl From<RunSeen> for Answered {
             files,
         } = seen;
         let mut receipt = row.receipt.take();
-        let plan = receipt
-            .as_mut()
-            .and_then(|receipt| receipt.launch.plan.take());
+        let (plan, evidence) = receipt.as_mut().map_or((None, None), |receipt| {
+            (receipt.launch.plan.take(), receipt.take.evidence.take())
+        });
         let receipt = receipt.map(ReceiptSent);
         Answered {
             run,
@@ -199,6 +269,7 @@ impl From<RunSeen> for Answered {
                 receipt,
                 files,
                 plan,
+                evidence,
             },
         }
     }
@@ -210,9 +281,11 @@ impl From<Answered> for RunSeen {
             receipt,
             files,
             plan,
+            evidence,
         } = sent.tails;
         let receipt = receipt.map(|ReceiptSent(mut receipt)| {
             receipt.launch.plan = plan;
+            receipt.take.evidence = evidence;
             receipt
         });
         RunSeen {

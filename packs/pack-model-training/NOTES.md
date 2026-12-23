@@ -17,7 +17,7 @@ the cancel and the discard, and the reads. `train.test`, `train.bind` and `train
 | # | Sentence (short) | State | Test, or why not |
 | --- | --- | --- | --- |
 | 1 | twenty rows, twenty sources, no shared item or source (its last words, "others left out while off", are withdrawn: `train.sources.others` is gone) | PASSED | a source stays on one side and a line stands once on it (`tests::a_source_stays_on_one_side_and_a_line_once_per_side`); the rows one lineage connects are one source (`body::sources::tests::families_are_the_connected_lineages_and_nothing_sealed_enters`; through the Gate, `train_ordered_rows`: a row written from a row of each of two agents sits with both in the one part their family's side names); another writer's rows enter and the run names their sources (`train_ordered_rows`) |
-| 2 | a run through an order of `gpu-jobs`: only the training hash handed; a wrong file hash or a flipped probe ends in `train.custody_failed` | NOT PASSED | a real base is kept now, in parts of 64 MiB (the sixth follow-up run, the owner's ruling S71); a RETURNED file above 64 MiB is still staged whole by the take (the sixth follow-up run, NOT DONE); waits for the pack's own replay of the pinned probes (needs a serve of a checkpoint by its pin with token and logit reads: `local-inference`) and for the entry that hears the order's end (not declared; TRAIN-N2 is withdrawn). Against the real `gpu-jobs` (landed): one order under the run's key, the same arguments answered that order, a stopped start placed later from the stored workload, every form byte for byte with the crate (`gpu::*`); the workload names the recipe's files as its outputs, and they come home kept through a full serve on a stand-in of the trainer's scope (`gpu::a_local_order_of_an_adapter_recipe_names_the_adapters_files_as_its_outputs_not_the_bases`, `gpu::an_adapter_recipes_order_served_to_its_end_comes_home_with_the_adapters_files_kept`); the base is kept by the pack and checked before a dispatch (`base::*`); the report covers exactly the pack's pinned probes (`take::a_probe_report_with_a_probe_the_pack_did_not_pin_fails_the_custody_and_keeps_nothing`); only the recipe's load files are admitted (`take::a_returned_file_the_recipe_does_not_write_fails_the_custody_and_keeps_nothing`). Proved in part, on the outside path: a wrong file hash, a flipped probe and an end for another spec end in `train.custody_failed` (`take::a_returned_file_with_one_wrong_hash_ends_the_run_in_train_custody_failed_and_keeps_nothing`, `take::a_flipped_probe_or_an_end_for_another_spec_fails_the_custody_and_keeps_nothing`); the trainer's workload names its outputs and the base and never the held-out part (`tests::the_trainers_workload_names_its_outputs_and_the_base_and_never_the_held_out_part`). A custody that holds ends `KeptUnproved`, never `Returned` |
+| 2 | a run through an order of `gpu-jobs`: only the training hash handed; a wrong file hash or a flipped probe ends in `train.custody_failed` | NOT PASSED | a real base is kept now, in parts of 64 MiB (the sixth follow-up run, the owner's ruling S71); a RETURNED file is too, by its declared kind and from the attempt that succeeded (`train_file_custody`); waits for the pack's own replay of the pinned probes (needs a serve of a checkpoint by its pin with token and logit reads: `local-inference`) and for the entry that hears the order's end (not declared; TRAIN-N2 is withdrawn). Against the real `gpu-jobs` (landed): one order under the run's key, the same arguments answered that order, a stopped start placed later from the stored workload, every form byte for byte with the crate (`gpu::*`); the workload names the recipe's files as its outputs, and they come home kept through a full serve on a stand-in of the trainer's scope (`gpu::a_local_order_of_an_adapter_recipe_names_the_adapters_files_as_its_outputs_not_the_bases`, `gpu::an_adapter_recipes_order_served_to_its_end_comes_home_with_the_adapters_files_kept`); the base is kept by the pack and checked before a dispatch (`base::*`); the report covers exactly the pack's pinned probes (`take::a_probe_report_with_a_probe_the_pack_did_not_pin_fails_the_custody_and_keeps_nothing`); only the recipe's load files are admitted (`take::a_returned_file_the_recipe_does_not_write_fails_the_custody_and_keeps_nothing`). Proved in part, on the outside path: a wrong file hash, a flipped probe and an end for another spec end in `train.custody_failed` (`take::a_returned_file_with_one_wrong_hash_ends_the_run_in_train_custody_failed_and_keeps_nothing`, `take::a_flipped_probe_or_an_end_for_another_spec_fails_the_custody_and_keeps_nothing`); the trainer's workload names its outputs and the base and never the held-out part (`tests::the_trainers_workload_names_its_outputs_and_the_base_and_never_the_held_out_part`). A custody that holds ends `KeptUnproved`, never `Returned` |
 | 3 | `train.test` writes `train.score`; an overlap is `train.overlap` and cannot be bound | NOT PASSED | `train.test` is not built (the scorer's order waits for `gpu-jobs`); the overlap rule is a property, `tests::an_overlap_is_never_bound` |
 | 4 | an Owner's `train.bind` sets `model.roles` with no ask; a member is refused | NOT PASSED | TRAIN-N1: the forms landed (LANDING 31) and the pack tap landed (LANDING 70), but the tap admits agents only; a body's nested `setting.set` of `model.roles` (a key that travels) is still `gate.no_key_here` (the fifth follow-up run) |
 | 5 | closed between "binding" and the nested set; settled at the next read; unbind only while the seat names this result | NOT PASSED | TRAIN-N1, as sentence 4; the rules are pure and proved: `tests::a_bind_settles_from_the_seat_and_an_unbind_puts_back_only_while_the_seat_names_it` |
@@ -36,7 +36,7 @@ erase with the body switched off is not tried yet).
 | Piece | Mark | Old lines | New | State |
 | --- | --- | --- | --- | --- |
 | the cut: `training_pack/export.rs`, `detector_corpus.rs` | PORT | 636 | `pure::cut`, `held_out`, `line_of`; `body::prepare` (about 170) | DONE for rows of Memory; the detector corpus's own ingress is not carried (a question's rows come through the same cut) |
-| the custody: `custody.rs`, `custody/stream.rs` | PORT | 478 | `pure::checkpoint_*`, `file_matches`; `body/take.rs` (about 190) | PART: files are fetched in stretches of 8 MiB, but staged whole (`stage_blob` takes the whole bytes); the base is kept file by file, one act each (`body/base.rs`, about 70), and checked before a dispatch |
+| the custody: `custody.rs`, `custody/stream.rs` | PORT | 478 | `formats.rs`, `pure::checkpoint_*`, `file_matches`; `body/returned.rs`, `body/take.rs` | PART: a returned file is read in stretches and staged in parts of 64 MiB as it arrives; the base is kept file by file, one act each (`body/base.rs`, about 70), and checked before a dispatch |
 | the compute port and what a run trains: `connector.rs`, `target.rs`, `types.rs` | PORT | 801 | `forms.rs` (the port's forms, `Seat`) | DONE as forms; the paid admission is Line's and is not here |
 | the held-out test and the rules before a bind: `promotion.rs`, `question_trials.rs`, `question_heads.rs` | PORT | 1,624 | `pure::score_counts`, `trial_wins`, `may_bind`, `settle_binding`, `unbind_value` (about 90) | PART: the rules are built and proved; the verbs `train.test`, `train.bind`, `train.unbind` are not |
 | scoring: `role_evaluation.rs`, `question_evaluation.rs`, `question_trial.rs`, `parity.rs` | PORT | 1,310 | `pure::probes_matched`, `scoring.rs` (about 110) | PART: the probe comparison and a role's score from its margins (criterion, accuracy, calibration on the training side); a question's evaluation and the paired trial's reads are not built |
@@ -154,13 +154,13 @@ erase with the body switched off is not tried yet).
 - The run's row lives in a table no erase reaches, so it holds no caller's free text: a seat's role or question and a
   recipe are names of the core's shape; a base and each file name are pins of a fixed shape (ASCII letters, digits and
   `._-/@`); no refusal repeats the caller's text, since a refusal is kept in its receipt
-  (`dispatch::a_seat_a_recipe_or_a_base_of_free_text_is_refused_and_no_run_row_holds_it`). NOT DONE: the old file kinds
-  (weights, tokenizer, config, template, adapter config) are not carried, so "only a checkpoint's load files" is not
-  enforced: a `FilePin` has no kind.
+  (`dispatch::a_seat_a_recipe_or_a_base_of_free_text_is_refused_and_no_run_row_holds_it`). A file of a base
+  or of a result is kept under the kind it was declared with (`formats.rs`), so only a checkpoint's load files are; a
+  text the compute tells beside them enters the receipt as a pin or as its hash (`pure::as_pinned`).
 - A start's base names its source as `<repository>@<revision>` with an immutable revision (`pure::source_immutable`, old
   `custody.rs` `SourcePin::validate`): a moving name (`main`, `master`, `latest`, `HEAD`) or a blank part is refused
-  `train.input_unreadable` (`tests::a_base_with_a_moving_or_blank_revision_is_refused`). The old file kinds are not
-  carried: a `.safetensors` name is a weight shard.
+  `train.input_unreadable` (`tests::a_base_with_a_moving_or_blank_revision_is_refused`). A file declared as
+  weights is named `.safetensors` or `.gguf` (`formats::WEIGHTS`).
 - Probes: `pure::probes_matched` asks EXACT coverage (no probe missed, none read twice, none the reference lacks) and
   indexes both sets once (`tests::a_flipped_or_missing_probe_does_not_match`). A role's score refuses finite margins
   whose sum overflows (`tests::scoring::finite_margins_whose_sum_overflows_are_not_scored`). The spec names the base
@@ -170,11 +170,10 @@ erase with the body switched off is not tried yet).
   A stretch is answered whole; a short one is the file's end (old `custody/stream.rs` lines 49 to 87), so a service
   that answers short before the pinned length fails the custody and is never read on byte by byte
   (`take::a_fetch_answering_short_before_the_files_end_fails_the_custody`; the local read keeps the same rule).
-- Bounds of the take (rule 5): a pinned length above `take::FILE_BYTES_MAX` (256 MiB, while the core stages large bytes
-  whole: GPU-N2) is refused before any fetch; a fetch that answers more than its stretch is refused naming
-  `FETCH_STRETCH`; each file is checked and staged as it arrives and the body drops its own copy, but the Gate keeps every staged
-  file until the act's commit, up to the core's bound on an act's staged sum (`gate.large_bytes_act_max_bytes`), and
-  sums them again at each staging (TRAIN-N3):
+- Bounds of the take (rule 5): a pinned length above `returned::FILE_BYTES_MAX` (256 MiB; it dates from when a file was
+  staged whole) is refused before any fetch; a fetch that answers more than its stretch is refused; a file is staged in
+  parts as it arrives and is never held whole, but the Gate keeps every staged part until the act's commit, up to the
+  core's bound on an act's staged sum (`gate.large_bytes_act_max_bytes`), and sums them again at each staging (TRAIN-N3):
   `take::a_pinned_length_past_the_ceiling_is_refused_before_any_fetch_by_the_ceilings_name`,
   `take::a_fetch_answering_more_than_its_stretch_is_refused_train_too_large`.
 - The rows of a cut are read through the caller's view: a row it does not give is counted, not kept.
@@ -352,10 +351,9 @@ erase with the body switched off is not tried yet).
   host has no input in parts), so the test holds it in working memory; it takes about 53 seconds on the builders'
   machine, most of it reading each part back whole to see that it stands.
 - TRAIN-N3 is answered by the core (S71): each staging is sealed to the disk at once and the act keeps only hashes.
-- NOT DONE, the twin in the take: `take::checked` still stages a RETURNED file in one call, so a returned file above
-  64 MiB is refused by the core's bound on one staging, and the take keeps `FILE_BYTES_MAX` (256 MiB) as the bound on
-  the outside's bytes it holds whole while it hashes them (`take.rs` lines 19, 46, 146, 201). The next run stages it
-  with `stage_in_parts`, binds each part to the result's row, and turns the take's ceiling round with a test.
+- DONE SINCE, the twin in the take: a RETURNED file is hashed and staged in parts as it arrives, and its row uses each
+  part (`body/returned.rs`, `train_file_custody`). The ceiling of 256 MiB on one returned file stands
+  (`returned::FILE_BYTES_MAX`): its old reason is gone, and raising it is the owner's choice.
 - The money path is untouched: nothing in how a run is paid, placed or bound changed.
 
 ## Names other packs lean on

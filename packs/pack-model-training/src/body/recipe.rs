@@ -8,7 +8,7 @@ use crate::forms::{
     Base, Destination, FilePin, Layout, PinDispatchArgs, PinnedPlan, PinnedVersion, RunRow, RunsOn,
     Selected, SkillStart, StartPlan, TrainerSpec, gpu, skills,
 };
-use crate::{pure, skills as skill_names, words};
+use crate::{formats, pure, skills as skill_names, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::Refusal;
@@ -127,7 +127,7 @@ fn well_formed(plan: &StartPlan) -> Result<(), String> {
         pure::checkpoint_well_formed(base)?;
         pure::source_immutable(&base.model)?;
     }
-    pure::writes_well_formed(&plan.writes)?;
+    formats::writes_well_formed(&plan.writes)?;
     laid_out(plan)?;
     let asked = &plan.resources;
     let mut features = asked.devices.iter().flat_map(|claim| &claim.features);

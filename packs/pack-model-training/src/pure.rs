@@ -1,6 +1,7 @@
 //! The pure parts: values in, values out. Each rule names the old file it was ported from (paths in the old
 //! repository); the cases a numbered fix comment guarded are properties in `src/tests.rs`.
 
+use crate::formats::is_weights;
 use crate::forms::{CheckpointPin, FilePin, Measure, RunState, Score, Seat};
 use crate::words;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -21,6 +22,9 @@ pub const CUT_ROWS_MAX: usize = 1_000_000;
 pub const LINE_BYTES_MAX: usize = 1 << 20;
 /// The most files a checkpoint may pin, the same kind of ceiling.
 pub const CHECKPOINT_FILES_MAX: usize = 4_096;
+/// The most measures, the most probes and the longest timeline of a service's report that a run's row holds, the same
+/// kind of ceiling.
+pub const TOLD_MAX: usize = 4_096;
 
 /// Why a row was left out of a cut.
 pub const LEFT_DUPLICATE: Name = Name::new("train.left.duplicate");
@@ -162,25 +166,6 @@ pub fn file_name_plain(name: &str) -> bool {
         || name.split('/').any(|part| matches!(part, "" | "." | "..")))
 }
 
-/// A load file admitted by its kind (old `custody.rs` `file_name`): a plain relative name; a weight shard is
-/// safetensors.
-pub fn kind_admits(kind: crate::forms::FileKind, name: &str) -> Result<(), String> {
-    if !file_name_plain(name) || !pin_shaped(name, FILE_NAME_BYTES_MAX) || (kind == crate::forms::FileKind::Weights && !is_weights(name)) {
-        return Err(format!("a checkpoint file is named by a plain relative path of at most {FILE_NAME_BYTES_MAX} letters, digits and `._-/`; a weight shard is safetensors"));
-    }
-    Ok(())
-}
-
-/// The files a recipe writes (a run's outputs): load files admitted by their kinds, each named once, at least one
-/// weight shard, at most `OUTPUTS_MAX` (gpu-jobs' `gpu.workload.outputs_max`, default 32).
-pub fn writes_well_formed(writes: &[(crate::forms::FileKind, String)]) -> Result<(), String> {
-    let names: BTreeSet<&String> = writes.iter().map(|(_, name)| name).collect();
-    if writes.is_empty() || writes.len() > OUTPUTS_MAX || names.len() != writes.len() || !writes.iter().any(|(kind, _)| *kind == crate::forms::FileKind::Weights) {
-        return Err(format!("a recipe writes between 1 and {OUTPUTS_MAX} files, each named once, at least one weight shard"));
-    }
-    writes.iter().try_for_each(|(kind, name)| kind_admits(*kind, name))
-}
-
 /// The most outputs one workload names at gpu-jobs (its `gpu.workload.outputs_max`, default 32).
 pub const OUTPUTS_MAX: usize = 32;
 
@@ -194,15 +179,18 @@ pub fn pin_shaped(text: &str, max: usize) -> bool {
     !text.is_empty() && text.len() <= max && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/@".contains(&b))
 }
 
+/// A text the compute told, as a run's row may hold it: itself when it has the shape of a pin, else its hash in hex.
+pub fn as_pinned(told: &str) -> String {
+    if pin_shaped(told, FILE_NAME_BYTES_MAX) {
+        return told.into();
+    }
+    BlobHash::of(told.as_bytes()).to_hex()
+}
+
 /// A seat's role or question and a recipe are names of the core's shape (segments of a-z, 0-9, `_`, `-` joined by
 /// `.`, at most 96 bytes): ids, never a caller's words.
 pub fn name_shaped(text: &str) -> bool {
     Name::parse(text).is_ok()
-}
-
-/// A weight shard (old: `CheckpointFileKind::Weights` must be `.safetensors`).
-pub fn is_weights(name: &str) -> bool {
-    name.ends_with(".safetensors")
 }
 
 /// A checkpoint as declared (ported from old `custody.rs` `keep_checkpoint` and `PinnedCheckpoint::verify`): every
@@ -222,7 +210,7 @@ pub fn checkpoint_well_formed(pin: &CheckpointPin) -> Result<(), String> {
         }
     }
     if !pin.files.iter().any(|file| is_weights(&file.name)) {
-        return Err("a checkpoint needs at least one safetensors weight shard".into());
+        return Err("a checkpoint needs at least one weight shard, safetensors or GGUF".into());
     }
     Ok(())
 }

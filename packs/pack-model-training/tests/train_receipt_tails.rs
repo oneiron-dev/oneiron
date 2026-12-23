@@ -26,9 +26,9 @@ use core_vault::log::log_place;
 use harness::{Build, Vault, done, home, note, notes, prepare, refused};
 use pack_gpu_jobs::forms::{OrderRef, OrderSeen};
 use pack_model_training::forms::{
-    BaseFileIn, BaseManifest, CheckpointPin, FileKind, FilePin, Measure, PartPin, PrepareArgs,
-    Prepared, ProbePlan, RunDetails, RunOutcome, RunReceipt, RunRef, RunRow, RunSeen, RunState,
-    RunsOn, Score, Seat, StartArgs, gpu,
+    Attempt, AttemptEnd, BaseFileIn, BaseManifest, CheckpointPin, Controls, Evidence, FileKind,
+    FilePin, Measure, PartPin, PrepareArgs, Prepared, ProbePlan, RunDetails, RunOutcome,
+    RunReceipt, RunRef, RunRow, RunSeen, RunState, RunsOn, Score, Seat, StartArgs, gpu,
 };
 use pack_model_training::pure::{self, CutRow, Side};
 use pack_model_training::{TrainBody, gpu as jobs, keys, kinds, verbs, words};
@@ -354,6 +354,55 @@ impl Scene {
             files: files.to_vec(),
         }))
     }
+
+    /// What the take in [`Scene::serves_and_takes`] tells: its result, and the order as `gpu-jobs` answers it, which
+    /// ended well at its one attempt.
+    fn taken(&mut self, order: Id, files: &[FilePin]) -> RunDetails {
+        let told = self.order(order);
+        let ([(1, placement)], [(1, attempt)]) =
+            (told.placements.as_slice(), told.attempts.as_slice())
+        else {
+            panic!("one attempt: {told:?}")
+        };
+        let asked = &told.row.request;
+        let controls = Controls {
+            threads: asked.threads,
+            memory_mib: asked.memory_mib,
+            disk_mib: asked.disk_mib,
+            whole_machine: asked.whole_machine,
+            devices: Vec::new(),
+            cutoff_ms: told.row.cutoff_ms,
+            network: told.row.network.clone(),
+            retry_on: Vec::new(),
+            stop: None,
+        };
+        let end = AttemptEnd {
+            cause: pack_gpu_jobs::words::EXITED,
+            exit: Some(0),
+            occupied_ms: 1_000,
+            checkpoint: None,
+        };
+        let attempt = Attempt {
+            n: 1,
+            machine: placement.machine,
+            devices: placement.devices.clone(),
+            box_id: None,
+            hold: None,
+            started_at: attempt.started_at,
+            end: Some(end),
+        };
+        let evidence = Evidence {
+            controls: Some(controls),
+            attempts: vec![attempt],
+            succeeded: Some(1),
+            ..Evidence::default()
+        };
+        RunDetails {
+            result: self.result(files),
+            evidence: Some(evidence),
+            ..RunDetails::default()
+        }
+    }
 }
 
 fn set(vault: &mut Vault, key: Name, value: Value) {
@@ -542,7 +591,7 @@ fn a_launch_and_a_take_add_what_they_did(scene: &mut Scene) -> (Vec<u8>, RunSeen
 
     set(&mut scene.vault, deadline, Value::Int(1_200));
     let files = scene.serves_and_takes(order, run);
-    receipt.take.result = scene.result(&files);
+    receipt.take = scene.taken(order, &files);
     let (answer, seen) = scene.reads(None, run);
     assert_eq!(seen.row.receipt.as_ref(), Some(&receipt));
     assert_eq!(seen.row.others_joined, [pure::source_id(&cedars)]);
@@ -615,7 +664,7 @@ fn an_order_the_launch_never_heard_of_is_kept(scene: &mut Scene, run: Id, mut re
     let order = gpu::order_id_by_key(&home(), scene.cedar.person.0, &key);
     let files = scene.serves_and_takes(order, run);
     receipt.launch.order = Some(order);
-    receipt.take.result = scene.result(&files);
+    receipt.take = scene.taken(order, &files);
     let (_, seen) = scene.reads(None, run);
     assert_eq!(seen.row.receipt.as_ref(), Some(&receipt));
     assert_eq!(seen.files, files);
