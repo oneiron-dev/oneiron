@@ -271,7 +271,6 @@ pub(crate) fn is_empty_place(view: &dyn WholeView) -> bool {
 pub(crate) fn sanitize_empty_copy_both_stand(
     rows: &[(core_rows::store::RowKey, core_rows::store::Row)],
     kept_out: &crate::reach::KeptOut,
-    mut include_target: impl FnMut(&core_rows::store::RowKey, &core_rows::store::Row) -> bool,
 ) -> Option<(
     Vec<(core_rows::store::RowKey, core_rows::store::Row)>,
     Vec<Name>,
@@ -283,7 +282,7 @@ pub(crate) fn sanitize_empty_copy_both_stand(
         return None;
     }
     let mut candidate_targets: BTreeSet<RowKey> = BTreeSet::new();
-    for (k, _) in rows {
+    for (k, r) in rows {
         if let Some(target) = crate::versions_beside::row_of_seen_key(k) {
             if kept_out.contains(&target) {
                 candidate_targets.insert(target);
@@ -292,6 +291,14 @@ pub(crate) fn sanitize_empty_copy_both_stand(
             if kept_out.contains(&target) {
                 candidate_targets.insert(target);
             }
+        } else if k.table == core_memory::shapes::TABLE_MARK
+            && matches!(
+                r.read::<core_memory::Mark>(),
+                Some(core_memory::Mark::Erased { .. })
+            )
+            && let Some(target) = crate::unit::marked_by(k)
+        {
+            candidate_targets.insert(target);
         }
     }
     if candidate_targets.is_empty() {
@@ -303,11 +310,6 @@ pub(crate) fn sanitize_empty_copy_both_stand(
     let mut changed = false;
 
     for target in candidate_targets {
-        if let Some(tr) = by_key.get(&target)
-            && !include_target(&target, tr)
-        {
-            continue;
-        }
         let sk = crate::versions_beside::seen_key(&target);
         let mem_mk = core_memory::mark_key_of(&target);
         let rep_mk = crate::unit::mark_key_in(crate::TABLE_DELETE_MARK, &target);
@@ -330,19 +332,25 @@ pub(crate) fn sanitize_empty_copy_both_stand(
             )
         });
         if erased {
-            changed = true;
+            let mut removed_any = false;
             if let Some(tr) = by_key.remove(&target) {
                 dropped_kinds.push(tr.kind);
+                removed_any = true;
             }
-            by_key.remove(&core_memory::lineage_key(&target));
-            by_key.remove(&core_memory::holders_key(&target));
-            by_key.remove(&sk);
+            removed_any |= by_key.remove(&core_memory::lineage_key(&target)).is_some();
+            removed_any |= by_key.remove(&core_memory::holders_key(&target)).is_some();
+            removed_any |= by_key.remove(&sk).is_some();
+            removed_any |= by_key.remove(&rep_mk).is_some();
             for vk in &copy_vb_keys {
                 if let Some(vr) = by_key.remove(vk) {
                     dropped_kinds.push(vr.kind);
+                    removed_any = true;
                 }
-                by_key.remove(&core_memory::lineage_key(vk));
-                by_key.remove(&core_memory::holders_key(vk));
+                removed_any |= by_key.remove(&core_memory::lineage_key(vk)).is_some();
+                removed_any |= by_key.remove(&core_memory::holders_key(vk)).is_some();
+            }
+            if removed_any {
+                changed = true;
             }
             continue;
         }

@@ -1295,34 +1295,37 @@ fn place_both_stand_companions(
     local_h: Option<&Row>,
     fresh_h: Option<&Row>,
     dest_key: &RowKey,
+    skip_lineage: bool,
     batch: &mut Batch,
     carried: &mut Vec<Op>,
 ) {
-    let dest_lk = lineage_key(dest_key);
-    match resolve_version_lineage(snapshot, local_lin, fresh_lin) {
-        Some(resolved) => match snapshot.get(&dest_lk) {
-            Some(ref old) if old == &resolved => {}
-            Some(old) => {
-                *batch =
-                    std::mem::take(batch).expect(dest_lk.clone(), Expected::Version(old.version()));
-                carried.push(Op::Put {
-                    key: dest_lk,
-                    row: resolved,
-                });
-            }
+    if !skip_lineage {
+        let dest_lk = lineage_key(dest_key);
+        match resolve_version_lineage(snapshot, local_lin, fresh_lin) {
+            Some(resolved) => match snapshot.get(&dest_lk) {
+                Some(ref old) if old == &resolved => {}
+                Some(old) => {
+                    *batch = std::mem::take(batch)
+                        .expect(dest_lk.clone(), Expected::Version(old.version()));
+                    carried.push(Op::Put {
+                        key: dest_lk,
+                        row: resolved,
+                    });
+                }
+                None => {
+                    *batch = std::mem::take(batch).expect(dest_lk.clone(), Expected::Absent);
+                    carried.push(Op::Put {
+                        key: dest_lk,
+                        row: resolved,
+                    });
+                }
+            },
             None => {
-                *batch = std::mem::take(batch).expect(dest_lk.clone(), Expected::Absent);
-                carried.push(Op::Put {
-                    key: dest_lk,
-                    row: resolved,
-                });
-            }
-        },
-        None => {
-            if let Some(old) = snapshot.get(&dest_lk) {
-                *batch = std::mem::take(batch)
-                    .expect(dest_lk.clone(), Expected::Version(old.version()))
-                    .delete(dest_lk);
+                if let Some(old) = snapshot.get(&dest_lk) {
+                    *batch = std::mem::take(batch)
+                        .expect(dest_lk.clone(), Expected::Version(old.version()))
+                        .delete(dest_lk);
+                }
             }
         }
     }
@@ -1354,6 +1357,94 @@ fn place_both_stand_companions(
             }
         }
     }
+}
+
+/// Builds the local `BothStand` state outside `in_part` (unadmitted places or non-travelling
+/// kinds), preserving their versions, non-superseded `old_sk` history, and any outside delete mark
+/// while clamping excluded `in_part` versions and deletes out of `seen`.
+fn local_outside_both_stand_state(
+    old_target: Option<&Row>,
+    local_beside: &[(RowKey, VersionId, Row)],
+    old_sk: Option<&Row>,
+    snapshot_delete_mark: Option<&Row>,
+    in_part: impl Fn(&Row) -> bool,
+) -> (KeyState, bool) {
+    let mut local_outside = KeyState::default();
+    let mut min_excluded: BTreeMap<Id, Moment> = BTreeMap::new();
+    let mut record_excluded = |vid: VersionId| {
+        min_excluded
+            .entry(vid.machine)
+            .and_modify(|m| {
+                if vid.moment < *m {
+                    *m = vid.moment;
+                }
+            })
+            .or_insert(vid.moment);
+    };
+    if let Some(old) = old_target {
+        let vid = VersionId::of_row(old);
+        if in_part(old) {
+            record_excluded(vid);
+        } else {
+            local_outside.record(vid.machine, vid.moment);
+            local_outside.versions.insert(vid, old.clone());
+        }
+    }
+    for (_, vid, inner) in local_beside {
+        if in_part(inner) {
+            record_excluded(*vid);
+        } else {
+            local_outside.record(vid.machine, vid.moment);
+            local_outside.versions.insert(*vid, inner.clone());
+        }
+    }
+    let has_local_outside =
+        !local_outside.versions.is_empty() || old_sk.is_some_and(|r| !in_part(r));
+    if !has_local_outside {
+        return (local_outside, false);
+    }
+    let outside_delete_mark = snapshot_delete_mark.is_some_and(|dm| !in_part(dm));
+    if let Some(srow) = old_sk
+        && let Ok(vs) = srow.read_in_form::<VersionsSeen>()
+    {
+        for d in vs.deletes {
+            if outside_delete_mark {
+                local_outside.record(d.machine, d.moment);
+                local_outside.deletes.insert(d);
+            } else {
+                record_excluded(d);
+            }
+        }
+        let mut seen = vs.seen;
+        for (machine, min_ex) in &min_excluded {
+            let below = local_outside
+                .versions
+                .keys()
+                .chain(local_outside.deletes.iter())
+                .filter(|id| id.machine == *machine && id.moment < *min_ex)
+                .map(|id| id.moment)
+                .max();
+            match below {
+                Some(m) => {
+                    seen.insert(*machine, m);
+                }
+                None => {
+                    seen.remove(machine);
+                }
+            }
+        }
+        for (m, t) in seen {
+            local_outside.record(m, t);
+        }
+    } else if old_target.is_none()
+        && outside_delete_mark
+        && let Some(dm) = snapshot_delete_mark
+    {
+        let did = VersionId::of_stamp(&dm.stamp);
+        local_outside.record(did.machine, did.moment);
+        local_outside.deletes.insert(did);
+    }
+    (local_outside, true)
 }
 
 fn replacement_taken(
@@ -1400,14 +1491,20 @@ fn replacement_taken(
     // to `version_beside` (or stay alive if already settled over a stale delete) rather than
     // falling through to unsealed `keep_conflict`.
     let mut chain = MarkChain::with_kinds(snapshot, kinds);
+    let mut fresh_erased: BTreeSet<RowKey> = BTreeSet::new();
     for (key, row) in fresh.iter().filter(|(k, _)| k.table == TABLE_MARK) {
         if matches!(row.read::<Mark>(), Some(Mark::Erased { .. })) {
+            if let Some(marked) = crate::unit::marked_by(key) {
+                fresh_erased.insert(marked);
+            }
             chain.take(key, row)?;
         }
     }
     let erased = chain.erased.clone();
     let erased_here = |k: &RowKey| {
-        erased.contains(k) || admit_way_in(snapshot, k, WayIn::RestoreFromBackup).is_err()
+        erased.contains(k)
+            || fresh_erased.contains(k)
+            || admit_way_in(snapshot, k, WayIn::RestoreFromBackup).is_err()
     };
     // Replica's delete mark of a row an erase reaches orders nothing: the erase takes the one held here with it
     // (`MarkChain::take`), and the fresh state's does not land.
@@ -1421,6 +1518,13 @@ fn replacement_taken(
                 && crate::unit::marked_by(k).is_some_and(|m| erased_here(&m)))
     };
     let owes = |row: &Row, key: &RowKey| owes_index(snapshot.kind(&row.kind), &key.table);
+    let in_part = |r: &Row| {
+        snapshot
+            .kind(&r.kind)
+            .or_else(|| kinds.and_then(|ks| ks.get(&r.kind)))
+            .is_none_or(|k| k.travels())
+            && (r.place == log_place() || carriage.admits(&r.place))
+    };
     let (mut unindexed, mut removed) = (Vec::new(), Vec::new());
     let mut removed_with_holders = Vec::new();
     let mut carried = Vec::new();
@@ -1435,10 +1539,7 @@ fn replacement_taken(
     let both_stand_unsent: Vec<(RowKey, Row)> = snapshot
         .rows_kept()
         .filter_map(|(key, row)| {
-            let travels = snapshot.kind(&row.kind).is_none_or(|k| k.travels());
-            let part = row.place == log_place() || carriage.admits(&row.place);
-            if !travels
-                || !part
+            if !in_part(row)
                 || is_mark_table(key)
                 || key.table == TABLE_ACT
                 || index::INDEX_TABLES.contains(&key.table)
@@ -1608,7 +1709,7 @@ fn replacement_taken(
             kinds,
             &fresh,
             &directly_lifted_mem_marks,
-            !erased.is_empty(),
+            !erased.is_empty() || !fresh_erased.is_empty(),
         )?
     };
 
@@ -1726,6 +1827,7 @@ fn replacement_taken(
                     local_h.as_ref(),
                     fresh_h,
                     dest_key,
+                    false,
                     batch,
                     carried,
                 );
@@ -1874,11 +1976,9 @@ fn replacement_taken(
             || kept_out_here(snapshot, k, &row.stamp, WayIn::Arrival).is_err()
     };
 
-    // Symmetric `marked_here` filtering for ALL remaining `BothStand` targets arriving in `fresh`
-    // (absent from `snapshot`, already sent, or erased): whenever `target` or any `version_beside`
-    // entry for `target` is kept out (or `target` is erased), drop kept-out rows and their
-    // lineage/holders companions, sanitize `TABLE_VERSIONS_SEEN`, and re-elect winner/beside from
-    // surviving versions so kept-out versions never land or poison `seen`.
+    // Symmetric `marked_here` filtering, carriage/travels preservation, and stale-delete cleanup
+    // for ALL remaining `BothStand` targets arriving in `fresh` (absent from `snapshot`, already
+    // sent, sealed-only, outside `carriage`, or erased).
     let mut other_both_stand_targets: BTreeSet<RowKey> = BTreeSet::new();
     for (fk, fr) in &fresh {
         if let Some(target) = row_of_seen_key(fk) {
@@ -1889,22 +1989,67 @@ fn replacement_taken(
             if !handled_both_stand.contains(&target) {
                 other_both_stand_targets.insert(target);
             }
+        } else if fk.table == TABLE_DELETE_MARK {
+            if let Some(target) = crate::unit::marked_by(fk)
+                && !handled_both_stand.contains(&target)
+                && (snapshot.get(&target).is_some_and(|old| !in_part(&old))
+                    || snapshot.get(&seen_key(&target)).is_some())
+            {
+                let is_both_stand = snapshot
+                    .get(&target)
+                    .and_then(|old| {
+                        snapshot
+                            .kind(&old.kind)
+                            .or_else(|| kinds.and_then(|ks| ks.get(&old.kind)))
+                    })
+                    .is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand)
+                    || snapshot.get(&seen_key(&target)).is_some();
+                if is_both_stand {
+                    other_both_stand_targets.insert(target);
+                }
+            }
         } else if !handled_both_stand.contains(fk)
             && !is_mark_table(fk)
             && fk.table != TABLE_ACT
             && !index::INDEX_TABLES.contains(&fk.table)
             && !is_versions_beside_table(&fk.table)
-            && (erased_here(fk) || marked_here(fk, fr))
         {
-            let is_both_stand = snapshot
-                .kind(&fr.kind)
-                .or_else(|| kinds.and_then(|ks| ks.get(&fr.kind)))
-                .is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand)
-                || snapshot.get(&seen_key(fk)).is_some()
-                || !read_beside(snapshot, fk).is_empty();
-            if is_both_stand {
-                other_both_stand_targets.insert(fk.clone());
+            let has_local_outside_hint = snapshot.get(fk).is_some_and(|old| !in_part(&old))
+                || snapshot.get(&seen_key(fk)).is_some();
+            let has_snapshot_rep_mk = snapshot.get(&mark_key_in(TABLE_DELETE_MARK, fk)).is_some();
+            if erased_here(fk)
+                || marked_here(fk, fr)
+                || has_local_outside_hint
+                || has_snapshot_rep_mk
+            {
+                let is_both_stand = snapshot
+                    .kind(&fr.kind)
+                    .or_else(|| kinds.and_then(|ks| ks.get(&fr.kind)))
+                    .is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand)
+                    || snapshot.get(&seen_key(fk)).is_some()
+                    || !read_beside(snapshot, fk).is_empty();
+                if is_both_stand {
+                    other_both_stand_targets.insert(fk.clone());
+                }
             }
+        }
+    }
+    for target in &fresh_erased {
+        if !handled_both_stand.contains(target)
+            && (snapshot.get(&seen_key(target)).is_some()
+                || !read_beside(snapshot, target).is_empty())
+        {
+            other_both_stand_targets.insert(target.clone());
+        }
+    }
+    for target in &reached {
+        if !handled_both_stand.contains(target)
+            && !chain.deleted.contains(target)
+            && !erased_here(target)
+            && (snapshot.get(&seen_key(target)).is_some()
+                || !read_beside(snapshot, target).is_empty())
+        {
+            other_both_stand_targets.insert(target.clone());
         }
     }
 
@@ -1967,6 +2112,43 @@ fn replacement_taken(
             continue;
         }
 
+        let old_target = snapshot.get(&target);
+        let sealed_only_alive = (old_target.is_some() || !local_beside.is_empty())
+            && reached.contains(&target)
+            && !chain.deleted.contains(&target);
+        if sealed_only_alive {
+            // Sealed-only `BothStand` row (e.g. from `Mark::Deleted { by_retention: true }` on a
+            // lineage source): keep `old_target`, `local_beside` (+ companions), and `old_sk`
+            // intact while preventing `snapshot.rows_kept()` and `fresh` tail loops from touching
+            // them or colliding with `chain`'s sealed lineage write.
+            let target_lk = lineage_key(&target);
+            let target_hk = holders_key(&target);
+            handled_both_stand.insert(target.clone());
+            handled_both_stand.insert(target_lk.clone());
+            handled_both_stand.insert(target_hk.clone());
+            handled_both_stand.insert(sk.clone());
+            fresh.remove(&target);
+            fresh.remove(&target_lk);
+            fresh.remove(&target_hk);
+            fresh.remove(&sk);
+            for fk in &fresh_beside_keys {
+                let lk = lineage_key(fk);
+                let hk = holders_key(fk);
+                handled_both_stand.insert(fk.clone());
+                handled_both_stand.insert(lk.clone());
+                handled_both_stand.insert(hk.clone());
+                fresh.remove(fk);
+                fresh.remove(&lk);
+                fresh.remove(&hk);
+            }
+            for (old_vb_key, _, _) in &local_beside {
+                handled_both_stand.insert(old_vb_key.clone());
+                handled_both_stand.insert(lineage_key(old_vb_key));
+                handled_both_stand.insert(holders_key(old_vb_key));
+            }
+            continue;
+        }
+
         let fresh_target = fresh.get(&target).cloned();
         let fresh_target_kept_out = fresh_target
             .as_ref()
@@ -2003,7 +2185,25 @@ fn replacement_taken(
                 }
             }
         }
-        if !any_kept_out {
+
+        let old_sk = snapshot.get(&sk);
+        let snapshot_delete_mark =
+            crate::versions_beside::delete_mark_row_here(snapshot, &target).map(|(_, r)| r);
+
+        let (local_outside, has_local_outside) = local_outside_both_stand_state(
+            old_target.as_ref(),
+            &local_beside,
+            old_sk.as_ref(),
+            snapshot_delete_mark.as_ref(),
+            &in_part,
+        );
+
+        let has_stale_snapshot_delete = fresh_live.is_some()
+            && (snapshot.get(&rep_mk).is_some()
+                || snapshot
+                    .get(&mem_mk)
+                    .is_some_and(|r| matches!(r.read::<Mark>(), Some(Mark::Deleted { .. }))));
+        if !any_kept_out && !has_local_outside && !has_stale_snapshot_delete {
             continue;
         }
 
@@ -2017,8 +2217,6 @@ fn replacement_taken(
             .filter(|r| matches!(r.read::<Mark>(), Some(Mark::Deleted { .. })))
             .or_else(|| fresh.get(&rep_mk))
             .cloned();
-        let snapshot_delete_mark =
-            crate::versions_beside::delete_mark_row_here(snapshot, &target).map(|(_, r)| r);
         let effective_delete_mark = fresh_delete_mark.as_ref().or(snapshot_delete_mark.as_ref());
 
         // Never copy `vs.seen` verbatim when any incoming version was kept out; retain genuine
@@ -2026,6 +2224,11 @@ fn replacement_taken(
         if let Some(ref srow) = fresh_sk
             && let Ok(vs) = srow.read_in_form::<VersionsSeen>()
         {
+            if !any_kept_out {
+                for (m, t) in vs.seen {
+                    sanitized.record(m, t);
+                }
+            }
             for d in vs.deletes {
                 sanitized.record(d.machine, d.moment);
                 sanitized.deletes.insert(d);
@@ -2039,8 +2242,18 @@ fn replacement_taken(
             sanitized.record(did.machine, did.moment);
             sanitized.deletes.insert(did);
         }
-        let sanitized = join_states(&KeyState::default(), &sanitized, |_| true);
-        let (winner, beside) = winner_and_beside(&sanitized);
+        let mut joined = join_states(&local_outside, &sanitized, |_| false);
+        if chain.deleted.contains(&target) && joined.deletes.is_empty() {
+            if let Some(mrow) = effective_delete_mark
+                .cloned()
+                .or_else(|| chain.pending_get(&mem_mk))
+            {
+                let did = VersionId::of_stamp(&mrow.stamp);
+                joined.record(did.machine, did.moment);
+                joined.deletes.insert(did);
+            }
+        }
+        let (winner, beside) = winner_and_beside(&joined);
 
         handled_both_stand.insert(target.clone());
         handled_both_stand.insert(target_lk.clone());
@@ -2060,12 +2273,31 @@ fn replacement_taken(
             fresh.remove(&lk);
             fresh.remove(&hk);
         }
-        if sanitized.deletes.is_empty() && winner.is_some() {
+        let fresh_non_deleted_mark = fresh
+            .get(&mem_mk)
+            .is_some_and(|r| !matches!(r.read::<Mark>(), Some(Mark::Deleted { .. })));
+        if joined.deletes.is_empty() && winner.is_some() {
             handled_both_stand.insert(rep_mk.clone());
             fresh.remove(&rep_mk);
+            if !fresh_non_deleted_mark && !chain.deleted.contains(&target) {
+                handled_both_stand.insert(mem_mk.clone());
+                fresh.remove(&mem_mk);
+                if let Some(mrow) = snapshot
+                    .get(&mem_mk)
+                    .filter(|r| matches!(r.read::<Mark>(), Some(Mark::Deleted { .. })))
+                {
+                    batch = batch
+                        .expect(mem_mk.clone(), Expected::Version(mrow.version()))
+                        .delete(mem_mk.clone());
+                }
+            }
+            if let Some(mrow) = snapshot.get(&rep_mk) {
+                batch = batch
+                    .expect(rep_mk.clone(), Expected::Version(mrow.version()))
+                    .delete(rep_mk.clone());
+            }
         }
 
-        let old_target = snapshot.get(&target);
         let local_live_id = old_target.as_ref().map(VersionId::of_row);
         let local_beside_map: BTreeMap<VersionId, RowKey> = local_beside
             .iter()
@@ -2097,6 +2329,7 @@ fn replacement_taken(
                     local_h.as_ref(),
                     fresh_h,
                     dest_key,
+                    reached.contains(dest_key),
                     batch,
                     carried,
                 );
@@ -2161,19 +2394,16 @@ fn replacement_taken(
             handled_both_stand.insert(old_vb_key.clone());
             handled_both_stand.insert(lineage_key(old_vb_key));
             handled_both_stand.insert(holders_key(old_vb_key));
-            if !kept_beside_keys.contains(old_vb_key) {
+            if !kept_beside_keys.contains(old_vb_key) && !reached.contains(old_vb_key) {
                 removed_with_holders.push(old_vb_key.clone());
             }
         }
 
-        let vs = sanitized.to_versions_seen();
-        let old_sk = snapshot.get(&sk);
-        let sealed_only_alive =
-            old_target.is_some() && reached.contains(&target) && !chain.deleted.contains(&target);
+        let vs = joined.to_versions_seen();
         if (vs.seen.is_empty() && vs.deletes.is_empty())
             || vs.is_implicit_for(winner.map(|(_, r)| r), !beside.is_empty())
         {
-            if old_sk.is_some() && !sealed_only_alive {
+            if old_sk.is_some() {
                 removed.push(sk);
             }
         } else if old_sk
@@ -2199,6 +2429,7 @@ fn replacement_taken(
             ]
             .into_iter()
             .flatten()
+            .chain(beside.iter().map(|(_, r)| *r))
             .max_by(|a, b| later(a, b))
             .map(|r| r.stamp);
             if let (Some(place), Some(stamp)) = (seen_place, seen_stamp) {
@@ -2229,10 +2460,7 @@ fn replacement_taken(
         if handled_both_stand.contains(key) {
             continue;
         }
-        let travels = snapshot.kind(&row.kind).is_none_or(|k| k.travels());
-        let part = row.place == log_place() || carriage.admits(&row.place);
-        if !travels
-            || !part
+        if !in_part(row)
             || is_mark_table(key)
             || key.table == TABLE_ACT
             || index::INDEX_TABLES.contains(&key.table)

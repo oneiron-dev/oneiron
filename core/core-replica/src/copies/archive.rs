@@ -1093,6 +1093,9 @@ struct Landing<'a> {
     /// Rows a mark of the archive itself keeps out: they never land beside it.
     kept_out: KeptOut,
     first_stamps: BTreeMap<RowKey, Stamp>,
+    /// `BothStand` targets declared `FromOwnArchive::RetainedNotLive`, whose surviving
+    /// `version_beside`, companion lineage/holders, and `versions_seen` rows must also be retained.
+    retained_both_stand_targets: BTreeSet<RowKey>,
 }
 
 impl Landing<'_> {
@@ -1134,6 +1137,26 @@ impl Landing<'_> {
     /// The owner's own archive brings each kind back as it declared (ARCHIVE-RESTORE-LIVE = B). A
     /// kind no declaration names lands untouched: it is shown to nobody until its declaration
     /// arrives (ST-7; step 2, 4.5 item 4).
+    fn is_retained_both_stand_row(&self, key: &RowKey) -> bool {
+        if self.retained_both_stand_targets.contains(key) {
+            return true;
+        }
+        if let Some(target) = crate::versions_beside::row_of_seen_key(key) {
+            return self.retained_both_stand_targets.contains(&target);
+        }
+        if let Some((target, _)) = crate::versions_beside::parse_version_beside_key(key) {
+            return self.retained_both_stand_targets.contains(&target);
+        }
+        if let Some(owner) =
+            core_memory::row_of_lineage_key(key).or_else(|| core_memory::row_of_holders_key(key))
+        {
+            return self.retained_both_stand_targets.contains(&owner)
+                || crate::versions_beside::parse_version_beside_key(&owner)
+                    .is_some_and(|(t, _)| self.retained_both_stand_targets.contains(&t));
+        }
+        false
+    }
+
     fn by_class(
         &mut self,
         batch: Batch,
@@ -1146,12 +1169,18 @@ impl Landing<'_> {
         // TRIAL[replica-copies-15]: the ruling's retained rows are per row (money bound to the old host account, pending legal-hold erases); a kind can only declare per kind.
         // TRIAL[replica-copies-14]: "a compute period whose seed is still sealed stays home" has no declared form and is not carried.
         // TRIAL[replica-copies-18]: a kind no declaration names lands untouched (shown to nobody); over a live vault the same kind refuses on a difference.
-        match decl.map(|d| d.from_own_archive) {
-            Some(FromOwnArchive::RetainedNotLive) => {
-                self.retain(batch, key, row, WhyRetained::KindRetainedNotLive)
+        if self.is_retained_both_stand_row(key)
+            || decl.map(|d| d.from_own_archive) == Some(FromOwnArchive::RetainedNotLive)
+        {
+            if kept_out_here(self.base, key, &row.stamp, WayIn::RestoreFromBackup).is_err()
+                || self.kept_out.keeps_out(key, &row.stamp)
+            {
+                count(&mut self.report.not_landed, &row.kind);
+                return batch;
             }
-            Some(FromOwnArchive::LiveAgain) | None => self.land(batch, key, row),
+            return self.retain(batch, key, row, WhyRetained::KindRetainedNotLive);
         }
+        self.land(batch, key, row)
     }
 }
 
@@ -1222,6 +1251,7 @@ pub fn bring_in_with_zones(
         landed: Vec::new(),
         kept_out,
         first_stamps: BTreeMap::new(),
+        retained_both_stand_targets: BTreeSet::new(),
     };
     let mut p = Pending::new(view, stamp);
     let mut steps = Vec::new();
@@ -1285,10 +1315,7 @@ pub fn bring_in_with_zones(
         CopyBackState::RestoredNotJoined,
     )?;
 
-    let sanitized_rows = super::sanitize_empty_copy_both_stand(&v.rows, &l.kept_out, |_, r| {
-        declaration(cx.kinds, &v.catalogue, &r.kind).map(|d| d.from_own_archive)
-            != Some(FromOwnArchive::RetainedNotLive)
-    });
+    let sanitized_rows = super::sanitize_empty_copy_both_stand(&v.rows, &l.kept_out);
     let rows_in_force: &[(RowKey, Row)] = match &sanitized_rows {
         Some((rows, dropped)) => {
             for kind in dropped {
@@ -1298,6 +1325,60 @@ pub fn bring_in_with_zones(
         }
         None => v.rows.as_slice(),
     };
+
+    let is_retained_both_stand_kind = |kind: &Name| {
+        declaration(cx.kinds, &v.catalogue, kind).is_some_and(|d| {
+            d.from_own_archive == FromOwnArchive::RetainedNotLive
+                && d.written_apart == core_rows::store::WrittenApart::BothStand
+        })
+    };
+    for (key, row) in v.rows.iter().chain(rows_in_force.iter()) {
+        if is_retained_both_stand_kind(&row.kind) {
+            l.retained_both_stand_targets.insert(key.clone());
+        } else if key.table == crate::versions_beside::TABLE_VERSION_BESIDE
+            && let Ok(vb) = row.read_in_form::<crate::versions_beside::VersionBeside>()
+            && is_retained_both_stand_kind(&vb.row.kind)
+        {
+            l.retained_both_stand_targets.insert(vb.key);
+        } else if key.table == core_memory::shapes::TABLE_MARK
+            && let Some(target) = crate::unit::marked_by(key)
+            && let Some(kind) = row
+                .read::<core_memory::Mark>()
+                .and_then(|m| m.kept_kind().cloned())
+            && is_retained_both_stand_kind(&kind)
+        {
+            l.retained_both_stand_targets.insert(target);
+        }
+    }
+    for (key, _) in rows_in_force {
+        if let Some(target) = crate::versions_beside::row_of_seen_key(key)
+            && !l.retained_both_stand_targets.contains(&target)
+        {
+            let mut table_bs_decls: Vec<&KindDecl> = cx
+                .kinds
+                .iter()
+                .filter(|d| {
+                    d.table == target.table
+                        && d.written_apart == core_rows::store::WrittenApart::BothStand
+                })
+                .collect();
+            for d in &v.catalogue {
+                if d.table == target.table
+                    && d.written_apart == core_rows::store::WrittenApart::BothStand
+                    && !table_bs_decls.iter().any(|h| h.name == d.name)
+                {
+                    table_bs_decls.push(d);
+                }
+            }
+            if !table_bs_decls.is_empty()
+                && table_bs_decls
+                    .iter()
+                    .all(|d| d.from_own_archive == FromOwnArchive::RetainedNotLive)
+            {
+                l.retained_both_stand_targets.insert(target);
+            }
+        }
+    }
 
     let mut grants = Vec::new();
     let mut plain = Vec::new();

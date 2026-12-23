@@ -204,6 +204,11 @@ impl<'v> MarkChain<'v> {
         matches!(mark_of(&self.pending, row), Some(Mark::Erased { .. }))
     }
 
+    /// Reads `key` from the chain's pending view (including marks written by earlier `take` calls).
+    pub(crate) fn pending_get(&self, key: &RowKey) -> Option<Row> {
+        self.pending.get(key)
+    }
+
     /// The same batch lands a row of the copy at `key`: the caller judged it against the copy's marks
     /// and this machine's ([`KeptOut`], [`kept_out_here`]), so no delete mark of Replica's in the chain
     /// takes it out again (the row it lands outlives a mark ordered by stamps).
