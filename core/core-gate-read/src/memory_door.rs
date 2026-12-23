@@ -24,8 +24,8 @@ use core_memory::{SideRows, narrowed, words};
 use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
 use core_rows::layout::{CutWritten, DocumentCut, DocumentEdits};
 use core_rows::memory::{
-    ClaimId, EntityId, MemoryCalls, NewClaim, NewEdge, NewEntity, NewRecord, Query, RecordId,
-    Source, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass,
+    ByClocks, ClaimId, EntityId, MemoryCalls, NewClaim, NewEdge, NewEntity, NewRecord, Query,
+    RecordId, Source, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass,
 };
 use core_rows::shipped::{ShippedBranch, ShippedRef, ShippedText};
 use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Row, RowKey, View};
@@ -1289,6 +1289,19 @@ impl MemoryCalls for ActMemory<'_> {
             return self.0.read_rows_after(table, filter, prefix, after, limit);
         }
         narrowed::read_rows_after(view, table, filter, prefix, after, limit)
+    }
+    fn read_by_clocks(
+        &self,
+        view: &dyn View,
+        table: &Name,
+        filter: &Filter,
+        by: &ByClocks,
+        limit: usize,
+    ) -> Vec<Seen> {
+        if std::ptr::addr_eq(view, self.0 as &dyn View) {
+            return self.0.read_by_clocks(table, filter, by, limit);
+        }
+        by.pick(table, narrowed::read_rows(view, table, filter, 0), limit)
     }
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
         self.0.note_searched();

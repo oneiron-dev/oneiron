@@ -1,5 +1,5 @@
 //! The sentences of the brief's section 6 that can pass on the core as it stands, one test each, named as the
-//! sentence. Sentences 1, 3, 4, 5, 6, 7, 8 and 9 are NOT PASSED (the pack's NOTES.md names the need of
+//! sentence. Sentences 3, 4, 5, 6, 7, 8 and 9 are NOT PASSED (the pack's NOTES.md names the need of
 //! each); a test named `pin_of_s<n>` holds the safe side of a sentence that is NOT PASSED.
 
 use crate::set_up::*;

@@ -30,9 +30,9 @@ pack keeps no row, holds no state between acts, calls no model and sends nothing
 
 | # | Sentence (short) | Result | Test |
 |---|---|---|---|
-| 1 | light effort: rows in order with key, version, sources, place, mark `full`; nothing found is an empty list with its mark | NOT PASSED, G11 (the occurred clock of a claim): every part holds but the mark. With no window the light plan adds the anchor of now on either clock; neither half is read (the learned half needs a read nearest now first and would serve the rows it finds, as the old one did), so the reply is `degraded` naming G11. A window on the learned clock is read and that reply is `full` | `gate::s1_recall_ask_at_light_effort_returns_the_rows_that_bear_on_a_question_in_order_and_today_names_g11` (a derived record with its source among the rows), `gate::a_window_on_the_learned_clock_serves_the_rows_written_in_it_marked_full` |
+| 1 | light effort: rows in order with key, version, sources, place, mark `full`; nothing found is an empty list with its mark | PASSED since the row `recall-reads-a-claims-occurred-clock` (its mark waited for G11): with no window the light plan's anchor of now is read on both clocks, and the rows nearest now follow the matches in the room they leave; a window on any clock is read | `reads::a_light_ask_with_every_read_made_is_full_and_the_rows_nearest_now_follow_its_matches` (the order, the mark, the empty list), `reads::a_claim_written_today_that_holds_for_2019_is_found_by_the_time_it_holds_and_carries_both_its_times` (the four clocks of a window) |
 | 2 | a row a second reader may not read does not appear; their scores, counts, order equal a vault without it | PASSED (also for a named audience) | `gate::s2_a_row_a_second_reader_may_not_read_does_not_appear_and_her_scores_counts_and_order_equal_a_vault_without_it`, `gate::s2_a_row_a_named_audience_may_not_read_is_not_served_to_the_caller_who_named_her` |
-| 3 | a time search narrowed by kind widens until the eligible row is found; a claim that does not decode fails no read | NOT PASSED, G11 (the window on a claim's occurred clock; the widening by rounds is not built over the learned clock alone). The second half holds against a stand-in of the core (a real vault through the base host holds no claim whose body does not decode): such a claim is not served, raises no error and is named nowhere | `body::stand_in_tests::a_claim_whose_body_does_not_decode_is_not_served_named_or_refused` (a stand-in, not the base host) |
+| 3 | a time search narrowed by kind widens until the eligible row is found; a claim that does not decode fails no read | NOT PASSED: the widening by rounds is not built (a window is read on the clock it names, a claim's occurred clock too, to its two ends and no further). The second half holds against a stand-in of the core (a real vault through the base host holds no claim whose body does not decode): such a claim is not served, raises no error and is named nowhere | `body::stand_in_tests::a_claim_whose_body_does_not_decode_is_not_served_named_or_refused` (a stand-in, not the base host) |
 | 4 | a deadline of 1 ms returns `partial` naming the deadline; `recall.reader_budget` = `none` returns `skipped`, no run row, no run id | NOT PASSED. First half: the plan is cut by the time the act has spent (`CoreCalls::act_spent_micros`, whole ms; the second mend run): past the deadline no read after the first is made, the reply is `partial` naming `Deadline`, the receipt ends in `recall.partial`; but the core gives an act no deadline in its frame (RANK-N2's other half), so a deadline of 1 ms is met only once a whole millisecond has passed, which the reads may not take: the door accepts either outcome and checks each. Second half PASSES: with `recall.capture.runs` on, an ask that is not skipped has a run row and names its id, and a skipped one in the same vault has neither (exactly one run row stands, the earlier ask's) | `gate::s4_second_half_recall_reader_budget_set_to_none_returns_skipped_with_no_run_row_and_no_run_id`, `gate::pin_of_s4_a_deadline_cuts_the_plan_by_the_time_the_act_spent_and_is_never_an_error` (a pin of the first half), `body::stand_in_tests::a_plan_past_its_deadline_makes_no_more_reads_and_is_partial` (a stand-in), `reads::reader_budget_none_wins_over_a_callers_number` |
 | 5 | after close, reopen, tick: one run row per ask, no word in it; prune drops only old run rows | NOT PASSED: the first half PASSES (the core lets a hook after a read enqueue its own work, RANK-N1): the hook `recall.keep_run` after `recall.ask` enqueues the ask's act id only, the work `recall.run.record` writes one run row keyed by the run id the reply named, holding no word; `recall.prune`, `recall.runs.keep_for` and `recall.prune.every` are not built, so `recall.capture.runs` is OFF by default (the ruling of the third mend run: no run row is written that nothing prunes) and the door sets it on; the kind `recall.run` stays on one machine | `gate::s5_first_half_after_close_reopen_and_tick_one_run_row_stands_for_each_ask_and_holds_no_word`, `gate::run_rows_are_off_by_default_until_the_prune_exists_and_stay_on_one_machine` |
 | 6 | an erase of a served row seals that reply's run row; `recall.explain` shows it to nobody | NOT PASSED: a hook after a read is handed no result, so the run row cannot name the rows served (and must not, as a row that is not a source); a seal needs the served keys from the core in a form an erase follows (a NEED: RANK-N4), and `recall.explain` is not built | none |
@@ -71,11 +71,16 @@ kept first by the reader's budget.
    messages fold into their turns (`turn_fold::rows_holding_distinct_results`, each message's turn from its field
    `turn`, old `text.rs` 501 to 505), counting the rows a step passes over as wanted too. The list depth past 1,000
    leaves today's 80 (it would lift the ceiling of every read).
-4. A window on the learned clock: `read_rows` with `Filter::written` and the kinds asked for, each row scored as the
-   old read by time scores it (`alpha × proximity + (1 − alpha) × recency`, alpha by the age of the window's end),
-   the best at the list's depth kept. Each table is read up to 8,192 rows (old `MAX_TEMPORAL_SEEK_BUFFER`) in key
-   order (a read ordered by time is G11); a window past it names `ReadCeiling`. Any other clock, and the anchor of
-   now: named as not made (G11, the occurred clock of a claim).
+4. A window by time, on the clock it names. Every row has the learned clock, its write: `read_rows` with
+   `Filter::written` over records, entities and claims. Only a claim that names a time it holds has the occurred clock:
+   `read_by_clocks` (the core's answer to G11) gives the claims whose `holds` meets the window, whenever they were
+   written. `Learned` is the first read, `Occurred` the second, `Both` the second with the write in the window too,
+   `Either` what the two find. A window is a read of its own beside the words and the vector, not a filter over them.
+   Each read takes the kinds asked for and up to 8,192 rows (old `MAX_TEMPORAL_SEEK_BUFFER`) in key order; one past it
+   names `ReadCeiling`. Each row is scored as the old read by time scores it (`alpha × proximity + (1 − alpha) ×
+   recency`, alpha by the age of the window's end) on the window's clock, a row with no occurred clock on the learned
+   one, the best at the list's depth kept. Where the window reads the occurred clock, a claim whose time is over is
+   what was asked for: its access factor (step 6) is its age's, not zero.
    Then, from medium effort up, the walk of the graph (`body/walk.rs` over the core's `MemoryCalls::graph_walk`; row
    recall-walks-the-graph-from-seeds), as many links deep as the effort's `EffortProfile::walk_depth` says (1, 2, 4,
    10; light walks nowhere). A link is one stored edge between two entities, of a kind that indexes its edges for the
@@ -86,6 +91,18 @@ kept first by the reader's budget.
    limit is kept, and the rows it reads end at four times that (`ReadCeiling`). An edge is crossed only where the
    reader's view gives the edge's own row and the entity at its other end, so a withheld row is never crossed,
    and the weights are those of a vault without it.
+   With no window named, the effort's anchor of now is read last, once the floors (step 5) are past, where the matches
+   and the rows linked to them leave room in the rows asked; not for a question that nothing (more) matches, whatever
+   the walk finds. It reads the rows written in the last seven days (`window_radius`) and the claims that say they
+   hold within seven days of now, of each read the last written, as many as the rows asked; at max effort, whose
+   anchor both clocks must meet, the claims alone. They are of the worlds the matches stand in (an ask that names no
+   question and no seed to walk from: of every world the asker reads), so that, as with every other read here, the
+   rows do not hang on the place the ask is made from. Each is scored by its time, a claim's times its access factor
+   (zero for one whose time is over: it is left out), and the best take the room, below every row found, with `Matched`
+   0; of equal scores the last written. They are not in the blend: no score or place of a row found changes, and none
+   of them scores above one. For this one read the core goes through the tables of records and claims to their ends,
+   once for each of those worlds (entities it finds by the order Memory keeps of a world), so an ask whose matches fill
+   its rows costs nothing more.
    Then a message hit folds into its turn (`turn_fold`; NAMES[talk]: `talk.message` with its field `turn`,
    `talk.turn`): the turn takes its place with the better score on each read, when the reader is given the turn and
    the kinds asked admit it.
@@ -123,7 +140,7 @@ kept first by the reader's budget.
    unless `recall.capture.runs` is on (off by default until `recall.prune` exists). With it on, a run id may name
    NO row: the Gate lands an act without its work when the hook fails, cannot start or its enqueue is not taken
    (core-gate's `HookWork`); a caller treats a run with no row as never recorded.
-- The mark: `full` when every read of the plan was made; `degraded` when one was not (G11 time), a model
+- The mark: `full` when every read of the plan was made; `degraded` when one was not (a step's `Expand`), a model
   stage was not started (G41) or a read met a ceiling; `abstained`; `skipped`; `stopped` (`Step::Stop`). A receipt
   ends in the mark's word (none for `full` and `stopped`).
 
@@ -175,17 +192,17 @@ holds the caller's question and the keys of the rows served to it); it is never 
   `recall.deadline_ms.call` and `recall.deadline_ms.default`, still NOT DECLARED (today's 100 and 5,000 ms stand in
   code; declaring them is the next run's first small piece); a caller's zero is still refused.
 - The key `recall.effort.profiles` is NOT DECLARED (the mend run of 3 Dec): none of its numbers changed a read then.
-  `walk_depth` does now (the walk); `time_rounds` waits for the widening of a window on a claim's occurred clock
-  (G11), `policy_steps` for the loop of reads (RANK-N1, G141), `rerank_block` for the rerank (G41). Today's table
+  `walk_depth` does now (the walk); `time_rounds` waits for the widening of a window by rounds (not built),
+  `policy_steps` for the loop of reads (RANK-N1, G141), `rerank_block` for the rerank (G41). Today's table
   (`EffortProfile::today`) stands in code.
 - The walk has no edge to cross in real use yet: `code.edge` (`pack-code-history`), the one kind of edges a shipped
   pack declares, is not indexed for the graph, and no verb writes Memory's own `memory.edge`. Until a pack's edges
   are, a walk adds only the seeds' own entities and what is said about them. It has no ceiling of its own on the edges
   it crosses, a hub's included (the core's `index/NOTES.md`), and the deadline is asked before it, not within it.
-- The anchor of now, a window on a claim's occurred clock, sounds, the widening of a time window by rounds: G11. The
-  learned-clock half of the light plan's anchor of now (asked by the second reading) is NOT read: the old anchor added
-  the rows nearest now as candidates, served below the matched ones, which needs a read nearest now first (key order
-  would pick any 8,192) and would change sentence 1's replies; more than the ten minutes the lead set.
+- Sounds: G11. The widening of a time window by rounds: not built. BUILT by the row
+  `recall-reads-a-claims-occurred-clock` (step 4): a window on a claim's occurred clock, and the anchor of now as the
+  old one was, the rows nearest now served below the matched ones. So a default ask (an agent's window, a call) is
+  served rows it did not match where its matches leave room; the text forms do not yet write a row's two times.
 - The rerank in two passes, the model-written second question: G41 (and G113 for pass 2, G83 for the line). No call
   of `model-routing` is made, so it is no dev-dependency yet.
 - The affect signal through `affect.read` (`recall.signal.affect.on`): not built. Affect has landed and its names are
@@ -214,8 +231,12 @@ holds the caller's question and the keys of the rows served to it); it is never 
 ## Names other packs lean on
 `recall.ask` and `recall.step`, with their forms field by field: `src/forms.rs` (written out in the job's NAMES.md).
 The reply form `recall.form.reply` (`Reply`, `Why`) is FROZEN, as before the CHANGED (2) lines: eleven fields, seven
-Why values; a caller's exact copy reads every reply (`tests::an_older_callers_copy_of_the_reply`). `Signal`, inside a
-served row, has a sixth value since the walk (`Walk`, added at the end): a copy without it cannot read a reply that
-serves a walked row, so the copies in `pack-agent-loop` (`RecallSignal`) and `pack-voice` (`called::Signal`) have it.
+Why values; a caller's exact copy reads every reply (`tests::an_older_callers_copy_of_the_reply`). A served row
+(`Served`) has eleven fields: `occurred` and `learned` came at its end with the row
+`recall-reads-a-claims-occurred-clock`, in one change with both copies in this tree (`agent-loop`'s `RecallServed`,
+`voice`'s `called::Served`). A copy of nine fields misreads a reply that holds a row; no reply is stored. `Signal`,
+inside a served row, has a sixth value since the walk (`Walk`, added at the end): a copy without it cannot read a
+reply that serves a walked row, so the copies in `pack-agent-loop` (`RecallSignal`) and `pack-voice`
+(`called::Signal`) have it.
 No kind is published and no port is offered or filled. The pack READS two kinds by name: `talk.message` (its field
 `turn`) and `talk.turn` (NAMES[talk], as `tagging`'s published names read them).

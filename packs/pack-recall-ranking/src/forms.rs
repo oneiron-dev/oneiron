@@ -1,10 +1,12 @@
 //! The input and output forms of `recall.ask` and `recall.step` (the `args` inside the core's frame, and the output
 //! bytes), in postcard. Frozen for the packs that call them (`context-board`, `meetings`, `voice`): a field is never
-//! added in the middle, a value of an enum only at its end; the core never reads them.
+//! added in the middle, a value of an enum only at its end; the core never reads them. `Served` took its two times at
+//! its end in one change with every copy of it in this tree (`agent-loop`, `voice`): postcard reads the fields in order,
+//! so a copy without them misreads a reply that holds a row.
 
 use core_pack_api::base::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
@@ -75,10 +77,11 @@ pub struct TimeWindow {
     pub clock: Clock,
 }
 
-/// Which clock of a row a window reads.
+/// Which clock of a row a window reads. A row that names no time it occurred (a record, an entity, a claim that holds
+/// at all times) has the learned clock alone: `Occurred` and `Both` never find it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Clock {
-    /// When the thing happened (a claim's `holds`).
+    /// When the thing happened (a claim's `holds`): a moment of it lies in the window.
     Occurred,
     /// When the vault learned it (the row's write).
     Learned,
@@ -125,7 +128,8 @@ pub struct Reply {
     pub why: Vec<Why>,
     /// The effort the reply was made at, by name.
     pub effort: String,
-    /// The rows that bear on the question, best first.
+    /// The rows that bear on the question, best first. Where no window was named, the rows nearest now take the room
+    /// they leave, after them, each with `Matched` 0.
     pub rows: Vec<Served>,
     /// Rows ranked but not served, and why.
     pub cut: Vec<Cut>,
@@ -223,6 +227,11 @@ pub struct Served {
     pub parts: Vec<Part>,
     /// Its words as the reader is given them, cut to the reader's budget.
     pub text: String,
+    /// When what it says occurred: the start of the time a claim holds, or its end where it names no start. `None` for
+    /// a claim that names no time and for a row that is no claim.
+    pub occurred: Option<Moment>,
+    /// When the vault learned it: the write of the version served.
+    pub learned: Moment,
 }
 
 /// One signal of a score.

@@ -5880,6 +5880,7 @@ dependencies = [
  "pack-agent-voices",
  "pack-egress-policy",
  "pack-model-routing",
+ "pack-recall-ranking",
  "postcard",
  "proofs-host",
  "proptest",

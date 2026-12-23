@@ -45,8 +45,8 @@ use core_rows::act::MadeWith;
 use core_rows::document::{DocumentId, DocumentRead, TextChange, TextCursor, Version};
 use core_rows::layout::{CutWritten, DocumentCut, DocumentEdits, LayoutChange, LayoutRead};
 use core_rows::memory::{
-    ClaimId, EntityId, Filter, Found, MemoryCalls, NewClaim, NewEdge, NewEntity, NewRecord, Newest,
-    Query, RecordId, Seen, Source, SourcesOf, SourcesSeen, WriteContext, Writer,
+    ByClocks, ClaimId, EntityId, Filter, Found, MemoryCalls, NewClaim, NewEdge, NewEntity,
+    NewRecord, Newest, Query, RecordId, Seen, Source, SourcesOf, SourcesSeen, WriteContext, Writer,
 };
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, BlobHash, ByteRange, Draft, KindDecl, Row, RowKey, View};
@@ -454,6 +454,17 @@ impl MemoryCalls for ReadOnlyMemory<'_> {
     ) -> Vec<Seen> {
         self.inner
             .read_rows_after(view, table, filter, prefix, after, limit)
+    }
+
+    fn read_by_clocks(
+        &self,
+        view: &dyn View,
+        table: &Name,
+        filter: &Filter,
+        by: &ByClocks,
+        limit: usize,
+    ) -> Vec<Seen> {
+        self.inner.read_by_clocks(view, table, filter, by, limit)
     }
 
     fn newest(

@@ -3,7 +3,7 @@
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use pack_model_routing::forms as hub;
 use pack_voice::called as mine;
@@ -104,4 +104,96 @@ fn the_verdict_of_egress_policy_and_the_voice_of_agent_voices_are_read_byte_for_
         assert_eq!(bytes(&read), bytes(&given));
     }
     assert_eq!(mine::names::VOICE_FOR, pack_agent_voices::verbs::VOICE_FOR);
+}
+
+/// Every part of the ask and of a reply filled, a served row with its two times among them: the same bytes both ways.
+#[test]
+fn an_ask_of_recall_is_written_and_its_reply_read_byte_for_byte_as_recall_does() {
+    use pack_recall_ranking::forms as recall;
+    let id = Id::of(Purpose::new("voice.tests"), &[b"row"]);
+    let key = RowKey::new(Name::new("memory.claim"), vec![1, 2, 3]);
+    let ours = mine::AskArgs {
+        question: "the plan".to_string(),
+        vector: Some(vec![0.5]),
+        vector_space: Some(id),
+        kinds: vec![Name::new("memory.claim")],
+        seeds: vec![key.clone()],
+        window: Some(mine::TimeWindow {
+            from_ms: Some(1),
+            until_ms: Some(2),
+            clock: mine::Clock::Both,
+        }),
+        effort: Some(mine::names::RECALL_EFFORT_CALL.to_string()),
+        rows: Some(3),
+        reader: Some("reader".to_string()),
+        reader_tokens: Some(4),
+        deadline_ms: Some(5),
+        form: Some("txt".to_string()),
+    };
+    let theirs = recall::AskArgs {
+        question: "the plan".to_string(),
+        vector: Some(vec![0.5]),
+        vector_space: Some(id),
+        kinds: vec![Name::new("memory.claim")],
+        seeds: vec![key.clone()],
+        window: Some(recall::TimeWindow {
+            from_ms: Some(1),
+            until_ms: Some(2),
+            clock: recall::Clock::Both,
+        }),
+        effort: Some("call".to_string()),
+        rows: Some(3),
+        reader: Some("reader".to_string()),
+        reader_tokens: Some(4),
+        deadline_ms: Some(5),
+        form: Some("txt".to_string()),
+    };
+    assert_eq!(bytes(&ours), bytes(&theirs));
+
+    let served = recall::Served {
+        key: key.clone(),
+        version: id,
+        kind: Name::new("memory.claim"),
+        place: Place::whole_world(id),
+        sources: vec![key.clone()],
+        sources_not_shown: 1,
+        score: 0.5,
+        parts: vec![recall::Part {
+            signal: recall::Signal::Matched,
+            value: 1.0,
+        }],
+        text: "the plan is to leave at nine".to_string(),
+        occurred: Some(Moment(6)),
+        learned: Moment(7),
+    };
+    let reply = recall::Reply {
+        mark: recall::Mark::Partial,
+        why: vec![recall::Why::RowsCeiling { at_most: 8 }],
+        effort: "light".to_string(),
+        rows: vec![served.clone(), served],
+        cut: vec![recall::Cut {
+            key,
+            why: recall::CutWhy::NotApproved,
+        }],
+        withheld_by_floor: 9,
+        empty: Some(recall::Empty {
+            reason: "no_data".to_string(),
+            hint: "a hint".to_string(),
+        }),
+        reads: vec![recall::ReadMade {
+            read: recall::Read::Ladder,
+            hits: 10,
+        }],
+        run: Some(id),
+        text: Some("the text".to_string()),
+        handle: Some(vec![11]),
+    };
+    let read: mine::Reply =
+        postcard::from_bytes(&bytes(&reply)).expect("this crate reads recall's reply");
+    assert_eq!(bytes(&read), bytes(&reply));
+    assert_eq!(
+        (read.rows[1].occurred, read.rows[1].learned),
+        (Some(Moment(6)), Moment(7))
+    );
+    assert_eq!(mine::names::RECALL_ASK, pack_recall_ranking::verbs::ASK);
 }

@@ -13,7 +13,7 @@
 use super::{IndexDoc, IndexedRow, encode_row_key};
 use core_base::register::Name;
 use core_rows::memory::TABLE_ENTITY;
-use core_rows::scope::{Axis, Place};
+use core_rows::scope::{Axis, Moment, Place};
 use core_rows::store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 
@@ -151,12 +151,27 @@ fn row_of(entry: &[u8], prefix: &[u8]) -> Option<RowKey> {
 
 /// One page of the newest rows at `place`: from the entry after `after` (an entry key a page gave), the rows that
 /// `admit` lets through by their entry and that `read` gives, at most `limit`, newest first; with the key of the
-/// last entry read, from which the next page goes on (`None`: no entry is left).
-pub fn newest_rows(view: &dyn View, place: &Place, facet: &str, edited: bool, after: Option<&[u8]>, limit: usize, admit: &dyn Fn(&IndexedRow) -> bool, read: &dyn Fn(&RowKey) -> Option<Row>) -> (Vec<(RowKey, Row)>, Option<Vec<u8>>) {
+/// last entry read, from which the next page goes on (`None`: no entry is left). With `since`, the entries from before
+/// that moment are none of the page's, and none of them is read.
+#[allow(clippy::too_many_arguments)]
+pub fn newest_rows(
+    view: &dyn View,
+    place: &Place,
+    facet: &str,
+    edited: bool,
+    since: Option<Moment>,
+    after: Option<&[u8]>,
+    limit: usize,
+    admit: &dyn Fn(&IndexedRow) -> bool,
+    read: &dyn Fn(&RowKey) -> Option<Row>,
+) -> (Vec<(RowKey, Row)>, Option<Vec<u8>>) {
     let prefix = order_prefix(place, edited, facet);
     // The terminating NUL bounds every page, even when `after` advances within the facet.
     let mut end = prefix.clone();
     end[prefix.len() - 1] = 1;
+    if let Some(before) = since.and_then(|since| since.0.checked_sub(1)) {
+        end = [prefix.as_slice(), &(u64::MAX - before).to_be_bytes()].concat();
+    }
     let next_key = |key: &[u8]| [key, &[0]].concat();
     let mut from = after.map(next_key).filter(|past| past.as_slice() > prefix.as_slice()).unwrap_or_else(|| prefix.clone());
     let mut page = Vec::new();

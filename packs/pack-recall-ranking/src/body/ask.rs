@@ -6,22 +6,25 @@
 
 use super::walk::{self, Walk};
 use super::{Keys, refused, render};
-use crate::effort_plan::{EffortProfile, plan_reads};
+use crate::effort_plan::{EffortProfile, NowAnchor, plan_reads};
 use crate::empty_reply::{DroppedFor, EmptyReason, check_rows_distinct, empty_hint, empty_reason};
 use crate::evidence_floors::{ANOMALOUS_REPEAT_RUN, AbstainQuestion, MIN_VECTOR_SCORE_GAP_RATIO, RawScore, ScoreSource, SpaceEvidence, reply_abstains};
 use crate::forms::{AskArgs, Clock, Cut, CutWhy, Empty, Mark, ModelStage, Part, Read, ReadMade, Reply, Served, Signal, Why};
+use crate::forms::TimeWindow;
 use crate::match_rank::{MatchRow, ScorePart, matched_by_question, rank_unmatched_below_matches};
 use crate::reply_presentation::{AskedEffort, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS, reply_form_from_name, resolve_effort_and_deadline};
 use crate::time_score::{ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS, AnchorClock, DEFAULT_SIGMA_SECS, RECENCY_DECAY_TAU_SECS, RowClocks, TEMPORAL_FLOOR, TimeScoring, fusion_fetch_limit, proximity_weights, scoped_word_read_limit, score_by_time, sort_time_scores};
+use crate::time_score::{TimeScore, effective_range_width, window_radius};
 use crate::budget_cut::select_critical_first;
 use crate::turn_fold::{AskedKinds, FoldMode, Folded, MESSAGE, TURN, fold_messages_into_turns, rows_holding_distinct_results};
 use crate::words;
 use crate::blend_signals::recency;
 use crate::linear_blend::{candidates_from_ranked_lists, linear_log_blend};
-use core_pack_api::base::register::Refusal;
-use crate::claim_decay::access_factor;
+use core_pack_api::base::register::{Name, Refusal};
+use crate::claim_decay::{AgingPolicies, access_factor};
 use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, EntityBody, Filter, Query, RecordBody, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
-use core_pack_api::rows::scope::{Moment, Window};
+use core_pack_api::rows::memory::{ByClocks, Seen};
+use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -152,28 +155,39 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
             found.entry(row.0).or_insert_with(|| Candidate::of(row.1)).vector = score;
         }
     }
-    // (3) The read by time. The learned clock is the core's `Filter::written`; a claim's occurred clock is not a
-    // read of the core yet (G11), nor is the effort's anchor of now on either clock.
+    // (3) The read by time: the rows whose clocks meet the window the caller named. With none named, the effort's
+    // anchor of now is read after the floors, once the room the matches leave is known.
     let mut time_is_question = false;
     let cut_by_deadline = !reads.is_empty() && past_deadline(core, deadline, &mut why);
-    match (&args.window, plan.now_anchor) {
-        (Some(window), _) if window.clock == Clock::Learned && cut_by_deadline => {}
-        (Some(window), _) if window.clock == Clock::Learned => {
-            time_is_question = true;
-            let hits = read_by_learned_time(core, view, window.from_ms, window.until_ms, cx.at.0, &filter_kinds, &wants, limit, &mut gated, &mut why);
-            reads.push(ReadMade { read: Read::Time, hits: hits.len() as u32 });
-            for (key, row, score) in hits {
-                found.entry(key).or_insert_with(|| Candidate::of(row)).time = score;
-            }
+    if let Some(window) = args.window.filter(|_| !cut_by_deadline) {
+        time_is_question = true;
+        let hits = read_by_window(
+            core,
+            view,
+            window,
+            cx.at.0,
+            &filter_kinds,
+            &wants,
+            limit,
+            &mut gated,
+            &mut why,
+        );
+        reads.push(ReadMade {
+            read: Read::Time,
+            hits: hits.len() as u32,
+        });
+        for (key, row, score) in hits {
+            found
+                .entry(key)
+                .or_insert_with(|| Candidate::of(row))
+                .time = score;
         }
-        (Some(_), _) | (None, Some(_)) => why.push(Why::ReadNotMade { read: Read::Time, need: "G11".into() }),
-        (None, None) => {}
     }
     // The walk of the graph (medium and up), as many links deep as the effort's profile says.
     if let Some(links) = plan.seed_walk_depth
         && (reads.is_empty() || !past_deadline(core, deadline, &mut why))
     {
-        let filter = Filter { kinds: filter_kinds, ..Filter::default() };
+        let filter = Filter { kinds: filter_kinds.clone(), ..Filter::default() };
         let seeds = walk::seeds(core, view, &args.seeds, best);
         let walk = Walk { links, filter, wants: &wants, limit };
         let hits = walk.rows_from(core, view, &seeds, &mut gated, &mut why);
@@ -227,6 +241,61 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
     });
     let matched = |c: &Candidate| matched_by_question(&c.parts(), time_is_question);
 
+    // (3, with no window named) The effort's anchor of now: the rows nearest now take the room the rows found leave,
+    // below every one of them, from the worlds the matches stand in: which rows they are does not hang on where the ask
+    // is made from. A question that nothing more matches is not answered with them, whatever the walk found; an ask that
+    // names no question and no seed to walk from is, from every world.
+    let left = found
+        .keys()
+        .filter(|key| !passed_over.contains(*key))
+        .count();
+    let room = rows_wanted.saturating_sub(left);
+    let mut matches = found.iter().filter(|(_, c)| matched(c));
+    let worlds: BTreeSet<_> = matches.clone().map(|(_, c)| c.row.place.world).collect();
+    let more_match = matches.any(|(key, _)| !passed_over.contains(key));
+    let seeded = plan.seed_walk_depth.is_some() && !args.seeds.is_empty();
+    let question_named = !question.is_empty() || args.vector.is_some() || seeded;
+    let mut near: Vec<(RowKey, Candidate)> = Vec::new();
+    if let Some(anchor) = plan.now_anchor
+        && room > 0
+        && (more_match || !question_named)
+        && (reads.is_empty() || !past_deadline(core, deadline, &mut why))
+    {
+        let mut places: Vec<Option<Place>> = worlds
+            .into_iter()
+            .map(|world| Some(Place::whole_world(world)))
+            .collect();
+        if places.is_empty() {
+            places.push(None);
+        }
+        let mut hits = read_near_now(
+            core,
+            view,
+            anchor,
+            &places,
+            &filter_kinds,
+            read_wanted,
+            &keys.aging,
+        );
+        hits.retain(|_, c| wants(&c.row));
+        reads.push(ReadMade {
+            read: Read::Time,
+            hits: hits.len() as u32,
+        });
+        fold_into_turns(core, view, &mut hits, &asked_kinds, &mut BTreeMap::new());
+        near = hits
+            .into_iter()
+            .filter(|(key, _)| !found.contains_key(key) && !passed_over.contains(key))
+            .collect();
+        // Equal scores (a second is one moment to them): the last written first.
+        near.sort_by(|(_, a), (_, b)| {
+            b.time
+                .total_cmp(&a.time)
+                .then_with(|| b.row.stamp.when.cmp(&a.row.stamp.when))
+        });
+        near.truncate(room);
+    }
+
     // (4) The blend (old `oneiron-retrieval` `fusion.rs`, `linear_blend`): each read's list z-scored against its own
     // top `recall.fusion.list_depth` rows, a row a list missed at that list's lowest z; recency by the kind's
     // half-life as one of the four modulators; the weights of `recall.blend.w`; a claim's access factor by its aging
@@ -240,23 +309,37 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
     // list's lowest z and sink below a weaker match that has links.
     let linked = found.iter().filter(|(_, c)| c.walk > 0.0 && !matched(c));
     lists.push(linked.map(|(key, c)| (key, c.walk)).collect());
+    let recency_of = |row: &Row| {
+        let half_life = keys.half_life_days(row.kind.as_str());
+        recency(now_secs, row.stamp.when.0 / 1000, half_life)
+    };
+    // A window on the clock of when a thing happened asks for what held then: that its time is over closes no claim.
+    let asks_what_held = args
+        .window
+        .is_some_and(|window| window.clock != Clock::Learned);
     let mut inputs = candidates_from_ranked_lists(&lists, &[], keys.list_depth);
     for input in &mut inputs {
         let row = &found[input.id].row;
-        let learned = row.stamp.when.0 / 1000;
-        input.recency = recency(now_secs, learned, keys.half_life_days(row.kind.as_str()));
-        // The read-side decay of a claim, once, after the blend: closed is zero (a claim whose body does not decode
-        // never comes this far: the status gate withheld it).
-        if input.id.table == TABLE_CLAIM
-            && let Some(claim) = row.read::<ClaimBody>()
-        {
-            let closed = claim.belief != BeliefState::Believed;
-            input.access_factor = access_factor(claim.predicate.as_str(), closed, claim.holds.until.map(|m| m.0 / 1000), learned, now_secs, &keys.aging);
-        }
+        input.recency = recency_of(row);
+        input.access_factor = decay_of(input.id, row, asks_what_held, now_secs, &keys.aging);
     }
     let relevance: HashMap<&RowKey, (f64, f64)> = inputs.iter().map(|input| (input.id, (input.relevance, input.recency))).collect();
     let blended = linear_log_blend(&inputs, keys.blend_weights);
-    let ranked: Vec<(RowKey, &Candidate, (f64, f64), f32)> = blended.into_iter().map(|(key, score)| (key.clone(), &found[key], relevance[key], score)).collect();
+    let mut ranked: Vec<(RowKey, &Candidate, (f64, f64), f32)> = blended
+        .into_iter()
+        .map(|(key, score)| (key.clone(), &found[key], relevance[key], score))
+        .collect();
+    // The rows nearest now stand beside the blend, by their time alone: they move no score of a row found, and none of
+    // them scores above one.
+    let considered = ranked.len();
+    let lowest = ranked
+        .iter()
+        .map(|(_, _, _, score)| *score)
+        .fold(f32::INFINITY, f32::min);
+    ranked.extend(near.iter().map(|(key, c)| {
+        let signals = (0.0, recency_of(&c.row));
+        (key.clone(), c, signals, c.time.min(lowest))
+    }));
     // Rows the question did not match rank below those it did (FIX 22182), while the order is the blend's.
     let mut order: Vec<MatchRow<usize>> = ranked
         .iter()
@@ -275,7 +358,6 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
     check_rows_distinct(keys_in_order.iter()).map_err(|_| refused(words::INPUT_REFUSED, "a row was ranked twice"))?;
 
     // (7) The cut to the rows asked (passing over those a step already served), and the reply.
-    let considered = order.len();
     let mut served = Vec::new();
     let mut cut = cut_of_the_gate(gated);
     for m in order.iter() {
@@ -305,7 +387,8 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
     if rows_lowered && considered >= passed_over.len().saturating_add(rows_wanted) {
         why.push(Why::RowsCeiling { at_most: rows_wanted as u32 });
     }
-    let empty = empty_reason(!served.is_empty(), None, considered).map(|reason| empty_of(reason, dropped));
+    let empty =
+        empty_reason(!served.is_empty(), None, order.len()).map(|reason| empty_of(reason, dropped));
     let mark = match () {
         _ if why.iter().any(|why| matches!(why, Why::Deadline { .. })) => Mark::Partial,
         _ if why.is_empty() && dropped.is_none() => Mark::Full,
@@ -395,34 +478,262 @@ fn holds_enough(kept: &[((RowKey, Row), f32)], wanted: usize, asked: &AskedKinds
     rows_holding_distinct_results(&rows, wanted, |at| folds.get(at).copied().unwrap_or(Folded::Itself)).is_some()
 }
 
-/// The rows of Memory's three content tables written inside the window on the learned clock, scored as the old read
-/// by time scores them: `alpha × proximity + (1 − alpha) × recency`, alpha by the age of the window's end
-/// (`proximity_weights`), ties by the distance from the window's middle, then by key; the best `limit` are kept.
-/// Each table is read up to `TIME_READ_ROWS_AT_MOST` rows in key order (a read ordered by time, nearest first, is
-/// not a read of the core: G11); a table that fills it names the ceiling in `why`.
-fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u64>, until_ms: Option<u64>, now_ms: u64, kinds: &[core_pack_api::base::register::Name], wants: &dyn Fn(&Row) -> bool, limit: usize, gated: &mut BTreeMap<RowKey, Gated>, why: &mut Vec<Why>) -> Vec<(RowKey, Row, f32)> {
-    let filter = Filter { kinds: kinds.to_vec(), inside: None, written: Window { from: from_ms.map(Moment), until: until_ms.map(Moment) } };
+/// The rows of Memory's three content tables whose clocks meet the window, scored as the old read by time scores
+/// them: `alpha × proximity + (1 − alpha) × recency`, alpha by the age of the window's end (`proximity_weights`), ties
+/// by the distance from the window's middle, then by key; the best `limit` are kept.
+/// Every row has the learned clock, its write. Only a claim that names a time it holds has the occurred clock: so
+/// `Occurred` and `Both` read claims alone, and `Either` reads what each clock finds.
+/// Each read takes up to `TIME_READ_ROWS_AT_MOST` rows of its table in key order; one that fills it names the ceiling
+/// in `why`.
+fn read_by_window(
+    core: &dyn CoreCalls,
+    view: &dyn View,
+    window: TimeWindow,
+    now_ms: u64,
+    kinds: &[Name],
+    wants: &dyn Fn(&Row) -> bool,
+    limit: usize,
+    gated: &mut BTreeMap<RowKey, Gated>,
+    why: &mut Vec<Why>,
+) -> Vec<(RowKey, Row, f32)> {
+    let asked = Window {
+        from: window.from_ms.map(Moment),
+        until: window.until_ms.map(Moment),
+    };
+    let by_write = [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM].map(|table| (table, asked, None));
+    let by_hold = |written: Window| (TABLE_CLAIM, written, Some(asked));
+    let (clock, reads) = match window.clock {
+        Clock::Learned => (AnchorClock::Learned, by_write.to_vec()),
+        Clock::Occurred => (AnchorClock::Occurred, vec![by_hold(Window::ALWAYS)]),
+        Clock::Both => (AnchorClock::Both, vec![by_hold(asked)]),
+        Clock::Either => (
+            AnchorClock::Either,
+            by_write
+                .into_iter()
+                .chain([by_hold(Window::ALWAYS)])
+                .collect(),
+        ),
+    };
     let now = now_ms / 1000;
-    let anchor = (from_ms.unwrap_or(0) / 1000, until_ms.map_or(now, |until| until / 1000));
-    let (alpha, _) = proximity_weights(now, anchor.1, ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS);
-    let scoring = TimeScoring { clock: AnchorClock::Learned, anchor, learned_anchor: anchor, sigma: DEFAULT_SIGMA_SECS, now, temporal_floor: TEMPORAL_FLOOR, recency_decay_tau_secs: RECENCY_DECAY_TAU_SECS, alpha };
+    let anchor = (
+        window.from_ms.unwrap_or(0) / 1000,
+        window.until_ms.map_or(now, |until| until / 1000),
+    );
+    let scoring = time_scoring(clock, anchor, anchor, DEFAULT_SIGMA_SECS, now);
     let mut rows: BTreeMap<RowKey, Row> = BTreeMap::new();
-    let mut scores = Vec::new();
-    for table in [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM] {
-        let read = core.memory().read_rows(view, &table, &filter, TIME_READ_ROWS_AT_MOST);
+    for (table, written, holds) in reads {
+        let filter = Filter {
+            kinds: kinds.to_vec(),
+            inside: None,
+            written,
+        };
+        let read = match holds {
+            None => core
+                .memory()
+                .read_rows(view, &table, &filter, TIME_READ_ROWS_AT_MOST),
+            Some(_) => core.memory().read_by_clocks(
+                view,
+                &table,
+                &filter,
+                &ByClocks {
+                    holds,
+                    last_written_first: false,
+                },
+                TIME_READ_ROWS_AT_MOST,
+            ),
+        };
         let ceiling = Why::ReadCeiling { read: Read::Time, at_most: TIME_READ_ROWS_AT_MOST as u32 };
         if read.len() >= TIME_READ_ROWS_AT_MOST && !why.contains(&ceiling) {
             why.push(ceiling);
         }
-        for seen in read.into_iter().filter(|seen| wants(&seen.row) && passes_status_gate(&seen.key, &seen.row, gated)) {
-            let learned = seen.row.stamp.when.0 / 1000;
-            scores.push(score_by_time(seen.key.clone(), RowClocks { occurred_start: learned, occurred_end: learned, learned_at: learned }, &scoring));
-            rows.insert(seen.key, seen.row);
-        }
+        let kept = read
+            .into_iter()
+            .filter(|seen| wants(&seen.row) && passes_status_gate(&seen.key, &seen.row, gated));
+        rows.extend(kept.map(|seen| (seen.key, seen.row)));
     }
+    let mut scores: Vec<TimeScore<RowKey>> = rows
+        .iter()
+        .map(|(key, row)| time_score(key, row, &scoring))
+        .collect();
     sort_time_scores(&mut scores);
     scores.truncate(limit);
     scores.into_iter().filter_map(|scored| rows.remove(&scored.row).map(|row| (scored.row, row, scored.score))).collect()
+}
+
+/// The rows nearest now inside each of `places` (`None`: wherever the asker reads), for the effort's anchor of now,
+/// each with its score by time (a claim's times its decay): the rows written within the anchor's radius
+/// (`window_radius`: seven days) and the claims that say they hold within it, of each read the `limit` written last,
+/// which are the nearest. At max effort both clocks must meet the anchor, the learned one from the start of time: only
+/// the claims that hold within it are read. The question ranks none of them, so a claim the status gate keeps out, or
+/// whose time is over, is left out and named nowhere.
+fn read_near_now(
+    core: &dyn CoreCalls,
+    view: &dyn View,
+    anchor: NowAnchor,
+    places: &[Option<Place>],
+    kinds: &[Name],
+    limit: usize,
+    aging: &AgingPolicies,
+) -> BTreeMap<RowKey, Candidate> {
+    let (clock, at, learned, sigma) = match anchor {
+        NowAnchor::EitherClock { at, sigma_secs, .. } => {
+            (AnchorClock::Either, at, (at, at), sigma_secs)
+        }
+        NowAnchor::BothClocks {
+            at,
+            learned,
+            sigma_secs,
+            ..
+        } => (AnchorClock::Both, at, learned, sigma_secs),
+    };
+    let radius = window_radius(effective_range_width(at, at), sigma);
+    let moment = |secs: u64| Some(Moment(secs.saturating_mul(1_000)));
+    let near = Window {
+        from: moment(at.saturating_sub(radius)),
+        until: moment(at.saturating_add(radius)),
+    };
+    let last_written = |inside, table: Name, written: Window, holds: Option<Window>| {
+        let filter = Filter {
+            kinds: kinds.to_vec(),
+            inside,
+            written,
+        };
+        core.memory().read_by_clocks(
+            view,
+            &table,
+            &filter,
+            &ByClocks {
+                holds,
+                last_written_first: true,
+            },
+            limit,
+        )
+    };
+    let mut seen = Vec::new();
+    for &inside in places {
+        let always = Window::ALWAYS;
+        seen.extend(last_written(inside, TABLE_CLAIM, always, Some(near)));
+        if clock == AnchorClock::Either {
+            for table in [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM] {
+                seen.extend(last_written(inside, table, near, None));
+            }
+        }
+    }
+    let scoring = time_scoring(clock, (at, at), learned, sigma, at);
+    seen.into_iter()
+        .filter(|seen| status_gate(&seen.key, &seen.row).is_none())
+        .map(|Seen { key, row }| {
+            let time =
+                time_score(&key, &row, &scoring).score * decay_of(&key, &row, false, at, aging);
+            (
+                key,
+                Candidate {
+                    time,
+                    ..Candidate::of(row)
+                },
+            )
+        })
+        .filter(|(_, c)| c.time > 0.0)
+        .collect()
+}
+
+/// What the scores of one read by time share, with today's numbers; the clocks and windows in seconds.
+fn time_scoring(
+    clock: AnchorClock,
+    anchor: (u64, u64),
+    learned_anchor: (u64, u64),
+    sigma: u64,
+    now: u64,
+) -> TimeScoring {
+    let (alpha, _) = proximity_weights(now, anchor.1, ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS);
+    TimeScoring {
+        clock,
+        anchor,
+        learned_anchor,
+        sigma,
+        now,
+        temporal_floor: TEMPORAL_FLOOR,
+        recency_decay_tau_secs: RECENCY_DECAY_TAU_SECS,
+        alpha,
+    }
+}
+
+/// One row's score in a read by time. A row that names no time it occurred has the learned clock alone.
+fn time_score(key: &RowKey, row: &Row, scoring: &TimeScoring) -> TimeScore<RowKey> {
+    let learned_at = row.stamp.when.0 / 1000;
+    let Some(holds) = occurred(key, row) else {
+        let clocks = RowClocks {
+            occurred_start: learned_at,
+            occurred_end: learned_at,
+            learned_at,
+        };
+        return score_by_time(
+            key.clone(),
+            clocks,
+            &TimeScoring {
+                clock: AnchorClock::Learned,
+                ..*scoring
+            },
+        );
+    };
+    let occurred_start = holds.from.map_or(0, |from| from.0 / 1000);
+    let occurred_end = holds.until.map_or(u64::MAX, |until| until.0 / 1000);
+    score_by_time(
+        key.clone(),
+        RowClocks {
+            occurred_start,
+            occurred_end,
+            learned_at,
+        },
+        scoring,
+    )
+}
+
+/// The occurred clock of a row: the time a claim says it holds. `None` for a claim that names none and for a row that
+/// is no claim.
+fn occurred(key: &RowKey, row: &Row) -> Option<Window> {
+    (key.table == TABLE_CLAIM)
+        .then(|| row.read::<ClaimBody>())??
+        .dated()
+}
+
+/// A row's two times as a served row carries them: when what it says occurred (the start of the time a claim holds, or
+/// its end where it names no start), and when the vault wrote the version served.
+pub(super) fn times_of(key: &RowKey, row: &Row) -> (Option<Moment>, Moment) {
+    (
+        occurred(key, row).and_then(|holds| holds.from.or(holds.until)),
+        row.stamp.when,
+    )
+}
+
+/// The read-side decay of a claim, once, after the blend: closed is zero (a claim whose body does not decode never
+/// comes this far: the status gate withheld it); 1 for any other row. A claim whose time is over is closed too, but
+/// for a question that `asks_what_held`.
+fn decay_of(
+    key: &RowKey,
+    row: &Row,
+    asks_what_held: bool,
+    now_secs: u64,
+    aging: &AgingPolicies,
+) -> f32 {
+    let claim = (key.table == TABLE_CLAIM).then(|| row.read::<ClaimBody>());
+    let Some(claim) = claim.flatten() else {
+        return 1.0;
+    };
+    let closed = claim.belief != BeliefState::Believed;
+    let held_until = claim
+        .holds
+        .until
+        .filter(|_| !asks_what_held)
+        .map(|until| until.0 / 1000);
+    access_factor(
+        claim.predicate.as_str(),
+        closed,
+        held_until,
+        row.stamp.when.0 / 1000,
+        now_secs,
+        aging,
+    )
 }
 
 /// What the status gate makes of a claim it keeps out.
@@ -585,6 +896,7 @@ fn served_row(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, c: &Candidate
     parts.push(Part { signal: Signal::Fused, value: relevance as f32 });
     parts.push(Part { signal: Signal::Recency, value: recency as f32 });
     parts.push(Part { signal: Signal::Matched, value: if m.matched { 1.0 } else { 0.0 } });
+    let (occurred, learned) = times_of(key, &c.row);
     Served {
         key: key.clone(),
         version: c.row.version(),
@@ -595,6 +907,8 @@ fn served_row(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, c: &Candidate
         score: m.score,
         parts,
         text: words_of(key, &c.row),
+        occurred,
+        learned,
     }
 }
 

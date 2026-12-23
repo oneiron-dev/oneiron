@@ -200,7 +200,19 @@ fn a_message_hit_folds_into_its_turn() {
 fn the_reader_budget_keeps_the_critical_row_first() {
     use super::ask::cut_to_reader_budget;
     use crate::forms::{CutWhy, Served};
-    let row = |name: &[u8], text: &str| Served { key: RowKey::new(TABLE_RECORD, name.to_vec()), version: id(name), kind: Name::new("memory.record"), place: place(), sources: Vec::new(), sources_not_shown: 0, score: 1.0, parts: Vec::new(), text: text.into() };
+    let row = |name: &[u8], text: &str| Served {
+        key: RowKey::new(TABLE_RECORD, name.to_vec()),
+        version: id(name),
+        kind: Name::new("memory.record"),
+        place: place(),
+        sources: Vec::new(),
+        sources_not_shown: 0,
+        score: 1.0,
+        parts: Vec::new(),
+        text: text.into(),
+        occurred: None,
+        learned: Moment(NOW_MS),
+    };
     let words = "the heron stood in the shallows of the river at dawn";
     let tokens = tiktoken_rs::o200k_base_singleton().count_ordinary(words) as u64;
     let mut served = vec![row(b"ordinary", words), row(b"critical", words), row(b"empty", "")];

@@ -869,7 +869,7 @@ pub enum RecallSignal {
     Walk,
 }
 
-/// One row recall served (`Served`): its key and its words; the scores are read past, never sent.
+/// One row recall served (`Served`): its key and its words; the scores and the two times are read past, never sent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecallServed {
     pub key: RowKey,
@@ -881,6 +881,8 @@ pub struct RecallServed {
     pub score: f32,
     pub parts: Vec<(RecallSignal, f32)>,
     pub text: String,
+    pub occurred: Option<Moment>,
+    pub learned: Moment,
 }
 
 /// The first four fields of recall's `Reply`, up to the rows served; the rest (the rows cut, the count a floor

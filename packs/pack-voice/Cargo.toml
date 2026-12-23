@@ -34,4 +34,5 @@ core-setting = { workspace = true }
 core-vault = { workspace = true }
 pack-model-routing = { path = "../pack-model-routing" }
 pack-egress-policy = { path = "../pack-egress-policy" }
+pack-recall-ranking = { path = "../pack-recall-ranking" }
 pack-agent-voices = { path = "../pack-agent-voices" }

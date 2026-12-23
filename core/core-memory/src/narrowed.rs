@@ -167,7 +167,17 @@ pub fn read_rows_after(view: &dyn View, table: &Name, filter: &Filter, prefix: &
 /// Row hole-list-index: one page of the newest entity rows at a place by the order the index upkeep keeps
 /// ([`index::newest_rows`]): an entry `admit` refuses is not read; a row `read` does not give is skipped and made up for.
 pub fn newest(view: &dyn View, at: &core_rows::memory::Newest, after: Option<&[u8]>, limit: usize, admit: &dyn Fn(&index::IndexedRow) -> bool, read: &dyn Fn(&RowKey) -> Option<Row>) -> (Vec<Seen>, Option<Vec<u8>>) {
-    let (rows, next) = index::newest_rows(view, &at.place, &at.facet, at.edited, after, limit, admit, read);
+    let (rows, next) = index::newest_rows(
+        view,
+        &at.place,
+        &at.facet,
+        at.edited,
+        None,
+        after,
+        limit,
+        admit,
+        read,
+    );
     (rows.into_iter().map(|(key, row)| Seen { key, row }).collect(), next)
 }
 

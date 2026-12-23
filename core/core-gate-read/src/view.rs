@@ -58,6 +58,10 @@ fn content(table: &Name) -> bool {
     *table != core_memory::shapes::TABLE_DOCUMENT && core_memory::shapes::is_content_table(table)
 }
 
+/// How many rows a read of a whole table takes from the store at a time, so that no more than these and the rows it
+/// selects are held at once.
+const ROWS_AT_ONCE: usize = 8_192;
+
 /// The purpose of the id a served row carries in Scope's `Shown` (its table and key).
 pub const PURPOSE_SHOWN_ROW: Purpose = Purpose::new("gate.shown_row");
 
@@ -1398,6 +1402,95 @@ impl NarrowedView {
         after: Option<&[u8]>,
         limit: usize,
     ) -> Vec<core_rows::memory::Seen> {
+        self.page(table, &|row| filter.selects(row), prefix, after, limit)
+    }
+
+    /// `MemoryCalls::read_by_clocks`: the rows of a content table `filter` and `by` select, cut at `limit` (0: no
+    /// cut), in key order or the rows written last first. As in [`Self::read_rows_after`], a row neither selects is
+    /// passed over before it is judged or recorded; and so is every row past the cut.
+    pub(crate) fn read_by_clocks(
+        &self,
+        table: &Name,
+        filter: &core_rows::memory::Filter,
+        by: &core_rows::memory::ByClocks,
+        limit: usize,
+    ) -> Vec<core_rows::memory::Seen> {
+        let selects = |row: &Row| filter.selects(row) && by.selects(table, row);
+        if !by.last_written_first {
+            return self.page(table, &selects, b"", None, limit);
+        }
+        if !content(table) {
+            return Vec::new();
+        }
+        let cut = if limit == 0 { usize::MAX } else { limit };
+        self.hand_out(self.last_written(table, filter, &selects, cut))
+    }
+
+    /// The rows of a content table `selects` says yes to and this view shows, the last written first, at most `cut`.
+    /// Entities written since a moment inside a place are found by the order Memory keeps of them; any other table is
+    /// read to its end. A row past the cut is not judged.
+    fn last_written(
+        &self,
+        table: &Name,
+        filter: &core_rows::memory::Filter,
+        selects: &dyn Fn(&Row) -> bool,
+        cut: usize,
+    ) -> Vec<(RowKey, Row)> {
+        use core_memory::index;
+        let base = self.base.borrow();
+        let written = |(_, row): &(RowKey, Row)| std::cmp::Reverse(row.stamp.when);
+        let mut rows: Vec<(RowKey, Row)> = Vec::new();
+        if let (Some(place), Some(since)) = (filter.inside, filter.written.from)
+            && *table == core_rows::memory::TABLE_ENTITY
+            && index::order_kept()
+        {
+            let read = |key: &RowKey| {
+                base.get(key)
+                    .filter(|row| selects(row) && self.shows(key, row))
+            };
+            let kinds: BTreeSet<&Name> = filter.kinds.iter().collect();
+            let mut facets: Vec<String> = kinds.into_iter().map(index::facet_of_row_kind).collect();
+            if facets.is_empty() {
+                facets.push(String::new());
+            }
+            for facet in &facets {
+                let any = |_: &index::IndexedRow| true;
+                let since = Some(since);
+                let page =
+                    index::newest_rows(&*base, &place, facet, false, since, None, cut, &any, &read);
+                rows.extend(page.0);
+            }
+            rows.sort_by_key(written);
+            rows.truncate(cut);
+            return rows;
+        }
+        let mut from = Vec::new();
+        loop {
+            let read = base.scan_range(table, &from, None, ROWS_AT_ONCE);
+            let ended = read.len() < ROWS_AT_ONCE;
+            if let Some((last, _)) = read.last() {
+                from = [last.as_slice(), &[0]].concat();
+            }
+            let selected = read.into_iter().filter(|(_, row)| selects(row));
+            rows.extend(selected.map(|(k, row)| (RowKey::new(table.clone(), k), row)));
+            if ended {
+                break;
+            }
+        }
+        rows.sort_by_key(written);
+        let shown = rows.into_iter().filter(|(key, row)| self.shows(key, row));
+        shown.take(cut).collect()
+    }
+
+    /// The page of [`Self::read_rows_after`], of the rows `selects` says yes to.
+    fn page(
+        &self,
+        table: &Name,
+        selects: &dyn Fn(&Row) -> bool,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<core_rows::memory::Seen> {
         if !content(table) {
             return Vec::new();
         }
@@ -1423,20 +1516,11 @@ impl NarrowedView {
                 if !k.starts_with(prefix) || out.len() >= cut {
                     break;
                 }
-                if !filter.selects(&row) || !self.in_kept_bound(table, &row) {
+                if !selects(&row) {
                     continue;
                 }
                 let key = RowKey::new(table.clone(), k);
-                if !self.gives(&key, &row) {
-                    continue;
-                }
-                let is_shown = {
-                    let base = self.base.borrow();
-                    core_memory::marks::presence(&*base, &key)
-                        == Some(core_memory::life::PresenceState::Shown)
-                        && core_memory::shapes::level_of(&*base, &key, &row).is_some()
-                };
-                if is_shown {
+                if self.shows(&key, &row) {
                     out.push((key, row));
                 }
             }
@@ -1446,8 +1530,23 @@ impl NarrowedView {
             cursor = next_key(&last);
             window = window.saturating_mul(2);
         }
-        let mut seen = Vec::with_capacity(out.len());
-        for (key, row) in out {
+        self.hand_out(out)
+    }
+
+    /// True when a read of rows may hand this row of a content table to the body.
+    fn shows(&self, key: &RowKey, row: &Row) -> bool {
+        if !self.in_kept_bound(&key.table, row) || !self.gives(key, row) {
+            return false;
+        }
+        let base = self.base.borrow();
+        core_memory::marks::presence(&*base, key) == Some(core_memory::life::PresenceState::Shown)
+            && core_memory::shapes::level_of(&*base, key, row).is_some()
+    }
+
+    /// The rows a read hands to the body, each recorded as served.
+    fn hand_out(&self, rows: Vec<(RowKey, Row)>) -> Vec<core_rows::memory::Seen> {
+        let mut seen = Vec::with_capacity(rows.len());
+        for (key, row) in rows {
             self.record(&key, &row);
             let row = self.handed(&key, row);
             seen.push(core_rows::memory::Seen { key, row });
@@ -1937,6 +2036,86 @@ mod tests {
                 .iter()
                 .any(|(k, _)| *k == other)
         );
+    }
+
+    /// A read by the clocks hands a body the rows written last since a moment, at most its limit, and none other is
+    /// among the rows the act was served: not one written before the moment, not one past the cut. So of records, whose
+    /// table is read to its end, and of entities, which are found by the order Memory keeps.
+    #[test]
+    fn a_read_by_the_clocks_serves_no_row_from_before_its_window_nor_past_its_cut() {
+        use core_rows::memory::{ByClocks, EntityBody, Filter, MemoryCalls};
+        use core_rows::memory::{TABLE_ENTITY, TABLE_RECORD};
+        let mut v = vault();
+        let kinds = [NOTE, PAGE].map(|kind| v.tables.kinds.get(&kind).expect("declared").clone());
+        let (mut notes, mut pages) = (Vec::new(), Vec::new());
+        for when in [10_u64, 20, 30, 40] {
+            let origin = when.to_be_bytes();
+            let (who, home) = (id("owner"), world("home"));
+            let class = WriterClass::Human;
+            let writer = Writer { id: who, class };
+            let at = Moment(when);
+            let cx = WriteContext { writer, at };
+            let stamp = Stamp {
+                who,
+                when: at,
+                basis: id("receipt"),
+                machine: id("this machine"),
+            };
+            let new = NewRecord {
+                place: home,
+                text: "a note".into(),
+                fields: BTreeMap::new(),
+                source: Source::UserStated,
+                level: level::PRIVATE,
+                written_from: Vec::new(),
+                origin: origin.to_vec(),
+            };
+            let (note, batch) = core_memory::put_record(&v.store.snapshot(), &kinds[0], &cx, new)
+                .expect("Memory's put of a record");
+            v.write
+                .apply(Change::from_batch(batch, &stamp))
+                .expect("applied");
+            notes.push(RowKey::by_id(TABLE_RECORD, note.0));
+            let page = core_memory::entity_id(&PAGE, &origin);
+            let body = EntityBody::new(PAGE, "a page");
+            let base = v.store.snapshot();
+            let batch = core_memory::put_entity(&base, &kinds[1], &cx, page, home, &body, &[])
+                .expect("Memory's put of an entity");
+            v.write
+                .apply(Change::from_batch(batch, &stamp))
+                .expect("applied");
+            pages.push(RowKey::by_id(TABLE_ENTITY, page.0));
+        }
+        let filter = Filter {
+            inside: Some(world("home")),
+            written: Window {
+                from: Some(Moment(20)),
+                until: None,
+            },
+            ..Filter::default()
+        };
+        let by = ByClocks {
+            holds: None,
+            last_written_first: true,
+        };
+        for (table, keys) in [(TABLE_RECORD, notes), (TABLE_ENTITY, pages)] {
+            let last_first: Vec<RowKey> = keys.into_iter().skip(1).rev().collect();
+            for limit in [0, 2] {
+                let view = view(&v, owner());
+                let given = view
+                    .memory()
+                    .read_by_clocks(&view, &table, &filter, &by, limit);
+                let mut given: Vec<RowKey> = given.into_iter().map(|seen| seen.key).collect();
+                let kept = if limit == 0 { 3 } else { limit };
+                assert_eq!(given, last_first[..kept], "{table}, at most {limit}");
+                given.sort();
+                let served: Vec<RowKey> = view.served().into_iter().map(|row| row.key).collect();
+                assert_eq!(
+                    served, given,
+                    "{table}: what was handed over, and nothing else"
+                );
+            }
+        }
     }
 
     /// The third text-door run's LOW (reading 1, `handed`): the mark of a purged document row is handed to a pack's

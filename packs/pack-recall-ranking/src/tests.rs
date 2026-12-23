@@ -43,10 +43,14 @@ mod keys_in_force {
 /// The reply as a caller that spelt the eleven-field form (`recall.form.reply`, FROZEN by the brief's section 8)
 /// reads it: field by field, EXACTLY (postcard, nothing left over), as pack-voice's `called::Reply` and its
 /// `forms::read_exactly` do. Every reply the body makes must read so: the stand-in doors of the body call
-/// `reads_exactly` on the replies they make (a budget that cut every row, an unreadable claim, a drill).
+/// `reads_exactly` on the replies they make (a budget that cut every row, an unreadable claim, a drill). A served row is
+/// spelt here too, its two times last: a copy of nine fields misreads a reply that holds a row.
 pub(crate) mod an_older_callers_copy_of_the_reply {
-    use crate::forms::{Cut, Empty, Mark, ModelStage, Read, ReadMade, Reply, Served};
+    use crate::forms::{Cut, Empty, Mark, ModelStage, Part, Read, ReadMade, Reply};
     use core_pack_api::base::Id;
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::scope::{Moment, Place};
+    use core_pack_api::rows::store::RowKey;
     use serde::Deserialize;
 
     #[derive(Deserialize)]
@@ -63,11 +67,27 @@ pub(crate) mod an_older_callers_copy_of_the_reply {
 
     #[derive(Deserialize)]
     #[allow(dead_code)]
+    struct ServedOfElevenFields {
+        key: RowKey,
+        version: Id,
+        kind: Name,
+        place: Place,
+        sources: Vec<RowKey>,
+        sources_not_shown: u32,
+        score: f32,
+        parts: Vec<Part>,
+        text: String,
+        occurred: Option<Moment>,
+        learned: Moment,
+    }
+
+    #[derive(Deserialize)]
+    #[allow(dead_code)]
     struct ReplyOfElevenFields {
         mark: Mark,
         why: Vec<WhyOfSevenValues>,
         effort: String,
-        rows: Vec<Served>,
+        rows: Vec<ServedOfElevenFields>,
         cut: Vec<Cut>,
         withheld_by_floor: u32,
         empty: Option<Empty>,

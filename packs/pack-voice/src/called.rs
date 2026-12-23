@@ -482,6 +482,8 @@ pub struct Served {
     pub score: f32,
     pub parts: Vec<ScorePart>,
     pub text: String,
+    pub occurred: Option<Moment>,
+    pub learned: Moment,
 }
 
 /// The names file's `Part` of a served row (named apart from the hub's `Part` here).

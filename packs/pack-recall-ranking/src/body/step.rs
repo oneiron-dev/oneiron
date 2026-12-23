@@ -2,7 +2,7 @@
 //! how many rows it was served); it gives no power: every step reads again through the act's view, so a row the
 //! reader lost since is not served, and a forged handle reaches nothing a fresh ask would not.
 
-use super::ask::{Skip, ask_with_rows_past_budget, cut_of_the_gate, status_gate};
+use super::ask::{Skip, ask_with_rows_past_budget, cut_of_the_gate, status_gate, times_of};
 use super::{Keys, refused};
 use crate::forms::{AskArgs, Mark, Read, Reply, Served, Step, StepArgs, Why};
 use crate::words;
@@ -82,7 +82,20 @@ fn drill(view: &dyn View, core: &dyn CoreCalls, row: &core_pack_api::rows::store
                 return None;
             }
             let of = memory.sources_of(view, key).unwrap_or_default();
-            Some(Served { key: key.clone(), version: source.version(), kind: source.kind.clone(), place: source.place, sources: of.shown, sources_not_shown: of.not_shown as u32, score: 0.0, parts: Vec::new(), text: String::new() })
+            let (occurred, learned) = times_of(key, &source);
+            Some(Served {
+                key: key.clone(),
+                version: source.version(),
+                kind: source.kind.clone(),
+                place: source.place,
+                sources: of.shown,
+                sources_not_shown: of.not_shown as u32,
+                score: 0.0,
+                parts: Vec::new(),
+                text: String::new(),
+                occurred,
+                learned,
+            })
         })
         .collect();
     let reads = vec![crate::forms::ReadMade { read: Read::Sources, hits: rows.len() as u32 }];

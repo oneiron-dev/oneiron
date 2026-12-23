@@ -114,6 +114,14 @@ impl Window {
     pub fn contains(&self, at: Moment) -> bool {
         self.from.is_none_or(|f| at >= f) && self.until.is_none_or(|u| at < u)
     }
+    /// True when some moment lies in both, or `self` starts inside `other`: a stretch that ends where it starts is one
+    /// moment, met at that moment.
+    pub fn meets(&self, other: &Window) -> bool {
+        let starts_inside = self.from.is_some_and(|from| other.contains(from));
+        let from = self.from.max(other.from).unwrap_or_default();
+        let until = [self.until, other.until].into_iter().flatten().min();
+        starts_inside || until.is_none_or(|until| from < until)
+    }
     /// True when every moment of `self` is a moment of `outer`.
     pub fn is_inside(&self, outer: &Window) -> bool {
         let from_ok = match (self.from, outer.from) {
@@ -275,6 +283,22 @@ mod tests {
     const P: Purpose = Purpose::new("test.rows.scope");
     fn id(s: &str) -> Id {
         Id::of(P, &[s.as_bytes()])
+    }
+
+    proptest::proptest! {
+        /// Two stretches meet exactly when a moment lies in both, or the first is a moment inside the second: open
+        /// ends, stretches of one moment and stretches that end before they start among them.
+        #[test]
+        fn a_window_meets_another_where_a_moment_lies_in_both_or_its_start_lies_in_the_other(
+            ends in proptest::array::uniform4(proptest::option::of(0u64..6)),
+        ) {
+            let [from, until, other_from, other_until] = ends.map(|end| end.map(Moment));
+            let one = Window { from, until };
+            let other = Window { from: other_from, until: other_until };
+            let shared = (0..7).map(Moment).any(|at| one.contains(at) && other.contains(at));
+            let starts_inside = from.is_some_and(|from| other.contains(from));
+            proptest::prop_assert_eq!(one.meets(&other), shared || starts_inside);
+        }
     }
 
     #[test]

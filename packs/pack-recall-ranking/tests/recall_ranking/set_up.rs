@@ -5,7 +5,7 @@ use core_gate::types::CallAnswer;
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::memory::Source;
-use core_pack_api::rows::scope::{Place, level};
+use core_pack_api::rows::scope::{Place, Window, level};
 use core_pack_api::rows::store::RowKey;
 use core_secret::KeyHandle;
 use pack_recall_ranking::forms::{AskArgs, Reply};
@@ -78,7 +78,7 @@ pub fn ask(vault: &mut Vault, args: &AskArgs) -> Reply {
     ask_by(vault, None, args)
 }
 
-/// A question at light effort, with no window (the effort adds its anchor of now, which is no read of the core: G11).
+/// A question at light effort, with no window (the effort adds its anchor of now).
 pub fn light(question: &str) -> AskArgs {
     AskArgs { question: question.into(), effort: Some("light".into()), ..AskArgs::default() }
 }
@@ -92,8 +92,20 @@ pub fn person(vault: &mut Vault, origin: &str) -> Id {
     Id::from_stored(&key.key).expect("an entity's key is its id")
 }
 
-/// A claim about `subject` stated by the Owner with the core's own verb: its key.
+/// A claim about `subject` that names no time it holds, stated by the Owner with the core's own verb: its key.
 pub fn claim(vault: &mut Vault, subject: Id, predicate: &'static str, value: &str, origin: &str) -> RowKey {
+    claim_that_holds(vault, subject, predicate, value, origin, Window::ALWAYS)
+}
+
+/// [`claim`] that says it holds in the window `holds`.
+pub fn claim_that_holds(
+    vault: &mut Vault,
+    subject: Id,
+    predicate: &'static str,
+    value: &str,
+    origin: &str,
+    holds: Window,
+) -> RowKey {
     use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
     use core_pack_api::rows::memory::{EntityId, Stake};
     let new = StateClaimInput {
@@ -101,7 +113,7 @@ pub fn claim(vault: &mut Vault, subject: Id, predicate: &'static str, value: &st
         subject: EntityId(subject),
         predicate: core_pack_api::base::register::Name::new(predicate),
         value: value.into(),
-        holds: core_pack_api::rows::scope::Window::ALWAYS,
+        holds,
         source: Source::UserStated,
         stake: Stake::Ordinary,
         level: level::PRIVATE,

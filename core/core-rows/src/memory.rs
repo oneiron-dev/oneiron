@@ -386,6 +386,10 @@ impl ClaimBody {
     pub fn holds_at(&self, at: Moment) -> bool {
         self.holds.contains(at)
     }
+    /// The time the claim says it holds, its occurred clock; `None` for a claim that names none ([`Window::ALWAYS`]).
+    pub fn dated(&self) -> Option<Window> {
+        (self.holds != Window::ALWAYS).then_some(self.holds)
+    }
 }
 
 /// Need G45: the key of the row of the text operation `op` of `entity`'s document (an operation of any line of it),
@@ -541,6 +545,39 @@ impl Filter {
         (self.kinds.is_empty() || self.kinds.contains(&row.kind))
             && self.inside.is_none_or(|p| row.place.is_inside(&p))
             && self.written.contains(row.stamp.when)
+    }
+}
+
+/// What a read by a row's two clocks asks beside its [`Filter`] ([`MemoryCalls::read_by_clocks`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct ByClocks {
+    /// Only claims that name a time they hold ([`ClaimBody::dated`]) which meets this window ([`Window::meets`]); no
+    /// row that is not a claim. `None`: every row the filter selects.
+    pub holds: Option<Window>,
+    /// The rows written last come first, so that a cut leaves out the earliest; else key order.
+    pub last_written_first: bool,
+}
+
+impl ByClocks {
+    /// True when the row of `table` meets the window on the occurred clock, or none is asked.
+    pub fn selects(&self, table: &Name, row: &Row) -> bool {
+        self.holds.is_none_or(|asked| {
+            let claim = (*table == TABLE_CLAIM)
+                .then(|| row.read::<ClaimBody>())
+                .flatten();
+            claim
+                .and_then(|claim| claim.dated())
+                .is_some_and(|holds| holds.meets(&asked))
+        })
+    }
+    /// What this read keeps of `rows` of `table`, given in key order and whole: at most `limit` (0: no cut).
+    pub fn pick(&self, table: &Name, mut rows: Vec<Seen>, limit: usize) -> Vec<Seen> {
+        rows.retain(|seen| self.selects(table, &seen.row));
+        if self.last_written_first {
+            rows.sort_by_key(|seen| std::cmp::Reverse(seen.row.stamp.when));
+        }
+        rows.truncate(if limit == 0 { usize::MAX } else { limit });
+        rows
     }
 }
 
@@ -777,6 +814,23 @@ pub trait MemoryCalls {
         rows.retain(|seen| seen.key.key.starts_with(prefix) && after.is_none_or(|after| seen.key.key.as_slice() > after));
         rows.truncate(if limit == 0 { usize::MAX } else { limit });
         rows
+    }
+    /// Need G11: the rows of `table` the filter selects, read by their two clocks: claims by the time they say they
+    /// hold, whenever they were written, and any table with the rows written last first ([`ByClocks`]); at most `limit`
+    /// (0: no cut). The narrowing comes before the cut. It can NOT reach a row `read_rows` does not give, and a row
+    /// outside the window or past the cut is not among those the act was served. For the rows written last first it
+    /// reads the table to its end, but for entities written since a moment inside a place, which Memory keeps in that
+    /// order. The body given here picks from `read_rows`, so every Memory answers it; the Gate's replaces it, so that
+    /// no row it leaves out is handed to the body.
+    fn read_by_clocks(
+        &self,
+        view: &dyn View,
+        table: &Name,
+        filter: &Filter,
+        by: &ByClocks,
+        limit: usize,
+    ) -> Vec<Seen> {
+        by.pick(table, self.read_rows(view, table, filter, 0), limit)
     }
     /// Row hole-list-index: one page of the newest entity rows inside `at.place` (of the facet `at.facet`: "" for
     /// every row, else the entity's field `kind`), by first version or (`at.edited`) newest version, from the entry
