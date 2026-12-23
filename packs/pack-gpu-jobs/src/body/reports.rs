@@ -145,18 +145,18 @@ enum RoomStandingOutcome {
 }
 
 fn no_talk_in_vault(refusal: &Refusal) -> bool {
-    refusal.word.as_str() == "gate.not_available_here"
-        || (refusal.word.as_str() == "pack.route_halted"
-            && refusal
-                .why
-                .contains("the pack talk is not installed in this vault"))
+    refusal.word.as_str() == "pack.route_halted"
+        && refusal
+            .why
+            .starts_with("the pack talk is not installed in this vault")
 }
 
 fn query_room_standing(call: &Call, room: Id, person: Id) -> RoomStandingOutcome {
     let Some(filler) = call.filler(&keys::ROOM_FILLED_BY) else {
         return RoomStandingOutcome::Refused;
     };
-    let port_call = PortCall::new(ports::TALK_ROOM, ports::TALK_ROOM_STANDING).filled_by(filler);
+    let port_call =
+        PortCall::new(ports::TALK_ROOM, ports::TALK_ROOM_STANDING).filled_by(filler.clone());
     let req = encode(&WireRoomStandingAsk { room, person });
     match call.core.call_port(&port_call, &req, None) {
         PortAnswer::Answered(bytes) => {
@@ -165,7 +165,7 @@ fn query_room_standing(call: &Call, room: Id, person: Id) -> RoomStandingOutcome
                 _ => RoomStandingOutcome::Refused,
             }
         }
-        PortAnswer::Refused(refusal) if no_talk_in_vault(&refusal) => {
+        PortAnswer::Refused(refusal) if filler.as_str() == "talk" && no_talk_in_vault(&refusal) => {
             RoomStandingOutcome::NoTalkInVault
         }
         _ => RoomStandingOutcome::Refused,
@@ -443,14 +443,12 @@ fn project_status_fields(
             key: None,
             clears_at: None,
         }),
-        (Some(MeterSuspension::Unavailable { machine: m }), Some(pm)) if m == pm => {
-            Some(Blocker {
-                word: words::MACHINE_NOT_READY,
-                machine: Some(m),
-                key: None,
-                clears_at: None,
-            })
-        }
+        (Some(MeterSuspension::Unavailable { machine: m }), Some(pm)) if m == pm => Some(Blocker {
+            word: words::MACHINE_NOT_READY,
+            machine: Some(m),
+            key: None,
+            clears_at: None,
+        }),
         _ => None,
     };
 
@@ -1069,6 +1067,42 @@ mod tests {
     use crate::purposes;
     use proptest::prelude::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn no_talk_in_vault_never_accepts_not_available_here_or_other_halted_routes() {
+        assert!(!no_talk_in_vault(&Refusal::new(
+            Name::new("gate.not_available_here"),
+            "no port talk.room is declared in the tables of this call",
+        )));
+        assert!(!no_talk_in_vault(&Refusal::new(
+            Name::new("gate.not_available_here"),
+            "the body of talk.room.standing is not on this machine",
+        )));
+        assert!(!no_talk_in_vault(&Refusal::new(
+            Name::new("gate.not_available_here"),
+            "the pack talk is not installed in this vault",
+        )));
+        assert!(!no_talk_in_vault(&Refusal::new(
+            Name::new("pack.route_halted"),
+            "the pack talk is Off: its routes are halted",
+        )));
+        assert!(!no_talk_in_vault(&Refusal::new(
+            Name::new("pack.route_halted"),
+            "the pack talk has another pin in force than the one this call was built from",
+        )));
+        assert!(!no_talk_in_vault(&Refusal::new(
+            Name::new("pack.route_halted"),
+            "the pack other is not installed in this vault",
+        )));
+        assert!(no_talk_in_vault(&Refusal::new(
+            Name::new("pack.route_halted"),
+            "the pack talk is not installed in this vault",
+        )));
+        assert!(no_talk_in_vault(&Refusal::new(
+            Name::new("pack.route_halted"),
+            "the pack talk is not installed in this vault: the tables of this call were built from no pin of it",
+        )));
+    }
 
     fn test_id(seed: u64) -> Id {
         Id::of(purposes::REPORT, &[&seed.to_be_bytes()])

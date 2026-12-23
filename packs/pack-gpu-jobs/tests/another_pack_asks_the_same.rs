@@ -24,14 +24,16 @@ mod seats;
 use core_gate::Gate;
 use core_gate::core_body::part_a::{pack as pack_body, setting};
 use core_gate::core_body::part_b::grant;
+use core_gate::effect::{LookUp, OutsidePort, SendOutcome};
 use core_gate::meter::{Admission, MachineId, Mode, Quote};
 use core_gate::open::{OpenArgs, Start, StoreAt};
-use core_gate::types::{CallId, CallReq, Times};
+use core_gate::types::{CallId, CallReq, ReadState, Times};
 use core_grant::{GrantId, Reach};
 use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId, Unit, UnitClass};
 use core_pack_api::base::fingerprint::{Id, file_hash};
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::{Holder, pack_holder, powers};
 use core_pack_api::decls::setting::{Value, place_key};
 use core_pack_api::gate_facts::{
@@ -42,10 +44,11 @@ use core_pack_api::gate_facts::{
 };
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, ContentHash, CoreCalls, Declaration,
-    HookOutcome, HookPoint, Pin, PortCall, RequestFrame, VerbDecl, Version, read_input,
+    EffectDecl, HookOutcome, HookPoint, Pin, PortCall, RequestFrame, Undo, VerbDecl, Version,
+    read_input,
 };
 use core_secret::Keystore;
 use laboratory::{Before, Scope, bytes, frame, id};
@@ -68,6 +71,9 @@ const PORCH_PROBE: Name = Name::new("porch.probe");
 const PORCH_UNDECLARED: Name = Name::new("porch.undeclared");
 const PORCH_INTERNAL: Name = Name::new("porch.call_internal");
 const PORCH_GUARDS: Name = Name::new("porch.guards");
+const PORCH_WRITE: Name = Name::new("porch.write");
+const PORCH_ROW: Name = Name::new("porch.row");
+const PORCH_ROWS_EFFECT: Name = Name::new("porch.rows");
 const PORCH_FORM_IN: Name = Name::new("porch.form.in");
 const PORCH_FORM_OUT: Name = Name::new("porch.form.out");
 
@@ -130,6 +136,9 @@ enum PorchAsk {
     CallOutcome {
         req: CallOutcomeRequest,
     },
+    WriteRow {
+        key: Id,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +158,11 @@ fn porch_declaration() -> Declaration {
     // Same body, NO port lines listed.
     let undeclared = VerbDecl::read(PORCH_UNDECLARED, PORCH_FORM_IN, PORCH_FORM_OUT);
     let call_internal = VerbDecl::read(PORCH_INTERNAL, PORCH_FORM_IN, PORCH_FORM_OUT);
+    d.kinds = vec![KindDecl::new(PORCH_ROW, PORCH_ROW, Shape::Table)];
+    d.effects = vec![EffectDecl {
+        name: PORCH_ROWS_EFFECT,
+        guarded: false,
+    }];
     let guards = VerbDecl::read(PORCH_GUARDS, PORCH_FORM_IN, PORCH_FORM_OUT)
         .calling(routing::port::CATALOGUE, routing::port::CATALOGUE_FOR_LEAD)
         .calling(gate_facts::PORT, gate_facts::PERSON_SETTING)
@@ -158,7 +172,15 @@ fn porch_declaration() -> Declaration {
         .calling(gate_facts::PORT, gate_facts::OPENING_INTAKE)
         .calling(gate_facts::PORT, gate_facts::EFFECT_MONEY)
         .calling(gate_facts::PORT, gate_facts::CALL_OUTCOME);
-    d.verbs = vec![probe, undeclared, call_internal, guards];
+    let write = VerbDecl::write(
+        PORCH_WRITE,
+        PORCH_FORM_IN,
+        PORCH_FORM_OUT,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &[PORCH_ROWS_EFFECT],
+    );
+    d.verbs = vec![probe, undeclared, call_internal, guards, write];
     d
 }
 
@@ -321,6 +343,14 @@ impl CompiledBody for PorchBody {
                 let ans = core.call_port(&pc, &req.encode(), None).answered()?;
                 let decoded = CallOutcomeAnswer::read(&ans).expect("call outcome answer");
                 bytes(&decoded)
+            }
+            PorchAsk::WriteRow { key } => {
+                let rk = RowKey::by_id(PORCH_ROW, key);
+                return Ok(Answer {
+                    batch: Batch::new().put(Draft::of(rk.clone(), PORCH_ROW, cx.place, &key)),
+                    output: bytes(&rk),
+                    ..Answer::default()
+                });
             }
         };
         Ok(Answer {
@@ -638,6 +668,116 @@ fn reserve_compute_booking(s: &mut Seats, line: LineId, effect: Id, seconds: u64
     })
 }
 
+/// Persists a genuine `NoRoom` `budget.fact` row for `gpu`'s `effect` at `place()` by attempting
+/// an over-cap `reserve_metered` under `gpu.order.authorize`.
+fn record_gpu_no_room(s: &mut Seats, line: LineId, effect: Id, seconds: u64) {
+    let call = CallId::of(&[b"no-room", &effect.to_stored()]);
+    let machine = MachineId(s.v.this_machine().id);
+    let quote = Quote {
+        request: IssuerRequest {
+            issuer: machine,
+            generation: 1,
+            hold: HoldRequest {
+                line,
+                amount: seconds,
+                unit: Unit::new(UnitClass::ComputeSeconds, SECONDS),
+                held_for: HeldFor::Act(call.0),
+            },
+        },
+        effect,
+        client: machine,
+        person: s.lead.person.0,
+        provider: "home".into(),
+        account: "local".into(),
+        parents: Vec::new(),
+        mode: Mode::Measured,
+        quantum_ms: 1_000,
+        units: 1,
+        restrictions: Vec::new(),
+    };
+    let (lead, device) = (s.lead, s.v.device_keys());
+    on_raw_gate(&mut s.v, |gate, times| {
+        let challenge = gate.challenge_for(call, times).message();
+        let req = CallReq {
+            call,
+            verb: verbs::ORDER_AUTHORIZE,
+            input: frame(Vec::new()).encode(),
+            presented: device.proof(&lead.key, &challenge),
+            for_whom: None,
+            place: place(),
+        };
+        let err = gate.reserve_metered(&req, &quote, times).unwrap_err();
+        assert_eq!(err.word.as_str(), "gate.meter_no_room");
+    });
+}
+
+struct MeteredLaunchPort {
+    line: LineId,
+    amount: u64,
+}
+
+impl OutsidePort for MeteredLaunchPort {
+    fn send(&self, _: Id, _: &[u8]) -> SendOutcome {
+        SendOutcome::Failed {
+            why: "probe only".into(),
+        }
+    }
+
+    fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
+        LookUp::CannotTell
+    }
+
+    fn meters_operation(&self, operation: Option<&Name>) -> bool {
+        operation.is_some_and(|op| op.as_str() == "linux-scope.host.launch")
+    }
+
+    fn meter_quote(
+        &self,
+        read: &ReadState,
+        call: CallId,
+        person: Id,
+        _place: Place,
+        operation: Option<&Name>,
+        request: &[u8],
+        _now: Moment,
+    ) -> Result<Quote, Refusal> {
+        if operation.map(Name::as_str) != Some("linux-scope.host.launch") {
+            return Err(Refusal::new(
+                Name::new("gate.meter_unavailable"),
+                "unexpected operation",
+            ));
+        }
+        let req_frame = RequestFrame::read(request)
+            .ok_or_else(|| Refusal::new(Name::new("gate.meter_unavailable"), "frame unreadable"))?;
+        let ask: ScopeLaunch = postcard::from_bytes(&req_frame.body)
+            .map_err(|_| Refusal::new(Name::new("gate.meter_unavailable"), "launch unreadable"))?;
+        let line_row = core_line::read_line(&read.snapshot, &self.line)
+            .ok_or_else(|| Refusal::new(Name::new("gate.meter_unavailable"), "line missing"))?;
+        Ok(Quote {
+            request: IssuerRequest {
+                issuer: line_row.issuer,
+                generation: line_row.generation,
+                hold: HoldRequest {
+                    line: self.line,
+                    amount: self.amount,
+                    unit: line_row.unit,
+                    held_for: HeldFor::Act(call.0),
+                },
+            },
+            effect: ask.key,
+            client: line_row.issuer,
+            person,
+            provider: "home".into(),
+            account: "local".into(),
+            parents: Vec::new(),
+            mode: Mode::Measured,
+            quantum_ms: 1_000,
+            units: 1,
+            restrictions: Vec::new(),
+        })
+    }
+}
+
 fn strip_to_old_declarations() -> (Declaration, Declaration, Declaration) {
     let mut old_gpu = gpu::declaration();
     old_gpu.version = Version::new(0, 0, 9);
@@ -705,6 +845,7 @@ fn must_prove_1_porch_gets_same_answers_as_gpu_undeclared_stops_and_gate_interna
             PORCH_UNDECLARED,
             PORCH_INTERNAL,
             PORCH_GUARDS,
+            PORCH_WRITE,
             routing::verbs::OFFERS,
         ],
         Reach::At(place()),
@@ -897,29 +1038,222 @@ fn must_prove_1_porch_gets_same_answers_as_gpu_undeclared_stops_and_gate_interna
     );
     assert!(own_power.holds);
 
-    // `gate.facts.meter_shortage` for gpu's ticket asked by porch never leaks gpu's order.
-    let ticket_key = RowKey::new(
-        kinds::TICKET,
-        [
-            core_pack_api::rows::form::encode(&place())
-                .unwrap()
-                .as_slice(),
-            b"/",
-            job.ticket.ticket.to_stored().as_slice(),
-        ]
-        .concat(),
-    );
-    let shortage: MeterShortageAnswer = s.call(
+    // `gate.facts.meter_shortage`: exercise BOTH a persisted `NoRoom` `budget.fact` row for gpu's
+    // effect AND a live metered outside port / exhausted cap path, proving:
+    //  1. gpu itself returns `short == true` (reported as `gpu.cap_full` by `gpu.order.status`),
+    //  2. porch returns `short == false` in all three attack variants (gpu's ticket_key, dummy
+    //     ticket_key + empty body, porch's own valid row key at place()), and
+    //  3. a different `Place` returns `short == false` too.
+    let ticket_key_of = |ticket_id: Id| {
+        RowKey::new(
+            kinds::TICKET,
+            [
+                core_pack_api::rows::form::encode(&place())
+                    .unwrap()
+                    .as_slice(),
+                b"/",
+                ticket_id.to_stored().as_slice(),
+            ]
+            .concat(),
+        )
+    };
+    let launch_op = Name::new("linux-scope.host.launch");
+    let dummy_ticket = RowKey::by_id(kinds::TICKET, id("dummy-ticket"));
+    let _ = &job;
+
+    // (A) Persisted `NoRoom` `budget.fact` row for a real unbooked placed gpu order.
+    let (job_no_room, order_no_room) = s.ordered("shortage-budget-fact");
+    let _: PassReport = s.v.owner(jobs::LOOP_PLACE, &(), place());
+    let placement_no_room = s.seen(order_no_room).placements[0].1.key;
+    let ticket_no_room = ticket_key_of(job_no_room.ticket.ticket);
+    // Remaining room on `line` is 58 (cap 100 - 42 held), so 80 triggers `gate.meter_no_room`.
+    record_gpu_no_room(&mut s, line, placement_no_room, 80);
+
+    // 1a. gpu itself querying `gate.facts.meter_shortage` via `gpu.order.status` observes `short == true`.
+    let status_no_room: OrderStatusSeen = s.call(
         s.lead,
-        PORCH_GUARDS,
-        &PorchAsk::MeterShortage {
-            effect: id("unbooked"),
-            ticket_key,
-            operation: Name::new("linux-scope.host.launch"),
-            body: vec![1, 2, 3],
+        verbs::ORDER_STATUS,
+        &OrderRef {
+            order: order_no_room,
         },
     );
-    assert!(!shortage.short);
+    assert_eq!(status_no_room.reason, Some(words::CAP_FULL));
+    assert_eq!(
+        status_no_room.blocker.as_ref().map(|b| b.word.clone()),
+        Some(words::CAP_FULL)
+    );
+
+    // Create porch's own valid rows at `place()` and at `elsewhere()` authored directly by s.lead.
+    let porch_row_here: RowKey = s.call(
+        s.lead,
+        PORCH_WRITE,
+        &PorchAsk::WriteRow {
+            key: id("porch-own-row-here"),
+        },
+    );
+    s.v.give(
+        Holder::person(s.lead.person),
+        None,
+        &[PORCH_GUARDS, PORCH_WRITE],
+        Reach::At(elsewhere()),
+    );
+    let porch_row_elsewhere: RowKey = s.v.done_by(
+        Some(s.lead.key),
+        PORCH_WRITE,
+        &PorchAsk::WriteRow {
+            key: id("porch-own-row-elsewhere"),
+        },
+        elsewhere(),
+    );
+
+    // 2a. porch attack variants against gpu's persisted `NoRoom` `budget.fact` row:
+    for (label, tk, body) in [
+        ("gpu ticket_key", ticket_no_room.clone(), vec![1, 2, 3]),
+        (
+            "dummy ticket_key + empty body",
+            dummy_ticket.clone(),
+            Vec::new(),
+        ),
+        (
+            "porch own valid row + empty body",
+            porch_row_here.clone(),
+            Vec::new(),
+        ),
+        (
+            "porch own valid row + body",
+            porch_row_here.clone(),
+            vec![1, 2, 3],
+        ),
+    ] {
+        let ans: MeterShortageAnswer = s.call(
+            s.lead,
+            PORCH_GUARDS,
+            &PorchAsk::MeterShortage {
+                effect: placement_no_room,
+                ticket_key: tk,
+                operation: launch_op.clone(),
+                body,
+            },
+        );
+        assert!(
+            !ans.short,
+            "porch must not probe gpu's NoRoom budget.fact ({label})"
+        );
+    }
+
+    // 3a. Different Place (`elsewhere()`) returns `short == false` too.
+    for (label, tk) in [
+        ("elsewhere + gpu ticket_key", ticket_no_room.clone()),
+        ("elsewhere + dummy ticket_key", dummy_ticket.clone()),
+        ("elsewhere + porch row", porch_row_elsewhere.clone()),
+    ] {
+        let ans: MeterShortageAnswer = s.v.done_by(
+            Some(s.lead.key),
+            PORCH_GUARDS,
+            &PorchAsk::MeterShortage {
+                effect: placement_no_room,
+                ticket_key: tk,
+                operation: launch_op.clone(),
+                body: Vec::new(),
+            },
+            elsewhere(),
+        );
+        assert!(
+            !ans.short,
+            "different place must not probe gpu's NoRoom budget.fact ({label})"
+        );
+    }
+
+    // (B) Live metered outside port / exhausted cap path (NO `budget.fact` row for `placement_live`).
+    s.v.build = s.v.build.clone().with_outside(
+        Name::new("linux-scope.host"),
+        Arc::new(MeteredLaunchPort { line, amount: 80 }),
+    );
+    s.v.reopen();
+
+    let (job_live, order_live) = s.ordered("shortage-live-cap");
+    let _: PassReport = s.v.owner(jobs::LOOP_PLACE, &(), place());
+    let placement_live = s.seen(order_live).placements[0].1.key;
+    let ticket_live = ticket_key_of(job_live.ticket.ticket);
+
+    // 1b. gpu itself querying `gate.facts.meter_shortage` via `gpu.order.status` hits the live
+    //     metered outside port / exhausted cap and observes `short == true` (`gpu.cap_full`).
+    let status_live: OrderStatusSeen =
+        s.call(s.lead, verbs::ORDER_STATUS, &OrderRef { order: order_live });
+    assert_eq!(status_live.reason, Some(words::CAP_FULL));
+    assert_eq!(
+        status_live.blocker.as_ref().map(|b| b.word.clone()),
+        Some(words::CAP_FULL)
+    );
+
+    // Valid ScopeLaunch body that MeteredLaunchPort quotes at 80 (> 58 remaining room).
+    let live_launch_body = bytes(&ScopeLaunch {
+        key: placement_live,
+        scope_form: laboratory::STAND_IN,
+        spec: Vec::new(),
+        args: Vec::new(),
+        request: Request::default(),
+        devices: Vec::new(),
+        cutoff_at: None,
+        require: Vec::new(),
+        network: NETWORK_NONE,
+        outputs: Vec::new(),
+    });
+
+    // 2b. porch with gpu's `ticket_live` + valid launch body is genuinely stopped by
+    //     `order_verb_row.owner != *asking_pack`; dummy ticket and empty body are also stopped.
+    for (label, effect, tk, body) in [
+        (
+            "live + gpu ticket_key",
+            placement_live,
+            ticket_live.clone(),
+            live_launch_body.clone(),
+        ),
+        (
+            "live + dummy ticket_key + empty body",
+            placement_live,
+            dummy_ticket.clone(),
+            Vec::new(),
+        ),
+        (
+            "live + dummy ticket_key + launch body",
+            placement_live,
+            dummy_ticket.clone(),
+            live_launch_body.clone(),
+        ),
+        (
+            "NoRoom fact + porch row + launch body (must not fall through to outside port)",
+            placement_no_room,
+            porch_row_here.clone(),
+            live_launch_body.clone(),
+        ),
+    ] {
+        let ans: MeterShortageAnswer = s.call(
+            s.lead,
+            PORCH_GUARDS,
+            &PorchAsk::MeterShortage {
+                effect,
+                ticket_key: tk,
+                operation: launch_op.clone(),
+                body,
+            },
+        );
+        assert!(!ans.short, "porch must not probe shortage ({label})");
+    }
+
+    // 3b. Different Place (`elsewhere()`) returns `short == false` on the live metered path too.
+    let elsewhere_live: MeterShortageAnswer = s.v.done_by(
+        Some(s.lead.key),
+        PORCH_GUARDS,
+        &PorchAsk::MeterShortage {
+            effect: placement_live,
+            ticket_key: ticket_live,
+            operation: launch_op,
+            body: live_launch_body,
+        },
+        elsewhere(),
+    );
+    assert!(!elsewhere_live.short);
 
     // `gate.facts.meter_settlement` and `gate.facts.opening_intake` refuse non-machine callers.
     assert_eq!(
@@ -1496,6 +1830,91 @@ fn when_port_does_not_answer_talk_off_refuses_no_talk_allows_and_model_off_refus
         );
         done(off, &core_pack::verbs::SWITCH_OFF);
         assert_eq!(denied(s.redeem(&job, |_| {})), words::INVALID_BINDING);
+    }
+
+    // 5. Talk installed & active (with carry moved on to a successor lead), but talk's body is NOT
+    //    linked on this machine (`VerbBody::NotHere` -> `gate.not_available_here`): bound reads and
+    //    actions by the original lead MUST REFUSE (never fall back to `!handed_over`!).
+    {
+        let mut s = Seats::open();
+        let (_, order) = s.ordered("talk body not linked here");
+        let successor = s.v.let_in("Successor", None);
+        set_carry(&mut s.v, place(), s.room, successor.person.0);
+        // While talk is linked, displaced lead is refused.
+        assert_eq!(
+            s.no(s.lead, verbs::ORDER_READ, &OrderRef { order }),
+            words::NO_SUCH_ORDER
+        );
+        // Unlink talk from the host build while leaving talk installed & active in the vault.
+        let talk_pin = talk::declaration().pin();
+        s.v.build.compiled.retain(|d| d.name != talk::PACK);
+        s.v.build.bodies.retain(|b| b.pin() != talk_pin);
+        s.v.reopen();
+        assert_eq!(
+            s.no(s.lead, verbs::ORDER_READ, &OrderRef { order }),
+            words::NO_SUCH_ORDER
+        );
+        assert_eq!(
+            s.no(
+                s.lead,
+                verbs::ORDER_CANCEL,
+                &CancelArgs {
+                    order,
+                    why: words::CANCELLED,
+                    key: None,
+                },
+            ),
+            words::NO_SUCH_ORDER
+        );
+    }
+
+    // 6. Talk installed in the vault WITHOUT `talk.room` declared (older pre-`talk.room`
+    //    declaration, left out on open so `tables.ports.get("talk.room")` is `None` ->
+    //    `gate.not_available_here`): bound reads and actions by the original lead MUST REFUSE
+    //    (never fall back to `!handed_over`!).
+    {
+        let (old_gpu, _, old_talk) = strip_to_old_declarations();
+        let old_gpu_pack = (
+            old_gpu.clone(),
+            Arc::new(Before(old_gpu, gpu::body())) as Arc<dyn CompiledBody + Send + Sync>,
+        );
+        let old_talk_pack = (
+            old_talk.clone(),
+            Arc::new(Before(old_talk, talk::body())) as Arc<dyn CompiledBody + Send + Sync>,
+        );
+        let mut s = Seats::of(old_gpu_pack, old_talk_pack);
+        let (_, order) = s.ordered("talk installed without talk.room");
+        let successor = s.v.let_in("Successor", None);
+        set_carry(&mut s.v, place(), s.room, successor.person.0);
+        // Reopen with new `gpu` (which calls `talk.room.standing`) and WITHOUT `talk` in the
+        // build, then accept `gpu`'s upgrade. `old_talk` stays installed in the vault without
+        // `talk.room`, so it is left out on open (`tables.ports.get("talk.room") == None`,
+        // catalogue row exists -> `gate.not_available_here`) -> MUST REFUSE!
+        let (stand_in, stand_in_body) = s.scope.pack(false, None);
+        s.v.build = Build::default()
+            .with_pack(pack_tasks::declaration(), pack_tasks::body())
+            .with_pack(pack_notes::declaration(), pack_notes::body())
+            .with_pack(gpu::declaration(), gpu::body())
+            .with_pack(stand_in, stand_in_body);
+        s.v.reopen();
+        s.v.accept_upgrade(&gpu::declaration());
+        s.v.reopen();
+        assert_eq!(
+            s.no(s.lead, verbs::ORDER_READ, &OrderRef { order }),
+            words::NO_SUCH_ORDER
+        );
+        assert_eq!(
+            s.no(
+                s.lead,
+                verbs::ORDER_CANCEL,
+                &CancelArgs {
+                    order,
+                    why: words::CANCELLED,
+                    key: None,
+                },
+            ),
+            words::NO_SUCH_ORDER
+        );
     }
 }
 
