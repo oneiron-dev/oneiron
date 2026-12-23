@@ -81,7 +81,9 @@ pub(super) fn plan_of<'a>(
         }
         (Some(asked), _) => {
             let plan = plan_handed_in(args).ok_or_else(|| {
-                let why = format!("{asked:?}: no plan is shipped under this name: exact is one");
+                let why = format!(
+                    "{asked:?}: no plan is shipped under this name: exact, unicode_v3 and medium are"
+                );
                 refused(words::INPUT_REFUSED, why)
             })?;
             return to_run(Cow::Borrowed(plan), None);

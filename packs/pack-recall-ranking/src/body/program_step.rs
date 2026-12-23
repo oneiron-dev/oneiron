@@ -29,12 +29,14 @@ impl Run<'_> {
         characters: Option<u32>,
     ) -> Result<Decision, Name> {
         let input_span = self.asked.core.guest_span(GuestPhase::PackInput);
+        let budget = self.asked.args.reader_tokens;
         let input = ProgramAsked {
             question: self.asked.args.question.trim().to_owned(),
             round,
             now_ms: self.asked.cx.at.0,
             values: step.values.clone(),
             rows: self.rows_shown(characters),
+            reader_tokens: budget.map(|tokens| u32::try_from(tokens).unwrap_or(u32::MAX)),
         };
         let input = serde_json::to_vec(&input).map_err(|_| words::STEP_NOT_RUN)?;
         let code = Code {

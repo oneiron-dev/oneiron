@@ -583,6 +583,26 @@ fn a_program_is_shown_as_much_of_a_row_as_its_plan_says_and_the_asker_all_of_it(
     assert_eq!(asks(None), (Mark::Degraded, vec![out_of_fuel]));
 }
 
+/// A program is told the reader's budget its caller said, and none where the caller said none: here it gives the row what it
+/// was told for a score.
+#[test]
+fn a_program_is_told_the_readers_budget_its_caller_said() {
+    let (mut vault, _) = opened_with_programs();
+    record(&mut vault, "r1", "a heron by the weir");
+    let code = r#"
+        const asked = JSON.parse(input);
+        const rows = [{ row: 0, score: "reader_tokens" in asked ? asked.reader_tokens : -1 }];
+        finish(JSON.stringify({ operations: [{ Order: { rows } }], next: "Return" }));"#;
+    for (said, told) in [(None, -1.0), (Some(0), 0.0), (Some(8_192), 8_192.0)] {
+        let args = AskArgs {
+            reader_tokens: said,
+            ..by("heron", thinks(code))
+        };
+        let reply = ask(&mut vault, &args);
+        assert_eq!(reply.rows[0].score, told, "{said:?}: {reply:?}");
+    }
+}
+
 /// The plan shipped for a string to the letter.
 fn exactly(question: &str) -> AskArgs {
     asked_by(question, json!({ "Shipped": { "name": "exact" } }))

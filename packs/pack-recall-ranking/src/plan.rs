@@ -2,8 +2,8 @@
 //! found. A plan is a list of rounds. In each, GATHER makes its legs, whose finds join the set by union; then PROCESS
 //! answers two things: the operations on the set, and what comes next.
 //!
-//! The five efforts are plans too (`plans/*.json`, [`of_effort`]), and one more is shipped beside them under its own name
-//! ([`shipped`]). A number a plan does not say is the Setting's.
+//! The five efforts are plans too (`plans/*.json`, [`of_effort`]), and two more are shipped beside them; those two and
+//! `medium` are asked by name ([`shipped`]). A number a plan does not say is the Setting's.
 //! No plan holds or names what its asker may see: the act's view is the core's, and every row a leg names is read again
 //! through it. A step known in advance is data; one that has to think is a small program ([`ProgramStep`]).
 
@@ -29,6 +29,9 @@ pub struct ProgramAsked {
     pub now_ms: u64,
     pub values: BTreeMap<String, String>,
     pub rows: Vec<RowAsked>,
+    /// The reader's budget in tokens the caller of the ask said (0: no cut). Where none was said the field is left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader_tokens: Option<u32>,
 }
 
 /// One row of the set, as the asker is given it, in the order the set stands in.
@@ -85,9 +88,18 @@ static EXACT: LazyLock<Plan> = LazyLock::new(|| {
         .expect("a shipped plan reads: a test holds it")
 });
 
-/// The plan shipped beside the efforts' own under `name`: there is one, `exact`.
+/// The plan whose program ranks the rows the words find by the first 1,200 characters of each, in scripts without spaces
+/// too, and serves of a long one the part the question's words stand in. The program is the one that was tested, to the
+/// letter but for its first line, which reads the budget (`hosts/home/tests/medium_default_plan_unicode_v3.rs`).
+static UNICODE_V3: LazyLock<Plan> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("plans/unicode_v3.json"))
+        .expect("a shipped plan reads: a test holds it")
+});
+
+/// The plan shipped under `name`: `exact`, `unicode_v3`, or `medium`, the one effort whose plan is asked by name too.
 pub fn shipped(name: &str) -> Option<&'static Plan> {
-    (EXACT.name == name).then(|| &*EXACT)
+    let plans = [&*EXACT, &*UNICODE_V3, of_effort(Effort::Medium)];
+    plans.into_iter().find(|plan| plan.name == name)
 }
 
 /// The plan an effort is.
@@ -204,6 +216,45 @@ mod tests {
             (1, 1, 0)
         );
         assert_eq!(shipped("light"), None, "an effort is asked by its own word");
+    }
+
+    /// `unicode_v3` is one round: these two legs, and a program that is shown 1,200 characters of each row.
+    #[test]
+    fn unicode_v3_is_shipped_with_the_legs_it_was_tested_with() {
+        let plan = shipped("unicode_v3").expect("it is shipped");
+        assert_eq!(plan.check(), Ok(()));
+        let [round] = plan.rounds.as_slice() else {
+            panic!("one round: {plan:?}")
+        };
+        let leg = |leg: &Leg| (leg.name().to_owned(), leg.read.clone(), leg.rows);
+        let legs: Vec<_> = round.gather.iter().map(leg).collect();
+        let (words, time) = (arms::WORDS, arms::TIME);
+        assert_eq!(
+            legs,
+            [("w".into(), words, Some(80)), ("t".into(), time, Some(20))]
+        );
+        let Process::ProgramShown { characters, .. } = round.process else {
+            panic!("a program that is shown a part of each row: {round:?}")
+        };
+        assert_eq!(characters, 1_200);
+    }
+
+    /// The plan of `medium` is asked by name, and it is the effort's own; no other effort's is.
+    #[test]
+    fn of_the_efforts_medium_alone_is_shipped_by_name() {
+        for effort in Effort::ALL {
+            let own = (effort == Effort::Medium).then(|| of_effort(effort));
+            assert_eq!(shipped(effort.name()), own);
+        }
+    }
+
+    /// Where the caller said no budget a program is told, to the letter, what it was before there was a field for one.
+    #[test]
+    fn a_program_is_told_nothing_of_a_budget_nobody_said() {
+        let before = r#"{"question":"heron","round":1,"now_ms":7,"values":{},"rows":[]}"#;
+        let asked: ProgramAsked = serde_json::from_str(before).expect("it reads");
+        assert_eq!(asked.reader_tokens, None);
+        assert_eq!(serde_json::to_string(&asked).expect("plain data"), before);
     }
 
     /// That no row holds what was asked for is a program's to say.

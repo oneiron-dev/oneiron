@@ -374,6 +374,41 @@ test left a reply with no row though the words had found the right turn.
   and nothing outside the core's tests proposes a new one yet (`propose_default`). Every space of such a vault is judged
   by 30 and 50 until somebody sets `recall.floor`: to the empty map for no floors at all. Read in the code, not tried.
 
+## `unicode_v3` is shipped by name, and medium effort keeps its own plan (row medium-default-plan-unicode-v3)
+`plan::shipped` knows three names: `exact`, `unicode_v3` (`src/plans/unicode_v3.json`) and `medium`, that effort's own
+plan. Asked by its name `medium` answers as the effort does, and the reply says which plan it was.
+- THE PLAN is one round: 80 rows by the words, 20 by time where the ask has a window, and a program that is shown the
+  first 1,200 characters of each. It ranks them by the question's words, in scripts without spaces too, places at most
+  80 (48 where the question holds Japanese or Chinese), and serves of a longer row the 512 characters (256) they stand in.
+- ITS PROGRAM is the tested one to the letter but for the first line, where the budget stood as a number. What a program
+  is told is read only further down, so that line holds an object that gives the number when the decision is written out
+  (`toJSON`). `hosts/home/tests/medium_default_plan_unicode_v3.rs` holds the two side by side: texts, decisions, replies.
+- THE BUDGET. A program is told the reader's budget its caller said (`ProgramAsked::reader_tokens`; 0: no cut). Where the
+  caller said none it is told nothing of one, as before, and `unicode_v3` packs at most 4,000 tokens. It is not told what
+  `recall.reader_budget` says: a larger budget of the Owner's is filled by this plan only where the caller says it.
+- THE FUEL: at most 236 million units over 80 Japanese rows of 1,200 characters and 143 million over English ones, of the
+  2,000 million a step has by default.
+- THE DEFAULT STAYS (`OVER_SPEED_BAR`). `unicode_v3` was to answer an ask at medium that names no plan and for which no
+  vector leg can run, if its p50 is at most 10 ms over that of today's plan. It is 26 ms over. Measured on 24 Dec 2026 on
+  a machine of 32 processors: 240 rows, half of them Japanese, 48 asks of each plan in turn after 8 to warm up, timed at
+  the door. p50 / p95 in ms:
+
+  | | `medium` | `unicode_v3` |
+  |---|---|---|
+  | release | 16.94 / 18.93 | 42.79 / 47.58 |
+  | the test profile | 30.29 / 32.27 | 65.41 / 70.54 |
+  | release, the English questions alone | 9.88 / 10.85 | 25.60 / 27.50 |
+  | release, the Japanese ones alone | 16.71 / 17.71 | 43.53 / 46.63 |
+  | release, 2,400 rows | 15.87 / 17.91 | 38.14 / 50.42 |
+
+  The first two are of the test named above, the others of a script that is not kept (medians of three runs). In release
+  the call of Code Mode takes 29.51 of the 42.79 ms, and the program itself 20.59 of those.
+- WHAT WAITS: the default. That test measures both plans whenever it runs, and fails once `unicode_v3` is within the bar.
+  The plan is then to be taken only where Code Mode is installed, the caller hands in no vector and no embedder is bound,
+  which is asked once. Two tests of `tests/any_read_is_a_leg.rs` ask at medium by no plan and expect the effort's own:
+  `a_quoted_path_brings_the_row_that_holds_it_before_fifty_of_the_same_words` and
+  `a_program_that_decides_nothing_leaves_the_question_to_the_efforts_own_plan`.
+
 ## What the body does (the design's 3.8, as far as `MemoryCalls` reads today)
 1. Reads the frame (place from the input), the args (ceilings in code: 1 MiB of question, 65,536 dimensions, 1,024
    kinds, 1,024 seeds, 1,024 places, 2 MiB of handle), the keys in force (a value it cannot take leaves today's value, but for an

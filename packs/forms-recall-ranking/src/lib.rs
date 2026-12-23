@@ -710,7 +710,7 @@ pub enum PlanAsked {
     Saved { plan: Id, version: Option<u32> },
     /// A plan written out in the call and kept nowhere: how one is tried before it is saved.
     Written(Plan),
-    /// A plan the publisher ships beside the efforts' own, by its name: `exact`.
+    /// A plan the publisher ships, by its name: `exact`, `unicode_v3`, or `medium`, that effort's own.
     Shipped { name: String },
 }
 
