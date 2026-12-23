@@ -73,9 +73,9 @@ the core's power against the core's own declaration of its verbs) AND THE OTHER 
 carries `// NAMES[<pack>]` or `// NEED[<id>]`; it checks by step, not by clause): `memory.read` (the job's last note
 by `memory.read_by_kind` and `memory.read_document`, a seal's record by `memory.read_row`), `memory.write` (for
 `memory.put_entity` and `memory.edit_document`, which write the wake's `coach.note`; `// NEED[CORE-WRITES-PACK-ROWS]`.
-TODAY IT OPENS EIGHTEEN VERBS at every place the Grant reaches, not this pack's note alone: Memory's
+TODAY IT OPENS NINETEEN VERBS at every place the Grant reaches, not this pack's note alone: Memory's
 `memory.put_record`, `memory.put_entity` of any kind, `memory.edit_document`, `memory.state_claim`,
-`memory.supersede_claim`, `memory.withdraw_claim`; Scope's nine roster moves on rooms and threads; Project's
+`memory.supersede_claim`, `memory.withdraw_claim`; Scope's ten roster moves on rooms and threads; Project's
 `project.propose`, `project.dismiss`, `project.revise`. The core's writer admission for a kind will narrow it; until
 then only the definition holds the Coach to its note, and the unit test
 `the_definition_names_every_verb_memory_write_opens_today` holds the definition to the core's list), `tasks.get`, `heal.observe`, `heal.repair.link`, `skills.fork`, `skills.from_talk`,

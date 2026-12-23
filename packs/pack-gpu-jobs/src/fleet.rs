@@ -112,7 +112,6 @@ mod machine {
         w.form::<Option<Snapshot>>(SNAPSHOT_FORM);
         w.form::<disk::Ask>(DISK_ASK_FORM);
         w.form::<disk::Plan>(DISK_PLAN_FORM);
-        w.form::<disk::Leases>(disk::LEASE);
     }
 
     pub(super) fn declare(d: &mut Declaration) {

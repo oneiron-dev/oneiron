@@ -111,6 +111,20 @@ fn the_owners_export_with_kept_values_carries_them_sealed_and_a_restore_keeps_th
     assert!(!masked.contains(VALUE) && masked != format!("Bearer {VALUE}"), "the restored machine's keystore knows the value: {masked}");
 }
 
+/// One call is one moment, 10 ms after the last, by the Owner and by a person with a key: a test that sets the clock
+/// for the call it makes next counts on it.
+#[test]
+fn a_call_moves_the_clock_ten_milliseconds_once() {
+    let mut vault = Vault::open(Build::default());
+    let ben = vault.let_in("Ben", Some(a_world()));
+    let read = Name::new("people.read");
+    let before = vault.now();
+    vault.owner_answer(read.clone(), &(), vault_place());
+    let between = vault.now();
+    vault.call_as(&ben.key, read, &(), vault_place());
+    assert_eq!((between - before, vault.now() - between), (10, 10));
+}
+
 fn sends() -> Vec<Route> {
     vec![Route::new("POST", "/send", |_| Answer::new(200, "queued"))]
 }
