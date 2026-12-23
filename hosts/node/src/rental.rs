@@ -115,7 +115,7 @@ pub fn quote(
 /// one that was authorised: what was reserved for the earlier one goes back, and the changed one is authorised under
 /// the next round the loop proposes. Whoever was answered anything but `Held` asks again until the box is made or the
 /// answer is `Held`: that is when a reservation nothing was sent under, for a question a home overtook, a proposal
-/// that was taken back or a create that did not leave or did not take, goes back.
+/// that was taken back or went with its wait or its order, or a create that did not leave or did not take, goes back.
 pub fn admit(
     host: &mut Host,
     bound: &BoundOrder,
@@ -141,22 +141,29 @@ fn take(
     let times = host.clock.now();
     let view = host.gate.store_snapshot();
     let order = standing(&view, bound)?;
-    let claim: ClaimRow = view
+    let claim: Option<ClaimRow> = view
         .get(&ClaimRow::key(order, n))
-        .and_then(|row| row.read_in_form().ok())
-        .ok_or_else(|| {
-            refuse(
-                words::INVALID_BINDING,
-                "no box is proposed for this attempt",
-            )
-        })?;
+        .and_then(|row| row.read_in_form().ok());
     let rent = &offer.ask.rent;
-    for earlier in 1..claim.round {
-        let effect = all_in::create_effect(order, n, earlier, &offer.pack, rent.account);
-        if let Some(reading) = host.gate.read_metered(effect, times)? {
+    let effect_of = |round| all_in::create_effect(order, n, round, &offer.pack, rent.account);
+    // Nothing stays reserved under a round no box is proposed under, whatever is answered below and whatever the signed
+    // limits say by now: each one before a proposal's own, and the last one too once the proposal was taken back, the
+    // claim is gone or somebody has the attempt.
+    let over = match &claim {
+        Some(claim) if claim.state == ClaimState::Proposed => claim.round.saturating_sub(1),
+        _ => ClaimRow::last_round(&view, order, n),
+    };
+    for round in 1..=over {
+        if let Some(reading) = host.gate.read_metered(effect_of(round), times)? {
             give_back(host, &reading.admission.lease, times)?;
         }
     }
+    let claim = claim.ok_or_else(|| {
+        refuse(
+            words::INVALID_BINDING,
+            "no box is proposed for this attempt",
+        )
+    })?;
     if let ClaimState::Rented(rental) = &claim.state {
         let attempt = kept(rental);
         if give_back(host, &attempt.lease, times)? {
@@ -178,13 +185,8 @@ fn take(
         class: rent.class.clone(),
         region: rent.region.clone(),
     };
-    let effect = all_in::create_effect(order, n, claim.round, &args.provider, args.account);
     if claim.state != ClaimState::Proposed {
-        // Nothing stays reserved for an attempt no box is proposed for, whatever the signed limits say by now: a
-        // proposal that was taken back still has its round. The pack says why none is proposed.
-        if let Some(reading) = host.gate.read_metered(effect, times)? {
-            give_back(host, &reading.admission.lease, times)?;
-        }
+        // The pack says why none is proposed.
         let why = self::quote(host, bound, &args, prove).err();
         return Err(why.unwrap_or_else(|| {
             refuse(
@@ -193,6 +195,7 @@ fn take(
             )
         }));
     }
+    let effect = effect_of(claim.round);
     // Read again: what an earlier round held may have gone back just now, and counts against no limit any more.
     let view = host.gate.store_snapshot();
     let line = paying_line(host, &view, bound, offer)?;

@@ -3,7 +3,8 @@
 //! every home that could run the order has been busy, and proposes a box once that lasted `gpu.rent.overflow_after_secs`;
 //! a proposal is no claim and costs nothing. `gpu.box.rent` turns a proposal into the claim of a box only for the
 //! lead of the order's ticket, at one exact all-in offer, under a reservation the core shows for the effect id made
-//! here. The create is bound to the row, and the core lets it leave only after this act's own commit.
+//! here. The create is bound to the row, and the core lets it leave only after this act's own commit. A claim nobody
+//! has goes with its wait or its order, but never its round: money may still be reserved under it.
 
 use super::super::{Call, answer, encode, numbered, orders, part, place_exit, refuse, results};
 use crate::declaration::defaults;
@@ -12,9 +13,9 @@ use crate::fleet::disk::Book;
 use crate::fleet::window::Terms;
 use crate::forms::all_in::{self, Ask, Offer, Up, box_of, create_effect};
 use crate::forms::{
-    AttemptRow, Blocker, BoxOutcome, BoxQuote, BoxRow, BoxState, CancelRow, ClaimFacts, ClaimRow,
-    ClaimState, JobTicket, OfferRow, OpenRow, OrderRow, OutputStored, PlacementRow, RentArgs,
-    RentLease, RentQuoteAsk, RentState, Rental, Wait, WorkloadRow,
+    AttemptRow, Blocker, BoxOutcome, BoxQuote, BoxRow, BoxState, CancelRow, ClaimFacts, ClaimOver,
+    ClaimRow, ClaimState, JobTicket, OfferRow, OpenRow, OrderRow, OutputStored, PlacementRow,
+    RentArgs, RentLease, RentQuoteAsk, RentState, Rental, Wait, WorkloadRow,
 };
 use crate::{blocker, keys, kinds, ports, words};
 use core_pack_api::base::fingerprint::{Id, file_hash};
@@ -24,7 +25,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Expected, RowKey};
 use core_pack_api::{Amount, Answer, LineRead, PortAnswer, PortCall};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 const EFFECT_MONEY: Name = Name::new("gate.internal.effect_money");
 
@@ -208,18 +209,29 @@ fn homes(offers: &[(Id, OfferRow)], blocked: &[Blocker]) -> Vec<(Id, [u8; 32])> 
         .collect()
 }
 
-/// `batch` with the claim row put as this act read it, where the order's rows lie.
-fn put(call: &Call, batch: Batch, order: Id, n: u16, row: &ClaimRow) -> Result<Batch, Refusal> {
+/// `batch` with the row at the claim's key put as this act read it, where the order's rows lie.
+fn put<T: Serialize>(
+    call: &Call,
+    batch: Batch,
+    order: Id,
+    n: u16,
+    row: &T,
+) -> Result<Batch, Refusal> {
     Ok(call.put_as_read(
         batch,
         call.draft_beside(&RowKey::by_id(kinds::ORDER, order), key(order, n), row)?,
     ))
 }
 
-/// `batch` without a claim that nobody has: the wait for capacity was interrupted, or the order takes no more.
-fn forget(call: &Call, batch: Batch, order: Id, n: u16) -> Batch {
-    let key = key(order, n);
-    call.expect_as_read(batch, key.clone()).delete(key)
+/// `batch` without a claim that nobody has: the wait for capacity was interrupted, or the order takes no more. Its
+/// round stays, since the pack cannot tell that nothing is reserved under it: the account may be named no more.
+fn forget(call: &Call, batch: Batch, order: Id, n: u16, last_round: u32) -> Result<Batch, Refusal> {
+    put(call, batch, order, n, &ClaimOver { last_round })
+}
+
+/// The first round attempt `n` never came to.
+fn new_round(call: &Call, order: Id, n: u16) -> u32 {
+    ClaimRow::last_round(call.view, order, n).saturating_add(1)
 }
 
 fn unclaimed(state: &ClaimState) -> bool {
@@ -230,10 +242,15 @@ fn unclaimed(state: &ClaimState) -> bool {
 }
 
 /// The order starts no attempt `n` by waiting any longer (a hold of its caller): what was only waited for is gone.
-pub(in crate::body) fn interrupted(call: &Call, batch: Batch, order: Id, n: u16) -> Batch {
+pub(in crate::body) fn interrupted(
+    call: &Call,
+    batch: Batch,
+    order: Id,
+    n: u16,
+) -> Result<Batch, Refusal> {
     match read(call, order, n) {
-        Some(row) if unclaimed(&row.state) => forget(call, batch, order, n),
-        _ => batch,
+        Some(row) if unclaimed(&row.state) => forget(call, batch, order, n, row.round),
+        _ => Ok(batch),
     }
 }
 
@@ -242,7 +259,7 @@ pub(in crate::body) fn interrupted(call: &Call, batch: Batch, order: Id, n: u16)
 pub(in crate::body) fn stop(call: &Call, mut batch: Batch, order: Id) -> Result<Batch, Refusal> {
     for (n, row) in call.numbered_rows::<ClaimRow>(&kinds::CLAIM, order) {
         match row.state {
-            ref state if unclaimed(state) => batch = forget(call, batch, order, n),
+            ref state if unclaimed(state) => batch = forget(call, batch, order, n, row.round)?,
             ClaimState::Rented(rental)
                 if !rental.stopped
                     && call
@@ -289,14 +306,11 @@ pub(in crate::body) fn elect(
         facts(call, id, order, homes)
     };
     let Some(facts) = facts else {
-        return Ok((
-            if before.is_some() {
-                forget(call, batch, id, n)
-            } else {
-                batch
-            },
-            None,
-        ));
+        let batch = match &before {
+            Some(row) => forget(call, batch, id, n, row.round)?,
+            None => batch,
+        };
+        return Ok((batch, None));
     };
     let now = call.cx.at;
     let after_ms = call
@@ -306,11 +320,11 @@ pub(in crate::body) fn elect(
         )
         .saturating_mul(1_000);
     let long = |since: Moment| now.0.saturating_sub(since.0) >= after_ms;
-    // A row that holds no wait (a box that was never made) starts a new one, under a new round.
+    // Where no wait stands (none yet, a claim that is gone, a box that was never made) a new one starts, under a round
+    // the attempt never came to.
     let (busy_since, round, state) = match &before {
         Some(row) if unclaimed(&row.state) => (row.busy_since, row.round, row.state.clone()),
-        Some(row) => (now, row.round.saturating_add(1), ClaimState::Waiting),
-        None => (now, 1, ClaimState::Waiting),
+        _ => (now, new_round(call, id, n), ClaimState::Waiting),
     };
     let due = long(busy_since);
     let (round, state) = match state {
@@ -492,12 +506,13 @@ pub(in crate::body) fn home_takes(
     {
         return Ok(batch);
     }
-    // The round this home finds is over with whoever had it: what a proposal reserved, or a box that was never made,
-    // is an earlier round's from here on, and the issuer gives it back.
-    let (busy_since, round) = before.as_ref().map_or((call.cx.at, 1), |row| {
-        let over = !matches!(row.state, ClaimState::Home { .. });
-        (row.busy_since, row.round.saturating_add(u32::from(over)))
-    });
+    // The round this home finds is over with whoever had it: what a proposal reserved, gone by now or not, or a box
+    // that was never made, is an earlier round's from here on, and the issuer gives it back.
+    let busy_since = before.as_ref().map_or(call.cx.at, |row| row.busy_since);
+    let round = match &before {
+        Some(row) if matches!(row.state, ClaimState::Home { .. }) => row.round,
+        _ => new_round(call, id, n),
+    };
     let facts = facts(call, id, order, Vec::new()).or(before.map(|row| row.facts));
     let Some(facts) = facts else {
         // Not one that may rent, and nothing stands to take from: the rent finds no proposal.

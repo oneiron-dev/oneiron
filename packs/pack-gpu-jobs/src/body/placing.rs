@@ -1070,7 +1070,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         let steering = call.row::<SteerRow>(&steer_key);
         if let Some(row) = steering.as_ref().filter(|row| row.held) {
             let next = last.map_or(1, |n| n + 1);
-            state.batch = claim::interrupted(call, std::mem::take(&mut state.batch), id, next);
+            state.batch = claim::interrupted(call, std::mem::take(&mut state.batch), id, next)?;
             let job = (id, &order, started_before);
             set_aside(
                 call,

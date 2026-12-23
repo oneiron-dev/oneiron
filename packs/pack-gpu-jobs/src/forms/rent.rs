@@ -5,7 +5,7 @@ use super::{Request, all_in};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::store::{RowKey, View};
 use serde::{Deserialize, Serialize};
 
 /// The request of `gpu.rent.quote`: what the attempt needs of a box. The provider knows its own classes and
@@ -287,8 +287,29 @@ pub struct ClaimRow {
     pub state: ClaimState,
 }
 
+/// What a claim nobody has leaves at its key when it goes: the last round the attempt came to. What a round reserved
+/// is found at the issuer by its number alone, so all of it can still go back, and the next claim on the attempt
+/// starts under a round that was never used.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimOver {
+    pub last_round: u32,
+}
+
 impl ClaimRow {
     pub fn key(order: Id, n: u16) -> RowKey {
         crate::body::numbered(crate::kinds::CLAIM, order, n)
+    }
+
+    /// The last round attempt `n` came to, by the claim on it or by what a gone one left; 0 before its first.
+    pub fn last_round(view: &dyn View, order: Id, n: u16) -> u32 {
+        let Some(row) = view.get(&ClaimRow::key(order, n)) else {
+            return 0;
+        };
+        match row.read_in_form::<ClaimRow>() {
+            Ok(claim) => claim.round,
+            Err(_) => row
+                .read_in_form::<ClaimOver>()
+                .map_or(0, |over| over.last_round),
+        }
     }
 }

@@ -1163,6 +1163,46 @@ impl Rig {
         }
     }
 
+    /// The rent of a box at this account's offer waits for an answer, and its maximum is held.
+    fn asked_at(&mut self, bound: &BoundOrder, account: Id) -> (Offer, Attempt) {
+        let prove = self.vault.signer(self.carrier.key);
+        let args = RentArgs {
+            account,
+            ..Rig::args(bound)
+        };
+        let offer = rental::quote(self.vault.host(), bound, &args, &prove).unwrap();
+        match self.admit(bound, &offer) {
+            Admitted::Asked { attempt, .. } => (offer, attempt),
+            other => panic!("the rent waits for an answer: {other:?}"),
+        }
+    }
+
+    fn cancel(&mut self, bound: &BoundOrder) {
+        let cancel = CancelArgs {
+            order: bound.order.order,
+            why: words::STOPPED,
+            key: None,
+        };
+        let stopped: OrderOutcome = self.vault.owner(verbs::ORDER_CANCEL, &cancel, place());
+        assert_eq!(stopped.state, OrderState::Cancelled);
+    }
+
+    /// The home is switched off, which takes a claim that nobody has away, and on again: it is busy as before, and
+    /// after a whole new wait a box is proposed under the round this gives.
+    fn proposed_again(&mut self, bound: &BoundOrder) -> u32 {
+        let [off, on] = ["off", "on"].map(|word| Value::Name(Name::new(word)));
+        self.set(keys::MACHINE_EXECUTION, off);
+        self.pass(6);
+        assert_eq!(self.claim(bound), None);
+        self.set(keys::MACHINE_EXECUTION, on);
+        self.pass(2);
+        let again = self.claim(bound).expect("the home is busy again");
+        self.until(again.busy_since.0 + 600 * SECOND);
+        let claim = self.claim(bound).unwrap();
+        assert_eq!(claim.state, ClaimState::Proposed);
+        claim.round
+    }
+
     /// `gpu.box.rent` as a plain call of the carrier for the lead: no reservation of the issuer's stands under it.
     fn direct(&mut self, args: Vec<u8>, amount: u64) -> CallAnswer {
         let input = ActInput {
@@ -1778,6 +1818,104 @@ fn a_proposal_that_was_taken_back_keeps_nothing_reserved() {
         (rig.counted(), rig.stage(&attempt)),
         ((0, 0), Stage::Returned)
     );
+}
+
+/// The order is cancelled, or the home is switched off, while the rent waits in Check-in: the proposal goes and nobody
+/// has the attempt. The carrier that asks again is held, and the maximum is back on the line.
+#[test]
+fn forgotten_proposed_claim_returns_reservation_on_cancel_and_machine_off() {
+    for cancelled in [true, false] {
+        let (mut rig, bound) = asking("a question nobody waits for");
+        let (offer, attempt) = rig.asked_at(&bound, account());
+        assert_eq!(rig.claim(&bound).unwrap().round, 1);
+        if cancelled {
+            rig.cancel(&bound);
+        } else {
+            rig.set(keys::MACHINE_EXECUTION, Value::Name(Name::new("off")));
+        }
+        rig.pass(2);
+        assert_eq!(rig.claim(&bound), None, "cancelled: {cancelled}");
+        assert_eq!(
+            (rig.counted(), rig.stage(&attempt)),
+            ((MAXIMUM, 0), Stage::Held)
+        );
+
+        assert_eq!(rig.held(&bound, &offer), words::INVALID_BINDING);
+        assert_eq!(
+            (rig.counted(), rig.stage(&attempt)),
+            ((0, 0), Stage::Returned),
+            "cancelled: {cancelled}"
+        );
+    }
+}
+
+/// The rounds of an attempt go up through every claim that goes. The offer of a box that was never made buys no claim
+/// of it later, and what a question of any round held goes back, whether a box is proposed again by then or not.
+#[test]
+fn forgotten_claim_preserves_monotonic_round_and_prevents_replay_or_stranding() {
+    // The provider refuses the create, and the home is off when the attempt is open again: the box's claim goes.
+    let (mut rig, bound) = Rig::proposed("a box that was never made");
+    rig.far.lock().unwrap().status = 422;
+    let offer = rig.quote(&bound).unwrap();
+    let never_made = rig.claimed(&bound, &offer);
+    assert_eq!(rig.proposed_again(&bound), 2);
+    assert_eq!((rig.counted(), rig.sent()), ((MAXIMUM, 0), 1));
+    assert_eq!(rig.held(&bound, &offer), words::RENT_TERMS_CHANGED);
+    assert_eq!(
+        (rig.counted(), rig.stage(&never_made)),
+        ((0, 0), Stage::Returned)
+    );
+
+    // A question of the third round goes unanswered with its claim. The next round asks, and gives back what it held.
+    rig.the_owner_is_asked();
+    rig.pass(1);
+    let (_, third) = rig.asked_at(&bound, account());
+    assert_eq!(rig.claim(&bound).unwrap().round, 3);
+    assert_eq!(rig.proposed_again(&bound), 4);
+    let (offer, fourth) = rig.asked_at(&bound, account());
+    assert_eq!(
+        (rig.stage(&third), rig.stage(&fourth)),
+        (Stage::Returned, Stage::Held)
+    );
+    assert_eq!(rig.counted(), (MAXIMUM, 0));
+
+    // No box is proposed again after the fourth: the carrier that asks finds its round all the same.
+    rig.cancel(&bound);
+    assert_eq!(rig.held(&bound, &offer), words::INVALID_BINDING);
+    assert_eq!(
+        (rig.counted(), rig.stage(&fourth)),
+        ((0, 0), Stage::Returned)
+    );
+    rig.pass(2);
+    assert_eq!(rig.sent(), 1, "only the refused create ever left");
+}
+
+/// A question waits at one account when a box is rented at another, under the same round. Its carrier, asking again, is
+/// told of the box, and the line holds the box's maximum alone.
+#[test]
+fn a_box_rented_at_one_account_leaves_nothing_reserved_at_another() {
+    let (mut rig, bound) = Rig::proposed("two accounts");
+    let other = id("another account");
+    rig.name_accounts(&[account(), other]);
+    let asks = [rig.carrier.person, rig.lead.person]
+        .map(|person| rig.vault.always_ask_for_reversible_work_of(person));
+    let (elsewhere, question) = rig.asked_at(&bound, other);
+    for row in asks {
+        rig.vault.take_back_mode_row(row);
+    }
+    let offer = rig.quote(&bound).unwrap();
+    let attempt = rig.claimed(&bound, &offer);
+    assert_eq!(rig.counted(), (2 * MAXIMUM, 0));
+
+    let Admitted::Held { why, .. } = rig.admit(&bound, &elsewhere) else {
+        panic!("the box has the attempt")
+    };
+    assert_eq!(why.word, words::BOX_STANDS);
+    assert_eq!(
+        (rig.counted(), rig.stage(&question)),
+        ((MAXIMUM, 0), Stage::Returned)
+    );
+    assert_eq!(rig.claimed(&bound, &offer), attempt);
 }
 
 /// A signed limit has room for one box and not for two. The round after a refused create is authorised under it: what

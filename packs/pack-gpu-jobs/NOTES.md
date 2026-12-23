@@ -1073,10 +1073,13 @@ compete. Any other order is as it was: its rent is a person's call, by the ordin
   rent (`renting::claim::rent`) both write it as they read it, so one of the two commits. The states: `Waiting`
   (every home that could run the order is only busy, since `busy_since`), `Proposed` (that lasted
   `gpu.rent.overflow_after_secs`, 600 by default), `CapReached`, `Home`, `Rented`. The first three are nobody's: a
-  proposal costs nothing and a home that is free first takes the attempt.
+  proposal costs nothing and a home that is free first takes the attempt. A claim that is nobody's goes when its wait
+  or its order is over. Its round never does: the row then holds the last one alone (`ClaimOver`), which reads as no
+  claim, and the next claim on the attempt starts under a later round.
 - THE WAIT counts only while the order could run: only device, memory or threads that others hold. A home that is
   off, gone, drained or of another pin, a cap, a hold, a retry's wait, a deadline the run no longer fits before, a
-  task that no longer stands as it was dispatched: each takes the row away, and the wait starts again from nothing.
+  task that no longer stands as it was dispatched: each takes the claim away, all but its round, and the wait starts
+  again from nothing.
   An order limited to named machines or devices is never rented for.
 - WHAT A LEAD BOUND beside his ticket (`fleet/window.rs`) holds for a box as for a home. An end sooner than the ticket's
   deadline ends the wait, and the box is asked for by it. The daily hours keep the order from both: the wait starts at
@@ -1095,9 +1098,12 @@ compete. Any other order is as it was: its rent is a person's call, by the ordin
   with its account, and the order says `gpu.rented_cap_reached`. No other account is tried; after another whole wait
   it is a new round.
   A reservation nothing was sent under (a home took the attempt during a question or after a create that failed, the
-  offer changed, the proposal was taken back, the create was stopped before it left) goes back when the issuer's side
-  is asked again, never by time. A home that takes the attempt from anyone ends the round it finds, so what that round
-  reserved is an earlier one's. A held act whose reservation went back ends refused at its yes.
+  offer changed, the proposal was taken back or went with its wait or its order, the create was stopped before it
+  left) goes back when the issuer's side is asked again, never by time. Whatever it answers then, it first gives back
+  every round no box is proposed under, at the account it is asked about. The meter's record names no order: without
+  its round a reservation is never found again, and under a round that came back the kept answer to a refused create
+  would pass for a box. So rounds only go up. A home that takes the attempt from anyone ends the round it finds, so
+  what that round reserved is an earlier one's. A held act whose reservation went back ends refused at its yes.
 - THE CREATE is bound to the claim. The provider's fill commits its request before this act commits the claim, so the
   core lets a paid request that names a bound row leave only after the paying act ended done, and only while the row
   is as that act wrote it. An order stopped in between writes `stopped` into the claim, and nothing leaves.

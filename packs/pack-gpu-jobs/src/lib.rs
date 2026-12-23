@@ -100,7 +100,8 @@ pub mod kinds {
     /// Per-report intake, acknowledgement and explicit successor state beside the order.
     pub const REPORT_PROGRESS: Name = Name::new("gpu.report_progress");
     /// Who has one attempt of an order that may rent, or since when it only waits for a busy home; keyed as its
-    /// placement. The placing side and the rent write it, each as it read it.
+    /// placement. The placing side and the rent write it, each as it read it. A claim nobody has leaves its last
+    /// round there when it goes.
     pub const CLAIM: Name = Name::new("gpu.claim");
     pub const ALL: &[Name] = &[
         WORKLOAD,
