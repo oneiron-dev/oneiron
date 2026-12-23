@@ -255,3 +255,9 @@ entity's first text written from a source `mend::the_undo_that_would_restore_an_
 Files opened outside this folder: about 40 in the workspace (the contract, the rows, Memory's door and its tests,
 the Gate's door, the set-up of `proofs-host`, four packs' tests as examples, the guide), 5 files of the old code
 and 2 of the trial pack.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest one-line break of the product that undoes it. To prove a guard, make its break, run `cargo test -p pack-document-editing --test documents <the function name of the guard>`, see it red, undo the break, see it green. The break below was made alone on 2026-12-23 in a throwaway copy and turned its guard red 3 times of 3; the clean tree was green.
+
+- **sole-copy data lost**: undoing an accept copies back only words whose source rows this act is shown, so the copy still goes with an erase of its source. Guard: `tests/documents/mend.rs::undo_accept_refuses_when_a_restored_source_is_not_shown_and_erase_leaves_no_copy`. Break: in `src/body/forks.rs`, `sources_of_words`, `Some(of) if of.not_shown > 0 => return Err(not_named()),` becomes `Some(of) if false && of.not_shown > 0 => return Err(not_named()),`.
