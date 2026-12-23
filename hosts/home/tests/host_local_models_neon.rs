@@ -27,6 +27,7 @@ use pack_model_routing::forms::{
     FailureClass, Locality, Message, Model, Named, Offer, OffersAsked, OffersShownOnRoutes, PaidBy,
     Part, PassedOver, Prices, Provider, Role, RowsChanged, Season, SlotAnswer, Unable,
 };
+use proofs_host::kit::sha256;
 use proofs_host::{Machine, output_of};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -421,11 +422,12 @@ fn home_vault_runs_local_models_and_keepsake_on_same_persistent_neon_runtime() {
     });
     let release_json: Value =
         serde_json::from_slice(&release_bytes).expect("parse NEON_RELEASE JSON");
+    let file_a_bytes = fs::read(&gguf).expect("read KEEPSAKE_GGUF");
+    // A build record speaks for the binary, not for a model file: where it names no specimen, file A is
+    // pinned by its own bytes.
     let specimen_sha256 = release_json["specimen_sha256"]
         .as_str()
-        .expect("NEON_RELEASE specimen_sha256");
-
-    let file_a_bytes = fs::read(&gguf).expect("read KEEPSAKE_GGUF");
+        .map_or_else(|| sha256(&file_a_bytes), str::to_owned);
     let file_b_bytes = distinct_gguf_variant(&file_a_bytes);
 
     let fixture_dir = tempfile::tempdir_in("/tmp").expect("fixture dir");

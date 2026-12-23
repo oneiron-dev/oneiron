@@ -38,10 +38,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-/// The build the wire was recorded from. The live tests run it where `NEON_RELEASE` names no other.
-const LOCKED_SHA256: &str = "f2f1174d3c3cc8cba8bef2d6a0f0617c6bb0c02d97e4e41ba8d70db27757276d";
-const LOCKED_BYTES: u64 = 2_000_312;
-
 const HELLO: &str = "wire_01_hello_no_budget";
 const TEXT_TALK: &str = "wire_05_generate_text_json_streamed";
 /// What file 05 answers.
@@ -372,26 +368,25 @@ fn a_stream_that_is_not_exact_or_ends_without_its_message_is_a_named_failure() {
 }
 
 /// The build a live test holds the program to, by its SHA-256 and length, and the `pins` of a recorded load made that
-/// build's: the one of the release record at `NEON_RELEASE`, or without it the one the wire was recorded from. A record
-/// speaks for the build alone: the model, its library and the features stay as recorded, and the record's specimen is
-/// none of the wire's models. The worker compares `runtime` whole, with the library of the model it loads in it. The
-/// record's names a keepsake's library, so the load's own is put in its place.
+/// build's: both by the build record at `NEON_RELEASE`, which the run that built the program (`NEON_DEVICE_WORKER`)
+/// wrote of it. A record speaks for the build alone: the model, its tokenizer, its template and its library stay as
+/// recorded. The worker compares `runtime` whole, with the library of the model it loads in it. The record's names a
+/// keepsake's library, so the load's own is put in its place.
 fn released(pins: &mut Value) -> (String, u64) {
-    let Some(record) = path_in("NEON_RELEASE") else {
-        return (LOCKED_SHA256.into(), LOCKED_BYTES);
-    };
-    let record = fs::read(record).expect("the release record");
-    let record: Value = serde_json::from_slice(&record).expect("the release record is JSON");
+    let record = path_in("NEON_RELEASE").expect("NEON_RELEASE has the program's build record");
+    let record = fs::read(record).expect("the build record");
+    let record: Value = serde_json::from_slice(&record).expect("the build record is JSON");
     let word = |key: &str| {
         let word = record[key].as_str();
-        word.unwrap_or_else(|| panic!("the release record has no {key}"))
+        word.unwrap_or_else(|| panic!("the build record has no {key}"))
             .to_string()
     };
     let library = pins["library_version"].as_str().expect("its library");
     let runtime = word("runtime").replace(&word("library_version"), library);
     pins["runtime"] = runtime.into();
+    pins["features"] = word("features").into();
     pins["kernel_sha256"] = word("kernel_sha256").into();
-    let bytes = record["bytes"].as_u64().expect("the release's length");
+    let bytes = record["bytes"].as_u64().expect("the build's length");
     (word("sha256"), bytes)
 }
 
@@ -416,7 +411,7 @@ fn observed(
     (answered, receipt)
 }
 
-/// The locked build itself, on a machine that has it (`NEON_DEVICE_WORKER`): its bytes are the ones of its release
+/// The locked build itself, on a machine that has it (`NEON_DEVICE_WORKER`): its bytes are the ones of its build record
 /// ([`released`]), and with the specimen (`KEEPSAKE_GGUF`) it loads the model by the recorded request and answers
 /// file 05's input. Where they are not set there is nothing to check.
 #[test]
@@ -459,8 +454,32 @@ fn the_locked_build_itself_answers_about_a_model_it_loaded() {
     assert_eq!(identity["model"], pins["model"]);
 }
 
+/// A build record is of one program to the byte: it takes the program as it was built, and refuses a copy with one byte
+/// changed by its hash, and one that is a byte short by its length.
+#[test]
+fn a_tampered_tree_built_worker_is_refused_against_its_build_record() {
+    let build = path_in("NEON_DEVICE_WORKER").zip(path_in("NEON_RELEASE"));
+    let Some((program, record)) = build else {
+        return;
+    };
+    let built = fs::read(program).expect("the program");
+    let folder = tempfile::tempdir().unwrap();
+    let copy = folder.path().join("neon-decode");
+    let refusal = |bytes: &[u8]| {
+        fs::write(&copy, bytes).unwrap();
+        VerifiedRuntime::load(&copy, &record).err()
+    };
+    assert_eq!(refusal(&built), None);
+    let mut flipped = built.clone();
+    flipped[built.len() / 2] ^= 0xff;
+    let by_hash = refusal(&flipped).expect("a changed byte is refused");
+    assert!(by_hash.contains("sha256 mismatch"), "{by_hash}");
+    let by_length = refusal(&built[..built.len() - 1]).expect("another length is refused");
+    assert!(by_length.contains("executable length"), "{by_length}");
+}
+
 /// The locked build itself with the model at the path in `file`, loaded by the recorded request that `load` finds in the
-/// wire's folder, by the pins of its release ([`released`]), and that folder. None on a machine that has not both.
+/// wire's folder, by the pins of its build record ([`released`]), and that folder. None on a machine that has not both.
 fn locked_build(file: &str, load: fn(&Path) -> Exchange) -> Option<(LiveWorker, PathBuf)> {
     let (program, model) = path_in("NEON_DEVICE_WORKER").zip(path_in(file))?;
     let wire = path_in("WIRE_DIR").expect("WIRE_DIR has the recorded load");
