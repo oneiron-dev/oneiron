@@ -19,6 +19,13 @@ name = "oneiron"
 path = "src/main.rs"
 test = false
 
+# The Bench's client of a served vault, a program of its own: the vault's program carries none of it. It stands below
+# `oneiron`, as the tools take the first program named here for the vault's.
+[[bin]]
+name = "bench_replay"
+path = "src/bin/bench_replay.rs"
+test = false
+
 [dependencies]
 core-gate = { workspace = true }
 core-line = { workspace = true }
@@ -125,6 +132,7 @@ pack-voice = { path = "../../packs/pack-voice" }
 pack-web-access = { path = "../../packs/pack-web-access" }
 pack-work-planning = { path = "../../packs/pack-work-planning" }
 postcard = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
@@ -132,5 +140,4 @@ core-memory = { workspace = true }
 host-job-unit = { path = "../job-unit" }
 proofs-host = { workspace = true }
 proofs-outside-service = { workspace = true }
-serde = { workspace = true }
 tempfile = { workspace = true }
