@@ -75,6 +75,7 @@ mod fork_choice;
 mod proposal;
 mod proposal_grant;
 mod rename;
+pub mod setting_proposal;
 
 /// The words a refusal of this module can end in (joined into `crate::words::words()` at the merge).
 pub mod words {
@@ -635,12 +636,24 @@ pub struct Power {
     pub agent: AgentReach,
     /// True when any cited Grant basis under this power is a `GrantKind::Proposal`.
     proposal_grant: bool,
+    /// Validated claim-setting proposal standing when this call must wait as an independent ask.
+    setting_proposal: Option<Box<setting_proposal::SettingProposalStanding>>,
 }
 
 impl Power {
     /// True when any cited Grant basis under this power is a `GrantKind::Proposal`.
     pub fn is_proposal_grant(&self) -> bool {
         self.proposal_grant
+    }
+
+    /// Validated claim-setting proposal standing for this call, if any.
+    pub fn setting_proposal(&self) -> Option<&setting_proposal::SettingProposalStanding> {
+        self.setting_proposal.as_deref()
+    }
+
+    /// True when this call stands on claim-setting proposal authority and cannot commit directly.
+    pub fn is_setting_proposal(&self) -> bool {
+        self.setting_proposal.is_some()
     }
 
     /// Constructs a single-use `Power` standing on a verified local `ApproveOnce` missing-power
@@ -666,6 +679,7 @@ impl Power {
             allowed,
             agent,
             proposal_grant: false,
+            setting_proposal: None,
         }
     }
 }
@@ -785,7 +799,14 @@ pub fn judge_power_of_call(
     }
     let power = match holder_itself_standing(read, verb, actor, for_whom, &input.args) {
         Some(holder) => own_grant_given_up(read, verb, holder, &input.place)?,
-        None => judge_power(read, verb, actor, for_whom, &input.place)?,
+        None => {
+            let ordinary = judge_power(read, verb, actor, for_whom, &input.place);
+            if setting_proposal::is_setting_value_verb_name(&verb.name) {
+                setting_proposal::judge_call(read, verb, actor, for_whom, input, ordinary)?
+            } else {
+                ordinary?
+            }
+        }
     };
     proposal_grant::forbid_proposal_pass_on(read, verb, input, &power)?;
     Ok(power)
@@ -891,6 +912,7 @@ fn own_grant_given_up(
         allowed,
         agent,
         proposal_grant: false,
+        setting_proposal: None,
     })
 }
 
@@ -1149,6 +1171,7 @@ fn judge_power_asking(
             allowed,
             agent: AgentReach::Acts,
             proposal_grant: false,
+            setting_proposal: None,
         });
     }
     // TRIAL[gate-g3-9]: Grant offers no `judge_all_with`, so the role table is read once per act inside `judge_all` rather than kept per value in force.
@@ -1191,6 +1214,7 @@ fn judge_power_asking(
         allowed,
         agent,
         proposal_grant,
+        setting_proposal: None,
     })
 }
 
@@ -2321,6 +2345,24 @@ pub fn more_than_a_sign_in_for_a_mark(
     }
 }
 
+fn owner_grants_naming_for_reach(
+    read: &ReadState,
+    holder: &Holder,
+    key: &Name,
+    reach: &Reach,
+    chain: &ParentChain,
+) -> Vec<core_grant::GrantId> {
+    core_grant::judge::owner_grants_naming(
+        holder,
+        key,
+        reach,
+        &read.folded.grant,
+        &read.folded.people,
+        chain,
+        read.times.authority,
+    )
+}
+
 fn who_may_change_key(
     read: &ReadState,
     actor: &ProvedActor,
@@ -2665,7 +2707,9 @@ fn reads_a_model_under(mode: &ModeInForce, facts: &WaitFacts) -> bool {
 /// yes, and hands the answer to [`does_it_wait_paying`]. Under "never ask" and "always ask" the port is not called.
 pub fn reads_a_model(read: &ReadState, facts: &WaitFacts, power: &Power) -> bool {
     let proposal_wait = !facts.act.reads_only
-        && (facts.run_proposal || proposal_grant::is_proposal_basis(&read.folded.grant, power));
+        && (facts.run_proposal
+            || proposal_grant::is_proposal_basis(&read.folded.grant, power)
+            || power.is_setting_proposal());
     let mode = proposal_grant::mode_for(
         mode_composed(
             &read_mode_rows(&read.snapshot),
@@ -2708,8 +2752,9 @@ pub fn does_it_wait_paying(
 ) -> Result<Waits, Refusal> {
     let rows = read_mode_rows(&read.snapshot);
     let defaults = shipped_role_defaults();
-    let proposal_basis =
-        !facts.act.reads_only && proposal_grant::is_proposal_basis(&read.folded.grant, power);
+    let proposal_basis = !facts.act.reads_only
+        && (proposal_grant::is_proposal_basis(&read.folded.grant, power)
+            || power.is_setting_proposal());
     let proposal_wait = !facts.act.reads_only && (facts.run_proposal || proposal_basis);
     let mode =
         proposal_grant::mode_for(mode_composed(&rows, &defaults, facts, power), proposal_wait);
@@ -2774,6 +2819,19 @@ fn ladder_for(
     );
     let rung_wait = int_in_force(read, &core_checkin::keys::RUNG_WAIT_MS, &power.chain)?
         .map_or(u64::MAX, |n| u64::try_from(n).unwrap_or(u64::MAX));
+    if let Some(standing) = power.setting_proposal() {
+        return setting_proposal::ladder_for_proposal(
+            read,
+            facts,
+            power,
+            standing,
+            plan,
+            rows,
+            defaults,
+            pays,
+            rung_wait,
+        );
+    }
     let spawn_parent = if facts.actor.kind == PersonKind::Agent {
         core_run::read_spawn_parent(&read.snapshot, facts.actor.person.0)
     } else {
@@ -3417,6 +3475,7 @@ pub(crate) fn judge_call(
 /// machine on the way, GR-8, and Grant's judgement with the newer fold, role table and chain, at
 /// the newer authority moment. Its yes is what the commit cites.
 pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal> {
+    setting_proposal::forbid_direct_commit(judged)?;
     let ended = |why: String| Refusal::new(crate::words::POWER_ENDED, why);
     if read.snapshot.seq() < judged.seq {
         return refuse(

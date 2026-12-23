@@ -1429,7 +1429,7 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
             );
             let Ok(allowed) = verdict.into_result() else { continue };
             let named = allowed.under.iter().filter_map(|u| u.basis.grant()).filter_map(|g| f.grant.grant(&g)).find(|(g, _)| {
-                g.powers.contains(key) && matches!(g.giver, core_grant::Giver::Person(giver) if core_grant::is_owner(giver, &f.grant, &f.people))
+                !g.kind.is_proposal() && g.powers.contains(key) && matches!(g.giver, core_grant::Giver::Person(giver) if core_grant::is_owner(giver, &f.grant, &f.people))
             });
             if let Some((g, _)) = named {
                 owner_grants.push(OwnerGrant { grant: g.id.0, keys: vec![key.clone()] });
@@ -1440,7 +1440,25 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
     // power to set at the act's parents (the kind's own name, which is the set verb's power: the Gate's ordinary check,
     // made again as the act knew the Grants). For a risky key Setting's rule decides from the Owner and Grant facts,
     // against the key's mark among the act's own ancestors.
-    let power_live = signer_is_owner || matches!(signer_holds(f, act, &core_setting::ACT_SET), Power::Holds);
+    let power_live = signer_is_owner
+        || signer_person(f, act).is_some_and(|person| {
+            let verdict = core_grant::judge_act(
+                &Holder::person(person),
+                &core_setting::ACT_SET,
+                &Reach::Vault,
+                &f.grant,
+                f.role_table(),
+                &f.people,
+                &ParentChain::default(),
+                act.body.at,
+                &act_at(f, id, act),
+            );
+            matches!(
+                verdict,
+                core_grant::Verdict::Yes(allowed)
+                    if !crate::judge::setting_proposal::grants_cite_proposal(&f.grant, &allowed)
+            )
+        });
     let proofs = ActProofs { decider, power_live, doubt: Doubt::None, kin: Kin::default() };
     // Vault's frame verified the signature and made the parts: they are not made or checked again here.
     let parts = parts.ok_or_else(|| Refusal::new(core_setting::words::ACT_UNREADABLE, "the act's signature is not its signer's"))?;

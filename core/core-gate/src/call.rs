@@ -117,6 +117,7 @@ pub(crate) mod session {
         }
     }
 }
+mod setting_proposal;
 pub(crate) mod sign;
 #[cfg(test)]
 mod tests;
@@ -808,6 +809,8 @@ pub(crate) struct FromOuter {
     pub(crate) unwrapped_request: Option<Id>,
     /// Trusted sole-Owner caller-program opening provenance (`InnerCaller::Program` only).
     pub(crate) program_opening: Option<nested::opening::ProgramOpeningOrigin>,
+    /// Resumed claim-setting proposal committing under the approving current holder's authority.
+    setting_proposal_commit: Option<Box<(setting_proposal::SettingProposalRecord, Id)>>,
 }
 
 impl FromOuter {
@@ -984,11 +987,114 @@ pub(crate) fn run_nested(
     (answer.0, answer.1, gate.read_inside.take())
 }
 
+struct NestedOutcome {
+    answer: CallAnswer,
+    not_at_hand: Option<AnswerNotAtHand>,
+    read_inside: Option<InnerRead>,
+}
+
+#[inline(never)]
+fn nested_too_deep(verb: &Name) -> Box<NestedOutcome> {
+    Box::new(NestedOutcome {
+        answer: unstored(Refusal::new(
+            words::NESTED_TOO_DEEP,
+            format!(
+                "a call of {} would be more than {} calls inside calls",
+                verb,
+                nested::MAX_NESTED
+            ),
+        )),
+        not_at_hand: None,
+        read_inside: None,
+    })
+}
+
+#[inline(never)]
+fn box_nested_outcome(answer: CallAnswer) -> Box<NestedOutcome> {
+    Box::new(NestedOutcome {
+        answer,
+        not_at_hand: None,
+        read_inside: None,
+    })
+}
+
+#[inline(never)]
+fn admit_nested(
+    gate: &mut Gate,
+    call: CallId,
+    prepared: Box<nested::PreparedNested>,
+    times: Times,
+) -> Result<Box<Flight>, Box<NestedOutcome>> {
+    let nested::PreparedNested {
+        req,
+        origin,
+        of_first,
+        from_outer,
+    } = *prepared;
+    match admit_with_outer(gate, req, origin, of_first, None, from_outer, times) {
+        Ok(flight) => Ok(Box::new(flight)),
+        Err(turned) => {
+            if matches!(turned.answer, CallAnswer::Done { .. }) && turned.not_at_hand.is_none() {
+                let served = read_measurement(&gate.store.snapshot(), &call)
+                    .map(|m| m.served)
+                    .unwrap_or_default();
+                gate.read_inside = Some(InnerRead {
+                    served,
+                    sources: turned
+                        .sources
+                        .unwrap_or(core_scope::reader::Sources::Proved(Vec::new())),
+                    read_bytes: false,
+                    floor: None,
+                });
+            }
+            Err(Box::new(NestedOutcome {
+                answer: turned.answer,
+                not_at_hand: turned.not_at_hand,
+                read_inside: None,
+            }))
+        }
+    }
+}
+
+#[inline(never)]
+fn run_nested_boxed(
+    gate: &mut Gate,
+    call: CallId,
+    prepared: Box<nested::PreparedNested>,
+    times: Times,
+) -> Box<NestedOutcome> {
+    if gate.nested >= nested::MAX_NESTED {
+        return nested_too_deep(&prepared.req.verb);
+    }
+    gate.nested += 1;
+    gate.read_inside = None;
+    let mut out = match admit_nested(gate, call, prepared, times) {
+        Ok(flight) => {
+            let mut asked = Vec::new();
+            box_nested_outcome(through_the_door_boxed(gate, flight, times, &mut asked))
+        }
+        Err(out) => out,
+    };
+    gate.nested -= 1;
+    out.read_inside = gate.read_inside.take();
+    out
+}
+
 /// A proved act that is no repeat passes the door of a secret's value (card T27) before it is
 /// judged: from here on its input names a deposit and holds no byte of the value.
 fn through_the_door(
     gate: &mut Gate,
-    mut f: Flight,
+    f: Flight,
+    times: Times,
+    asked: &mut Vec<AskedToRead>,
+) -> CallAnswer {
+    through_the_door_boxed(gate, Box::new(f), times, asked)
+}
+
+#[inline(never)]
+fn through_the_door_boxed(
+    gate: &mut Gate,
+    mut f: Box<Flight>,
     times: Times,
     asked: &mut Vec<AskedToRead>,
 ) -> CallAnswer {
@@ -997,7 +1103,7 @@ fn through_the_door(
     {
         return refuse(gate, &f, None, r, Stage::Judging, times);
     }
-    go_on(gate, f, times, asked)
+    go_on_boxed(gate, f, times, asked)
 }
 
 /// [`run_step`] for the firing of the job that hears (need G2): the commit that applies the entry's batch also
@@ -1818,6 +1924,15 @@ pub(crate) fn judge_flight(
             f.for_whom,
             &input.place,
         )?,
+        (None, _) if f.from_outer.setting_proposal_commit.is_some() => {
+            setting_proposal::judge_direct_commit_power(
+                read,
+                &verb,
+                &f.actor,
+                f.for_whom,
+                &input.place,
+            )?
+        }
         (None, _) => match judge::judge_power_of_call(read, &verb, &f.actor, f.for_whom, &input) {
             Ok(power) => power,
             Err(r) if r.word == core_grant::words::MISSING_POWER => {
@@ -1975,6 +2090,7 @@ pub(crate) fn judge_flight(
             || judged.verb.name == core_pack_api::ADMIT_AGENT_OF_ACT
             || judged.verb.name == crate::core_body::part_b::checkin::ANSWER)
             && matches!(wait, Waits::Ask { .. })
+            && !judged.power.is_setting_proposal()
         {
             body_would_answer(gate, read, f, &judged)?;
         }
@@ -2160,13 +2276,26 @@ fn body_would_answer(
         if let Ok((args, grant_target)) =
             crate::core_body::part_b::checkin::decode_answer_args(&f.input)
             && let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, args.ask)
-            && ask.is_power_ask()
         {
-            return opening::answer::preflight(
+            if ask.is_power_ask() {
+                return opening::answer::preflight(
+                    read,
+                    judged,
+                    f,
+                    &judged.context(),
+                    &core,
+                    &args,
+                    grant_target.as_ref(),
+                    &ask,
+                );
+            }
+            return setting_proposal::preflight_answer(
+                gate,
                 read,
                 judged,
                 f,
                 &judged.context(),
+                &view,
                 &core,
                 &args,
                 grant_target.as_ref(),
@@ -2286,7 +2415,10 @@ pub(super) fn act_facts(
         .filter(|_| matches!(f.row.body, VerbBody::Core(_)))
     {
         Some(Changed::Value(key)) => {
-            if let core_setting::MayChange::UnderOwnerGrant(_) =
+            if judged.power.is_setting_proposal() {
+                facts.act.effect = setting_proposal::bound_effect(gate, read, f, judged)?;
+                facts.act.owner_own = None;
+            } else if let core_setting::MayChange::UnderOwnerGrant(_) =
                 judge::may_change_key(read, &f.actor, &judged.power, &key)?
             {
                 facts.granted.insert(GuardedEffect::SecurityControlOff);
@@ -2534,6 +2666,16 @@ fn to_the_hold(
 /// to go on without it: its own rows landed, and the held inner act stands for the person who is asked (a pack's
 /// job that asks for a one-way delete and goes on is the case that is built on it). It is not dropped.
 fn go_on(gate: &mut Gate, f: Flight, times: Times, asked: &mut Vec<AskedToRead>) -> CallAnswer {
+    go_on_boxed(gate, Box::new(f), times, asked)
+}
+
+#[inline(never)]
+fn go_on_boxed(
+    gate: &mut Gate,
+    f: Box<Flight>,
+    times: Times,
+    asked: &mut Vec<AskedToRead>,
+) -> CallAnswer {
     let (call, waited) = (f.call, f.waited.is_some());
     // CHOICE[held-inner-of-a-told-entry]: an entry that hears and a try of a pack's work cannot wait (they end in
     // one commit) and are refused when an inner act of theirs is held; the core tells the same stretch, or tries
@@ -2610,21 +2752,103 @@ pub(crate) fn end_inner_acts_of(gate: &mut Gate, outer: CallId, times: Times) {
     }
 }
 
-/// From the judgement to the end: hooks, the wait, the hold, the body, the write.
-fn to_the_end(
+#[inline(never)]
+fn read_state_boxed(gate: &Gate, times: Times) -> Box<ReadState> {
+    Box::new(gate.read_state(times))
+}
+
+#[inline(never)]
+fn run_request_opening(
     gate: &mut Gate,
-    mut f: Flight,
+    read: &ReadState,
+    f: Box<Flight>,
+    times: Times,
+) -> CallAnswer {
+    opening::request_opening(gate, read, *f, times)
+}
+
+#[inline(never)]
+fn to_the_hold_boxed(
+    gate: &mut Gate,
+    read: &ReadState,
+    f: &mut Flight,
+) -> Result<(Box<Judged>, Vec<HookNote>), (Refusal, Option<Box<Judged>>, Stage)> {
+    to_the_hold(gate, read, f).map(|(judged, notes)| (Box::new(judged), notes))
+}
+
+#[inline(never)]
+fn finish_to_the_end(
+    gate: &mut Gate,
+    f: &Flight,
+    judged: &Judged,
+    mut out: BodyOut,
+    notes: Vec<HookNote>,
     times: Times,
     asked: &mut Vec<AskedToRead>,
 ) -> CallAnswer {
-    let read = gate.read_state(times);
+    if let Some(cover) = f
+        .from_outer
+        .cover
+        .as_ref()
+        .filter(|_| f.from_outer.covered.get() && !out.outside.is_empty())
+    {
+        cover.sent(judged.call);
+    }
+    if matches!(f.origin, Origin::Work { .. }) && !out.outside.is_empty() {
+        let r = Refusal::new(
+            words::WORK_ENTRY_GUARDED,
+            format!(
+                "the entry {} of a kind of work called an operation that leaves the vault as an effect; a try is run with no ask, and a send asks",
+                judged.verb.name
+            ),
+        );
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
+    if f.heard.is_some() && !out.outside.is_empty() {
+        let r = Refusal::new(
+            words::HEARING_ENTRY_GUARDED,
+            format!(
+                "the entry {} that hears called an operation that leaves the vault as an effect; a change is told with no ask, and a send asks",
+                judged.verb.name
+            ),
+        );
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
+    let told = std::mem::take(&mut out.asked);
+    let read_inside = matches!(f.origin, Origin::Nested { .. }).then(|| InnerRead {
+        served: out
+            .served
+            .iter()
+            .map(|s| s.key.clone())
+            .chain(out.read_inside.iter().cloned())
+            .collect(),
+        sources: out.sources.clone(),
+        read_bytes: out.read_bytes,
+        floor: out.floor.clone(),
+    });
+    let answer = write(gate, f, judged, out, notes, times);
+    if matches!(answer, CallAnswer::Done { .. }) {
+        *asked = told;
+        gate.read_inside = read_inside;
+    }
+    answer
+}
+
+/// From the judgement to the end: hooks, the wait, the hold, the body, the write.
+fn to_the_end(
+    gate: &mut Gate,
+    mut f: Box<Flight>,
+    times: Times,
+    asked: &mut Vec<AskedToRead>,
+) -> CallAnswer {
+    let read = read_state_boxed(gate, times);
     if !f.went_on_before()
         && f.row.owner == core_pack::CORE
         && f.row.entry.decl.name == core_gate_read::opening::REQUEST_OPENING
     {
-        return opening::request_opening(gate, &read, f, times);
+        return run_request_opening(gate, &read, f, times);
     }
-    let (mut judged, notes) = match to_the_hold(gate, &read, &mut f) {
+    let (mut judged, notes) = match to_the_hold_boxed(gate, &read, &mut f) {
         Ok(reached) => reached,
         Err((r, Some(judged), Stage::Judging))
             if f.from_outer.program_opening.is_some()
@@ -2759,7 +2983,7 @@ fn to_the_end(
     }
     // Ruling 0015: the shared Closed write exit binds a denial the family signalled on its bound check.
     let exit = closed_write::Exit::open(&read, &judged.verb);
-    let mut out = match exit.of(relay::run_body_guarded(gate, &read, &f, &judged, times)) {
+    let out = match exit.of(relay::run_body_guarded(gate, &read, &f, &judged, times)) {
         Ok(Ran::Answered(out)) => out,
         // Need G2: an entry that hears does its stretch in ONE commit, with the cursor; it cannot wait on a held act.
         Ok(Ran::WaitsOn(..)) if f.heard.is_some() => {
@@ -2822,55 +3046,7 @@ fn to_the_end(
         }
         Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
     };
-    if let Some(cover) = f
-        .from_outer
-        .cover
-        .as_ref()
-        .filter(|_| f.from_outer.covered.get() && !out.outside.is_empty())
-    {
-        cover.sent(judged.call);
-    }
-    // Need G4: nor from a try of a pack's work, which is run with no ask; its entry calls the verb that sends, and that verb asks.
-    if matches!(f.origin, Origin::Work { .. }) && !out.outside.is_empty() {
-        let r = Refusal::new(
-            words::WORK_ENTRY_GUARDED,
-            format!(
-                "the entry {} of a kind of work called an operation that leaves the vault as an effect; a try is run with no ask, and a send asks",
-                judged.verb.name
-            ),
-        );
-        return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
-    }
-    // Need G2: nothing leaves the vault as an effect from an act that asked nobody: the same call in the pack's ordinary job would be held for its ask.
-    if f.heard.is_some() && !out.outside.is_empty() {
-        let r = Refusal::new(
-            words::HEARING_ENTRY_GUARDED,
-            format!(
-                "the entry {} that hears called an operation that leaves the vault as an effect; a change is told with no ask, and a send asks",
-                judged.verb.name
-            ),
-        );
-        return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
-    }
-    let told = std::mem::take(&mut out.asked);
-    // An inner act hands what it read up to the body that called it, with the bytes of its answer.
-    let read_inside = matches!(f.origin, Origin::Nested { .. }).then(|| InnerRead {
-        served: out
-            .served
-            .iter()
-            .map(|s| s.key.clone())
-            .chain(out.read_inside.iter().cloned())
-            .collect(),
-        sources: out.sources.clone(),
-        read_bytes: out.read_bytes,
-        floor: out.floor.clone(),
-    });
-    let answer = write(gate, &f, &judged, out, notes, times);
-    if matches!(answer, CallAnswer::Done { .. }) {
-        *asked = told;
-        gate.read_inside = read_inside;
-    }
-    answer
+    finish_to_the_end(gate, &f, &judged, out, notes, times, asked)
 }
 
 /// The ruling ERASE-WAIT for the CLASS: an act of the class `checkin.class.erase`, a pack's as well as the core's,
@@ -3533,7 +3709,7 @@ fn run_body_with_input(
             {
                 audience.extend(carried.iter().copied());
             }
-            let ports = nested::PortFacts {
+            let ports = Box::new(nested::PortFacts {
                 act: f.header(judged.input.place, judged.under()),
                 clock_enrolled: relay::wake_clock_enrolled(cx.place, &cx.settings),
                 declared: judged.verb.ports.clone(),
@@ -3573,7 +3749,7 @@ fn run_body_with_input(
                     }) => cx.settings.get(key).map(|v| (key.clone(), v.clone())),
                     _ => None,
                 },
-            };
+            });
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
             let owner_bound = opening::resume::decide_bound(&read, f, judged);
@@ -3611,28 +3787,22 @@ fn run_body_with_input(
             };
             let outer_program_owner =
                 nested::opening::OuterProgramOwner::from_outer(&read, f, judged);
-            #[inline(never)]
-            fn box_calls<'g>(
-                build: impl FnOnce() -> nested::GateCalls<'g>,
-            ) -> Box<nested::GateCalls<'g>> {
-                Box::new(build())
-            }
-            let calls = box_calls(|| {
-                nested::GateCalls::new(
-                    gate,
-                    judged.owner.clone(),
-                    f.call,
-                    f.request,
-                    holders,
-                    runs_caller_program,
-                    f.actor.carries(),
-                    f.for_whom,
-                    judged.input.place,
-                    times,
-                    dropped,
-                    handed,
-                    ports,
-                )
+            let mut calls = nested::GateCalls::new(
+                gate,
+                judged.owner.clone(),
+                f.call,
+                f.request,
+                holders,
+                runs_caller_program,
+                f.actor.carries(),
+                f.for_whom,
+                judged.input.place,
+                times,
+                dropped,
+                handed,
+                ports,
+            );
+            calls
                 .of_act(random, f.from_outer.by_pack.clone(), run)
                 .in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f))
                 .in_run(lanes)
@@ -3649,10 +3819,9 @@ fn run_body_with_input(
                 )
                 .with_owner_access(owner_decision)
                 .with_waiting_inner(waiting_inner)
-                .with_outer_program_owner(outer_program_owner)
-            });
+                .with_outer_program_owner(outer_program_owner);
             let owner = || judge::proved_owner(&read, &f.actor);
-            let called = || body.call(verb, &cx, &view, input, &*calls);
+            let called = || body.call(verb, &cx, &view, input, calls.as_ref());
             let answer = body_span(steps.as_ref(), owner, called);
             f.from_outer
                 .drawn
@@ -3665,7 +3834,7 @@ fn run_body_with_input(
             let paid_read = calls.made_a_paid_read();
             let owner_used = calls.owner_access_used();
             let run_facts = calls.take_run_facts();
-            let (outside, bound, inside, staged, read_bytes) = (*calls).finish()?;
+            let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             let exact_grants = exact_grants?;
             // Need G34: a step handed an answer ends with no word or text of its own, which its receipt and its try's
             // end would keep where the bridge's later step reads them.
@@ -3861,8 +4030,9 @@ fn waiting_outer_view(
 
 /// The read state a body runs on, and the step profile's handle of the host's call when this act is that call (never an
 /// inner act's): the body's snapshot copies carry it, so a raw read in the body's span is timed.
-fn read_for_body(gate: &Gate, f: &Flight, times: Times) -> (ReadState, Option<StepHandle>) {
-    let mut read = gate.read_state(times);
+#[inline(never)]
+fn read_for_body(gate: &Gate, f: &Flight, times: Times) -> (Box<ReadState>, Option<StepHandle>) {
+    let mut read = Box::new(gate.read_state(times));
     let steps = gate.steps_of(&f.call);
     if let Some(steps) = &steps {
         read.snapshot.carry_steps(steps.clone());
@@ -4606,7 +4776,8 @@ fn write(
         // answer, as an act that read large bytes keeps none; a repeat of its call is told the answer is not kept.
         && floor.is_none()
         // ApproveOnce is single-use: repeating its CallId returns the terminal end only.
-        && !is_once_opening;
+        && !is_once_opening
+        && f.from_outer.setting_proposal_commit.is_none();
     let direct_only_program = program_opening_meta.is_some_and(|meta| meta.direct_only);
     let hands_answer = !direct_only_program
         && (judged.verb.answer_not_kept
@@ -4758,6 +4929,13 @@ fn write(
         batch = batch.and(crate::meter::release_quote_hold(&read.snapshot, &held.id));
         if held::is_policy_hold(&read.snapshot, held) {
             batch = batch.and(held::clear_policy_hold(&read.snapshot, &held.id));
+        }
+        if let Some(boxed) = &f.from_outer.setting_proposal_commit {
+            let (record, record_version) = &**boxed;
+            match setting_proposal::commit_pins(&read, record, *record_version) {
+                Ok(pins) => batch = batch.and(pins),
+                Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+            }
         }
         batch = waiting::inner_decided(
             &read.snapshot,
@@ -5339,10 +5517,12 @@ fn end_awaited_inner(
     let key = held_key(&held.id);
     let close = held::close_ask(&read, held, &here(gate, times)).unwrap_or_default();
     let release_opening = opening::release_if_held(&read.snapshot, held);
+    let clear_setting_proposal = setting_proposal::clear_record(&read.snapshot, &held.id);
     let release_quote = crate::meter::release_quote_hold(&read.snapshot, &held.id);
     let ended = batch
         .and(close)
         .and(release_opening)
+        .and(clear_setting_proposal)
         .and(release_quote)
         .expect(key.clone(), Expected::Version(*version))
         .delete(key);
@@ -5737,6 +5917,11 @@ fn resume_held_asked(
         return opening::resume::resume_opening(
             gate, &read, row, version, verb, ask, clear, times, asked,
         );
+    }
+    if let Some(answer) =
+        setting_proposal::try_resume(gate, &read, &row, version, &verb, &clear, times, asked)
+    {
+        return answer;
     }
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
         return unstored(r);
@@ -6180,6 +6365,7 @@ pub(crate) fn drop_held_clearing(
     GATE_LIFE.go(ActState::Held, ActMove::Drop, ActState::Dropped)?;
     let close = held::close_ask(&read, &row, &here(gate, times))?
         .and(opening::release_if_held(&read.snapshot, &row))
+        .and(setting_proposal::clear_record(&read.snapshot, &row.id))
         .and(crate::meter::release_quote_hold(&read.snapshot, &row.id));
     let key = held_key(&row.id);
     let actor = row.actor.thaw().holder();

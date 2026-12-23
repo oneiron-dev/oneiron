@@ -26,9 +26,7 @@
 //! committed, receipted and found again on a repeat as every inner act is. What differs from `call_verb` is who
 //! the act is judged under ([`GateCalls::fill`]) and that only this path reaches the entry (`callers_admit`).
 
-use super::run_nested;
-use super::{FromOuter, words};
-use super::{held, run_cut};
+use super::{FromOuter, NestedOutcome, held, run_cut, run_nested_boxed, words};
 use crate::Gate;
 use crate::effect::{Carried, OutsideRequest};
 use crate::judge::FirstProof;
@@ -241,7 +239,7 @@ pub(crate) struct GateCalls<'g> {
     pack: Name,
     /// The catalogue rows the port calls of this body were admitted on, each at the version read.
     bound: RefCell<std::collections::BTreeMap<RowKey, core_base::fingerprint::Id>>,
-    header: PortFacts<'g>,
+    header: Box<PortFacts<'g>>,
     /// None means the body did not opt in. A matched empty header is still a precondition.
     exact_grants: Cell<Option<Result<super::ExactGrants, Refusal>>>,
     /// The number of the next read outside of this body.
@@ -303,7 +301,15 @@ pub(crate) struct GateCalls<'g> {
     _cut_body_scope: super::run_cut::PackBodyScope,
 }
 
+pub(super) struct PreparedNested {
+    pub(super) req: CallReq,
+    pub(super) origin: Origin,
+    pub(super) of_first: FirstProof,
+    pub(super) from_outer: super::FromOuter,
+}
+
 impl<'g> GateCalls<'g> {
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         gate: &'g mut Gate,
@@ -318,8 +324,8 @@ impl<'g> GateCalls<'g> {
         times: Times,
         dropped: Option<(HeldId, Refusal)>,
         handed: Option<(HeldId, super::waiting::Handed)>,
-        header: PortFacts<'g>,
-    ) -> GateCalls<'g> {
+        header: Box<PortFacts<'g>>,
+    ) -> Box<GateCalls<'g>> {
         let started = gate.ports.steady_micros();
         let this_pack = crate::judge::pack_holder(&pack);
         let caller_program = (runs_caller_program && !holders.is_empty() && holders != [this_pack])
@@ -329,7 +335,7 @@ impl<'g> GateCalls<'g> {
         if !chain.contains(&this_pack) {
             chain.push(this_pack);
         }
-        GateCalls {
+        Box::new(GateCalls {
             gate: RefCell::new(gate),
             outer,
             outer_request,
@@ -376,92 +382,79 @@ impl<'g> GateCalls<'g> {
             outer_program_owner: None,
             run_facts: RefCell::new(Vec::new()),
             _cut_body_scope: super::run_cut::PackBodyScope::enter(outer),
-        }
+        })
     }
 
     /// Need N4: the work whose open try the act is a step of; the acts its body starts are steps of the same try.
     pub(crate) fn in_try_of(
-        self,
+        &mut self,
         work_of_try: Option<core_run::WorkId>,
         made_with: Option<core_rows::act::MadeWith>,
-    ) -> GateCalls<'g> {
-        GateCalls {
-            work_of_try,
-            made_with,
-            ..self
-        }
+    ) -> &mut Self {
+        self.work_of_try = work_of_try;
+        self.made_with = made_with;
+        self
     }
     /// The act's own: the seed of its random bytes, the pack whose body called it and the run it belongs to.
     pub(crate) fn of_act(
-        self,
+        &mut self,
         random: [u8; 32],
         calling: Option<Name>,
         run: Option<core_pack_api::ActRun>,
-    ) -> GateCalls<'g> {
-        GateCalls {
-            random: (random, Cell::new(0)),
-            calling,
-            run,
-            ..self
-        }
+    ) -> &mut Self {
+        self.random = (random, Cell::new(0));
+        self.calling = calling;
+        self.run = run;
+        self
     }
     /// Trusted sole-Owner caller-program provenance for `InnerCaller::Program` opening holds.
     pub(crate) fn with_outer_program_owner(
-        self,
+        &mut self,
         outer_program_owner: Option<opening::OuterProgramOwner>,
-    ) -> GateCalls<'g> {
-        GateCalls {
-            outer_program_owner,
-            ..self
-        }
+    ) -> &mut Self {
+        self.outer_program_owner = outer_program_owner;
+        self
     }
     /// Row gate-run-session-lanes: the run the act belongs to, which the acts its body starts share.
-    pub(crate) fn in_run(self, scope: Option<super::session::RunScope>) -> GateCalls<'g> {
-        GateCalls { scope, ..self }
+    pub(crate) fn in_run(&mut self, scope: Option<super::session::RunScope>) -> &mut Self {
+        self.scope = scope;
+        self
     }
     /// Carries Gate-only run-cut reference and proved agent-run identity into this body's `CoreCalls`.
     pub(crate) fn with_run_cut(
-        self,
+        &mut self,
         run_cut: Option<super::run_cut::RunCutRef>,
         plain_carry_work: Option<core_run::WorkId>,
         agent_run: Option<core_pack_api::body::AgentRun>,
-    ) -> GateCalls<'g> {
-        GateCalls {
-            run_cut,
-            plain_carry_work,
-            agent_run,
-            ..self
-        }
+    ) -> &mut Self {
+        self.run_cut = run_cut;
+        self.plain_carry_work = plain_carry_work;
+        self.agent_run = agent_run;
+        self
     }
 
     /// Carries the verified frozen run-cut binding into nested calls of one resumed approval.
     pub(crate) fn with_frozen_run_bound(
-        self,
+        &mut self,
         frozen_run_bound: Option<super::run_proposal::RunBoundMeta>,
-    ) -> GateCalls<'g> {
-        GateCalls {
-            frozen_run_bound,
-            ..self
-        }
+    ) -> &mut Self {
+        self.frozen_run_bound = frozen_run_bound;
+        self
     }
 
     /// Binds this run's Owner-access decision to the call-bound tracker.
     pub(crate) fn with_owner_access(
-        self,
+        &mut self,
         decision: core_decls::grant::OwnerAccess,
-    ) -> GateCalls<'g> {
-        GateCalls {
-            owner_access: super::owner_access::Tracker::new(decision),
-            ..self
-        }
+    ) -> &mut Self {
+        self.owner_access = super::owner_access::Tracker::new(decision);
+        self
     }
 
     /// Binds the durable `gate.waiting` proof for a resumed held inner act of the same pack.
-    pub(crate) fn with_waiting_inner(self, waiting: Option<WaitingInner>) -> GateCalls<'g> {
-        GateCalls {
-            waiting_inner: RefCell::new(waiting),
-            ..self
-        }
+    pub(crate) fn with_waiting_inner(&mut self, waiting: Option<WaitingInner>) -> &mut Self {
+        self.waiting_inner = RefCell::new(waiting);
+        self
     }
 
     /// The opening (`Direct`, `Named`, or `SettingOpen`) actually used by this body run, if any.
@@ -513,8 +506,9 @@ impl<'g> GateCalls<'g> {
         std::mem::take(&mut *self.run_facts.borrow_mut())
     }
 
+    #[inline(never)]
     pub(crate) fn finish(
-        self,
+        self: Box<Self>,
     ) -> Result<
         (
             Vec<OutsideRequest>,
@@ -1700,7 +1694,71 @@ impl CoreCalls for GateCalls<'_> {
     calls_window::overrides!();
 }
 
-impl GateCalls<'_> {
+impl<'g> GateCalls<'g> {
+    pub(super) fn caller_program_holders(&self) -> Option<&[Holder]> {
+        self.caller_program
+    }
+
+    pub(super) fn placed_for_proposal(
+        &self,
+        verb: &Name,
+        input: &[u8],
+    ) -> Result<(Vec<u8>, Option<Place>), Refusal> {
+        self.placed(verb, input)
+    }
+
+    pub(super) fn borrow_gate(
+        &self,
+    ) -> Result<std::cell::Ref<'_, &'g mut Gate>, std::cell::BorrowError> {
+        self.gate.try_borrow()
+    }
+
+    pub(super) fn proposal_times(&self) -> Times {
+        self.times
+    }
+
+    pub(super) fn proposal_place(&self) -> Place {
+        self.place
+    }
+
+    pub(super) fn proposal_for_whom(&self) -> Option<Holder> {
+        self.for_whom
+    }
+
+    pub(super) fn proposal_outer(&self) -> CallId {
+        self.outer
+    }
+
+    pub(super) fn proposal_sign_in_alone(&self) -> bool {
+        self.of_first.sign_in_alone
+    }
+
+    pub(super) fn peek_next_inner_call(&self, verb: &Name, input: &[u8]) -> CallId {
+        self.next_inner_call(verb, input)
+    }
+
+    pub(super) fn is_dropped_held(&self, held: &HeldId) -> bool {
+        self.dropped.as_ref().is_some_and(|(h, _)| h == held)
+    }
+
+    pub(super) fn inner_act_as_program(
+        &self,
+        verb: &Name,
+        input: Vec<u8>,
+        holders: Vec<Holder>,
+        at: Option<Place>,
+    ) -> InnerCall {
+        self.inner_act(
+            verb,
+            input,
+            InnerCaller::Program(holders),
+            None,
+            None,
+            at,
+            None,
+        )
+    }
+
     fn program_caller(&self, verb: &Name) -> Result<InnerCaller, Refusal> {
         let holders = self.caller_program.ok_or_else(|| {
             Refusal::new(

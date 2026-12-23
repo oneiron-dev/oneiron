@@ -98,33 +98,49 @@ pub fn build_caller_surface_from_list_verbs(bytes: &[u8]) -> Result<CallerSurfac
 
 /// Keep the strict builder for callers that need the entire catalogue. A guest can still
 /// use every valid binding when an unrelated verb has a reserved or hyphenated segment.
+fn is_setting_proposal_verb(verb: &CatalogVerb) -> bool {
+    verb.owner.as_str() == "core"
+        && matches!(
+            verb.name.as_str(),
+            "setting.set" | "setting.clear" | "setting.set_at_row" | "setting.clear_at_row"
+        )
+}
+
 /// `only`: the guest is handed these of the caller's verbs, and no other stands in their way.
 pub(crate) fn guest_surface(
     bytes: &[u8],
     ids: IdView,
     only: Option<&[Name]>,
+    imports: &[Name],
 ) -> Result<CallerSurface, SurfaceError> {
     let mut verbs = decode_list_verbs(bytes)?;
     if let Some(only) = only {
         verbs.retain(|verb| only.contains(&verb.name));
     }
-    match surface(&verbs, ids) {
+    match surface(&verbs, ids, imports) {
         Err(SurfaceError::InvalidIdentifier(_)) => {
             verbs.retain(|verb| verb.name.as_str().split('.').all(identifier));
-            surface(&verbs, ids)
+            surface(&verbs, ids, imports)
         }
         result => result,
     }
 }
 
 pub fn build_caller_surface(verbs: &[CatalogVerb]) -> Result<CallerSurface, SurfaceError> {
-    surface(verbs, IdView::Whole)
+    surface(verbs, IdView::Whole, &[])
 }
 
-fn surface(verbs: &[CatalogVerb], ids: IdView) -> Result<CallerSurface, SurfaceError> {
+fn surface(
+    verbs: &[CatalogVerb],
+    ids: IdView,
+    imports: &[Name],
+) -> Result<CallerSurface, SurfaceError> {
     let mut paths: Vec<_> = verbs
         .iter()
-        .filter(|v| v.granted && v.not_here.is_none())
+        .filter(|v| {
+            v.not_here.is_none()
+                && (v.granted || (is_setting_proposal_verb(v) && imports.contains(&v.name)))
+        })
         .map(|v| v.name.clone())
         .collect();
     paths.sort_unstable();

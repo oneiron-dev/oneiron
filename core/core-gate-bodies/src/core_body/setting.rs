@@ -229,13 +229,33 @@ fn slot_fits(cx: &ActContext, facts: &CoreFacts<'_>, place: &SettingPlace, row: 
 /// the reader rule its kind declares). A row the caller is not shown is, for Setting, not there, and the refusal is
 /// the one word for all of it (`setting.no_row_there`): it tells nothing of a row that is sealed, archived or
 /// beyond reach. A pack's row has no making: Setting is handed none.
-fn row_slot(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, power: Name, at: &RowSlot) -> Result<(core_setting::RowPlace, SettingPlace), Refusal> {
+fn row_slot_with_row(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    power: Name,
+    at: &RowSlot,
+) -> Result<(core_setting::RowPlace, SettingPlace, core_rows::store::Row), Refusal> {
     let shown = |row: &core_rows::store::Row| match at.row.table.is_under(&core_rows::memory::MEMORY) {
         true => core_memory::read_row(view, &cx.scope, &at.row).is_some(),
         false => facts.tables.kinds.get(&row.kind).is_some_and(|kind| core_memory::plain_row_shown_to(view, kind, &at.row, row, [&cx.scope])),
     };
     let held = crate::core_body::within_reach(cx, view, facts, power).get(&at.row).filter(shown);
-    core_setting::slot_at_row(&facts.tables.keys, &at.key, &at.kind, &at.row, held.as_ref(), None, at.person)
+    let (row_place, slot) = core_setting::slot_at_row(
+        &facts.tables.keys,
+        &at.key,
+        &at.kind,
+        &at.row,
+        held.as_ref(),
+        None,
+        at.person,
+    )?;
+    let row = held.expect("slot_at_row succeeded only when held row is Some");
+    Ok((row_place, slot, row))
+}
+
+fn row_slot(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, power: Name, at: &RowSlot) -> Result<(core_setting::RowPlace, SettingPlace), Refusal> {
+    row_slot_with_row(cx, view, facts, power, at).map(|(rp, slot, _)| (rp, slot))
 }
 
 /// The proved actor as Setting's `Actor`.
@@ -334,7 +354,7 @@ fn owner_grants_naming(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, 
             .flat_map(|allowed| &allowed.under)
             .filter_map(|u| u.basis.grant())
             .filter_map(|id| grant.grant(&id))
-            .find(|(g, _)| g.powers.contains(key) && matches!(g.giver, Giver::Person(p) if core_grant::is_owner(p, grant, people)))
+            .find(|(g, _)| !g.kind.is_proposal() && g.powers.contains(key) && matches!(g.giver, Giver::Person(p) if core_grant::is_owner(p, grant, people)))
             .map(|(g, _)| OwnerGrant { grant: g.id.0, keys: vec![key.clone()] }),
     );
     Ok(named)
@@ -550,6 +570,122 @@ fn clear_at_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFact
     let a: RowSlot = args(&clear_at_row_decl(), cx, input)?;
     let (row, slot) = row_slot(cx, view, facts, SET, &a)?;
     change(cx, view, facts, a.key, slot, None, Some(&row))
+}
+
+/// The bound source row resolved during preflight of a row-scoped Setting proposal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProposalBoundRow {
+    pub kind: Name,
+    pub row_key: RowKey,
+    pub row_version: core_base::fingerprint::Id,
+    pub row_place: core_rows::scope::Place,
+}
+
+/// Validated non-authority facts of a proposed Setting value edit, checked on the proposer's
+/// narrowed view before any Check-in ask is opened (so unseen sources, out-of-place slots, and
+/// invalid values are refused without leaking or holding).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProposalPreflight {
+    pub key: Name,
+    pub slot: SettingPlace,
+    pub value: Option<Value>,
+    pub row: Option<ProposalBoundRow>,
+}
+
+/// Runs Setting's non-authority checks (`args`, row visibility on the proposer's narrowed view,
+/// `slot_fits`, `classify_change`, value/rule validation via `set_as`/`clear_as`, and
+/// `item_exists`) while skipping `may_change` and local signer checks that belong to the current
+/// holder who will accept and commit the edit.
+pub fn preflight_proposal(
+    verb: &Name,
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<ProposalPreflight, Refusal> {
+    let (key, slot, value, row_place, bound_row) = if *verb == SET {
+        let a: SlotValue = args(&set_decl(), cx, input)?;
+        (a.key, a.place, Some(a.value), None, None)
+    } else if *verb == CLEAR {
+        let a: Slot = args(&clear_decl(), cx, input)?;
+        (a.key, a.place, None, None, None)
+    } else if *verb == SET_AT_ROW {
+        let a: RowSlotValue = args(&set_at_row_decl(), cx, input)?;
+        let (rp, slot, row) = row_slot_with_row(cx, view, facts, powers::READ, &a.at)?;
+        let bound = ProposalBoundRow {
+            kind: a.at.kind,
+            row_key: a.at.row,
+            row_version: row.version(),
+            row_place: row.place,
+        };
+        (a.at.key, slot, Some(a.value), Some(rp), Some(bound))
+    } else if *verb == CLEAR_AT_ROW {
+        let a: RowSlot = args(&clear_at_row_decl(), cx, input)?;
+        let (rp, slot, row) = row_slot_with_row(cx, view, facts, powers::READ, &a)?;
+        let bound = ProposalBoundRow {
+            kind: a.kind,
+            row_key: a.row,
+            row_version: row.version(),
+            row_place: row.place,
+        };
+        (a.key, slot, None, Some(rp), Some(bound))
+    } else {
+        return Err(Refusal::new(
+            words::OUTSIDE_THE_PLACE,
+            format!("the verb {verb} is not a Setting value change"),
+        ));
+    };
+    slot_fits(cx, facts, &slot, row_place.as_ref())?;
+    let keys = &facts.tables.keys;
+    if let (Some(pack), true) = (
+        facts.called_by,
+        keys.require(&key)
+            .is_ok_and(core_decls::setting::is_import_settles_key),
+    ) {
+        return Err(Refusal::new(
+            super::words::ADMISSION_NOT_OWN_ACT,
+            format!(
+                "the key {key} admits an import and is set only in an act of the caller's own, not by the body of {pack}"
+            ),
+        ));
+    }
+    let _ = core_setting::classify_change(
+        view,
+        keys,
+        &setting_actor(cx)?,
+        &Kin::default(),
+        &key,
+        slot,
+        value.as_ref(),
+    )?;
+    if let (true, SettingPlace::Machine(machine)) = (key == core_machine::KEY_RESIDENCE, slot) {
+        let level = core_machine::ResidenceLevel::of_value(
+            value.as_ref().unwrap_or(&keys.require(&key)?.default),
+        )?;
+        core_machine::home_keeps_everything(
+            &facts.folded.machine,
+            &core_machine::MachineId(machine),
+            level,
+        )?;
+    }
+    let folded = facts
+        .folded
+        .rooted
+        .then_some(&facts.folded.setting)
+        .filter(|_| row_place.is_none());
+    let _ = match &value {
+        Some(v) => core_setting::set_as(view, keys, &key, slot, v.clone(), ChangeSigner::Owner, folded)?,
+        None => core_setting::clear_as(view, keys, &key, slot, ChangeSigner::Owner, folded)?,
+    };
+    if value.is_some() {
+        item_exists(view, &key, &slot)?;
+    }
+    Ok(ProposalPreflight {
+        key,
+        slot,
+        value,
+        row: bound_row,
+    })
 }
 
 fn live_setting<'a>(

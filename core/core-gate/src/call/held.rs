@@ -1056,6 +1056,7 @@ impl Cover {
             || (judged.owner == self.pack
                 && facts.act.class == core_checkin::classes::REVERSIBLE_WORK);
         !judged.power.is_proposal_grant()
+            && !judged.power.is_setting_proposal()
             && !facts.run_proposal
             && class
             && named
@@ -1580,6 +1581,9 @@ pub(super) fn expected_resumed_effect(
     held: &HeldAct,
     base_effect: Id,
 ) -> Option<Id> {
+    if let Some(effect) = super::setting_proposal::expected_effect(view, held, base_effect) {
+        return Some(effect);
+    }
     if let Some(expected) = crate::meter::expected_quote_effect_for_held(view, held) {
         return expected.ok();
     }
@@ -1824,7 +1828,7 @@ fn open_hold(
     };
     // A policy notice is the issuer's question (as for an unknown send),
     // not the person's own ask. The frozen act still names its proved actor.
-    let (run, lineage) = match active_cut.as_ref() {
+    let (run, mut lineage) = match active_cut.as_ref() {
         Some(active) => super::run_proposal::asker_run_and_lineage(read, active),
         None => (None, BTreeSet::new()),
     };
@@ -1833,6 +1837,26 @@ fn open_hold(
             core_people::PersonId(gate.machine),
             core_people::PersonKind::Agent,
         )
+    } else if let Some(standing) = judged.power.setting_proposal() {
+        let proposer = standing.proposer();
+        let kind = read
+            .folded
+            .people
+            .kind(&proposer)
+            .unwrap_or(core_people::PersonKind::Agent);
+        lineage.extend(judge::setting_proposal::agent_lineage_and_forks(
+            &read.snapshot,
+            &read.folded.people,
+            proposer,
+        ));
+        for h in &judged.power.holders {
+            if let Some(p) = core_grant::HolderPerson::as_person(h)
+                && p != proposer
+            {
+                lineage.insert(p.0);
+            }
+        }
+        (proposer, kind)
     } else {
         (facts.actor.person, facts.actor.kind)
     };
@@ -1923,6 +1947,19 @@ fn open_hold(
                 round: policy_round,
             },
         ))
+    } else if judged.power.is_setting_proposal() {
+        let bound_batch = match super::setting_proposal::attach_record(
+            gate,
+            read,
+            f,
+            judged,
+            facts.act.effect,
+            ask.id,
+        ) {
+            Ok(b) => b,
+            Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
+        };
+        batch.and(bound_batch)
     } else {
         batch
     };

@@ -43,6 +43,21 @@ pub(super) fn answer(
     let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, args.ask) else {
         return ordinary(judged, cx, view, &f.input, facts);
     };
+    if let Some(result) = crate::call::setting_proposal::try_answer(
+        gate,
+        read,
+        judged,
+        f,
+        cx,
+        view,
+        facts,
+        &args,
+        grant_target.as_ref(),
+        &ask,
+        times,
+    ) {
+        return result;
+    }
     if ask.is_handover() && read.folded.rooted {
         if grant_target.is_some() {
             return Err(Refusal::new(

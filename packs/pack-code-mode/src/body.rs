@@ -877,7 +877,9 @@ fn stage_guest(
         Screened::JavaScript(source) => {
             let only = attempt.only(&stored.imports);
             let (prelude, declarations_dts) = listing
-                .and_then(|bytes| caller_surface::guest_surface(bytes, stored.ids, only).ok())
+                .and_then(|bytes| {
+                    caller_surface::guest_surface(bytes, stored.ids, only, &stored.imports).ok()
+                })
                 .map(|s| (s.js_globals, Some(s.declarations_dts)))
                 .unwrap_or_default();
             let declarations_dts = declarations_dts.map(|verbs| HELP_DTS.to_owned() + &verbs);
