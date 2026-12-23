@@ -415,6 +415,12 @@ pub(crate) fn is_mark_table(key: &RowKey) -> bool {
 pub(crate) struct KeptOut(std::collections::BTreeMap<RowKey, DeleteMark>);
 
 impl KeptOut {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub(crate) fn contains(&self, key: &RowKey) -> bool {
+        self.0.contains_key(key)
+    }
     /// True when a mark of the copy keeps a row stamped `stamp` out of `key`: Memory's delete or
     /// erase mark for good, Replica's by its own order ([`DeleteMark::keeps_out`]).
     pub(crate) fn keeps_out(&self, key: &RowKey, stamp: &Stamp) -> bool {

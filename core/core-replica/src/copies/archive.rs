@@ -1285,11 +1285,25 @@ pub fn bring_in_with_zones(
         CopyBackState::RestoredNotJoined,
     )?;
 
+    let sanitized_rows = super::sanitize_empty_copy_both_stand(&v.rows, &l.kept_out, |_, r| {
+        declaration(cx.kinds, &v.catalogue, &r.kind).map(|d| d.from_own_archive)
+            != Some(FromOwnArchive::RetainedNotLive)
+    });
+    let rows_in_force: &[(RowKey, Row)] = match &sanitized_rows {
+        Some((rows, dropped)) => {
+            for kind in dropped {
+                count(&mut l.report.not_landed, kind);
+            }
+            rows.as_slice()
+        }
+        None => v.rows.as_slice(),
+    };
+
     let mut grants = Vec::new();
     let mut plain = Vec::new();
     let mut both_ends = Vec::new();
     let mut others = Vec::new();
-    for (key, row) in &v.rows {
+    for (key, row) in rows_in_force {
         let decl = declaration(cx.kinds, &v.catalogue, &row.kind);
         match bucket(key, row, decl) {
             Bucket::Grant => grants.push((key, row, decl)),
@@ -1573,14 +1587,6 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
             continue;
         }
 
-        if live_row.is_none()
-            && live_seen.is_none()
-            && live_beside.is_empty()
-            && crate::versions_beside::delete_mark_row_here(view, target).is_none()
-        {
-            continue;
-        }
-
         let local_state = crate::versions_beside::read_local_state(view, target);
         let local_live_id = live_row
             .as_ref()
@@ -1841,7 +1847,9 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
         }
 
         let vs = joined.to_versions_seen();
-        if vs.is_implicit_for(winner.map(|(_, r)| r), !beside.is_empty()) {
+        if (vs.seen.is_empty() && vs.deletes.is_empty())
+            || vs.is_implicit_for(winner.map(|(_, r)| r), !beside.is_empty())
+        {
             if live_seen.is_some() {
                 removed_both_stand.push(sk);
             }

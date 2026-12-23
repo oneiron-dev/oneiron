@@ -1287,6 +1287,75 @@ fn probe_cascaded_deletes(
     Ok(cascaded_deletes)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn place_both_stand_companions(
+    snapshot: &dyn WholeView,
+    local_lin: Option<&Row>,
+    fresh_lin: Option<&Row>,
+    local_h: Option<&Row>,
+    fresh_h: Option<&Row>,
+    dest_key: &RowKey,
+    batch: &mut Batch,
+    carried: &mut Vec<Op>,
+) {
+    let dest_lk = lineage_key(dest_key);
+    match resolve_version_lineage(snapshot, local_lin, fresh_lin) {
+        Some(resolved) => match snapshot.get(&dest_lk) {
+            Some(ref old) if old == &resolved => {}
+            Some(old) => {
+                *batch =
+                    std::mem::take(batch).expect(dest_lk.clone(), Expected::Version(old.version()));
+                carried.push(Op::Put {
+                    key: dest_lk,
+                    row: resolved,
+                });
+            }
+            None => {
+                *batch = std::mem::take(batch).expect(dest_lk.clone(), Expected::Absent);
+                carried.push(Op::Put {
+                    key: dest_lk,
+                    row: resolved,
+                });
+            }
+        },
+        None => {
+            if let Some(old) = snapshot.get(&dest_lk) {
+                *batch = std::mem::take(batch)
+                    .expect(dest_lk.clone(), Expected::Version(old.version()))
+                    .delete(dest_lk);
+            }
+        }
+    }
+    let dest_hk = holders_key(dest_key);
+    match resolve_version_holders(snapshot, local_h, fresh_h) {
+        Some(resolved) => match snapshot.get(&dest_hk) {
+            Some(ref old) if old == &resolved => {}
+            Some(old) => {
+                *batch =
+                    std::mem::take(batch).expect(dest_hk.clone(), Expected::Version(old.version()));
+                carried.push(Op::Put {
+                    key: dest_hk,
+                    row: resolved,
+                });
+            }
+            None => {
+                *batch = std::mem::take(batch).expect(dest_hk.clone(), Expected::Absent);
+                carried.push(Op::Put {
+                    key: dest_hk,
+                    row: resolved,
+                });
+            }
+        },
+        None => {
+            if let Some(old) = snapshot.get(&dest_hk) {
+                *batch = std::mem::take(batch)
+                    .expect(dest_hk.clone(), Expected::Version(old.version()))
+                    .delete(dest_hk);
+            }
+        }
+    }
+}
+
 fn replacement_taken(
     snapshot: &dyn WholeView,
     peer: MachineId,
@@ -1569,6 +1638,7 @@ fn replacement_taken(
             .iter()
             .map(|(vk, vid, _)| (*vid, vk.clone()))
             .collect();
+        let direct_deletes_empty = direct_joined.deletes.is_empty();
         let cascaded_delete_mark = cascaded_deletes.get(&key).cloned();
         let joined = if let Some(ref mrow) = cascaded_delete_mark {
             let did = VersionId::of_stamp(&mrow.stamp);
@@ -1598,112 +1668,68 @@ fn replacement_taken(
         fresh.remove(&target_lk);
         fresh.remove(&target_hk);
         fresh.remove(&sk);
-        if joined.deletes.is_empty() {
+        let fresh_non_deleted_mark = fresh
+            .get(&mem_mk)
+            .is_some_and(|r| !matches!(r.read::<Mark>(), Some(Mark::Deleted { .. })));
+        // Remove stale directly-lifted marks from `fresh` unconditionally whenever
+        // `direct_joined.deletes.is_empty()`, even if a surviving parent delete later cascaded to
+        // `key`, so Phase 2 executes the exact same surviving `Mark::Deleted` set that
+        // `probe_cascaded_deletes` probed and lets the parent delete write `mark_key_of(&key)`.
+        if direct_deletes_empty {
             handled_both_stand.insert(rep_mk.clone());
             fresh.remove(&rep_mk);
-            let fresh_non_deleted_mark = fresh
-                .get(&mem_mk)
-                .is_some_and(|r| !matches!(r.read::<Mark>(), Some(Mark::Deleted { .. })));
-            if !fresh_non_deleted_mark && fresh.contains_key(&mem_mk) {
+            if directly_lifted_mem_marks.contains(&mem_mk) {
                 handled_both_stand.insert(mem_mk.clone());
                 fresh.remove(&mem_mk);
             }
-            if winner.is_some() {
-                if !fresh_non_deleted_mark
-                    && let Some(mrow) = snapshot
-                        .get(&mem_mk)
-                        .filter(|r| matches!(r.read::<Mark>(), Some(Mark::Deleted { .. })))
-                {
-                    batch = batch
-                        .expect(mem_mk.clone(), Expected::Version(mrow.version()))
-                        .delete(mem_mk.clone());
-                }
-                if let Some(mrow) = snapshot.get(&rep_mk) {
-                    batch = batch
-                        .expect(rep_mk.clone(), Expected::Version(mrow.version()))
-                        .delete(rep_mk.clone());
-                }
+        }
+        if joined.deletes.is_empty() && winner.is_some() {
+            if !fresh_non_deleted_mark
+                && let Some(mrow) = snapshot
+                    .get(&mem_mk)
+                    .filter(|r| matches!(r.read::<Mark>(), Some(Mark::Deleted { .. })))
+            {
+                batch = batch
+                    .expect(mem_mk.clone(), Expected::Version(mrow.version()))
+                    .delete(mem_mk.clone());
+            }
+            if let Some(mrow) = snapshot.get(&rep_mk) {
+                batch = batch
+                    .expect(rep_mk.clone(), Expected::Version(mrow.version()))
+                    .delete(rep_mk.clone());
             }
         }
 
-        let place_companions = |vid: VersionId,
-                                dest_key: &RowKey,
-                                batch: &mut Batch,
-                                carried: &mut Vec<Op>| {
-            let local_src: Option<&RowKey> = if local_live_id == vid {
-                Some(&key)
-            } else {
-                local_beside_map.get(&vid)
+        let place_companions =
+            |vid: VersionId, dest_key: &RowKey, batch: &mut Batch, carried: &mut Vec<Op>| {
+                let local_src: Option<&RowKey> = if local_live_id == vid {
+                    Some(&key)
+                } else {
+                    local_beside_map.get(&vid)
+                };
+                let local_lin = local_src.and_then(|src| snapshot.get(&lineage_key(src)));
+                let fresh_lin = if fresh_live_id == Some(vid) {
+                    fresh_target_lin.as_ref()
+                } else {
+                    fresh_beside_lin.get(&vid)
+                };
+                let local_h = local_src.and_then(|src| snapshot.get(&holders_key(src)));
+                let fresh_h = if fresh_live_id == Some(vid) {
+                    fresh_target_holders.as_ref()
+                } else {
+                    fresh_beside_holders.get(&vid)
+                };
+                place_both_stand_companions(
+                    snapshot,
+                    local_lin.as_ref(),
+                    fresh_lin,
+                    local_h.as_ref(),
+                    fresh_h,
+                    dest_key,
+                    batch,
+                    carried,
+                );
             };
-            let local_lin = local_src.and_then(|src| snapshot.get(&lineage_key(src)));
-            let fresh_lin = if fresh_live_id == Some(vid) {
-                fresh_target_lin.as_ref()
-            } else {
-                fresh_beside_lin.get(&vid)
-            };
-            let dest_lk = lineage_key(dest_key);
-            match resolve_version_lineage(snapshot, local_lin.as_ref(), fresh_lin) {
-                Some(resolved) => match snapshot.get(&dest_lk) {
-                    Some(ref old) if old == &resolved => {}
-                    Some(old) => {
-                        *batch = std::mem::take(batch)
-                            .expect(dest_lk.clone(), Expected::Version(old.version()));
-                        carried.push(Op::Put {
-                            key: dest_lk,
-                            row: resolved,
-                        });
-                    }
-                    None => {
-                        *batch = std::mem::take(batch).expect(dest_lk.clone(), Expected::Absent);
-                        carried.push(Op::Put {
-                            key: dest_lk,
-                            row: resolved,
-                        });
-                    }
-                },
-                None => {
-                    if let Some(old) = snapshot.get(&dest_lk) {
-                        *batch = std::mem::take(batch)
-                            .expect(dest_lk.clone(), Expected::Version(old.version()))
-                            .delete(dest_lk);
-                    }
-                }
-            }
-            let local_h = local_src.and_then(|src| snapshot.get(&holders_key(src)));
-            let fresh_h = if fresh_live_id == Some(vid) {
-                fresh_target_holders.as_ref()
-            } else {
-                fresh_beside_holders.get(&vid)
-            };
-            let dest_hk = holders_key(dest_key);
-            match resolve_version_holders(snapshot, local_h.as_ref(), fresh_h) {
-                Some(resolved) => match snapshot.get(&dest_hk) {
-                    Some(ref old) if old == &resolved => {}
-                    Some(old) => {
-                        *batch = std::mem::take(batch)
-                            .expect(dest_hk.clone(), Expected::Version(old.version()));
-                        carried.push(Op::Put {
-                            key: dest_hk,
-                            row: resolved,
-                        });
-                    }
-                    None => {
-                        *batch = std::mem::take(batch).expect(dest_hk.clone(), Expected::Absent);
-                        carried.push(Op::Put {
-                            key: dest_hk,
-                            row: resolved,
-                        });
-                    }
-                },
-                None => {
-                    if let Some(old) = snapshot.get(&dest_hk) {
-                        *batch = std::mem::take(batch)
-                            .expect(dest_hk.clone(), Expected::Version(old.version()))
-                            .delete(dest_hk);
-                    }
-                }
-            }
-        };
 
         if let Some((win_id, win_row)) = winner {
             if win_row != &row {
@@ -1847,6 +1873,356 @@ fn replacement_taken(
             || reached.contains(k)
             || kept_out_here(snapshot, k, &row.stamp, WayIn::Arrival).is_err()
     };
+
+    // Symmetric `marked_here` filtering for ALL remaining `BothStand` targets arriving in `fresh`
+    // (absent from `snapshot`, already sent, or erased): whenever `target` or any `version_beside`
+    // entry for `target` is kept out (or `target` is erased), drop kept-out rows and their
+    // lineage/holders companions, sanitize `TABLE_VERSIONS_SEEN`, and re-elect winner/beside from
+    // surviving versions so kept-out versions never land or poison `seen`.
+    let mut other_both_stand_targets: BTreeSet<RowKey> = BTreeSet::new();
+    for (fk, fr) in &fresh {
+        if let Some(target) = row_of_seen_key(fk) {
+            if !handled_both_stand.contains(&target) {
+                other_both_stand_targets.insert(target);
+            }
+        } else if let Some((target, _)) = parse_version_beside_key(fk) {
+            if !handled_both_stand.contains(&target) {
+                other_both_stand_targets.insert(target);
+            }
+        } else if !handled_both_stand.contains(fk)
+            && !is_mark_table(fk)
+            && fk.table != TABLE_ACT
+            && !index::INDEX_TABLES.contains(&fk.table)
+            && !is_versions_beside_table(&fk.table)
+            && (erased_here(fk) || marked_here(fk, fr))
+        {
+            let is_both_stand = snapshot
+                .kind(&fr.kind)
+                .or_else(|| kinds.and_then(|ks| ks.get(&fr.kind)))
+                .is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand)
+                || snapshot.get(&seen_key(fk)).is_some()
+                || !read_beside(snapshot, fk).is_empty();
+            if is_both_stand {
+                other_both_stand_targets.insert(fk.clone());
+            }
+        }
+    }
+
+    for target in other_both_stand_targets {
+        let sk = seen_key(&target);
+        let mem_mk = mark_key_of(&target);
+        let rep_mk = mark_key_in(TABLE_DELETE_MARK, &target);
+        let prefix = crate::versions_beside::version_beside_prefix(&target);
+        let fresh_beside_keys: Vec<RowKey> = fresh
+            .keys()
+            .filter(|fk| {
+                fk.table == TABLE_VERSION_BESIDE
+                    && fk.key.starts_with(&prefix)
+                    && parse_version_beside_key(fk).is_some_and(|(t, _)| t == target)
+            })
+            .cloned()
+            .collect();
+        let local_beside = read_beside(snapshot, &target);
+
+        if erased_here(&target) {
+            let target_lk = lineage_key(&target);
+            let target_hk = holders_key(&target);
+            handled_both_stand.insert(target.clone());
+            handled_both_stand.insert(target_lk.clone());
+            handled_both_stand.insert(target_hk.clone());
+            handled_both_stand.insert(sk.clone());
+            fresh.remove(&target);
+            fresh.remove(&target_lk);
+            fresh.remove(&target_hk);
+            fresh.remove(&sk);
+            for fk in &fresh_beside_keys {
+                let lk = lineage_key(fk);
+                let hk = holders_key(fk);
+                handled_both_stand.insert(fk.clone());
+                handled_both_stand.insert(lk.clone());
+                handled_both_stand.insert(hk.clone());
+                fresh.remove(fk);
+                fresh.remove(&lk);
+                fresh.remove(&hk);
+            }
+            for (old_vb_key, _, _) in &local_beside {
+                handled_both_stand.insert(old_vb_key.clone());
+                handled_both_stand.insert(lineage_key(old_vb_key));
+                handled_both_stand.insert(holders_key(old_vb_key));
+            }
+            if !erased.contains(&target) {
+                if snapshot.get(&target).is_some()
+                    || snapshot.get(&target_lk).is_some()
+                    || snapshot.get(&target_hk).is_some()
+                {
+                    removed_with_holders.push(target.clone());
+                }
+                if snapshot.get(&sk).is_some() {
+                    removed.push(sk);
+                }
+                for (old_vb_key, _, _) in &local_beside {
+                    removed_with_holders.push(old_vb_key.clone());
+                }
+            }
+            continue;
+        }
+
+        let fresh_target = fresh.get(&target).cloned();
+        let fresh_target_kept_out = fresh_target
+            .as_ref()
+            .is_some_and(|r| marked_here(&target, r));
+        let fresh_live = fresh_target.filter(|_| !fresh_target_kept_out);
+        let fresh_live_id = fresh_live.as_ref().map(VersionId::of_row);
+
+        let mut sanitized = KeyState::default();
+        let mut any_kept_out = fresh_target_kept_out;
+        if let Some(ref new) = fresh_live {
+            let nid = VersionId::of_row(new);
+            sanitized.record(nid.machine, nid.moment);
+            sanitized.versions.insert(nid, new.clone());
+        }
+        let mut fresh_beside_lin: BTreeMap<VersionId, Row> = BTreeMap::new();
+        let mut fresh_beside_holders: BTreeMap<VersionId, Row> = BTreeMap::new();
+        for fk in &fresh_beside_keys {
+            if let Some(fr) = fresh.get(fk)
+                && let Ok(vb) = fr.read_in_form::<VersionBeside>()
+                && vb.key == target
+            {
+                if marked_here(&target, &vb.row) {
+                    any_kept_out = true;
+                } else {
+                    let vid = VersionId::of_row(&vb.row);
+                    sanitized.record(vid.machine, vid.moment);
+                    sanitized.versions.insert(vid, vb.row);
+                    if let Some(lin) = fresh.get(&lineage_key(fk)) {
+                        fresh_beside_lin.insert(vid, lin.clone());
+                    }
+                    if let Some(h) = fresh.get(&holders_key(fk)) {
+                        fresh_beside_holders.insert(vid, h.clone());
+                    }
+                }
+            }
+        }
+        if !any_kept_out {
+            continue;
+        }
+
+        let target_lk = lineage_key(&target);
+        let target_hk = holders_key(&target);
+        let fresh_target_lin = fresh.get(&target_lk).cloned();
+        let fresh_target_holders = fresh.get(&target_hk).cloned();
+        let fresh_sk = fresh.get(&sk).cloned();
+        let fresh_delete_mark = fresh
+            .get(&mem_mk)
+            .filter(|r| matches!(r.read::<Mark>(), Some(Mark::Deleted { .. })))
+            .or_else(|| fresh.get(&rep_mk))
+            .cloned();
+        let snapshot_delete_mark =
+            crate::versions_beside::delete_mark_row_here(snapshot, &target).map(|(_, r)| r);
+        let effective_delete_mark = fresh_delete_mark.as_ref().or(snapshot_delete_mark.as_ref());
+
+        // Never copy `vs.seen` verbatim when any incoming version was kept out; retain genuine
+        // `vs.deletes` and fall back to the active delete mark if no surviving target stands.
+        if let Some(ref srow) = fresh_sk
+            && let Ok(vs) = srow.read_in_form::<VersionsSeen>()
+        {
+            for d in vs.deletes {
+                sanitized.record(d.machine, d.moment);
+                sanitized.deletes.insert(d);
+            }
+        }
+        if fresh_live.is_none()
+            && sanitized.deletes.is_empty()
+            && let Some(mrow) = effective_delete_mark
+        {
+            let did = VersionId::of_stamp(&mrow.stamp);
+            sanitized.record(did.machine, did.moment);
+            sanitized.deletes.insert(did);
+        }
+        let sanitized = join_states(&KeyState::default(), &sanitized, |_| true);
+        let (winner, beside) = winner_and_beside(&sanitized);
+
+        handled_both_stand.insert(target.clone());
+        handled_both_stand.insert(target_lk.clone());
+        handled_both_stand.insert(target_hk.clone());
+        handled_both_stand.insert(sk.clone());
+        fresh.remove(&target);
+        fresh.remove(&target_lk);
+        fresh.remove(&target_hk);
+        fresh.remove(&sk);
+        for fk in &fresh_beside_keys {
+            let lk = lineage_key(fk);
+            let hk = holders_key(fk);
+            handled_both_stand.insert(fk.clone());
+            handled_both_stand.insert(lk.clone());
+            handled_both_stand.insert(hk.clone());
+            fresh.remove(fk);
+            fresh.remove(&lk);
+            fresh.remove(&hk);
+        }
+        if sanitized.deletes.is_empty() && winner.is_some() {
+            handled_both_stand.insert(rep_mk.clone());
+            fresh.remove(&rep_mk);
+        }
+
+        let old_target = snapshot.get(&target);
+        let local_live_id = old_target.as_ref().map(VersionId::of_row);
+        let local_beside_map: BTreeMap<VersionId, RowKey> = local_beside
+            .iter()
+            .map(|(vk, vid, _)| (*vid, vk.clone()))
+            .collect();
+        let place_companions =
+            |vid: VersionId, dest_key: &RowKey, batch: &mut Batch, carried: &mut Vec<Op>| {
+                let local_src: Option<&RowKey> = if local_live_id == Some(vid) {
+                    Some(&target)
+                } else {
+                    local_beside_map.get(&vid)
+                };
+                let local_lin = local_src.and_then(|src| snapshot.get(&lineage_key(src)));
+                let fresh_lin = if fresh_live_id == Some(vid) {
+                    fresh_target_lin.as_ref()
+                } else {
+                    fresh_beside_lin.get(&vid)
+                };
+                let local_h = local_src.and_then(|src| snapshot.get(&holders_key(src)));
+                let fresh_h = if fresh_live_id == Some(vid) {
+                    fresh_target_holders.as_ref()
+                } else {
+                    fresh_beside_holders.get(&vid)
+                };
+                place_both_stand_companions(
+                    snapshot,
+                    local_lin.as_ref(),
+                    fresh_lin,
+                    local_h.as_ref(),
+                    fresh_h,
+                    dest_key,
+                    batch,
+                    carried,
+                );
+            };
+
+        if let Some((win_id, win_row)) = winner {
+            if old_target.as_ref() != Some(win_row) {
+                let exp = old_target
+                    .as_ref()
+                    .map_or(Expected::Absent, |old| Expected::Version(old.version()));
+                batch = batch.expect(target.clone(), exp);
+                carried.push(Op::Put {
+                    key: target.clone(),
+                    row: win_row.clone(),
+                });
+                if fresh_live.as_ref() == Some(win_row) {
+                    carried.extend(ends.remove(&target).unwrap_or_default());
+                }
+                if old_target.is_some() {
+                    unindexed.push(target.clone());
+                }
+                if owes(win_row, &target) {
+                    batch = index_marker(batch, &target);
+                }
+            }
+            place_companions(win_id, &target, &mut batch, &mut carried);
+        } else if !reached.contains(&target)
+            && (old_target.is_some()
+                || snapshot.get(&target_lk).is_some()
+                || snapshot.get(&target_hk).is_some())
+        {
+            removed_with_holders.push(target.clone());
+        }
+
+        let mut kept_beside_keys: BTreeSet<RowKey> = BTreeSet::new();
+        for (vid, brow) in &beside {
+            let (vb_key, vb_outer) = version_beside_row(&target, brow);
+            kept_beside_keys.insert(vb_key.clone());
+            handled_both_stand.insert(vb_key.clone());
+            handled_both_stand.insert(lineage_key(&vb_key));
+            handled_both_stand.insert(holders_key(&vb_key));
+            match snapshot.get(&vb_key) {
+                Some(ref old_vb) if old_vb == &vb_outer => {}
+                Some(old_vb) => {
+                    batch = batch.expect(vb_key.clone(), Expected::Version(old_vb.version()));
+                    carried.push(Op::Put {
+                        key: vb_key.clone(),
+                        row: vb_outer,
+                    });
+                }
+                None => {
+                    batch = batch.expect(vb_key.clone(), Expected::Absent);
+                    carried.push(Op::Put {
+                        key: vb_key.clone(),
+                        row: vb_outer,
+                    });
+                }
+            }
+            place_companions(*vid, &vb_key, &mut batch, &mut carried);
+        }
+        for (old_vb_key, _, _) in &local_beside {
+            handled_both_stand.insert(old_vb_key.clone());
+            handled_both_stand.insert(lineage_key(old_vb_key));
+            handled_both_stand.insert(holders_key(old_vb_key));
+            if !kept_beside_keys.contains(old_vb_key) {
+                removed_with_holders.push(old_vb_key.clone());
+            }
+        }
+
+        let vs = sanitized.to_versions_seen();
+        let old_sk = snapshot.get(&sk);
+        let sealed_only_alive =
+            old_target.is_some() && reached.contains(&target) && !chain.deleted.contains(&target);
+        if (vs.seen.is_empty() && vs.deletes.is_empty())
+            || vs.is_implicit_for(winner.map(|(_, r)| r), !beside.is_empty())
+        {
+            if old_sk.is_some() && !sealed_only_alive {
+                removed.push(sk);
+            }
+        } else if old_sk
+            .as_ref()
+            .and_then(|r| r.read_in_form::<VersionsSeen>().ok())
+            .as_ref()
+            != Some(&vs)
+        {
+            let seen_place = winner
+                .map(|(_, r)| r.place)
+                .or_else(|| beside.first().map(|(_, r)| r.place))
+                .or_else(|| fresh_sk.as_ref().map(|r| r.place))
+                .or_else(|| old_sk.as_ref().map(|r| r.place))
+                .or_else(|| old_target.as_ref().map(|r| r.place))
+                .or_else(|| effective_delete_mark.map(|r| r.place));
+            let seen_stamp = [
+                old_sk.as_ref(),
+                fresh_sk.as_ref(),
+                winner.map(|(_, r)| r),
+                fresh_live.as_ref(),
+                effective_delete_mark,
+                old_target.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .max_by(|a, b| later(a, b))
+            .map(|r| r.stamp);
+            if let (Some(place), Some(stamp)) = (seen_place, seen_stamp) {
+                let d = seen_draft(&target, place, &vs);
+                let merged_sk = Row::new(d.kind, d.place, stamp, d.body);
+                match old_sk {
+                    Some(old) => {
+                        batch = batch.expect(sk.clone(), Expected::Version(old.version()));
+                        carried.push(Op::Put {
+                            key: sk,
+                            row: merged_sk,
+                        });
+                    }
+                    None => {
+                        batch = batch.expect(sk.clone(), Expected::Absent);
+                        carried.push(Op::Put {
+                            key: sk,
+                            row: merged_sk,
+                        });
+                    }
+                }
+            }
+        }
+    }
 
     // The old copy of the part: every row that travels, in the part, that is not a mark.
     for (key, row) in snapshot.rows_kept() {

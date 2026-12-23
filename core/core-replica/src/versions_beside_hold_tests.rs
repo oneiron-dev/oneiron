@@ -2754,3 +2754,1273 @@ fn kept_out_incoming_versions_never_promote_beside_or_advance_seen_across_all_th
         }
     }
 }
+
+/// Defect 1 (HOLD-5): When a surviving parent `Mark::Deleted` `mk_E` `(a, 20)` cascades to an
+/// unsent local `BothStand` row `C` while `fresh` also carries a stale direct `Mark::Deleted`
+/// `mk_C` `(x, 10)` already lifted by `C`'s `local_state`, Pass 2 must still remove stale `mk_C`
+/// (and any stale `rep_mk`) from `fresh` so Phase 2 executes the exact same `Mark::Deleted` set
+/// that `probe_cascaded_deletes` probed: `C` gets `mk_E`'s `(a, 20)` mark (not stale `(x, 10)`),
+/// an unrelated unsent `BothStand` row `G` reached only by stale `mk_C` stays cleanly alive and
+/// unsealed, and a cascaded grandchild `G2` gets `mk_E2`'s `(a, 20)` even when `mk_C2` sorts
+/// before `mk_E2`.
+#[test]
+fn replacement_taken_drops_stale_direct_delete_mark_when_parent_delete_cascades_to_both_stand_child()
+ {
+    use crate::merge::DeleteMark;
+    use core_memory::Body;
+
+    const PLAIN_ENTITY: Name = Name::new("notes.entity_plain_h5");
+    const BS_ERASED_WITH: Name = Name::new("notes.erased_with_both_h5");
+
+    let mut reg_builder = RegisterBuilder::new("kind");
+    let mut plain_ent_decl =
+        KindDecl::new(PLAIN_ENTITY, TABLE_ENTITY, Shape::Entity { document: None });
+    plain_ent_decl.erased_with.push(BS_ERASED_WITH);
+    plain_ent_decl.erased_with.push(BS_ENTITY);
+    let lists: Vec<(&str, Vec<KindDecl>)> = vec![
+        ("store", core_rows::store::kinds()),
+        ("memory", core_memory::kinds()),
+        ("replica", crate::notion::kinds()),
+        ("vault", core_vault::kinds()),
+        ("notes", {
+            let mut ks = pack_kinds();
+            ks.push(plain_ent_decl);
+            ks.push(
+                KindDecl::new(BS_ENTITY, TABLE_ENTITY, Shape::Entity { document: None })
+                    .read_by(ReaderRule::Holders)
+                    .both_stand(),
+            );
+            ks.push(KindDecl::new(BS_CLAIM, TABLE_CLAIM, Shape::Claim).both_stand());
+            ks.push(KindDecl::new(BS_ERASED_WITH, BS_ERASED_WITH, Shape::Table).both_stand());
+            ks
+        }),
+        (
+            "tasks",
+            vec![KindDecl::new(BS_TASK, BS_TASK, Shape::Table).both_stand()],
+        ),
+    ];
+    for (owner, ks) in lists {
+        for k in ks {
+            reg_builder
+                .declare(&Name::new(owner), k.name.clone(), k)
+                .expect("a kind declared once");
+        }
+    }
+    let kinds = reg_builder.close();
+
+    let v = Vault::of(&["a", "b"]);
+    let (store, mut handle) = Store::open_in_memory();
+    handle.set_kinds(&kinds).expect("kinds set");
+    let mut b = Copy {
+        me: mid("b"),
+        store,
+        handle,
+        kinds,
+        clock: 0,
+    };
+    let w = world("w1");
+    b.write(
+        0,
+        Batch::new().put(core_rows::store::storage_id_draft(id("storage of b"), w)),
+    );
+
+    let s_a5 = stamp_of("a", "alice", 5, "act-h5-d1-a5");
+    let s_x10 = stamp_of("x", "xavier", 10, "act-h5-d1-x10");
+    let s_a20 = stamp_of("a", "alice", 20, "act-h5-d1-a20");
+    let s_b30 = stamp_of("b", "alice", 30, "act-h5-d1-b30");
+    let s_b31 = stamp_of("b", "alice", 31, "act-h5-d1-b31");
+    let s_b32 = stamp_of("b", "alice", 32, "act-h5-d1-b32");
+    let s_b33 = stamp_of("b", "alice", 33, "act-h5-d1-b33");
+    let s_b34 = stamp_of("b", "alice", 34, "act-h5-d1-b34");
+    let del_a20_id = VersionId::of_stamp(&s_a20);
+
+    let holders_alice = Holders {
+        named: vec![Holder::Person(id("alice"))],
+    };
+    let sealed_readers = Some(Readers::named([id("alice")]));
+    let secret_src = RowKey::by_id(TABLE_RECORD, id("h5-d1-secret"));
+    let mk_lin = |sources: &[RowKey], sealed: Option<SealCause>| Lineage {
+        written_from: sources.iter().cloned().collect(),
+        sources: sources
+            .iter()
+            .map(|k| (k.clone(), SourceMark::Unknown))
+            .collect(),
+        sealed,
+        kept_levels: BTreeMap::new(),
+    };
+
+    // Case A: Parent E (PLAIN_ENTITY) cascades to unsent BothStand claim C and erased_with child
+    // C_ew. C has a stale direct Mark::Deleted mk_C (x, 10) with by_retention=true and parts=[G]
+    // targeting an unsent BothStand row G derived from C (which mk_E does NOT reach or seal).
+    // C_ew also has a stale direct Mark::Deleted AND stale TABLE_DELETE_MARK at (x, 10).
+    let eid = EntityId::of(&[b"h5-d1-parent-e"]);
+    let e_key = entity_key(eid);
+    let c_key = core_rows::memory::claim_key(eid, ClaimId::of(&[b"h5-d1-child-c"]));
+    assert!(
+        mark_key_of(&c_key) < mark_key_of(&e_key),
+        "claim mark sorts before entity mark"
+    );
+    let g_key = RowKey::new(BS_TASK, b"h5-d1-unrelated-g".to_vec());
+    let c_ew_key = RowKey::new(BS_ERASED_WITH, b"h5-d1-child-c-ew".to_vec());
+
+    // Case B: Parent E2 cascades via erased_with to unsent BothStand entity C2 (with mk_C2 < mk_E2)
+    // and transitively to C2's unsent BothStand claim G2.
+    let cand1 = EntityId::of(&[b"h5-d1-ent-cand-1"]);
+    let cand2 = EntityId::of(&[b"h5-d1-ent-cand-2"]);
+    let (eid_c2, eid_e2) = if mark_key_of(&entity_key(cand1)) < mark_key_of(&entity_key(cand2)) {
+        (cand1, cand2)
+    } else {
+        (cand2, cand1)
+    };
+    let e2_key = entity_key(eid_e2);
+    let c2_key = entity_key(eid_c2);
+    assert!(
+        mark_key_of(&c2_key) < mark_key_of(&e2_key),
+        "C2 mark sorts before E2 mark"
+    );
+    let g2_key = core_rows::memory::claim_key(eid_c2, ClaimId::of(&[b"h5-d1-grandchild-g2"]));
+
+    // Seed sent parents E and E2.
+    b.handle
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::new(
+                    e_key.clone(),
+                    PLAIN_ENTITY,
+                    w,
+                    postcard::to_allocvec(&EntityBody::new(PLAIN_ENTITY, "parent-e")).unwrap(),
+                ))
+                .put(Draft::new(
+                    e2_key.clone(),
+                    PLAIN_ENTITY,
+                    w,
+                    postcard::to_allocvec(&EntityBody::new(PLAIN_ENTITY, "parent-e2")).unwrap(),
+                )),
+            &s_a5,
+        ))
+        .unwrap();
+
+    let settled_over_x10 = |bm: u64| {
+        let mut vs = VersionsSeen::default();
+        vs.record(id("b"), Moment(bm));
+        vs.record(id("x"), Moment(10));
+        vs
+    };
+    let c_lin = mk_lin(&[secret_src.clone()], Some(SealCause::SourceRedacted));
+    let g_lin = mk_lin(&[c_key.clone()], None);
+    let c_ew_lin = mk_lin(&[e_key.clone()], None);
+    let c2_lin = mk_lin(&[e2_key.clone()], None);
+
+    // Seed unsent BothStand C (settled over x:10), G (derived from C), C_ew (settled over x:10),
+    // C2 (settled over x:10), and G2 (claim of C2).
+    b.handle
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::new(
+                    c_key.clone(),
+                    BS_CLAIM,
+                    w,
+                    b"unsent-child-c-b30".to_vec(),
+                ))
+                .put(
+                    Draft::of(lineage_key(&c_key), KIND_LINEAGE, w, &c_lin)
+                        .with_readers(sealed_readers.clone()),
+                )
+                .put(Draft::of(
+                    holders_key(&c_key),
+                    KIND_HOLDERS,
+                    w,
+                    &holders_alice,
+                ))
+                .put(seen_draft(&c_key, w, &settled_over_x10(30))),
+            &s_b30,
+        ))
+        .unwrap();
+    b.handle
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::new(
+                    g_key.clone(),
+                    BS_TASK,
+                    w,
+                    b"unsent-g-stays-alive".to_vec(),
+                ))
+                .put(Draft::of(lineage_key(&g_key), KIND_LINEAGE, w, &g_lin)),
+            &s_b31,
+        ))
+        .unwrap();
+    b.handle
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::new(
+                    c_ew_key.clone(),
+                    BS_ERASED_WITH,
+                    w,
+                    b"unsent-c-ew-b32".to_vec(),
+                ))
+                .put(Draft::of(
+                    lineage_key(&c_ew_key),
+                    KIND_LINEAGE,
+                    w,
+                    &c_ew_lin,
+                ))
+                .put(seen_draft(&c_ew_key, w, &settled_over_x10(32))),
+            &s_b32,
+        ))
+        .unwrap();
+    b.handle
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::new(
+                    c2_key.clone(),
+                    BS_ENTITY,
+                    w,
+                    postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "unsent-c2-b33")).unwrap(),
+                ))
+                .put(Draft::of(lineage_key(&c2_key), KIND_LINEAGE, w, &c2_lin))
+                .put(seen_draft(&c2_key, w, &settled_over_x10(33))),
+            &s_b33,
+        ))
+        .unwrap();
+    b.handle
+        .apply(Change::from_batch(
+            Batch::new().put(Draft::new(
+                g2_key.clone(),
+                BS_CLAIM,
+                w,
+                b"unsent-grandchild-g2-b34".to_vec(),
+            )),
+            &s_b34,
+        ))
+        .unwrap();
+
+    // Move copy into BehindErase so take_replacement_with can apply.
+    let fill = move_copy(
+        &b.view(),
+        mid("a"),
+        BehindMove::Fill,
+        BehindState::Behind,
+        None,
+    )
+    .unwrap();
+    b.write(40, fill);
+    let behind = move_copy(
+        &b.view(),
+        mid("a"),
+        BehindMove::FallBehindErase,
+        BehindState::BehindErase,
+        None,
+    )
+    .unwrap();
+    b.write(41, behind);
+
+    let mk_mem_del =
+        |target: &RowKey, stamp: Stamp, by_retention: bool, parts: Vec<RowKey>, kind: Name| {
+            let d = Draft::of(
+                mark_key_of(target),
+                MEM_KIND_DELETE_MARK,
+                w,
+                &Mark::Deleted {
+                    at: stamp.when,
+                    by_retention,
+                    parts,
+                    kind: Some(kind),
+                },
+            );
+            Unit::DeleteMark(MarkUnit::new(
+                mark_key_of(target),
+                Row::new(d.kind, d.place, stamp, d.body),
+            ))
+        };
+    let rep_d = draft_in_form(
+        mark_key_in(TABLE_DELETE_MARK, &c_ew_key),
+        KIND_DELETE_MARK,
+        w,
+        &DeleteMark {
+            at: Moment(10),
+            by_stamp: true,
+        },
+    );
+    let stale_rep_c_ew = Unit::DeleteMark(MarkUnit::new(
+        mark_key_in(TABLE_DELETE_MARK, &c_ew_key),
+        Row::new(rep_d.kind, rep_d.place, s_x10, rep_d.body),
+    ));
+
+    let fresh_units = vec![
+        mk_mem_del(&e_key, s_a20, false, Vec::new(), PLAIN_ENTITY),
+        mk_mem_del(&c_key, s_x10, true, vec![g_key.clone()], BS_CLAIM),
+        mk_mem_del(&c_ew_key, s_x10, false, Vec::new(), BS_ERASED_WITH),
+        stale_rep_c_ew,
+        mk_mem_del(&e2_key, s_a20, false, Vec::new(), PLAIN_ENTITY),
+        mk_mem_del(&c2_key, s_x10, false, Vec::new(), BS_ENTITY),
+    ];
+    let unsent = BTreeSet::from([
+        c_key.clone(),
+        g_key.clone(),
+        c_ew_key.clone(),
+        c2_key.clone(),
+        g2_key.clone(),
+    ]);
+
+    let taken = take_replacement_with(
+        &b.view(),
+        &b.kinds,
+        &BTreeMap::new(),
+        mid("a"),
+        &v.carries[&mid("b")],
+        &fresh_units,
+        &unsent,
+    )
+    .expect("replacement with cascaded parent delete and stale direct mark succeeds");
+    b.handle
+        .apply(taken.into_change(&b.stamp(60)))
+        .expect("replacement batch applies cleanly");
+
+    let after = b.view();
+
+    // C: deleted at target, preserved in version_beside, and TABLE_MARK gets mk_E's at=20
+    // (by_retention=false), NOT stale mk_C (x, 10).
+    assert!(after.get(&c_key).is_none(), "C deleted by cascaded mk_E");
+    let c_mark_row = after
+        .get(&mark_key_of(&c_key))
+        .expect("C gets Mark::Deleted from mk_E");
+    assert_ne!(
+        c_mark_row.stamp, s_x10,
+        "stale direct mk_C stamp (x, 10) must NOT land on C"
+    );
+    assert!(
+        matches!(
+            c_mark_row.read::<Mark>(),
+            Some(Mark::Deleted {
+                at: Moment(20),
+                by_retention: false,
+                ..
+            })
+        ),
+        "C must get mk_E's Moment(20) non-retention Mark::Deleted, got {:?}",
+        c_mark_row.read::<Mark>()
+    );
+    let c_vs = read_seen(&after, &c_key).expect("C versions_seen stands");
+    assert_eq!(
+        c_vs.deletes,
+        BTreeSet::from([del_a20_id]),
+        "C versions_seen.deletes must match mk_E (a, 20)"
+    );
+    let c_vb = version_beside_key(&c_key, VersionId::of_stamp(&s_b30));
+    assert!(
+        after.get(&c_vb).is_some(),
+        "C's unsent write preserved in version_beside"
+    );
+    assert_eq!(
+        after
+            .get(&lineage_key(&c_vb))
+            .and_then(|r| r.read::<Lineage>()),
+        Some(c_lin)
+    );
+    assert_eq!(
+        after
+            .get(&holders_key(&c_vb))
+            .and_then(|r| r.body::<Holders>()),
+        Some(holders_alice)
+    );
+
+    // G: NOT reached by mk_E; must NOT be destroyed or sealed by stale mk_C.
+    let g_row = after
+        .get(&g_key)
+        .expect("G must stay cleanly alive when stale mk_C is dropped");
+    assert_eq!(g_row.body, b"unsent-g-stays-alive");
+    assert!(
+        after.get(&mark_key_of(&g_key)).is_none(),
+        "G must have no delete mark"
+    );
+    assert!(
+        read_beside(&after, &g_key).is_empty(),
+        "G must have no spurious version_beside"
+    );
+    let g_after_lin = lineage_of(&after, &g_key).expect("G keeps its lineage");
+    assert_eq!(
+        g_after_lin.sealed, None,
+        "G must NOT be sealed by stale mk_C (by_retention=true)"
+    );
+
+    // C_ew: gets mk_E's Moment(20) mark and stale TABLE_DELETE_MARK at (x, 10) does NOT land.
+    assert!(after.get(&c_ew_key).is_none());
+    let c_ew_mark = after
+        .get(&mark_key_of(&c_ew_key))
+        .expect("C_ew gets Mark::Deleted from mk_E");
+    assert_ne!(c_ew_mark.stamp, s_x10);
+    assert!(matches!(
+        c_ew_mark.read::<Mark>(),
+        Some(Mark::Deleted { at: Moment(20), .. })
+    ));
+    assert!(
+        after
+            .get(&mark_key_in(TABLE_DELETE_MARK, &c_ew_key))
+            .is_none(),
+        "stale directly-lifted TABLE_DELETE_MARK for C_ew must NOT land"
+    );
+
+    // Case B (E2 -> C2 -> G2): stale mk_C2 sorted before mk_E2 must NOT stamp C2 or G2 with at=10.
+    for (label, key) in [("C2", &c2_key), ("G2", &g2_key)] {
+        assert!(after.get(key).is_none(), "{label} deleted by mk_E2");
+        let mrow = after
+            .get(&mark_key_of(key))
+            .unwrap_or_else(|| panic!("{label}: Mark::Deleted must stand"));
+        assert_ne!(
+            mrow.stamp, s_x10,
+            "{label}: must NOT get stale (x, 10) stamp"
+        );
+        assert!(
+            matches!(
+                mrow.read::<Mark>(),
+                Some(Mark::Deleted { at: Moment(20), .. })
+            ),
+            "{label}: must get mk_E2's Moment(20) mark, got {:?}",
+            mrow.read::<Mark>()
+        );
+        let vs = read_seen(&after, key).expect("versions_seen stands");
+        assert_eq!(vs.deletes, BTreeSet::from([del_a20_id]));
+    }
+}
+
+/// Defect 2 (HOLD-5, `archive.rs` & empty-store copies): When the live vault has NO existing
+/// state for `target`, `approve_retained` (as well as owner `bring_in` and `land_into_empty`)
+/// must STILL filter kept-out `target`, kept-out `version_beside` (and their lineage/holders
+/// companions), and verbatim `versions_seen`, so a subsequent `receive` of settled-alive `(b, 5)`
+/// lifts `(d, 20)` without resurrecting kept-out `(c, 10)` and `(a, 15)` is not suppressed.
+#[test]
+fn approve_retained_and_empty_copies_drop_kept_out_both_stand_beside_and_seen_with_empty_live_state()
+ {
+    use crate::copies::{
+        BringIn, Fullness, ImageForm, KeyCustody, NoOpenForms, RestoreFacts, TakeOut,
+        approve_retained, bring_in, land_into_empty, seal_image, take_out,
+    };
+    use crate::merge::DeleteMark;
+    use core_secret::{FileKey, Keystore};
+    use core_store::WriteHandle;
+
+    let w = world("w1");
+    let v = Vault::of(&["a", "b"]);
+    let mut kinds_vec = Vec::new();
+    kinds_vec.extend(core_rows::store::kinds());
+    kinds_vec.extend(core_vault::kinds());
+    kinds_vec.extend(core_memory::kinds());
+    kinds_vec.extend(core_schedule::kinds());
+    kinds_vec.extend(core_grant::kinds());
+    kinds_vec.extend(crate::notion::kinds());
+    kinds_vec.extend(pack_kinds());
+    kinds_vec.push(KindDecl::new(BS_NOTE, BS_NOTE, Shape::Table).both_stand());
+    kinds_vec.push(
+        KindDecl::new(BS_ENTITY, TABLE_ENTITY, Shape::Entity { document: None })
+            .read_by(ReaderRule::Holders)
+            .both_stand(),
+    );
+    kinds_vec.push(KindDecl::new(BS_CLAIM, TABLE_CLAIM, Shape::Claim).both_stand());
+    kinds_vec.push(KindDecl::new(BS_TASK, BS_TASK, Shape::Table).both_stand());
+
+    let custody = KeyCustody::default();
+    let facts = RestoreFacts {
+        kinds: &kinds_vec,
+        custody: &custody,
+        now: Moment(100),
+        by: id("owner"),
+        zones: &core_schedule::NO_ZONE,
+    };
+    let fkey = FileKey::generate();
+
+    let s_b5 = stamp_of("b", "owner", 5, "act-h5-d2a-b5");
+    let s_c10 = stamp_of("c", "carol", 10, "act-h5-d2a-c10");
+    let s_a15 = stamp_of("a", "alice", 15, "act-h5-d2a-a15");
+    let s_d20 = stamp_of("d", "dave", 20, "act-h5-d2a-d20");
+    let del_d20_id = VersionId::of_stamp(&s_d20);
+
+    let ekey = entity_key(EntityId::of(&[b"h5-d2a-entity"]));
+    let pkey = RowKey::new(BS_TASK, b"h5-d2a-plain".to_vec());
+
+    let ent_b5_body =
+        postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "settled-alive-b5")).unwrap();
+    let ent_a15_body = postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "kept-out-a15")).unwrap();
+    let ent_c10_body = postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "kept-out-c10")).unwrap();
+    let plain_b5_body = b"plain-settled-alive-b5".to_vec();
+    let plain_a15_body = b"plain-kept-out-a15".to_vec();
+    let plain_c10_body = b"plain-kept-out-c10".to_vec();
+
+    let ent_b5_row = Row::new(BS_ENTITY, w, s_b5, ent_b5_body.clone());
+    let ent_a15_row = Row::new(BS_ENTITY, w, s_a15, ent_a15_body.clone());
+    let ent_c10_row = Row::new(BS_ENTITY, w, s_c10, ent_c10_body);
+    let (ent_vb_c10_key, ent_vb_c10_outer) = version_beside_row(&ekey, &ent_c10_row);
+
+    let plain_b5_row = Row::new(BS_TASK, w, s_b5, plain_b5_body.clone());
+    let plain_a15_row = Row::new(BS_TASK, w, s_a15, plain_a15_body.clone());
+    let plain_c10_row = Row::new(BS_TASK, w, s_c10, plain_c10_body);
+    let (plain_vb_c10_key, plain_vb_c10_outer) = version_beside_row(&pkey, &plain_c10_row);
+
+    let sample_lin = Lineage::default();
+    let sample_holders = Holders {
+        named: vec![Holder::Person(id("carol"))],
+    };
+
+    let populate_copy_source = |wh: &mut WriteHandle, vs_has_deletes: bool| {
+        let mut inc_vs = VersionsSeen::default();
+        inc_vs.record(id("a"), Moment(15));
+        inc_vs.record(id("c"), Moment(10));
+        inc_vs.record(id("d"), Moment(20));
+        if vs_has_deletes {
+            inc_vs.deletes.insert(del_d20_id);
+        }
+        // Kept-out targets (a, 15) with lineage & holders companions.
+        wh.apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::new(ekey.clone(), BS_ENTITY, w, ent_a15_body.clone()))
+                .put(Draft::of(lineage_key(&ekey), KIND_LINEAGE, w, &sample_lin))
+                .put(Draft::of(
+                    holders_key(&ekey),
+                    KIND_HOLDERS,
+                    w,
+                    &sample_holders,
+                ))
+                .put(Draft::new(pkey.clone(), BS_TASK, w, plain_a15_body.clone()))
+                .put(Draft::of(lineage_key(&pkey), KIND_LINEAGE, w, &sample_lin))
+                .put(Draft::of(
+                    holders_key(&pkey),
+                    KIND_HOLDERS,
+                    w,
+                    &sample_holders,
+                )),
+            &s_a15,
+        ))
+        .unwrap();
+        // Kept-out version_beside (c, 10) with lineage & holders companions.
+        wh.apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::new(
+                    ent_vb_c10_key.clone(),
+                    ent_vb_c10_outer.kind.clone(),
+                    ent_vb_c10_outer.place,
+                    ent_vb_c10_outer.body.clone(),
+                ))
+                .put(Draft::of(
+                    lineage_key(&ent_vb_c10_key),
+                    KIND_LINEAGE,
+                    w,
+                    &sample_lin,
+                ))
+                .put(Draft::of(
+                    holders_key(&ent_vb_c10_key),
+                    KIND_HOLDERS,
+                    w,
+                    &sample_holders,
+                ))
+                .put(Draft::new(
+                    plain_vb_c10_key.clone(),
+                    plain_vb_c10_outer.kind.clone(),
+                    plain_vb_c10_outer.place,
+                    plain_vb_c10_outer.body.clone(),
+                ))
+                .put(Draft::of(
+                    lineage_key(&plain_vb_c10_key),
+                    KIND_LINEAGE,
+                    w,
+                    &sample_lin,
+                ))
+                .put(Draft::of(
+                    holders_key(&plain_vb_c10_key),
+                    KIND_HOLDERS,
+                    w,
+                    &sample_holders,
+                )),
+            &s_c10,
+        ))
+        .unwrap();
+        // Delete marks (d, 20) + versions_seen.
+        wh.apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::of(
+                    mark_key_of(&ekey),
+                    MEM_KIND_DELETE_MARK,
+                    w,
+                    &Mark::Deleted {
+                        at: Moment(20),
+                        by_retention: false,
+                        parts: Vec::new(),
+                        kind: Some(BS_ENTITY),
+                    },
+                ))
+                .put(draft_in_form(
+                    mark_key_in(TABLE_DELETE_MARK, &pkey),
+                    KIND_DELETE_MARK,
+                    w,
+                    &DeleteMark {
+                        at: Moment(20),
+                        by_stamp: true,
+                    },
+                ))
+                .put(seen_draft(&ekey, w, &inc_vs))
+                .put(seen_draft(&pkey, w, &inc_vs)),
+            &s_d20,
+        ))
+        .unwrap();
+    };
+
+    let mut settled_b5_vs = VersionsSeen::default();
+    settled_b5_vs.record(id("b"), Moment(5));
+    settled_b5_vs.record(id("d"), Moment(20));
+
+    let assert_clean_then_receive_b5_and_a15 = |label: &str, copy: &mut Copy| {
+        let after = copy.view();
+        for (klabel, key, vb_key, mk) in [
+            ("entity", &ekey, &ent_vb_c10_key, mark_key_of(&ekey)),
+            (
+                "plain",
+                &pkey,
+                &plain_vb_c10_key,
+                mark_key_in(TABLE_DELETE_MARK, &pkey),
+            ),
+        ] {
+            assert!(
+                after.get(key).is_none(),
+                "{label}/{klabel}: kept-out target (a, 15) must NOT land"
+            );
+            assert!(
+                after.get(&lineage_key(key)).is_none(),
+                "{label}/{klabel}: kept-out target lineage must NOT land"
+            );
+            assert!(
+                after.get(&holders_key(key)).is_none(),
+                "{label}/{klabel}: kept-out target holders must NOT land"
+            );
+            assert!(
+                after.get(vb_key).is_none() && read_beside(&after, key).is_empty(),
+                "{label}/{klabel}: kept-out version_beside (c, 10) must NOT land"
+            );
+            assert!(
+                after.get(&lineage_key(vb_key)).is_none(),
+                "{label}/{klabel}: kept-out version_beside lineage must NOT land"
+            );
+            assert!(
+                after.get(&holders_key(vb_key)).is_none(),
+                "{label}/{klabel}: kept-out version_beside holders must NOT land"
+            );
+            assert!(
+                after.get(&mk).is_some(),
+                "{label}/{klabel}: delete mark (d, 20) must stand"
+            );
+            let vs = read_seen(&after, key)
+                .unwrap_or_else(|| panic!("{label}/{klabel}: versions_seen stands"));
+            assert_eq!(
+                vs.seen.get(&id("a")),
+                None,
+                "{label}/{klabel}: seen[a] must NOT record kept-out (a, 15)"
+            );
+            assert_eq!(
+                vs.seen.get(&id("c")),
+                None,
+                "{label}/{klabel}: seen[c] must NOT record kept-out (c, 10)"
+            );
+            assert_eq!(vs.seen.get(&id("d")), Some(&Moment(20)));
+            assert_eq!(vs.deletes, BTreeSet::from([del_d20_id]));
+        }
+
+        // Subsequent receive of settled-alive (b, 5) lifts (d, 20) without resurrecting (c, 10).
+        for (klabel, key, b5_row, a15_row, mk) in [
+            (
+                "entity",
+                &ekey,
+                &ent_b5_row,
+                &ent_a15_row,
+                mark_key_of(&ekey),
+            ),
+            (
+                "plain",
+                &pkey,
+                &plain_b5_row,
+                &plain_a15_row,
+                mark_key_in(TABLE_DELETE_MARK, &pkey),
+            ),
+        ] {
+            let sd = seen_draft(key, w, &settled_b5_vs);
+            let srow = Row::new(sd.kind, sd.place, s_b5, sd.body);
+            let u_b5 = Unit::Row(CarriedRow::new(
+                key.clone(),
+                b5_row.clone(),
+                MergeRule::BothStand,
+                vec![(seen_key(key), srow)],
+            ));
+            let h = handed_for(copy, &v, mid("a"));
+            let view = copy.view();
+            let taken = receive(&view, &u_b5, &h).expect("receive settled-alive (b, 5) succeeds");
+            assert_eq!(taken.outcome, Outcome::Applied);
+            copy.handle
+                .apply(taken.into_change(&copy.stamp(70)))
+                .expect("apply settled-alive (b, 5)");
+
+            let after_b5 = copy.view();
+            let win = after_b5
+                .get(key)
+                .unwrap_or_else(|| panic!("{label}/{klabel}: (b, 5) must stand as winner"));
+            assert_eq!(
+                win.stamp, s_b5,
+                "{label}/{klabel}: (b, 5) must win; kept-out (c, 10) must NOT resurrect"
+            );
+            assert!(
+                after_b5.get(&mk).is_none(),
+                "{label}/{klabel}: delete mark (d, 20) lifted by settled-alive (b, 5)"
+            );
+            assert!(
+                read_beside(&after_b5, key).is_empty(),
+                "{label}/{klabel}: no kept-out (c, 10) in version_beside after lifting (d, 20)"
+            );
+
+            // Subsequent receive of (a, 15) must NOT be suppressed.
+            let u_a15 = Unit::Row(CarriedRow::new(
+                key.clone(),
+                a15_row.clone(),
+                MergeRule::BothStand,
+                Vec::new(),
+            ));
+            let h2 = handed_for(copy, &v, mid("a"));
+            let view2 = copy.view();
+            let taken2 = receive(&view2, &u_a15, &h2).expect("receive (a, 15) succeeds");
+            assert_eq!(
+                taken2.outcome,
+                Outcome::Applied,
+                "{label}/{klabel}: (a, 15) must NOT be suppressed"
+            );
+            copy.handle
+                .apply(taken2.into_change(&copy.stamp(80)))
+                .expect("apply (a, 15)");
+            let after_a15 = copy.view();
+            assert_eq!(after_a15.get(key).unwrap().stamp, s_a15);
+            assert_eq!(read_beside(&after_a15, key).len(), 1);
+            assert_eq!(
+                read_beside(&after_a15, key)[0].1,
+                VersionId::of_stamp(&s_b5)
+            );
+        }
+    };
+
+    for vs_has_deletes in [true, false] {
+        let mode = if vs_has_deletes {
+            "vs_deletes_non_empty"
+        } else {
+            "vs_deletes_empty"
+        };
+
+        let mut src = copy_with_both_stand("arch-src");
+        let mut ks = Keystore::in_memory();
+        let owner = ks.generate();
+        let chain = core_vault::start::start_a(&ks, &owner, [11; 32], Moment(1))
+            .expect("start archive source vault");
+        let rooting = chain
+            .rooting_batch(&src.view())
+            .expect("archive source rooting batch");
+        src.write(1, rooting);
+        populate_copy_source(&mut src.handle, vs_has_deletes);
+
+        let out = TakeOut {
+            kinds: &kinds_vec,
+            open_forms: &NoOpenForms,
+            secrets: &[],
+            secrets_not_opened: &[],
+            attached: &[],
+            fullness: Fullness::ProvedFull,
+            at: Moment(40),
+            by: id("owner"),
+        };
+        let archive = take_out(&src.view(), &out, &ks, &owner)
+            .expect("archive exports")
+            .0;
+
+        // 1. approve_retained into a live vault with NO state for ekey / pkey.
+        {
+            let mut live = copy_with_both_stand("b");
+            let nobody = BTreeSet::new();
+            let cx = BringIn {
+                kinds: &kinds_vec,
+                owner_keys: &nobody,
+                now: Moment(45),
+                by: id("owner"),
+            };
+            let brought = bring_in(&live.view(), &archive, &cx).expect("bring_in retains");
+            live.handle
+                .apply(Change::from_batch(
+                    brought.batch(),
+                    &stamp_of("b", "owner", 45, "act-h5-d2a-bring"),
+                ))
+                .expect("bring_in applies");
+            let approved = approve_retained(&live.view(), brought.report.brought_back, &kinds_vec)
+                .expect("approve_retained succeeds");
+            live.handle
+                .apply(approved.into_change(&stamp_of("b", "owner", 46, "act-h5-d2a-approve")))
+                .expect("approved applies");
+            assert_clean_then_receive_b5_and_a15(
+                &format!("approve_retained_empty_live/{mode}"),
+                &mut live,
+            );
+        }
+
+        // 2. Owner bring_in into an empty store.
+        {
+            let mut empty = copy_with_both_stand("b");
+            let owner_keys = BTreeSet::from([ks.public(&owner).expect("owner public key")]);
+            let cx = BringIn {
+                kinds: &kinds_vec,
+                owner_keys: &owner_keys,
+                now: Moment(45),
+                by: id("owner"),
+            };
+            let brought = bring_in(&empty.view(), &archive, &cx).expect("owner bring_in succeeds");
+            assert!(brought.report.own);
+            empty
+                .handle
+                .apply(brought.into_change(&stamp_of("b", "owner", 45, "act-h5-d2a-own-bring")))
+                .expect("owner bring_in applies");
+            assert_clean_then_receive_b5_and_a15(&format!("own_bring_in/{mode}"), &mut empty);
+        }
+
+        // 3. land_into_empty (image.rs) into an empty store.
+        {
+            let mut empty = copy_with_both_stand("b");
+            let image = seal_image(
+                &src.view(),
+                ImageForm::Backup,
+                &kinds_vec,
+                &fkey,
+                None,
+                Moment(40),
+            )
+            .expect("image seals");
+            let landed =
+                land_into_empty(&empty.view(), &image, &fkey, &facts).expect("land_into_empty ok");
+            empty
+                .handle
+                .apply(landed.into_change(&stamp_of("b", "owner", 45, "act-h5-d2a-land")))
+                .expect("land_into_empty applies");
+            assert_clean_then_receive_b5_and_a15(&format!("land_into_empty/{mode}"), &mut empty);
+        }
+    }
+}
+
+/// Defect 2 (HOLD-5, `behind.rs`): `replacement_taken` must apply `marked_here` symmetrically to
+/// ALL `BothStand` targets arriving in `fresh` — including targets ABSENT from `snapshot` and
+/// targets ALREADY SENT in `snapshot` (not in `unsent`) — dropping kept-out `target`, kept-out
+/// `version_beside` (and their companions), sanitizing `TABLE_VERSIONS_SEEN`, and preserving any
+/// surviving non-kept-out `version_beside` entries.
+#[test]
+fn replacement_taken_drops_kept_out_both_stand_beside_and_seen_when_absent_or_already_sent() {
+    use crate::merge::DeleteMark;
+    use core_memory::Body;
+
+    let w = world("w1");
+    let v = Vault::of(&["a", "b"]);
+    let kinds_reg = both_stand_kinds();
+
+    let s_old3 = stamp_of("a", "alice", 3, "act-h5-d2b-old3");
+    let s_b5 = stamp_of("b", "owner", 5, "act-h5-d2b-b5");
+    let s_c10 = stamp_of("c", "carol", 10, "act-h5-d2b-c10");
+    let s_a15 = stamp_of("a", "alice", 15, "act-h5-d2b-a15");
+    let s_d20 = stamp_of("d", "dave", 20, "act-h5-d2b-d20");
+    let s_e25 = stamp_of("e", "eve", 25, "act-h5-d2b-e25");
+    let del_d20_id = VersionId::of_stamp(&s_d20);
+
+    let ekey = entity_key(EntityId::of(&[b"h5-d2b-entity"]));
+    let pkey = RowKey::new(BS_TASK, b"h5-d2b-plain".to_vec());
+    let pkey_partial = RowKey::new(BS_TASK, b"h5-d2b-partial".to_vec());
+
+    let ent_old3_body = postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "sent-old3")).unwrap();
+    let ent_b5_body =
+        postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "settled-alive-b5")).unwrap();
+    let ent_a15_body = postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "kept-out-a15")).unwrap();
+    let ent_c10_body = postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "kept-out-c10")).unwrap();
+    let plain_old3_body = b"plain-sent-old3".to_vec();
+    let plain_b5_body = b"plain-settled-alive-b5".to_vec();
+    let plain_a15_body = b"plain-kept-out-a15".to_vec();
+    let plain_c10_body = b"plain-kept-out-c10".to_vec();
+    let plain_e25_body = b"plain-surviving-e25".to_vec();
+
+    let ent_b5_row = Row::new(BS_ENTITY, w, s_b5, ent_b5_body.clone());
+    let ent_a15_row = Row::new(BS_ENTITY, w, s_a15, ent_a15_body);
+    let ent_c10_row = Row::new(BS_ENTITY, w, s_c10, ent_c10_body);
+    let (ent_vb_c10_key, ent_vb_c10_outer) = version_beside_row(&ekey, &ent_c10_row);
+
+    let plain_b5_row = Row::new(BS_TASK, w, s_b5, plain_b5_body.clone());
+    let plain_a15_row = Row::new(BS_TASK, w, s_a15, plain_a15_body.clone());
+    let plain_c10_row = Row::new(BS_TASK, w, s_c10, plain_c10_body.clone());
+    let (plain_vb_c10_key, plain_vb_c10_outer) = version_beside_row(&pkey, &plain_c10_row);
+
+    let partial_a15_row = Row::new(BS_TASK, w, s_a15, plain_a15_body);
+    let partial_c10_row = Row::new(BS_TASK, w, s_c10, plain_c10_body);
+    let partial_e25_row = Row::new(BS_TASK, w, s_e25, plain_e25_body.clone());
+    let (partial_vb_c10_key, partial_vb_c10_outer) =
+        version_beside_row(&pkey_partial, &partial_c10_row);
+    let (partial_vb_e25_key, partial_vb_e25_outer) =
+        version_beside_row(&pkey_partial, &partial_e25_row);
+
+    let sample_lin = Lineage::default();
+    let holders_carol = vec![Holder::Person(id("carol"))];
+    let holders_eve = vec![Holder::Person(id("eve"))];
+
+    let mut settled_b5_vs = VersionsSeen::default();
+    settled_b5_vs.record(id("b"), Moment(5));
+    settled_b5_vs.record(id("d"), Moment(20));
+
+    for already_sent in [false, true] {
+        for vs_has_deletes in [true, false] {
+            let label = format!(
+                "{}/{}",
+                if already_sent {
+                    "already_sent"
+                } else {
+                    "absent_from_snapshot"
+                },
+                if vs_has_deletes {
+                    "vs_deletes_non_empty"
+                } else {
+                    "vs_deletes_empty"
+                }
+            );
+
+            let mut live = copy_with_both_stand("b");
+            if already_sent {
+                let mut old_vs = VersionsSeen::default();
+                old_vs.record(id("a"), Moment(3));
+                old_vs.record(id("x"), Moment(2));
+                live.handle
+                    .apply(Change::from_batch(
+                        Batch::new()
+                            .put(Draft::new(
+                                ekey.clone(),
+                                BS_ENTITY,
+                                w,
+                                ent_old3_body.clone(),
+                            ))
+                            .put(Draft::of(lineage_key(&ekey), KIND_LINEAGE, w, &sample_lin))
+                            .put(Draft::of(
+                                holders_key(&ekey),
+                                KIND_HOLDERS,
+                                w,
+                                &Holders {
+                                    named: holders_carol.clone(),
+                                },
+                            ))
+                            .put(seen_draft(&ekey, w, &old_vs))
+                            .put(Draft::new(
+                                pkey.clone(),
+                                BS_TASK,
+                                w,
+                                plain_old3_body.clone(),
+                            ))
+                            .put(Draft::of(lineage_key(&pkey), KIND_LINEAGE, w, &sample_lin))
+                            .put(Draft::of(
+                                holders_key(&pkey),
+                                KIND_HOLDERS,
+                                w,
+                                &Holders {
+                                    named: holders_carol.clone(),
+                                },
+                            ))
+                            .put(seen_draft(&pkey, w, &old_vs)),
+                        &s_old3,
+                    ))
+                    .unwrap();
+            }
+
+            let fill = move_copy(
+                &live.view(),
+                mid("a"),
+                BehindMove::Fill,
+                BehindState::Behind,
+                None,
+            )
+            .unwrap();
+            live.write(51, fill);
+            let behind = move_copy(
+                &live.view(),
+                mid("a"),
+                BehindMove::FallBehindErase,
+                BehindState::BehindErase,
+                None,
+            )
+            .unwrap();
+            live.write(52, behind);
+
+            let mut inc_vs = VersionsSeen::default();
+            inc_vs.record(id("a"), Moment(15));
+            inc_vs.record(id("c"), Moment(10));
+            inc_vs.record(id("d"), Moment(20));
+            if vs_has_deletes {
+                inc_vs.deletes.insert(del_d20_id);
+            }
+            let mut partial_vs = inc_vs.clone();
+            partial_vs.record(id("e"), Moment(25));
+
+            let ent_sd = seen_draft(&ekey, w, &inc_vs);
+            let ent_srow = Row::new(ent_sd.kind, ent_sd.place, s_d20, ent_sd.body);
+            let plain_sd = seen_draft(&pkey, w, &inc_vs);
+            let plain_srow = Row::new(plain_sd.kind, plain_sd.place, s_d20, plain_sd.body);
+            let partial_sd = seen_draft(&pkey_partial, w, &partial_vs);
+            let partial_srow = Row::new(partial_sd.kind, partial_sd.place, s_e25, partial_sd.body);
+
+            let ent_md = Draft::of(
+                mark_key_of(&ekey),
+                MEM_KIND_DELETE_MARK,
+                w,
+                &Mark::Deleted {
+                    at: Moment(20),
+                    by_retention: false,
+                    parts: Vec::new(),
+                    kind: Some(BS_ENTITY),
+                },
+            );
+            let ent_mrow = Row::new(ent_md.kind, ent_md.place, s_d20, ent_md.body);
+            let mk_rep_del = |key: &RowKey| {
+                let d = draft_in_form(
+                    mark_key_in(TABLE_DELETE_MARK, key),
+                    KIND_DELETE_MARK,
+                    w,
+                    &DeleteMark {
+                        at: Moment(20),
+                        by_stamp: true,
+                    },
+                );
+                Unit::DeleteMark(MarkUnit::new(
+                    mark_key_in(TABLE_DELETE_MARK, key),
+                    Row::new(d.kind, d.place, s_d20, d.body),
+                ))
+            };
+
+            let fresh_units = vec![
+                Unit::Row(CarriedRow::new(
+                    ekey.clone(),
+                    ent_a15_row.clone(),
+                    MergeRule::BothStand,
+                    vec![
+                        (lineage_key(&ekey), lineage_row(w, s_a15, &sample_lin, None)),
+                        (
+                            holders_key(&ekey),
+                            holders_row(w, s_a15, holders_carol.clone()),
+                        ),
+                        (ent_vb_c10_key.clone(), ent_vb_c10_outer.clone()),
+                        (
+                            lineage_key(&ent_vb_c10_key),
+                            lineage_row(w, s_c10, &sample_lin, None),
+                        ),
+                        (
+                            holders_key(&ent_vb_c10_key),
+                            holders_row(w, s_c10, holders_carol.clone()),
+                        ),
+                        (seen_key(&ekey), ent_srow),
+                    ],
+                )),
+                Unit::DeleteMark(MarkUnit::new(mark_key_of(&ekey), ent_mrow)),
+                Unit::Row(CarriedRow::new(
+                    pkey.clone(),
+                    plain_a15_row.clone(),
+                    MergeRule::BothStand,
+                    vec![
+                        (lineage_key(&pkey), lineage_row(w, s_a15, &sample_lin, None)),
+                        (
+                            holders_key(&pkey),
+                            holders_row(w, s_a15, holders_carol.clone()),
+                        ),
+                        (plain_vb_c10_key.clone(), plain_vb_c10_outer.clone()),
+                        (
+                            lineage_key(&plain_vb_c10_key),
+                            lineage_row(w, s_c10, &sample_lin, None),
+                        ),
+                        (
+                            holders_key(&plain_vb_c10_key),
+                            holders_row(w, s_c10, holders_carol.clone()),
+                        ),
+                        (seen_key(&pkey), plain_srow),
+                    ],
+                )),
+                mk_rep_del(&pkey),
+                Unit::Row(CarriedRow::new(
+                    pkey_partial.clone(),
+                    partial_a15_row.clone(),
+                    MergeRule::BothStand,
+                    vec![
+                        (partial_vb_c10_key.clone(), partial_vb_c10_outer.clone()),
+                        (
+                            holders_key(&partial_vb_c10_key),
+                            holders_row(w, s_c10, holders_carol.clone()),
+                        ),
+                        (partial_vb_e25_key.clone(), partial_vb_e25_outer.clone()),
+                        (
+                            holders_key(&partial_vb_e25_key),
+                            holders_row(w, s_e25, holders_eve.clone()),
+                        ),
+                        (seen_key(&pkey_partial), partial_srow),
+                    ],
+                )),
+                mk_rep_del(&pkey_partial),
+            ];
+
+            // Empty `unsent`: targets are either absent from snapshot or already sent!
+            let unsent = BTreeSet::new();
+            let taken = take_replacement_with(
+                &live.view(),
+                &kinds_reg,
+                &BTreeMap::new(),
+                mid("a"),
+                &v.carries[&mid("b")],
+                &fresh_units,
+                &unsent,
+            )
+            .expect("take_replacement_with succeeds");
+            live.handle
+                .apply(taken.into_change(&live.stamp(60)))
+                .expect("replacement applies");
+
+            let after = live.view();
+            for (klabel, key, vb_key, mk) in [
+                ("entity", &ekey, &ent_vb_c10_key, mark_key_of(&ekey)),
+                (
+                    "plain",
+                    &pkey,
+                    &plain_vb_c10_key,
+                    mark_key_in(TABLE_DELETE_MARK, &pkey),
+                ),
+            ] {
+                assert!(
+                    after.get(key).is_none(),
+                    "{label}/{klabel}: kept-out (a, 15) must NOT land (and old sent row removed)"
+                );
+                assert!(
+                    after.get(&lineage_key(key)).is_none(),
+                    "{label}/{klabel}: target lineage must not remain"
+                );
+                assert!(
+                    after.get(&holders_key(key)).is_none(),
+                    "{label}/{klabel}: target holders must not remain"
+                );
+                assert!(
+                    after.get(vb_key).is_none() && read_beside(&after, key).is_empty(),
+                    "{label}/{klabel}: kept-out version_beside (c, 10) must NOT land"
+                );
+                assert!(
+                    after.get(&lineage_key(vb_key)).is_none(),
+                    "{label}/{klabel}: kept-out version_beside lineage must NOT land"
+                );
+                assert!(
+                    after.get(&holders_key(vb_key)).is_none(),
+                    "{label}/{klabel}: kept-out version_beside holders must NOT land"
+                );
+                assert!(
+                    after.get(&mk).is_some(),
+                    "{label}/{klabel}: delete mark (d, 20) must stand"
+                );
+                let vs = read_seen(&after, key)
+                    .unwrap_or_else(|| panic!("{label}/{klabel}: sanitized versions_seen stands"));
+                assert_eq!(
+                    vs.seen.get(&id("a")),
+                    None,
+                    "{label}/{klabel}: seen[a] must NOT record kept-out (a, 15)"
+                );
+                assert_eq!(
+                    vs.seen.get(&id("c")),
+                    None,
+                    "{label}/{klabel}: seen[c] must NOT record kept-out (c, 10)"
+                );
+                assert_eq!(vs.seen.get(&id("d")), Some(&Moment(20)));
+                assert_eq!(vs.deletes, BTreeSet::from([del_d20_id]));
+            }
+
+            // Partial keep-out: (a, 15) and (c, 10) dropped; surviving (e, 25) stands in
+            // version_beside with its holders, and seen records ONLY {d: 20, e: 25}.
+            assert!(after.get(&pkey_partial).is_none());
+            assert!(after.get(&partial_vb_c10_key).is_none());
+            assert!(after.get(&holders_key(&partial_vb_c10_key)).is_none());
+            let partial_beside = read_beside(&after, &pkey_partial);
+            assert_eq!(partial_beside.len(), 1);
+            assert_eq!(partial_beside[0].1, VersionId::of_stamp(&s_e25));
+            assert_eq!(partial_beside[0].2.body, plain_e25_body);
+            assert_eq!(
+                after
+                    .get(&holders_key(&partial_vb_e25_key))
+                    .and_then(|r| r.body::<Holders>()),
+                Some(Holders {
+                    named: holders_eve.clone()
+                })
+            );
+            let pvs = read_seen(&after, &pkey_partial).expect("partial versions_seen stands");
+            assert_eq!(pvs.seen.get(&id("a")), None);
+            assert_eq!(pvs.seen.get(&id("c")), None);
+            assert_eq!(pvs.seen.get(&id("d")), Some(&Moment(20)));
+            assert_eq!(pvs.seen.get(&id("e")), Some(&Moment(25)));
+            assert_eq!(pvs.deletes, BTreeSet::from([del_d20_id]));
+
+            // Subsequent receive of settled-alive (b, 5) makes (b, 5) winner without resurrecting
+            // kept-out (c, 10), and subsequent receive of (a, 15) is not suppressed.
+            for (klabel, key, b5_row, a15_row, mk) in [
+                (
+                    "entity",
+                    &ekey,
+                    &ent_b5_row,
+                    &ent_a15_row,
+                    mark_key_of(&ekey),
+                ),
+                (
+                    "plain",
+                    &pkey,
+                    &plain_b5_row,
+                    &plain_a15_row,
+                    mark_key_in(TABLE_DELETE_MARK, &pkey),
+                ),
+            ] {
+                let sd = seen_draft(key, w, &settled_b5_vs);
+                let srow = Row::new(sd.kind, sd.place, s_b5, sd.body);
+                let u_b5 = Unit::Row(CarriedRow::new(
+                    key.clone(),
+                    b5_row.clone(),
+                    MergeRule::BothStand,
+                    vec![(seen_key(key), srow)],
+                ));
+                let h = handed_for(&live, &v, mid("a"));
+                let view = live.view();
+                let taken = receive(&view, &u_b5, &h).expect("receive settled-alive (b, 5) ok");
+                assert_eq!(taken.outcome, Outcome::Applied);
+                live.handle
+                    .apply(taken.into_change(&live.stamp(70)))
+                    .expect("apply settled-alive (b, 5)");
+
+                let after_b5 = live.view();
+                let win = after_b5
+                    .get(key)
+                    .unwrap_or_else(|| panic!("{label}/{klabel}: (b, 5) must win"));
+                assert_eq!(
+                    win.stamp, s_b5,
+                    "{label}/{klabel}: (b, 5) wins; kept-out (c, 10) must NOT resurrect"
+                );
+                assert!(after_b5.get(&mk).is_none());
+                assert!(read_beside(&after_b5, key).is_empty());
+
+                let u_a15 = Unit::Row(CarriedRow::new(
+                    key.clone(),
+                    a15_row.clone(),
+                    MergeRule::BothStand,
+                    Vec::new(),
+                ));
+                let h2 = handed_for(&live, &v, mid("a"));
+                let view2 = live.view();
+                let taken2 = receive(&view2, &u_a15, &h2).expect("receive (a, 15) ok");
+                assert_eq!(
+                    taken2.outcome,
+                    Outcome::Applied,
+                    "{label}/{klabel}: (a, 15) must NOT be suppressed"
+                );
+                live.handle
+                    .apply(taken2.into_change(&live.stamp(80)))
+                    .expect("apply (a, 15)");
+                let after_a15 = live.view();
+                assert_eq!(after_a15.get(key).unwrap().stamp, s_a15);
+                assert_eq!(read_beside(&after_a15, key).len(), 1);
+                assert_eq!(
+                    read_beside(&after_a15, key)[0].1,
+                    VersionId::of_stamp(&s_b5)
+                );
+            }
+        }
+    }
+}

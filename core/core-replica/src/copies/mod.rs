@@ -262,3 +262,245 @@ pub(crate) fn is_made_again(decl: &KindDecl) -> bool {
 pub(crate) fn is_empty_place(view: &dyn WholeView) -> bool {
     view.every_row().iter().all(|(k, _)| k.table == core_rows::store::TABLE_COPY)
 }
+
+/// Filters kept-out `BothStand` rows, `version_beside` entries (with their lineage/holders
+/// companions), and verbatim `versions_seen` rows from a copy landing into an empty store
+/// (`land_into_empty` and owner `bring_in`), matching `restore_opened` and `approve_retained`.
+/// Returns `None` without copying when no kept-out `BothStand` target is affected; otherwise
+/// returns `(sanitized_rows, dropped_kinds)`.
+pub(crate) fn sanitize_empty_copy_both_stand(
+    rows: &[(core_rows::store::RowKey, core_rows::store::Row)],
+    kept_out: &crate::reach::KeptOut,
+    mut include_target: impl FnMut(&core_rows::store::RowKey, &core_rows::store::Row) -> bool,
+) -> Option<(
+    Vec<(core_rows::store::RowKey, core_rows::store::Row)>,
+    Vec<Name>,
+)> {
+    use core_rows::store::{Row, RowKey};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    if kept_out.is_empty() {
+        return None;
+    }
+    let mut candidate_targets: BTreeSet<RowKey> = BTreeSet::new();
+    for (k, _) in rows {
+        if let Some(target) = crate::versions_beside::row_of_seen_key(k) {
+            if kept_out.contains(&target) {
+                candidate_targets.insert(target);
+            }
+        } else if let Some((target, _)) = crate::versions_beside::parse_version_beside_key(k) {
+            if kept_out.contains(&target) {
+                candidate_targets.insert(target);
+            }
+        }
+    }
+    if candidate_targets.is_empty() {
+        return None;
+    }
+
+    let mut by_key: BTreeMap<RowKey, Row> = rows.iter().cloned().collect();
+    let mut dropped_kinds: Vec<Name> = Vec::new();
+    let mut changed = false;
+
+    for target in candidate_targets {
+        if let Some(tr) = by_key.get(&target)
+            && !include_target(&target, tr)
+        {
+            continue;
+        }
+        let sk = crate::versions_beside::seen_key(&target);
+        let mem_mk = core_memory::mark_key_of(&target);
+        let rep_mk = crate::unit::mark_key_in(crate::TABLE_DELETE_MARK, &target);
+        let prefix = crate::versions_beside::version_beside_prefix(&target);
+        let copy_vb_keys: Vec<RowKey> = by_key
+            .keys()
+            .filter(|k| {
+                k.table == crate::versions_beside::TABLE_VERSION_BESIDE
+                    && k.key.starts_with(&prefix)
+                    && crate::versions_beside::parse_version_beside_key(k)
+                        .is_some_and(|(t, _)| t == target)
+            })
+            .cloned()
+            .collect();
+
+        let erased = by_key.get(&mem_mk).is_some_and(|r| {
+            matches!(
+                r.read::<core_memory::Mark>(),
+                Some(core_memory::Mark::Erased { .. })
+            )
+        });
+        if erased {
+            changed = true;
+            if let Some(tr) = by_key.remove(&target) {
+                dropped_kinds.push(tr.kind);
+            }
+            by_key.remove(&core_memory::lineage_key(&target));
+            by_key.remove(&core_memory::holders_key(&target));
+            by_key.remove(&sk);
+            for vk in &copy_vb_keys {
+                if let Some(vr) = by_key.remove(vk) {
+                    dropped_kinds.push(vr.kind);
+                }
+                by_key.remove(&core_memory::lineage_key(vk));
+                by_key.remove(&core_memory::holders_key(vk));
+            }
+            continue;
+        }
+
+        let mut sanitized = crate::versions_beside::KeyState::default();
+        let mut live_id: Option<crate::versions_beside::VersionId> = None;
+        let mut any_kept_out = false;
+        let mut target_dropped_kind: Option<Name> = None;
+        if let Some(tr) = by_key.get(&target) {
+            if kept_out.keeps_out(&target, &tr.stamp) {
+                any_kept_out = true;
+                target_dropped_kind = Some(tr.kind.clone());
+            } else {
+                let vid = crate::versions_beside::VersionId::of_row(tr);
+                live_id = Some(vid);
+                sanitized.record(vid.machine, vid.moment);
+                sanitized.versions.insert(vid, tr.clone());
+            }
+        }
+        let mut vb_lin: BTreeMap<crate::versions_beside::VersionId, Row> = BTreeMap::new();
+        let mut vb_holders: BTreeMap<crate::versions_beside::VersionId, Row> = BTreeMap::new();
+        let mut vb_dropped_kinds: Vec<Name> = Vec::new();
+        for vk in &copy_vb_keys {
+            if let Some(vr) = by_key.get(vk)
+                && let Ok(vb) = vr.read_in_form::<crate::versions_beside::VersionBeside>()
+                && vb.key == target
+            {
+                if kept_out.keeps_out(&target, &vb.row.stamp) {
+                    any_kept_out = true;
+                    vb_dropped_kinds.push(vr.kind.clone());
+                } else {
+                    let vid = crate::versions_beside::VersionId::of_row(&vb.row);
+                    sanitized.record(vid.machine, vid.moment);
+                    sanitized.versions.insert(vid, vb.row);
+                    if let Some(lin) = by_key.get(&core_memory::lineage_key(vk)) {
+                        vb_lin.insert(vid, lin.clone());
+                    }
+                    if let Some(h) = by_key.get(&core_memory::holders_key(vk)) {
+                        vb_holders.insert(vid, h.clone());
+                    }
+                }
+            }
+        }
+        if !any_kept_out {
+            continue;
+        }
+        changed = true;
+        if let Some(k) = target_dropped_kind {
+            dropped_kinds.push(k);
+        }
+        dropped_kinds.extend(vb_dropped_kinds);
+
+        let copy_sk = by_key.get(&sk).cloned();
+        let copy_delete_mark = by_key
+            .get(&mem_mk)
+            .filter(|r| {
+                matches!(
+                    r.read::<core_memory::Mark>(),
+                    Some(core_memory::Mark::Deleted { .. })
+                )
+            })
+            .or_else(|| by_key.get(&rep_mk))
+            .cloned();
+        let target_lin = by_key.get(&core_memory::lineage_key(&target)).cloned();
+        let target_holders = by_key.get(&core_memory::holders_key(&target)).cloned();
+
+        if let Some(ref sr) = copy_sk
+            && let Ok(vs) = sr.read_in_form::<crate::versions_beside::VersionsSeen>()
+        {
+            for d in vs.deletes {
+                sanitized.record(d.machine, d.moment);
+                sanitized.deletes.insert(d);
+            }
+        }
+        if live_id.is_none()
+            && sanitized.deletes.is_empty()
+            && let Some(ref mrow) = copy_delete_mark
+        {
+            let did = crate::versions_beside::VersionId::of_stamp(&mrow.stamp);
+            sanitized.record(did.machine, did.moment);
+            sanitized.deletes.insert(did);
+        }
+
+        let sanitized = crate::versions_beside::join_states(
+            &crate::versions_beside::KeyState::default(),
+            &sanitized,
+            |_| true,
+        );
+        let (winner, beside) = crate::versions_beside::winner_and_beside(&sanitized);
+
+        by_key.remove(&target);
+        by_key.remove(&core_memory::lineage_key(&target));
+        by_key.remove(&core_memory::holders_key(&target));
+        by_key.remove(&sk);
+        for vk in &copy_vb_keys {
+            by_key.remove(vk);
+            by_key.remove(&core_memory::lineage_key(vk));
+            by_key.remove(&core_memory::holders_key(vk));
+        }
+
+        let insert_companions = |vid: crate::versions_beside::VersionId,
+                                 dest_key: &RowKey,
+                                 map: &mut BTreeMap<RowKey, Row>| {
+            let lin = if live_id == Some(vid) {
+                target_lin.as_ref()
+            } else {
+                vb_lin.get(&vid)
+            };
+            if let Some(r) = lin {
+                map.insert(core_memory::lineage_key(dest_key), r.clone());
+            }
+            let h = if live_id == Some(vid) {
+                target_holders.as_ref()
+            } else {
+                vb_holders.get(&vid)
+            };
+            if let Some(r) = h {
+                map.insert(core_memory::holders_key(dest_key), r.clone());
+            }
+        };
+
+        if let Some((win_id, win_row)) = winner {
+            by_key.insert(target.clone(), win_row.clone());
+            insert_companions(win_id, &target, &mut by_key);
+            if sanitized.deletes.is_empty() {
+                by_key.remove(&rep_mk);
+            }
+        }
+        for (vid, brow) in &beside {
+            let (vb_key, vb_outer) = crate::versions_beside::version_beside_row(&target, brow);
+            by_key.insert(vb_key.clone(), vb_outer);
+            insert_companions(*vid, &vb_key, &mut by_key);
+        }
+
+        let vs = sanitized.to_versions_seen();
+        if !(vs.seen.is_empty() && vs.deletes.is_empty())
+            && !vs.is_implicit_for(winner.map(|(_, r)| r), !beside.is_empty())
+        {
+            let seen_place = winner
+                .map(|(_, r)| r.place)
+                .or_else(|| beside.first().map(|(_, r)| r.place))
+                .or_else(|| copy_sk.as_ref().map(|r| r.place))
+                .or_else(|| copy_delete_mark.as_ref().map(|r| r.place));
+            let seen_stamp = [
+                copy_sk.as_ref(),
+                winner.map(|(_, r)| r),
+                copy_delete_mark.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .max_by(|a, b| crate::merge::later(a, b))
+            .map(|r| r.stamp);
+            if let (Some(place), Some(stamp)) = (seen_place, seen_stamp) {
+                let d = crate::versions_beside::seen_draft(&target, place, &vs);
+                by_key.insert(sk, Row::new(d.kind, d.place, stamp, d.body));
+            }
+        }
+    }
+
+    changed.then(|| (by_key.into_iter().collect(), dropped_kinds))
+}

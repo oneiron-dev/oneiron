@@ -1246,7 +1246,18 @@ pub fn land_into_empty(
     // Into an empty place no mark of this machine stands; a mark of the image itself keeps its
     // row out (RP-3), so a row and its delete never land side by side.
     let kept_by_image = kept_out_by(img.rows.iter().map(|(k, r)| (k, r)));
-    for (key, row) in &img.rows {
+    let sanitized_rows =
+        super::sanitize_empty_copy_both_stand(&img.rows, &kept_by_image, |_, _| true);
+    let rows_in_force: &[(RowKey, Row)] = match &sanitized_rows {
+        Some((rows, dropped)) => {
+            for kind in dropped {
+                count(&mut report.deleted_since, kind);
+            }
+            rows.as_slice()
+        }
+        None => img.rows.as_slice(),
+    };
+    for (key, row) in rows_in_force {
         if key.table == TABLE_ACT {
             acts.push((key.clone(), row.clone()));
             continue;
