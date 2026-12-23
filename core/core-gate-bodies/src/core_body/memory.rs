@@ -19,7 +19,9 @@ use core_decls::setting::Loss;
 use core_memory::{ClaimId, NewClaim, Stake, claim_key, entity_key};
 use core_pack_api::{ActContext, PlaceFrom, Undo, VerbDecl};
 use core_rows::memory::Query;
-use core_rows::memory::{EntityBody, EntityId, NewRecord, Source, record_key};
+use core_rows::memory::{
+    EdgeBody, EntityBody, EntityId, NewEdge, NewRecord, Source, TABLE_EDGE, edge_key, record_key,
+};
 use core_rows::scope::Window;
 use core_rows::store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -34,6 +36,8 @@ pub const EDIT_DOCUMENT: Name = Name::new("memory.edit_document");
 pub const STATE_CLAIM: Name = Name::new("memory.state_claim");
 pub const SUPERSEDE_CLAIM: Name = Name::new("memory.supersede_claim");
 pub const WITHDRAW_CLAIM: Name = Name::new("memory.withdraw_claim");
+pub const PUT_EDGE: Name = Name::new("memory.put_edge");
+pub const SET_EDGE_WEIGHT: Name = Name::new("memory.set_edge_weight");
 pub const READ_ROW: Name = Name::new("memory.read_row");
 pub const READ_BY_KIND: Name = Name::new("memory.read_by_kind");
 pub const READ_BY_PLACE: Name = Name::new("memory.read_by_place");
@@ -78,6 +82,8 @@ const F_DOCUMENT_EDITED: Name = Name::new("memory.document_edited");
 const F_NEW_CLAIM: Name = Name::new("memory.new_claim");
 const F_NEWER_CLAIM: Name = Name::new("memory.newer_claim");
 const F_CLAIM_REF: Name = Name::new("memory.claim_ref");
+const F_NEW_EDGE: Name = Name::new("memory.new_edge");
+const F_EDGE_WEIGHT: Name = Name::new("memory.edge_weight");
 const F_ROW_KEY: Name = Name::new("memory.row_key");
 const F_PICKED_ROW: Name = Name::new("memory.picked_row");
 const F_SEEN_ROW: Name = Name::new("memory.seen_row");
@@ -122,6 +128,14 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb {
             decl: withdraw_claim_decl(),
             run: withdraw_claim,
+        },
+        CoreVerb {
+            decl: put_edge_decl(),
+            run: put_edge,
+        },
+        CoreVerb {
+            decl: set_edge_weight_decl(),
+            run: set_edge_weight,
         },
         CoreVerb {
             decl: read_row_decl(),
@@ -387,6 +401,28 @@ fn withdraw_claim_decl() -> VerbDecl {
         powers::WORK,
     )
 }
+fn put_edge_decl() -> VerbDecl {
+    write(
+        PUT_EDGE,
+        F_NEW_EDGE,
+        F_ROW_KEY,
+        classes::REVERSIBLE_WORK,
+        Undo::ByVerb { verb: DELETE_OWN },
+        powers::WORK,
+    )
+}
+fn set_edge_weight_decl() -> VerbDecl {
+    write(
+        SET_EDGE_WEIGHT,
+        F_EDGE_WEIGHT,
+        F_ROW_KEY,
+        classes::REVERSIBLE_WORK,
+        Undo::ByVerb {
+            verb: SET_EDGE_WEIGHT,
+        },
+        powers::WORK,
+    )
+}
 fn read_row_decl() -> VerbDecl {
     read(READ_ROW, F_ROW_KEY, F_SEEN_ROW)
 }
@@ -577,6 +613,26 @@ pub struct SupersedeClaimInput {
 pub struct ClaimRef {
     pub subject: EntityId,
     pub id: ClaimId,
+}
+
+/// An edge to put between two entities at the act's place.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PutEdgeInput {
+    pub from: EntityId,
+    pub to: EntityId,
+    pub relation: Name,
+    /// Edge weight; defaults to `1.0` when omitted.
+    #[serde(default)]
+    pub weight: Option<f32>,
+    pub level: u8,
+    pub written_from: Vec<RowKey>,
+}
+
+/// A new weight for an existing edge row in place.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetEdgeWeightInput {
+    pub key: RowKey,
+    pub weight: f32,
 }
 
 /// A row the reader may see. Its `row` names no readers ([`served_to_the_caller`]): the answer is built from what the
@@ -827,6 +883,31 @@ fn not_a_packs_claim_kind(
                 super::words::ROW_OF_A_PACKS_KIND,
                 format!(
                     "the claim kind {kind} is declared by the pack {pack}: its claims are stated, superseded and withdrawn by that pack's own verbs, not by {verb}"
+                ),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// An edge of a kind a pack declares belongs to that pack: the core's `memory.set_edge_weight`
+/// leaves a pack-owned edge kind alone to every other caller, matching [`not_a_packs_claim_kind`].
+fn not_a_packs_edge_kind(
+    cx: &ActContext,
+    facts: &CoreFacts<'_>,
+    kind: &Name,
+    verb: &Name,
+) -> Result<(), Refusal> {
+    match facts.tables.kinds.owner_of(kind) {
+        Some(pack)
+            if *pack != core_pack::CORE
+                && !cx.is_own_act_of(pack)
+                && facts.called_by != Some(pack) =>
+        {
+            Err(Refusal::new(
+                super::words::ROW_OF_A_PACKS_KIND,
+                format!(
+                    "the edge kind {kind} is declared by the pack {pack}: its edges are changed by that pack's own verbs, not by {verb}"
                 ),
             ))
         }
@@ -1164,6 +1245,74 @@ fn withdraw_claim(
     )?;
     let batch = core_memory::withdraw_claim(view, &write_context(cx, facts)?, a.subject, a.id)?;
     Ok(answer(&key, batch))
+}
+
+fn put_edge(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let a: PutEdgeInput = args(&put_edge_decl(), cx, input)?;
+    let weight = a.weight.unwrap_or(1.0);
+    let kind = kind_decl(facts, &core_memory::shapes::KIND_EDGE)?;
+    let wcx = write_context(cx, facts)?;
+    if !weight.is_finite() {
+        return Err(Refusal::new(
+            core_memory::words::WEIGHT_NOT_FINITE,
+            "an edge's weight is a finite number",
+        ));
+    }
+    // An edge hangs on both endpoints: judge each through the caller's own reader before reading
+    // anything else so an unshown entity refuses identically to an absent one.
+    for endpoint in [a.from, a.to] {
+        let key = entity_key(endpoint);
+        core_memory::write_target(view, &callers_value(view, cx, &key), &key, true)?;
+    }
+    hangs_on_shown(view, cx, None, &a.written_from)?;
+    let key = edge_key(a.from, a.to, &a.relation);
+    let new = NewEdge {
+        from: a.from,
+        to: a.to,
+        relation: a.relation,
+        weight,
+        place: cx.place,
+        level: a.level,
+        written_from: a.written_from,
+    };
+    let batch = core_memory::put_edge(view, kind, &wcx, new)?;
+    Ok(answer(&key, batch))
+}
+
+fn set_edge_weight(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let a: SetEdgeWeightInput = args(&set_edge_weight_decl(), cx, input)?;
+    let wcx = write_context(cx, facts)?;
+    if !a.weight.is_finite() {
+        return Err(Refusal::new(
+            core_memory::words::WEIGHT_NOT_FINITE,
+            "an edge's weight is a finite number",
+        ));
+    }
+    if a.key.table != TABLE_EDGE {
+        return Err(Refusal::new(core_memory::words::NO_SUCH_ROW, "no such row"));
+    }
+    let row = row_inside(view, cx, &a.key)?;
+    let body: EdgeBody = row
+        .read()
+        .ok_or_else(|| Refusal::new(core_memory::words::NO_SUCH_ROW, "no such row"))?;
+    for endpoint in [body.from, body.to] {
+        let key = entity_key(endpoint);
+        core_memory::write_target(view, &callers_value(view, cx, &key), &key, true)?;
+    }
+    not_a_packs_edge_kind(cx, facts, &row.kind, &SET_EDGE_WEIGHT)?;
+    let kind = kind_decl(facts, &row.kind)?;
+    let batch = core_memory::set_edge_weight(view, kind, &wcx, &a.key, a.weight)?;
+    Ok(answer(&a.key, batch))
 }
 
 fn read_row(
@@ -1857,6 +2006,7 @@ fn read_erase(
 mod tests {
     use super::super::testing::{Bench, KIND_NOTE, id, output, world};
     use super::*;
+    use core_grant::HolderPerson;
     use core_memory::shapes::KIND_CLAIM;
     use core_memory::{BeliefState, ClaimBody, PresenceState, presence};
     use core_people::PersonKind;
@@ -2467,6 +2617,458 @@ mod tests {
             "the Owner's Grant reaches it from anywhere"
         );
     }
+
+    #[test]
+    fn put_edge_indexes_in_graph_defaults_weight_and_set_edge_weight_updates_index() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let editor = b.person("editor", PersonKind::Human);
+        let place = world();
+        let give = core_grant::fold::Give {
+            holder: editor,
+            role: Some(core_decls::grant::roles::MEMBER),
+            powers: Default::default(),
+            reach: core_grant::Reach::At(place),
+            kind: core_grant::GrantKind::Ordinary,
+            line_maxima: Default::default(),
+            widens: None,
+        };
+        let (part, rows) = core_grant::rows::apply_on_one_machine(
+            &b.view(),
+            &b.folded.grant,
+            owner.as_person(),
+            &core_grant::fold::act_kinds::GIVE,
+            &core_grant::fold::payload(&give),
+            id("give-editor"),
+            b.now(),
+            &b.folded.people,
+            &core_grant::default_role_table(),
+            &core_scope::ParentChain::alone(place),
+            &place,
+        )
+        .expect("grant member to editor");
+        b.folded.grant = part.into();
+        b.apply(owner.id, rows).unwrap();
+
+        let put_ent = |b: &mut Bench, tag: &str| -> EntityId {
+            let input = PutEntityInput {
+                kind: core_memory::KIND_CONTACT,
+                origin: format!("id-{tag}").into_bytes(),
+                label: format!("entity {tag}"),
+                fields: BTreeMap::new(),
+                level: 0,
+                written_from: Vec::new(),
+            };
+            let key: RowKey = output(&b.call(&PUT_ENTITY, owner, place, &input).unwrap());
+            EntityId(core_base::fingerprint::Id::from_stored(&key.key).unwrap())
+        };
+        let a = put_ent(&mut b, "alpha");
+        let beta = put_ent(&mut b, "beta");
+        let gamma = put_ent(&mut b, "gamma");
+
+        // Omitted weight defaults to 1.0 and writes memory.edge + memory.index.graph.edge.
+        let ab_ans = b
+            .call(
+                &PUT_EDGE,
+                owner,
+                place,
+                &PutEdgeInput {
+                    from: a,
+                    to: beta,
+                    relation: Name::new("garden.links"),
+                    weight: None,
+                    level: 0,
+                    written_from: Vec::new(),
+                },
+            )
+            .unwrap();
+        let ab: RowKey = output(&ab_ans);
+        assert_eq!(ab, edge_key(a, beta, &Name::new("garden.links")));
+        assert!(
+            ab_ans
+                .batch
+                .wants
+                .iter()
+                .any(|w| matches!(w, core_rows::store::Want::Put(d) if d.key.table == core_memory::index::TABLE_EDGE)),
+            "memory.put_edge writes memory.index.graph.edge entries"
+        );
+        let stored_ab: EdgeBody = b.view().get(&ab).unwrap().read().unwrap();
+        assert_eq!(stored_ab.weight, 1.0);
+        assert_eq!(stored_ab.writer.id, owner.id);
+        assert_eq!(
+            stored_ab.writer.class,
+            core_rows::memory::WriterClass::Human
+        );
+
+        // Second edge with explicit weight 4.0 ranks gamma above beta in a 1-hop walk from alpha.
+        let ag: RowKey = output(
+            &b.call(
+                &PUT_EDGE,
+                owner,
+                place,
+                &PutEdgeInput {
+                    from: a,
+                    to: gamma,
+                    relation: Name::new("garden.links"),
+                    weight: Some(4.0),
+                    level: 0,
+                    written_from: Vec::new(),
+                },
+            )
+            .unwrap(),
+        );
+        assert_eq!(ag, edge_key(a, gamma, &Name::new("garden.links")));
+
+        let scope = b.scope_the_gate_hands(&owner, &place);
+        let walk_score = |b: &Bench, target: EntityId| -> f32 {
+            core_memory::index::graph_walk(&b.view(), &scope, &[a.0], 1)
+                .into_iter()
+                .find(|(node, _)| *node == target.0)
+                .map_or(0.0, |(_, w)| w)
+        };
+        assert!(
+            walk_score(&b, gamma) > walk_score(&b, beta),
+            "before reweighting, weight 4.0 outweighs default 1.0"
+        );
+
+        // Non-finite weights are refused before touching the store.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let err = b
+                .call(
+                    &PUT_EDGE,
+                    owner,
+                    place,
+                    &PutEdgeInput {
+                        from: beta,
+                        to: gamma,
+                        relation: Name::new("garden.bad"),
+                        weight: Some(bad),
+                        level: 0,
+                        written_from: Vec::new(),
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(err.word, core_memory::words::WEIGHT_NOT_FINITE);
+            let err = b
+                .call(
+                    &SET_EDGE_WEIGHT,
+                    owner,
+                    place,
+                    &SetEdgeWeightInput {
+                        key: ab.clone(),
+                        weight: bad,
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(err.word, core_memory::words::WEIGHT_NOT_FINITE);
+        }
+
+        // Another authorized writer reweights alpha -> beta in place; original writer stays intact
+        // and the graph index reflects the new weight immediately.
+        let reweighted = b
+            .call(
+                &SET_EDGE_WEIGHT,
+                editor,
+                place,
+                &SetEdgeWeightInput {
+                    key: ab.clone(),
+                    weight: 16.0,
+                },
+            )
+            .unwrap();
+        assert_eq!(output::<RowKey>(&reweighted), ab);
+        let updated: EdgeBody = b.view().get(&ab).unwrap().read().unwrap();
+        assert_eq!(updated.weight, 16.0);
+        assert_eq!(updated.writer.id, owner.id);
+        assert!(
+            walk_score(&b, beta) > walk_score(&b, gamma),
+            "after reweighting to 16.0, beta outweighs gamma"
+        );
+
+        // Confirm memory.delete already takes an edge's RowKey and removes its graph index entries.
+        b.call(&DELETE, owner, place, &ab).unwrap();
+        assert!(b.view().get(&ab).is_none());
+        assert_eq!(walk_score(&b, beta), 0.0);
+    }
+
+    #[test]
+    fn put_edge_and_set_edge_weight_hide_unshown_endpoints_and_pack_edge_kinds() {
+        let core = super::super::testing::core_declaration();
+        let pack_name = Name::new("graphpack");
+        let pack_edge_kind = Name::new("graphpack.edge");
+        let mut pack_decl = core_pack_api::Declaration::new(
+            pack_name.clone(),
+            core_pack_api::Version::new(0, 1, 0),
+        );
+        let mut kd = core_rows::store::KindDecl::new(
+            pack_edge_kind.clone(),
+            TABLE_EDGE,
+            core_rows::store::Shape::Table,
+        );
+        kd.indexed.graph = true;
+        pack_decl.kinds.push(kd);
+
+        // Build bench with both core and pack_decl in tables.
+        let mut b = Bench::of(&core);
+        b.tables = core_pack::put_together(&core, &[pack_decl]).unwrap();
+
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let member = b.person("member", PersonKind::Human);
+        let open_place = Place {
+            facet: Axis::One(id("garden-facet")),
+            ..world()
+        };
+        let secret_place = Place {
+            facet: Axis::One(id("cellar-facet")),
+            ..world()
+        };
+
+        // Give member access ONLY to garden, NOT cellar.
+        let give = core_grant::fold::Give {
+            holder: member,
+            role: Some(core_decls::grant::roles::MEMBER),
+            powers: Default::default(),
+            reach: core_grant::Reach::At(open_place),
+            kind: core_grant::GrantKind::Ordinary,
+            line_maxima: Default::default(),
+            widens: None,
+        };
+        let (part, rows) = core_grant::rows::apply_on_one_machine(
+            &b.view(),
+            &b.folded.grant,
+            owner.as_person(),
+            &core_grant::fold::act_kinds::GIVE,
+            &core_grant::fold::payload(&give),
+            id("give-member-garden"),
+            b.now(),
+            &b.folded.people,
+            &core_grant::default_role_table(),
+            &core_scope::ParentChain::alone(open_place),
+            &open_place,
+        )
+        .unwrap();
+        b.folded.grant = part.into();
+        b.apply(owner.id, rows).unwrap();
+
+        let put_ent = |b: &mut Bench, place: Place, tag: &str| -> EntityId {
+            let input = PutEntityInput {
+                kind: core_memory::KIND_CONTACT,
+                origin: format!("id-{tag}").into_bytes(),
+                label: format!("entity {tag}"),
+                fields: BTreeMap::new(),
+                level: 0,
+                written_from: Vec::new(),
+            };
+            let key: RowKey = output(&b.call(&PUT_ENTITY, owner, place, &input).unwrap());
+            EntityId(core_base::fingerprint::Id::from_stored(&key.key).unwrap())
+        };
+        let visible_a = put_ent(&mut b, open_place, "visible-a");
+        let visible_b = put_ent(&mut b, open_place, "visible-b");
+        let hidden = put_ent(&mut b, secret_place, "hidden-cellar");
+        let absent = core_memory::entity_id(&core_memory::KIND_CONTACT, b"never-existed");
+        let hidden_rec: RowKey = output(
+            &b.call(
+                &PUT_RECORD,
+                owner,
+                secret_place,
+                &record_input("cellar secret", Source::UserStated),
+            )
+            .unwrap(),
+        );
+
+        // Hidden `to` and absent `to` give the exact same refusal, even alongside a bad written_from.
+        let hidden_to_err = b
+            .call(
+                &PUT_EDGE,
+                member,
+                open_place,
+                &PutEdgeInput {
+                    from: visible_a,
+                    to: hidden,
+                    relation: Name::new("test.links"),
+                    weight: None,
+                    level: 0,
+                    written_from: vec![hidden_rec.clone()],
+                },
+            )
+            .unwrap_err();
+        let absent_to_err = b
+            .call(
+                &PUT_EDGE,
+                member,
+                open_place,
+                &PutEdgeInput {
+                    from: visible_a,
+                    to: absent,
+                    relation: Name::new("test.links"),
+                    weight: None,
+                    level: 0,
+                    written_from: vec![hidden_rec.clone()],
+                },
+            )
+            .unwrap_err();
+        assert_eq!(hidden_to_err.word, core_memory::words::NO_SUCH_ROW);
+        assert_eq!(hidden_to_err, absent_to_err);
+        assert!(
+            b.view()
+                .get(&edge_key(visible_a, hidden, &Name::new("test.links")))
+                .is_none()
+        );
+
+        // Hidden `from` gives the exact same refusal as absent `from`.
+        let hidden_from_err = b
+            .call(
+                &PUT_EDGE,
+                member,
+                open_place,
+                &PutEdgeInput {
+                    from: hidden,
+                    to: visible_a,
+                    relation: Name::new("test.links"),
+                    weight: None,
+                    level: 0,
+                    written_from: Vec::new(),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(hidden_from_err, absent_to_err);
+
+        // Hidden source in written_from when both endpoints ARE shown refuses SOURCE_NOT_SHOWN.
+        let src_err = b
+            .call(
+                &PUT_EDGE,
+                member,
+                open_place,
+                &PutEdgeInput {
+                    from: visible_a,
+                    to: visible_b,
+                    relation: Name::new("test.links"),
+                    weight: None,
+                    level: 0,
+                    written_from: vec![hidden_rec],
+                },
+            )
+            .unwrap_err();
+        assert_eq!(src_err.word, core_memory::words::SOURCE_NOT_SHOWN);
+
+        // Owner puts a hidden edge in cellar and a cross-place edge in garden pointing to cellar.
+        let cellar_edge: RowKey = output(
+            &b.call(
+                &PUT_EDGE,
+                owner,
+                secret_place,
+                &PutEdgeInput {
+                    from: visible_a,
+                    to: hidden,
+                    relation: Name::new("test.secret"),
+                    weight: Some(2.0),
+                    level: 0,
+                    written_from: Vec::new(),
+                },
+            )
+            .unwrap(),
+        );
+        let cross_edge: RowKey = output(
+            &b.call(
+                &PUT_EDGE,
+                owner,
+                open_place,
+                &PutEdgeInput {
+                    from: visible_a,
+                    to: hidden,
+                    relation: Name::new("test.cross"),
+                    weight: Some(2.0),
+                    level: 0,
+                    written_from: Vec::new(),
+                },
+            )
+            .unwrap(),
+        );
+
+        // Member cannot reweight the hidden cellar edge, the cross-place edge whose endpoint is
+        // hidden, or a non-edge key; all give the exact same NO_SUCH_ROW refusal as an absent edge.
+        let absent_edge = edge_key(visible_a, visible_b, &Name::new("test.missing"));
+        let absent_edge_err = b
+            .call(
+                &SET_EDGE_WEIGHT,
+                member,
+                open_place,
+                &SetEdgeWeightInput {
+                    key: absent_edge,
+                    weight: 9.0,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(absent_edge_err.word, core_memory::words::NO_SUCH_ROW);
+        for target in [cellar_edge.clone(), cross_edge, entity_key(visible_a)] {
+            let err = b
+                .call(
+                    &SET_EDGE_WEIGHT,
+                    member,
+                    open_place,
+                    &SetEdgeWeightInput {
+                        key: target,
+                        weight: 9.0,
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(err, absent_edge_err);
+        }
+
+        // Owner calling set_edge_weight at the wrong place gets OUTSIDE_THE_PLACE.
+        let wrong_place_err = b
+            .call(
+                &SET_EDGE_WEIGHT,
+                owner,
+                open_place,
+                &SetEdgeWeightInput {
+                    key: cellar_edge,
+                    weight: 3.0,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(wrong_place_err.word, super::super::words::OUTSIDE_THE_PLACE);
+
+        // A pack-declared edge kind in TABLE_EDGE cannot be reweighted by memory.set_edge_weight.
+        let pack_kind = b.tables.kinds.get(&pack_edge_kind).unwrap().clone();
+        let pack_edge_batch = core_memory::put_edge(
+            &b.view(),
+            &pack_kind,
+            &core_rows::memory::WriteContext {
+                writer: core_rows::memory::Writer {
+                    id: owner.id,
+                    class: core_rows::memory::WriterClass::Human,
+                },
+                at: b.now(),
+            },
+            NewEdge {
+                from: visible_a,
+                to: visible_b,
+                relation: Name::new("graphpack.rel"),
+                weight: 1.0,
+                place: open_place,
+                level: 0,
+                written_from: Vec::new(),
+            },
+        )
+        .unwrap();
+        b.apply(owner.id, pack_edge_batch).unwrap();
+        let pack_edge_key = edge_key(visible_a, visible_b, &Name::new("graphpack.rel"));
+        let pack_err = b
+            .call(
+                &SET_EDGE_WEIGHT,
+                owner,
+                open_place,
+                &SetEdgeWeightInput {
+                    key: pack_edge_key,
+                    weight: 5.0,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(pack_err.word, super::super::words::ROW_OF_A_PACKS_KIND);
+    }
 }
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
@@ -2479,6 +3081,8 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<StateClaimInput>(F_NEW_CLAIM);
     w.form::<SupersedeClaimInput>(F_NEWER_CLAIM);
     w.form::<ClaimRef>(F_CLAIM_REF);
+    w.form::<PutEdgeInput>(F_NEW_EDGE);
+    w.form::<SetEdgeWeightInput>(F_EDGE_WEIGHT);
     w.form::<RowKey>(F_ROW_KEY);
     w.form::<PickedRow>(F_PICKED_ROW);
     // A row the reader is not shown reads as none.

@@ -1481,6 +1481,114 @@ mod tests {
             ));
         refused(check_batch(&plain, &write_verb(), &plain_batch, &t));
     }
+
+    #[test]
+    fn core_memory_edge_put_and_reweight_batches_pass_commit_checks() {
+        let t = tables();
+        let (store, mut w) = Store::open_in_memory();
+        w.set_kinds(&t.kinds).expect("the kinds are set");
+        let place = Place::whole_world(id("home"));
+        let contact_decl = t.kinds.get(&core_memory::KIND_CONTACT).unwrap().clone();
+        let edge_decl = t
+            .kinds
+            .get(&core_memory::shapes::KIND_EDGE)
+            .unwrap()
+            .clone();
+        let a = core_memory::entity_id(&core_memory::KIND_CONTACT, b"a");
+        let b = core_memory::entity_id(&core_memory::KIND_CONTACT, b"b");
+        for (eid, label) in [(a, "alpha"), (b, "beta")] {
+            let body = core_rows::memory::EntityBody::new(core_memory::KIND_CONTACT, label);
+            let batch = core_memory::put_entity(
+                &store.snapshot(),
+                &contact_decl,
+                &cx(),
+                eid,
+                place,
+                &body,
+                &[],
+            )
+            .expect("entity batch");
+            apply(&mut w, batch).expect("entity lands");
+        }
+
+        let put_verb = crate::core_body::all()
+            .into_iter()
+            .find(|v| v.decl.name == crate::core_body::part_a::memory::PUT_EDGE)
+            .expect("memory.put_edge is a core verb")
+            .decl;
+        let reweight_verb = crate::core_body::all()
+            .into_iter()
+            .find(|v| v.decl.name == crate::core_body::part_a::memory::SET_EDGE_WEIGHT)
+            .expect("memory.set_edge_weight is a core verb")
+            .decl;
+
+        let new = core_rows::memory::NewEdge {
+            from: a,
+            to: b,
+            relation: Name::new("home.links"),
+            weight: 1.0,
+            place,
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+        };
+        let put_batch = core_memory::put_edge(&store.snapshot(), &edge_decl, &cx(), new)
+            .expect("core edge batch");
+        assert!(
+            put_batch
+                .wants
+                .iter()
+                .any(|want| matches!(want, Want::Put(d) if d.key.table == ix::TABLE_EDGE)),
+            "core edge put carries memory.index.graph.edge entries"
+        );
+        check_batch(&CORE, &put_verb, &put_batch, &t).expect("core edge put passes check_batch");
+        check_side_rows_over(
+            &store.snapshot(),
+            Within::Judged(&place),
+            &CORE,
+            &put_verb,
+            &put_batch,
+            &t,
+            &|_| true,
+            &Default::default(),
+            Moment(50),
+            &[],
+            false,
+        )
+        .expect("core edge put passes check_side_rows_over");
+        check_writers(&store.snapshot(), &put_batch, &id("ann")).expect("writer matches actor");
+        assert_eq!(
+            check_batch(&NOTES, &write_verb(), &put_batch, &t)
+                .unwrap_err()
+                .word,
+            NOT_YOUR_TABLE
+        );
+        apply(&mut w, put_batch).expect("core edge lands");
+
+        // Second writer reweights in place: EdgeBody keeps original writer ann and passes check_writers.
+        let ekey = core_rows::memory::edge_key(a, b, &Name::new("home.links"));
+        let bob_cx = WriteContext {
+            writer: Writer {
+                id: id("bob"),
+                class: WriterClass::Human,
+            },
+            at: Moment(60),
+        };
+        let reweight_batch =
+            core_memory::set_edge_weight(&store.snapshot(), &edge_decl, &bob_cx, &ekey, 3.5)
+                .expect("reweight batch");
+        check_batch(&CORE, &reweight_verb, &reweight_batch, &t)
+            .expect("core reweight passes check_batch");
+        check_writers(&store.snapshot(), &reweight_batch, &id("bob"))
+            .expect("in-place reweight keeping original writer passes check_writers");
+        let bob_stamp = Stamp {
+            who: id("bob"),
+            when: Moment(60),
+            basis: id("reweight-receipt"),
+            machine: id("this machine"),
+        };
+        w.apply(Change::from_batch(reweight_batch, &bob_stamp))
+            .expect("reweight lands");
+    }
 }
 
 #[cfg(test)]

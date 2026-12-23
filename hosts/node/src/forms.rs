@@ -23,7 +23,7 @@ use core_base::register::Name;
 use core_pack_api::Declaration;
 use core_pack_api::forms::FormWalker;
 use core_replica::copies::OpenForms;
-use core_rows::memory::{ClaimBody, EntityBody, RecordBody};
+use core_rows::memory::{ClaimBody, EdgeBody, EntityBody, RecordBody, TABLE_EDGE};
 use core_rows::scope::Place;
 use core_rows::store::{KindDecl, Shape};
 use model_ids::ModelIds;
@@ -144,6 +144,7 @@ fn open_form_of(kind: &KindDecl) -> Option<OpenBody> {
         Shape::Record => Some(OpenBody::of::<RecordBody>()),
         Shape::Entity { .. } => Some(OpenBody::of::<EntityBody>()),
         Shape::Claim => Some(OpenBody::of::<ClaimBody>()),
+        Shape::Table if kind.table == TABLE_EDGE => Some(OpenBody::of::<EdgeBody>()),
         Shape::Table => None,
     }
 }
@@ -1044,5 +1045,79 @@ mod tests {
         }
         let refused = read(json!({"order": order, "why": words::STOPPED, "kind": "hard"}));
         assert!(refused.is_err(), "{refused:?}");
+    }
+
+    #[test]
+    fn memory_edge_forms_allow_omitted_weight_and_open_edge_body() {
+        use core_gate_bodies::core_body::part_a::memory::{
+            PUT_EDGE, PutEdgeInput, SET_EDGE_WEIGHT, SetEdgeWeightInput,
+        };
+        use core_rows::memory::{EntityId, Writer, WriterClass, edge_key};
+        use serde_json::json;
+
+        let forms = forms();
+        let schema = forms
+            .schema(&Name::new("memory.new_edge"))
+            .expect("memory.new_edge schema");
+        let required = schema["required"].as_array().expect("required list");
+        assert!(
+            !required.contains(&json!("weight")),
+            "weight is optional in memory.new_edge: {schema}"
+        );
+
+        let a = EntityId::of(&[b"a"]);
+        let b = EntityId::of(&[b"b"]);
+        let rel = Name::new("home.links");
+        let omitted = json!({
+            "from": a,
+            "to": b,
+            "relation": rel,
+            "level": 0,
+            "written_from": []
+        });
+        let omitted_bytes = forms
+            .args(&PUT_EDGE, &omitted.to_string(), None)
+            .expect("known verb")
+            .expect("omitted weight decodes");
+        let expected_omitted = PutEdgeInput {
+            from: a,
+            to: b,
+            relation: rel.clone(),
+            weight: None,
+            level: 0,
+            written_from: Vec::new(),
+        };
+        assert_eq!(
+            omitted_bytes,
+            postcard::to_allocvec(&expected_omitted).unwrap()
+        );
+
+        let key = edge_key(a, b, &rel);
+        let reweight = json!({"key": key, "weight": 3.5});
+        let reweight_bytes = forms
+            .args(&SET_EDGE_WEIGHT, &reweight.to_string(), None)
+            .expect("known verb")
+            .expect("set_edge_weight decodes");
+        let expected_reweight = SetEdgeWeightInput { key, weight: 3.5 };
+        assert_eq!(
+            reweight_bytes,
+            postcard::to_allocvec(&expected_reweight).unwrap()
+        );
+
+        let body = EdgeBody {
+            from: a,
+            to: b,
+            relation: rel,
+            weight: 1.0,
+            level: 0,
+            writer: Writer {
+                id: a.0,
+                class: WriterClass::Human,
+            },
+        };
+        let opened = forms
+            .open_body(&TABLE_EDGE, &postcard::to_allocvec(&body).unwrap())
+            .expect("memory.edge opens as EdgeBody JSON");
+        assert_eq!(opened["weight"], json!(1.0));
     }
 }

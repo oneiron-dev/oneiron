@@ -333,6 +333,8 @@ fn store_only_core_write_countable(
         verb.as_str(),
         "memory.put_record"
             | "memory.put_entity"
+            | "memory.put_edge"
+            | "memory.set_edge_weight"
             | "memory.edit_document"
             | "memory.state_claim"
             | "memory.supersede_claim"
