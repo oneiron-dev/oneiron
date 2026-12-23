@@ -428,7 +428,7 @@ fn the_strictest_of_the_cleanup_mode_is_list_first_and_of_a_residents_dreaming_i
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.6.0 3c3990425611dd806446a8d57278f19924a6ceda56e65361efd237869e948258");
+    declaration_pin::holds(&[crate::declaration()], "0.7.0 ec779e50ae0d37ea7cd132390f2fa5ff74ceab7216d52baab552652b742d898d");
 }
 
 #[path = "../../declaration_pin.rs"]

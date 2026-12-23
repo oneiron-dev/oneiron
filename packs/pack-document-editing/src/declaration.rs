@@ -12,7 +12,7 @@ use core_pack_api::{
 };
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 3, 0);
+pub const VERSION: Version = Version::new(0, 4, 0);
 
 /// Today's wait for the small change of a whole new text, in milliseconds (old `WHOLE_TEXT_TIMEOUT_MS`,
 /// `crates/oneiron/src/note/folder_source/reconcile.rs` line 25; `timeout_ms` of

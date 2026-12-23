@@ -95,7 +95,7 @@ fn a_verb_names_an_undo_only_where_a_verb_brings_the_earlier_state_back() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.3.0 a651c2715bfa27bcf93dd6ab9e9969060260b003c944620305affc79f2cb8e88",
+        "0.4.0 131fb19d9da8e1ce4a79c572fbd674c94c8cdf02ade0848274c59dc76dc60891",
     );
 }
 

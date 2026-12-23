@@ -15,7 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const PIN_LINE: &str = "0.3.0 7a81dd01c0b8c44502ba203384d1eb3fdd663745e68ed9ae1fbc505a50f3773c";
+const PIN_LINE: &str = "0.4.0 130b8b1e5b023d44a4b001a01da26c24779ba9e23326d4fc6ca92b4398891176";
 
 const TEST: Purpose = Purpose::new("documents.forms.door");
 
