@@ -71,7 +71,8 @@ pub mod verbs {
 
 /// The pack's own ARMS, by the names a leg of a plan calls them (`plan::Leg::read`): reads that take `forms::ArmAsked`
 /// and answer `forms::ArmRows`. A plan runs these six as functions of the body, over the view of its ask; asked as a verb,
-/// each is its own power. An arm of any other pack is any read verb of those two forms.
+/// each is its own power. An arm of any other pack is any read verb of those two forms, or one that answers
+/// `forms::ArmFinds`: it says in which part of a row it found.
 pub mod arms {
     use core_pack_api::base::register::Name;
     pub const WORDS: Name = Name::new("recall.arm.words");
@@ -175,6 +176,10 @@ pub mod words {
     /// No row the plan's program was shown holds what was asked for to the letter (`plan::Next::NoExactHit`): the
     /// effort's own plan answers, and the reply says this under `plan::NotRun`. It refuses nothing.
     pub const NO_EXACT_HIT: Name = Name::new("recall.no_exact_hit");
+    /// A leg or the process of a round said a part of a row (`plan::Span`) that is no part of its text: it is empty or
+    /// reversed, passes the end or cuts a character. The row falls back to the passage rule, and the reply names who said
+    /// it under `plan::NotRun`. It refuses nothing, and the rest of that step stands.
+    pub const SPAN_UNFIT: Name = Name::new("recall.span_unfit");
     pub const ERRORS: [Name; 7] = [
         UNKNOWN_EFFORT,
         UNKNOWN_FORM,

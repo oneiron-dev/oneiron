@@ -96,9 +96,10 @@ operations (5 to 7) of an effort's plan do, in its order.
 ## A leg is any read, a step is a program (row a-leg-is-any-read-a-step-is-a-program)
 `body/arms.rs` makes a leg. The pack's own six arms are functions over the view of the ask, and each is a verb too
 (`arms::arm`, one leg over the view of its own act). Any other name is asked through `CoreCalls::read_as_viewer`, and
-what it hands in is read again (`read_again`): through the act's own view, then the kinds and places asked, then the
-status gate. A key the view does not give, one of a table no search serves and one with no score above zero are dropped
-with no word and no count. `body/program_step.rs` asks a program through `codemode.view` and checks what it ended by.
+what it hands in is read again (`read_again`): through the act's own view, then what the leg asks (`Reading::admits`),
+then the status gate. A key the view does not give, one of a table no search serves and one with no score above zero are
+dropped with no word and no count. `body/program_step.rs` asks a program through `codemode.view` and checks what it ended
+by.
 - The forms of an arm (`ArmAsked`, `ArmRows`) and their two names stand in the crate `forms-recall-ranking`, which a pack
   that answers one names. Their fields are fixed from here on, as those of the reply are.
 - A row of `.sources`, of `.ranked` or of another pack's arm counts as matched by the question, in the floors as in
@@ -139,6 +140,32 @@ with no word and no count. `body/program_step.rs` asks a program through `codemo
   update could not give the power, or the Owner took it back) the effort's own plan answers and the reply names
   `grant.missing_power`. A machine whose build links the newer version of a pack runs nothing of that pack before the
   yes (`gate.not_available_here`), as with every update that asks for more.
+
+## A leg narrows by fields and a find names its span (row a-leg-narrows-by-fields-and-a-find-names-its-span)
+- `Leg::fields` is asked where a leg's kinds and places are (`Reading::admits`): by the six own arms before their cut to
+  `rows`, and for another pack's when its keys are read again. `.ranked` searches under them as a whole (`Ask::fields`):
+  each read of the effort's plan, the rows nearest now, and the turn a message would fold into. Any other leg answers for
+  the row it found, as with `inside`: a message that holds the fields still comes back as its turn. A claim has no
+  fields. No index is read by them: a read stops at the ceilings it always had, and names them.
+- A leg never answers its seeds. Where it names none the ask's count as its own, but for `.words`, `.vector` and the
+  nearest rows of `.time`: those look from no row, and an effort's own plan finds a seed by them as it always did.
+- `.time` answers rows of one moment as the vault learned them, `first` and nearest alike. HOW FAR THAT GOES: a write is
+  told to the millisecond (`Stamp::when`), and a narrowed view gives no finer order, on purpose (NI-12). So the first
+  after a seed of its own millisecond is answered, for the seed is left out; which of two others of one millisecond came
+  first no pack can know, and they stand by their keys (RANK-N5).
+- A SPAN (`Span`, bytes of the text in UTF-8) is said by an arm (`ArmFinds`, a longer form of the same name: the bytes of
+  an `ArmRows` are a whole one) and by an order (`Ranked::span`). An order's stands before an arm's; of the arms' that of
+  the first list. `Span::of` alone makes a text of one: `str::get` gives no half character, and an empty part is none.
+  `pack` cuts the words as the row is read for its reader, and counts what it cut; the passage rule is not asked, however
+  long the part is. One longer than the reader's whole budget is cut, and no Continue offers it again. Past a deadline
+  the caller named it counts by its bytes, as every row then does, and one that so finds no room is offered again.
+- A span that is no part of its text: THE ROW falls back to the passage rule, and the rest of the step stands. The reply
+  names the leg or `process` under `not_run` with `recall.span_unfit`, and is `degraded`. An arm's is looked at only after
+  the view, the fields and the gate let its row through, so what is said of a row the asker is not given leaves no trace.
+- THE BYTES. A leg and a ranked row stand in the middle of a plan and cannot end in a tail: what they took on stands in a
+  third case of an option they hold (`Grown` in `forms-recall-ranking`). One that says nothing new is written as it was,
+  and a build from before refuses the others. In JSON both are fields, and `deny_unknown_fields` holds.
+- NOT HERE: a `label`, or any other word of a program in the reply; an estimate of what a reply's frame costs in `Pack`.
 
 ## A plan is saved and chosen (row a-plan-is-saved-and-chosen-under-a-grant)
 `recall.plan.save` keeps a plan at the place of the call, `recall.plan.get` reads the kept ones, and the Setting

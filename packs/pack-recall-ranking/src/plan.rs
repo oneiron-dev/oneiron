@@ -17,7 +17,7 @@ use std::sync::LazyLock;
 /// The plan as an ask hands it in and a reply tells it, written once in the crate `forms-recall-ranking`.
 pub use forms_recall_ranking::{
     Decision, Leg, LegMade, Next, NotRun, Operation, Plan, PlanAsked, PlanRan, PlanVersion,
-    Process, ProgramStep, Ranked, Round,
+    Process, ProgramStep, Ranked, Round, Span,
 };
 
 /// The input of a program of a plan ([`ProgramStep`]), as JSON.
@@ -52,6 +52,9 @@ pub struct RowAsked {
 pub struct Found {
     pub rank: u32,
     pub score: f32,
+    /// The part of the row's whole text the leg found it by, where its arm says one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<Span>,
 }
 
 /// What a plan costs as it is written. A program may ask for more reads than are written.

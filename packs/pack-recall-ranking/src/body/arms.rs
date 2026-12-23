@@ -8,15 +8,16 @@
 
 use super::ask::{
     Gated, Hits, PER_SCAN_CAP_FACTOR, check_ceilings, check_places, first_of_window, holds_enough,
-    is_late, is_own, kinds_asked, kinds_read, millis_left, nearest_of_window, passes_status_gate,
-    read_until_enough, rows_of_window,
+    holds_fields, is_late, is_own, kinds_asked, kinds_read, millis_left, nearest_of_window,
+    passes_status_gate, read_until_enough, rows_of_window, words_of,
 };
 use super::run_plan::{Ask, Run};
 use super::walk::{self, Walk};
 use super::{Keys, refused};
 use crate::effort_plan::Effort;
-use crate::forms::{ArmAsked, ArmRow, ArmRows, AskArgs, Clock, CutWhy, Read, TimeWindow, Why};
-use crate::plan::{self, Leg};
+use crate::forms::{ArmAsked, ArmFinds, ArmRow, ArmRows, AskArgs, Clock, CutWhy, Read};
+use crate::forms::{TimeWindow, Why};
+use crate::plan::{self, Leg, Span};
 use crate::time_score::{fusion_fetch_limit, scoped_word_read_limit};
 use crate::turn_fold::AskedKinds;
 use crate::{arms, words};
@@ -27,7 +28,7 @@ use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, CoreCalls};
 use serde::Serialize;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 // The words only one of this body's own arms understands (`Leg::with`).
 /// Of the walk: how many links it goes.
@@ -140,6 +141,7 @@ pub(super) fn arm(
     asked: ArmAsked,
 ) -> Result<ArmRows, Refusal> {
     let leg = Leg {
+        seeds: asked.seeds.clone(),
         rows: asked.rows,
         with: asked.with,
         ..Leg::from(read.clone())
@@ -178,6 +180,7 @@ pub(super) fn arm(
         filter_kinds: kinds_read(&args.kinds, &kinds),
         kinds,
         inside: &asked.inside,
+        fields: &BTreeMap::new(),
         passed_over: BTreeSet::new(),
         embedded: &embedded,
     };
@@ -206,6 +209,10 @@ pub(super) enum Made {
 pub(super) struct Listed {
     pub(super) rows: Hits,
     stopped: bool,
+    /// Of each row the part of its text its arm says it found it by, where that is a part of it.
+    pub(super) spans: HashMap<RowKey, Span>,
+    /// The arm said of a row a part that is none of its text.
+    pub(super) unfit: bool,
 }
 
 /// One leg as it is made: what it says, and how far it reads.
@@ -218,6 +225,8 @@ struct Reading<'l> {
     /// How many rows it is to find, and the most it reads.
     wanted: usize,
     limit: usize,
+    /// The rows it is asked from. It never answers one of them.
+    seeds: BTreeSet<RowKey>,
 }
 
 /// What a leg says, else what its ask does.
@@ -226,9 +235,9 @@ fn else_the_asks<'x, T>(of_leg: &'x [T], of_ask: &'x [T]) -> &'x [T] {
 }
 
 impl Reading<'_> {
-    /// Whether the leg may hand a row on: it is no row of this pack's own, and it is of a kind, and inside a place, that
-    /// the leg and its ask both name.
-    fn admits(&self, asked: &Ask, row: &Row) -> bool {
+    /// Whether the leg may hand a row on: it is no row of this pack's own and none of those the leg is asked from, and it
+    /// is of a kind, inside a place and with the fields that the leg and its ask both name.
+    fn admits(&self, asked: &Ask, key: &RowKey, row: &Row) -> bool {
         let kind = row.kind.as_str();
         let inside = |places: &[Place]| {
             places.is_empty() || places.iter().any(|place| row.place.is_inside(place))
@@ -238,6 +247,9 @@ impl Reading<'_> {
             && self.own_kinds.is_none_or(|kinds| kinds.admits(kind))
             && inside(&self.leg.inside)
             && inside(asked.inside)
+            && !self.seeds.contains(key)
+            && holds_fields(key, row, &self.leg.fields)
+            && holds_fields(key, row, asked.fields)
     }
 
     fn kinds<'r>(&'r self, asked: &'r Ask) -> &'r AskedKinds {
@@ -315,12 +327,25 @@ impl Run<'_> {
         let deeper = stretches.map_or(1, |most| (most as usize).min(PER_SCAN_CAP_FACTOR));
         let limit = fusion_fetch_limit(scoped_word_read_limit(wanted, depth), depth);
         let limit = scoped_word_read_limit(limit.saturating_mul(deeper), depth);
+        // Where a leg names no seed the ask's are its own, but for a read that looks from no row.
+        let from_rows = match Own::of(&leg.read) {
+            Some(Own::Words | Own::Vector) => false,
+            Some(Own::Time) => leg.with.contains_key(TAKE),
+            Some(Own::Walk | Own::Sources | Own::Ranked) | None => true,
+        };
+        let of_the_ask = if from_rows {
+            self.asked.args.seeds.as_slice()
+        } else {
+            &[]
+        };
+        let seeds = else_the_asks(&leg.seeds, of_the_ask);
         Reading {
             leg,
             own_kinds,
             said,
             wanted,
             limit,
+            seeds: seeds.iter().cloned().collect(),
         }
     }
 
@@ -405,7 +430,7 @@ impl Run<'_> {
 
     fn by_index(&mut self, reading: &Reading, read: Read, query: Query) -> Listed {
         let asked = self.asked;
-        let wants = |row: &Row| reading.admits(asked, row);
+        let wants = |key: &RowKey, row: &Row| reading.admits(asked, key, row);
         let (rows, stopped) = read_until_enough(
             asked.core,
             asked.view,
@@ -416,7 +441,11 @@ impl Run<'_> {
             &mut self.gated,
             (read, &mut self.why),
         );
-        Listed { rows, stopped }
+        Listed {
+            rows,
+            stopped,
+            ..Listed::default()
+        }
     }
 
     /// The rows whose clocks meet the window: the nearest, or, where the leg says so, the earliest. Without a window the
@@ -424,7 +453,7 @@ impl Run<'_> {
     fn by_time(&mut self, reading: &Reading) -> Option<Listed> {
         let window = self.window_of(reading.leg)?;
         let asked = self.asked;
-        let wants = |row: &Row| reading.admits(asked, row);
+        let wants = |key: &RowKey, row: &Row| reading.admits(asked, key, row);
         let rows = rows_of_window(
             asked.core,
             asked.view,
@@ -440,7 +469,11 @@ impl Run<'_> {
         } else {
             nearest_of_window(rows, window, asked.cx.at.0, limit)
         };
-        Some(Listed { rows, stopped })
+        Some(Listed {
+            rows,
+            stopped,
+            ..Listed::default()
+        })
     }
 
     fn by_walk(&mut self, reading: &Reading, best: &[RowKey]) -> Listed {
@@ -449,14 +482,18 @@ impl Run<'_> {
         let walk = Walk {
             links: asked.links(reading.leg),
             filter: reading.filter(asked),
-            wants: &|row: &Row| reading.admits(asked, row),
+            wants: &|key: &RowKey, row: &Row| reading.admits(asked, key, row),
             limit: reading.limit,
             deadline: asked.named_deadline,
         };
         let (gated, why) = (&mut self.gated, &mut self.why);
         let rows = walk.rows_from(asked.core, asked.view, &seeds, gated, why);
         let stopped = rows.len() >= reading.limit;
-        Listed { rows, stopped }
+        Listed {
+            rows,
+            stopped,
+            ..Listed::default()
+        }
     }
 
     /// The rows the seeds were written from, as far as the reader is given them, those behind most of the seeds first.
@@ -478,7 +515,8 @@ impl Run<'_> {
             }
         }
         behind.sort_by(|(_, a), (_, b)| b.total_cmp(a));
-        self.read_again(reading, behind)
+        let named = behind.into_iter().map(|(key, score)| (key, score, None));
+        self.read_again(reading, named)
     }
 
     /// A whole ranked search at an effort's own plan, as one list: the rows `recall.ask` would serve for what the leg
@@ -518,7 +556,8 @@ impl Run<'_> {
             filter_kinds: kinds_read(&args.kinds, &kinds),
             kinds,
             inside: else_the_asks(&leg.inside, asked.inside),
-            passed_over: BTreeSet::new(),
+            fields: &leg.fields,
+            passed_over: reading.seeds.clone(),
             embedded: asked.embedded,
         };
         let Some((found, _)) = search.run(plan::of_effort(effort), None)? else {
@@ -541,8 +580,8 @@ impl Run<'_> {
                 }
             }
         }
-        let rows = found.rows.into_iter().map(|row| (row.key, row.score));
-        let found = self.read_again(reading, rows);
+        let rows = found.rows.into_iter();
+        let found = self.read_again(reading, rows.map(|row| (row.key, row.score, None)));
         Ok(Listed { stopped, ..found })
     }
 
@@ -569,13 +608,16 @@ impl Run<'_> {
         loop {
             arm.rows = u32::try_from(most).ok();
             let answer = asked_as_viewer(asked, &leg.read, &arm);
-            let handed: ArmRows = match answer.and_then(|answer| read_exactly(&answer)) {
+            let handed = match answer.and_then(|answer| read_exactly(&answer)) {
                 Ok(handed) => handed,
                 // It gave rows, and no more of them: those stand.
                 Err(word) => return kept.ok_or(word),
             };
-            let named = handed.rows.into_iter().take(most);
-            let mut found = self.read_again(reading, named.map(|row| (row.key, row.score)));
+            let spans = handed.spans.into_iter().flatten();
+            let spans = spans.chain(std::iter::repeat(None));
+            let named = handed.rows.into_iter().take(most).zip(spans);
+            let named = named.map(|(row, span)| (row.key, row.score, span));
+            let mut found = self.read_again(reading, named);
             found.stopped = handed.stopped_at_limit;
             let enough = holds_enough(&found.rows, reading.wanted, reading.kinds(asked));
             if !found.stopped || enough || most >= fold_cap || self.past_deadline() {
@@ -593,18 +635,19 @@ impl Run<'_> {
     }
 
     /// The rows behind the keys an arm hands in, each key once and in its order: read again through the act's own view,
-    /// then held to the kinds and places asked and to the status gate. A key the view does not give, for whatever reason,
-    /// is dropped, and nothing says so.
+    /// then held to what the leg asks (`Reading::admits`) and to the status gate. A key the view does not give, for
+    /// whatever reason, is dropped, and nothing says so: nor of a span said of it, for a span is looked at only once its
+    /// row is one to hand on.
     fn read_again(
         &mut self,
         reading: &Reading,
-        named: impl IntoIterator<Item = (RowKey, f32)>,
+        named: impl IntoIterator<Item = (RowKey, f32, Option<Span>)>,
     ) -> Listed {
         let asked = self.asked;
         let served = [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM];
         let mut met = HashSet::new();
-        let mut rows = Vec::new();
-        for (key, score) in named {
+        let mut found = Listed::default();
+        for (key, score, span) in named {
             let is_a_find = score.is_finite() && score > 0.0 && served.contains(&key.table);
             if !is_a_find || !met.insert(key.clone()) {
                 continue;
@@ -612,21 +655,30 @@ impl Run<'_> {
             let Some(row) = asked.core.memory().read_row(asked.view, &key) else {
                 continue;
             };
-            if reading.admits(asked, &row) && passes_status_gate(&key, &row, &mut self.gated) {
-                rows.push((key, row, score));
+            let handed_on = reading.admits(asked, &key, &row)
+                && passes_status_gate(&key, &row, &mut self.gated);
+            if !handed_on {
+                continue;
             }
+            if let Some(span) = span {
+                let words = words_of(asked.core, asked.view, &key, &row);
+                if span.of(&words).is_some() {
+                    found.spans.insert(key.clone(), span);
+                } else {
+                    found.unfit = true;
+                }
+            }
+            found.rows.push((key, row, score));
         }
-        Listed {
-            rows,
-            stopped: false,
-        }
+        found
     }
 }
 
-/// An answer that is the bytes of an [`ArmRows`] and no byte more.
-fn read_exactly(answer: &[u8]) -> Result<ArmRows, Name> {
-    match postcard::take_from_bytes(answer) {
-        Ok((rows, [])) => Ok(rows),
-        _ => Err(words::STEP_NOT_RUN),
-    }
+/// An answer that is the bytes of an [`ArmFinds`] and no byte more; its spans, where it says any, are one for each row.
+fn read_exactly(answer: &[u8]) -> Result<ArmFinds, Name> {
+    let (found, more): (ArmFinds, _) =
+        postcard::take_from_bytes(answer).map_err(|_| words::STEP_NOT_RUN)?;
+    let one_each = |spans: &Vec<Option<Span>>| spans.len() == found.rows.len();
+    let holds = more.is_empty() && found.spans.as_ref().is_none_or(one_each);
+    holds.then_some(found).ok_or(words::STEP_NOT_RUN)
 }

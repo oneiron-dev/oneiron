@@ -69,7 +69,9 @@ impl Run<'_> {
             let (occurred, learned) = times_of(key, &c.row);
             let of_leg = |&(at, score): &(usize, f32)| {
                 let rank = *self.ranks.as_ref()?.get(at)?.get(key)?;
-                Some((self.lists.get(at)?.name.clone(), Found { rank, score }))
+                let span = c.spans.get(&at).copied();
+                let found = Found { rank, score, span };
+                Some((self.lists.get(at)?.name.clone(), found))
             };
             Some(RowAsked {
                 n,

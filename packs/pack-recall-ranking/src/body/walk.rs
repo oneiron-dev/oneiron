@@ -42,7 +42,7 @@ fn entity_of(seed: &RowKey) -> Option<Id> {
 pub(super) struct Walk<'a> {
     pub(super) links: u32,
     pub(super) filter: Filter,
-    pub(super) wants: &'a dyn Fn(&Row) -> bool,
+    pub(super) wants: &'a dyn Fn(&RowKey, &Row) -> bool,
     pub(super) limit: usize,
     pub(super) deadline: Option<u64>,
 }
@@ -79,7 +79,7 @@ impl Walk<'_> {
             left = left.saturating_sub(1 + claims.len());
             for seen in own.into_iter().chain(claims) {
                 if !started.contains(&seen.key)
-                    && (self.wants)(&seen.row)
+                    && (self.wants)(&seen.key, &seen.row)
                     && passes_status_gate(&seen.key, &seen.row, gated)
                 {
                     found.push((seen.key, seen.row, weight));

@@ -6,8 +6,9 @@
 //! the order written here.
 //!
 //! A field is added at the end of a form and a case at the end of an enum; nothing is taken out or moved. A form that
-//! grew keeps its earlier bytes in `kept_bytes.tsv`, where each line is one value of one form: a line is added there and
-//! none is ever changed (`tests/kept_bytes.rs`).
+//! stands in the middle of another's bytes has no end to add at: what it takes on goes into its last option ([`Grown`]).
+//! A form that grew keeps its earlier bytes in `kept_bytes.tsv`, where each line is one value of one form: a line is added
+//! there and none is ever changed (`tests/kept_bytes.rs`).
 //!
 //! The kinds of row `pack-recall-ranking` keeps are in [`kinds`]: a pack that hears or reads one names the constant.
 //! To name a kind loads nothing, so a pack may still hear a kind of a pack that is not installed.
@@ -33,8 +34,9 @@ pub mod kinds {
     pub const TABLE_PLAN_INDEX: Name = PLAN_INDEX;
 }
 
-/// What makes a read an ARM, of any pack: its declaration says that it takes [`ArmAsked`] and answers [`ArmRows`], by these
-/// two names. A pack that publishes one names them here.
+/// What makes a read an ARM, of any pack: its declaration says that it takes [`ArmAsked`] and answers [`ArmRows`], or
+/// [`ArmFinds`] where it says in which part of a row it found, by these two names. A pack that publishes one names them
+/// here.
 pub mod names {
     use core_pack_api::base::register::Name;
     pub const ARM_ASKED: Name = Name::new("recall.form.arm_asked");
@@ -171,7 +173,7 @@ pub enum Clock {
 
 /// What an ARM is asked: a read, of the publisher or of any other pack, that a leg of a plan names ([`Leg::read`]). What an
 /// arm does not understand it leaves aside; it may narrow by itself and never has to, for each key it hands in is read
-/// again and held to the kinds and places asked.
+/// again and held to the kinds, places and fields asked. A row of `seeds` is no find of it.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ArmAsked {
@@ -210,6 +212,68 @@ pub struct ArmRow {
     pub key: RowKey,
     /// Its raw score, on the arm's own scale. At zero or below it is no find.
     pub score: f32,
+}
+
+a_form_with_a_tail! {
+/// What an ARM answers that says WHERE it found: its rows, and of each the part of its text. An [`ArmRows`] is a whole one
+/// of these that says no part.
+#[derive(Clone, Debug, PartialEq, Default, Deserialize)]
+pub struct ArmFinds {
+    /// Best first, each row once.
+    pub rows: Vec<ArmRow>,
+    /// It stopped at the rows asked, or at a limit of its own: there may be more.
+    pub stopped_at_limit: bool,
+}
+then {
+    /// For each of `rows`, in their order, the part of its text it was found by; `None`: the arm says none of that row.
+    /// It is what the row is served as, where no order says another.
+    pub spans: Option<Vec<Option<Span>>>,
+}
+}
+
+/// A part of a row's text, in BYTES of it as UTF-8, counted from 0: `from` is the first in it and `to` the first after it.
+/// The unit is one wherever a part is said: by an arm ([`ArmFinds::spans`]) and by an order ([`Ranked::span`]). It carries
+/// no text: whoever serves the row cuts it from the row they read themselves ([`Span::of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Span {
+    #[serde(deserialize_with = "byte_of_a_text")]
+    pub from: u32,
+    #[serde(deserialize_with = "byte_of_a_text")]
+    pub to: u32,
+}
+
+impl Span {
+    /// The part of `text` it names. `None`: it is no part of it, for it is empty or reversed, passes the end or cuts a
+    /// character. It is never moved to one that is.
+    pub fn of<'t>(&self, text: &'t str) -> Option<&'t str> {
+        let part = text.get(self.from as usize..self.to as usize)?;
+        (!part.is_empty()).then_some(part)
+    }
+}
+
+/// What the help of a form says of each number of a [`Span`].
+const COUNTS_BYTES: &str = "a whole number of bytes of the row's text in UTF-8, counted from 0 (`from` is the first of the \
+    part, `to` the first after it), and not of the UTF-16 units a JavaScript string counts in";
+
+/// Reads a number of a [`Span`]. In JSON, which people and programs write, it says what it counts.
+fn byte_of_a_text<'de, D: serde::Deserializer<'de>>(from: D) -> Result<u32, D::Error> {
+    struct Byte;
+    impl serde::de::Visitor<'_> for Byte {
+        type Value = u32;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(COUNTS_BYTES)
+        }
+        fn visit_u64<E: serde::de::Error>(self, n: u64) -> Result<u32, E> {
+            u32::try_from(n)
+                .map_err(|_| E::invalid_value(serde::de::Unexpected::Unsigned(n), &self))
+        }
+    }
+    if from.is_human_readable() {
+        from.deserialize_any(Byte)
+    } else {
+        u32::deserialize(from)
+    }
 }
 
 a_form_with_a_tail! {
@@ -271,8 +335,9 @@ pub struct ServedAs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ServedText {
     Whole,
-    /// The piece of them that bears on the question: they are longer than `recall.passage_tokens`, or than the reader's
-    /// whole budget. `whole` opens them all: the reference of a `Step::Expand`.
+    /// The part of them that an arm or an order of the plan said ([`Span`]); else the piece of them that bears on the
+    /// question: they are longer than `recall.passage_tokens`, or than the reader's whole budget. `whole` opens them all:
+    /// the reference of a `Step::Expand`.
     Passage {
         whole: String,
     },
@@ -284,9 +349,9 @@ pub enum Mark {
     #[default]
     Full,
     /// A stage was not made (a model, a route, a read the core lacks); the rows are those of the other stages. Also a
-    /// reply of a plan with a step that was not run (`Reply::plan` names it; that no row holds what was asked for to the
-    /// letter is no such step), and a reply whose every row the reader's budget cut: that is said in `empty` (its reason
-    /// and hint) and in each `cut` (`ReaderBudget`), not in `why`.
+    /// reply of a plan with a step that was not run, or that said a part of a row which is none of its text (`Reply::plan`
+    /// names it; that no row holds what was asked for to the letter is no such step), and a reply whose every row the
+    /// reader's budget cut: that is said in `empty` (its reason and hint) and in each `cut` (`ReaderBudget`), not in `why`.
     Degraded,
     /// The deadline was reached; the rows are those ranked by then.
     Partial,
@@ -355,8 +420,7 @@ pub struct Served {
     pub score: f32,
     /// Why it was kept: each signal that made its score.
     pub parts: Vec<Part>,
-    /// Its words as the reader is given them, whole or the passage of them that bears on the question
-    /// (`Reply::served_as` says which).
+    /// Its words as the reader is given them, whole or a passage of them (`Reply::served_as` says which).
     pub text: String,
     /// When what it says occurred: the start of the time a claim holds, or its end where it names no start. `None` for
     /// a claim that names no time and for a row that is no claim.
@@ -449,9 +513,9 @@ pub struct Round {
 }
 
 /// One read of a round. What it leaves out is the ask's own. A read that needs what the ask does not hold (a vector, a
-/// window, a seed) is not made, as before.
+/// window, a seed) is not made, as before. (Its bytes are not these fields one after another: [`Grown`].)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct Leg {
     /// A read verb that answers `recall.form.arm_rows`: this pack's own, or any other pack's.
     pub read: Name,
@@ -465,6 +529,7 @@ pub struct Leg {
     /// Only rows inside one of these places; empty: wherever the ask looks. It narrows and never widens.
     #[serde(default)]
     pub inside: Vec<Place>,
+    /// The rows it starts from, where its read starts from any. It never answers one of them.
     #[serde(default)]
     pub seeds: Vec<RowKey>,
     #[serde(default)]
@@ -478,6 +543,10 @@ pub struct Leg {
     /// What only this read understands, in its own words (`links` of the walk).
     #[serde(default)]
     pub with: BTreeMap<String, String>,
+    /// Only rows whose own fields hold each of these with this very value: a row without the field does not match. It
+    /// narrows and never widens, whatever the read; empty: whatever their fields.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, String>,
 }
 
 /// A process is known in advance or is logic. A step that asks a model comes as a value at the end.
@@ -488,7 +557,7 @@ pub enum Process {
     Program(ProgramStep),
     /// A program that is shown of each row its fields and the first `characters` of its text, so that long rows do not use
     /// up what a program is given to run with. It is no word of what is served: the asker is given the row as ever. (A
-    /// case of its own, and no field of the step: what stands in the middle of a plan's bytes cannot grow.)
+    /// case of its own, and no field of the step: the step stands in the middle of a plan's bytes and has no option.)
     ProgramShown {
         characters: u32,
         program: ProgramStep,
@@ -506,7 +575,7 @@ pub struct Decision {
 /// A program of Code Mode, in JavaScript, that only reads. Its input is the pack's `ProgramAsked` as JSON;
 /// it ends by `finish(<a Decision as JSON>)`. One that fails, is refused or answers anything else did not run: the
 /// effort's own plan answers the whole ask, and the reply says the word. Of what it says nothing reaches the reply but an
-/// order of rows, or that no row holds what was asked for to the letter.
+/// order of rows and which part of each to serve, or that no row holds what was asked for to the letter.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgramStep {
@@ -535,20 +604,23 @@ pub enum Operation {
     },
     /// The best `rows` reordered by the reranking model. No such stage is started yet, and the reply says so (G41).
     Rerank { rows: u32 },
-    /// An order given row by row, as a program gives one. A row it leaves out is not served.
+    /// An order given row by row, as a program gives one, and what part of a row to serve. A row it leaves out is not
+    /// served. A blend after it orders anew, and what the order said of a row goes with it.
     Order { rows: Vec<Ranked> },
     /// At most `rows`; `None`: as many as asked. A number the caller said wins. Where the ask has its rows spread over
     /// time (`AskArgs::spread_stretches`), the last cut is made of the rows so spread.
     Cut { rows: Option<u32> },
-    /// The reader's budget, best first; `tokens` never passes the budget in force. A row too long to serve whole is
-    /// served as its passage (`recall.passage_tokens`).
+    /// The reader's budget, best first; `tokens` never passes the budget in force. A row of which a part was said
+    /// ([`Span`]) is served as that part, and it counts as many tokens as the part does; any other too long to serve whole
+    /// is served as its passage (`recall.passage_tokens`).
     Pack { tokens: Option<u64> },
     /// What is served stands in the order of its time.
     ByTime,
 }
 
+/// One row of an order. (Its bytes are not these fields one after another: [`Grown`].)
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct Ranked {
     /// The row's number in the program's input, from 0.
     pub row: u32,
@@ -556,6 +628,9 @@ pub struct Ranked {
     /// The moment `ByTime` puts it at; `None`: when it occurred, else when the vault learned it.
     #[serde(default)]
     pub at: Option<u64>,
+    /// The part of the row's text to serve; `None`: the part an arm found it by, else the row whole or its passage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<Span>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -596,7 +671,9 @@ pub struct PlanRan {
     /// `None`: no saved plan.
     pub version: Option<PlanVersion>,
     pub legs: Vec<LegMade>,
-    /// The leg that was refused, or the step for which the effort's own plan answered instead, each with its word.
+    /// The leg that was refused, the step for which the effort's own plan answered instead, or the leg or the step that
+    /// said a part of a row which is none of its text, so that the row is served as if no part were said
+    /// (`recall.span_unfit`): each with its word.
     pub not_run: Vec<NotRun>,
 }
 
@@ -641,7 +718,120 @@ impl From<Name> for Leg {
             rows: None,
             weight: None,
             with: BTreeMap::new(),
+            fields: BTreeMap::new(),
         }
+    }
+}
+
+/// What stands in the bytes of a [`Leg`] and of a [`Ranked`] where an option stood before they grew: both stand in the
+/// middle of a plan, where no tail is read. The first two cases are that option's own, so a value that says nothing new is
+/// written as it was before; the third holds the option and what came since. A build from before refuses it and never
+/// drops it: an option has no third case.
+#[derive(Serialize, Deserialize)]
+enum Grown<T, Since> {
+    Unsaid,
+    Said(T),
+    With(Option<T>, Since),
+}
+
+impl<T, Since> Grown<T, Since> {
+    fn of(before: Option<T>, since: Option<Since>) -> Grown<T, Since> {
+        match (before, since) {
+            (before, Some(since)) => Grown::With(before, since),
+            (Some(said), None) => Grown::Said(said),
+            (None, None) => Grown::Unsaid,
+        }
+    }
+
+    fn apart(self) -> (Option<T>, Option<Since>) {
+        match self {
+            Grown::Unsaid => (None, None),
+            Grown::Said(said) => (Some(said), None),
+            Grown::With(before, since) => (before, Some(since)),
+        }
+    }
+}
+
+impl Serialize for Leg {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() {
+            return Leg::serialize(self, to);
+        }
+        let Leg {
+            read,
+            named,
+            question,
+            kinds,
+            inside,
+            seeds,
+            window,
+            rows,
+            weight,
+            with,
+            fields,
+        } = self;
+        let fields = Some(fields).filter(|fields| !fields.is_empty());
+        let weight = Grown::of(weight.as_ref(), fields);
+        (
+            read, named, question, kinds, inside, seeds, window, rows, weight, with,
+        )
+            .serialize(to)
+    }
+}
+
+impl<'de> Deserialize<'de> for Leg {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Leg, D::Error> {
+        if from.is_human_readable() {
+            return Leg::deserialize(from);
+        }
+        let (read, named, question, kinds, inside, seeds, window, rows, weight, with) =
+            Deserialize::deserialize(from)?;
+        let (weight, fields) = Grown::apart(weight);
+        let fields = fields.unwrap_or_default();
+        Ok(Leg {
+            read,
+            named,
+            question,
+            kinds,
+            inside,
+            seeds,
+            window,
+            rows,
+            weight,
+            with,
+            fields,
+        })
+    }
+}
+
+impl Serialize for Ranked {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() {
+            return Ranked::serialize(self, to);
+        }
+        let Ranked {
+            row,
+            score,
+            at,
+            span,
+        } = self;
+        (row, score, Grown::of(at.as_ref(), span.as_ref())).serialize(to)
+    }
+}
+
+impl<'de> Deserialize<'de> for Ranked {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Ranked, D::Error> {
+        if from.is_human_readable() {
+            return Ranked::deserialize(from);
+        }
+        let (row, score, at) = Deserialize::deserialize(from)?;
+        let (at, span) = Grown::apart(at);
+        Ok(Ranked {
+            row,
+            score,
+            at,
+            span,
+        })
     }
 }
 

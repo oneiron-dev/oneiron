@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use forms_recall_ranking::{ends_in_a_tail, read_tail};
 pub use forms_recall_ranking::{
-    ArmAsked, ArmRow, ArmRows, AskArgs, Clock, Cut, CutWhy, Empty, Mark, ModelStage, Part, Read,
-    ReadMade, Reply, Served, ServedAs, ServedText, Signal, TimeWindow, Why,
+    ArmAsked, ArmFinds, ArmRow, ArmRows, AskArgs, Clock, Cut, CutWhy, Empty, Mark, ModelStage, Part,
+    Read, ReadMade, Reply, Served, ServedAs, ServedText, Signal, TimeWindow, Why,
 };
 
 /// The names of the forms, as the declaration gives them.
@@ -139,14 +139,14 @@ pub struct Kept {
 
 /// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
 /// `core_pack_api::forms`): the ask's and the step's arguments inside the core's frame and their reply; what an arm is
-/// asked and answers; the run record's work, inside the core's frame of a try, and the run row it answers; what saves and
-/// reads a plan.
+/// asked and answers, as the longer form, of which the answer of an arm that says no span is a whole one; the run
+/// record's work, inside the core's frame of a try, and the run row it answers; what saves and reads a plan.
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<AskArgs>(names::ASK_ARGS);
     w.form::<StepArgs>(names::STEP_ARGS);
     w.form::<Reply>(names::REPLY);
     w.form::<ArmAsked>(names::ARM_ASKED);
-    w.form::<ArmRows>(names::ARM_ROWS);
+    w.form::<ArmFinds>(names::ARM_ROWS);
     w.form::<RunWork>(names::RUN_WORK);
     w.form::<RunRow>(names::RUN_ROW);
     w.form::<PlanSaveArgs>(names::PLAN_SAVE_ARGS);

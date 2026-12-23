@@ -7,7 +7,7 @@
 
 mod operations;
 
-use super::arms::{Made, Own};
+use super::arms::{Listed, Made, Own};
 use super::ask::{
     Candidate, Gated, Hits, List, TO_ANSWER_MS, cut_of_the_gate, empty_of, fold_into_turns,
     kinds_asked, late_and_named, past_deadline, rows_under_ceiling, said_of, turn_of,
@@ -17,7 +17,7 @@ use crate::effort_plan::Effort;
 use crate::empty_reply::{DroppedFor, EmptyReason, empty_reason};
 use crate::forms::{AskArgs, Clock, Cut, Mark, ReadMade, Reply, Served, ServedText, Why};
 use crate::plan::{
-    self, Decision, Leg, LegMade, Next, NotRun, Plan, PlanRan, Process, ProgramStep,
+    self, Decision, Leg, LegMade, Next, NotRun, Plan, PlanRan, Process, ProgramStep, Span,
 };
 use crate::reply_presentation::ReplyForm;
 use crate::turn_fold::{AskedKinds, FoldMode, MESSAGE};
@@ -67,6 +67,9 @@ pub(super) struct Ask<'a> {
     /// Only rows inside one of these places; empty: wherever the asker reads, as every `recall.ask` does. An arm asked by
     /// itself, and a whole search that is one leg, may name some.
     pub(super) inside: &'a [Place],
+    /// Only rows whose own fields hold each of these; empty, as in every `recall.ask`: whatever they hold. A whole search
+    /// that is one leg may name some.
+    pub(super) fields: &'a BTreeMap<String, String>,
     /// The rows a step already served, passed over by key.
     pub(super) passed_over: BTreeSet<RowKey>,
     /// Shared with every search made inside this one.
@@ -102,6 +105,9 @@ pub(super) struct Placed {
     pub(super) signals: Option<(f64, f64)>,
     /// The moment `ByTime` puts it at, where an order says one.
     at: Option<u64>,
+    /// The part of its text an order says to serve, in place of the one an arm found it by; `Some(None)`: what it says is
+    /// none, and the passage rule serves the row.
+    span: Option<Option<Span>>,
     /// The row as it is served, once the reader's budget took it, and whether its text is all of its words.
     served: Option<(Served, ServedText)>,
 }
@@ -113,6 +119,7 @@ impl Placed {
             score,
             signals,
             at: None,
+            span: None,
             served: None,
         }
     }
@@ -274,7 +281,7 @@ impl<'a> Run<'a> {
                 break;
             };
             let last = !matches!(decision.next, Next::Again { .. });
-            if self.operate(&decision.operations, last)? || decision.next == Next::Nothing {
+            if self.operate(n, &decision.operations, last)? || decision.next == Next::Nothing {
                 return Ok(Some(self.abstained()));
             }
             let Next::Again { gather } = &decision.next else {
@@ -357,7 +364,7 @@ impl<'a> Run<'a> {
             };
             let own_kinds = (!leg.kinds.is_empty()).then(|| kinds_asked(&leg.kinds));
             let found = match self.make(leg, own_kinds.as_ref(), &best)? {
-                Made::Found(found) => found.rows,
+                Made::Found(found) => found,
                 Made::Nothing => continue,
                 Made::NotRun(word) => {
                     let unknown = of_a_program && word == words::STEP_NOT_RUN;
@@ -366,7 +373,7 @@ impl<'a> Run<'a> {
                 }
             };
             self.begun = true;
-            let hits = found.len() as u32;
+            let hits = found.rows.len() as u32;
             let own = Own::of(&leg.read);
             let read = own.and_then(Own::read);
             self.reads.extend(read.map(|read| ReadMade { read, hits }));
@@ -374,8 +381,12 @@ impl<'a> Run<'a> {
                 let leg = name.into();
                 ran.legs.push(LegMade { round, leg, hits });
             }
+            if found.unfit {
+                self.not_run(round, name, words::SPAN_UNFIT);
+            }
             if from_best && own == Some(Own::Words) {
-                best.extend(found.iter().take(self.rows).map(|(key, _, _)| key.clone()));
+                let of_words = found.rows.iter().take(self.rows);
+                best.extend(of_words.map(|(key, _, _)| key.clone()));
             }
             let turns_only =
                 own_kinds.is_some_and(|kinds| kinds.fold_mode() == FoldMode::TurnsOnly);
@@ -385,7 +396,7 @@ impl<'a> Run<'a> {
     }
 
     /// Joins the rows a leg found to the set, under the list of its name.
-    fn join(&mut self, leg: &Leg, turns_only: bool, found: Hits) {
+    fn join(&mut self, leg: &Leg, turns_only: bool, found: Listed) {
         let list = List {
             name: leg.name().into(),
             read: Own::of(&leg.read).and_then(Own::read),
@@ -399,11 +410,14 @@ impl<'a> Run<'a> {
         }
         if let Some(ranks) = &mut self.ranks {
             ranks.resize_with(self.lists.len(), HashMap::new);
-            ranks[at].extend(ranks_of(&found));
+            ranks[at].extend(ranks_of(&found.rows));
         }
-        for (key, row, score) in found {
+        for (key, row, score) in found.rows {
+            let span = found.spans.get(&key).map(|span| (at, *span));
             let candidate = self.set.entry(key).or_insert_with(|| Candidate::of(row));
             candidate.find(at, score);
+            candidate.spans.remove(&at);
+            candidate.spans.extend(span);
         }
     }
 
@@ -415,6 +429,7 @@ impl<'a> Run<'a> {
             asked.view,
             &mut self.set,
             &asked.kinds,
+            asked.fields,
             &mut self.gated,
         );
         let lists = &self.lists;

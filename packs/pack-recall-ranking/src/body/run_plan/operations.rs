@@ -1,11 +1,11 @@
 //! What a decision does with the set, one operation after another (`crate::plan::Operation`), and the order the set
 //! stands in between them.
 
-use super::{Placed, Run};
+use super::{PROCESS, Placed, Run};
 use crate::blend_signals::recency;
 use crate::body::ask::{
-    Candidate, TO_ANSWER_MS, decay_of, fold_into_turns, is_late, occurred, read_near_now,
-    rows_under_ceiling, serve_in_budget, served_row,
+    Candidate, TO_ANSWER_MS, cut_to_span, decay_of, fold_into_turns, is_late, occurred,
+    read_near_now, rows_under_ceiling, serve_in_budget, served_row, words_of,
 };
 use crate::body::refused;
 use crate::effort_plan::NowAnchor;
@@ -17,7 +17,7 @@ use crate::evidence_floors::{
 use crate::forms::{Cut, CutWhy, ModelStage, Read, ReadMade, Served, ServedText, Why};
 use crate::linear_blend::{BlendWeights, candidates_from_weighted_lists, linear_log_blend};
 use crate::match_rank::{MatchRow, rank_unmatched_below_matches};
-use crate::plan::{Operation, Ranked};
+use crate::plan::{Operation, Ranked, Span};
 use crate::time_spread::spread_over_time;
 use crate::words;
 use core_pack_api::base::register::Refusal;
@@ -26,10 +26,11 @@ use core_pack_api::rows::store::{Row, RowKey};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 impl Run<'_> {
-    /// Does the operations of a decision in order. `true`: nothing is left that bears on the question, and the reply
-    /// abstains.
+    /// Does the operations of a round's decision in order. `true`: nothing is left that bears on the question, and the
+    /// reply abstains.
     pub(super) fn operate(
         &mut self,
+        round: u32,
         operations: &[Operation],
         last: bool,
     ) -> Result<bool, Refusal> {
@@ -59,7 +60,11 @@ impl Run<'_> {
                 Operation::NearestNow { both_clocks } => self.nearest_now(*both_clocks),
                 Operation::Blend { weights } => self.blend(weights)?,
                 Operation::Rerank { .. } => {}
-                Operation::Order { rows } => self.order(rows),
+                Operation::Order { rows } => {
+                    if !self.order(rows) {
+                        self.not_run(round, PROCESS, words::SPAN_UNFIT);
+                    }
+                }
                 Operation::Cut { rows } => self.cut(*rows, last),
                 Operation::Pack { tokens } => self.pack(*tokens, last),
                 Operation::ByTime => self.by_time = true,
@@ -171,17 +176,23 @@ impl Run<'_> {
         if places.is_empty() {
             places.push(None);
         }
-        let (core, view, kinds) = (asked.core, asked.view, &asked.filter_kinds);
         let anchor = NowAnchor::of(both_clocks, asked.cx.at.0 / 1000, self.rows);
         let limit = self.read_wanted;
-        let mut near = read_near_now(core, view, anchor, &places, kinds, limit, &asked.keys.aging);
+        let mut near = read_near_now(asked, anchor, &places, limit, &mut self.why);
         near.retain(|_, c| asked.kinds.admits(c.row.kind.as_str()));
         self.begun = true;
         self.reads.push(ReadMade {
             read: Read::Time,
             hits: near.len() as u32,
         });
-        fold_into_turns(core, view, &mut near, &asked.kinds, &mut BTreeMap::new());
+        fold_into_turns(
+            asked.core,
+            asked.view,
+            &mut near,
+            &asked.kinds,
+            asked.fields,
+            &mut BTreeMap::new(),
+        );
         near.retain(|key, _| !self.set.contains_key(key) && more(key));
         let nearest = as_found(near.iter()).into_iter().take(room);
         let nearest: Vec<RowKey> = nearest.map(|(key, _, _, _)| key.clone()).collect();
@@ -278,24 +289,43 @@ impl Run<'_> {
     }
 
     /// The order a program gives: a row is named by its number, from 0, in the order the set stands in. A row it leaves
-    /// out is not served; a number no row has, or one named before, places nothing.
-    fn order(&mut self, rows: &[Ranked]) {
+    /// out is not served; a number no row has, or one named before, places nothing. `false`: it said of a row a part that
+    /// is none of its text.
+    fn order(&mut self, rows: &[Ranked]) -> bool {
         let standing = self.take_placed();
         let mut standing: Vec<Option<Placed>> = standing.into_iter().map(Some).collect();
-        let placed = rows.iter().filter_map(|&Ranked { row, score, at }| {
-            let placed = standing.get_mut(row as usize)?.take()?;
+        let (asked, set) = (self.asked, &self.set);
+        let fits = |key: &RowKey, span: &Span| {
+            let words = set
+                .get(key)
+                .map(|c| words_of(asked.core, asked.view, key, &c.row));
+            words.is_some_and(|words| span.of(&words).is_some())
+        };
+        let (mut all_fit, mut packed) = (true, self.packed);
+        let placed = rows.iter().filter_map(|ranked| {
+            let placed = standing.get_mut(ranked.row as usize)?.take()?;
+            let said = ranked.span.map(Some);
+            let span = said.map(|span| span.filter(|span| fits(&placed.key, span)));
+            all_fit &= span == said;
+            // A row the budget took before stands as it was taken, unless another part of it is said now.
+            let as_before = span == placed.span;
+            packed &= as_before;
+            let score = ranked.score;
             let scored = |(row, text)| (Served { score, ..row }, text);
-            let served = placed.served.map(scored);
+            let served = placed.served.filter(|_| as_before).map(scored);
             Some(Placed {
                 score,
-                at,
+                at: ranked.at,
+                span,
                 served,
                 ..placed
             })
         });
         self.placed = Some(placed.collect());
+        self.packed = packed;
         self.narrowed = true;
         self.cut_to_rows = false;
+        all_fit
     }
 
     /// The cut to the rows asked. The caller's number wins over the plan's. The last decision spreads the rows over time
@@ -361,11 +391,12 @@ impl Run<'_> {
         in_turn.chain(below).collect()
     }
 
-    /// The reader's budget in o200k_base tokens (0: no cut), critical rows offered first; a row longer than
-    /// `recall.passage_tokens`, or than the whole budget, is served as its passage. The caller's number wins over the
-    /// plan's, which never passes the budget in force. A budget that cut every row served none of those that matched:
-    /// the reply is `degraded`, empty for `filter_matched_none` with the ported hint for a budget cut, and names each row
-    /// in `cut`; the frozen form has no Why value of its own for it.
+    /// The reader's budget in o200k_base tokens (0: no cut), critical rows offered first; a row of which an order or an arm
+    /// said a part is served as that part and counts as much, any other longer than `recall.passage_tokens`, or than the
+    /// whole budget, as its passage. The caller's number wins over the plan's, which never passes the budget in force. A
+    /// budget that cut every row served none of those that matched: the reply is `degraded`, empty for
+    /// `filter_matched_none` with the ported hint for a budget cut, and names each row in `cut`; the frozen form has no Why
+    /// value of its own for it.
     pub(super) fn pack(&mut self, said: Option<u64>, last: bool) {
         let asked = self.asked;
         let said = said.filter(|said| *said != 0 && asked.args.reader_tokens.is_none());
@@ -378,11 +409,19 @@ impl Run<'_> {
         if last {
             self.pass_over(&mut placed);
         }
-        // A row packed before as a passage is packed again from its whole words.
-        let whole = |placed: &&mut Placed| matches!(placed.served, Some((_, ServedText::Whole)));
-        for placed in placed.iter_mut().filter(|placed| !whole(placed)) {
-            placed.served = self.set.get(&placed.key).map(|c| {
-                let served = served_row(asked.core, asked.view, placed, c, &self.lists);
+        let mut parts = HashMap::new();
+        for placed in &mut placed {
+            let candidate = self.set.get(&placed.key);
+            let of_an_arm = || candidate.and_then(Candidate::span);
+            let span = placed.span.unwrap_or_else(of_an_arm);
+            // A row packed before as a passage, or as a part of its words, is packed again from its whole words.
+            if span.is_none() && matches!(placed.served, Some((_, ServedText::Whole))) {
+                continue;
+            }
+            placed.served = candidate.map(|c| {
+                let mut served = served_row(asked.core, asked.view, placed, c, &self.lists);
+                let part = span.and_then(|span| cut_to_span(&mut served, span));
+                parts.extend(part.map(|part| (placed.key.clone(), part)));
                 (served, ServedText::Whole)
             });
         }
@@ -391,7 +430,8 @@ impl Run<'_> {
         let longest = asked.longest;
         let question = self.words.join(" ");
         let late = || is_late(asked.core, asked.named_deadline, TO_ANSWER_MS);
-        let (cut, longer, texts) = serve_in_budget(&mut served, tokens, longest, &question, &late);
+        let (cut, longer, texts) =
+            serve_in_budget(&mut served, tokens, longest, &question, parts, &late);
         // Where nothing was left to serve, what an earlier pack cut is still why.
         if !(served.is_empty() && cut.is_empty()) {
             self.dropped = served.is_empty().then_some(DroppedFor::TokenBudget);

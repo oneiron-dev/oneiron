@@ -47,21 +47,46 @@ Ranked search: the rows of the vault that bear on a question, best first, and wh
     `tokens`, the budget it is cut to). A leg may say its own `question`, `kinds`, `inside` (places), `seeds`, `window`,
     `rows` and `weight` (thousandths), and in `with` the words only its read understands; what it leaves out is the
     ask's, and it never looks wider than the ask. Two legs of one read in one round need names of their own (`named`).
+  - `fields` narrows any leg, another pack's too: `{"speaker": "user"}` hands on only rows whose own field holds that very
+    value; of several fields a row must hold every one, and a row without one of them is left out. A leg never answers one
+    of its `seeds`: `recall.arm.time` with `"take": "first"` and `"rows": 1`, a row as the seed and the moment it was
+    learned as the start of the window, answers the first row after it.
   - A leg may name the read of any other pack too, if that read is an ARM: it takes `recall.form.arm_asked` and answers
-    `recall.form.arm_rows`, keys and scores and never a text. It is asked as you: you must hold it, and so must every
-    agent and pack between you and this one. Each key it hands in is read again as you, so a row you may not see is
-    dropped, and nothing says so.
+    `recall.form.arm_rows`, keys and scores and never a text; it may say of each row the span it found it by. It is asked
+    as you: you must hold it, and so must every agent and pack between you and this one. Each key it hands in is read
+    again as you, so a row you may not see is dropped, and nothing says so.
   - A process that has to think is a program: `{"Program": {"code": "..", "calls": [..], "values": {..}}}`, in
     JavaScript, and it only reads. `JSON.parse(input)` is the `question`, the `round`, `now_ms`, its `values` and the
     `rows` found so far: of each its number `n`, `kind`, `place`, `text`, `fields`, `occurred`, `learned`, and in `legs`
-    its `rank` and `score` in every leg that found it. It ends by `finish(JSON.stringify({operations, next}))`, the two
-    answers a fixed process gives: `{"Order": {"rows": [{"row": 3, "score": 1}]}}` puts rows in its order and leaves the
-    others out, and `{"Again": {"gather": [..]}}` asks for legs of its own choosing. The reads it calls itself are named
-    in `calls` (`await recall.arm.words({question: "mill"})`).
+    its `rank` and `score` in every leg that found it, and the `span` it was found by where the leg says one. It ends by
+    `finish(JSON.stringify({operations, next}))`, the two answers a fixed process gives:
+    `{"Order": {"rows": [{"row": 3, "score": 1}]}}` puts rows in its order and leaves the others out, and
+    `{"Again": {"gather": [..]}}` asks for legs of its own choosing. The reads it calls itself are named in `calls`
+    (`await recall.arm.words({question: "mill"})`).
   - A program has so much fuel for a step and no more (the machine's `machine.code_guest.budget`). Where rows are long,
     say how much of each it is shown: `{"ProgramShown": {"characters": 800, "program": {"code": ".."}}}` shows it the
     row's fields and the first 800 characters of its text; `Program` shows it the whole text. You are served the rows
     whole all the same.
+  - A SPAN is a part of a row's text: `{"from": 12, "to": 40}`, in bytes of that text in UTF-8, counted from 0, `from` the
+    first byte of the part and `to` the first after it. An order may say which part of a row to serve
+    (`{"row": 3, "score": 1, "span": {"from": 12, "to": 40}}`); where it says none, the part an arm found the row by
+    stands, and where nobody said one the row is served as ever. You are served exactly that part, as a `Passage` whose
+    reference opens the whole, and only its tokens are counted. A JavaScript string counts in UTF-16 units and not in
+    bytes, so a program makes a span like this:
+
+```js
+// How many bytes a string is in UTF-8.
+const bytes = (text) => [...text].reduce((n, letter) => {
+  const code = letter.codePointAt(0);
+  return n + (code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4);
+}, 0);
+// The span of `part`, which the text holds.
+const spanOf = (text, part) => {
+  const from = bytes(text.slice(0, text.indexOf(part)));
+  return { from, to: from + bytes(part) };
+};
+```
+
   - The operations: `"Floors"`, `{"NearestNow": {"both_clocks": false}}`, `{"Blend": {}}`, `{"Rerank": {"rows": 30}}`,
     `{"Order": {"rows": [..]}}`, `{"Cut": {"rows": 10}}`, `{"Pack": {"tokens": 2000}}`, `"ByTime"`. A number you say in the
     call wins over the plan's, the plan's over the vault's; none passes the reader's budget. A spread over time you ask
@@ -73,7 +98,9 @@ Ranked search: the rows of the vault that bear on a question, best first, and wh
     (`gate.read_wrote`), or no such arm stands here (`recall.step_not_run`). For a program the effort's own plan answers
     the whole ask: it was refused (`grant.missing_power`: a program runs through Code Mode's `codemode.view`, as you and
     as every one between), it failed (`machine.code_guest.budget`: out of fuel), or it ended by no decision that holds
-    together (`recall.step_not_run`, `recall.plan_unfit`).
+    together (`recall.step_not_run`, `recall.plan_unfit`). `recall.span_unfit` names a leg, or the `process`, that did run
+    and said a span which is no part of its row's text (empty, reversed, past the end, or cutting a character): that row
+    is served as if nobody had said one, whole or as its passage.
   - An update of a pack that asks for one more power waits for the Owner's yes, as every such update does. While a pack
     between you and this one does not hold `codemode.view`, the effort's own plan answers and the reply says so.
   - Left out, by name, while the form keeps their places: weights learned from use (`Blend`), a learned choice of the next

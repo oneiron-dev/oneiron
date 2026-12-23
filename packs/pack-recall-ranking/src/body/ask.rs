@@ -14,7 +14,7 @@ use crate::forms::{AskArgs, Clock, Cut, CutWhy, Empty, Mark, Part, Read, Reply, 
 use crate::forms::{ServedAs, ServedText, TimeWindow, Why};
 use crate::match_rank::{ScorePart, matched_by_question};
 use crate::passage::{Asked, tokens_within};
-use crate::plan::{self, PlanRan};
+use crate::plan::{self, PlanRan, Span};
 use crate::reply_presentation::{AskedEffort, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS, reply_form_from_name, resolve_effort_and_deadline};
 use crate::time_score::{
     ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS, AnchorClock, DEFAULT_SIGMA_SECS,
@@ -90,11 +90,20 @@ pub(super) struct Candidate {
     pub(super) row: Row,
     /// Its raw score in each list that holds it, by the list's place in the run.
     pub(super) finds: Vec<(usize, f32)>,
+    /// The part of its own text each list whose arm says one found it by. A message that folds into its turn hands it
+    /// none: a part of the one is no part of the other.
+    pub(super) spans: BTreeMap<usize, Span>,
 }
 
 impl Candidate {
     pub(super) fn of(row: Row) -> Candidate {
-        Candidate { row, finds: Vec::new() }
+        Candidate { row, finds: Vec::new(), spans: BTreeMap::new() }
+    }
+
+    /// The part of its text it was found by: that of the first list that says one, of those that hold it.
+    pub(super) fn span(&self) -> Option<Span> {
+        let held = |at: &usize| self.finds.iter().any(|(list, _)| list == at);
+        self.spans.iter().find(|(at, _)| held(at)).map(|(_, span)| *span)
     }
 
     /// Takes in the score a list gives it, in place of one that list gave before. A row a leg finds is no longer one
@@ -202,6 +211,7 @@ pub(super) fn ask_with_rows_past_budget(
         filter_kinds: kinds_read(&args.kinds, &kinds),
         kinds,
         inside: &[],
+        fields: &BTreeMap::new(),
         passed_over: skip.map(|s| s.0).unwrap_or_default(),
         embedded: &embedded,
     };
@@ -363,7 +373,7 @@ fn over<T>(what: &str, ceiling: usize) -> Result<T, Refusal> {
 /// It stops at the fold cap (its first limit times `PER_SCAN_CAP_FACTOR`); stopped there still short, it names the
 /// ceiling in `why`. Past the deadline it is not asked again, and one cut on its way takes no row from the read before.
 /// With the rows goes whether the index came back full: it may hold more.
-pub(super) fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, deadline: Option<u64>, mut query: Query, wanted: usize, (asked, wants): (&AskedKinds, &dyn Fn(&Row) -> bool), gated: &mut BTreeMap<RowKey, Gated>, (read, why): (Read, &mut Vec<Why>)) -> (Hits, bool) {
+pub(super) fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, deadline: Option<u64>, mut query: Query, wanted: usize, (asked, wants): (&AskedKinds, &dyn Fn(&RowKey, &Row) -> bool), gated: &mut BTreeMap<RowKey, Gated>, (read, why): (Read, &mut Vec<Why>)) -> (Hits, bool) {
     let fold_cap = query.limit.saturating_mul(PER_SCAN_CAP_FACTOR);
     let mut kept = Hits::new();
     loop {
@@ -371,7 +381,7 @@ pub(super) fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, deadline:
         let full = query.limit != 0 && found.len() >= query.limit;
         let more: Hits = found
             .into_iter()
-            .filter(|f| wants(&f.row) && passes_status_gate(&f.hit.row, &f.row, gated))
+            .filter(|f| wants(&f.hit.row, &f.row) && passes_status_gate(&f.hit.row, &f.row, gated))
             .map(|f| (f.hit.row, f.row, f.hit.score))
             .collect();
         if more.len() >= kept.len() {
@@ -426,7 +436,7 @@ pub(super) fn rows_of_window(
     view: &dyn View,
     window: TimeWindow,
     within: &Filter,
-    wants: &dyn Fn(&Row) -> bool,
+    wants: &dyn Fn(&RowKey, &Row) -> bool,
     gated: &mut BTreeMap<RowKey, Gated>,
     why: &mut Vec<Why>,
 ) -> BTreeMap<RowKey, Row> {
@@ -458,16 +468,24 @@ pub(super) fn rows_of_window(
                 .memory()
                 .read_by_clocks(view, &table, &filter, &clocks, most),
         });
-        let ceiling = Why::ReadCeiling { read: Read::Time, at_most: TIME_READ_ROWS_AT_MOST as u32 };
-        if read.len() >= TIME_READ_ROWS_AT_MOST && !why.contains(&ceiling) {
-            why.push(ceiling);
+        if read.len() >= TIME_READ_ROWS_AT_MOST {
+            name_ceiling_of_time(why);
         }
-        let kept = read
-            .into_iter()
-            .filter(|seen| wants(&seen.row) && passes_status_gate(&seen.key, &seen.row, gated));
+        let kept = read.into_iter().filter(|seen| {
+            wants(&seen.key, &seen.row) && passes_status_gate(&seen.key, &seen.row, gated)
+        });
         rows.extend(kept.map(|seen| (seen.key, seen.row)));
     }
     rows
+}
+
+/// A read of a table by time took as many rows as one may.
+fn name_ceiling_of_time(why: &mut Vec<Why>) {
+    let at_most = TIME_READ_ROWS_AT_MOST as u32;
+    let ceiling = Why::ReadCeiling { read: Read::Time, at_most };
+    if !why.contains(&ceiling) {
+        why.push(ceiling);
+    }
 }
 
 fn moments_of(window: TimeWindow) -> Window {
@@ -479,7 +497,7 @@ fn moments_of(window: TimeWindow) -> Window {
 
 /// The `limit` rows of a window best by their time, scored as the old read by time scores them: `alpha × proximity +
 /// (1 − alpha) × recency`, alpha by the age of the window's end (`proximity_weights`), ties by the distance from the
-/// window's middle, then by key.
+/// window's middle, then as the vault learned them, then by key.
 pub(super) fn nearest_of_window(
     mut rows: BTreeMap<RowKey, Row>,
     window: TimeWindow,
@@ -498,17 +516,22 @@ pub(super) fn nearest_of_window(
         window.until_ms.map_or(now, |until| until / 1000),
     );
     let scoring = time_scoring(clock, anchor, anchor, DEFAULT_SIGMA_SECS, now);
-    let mut scores: Vec<TimeScore<RowKey>> = rows
+    let mut scores: Vec<TimeScore<(Moment, RowKey)>> = rows
         .iter()
         .map(|(key, row)| time_score(key, row, &scoring))
         .collect();
     sort_time_scores(&mut scores);
     scores.truncate(limit);
-    scores.into_iter().filter_map(|scored| rows.remove(&scored.row).map(|row| (scored.row, row, scored.score))).collect()
+    let nearest = scores.into_iter().filter_map(|TimeScore { row: (_, key), score, .. }| {
+        let row = rows.remove(&key)?;
+        Some((key, row, score))
+    });
+    nearest.collect()
 }
 
 /// The `limit` earliest rows of a window: those whose time lies in it, the first of them first. The time of a row is the
-/// one it occurred at, where it says one, else its write; a window on the learned clock goes by the write alone.
+/// one it occurred at, where it says one, else its write; a window on the learned clock goes by the write alone. Rows of
+/// one moment stand as the vault learned them.
 pub(super) fn first_of_window(
     rows: BTreeMap<RowKey, Row>,
     window: TimeWindow,
@@ -522,8 +545,8 @@ pub(super) fn first_of_window(
     let within = moments_of(window);
     let timed = timed.filter(|(at, ..)| within.contains(*at));
     let mut timed: Vec<(Moment, RowKey, Row)> = timed.collect();
-    // Of one moment they stay in the order of their keys.
-    timed.sort_by_key(|(at, ..)| *at);
+    // A write is told to the millisecond and no finer (RANK-N5): two of one millisecond stay in the order of their keys.
+    timed.sort_by_key(|(at, _, row)| (*at, row.stamp.when));
     timed.truncate(limit);
     let placed = timed.into_iter().zip(1_u16..);
     placed.map(|((_, key, row), place)| (key, row, 1.0 / f32::from(place))).collect()
@@ -534,15 +557,15 @@ pub(super) fn first_of_window(
 /// (`window_radius`: seven days) and the claims that say they hold within it, of each read the `limit` written last,
 /// which are the nearest. At max effort both clocks must meet the anchor, the learned one from the start of time: only
 /// the claims that hold within it are read. The question ranks none of them, so a claim the status gate keeps out, or
-/// whose time is over, is left out and named nowhere.
+/// whose time is over, is left out and named nowhere. Where the ask names `fields`, a read is asked again for twice as
+/// many while too few of its rows hold them, up to the ceiling of a read by time, which is then named in `why`, and not
+/// past the deadline.
 pub(super) fn read_near_now(
-    core: &dyn CoreCalls,
-    view: &dyn View,
+    asked: &Ask,
     anchor: NowAnchor,
     places: &[Option<Place>],
-    kinds: &[Name],
     limit: usize,
-    aging: &AgingPolicies,
+    why: &mut Vec<Why>,
 ) -> BTreeMap<RowKey, Candidate> {
     let (clock, at, learned, sigma) = match anchor {
         NowAnchor::EitherClock { at, sigma_secs, .. } => {
@@ -561,9 +584,13 @@ pub(super) fn read_near_now(
         from: moment(at.saturating_sub(radius)),
         until: moment(at.saturating_add(radius)),
     };
-    let last_written = |inside, table: Name, written: Window, holds: Option<Window>| {
+    let mut last_written = |inside, table: Name, written: Window, holds: Option<Window>| {
+        // A claim has no fields.
+        if table == TABLE_CLAIM && !asked.fields.is_empty() {
+            return Vec::new();
+        }
         let filter = Filter {
-            kinds: kinds.to_vec(),
+            kinds: asked.filter_kinds.clone(),
             inside,
             written,
         };
@@ -571,10 +598,25 @@ pub(super) fn read_near_now(
             holds,
             last_written_first: true,
         };
-        read_past_own(limit, |most| {
-            core.memory()
-                .read_by_clocks(view, &table, &filter, &clocks, most)
-        })
+        let memory = asked.core.memory();
+        let mut at_most = limit;
+        loop {
+            let mut seen = read_past_own(at_most, |most| {
+                memory.read_by_clocks(asked.view, &table, &filter, &clocks, most)
+            });
+            let full = seen.len() >= at_most;
+            seen.retain(|seen| holds_fields(&seen.key, &seen.row, asked.fields));
+            let late = || is_late(asked.core, asked.named_deadline, 0);
+            if !full || seen.len() >= limit || late() {
+                seen.truncate(limit);
+                return seen;
+            }
+            if at_most >= TIME_READ_ROWS_AT_MOST {
+                name_ceiling_of_time(why);
+                return seen;
+            }
+            at_most = at_most.saturating_mul(2).min(TIME_READ_ROWS_AT_MOST);
+        }
     };
     let mut seen = Vec::new();
     for &inside in places {
@@ -590,10 +632,9 @@ pub(super) fn read_near_now(
     seen.into_iter()
         .filter(|seen| status_gate(&seen.key, &seen.row).is_none())
         .map(|Seen { key, row }| {
-            let time =
-                time_score(&key, &row, &scoring).score * decay_of(&key, &row, false, at, aging);
-            let finds = vec![(NOW, time)];
-            (key, Candidate { row, finds })
+            let decay = decay_of(&key, &row, false, at, &asked.keys.aging);
+            let finds = vec![(NOW, time_score(&key, &row, &scoring).score * decay)];
+            (key, Candidate { finds, ..Candidate::of(row) })
         })
         .filter(|(_, c)| c.first().is_some())
         .collect()
@@ -620,9 +661,11 @@ fn time_scoring(
     }
 }
 
-/// One row's score in a read by time. A row that names no time it occurred has the learned clock alone.
-fn time_score(key: &RowKey, row: &Row, scoring: &TimeScoring) -> TimeScore<RowKey> {
+/// One row's score in a read by time; rows that score alike stand by their write, then by their key. A row that names no
+/// time it occurred has the learned clock alone.
+fn time_score(key: &RowKey, row: &Row, scoring: &TimeScoring) -> TimeScore<(Moment, RowKey)> {
     let learned_at = row.stamp.when.0 / 1000;
+    let by_write = (row.stamp.when, key.clone());
     let Some(holds) = occurred(key, row) else {
         let clocks = RowClocks {
             occurred_start: learned_at,
@@ -630,7 +673,7 @@ fn time_score(key: &RowKey, row: &Row, scoring: &TimeScoring) -> TimeScore<RowKe
             learned_at,
         };
         return score_by_time(
-            key.clone(),
+            by_write,
             clocks,
             &TimeScoring {
                 clock: AnchorClock::Learned,
@@ -641,7 +684,7 @@ fn time_score(key: &RowKey, row: &Row, scoring: &TimeScoring) -> TimeScore<RowKe
     let occurred_start = holds.from.map_or(0, |from| from.0 / 1000);
     let occurred_end = holds.until.map_or(u64::MAX, |until| until.0 / 1000);
     score_by_time(
-        key.clone(),
+        by_write,
         RowClocks {
             occurred_start,
             occurred_end,
@@ -668,6 +711,16 @@ pub(super) fn fields_of(key: &RowKey, row: &Row) -> BTreeMap<String, String> {
         return row.read::<RecordBody>().map(|record| record.fields).unwrap_or_default();
     }
     BTreeMap::new()
+}
+
+/// Whether a row's own fields hold each of `fields` with that very value. A row without one of them does not; where none
+/// is named every row does.
+pub(super) fn holds_fields(key: &RowKey, row: &Row, fields: &BTreeMap<String, String>) -> bool {
+    if fields.is_empty() {
+        return true;
+    }
+    let held = fields_of(key, row);
+    fields.iter().all(|(field, value)| held.get(field) == Some(value))
 }
 
 /// A row's two times as a served row carries them: when what it says occurred (the start of the time a claim holds, or
@@ -760,9 +813,19 @@ pub(super) fn cut_of_the_gate(gated: BTreeMap<RowKey, Gated>) -> Vec<Cut> {
 
 /// A message hit folds into its turn (old `crates/oneiron/src/pipeline/execution/channels/turn_fold.rs`, by
 /// `turn_fold`): the turn takes the message's place with the better score on each read; one reply never holds both. A
-/// message whose turn the reader is not given, or the kinds asked do not admit, stands as itself; when the kinds asked
-/// name turns and not messages, it comes back as its turn or not at all.
-pub(super) fn fold_into_turns(core: &dyn CoreCalls, view: &dyn View, found: &mut BTreeMap<RowKey, Candidate>, asked: &AskedKinds, gated: &mut BTreeMap<RowKey, Gated>) {
+/// message whose turn the reader is not given, or the kinds or the `fields` asked do not admit, stands as itself; when the
+/// kinds asked name turns and not messages, it comes back as its turn or not at all.
+pub(super) fn fold_into_turns(
+    core: &dyn CoreCalls,
+    view: &dyn View,
+    found: &mut BTreeMap<RowKey, Candidate>,
+    asked: &AskedKinds,
+    fields: &BTreeMap<String, String>,
+    gated: &mut BTreeMap<RowKey, Gated>,
+) {
+    let admits = |key: &RowKey, turn: &Row| {
+        turn.kind.as_str() == TURN && asked.admits(TURN) && holds_fields(key, turn, fields)
+    };
     let mut keys: Vec<RowKey> = found.keys().cloned().collect();
     let mut place: HashMap<RowKey, usize> = keys.iter().cloned().enumerate().map(|(index, key)| (key, index)).collect();
     let mut turns: HashMap<usize, Row> = HashMap::new();
@@ -774,7 +837,7 @@ pub(super) fn fold_into_turns(core: &dyn CoreCalls, view: &dyn View, found: &mut
         }
         let turn = turn_of(&keys[index], message)
             .and_then(|key| core.memory().read_row(view, &key).map(|turn| (key, turn)))
-            .filter(|(key, turn)| turn.kind.as_str() == TURN && asked.admits(TURN) && passes_status_gate(key, turn, gated));
+            .filter(|(key, turn)| admits(key, turn) && passes_status_gate(key, turn, gated));
         let fold = match turn {
             Some((key, turn)) => {
                 let at = *place.entry(key.clone()).or_insert_with(|| {
@@ -835,29 +898,42 @@ pub(super) fn cut_to_reader_budget(served: &mut Vec<Served>, tokens: u64, critic
     cut_by_cost(served, tokens, critical, |row, _| Some(tokens_of(row)))
 }
 
-/// The tokens of a row's whole words.
+/// The tokens of a row's words as they stand in it.
 fn tokens_of(row: &Served) -> u64 {
     tiktoken_rs::o200k_base_singleton().count_ordinary(&row.text) as u64
 }
 
-/// The served rows cut to the reader's budget (`tokens`; 0: no cut), which counts what is served of them: whole rows
-/// where `longest` is 0, else a row too long as its passage ([`cut_with_passages`]). What was cut, which of it no step
-/// under this budget can serve, and for each row still served whether its text is all of its words.
+/// Cuts a row to the part of its words that was said of it, and tells whether that is all of them. `None`: it is no part of
+/// them, and the row stays as it was.
+pub(super) fn cut_to_span(row: &mut Served, span: Span) -> Option<ServedText> {
+    let part = span.of(&row.text)?;
+    if part.len() == row.text.len() {
+        return Some(ServedText::Whole);
+    }
+    row.text = part.to_owned();
+    Some(ServedText::Passage { whole: reference_of(&row.key) })
+}
+
+/// The served rows cut to the reader's budget (`tokens`; 0: no cut), which counts what is served of them: a row that is
+/// one of `parts` as it is, cut to its span before ([`cut_to_span`]); of the others whole rows where `longest` is 0, else
+/// a row too long as its passage ([`cut_with_passages`]). What was cut, which of it no step under this budget can serve,
+/// and for each row still served whether its text is all of its words.
 pub(super) fn serve_in_budget(
     served: &mut Vec<Served>,
     tokens: u64,
     longest: usize,
     question: &str,
+    mut parts: HashMap<RowKey, ServedText>,
     late: &dyn Fn() -> bool,
 ) -> (Vec<Cut>, BTreeSet<RowKey>, Vec<ServedText>) {
     let mut passages = HashMap::new();
     let (cut, past_budget) = match (longest, tokens) {
         (0, 0) => (Vec::new(), BTreeSet::new()),
         (0, _) => cut_to_reader_budget(served, tokens, &is_critical),
-        _ => cut_with_passages(served, tokens, longest, question, late, &mut passages),
+        _ => cut_with_passages(served, tokens, longest, question, &parts, late, &mut passages),
     };
     let whole_or_passage = |row: &mut Served| match passages.remove(&row.key) {
-        None => ServedText::Whole,
+        None => parts.remove(&row.key).unwrap_or(ServedText::Whole),
         Some(passage) => {
             row.text = passage;
             ServedText::Passage { whole: reference_of(&row.key) }
@@ -879,14 +955,16 @@ pub(super) fn said_of(texts: Vec<ServedText>, spread_stretches: Option<u32>) -> 
 /// the whole budget, is served as the passage of them that bears on the question, put in `passages` by the row's key. A
 /// passage is made only for a row that is then served: one that finds no room for it now is cut with no look at its
 /// words, and the next step offers it again. So the only row longer than the whole budget is one of which not one word
-/// fits it; that one is offered whole.
+/// fits it, and that one is offered whole; or one of `parts`, which is never made shorter than what was said of it.
 /// Once it is `late` no further row is counted in tokens: to count the long rows of one reply takes longer than all its
-/// reads. Each byte counts for a token then, so a row is served as a shorter passage and never past the budget.
+/// reads. Each byte counts for a token then, so a row is served as a shorter passage and never past the budget; one of
+/// `parts` that so has no room is offered again by the next step.
 fn cut_with_passages(
     served: &mut Vec<Served>,
     tokens: u64,
     longest: usize,
     question: &str,
+    parts: &HashMap<RowKey, ServedText>,
     late: &dyn Fn() -> bool,
     passages: &mut HashMap<RowKey, String>,
 ) -> (Vec<Cut>, BTreeSet<RowKey>) {
@@ -894,11 +972,16 @@ fn cut_with_passages(
     let longest = longest.min(usize::try_from(budget).unwrap_or(usize::MAX));
     let asked = LazyCell::new(|| Asked::of(question));
     cut_by_cost(served, budget, &is_critical, |row, left| {
+        let said = parts.contains_key(&row.key);
         // No token is shorter than a byte: with no budget to spend, a row so short is not counted.
-        if tokens == 0 && row.text.len() <= longest {
+        if tokens == 0 && (said || row.text.len() <= longest) {
             return Some(0);
         }
         let late = late();
+        if said {
+            let bytes = Some(row.text.len() as u64).filter(|bytes| *bytes <= left);
+            return if late { bytes } else { Some(tokens_of(row)) };
+        }
         let whole = match late {
             true => Some(row.text.len()).filter(|bytes| *bytes <= longest),
             false => tokens_within(&row.text, longest),
