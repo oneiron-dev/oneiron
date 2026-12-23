@@ -9,8 +9,9 @@ mod talk;
 use crate::declaration::{declaration, kind_draft, kind_kept};
 use crate::forms::{
     self, CopyTaken, FileMeta, ListReply, Made, PlaceArgs, ProposalArgs, Reply, ReplyState,
-    Summary, SummaryState, WhichArgs,
+    RunLink, Summary, SummaryState, WhichArgs,
 };
+use crate::from_run;
 use crate::stated::{Stated, check_budget};
 use crate::{PARENTS_YES_REQUIRED, REQUEST_ID_PURPOSE, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -219,6 +220,9 @@ pub(crate) struct DraftRow {
     // Left out when none is given, so a draft stored before this field still reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stated: Option<Stated>,
+    // Left out for an uploaded file, for the same reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_link: Option<RunLink>,
 }
 
 impl DraftRow {
@@ -267,6 +271,7 @@ impl DraftRow {
             decisions,
             copies: Vec::new(),
             stated: self.stated,
+            run_link: self.run_link,
         }
     }
 
@@ -299,6 +304,9 @@ struct KeptRow {
     // name no such field, and only a value that leaves it out reads them back as canonical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     archived: Option<bool>,
+    // Left out for an uploaded file, which is also how a root kept before this field reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_link: Option<RunLink>,
 }
 
 impl KeptRow {
@@ -330,6 +338,7 @@ struct ReadReply {
     decisions: Vec<forms::Decision>,
     copies: Vec<CopyTaken>,
     stated: Option<Stated>,
+    run_link: Option<RunLink>,
 }
 
 impl ReadReply {
@@ -348,6 +357,7 @@ impl ReadReply {
             decisions: self.decisions,
             copies: self.copies,
             stated: self.stated,
+            run_link: self.run_link,
             archived,
         }
     }
@@ -419,8 +429,10 @@ pub(crate) struct ValidatedProposal {
     pub items: u64,
     pub file: StoredFile,
     pub stated: Option<Stated>,
+    pub run_link: Option<RunLink>,
 }
 
+/// The terms of an uploaded file, or of a run's once [`from_run::fill`] has put it there.
 pub(crate) fn validate_proposal(args: &ProposalArgs) -> Result<ValidatedProposal, Refusal> {
     validate_name(&args.name)?;
     let parents = canonical_parents(&args.parents)?;
@@ -444,6 +456,7 @@ pub(crate) fn validate_proposal(args: &ProposalArgs) -> Result<ValidatedProposal
             size: args.file.size,
         },
         stated: args.stated.clone(),
+        run_link: None,
     })
 }
 
@@ -523,8 +536,9 @@ pub(crate) fn derive_request_id(
     let parent_count_le = (proposal.parents.len() as u64).to_le_bytes();
     let parent_stored: Vec<[u8; 33]> = proposal.parents.iter().map(Id::to_stored).collect();
     let stated = postcard::to_allocvec(&proposal.stated).expect("stated training encodes");
+    let run_link = postcard::to_allocvec(&proposal.run_link).expect("run link encodes");
 
-    let mut parts: Vec<&[u8]> = Vec::with_capacity(12 + parent_stored.len());
+    let mut parts: Vec<&[u8]> = Vec::with_capacity(13 + parent_stored.len());
     parts.push(random.as_slice());
     parts.push(proposal.name.as_bytes());
     parts.push(&place_bytes);
@@ -540,6 +554,7 @@ pub(crate) fn derive_request_id(
         parts.push(stored.as_slice());
     }
     parts.push(&stated);
+    parts.push(&run_link);
     Id::of(REQUEST_ID_PURPOSE, &parts)
 }
 
@@ -746,8 +761,15 @@ fn propose(
     args_bytes: &[u8],
     core: &dyn CoreCalls,
 ) -> Result<Answer, Refusal> {
-    let args: ProposalArgs = decode_strict(args_bytes)?;
-    let validated = validate_proposal(&args)?;
+    let mut args: ProposalArgs = decode_strict(args_bytes)?;
+    let run_link = match args.run {
+        Some(run) => Some(from_run::fill(core, run, &mut args)?),
+        None => None,
+    };
+    let validated = ValidatedProposal {
+        run_link,
+        ..validate_proposal(&args)?
+    };
     check_budget(validated.stated.as_ref(), &cx.settings)?;
     let caller = direct_person(cx, core)?;
 
@@ -776,6 +798,7 @@ fn propose(
         decisions: Vec::new(),
         words: String::new(),
         stated: validated.stated,
+        run_link: validated.run_link,
     };
     let wcx = WriteContext {
         writer: caller.writer,
@@ -904,6 +927,7 @@ fn keep(
         file: draft.file.clone(),
         settings_at_keep,
         archived: Some(false),
+        run_link: draft.run_link,
     };
     let sources = match root.parent_erase_takes_it() {
         Some(true) => parents,
@@ -931,22 +955,22 @@ fn ensure_expect(batch: &mut Batch, key: RowKey, expected: Expected) {
     }
 }
 
-fn decode_strict<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
+pub(crate) fn decode_strict<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
     match postcard::take_from_bytes(bytes) {
         Ok((value, [])) => Ok(value),
         _ => Err(invalid("invalid keepsake form")),
     }
 }
 
-fn encode_postcard<T: Serialize>(value: &T) -> Vec<u8> {
+pub(crate) fn encode_postcard<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain keepsake wire form")
 }
 
-fn invalid(why: &str) -> Refusal {
+pub(crate) fn invalid(why: &str) -> Refusal {
     Refusal::new(words::INVALID, why)
 }
 
-fn unavailable(why: &str) -> Refusal {
+pub(crate) fn unavailable(why: &str) -> Refusal {
     Refusal::new(words::UNAVAILABLE, why)
 }
 

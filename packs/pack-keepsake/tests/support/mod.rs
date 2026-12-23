@@ -31,6 +31,7 @@ pub fn proposal(name: &str, parents: Vec<Id>, bytes: Vec<u8>) -> ProposalArgs {
             bytes,
         },
         stated: None,
+        run: None,
     }
 }
 

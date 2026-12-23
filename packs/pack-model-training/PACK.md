@@ -7,9 +7,12 @@ a training part alone. `train.start` places a work order with the
 `gpu` pack on the owner's own machines; `train.start.outside` sends the training part to a service on the owner's
 key (a send: it asks). `train.take` checks every returned file against its hash and the trainer's report of
 fixed probes, and keeps the result as "kept, unproved": the pack's own replay of the probes is not built yet, so
-nothing binds from it. NOT BUILT YET (they refuse): `train.test` (scores the result on the held-out part),
-`train.bind` (an Owner's power: sets the seat's key to this exact result) and `train.unbind`. A yes to train is not
-a yes to serve.
+nothing binds from it. `train.result.file` reads a stretch (`from`, `len`) of one file of a taken result by its `name`,
+for the run's starter and the Owner, at the run's own place alone. With it comes what the run holds: the digest of the
+whole result, the pins of the training part and of the file, and `foreign_source`, true when words that are not the
+starter's own joined in the cut. A `len` of 0 asks for these alone. NOT BUILT YET (they refuse): `train.test` (scores
+the result on the held-out part), `train.bind` (an Owner's power: sets the seat's key to this exact result) and
+`train.unbind`. A yes to train is not a yes to serve.
 
 ## Start by a skill
 

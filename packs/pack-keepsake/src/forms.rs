@@ -131,6 +131,9 @@ pub struct ProposalArgs {
     pub file: ProposalFile,
     /// The keeper's own account of the training. Omitted or null states none.
     pub stated: Option<Stated>,
+    /// The training run of this vault whose model file is kept. Omitted or null uploads `file`.
+    /// The run gives `corpus_hash`, `items` and `file`, which are then sent empty.
+    pub run: Option<Id>,
 }
 
 /// Input of `keepsake.yes` and `keepsake.no`.
@@ -205,6 +208,17 @@ pub struct FileMeta {
     pub size: u64,
 }
 
+/// The training run a model was taken from, as the vault holds it and not as a keeper says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunLink {
+    pub run: Id,
+    /// The digest of the run's whole result, of which the model file is one file.
+    pub result_pin: Id,
+    /// Words that are not the run starter's own joined in the run's data set.
+    pub foreign_source: bool,
+}
+
 /// One parent's decision, in the parent's own words.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -234,6 +248,9 @@ pub struct ReadReply {
     pub copies: Vec<CopyTaken>,
     /// As the keeper gave it, or `None` when none was given or the keeper's part is gone.
     pub stated: Option<Stated>,
+    /// The run that made the file, or `None` for an uploaded one. With a run, `corpus_hash` and
+    /// `items` are the hash and the row count of the part it was trained on.
+    pub run_link: Option<RunLink>,
     /// Always `false` while pending: only a kept model can be archived.
     pub archived: bool,
 }

@@ -9,6 +9,7 @@ mod returned;
 mod sources;
 mod take;
 mod ticket;
+mod transfer;
 
 use crate::declaration::declaration;
 use crate::formats;
@@ -1545,6 +1546,8 @@ impl CompiledBody for TrainBody {
             self.read(cx, view, core, run_ref(self)?)
         } else if name == &verbs::LIST {
             self.list(cx, view, core)
+        } else if name == &verbs::RESULT_FILE {
+            self.result_file(cx, view, core, self.args(name, cx, input)?)
         } else if [verbs::TEST, verbs::BIND, verbs::UNBIND].contains(name) {
             // Not built in this run: `train.test` places the scorer's order (its workload's form is not published by
             // `gpu-jobs`), and a bind's nested set needs the core's setting forms in the contract (TRAIN-N1).

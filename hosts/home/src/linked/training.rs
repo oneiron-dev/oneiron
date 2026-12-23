@@ -43,6 +43,8 @@ pub(super) fn train<W: FormWalker>(w: &mut W) {
     w.form::<RunOutcome>(names::RUN_OUTCOME);
     w.form::<RunSeen>(names::RUN_SEEN);
     w.form::<Runs>(names::RUNS);
+    w.form::<ResultAsk>(names::RESULT_ASK);
+    w.form::<ResultSeen>(names::RESULT_SEEN);
     w.form::<PrepareChosen>(names::PREPARE_ARGS);
     w.form::<Prepared>(names::PREPARED);
     // A start is by a skill's version or by a recipe's name: the door reads either under the one form.

@@ -29,6 +29,8 @@ pub mod names {
     pub const RUN_OUTCOME: Name = Name::new("train.form.run_outcome");
     pub const RUN_SEEN: Name = Name::new("train.form.run_seen");
     pub const RUNS: Name = Name::new("train.form.runs");
+    pub const RESULT_ASK: Name = Name::new("train.form.result_ask");
+    pub const RESULT_SEEN: Name = Name::new("train.form.result_seen");
     pub const PREPARE_ARGS: Name = Name::new("train.form.prepare_args");
     pub const PREPARED: Name = Name::new("train.form.prepared");
     pub const START_ARGS: Name = Name::new("train.form.start_args");
@@ -123,13 +125,23 @@ pub enum RunsOn {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunState {
     Prepared,
-    Ordered { order: Id },
-    SentOut { key: Id },
+    Ordered {
+        order: Id,
+    },
+    SentOut {
+        key: Id,
+    },
     Returned,
-    CustodyFailed { word: Name },
+    CustodyFailed {
+        word: Name,
+    },
     Taken,
-    Testing { order: Id },
-    Scored { better: bool },
+    Testing {
+        order: Id,
+    },
+    Scored {
+        better: bool,
+    },
     Overlap,
     Binding,
     Bound,
@@ -139,16 +151,23 @@ pub enum RunState {
     /// Sent to the service through the filler the row names, whose answer did not prove that the service holds the
     /// run (it could not tell, or its answer was not at hand). The binding is pinned: `train.take` looks the run up
     /// by its key; no start sends it again.
-    SentUnconfirmed { key: Id },
+    SentUnconfirmed {
+        key: Id,
+    },
     /// The compute ended the run without a result (the service's word, or the order given up): written from that
     /// answer, never taken again.
-    GivenUp { why: Name },
+    GivenUp {
+        why: Name,
+    },
     /// The binding (the filler or the order's place, the spec and the run's key) is committed and the dispatch may
     /// have happened: every later act settles THIS binding (asks the same filler about the same key, or places with
     /// the same caller's key) before anything new may be chosen.
     /// `workload`: a run here, the workload of `gpu-jobs` it was pinned to; a retry and a cancel place with it under
     /// the run's own key, and so find the run's one order.
-    Dispatching { key: Id, workload: Option<Id> },
+    Dispatching {
+        key: Id,
+        workload: Option<Id>,
+    },
     /// Every returned file matched its pin and is kept, the end was for this run and spec, and the trainer's probe
     /// report holds; the pinned probes are NOT replayed by the pack's own check (it needs a serve of the bound
     /// model: local-inference). Not `Returned`: nothing binds from it.
@@ -472,6 +491,30 @@ pub struct Runs {
     pub runs: Vec<RunOutcome>,
 }
 
+/// `train.result.file`: a stretch of one file of a run's kept result, by the file's name. A `len` of 0 asks for the
+/// pins alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultAsk {
+    pub run: Id,
+    pub name: String,
+    pub from: u64,
+    pub len: u64,
+}
+
+/// `train.result.file`'s answer: the bytes asked for, and what the run says of the file they lie in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultSeen {
+    /// The digest of the whole result the run holds ([`RunRow::checkpoint`]).
+    pub result: Id,
+    /// The part the run trained on.
+    pub training: PartPin,
+    /// Words that are not the starter's own joined in the run's cut ([`RunRow::others_joined`] names their sources).
+    pub foreign_source: bool,
+    pub file: FilePin,
+    #[serde(with = "core_pack_api::rows::form::bytes")]
+    pub bytes: Vec<u8>,
+}
+
 /// A measure by name; a value that is not finite has no form and is refused (`train.not_finite`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Measure {
@@ -529,8 +572,17 @@ pub enum ComputeState {
     /// `timeline`: where the run changed its data mixture or restarted; `None` for a run with neither.
     /// `key` and `spec`: the run and the spec the end is for, echoed; `probes`: the trainer's report of each pinned
     /// probe read on the checkpoint and on its export (old `training_pack/connector.rs` lines 126 to 173).
-    Ended { files: Vec<FilePin>, measures: Vec<Measure>, timeline: Option<crate::timeline::DataTimeline>, key: Id, spec: Id, probes: Vec<ProbeOutcome> },
-    Failed { word: Name },
+    Ended {
+        files: Vec<FilePin>,
+        measures: Vec<Measure>,
+        timeline: Option<crate::timeline::DataTimeline>,
+        key: Id,
+        spec: Id,
+        probes: Vec<ProbeOutcome>,
+    },
+    Failed {
+        word: Name,
+    },
     CannotTell,
 }
 
@@ -575,9 +627,9 @@ pub struct ComputeFetch {
 /// The forms of `gpu-jobs` this pack uses, spelt again from its published names (fourth issue), fields in order.
 pub mod gpu {
     use core_pack_api::base::fingerprint::{Id, Purpose};
-    use core_pack_api::rows::scope::Place;
     use core_pack_api::base::register::Name;
     use core_pack_api::rows::scope::Moment;
+    use core_pack_api::rows::scope::Place;
     use core_pack_api::rows::store::BlobHash;
     use serde::{Deserialize, Serialize};
 
@@ -676,10 +728,17 @@ pub mod gpu {
     }
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub enum OrderState {
-        Open { blocked: Vec<Blocker>, earliest: Option<Moment> },
-        Placed { n: u16 },
+        Open {
+            blocked: Vec<Blocker>,
+            earliest: Option<Moment>,
+        },
+        Placed {
+            n: u16,
+        },
         Done,
-        GivenUp { why: Name },
+        GivenUp {
+            why: Name,
+        },
         Cancelled,
     }
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -704,7 +763,14 @@ pub mod gpu {
     /// placed at the run's place for its starter: read and cancelled by this id, never found by a field another
     /// placer writes.
     pub fn order_id_by_key(place: &Place, for_whom: Id, key: &[u8]) -> Id {
-        Id::of(ORDER_BY_KEY, &[&postcard::to_allocvec(place).expect("a place encodes"), for_whom.as_bytes(), key])
+        Id::of(
+            ORDER_BY_KEY,
+            &[
+                &postcard::to_allocvec(place).expect("a place encodes"),
+                for_whom.as_bytes(),
+                key,
+            ],
+        )
     }
 
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

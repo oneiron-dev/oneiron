@@ -285,6 +285,7 @@ impl VisibleKept {
             decisions,
             copies: copies::history(view, self.root.id, self.root.place, current),
             stated: stated.flatten(),
+            run_link: self.root.run_link,
         }
     }
 }
@@ -491,6 +492,7 @@ mod unit_tests {
             decisions: Vec::new(),
             words: String::new(),
             stated: None,
+            run_link: None,
         };
         let stored = form::encode(&draft).unwrap();
         assert!(!stored.windows(6).any(|bytes| bytes == b"stated"));

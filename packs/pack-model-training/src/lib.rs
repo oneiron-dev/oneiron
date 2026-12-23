@@ -54,6 +54,8 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const READ: Name = Name::new("train.read");
     pub const LIST: Name = Name::new("train.list");
+    /// One stretch of one file a take kept as a run's result, with the pins the run holds of it.
+    pub const RESULT_FILE: Name = Name::new("train.result.file");
     pub const PREPARE: Name = Name::new("train.prepare");
     pub const START: Name = Name::new("train.start");
     pub const START_OUTSIDE: Name = Name::new("train.start.outside");
@@ -197,10 +199,23 @@ pub mod words {
     pub const SKILL_UNFIT: Name = Name::new("train.skill_unfit");
 
     pub const ERROR_WORDS: &[Name] = &[
-        CUSTODY_FAILED, OVERLAP, NOT_BETTER, INPUT_UNREADABLE, NO_SUCH_RUN, NO_SUCH_ENTRY,
+        CUSTODY_FAILED,
+        OVERLAP,
+        NOT_BETTER,
+        INPUT_UNREADABLE,
+        NO_SUCH_RUN,
+        NO_SUCH_ENTRY,
         WRONG_STATE,
-        SET_EMPTY, NOT_FINITE, NOT_THIS_RESULT, TOO_LARGE, ORDER_REFUSED, PART_GONE, OUTSIDE_NOT_STOPPABLE,
-        DISPATCH_NOT_SETTLED, BASE_NOT_KEPT, SKILL_UNFIT,
+        SET_EMPTY,
+        NOT_FINITE,
+        NOT_THIS_RESULT,
+        TOO_LARGE,
+        ORDER_REFUSED,
+        PART_GONE,
+        OUTSIDE_NOT_STOPPABLE,
+        DISPATCH_NOT_SETTLED,
+        BASE_NOT_KEPT,
+        SKILL_UNFIT,
     ];
     pub const RECEIPT_WORDS: &[Name] = &[RETURNED, GIVEN_UP, GIVEN_UP_ORDER_MAY_STAND];
 }

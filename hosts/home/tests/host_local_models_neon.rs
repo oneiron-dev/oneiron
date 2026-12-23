@@ -540,6 +540,7 @@ fn home_vault_runs_local_models_and_keepsake_on_same_persistent_neon_runtime() {
             bytes: file_b_bytes.clone(),
         },
         stated: None,
+        run: None,
     };
     let (kept, _): (Reply, _) = host.call_typed("keepsake.propose", &propose, &place);
     assert_eq!(kept.state, ReplyState::Kept);
@@ -859,6 +860,7 @@ fn tampered_or_missing_runtime_registers_no_model_slot_port() {
             bytes: minimal_gguf,
         },
         stated: None,
+        run: None,
     };
     let (kept, _): (Reply, _) = host.call_typed("keepsake.propose", &propose, &place);
     assert_eq!(kept.state, ReplyState::Kept);

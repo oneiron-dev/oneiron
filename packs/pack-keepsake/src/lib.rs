@@ -4,6 +4,7 @@
 pub mod custody;
 mod declaration;
 pub mod forms;
+mod from_run;
 pub mod stated;
 
 pub use custody::KeepsakeBody;
@@ -90,13 +91,15 @@ pub mod words {
     pub const CANNOT_CONTINUE: Name = Name::new("keepsake.cannot_continue");
 }
 
-/// Names of the `model` pack this one leans on, copied from what that pack publishes.
+/// Names of the `model` and `train` packs this one leans on, copied from what they publish.
 pub mod leans_on {
     use core_pack_api::base::register::Name;
 
     pub const MODEL_SLOT: Name = Name::new("model.slot");
     /// Continues a text with a model file handed over by value. The host alone fills it.
     pub const MODEL_SLOT_CONTINUE: Name = Name::new("model.slot.continue");
+    /// Reads one file of a training run's result, with the run's own pins.
+    pub const TRAIN_RESULT_FILE: Name = Name::new("train.result.file");
 }
 
 /// Returns the compiled body for `pack-keepsake`.
@@ -118,7 +121,8 @@ mod unit_tests {
     use crate::custody::MODEL_FILE_NAME;
     use crate::forms::{
         Base, CopyReply, CopyTaken, DecisionArgs, FileMeta, ListReply, Made, PlaceArgs,
-        ProposalArgs, ReadReply, Reply, ReplyState, Stated, Summary, SummaryState, WhichArgs,
+        ProposalArgs, ReadReply, Reply, ReplyState, RunLink, Stated, Summary, SummaryState,
+        WhichArgs,
     };
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
@@ -130,6 +134,7 @@ mod unit_tests {
     use host_node::forms::Forms;
     use proptest::prelude::*;
     use serde_json::{Value, json};
+    use std::collections::BTreeSet;
 
     fn sample_id(label: &str) -> Id {
         Id::of(Purpose::new("keepsake.unit_test"), &[label.as_bytes()])
@@ -251,7 +256,10 @@ mod unit_tests {
         assert!(member_preset.powers.contains(&verbs::READ));
         assert!(member_preset.powers.contains(&verbs::TALK));
         assert!(member_preset.powers.contains(&verbs::PROPOSE));
-        assert!(decl.grant_asked.powers.is_empty());
+        assert_eq!(
+            decl.grant_asked.powers,
+            BTreeSet::from([leans_on::TRAIN_RESULT_FILE])
+        );
         assert!(
             decl.words
                 .role_presets
@@ -593,6 +601,7 @@ mod unit_tests {
             decisions: vec![],
             copies: vec![],
             stated: None,
+            run_link: None,
             archived: false,
         };
         let read_out = forms
@@ -613,7 +622,7 @@ mod unit_tests {
         let mut record = read_reply;
         assert_eq!(read_out["summary"]["parent_count"], 1);
         assert_eq!(read_out["summary"].as_object().unwrap().len(), 9);
-        assert_eq!(read_out.as_object().unwrap().len(), 14);
+        assert_eq!(read_out.as_object().unwrap().len(), 15);
         record.summary.state = SummaryState::Kept;
         record.kept_at = Some(record.summary.date);
         record.settings_at_keep = Some(Default::default());
@@ -622,6 +631,11 @@ mod unit_tests {
             at: Moment(101),
         });
         record.stated = Some(sample_statement());
+        record.run_link = Some(RunLink {
+            run: sample_id("run"),
+            result_pin: sample_id("result"),
+            foreign_source: true,
+        });
         let copy = CopyReply { record, bytes };
         for verb in [verbs::PARENT_COPY, verbs::COPY] {
             let output = forms

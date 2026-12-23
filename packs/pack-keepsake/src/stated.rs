@@ -156,6 +156,7 @@ mod unit_tests {
                 bytes,
             },
             stated,
+            run: None,
         };
         let terms = validate_proposal(&args).expect("valid");
         let place = Place::whole_world(id(b"world"));

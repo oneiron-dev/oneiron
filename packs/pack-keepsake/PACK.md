@@ -13,10 +13,14 @@ installs it.
 - `keepsake.talk` (included in the `Member` role preset): grants `keepsake.talk` at the
   covered place. A room roster entry alone does not, and neither does being a parent.
 - `keepsake.propose` (included in the `Member` role preset): grants `keepsake.propose` at the
-  covered place.
+  covered place. To name a training run in it (below) you also need the `train` pack's power
+  `train.result.file` there, which is in no role preset.
 - `keepsake.archive`, `keepsake.restore` and `keepsake.delete` (no role preset): three
   separate powers, each granting the verb of its own name at the covered place and neither
   of the other two.
+
+The pack asks the Owner for one power of its own, `train.result.file`. It uses it only to read
+the run that a proposal names.
 
 ## When is a model kept?
 The risky vault setting `keepsake.parents_yes_required` defaults to `false`. Only the Owner
@@ -35,7 +39,7 @@ or someone with an Owner Grant naming the key can change it.
 ## Verbs (direct authenticated person only, exact place)
 - `keepsake.propose`: propose one copy of a GGUF v3 model file (`model.gguf`) for one or
   more distinct standing parents (humans or agents). Returns `kept` or `proposed`. It can
-  carry a stated training (below).
+  name a training run in place of the file, and carry a stated training (both below).
 - `keepsake.yes` and `keepsake.no`: a named standing parent answers for themselves. Send
   `id` and `words` (use `""` for no words). The verb gives the answer; text is verbatim.
 - `keepsake.list`: lists visible entries strictly at the call place, sorted by id
@@ -48,8 +52,9 @@ or someone with an Owner Grant naming the key can change it.
   actual keep, including the copy and parent erase settings but not `keepsake.no_delete`
   or the two talk limits, which a keep does not freeze. `copies` lists each answered
   release (`who`, `at`) by time then act id, including repeats, or `[]` while pending.
-  `stated` is the keeper's stated training or null. `archived` is always `false` while
-  pending. Never returns file bytes or a loader handle.
+  `stated` is the keeper's stated training or null. `run_link` is the training run the model
+  came from, or null for an uploaded file. `archived` is always `false` while pending. Never
+  returns file bytes or a loader handle.
 - `keepsake.parent_copy` and `keepsake.copy`: send just the `id` of a kept model. The
   answer pairs its full `record` (as in `keepsake.read`, including this release) with
   `bytes` (the entire file, verified against its recorded size, digest and GGUF header).
@@ -61,6 +66,28 @@ or someone with an Owner Grant naming the key can change it.
 The risky vault setting `keepsake.no_parent_copy` defaults to `false`. When it is on,
 `keepsake.parent_copy` is unavailable, even for an earlier keep. This setting is checked
 at release, not decided by the snapshot at keep. It does not restrict `keepsake.copy`.
+
+## From a training run
+A model trained in this vault can be kept without sending its file. `run` on `keepsake.propose`
+is optional: leave it out, or send null, to upload a file. Otherwise it is the id of a run of the
+`train` pack that you started at this same place and whose result was taken (`train.take`). The
+result's `model.gguf` is kept, under the same checks as an uploaded file.
+
+The run says what the file is, so send every other word for it empty: `corpus_hash` and
+`file.hash` are 64 zeros, `items` and `file.size` are `0`, `file.name` is `""` and `file.bytes` is
+`[]`. Anything else there is `keepsake.invalid`. `keepsake.read` and the `record` of a copy then
+give the hash of the part the run trained on as `corpus_hash`, its number of rows as `items`, and
+`run_link`, which has these fields:
+
+- `run`: the id of the run.
+- `result_pin`: the digest of the run's whole result, `checkpoint` in `train.read`.
+- `foreign_source`: `true` when words that are not the run starter's own joined in its data set.
+
+Nobody can state a `run_link`; it is only ever read from the run. The kept model is a copy of its
+own, so discarding the run later changes neither the model nor the link. When the run cannot be
+used, the refusal is the `train` pack's own. Without that pack, or without the power, it is the
+Gate's own, and everything else here works as before. The answer to such a proposal is given
+once: the same call sent again is told that it is done, and `keepsake.list` shows the model.
 
 ## Stated training
 The keeper can say how the model was trained. `stated` on `keepsake.propose` is optional:
@@ -129,7 +156,8 @@ holds all `n` branches in order. Otherwise there is one refusal and no branch.
   takes the pending draft and releases its file. A separate keeper never votes.
 - `keepsake.kept` travels. After the keep only its archive bit changes. Anyone
   in the place within the allowed history and band can see the model row. It contains
-  the original `parent_count`, not people's identities, the display name or answers.
+  the original `parent_count` and the run link, not people's identities, the display name or
+  answers.
 - The risky vault setting `keepsake.parent_erase_takes_it` defaults to `false`.
   By default erasing a parent leaves the kept model and file intact, even after the
   last parent. When on at immediate keep or the final yes, erasing any parent takes

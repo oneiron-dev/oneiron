@@ -176,6 +176,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     vec![
         VerbDecl::read(verbs::READ, form::RUN_REF, form::RUN_SEEN),
         VerbDecl::read(verbs::LIST, form::NOTHING, form::RUNS),
+        VerbDecl::read(verbs::RESULT_FILE, form::RESULT_ASK, form::RESULT_SEEN),
         VerbDecl::write(
             verbs::PREPARE,
             form::PREPARE_ARGS,

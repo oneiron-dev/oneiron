@@ -191,6 +191,8 @@ pub fn declaration() -> Declaration {
         verbs::DELETE,
         verbs::TALK,
     ];
+    // The Grant it asks for itself: a proposal that names a run reads the run's file by this verb.
+    d.grant_asked.powers = [leans_on::TRAIN_RESULT_FILE].into();
     d.words.purposes =
         vec![Name::parse(REQUEST_ID_PURPOSE.as_str()).expect("keepsake request id purpose")];
     d.words.error_words = vec![
