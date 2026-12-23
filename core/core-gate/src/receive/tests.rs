@@ -582,3 +582,66 @@ fn st_7_pk_1_a_row_of_a_kind_b_does_not_know_is_carried_untouched_shown_to_nobod
     assert!(f.c.store.shown().get(&key).is_some(), "C knows the kind and shows it");
     assert_same_fold(&f.a, &f.c);
 }
+
+/// Finding 4: `settle_catalogue` deletes `gate.local/proved_catalogue/<pack>` both when an arriving
+/// delete removes `pack.catalogue/<pack>` and when a fresh/re-installed `Unit::Catalogue` arrives
+/// while `view.get(&c.key)` is `None`.
+#[test]
+fn settle_catalogue_cleans_stale_proved_catalogue_on_delete_and_fresh_install() {
+    let mut f = fixture(true, Reach::Vault);
+    sync(&mut f.a, &mut f.b, 32);
+    let decl = notes_pack();
+    let cat_key = core_pack::row_key(&NOTES);
+    let proved_key = crate::open::proved_catalogue_key(&NOTES);
+
+    // Install `notes` on A with its Owner `ACT_INSTALL` so A holds a proved `pack.catalogue/notes`.
+    let (_, install_batch) =
+        core_pack::install_given(&f.a.store.snapshot(), &decl, false, log::log_place()).unwrap();
+    let install_payload = bytes(&core_pack::InstallAct { pin: decl.pin() });
+    acts(&mut f.a, &f.o, vec![(core_pack::ACT_INSTALL, install_payload)], install_batch, 35);
+    let a_cat = raw(&f.a, &cat_key).expect("A holds notes catalogue row");
+
+    // Seed a stale `proved_catalogue/notes` on B while `pack.catalogue/notes` is absent.
+    write(
+        &mut f.b,
+        &f.o,
+        "seed-stale-proved",
+        Batch::new().put(crate::open::proved_catalogue_draft(&NOTES, &a_cat)),
+        40,
+    );
+    assert!(raw(&f.b, &cat_key).is_none());
+    assert!(raw(&f.b, &proved_key).is_some());
+
+    // 1) Arriving delete of `pack.catalogue/notes` triggers `settle_catalogue` to delete proved.
+    let snap = f.b.store.snapshot();
+    let delete_taken = Taken {
+        outcome: Outcome::Applied,
+        carried: vec![Op::Delete { key: cat_key.clone() }],
+        batch: Batch::new(),
+        then: Vec::new(),
+    };
+    let dummy_unit = Unit::Row(CarriedRow::new(
+        RowKey::new(NOTE, b"dummy".to_vec()),
+        a_cat.clone(),
+        MergeRule::LaterStamp,
+        Vec::new(),
+    ));
+    let settled = settle_catalogue(&f.b, &snap, &dummy_unit, delete_taken)
+        .expect("settle succeeds");
+    assert!(
+        settled
+            .batch
+            .wants
+            .iter()
+            .any(|w| matches!(w, Want::Delete(k) if *k == proved_key)),
+        "arriving delete of pack.catalogue must delete proved_catalogue/<pack>"
+    );
+
+    // 2) Sync A -> B (`view.get(&c.key)` is `None` on B): stale `proved_catalogue/notes` is removed.
+    sync(&mut f.a, &mut f.b, 45);
+    assert!(raw(&f.b, &cat_key).is_some(), "re-installed catalogue row landed");
+    assert!(
+        raw(&f.b, &proved_key).is_none(),
+        "stale proved_catalogue/<pack> must be removed on fresh Unit::Catalogue arrival"
+    );
+}

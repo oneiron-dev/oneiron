@@ -728,6 +728,7 @@ fn land_with_outcomes(
     // `core_replica::stamp_from`), so a row written again after its delete is not taken away on any machine.
     let mut stamp_when =
         core_replica::stamp_from(&before, &gate.tables.kinds, &batch, times.recording);
+    stamp_when = proved_catalogue_stamp_floor(&before, &batch, stamp_when);
     if plan.header.verb == crate::core_body::part_a::memory::OPEN_HELD
         || plan.header.verb == crate::core_body::part_b::replica_versions::SETTLE_VERSIONS
     {
@@ -795,7 +796,8 @@ fn land_with_outcomes(
         &plan.header.verb,
         plan.end,
         &stamp,
-        &ops[stamped_start..],
+        &ops,
+        stamped_start,
     );
 
     // d. The receipt: the keys the change puts or deletes and the acts appended, never a row's content. It is
@@ -1586,26 +1588,68 @@ fn commit_proves_text_witness(
     false
 }
 
-/// Keeps Gate-local (`TABLE_LOCAL`) `proved_catalogue/<pack>` synchronized with local mutations
-/// to `pack.catalogue` in a rooted vault: removes it once `pack.catalogue` becomes directly
-/// Owner-proved again (e.g. `pack.accept_upgrade`), or updates it by projecting replicated
-/// mutations (`switch_off`, `switch_on`, `remove`, proved `upgrade`/`record_verdict`) onto the
-/// Owner-proved base row with the commit's final stamp (preserving PK-7).
+/// Raises `stamp_when` strictly past any Owner-proved `proved_catalogue/<pack>` stamp written in
+/// `batch` (e.g. `settle_catalogue` storing an arriving `winner`) or held in `before` for any
+/// `pack.catalogue/<pack>` written in `batch`, so local writes never stamp backwards behind a peer.
+fn proved_catalogue_stamp_floor(
+    before: &dyn View,
+    batch: &Batch,
+    mut stamp_when: core_rows::scope::Moment,
+) -> core_rows::scope::Moment {
+    let past = |m: core_rows::scope::Moment| core_rows::scope::Moment(m.0.saturating_add(1));
+    for want in &batch.wants {
+        let Want::Put(draft) = want else { continue };
+        if crate::open::is_proved_catalogue_key(&draft.key) {
+            if let Some(proved) = crate::open::decode_proved_catalogue_bytes(&draft.body) {
+                stamp_when = stamp_when.max(past(proved.stamp.when));
+            }
+        } else if draft.key.table == core_pack::TABLE_CATALOGUE
+            && let Ok(name) = std::str::from_utf8(&draft.key.key)
+            && let Ok(pack) = Name::parse(name)
+            && let Some(saved) = crate::open::read_proved_catalogue(before, &pack)
+        {
+            stamp_when = stamp_when.max(past(saved.stamp.when));
+        }
+    }
+    stamp_when
+}
+
+/// Keeps Gate-local (`TABLE_LOCAL`) `proved_catalogue/<pack>` synchronized with local and received
+/// mutations to `pack.catalogue` in a rooted vault: removes it on delete or once `pack.catalogue`
+/// becomes directly Owner-proved again (e.g. `pack.accept_upgrade`), or updates it by projecting
+/// replicated mutations (`switch_off`, `switch_on`, `remove`, proved `upgrade`/`record_verdict`)
+/// onto the Owner-proved base row with the commit's final stamp (preserving PK-7).
 fn commit_proved_catalogue_ops(
     before: &dyn View,
     folded: &crate::folded::Folded,
     verb: &Name,
     end: ReceiptEnd,
     stamp: &Stamp,
-    stamped_ops: &[Op],
+    ops: &[Op],
+    stamped_start: usize,
 ) -> Vec<Op> {
-    if !folded.rooted || end == ReceiptEnd::Received || *verb == crate::open::VERB_PACK_AUTO_LANDED
-    {
+    if !folded.rooted || *verb == crate::open::VERB_PACK_AUTO_LANDED {
         return Vec::new();
     }
+    let mut proved_already_touched = std::collections::BTreeSet::new();
+    for op in ops {
+        match op {
+            Op::Put { key, .. } | Op::Delete { key }
+                if crate::open::is_proved_catalogue_key(key) =>
+            {
+                proved_already_touched.insert(key.clone());
+            }
+            _ => {}
+        }
+    }
+    let scan_ops = if end == ReceiptEnd::Received {
+        ops
+    } else {
+        &ops[stamped_start..]
+    };
     let mut touched: std::collections::BTreeMap<RowKey, Option<&core_rows::store::Row>> =
         std::collections::BTreeMap::new();
-    for op in stamped_ops {
+    for op in scan_ops {
         match op {
             Op::Put { key, row } if key.table == core_pack::TABLE_CATALOGUE => {
                 touched.insert(key.clone(), Some(row));
@@ -1628,6 +1672,9 @@ fn commit_proved_catalogue_ops(
             continue;
         };
         let proved_key = crate::open::proved_catalogue_key(&pack);
+        if proved_already_touched.contains(&proved_key) {
+            continue;
+        }
         let Some(row) = final_op else {
             if before.get(&proved_key).is_some() {
                 out.push(Op::Delete { key: proved_key });
@@ -1643,10 +1690,16 @@ fn commit_proved_catalogue_ops(
             }
             continue;
         }
+        if end == ReceiptEnd::Received {
+            continue;
+        }
         let Some(saved) = crate::open::read_proved_catalogue(before, &pack) else {
             continue;
         };
-        if let Some(projected) = core_pack::project_auto_landed_to_proved(&key, row, &saved, pins) {
+        let previous = before.get(&key);
+        if let Some(projected) =
+            core_pack::project_auto_landed_commit(&key, previous.as_ref(), row, &saved, pins)
+        {
             let draft = crate::open::proved_catalogue_draft(&pack, &projected);
             let local_row = core_rows::store::Row::new(draft.kind, draft.place, *stamp, draft.body);
             out.push(Op::Put {

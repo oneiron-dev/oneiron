@@ -909,13 +909,60 @@ fn settle_catalogue(
     unit: &Unit,
     mut taken: Taken,
 ) -> Result<Taken, Refusal> {
-    let Unit::Catalogue(c) = unit else {
-        return Ok(taken);
-    };
     if !gate.folded.rooted || !matches!(taken.outcome, Outcome::Applied | Outcome::Unchanged) {
         return Ok(taken);
     }
+
+    // Whenever an arriving delete removes `pack.catalogue/<pack>`, delete any local
+    // `proved_catalogue/<pack>` in the same commit so a later re-install never meets a stale base.
+    let deleted_packs: Vec<Name> = taken
+        .carried
+        .iter()
+        .filter_map(|op| match op {
+            Op::Delete { key } if key.table == core_pack::TABLE_CATALOGUE => Some(key),
+            _ => None,
+        })
+        .chain(taken.batch.wants.iter().filter_map(|w| match w {
+            Want::Delete(key) if key.table == core_pack::TABLE_CATALOGUE => Some(key),
+            _ => None,
+        }))
+        .filter_map(|key| {
+            std::str::from_utf8(&key.key)
+                .ok()
+                .and_then(|s| Name::parse(s).ok())
+        })
+        .collect();
+    for pack in deleted_packs {
+        let proved_key = crate::open::proved_catalogue_key(&pack);
+        let already = taken.batch.wants.iter().any(|w| match w {
+            Want::Put(d) => d.key == proved_key,
+            Want::Delete(k) => *k == proved_key,
+            Want::Owe { .. } => false,
+        });
+        if !already && let Some(saved_entry) = view.get(&proved_key) {
+            taken.batch = std::mem::take(&mut taken.batch)
+                .expect(proved_key.clone(), Expected::Version(saved_entry.version()))
+                .delete(proved_key);
+            taken.outcome = Outcome::Applied;
+        }
+    }
+
+    let Unit::Catalogue(c) = unit else {
+        return Ok(taken);
+    };
     let Some(local_row) = view.get(&c.key) else {
+        // Freshly installed / re-installed pack: clear any stale `proved_catalogue/<pack>` left
+        // behind from an earlier forgotten install.
+        if taken.outcome == Outcome::Applied
+            && let Some(arriving) = core_pack::read_body(&c.row.body)
+        {
+            let proved_key = crate::open::proved_catalogue_key(arriving.name());
+            if let Some(saved_entry) = view.get(&proved_key) {
+                taken.batch = std::mem::take(&mut taken.batch)
+                    .expect(proved_key.clone(), Expected::Version(saved_entry.version()))
+                    .delete(proved_key);
+            }
+        }
         return Ok(taken);
     };
     let Some(local) = core_pack::read_body(&local_row.body) else {
@@ -928,9 +975,7 @@ fn settle_catalogue(
     if arriving.name() != &pack {
         return Ok(taken);
     }
-    let Some(pins) = gate.folded.pins.get(&pack) else {
-        return Ok(taken);
-    };
+    let pins = gate.folded.pins.get(&pack);
     let proved_key = crate::open::proved_catalogue_key(&pack);
     let clear_key = |taken: &mut Taken| {
         taken.carried.retain(|op| {
@@ -965,11 +1010,11 @@ fn settle_catalogue(
         clear_key(taken);
         taken.outcome = Outcome::Unchanged;
     };
-    let take_arriving = |taken: &mut Taken| {
+    let take_merged = |taken: &mut Taken, row: core_rows::store::Row| {
         clear_key(taken);
         taken.carried.push(Op::Put {
             key: c.key.clone(),
-            row: c.row.clone(),
+            row,
         });
         taken.batch = std::mem::take(&mut taken.batch)
             .expect(c.key.clone(), Expected::Version(local_row.version()));
@@ -977,25 +1022,34 @@ fn settle_catalogue(
         taken.outcome = Outcome::Applied;
         taken.then.push(Then::RebuildTables);
     };
+    let take_arriving = |taken: &mut Taken| {
+        take_merged(taken, c.row.clone());
+    };
 
-    if core_pack::proved_by_installs(&c.key, &local_row, pins) {
-        if local.choice.pin != arriving.choice.pin {
-            let local_saw = local.choice.saw.contains(&arriving.choice.pin);
-            let arriving_saw = arriving.choice.saw.contains(&local.choice.pin);
-            match (local_saw, arriving_saw) {
-                (true, false) => keep_local(&mut taken),
-                (false, true) => take_arriving(&mut taken),
-                (true, true) | (false, false) => {
-                    if taken.outcome == Outcome::Applied {
-                        delete_proved(&mut taken);
-                    }
+    if pins.is_none_or(|pins| core_pack::proved_by_installs(&c.key, &local_row, pins)) {
+        if local.apart.is_none()
+            && arriving.apart.is_none()
+            && local.choice.pin == arriving.choice.pin
+            && local.choice.saw == arriving.choice.saw
+        {
+            if taken.outcome == Outcome::Applied {
+                delete_proved(&mut taken);
+            }
+            return Ok(taken);
+        }
+        match core_pack::merge_catalogue_rows(&local_row, &c.row) {
+            Some(core_pack::CatalogueMerge::KeepLocal) => keep_local(&mut taken),
+            Some(core_pack::CatalogueMerge::TakeArriving) => take_arriving(&mut taken),
+            Some(core_pack::CatalogueMerge::Merged(merged)) => take_merged(&mut taken, merged),
+            None => {
+                if taken.outcome == Outcome::Applied {
+                    delete_proved(&mut taken);
                 }
             }
-        } else if taken.outcome == Outcome::Applied {
-            delete_proved(&mut taken);
         }
         return Ok(taken);
     }
+    let pins = pins.expect("handled above");
 
     let Some(saved_entry) = view.get(&proved_key) else {
         take_arriving(&mut taken);
@@ -1014,25 +1068,15 @@ fn settle_catalogue(
         return Ok(taken);
     };
 
-    if saved_body.choice.pin != arriving.choice.pin {
-        let saved_saw = saved_body.choice.saw.contains(&arriving.choice.pin);
-        let arriving_saw = arriving.choice.saw.contains(&saved_body.choice.pin);
-        match (saved_saw, arriving_saw) {
-            (false, true) => take_arriving(&mut taken),
-            (true, false) => keep_local(&mut taken),
-            (true, true) | (false, false) => {
-                match core_replica::merge_rows(
-                    core_replica::MergeRule::LaterStamp,
-                    &c.key,
-                    &saved_row,
-                    &c.row,
-                )? {
-                    core_replica::Merged::Take(_) => take_arriving(&mut taken),
-                    core_replica::Merged::Keep | core_replica::Merged::SetAside { .. } => {
-                        keep_local(&mut taken);
-                    }
-                }
-            }
+    if saved_body.apart.is_some()
+        || arriving.apart.is_some()
+        || saved_body.choice.pin != arriving.choice.pin
+    {
+        match core_pack::merge_catalogue_rows(&saved_row, &c.row) {
+            Some(core_pack::CatalogueMerge::KeepLocal) => keep_local(&mut taken),
+            Some(core_pack::CatalogueMerge::TakeArriving) => take_arriving(&mut taken),
+            Some(core_pack::CatalogueMerge::Merged(merged)) => take_merged(&mut taken, merged),
+            None => take_arriving(&mut taken),
         }
         return Ok(taken);
     }
@@ -1047,10 +1091,6 @@ fn settle_catalogue(
             keep_local(&mut taken);
         }
         core_replica::Merged::Take(winner) => {
-            if arriving.apart.is_some() {
-                take_arriving(&mut taken);
-                return Ok(taken);
-            }
             let Some(merged_local) = core_pack::apply_proved_to_auto_landed(
                 &local,
                 local_row.stamp,

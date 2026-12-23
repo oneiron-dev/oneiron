@@ -635,3 +635,479 @@ fn auto_land_with_new_setting_key_and_job_opens_cleanly() {
             .is_some()
     );
 }
+
+fn settled_by(lab: &mut Lab, who: &Device, answer: CallAnswer) -> core_gate::types::Receipt {
+    let CallAnswer::Held { held, receipt } = answer else {
+        return done(answer).1;
+    };
+    done(lab.answer(who, held, Reply::ApproveOnce));
+    let report = lab.tick();
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    report
+        .receipts
+        .into_iter()
+        .find(|r| r.call == receipt.call)
+        .unwrap()
+}
+
+fn proved_catalogue_key(pack: &Name) -> core_rows::store::RowKey {
+    let mut key = b"proved_catalogue/".to_vec();
+    key.extend_from_slice(pack.as_str().as_bytes());
+    core_rows::store::RowKey::new(core_gate::kinds::TABLE_LOCAL, key)
+}
+
+fn read_proved_catalogue_row(lab: &Lab, pack: &Name) -> Option<core_rows::store::Row> {
+    let entry = lab.gate.store.snapshot().get(&proved_catalogue_key(pack))?;
+    core_rows::store::Row::from_stored(&entry.body)
+        .ok()
+        .or_else(|| entry.read())
+}
+
+fn deliver_one_way(from: &mut Lab, to: &mut Lab) {
+    let from_t = from.next();
+    let units = from.gate.units_for(to.machine(), from_t);
+    let to_t = to.next();
+    let report = to.gate.receive(from.machine(), units, to_t);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+}
+
+/// Finding 1: after installing `v1` with `carry_give` and a staged widening upgrade, an
+/// auto-landed peer running `tick()` (`pack.record_verdict(v2)`) at `t2 > t1` must NOT spuriously
+/// rewrite `proved_catalogue/<pack>`, so Peer A's earlier `pack.switch_off` and `pack.remove` win
+/// on both peers after sync (never reverted to `Active`).
+#[test]
+fn auto_landed_tick_verdict_does_not_revert_peer_switch_off_or_remove() {
+    let mut first = Lab::with_packs(vec![lantern(1, &[])]);
+    let mina = first.let_in("Mina", &[LIT, powers::READ]);
+    let mut peer_b = first.pair_in_folder();
+
+    // Confirm `v1` carries `gives[v1]` on both peers (because `lantern` asks `powers::READ`).
+    let v1 = lantern(1, &[]);
+    let (_, initial_row) = read_row(&first.gate.store.snapshot(), &LANTERN)
+        .unwrap()
+        .unwrap();
+    assert!(initial_row.gives.contains_key(&v1.0.content_hash()));
+
+    // Stage widening `v5` on Peer A and sync to Peer B so `saved_body` ALSO carries `upgrade = Some(v5)`.
+    let v5 = lantern(5, &[powers::WORK]);
+    let up_req = upgrade_req(&mut first, &v5);
+    let up_answer = first.tell(OWNER, &up_req);
+    first.settled(up_answer);
+    first.exchange(&mut peer_b.gate);
+
+    // Peer B opens `v2` (non-widening over `v1`), auto-lands `v2`, and owes `WORK_TEST_RUN`.
+    let v2 = lantern(2, &[]);
+    let mut peer_b = peer_b.reopen_with(vec![v2.clone()]);
+    assert_eq!(lit(&mut peer_b, &mina), Some(2));
+    let proved_before_tick =
+        read_proved_catalogue_row(&peer_b, &LANTERN).expect("auto-land saved proved_catalogue");
+
+    // Peer A switches off at `t1`.
+    first.owner(SWITCH_OFF, &LANTERN);
+    assert_eq!(lantern_entry(&mut first, OWNER).state, PackState::Off);
+
+    // Auto-landed Peer B runs `tick()` (`record_verdict(v2)`) at strictly later `t2 > t1`.
+    peer_b.clock = first.clock + 5_000;
+    let tick_report = peer_b.tick();
+    assert!(tick_report.refused.is_empty(), "{:?}", tick_report.refused);
+    let (_, b_after_tick) = read_row(&peer_b.gate.store.snapshot(), &LANTERN)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        b_after_tick.verdict,
+        Some(Verdict {
+            hash: v2.0.content_hash(),
+            passed: true,
+        })
+    );
+    assert_eq!(
+        read_proved_catalogue_row(&peer_b, &LANTERN),
+        Some(proved_before_tick),
+        "tick verdict on auto-landed v2 must not rewrite proved_catalogue"
+    );
+
+    // Sync: BOTH peers converge to `Off` (never reverted to `Active`) and preserve staged `v5`.
+    first.exchange(&mut peer_b.gate);
+    for side in [&mut first, &mut peer_b] {
+        assert_eq!(lantern_entry(side, Some(&mina)).state, PackState::Off);
+        assert_lit_stopped(side, &mina);
+        let (_, row) = read_row(&side.gate.store.snapshot(), &LANTERN)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.state, PackState::Off);
+        assert_eq!(row.upgrade.as_ref().map(|u| &u.pin), Some(&v5.0.pin()));
+    }
+
+    // Switch back on and repeat the race with `pack.remove` at `t3` vs `tick()` on a fresh
+    // auto-land `v3` at `t4 > t3`.
+    first.owner(SWITCH_ON, &LANTERN);
+    first.exchange(&mut peer_b.gate);
+    let v3 = lantern(3, &[]);
+    let mut peer_b = peer_b.reopen_with(vec![v3.clone()]);
+    assert_eq!(lit(&mut peer_b, &mina), Some(3));
+
+    first.owner(REMOVE, &LANTERN);
+    assert_eq!(lantern_entry(&mut first, OWNER).state, PackState::Removed);
+
+    peer_b.clock = first.clock + 5_000;
+    let tick_report = peer_b.tick();
+    assert!(tick_report.refused.is_empty(), "{:?}", tick_report.refused);
+
+    first.exchange(&mut peer_b.gate);
+    for side in [&mut first, &mut peer_b] {
+        assert_eq!(lantern_entry(side, Some(&mina)).state, PackState::Removed);
+        assert_lit_stopped(side, &mina);
+        let (_, row) = read_row(&side.gate.store.snapshot(), &LANTERN)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.state, PackState::Removed);
+    }
+}
+
+/// Finding 2: when Peer A commits with its clock far ahead (and multiple commits on the same tick)
+/// and syncs `winner` to auto-landed Peer B, Peer B's `pack.catalogue` stamp advances past
+/// `winner.stamp`, and subsequent local Owner mutations on Peer B (`switch_on`, `upgrade`,
+/// `switch_off`) strictly advance `stamp` past `winner.stamp` and win on BOTH peers.
+#[test]
+fn local_owner_mutation_on_auto_landed_peer_advances_stamp_past_peer_winner() {
+    let mut first = Lab::with_packs(vec![lantern(1, &[])]);
+    let mina = first.let_in("Mina", &[LIT, powers::READ]);
+    let owner_dev = first.next_owner_device();
+    let peer_b = first.pair_in_folder();
+
+    let v2 = lantern(2, &[]);
+    let mut peer_b = peer_b.reopen_with(vec![v2.clone()]);
+    assert_eq!(lit(&mut peer_b, &mina), Some(2));
+
+    // Peer A's clock jumps far ahead of Peer B and executes multiple commits on the same tick.
+    let ahead_ms = peer_b.clock + 50_000;
+    for (idx, verb) in [SWITCH_OFF, SWITCH_ON, SWITCH_OFF].into_iter().enumerate() {
+        let call =
+            core_gate::types::CallId::of(&[b"same-tick-peer-a", &(idx as u64).to_le_bytes()]);
+        let input = first.frame(&verb, encode(&LANTERN), core_gate::open::vault_place());
+        let t = at(ahead_ms);
+        let req = CallReq {
+            call,
+            verb,
+            input,
+            presented: first.proof(OWNER, call, t),
+            for_whom: None,
+            place: core_gate::open::vault_place(),
+        };
+        done(first.gate.call(req, t));
+    }
+    first.clock = ahead_ms + 100;
+
+    let cat_key = core_pack::row_key(&LANTERN);
+    let winner_stamp = first.gate.store.snapshot().get(&cat_key).unwrap().stamp;
+    assert!(winner_stamp.when.0 >= ahead_ms + 2);
+    assert!(peer_b.clock < winner_stamp.when.0);
+
+    // Sync Peer A -> Peer B: Peer B observes `Off` and its `pack.catalogue` stamp advances past `winner.stamp`.
+    deliver_one_way(&mut first, &mut peer_b);
+    assert_eq!(
+        lantern_entry(&mut peer_b, Some(&mina)).state,
+        PackState::Off
+    );
+    let b_cat_after_recv = peer_b.gate.store.snapshot().get(&cat_key).unwrap();
+    assert!(
+        b_cat_after_recv.stamp.when > winner_stamp.when,
+        "settle_catalogue must advance pack.catalogue past winner.stamp"
+    );
+
+    // Peer B (clock still way behind Peer A!) commits local Owner `switch_on`.
+    assert!(peer_b.clock < winner_stamp.when.0);
+    let on_ans = peer_b.call(&owner_dev, SWITCH_ON, &LANTERN);
+    settled_by(&mut peer_b, &owner_dev, on_ans);
+    let b_proved_after_on = read_proved_catalogue_row(&peer_b, &LANTERN).unwrap();
+    assert!(
+        b_proved_after_on.stamp.when > winner_stamp.when,
+        "local switch_on must stamp proved_catalogue strictly past winner.stamp"
+    );
+
+    // Sync back to Peer A: Peer B's `switch_on` wins on BOTH peers!
+    first.exchange(&mut peer_b.gate);
+    assert_eq!(lantern_entry(&mut first, OWNER).state, PackState::Active);
+    assert_eq!(
+        lantern_entry(&mut peer_b, Some(&mina)).state,
+        PackState::Active
+    );
+    assert_eq!(lit(&mut first, &mina), Some(1));
+    assert_eq!(lit(&mut peer_b, &mina), Some(2));
+
+    // Also verify local Owner `upgrade` + `switch_off` on Peer B win on BOTH peers.
+    let v3 = lantern(3, &[powers::WORK]);
+    let up_req = upgrade_req(&mut peer_b, &v3);
+    let up_ans = peer_b.tell(&owner_dev, &up_req);
+    settled_by(&mut peer_b, &owner_dev, up_ans);
+    let off_ans = peer_b.call(&owner_dev, SWITCH_OFF, &LANTERN);
+    settled_by(&mut peer_b, &owner_dev, off_ans);
+    let b_final_proved = read_proved_catalogue_row(&peer_b, &LANTERN).unwrap();
+    assert!(b_final_proved.stamp.when > b_proved_after_on.stamp.when);
+
+    first.exchange(&mut peer_b.gate);
+    for side in [&mut first, &mut peer_b] {
+        let (_, row) = read_row(&side.gate.store.snapshot(), &LANTERN)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.state, PackState::Off);
+        assert_eq!(row.upgrade.as_ref().map(|u| &u.pin), Some(&v3.0.pin()));
+    }
+}
+
+/// Finding 3a: when a peer is in C76 split-pin (`v2` vs `v3` over `v1`) and receives `v4` that saw
+/// only `{v1, v2}`, `apart` is NOT dropped and `v4` is NOT activated without seeing `v3` — and the
+/// symmetric case where arriving holds `apart` converges to the exact same split-pin row.
+#[test]
+fn split_pin_preserved_when_receiving_descendant_of_one_branch() {
+    let mut first = Lab::with_packs(vec![lantern(1, &[])]);
+    let owner_a = first.next_owner_device();
+    let owner_b = first.next_owner_device();
+    let owner_c = first.next_owner_device();
+    let peer_a = first.pair_in_folder();
+    let peer_b = first.pair_in_folder();
+    let mut peer_c = first.pair_in_folder();
+    let mut peer_c_sym = first.pair_in_folder();
+
+    let v1 = lantern(1, &[]);
+    let v2 = lantern(2, &[powers::WORK]);
+    let v3 = lantern(3, &[powers::WORK, powers::DERIVE]);
+    let v4 = lantern(4, &[powers::WORK, powers::ARCHIVE]);
+
+    // Peer A accepts `v2` (`{v1}`), shares with Peer C and Peer C_sym; Peer C accepts `v4` (`{v1, v2}`).
+    let mut peer_a = peer_a.reopen_with(vec![v2.clone()]);
+    let req_v2 = accept(&mut peer_a, &v2);
+    accepted(peer_a.tell(&owner_a, &req_v2));
+    peer_a.exchange(&mut peer_c.gate);
+    peer_a.exchange(&mut peer_c_sym.gate);
+
+    let mut peer_c = peer_c.reopen_with(vec![v4.clone()]);
+    let req_v4 = accept(&mut peer_c, &v4);
+    accepted(peer_c.tell(&owner_c, &req_v4));
+    peer_c.exchange(&mut peer_c_sym.gate);
+
+    // Peer B (never saw `v2` or `v4`) accepts concurrent `v3` (`{v1}`).
+    let mut peer_b = peer_b.reopen_with(vec![v3.clone()]);
+    let req_v3 = accept(&mut peer_b, &v3);
+    accepted(peer_b.tell(&owner_b, &req_v3));
+
+    // Sync Peer A and Peer B -> both enter split-pin (`v2` vs `v3` over `v1`).
+    peer_a.exchange(&mut peer_b.gate);
+    for side in [&peer_a, &peer_b] {
+        let (_, row) = read_row(&side.gate.store.snapshot(), &LANTERN)
+            .unwrap()
+            .unwrap();
+        assert!(
+            row.apart.is_some(),
+            "concurrent v2 and v3 must enter split-pin"
+        );
+        assert_eq!(row.pin_in_force(), Some(v1.0.pin()));
+    }
+
+    // Direction 1: local holds split-pin `(v2, v3)`, receives `v4 {v1, v2}` (never saw `v3`).
+    deliver_one_way(&mut peer_c, &mut peer_a);
+    let (_, a_after) = read_row(&peer_a.gate.store.snapshot(), &LANTERN)
+        .unwrap()
+        .unwrap();
+    assert!(
+        a_after.apart.is_some(),
+        "descendant v4 that never saw v3 must not drop apart"
+    );
+    assert_eq!(
+        a_after.pin_in_force(),
+        Some(v1.0.pin()),
+        "v4 must not be activated without seeing v3"
+    );
+
+    // Direction 2 (symmetric): local holds `v4 {v1, v2}`, receives split-pin `(v2, v3)`.
+    deliver_one_way(&mut peer_b, &mut peer_c_sym);
+    let (_, c_sym_after) = read_row(&peer_c_sym.gate.store.snapshot(), &LANTERN)
+        .unwrap()
+        .unwrap();
+    assert!(
+        c_sym_after.apart.is_some(),
+        "arriving split-pin must not be dropped by v4 that never saw v3"
+    );
+    assert_eq!(c_sym_after.pin_in_force(), Some(v1.0.pin()));
+    assert_eq!(a_after.choice, c_sym_after.choice);
+    assert_eq!(a_after.apart, c_sym_after.apart);
+}
+
+/// Finding 3b: an auto-landed peer over `v1a` that receives a concurrent Owner-proved `v1b` drops
+/// its local auto-land and enters the exact same C76 split-pin (`v1a` / `v1b`) as a non-auto-landed
+/// peer holding `v1a`.
+#[test]
+fn auto_landed_peer_enters_same_split_pin_on_concurrent_proved_pin() {
+    let mut first = Lab::with_packs(vec![lantern(1, &[])]);
+    let mina = first.let_in("Mina", &[LIT, powers::READ]);
+    let owner_a = first.next_owner_device();
+    let owner_c = first.next_owner_device();
+    let peer_a = first.pair_in_folder();
+    let mut peer_b = first.pair_in_folder();
+    let peer_c = first.pair_in_folder();
+
+    let v1 = lantern(1, &[]);
+    let v1a = lantern(2, &[powers::WORK]);
+    let v2a = lantern(3, &[powers::WORK]);
+    let v1b = lantern(4, &[powers::WORK, powers::DERIVE]);
+
+    // Peer A accepts `v1a`, syncs to Peer B (not Peer C); Peer B auto-lands non-widening `v2a` over `v1a`.
+    let mut peer_a = peer_a.reopen_with(vec![v1a.clone()]);
+    let req_v1a = accept(&mut peer_a, &v1a);
+    accepted(peer_a.tell(&owner_a, &req_v1a));
+    peer_a.exchange(&mut peer_b.gate);
+
+    let mut peer_b = peer_b.reopen_with(vec![v2a.clone()]);
+    assert_eq!(lit(&mut peer_b, &mina), Some(3));
+    assert!(read_proved_catalogue_row(&peer_b, &LANTERN).is_some());
+
+    // Peer C (still at `v1`) accepts concurrent `v1b`.
+    let mut peer_c = peer_c.reopen_with(vec![v1b.clone()]);
+    let req_v1b = accept(&mut peer_c, &v1b);
+    accepted(peer_c.tell(&owner_c, &req_v1b));
+
+    // Deliver concurrent `v1b` to both non-auto-landed Peer A and auto-landed Peer B.
+    deliver_one_way(&mut peer_c, &mut peer_a);
+    deliver_one_way(&mut peer_c, &mut peer_b);
+
+    let (_, a_row) = read_row(&peer_a.gate.store.snapshot(), &LANTERN)
+        .unwrap()
+        .unwrap();
+    let (_, b_row) = read_row(&peer_b.gate.store.snapshot(), &LANTERN)
+        .unwrap()
+        .unwrap();
+    assert!(a_row.apart.is_some());
+    assert_eq!(a_row.pin_in_force(), Some(v1.0.pin()));
+    assert_eq!(b_row.choice, a_row.choice);
+    assert_eq!(b_row.apart, a_row.apart);
+    assert_eq!(b_row.pin_in_force(), Some(v1.0.pin()));
+    assert!(
+        read_proved_catalogue_row(&peer_b, &LANTERN).is_none(),
+        "auto-landed peer must drop proved_catalogue when entering split-pin"
+    );
+}
+
+/// Finding 4: after a pack is auto-landed on Peer B, removed + forgotten on Peer A, deleted on
+/// Peer B, and re-installed with wider powers on Peer A, syncing clears any stale
+/// `proved_catalogue/<pack>` on Peer B and reopening Peer B with a non-widening update over the
+/// new install auto-lands cleanly.
+#[test]
+fn reinstall_after_forget_cleans_stale_proved_catalogue_and_allows_auto_land() {
+    let mut first = Lab::with_packs(vec![lantern(1, &[])]);
+    let mina = first.let_in("Mina", &[LIT, powers::READ]);
+    let peer_b = first.pair_in_folder();
+
+    let v1_row = first
+        .gate
+        .store
+        .snapshot()
+        .get(&core_pack::row_key(&LANTERN))
+        .unwrap();
+
+    // Auto-land `v2` (narrow `[READ]`) on Peer B -> saves `proved_catalogue/lantern` holding `v1`.
+    let v2 = lantern(2, &[]);
+    let mut peer_b = peer_b.reopen_with(vec![v2.clone()]);
+    assert_eq!(lit(&mut peer_b, &mina), Some(2));
+    assert!(read_proved_catalogue_row(&peer_b, &LANTERN).is_some());
+
+    // Remove on Peer A and sync `Removed` to Peer B.
+    first.owner(REMOVE, &LANTERN);
+    first.exchange(&mut peer_b.gate);
+    assert_eq!(
+        lantern_entry(&mut peer_b, Some(&mina)).state,
+        PackState::Removed
+    );
+
+    // Forget on Peer A, and apply the arriving delete on Peer B (`ReceiptEnd::Received`):
+    // `proved_catalogue/lantern` must be deleted immediately.
+    let forget_a = core_pack::forget(&first.gate.store.snapshot(), &LANTERN).unwrap();
+    let first_machine = first.gate.machine();
+    let t_forget_a = first.next();
+    core_gate::commit::commit_at(
+        &mut first.gate,
+        core_gate::open::plan_of(
+            core_gate::types::CallId::of(&[b"forget-a"]),
+            Name::new("pack.forget"),
+            core_decls::grant::Holder::machine(first_machine),
+            core_gate::types::Origin::Host,
+            core_gate::types::ReceiptEnd::Applied,
+            forget_a,
+        ),
+        t_forget_a,
+    )
+    .unwrap();
+    let forget_b = core_pack::forget(&peer_b.gate.store.snapshot(), &LANTERN).unwrap();
+    let t_forget_b = peer_b.next();
+    core_gate::commit::commit_at(
+        &mut peer_b.gate,
+        core_gate::open::plan_of(
+            core_gate::types::CallId::of(&[b"forget-b-received"]),
+            Name::new("gate.receive"),
+            core_decls::grant::Holder::machine(first_machine),
+            core_gate::types::Origin::Host,
+            core_gate::types::ReceiptEnd::Received,
+            forget_b,
+        ),
+        t_forget_b,
+    )
+    .unwrap();
+    assert!(
+        read_proved_catalogue_row(&peer_b, &LANTERN).is_none(),
+        "replicated delete of pack.catalogue must delete proved_catalogue"
+    );
+
+    // Also test stale `proved_catalogue` left behind before fresh `Unit::Catalogue` arrives:
+    let stale_draft = core_rows::store::Draft::new(
+        proved_catalogue_key(&LANTERN),
+        core_gate::kinds::KIND_LOCAL,
+        core_gate::open::vault_place(),
+        v1_row.to_stored(),
+    );
+    let peer_b_machine = peer_b.gate.machine();
+    let t_seed = peer_b.next();
+    core_gate::commit::commit_at(
+        &mut peer_b.gate,
+        core_gate::open::plan_of(
+            core_gate::types::CallId::of(&[b"seed-stale-proved"]),
+            Name::new("test.seed"),
+            core_decls::grant::Holder::machine(peer_b_machine),
+            core_gate::types::Origin::Host,
+            core_gate::types::ReceiptEnd::Applied,
+            core_rows::store::Batch::new().put(stale_draft),
+        ),
+        t_seed,
+    )
+    .unwrap();
+    assert!(read_proved_catalogue_row(&peer_b, &LANTERN).is_some());
+
+    // Re-install `lantern` on Peer A with WIDER powers (`[READ, WORK]`) and sync to Peer B.
+    let v3 = lantern(3, &[powers::WORK]);
+    let mut first = first.reopen_with(vec![v3.clone()]);
+    first.install(&v3.0);
+    assert_eq!(lit(&mut first, &mina), Some(3));
+
+    first.exchange(&mut peer_b.gate);
+    assert!(
+        read_proved_catalogue_row(&peer_b, &LANTERN).is_none(),
+        "fresh Unit::Catalogue arrival must clear stale proved_catalogue"
+    );
+    let (_, b_reinstalled) = read_row(&peer_b.gate.store.snapshot(), &LANTERN)
+        .unwrap()
+        .unwrap();
+    assert_eq!(b_reinstalled.pin_in_force(), Some(v3.0.pin()));
+
+    // Reopen Peer B with `v4` (non-widening over `v3` `[READ, WORK]`, widening over forgotten `v1`):
+    // valid non-widening auto-land must succeed!
+    let v4 = lantern(4, &[powers::WORK]);
+    let mut peer_b = peer_b.reopen_with(vec![v4.clone()]);
+    assert!(peer_b.gate.changed_packs().is_empty());
+    assert_eq!(lit(&mut peer_b, &mina), Some(4));
+    let new_proved = read_proved_catalogue_row(&peer_b, &LANTERN)
+        .expect("auto-land over v3 saves v3 as new proved_catalogue");
+    assert_eq!(
+        core_pack::read_body(&new_proved.body)
+            .unwrap()
+            .pin_in_force(),
+        Some(v3.0.pin())
+    );
+}

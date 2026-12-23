@@ -440,6 +440,11 @@ pub(crate) fn proved_catalogue_key(pack: &Name) -> RowKey {
     RowKey::new(crate::kinds::TABLE_LOCAL, key)
 }
 
+/// True when `key` is a Gate-local `proved_catalogue/<pack>` slot.
+pub(crate) fn is_proved_catalogue_key(key: &RowKey) -> bool {
+    key.table == crate::kinds::TABLE_LOCAL && key.key.starts_with(b"proved_catalogue/")
+}
+
 /// Builds the local-only `gate.local` draft storing `proved` in `Row`'s canonical stored form
 /// (`Row::to_stored`, which preserves `readers: None`; positional `Draft::of` would drop it).
 pub(crate) fn proved_catalogue_draft(pack: &Name, proved: &core_rows::store::Row) -> Draft {
@@ -451,13 +456,18 @@ pub(crate) fn proved_catalogue_draft(pack: &Name, proved: &core_rows::store::Row
     )
 }
 
+/// Decodes stored bytes from a `gate.local` `proved_catalogue/<pack>` entry back to its `Row`.
+pub(crate) fn decode_proved_catalogue_bytes(bytes: &[u8]) -> Option<core_rows::store::Row> {
+    core_rows::store::Row::from_stored(bytes)
+        .ok()
+        .or_else(|| postcard::from_bytes(bytes).ok())
+}
+
 /// Decodes a `gate.local` `proved_catalogue/<pack>` entry back to its stored `Row`.
 pub(crate) fn decode_proved_catalogue(
     entry: &core_rows::store::Row,
 ) -> Option<core_rows::store::Row> {
-    core_rows::store::Row::from_stored(&entry.body)
-        .ok()
-        .or_else(|| entry.read())
+    decode_proved_catalogue_bytes(&entry.body)
 }
 
 /// Reads the saved Owner-proved `pack.catalogue` row of `pack` kept on this machine, if any.
@@ -898,7 +908,16 @@ fn auto_land_candidate<'a>(
     if old.pin() != pin || !core_pack::can_auto_land(&old, linked) {
         return None;
     }
+    let row_key = core_pack::row_key(row.name());
+    let current_proved = gate.folded.rooted
+        && view.get(&row_key).is_some_and(|current| {
+            gate.folded
+                .pins
+                .get(row.name())
+                .is_some_and(|pins| core_pack::proved_by_installs(&row_key, &current, pins))
+        });
     if gate.folded.rooted
+        && !current_proved
         && let Some(saved) = read_proved_catalogue(view, row.name())
     {
         let saved_body = core_pack::read_body(&saved.body)?;

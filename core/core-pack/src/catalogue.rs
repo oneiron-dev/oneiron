@@ -14,6 +14,7 @@ use core_decls::secret::RequestShape;
 use core_decls::setting::Loss;
 use core_rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, Stamp, View, Want};
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The table of the catalogue: one row per pack, keyed by its name.
@@ -1088,7 +1089,8 @@ pub fn accept_declared(view: &dyn View, new: &Declaration, place: Place) -> Resu
 
 /// Moves an active pack's pin automatically to a strictly newer, non-widening compiled declaration
 /// (ARCH-0053, PK-6): no Grant is given, the Grant that came with the old pin counts under the new
-/// one, any candidate beside the pin is dropped (keeping bytes for live rows, PK-1), the test run
+/// one, any candidate beside the pin not newer than the auto-landed version is dropped (keeping
+/// bytes for live rows, PK-1), while a strictly newer staged upgrade stays beside the pin, the test run
 /// of new code is owed (`WORK_TEST_RUN`) with its verdict recorded on the active row, and the
 /// transition is recorded in [`TABLE_AUTO_LANDED`] so the Owner can read it afterwards.
 pub fn auto_land_upgrade(
@@ -1154,8 +1156,19 @@ pub fn auto_land_upgrade(
         ));
     }
     PACK_LIFE.go(row.state, M::AcceptUpgrade, S::Active)?;
-    one_hash_per_version(view, Some(&row), new, row.upgrade.as_ref().map(|u| &u.pin))?;
-    if let Some(up) = row.upgrade.clone() {
+    let drop_upgrade = row
+        .upgrade
+        .as_ref()
+        .is_some_and(|up| up.pin.version <= new.version);
+    one_hash_per_version(
+        view,
+        Some(&row),
+        new,
+        drop_upgrade
+            .then(|| row.upgrade.as_ref().map(|u| &u.pin))
+            .flatten(),
+    )?;
+    if drop_upgrade && let Some(up) = row.upgrade.clone() {
         let live = live_held(view, &row)?;
         row.upgrade = None;
         release_upgrade_bytes(&mut row, &up, &live);
@@ -1401,6 +1414,30 @@ pub fn project_auto_landed_to_proved(
     saved_proved: &Row,
     pins: &BTreeSet<[u8; 32]>,
 ) -> Option<Row> {
+    project_auto_landed_inner(key, None, current, saved_proved, pins)
+}
+
+/// Like [`project_auto_landed_to_proved`], with the pre-commit catalogue row `previous` handed in
+/// so commits that never dropped a staged upgrade (such as `pack.record_verdict` on the local
+/// auto-landed pin, or `pack.switch_off` after an earlier auto-land cleared `upgrade` locally)
+/// preserve `saved_proved`'s staged upgrade instead of treating its absence as an Owner drop.
+pub fn project_auto_landed_commit(
+    key: &RowKey,
+    previous: Option<&Row>,
+    current: &Row,
+    saved_proved: &Row,
+    pins: &BTreeSet<[u8; 32]>,
+) -> Option<Row> {
+    project_auto_landed_inner(key, previous, current, saved_proved, pins)
+}
+
+fn project_auto_landed_inner(
+    key: &RowKey,
+    previous: Option<&Row>,
+    current: &Row,
+    saved_proved: &Row,
+    pins: &BTreeSet<[u8; 32]>,
+) -> Option<Row> {
     if !is_non_widening_over_proved(key, current, saved_proved, pins) {
         return None;
     }
@@ -1417,6 +1454,19 @@ pub fn project_auto_landed_to_proved(
     }
     let base_hash = saved_body.choice.pin.hash;
     let curr_hash = curr_body.choice.pin.hash;
+    let previous_had_no_upgrade = previous
+        .and_then(|r| read_body(&r.body))
+        .is_some_and(|b| b.upgrade.is_none());
+    let preserve_saved_upgrade = curr_body.state != S::Removed
+        && curr_body.upgrade.is_none()
+        && saved_body.upgrade.as_ref().is_some_and(|up| {
+            up.pin.version <= curr_body.choice.pin.version || previous_had_no_upgrade
+        });
+    let upgrade = if preserve_saved_upgrade {
+        saved_body.upgrade.clone()
+    } else {
+        curr_body.upgrade.clone()
+    };
     let verdict = if curr_body.verdict.is_some_and(|v| v.hash == base_hash) {
         curr_body.verdict
     } else {
@@ -1431,19 +1481,36 @@ pub fn project_auto_landed_to_proved(
     if let Some(bytes) = saved_body.held.get(&base_hash) {
         held.entry(base_hash).or_insert_with(|| bytes.clone());
     }
-    let gives: BTreeMap<ContentHash, CarriedGive> = curr_body
+    if preserve_saved_upgrade
+        && let Some(up) = &saved_body.upgrade
+        && let Some(bytes) = saved_body.held.get(&up.pin.hash)
+    {
+        held.entry(up.pin.hash).or_insert_with(|| bytes.clone());
+    }
+    let mut gives: BTreeMap<ContentHash, CarriedGive> = curr_body
         .gives
         .iter()
         .filter(|(hash, _)| held.contains_key(hash))
         .map(|(hash, give)| (*hash, give.clone()))
         .collect();
+    if curr_body.state != S::Removed {
+        if let Some(give) = saved_body.gives.get(&base_hash) {
+            gives.entry(base_hash).or_insert_with(|| give.clone());
+        }
+        if preserve_saved_upgrade
+            && let Some(up) = &saved_body.upgrade
+            && let Some(give) = saved_body.gives.get(&up.pin.hash)
+        {
+            gives.entry(up.pin.hash).or_insert_with(|| give.clone());
+        }
+    }
     let came_with: BTreeMap<Id, ContentHash> = curr_body
         .came_with
         .iter()
         .map(|(id, hash)| (*id, if *hash == curr_hash { base_hash } else { *hash }))
         .collect();
     let replicated_changed = curr_body.state != saved_body.state
-        || curr_body.upgrade != saved_body.upgrade
+        || upgrade != saved_body.upgrade
         || verdict != saved_body.verdict
         || held != saved_body.held
         || gives != saved_body.gives
@@ -1475,7 +1542,7 @@ pub fn project_auto_landed_to_proved(
         held,
         state: curr_body.state,
         verdict,
-        upgrade: curr_body.upgrade,
+        upgrade,
         gives,
         came_with,
         in_force: saved_body.in_force,
@@ -1576,6 +1643,300 @@ pub fn apply_proved_to_auto_landed(
         in_force,
         fills_since,
     })
+}
+
+/// Outcome of C76-merging two Owner-proved catalogue rows ([`merge_catalogue_rows`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CatalogueMerge {
+    /// The local row already stands as the C76 join.
+    KeepLocal,
+    /// The arriving row stands verbatim as the C76 join.
+    TakeArriving,
+    /// Neither side stands verbatim (for example, concurrent branches entered or updated a split
+    /// pin, or `saw` histories joined): write this canonical row, stamp included.
+    Merged(Row),
+}
+
+fn catalogue_choices(row: &CatalogueRow) -> Vec<PinChoice> {
+    let mut out = vec![row.choice.clone()];
+    if let Some(apart) = &row.apart {
+        out.push(apart.clone());
+    }
+    out
+}
+
+fn later_catalogue(
+    a_row: &Row,
+    a_body: &CatalogueRow,
+    b_row: &Row,
+    b_body: &CatalogueRow,
+) -> Ordering {
+    let key = |row: &Row, body: &CatalogueRow| {
+        let saw_total =
+            body.choice.saw.len() + body.apart.as_ref().map_or(0, |apart| apart.saw.len());
+        (
+            row.stamp.when,
+            row.stamp.machine,
+            body.apart.is_some(),
+            saw_total,
+            body.held.len(),
+            body.choice.pin.version,
+            body.choice.pin.hash,
+            row.version(),
+        )
+    };
+    key(a_row, a_body).cmp(&key(b_row, b_body))
+}
+
+fn build_merged_catalogue_row(
+    primary_row: &Row,
+    primary_body: &CatalogueRow,
+    other_row: &Row,
+    other_body: &CatalogueRow,
+    choice: PinChoice,
+    apart: Option<PinChoice>,
+    stamp_row: &Row,
+) -> Option<Row> {
+    let mut held = other_body.held.clone();
+    held.extend(primary_body.held.iter().map(|(h, b)| (*h, b.clone())));
+    let in_force_pin = match &apart {
+        None => Some(choice.pin.clone()),
+        Some(other_pin) => match meet(&choice, other_pin) {
+            PinsMeet::Same(c) | PinsMeet::Ours(c) | PinsMeet::Theirs(c) => Some(c.pin),
+            PinsMeet::Apart { in_force } => in_force,
+        },
+    };
+    let verdict = match &in_force_pin {
+        Some(pin) => primary_body
+            .verdict
+            .filter(|v| v.hash == pin.hash)
+            .or_else(|| other_body.verdict.filter(|v| v.hash == pin.hash))
+            .or(primary_body.verdict),
+        None => primary_body.verdict,
+    };
+    let gives = if primary_body.state == S::Removed {
+        BTreeMap::new()
+    } else {
+        let mut g = other_body.gives.clone();
+        g.extend(primary_body.gives.iter().map(|(h, v)| (*h, v.clone())));
+        g.retain(|h, _| held.contains_key(h));
+        g
+    };
+    let mut came_with = other_body.came_with.clone();
+    came_with.extend(primary_body.came_with.iter().map(|(id, h)| (*id, *h)));
+    let mut in_force = Vec::new();
+    for hash in other_body
+        .in_force
+        .iter()
+        .chain(primary_body.in_force.iter())
+        .copied()
+    {
+        if held.contains_key(&hash) {
+            in_force.retain(|h| *h != hash);
+            in_force.push(hash);
+        }
+    }
+    let fills_since = if primary_body.state == S::Removed {
+        BTreeMap::new()
+    } else {
+        let mut earliest: BTreeMap<Name, (core_rows::scope::Moment, Id)> = BTreeMap::new();
+        for (row, body) in [(other_row, other_body), (primary_row, primary_body)] {
+            for (port, since) in &body.fills_since {
+                let at = match *since {
+                    FillsSince::ThisWrite => (row.stamp.when, row.stamp.machine),
+                    FillsSince::At { when, machine } => (when, machine),
+                };
+                earliest
+                    .entry(port.clone())
+                    .and_modify(|cur| {
+                        if at < *cur {
+                            *cur = at;
+                        }
+                    })
+                    .or_insert(at);
+            }
+        }
+        earliest
+            .into_iter()
+            .map(|(port, (when, machine))| (port, FillsSince::At { when, machine }))
+            .collect()
+    };
+    let merged = CatalogueRow {
+        choice,
+        apart,
+        held,
+        state: primary_body.state,
+        verdict,
+        upgrade: primary_body.upgrade.clone(),
+        gives,
+        came_with,
+        in_force,
+        fills_since,
+    };
+    let body = postcard::to_allocvec(&merged).ok()?;
+    let readers = core_rows::readers::Readers::meet_fields(
+        primary_row.readers.as_ref(),
+        other_row.readers.as_ref(),
+    );
+    Some(
+        Row::new(stamp_row.kind.clone(), stamp_row.place, stamp_row.stamp, body)
+            .with_readers(readers),
+    )
+}
+
+/// Commutative, idempotent, absorptive C76 merge of two Owner-proved catalogue rows:
+/// - pools all pin choices (`choice` and any `apart`) from both rows, closes `saw` transitively,
+///   and keeps only causally maximal (undominated) choices;
+/// - drops `apart` only when a single choice causally saw every other branch;
+/// - enters or preserves split-pin (`apart: Some(...)`) whenever two concurrent branches remain,
+///   so `pin_in_force()` keeps the common ancestor (or `None`) and never activates an unseen branch.
+pub fn merge_catalogue_rows(local_row: &Row, arriving_row: &Row) -> Option<CatalogueMerge> {
+    if local_row == arriving_row {
+        return Some(CatalogueMerge::KeepLocal);
+    }
+    let local = read_body(&local_row.body)?;
+    let arriving = read_body(&arriving_row.body)?;
+    if local.name() != arriving.name() {
+        return None;
+    }
+
+    let mut by_pin: BTreeMap<(Version, ContentHash), PinChoice> = BTreeMap::new();
+    for c in catalogue_choices(&local)
+        .into_iter()
+        .chain(catalogue_choices(&arriving))
+    {
+        let key = (c.pin.version, c.pin.hash);
+        by_pin
+            .entry(key)
+            .and_modify(|existing| {
+                existing.saw.extend(c.saw.iter().cloned());
+                existing.saw.remove(&existing.pin);
+            })
+            .or_insert_with(|| {
+                let mut saw = c.saw;
+                saw.remove(&c.pin);
+                PinChoice { pin: c.pin, saw }
+            });
+    }
+
+    // Close `saw` transitively over the pooled choices (at most 4 entries).
+    loop {
+        let snapshot: Vec<PinChoice> = by_pin.values().cloned().collect();
+        let mut grew = false;
+        for entry in by_pin.values_mut() {
+            for other in &snapshot {
+                if other.pin != entry.pin && entry.saw.contains(&other.pin) {
+                    let before = entry.saw.len();
+                    entry.saw.extend(other.saw.iter().cloned());
+                    entry.saw.remove(&entry.pin);
+                    if entry.saw.len() > before {
+                        grew = true;
+                    }
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    let pooled: Vec<PinChoice> = by_pin.into_values().collect();
+    let mut survivors: Vec<PinChoice> = pooled
+        .iter()
+        .filter(|candidate| {
+            !pooled.iter().any(|other| {
+                other.pin != candidate.pin
+                    && other.saw.contains(&candidate.pin)
+                    && !candidate.saw.contains(&other.pin)
+            })
+        })
+        .cloned()
+        .collect();
+    if survivors.is_empty() {
+        return None;
+    }
+    survivors.sort_by(|a, b| (b.pin.version, b.pin.hash).cmp(&(a.pin.version, a.pin.hash)));
+
+    let arriving_later =
+        later_catalogue(local_row, &local, arriving_row, &arriving) == Ordering::Less;
+    let (later_row, later_body, earlier_row, earlier_body) = if arriving_later {
+        (arriving_row, &arriving, local_row, &local)
+    } else {
+        (local_row, &local, arriving_row, &arriving)
+    };
+
+    let merged_row = if survivors.len() == 1 {
+        let sole = survivors.pop().unwrap();
+        let local_dominates = local.apart.is_none()
+            && local.choice.pin == sole.pin
+            && (arriving.apart.is_some() || arriving.choice.pin != sole.pin);
+        let arriving_dominates = arriving.apart.is_none()
+            && arriving.choice.pin == sole.pin
+            && (local.apart.is_some() || local.choice.pin != sole.pin);
+        if local_dominates {
+            if local.choice.saw == sole.saw {
+                return Some(CatalogueMerge::KeepLocal);
+            }
+            build_merged_catalogue_row(
+                local_row,
+                &local,
+                arriving_row,
+                &arriving,
+                sole,
+                None,
+                later_row,
+            )?
+        } else if arriving_dominates {
+            if arriving.choice.saw == sole.saw {
+                return Some(CatalogueMerge::TakeArriving);
+            }
+            build_merged_catalogue_row(
+                arriving_row,
+                &arriving,
+                local_row,
+                &local,
+                sole,
+                None,
+                later_row,
+            )?
+        } else if later_body.apart.is_none() && later_body.choice == sole {
+            return Some(if arriving_later {
+                CatalogueMerge::TakeArriving
+            } else {
+                CatalogueMerge::KeepLocal
+            });
+        } else {
+            build_merged_catalogue_row(
+                later_row,
+                later_body,
+                earlier_row,
+                earlier_body,
+                sole,
+                None,
+                later_row,
+            )?
+        }
+    } else {
+        let choice = survivors[0].clone();
+        let apart = Some(survivors[1].clone());
+        build_merged_catalogue_row(
+            later_row,
+            later_body,
+            earlier_row,
+            earlier_body,
+            choice,
+            apart,
+            later_row,
+        )?
+    };
+
+    if merged_row == *local_row {
+        Some(CatalogueMerge::KeepLocal)
+    } else if merged_row == *arriving_row {
+        Some(CatalogueMerge::TakeArriving)
+    } else {
+        Some(CatalogueMerge::Merged(merged_row))
+    }
 }
 
 #[cfg(test)]

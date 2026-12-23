@@ -48,3 +48,117 @@ fn an_opens_commit_under_a_key_deleted_by_stamp_is_stamped_past_the_mark_in_the_
     commit_at(&mut g, open, times(50)).expect("the open's commit lands");
     stands_past_the_mark(&g, &key, &mark);
 }
+
+/// Findings 2 & 4: writing `proved_catalogue/<pack>` carrying a peer `winner` with a future stamp
+/// advances `pack.catalogue/<pack>` strictly past `winner.stamp`, subsequent local mutations also
+/// advance strictly past `saved.stamp`, and a received delete of `pack.catalogue/<pack>` cleans up
+/// `proved_catalogue/<pack>`.
+#[test]
+fn proved_catalogue_stamp_advances_past_winner_and_received_delete_cleans_proved_catalogue() {
+    let mut g = gate();
+    g.folded.rooted = true;
+
+    let pack_name = Name::new("lantern");
+    let v1_ver = core_pack_api::Version::new(1, 0, 0);
+    let mut v1 = core_pack_api::Declaration::new(pack_name.clone(), v1_ver);
+    v1.body = core_pack_api::BodyForm::Compiled;
+    let mut v2 = v1.clone();
+    v2.version = core_pack_api::Version::new(1, 1, 0);
+    let pins = std::collections::BTreeSet::from([v1.content_hash().0]);
+    g.folded.pins.insert(pack_name.clone(), pins);
+
+    let cat_key = core_pack::row_key(&pack_name);
+    let proved_key = crate::open::proved_catalogue_key(&pack_name);
+    let vp = crate::open::vault_place();
+
+    // Install v1 locally at t=10, then auto-land v2 locally at t=20.
+    let (_, install_b) =
+        core_pack::install_given(&g.store.snapshot(), &v1, false, vp).unwrap();
+    commit_at(&mut g, plan("c-install", ReceiptEnd::Applied, install_b), times(10)).unwrap();
+    let v1_row = g.store.snapshot().get(&cat_key).unwrap();
+    let (_, auto_b) = core_pack::auto_land_upgrade(&g.store.snapshot(), &v2, vp).unwrap();
+    let auto_batch = auto_b.put(crate::open::proved_catalogue_draft(&pack_name, &v1_row));
+    let purpose = core_base::fingerprint::Purpose::new("test.g5");
+    let auto_call = crate::types::CallId(Id::of(purpose, &[b"auto"]));
+    let auto_plan = crate::open::plan_of(
+        auto_call,
+        crate::open::VERB_PACK_AUTO_LANDED,
+        Holder::machine(g.machine),
+        Origin::Host,
+        ReceiptEnd::Applied,
+        auto_batch,
+    );
+    commit_at(&mut g, auto_plan, times(20)).unwrap();
+
+    // Simulate receiving a peer `winner` stamped at t=5000 while local clock is t=50.
+    let peer_machine = Id::of(purpose, &[b"peer-a"]);
+    let mut off_body = core_pack::read_body(&v1_row.body).unwrap();
+    off_body.state = core_pack::PackState::Off;
+    let winner_stamp = core_rows::store::Stamp {
+        who: peer_machine,
+        when: Moment(5_000),
+        basis: peer_machine,
+        machine: peer_machine,
+    };
+    let winner_row = core_rows::store::Row::new(
+        core_pack::KIND_CATALOGUE,
+        vp,
+        winner_stamp,
+        postcard::to_allocvec(&off_body).unwrap(),
+    );
+    let (_, local_body) = core_pack::read_row(&g.store.snapshot(), &pack_name)
+        .unwrap()
+        .unwrap();
+    let local_row = g.store.snapshot().get(&cat_key).unwrap();
+    let saved_body = core_pack::read_body(&v1_row.body).unwrap();
+    let merged_local = core_pack::apply_proved_to_auto_landed(
+        &local_body,
+        local_row.stamp,
+        &off_body,
+        &saved_body,
+    )
+    .unwrap();
+    let merged_draft = core_rows::store::Draft::of(
+        cat_key.clone(),
+        core_pack::KIND_CATALOGUE,
+        vp,
+        &merged_local,
+    );
+    let recv_batch = Batch::new()
+        .put(merged_draft)
+        .put(crate::open::proved_catalogue_draft(&pack_name, &winner_row));
+    commit_at(&mut g, plan("c-recv", ReceiptEnd::Received, recv_batch), times(50)).unwrap();
+
+    let after_recv_cat = g.store.snapshot().get(&cat_key).unwrap();
+    assert!(
+        after_recv_cat.stamp.when > Moment(5_000),
+        "pack.catalogue must advance strictly past winner.stamp (5000), got {:?}",
+        after_recv_cat.stamp.when
+    );
+    let saved_after_recv =
+        crate::open::read_proved_catalogue(&g.store.snapshot(), &pack_name).unwrap();
+    assert_eq!(saved_after_recv.stamp.when, Moment(5_000));
+
+    // Subsequent local `switch_on` at t=60 (< 5000) must stamp both strictly past 5000.
+    let on_batch = core_pack::switch_on(&g.store.snapshot(), &pack_name, vp).unwrap();
+    commit_at(&mut g, plan("c-on", ReceiptEnd::Applied, on_batch), times(60)).unwrap();
+    let after_on_cat = g.store.snapshot().get(&cat_key).unwrap();
+    let after_on_proved =
+        crate::open::read_proved_catalogue(&g.store.snapshot(), &pack_name).unwrap();
+    assert!(after_on_cat.stamp.when > Moment(5_000));
+    assert!(after_on_proved.stamp.when > Moment(5_000));
+    assert_eq!(
+        core_pack::read_body(&after_on_proved.body).unwrap().state,
+        core_pack::PackState::Active
+    );
+
+    // Received delete of `pack.catalogue/lantern` must delete `proved_catalogue/lantern`.
+    assert!(g.store.snapshot().get(&proved_key).is_some());
+    let del_batch = Batch::new().delete(cat_key.clone());
+    commit_at(&mut g, plan("c-recv-del", ReceiptEnd::Received, del_batch), times(70)).unwrap();
+    assert!(g.store.snapshot().get(&cat_key).is_none());
+    assert!(
+        g.store.snapshot().get(&proved_key).is_none(),
+        "received delete of pack.catalogue must delete gate.local/proved_catalogue/<pack>"
+    );
+}
