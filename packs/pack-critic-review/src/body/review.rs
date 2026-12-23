@@ -46,6 +46,7 @@ impl CriticBody {
         // that forgets a run that was started.
         row_of(&body)?;
         let mut waiting = 0;
+        // "Propose only": the one verb left in, at the spawn's place (empty `places`).
         let narrowing = Narrowing { verbs: vec![verbs::FINDING_ADD], places: Vec::new() };
         for at in 0..body.critics.len() {
             // NAMES[agent-dispatch]: the published form of `dispatch.spawn`; the child is told the review's own row,

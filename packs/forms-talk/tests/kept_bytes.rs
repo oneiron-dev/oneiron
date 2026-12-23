@@ -15,13 +15,46 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::AskAgain, pack_talk::forms::AskAgain>("AskAgain");
     kept.holds::<Vec<forms::AskHow>, Vec<pack_talk::forms::AskHow>>("AskHow, every case");
     kept.holds::<Vec<forms::End>, Vec<pack_talk::forms::End>>("End, every case");
+    kept.holds::<Vec<forms::ExchangeKind>, Vec<pack_talk::forms::ExchangeKind>>(
+        "ExchangeKind, every case",
+    );
+    kept.holds::<forms::ExchangePart, pack_talk::forms::ExchangePart>("ExchangePart");
+    kept.holds::<Vec<forms::ExchangeRole>, Vec<pack_talk::forms::ExchangeRole>>(
+        "ExchangeRole, every case",
+    );
+    kept.holds::<forms::ExchangeRun, pack_talk::forms::ExchangeRun>("ExchangeRun");
     kept.holds::<forms::Message, pack_talk::forms::Message>("Message");
+    kept.holds::<forms::MessageHeader, pack_talk::forms::MessageHeader>("MessageHeader");
     kept.holds::<forms::MessageKept, pack_talk::kept_forms::MessageKept>("MessageKept");
+    kept.holds::<forms::MessageSeen, pack_talk::forms::MessageSeen>("MessageSeen");
     kept.holds::<forms::OnceFor, pack_talk::forms::OnceFor>("OnceFor");
     kept.holds::<Vec<forms::OnceScope>, Vec<pack_talk::forms::OnceScope>>("OnceScope, every case");
     kept.holds::<forms::PartArgs, pack_talk::forms::PartArgs>("PartArgs");
     kept.holds::<forms::PostArgs, pack_talk::forms::PostArgs>("PostArgs");
+    kept.holds::<forms::Posted, pack_talk::forms::Posted>("Posted");
     kept.holds::<forms::QuoteArgs, pack_talk::forms::QuoteArgs>("QuoteArgs");
+    kept.holds::<forms::ReactionSeen, pack_talk::forms::ReactionSeen>("ReactionSeen");
+    kept.holds::<forms::ReactorSeen, pack_talk::forms::ReactorSeen>("ReactorSeen");
+    // As text the publisher's `after` is a `RoomFrom` (below); every other field says the same in both types.
+    let published = kept
+        .holds_postcard_of_publisher::<forms::ReadRoomArgs, pack_talk::forms::ReadRoomArgs>(
+            "ReadRoomArgs",
+        );
+    let bytes = postcard::to_allocvec(&published).expect("plain data");
+    let read: forms::ReadRoomArgs = postcard::from_bytes(&bytes).expect("the line's bytes");
+    assert_eq!(
+        serde_json::to_value(forms::ReadRoomArgs {
+            after: None,
+            ..read
+        })
+        .expect("plain data"),
+        serde_json::to_value(pack_talk::forms::ReadRoomArgs {
+            after: None,
+            ..published
+        })
+        .expect("plain data"),
+        "each field is read as the same field, with the same value"
+    );
     kept.holds::<forms::ReadSpanArgs, pack_talk::forms::ReadSpanArgs>("ReadSpanArgs");
     kept.holds::<forms::ReadTurnArgs, pack_talk::forms::ReadTurnArgs>("ReadTurnArgs");
     kept.holds::<forms::RelaySource, pack_talk::forms::RelaySource>("RelaySource");
@@ -47,9 +80,14 @@ fn kept_bytes_read_and_write_the_same() {
         "each case is read as the same case, with the same value"
     );
     kept.holds::<Vec<forms::RoomOrder>, Vec<pack_talk::forms::RoomOrder>>("RoomOrder, every case");
+    kept.holds::<forms::RoomPage, pack_talk::forms::RoomPage>("RoomPage");
+    kept.holds::<forms::SpanRead, pack_talk::forms::SpanRead>("SpanRead");
     kept.holds::<forms::Turn, pack_talk::forms::Turn>("Turn");
+    kept.holds::<forms::TurnHeader, pack_talk::forms::TurnHeader>("TurnHeader");
     kept.holds::<forms::TurnKept, pack_talk::kept_forms::TurnKept>("TurnKept");
     kept.holds::<Vec<forms::TurnMark>, Vec<pack_talk::forms::TurnMark>>("TurnMark, every case");
     kept.holds::<forms::TurnPlacing, pack_talk::forms::TurnPlacing>("TurnPlacing");
+    kept.holds::<forms::TurnRead, pack_talk::forms::TurnRead>("TurnRead");
+    kept.holds::<forms::TurnSeen, pack_talk::forms::TurnSeen>("TurnSeen");
     kept.all_were_read();
 }

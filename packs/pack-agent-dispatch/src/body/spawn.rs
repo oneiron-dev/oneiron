@@ -2,112 +2,24 @@
 //! `agentdef.{get,made_from,seat_of}` reads, enforces repeat identity, and enqueues `dispatch.step`.
 
 use super::{decode_exact, encode};
+use crate::fork_forms::{ForkSeal, SpawnInput};
 use crate::forms::{ChildRecord, SpawnArgs, Spawned, StepWork};
 use crate::{child_id, kinds, outside, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::people::PersonId;
-use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, ContentHash, CoreCalls, InnerCall};
-use serde::{Deserialize, Serialize};
+use forms_agentdef::{DefinitionSeen, GetArgs, MadeAs, MadeFromArgs, MadeSeen, SeatOf, SeatOfArgs};
+use serde::Serialize;
 
-// Published wire projections of `agentdef` reads (no runtime dependency on pack-agent-definitions).
-
-use crate::fork_forms::{ForkSeal, SpawnInput, VersionRef};
 #[path = "forks.rs"]
 mod forks;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct GetArgs {
-    definition: Id,
-    version: Option<u32>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct MadeFromArgs {
-    definition: Id,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum MadeAs {
-    Resident,
-    Run,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct MadeSeen {
-    from: VersionRef,
-    made: Id,
-    made_as: MadeAs,
-    by: Id,
-    at: Moment,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct SeatOfArgs {
-    agent: Id,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct SeatOf {
-    definition: Id,
-    version: u32,
-    on: bool,
-    retired: bool,
-    seat: Name,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct SkillRef {
-    name: String,
-    min_version: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Bound {
-    verbs: Vec<Name>,
-    places: Vec<Place>,
-    propose_only: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct DialValue {
-    key: Name,
-    value: Value,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Definition {
-    name: String,
-    description: String,
-    instructions: String,
-    skills: Vec<SkillRef>,
-    connectors: Vec<String>,
-    models: Vec<String>,
-    voice: Option<String>,
-    persona_hole: Option<String>,
-    seat: Option<Name>,
-    bound: Bound,
-    dials: Vec<DialValue>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct DefinitionSeen {
-    made: VersionRef,
-    version_id: Id,
-    newest: u32,
-    on: bool,
-    retired: bool,
-    forked_from: Option<VersionRef>,
-    place: Place,
-    saved_at: Moment,
-    saved_by: Id,
-    fields: Definition,
-    /// The bytes behind the old form: the labels of the version's models. No child needs them; the digest its
-    /// agent was admitted by covers them.
-    #[serde(skip)]
+/// A saved version as `agentdef.get` answers it, and the bytes behind the form: the labels of the version's models. No
+/// child needs them; the digest its agent was admitted by covers them.
+struct SavedDefinition {
+    seen: DefinitionSeen,
     labels: Vec<u8>,
 }
 
@@ -138,10 +50,10 @@ pub(crate) fn run_spawn(
             return forks::launch(cx, view, core, anchor, args, ContentHash::of(args_bytes));
         }
     };
-    let seen = read_definition(core, args.definition, args.version)?;
-    let agent = resolve_admitted_agent(core, &args, &seen)?;
-    let seat = resolve_seat(core, &args, &seen, agent)?;
-    enqueue(cx, view, core, args, seen, agent, seat, None)
+    let saved = read_definition(core, args.definition, args.version)?;
+    let agent = resolve_admitted_agent(core, &args, &saved)?;
+    let seat = resolve_seat(core, &args, &saved.seen, agent)?;
+    enqueue(cx, view, core, args, saved.seen, agent, seat, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -255,20 +167,18 @@ fn read_definition(
     core: &dyn CoreCalls,
     definition: Id,
     version: Option<u32>,
-) -> Result<DefinitionSeen, Refusal> {
+) -> Result<SavedDefinition, Refusal> {
     let asked = GetArgs {
         definition,
         version,
     };
     let answer = read_bytes(core, &outside::AGENTDEF_GET, &asked)?;
-    let (mut seen, labels) =
-        postcard::take_from_bytes::<DefinitionSeen>(&answer).map_err(|_| {
-            Refusal::new(
-                words::UNREADABLE,
-                "the answer of agentdef.get does not decode as its form",
-            )
-        })?;
-    seen.labels = labels.to_vec();
+    let (seen, labels) = postcard::take_from_bytes::<DefinitionSeen>(&answer).map_err(|_| {
+        Refusal::new(
+            words::UNREADABLE,
+            "the answer of agentdef.get does not decode as its form",
+        )
+    })?;
     let version_ok = match version {
         Some(v) => seen.made.version == v,
         None => seen.made.version == seen.newest,
@@ -297,13 +207,14 @@ fn read_definition(
             "propose-only definition bounds are not supported in dispatch yet",
         ));
     }
-    Ok(seen)
+    let labels = labels.to_vec();
+    Ok(SavedDefinition { seen, labels })
 }
 
 fn resolve_admitted_agent(
     core: &dyn CoreCalls,
     args: &SpawnArgs,
-    seen: &DefinitionSeen,
+    saved: &SavedDefinition,
 ) -> Result<Id, Refusal> {
     let made: Vec<MadeSeen> = call_read(
         core,
@@ -313,10 +224,10 @@ fn resolve_admitted_agent(
         },
         "the answer of agentdef.made_from",
     )?;
-    let expected = expected_admitted_agent(&args.definition, seen);
+    let expected = expected_admitted_agent(&args.definition, saved);
     let matches: Vec<&MadeSeen> = made
         .iter()
-        .filter(|m| m.from == seen.made && m.made_as == MadeAs::Resident)
+        .filter(|m| m.from == saved.seen.made && m.made_as == MadeAs::Resident)
         .collect();
     if matches.len() != 1 || matches[0].made != expected.0 {
         return Err(Refusal::new(
@@ -363,8 +274,8 @@ fn resolve_seat(
     Ok(out.seat)
 }
 
-fn expected_admitted_agent(definition: &Id, seen: &DefinitionSeen) -> PersonId {
+fn expected_admitted_agent(definition: &Id, saved: &SavedDefinition) -> PersonId {
     let agent_name = format!("agentdef.def_{}", definition.to_hex());
-    let digest = ContentHash::of(&[encode(&seen.fields), seen.labels.clone()].concat());
+    let digest = ContentHash::of(&[encode(&saved.seen.fields), saved.labels.clone()].concat());
     PersonId::of(&[b"agentdef", agent_name.as_bytes(), &digest.0])
 }

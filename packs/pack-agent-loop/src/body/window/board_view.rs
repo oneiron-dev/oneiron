@@ -7,14 +7,15 @@
 //! again at every try, so another route has its own figure. No name of a model is read for it.
 
 use super::encode;
-use crate::forms::{Bind, BoardAsked, BoardFrameHead, BoardPart, SeatRun};
+use crate::forms::{
+    Bind, BoardAsked, BoardFrame, BoardPart, CallKind, OffersAsked, OffersWithContexts, SeatRun,
+};
 use crate::outside;
 use crate::steps::KeptStep;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{ActInput, CoreCalls, InnerCall};
-use serde::Deserialize;
 
 /// The id of the step a board frame is peeked for: the run and the step's number.
 const BOARD_STEP: Purpose = Purpose::new("loop.board.step");
@@ -45,71 +46,34 @@ pub(crate) struct Rode {
     pub(crate) sources: Vec<RowKey>,
 }
 
-// ---- NAMES[context-board]: what stands after the plain forms of a peek (`ViewAsked`, `FrameMore`) ----
+// ---- NAMES[context-board]: what stands after the plain forms of a peek (`ViewAsked`, `FrameMore`); no crate holds it ----
 
 /// The byte that says a late part follows a plain form.
 const FOLLOWS: u8 = 1;
 
-/// The rest of the board's `Frame` after its state part, then the byte and the late part up to its record: the prefix,
-/// no plan of a start, and the rows it was made from. What follows is the record.
-type AfterState = (
-    Option<String>,
-    Id,
-    Option<()>,
-    u32,
-    u32,
-    Cut,
-    u8,
-    String,
-    Option<()>,
-    Vec<RowKey>,
-);
-type Cut = (Vec<String>, Vec<(String, u32)>, bool, bool, Vec<String>);
-
-// ---- NAMES[model-routing]: the answer of `model.offers` (`OffersWithContexts`) ----
-
-/// An offer: its name, its model's, its provider's, where it runs and how it is paid.
-type Able = (String, String, String, u32, u32);
-
-#[derive(Deserialize)]
-enum Unable {
-    NotInCatalogue,
-    KindNotServed,
-    Cooling { _until: Moment, _why: u32 },
-    NotReadyHere,
-    OutsideCallersModels,
-    Retired,
-    Unpaid,
-    Failed { _class: u32 },
-    PaidNotCarried,
-    AnswerKept,
-    OutsideAgent,
-}
-
-type Route = (String, String, Option<String>);
-type Offers = (
-    String,
-    Vec<Able>,
-    Vec<(String, Unable)>,
-    Vec<Route>,
-    Vec<u64>,
-);
+/// After the board's `Frame`: the byte, then the late part up to its record: the prefix, no plan of a start, and the rows
+/// it was made from. What follows is the record.
+type AfterFrame = (u8, String, Option<()>, Vec<RowKey>);
 
 /// The window of the model a call bound so goes to, and the offer that names it. None: the read is refused, no offer is
 /// able, or the model's row states none.
 fn window(core: &dyn CoreCalls, bind: &Bind) -> Option<(u64, String)> {
-    let generate = 0_u32;
+    let offers = OffersAsked {
+        bind: bind.clone(),
+        kind: CallKind::Generate,
+    };
     let asked = ActInput {
-        args: encode(&(bind, generate)),
+        args: encode(&offers),
         ..ActInput::default()
     };
     let answer = core.call_verb(&outside::MODEL_OFFERS, &asked.encode());
     let InnerCall::Done(bytes) = answer else {
         return None;
     };
-    let ((_, able, _, _, contexts), _) = postcard::take_from_bytes::<Offers>(&bytes).ok()?;
-    let (first, tokens) = (able.into_iter().next()?, *contexts.first()?);
-    (tokens > 0).then_some((tokens, first.0))
+    let (shown, _) = postcard::take_from_bytes::<OffersWithContexts>(&bytes).ok()?;
+    let able = shown.offers.offers.able;
+    let (first, tokens) = (able.into_iter().next()?, *shown.contexts.first()?);
+    (tokens > 0).then_some((tokens, first.offer))
 }
 
 /// The board for the step this window is built for, at the call's place and for the reader the act is for. A board with
@@ -153,14 +117,14 @@ pub(super) fn peek(
     let InnerCall::Done(bytes) = answer else {
         return Board::default();
     };
-    let Ok((frame, rest)) = postcard::take_from_bytes::<BoardFrameHead>(&bytes) else {
+    let Ok((frame, rest)) = postcard::take_from_bytes::<BoardFrame>(&bytes) else {
         return Board::default();
     };
     let text = |text: String| Some(text).filter(|text| !text.trim().is_empty());
     // A board from before its views ends with the frame.
-    let late = postcard::take_from_bytes::<AfterState>(rest).ok();
+    let late = postcard::take_from_bytes::<AfterFrame>(rest).ok();
     let (prefix, record) = match late {
-        Some(((_, _, _, _, _, _, FOLLOWS, prefix, _, sources), record)) => {
+        Some(((FOLLOWS, prefix, _, sources), record)) => {
             let record = record.to_vec();
             (text(prefix), Some(Rode { record, sources }))
         }

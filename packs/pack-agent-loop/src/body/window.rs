@@ -138,12 +138,13 @@ fn memories(
 /// view, with the key of the version's entity (agent-definitions' `version_key`, Memory's entity table). Err: the
 /// view does not show that version (or agent-definitions is not installed, or a power is not held).
 fn instructions(core: &dyn CoreCalls, child: &ChildStart) -> Result<(String, RowKey), Name> {
-    let asked = DefinitionAsked { definition: child.definition, version: Some(child.version) };
+    let asked = agentdef::GetArgs { definition: child.definition, version: Some(child.version) };
     let InnerCall::Done(bytes) = core.call_verb(&outside::AGENTDEF_GET, &ActInput { args: encode(&asked), ..ActInput::default() }.encode()) else {
         return Err(words::DEFINITION_NOT_SHOWN);
     };
-    let (seen, _) = postcard::take_from_bytes::<DefinitionSeenHead>(&bytes).map_err(|_| words::DEFINITION_NOT_SHOWN)?;
-    Ok((seen.instructions, RowKey::by_id(TABLE_ENTITY, seen.version_id)))
+    let (seen, _) = postcard::take_from_bytes::<agentdef::DefinitionSeen>(&bytes)
+        .map_err(|_| words::DEFINITION_NOT_SHOWN)?;
+    Ok((seen.fields.instructions, RowKey::by_id(TABLE_ENTITY, seen.version_id)))
 }
 
 /// The window of the next model call of `run`, from the rows the act's view gives. Err with the pack's word: the

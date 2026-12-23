@@ -234,9 +234,7 @@ mod declaration_pin;
 mod talk_cause_and_branch_rules {
     use crate::body::run::shown_text;
     use crate::body::talk::{
-        TalkEnd, TalkMessage, TalkMessageKept, TalkMessageSeen, TalkReadSpanArgs, TalkReadTurnArgs,
-        TalkSpanRead, TalkTurn, TalkTurnKept, TalkTurnReadHead, TalkTurnSeen, conversation_of,
-        message_row_key, read_cause_turn, resolve_branch, turn_row_key,
+        conversation_of, message_row_key, read_cause_turn, resolve_branch, turn_row_key,
     };
     use crate::outside;
     use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -253,6 +251,12 @@ mod talk_cause_and_branch_rules {
         Batch, BlobHash, ByteRange, Draft, KindDecl, Row, RowKey, Stamp, View,
     };
     use core_pack_api::{ActInput, BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
+    use forms_talk::{
+        End as TalkEnd, Message as TalkMessage, MessageKept as TalkMessageKept,
+        MessageSeen as TalkMessageSeen, ReadSpanArgs as TalkReadSpanArgs,
+        ReadTurnArgs as TalkReadTurnArgs, SpanRead as TalkSpanRead, Turn as TalkTurn,
+        TurnKept as TalkTurnKept, TurnRead as TalkTurnRead, TurnSeen as TalkTurnSeen,
+    };
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
@@ -382,8 +386,9 @@ mod talk_cause_and_branch_rules {
                 let args: TalkReadTurnArgs =
                     postcard::from_bytes(&frame.args).expect("ReadTurnArgs decodes");
                 self.turn_calls.borrow_mut().push((args.room, args.turn));
-                let out = TalkTurnReadHead {
+                let out = TalkTurnRead {
                     turn: self.turns.get(&(args.room, args.turn)).cloned(),
+                    exchange: None,
                 };
                 return InnerCall::Done(postcard::to_allocvec(&out).expect("encodes"));
             }
@@ -516,6 +521,7 @@ mod talk_cause_and_branch_rules {
                     end: m_end,
                 },
                 text: Some((*text).to_owned()),
+                reactions: Vec::new(),
             });
             parent = Some(*mid);
         }
@@ -541,6 +547,7 @@ mod talk_cause_and_branch_rules {
             messages,
             end,
             answered: None,
+            reactions: Vec::new(),
         };
         core.turns.insert((room, turn), seen.clone());
         seen

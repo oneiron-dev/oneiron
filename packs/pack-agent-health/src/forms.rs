@@ -285,196 +285,23 @@ pub struct Checked {
     pub rate_per_mille: u32,
 }
 
-/// The forms of the pack `tasks` this pack reads, spelt as its NAMES publish them (the crate names no other pack).
+/// The forms of the pack `tasks` this pack sends and reads, written once in `forms-tasks`. The first published form of an
+/// ask is enough here: a card's question is about no one.
 pub mod tasks {
-    use core_pack_api::base::fingerprint::Id;
-    use core_pack_api::rows::scope::Moment;
-    use serde::{Deserialize, Serialize};
-
-    /// The input of `tasks.get`.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct TaskRef {
-        pub task: Id,
-    }
-
-    /// `TaskSeen`, the answer of `tasks.get`, in its published order up to its field `result`; postcard reads a
-    /// prefix and leaves the rest. An enum is read by its variant's number: this pack reads none of them.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct TaskSeenThroughResult {
-        pub task: Id,
-        pub line: String,
-        pub role: u32,
-        pub state: u32,
-        pub ready: bool,
-        pub parent: Option<Id>,
-        pub waits_on: Vec<Id>,
-        pub due: Option<Moment>,
-        pub type_ref: Option<Id>,
-        pub owner: Option<Id>,
-        pub assignee: Option<Id>,
-        /// The holder of the OPEN try, and that try; both none once the try is closed.
-        pub holder: Option<Id>,
-        pub attempt: Option<Id>,
-        pub partner: Option<Id>,
-        pub open_to_take: bool,
-        pub watch: bool,
-        pub blocked_on: Vec<Id>,
-        pub fork: Option<(Id, Id)>,
-        pub brief: Option<Brief>,
-        pub result: Option<ResultSeen>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Brief {
-        pub objective: String,
-        pub intent: String,
-        pub limits: Vec<String>,
-        pub read_first: Vec<String>,
-        pub done_means: Vec<String>,
-        pub ask_when: Vec<String>,
-    }
-
-    /// The input of `tasks.ask`: an ask with no parent task.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct AskArgs {
-        pub task: Option<Id>,
-        pub spec: AskSpec,
-    }
-
-    /// The form of an ask: the question, its options, who is asked, how their words decide it.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct AskSpec {
-        pub what: String,
-        pub options: Vec<AskOption>,
-        pub rec: Option<Rec>,
-        pub who: Vec<Id>,
-        pub need: u16,
-        pub decide: Option<Decide>,
-        pub until: Option<Moment>,
-        pub default: DefaultBranch,
-        pub consult: bool,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct AskOption {
-        pub id: String,
-        pub then: String,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Rec {
-        pub option: String,
-        pub why: String,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Decide {
-        First,
-        All { answer: String },
-        AtLeast { count: u16, answer: String },
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum DefaultBranch {
-        Proceed,
-        Hold,
-        AskMe,
-    }
-
-    /// The result that closed the task: the try it closed and its writer, the try's holder (`tasks.finish`).
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ResultSeen {
-        pub outcome: u32,
-        pub text: String,
-        pub attempt: Option<Id>,
-        pub by: Id,
-        pub behind: Option<Id>,
-        pub judged: Option<(u32, Id)>,
-    }
+    pub use forms_tasks::{
+        AskArgsFirst, AskOption, AskSpecFirst, Decide, DefaultBranch, TaskRef, TaskSeen,
+    };
 }
 
-/// The forms of the pack `agent-definitions` (`agentdef`) this pack reads, spelt as its NAMES publish them.
+/// The forms of the pack `agent-definitions` (`agentdef`) this pack sends and reads, written once in `forms-agentdef`.
 pub mod agentdef {
-    use core_pack_api::base::fingerprint::Id;
-    use core_pack_api::rows::scope::Moment;
-    use serde::{Deserialize, Serialize};
-
-    /// The input of `agentdef.list`.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ListArgs {
-        pub words: Option<String>,
-        pub with_retired: bool,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct VersionRef {
-        pub definition: Id,
-        pub version: u32,
-    }
-
-    /// One item of what `agentdef.list` answers (a `Vec`).
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct DefinitionListed {
-        pub newest: VersionRef,
-        pub name: String,
-        pub on: bool,
-        pub retired: bool,
-    }
-
-    /// The input of `agentdef.made_from`.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct MadeFromArgs {
-        pub definition: Id,
-    }
-
-    /// One agent made from a definition, as `agentdef.made_from` answers (a `Vec`); `made_as` is the variant's
-    /// number of `MadeAs` (`Resident`, `Run`), which this pack does not read.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct MadeSeen {
-        pub from: VersionRef,
-        pub made: Id,
-        pub made_as: u32,
-        pub by: Id,
-        pub at: Moment,
-    }
+    pub use forms_agentdef::{DefinitionListed, ListArgs, MadeFromArgs, MadeSeen};
 }
 
-/// The input of `dispatch.wake`, as the pack `agent-dispatch` publishes it; this pack wishes no class and makes no
-/// job's wake, so both stay `None` (their forms are the published `MessageClass` and `JobWake`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WakeArgs {
-    pub agent: Id,
-    pub cause: Cause,
-    pub line: Option<core_pack_api::rows::store::RowKey>,
-    pub class: Option<MessageClass>,
-    pub job: Option<JobWake>,
-    /// The row of Memory the wake is written from: the card's first seal (a card is a plain table row).
-    pub from: Option<core_pack_api::rows::store::RowKey>,
-}
-
-/// The cause of a wake: the declared kind and the key of the row that caused it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Cause {
-    pub kind: core_pack_api::base::register::Name,
-    pub row: core_pack_api::rows::store::RowKey,
-}
-
-/// `dispatch`'s class of a wake, variants in the published order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MessageClass {
-    Interrupt,
-    Steer,
-    FollowUp,
-    Digest,
-}
-
-/// `dispatch`'s job's wake (thousandths of the line in `planned_share`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JobWake {
-    pub recipe: core_pack_api::rows::store::RowKey,
-    pub wrap_at: Moment,
-    pub planned_share: u32,
-}
+/// The input of `dispatch.wake`, written once in `forms-dispatch`; this pack wishes no class and makes no job's wake, so
+/// both stay `None`. `from` is the row of Memory the wake is written from: the card's first seal (a card is a plain
+/// table row).
+pub use forms_dispatch::{Cause, WakeArgs};
 
 /// `health.style` (also a job): the style numbers of one agent's turns in the documents named, one row per (agent,
 /// model, window `health.review.window`), and a card `StyleDrift` when a number moves past

@@ -18,9 +18,9 @@ No token, no refresh, no header or query of a credential is made, read, kept or 
 test.
 
 Built against the PUBLISHED NAMES of the pack `tools` alone (it had not landed): every place is marked
-`// NAMES[tool-connectors]`, and `src/forms.rs` spells its forms again. The doors run against a STAND-IN offerer of
-`tools.module` written from that page (`tests/google_workspace/offerer.rs`): this pack owes one run against the real
-one when it lands (compare one request and one answer of each operation byte for byte, with that pack as a
+`// NAMES[tool-connectors]`; the port's forms stand in `forms-tools`, for that pack and this one. The doors run against
+a STAND-IN offerer of `tools.module` written from that page (`tests/google_workspace/offerer.rs`): this pack owes one
+run against the real one when it lands (compare one request and one answer of each operation byte for byte, with that pack as a
 dev-dependency).
 
 ## The gate (pack brief google-workspace, section 6)
@@ -229,9 +229,9 @@ preview and a read back's text hold ids, kinds and places; a destructive request
   `files.export` offers text formats only (see "NOT done").
 - NAMES-CONFLICT-N (filed in the mend run, ruled): the hub's fourth mend refuses a Send batch under a tool described
   Destructive; the ruling of its next mend admits it when the tool sends outward. The three batch tools stay
-  described Destructive with `sends_outward: Some(true)` and plan a plain batch as Send; `src/forms.rs` mirrors the
-  page (`rank` gone, `within`).
+  described Destructive with `sends_outward: Some(true)` and plan a plain batch as Send; `within` stands with
+  `ToolClass` in `forms-tools`.
 
 ## Names other packs lean on
 None but the module's name `google` and the twelve tools' names, classes and arguments: `NAMES.md` of the build's
-job (CHANGED in the mend run: `files.download` is gone, `files.export` takes five text formats), and `src/tools.rs`. `linear` fills the same port: `src/forms.rs` is the port's forms as this pack spells them.
+job (CHANGED in the mend run: `files.download` is gone, `files.export` takes five text formats), and `src/tools.rs`. `linear` fills the same port; the port's forms stand in `forms-tools`.

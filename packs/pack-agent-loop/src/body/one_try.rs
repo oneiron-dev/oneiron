@@ -10,7 +10,10 @@
 
 use super::carry::CarriedCall;
 use super::{decode, encode};
-use crate::forms::{Bind, CallAnsweredHead, CallAsked, Message, Part, Role, TryAsked, TryDone};
+use crate::forms::{
+    Bind, BoundHead, CallAnswered, CallAsked, CallKind, Message, OffersAsked, Part, Role, TryAsked,
+    TryDone,
+};
 use crate::{keys, outside, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -20,7 +23,8 @@ use core_pack_api::rows::memory::{ClaimBody, EntityBody, EntityId, RecordBody, S
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, EnqueueWork, InnerCall};
-use serde::{Deserialize, Serialize};
+use forms_talk::{End, PartArgs, PostArgs, TurnPlacing};
+use serde::Serialize;
 use std::collections::BTreeMap;
 
 /// The default of `loop.try.wrap_after_ms`: the try's one deadline, counted from the bind.
@@ -28,8 +32,8 @@ pub const WRAP_AFTER_MS: i64 = 900_000;
 
 const SEAT_TEXT: &str = "You are an agent on our own seat, inside the vault. You act only by writing calls, one call a line, and nothing else:\nNOTE <title> | <text>    writes a note with that title and text\nSAY <text>    posts your turn in the room\nDo the task you are given with as few calls as it takes, then SAY done.";
 
-// ---- the forms of the two verbs the program reaches, spelt as their packs write them (postcard: fields in order)
-/// notes' `CreateArgs` (pack-notes `forms.rs`). The four overrides and the origin are always `None`.
+/// notes' `CreateArgs`, spelt as pack-notes' `forms.rs` writes it (postcard: fields in order): notes' forms have no crate
+/// of their own yet. The four overrides and the origin are always `None`.
 #[derive(Serialize)]
 struct NoteCreate {
     kind: String,
@@ -41,34 +45,6 @@ struct NoteCreate {
     source: Source,
     written_from: Vec<RowKey>,
     origin: Option<Vec<u8>>,
-}
-
-/// talk's `PostArgs` (pack-talk `forms.rs`): `TurnPlacing`, the parts, `End::Complete`, the level.
-#[derive(Serialize)]
-struct TurnPost {
-    room: Id,
-    thread: Option<Id>,
-    head: Option<Id>,
-    answers: Option<Id>,
-    addressed: Vec<u8>,
-    once_for: Option<u8>,
-    continues: Option<Id>,
-    regenerates: Option<Id>,
-    started_session: Option<Id>,
-    parts: Vec<(String, Option<u8>)>,
-    end: u8,
-    level: Option<u8>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct OffersAsked {
-    bind: Bind,
-    kind: u8, // CallKind::Generate is variant 0
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct BoundHead {
-    at: Moment,
 }
 
 fn framed<T: Serialize>(value: &T) -> Vec<u8> {
@@ -156,18 +132,23 @@ pub fn program(reply: &str, asked: &TryAsked, place: Place) -> Vec<CarriedCall> 
 
 /// The agent's turn in the task's thread, after the task: talk's post, at the try's own place.
 fn turn_post(text: &str, asked: &TryAsked, place: Place) -> CarriedCall {
-    let args = TurnPost {
-        room: asked.room,
-        thread: Some(asked.turn),
-        head: Some(asked.turn),
-        answers: None,
-        addressed: Vec::new(),
-        once_for: None,
-        continues: None,
-        regenerates: None,
-        started_session: None,
-        parts: vec![(text.trim().into(), None)],
-        end: 0,
+    let args = PostArgs {
+        placing: TurnPlacing {
+            room: asked.room,
+            thread: Some(asked.turn),
+            head: Some(asked.turn),
+            answers: None,
+            addressed: Vec::new(),
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        parts: vec![PartArgs {
+            text: text.trim().into(),
+            quote: None,
+        }],
+        end: End::Complete,
         level: None,
     };
     CarriedCall { verb: outside::TALK_TURN_POST, args: encode(&args), place: Some(place) }
@@ -183,7 +164,8 @@ pub fn entry(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &[u8]
         lines.push_str("\n\n");
     }
     let role = outside::MODEL_ROLE.to_string();
-    let bound = match core.call_verb(&outside::MODEL_BIND, &framed(&OffersAsked { bind: Bind::Role(role.clone()), kind: 0 })) {
+    let offers = OffersAsked { bind: Bind::Role(role.clone()), kind: CallKind::Generate };
+    let bound = match core.call_verb(&outside::MODEL_BIND, &framed(&offers)) {
         InnerCall::Done(bytes) => postcard::take_from_bytes::<BoundHead>(&bytes).map(|(head, _)| head).map_err(|_| Refusal::new(words::UNREADABLE, "model.bind's answer does not read"))?,
         InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
         InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(words::NOT_CONFIRMED, "this try was bound before and its binding is not at hand")),
@@ -206,15 +188,16 @@ pub fn entry(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &[u8]
         nobody_waits: false,
         voice: None,
     };
-    let answered = match core.call_verb(&outside::MODEL_GENERATE_UNKEPT, &framed(&call)) {
+    let bytes = match core.call_verb(&outside::MODEL_GENERATE_UNKEPT, &framed(&call)) {
         InnerCall::Done(bytes) => bytes,
         InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
         InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(words::NOT_CONFIRMED, "the model call ran before and its answer is not at hand")),
         InnerCall::Refused(refusal) => return Err(refusal),
     };
-    let (head, _) = postcard::take_from_bytes::<CallAnsweredHead>(&answered).map_err(|_| Refusal::new(words::UNREADABLE, "the model's answer does not read as its form"))?;
-    let reply: String = head.parts.iter().filter_map(|part| if let Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join("");
-    let calls = program(&reply, &asked, cx.place);
+    let (answered, _) = postcard::take_from_bytes::<CallAnswered>(&bytes).map_err(|_| {
+        Refusal::new(words::UNREADABLE, "the model's answer does not read as its form")
+    })?;
+    let calls = program(&answered.text(), &asked, cx.place);
     let work = calls
         .iter()
         .enumerate()
@@ -224,7 +207,11 @@ pub fn entry(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &[u8]
             EnqueueWork { kind: verbs::CARRY, key, bytes: encode(call) }
         })
         .collect();
-    let done = TryDone { calls: calls.iter().map(|call| call.verb.as_str().to_string()).collect(), model: head.served_model.clone(), model_calls: 1 };
+    let done = TryDone {
+        calls: calls.iter().map(|call| call.verb.as_str().to_string()).collect(),
+        model: answered.served.model,
+        model_calls: 1,
+    };
     Ok(Answer { output: encode(&done), work, ..Answer::default() }.ending_in(words::RESTED))
 }
 

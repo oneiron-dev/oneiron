@@ -8,16 +8,18 @@ use crate::body::encode;
 use crate::{outside, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::reaction_chain::Reactor;
 use core_pack_api::rows::conversation::{
     ConversationId, MessageBody, MessageId, TABLE_MESSAGE, TABLE_TURN, TurnBody, TurnId,
     message_key, turn_key,
 };
 use core_pack_api::rows::form::decode as decode_stored_form;
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActContext, ActInput, CoreCalls, HeldAct, InnerCall};
-use serde::{Deserialize, Serialize};
+use forms_talk::{
+    End as TalkEnd, MessageKept as TalkMessageKept, ReadRoomArgs, ReadSpanArgs, ReadTurnArgs,
+    RoomOrder, RoomPage, SpanRead, TurnKept as TalkTurnKept, TurnRead, TurnSeen,
+};
 use std::collections::BTreeSet;
 
 /// Talk's conversation fingerprint purpose (`packs/pack-talk/src/kept_forms.rs`).
@@ -39,219 +41,6 @@ pub fn turn_row_key(room: Id, turn: Id) -> RowKey {
 /// The kept `memory.message` row key of `(room, turn, message)`.
 pub fn message_row_key(room: Id, turn: Id, message: Id) -> RowKey {
     message_key(conversation_of(room), TurnId(turn), MessageId(message))
-}
-
-// ---- Exact wire projections of `pack-talk` forms (`packs/pack-talk/src/forms.rs`, `kept_forms.rs`) ----
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum TalkEnd {
-    Complete,
-    Incomplete,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum TalkTurnMark {
-    JobEnd,
-    Carried,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum TalkOnceScope {
-    Author,
-    All,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TalkOnceFor {
-    pub turn: Id,
-    pub scope: TalkOnceScope,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum TalkAskHow {
-    GoOn,
-    MakeAgain,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TalkAskAgain {
-    pub turn: Id,
-    pub how: TalkAskHow,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TalkQuoteArgs {
-    pub message: Id,
-    pub start: u32,
-    pub end: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TalkAnsweredLink {
-    pub message: Id,
-    pub turn: Id,
-    pub author: Id,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TalkTurn {
-    pub room: Id,
-    pub session: Id,
-    pub author: Id,
-    pub at: Moment,
-    pub follows: Option<Id>,
-    pub thread: Option<Id>,
-    pub answers: Option<Id>,
-    pub addressed_to: Vec<Id>,
-    pub once_for: Option<TalkOnceFor>,
-    pub regenerates: Option<Id>,
-    pub asks_again: Option<TalkAskAgain>,
-    pub started_session: Option<Id>,
-    pub end: TalkEnd,
-    pub mark: Option<TalkTurnMark>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TalkMessage {
-    pub turn: Id,
-    pub order: u32,
-    pub parent: Option<Id>,
-    pub answers: Option<Id>,
-    pub quote: Option<TalkQuoteArgs>,
-    pub end: Option<TalkEnd>,
-}
-
-/// A mark on a message or on a turn (`ReactionSeen` and `ReactorSeen` of Talk's forms).
-type TalkMark = (String, Vec<(Reactor, Option<String>)>);
-
-/// The last field of a message and of a turn, then the marks that stand there: Talk's bytes hold
-/// `reactions` after it. A wake is its words and its place in the branch, whoever marks it, so the
-/// marks are read past and take no part in what is compared here.
-mod then_marks {
-    use super::TalkMark;
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    pub(super) fn serialize<T: Serialize, S: Serializer>(
-        last: &T,
-        to: S,
-    ) -> Result<S::Ok, S::Error> {
-        (last, Vec::<TalkMark>::new()).serialize(to)
-    }
-
-    pub(super) fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
-        from: D,
-    ) -> Result<T, D::Error> {
-        <(T, Vec<TalkMark>)>::deserialize(from).map(|(last, _)| last)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TalkMessageSeen {
-    pub message: Id,
-    pub row: TalkMessage,
-    #[serde(with = "then_marks")]
-    pub text: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TalkTurnSeen {
-    pub turn: Id,
-    pub row: TalkTurn,
-    pub messages: Vec<TalkMessageSeen>,
-    pub end: TalkEnd,
-    #[serde(default, with = "then_marks")]
-    pub answered: Option<TalkAnsweredLink>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TalkTurnKept {
-    pub room: Id,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answers: Option<Id>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub addressed_to: Vec<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub once_for: Option<TalkOnceFor>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub regenerates: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asks_again: Option<TalkAskAgain>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_session: Option<Id>,
-    pub end: TalkEnd,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mark: Option<TalkTurnMark>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TalkMessageKept {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answers: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quote: Option<TalkQuoteArgs>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end: Option<TalkEnd>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TalkRoomAfter {
-    pub at: Moment,
-    pub turn: Id,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum TalkRoomOrder {
-    OldestFirst,
-    NewestFirst,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum TalkRoomFrom {
-    Read(TalkRoomAfter),
-    Turn(Id),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TalkReadRoomArgs {
-    pub room: Id,
-    pub after: Option<TalkRoomFrom>,
-    pub rows: Option<u32>,
-    pub order: Option<TalkRoomOrder>,
-    pub limit: Option<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub(crate) struct TalkRoomPageHead {
-    pub turns: Vec<TalkTurnSeen>,
-    pub next_after: Option<TalkRoomAfter>,
-    pub head: Option<Id>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TalkReadTurnArgs {
-    pub room: Id,
-    pub turn: Id,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub(crate) struct TalkTurnReadHead {
-    pub turn: Option<TalkTurnSeen>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TalkReadSpanArgs {
-    pub room: Id,
-    pub after: Id,
-    pub through: Id,
-    pub session: Option<Id>,
-    pub include_forks: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub(crate) struct TalkSpanRead {
-    pub turns: Vec<TalkTurnSeen>,
 }
 
 /// Validated Talk wake proven under the caller's act and view.
@@ -276,12 +65,22 @@ enum TalkCall<T> {
     Held(HeldAct),
 }
 
-fn call_talk_room(core: &dyn CoreCalls, room: Id) -> Result<TalkCall<TalkRoomPageHead>, Refusal> {
-    let args = TalkReadRoomArgs {
+/// A wake is its words and its place in the branch, whoever marks it: the marks that stand on a turn and on its
+/// messages take no part in what is compared here.
+fn without_marks(mut seen: TurnSeen) -> TurnSeen {
+    seen.reactions.clear();
+    for message in &mut seen.messages {
+        message.reactions.clear();
+    }
+    seen
+}
+
+fn call_talk_room(core: &dyn CoreCalls, room: Id) -> Result<TalkCall<RoomPage>, Refusal> {
+    let args = ReadRoomArgs {
         room,
         after: None,
         rows: Some(1),
-        order: Some(TalkRoomOrder::NewestFirst),
+        order: Some(RoomOrder::NewestFirst),
         limit: Some(0),
     };
     let input = ActInput {
@@ -300,7 +99,7 @@ fn call_talk_room(core: &dyn CoreCalls, room: Id) -> Result<TalkCall<TalkRoomPag
             ));
         }
     };
-    let (page, _) = postcard::take_from_bytes::<TalkRoomPageHead>(&bytes).map_err(|_| {
+    let (page, _) = postcard::take_from_bytes::<RoomPage>(&bytes).map_err(|_| {
         Refusal::new(
             words::UNREADABLE,
             "the answer of talk.read.room does not decode as RoomPage",
@@ -313,9 +112,9 @@ fn call_talk_turn(
     core: &dyn CoreCalls,
     room: Id,
     turn: Id,
-) -> Result<TalkCall<Option<TalkTurnSeen>>, Refusal> {
+) -> Result<TalkCall<Option<TurnSeen>>, Refusal> {
     let input = ActInput {
-        args: encode(&TalkReadTurnArgs { room, turn }),
+        args: encode(&ReadTurnArgs { room, turn }),
         ..ActInput::default()
     }
     .encode();
@@ -330,13 +129,13 @@ fn call_talk_turn(
             ));
         }
     };
-    let (read, _) = postcard::take_from_bytes::<TalkTurnReadHead>(&bytes).map_err(|_| {
+    let (read, _) = postcard::take_from_bytes::<TurnRead>(&bytes).map_err(|_| {
         Refusal::new(
             words::UNREADABLE,
             "the answer of talk.read.turn does not decode as TurnRead",
         )
     })?;
-    Ok(TalkCall::Done(read.turn))
+    Ok(TalkCall::Done(read.turn.map(without_marks)))
 }
 
 fn call_talk_span(
@@ -345,8 +144,8 @@ fn call_talk_span(
     after: Id,
     through: Id,
     session: Id,
-) -> Result<TalkCall<TalkSpanRead>, Refusal> {
-    let args = TalkReadSpanArgs {
+) -> Result<TalkCall<SpanRead>, Refusal> {
+    let args = ReadSpanArgs {
         room,
         after,
         through,
@@ -369,12 +168,13 @@ fn call_talk_span(
             ));
         }
     };
-    let (span, _) = postcard::take_from_bytes::<TalkSpanRead>(&bytes).map_err(|_| {
+    let (mut span, _) = postcard::take_from_bytes::<SpanRead>(&bytes).map_err(|_| {
         Refusal::new(
             words::UNREADABLE,
             "the answer of talk.read.span does not decode as SpanRead",
         )
     })?;
+    span.turns = span.turns.into_iter().map(without_marks).collect();
     Ok(TalkCall::Done(span))
 }
 
@@ -417,7 +217,7 @@ fn validate_complete_wake_turn(
     place: Place,
     room: Id,
     turn: Id,
-    seen: &TalkTurnSeen,
+    seen: &TurnSeen,
 ) -> Result<(RowKey, Vec<RowKey>), Refusal> {
     if seen.turn != turn || seen.row.room != room {
         return Err(Refusal::new(
@@ -572,7 +372,7 @@ fn find_branch_anchor(
     view: &dyn View,
     place: Place,
     room: Id,
-    wake: &TalkTurnSeen,
+    wake: &TurnSeen,
 ) -> Result<Id, Refusal> {
     let mut anchor = wake.turn;
     let mut visited = BTreeSet::from([wake.turn]);

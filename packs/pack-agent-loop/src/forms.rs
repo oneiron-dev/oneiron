@@ -1,12 +1,49 @@
-//! The forms this pack reads and writes: its own (the stored step, the read of steps, a moment), and the forms of the
-//! port `dispatch.seat` it fills, spelt EXACTLY as agent-dispatch's names file writes them (postcard: fields in this
-//! order, variants numbered from 0 in this order; the newest issue: `SeatRun.landed`, `SeatNote.wake`).
+//! The forms this pack reads and writes: its own (the stored step, the read of steps, a moment), and the path here to
+//! those of other packs. Those are written once, each in the crate of its port: the port `dispatch.seat` this pack
+//! fills (`forms-dispatch`), the call of a model (`forms-model-call`), a definition and what a run was started with
+//! (`forms-agentdef`), the board (`forms-board`), the tool servers (`forms-tools`). Recall has no such crate yet: its
+//! ask stands below, spelt as recall-ranking writes it.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
+
+// A model's answer is read whole. Of what `model.bind` answers only its head is: the Gate keeps that answer for a
+// repeat, and one kept from before is shorter than today's.
+pub use forms_model_call::{
+    Bind, BoundHead, CallAnswered, CallAsked, CallKind, Finish, HealReport, ImageContent, Message,
+    OffersAsked, OffersWithContexts, Part, ReasoningKind, Role, ToolSpec,
+};
+
+pub use forms_board::{
+    BuildArgs as BoardAsked, Frame as BoardFrame, FrameLine as BoardLine,
+    FrameSection as BoardSection, Part as BoardPart, SectionView as BoardSectionView,
+};
+
+pub use forms_dispatch::{
+    Cause, ChildStart, MessageClass, Narrowing, RunRef, SeatDescribed, SeatEnd, SeatEnded,
+    SeatNote, SeatNoted, SeatRun, StreamLeft, WakeCarried,
+};
+
+/// Of agent-definitions: `agentdef.get`, and `agentdef.resolve` (a read, under the power of `agentdef.get`): what a run
+/// was started with. Of its questions this pack asks `ResolveInput::Run` alone.
+pub mod agentdef {
+    pub use forms_agentdef::{
+        Bound, Definition, DefinitionSeen, DialValue, Edit, Entry, GetArgs, Patch, ResolveInput,
+        Resolved, SkillRef, VersionRef,
+    };
+}
+
+/// Of tool-connectors: `tools.catalog`, the read of the tool servers shown at a place and of their tools. It carries no
+/// schema of a tool's arguments.
+pub mod connectors {
+    pub use forms_tools::{
+        Catalog, CatalogArgs, DataClass, ServerSeen, ServerState, ToolClass, ToolSeen, ToolState,
+        Transport,
+    };
+}
 
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -323,484 +360,6 @@ pub struct Window {
     pub left_out: Vec<LeftOut>,
 }
 
-// ---- NAMES[agent-dispatch]: the port `dispatch.seat` ----
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MessageClass {
-    Interrupt,
-    Steer,
-    FollowUp,
-    Digest,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Cause {
-    pub kind: Name,
-    pub row: RowKey,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RunRef {
-    OfAgent { agent: Id, n: u64 },
-    Child { asker: Id, child: Id },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Narrowing {
-    pub verbs: Vec<Name>,
-    pub places: Vec<Place>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WakeCarried {
-    pub wake: Id,
-    pub cause: Cause,
-    pub class: MessageClass,
-    pub caused_by: Id,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChildStart {
-    pub definition: Id,
-    pub version: u32,
-    pub need: Name,
-    pub prompt: RowKey,
-    pub narrowing: Option<Narrowing>,
-    pub parent: Option<Id>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatDescribed {
-    pub outside: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatRun {
-    pub run: RunRef,
-    pub id: Id,
-    pub agent: Id,
-    /// How many of the run's tries landed before this one; 0 first (CHANGED-6).
-    pub landed: u32,
-    pub wakes: Vec<WakeCarried>,
-    pub line: Option<RowKey>,
-    pub recipe: Option<RowKey>,
-    pub wrap_at: Option<Moment>,
-    pub child: Option<ChildStart>,
-    pub left: Option<Vec<u8>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SeatEnd {
-    Ended,
-    Parked { after_ms: u64, left: Vec<u8> },
-    GaveBack,
-    Failed { word: Name },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StreamLeft {
-    pub label: Name,
-    pub bytes: Vec<u8>,
-    pub used_a_secret: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatEnded {
-    pub end: SeatEnd,
-    pub undone: Vec<Id>,
-    pub streams: Vec<StreamLeft>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatNote {
-    pub run: RunRef,
-    pub id: Id,
-    pub note: RowKey,
-    pub class: MessageClass,
-    /// The wake this note is (CHANGED-7); None for a steer by hand.
-    pub wake: Option<Id>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatNoted {
-    pub taken: bool,
-}
-
-// ---- NAMES[model-routing]: the call of a model (`model.generate.unkept`), spelt as its names file writes them ----
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ReasoningKind {
-    #[default]
-    Full,
-    Summary,
-    Encrypted,
-    Count,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ImageContent {
-    Base64 { data: String },
-    Url { url: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Part {
-    Text { text: String, signature: Option<String> },
-    Reasoning { text: String, signature: Option<String>, kind: ReasoningKind, data: Option<String> },
-    ToolCall { call_id: String, name: String, input: String, signature: Option<String> },
-    ToolResult { call_id: String, output: String, is_error: bool },
-    Image { media_type: String, image: ImageContent },
-    Audio { media_type: String, data: String },
-    Vector { values: Vec<f32> },
-    Score { index: u32, score: f32 },
-    ImageMask { media_type: String, image: ImageContent },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Role {
-    System,
-    User,
-    Assistant,
-    Tool,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Message {
-    pub role: Role,
-    pub parts: Vec<Part>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolSpec {
-    pub name: String,
-    pub description: String,
-    pub input_schema: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Bind {
-    Role(String),
-    Purpose(String),
-    /// A role narrowed to the models a run's recorded context asks for, in its order; an empty list admits none.
-    Scoped { role: String, models: Vec<String> },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CallAsked {
-    pub bind: Bind,
-    pub messages: Vec<Message>,
-    pub tools: Vec<ToolSpec>,
-    pub params: std::collections::BTreeMap<String, String>,
-    pub schema: Option<String>,
-    pub deadline: Option<Moment>,
-    pub nobody_waits: bool,
-    pub voice: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Finish {
-    Stop,
-    Length,
-    ToolCalls,
-    ContentFiltered,
-    Cancelled,
-    Other { name: String },
-    Incomplete,
-}
-
-/// The input of `model.heal.report` (model-routing 0.2.0, `forms::rows`): the id of the `model.model` row the reply
-/// was served by, and how many repairs the one reply took (at least 1).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HealReport {
-    pub model: String,
-    pub repairs: u32,
-}
-
-// ---- NAMES[agent-definitions]: `agentdef.get`, spelt as its names file and its forms write them ----
-
-/// The input of `agentdef.get` (`GetArgs`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DefinitionAsked {
-    pub definition: Id,
-    pub version: Option<u32>,
-}
-
-/// The fields of `DefinitionSeen` up to its definition's instructions (`made`, `version_id`, `newest`, `on`,
-/// `retired`, `forked_from`, `place`, `saved_at`, `saved_by`, then the `Definition`'s `name`, `description`,
-/// `instructions`); the rest is left unread.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DefinitionSeenHead {
-    pub made: (Id, u32),
-    pub version_id: Id,
-    pub newest: u32,
-    pub on: bool,
-    pub retired: bool,
-    pub forked_from: Option<(Id, u32)>,
-    pub place: Place,
-    pub saved_at: Moment,
-    pub saved_by: Id,
-    pub name: String,
-    pub description: String,
-    pub instructions: String,
-}
-
-/// NAMES[agent-definitions]: `agentdef.resolve` (a read, under the power of `agentdef.get`): what a run was started
-/// with, field for field in the order of its published wire.
-pub mod agentdef {
-    use core_pack_api::base::fingerprint::Id;
-    use core_pack_api::base::register::Name;
-    use core_pack_api::decls::setting::Value;
-    use core_pack_api::rows::scope::Place;
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct VersionRef {
-        pub definition: Id,
-        pub version: u32,
-    }
-
-    /// The input of `agentdef.resolve`. This pack asks `Run` alone; the other two hold their places on the wire.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum ResolveAsked {
-        /// The choice of a new launch.
-        Select {
-            own: VersionRef,
-            kind: String,
-            template: Option<String>,
-            one_shot: Option<Patch>,
-        },
-        /// The recorded context of one child.
-        Run { child: Id },
-        /// One version as its author wrote it.
-        Inspect { version: VersionRef },
-    }
-
-    /// One entry of a definition's document: no parent is the root; no text is a zone, a text is a block.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Entry {
-        pub id: String,
-        pub parent: Option<String>,
-        pub key: String,
-        pub labels: Vec<String>,
-        pub text: Option<String>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Edit {
-        /// The entry of this id takes this text.
-        Replace(String, String),
-        Drop(String),
-        Add(Entry),
-    }
-
-    /// The change one version, or one launch, makes to its base. A list that is not there inherits; an empty list is
-    /// a list with nothing in it.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Patch {
-        pub base: Option<VersionRef>,
-        pub pin: bool,
-        pub edits: Vec<Edit>,
-        pub models: Option<Vec<String>>,
-        pub connectors: Option<Vec<String>>,
-        pub verbs: Option<Vec<Name>>,
-        pub places: Option<Vec<Place>>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct SkillRef {
-        pub name: String,
-        pub min_version: Option<String>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Bound {
-        pub verbs: Vec<Name>,
-        pub places: Vec<Place>,
-        pub propose_only: bool,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct DialValue {
-        pub key: Name,
-        pub value: Value,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Definition {
-        pub name: String,
-        pub description: String,
-        pub instructions: String,
-        pub skills: Vec<SkillRef>,
-        pub connectors: Vec<String>,
-        pub models: Vec<String>,
-        pub voice: Option<String>,
-        pub persona_hole: Option<String>,
-        pub seat: Option<Name>,
-        pub bound: Bound,
-        pub dials: Vec<DialValue>,
-    }
-
-    /// What `agentdef.resolve` answers, or no value: a run from before contexts were recorded.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Resolved {
-        pub kind: String,
-        /// The exact versions, root through leaf.
-        pub chain: Vec<VersionRef>,
-        /// The effective fields; `instructions` is the text rendered from the entries.
-        pub fields: Definition,
-        pub entries: Vec<Entry>,
-        /// The leaf's change.
-        pub delta: Option<Patch>,
-        pub from_child: Option<Id>,
-    }
-}
-
-/// NAMES[tool-connectors]: `tools.catalog`, the read of the tool servers shown at a place and of their tools, spelt as
-/// its forms write them. It carries no schema of a tool's arguments.
-pub mod connectors {
-    use core_pack_api::base::fingerprint::Id;
-    use core_pack_api::base::register::Name;
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct CatalogArgs {
-        pub server: Option<Id>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Transport {
-        Requests { endpoint: String },
-        Described { endpoint: String },
-        Module { pack: Name },
-        ChildProcess,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum ServerState {
-        Pending,
-        Stamped,
-        Active,
-        Disabled,
-        Removed,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ServerSeen {
-        pub server: Id,
-        pub name: String,
-        pub transport: Transport,
-        pub revision: String,
-        pub state: ServerState,
-        pub declaration_hash: Id,
-        pub qualified: bool,
-        pub slate: Option<Id>,
-        pub slate_waiting: Option<Id>,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum ToolClass {
-        Read,
-        Write,
-        Destructive,
-        Send,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum DataClass {
-        Public,
-        Personal,
-        Secret,
-        Header,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum ToolState {
-        Flagged,
-        Staged,
-        Admitted,
-        HeldIssuer,
-        Dropped,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ToolSeen {
-        pub server: Id,
-        pub name: String,
-        pub description: String,
-        pub class: ToolClass,
-        pub data_ceiling: DataClass,
-        pub price_micros: Option<u64>,
-        pub hash: Id,
-        pub state: ToolState,
-        pub finding: Option<String>,
-        pub sends_outward: bool,
-        pub rules_not_run: Vec<String>,
-        pub not_enforced_yet: Vec<String>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Catalog {
-        pub servers: Vec<ServerSeen>,
-        pub tools: Vec<ToolSeen>,
-    }
-}
-
-// ---- NAMES[context-board]: `board.frame.peek` (a read; `board.frame.build`'s twin that keeps no frame) ----
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum BoardPart {
-    State,
-    Query,
-}
-
-/// The input of `board.frame.peek` (`BuildArgs`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BoardAsked {
-    pub run: Id,
-    pub step: Id,
-    pub turn: Option<RowKey>,
-    pub part: BoardPart,
-    pub message: Option<String>,
-    pub budget_tokens: Option<u32>,
-    pub base: Option<Id>,
-    pub filler: Option<Name>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum BoardSectionView {
-    Full,
-    Counts,
-    Folded,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BoardLine {
-    pub row: Option<RowKey>,
-    pub version: Option<Id>,
-    pub text: String,
-    pub verbs: Vec<Name>,
-    pub pinned: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BoardSection {
-    pub key: String,
-    pub heading: String,
-    pub part: BoardPart,
-    pub view: BoardSectionView,
-    pub lines: Vec<BoardLine>,
-    pub total: u64,
-}
-
-/// The first fields of the board's `Frame`, up to its rendered state part; the rest is left unread.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BoardFrameHead {
-    pub frame: Option<Id>,
-    pub none: bool,
-    pub sections: Vec<BoardSection>,
-    pub state_text: String,
-}
-
 // ---- NAMES[recall-ranking]: `recall.ask`, spelt as its names file and its forms write them ----
 
 /// The input of `recall.ask` (`AskArgs`). The window asks with the new turn's words and every other field at the
@@ -893,17 +452,4 @@ pub struct RecallReplyHead {
     pub why: Vec<RecallWhy>,
     pub effort: String,
     pub rows: Vec<RecallServed>,
-}
-
-/// The first fields of `CallAnswered` up to the served model (`parts`, `finish`, `usage`, `served.offer`,
-/// `served.model`); the rest of the bytes is model-routing's and is left unread. `usage` is `Option<Usage>`, whose
-/// six counts (`input.total`, `input.cache_read`, `input.cache_write`, `output.total`, `output.text`,
-/// `output.reasoning`) postcard writes as six numbers in a row.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CallAnsweredHead {
-    pub parts: Vec<Part>,
-    pub finish: Finish,
-    pub usage: Option<[u64; 6]>,
-    pub served_offer: String,
-    pub served_model: String,
 }

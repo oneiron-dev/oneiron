@@ -8,6 +8,7 @@
 //! none is ever changed (`tests/kept_bytes.rs`).
 
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -498,6 +499,13 @@ pub struct Bound {
     pub first_provider: Option<String>,
 }
 
+/// The first field of a [`Bound`], for who asks only when a bind was made: it reads an answer the Gate kept from before
+/// a later field as it reads one of today.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoundHead {
+    pub at: Moment,
+}
+
 /// How an offer is paid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum PaidBy {
@@ -574,6 +582,27 @@ impl FailureClass {
             CutAfterSend,
         ]
     };
+
+    /// The class as the word `model-routing` declares for it: `model.failure.<class>`.
+    pub fn word(self) -> Name {
+        use FailureClass::*;
+        Name::new(match self {
+            RateLimited => "model.failure.rate_limited",
+            QuotaSpent => "model.failure.quota_spent",
+            ServerError => "model.failure.server_error",
+            Timeout => "model.failure.timeout",
+            NotSent => "model.failure.not_sent",
+            RouteRefused => "model.failure.route_refused",
+            Auth => "model.failure.auth",
+            SeatSignedOut => "model.failure.seat_signed_out",
+            Empty => "model.failure.empty",
+            InvalidRequest => "model.failure.invalid_request",
+            ContextExceeded => "model.failure.context_exceeded",
+            ContentFiltered => "model.failure.content_filtered",
+            Unsupported => "model.failure.unsupported",
+            CutAfterSend => "model.failure.cut_after_send",
+        })
+    }
 }
 
 impl Failure {

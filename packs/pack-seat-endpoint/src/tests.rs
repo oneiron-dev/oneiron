@@ -1,5 +1,5 @@
-//! The pure parts, and the forms spelt again from the names files compared byte for byte: with model-routing's own
-//! types (a dev-dependency) and, for agent-dispatch's port, with the bytes its names file's form gives.
+//! The pure parts, and the forms this seat reads and writes held byte for byte: against model-routing's and `persona`'s
+//! own types (dev-dependencies; the kit is spelt again here) and, for agent-dispatch's port, against its bytes.
 
 use crate::body::{endpoints, leaves_to, may_attempt, request, situation};
 use crate::forms::*;
@@ -98,7 +98,21 @@ fn past_the_deadline_at_the_first_run() -> core_pack_api::InnerCall {
 /// One try on the hand-written core: the port's answer, the word its receipt ends in, and the verbs called.
 fn try_on(attempt: fn() -> core_pack_api::InnerCall) -> (SeatEnded, Option<Name>, Vec<Name>) {
     let core = RepeatedTry { calls: Default::default(), attempt };
-    let run = SeatRun { run: RunRef::OfAgent { agent: id("agent"), n: 1 }, id: id("try"), agent: id("agent"), number: 1, wakes: Vec::new(), line: None, recipe: None, wrap_at: None, child: None, left: None };
+    let run = SeatRun {
+        run: RunRef::OfAgent {
+            agent: id("agent"),
+            n: 1,
+        },
+        id: id("try"),
+        agent: id("agent"),
+        landed: 1,
+        wakes: Vec::new(),
+        line: None,
+        recipe: None,
+        wrap_at: None,
+        child: None,
+        left: None,
+    };
     let answer = crate::body().run(&core, core_pack_api::rows::scope::Place::whole_world(id("world")), &postcard::to_allocvec(&run).unwrap()).expect("an answer");
     (postcard::from_bytes(&answer.output).unwrap(), answer.ends_in, core.calls.into_inner())
 }
@@ -187,7 +201,21 @@ fn a_kit_is_the_second_system_part_and_its_situation_is_the_names_of_the_try() {
     let definition = Definition { name: String::new(), description: String::new(), instructions: "be brief".to_string(), skills: Vec::new(), connectors: Vec::new(), models: Vec::new(), voice: None, persona_hole: Some("persona".to_string()), seat: None, bound: Bound { verbs: Vec::new(), places: Vec::new(), propose_only: false }, dials: Vec::new() };
     let wake = WakeCarried { wake: id("wake"), cause: Cause { kind: Name::new("chat.message"), row: RowKey::new(Name::new("chat.message"), vec![0xab, 0x01]) }, class: MessageClass::Steer, caused_by: id("person") };
     let child = ChildStart { definition: id("agent"), version: 1, need: Name::new("review.code"), prompt: RowKey::new(Name::new("chat.message"), vec![1]), narrowing: None, parent: None };
-    let run = SeatRun { run: RunRef::OfAgent { agent: id("agent"), n: 1 }, id: id("try"), agent: id("agent"), number: 1, wakes: vec![wake], line: None, recipe: None, wrap_at: None, child: Some(child), left: None };
+    let run = SeatRun {
+        run: RunRef::OfAgent {
+            agent: id("agent"),
+            n: 1,
+        },
+        id: id("try"),
+        agent: id("agent"),
+        landed: 1,
+        wakes: vec![wake],
+        line: None,
+        recipe: None,
+        wrap_at: None,
+        child: Some(child),
+        left: None,
+    };
     let system = |text: &str| Message { role: Role::System, parts: vec![Part::Text { text: text.to_string(), signature: None }] };
     let messages = request(&definition, &run, Some("PERSONA\na fact"));
     assert_eq!((messages.len(), &messages[0], &messages[1], messages[2].role), (3, &system("be brief"), &system("PERSONA\na fact"), Role::User));

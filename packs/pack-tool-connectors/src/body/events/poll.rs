@@ -24,7 +24,8 @@ use core_pack_api::{
     ActContext, ActInput, Answer, CoreCalls, FarAnswer, InnerCall, PlaceFrom, PortCall,
     RequestFrame, Version,
 };
-use serde::{Deserialize, Serialize};
+use forms_talk::{End, PartArgs, PostArgs, Posted, TurnPlacing};
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1545,86 +1546,6 @@ fn room_trunk_head(
         .map(|(id, _)| id)
 }
 
-// Mirror of `pack_talk::forms::{PostArgs, TurnPlacing, PartArgs, End, Posted}` in postcard field order.
-#[derive(Serialize)]
-enum TalkEnd {
-    Complete,
-    #[allow(dead_code)]
-    Incomplete,
-}
-
-#[derive(Deserialize)]
-enum TalkEndDe {
-    Complete,
-    Incomplete,
-}
-
-#[derive(Serialize)]
-struct TalkQuoteArgs {
-    message: Id,
-    start: u32,
-    end: u32,
-}
-
-#[derive(Serialize)]
-struct TalkPartArgs {
-    text: String,
-    quote: Option<TalkQuoteArgs>,
-}
-
-#[allow(dead_code)]
-#[derive(Serialize)]
-enum TalkOnceScope {
-    Author,
-    #[allow(dead_code)]
-    All,
-}
-
-#[derive(Serialize)]
-struct TalkOnceFor {
-    turn: Id,
-    scope: TalkOnceScope,
-}
-
-#[allow(dead_code)]
-#[derive(Serialize)]
-enum TalkAddressed {
-    Person(Id),
-    #[allow(dead_code)]
-    Handle(String),
-}
-
-#[derive(Serialize)]
-struct TalkTurnPlacing {
-    room: Id,
-    thread: Option<Id>,
-    head: Option<Id>,
-    answers: Option<Id>,
-    addressed: Vec<TalkAddressed>,
-    once_for: Option<TalkOnceFor>,
-    continues: Option<Id>,
-    regenerates: Option<Id>,
-    started_session: Option<Id>,
-}
-
-#[derive(Serialize)]
-struct TalkPostArgs {
-    placing: TalkTurnPlacing,
-    parts: Vec<TalkPartArgs>,
-    end: TalkEnd,
-    level: Option<u8>,
-}
-
-#[derive(Deserialize)]
-struct TalkPosted {
-    turn: Id,
-    _messages: Vec<Id>,
-    _session: Id,
-    head: Option<Id>,
-    _head_moved: bool,
-    _end: TalkEndDe,
-}
-
 enum PostTurnOutcome {
     Posted(Option<Id>),
     Held(core_pack_api::HeldAct),
@@ -1638,8 +1559,8 @@ fn post_room_turn(
     head: Option<Id>,
     notice: &TurnNotice,
 ) -> PostTurnOutcome {
-    let args = TalkPostArgs {
-        placing: TalkTurnPlacing {
+    let args = PostArgs {
+        placing: TurnPlacing {
             room,
             thread: None,
             head,
@@ -1650,11 +1571,11 @@ fn post_room_turn(
             regenerates: None,
             started_session: None,
         },
-        parts: vec![TalkPartArgs {
+        parts: vec![PartArgs {
             text: notice.text.clone(),
             quote: None,
         }],
-        end: TalkEnd::Complete,
+        end: End::Complete,
         level: None,
     };
     let input = ActInput {
@@ -1665,7 +1586,7 @@ fn post_room_turn(
     .encode();
     match core.call_verb(&TALK_TURN_POST, &input) {
         InnerCall::Done(bytes) => {
-            let head = postcard::from_bytes::<TalkPosted>(&bytes)
+            let head = postcard::from_bytes::<Posted>(&bytes)
                 .ok()
                 .map(|p| p.head.unwrap_or(p.turn));
             PostTurnOutcome::Posted(head)

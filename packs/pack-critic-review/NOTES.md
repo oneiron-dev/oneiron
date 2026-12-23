@@ -24,12 +24,11 @@
 The four every pack owes: installed and used with no step by hand (`installed_and_used_...`); close, reopen, tick
 (`after_a_close_a_reopen_...`); a second reader (`a_second_reader_...`); an erase with the body switched off (`erasing_...`).
 
-Other packs in the tests. `tasks` has landed: the tests install the real pack, and
-`the_form_a_heard_result_is_read_in_is_the_tasks_packs_own_stored_form` compares the form this pack reads a result in
-with that pack's stored form, byte for byte. `dispatch.spawn` is a fixture pack in `tests/critic_review/fixtures.rs`
-that decodes the forms of agent-dispatch's PUBLISHED names page, spelt in the fixture and not taken from this pack, and
-makes the child's id as that page says; refused with its word `dispatch.agent_off`. `attribution.reliability` is built
-against its brief. OWED when each lands: the real pack as a dev-dependency.
+Other packs in the tests. `tasks` has landed: the tests install the real pack, and the form this pack reads a result in
+stands in `forms-tasks`, whose kept line `ResultRow` holds it and that pack's own to the same bytes and the same names.
+`dispatch.spawn` is a fixture pack in `tests/critic_review/fixtures.rs` that decodes the forms of `forms-dispatch` and
+makes the child's id as agent-dispatch's names page says; refused with its word `dispatch.agent_off`.
+`attribution.reliability` is built against its brief. OWED when each lands: the real pack as a dev-dependency.
 
 ## The old lines
 

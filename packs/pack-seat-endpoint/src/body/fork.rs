@@ -6,32 +6,10 @@
 //! child's prompt by reference as it did. A run that is no child's is not asked for at all.
 
 use super::{decode, done_bytes, frame};
-use crate::forms::{Definition, RunRef, SeatRun, VersionRef};
+use crate::forms::{ResolveInput, Resolved, RunRef, SeatRun};
 use crate::outside;
-use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::{CoreCalls, InnerCall};
-use serde::{Deserialize, Serialize};
-
-/// The input of `agentdef.resolve` (NAMES[agentdef]) as far as a seat asks it: a variant is its place on the wire, and
-/// the recorded context of a run is the second.
-#[derive(Serialize)]
-enum ResolveAsked {
-    /// `Select`, the choice of a NEW launch: never a seat's to ask, so what it carries is not spelt.
-    #[expect(dead_code, reason = "it holds the first place on the wire")]
-    Select,
-    Run {
-        child: Id,
-    },
-}
-
-/// The fields of the answer up to the effective definition's; what follows them is left unread.
-#[derive(Serialize, Deserialize)]
-struct RecordedHead {
-    kind: String,
-    chain: Vec<VersionRef>,
-    fields: Definition,
-}
 
 /// The instructions `run` was started with. `None`: the run is no child's or recorded no context (a start from before
 /// contexts were recorded, an installation without the read), and its definition's own go as they always did. A word:
@@ -45,7 +23,7 @@ pub(super) fn instructions(
         RunRef::Child { child, .. } if run.child.is_some() => child,
         _ => return Ok(Ok(None)),
     };
-    let asked = frame(&ResolveAsked::Run { child });
+    let asked = frame(&ResolveInput::Run { child });
     let answer = core.call_verb(&outside::AGENTDEF_RESOLVE, &asked);
     if matches!(&answer, InnerCall::Refused(refusal) if refusal.word == outside::NO_SUCH_VERB) {
         return Ok(Ok(None));
@@ -54,7 +32,7 @@ pub(super) fn instructions(
         Ok(bytes) => bytes,
         Err(word) => return Ok(Err(word)),
     };
-    let recorded: Option<RecordedHead> = decode(&bytes, "the answer of agentdef.resolve")?;
+    let recorded: Option<Resolved> = decode(&bytes, "the answer of agentdef.resolve")?;
     Ok(Ok(recorded.map(|recorded| recorded.fields.instructions)))
 }
 
@@ -62,11 +40,12 @@ pub(super) fn instructions(
 mod tests {
     use super::*;
     use crate::forms::*;
-    use core_pack_api::base::fingerprint::Purpose;
+    use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::rows::memory::MemoryCalls;
     use core_pack_api::rows::scope::{Moment, Place};
     use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
     use core_pack_api::{ActInput, BoundEnvelope, PortAnswer, PortCall};
+    use serde::Serialize;
     use std::cell::RefCell;
 
     const SAVED: &str = "the instructions as saved";
@@ -104,19 +83,20 @@ mod tests {
         }
     }
 
-    /// The recorded context as it is published, whole: the head this seat reads, then the entries (none), the leaf's
-    /// change (none) and the child it was made from (none). It names another endpoint, which is not this seat's to take.
+    /// The recorded context as it is published. It names another endpoint, which is not this seat's to take.
     fn recorded() -> InnerCall {
         let made = VersionRef {
             definition: id("base"),
             version: 3,
         };
-        let head = RecordedHead {
+        done(&Some(Resolved {
             kind: "function".into(),
             chain: vec![made],
             fields: definition(RENDERED, "another-offer"),
-        };
-        done(&(1_u8, head, (0_u8, 0_u8, 0_u8)))
+            entries: Vec::new(),
+            delta: None,
+            from_child: None,
+        }))
     }
 
     /// A core written by hand: the saved definition, the bound offer, and `agentdef.resolve` answering as `resolve`
@@ -205,7 +185,7 @@ mod tests {
             },
             id: id("child"),
             agent: id("agent"),
-            number: 0,
+            landed: 0,
             wakes: Vec::new(),
             line: None,
             recipe: None,
@@ -243,6 +223,14 @@ mod tests {
             other => panic!("a request of this seat is text: {other:?}"),
         });
         (asked.offer, texts.collect())
+    }
+
+    /// Of the whole answer only the instructions are taken: the endpoint stays the one this seat checked.
+    #[test]
+    fn a_forked_child_is_sent_the_instructions_its_run_was_started_with() {
+        let (_, calls) = try_on(&child_run(), recorded);
+        let (offer, texts) = attempted(&calls);
+        assert_eq!((offer.as_str(), texts[0].as_str()), ("offer-a", RENDERED));
     }
 
     #[test]

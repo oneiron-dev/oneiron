@@ -1,10 +1,13 @@
 //! What every pack owes, and the doors the gate's sentences do not name: the reopen, the erase with the body
-//! switched off, the forms this pack sends to the tasks pack, the saved workflow, the shapes.
+//! switched off, the saved workflow, the shapes.
 
 use super::harness::{Plans, cut_of, definition, spec};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use pack_work_planning::forms::{self, LaunchArgs, Launched, PlanState, ShapeArgs, Shapes, WorkflowRef, WorkflowRunArgs, WorkflowSaveArgs, WorkflowSaved, WorkflowSeen};
+use pack_work_planning::forms::{
+    LaunchArgs, Launched, PlanState, ShapeArgs, Shapes, WorkflowRef, WorkflowRunArgs,
+    WorkflowSaveArgs, WorkflowSaved, WorkflowSeen,
+};
 use pack_work_planning::{keys, verbs, words};
 
 #[test]
@@ -24,61 +27,6 @@ fn after_a_close_a_reopen_and_a_tick_a_plan_reads_the_same_and_holds_the_same_ro
     let rows_after = rows(&mut plans);
     assert_eq!((plans.plan(None, plan), rows_after), (before.clone(), rows_before));
     assert_eq!((before.state, before.launches.len(), rows_before), (PlanState::Launched, 1, 4), "the plan, its mark, its launch's own row and the row of the child it started");
-}
-
-/// The forms this pack sends to `tasks.create` and reads from it are byte for byte the tasks pack's own.
-#[test]
-fn the_forms_this_pack_sends_to_tasks_and_agent_definitions_are_byte_for_byte_those_packs_own() {
-    let id = |label: &str| Id::of(core_pack_api::base::fingerprint::Purpose::new("plan.tests"), &[label.as_bytes()]);
-    let key = core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, id("source"));
-    let ours = forms::tasks::CreateArgs {
-        line: "dig the trenches".into(),
-        role: forms::tasks::Role::Task,
-        brief: forms::tasks::Brief { objective: "reach".into(), intent: String::new(), limits: Vec::new(), read_first: vec!["a handle".into()], done_means: vec!["checked".into()], ask_when: Vec::new() },
-        parent: Some(id("goal")),
-        waits_on: vec![id("one"), id("two")],
-        due: None,
-        type_ref: Some(id("type")),
-        assignee: Some(id("who")),
-        open_to_take: None,
-        watch: false,
-        origin: None,
-        written_from: vec![key.clone()],
-        caller_key: Some(pack_work_planning::caller_key_of_a_task(id("plan"), "build")),
-    };
-    let theirs = pack_tasks::forms::CreateArgs {
-        line: ours.line.clone(),
-        role: pack_tasks::forms::Role::Task,
-        brief: pack_tasks::forms::Brief { objective: "reach".into(), intent: String::new(), limits: Vec::new(), read_first: vec!["a handle".into()], done_means: vec!["checked".into()], ask_when: Vec::new() },
-        parent: ours.parent,
-        waits_on: ours.waits_on.clone(),
-        due: None,
-        type_ref: ours.type_ref,
-        assignee: ours.assignee,
-        open_to_take: None,
-        watch: false,
-        origin: None,
-        written_from: vec![key],
-        caller_key: ours.caller_key.clone(),
-    };
-    assert_eq!(postcard::to_allocvec(&ours).expect("encodes"), postcard::to_allocvec(&theirs).expect("encodes"));
-    // The two reads this pack asks: the same bytes as the owning packs' own inputs.
-    assert_eq!(postcard::to_allocvec(&forms::tasks::TaskRef { task: id("task") }).expect("encodes"), postcard::to_allocvec(&pack_tasks::forms::TaskRef { task: id("task") }).expect("encodes"));
-    assert_eq!(postcard::to_allocvec(&forms::agentdef::GetArgs { definition: id("def"), version: None }).expect("encodes"), postcard::to_allocvec(&pack_agent_definitions::forms::GetArgs { definition: id("def"), version: None }).expect("encodes"));
-    for (state, already_stood) in [(pack_tasks::forms::TaskState::Open, false), (pack_tasks::forms::TaskState::Assigned, true), (pack_tasks::forms::TaskState::Cancelled, true)] {
-        let answered = postcard::to_allocvec(&pack_tasks::forms::Created { task: id("task"), state, already_stood }).expect("encodes");
-        let read: forms::tasks::Created = postcard::from_bytes(&answered).expect("this pack's copy reads the tasks pack's answer");
-        assert_eq!((read.task, read.already_stood, postcard::to_allocvec(&read).expect("encodes")), (id("task"), already_stood, answered));
-    }
-    // The pick's finish: the same bytes as the tasks pack's own input, its answer read by this pack's copy, and
-    // "done" the state this pack's number names.
-    let finish = |judged: bool| (forms::tasks::FinishArgs { task: id("task"), attempt: Some(id("try")), result: "the pick".into(), behind: None, judged: judged.then(|| (2, id("judge"))) }, pack_tasks::forms::FinishArgs { task: id("task"), attempt: Some(id("try")), result: "the pick".into(), behind: None, judged: judged.then(|| pack_tasks::forms::Judged { brief_revision: 2, by: id("judge") }) });
-    for (ours, theirs) in [finish(false), finish(true)] {
-        assert_eq!(postcard::to_allocvec(&ours).expect("encodes"), postcard::to_allocvec(&theirs).expect("encodes"));
-    }
-    let moved = postcard::to_allocvec(&pack_tasks::forms::Moved { task: id("task"), state: pack_tasks::forms::TaskState::Done, attempt: Some(id("try")) }).expect("encodes");
-    let read: forms::tasks::Moved = postcard::from_bytes(&moved).expect("this pack's copy reads the tasks pack's answer");
-    assert_eq!((read.state, postcard::to_allocvec(&read).expect("encodes")), (forms::tasks::STATE_DONE, moved));
 }
 
 #[test]

@@ -1,17 +1,18 @@
 //! One fixture pack of the test set-up's kind for a pack that has not landed: `dispatch` (its published names page:
-//! `dispatch.spawn`, a repeat answers the child that exists). OWED after its landing: the same tests with the real
-//! pack as a dev-dependency. The pack `tasks` has landed: the tests install the real one.
+//! `dispatch.spawn`, a repeat answers the child that exists; its forms stand in `forms-dispatch`). OWED after its
+//! landing: the same tests with the real pack as a dev-dependency. The pack `tasks` has landed: the tests install the
+//! real one.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, RolePreset, Undo, VerbDecl,
     Version, Words,
 };
 use core_pack_api::base::fingerprint::Purpose;
+use forms_dispatch::{SpawnArgs, Spawned};
 use serde::{Deserialize, Serialize};
 
 fn args<T: for<'a> Deserialize<'a>>(word: Name, input: &[u8]) -> Result<T, Refusal> {
@@ -34,31 +35,6 @@ fn pack(name: Name, word: Name, kinds: Vec<KindDecl>, verbs: Vec<VerbDecl>, effe
 }
 
 // ---- dispatch -------------------------------------------------------------------------------------
-
-// NAMES[agent-dispatch]: the forms of `dispatch.spawn` as its published names page gives them, field for field,
-// spelt HERE and not taken from the critic pack, so that a difference between what the pack sends and this form
-// fails a test.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SpawnArgs {
-    pub definition: Id,
-    pub version: Option<u32>,
-    pub need: Name,
-    pub prompt: RowKey,
-    pub narrowing: Option<Narrowing>,
-    pub id: Option<Id>,
-}
-
-// NAMES[agent-dispatch]
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Narrowing {
-    pub verbs: Vec<Name>,
-    pub places: Vec<Place>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Spawned {
-    pub child: Id,
-}
 
 /// A definition that is off: a spawn that names it is refused with `dispatch.agent_off` (the names page's word).
 pub fn unknown_definition() -> Id {

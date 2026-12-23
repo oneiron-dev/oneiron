@@ -1,7 +1,8 @@
 //! The pack's forms: the arguments and the output of each verb (postcard, fields in the order written here, inside
-//! the core's frame `ActInput::args`; an enum's variants are numbered in the order written, from 0), the rows of
-//! its own tables (the stored form by name: `Draft::in_form`, `Row::read_in_form`), and its copies of the forms of
-//! the two verbs of other packs it calls. The core never reads them; their names in the declaration are [`names`].
+//! the core's frame `ActInput::args`; an enum's variants are numbered in the order written, from 0) and the rows of
+//! its own tables (the stored form by name: `Draft::in_form`, `Row::read_in_form`). The core never reads them; their
+//! names in the declaration are [`names`]. The forms of the other packs it calls are written once, each in the crate
+//! of its port: [`tasks`], [`agentdef`] and [`dispatch`] are their paths here.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -466,7 +467,7 @@ pub struct TeamSeen {
     pub pick: Option<Id>,
     /// True when the team is finished: the lead's pick stands, or the market is closed and its award settled. A
     /// team of peers, which has no pick, is closed while its task reads as ended now, as `tasks.get` shows
-    /// the task to the caller ([`tasks::is_end`]).
+    /// the task to the caller ([`tasks::TaskState::is_end`]).
     pub closed: bool,
 }
 
@@ -606,173 +607,25 @@ pub struct WorkflowDoc {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Copies of the forms of the verbs of other packs this body calls
+// The forms of the verbs of other packs this body calls, each written once in the crate of its port
 // ---------------------------------------------------------------------------------------------
 
-/// NAMES[tasks]: the forms of `tasks.create`, copied from the names page of the pack `tasks` and compared byte for
-/// byte in a test against that pack.
+/// The forms of `tasks.create`, `tasks.get` and `tasks.finish` (`forms-tasks`).
 pub mod tasks {
-    use super::*;
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-    pub enum Role {
-        Task,
-        Goal,
-        Milestone,
-        Habit,
-        Checkin,
-        Ask,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-    pub struct Brief {
-        pub objective: String,
-        pub intent: String,
-        pub limits: Vec<String>,
-        pub read_first: Vec<String>,
-        pub done_means: Vec<String>,
-        pub ask_when: Vec<String>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct CreateArgs {
-        pub line: String,
-        pub role: Role,
-        pub brief: Brief,
-        pub parent: Option<Id>,
-        pub waits_on: Vec<Id>,
-        pub due: Option<Moment>,
-        pub type_ref: Option<Id>,
-        pub assignee: Option<Id>,
-        pub open_to_take: Option<bool>,
-        pub watch: bool,
-        pub origin: Option<Id>,
-        pub written_from: Vec<RowKey>,
-        pub caller_key: Option<Vec<u8>>,
-    }
-
-    /// What `tasks.create` answers. The state is read as its number in the order of the names page (a variant
-    /// with no field is written as that number); this pack reads the id and the mark.
-    /// The input of `tasks.get`. This pack asks it whether a task stands at the call's place for the caller, and
-    /// reads nothing of the answer.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct TaskRef {
-        pub task: Id,
-    }
-
-    /// The head of what `tasks.get` answers (`TaskSeen`, its fields in the published order up to the head of the
-    /// result; what follows is not read). This pack reads whether a task is ready, the fields a cut gave it, and
-    /// the words of its result.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct TaskSeenHead {
-        pub task: Id,
-        pub line: String,
-        pub role: Role,
-        pub state: u32,
-        /// Everything it waits on has a result.
-        pub ready: bool,
-        pub parent: Option<Id>,
-        pub waits_on: Vec<Id>,
-        pub due: Option<Moment>,
-        pub type_ref: Option<Id>,
-        pub owner: Option<Id>,
-        pub assignee: Option<Id>,
-        pub holder: Option<Id>,
-        pub attempt: Option<Id>,
-        pub partner: Option<Id>,
-        pub open_to_take: bool,
-        pub watch: bool,
-        pub blocked_on: Vec<Id>,
-        pub fork: Option<(Id, Id)>,
-        pub brief: Option<Brief>,
-        /// The head of the published `Option<ResultSeen>`: its outcome as its number, then its words.
-        pub result: Option<(u32, String)>,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Created {
-        pub task: Id,
-        pub state: u32,
-        /// True when the create named a caller's key whose task stood already: nothing was made.
-        pub already_stood: bool,
-    }
-
-    /// The state "done" as `tasks.get` answers it: the task has its result.
-    pub const STATE_DONE: u32 = 5;
-    /// The other states no move leaves but a redo, as `tasks.get` answers them (their numbers in the order of the
-    /// names page): failed, cancelled, and an ask's settled and withdrawn.
-    pub const STATE_FAILED: u32 = 6;
-    pub const STATE_CANCELLED: u32 = 7;
-    pub const STATE_SETTLED: u32 = 10;
-    pub const STATE_WITHDRAWN: u32 = 11;
-
-    /// Whether a state `tasks.get` answers is an end, as the tasks pack reads its own (`TaskState::is_end`): done,
-    /// failed, cancelled, settled or withdrawn. A fork is no end: its owner resolves it.
-    pub const fn is_end(state: u32) -> bool {
-        matches!(
-            state,
-            STATE_DONE | STATE_FAILED | STATE_CANCELLED | STATE_SETTLED | STATE_WITHDRAWN
-        )
-    }
-
-    /// `tasks.finish`: the result of the caller's open try (`judged` stands for the published `Option<Judged>`;
-    /// this pack sends none).
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct FinishArgs {
-        pub task: Id,
-        pub attempt: Option<Id>,
-        pub result: String,
-        pub behind: Option<Id>,
-        pub judged: Option<(u32, Id)>,
-    }
-
-    /// What a move of the tasks pack answers.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Moved {
-        pub task: Id,
-        pub state: u32,
-        pub attempt: Option<Id>,
-    }
+    pub use forms_tasks::{
+        Brief, CreateArgs, Created, FinishArgs, Moved, Role, TaskRef, TaskSeen, TaskState,
+    };
 }
 
-/// NAMES[agent-definitions]: the input of `agentdef.get`, copied from the names page of the pack `agent-definitions`
-/// and compared byte for byte in a test against that pack. This pack asks whether a definition stands at the call's
-/// place for the caller, and reads nothing of the answer.
+/// The input of `agentdef.get` (`forms-agentdef`). This pack asks whether a definition stands at the call's place for
+/// the caller, and reads nothing of the answer.
 pub mod agentdef {
-    use super::*;
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct GetArgs {
-        pub definition: Id,
-        /// `None`: the newest version the reader is shown.
-        pub version: Option<u32>,
-    }
+    pub use forms_agentdef::GetArgs;
 }
 
-/// NAMES[agent-dispatch]: the forms of `dispatch.spawn`, copied from the names page of the pack `agent-dispatch`.
+/// The forms of `dispatch.spawn` (`forms-dispatch`).
 pub mod dispatch {
-    use super::*;
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Narrowing {
-        pub verbs: Vec<Name>,
-        pub places: Vec<Place>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct SpawnArgs {
-        pub definition: Id,
-        pub version: Option<u32>,
-        pub need: Name,
-        pub prompt: RowKey,
-        pub narrowing: Option<Narrowing>,
-        pub id: Option<Id>,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Spawned {
-        pub child: Id,
-    }
+    pub use forms_dispatch::{Narrowing, SpawnArgs, Spawned};
 }
 
 /// Walks every form the declaration names, once each, with the Rust type

@@ -5,6 +5,7 @@
 mod kept_bytes;
 
 use forms_agentdef as forms;
+use pack_agent_definitions::definition_forms;
 
 #[test]
 fn kept_bytes_read_and_write_the_same() {
@@ -13,6 +14,9 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::Definition, pack_agent_definitions::forms::Definition>("Definition");
     kept.holds::<forms::DefinitionListed, pack_agent_definitions::forms::DefinitionListed>(
         "DefinitionListed",
+    );
+    kept.holds::<forms::DefinitionSeen, pack_agent_definitions::forms::DefinitionSeen>(
+        "DefinitionSeen",
     );
     kept.holds::<forms::DialValue, pack_agent_definitions::forms::DialValue>("DialValue");
     kept.holds::<Vec<forms::Edit>, Vec<pack_agent_definitions::rules::tree::Edit>>(
@@ -26,6 +30,11 @@ fn kept_bytes_read_and_write_the_same() {
     );
     kept.holds::<forms::MadeFromArgs, pack_agent_definitions::forms::MadeFromArgs>("MadeFromArgs");
     kept.holds::<forms::MadeSeen, pack_agent_definitions::forms::MadeSeen>("MadeSeen");
+    kept.holds::<forms::Patch, definition_forms::Patch>("Patch");
+    kept.holds::<Vec<forms::ResolveInput>, Vec<definition_forms::ResolveInput>>(
+        "ResolveInput, every case",
+    );
+    kept.holds::<forms::Resolved, definition_forms::Resolved>("Resolved");
     kept.holds::<forms::SeatOf, pack_agent_definitions::forms::SeatOf>("SeatOf");
     kept.holds::<forms::SeatOfArgs, pack_agent_definitions::forms::SeatOfArgs>("SeatOfArgs");
     kept.holds::<forms::SkillRef, pack_agent_definitions::forms::SkillRef>("SkillRef");

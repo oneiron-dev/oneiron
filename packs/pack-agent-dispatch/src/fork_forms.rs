@@ -4,43 +4,9 @@ use crate::forms::{Narrowing, SpawnArgs};
 use core_pack_api::ContentHash;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
+pub use forms_agentdef::{Edit, Entry, Patch, VersionRef};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VersionRef {
-    pub definition: Id,
-    pub version: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Entry {
-    pub id: String,
-    pub parent: Option<String>,
-    pub key: String,
-    pub labels: Vec<String>,
-    pub text: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Edit {
-    Replace(String, String),
-    Drop(String),
-    Add(Entry),
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Patch {
-    pub base: Option<VersionRef>,
-    pub pin: bool,
-    pub edits: Vec<Edit>,
-    pub models: Option<Vec<String>>,
-    pub connectors: Option<Vec<String>>,
-    pub verbs: Option<Vec<Name>>,
-    pub places: Option<Vec<Place>>,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForkArgs {

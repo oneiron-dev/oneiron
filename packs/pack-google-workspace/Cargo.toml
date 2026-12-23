@@ -13,6 +13,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-tools = { path = "../forms-tools" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # Reads a tool call's JSON arguments and Google's JSON answers, writes the JSON of a batch, as the old connector

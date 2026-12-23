@@ -9,8 +9,8 @@
 //! A host adds the pack with two calls: [`declaration`] and [`body`].
 //!
 //! Where to look: [`entries`], [`ports`], [`keys`] and [`words`] are every name the pack declares; `declaration.rs`
-//! is the declaration item by item; `forms.rs` the forms of the port, spelled again from the offerer's published
-//! names; `wire.rs` the four hosts and the table of outside requests; `tools.rs` the twelve tools as `describe`
+//! is the declaration item by item; `forms.rs` the path to the forms of the port, which stand in `forms-tools`;
+//! `wire.rs` the four hosts and the table of outside requests; `tools.rs` the twelve tools as `describe`
 //! answers them; `plan.rs` a call's checked input and its requests; `batch.rs` the class of a batch; `read_back.rs`
 //! what a read back proves; `body.rs` the three entries.
 

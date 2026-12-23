@@ -3,10 +3,13 @@
 //! variants are numbered from 0 in the order written. The core never reads them.
 
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Name;
-use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
+
+/// The forms of `dispatch.spawn`, written once in `forms-dispatch`.
+pub use forms_dispatch::{Narrowing, SpawnArgs, Spawned};
+/// A row of `tasks.result` (in the stored form by name) and its parts, written once in `forms-tasks`.
+pub use forms_tasks::{Judged as TaskJudged, Outcome as TaskOutcome, ResultRow as TaskResultRow};
 
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
@@ -170,7 +173,6 @@ pub enum Scoring {
     /// The Owner's verdict, by the verb `critic.outcome.owner_verdict`.
     Scores,
 }
-
 
 /// `critic.outcome.record`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,62 +380,6 @@ pub struct Heard {
     pub outcomes: u32,
     /// Outcomes that were refused and passed by: each lands or fails by itself, and the stretch is acknowledged.
     pub skipped: u32,
-}
-
-// NAMES[agent-dispatch]: the forms of `dispatch.spawn` as its published names page gives them, field for field.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SpawnArgs {
-    pub definition: Id,
-    pub version: Option<u32>,
-    pub need: Name,
-    /// The row the child is told to read: here the review's own row (the reviewed row, the critics, the prompt).
-    pub prompt: RowKey,
-    pub narrowing: Option<Narrowing>,
-    /// The spawn's repeat key: the same id answers the child that exists.
-    pub id: Option<Id>,
-}
-
-// NAMES[agent-dispatch]: "propose only" is the one verb left in, `critic.finding.add`, at the spawn's place
-// (empty `places`). The names page says the narrowing binds nothing yet (need G31).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Narrowing {
-    pub verbs: Vec<Name>,
-    pub places: Vec<Place>,
-}
-
-// NAMES[agent-dispatch]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Spawned {
-    pub child: Id,
-}
-
-// The forms of `tasks` this pack reads (shared/names/tasks.md, sections 3 and 4), spelt again as that page says.
-/// `tasks`' `Outcome`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TaskOutcome {
-    Done,
-    Failed,
-}
-
-/// `tasks`' `Judged`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskJudged {
-    pub brief_revision: u32,
-    pub by: Id,
-}
-
-/// A row of `tasks.result`, in the stored form by name.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskResultRow {
-    pub task: Id,
-    pub attempt: Option<Id>,
-    pub outcome: TaskOutcome,
-    pub text: String,
-    pub by: Id,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub behind: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub judged: Option<TaskJudged>,
 }
 
 // NAMES[outcome-attribution]: no names page yet; the question and the answer built against its brief

@@ -29,8 +29,8 @@ verb of theirs.
 
 The dispatcher of the tests is a stand-in (`tests/seat_attach/stand_ins.rs`): `agent-dispatch` has not landed. It
 offers `dispatch.seat` exactly as that pack's names file writes it and reads the seat's answer as its work does (a
-refused entry is a failed try with the refusal's word). The forms are spelt from its names file (CHANGED-6 `landed`,
-CHANGED-7 `SeatNote.wake`); a byte-for-byte test against its own types waits for it to land.
+refused entry is a failed try with the refusal's word). The forms stand in `forms-dispatch`, for this pack and for
+`agent-dispatch` alike; the kept lines there hold their bytes.
 
 ## The gate (the brief, part 6)
 SEAT-PARK: "proved against a dispatcher that keeps a parked outside run alive; the published names fail it". The

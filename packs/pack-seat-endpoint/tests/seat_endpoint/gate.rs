@@ -46,7 +46,22 @@ fn invalid_request() -> SlotAnswer {
 }
 
 fn the_try() -> SeatRun {
-    SeatRun { run: RunRef::OfAgent { agent: agent(), n: 1 }, id: Id::of(core_pack_api::base::fingerprint::Purpose::new("seatendpoint.tests"), &[b"try"]), agent: agent(), number: 1, wakes: Vec::new(), line: None, recipe: None, wrap_at: None, child: None, left: None }
+    let tests = core_pack_api::base::fingerprint::Purpose::new("seatendpoint.tests");
+    SeatRun {
+        run: RunRef::OfAgent {
+            agent: agent(),
+            n: 1,
+        },
+        id: Id::of(tests, &[b"try"]),
+        agent: agent(),
+        landed: 1,
+        wakes: Vec::new(),
+        line: None,
+        recipe: None,
+        wrap_at: None,
+        child: None,
+        left: None,
+    }
 }
 
 fn try_once(vault: &mut Vault) -> SeatEnded {

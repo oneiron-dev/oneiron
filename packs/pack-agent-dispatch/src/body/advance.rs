@@ -22,57 +22,7 @@ use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Draft, KindDecl, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
-use serde::{Deserialize, Serialize};
-
-// Exact wire projections of `tasks.get` input (`TaskRef`) and output prefix (`TaskSeen`).
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct TaskRef {
-    task: Id,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum TaskRole {
-    Task,
-    Goal,
-    Milestone,
-    Habit,
-    Checkin,
-    Ask,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum TaskState {
-    Open,
-    Assigned,
-    Taken,
-    Blocked,
-    Unconfirmed,
-    Done,
-    Failed,
-    Cancelled,
-    Forked,
-    Asked,
-    Settled,
-    Withdrawn,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct TaskSeenHead {
-    task: Id,
-    line: String,
-    role: TaskRole,
-    state: TaskState,
-    ready: bool,
-    parent: Option<Id>,
-    waits_on: Vec<Id>,
-    due: Option<Moment>,
-    type_ref: Option<Id>,
-    owner: Option<Id>,
-    assignee: Option<Id>,
-    holder: Option<Id>,
-    attempt: Option<Id>,
-}
+use forms_tasks::{TaskRef, TaskSeen, TaskState};
 
 /// Pure parameters for reserving the next try of a holder run cursor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -907,7 +857,7 @@ fn call_cursor_move(
     }
 }
 
-fn call_tasks_get(core: &dyn CoreCalls, task: Id) -> Result<TaskSeenHead, Refusal> {
+fn call_tasks_get(core: &dyn CoreCalls, task: Id) -> Result<TaskSeen, Refusal> {
     let input = ActInput {
         args: encode(&TaskRef { task }),
         ..ActInput::default()
@@ -923,7 +873,7 @@ fn call_tasks_get(core: &dyn CoreCalls, task: Id) -> Result<TaskSeenHead, Refusa
             ));
         }
     };
-    let (seen, _) = postcard::take_from_bytes::<TaskSeenHead>(&bytes).map_err(|_| {
+    let (seen, _) = postcard::take_from_bytes::<TaskSeen>(&bytes).map_err(|_| {
         Refusal::new(
             words::UNREADABLE,
             "the answer of tasks.get does not decode as TaskSeen",

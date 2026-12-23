@@ -5,31 +5,19 @@
 //! its first byte: an old save begins with the byte of an `Option` (0 or 1) and so does an old list, so each new form
 //! begins with a tag from 2 on. As text there is no tag: the fields that are there say which form it is. In every form
 //! that gives the fields whole, the labels of the models stand behind its last byte where there are any.
+//!
+//! What a launch asks and is answered ([`ResolveInput`], [`Resolved`]) and a fork's change ([`Patch`]) stand in
+//! `forms-agentdef`: the packs that start and run an agent send and read them.
 
 use crate::forms::{Definition, DefinitionWithEntries, EntryLabel, ListArgs, SaveArgs, VersionRef};
-use crate::rules::tree::{Edit, Entry};
+use crate::rules::tree::Entry;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Name;
 use core_pack_api::definition::{Block, Cut};
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::Moment;
+pub use forms_agentdef::{Patch, ResolveInput, Resolved};
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
-
-/// What a fork changes of its base, and nothing else of it. Left out as text: its caller's own definition, followed
-/// and not pinned, no edit, and every list as the base has it. An empty list is a list: none of them.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Patch {
-    pub base: Option<VersionRef>,
-    /// The base stays the version named. False: each new launch takes the newest of that definition.
-    pub pin: bool,
-    pub edits: Vec<Edit>,
-    pub models: Option<Vec<String>>,
-    pub connectors: Option<Vec<String>>,
-    pub verbs: Option<Vec<Name>>,
-    pub places: Option<Vec<Place>>,
-}
 
 /// `agentdef.save` in each of its forms. `definition` and `after` are [`SaveArgs`]'s in all of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -419,48 +407,6 @@ impl<'de> Visitor<'de> for ListBytes {
 /// What names a definition whatever others are called: `@` and its whole id in hex.
 pub fn selector(definition: &Id) -> String {
     format!("@{}", definition.to_hex())
-}
-
-/// `agentdef.resolve`: what a launch of a kind of agent runs on, expanded from its root. The first three are what
-/// `agent-dispatch` and the Gate ask; the rest are for who asks for an exact version of a document.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ResolveInput {
-    /// The choice of a new launch by an agent made from `own`: the template of this name or selector, or its own
-    /// version, with the change of this one launch.
-    Select {
-        own: VersionRef,
-        kind: String,
-        template: Option<String>,
-        one_shot: Option<Patch>,
-    },
-    /// What a recorded launch ran on: the versions the Gate recorded, as they were then.
-    Run { child: Id },
-    /// One version as it stands under its label.
-    Inspect { version: VersionRef },
-    /// Every exact cut saved under a label: several where machines that did not know of each other each saved one.
-    Cuts { version: VersionRef },
-    /// One of those cuts, by itself.
-    InspectCut { version: VersionRef, cut: Cut },
-    /// A version (at one of its cuts) as blocks of every kind, in their order. Nothing is asked or run.
-    Blocks {
-        version: VersionRef,
-        cut: Option<Cut>,
-    },
-}
-
-/// What a launch runs on. The digest the Gate records of it is of `fields` and `entries`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Resolved {
-    pub kind: String,
-    /// The exact versions it is made of, from the root to the leaf.
-    pub chain: Vec<VersionRef>,
-    /// The fields of all of them together, the instructions rendered.
-    pub fields: Definition,
-    pub entries: Vec<Entry>,
-    /// What the leaf changes: the change of this one launch, else what a saved partial fork says.
-    pub delta: Option<Patch>,
-    /// The run the leaf was promoted from.
-    pub from_child: Option<Id>,
 }
 
 /// One exact cut saved under a label.

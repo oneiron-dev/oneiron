@@ -5,8 +5,8 @@
 - Minimal usable child dispatcher (`dispatch`):
   - Verbs: `dispatch.spawn` (`REVERSIBLE_WORK`, `PlaceFrom::Call`) and CoreOnly work entry
     `dispatch.step` (`STANDING_GRANT_WORK`, calling `dispatch.seat.run`).
-  - Port offered: `dispatch.seat` (`describe`, `run`, `note`) with published wire forms matching
-    `pack-agent-loop`.
+  - Port offered: `dispatch.seat` (`describe`, `run`, `note`). Its forms, and those of a start and a
+    wake, stand in `packs/forms-dispatch`, written once.
   - Private storage: `dispatch.child` plain table holding references only (no instruction or case
     text).
 - Gate integration:

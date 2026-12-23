@@ -1,61 +1,19 @@
 //! The real agent-definitions, with a desk beside it that keeps what `agentdef.resolve` was asked and what it answered.
-//! The desk reads the published wire of that read, written here from its text and not from the pack's own types.
+//! The desk reads the published forms of that read, which stand in `forms-agentdef`.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, MadeOn, Pin,
 };
+pub use forms_agentdef::{Patch, ResolveInput as Asked, Resolved};
 use pack_agent_definitions::AgentDefinitionsBody;
-use pack_agent_definitions::forms::{Definition, VersionRef};
-use pack_agent_definitions::rules::tree::{Edit, Entry};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 
 pub const RESOLVE: Name = Name::new("agentdef.resolve");
-
-/// The question, its variants in the order of the wire.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Asked {
-    Select {
-        own: VersionRef,
-        kind: String,
-        template: Option<String>,
-        one_shot: Option<Patch>,
-    },
-    Run {
-        child: Id,
-    },
-    Inspect {
-        version: VersionRef,
-    },
-}
-
-/// One change of a launch, its fields in the order of the wire.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Patch {
-    pub base: Option<VersionRef>,
-    pub pin: bool,
-    pub edits: Vec<Edit>,
-    pub models: Option<Vec<String>>,
-    pub connectors: Option<Vec<String>>,
-    pub verbs: Option<Vec<Name>>,
-    pub places: Option<Vec<Place>>,
-}
-
-/// The answer, its fields in the order of the wire.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Resolved {
-    pub kind: String,
-    pub chain: Vec<VersionRef>,
-    pub fields: Definition,
-    pub entries: Vec<Entry>,
-    pub delta: Option<Patch>,
-    pub from_child: Option<Id>,
-}
 
 pub fn bytes<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data encodes")

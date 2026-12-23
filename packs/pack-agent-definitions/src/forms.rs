@@ -1,19 +1,22 @@
 //! The pack's input and output forms: the arguments inside the core's frame (`core_pack_api::ActInput::args`) and the
 //! output bytes of each verb, encoded with postcard (fields in the order written here). The core never reads them;
-//! their names in the declaration are [`names`]. `DefinitionSeen` is what `agent-dispatch`, `agent-loop` and
-//! `work-planning` read through `agentdef.get`: it stays as it is from the names commit on. What a save and a get say
-//! of a version's models beyond their ids stands behind its last byte ([`DefinitionWithEntries`]). What a save, a list
-//! and a resolve may say beside these is in [`crate::definition_forms`].
+//! their names in the declaration are [`names`]. The forms other packs send or read stand in `forms-agentdef`, each with
+//! the bytes it has: `DefinitionSeen`, which `agent-dispatch`, `agent-loop` and `seat-endpoint` read through
+//! `agentdef.get`, stays as it is from the names commit on. What a save and a get say of a version's models beyond their
+//! ids stands behind its last byte ([`DefinitionWithEntries`]). What a save, a list and a resolve may say beside these is
+//! in [`crate::definition_forms`].
 //!
 //! Ids. A definition's id is `Id::of(purposes::DEFINITION, &[act])`, `act` the stored bytes of the act that first
 //! saved it (or forked it, or took it in). A version is numbered from 1; its id is Memory's entity id of the kind
 //! `agentdef.definition` with the origin [`version_origin`] (`<definition id, hex>/v<number>`).
 
-use core_pack_api::base::fingerprint::Id;
 use core_pack_api::ContentHash;
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::scope::{Moment, Place};
+pub use forms_agentdef::{
+    Bound, Definition, DefinitionListed, DefinitionSeen, DialValue, GetArgs, ListArgs, MadeAs,
+    MadeFromArgs, MadeSeen, SeatOf, SeatOfArgs, SkillRef, VersionRef,
+};
 use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 
@@ -41,56 +44,6 @@ pub mod names {
     // NAMES[hubs]: the forms of `hubs.taker` as the brief of `hubs` gives them (section 2).
     pub const FETCHED: Name = Name::new("hubs.form.fetched");
     pub const TAKEN: Name = Name::new("hubs.form.taken");
-}
-
-/// The fields of one version of a definition: the input of a save and the heart of what `get` answers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct Definition {
-    /// Shown to people; searched by words. Not empty.
-    pub name: String,
-    pub description: String,
-    /// The text document of the version.
-    pub instructions: String,
-    pub skills: Vec<SkillRef>,
-    /// The tool connectors it uses, by name.
-    pub connectors: Vec<String>,
-    /// The models it may use, in its owner's order. Empty: the house's routing.
-    pub models: Vec<String>,
-    /// The voice it names (a value of `agent-voices`).
-    pub voice: Option<String>,
-    /// The name of its persona hole (what fills it is `persona`'s); a definition holds no persona (ADEF-I6).
-    pub persona_hole: Option<String>,
-    /// The seat that runs it; `None` reads `agentdef.default_seat`.
-    pub seat: Option<Name>,
-    pub bound: Bound,
-    /// Values for dials of other packs, by their key (`tasks.refusal`, `room.posture`, ...).
-    pub dials: Vec<DialValue>,
-}
-
-/// A skill the definition names, with the least version it needs.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct SkillRef {
-    pub name: String,
-    pub min_version: Option<String>,
-}
-
-/// The bound: what an agent made from the version may do at most. At an admit it becomes the lines of the
-/// resident's Grant, cut to what the giver may pass on; at a spawn, the narrowing the child's run carries.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct Bound {
-    /// The verbs (powers) it may use.
-    pub verbs: Vec<Name>,
-    /// The places it may act at; empty: the place it is made at.
-    pub places: Vec<Place>,
-    /// Its writes wait as proposals instead of landing (the old plan mode).
-    pub propose_only: bool,
-}
-
-/// One dial's value.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DialValue {
-    pub key: Name,
-    pub value: Value,
 }
 
 /// One choice of a version's ordered model list, as `fields.model_entries` holds it: the name a wake asks for, the
@@ -357,13 +310,6 @@ impl<'de> serde::de::Visitor<'de> for OldThenLabels {
     }
 }
 
-/// One version of one definition.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct VersionRef {
-    pub definition: Id,
-    pub version: u32,
-}
-
 /// `agentdef.save`: a new definition (`definition: None`) or a new version of one. `after` is the newest version
 /// the caller read; a save after another save is refused `agentdef.not_the_newest`, and one that waited for a yes while
 /// another came is joined to it. The verb reads the fields as [`DefinitionWithEntries`], whose old bytes are a
@@ -445,88 +391,6 @@ pub struct BindArgs {
     pub agent: Id,
     pub definition: Id,
     pub version: u32,
-}
-
-/// `agentdef.get`: one version (`None`: the newest) of one definition at the call's place.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GetArgs {
-    pub definition: Id,
-    pub version: Option<u32>,
-}
-
-/// What `agentdef.get` answers. Field order is the encoding's order; it does not change. The verb answers the fields
-/// as [`DefinitionWithEntries`]: a reader of the old form reads the prefix.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DefinitionSeen<F = Definition> {
-    pub made: VersionRef,
-    pub version_id: Id,
-    /// The newest version of the definition.
-    pub newest: u32,
-    pub on: bool,
-    pub retired: bool,
-    pub forked_from: Option<VersionRef>,
-    pub place: Place,
-    /// When the version was saved (the recording clock), and by whom.
-    pub saved_at: Moment,
-    pub saved_by: Id,
-    /// The version's fields as saved: `seat` is `None` when it names none (the seat in force is `agentdef.seat_of`'s).
-    pub fields: F,
-}
-
-/// `agentdef.list`: the definitions at the call's place, newest version each; `words` searches their names.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct ListArgs {
-    pub words: Option<String>,
-    pub with_retired: bool,
-}
-
-/// One definition as `list` gives it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DefinitionListed {
-    pub newest: VersionRef,
-    pub name: String,
-    pub on: bool,
-    pub retired: bool,
-}
-
-/// `agentdef.made_from`: who lives from a definition.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MadeFromArgs {
-    pub definition: Id,
-}
-
-/// Whether a `made` row names a resident (a person of People's) or a child run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MadeAs {
-    Resident,
-    Run,
-}
-
-/// One `agentdef.made` row as `made_from` gives it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MadeSeen {
-    pub from: VersionRef,
-    pub made: Id,
-    pub made_as: MadeAs,
-    pub by: Id,
-    pub at: Moment,
-}
-
-/// `agentdef.seat_of`: the agent, by its id (a person of People's, or a run's id).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatOfArgs {
-    pub agent: Id,
-}
-
-/// What `agentdef.seat_of` answers: the definition and the version the agent was made from, the definition's state,
-/// and the seat resolved (the version's seat, or the default seat in force, `agentdef.default_seat`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatOf {
-    pub definition: Id,
-    pub version: u32,
-    pub on: bool,
-    pub retired: bool,
-    pub seat: Name,
 }
 
 // NAMES[hubs]: the input of `hubs.taker` ("fetched bytes of one kind") and its output ("the taker's new version and

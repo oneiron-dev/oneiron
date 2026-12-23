@@ -199,7 +199,7 @@ impl CompiledBody for Offerer {
         // The page's `within`, and the ruling on the hub's next mend: a Send batch is within a Destructive tool that
         // sends outward.
         let sends_outward = listed == ToolClass::Destructive && tool.sends_outward != Some(false);
-        if !(class.within(listed) || (class == ToolClass::Send && sends_outward)) {
+        if !class.within(listed, sends_outward) {
             return Err(Refusal::new(NOT_ADMITTED, format!("the plan holds a batch of the class of {}, stricter than the tool's listing", verb_of(class))));
         }
         if class != under {

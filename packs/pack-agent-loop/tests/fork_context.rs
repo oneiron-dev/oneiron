@@ -1,84 +1,22 @@
 //! The context a child was started with, at the model: what `loop.window` builds and what the model is sent for a run
-//! whose start recorded one; and the wires this pack mirrors, byte for byte against their owners.
+//! whose start recorded one.
 
 mod laboratory;
 
-use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::RowKey;
+use forms_agentdef::Resolved;
 use laboratory::*;
 use pack_agent_definitions::forms::{Definition, SaveArgs, Saved, VersionRef};
 use pack_agent_loop::body::run::WIRE_TEACHING;
 use pack_agent_loop::body::window::WAKE_GRAMMAR;
 use pack_agent_loop::declaration::LANGUAGE_DEFAULT;
-use pack_agent_loop::forms::{self as mirror, ChildStart, RunRef, SeatRun, WindowPartName};
+use pack_agent_loop::forms::{ChildStart, Part, RunRef, SeatRun, WindowPartName};
 use pack_agent_loop::model_request::system_prompt;
 use pack_model_routing::forms::{self as routing, Failure, FailureClass, PaidBy, SlotAnswer};
-use pack_tool_connectors::forms as tools;
-use serde::{Deserialize, Serialize};
 
 const INPUT: &str = "where are the invoices of account 7731";
 const OWN: &str = "Answer only for the invoices of the spring.";
-
-/// `agentdef.resolve` as it is published, written from its text and not from this pack's mirror of it.
-mod published {
-    use super::*;
-    use core_pack_api::rows::scope::Place;
-
-    #[derive(Clone, Serialize)]
-    pub enum Asked {
-        Select {
-            own: VersionRef,
-            kind: String,
-            template: Option<String>,
-            one_shot: Option<Patch>,
-        },
-        Run {
-            child: Id,
-        },
-        Inspect {
-            version: VersionRef,
-        },
-    }
-
-    #[derive(Clone, Serialize)]
-    pub struct Entry {
-        pub id: String,
-        pub parent: Option<String>,
-        pub key: String,
-        pub labels: Vec<String>,
-        pub text: Option<String>,
-    }
-
-    #[derive(Clone, Serialize)]
-    pub enum Edit {
-        Replace(String, String),
-        Drop(String),
-        Add(Entry),
-    }
-
-    #[derive(Clone, Default, Serialize)]
-    pub struct Patch {
-        pub base: Option<VersionRef>,
-        pub pin: bool,
-        pub edits: Vec<Edit>,
-        pub models: Option<Vec<String>>,
-        pub connectors: Option<Vec<String>>,
-        pub verbs: Option<Vec<Name>>,
-        pub places: Option<Vec<Place>>,
-    }
-
-    #[derive(Clone, Serialize)]
-    pub struct Resolved {
-        pub kind: String,
-        pub chain: Vec<VersionRef>,
-        pub fields: Definition,
-        pub entries: Vec<Entry>,
-        pub delta: Option<Patch>,
-        pub from_child: Option<Id>,
-    }
-}
-use published::*;
 
 fn clerk() -> Definition {
     Definition {
@@ -160,7 +98,7 @@ fn the_configured_order_is_walked_and_an_offer_outside_it_is_never_tried() {
             .any(|part| part.part == WindowPartName::Memories);
         assert_eq!(told, remembers, "{kind}");
         assert!(
-            matches!(&window.messages[0].parts[0], mirror::Part::Text { text, .. } if text.contains(OWN))
+            matches!(&window.messages[0].parts[0], Part::Text { text, .. } if text.contains(OWN))
         );
     }
     l.drive(&mut child("role", made(3), &input));
@@ -205,172 +143,4 @@ fn a_child_with_no_recorded_start_is_sent_as_before_with_and_without_the_new_rea
             (&system, "wire-a", 0)
         );
     }
-}
-
-/// `theirs`, as its owner writes it, reads as this pack's `M` and is written again to the same bytes.
-fn mirrored<M: Serialize + for<'a> Deserialize<'a>>(theirs: &impl Serialize) -> M {
-    let theirs = bytes(theirs);
-    let (read, rest) = postcard::take_from_bytes::<M>(&theirs).unwrap();
-    assert!(rest.is_empty());
-    assert_eq!(bytes(&read), theirs);
-    read
-}
-
-#[test]
-fn the_mirror_of_the_resolve_read_is_its_published_wire_byte_for_byte() {
-    let entry = Entry {
-        id: "c".into(),
-        parent: Some("a".into()),
-        key: "key".into(),
-        labels: vec!["kept".into()],
-        text: Some("a block".into()),
-    };
-    let edits = vec![
-        Edit::Replace("a".into(), "text".into()),
-        Edit::Drop("b".into()),
-        Edit::Add(entry.clone()),
-    ];
-    let change = Patch {
-        base: Some(made(7)),
-        pin: true,
-        edits,
-        models: Some(vec!["family/a".into()]),
-        connectors: Some(Vec::new()),
-        verbs: Some(vec![Name::new("chat.post")]),
-        places: Some(vec![home()]),
-    };
-    let select = Asked::Select {
-        own: made(3),
-        kind: "role".into(),
-        template: Some("house".into()),
-        one_shot: Some(change.clone()),
-    };
-    for asked in [
-        select,
-        Asked::Run { child: id("child") },
-        Asked::Inspect { version: made(3) },
-    ] {
-        let _: mirror::agentdef::ResolveAsked = mirrored(&asked);
-    }
-    let whole = Resolved {
-        entries: vec![entry],
-        delta: Some(change),
-        ..resolved("role")
-    };
-    let read: Option<mirror::agentdef::Resolved> = mirrored(&Some(whole));
-    let read = read.unwrap();
-    assert_eq!(
-        (
-            read.fields.instructions.as_str(),
-            &read.fields.connectors[..]
-        ),
-        (OWN, &["ledger".to_string()][..])
-    );
-    // A list that is not there is not a list with nothing in it.
-    let delta = read.delta.unwrap();
-    assert_eq!(
-        (delta.models.map(|all| all.len()), delta.connectors),
-        (Some(1), Some(vec![]))
-    );
-    let absent: mirror::agentdef::Patch = mirrored(&Patch::default());
-    assert_eq!((absent.models, absent.connectors), (None, None));
-}
-
-#[test]
-fn the_mirror_of_the_bind_and_of_a_tool_is_model_routings_byte_for_byte() {
-    let (role, models) = (String::from("chat"), vec!["family/b".to_string()]);
-    let scoped = routing::Bind::Scoped {
-        role: role.clone(),
-        models,
-    };
-    for (tag, bind) in [
-        routing::Bind::Role(role.clone()),
-        routing::Bind::Purpose(role),
-        scoped,
-    ]
-    .iter()
-    .enumerate()
-    {
-        let read: mirror::Bind = mirrored(bind);
-        assert_eq!(usize::from(bytes(&read)[0]), tag);
-    }
-    let _: mirror::ToolSpec = mirrored(&routing::ToolSpec {
-        name: "now".into(),
-        description: "the time".into(),
-        input_schema: "{}".into(),
-    });
-}
-
-#[test]
-fn the_mirror_of_the_tools_catalogue_is_the_tools_packs_byte_for_byte() {
-    use tools::{DataClass, ServerState, ToolClass, ToolState, Transport};
-    let endpoint = String::from("https://mail.example.com");
-    let transports = [
-        Transport::ChildProcess,
-        Transport::Requests {
-            endpoint: endpoint.clone(),
-        },
-        Transport::Described { endpoint },
-        Transport::Module {
-            pack: Name::new("mail"),
-        },
-    ];
-    let states = [
-        ServerState::Pending,
-        ServerState::Stamped,
-        ServerState::Active,
-        ServerState::Disabled,
-    ];
-    let servers = transports
-        .into_iter()
-        .zip(states)
-        .map(|(transport, state)| tools::ServerSeen {
-            server: id("mail"),
-            name: "mail".into(),
-            transport,
-            revision: "2026-01".into(),
-            state,
-            declaration_hash: id("declaration"),
-            qualified: true,
-            slate: Some(id("slate")),
-            slate_waiting: None,
-        });
-    let of = [
-        (ToolState::Flagged, ToolClass::Read, DataClass::Public),
-        (ToolState::Staged, ToolClass::Write, DataClass::Personal),
-        (
-            ToolState::Admitted,
-            ToolClass::Destructive,
-            DataClass::Secret,
-        ),
-        (ToolState::HeldIssuer, ToolClass::Send, DataClass::Header),
-        (ToolState::Dropped, ToolClass::Read, DataClass::Header),
-    ];
-    let shown = of.map(|(state, class, data_ceiling)| tools::ToolSeen {
-        server: id("mail"),
-        name: "send".into(),
-        description: "a stranger's words".into(),
-        class,
-        data_ceiling,
-        price_micros: Some(5),
-        hash: id("hash"),
-        state,
-        finding: Some("a rule".into()),
-        sends_outward: true,
-        rules_not_run: vec!["one".into()],
-        not_enforced_yet: vec!["two".into()],
-    });
-    let catalog = tools::Catalog {
-        servers: servers.collect(),
-        tools: shown.into(),
-    };
-    let read: mirror::connectors::Catalog = mirrored(&catalog);
-    assert_eq!(
-        read.servers[2].state,
-        mirror::connectors::ServerState::Active
-    );
-    assert_eq!(read.tools[2].state, mirror::connectors::ToolState::Admitted);
-    let _: mirror::connectors::CatalogArgs = mirrored(&tools::CatalogArgs {
-        server: Some(id("mail")),
-    });
 }

@@ -476,11 +476,19 @@ impl Try<'_> {
                 };
             }
         };
-        let Ok((head, _)) = postcard::take_from_bytes::<CallAnsweredHead>(&bytes) else {
+        let Ok((answered, _)) = postcard::take_from_bytes::<CallAnswered>(&bytes) else {
             return self.close_failed(step, StepEnd::Failed { word: words::UNREADABLE }, &sources);
         };
-        let texts: Vec<&str> = head.parts.iter().filter_map(|part| if let Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect();
-        let replied = replied_from(&texts, head.finish == Finish::Stop, head.served_model.clone());
+        let texts: Vec<&str> = answered
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let finished = answered.finish == Finish::Stop;
+        let replied = replied_from(&texts, finished, answered.served.model.clone());
         let healed = heal_to_report(&replied).is_some();
         let closed = closed_after(replied);
         let end = closed.end.clone();

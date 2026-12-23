@@ -210,7 +210,7 @@ fn ask_the_owners(cx: &ActContext, core: &dyn CoreCalls, owners: &[Id], place: P
             vec![option("seen", "nothing is recorded; the review asks again while it cannot write the card"), option("later", "nothing changes")],
         ),
     };
-    let spec = tasks::AskSpec {
+    let spec = tasks::AskSpecFirst {
         what: what.into(),
         options,
         rec: None,
@@ -222,7 +222,12 @@ fn ask_the_owners(cx: &ActContext, core: &dyn CoreCalls, owners: &[Id], place: P
         consult: false,
     };
     // NAMES[tasks]: an ask has no source yet (whom it is about); the pack `tasks` gains that field in its next run.
-    let input = ActInput { place: cx.is_own_act_of(&crate::PACK).then_some(place), args: encode(&tasks::AskArgs { task: None, spec }), ..ActInput::default() }.encode();
+    let input = ActInput {
+        place: cx.is_own_act_of(&crate::PACK).then_some(place),
+        args: encode(&tasks::AskArgsFirst { task: None, spec }),
+        ..ActInput::default()
+    }
+    .encode();
     match core.call_verb(&others::TASKS_ASK, &input) {
         InnerCall::Refused(inner) => Err(Refusal::new(words::NESTED_CALL_REFUSED, format!("tasks.ask refused: {}", inner.word))),
         InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) | InnerCall::Held(_) => Ok(()),

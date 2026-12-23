@@ -304,7 +304,7 @@ fn check_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<(Row, Chec
 /// is the holder's). Its holder's try still open has a word of its own; anyone else is not the doer. A refusal
 /// writes nothing, so the doer stays free to seal.
 fn ended_by_the_caller(cx: &ActContext, core: &dyn CoreCalls, task: Id, try_id: Id) -> Result<Option<HeldAct>, Refusal> {
-    let seen: tasks::TaskSeenThroughResult = match super::nested_read(core, &others::TASKS_GET, &tasks::TaskRef { task })? {
+    let seen: tasks::TaskSeen = match super::nested_read(core, &others::TASKS_GET, &tasks::TaskRef { task })? {
         Ok(seen) => seen,
         Err(held) => return Ok(Some(held)),
     };

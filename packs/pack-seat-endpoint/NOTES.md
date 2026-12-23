@@ -1,7 +1,9 @@
 # pack-seat-endpoint: notes of the first build, its two mend runs and the hub's follow-up run
 
 - Lines of Rust: 366 of the seat's own (`lib.rs`, `declaration.rs`, `body.rs`; the hub's follow-up run added 23: the
-  bind power and the receipt of an attempt's word; the batch with the hub at 8fb1fc44 took the bind's 2 out again) and 471 of forms spelt again from three names files (`forms.rs`; the batch with the hub at 8e7aed83 took the rung's mark out, 4);
+  bind power and the receipt of an attempt's word; the batch with the hub at 8fb1fc44 took the bind's 2 out again) and 471 of forms (`forms.rs`; the batch with the hub at 8e7aed83 took the rung's mark out, 4), which stand written
+  once now, in `packs/forms-dispatch`, `packs/forms-agentdef` and `packs/forms-model-call`: only `persona`'s kit is still
+  spelt again there;
   tests 837 (`src/tests.rs` and `tests/seat_endpoint/`).
 - Seconds, on the builders' machine: `cargo check -p pack-seat-endpoint` under 1 s after a one-line edit; the tests
   about 5 s to run (27 tests); one test binary.
@@ -50,7 +52,8 @@ no ask stands and nothing is sent later.
 
 Should this be a module of `agent-dispatch` (MAP-Q1)? Its own code is 368 lines and nothing in it is dispatch's: it is a
 filler like `seat-cli` and `seat-attach`, and keeping it a pack of its own keeps dispatch free of model-routing's forms,
-so I would keep it a pack; the 469 lines of spelt forms are the price of naming no other pack's crate.
+so I would keep it a pack. It names no other pack's crate and holds no copy of their forms: it names the crates of
+published forms.
 
 ## The gate (the brief, part 6)
 | # | sentence | state | test |

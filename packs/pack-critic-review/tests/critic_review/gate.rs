@@ -76,23 +76,6 @@ fn a_reviewed_task_that_reads_as_done_gives_one_outcome_row_through_the_feed_onc
     assert_eq!(rows_in(&mut vault, &kinds::OUTCOME), 0, "the outcome of an erased result is gone");
 }
 
-/// The form this pack reads a row of `tasks.result` in is the real pack's stored form, byte for byte.
-#[test]
-fn the_form_a_heard_result_is_read_in_is_the_tasks_packs_own_stored_form() {
-    use core_pack_api::rows::store::Draft;
-    use pack_critic_review::forms::{TaskJudged, TaskOutcome, TaskResultRow};
-    use pack_tasks::forms::{Judged, Outcome, ResultRow};
-    let id = |n: u8| Id::of(Purpose::new("critic.tests"), &[&[n]]);
-    for (judged, behind) in [(false, None), (true, Some(id(4)))] {
-        let theirs = ResultRow { task: id(1), attempt: Some(id(2)), outcome: Outcome::Failed, text: "words".into(), by: id(3), behind, judged: judged.then(|| Judged { brief_revision: 7, by: id(5) }) };
-        let ours = TaskResultRow { task: id(1), attempt: Some(id(2)), outcome: TaskOutcome::Failed, text: "words".into(), by: id(3), behind, judged: judged.then(|| TaskJudged { brief_revision: 7, by: id(5) }) };
-        let key = RowKey::by_id(pack_tasks::kinds::RESULT, id(6));
-        let theirs = Draft::in_form(key.clone(), pack_tasks::kinds::RESULT, home(), &theirs).expect("it encodes").body;
-        let ours = Draft::in_form(key, pack_tasks::kinds::RESULT, home(), &ours).expect("it encodes").body;
-        assert_eq!(theirs, ours);
-    }
-}
-
 #[test]
 fn a_second_reader_with_no_grant_at_the_place_of_the_reviewed_row_gets_no_finding_no_triage_and_no_outcome_from_critic_get_or_critic_list() {
     let mut vault = open();

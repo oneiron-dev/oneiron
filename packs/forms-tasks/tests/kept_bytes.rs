@@ -26,6 +26,7 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::DispatchQuery, pack_tasks::forms::DispatchQuery>("DispatchQuery");
     kept.holds::<forms::DispatchSeen, pack_tasks::forms::DispatchSeen>("DispatchSeen");
     kept.holds::<forms::ExpectedState, pack_tasks::forms::ExpectedState>("ExpectedState");
+    kept.holds::<forms::FinishArgs, pack_tasks::forms::FinishArgs>("FinishArgs");
     kept.holds::<forms::Judged, pack_tasks::forms::Judged>("Judged");
     kept.holds::<forms::KeyedAsked, pack_tasks::forms::KeyedAsked>("KeyedAsked");
     kept.holds::<forms::Moved, pack_tasks::forms::Moved>("Moved");

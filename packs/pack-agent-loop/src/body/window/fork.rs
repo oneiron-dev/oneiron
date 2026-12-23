@@ -9,7 +9,7 @@
 
 use super::encode;
 use super::offered::{LocalToolSource, Offered, offered};
-use crate::forms::agentdef::{ResolveAsked, Resolved, VersionRef};
+use crate::forms::agentdef::{ResolveInput, Resolved, VersionRef};
 use crate::forms::{Bind, ContextMade, RunRef, SeatRun, ToolSpec};
 use crate::{outside, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -40,7 +40,7 @@ pub(super) fn recorded(
         return Ok(None);
     };
     let asked = ActInput {
-        args: encode(&ResolveAsked::Run { child }),
+        args: encode(&ResolveInput::Run { child }),
         ..ActInput::default()
     };
     let resolved = match core.call_verb(&outside::AGENTDEF_RESOLVE, &asked.encode()) {

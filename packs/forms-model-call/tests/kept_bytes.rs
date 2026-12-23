@@ -17,6 +17,7 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::AttemptAsked, published::AttemptAsked>("AttemptAsked");
     kept.holds::<Vec<forms::Bind>, Vec<published::Bind>>("Bind, every case");
     kept.holds::<forms::Bound, published::Bound>("Bound");
+    kept.still_reads::<forms::BoundHead>("BoundHead");
     kept.holds::<forms::CallAnswered, published::CallAnswered>("CallAnswered");
     kept.holds::<forms::CallAnsweredWithHost, published::CallAnsweredWithHost>(
         "CallAnsweredWithHost",
@@ -61,5 +62,6 @@ fn kept_bytes_read_and_write_the_same() {
     kept.begins_with::<forms::AttemptAnswered>("AttemptAnsweredWithHost", "AttemptAnswered");
     kept.begins_with::<forms::OffersShown>("OffersShownOnRoutes", "OffersShown");
     kept.begins_with::<forms::OffersShownOnRoutes>("OffersWithContexts", "OffersShownOnRoutes");
+    kept.begins_with::<forms::BoundHead>("Bound", "BoundHead");
     kept.all_were_read();
 }

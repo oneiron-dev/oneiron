@@ -1,14 +1,17 @@
 //! Wire forms of `dispatch.spawn`, `dispatch.step`, `dispatch.wake`, `dispatch.advance`, and the
 //! `dispatch.seat` port.
 //!
-//! Field names, types, and order match the published client copies in `pack-critic-review`,
-//! `pack-work-planning`, `pack-room-participation`, and `pack-agent-loop` byte for byte under
-//! postcard encoding.
+//! The forms another pack sends or reads (a start, a wake and the whole port) stand in the crate
+//! `forms-dispatch`, written once, and keep their path here. Below them stand this pack's own.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
+pub use forms_dispatch::{
+    Cause, ChildStart, MessageClass, Narrowing, RunRef, SeatDescribed, SeatEnd, SeatEnded,
+    SeatNote, SeatNoted, SeatRun, SpawnArgs, Spawned, StreamLeft, WakeArgs, WakeCarried,
+};
 use serde::{Deserialize, Serialize};
 
 pub mod names {
@@ -29,29 +32,6 @@ pub mod names {
     pub const SEAT_ENDED: Name = Name::new("dispatch.form.seat_ended");
     pub const SEAT_NOTE: Name = Name::new("dispatch.form.seat_note");
     pub const SEAT_NOTED: Name = Name::new("dispatch.form.seat_noted");
-}
-
-// ---- dispatch.spawn ----
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Narrowing {
-    pub verbs: Vec<Name>,
-    pub places: Vec<Place>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SpawnArgs {
-    pub definition: Id,
-    pub version: Option<u32>,
-    pub need: Name,
-    pub prompt: RowKey,
-    pub narrowing: Option<Narrowing>,
-    pub id: Option<Id>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Spawned {
-    pub child: Id,
 }
 
 // ---- dispatch.step work payload & private repeat record ----
@@ -94,112 +74,7 @@ pub(crate) struct ChildRecord {
     pub narrowing: Option<Narrowing>,
 }
 
-// ---- dispatch.seat port forms (exact match with pack-agent-loop) ----
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MessageClass {
-    Interrupt,
-    Steer,
-    FollowUp,
-    Digest,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Cause {
-    pub kind: Name,
-    pub row: RowKey,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RunRef {
-    OfAgent { agent: Id, n: u64 },
-    Child { asker: Id, child: Id },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WakeCarried {
-    pub wake: Id,
-    pub cause: Cause,
-    pub class: MessageClass,
-    pub caused_by: Id,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChildStart {
-    pub definition: Id,
-    pub version: u32,
-    pub need: Name,
-    pub prompt: RowKey,
-    pub narrowing: Option<Narrowing>,
-    pub parent: Option<Id>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatDescribed {
-    pub outside: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatRun {
-    pub run: RunRef,
-    pub id: Id,
-    pub agent: Id,
-    pub landed: u32,
-    pub wakes: Vec<WakeCarried>,
-    pub line: Option<RowKey>,
-    pub recipe: Option<RowKey>,
-    pub wrap_at: Option<Moment>,
-    pub child: Option<ChildStart>,
-    pub left: Option<Vec<u8>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SeatEnd {
-    Ended,
-    Parked { after_ms: u64, left: Vec<u8> },
-    GaveBack,
-    Failed { word: Name },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StreamLeft {
-    pub label: Name,
-    pub bytes: Vec<u8>,
-    pub used_a_secret: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatEnded {
-    pub end: SeatEnd,
-    pub undone: Vec<Id>,
-    pub streams: Vec<StreamLeft>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatNote {
-    pub run: RunRef,
-    pub id: Id,
-    pub note: RowKey,
-    pub class: MessageClass,
-    pub wake: Option<Id>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatNoted {
-    pub taken: bool,
-}
-
 // ---- dispatch.wake & dispatch.advance ----
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WakeArgs {
-    pub agent: Id,
-    pub cause: Cause,
-    pub line: Option<RowKey>,
-    pub class: Option<u8>,
-    pub job: Option<u8>,
-    pub from: Option<RowKey>,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Woken {

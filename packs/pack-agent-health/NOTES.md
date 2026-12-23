@@ -3,8 +3,8 @@
 ## The three numbers (on the builders' machine)
 - Lines of Rust: 2,943 in the crate; 1,978 of code and 965 of tests (`src/tests.rs` 300, `tests/agent_health/` 665).
   The second mend run added 354 lines of code (net; about 195 of them the published forms of `tasks`, `agent-definitions` and
-  `agent-dispatch`, spelt again as the rules ask) and 246 of tests; the follow-up run after the landing 13 of code (net) and
-  55 of tests; the run that built the random draw on the core's `act_random` 13 of code (net) and 71 of tests (net); its warm check 0.31 s, its tests build 0.8 s, run 0.9 s. The old code the built pieces stand for: about 3,500 lines (table below); the brief's estimate for the whole
+  `agent-dispatch`, which now stand in `forms-tasks`, `forms-agentdef` and `forms-dispatch`) and 246 of tests; the
+  follow-up run after the landing 13 of code (net) and 55 of tests; the run that built the random draw on the core's `act_random` 13 of code (net) and 71 of tests (net); its warm check 0.31 s, its tests build 0.8 s, run 0.9 s. The old code the built pieces stand for: about 3,500 lines (table below); the brief's estimate for the whole
   pack is 5,500 against 11,111 old lines.
 - `cargo check -p pack-agent-health` after a warm one-line edit: 0.78 s; its tests (`tools/test_change.py`): build 1.2 s,
   run 0.9 s (on a shared machine, load 15).

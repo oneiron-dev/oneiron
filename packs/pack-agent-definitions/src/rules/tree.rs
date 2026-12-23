@@ -1,7 +1,7 @@
 //! The instructions of a definition as a tree of blocks: edited by stable id, judged whole and
 //! rendered as one text.
 //!
-//! [`Definition::fork_tree`] is the one builder: the code that stores a version and the code that
+//! [`fork_tree`] is the one builder: the code that stores a version and the code that
 //! reads one both go through it, and so does the old one-text document, as a single block. It lays
 //! nothing out itself: the shared planner of definitions (`core_pack_api::definition::resolve`)
 //! says where each entry stands, and this module names the entry a refusal is about.
@@ -19,37 +19,13 @@ use core_pack_api::definition::{
 };
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, RowKey, View};
 use core_pack_api::{ContentHash, CoreCalls};
+pub use forms_agentdef::{Edit, Entry};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 /// The id of the one block that the old one-text instructions become.
 pub const LEGACY_ID: &str = "instructions";
-
-/// One entry of a tree, as a caller writes it. The order of the fields is the wire's.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Entry {
-    /// Stable: an edit names the entry by it.
-    pub id: String,
-    /// The zone it stands in; `None`: the root.
-    pub parent: Option<String>,
-    /// Its position among its siblings, which stand in the order of (key, id).
-    pub key: String,
-    pub labels: Vec<String>,
-    /// The text of a block; `None`: a zone, which holds entries.
-    pub text: Option<String>,
-}
-
-/// One edit of a tree. The order of the variants is the wire's.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Edit {
-    /// The block with this id gets this text; its id, position and labels stay.
-    Replace(String, String),
-    /// The entry with this id goes, and it alone: a zone goes in one save with what stands in it.
-    Drop(String),
-    /// A new entry.
-    Add(Entry),
-}
 
 /// An entry as a version keeps it: the text of a block is named by its hash.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,7 +37,7 @@ pub struct CanonicalEntry {
     pub text: Option<ContentHash>,
 }
 
-/// A sound tree. Only [`Definition::fork_tree`] makes one.
+/// A sound tree. Only [`fork_tree`] makes one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Tree {
@@ -73,23 +49,21 @@ pub struct Tree {
     pub rendered: String,
 }
 
-impl Definition {
-    /// The instruction tree after `edits`, or a refusal that says where it is malformed.
-    ///
-    /// The edits start from `entries`; `None` is a definition that still holds one text, which
-    /// stands as the root block [`LEGACY_ID`], empty or not. They are applied in turn, and the tree
-    /// is judged once, after the last of them. The definition itself is not changed.
-    pub fn fork_tree(
-        &self,
-        entries: Option<Vec<Entry>>,
-        edits: Vec<Edit>,
-    ) -> Result<Tree, Refusal> {
-        let items = match entries {
-            Some(entries) => entries.into_iter().map(Item::from).collect(),
-            None => vec![Item::one_text(self.instructions.clone())],
-        };
-        planned(items, edits.into_iter().map(Change::from).collect()).map(|items| built(&items))
-    }
+/// The instruction tree of `definition` after `edits`, or a refusal that says where it is malformed.
+///
+/// The edits start from `entries`; `None` is a definition that still holds one text, which stands as
+/// the root block [`LEGACY_ID`], empty or not. They are applied in turn, and the tree is judged once,
+/// after the last of them. The definition itself is not changed.
+pub fn fork_tree(
+    definition: &Definition,
+    entries: Option<Vec<Entry>>,
+    edits: Vec<Edit>,
+) -> Result<Tree, Refusal> {
+    let items = match entries {
+        Some(entries) => entries.into_iter().map(Item::from).collect(),
+        None => vec![Item::one_text(definition.instructions.clone())],
+    };
+    planned(items, edits.into_iter().map(Change::from).collect()).map(|items| built(&items))
 }
 
 /// One thing that stands in a definition: an entry of its instructions, or a block that a reader asks for when it
@@ -538,7 +512,7 @@ impl StagedBlocks {
 }
 
 impl BlockIndex {
-    /// The entries with their texts, as [`Definition::fork_tree`] takes them to render the version
+    /// The entries with their texts, as [`fork_tree`] takes them to render the version
     /// or to fork it. Each distinct text is read once, through `view`, by the key of the version's
     /// form row: a version the act is not shown gives none.
     pub fn hydrate(

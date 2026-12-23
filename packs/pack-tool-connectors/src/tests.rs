@@ -204,11 +204,14 @@ fn a_request_shape_holds_a_star_for_one_segment_anywhere_and_a_literal_end_after
 /// A read back that differs carries the names of the places to the caller, bounded, cut on a character's edge.
 #[test]
 fn a_read_back_that_differs_is_carried_bounded() {
-    use forms::{ModuleReadBackAnswer, READ_BACK_DIFFERS_BYTES};
+    use forms::{ModuleReadBackAnswer, READ_BACK_DIFFERS_BYTES, read_back_bounded};
     let long = ModuleReadBackAnswer::Differs("é".repeat(READ_BACK_DIFFERS_BYTES));
-    let ModuleReadBackAnswer::Differs(text) = long.bounded() else { panic!("still differs") };
+    let ModuleReadBackAnswer::Differs(text) = read_back_bounded(long) else {
+        panic!("still differs")
+    };
     assert!(text.len() <= READ_BACK_DIFFERS_BYTES && text.len() >= READ_BACK_DIFFERS_BYTES - 1, "{}", text.len());
-    assert_eq!(ModuleReadBackAnswer::Differs("Sheet1!A1:B2".into()).bounded(), ModuleReadBackAnswer::Differs("Sheet1!A1:B2".into()));
+    let short = ModuleReadBackAnswer::Differs("Sheet1!A1:B2".into());
+    assert_eq!(read_back_bounded(short.clone()), short);
 }
 
 /// The reads a registered server's listing and read calls send carry the server's kept login to a host known only

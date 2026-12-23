@@ -9,15 +9,8 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Draft, KindDecl, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
+use forms_tasks::TryDisposition;
 use serde::{Deserialize, Serialize};
-
-/// Exact canonical projection of `pack_tasks::facts::TryDisposition` for `tasks.fact` decoding.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum TryDisposition {
-    RefusedStart,
-    Continued,
-    RowReceipt,
-}
 
 /// Exact canonical projection of `pack_tasks::facts::Fact` for `tasks.fact` decoding.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,26 +1,8 @@
 //! Reference-only fork starts. The Gate proves the same anchor and selection independently.
 use super::*;
-use crate::fork_forms::{Entry, ForkArgs, ForkSeal, Patch};
-
-#[derive(Serialize)]
-enum Resolve<'a> {
-    Select {
-        own: VersionRef,
-        kind: &'a str,
-        template: Option<&'a str>,
-        one_shot: Option<&'a Patch>,
-    },
-}
-
-#[derive(Serialize, Deserialize)]
-struct Resolved {
-    kind: String,
-    chain: Vec<VersionRef>,
-    fields: Definition,
-    entries: Vec<Entry>,
-    delta: Option<Patch>,
-    from_child: Option<Id>,
-}
+use crate::fork_forms::{Entry, ForkArgs, ForkSeal};
+use core_pack_api::decls::setting::Value;
+use forms_agentdef::{Definition, ResolveInput, Resolved, VersionRef};
 
 const TEMPLATE: Name = Name::new("tasks.fork_template");
 
@@ -128,12 +110,12 @@ fn select(
     seen: &DefinitionSeen,
 ) -> Result<Resolved, Refusal> {
     let mut template = template(fork, named, cx.settings.get(&TEMPLATE), &seen.fields);
-    let ask = |template| -> Result<Option<Resolved>, Refusal> {
-        let req = Resolve::Select {
+    let ask = |template: Option<&str>| -> Result<Option<Resolved>, Refusal> {
+        let req = ResolveInput::Select {
             own: seen.made,
-            kind: &fork.kind,
-            template,
-            one_shot: fork.one_shot.as_ref(),
+            kind: fork.kind.clone(),
+            template: template.map(str::to_owned),
+            one_shot: fork.one_shot.clone(),
         };
         call_read(core, &outside::AGENTDEF_RESOLVE, &req, "agentdef.resolve")
     };
@@ -202,8 +184,8 @@ pub(super) fn launch(
             (own.definition, Some(own.version), Some(seat))
         }
     };
-    let seen = read_definition(core, definition, version)?;
-    let selected = select(cx, core, anchor.is_some(), &fork, &seen)?;
+    let saved = read_definition(core, definition, version)?;
+    let selected = select(cx, core, anchor.is_some(), &fork, &saved.seen)?;
     let seal = ForkSeal {
         request,
         resolution: ContentHash::of(&encode(&selected)),
@@ -216,13 +198,13 @@ pub(super) fn launch(
         narrowing: fork.narrowing,
         id: fork.id,
     };
-    let agent = resolve_admitted_agent(core, &args, &seen)?;
+    let agent = resolve_admitted_agent(core, &args, &saved)?;
     let seat = match inherited {
         Some(seat) if agent == cx.actor.id => seat,
         Some(_) => return Err(unavailable()),
-        None => resolve_seat(core, &args, &seen, agent)?,
+        None => resolve_seat(core, &args, &saved.seen, agent)?,
     };
-    enqueue(cx, view, core, args, seen, agent, seat, Some(seal))
+    enqueue(cx, view, core, args, saved.seen, agent, seat, Some(seal))
 }
 
 #[cfg(test)]

@@ -18,11 +18,16 @@ fn kept_bytes_read_and_write_the_same() {
         "CellValue, every case",
     );
     kept.holds::<forms::Count, pack_context_board::forms::Count>("Count");
+    kept.holds::<forms::Cut, pack_context_board::forms::Cut>("Cut");
+    kept.holds::<forms::Delta, pack_context_board::forms::Delta>("Delta");
+    kept.holds::<forms::DeltaLine, pack_context_board::forms::DeltaLine>("DeltaLine");
     kept.holds::<forms::FoldArgs, pack_context_board::forms::FoldArgs>("FoldArgs");
     kept.holds::<forms::Folded, pack_context_board::forms::Folded>("Folded");
+    kept.holds::<forms::Frame, pack_context_board::forms::Frame>("Frame");
     kept.holds::<forms::FrameLine, pack_context_board::forms::FrameLine>("FrameLine");
     kept.holds::<forms::FrameSection, pack_context_board::forms::FrameSection>("FrameSection");
     kept.holds::<Vec<forms::Part>, Vec<pack_context_board::forms::Part>>("Part, every case");
+    kept.holds::<forms::RowsCut, pack_context_board::forms::RowsCut>("RowsCut");
     kept.holds::<forms::SectionAnswer, pack_context_board::forms::SectionAnswer>("SectionAnswer");
     kept.holds::<forms::SectionLayoutState, pack_context_board::forms::SectionLayoutState>(
         "SectionLayoutState",

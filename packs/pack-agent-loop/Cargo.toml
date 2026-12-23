@@ -13,6 +13,12 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-agentdef = { path = "../forms-agentdef" }
+forms-board = { path = "../forms-board" }
+forms-dispatch = { path = "../forms-dispatch" }
+forms-model-call = { path = "../forms-model-call" }
+forms-talk = { path = "../forms-talk" }
+forms-tools = { path = "../forms-tools" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # The inbox line of a signal is JSON, read as the old executor read it.
@@ -25,6 +31,5 @@ pack-model-routing = { path = "../pack-model-routing" }
 pack-recall-ranking = { path = "../pack-recall-ranking" }
 pack-agent-definitions = { path = "../pack-agent-definitions" }
 pack-context-board = { path = "../pack-context-board" }
-pack-tool-connectors = { path = "../pack-tool-connectors" }
 core-gate = { workspace = true }
 proptest = { workspace = true }

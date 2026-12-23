@@ -13,6 +13,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-agentdef = { path = "../forms-agentdef" }
 serde = { workspace = true }
 postcard = { workspace = true }
 

@@ -200,12 +200,9 @@ impl Act<'_> {
         )
     }
 
-    /// Asks the tasks pack for a task as the caller is shown it at the call's place, and reads the head of the
-    /// answer: whether everything it waits on has a result, and the fields it was made with.
-    pub fn task_seen(
-        &self,
-        task: Id,
-    ) -> Result<Nested<crate::forms::tasks::TaskSeenHead>, Refusal> {
+    /// Asks the tasks pack for a task as the caller is shown it at the call's place: whether everything it waits
+    /// on has a result, the fields it was made with, the result that closed it.
+    pub fn task_seen(&self, task: Id) -> Result<Nested<crate::forms::tasks::TaskSeen>, Refusal> {
         let frame = ActInput {
             args: encode(&crate::forms::tasks::TaskRef { task }),
             ..ActInput::default()
@@ -215,7 +212,7 @@ impl Act<'_> {
             .call_verb(&crate::leans_on::TASKS_GET, &frame.encode())
         {
             InnerCall::Done(bytes) => postcard::take_from_bytes(&bytes)
-                .map(|(head, _)| Nested::Done(head))
+                .map(|(seen, _)| Nested::Done(seen))
                 .map_err(|_| {
                     Refusal::new(
                         words::ROW_UNREADABLE,

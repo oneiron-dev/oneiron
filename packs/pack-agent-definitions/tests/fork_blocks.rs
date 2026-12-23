@@ -4,7 +4,7 @@
 use core_pack_api::ContentHash;
 use core_pack_api::rows::form;
 use pack_agent_definitions::forms::Definition;
-use pack_agent_definitions::rules::tree::{Edit, Entry, Tree};
+use pack_agent_definitions::rules::tree::{Edit, Entry, Tree, fork_tree};
 use proofs_host::decode;
 use proptest::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,7 @@ fn old(instructions: &str) -> Definition {
 }
 
 fn tree(entries: Vec<Entry>, edits: Vec<Edit>) -> Tree {
-    let made = old("the old text").fork_tree(Some(entries), edits);
+    let made = fork_tree(&old("the old text"), Some(entries), edits);
     made.unwrap_or_else(|refusal| panic!("the tree is sound: {refusal}"))
 }
 

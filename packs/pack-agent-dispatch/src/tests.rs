@@ -2,7 +2,7 @@
 //! wire form compatibility, and child id determinism.
 
 use crate::forms::*;
-use crate::{PACK, body, child_id, declaration, forms, ports, verbs};
+use crate::{PACK, body, declaration, forms, ports, verbs};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
@@ -78,65 +78,6 @@ fn every_form_the_declaration_names_is_walked_once() {
     forms(&mut walked);
     let against = walked.against(&declaration());
     assert!(against.is_ok(), "{against:?}");
-}
-
-#[test]
-fn wire_forms_match_agent_loop_seat_bytes() {
-    let p = Purpose::new("dispatch.tests");
-    let asker = Id::of(p, &[b"asker"]);
-    let child = child_id(&asker, &Id::of(p, &[b"key"]));
-    let agent = Id::of(p, &[b"agent"]);
-    let def = Id::of(p, &[b"def"]);
-    let place = Place::whole_world(Id::of(p, &[b"world"]));
-    let prompt = RowKey::by_id(Name::new("memory.record"), Id::of(p, &[b"prompt"]));
-
-    let ours = SeatRun {
-        run: RunRef::Child { asker, child },
-        id: child,
-        agent,
-        landed: 2,
-        wakes: Vec::new(),
-        line: None,
-        recipe: None,
-        wrap_at: None,
-        child: Some(ChildStart {
-            definition: def,
-            version: 1,
-            need: Name::new("dispatch.test_need"),
-            prompt: prompt.clone(),
-            narrowing: Some(Narrowing {
-                verbs: vec![Name::new("notes.create")],
-                places: vec![place],
-            }),
-            parent: Some(Id::of(p, &[b"parent"])),
-        }),
-        left: Some(b"state".to_vec()),
-    };
-    let bytes = postcard::to_allocvec(&ours).expect("encodes");
-    let loop_run: pack_agent_loop::forms::SeatRun =
-        postcard::from_bytes(&bytes).expect("decodes as pack_agent_loop::forms::SeatRun");
-    assert_eq!(loop_run.id, child);
-    assert_eq!(loop_run.agent, agent);
-    assert_eq!(loop_run.landed, 2);
-    assert_eq!(loop_run.left.as_deref(), Some(b"state".as_slice()));
-
-    let loop_ended = pack_agent_loop::forms::SeatEnded {
-        end: pack_agent_loop::forms::SeatEnd::Parked {
-            after_ms: 0,
-            left: b"next".to_vec(),
-        },
-        undone: Vec::new(),
-        streams: Vec::new(),
-    };
-    let ended_bytes = postcard::to_allocvec(&loop_ended).expect("encodes");
-    let decoded: SeatEnded = postcard::from_bytes(&ended_bytes).expect("decodes as SeatEnded");
-    assert_eq!(
-        decoded.end,
-        SeatEnd::Parked {
-            after_ms: 0,
-            left: b"next".to_vec(),
-        }
-    );
 }
 
 #[test]
@@ -308,28 +249,10 @@ mod hold_defect_unit_tests {
         ActContext, ActInput, BoundEnvelope, CompiledBody, CoreCalls, HeldAct,
         InnerCall, PortAnswer, PortCall, SettingsInForce,
     };
+    use forms_tasks::{Role, TaskSeen, TaskState};
     use serde::Serialize;
     use std::cell::RefCell;
     use std::collections::{BTreeMap, VecDeque};
-
-    #[derive(Clone, Serialize)]
-    struct MockTaskSeenHead {
-        task: Id,
-        line: String,
-        role: u8,
-        state: u8,
-        ready: bool,
-        parent: Option<Id>,
-        waits_on: Vec<Id>,
-        due: Option<Moment>,
-        type_ref: Option<Id>,
-        owner: Option<Id>,
-        assignee: Option<Id>,
-        holder: Option<Id>,
-        attempt: Option<Id>,
-    }
-
-    const STATE_TAKEN: u8 = 2;
 
     #[derive(Default)]
     struct UnitView {
@@ -423,8 +346,8 @@ mod hold_defect_unit_tests {
     }
 
     impl UnitCore {
-        fn new(agent: Id, seen: MockTaskSeenHead) -> Self {
-            let bytes = postcard::to_allocvec(&seen).expect("MockTaskSeenHead encodes");
+        fn new(agent: Id, seen: TaskSeen) -> Self {
+            let bytes = postcard::to_allocvec(&seen).expect("TaskSeen encodes");
             Self {
                 memory: UnitMemory { writer: agent },
                 tasks_get: RefCell::new(InnerCall::Done(bytes)),
@@ -574,12 +497,12 @@ mod hold_defect_unit_tests {
             }
         }
 
-        fn live_seen(&self) -> MockTaskSeenHead {
-            MockTaskSeenHead {
+        fn live_seen(&self) -> TaskSeen {
+            TaskSeen {
                 task: self.task,
                 line: "unit test task".to_owned(),
-                role: 0,
-                state: STATE_TAKEN,
+                role: Role::Task,
+                state: TaskState::Taken,
                 ready: true,
                 parent: None,
                 waits_on: Vec::new(),
@@ -589,6 +512,16 @@ mod hold_defect_unit_tests {
                 assignee: Some(self.agent),
                 holder: Some(self.agent),
                 attempt: Some(self.attempt),
+                partner: None,
+                open_to_take: false,
+                watch: false,
+                blocked_on: Vec::new(),
+                fork: None,
+                brief: None,
+                result: None,
+                ask: None,
+                key: RowKey::by_id(TABLE_ENTITY, self.task),
+                done_at: None,
             }
         }
 

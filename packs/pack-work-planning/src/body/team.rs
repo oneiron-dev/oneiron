@@ -557,8 +557,8 @@ impl Act<'_> {
         // when the task was finished in other words, the task is done and no pick stands. A pick never disagrees
         // with a result that stands: it is written only for the submission the task's result names.
         let has_its_result = match self.task_seen(team.row.task)? {
-            Nested::Done(seen) if seen.state == forms::tasks::STATE_DONE => {
-                if seen.result.map(|(_, words)| words) != result {
+            Nested::Done(seen) if seen.state == forms::tasks::TaskState::Done => {
+                if seen.result.map(|closed| closed.text) != result {
                     return Err(Refusal::new(
                         words::PICK_NOT_THE_TASKS_RESULT,
                         "the task is done and its result does not name this pick's submission: a pick is recorded only for the member the task's result names",
@@ -846,7 +846,7 @@ impl Act<'_> {
             return Ok(Ok(by_its_rows));
         }
         match self.task_seen(team.row.task)? {
-            Nested::Done(seen) => Ok(Ok(forms::tasks::is_end(seen.state))),
+            Nested::Done(seen) => Ok(Ok(seen.state.is_end())),
             Nested::Held(held) => Ok(Err(held)),
             Nested::DoneBefore => Err(Refusal::new(
                 words::TASK_NOT_AT_HAND,

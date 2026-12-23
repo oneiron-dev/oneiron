@@ -298,7 +298,7 @@ AN ERASE OF A PLAN TAKES THE TASKS MADE FROM IT (they are written from it), with
   a result or reads a pattern file's line from a skill row, so neither is declared.
 - No test with a second machine.
 - A definition's VERSION is not frozen in the cut: a spawn sends `version: None` (the newest the reader is shown).
-  The cut would have to read `agentdef.get`'s answer; its form is not copied yet.
+  The cut would have to read `agentdef.get`'s answer; its form stands in `forms-agentdef`, and nothing here reads it.
 - A market's close writes no result on the task (only the pick of a team that is no market does).
 - A workflow's next step started BY ITSELF at a step's end (the first reading's line 7): NOT BUILT, G76. The
   declaration could hear the tasks pack's result rows, but the entry that hears is the pack's OWN act: its spawn's
@@ -318,12 +318,11 @@ AN ERASE OF A PLAN TAKES THE TASKS MADE FROM IT (they are written from it), with
 
 ## The names other packs lean on
 None leans on this pack. Its verbs, forms, kinds, keys and words are in `src/lib.rs` and `src/forms.rs`.
-What it leans on: `tasks.create` and `tasks.get` (the real pack; the request and the answer are compared byte for
-byte in a test, and the head of `tasks.get`'s answer is read from the real pack in the doors), `agentdef.get` (the
-real pack; its input compared the same way), `tasks.finish` (the real pack; its input and its answer compared the
-same way) and `dispatch.spawn` (the names page of `agent-dispatch`; a fixture in
-the tests, marked `NAMES[agent-dispatch]`). Its own Grant names these five powers and its own `plan.cut`,
-`plan.apply`, `plan.launch` and `plan.launch.open`, which a workflow's run and a launch nest. A caller's Grant
+What it leans on: `tasks.create`, `tasks.get` and `tasks.finish` (the real pack in the doors; their forms stand in
+`forms-tasks`), `agentdef.get` (the real pack; its form stands in `forms-agentdef`) and `dispatch.spawn` (its forms
+stand in `forms-dispatch`; a fixture in the tests, marked `NAMES[agent-dispatch]`). Its own Grant names these five
+powers and its own `plan.cut`, `plan.apply`, `plan.launch` and `plan.launch.open`, which a workflow's run and a launch
+nest. A caller's Grant
 needs the nested powers too: a lead who launches holds `dispatch.spawn`, a lead who records a pick `tasks.finish`. A build that holds this pack holds packs
 that declare those verbs.
 
