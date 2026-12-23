@@ -2,14 +2,16 @@
 //! stand-in of the core, and one kept line for each in `replies_of_today.tsv`: its name, the hash of the reply's bytes,
 //! and every read the body asked of the core, in order, with its limit and the rows it named. The lines were recorded
 //! while an effort's reads still stood in code: they hold that an effort's own plan answers as the effort did, with the
-//! same reads. A change that is meant to move an answer records them anew: the test prints each line it finds.
+//! same reads. A change that is meant to move an answer records them anew: the test prints each line it finds. Below them,
+//! over the same vault: how many rows a reply that abstains says the floors withheld.
 //!
 //! The shipped value of `recall.rows.default` was 20 then, and every case still runs under it.
 
 use super::ask::ask;
 use super::stand_in_tests::{NoRows, Records, cx, entity, id, place};
 use super::step::step;
-use crate::forms::{AskArgs, Clock, Step, StepArgs, TimeWindow};
+use crate::evidence_floors::ANOMALOUS_REPEAT_RUN;
+use crate::forms::{AskArgs, Clock, Mark, Read, Step, StepArgs, TimeWindow, Why};
 use crate::keys;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
@@ -827,4 +829,88 @@ fn every_effort_answers_as_it_did_to_the_byte_with_the_same_reads() {
         "{moves} of {asks} asks moved, the first:\n{first}"
     );
     assert_eq!(asks, kept.len(), "a kept line is of no ask");
+}
+
+/// The space of the vector the questions below are asked by.
+const FLOORED: &[u8] = b"a space with floors of its own";
+
+/// An act in whose Settings a record has this pair of floors in that space, in hundredths, and nothing else has any.
+fn under(weak: i64, strong: i64) -> ActContext {
+    let records = format!("{}/memory.record", id(FLOORED).to_hex());
+    let pair = ints(&[("weak", weak), ("strong", strong)]);
+    ActContext {
+        at: Moment(NOW),
+        settings: [(keys::FLOOR, Value::Map([(records, pair)].into()))].into(),
+        ..cx()
+    }
+}
+
+/// The small vault, of which that vector finds these records.
+fn finding(near: &str) -> Vault {
+    let mut vault = Vault::small();
+    vault.near = vault.hits(near);
+    vault
+}
+
+fn by_vector(question: &str) -> AskArgs {
+    AskArgs {
+        question: question.into(),
+        vector: Some(vec![1.0, 0.0]),
+        vector_space: Some(id(FLOORED)),
+        ..AskArgs::default()
+    }
+}
+
+/// How many records the vector found and how many the floors withheld, as the reply to `question` says it under the floors
+/// 0.60 and 0.70. No word of it stands in a row, and the reply abstains.
+fn found_and_withheld(question: &str, near: &str) -> (u32, u32) {
+    let (vault, asked) = (finding(near), by_vector(question));
+    let reply = ask(&under(60, 70), &NoRows, &vault, &asked, None).expect("answered");
+    assert_eq!(
+        (reply.mark, reply.why, reply.rows.len()),
+        (Mark::Abstained, vec![Why::NoEvidence], 0)
+    );
+    let found = reply.reads.iter().filter(|made| made.read == Read::Vector);
+    let found = found.map(|made| made.hits).sum();
+    (found, reply.withheld_by_floor)
+}
+
+/// The best score stands well clear of the next, so that they are no flat list.
+#[test]
+fn a_reply_that_abstains_with_every_score_under_its_floor_counts_each_row_it_held_back() {
+    let told = found_and_withheld("a walrus", "r1 0.55 r2 0.40 r4 0.25");
+    assert_eq!(told, (3, 3));
+}
+
+/// None of the scores lies under the weak floor, and none is strong.
+#[test]
+fn a_reply_that_abstains_by_its_flat_scores_counts_each_row_it_held_back() {
+    let told = found_and_withheld("a walrus", "r1 0.66 r2 0.65 r4 0.64");
+    assert_eq!(told, (3, 3));
+}
+
+/// The rows of the first case, which its floors would hold back too.
+#[test]
+fn a_reply_that_abstains_because_its_question_is_malformed_counts_no_row() {
+    let malformed = "z".repeat(ANOMALOUS_REPEAT_RUN);
+    let told = found_and_withheld(&malformed, "r1 0.55 r2 0.40 r4 0.25");
+    assert_eq!(told, (3, 0));
+}
+
+/// The floors are raised between two steps of a loop: the second abstains, and of the three rows found its caller has one.
+#[test]
+fn a_step_that_abstains_does_not_count_the_row_the_step_before_it_served() {
+    let vault = finding("r1 0.55 r2 0.40 r4 0.25");
+    let stepped = |cx: &ActContext, handle: Option<Vec<u8>>, one: Step| {
+        let args = StepArgs { handle, step: one };
+        step(cx, &NoRows, &vault, &args).expect("a step answers")
+    };
+    let for_one_row = AskArgs {
+        rows: Some(1),
+        ..by_vector("a walrus")
+    };
+    let first = stepped(&under(10, 90), None, Step::Search(for_one_row));
+    let next = stepped(&under(60, 70), first.handle, Step::Continue);
+    assert_eq!((first.rows.len(), next.mark), (1, Mark::Abstained));
+    assert_eq!(next.withheld_by_floor, 2);
 }

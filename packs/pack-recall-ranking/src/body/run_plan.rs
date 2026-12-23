@@ -630,8 +630,9 @@ impl<'a> Run<'a> {
         Ok((reply, self.past_budget))
     }
 
-    /// Nothing bears on the question: no row is served. Of reads the deadline cut nobody knows that they hold no
-    /// evidence: that reply is `partial`. That deadline, or a ceiling a read met, is named after the reason of the mark.
+    /// Nothing bears on the question: no row is served, and the rows the floors withheld are counted. Of reads the deadline
+    /// cut nobody knows that they hold no evidence: that reply is `partial`. That deadline, or a ceiling a read met, is
+    /// named after the reason of the mark.
     fn abstained(mut self) -> Answered {
         let late = self.too_late();
         let (mark, reason) = match late {
@@ -643,12 +644,15 @@ impl<'a> Run<'a> {
             Why::Deadline { .. } => late,
             _ => false,
         });
+        // As in a reply that serves rows, one that a step before this one served is not counted.
+        let withheld = self.withheld.difference(&self.asked.passed_over).count();
         let reply = Reply {
             mark,
             why: reason.into_iter().chain(told).collect(),
             effort: self.asked.effort.name().into(),
             reads: self.reads,
             cut: cut_of_the_gate(self.gated),
+            withheld_by_floor: withheld as u32,
             empty: Some(empty_of(EmptyReason::BelowThreshold, None)),
             ..Reply::default()
         };

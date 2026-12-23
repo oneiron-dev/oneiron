@@ -12,7 +12,7 @@ use crate::effort_plan::NowAnchor;
 use crate::empty_reply::{DroppedFor, check_rows_distinct};
 use crate::evidence_floors::{
     ANOMALOUS_REPEAT_RUN, AbstainQuestion, MIN_VECTOR_SCORE_GAP_RATIO, RawScore, ScoreSource,
-    SpaceEvidence, reply_abstains,
+    SpaceEvidence, reply_abstains, text_is_anomalous,
 };
 use crate::forms::{Cut, CutWhy, ModelStage, Read, ReadMade, Served, ServedText, Why};
 use crate::linear_blend::{BlendWeights, candidates_from_weighted_lists, linear_log_blend};
@@ -75,7 +75,8 @@ impl Run<'_> {
     }
 
     /// The floors, before any blend: a malformed question, or vector scores all under their floors with no word hit,
-    /// abstain (`true`). A row found only by the vector under its weak floor is withheld and counted.
+    /// abstain (`true`). A row found only by the vector under its weak floor is withheld and counted; where the floors
+    /// abstain every row of the set is, and where the question is malformed none.
     /// Old `reply_abstains`, whole: each candidate's raw scores by the read that gave them, the text of the question and
     /// of the legs' own checked first, the floors of the vectors' space keyed by kind where the key names that space.
     fn floors_abstain(&mut self) -> bool {
@@ -110,6 +111,13 @@ impl Run<'_> {
         let kind_of = |key: &&RowKey| set.get(*key).map(|c| c.row.kind.as_str());
         let evidence = SpaceEvidence::default();
         if reply_abstains(&candidates, &raw, &evidence, question, floors, kind_of) {
+            // A malformed question abstains by its text, whatever the reads found: no floor held a row back.
+            let malformed = question
+                .text
+                .is_some_and(|text| text_is_anomalous(text, question.anomalous_repeat_run));
+            if !malformed {
+                self.withheld.extend(candidates.into_iter().cloned());
+            }
             return true;
         }
         let withheld = &mut self.withheld;

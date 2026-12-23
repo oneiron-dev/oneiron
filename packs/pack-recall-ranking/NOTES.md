@@ -284,6 +284,9 @@ said, and one the Setting holds at a vault, a project or a person, cuts as it di
    under its weak floor is withheld and counted in `withheld_by_floor`; one the walk came to as well stays by its links,
    as a row the question did not match. Links are no evidence for `reply_abstains`: as in the old code, they keep no
    reply it withholds.
+   A reply that abstains by the floors counts every row the reads had found in `withheld_by_floor` (but for one an earlier
+   step served), so that its caller can tell it from the reply of a vault that holds nothing on the question. One that
+   abstains because the question is malformed counts none: no floor held a row back.
 6. The blend: the old linear-log blend (`linear_blend`, ported in this run from `oneiron-retrieval/src/fusion.rs`):
    each read's list z-scored against its own top `recall.fusion.list_depth` rows, a row a list missed at that list's
    lowest z, summed as the channel relevance; recency `2^(-age/half_life)` by the kind's `recall.decay.half_life`
