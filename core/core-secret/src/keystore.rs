@@ -216,6 +216,9 @@ pub struct Keystore {
     witness: Option<witness::WitnessHeld>,
     /// Process-local user presence gate (never serialized to disk).
     presence: Arc<PresenceGate>,
+    /// Per-keystore ML-DSA-87 provider selection (process-local; never serialized to disk).
+    /// When `Some(p)`, ML-DSA-87 keygen and signing use `p` directly without reading global state.
+    mldsa87_provider: Option<crate::signing::MlDsa87ProviderId>,
     disk: Option<Disk>,
     unsaved: bool,
 }
@@ -264,9 +267,21 @@ impl Keystore {
             part_keys: BTreeMap::new(),
             witness: None,
             presence: Arc::new(PresenceGate::platform()),
+            mldsa87_provider: None,
             disk: None,
             unsaved: false,
         }
+    }
+
+    /// Configures the ML-DSA-87 provider used for this keystore's ML-DSA-87 key generation
+    /// and signing operations without touching process-global provider state.
+    pub fn set_mldsa87_provider(&mut self, provider: crate::signing::MlDsa87ProviderId) {
+        self.mldsa87_provider = Some(provider);
+    }
+
+    /// Returns the ML-DSA-87 provider configured for this keystore, if any.
+    pub fn mldsa87_provider(&self) -> Option<crate::signing::MlDsa87ProviderId> {
+        self.mldsa87_provider
     }
 
     /// `n` bytes from the operating system's source of randomness: the one source in the core
@@ -539,7 +554,11 @@ impl Keystore {
     /// post-quantum keys made from its kept seed (`signing`). `None` when the key is not kept here.
     pub fn signer_keys(&self, handle: &KeyHandle) -> Option<crate::SignerKeys> {
         let (seed, public) = self.keys.get(handle)?;
-        Some(crate::signing::signer_keys_of(&seed.0, public))
+        Some(crate::signing::signer_keys_of_with(
+            &seed.0,
+            public,
+            self.mldsa87_provider,
+        ))
     }
 
     /// Signs `message` for `purpose` with a kept key, in the format the rule of `use_of` writes: format 2 under its
@@ -583,7 +602,15 @@ impl Keystore {
     ) -> Option<Signature> {
         let (seed, public) = self.keys.get(handle)?;
         match crate::rule_of(use_of).written {
-            Some(dual) => crate::signing::sign_dual(&seed.0, public, dual, purpose, message, rng),
+            Some(dual) => crate::signing::sign_dual_with(
+                &seed.0,
+                public,
+                dual,
+                purpose,
+                message,
+                self.mldsa87_provider,
+                rng,
+            ),
             None => Some(sign_with(&seed.0, public, purpose, message)),
         }
     }

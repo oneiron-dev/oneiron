@@ -80,11 +80,13 @@ impl Judged {
 /// key order.
 fn proved(gate: &Gate, view: &dyn View, id: &ReceiptId) -> Option<Receipt> {
     let mut receipt = read_receipt(view, id)?;
-    let by_its_machine = matches!(
-        receipt_verdict(view, &gate.folded, &receipt),
-        ReceiptJudged::By(SignatureVerdict::Dual(_))
-            | ReceiptJudged::PlacesNotHere(SignatureVerdict::Dual(_))
-    );
+    let by_its_machine = gate.with_mldsa87(|| {
+        matches!(
+            receipt_verdict(view, &gate.folded, &receipt),
+            ReceiptJudged::By(SignatureVerdict::Dual(_))
+                | ReceiptJudged::PlacesNotHere(SignatureVerdict::Dual(_))
+        )
+    });
     let numbers = model_numbers::tables();
     receipt.changed.retain(|key| numbers.contains(&key.table));
     by_its_machine.then_some(receipt)

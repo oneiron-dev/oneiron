@@ -9,9 +9,10 @@
 //! the first provider serves and the failure is told by name.
 
 use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
+use std::cell::Cell;
 use std::ptr::{self, NonNull};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use ml_dsa::{B32, EncodedVerifyingKey, ExpandedSigningKey, MlDsa87, Signature, VerifyingKey};
 use sha3::{Digest, Sha3_256};
@@ -282,13 +283,6 @@ impl MlDsa87ProviderId {
             "fastpq" => Some(Self::FastPq),
             "ml-dsa" => Some(Self::RustCrypto),
             _ => None,
-        }
-    }
-
-    fn from_u8(raw: u8) -> Self {
-        match raw {
-            0 => Self::RustCrypto,
-            _ => Self::FastPq,
         }
     }
 }
@@ -813,6 +807,7 @@ pub fn fastpq_check_excluded_target(
 }
 
 fn self_test_rustcrypto() -> Result<()> {
+    RUSTCRYPTO_KAT_RUNS.fetch_add(1, Ordering::Release);
     let entry = mldsa87_provider(MlDsa87ProviderId::RustCrypto);
     let (pk, sk) = entry.keygen_from_seed(&KAT_SEED)?;
     let pk_digest: [u8; 32] = Sha3_256::digest(pk).into();
@@ -835,6 +830,7 @@ fn self_test_rustcrypto() -> Result<()> {
 }
 
 fn self_test_fastpq(cpu: u32) -> Result<()> {
+    FASTPQ_KAT_RUNS.fetch_add(1, Ordering::Release);
     let key = FastPqSigningKey::from_seed_cpu(cpu, &KAT_SEED)?;
     let pk_digest: [u8; 32] = Sha3_256::digest(key.pk()).into();
     if pk_digest != KAT_PK_SHA3_256 {
@@ -856,10 +852,87 @@ fn self_test_fastpq(cpu: u32) -> Result<()> {
     Ok(())
 }
 
-static ACTIVE_PROVIDER: AtomicU8 = AtomicU8::new(MlDsa87ProviderId::DEFAULT as u8);
+const PROVIDER_TAG_UNINITIALIZED: u8 = 0;
+const PROVIDER_TAG_RUSTCRYPTO: u8 = 1;
+const PROVIDER_TAG_FASTPQ: u8 = 2;
+
+fn provider_to_tag(id: MlDsa87ProviderId) -> u8 {
+    match id {
+        MlDsa87ProviderId::RustCrypto => PROVIDER_TAG_RUSTCRYPTO,
+        MlDsa87ProviderId::FastPq => PROVIDER_TAG_FASTPQ,
+    }
+}
+
+fn tag_to_provider(tag: u8) -> Option<MlDsa87ProviderId> {
+    match tag {
+        PROVIDER_TAG_RUSTCRYPTO => Some(MlDsa87ProviderId::RustCrypto),
+        PROVIDER_TAG_FASTPQ => Some(MlDsa87ProviderId::FastPq),
+        _ => None,
+    }
+}
+
+static ACTIVE_PROVIDER_TAG: AtomicU8 = AtomicU8::new(PROVIDER_TAG_UNINITIALIZED);
+static GLOBAL_PROVIDER_STATE: Mutex<Option<MlDsa87ProviderStatus>> = Mutex::new(None);
 static STARTUP_STATUS: OnceLock<MlDsa87ProviderStatus> = OnceLock::new();
 static FASTPQ_KAT_ONCE: OnceLock<std::result::Result<(), String>> = OnceLock::new();
 static RUSTCRYPTO_KAT_ONCE: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+static FASTPQ_KAT_RUNS: AtomicUsize = AtomicUsize::new(0);
+static RUSTCRYPTO_KAT_RUNS: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static SCOPED_PROVIDER: Cell<Option<MlDsa87ProviderId>> = const { Cell::new(None) };
+    static LAST_SIGN_PROVIDER: Cell<Option<MlDsa87ProviderId>> = const { Cell::new(None) };
+    static LAST_VERIFY_PROVIDER: Cell<Option<MlDsa87ProviderId>> = const { Cell::new(None) };
+}
+
+/// Returns `true` if `fastpq`'s C/assembly known-answer self-test has executed in this process.
+pub fn fastpq_kat_has_run() -> bool {
+    FASTPQ_KAT_RUNS.load(Ordering::Acquire) > 0
+}
+
+/// Returns `true` if `ml-dsa` 0.1.2's known-answer self-test has executed in this process.
+pub fn rustcrypto_kat_has_run() -> bool {
+    RUSTCRYPTO_KAT_RUNS.load(Ordering::Acquire) > 0
+}
+
+pub(crate) fn record_mldsa87_sign_provider(id: MlDsa87ProviderId) {
+    LAST_SIGN_PROVIDER.with(|slot| slot.set(Some(id)));
+}
+
+/// Returns and clears the ML-DSA-87 provider that executed the most recent record signing on the
+/// current thread (zero-contention thread-local probe).
+pub fn take_last_mldsa87_sign_provider() -> Option<MlDsa87ProviderId> {
+    LAST_SIGN_PROVIDER.with(|slot| slot.replace(None))
+}
+
+pub(crate) fn record_mldsa87_verify_provider(id: MlDsa87ProviderId) {
+    LAST_VERIFY_PROVIDER.with(|slot| slot.set(Some(id)));
+}
+
+/// Returns and clears the ML-DSA-87 provider that executed the most recent record verification on
+/// the current thread (zero-contention thread-local probe).
+pub fn take_last_mldsa87_verify_provider() -> Option<MlDsa87ProviderId> {
+    LAST_VERIFY_PROVIDER.with(|slot| slot.replace(None))
+}
+
+fn scoped_mldsa87_provider() -> Option<MlDsa87ProviderId> {
+    SCOPED_PROVIDER.with(Cell::get)
+}
+
+/// Runs `f` with this thread's active ML-DSA-87 provider pinned to `provider`, without reading
+/// or mutating process-global provider state. Restores the previous thread-local scope on return
+/// or unwind (supports nesting).
+pub fn with_mldsa87_provider<R>(provider: MlDsa87ProviderId, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<MlDsa87ProviderId>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCOPED_PROVIDER.with(|slot| slot.set(self.0));
+        }
+    }
+    let prev = SCOPED_PROVIDER.with(|slot| slot.replace(Some(provider)));
+    let _restore = Restore(prev);
+    f()
+}
 
 fn run_cached_kat(id: MlDsa87ProviderId) -> std::result::Result<(), String> {
     let slot = match id {
@@ -870,10 +943,10 @@ fn run_cached_kat(id: MlDsa87ProviderId) -> std::result::Result<(), String> {
         .clone()
 }
 
-/// Runs the startup/switch KAT with a caller-supplied KAT check, updates the active ML-DSA-87
-/// provider, and returns the resulting status. When `requested` is `FastPq` and its KAT fails,
-/// the first provider (`ml-dsa` 0.1.2) serves and `fallback_reason` names the failure.
-pub fn activate_mldsa87_provider_with_kat(
+/// Pure per-instance provider selection using a caller-supplied KAT check: runs ONLY the
+/// requested provider's KAT (falling back to `RustCrypto` on `FastPq` KAT failure) and returns
+/// the resulting status WITHOUT reading or mutating process-global provider state.
+pub fn select_mldsa87_provider_with_kat(
     requested: MlDsa87ProviderId,
     mut run_kat: impl FnMut(MlDsa87ProviderId) -> std::result::Result<(), String>,
 ) -> MlDsa87ProviderStatus {
@@ -881,18 +954,14 @@ pub fn activate_mldsa87_provider_with_kat(
         MlDsa87ProviderId::FastPq => {
             let detected = FastPqTarget::detected().name();
             match run_kat(MlDsa87ProviderId::FastPq) {
-                Ok(()) => {
-                    ACTIVE_PROVIDER.store(MlDsa87ProviderId::FastPq as u8, Ordering::Release);
-                    MlDsa87ProviderStatus {
-                        requested,
-                        serving: MlDsa87ProviderId::FastPq,
-                        target: detected,
-                        fallback_reason: None,
-                    }
-                }
+                Ok(()) => MlDsa87ProviderStatus {
+                    requested,
+                    serving: MlDsa87ProviderId::FastPq,
+                    target: detected,
+                    fallback_reason: None,
+                },
                 Err(why) => {
                     let _ = run_cached_kat(MlDsa87ProviderId::RustCrypto);
-                    ACTIVE_PROVIDER.store(MlDsa87ProviderId::RustCrypto as u8, Ordering::Release);
                     MlDsa87ProviderStatus {
                         requested,
                         serving: MlDsa87ProviderId::RustCrypto,
@@ -906,7 +975,6 @@ pub fn activate_mldsa87_provider_with_kat(
         }
         MlDsa87ProviderId::RustCrypto => {
             let kat = run_kat(MlDsa87ProviderId::RustCrypto);
-            ACTIVE_PROVIDER.store(MlDsa87ProviderId::RustCrypto as u8, Ordering::Release);
             MlDsa87ProviderStatus {
                 requested,
                 serving: MlDsa87ProviderId::RustCrypto,
@@ -919,24 +987,82 @@ pub fn activate_mldsa87_provider_with_kat(
     }
 }
 
-/// Selects `requested` as the active ML-DSA-87 provider after running its known-answer self-test.
-/// On KAT failure of `FastPq`, falls back to `RustCrypto` (`ml-dsa` 0.1.2) and names the failure.
-pub fn activate_mldsa87_provider(requested: MlDsa87ProviderId) -> MlDsa87ProviderStatus {
-    let status = activate_mldsa87_provider_with_kat(requested, run_cached_kat);
-    let _ = STARTUP_STATUS.set(status.clone());
+/// Pure per-instance provider selection: runs/reads ONLY `requested`'s cached KAT (falling back
+/// to `RustCrypto` on `FastPq` KAT failure) and returns the resulting status WITHOUT mutating
+/// process-global provider state.
+pub fn select_mldsa87_provider(requested: MlDsa87ProviderId) -> MlDsa87ProviderStatus {
+    select_mldsa87_provider_with_kat(requested, run_cached_kat)
+}
+
+/// Runs the startup/switch KAT with a caller-supplied KAT check, atomically updates the
+/// process-global ML-DSA-87 provider and startup status (if unset) under one lock, and returns
+/// the resulting status. When `requested` is `FastPq` and its KAT fails, the first provider
+/// (`ml-dsa` 0.1.2) serves and `fallback_reason` names the failure.
+pub fn activate_mldsa87_provider_with_kat(
+    requested: MlDsa87ProviderId,
+    run_kat: impl FnMut(MlDsa87ProviderId) -> std::result::Result<(), String>,
+) -> MlDsa87ProviderStatus {
+    let mut guard = GLOBAL_PROVIDER_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let status = select_mldsa87_provider_with_kat(requested, run_kat);
+    let startup = guard.get_or_insert_with(|| status.clone());
+    let _ = STARTUP_STATUS.set(startup.clone());
+    ACTIVE_PROVIDER_TAG.store(provider_to_tag(status.serving), Ordering::Release);
     status
 }
 
-/// Returns the startup status of the ML-DSA-87 provider (running the default provider's KAT once
-/// if no caller has activated a provider yet).
-pub fn mldsa87_startup_status() -> &'static MlDsa87ProviderStatus {
-    STARTUP_STATUS.get_or_init(|| {
-        activate_mldsa87_provider_with_kat(MlDsa87ProviderId::DEFAULT, run_cached_kat)
-    })
+/// Selects `requested` as the process-global active ML-DSA-87 provider after running its
+/// known-answer self-test. On KAT failure of `FastPq`, falls back to `RustCrypto` (`ml-dsa`
+/// 0.1.2) and names the failure.
+pub fn activate_mldsa87_provider(requested: MlDsa87ProviderId) -> MlDsa87ProviderStatus {
+    activate_mldsa87_provider_with_kat(requested, run_cached_kat)
 }
 
-/// Returns the ML-DSA-87 provider currently serving (ensuring startup KAT has run).
+/// Returns the startup status of the process-global ML-DSA-87 provider (running the default
+/// provider's KAT once under the global state lock if no caller has activated a provider yet).
+pub fn mldsa87_startup_status() -> &'static MlDsa87ProviderStatus {
+    if let Some(status) = STARTUP_STATUS.get() {
+        return status;
+    }
+    let mut guard = GLOBAL_PROVIDER_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(status) = STARTUP_STATUS.get() {
+        return status;
+    }
+    let status = guard
+        .get_or_insert_with(|| {
+            select_mldsa87_provider_with_kat(MlDsa87ProviderId::DEFAULT, run_cached_kat)
+        })
+        .clone();
+    let published = STARTUP_STATUS.get_or_init(|| status.clone());
+    ACTIVE_PROVIDER_TAG.store(provider_to_tag(status.serving), Ordering::Release);
+    published
+}
+
+/// Returns the ML-DSA-87 provider currently serving: checks the zero-contention thread-local
+/// scope (`with_mldsa87_provider`) first, then the process-global atomic tag, initializing via
+/// `MlDsa87ProviderId::DEFAULT` under the global lock only if still uninitialized.
 pub fn active_mldsa87_provider() -> MlDsa87ProviderId {
-    let _ = mldsa87_startup_status();
-    MlDsa87ProviderId::from_u8(ACTIVE_PROVIDER.load(Ordering::Acquire))
+    if let Some(scoped) = scoped_mldsa87_provider() {
+        return scoped;
+    }
+    if let Some(id) = tag_to_provider(ACTIVE_PROVIDER_TAG.load(Ordering::Acquire)) {
+        return id;
+    }
+    let mut guard = GLOBAL_PROVIDER_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(id) = tag_to_provider(ACTIVE_PROVIDER_TAG.load(Ordering::Acquire)) {
+        return id;
+    }
+    let status = guard
+        .get_or_insert_with(|| {
+            select_mldsa87_provider_with_kat(MlDsa87ProviderId::DEFAULT, run_cached_kat)
+        })
+        .clone();
+    let _ = STARTUP_STATUS.set(status.clone());
+    ACTIVE_PROVIDER_TAG.store(provider_to_tag(status.serving), Ordering::Release);
+    status.serving
 }

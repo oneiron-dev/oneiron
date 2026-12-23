@@ -291,13 +291,16 @@ impl Gate {
 pub const CAME_IN_MOST: usize = 4096;
 
 impl Gate {
-    /// Puts a Gate together from parts already made. For `open.rs`, and for the tests of one
-    /// module; a host uses [`Gate::open`].
+    /// Puts a Gate together from parts already made, selecting the ML-DSA-87 provider purely
+    /// per-instance without mutating process-global state or running `mldsa87_startup_status()`.
+    /// For the tests of one module; `open.rs` calls [`Gate::from_parts_with_mldsa87`] after
+    /// reading `machine.crypto.mldsa87_provider` from the store, and a host uses [`Gate::open`].
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     pub(crate) fn from_parts(
         store: core_store::Store,
-        mut handle: core_store::WriteHandle,
-        keystore: core_secret::Keystore,
+        handle: core_store::WriteHandle,
+        mut keystore: core_secret::Keystore,
         folded: folded::Folded,
         tables: Arc<core_pack::Tables>,
         verbs: Arc<verbs::VerbTable>,
@@ -305,6 +308,32 @@ impl Gate {
         copy: core_rows::replica::CopyState,
         ports: Ports,
     ) -> Gate {
+        let requested = keystore
+            .mldsa87_provider()
+            .unwrap_or(core_secret::signing::MlDsa87ProviderId::DEFAULT);
+        let status = core_secret::signing::select_mldsa87_provider(requested);
+        keystore.set_mldsa87_provider(status.serving);
+        Self::from_parts_with_mldsa87(
+            store, handle, keystore, folded, tables, verbs, machine, copy, ports, status,
+        )
+    }
+
+    /// Puts a Gate together from parts already made with an already-selected per-Gate
+    /// [`core_secret::signing::MlDsa87ProviderStatus`], never calling `mldsa87_startup_status()`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_parts_with_mldsa87(
+        store: core_store::Store,
+        mut handle: core_store::WriteHandle,
+        mut keystore: core_secret::Keystore,
+        folded: folded::Folded,
+        tables: Arc<core_pack::Tables>,
+        verbs: Arc<verbs::VerbTable>,
+        machine: core_base::fingerprint::Id,
+        copy: core_rows::replica::CopyState,
+        ports: Ports,
+        mldsa87_status: core_secret::signing::MlDsa87ProviderStatus,
+    ) -> Gate {
+        keystore.set_mldsa87_provider(mldsa87_status.serving);
         // Check-in's open asks are read by the people they reach (row m3-go-open-asks-read-by-person): from here the
         // store keeps that index in memory, made from the asks it holds now and kept by each commit after.
         handle.keep_index(core_checkin::ASKS_BY_PERSON);
@@ -364,7 +393,7 @@ impl Gate {
             pending_session_evidence: None,
             session_commit_wraps: std::collections::BTreeMap::new(),
             index_embedder: IndexEmbedderState::default(),
-            mldsa87_status: core_secret::signing::mldsa87_startup_status().clone(),
+            mldsa87_status,
         }
     }
 
@@ -372,6 +401,18 @@ impl Gate {
     /// target and any KAT fallback failure).
     pub fn mldsa87_provider_status(&self) -> &core_secret::signing::MlDsa87ProviderStatus {
         &self.mldsa87_status
+    }
+
+    /// Runs `f` with this thread's active ML-DSA-87 provider scoped to this Gate's serving
+    /// provider, without reading or mutating process-global provider state.
+    pub(crate) fn with_mldsa87<R>(&self, f: impl FnOnce() -> R) -> R {
+        core_secret::signing::with_mldsa87_provider(self.mldsa87_status.serving, f)
+    }
+
+    /// Judges a stored receipt's signature against this Gate's folded trusted pins, scoped to this
+    /// Gate's serving ML-DSA-87 provider.
+    pub fn receipt_verdict(&self, receipt: &types::Receipt) -> commit::ReceiptJudged {
+        self.with_mldsa87(|| commit::receipt_verdict(&self.store.snapshot(), &self.folded, receipt))
     }
 
     /// The step profile's handle of the host's call `call`, while that call runs; `None` for any other act.

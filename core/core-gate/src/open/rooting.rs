@@ -244,7 +244,7 @@ pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtr
     // The fold, once before the commit: the seals below are made on the views it gives, and a
     // rooting that does not count whole ends here with open's own word. The commit door folds the
     // same acts again, as one run, in the rooting's one commit (gate-g6-14 mended).
-    let steps = fold_run(&read, &acts)?;
+    let steps = gate.with_mldsa87(|| fold_run(&read, &acts))?;
     for (step, act) in steps.iter().zip(&acts) {
         if step.outcome != FoldOutcome::Counted {
             let word = commit::verdict_word(step).map_or_else(|| format!("{:?}", step.outcome), |w| w.to_string());

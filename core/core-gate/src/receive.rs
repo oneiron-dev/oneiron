@@ -618,7 +618,7 @@ pub(crate) fn retry_held_now(gate: &mut Gate, cx: &Receiving, report: &mut Recei
             return;
         }
         let read = gate.read_state(cx.times);
-        let steps = match fold::retry_held(&read) {
+        let steps = match gate.with_mldsa87(|| fold::retry_held(&read)) {
             Ok(steps) => steps,
             Err(refusal) => {
                 report.refused.push(refusal);
@@ -1329,7 +1329,7 @@ fn fold_arrived_projects(gate: &mut Gate, cx: &Receiving, units: &[Unit], report
     // GRANT-ROW: an act judged before its project stood here (a Grant at a project's place, given before this
     // machine held the place) is judged again on the projects now in force: the log is folded again, its verdicts
     // and the views of the fold (Grant's rows) written in a commit of their own.
-    let step = match fold::refold(&gate.read_state(cx.times), 0) {
+    let step = match gate.with_mldsa87(|| fold::refold(&gate.read_state(cx.times), 0)) {
         Ok(step) => step,
         Err(refusal) => return report.refused.push(refusal),
     };

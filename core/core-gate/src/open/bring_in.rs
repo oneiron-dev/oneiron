@@ -78,7 +78,17 @@ impl Gate {
         // an Owner there.
         let mut laid = Overlay::new(&view);
         laid.take_in(first.batch());
-        let folded = super::fold_at_open(&laid, &FoldContext { tables: &self.tables, times, machine: self.machine, copy: &self.copy })?;
+        let folded = self.with_mldsa87(|| {
+            super::fold_at_open(
+                &laid,
+                &FoldContext {
+                    tables: &self.tables,
+                    times,
+                    machine: self.machine,
+                    copy: &self.copy,
+                },
+            )
+        })?;
         // Whom the key proves is People's one answer (card T23), asked of the archive's own log as it stands: the
         // person must be an Owner there by Grant's answer, and the proof must carry owner-grade acts. The recovery
         // box's key alone, a limited key and a key of a person who is out prove no owner.

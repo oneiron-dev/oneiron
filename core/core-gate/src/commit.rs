@@ -193,7 +193,8 @@ pub(crate) use hook::hook_rows;
 pub use receipt::{
     KIND_RECEIPT_PLACE_OPENING, KIND_RECEIPT_SIGNATURE, PlaceOpening, ReceiptJudged,
     ReceiptSignature, TABLE_RECEIPT_PLACE_OPENING, TABLE_RECEIPT_SIGNATURE, read_receipt_signature,
-    receipt_verdict, sign_receipt, verify_receipt,
+    receipt_verdict, receipt_verdict_with_provider, sign_receipt, verify_receipt,
+    verify_receipt_with_provider,
 };
 pub use receipt::{ReceiptLine, every_receipt, read_receipt, receipt_as_seen, receipt_key};
 
@@ -573,7 +574,7 @@ fn land_with_outcomes(
             machine: gate.machine,
             times,
         };
-        let steps = crate::fold::fold_run(&read, &plan.acts)?;
+        let steps = gate.with_mldsa87(|| crate::fold::fold_run(&read, &plan.acts))?;
         if !arrived_acts {
             // An act made here that does not count refuses the plan with the rule's own word: it
             // would land "applied" while the log says it counts for nothing (NOTES-G6-CALL, 7).
@@ -987,13 +988,16 @@ pub(crate) fn compress_store(gate: &mut Gate, machine: Id) {
     gate.writer.handle.keep_compressed(on);
 }
 
-/// Syncs the active ML-DSA-87 provider from `machine.crypto.mldsa87_provider` at `machine`:
-/// called at `open` and after every commit that changed a Setting row. Runs startup/switch KAT
-/// and records the serving provider, target name, and any fallback reason on `gate`.
+/// Syncs this Gate's per-instance ML-DSA-87 provider from `machine.crypto.mldsa87_provider` at
+/// `machine`: called at `open` and after every commit that changed a Setting row. Runs/reads only
+/// the requested provider's KAT, updates ONLY `gate.mldsa87_status` and `gate.keystore`, and
+/// never mutates process-global provider state.
 pub(crate) fn sync_mldsa87_provider(gate: &mut Gate, machine: Id) {
     let view = gate.store.snapshot();
     let requested = crate::tables::mldsa87_provider_in_force(&view, &gate.tables.keys, machine);
-    gate.mldsa87_status = core_secret::signing::activate_mldsa87_provider(requested);
+    let status = core_secret::signing::select_mldsa87_provider(requested);
+    gate.keystore.set_mldsa87_provider(status.serving);
+    gate.mldsa87_status = status;
 }
 
 /// A Grant the folded state knows and holds as ended refuses the write (`gate.power_ended`). A

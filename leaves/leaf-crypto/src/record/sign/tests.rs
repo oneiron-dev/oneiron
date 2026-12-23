@@ -167,7 +167,13 @@ fn mldsa87_record_signing_leaves_no_signing_secret_below_its_caller() {
     h_rhopp.update(&rnd);
     h_rhopp.update(&mu);
     h_rhopp.finalize_xof().read(&mut rhopp);
-    let secrets = [("K", k), ("rnd", rnd.to_vec()), ("rho''", rhopp.to_vec())];
+    let secrets = [
+        ("K", k),
+        ("rnd", rnd.to_vec()),
+        ("rho''", rhopp.to_vec()),
+        ("mu", mu.to_vec()),
+        ("tr", tr.to_vec()),
+    ];
     let bare_first = stack_probe::run(span, &mut || {
         first
             .sign_message_inner(b"record transcript", &mut LadderRng)
@@ -200,13 +206,16 @@ fn mldsa87_record_signing_leaves_no_signing_secret_below_its_caller() {
         );
     }
 
-    // Second provider (`fastpq`): note 3 clears its own C/assembly stack work areas on every call,
-    // so the probe sees no secret `K` even on the bare call, and `sign_message` leaves neither `K`
-    // nor `rnd` on the stack.
+    // Second provider (`fastpq`): clears its own C/assembly secret work areas (`K`, `rho''`),
+    // while Rust's `MLDSA87_FASTPQ_STACK_WIPE` guard covers the full `fastpq` signing stack depth
+    // (including `mu`, `tr`, and `rnd`). Both bounds are checked against `MLDSA87_FASTPQ_STACK_WIPE`
+    // itself so removing the wipe guard or shrinking the constant fails immediately.
     let second = SigningKey::mldsa87_from_seed_with(MlDsa87ProviderId::FastPq, &xi);
+    let SigningKey::MlDsa87(ref second_key) = second else {
+        unreachable!("mldsa87 key");
+    };
     let bare_second = stack_probe::run(span, &mut || {
-        second
-            .sign_message_inner(b"record transcript", &mut LadderRng)
+        SigningKey::sign_mldsa87_fastpq_inner(second_key, b"record transcript", &mut LadderRng)
             .expect("sign");
     });
     let wiped_second = stack_probe::run(span, &mut || {
@@ -217,7 +226,7 @@ fn mldsa87_record_signing_leaves_no_signing_secret_below_its_caller() {
     eprintln!(
         "ml-dsa-87 (fastpq): signing reached {} bytes below its caller; the wipe covers {}",
         bare_second.depth(),
-        MLDSA87_STACK_WIPE
+        MLDSA87_FASTPQ_STACK_WIPE
     );
     for (name, bytes) in &secrets {
         eprintln!(
@@ -226,8 +235,18 @@ fn mldsa87_record_signing_leaves_no_signing_secret_below_its_caller() {
             wiped_second.depth_of(bytes)
         );
     }
-    assert!(bare_second.depth() <= MLDSA87_STACK_WIPE);
-    assert!(wiped_second.depth() >= MLDSA87_FASTPQ_STACK_WIPE);
+    assert!(
+        bare_second.depth() <= MLDSA87_FASTPQ_STACK_WIPE,
+        "ml-dsa-87 (fastpq): bare signing depth {} exceeded MLDSA87_FASTPQ_STACK_WIPE ({})",
+        bare_second.depth(),
+        MLDSA87_FASTPQ_STACK_WIPE
+    );
+    assert!(
+        wiped_second.depth() >= MLDSA87_FASTPQ_STACK_WIPE,
+        "ml-dsa-87 (fastpq): signing wipe depth {} was shallower than MLDSA87_FASTPQ_STACK_WIPE ({})",
+        wiped_second.depth(),
+        MLDSA87_FASTPQ_STACK_WIPE
+    );
     assert_eq!(
         bare_second.depth_of(&secrets[0].1),
         None,
@@ -293,7 +312,7 @@ fn post_quantum_key_generation_leaves_no_secret_below_its_caller() {
         ),
         (
             "ml-dsa-87 (fastpq)",
-            MLDSA87_STACK_WIPE,
+            MLDSA87_FASTPQ_STACK_WIPE,
             MLDSA87_FASTPQ_STACK_WIPE,
             true,
             &|| drop(SigningKey::mldsa87_from_seed_fastpq_inner(&xi)),
@@ -324,7 +343,7 @@ fn post_quantum_key_generation_leaves_no_secret_below_its_caller() {
         ),
     ];
     for (name, reach, wipe, self_clearing, bare_step, door, secrets) in cases {
-        let span = reach + 64 * 1024;
+        let span = reach.max(128 * 1024) + 64 * 1024;
         let bare = stack_probe::run(span, &mut || bare_step());
         let wiped = stack_probe::run(span, &mut || door());
         eprintln!(

@@ -404,6 +404,30 @@ pub fn verify_receipt(
     }
 }
 
+/// Like [`receipt_verdict`], deterministically scoping ML-DSA-87 verification through `provider`
+/// without reading or mutating process-global provider state.
+pub fn receipt_verdict_with_provider(
+    provider: core_secret::signing::MlDsa87ProviderId,
+    view: &dyn View,
+    folded: &core_gate_read::folded::Folded,
+    receipt: &Receipt,
+) -> ReceiptJudged {
+    core_secret::signing::with_mldsa87_provider(provider, || receipt_verdict(view, folded, receipt))
+}
+
+/// Like [`verify_receipt`], deterministically scoping ML-DSA-87 verification through `provider`
+/// without reading or mutating process-global provider state.
+pub fn verify_receipt_with_provider(
+    provider: core_secret::signing::MlDsa87ProviderId,
+    receipt: &Receipt,
+    signed: &ReceiptSignature,
+    pinned: &SignerKeys,
+) -> SignatureVerdict {
+    core_secret::signing::with_mldsa87_provider(provider, || {
+        verify_receipt(receipt, signed, pinned)
+    })
+}
+
 /// One line of a receipt (card T21): one row the act's commit put or deleted, named by its key and its kind,
 /// with its read class. Never the row's content, and no hash of it. The line is a row at the place of the row
 /// it names, so whoever is given rows by place is given the lines of the rows they may read and no other.

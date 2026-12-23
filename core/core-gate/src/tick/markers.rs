@@ -298,7 +298,7 @@ fn retry_held(gate: &mut Gate, pass: &mut Pass<'_>) {
     if markers.is_empty() || !pass.take() {
         return;
     }
-    let steps = match crate::fold::retry_held(&read) {
+    let steps = match gate.with_mldsa87(|| crate::fold::retry_held(&read)) {
         Ok(steps) => steps,
         Err(r) => {
             pass.refuse(r);

@@ -416,9 +416,9 @@ fn sign_in_order(
                 at: times.authority,
                 actor: None,
             };
-            let act = gate
-                .own_key
-                .signed_as_framed(framed, &|act| device_signed_for(act, use_of, pins.as_ref()))?;
+            let act = gate.own_key.signed_as_framed(framed, &|act| {
+                gate.with_mldsa87(|| device_signed_for(act, use_of, pins.as_ref()))
+            })?;
             parents = vec![act.id()];
             offered.extend(core_vault::offered_pins(&act).map(|(key, _)| key));
             out.push(act);
@@ -648,8 +648,9 @@ fn sign_one_exact(
     }
     let use_of = signature_use_of(&framed.kind, &framed.payload);
     let pins = read.folded.vault.pins_of(&signer);
-    gate.own_key
-        .signed_as_framed(framed, &|act| device_signed_for(act, use_of, pins.as_ref()))
+    gate.own_key.signed_as_framed(framed, &|act| {
+        gate.with_mldsa87(|| device_signed_for(act, use_of, pins.as_ref()))
+    })
 }
 
 /// The person and the key a People draft enrols, binds to that person, or holds a way back for: the acts after which

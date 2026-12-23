@@ -48,10 +48,12 @@ pub use crate::catalogue::{
     MlDsa87ProviderId, MlDsa87ProviderStatus, PartEncapsulation, PartKeyPair, PartKind,
     PartProvider, PartSizes, activate_mldsa87_provider, activate_mldsa87_provider_with_kat,
     active_mldsa87_provider, algorithm, catalogue, draw_from, facts_of,
-    fastpq_check_excluded_target, fastpq_keygen_for_target, fastpq_prepared_roundtrip_for_target,
-    fastpq_raw_target_compiled, fastpq_raw_target_supported, fastpq_sign_for_target,
-    fastpq_verify_for_target, mldsa87_provider, mldsa87_providers, mldsa87_startup_status,
-    parts_of,
+    fastpq_check_excluded_target, fastpq_kat_has_run, fastpq_keygen_for_target,
+    fastpq_prepared_roundtrip_for_target, fastpq_raw_target_compiled, fastpq_raw_target_supported,
+    fastpq_sign_for_target, fastpq_verify_for_target, mldsa87_provider, mldsa87_providers,
+    mldsa87_startup_status, parts_of, rustcrypto_kat_has_run, select_mldsa87_provider,
+    select_mldsa87_provider_with_kat, take_last_mldsa87_sign_provider,
+    take_last_mldsa87_verify_provider, with_mldsa87_provider,
 };
 pub use crate::envelope::{
     CapsuleClass, CapsuleList, CapsulePart, Envelope, Header, HeaderRef, KEY_RECORD_REFERENCE_LEN,

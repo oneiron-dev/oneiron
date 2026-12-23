@@ -44,6 +44,15 @@ fn a_key_made_from_a_kept_seed_leaves_no_seed_below_its_caller() {
         // below it either (sha2 wipes its own buffer), so the assertion is on the door alone.
         let bare = stack_probe::run(span, &mut || bare_step());
         let wiped = stack_probe::run(span, &mut || door());
+        eprintln!(
+            "{name}: kept-seed keygen reached {} bytes; wipe covers {wipe}",
+            bare.depth()
+        );
+        assert!(
+            bare.depth() <= wipe,
+            "{name}: bare kept-seed keygen depth {} exceeded wipe constant {wipe}",
+            bare.depth()
+        );
         assert!(wiped.depth() >= wipe, "{name}: the wipe runs as deep as its constant");
         for (secret, bytes) in &secrets {
             eprintln!("{name}: {secret}: bare {:?}, wiped {:?}", bare.depth_of(bytes), wiped.depth_of(bytes));

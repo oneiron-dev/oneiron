@@ -19,7 +19,8 @@ use zeroize::Zeroizing;
 use super::{RecordBody, SigPurpose, SignatureEntry, SignatureRecord, check_roster, roster};
 use crate::catalogue::mldsa87::{
     FastPqSigningKey, MLDSA87_PUBLIC_KEY_LEN, MlDsa87ProviderId, active_mldsa87_provider,
-    fastpq_verify_active, rustcrypto_verify,
+    fastpq_verify_active, record_mldsa87_sign_provider, record_mldsa87_verify_provider,
+    rustcrypto_verify, with_mldsa87_provider,
 };
 use crate::error::{Error, Result};
 use crate::keys::fill;
@@ -51,9 +52,13 @@ const SLHDSA_STACK_WIPE: usize = 640 * 1024;
 const MLDSA87_STACK_WIPE: usize = 512 * 1024;
 
 /// Stack bytes wiped in Rust after a second-provider (`fastpq`) ML-DSA-87 key generation or
-/// signature: `fastpq` wipes its own C/assembly work areas and caller-saved registers before
-/// returning, so this covers the small Rust wrapper frame (`rnd`, `seed`, and `derived_from_kept`).
-const MLDSA87_FASTPQ_STACK_WIPE: usize = 16 * 1024;
+/// signature: `fastpq_mldsa87_keygen_prepared` reaches 26–31 KiB (`avx2` 25,984 B, `portable`
+/// 29,768 B, `zen` 30,584 B) and `fastpq_mldsa87_sign_prepared` reaches 61–72 KiB (`avx2`
+/// 61,624 B, `zen` 66,232 B, `portable` 71,800 B), and `fastpq_mldsa.h` requires the caller to
+/// clear its stack if signed inputs/`mu` are confidential (`mu` and `tr` sit ~60–65 KiB below the
+/// caller). 128 KiB covers all four targets (dev and release) with safe headroom while keeping
+/// x86_64 release signing well under 0.2 ms.
+const MLDSA87_FASTPQ_STACK_WIPE: usize = 128 * 1024;
 
 /// Opaque ML-DSA-87 signing key backed by either compiled-in catalogue provider. Zeroizes on drop.
 pub struct MlDsa87SigningKey(MlDsa87SigningKeyInner);
@@ -106,11 +111,21 @@ impl MlDsa87VerifyingKey {
         self.0.to_vec()
     }
 
-    fn verify_message(&self, message: &[u8], signature: &[u8]) -> bool {
-        match active_mldsa87_provider() {
+    fn verify_message_with(
+        &self,
+        provider: MlDsa87ProviderId,
+        message: &[u8],
+        signature: &[u8],
+    ) -> bool {
+        record_mldsa87_verify_provider(provider);
+        match provider {
             MlDsa87ProviderId::FastPq => fastpq_verify_active(&self.0, message, &[], signature),
             MlDsa87ProviderId::RustCrypto => rustcrypto_verify(&self.0, message, &[], signature),
         }
+    }
+
+    fn verify_message(&self, message: &[u8], signature: &[u8]) -> bool {
+        self.verify_message_with(active_mldsa87_provider(), message, signature)
     }
 }
 
@@ -199,7 +214,12 @@ impl SigningKey {
                 key,
             )))),
             // Reachable only with estimated probability ~2^-320 if a sampler hits its bound.
-            Err(_) => Self::mldsa87_from_seed_rustcrypto_inner(seed),
+            // `mldsa87_from_seed_rustcrypto_inner` reaches ~296 KiB of stack, deeper than
+            // `MLDSA87_FASTPQ_STACK_WIPE`, so arm the full `MLDSA87_STACK_WIPE` guard here.
+            Err(_) => {
+                let _wipe = WipeBelowOnDrop(zeroize::zeroize_stack::<MLDSA87_STACK_WIPE>);
+                Self::mldsa87_from_seed_rustcrypto_inner(seed)
+            }
         }
     }
 
@@ -309,6 +329,17 @@ impl SigningKey {
         }
     }
 
+    /// Returns the catalogue provider backing an ML-DSA-87 signing key, or `None` for other suites.
+    pub fn mldsa87_provider(&self) -> Option<MlDsa87ProviderId> {
+        match self {
+            Self::MlDsa87(key) => Some(match key.0 {
+                MlDsa87SigningKeyInner::RustCrypto(_) => MlDsa87ProviderId::RustCrypto,
+                MlDsa87SigningKeyInner::FastPq(_) => MlDsa87ProviderId::FastPq,
+            }),
+            _ => None,
+        }
+    }
+
     pub fn verifying_key(&self) -> VerifyingKey {
         match self {
             Self::Ed25519(key) => VerifyingKey::Ed25519(key.verifying_key()),
@@ -355,6 +386,7 @@ impl SigningKey {
         let MlDsa87SigningKeyInner::FastPq(fastpq) = &key.0 else {
             return Err(Error::Primitive("ml-dsa sign"));
         };
+        record_mldsa87_sign_provider(MlDsa87ProviderId::FastPq);
         let mut rnd = Zeroizing::new([0u8; 32]);
         fill(rng, &mut *rnd)?;
         fastpq.sign_to_vec(message, &[], &rnd)
@@ -379,10 +411,12 @@ impl SigningKey {
                 Ok(signature.to_vec())
             }
             Self::MlDsa87(key) => match &key.0 {
-                MlDsa87SigningKeyInner::RustCrypto(key) => key
-                    .sign_randomized(message, &[], rng)
-                    .map(|signature| signature.encode().to_vec())
-                    .map_err(|_| Error::Primitive("ml-dsa sign")),
+                MlDsa87SigningKeyInner::RustCrypto(key) => {
+                    record_mldsa87_sign_provider(MlDsa87ProviderId::RustCrypto);
+                    key.sign_randomized(message, &[], rng)
+                        .map(|signature| signature.encode().to_vec())
+                        .map_err(|_| Error::Primitive("ml-dsa sign"))
+                }
                 MlDsa87SigningKeyInner::FastPq(_) => {
                     Self::sign_mldsa87_fastpq_inner(key, message, rng)
                 }
@@ -581,6 +615,18 @@ impl SignatureRecord {
         Ok(())
     }
 
+    /// Like [`Self::verify`], deterministically dispatching any ML-DSA-87 component through
+    /// `provider` without reading or mutating process-global provider state.
+    pub fn verify_with_mldsa87_provider(
+        &self,
+        provider: MlDsa87ProviderId,
+        subject: &[u8],
+        policy: &VerifyPolicy<'_>,
+        keys: &[(&[u8], &VerifyingKey)],
+    ) -> Result<()> {
+        with_mldsa87_provider(provider, || self.verify(subject, policy, keys))
+    }
+
     /// Verifies the ONE component of the record that `key` signs (its suite and key id) over `subject`, after the
     /// same checks of suite, purpose, signer, epoch and roster as [`Self::verify`]. It proves that part alone, never
     /// the record: a caller that holds one key of a dual signer uses it to refuse what that key did not sign.
@@ -601,6 +647,19 @@ impl SignatureRecord {
             true => Ok(()),
             false => Err(Error::SignatureInvalid(name)),
         }
+    }
+
+    /// Like [`Self::verify_one`], deterministically dispatching an ML-DSA-87 component through
+    /// `provider` without reading or mutating process-global provider state.
+    pub fn verify_one_with_mldsa87_provider(
+        &self,
+        provider: MlDsa87ProviderId,
+        subject: &[u8],
+        policy: &VerifyPolicy<'_>,
+        key_id: &[u8],
+        key: &VerifyingKey,
+    ) -> Result<()> {
+        with_mldsa87_provider(provider, || self.verify_one(subject, policy, key_id, key))
     }
 
     /// The checks every verification makes before a signature is read: the policy's suite, purpose, signer and

@@ -665,8 +665,14 @@ impl Gate {
         let verbs = build_verb_table(&tables, &crate::core_body::all(), &bodies, &view)?;
         let copy = copy_state_here(&view);
         let machine = machine_here(&view, &copy);
+        // Read `machine.crypto.mldsa87_provider` and run ONLY the configured provider's KAT BEFORE
+        // constructing `Gate` (so opening an `"ml-dsa"` vault never executes `fastpq`'s self-test
+        // and never touches process-global provider state).
+        let requested_mldsa87 =
+            crate::tables::mldsa87_provider_in_force(&view, &tables.keys, machine);
+        let mldsa87_status = core_secret::signing::select_mldsa87_provider(requested_mldsa87);
         ports.phase("gate_indexes");
-        let mut gate = Gate::from_parts(
+        let mut gate = Gate::from_parts_with_mldsa87(
             store,
             handle,
             keystore,
@@ -676,6 +682,7 @@ impl Gate {
             copy.storage,
             copy,
             ports,
+            mldsa87_status,
         );
         gate.ports.phase("gate_kinds");
         gate.compiled = compiled;
@@ -688,8 +695,6 @@ impl Gate {
         gate.reads_answered = crate::call::connection::ReadsAnswered::since(times.authority);
         // The form the Store writes in is this machine's choice from the first record of this open on.
         commit::compress_store(&mut gate, machine);
-        // Select and self-test the ML-DSA-87 provider configured for this machine before signing any record.
-        commit::sync_mldsa87_provider(&mut gate, machine);
 
         // 4. The first commit, the same in all three starts.
         if empty {
@@ -942,15 +947,17 @@ fn read_back(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     let view = gate.store.snapshot();
     let copy = copy_state_here(&view);
     let machine = machine_here(&view, &copy);
-    let folded = fold_at_open(
-        &view,
-        &FoldContext {
-            tables: &gate.tables,
-            times,
-            machine,
-            copy: &copy,
-        },
-    )?;
+    let folded = gate.with_mldsa87(|| {
+        fold_at_open(
+            &view,
+            &FoldContext {
+                tables: &gate.tables,
+                times,
+                machine,
+                copy: &copy,
+            },
+        )
+    })?;
     gate.signing_key = signing_key_here(&gate.keystore, &folded, machine);
     gate.folded = folded;
     gate.copy = copy;

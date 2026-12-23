@@ -113,6 +113,7 @@ pub use sealed_row::{PURPOSE_SEALED_ROW, seal_row_for_machine};
 pub use signing::{
     DualSuite, SIGNATURE_FORMAT_DUAL, SIGNATURE_RULES, SignaturePart, SignatureRule, SignatureUse,
     SignatureVerdict, SignerKeys, classical_part_verifies, parts_named, rule_of, verify_verdict,
+    verify_verdict_with_provider,
 };
 
 /// The stored form of an [`AlgorithmId`], for a field of a stored or signed form:

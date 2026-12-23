@@ -1310,10 +1310,15 @@ pub(super) fn run(
             ))
         }
         Step::Handover => {
-            let (ask, batch) = handover::file(read, judged, f, &view)?;
+            let (ask, batch) = gate.with_mldsa87(|| handover::file(read, judged, f, &view))?;
             Ok(plain(part_b::output(&ask), batch, &view))
         }
-        Step::Answer => settle_handover::answer(gate, read, judged, f, &cx, &view, &facts, times),
+        Step::Answer => {
+            let provider = gate.mldsa87_status.serving;
+            core_secret::signing::with_mldsa87_provider(provider, || {
+                settle_handover::answer(gate, read, judged, f, &cx, &view, &facts, times)
+            })
+        }
         Step::OpenAsks => {
             let me = part_b::person_of(&cx)?;
             let owner = read.folded.owners().contains(&me);

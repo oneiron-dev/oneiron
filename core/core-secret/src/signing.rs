@@ -17,7 +17,9 @@ use core_base::fingerprint::{Id, Purpose};
 use leaf_crypto::SuiteId;
 pub use leaf_crypto::{
     MlDsa87ProviderId, MlDsa87ProviderStatus, activate_mldsa87_provider, active_mldsa87_provider,
-    mldsa87_startup_status,
+    fastpq_kat_has_run, mldsa87_startup_status, rustcrypto_kat_has_run, select_mldsa87_provider,
+    select_mldsa87_provider_with_kat, take_last_mldsa87_sign_provider,
+    take_last_mldsa87_verify_provider, with_mldsa87_provider,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -238,6 +240,18 @@ pub fn verify_verdict(keys: &SignerKeys, purpose: Purpose, message: &[u8], signa
     }
 }
 
+/// Like [`verify_verdict`], deterministically scoping any ML-DSA-87 verification through `provider`
+/// without reading or mutating process-global provider state.
+pub fn verify_verdict_with_provider(
+    provider: MlDsa87ProviderId,
+    keys: &SignerKeys,
+    purpose: Purpose,
+    message: &[u8],
+    signature: &Signature,
+) -> SignatureVerdict {
+    with_mldsa87_provider(provider, || verify_verdict(keys, purpose, message, signature))
+}
+
 /// The parts a signature NAMES, read from its format and its record's suite without a key: what a reader shows
 /// beside the verdict ([`verify_verdict`] proves them). Empty for a format or a record this build does not read.
 pub fn parts_named(signature: &Signature) -> &'static [SignaturePart] {
@@ -287,28 +301,94 @@ fn post_quantum_key_id(dual: DualSuite, public: &[u8]) -> Id {
 
 /// The post-quantum signing key of `dual`'s part, made from the kept seed under that part's label: the leaf derives
 /// the part's seed inside the frames its wipe covers.
-fn post_quantum_signing_key(seed: &[u8; 32], dual: DualSuite) -> leaf_crypto::SigningKey {
+fn post_quantum_signing_key(
+    seed: &[u8; 32],
+    dual: DualSuite,
+    mldsa87: Option<MlDsa87ProviderId>,
+) -> leaf_crypto::SigningKey {
     match dual {
-        DualSuite::Ed25519MlDsa87 => leaf_crypto::SigningKey::mldsa87_from_kept_seed(LABEL_MLDSA87_SEED, seed),
-        DualSuite::Ed25519SlhDsa => leaf_crypto::SigningKey::slhdsa_sha2_256s_from_kept_seed(LABEL_SLHDSA_SECRET_SEEDS, LABEL_SLHDSA_PUBLIC_SEED, seed),
+        DualSuite::Ed25519MlDsa87 => match mldsa87 {
+            Some(provider) => leaf_crypto::SigningKey::mldsa87_from_kept_seed_with(
+                provider,
+                LABEL_MLDSA87_SEED,
+                seed,
+            ),
+            None => leaf_crypto::SigningKey::mldsa87_from_kept_seed(LABEL_MLDSA87_SEED, seed),
+        },
+        DualSuite::Ed25519SlhDsa => leaf_crypto::SigningKey::slhdsa_sha2_256s_from_kept_seed(
+            LABEL_SLHDSA_SECRET_SEEDS, LABEL_SLHDSA_PUBLIC_SEED, seed,
+        ),
+    }
+}
+
+/// The pinned keys of the signing key made from `seed`, whose classical key is `public`,
+/// optionally overriding the ML-DSA-87 provider without touching global state.
+pub(crate) fn signer_keys_of_with(
+    seed: &[u8; 32],
+    public: &PublicKey,
+    mldsa87: Option<MlDsa87ProviderId>,
+) -> SignerKeys {
+    let public_of = |dual| {
+        post_quantum_signing_key(seed, dual, mldsa87)
+            .verifying_key()
+            .to_bytes()
+    };
+    SignerKeys {
+        classical: *public,
+        hash_based: Some(public_of(DualSuite::Ed25519SlhDsa)),
+        lattice: Some(public_of(DualSuite::Ed25519MlDsa87)),
     }
 }
 
 /// The pinned keys of the signing key made from `seed`, whose classical key is `public`.
+#[cfg(test)]
 pub(crate) fn signer_keys_of(seed: &[u8; 32], public: &PublicKey) -> SignerKeys {
-    let public_of = |dual| post_quantum_signing_key(seed, dual).verifying_key().to_bytes();
-    SignerKeys { classical: *public, hash_based: Some(public_of(DualSuite::Ed25519SlhDsa)), lattice: Some(public_of(DualSuite::Ed25519MlDsa87)) }
+    signer_keys_of_with(seed, public, None)
 }
 
-/// Signs in format 2 under `dual` with the key made from `seed`, whose classical key is `public`. Every random byte
+/// Signs in format 2 under `dual` with the key made from `seed`, whose classical key is `public`,
+/// optionally overriding the ML-DSA-87 provider without touching global state. Every random byte
 /// (each part's hedge) comes from `rng`, the caller's; `None` when it fails.
-pub(crate) fn sign_dual(seed: &[u8; 32], public: &PublicKey, dual: DualSuite, purpose: Purpose, message: &[u8], rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Option<Signature> {
+pub(crate) fn sign_dual_with(
+    seed: &[u8; 32],
+    public: &PublicKey,
+    dual: DualSuite,
+    purpose: Purpose,
+    message: &[u8],
+    mldsa87: Option<MlDsa87ProviderId>,
+    rng: &mut (impl rand_core::TryCryptoRng + ?Sized),
+) -> Option<Signature> {
     let classical = leaf_crypto::SigningKey::ed25519_from_seed(seed);
-    let post_quantum = post_quantum_signing_key(seed, dual);
-    let (signer, pq_id) = (public.id().to_stored(), post_quantum_key_id(dual, &post_quantum.verifying_key().to_bytes()).to_stored());
+    let post_quantum = post_quantum_signing_key(seed, dual, mldsa87);
+    let pq_id = post_quantum_key_id(dual, &post_quantum.verifying_key().to_bytes()).to_stored();
+    let signer = public.id().to_stored();
     let keys = [(&signer[..], &classical), (&pq_id[..], &post_quantum)];
-    let record = leaf_crypto::sign(dual.leaf_suite(), crate::RECORD_PURPOSE, crate::RECORD_EPOCH, &signer, &signed_bytes_dual(purpose, message), &keys, rng).ok()?;
+    let subject = signed_bytes_dual(purpose, message);
+    let record = leaf_crypto::sign(
+        dual.leaf_suite(),
+        crate::RECORD_PURPOSE,
+        crate::RECORD_EPOCH,
+        &signer,
+        &subject,
+        &keys,
+        rng,
+    )
+    .ok()?;
     Some(Signature::of_format(SIGNATURE_FORMAT_DUAL, record.to_bytes()))
+}
+
+/// Signs in format 2 under `dual` with the key made from `seed`, whose classical key is `public`.
+/// Every random byte (each part's hedge) comes from `rng`, the caller's; `None` when it fails.
+#[cfg(test)]
+pub(crate) fn sign_dual(
+    seed: &[u8; 32],
+    public: &PublicKey,
+    dual: DualSuite,
+    purpose: Purpose,
+    message: &[u8],
+    rng: &mut (impl rand_core::TryCryptoRng + ?Sized),
+) -> Option<Signature> {
+    sign_dual_with(seed, public, dual, purpose, message, None, rng)
 }
 
 #[cfg(test)]

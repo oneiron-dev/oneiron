@@ -31,10 +31,12 @@ pub use self::mldsa87::{
     FASTPQ_EXCLUDED_TARGETS, FastPqTarget, MLDSA87_FIRST_PROVIDER_TARGET, MLDSA87_PUBLIC_KEY_LEN,
     MLDSA87_SECRET_KEY_LEN, MLDSA87_SIGNATURE_LEN, MlDsa87ProviderEntry, MlDsa87ProviderId,
     MlDsa87ProviderStatus, activate_mldsa87_provider, activate_mldsa87_provider_with_kat,
-    active_mldsa87_provider, fastpq_check_excluded_target, fastpq_keygen_for_target,
-    fastpq_prepared_roundtrip_for_target, fastpq_raw_target_compiled, fastpq_raw_target_supported,
-    fastpq_sign_for_target, fastpq_verify_for_target, mldsa87_provider, mldsa87_providers,
-    mldsa87_startup_status,
+    active_mldsa87_provider, fastpq_check_excluded_target, fastpq_kat_has_run,
+    fastpq_keygen_for_target, fastpq_prepared_roundtrip_for_target, fastpq_raw_target_compiled,
+    fastpq_raw_target_supported, fastpq_sign_for_target, fastpq_verify_for_target,
+    mldsa87_provider, mldsa87_providers, mldsa87_startup_status, rustcrypto_kat_has_run,
+    select_mldsa87_provider, select_mldsa87_provider_with_kat, take_last_mldsa87_sign_provider,
+    take_last_mldsa87_verify_provider, with_mldsa87_provider,
 };
 
 use self::providers::StackWipe;
