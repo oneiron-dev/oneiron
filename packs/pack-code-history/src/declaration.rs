@@ -13,7 +13,7 @@ use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, GrantAsked, Plac
 /// 0.2.0 since the landing of 0.1.0 (batch 119): the key `code.chain.commits` changed meaning (an unreadable row
 /// reads as no ceiling, and it no longer says that its default refuses work), and the kind `code.ingest` gained the
 /// row of a refused ingest. The rule by which a vault of 0.1.0 reads on: `NOTES.md`, "From 0.1.0 to 0.2.0".
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// The name of a verb's input or output form: `code.form.<last>`.
 fn form(last: &str) -> Name {

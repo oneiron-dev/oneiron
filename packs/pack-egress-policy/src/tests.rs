@@ -400,7 +400,7 @@ fn a_route_to_help_needs_the_row_the_text_comes_from_and_an_act_for_a_person() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 443a3eb9654c8cbb6a6fea3163dc9bed343c3409d6cc843d8f65074c900bdd3b");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 3909f04424e96bd7a43ff5da5532619cb040338bdc49ebba4acfc49c2a70aafa");
 }
 
 #[path = "../../declaration_pin.rs"]

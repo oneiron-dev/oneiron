@@ -432,7 +432,7 @@ mod forms_sent {
 fn declaration_pin() {
     declaration_pin::holds(
         &crate::declarations(),
-        "0.3.0 92c60cdb90753bb6fba3cb4c1991f9669d00681d24d4bedb53cb4f1c4ffa5256",
+        "0.4.0 2ca83f4f9800b8004d0e5b2b24401d4d0a981dd6f5a5b5ac753d1003c6922c2b",
     );
 }
 

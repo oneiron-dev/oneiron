@@ -59,7 +59,7 @@ fn every_sending_verb_is_a_one_way_outbound_send() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.2.0 5b094f1b3e5370244cecfb77dff2583b6deb08e43921df11191a2dc946d219a5",
+        "0.3.0 3ff6e0413113ecf86ff8991a726dfc0aa8c270ac2c56b1b7f6f726de159ca8aa",
     );
 }
 

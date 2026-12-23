@@ -206,7 +206,7 @@ fn the_copy_keys_the_one_fetch_job_reads_are_offered_at_the_vault_alone() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.3.0 eb11a8fdc08f79d54118a7a05ad6168845acb3dcfeec995d012812d31793f54c");
+    declaration_pin::holds(&[crate::declaration()], "0.4.0 fd3381f426a0eab72bd1667916dad36dc180f110139a2ba6edb1724c5f9ba728");
 }
 
 #[path = "../../declaration_pin.rs"]
