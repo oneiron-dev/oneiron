@@ -17,7 +17,7 @@ use core_pack_api::{BodyForm, Declaration, FileDecl, PlaceFrom, RolePreset, Show
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 7, 0);
+pub const VERSION: Version = Version::new(0, 8, 0);
 
 /// How many rows a reply serves by default: 0, no cut of rows. They are served best first until the reader's budget is
 /// full, their list ends or the ceiling of the code is met.
