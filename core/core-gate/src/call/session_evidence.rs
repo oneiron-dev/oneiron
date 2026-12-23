@@ -430,7 +430,7 @@ pub(super) fn erased_bindings(view: &dyn View, batch: &Batch) -> Batch {
 }
 
 /// Gate body-execution wrapper for `import.session` and nested `talk.session.ingest`, falling
-/// through to [`relay::run_body_guarded`] for every other verb.
+/// through to [`super::room_seat::run_body_guarded`] for every other verb.
 pub(super) fn run_body_guarded(
     gate: &mut Gate,
     read: &ReadState,

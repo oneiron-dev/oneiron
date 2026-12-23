@@ -6,66 +6,30 @@
 
 use super::{Call, choice, done, refuse};
 use crate::forms::{
-    End, RelayBindInput, RelayBindOutput, RelayItem, RelayRead, RelayReadArgs, Turn, read_tail,
+    End, RelayBindInput, RelayBindOutput, RelayItem, RelayRead, RelayReadArgs, Turn,
 };
-use crate::kept_forms::{
-    conversation_prefix, conversation_row_key, message_of, own_id, turn_of, turn_row_key,
-};
+use crate::kept_forms::{conversation_prefix, message_of, own_id, turn_of, turn_row_key};
 use crate::{keys, kinds, turn_plan, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::room_binding::binding_row_key;
+pub(crate) use core_pack_api::room_binding::{
+    Ceiling, RoomBinding as RelayBinding, RoomBindingRow as BindingRow, Watermark,
+};
 use core_pack_api::rows::conversation::{TABLE_MESSAGE, TABLE_TURN};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The highest stored band one binding shows the phone. It is one of the core's four, so a sealed
-/// row is above every ceiling. The direct Owner sets it at the bind, and nothing after that can.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "u8", into = "u8")]
-pub(crate) struct Ceiling(u8);
-
 /// What the Owner is told of a ceiling below the band every addressed turn is stored at today.
 const LOW_CEILING_NOTICE: &str = "Below Sensitive the phone shows nothing today: \
                                   addressed turns are stored at Sensitive or higher.";
 
-impl Ceiling {
-    /// The one check of a stored band against a binding, for a page and a press alike.
-    fn admits(self, stored: u8) -> bool {
-        stored <= self.0
-    }
-
-    fn notice(self) -> Option<String> {
-        (self.0 < level::SENSITIVE).then(|| LOW_CEILING_NOTICE.into())
-    }
-}
-
-/// The ceiling of a bind that names none, and of a row stored before there was one.
-impl Default for Ceiling {
-    fn default() -> Self {
-        Ceiling(level::SENSITIVE)
-    }
-}
-
-impl TryFrom<u8> for Ceiling {
-    type Error = &'static str;
-
-    fn try_from(band: u8) -> Result<Self, Self::Error> {
-        if band <= level::RESTRICTED {
-            Ok(Ceiling(band))
-        } else {
-            Err("not one of the core's four bands")
-        }
-    }
-}
-
-impl From<Ceiling> for u8 {
-    fn from(ceiling: Ceiling) -> u8 {
-        ceiling.0
-    }
+fn ceiling_notice(ceiling: Ceiling) -> Option<String> {
+    (ceiling.band() < level::SENSITIVE).then(|| LOW_CEILING_NOTICE.into())
 }
 
 /// Uniform refusal word for scope misses and unknown targets alike.
@@ -75,6 +39,7 @@ const RELAY_DENIED_WHY: &str = "relay access denied";
 const PURPOSE_BINDING: Purpose = Purpose::new("talk.relay.binding");
 const PURPOSE_TOKEN_TAG: Purpose = Purpose::new("talk.relay.token.tag");
 const PURPOSE_TOKEN_MASK: Purpose = Purpose::new("talk.relay.token.mask");
+const CONVERSATION_PURPOSE: Name = Name::new("talk.conversation");
 
 const TOKEN_VERSION: u8 = 1;
 const TOKEN_KIND_MARK: u8 = 1;
@@ -82,54 +47,6 @@ const TOKEN_KIND_PAGE: u8 = 2;
 
 pub(crate) fn denied() -> Refusal {
     Refusal::new(RELAY_DENIED, RELAY_DENIED_WHY)
-}
-
-/// Exact partition boundary over room commit moments `(at, turn_id)`.
-///
-/// Every turn is either `is_at_or_before` or `is_strictly_after` a watermark, never both and
-/// never neither, even when multiple turns share the same recording-clock millisecond.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Watermark {
-    pub at: Moment,
-    pub at_ids: Vec<Id>,
-}
-
-impl Watermark {
-    fn is_canonical(&self) -> bool {
-        self.at_ids.windows(2).all(|pair| pair[0] < pair[1])
-    }
-
-    pub(crate) fn is_at_or_before(&self, at: Moment, id: Id) -> bool {
-        at < self.at || (at == self.at && self.at_ids.binary_search(&id).is_ok())
-    }
-
-    pub(crate) fn is_strictly_after(&self, at: Moment, id: Id) -> bool {
-        !self.is_at_or_before(at, id)
-    }
-}
-
-/// What a binding row holds before its ceiling: the whole row, when it was stored before there was
-/// one. Layout is mirrored by the Gate's relay commit guard (`core-gate`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct RelayBinding {
-    pub binding: Id,
-    pub grant: Id,
-    pub place: Place,
-    pub room: Id,
-    pub lead: Id,
-    pub giver: Id,
-    pub route: String,
-    pub bound_watermark: Watermark,
-}
-
-/// Stored binding row in `talk.relay.binding`: the binding, then its ceiling as the last byte. A row
-/// that ends before that byte reads Sensitive; a row with any other ending is no binding, here and
-/// in the Gate's guard.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct BindingRow {
-    pub(super) binding: RelayBinding,
-    #[serde(deserialize_with = "read_tail")]
-    ceiling: Ceiling,
 }
 
 #[derive(Clone, Copy)]
@@ -141,15 +58,13 @@ struct RelayScope {
     ceiling: Ceiling,
 }
 
-impl BindingRow {
-    fn scope(&self) -> RelayScope {
-        RelayScope {
-            place: self.binding.place,
-            room: self.binding.room,
-            lead: self.binding.lead,
-            giver: self.binding.giver,
-            ceiling: self.ceiling,
-        }
+fn scope_of(row: &BindingRow) -> RelayScope {
+    RelayScope {
+        place: row.binding.place,
+        room: row.binding.room,
+        lead: row.binding.lead,
+        giver: row.binding.giver,
+        ceiling: row.ceiling,
     }
 }
 
@@ -198,12 +113,7 @@ struct RoomSnapshot {
 /// Key of one binding row, hung under the room's conversation so it goes with the conversation's
 /// erase.
 pub(crate) fn binding_key(room: Id, binding: Id) -> RowKey {
-    let conv = conversation_row_key(room).key;
-    let mut key = Vec::with_capacity(conv.len() + 7 + 33);
-    key.extend_from_slice(&conv);
-    key.extend_from_slice(b"/relay/");
-    key.extend_from_slice(&binding.to_stored());
-    RowKey::new(kinds::RELAY_BINDING, key)
+    binding_row_key(kinds::RELAY_BINDING, &CONVERSATION_PURPOSE, room, binding)
 }
 
 /// Dispatches `talk.relay.bind` and `talk.relay.read`, or returns `no_entry` for any other verb.
@@ -261,14 +171,14 @@ pub(crate) fn bind(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> 
         ceiling,
     };
     let key = binding_key(args.room, binding_id);
-    let body = postcard::to_allocvec(&stored).map_err(|_| denied())?;
+    let body = stored.encode();
     let batch = Batch::new()
         .expect(key.clone(), Expected::Absent)
         .put(Draft::new(key, kinds::RELAY_BINDING, call.cx.place, body));
     Ok(done(
         &RelayBindOutput {
             binding: binding_id,
-            notice: ceiling.notice(),
+            notice: ceiling_notice(ceiling),
         },
         batch,
     ))
@@ -392,7 +302,7 @@ pub(super) fn load_verified_binding(
     if row.kind != kinds::RELAY_BINDING || row.place != call.cx.place {
         return Err(denied());
     }
-    let Ok((bound, [])) = postcard::take_from_bytes::<BindingRow>(&row.body) else {
+    let Some(bound) = BindingRow::decode(&row.body) else {
         return Err(denied());
     };
     let binding = &bound.binding;
@@ -689,7 +599,7 @@ pub(super) fn eligible_choice_for_press(
         has_readers: trow.readers.is_some(),
         msgs,
     };
-    let Some((_, is_linked_reply)) = eligible_turn_text(call, &bound.scope(), &entry) else {
+    let Some((_, is_linked_reply)) = eligible_turn_text(call, &scope_of(bound), &entry) else {
         return Err(denied());
     };
     if is_linked_reply {
@@ -734,7 +644,7 @@ fn classify_turn(
     text_floor: &Watermark,
 ) -> Option<RelayItem> {
     let binding = &bound.binding;
-    let (text, is_linked_reply) = eligible_turn_text(call, &bound.scope(), entry)?;
+    let (text, is_linked_reply) = eligible_turn_text(call, &scope_of(bound), entry)?;
     if is_linked_reply {
         if !binding
             .bound_watermark

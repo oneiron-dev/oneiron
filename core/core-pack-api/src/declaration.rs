@@ -1009,6 +1009,18 @@ pub struct Declaration {
     /// is judged for the caller alone, and the bridge's Grant is never read for it).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carries: Vec<crate::CarryDecl>,
+    /// The kinds of room binding this pack keeps ([`crate::room_binding::RoomBindingDecl`]): the
+    /// plain table kind, the write that makes a binding, and the purpose the room's conversation
+    /// id is made under. Kept on `Declaration` (not `KindDecl`) so a compiled pack's guard holds
+    /// on an older vault before the Owner accepts an upgrade. A declaration that names none keeps
+    /// its bytes and its pin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub room_bindings: Vec<crate::room_binding::RoomBindingDecl>,
+    /// Verbs of this pack's own that run under a room binding ([`crate::room_binding::BoundVerbDecl`]),
+    /// naming the binding kind (own or another pack's) and the closed event shape for writes. A
+    /// declaration that names none keeps its bytes and its pin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bound_verbs: Vec<crate::room_binding::BoundVerbDecl>,
     /// Verbs of this pack's own that no forward reaches, nor any call nested inside a forward (need G34, design
     /// part e): the caller calls them directly. [`Declaration::is_direct_only`] adds what every verb's shape
     /// already says ([`VerbDecl::is_direct_only`]). A declaration that names none keeps the bytes and the pin it
@@ -1119,6 +1131,8 @@ impl Declaration {
             verb_marks: Vec::new(),
             cited: Vec::new(),
             carries: Vec::new(),
+            room_bindings: Vec::new(),
+            bound_verbs: Vec::new(),
             direct_only: Vec::new(),
             runs_caller_program: Vec::new(),
             plain_reads: Vec::new(),
@@ -1172,6 +1186,8 @@ impl Declaration {
         }
         d.effects.sort_by(|a, b| a.name.cmp(&b.name));
         d.carries.sort_by(|a, b| a.entry.cmp(&b.entry));
+        d.room_bindings.sort();
+        d.bound_verbs.sort();
         d.direct_only.sort();
         d.runs_caller_program.sort();
         d.plain_reads.sort();

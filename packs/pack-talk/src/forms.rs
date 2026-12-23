@@ -1505,39 +1505,15 @@ impl<'de> Deserialize<'de> for RelayTurnRead {
     }
 }
 
-/// `talk.relay.bind`: binds one expiring role-less Delegate Grant to a room, lead and unique
-/// route at the room's exact place. These bytes, as every caller from before the ceiling sends
-/// them, are a whole [`RelayBindInput`] that sets none.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RelayBindArgs {
-    pub grant: Id,
-    pub room: Id,
-    pub lead: Id,
-    pub route: String,
-}
+pub use core_pack_api::room_binding::{
+    RoomBindArgs as RelayBindArgs, RoomBindInput as RelayBindInput, RoomReadArgs as RelayReadArgs,
+};
 
 /// `talk.relay.bind`'s answer: the distinct binding id written for that Grant and route. It is the
 /// start of every [`RelayBindOutput`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayBound {
     pub binding: Id,
-}
-
-/// `talk.relay.bind`'s arguments as the door and the body read them: [`RelayBindArgs`], then the
-/// ceiling the Owner sets on this binding.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RelayBindInput {
-    pub grant: Id,
-    pub room: Id,
-    pub lead: Id,
-    pub route: String,
-    /// The highest stored band the phone may show: Public 0, Private 1, Sensitive 2, Restricted 3.
-    /// Left out, the binding reads Sensitive. The form takes any byte and the verb refuses one that
-    /// is not a band, so a wrong band is never moved to a near one.
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "band_tail")]
-    pub ceiling: Option<u8>,
 }
 
 /// `talk.relay.bind`'s answer as the door and the body write it: [`RelayBound`], then for a ceiling
@@ -1551,68 +1527,6 @@ pub struct RelayBindOutput {
         deserialize_with = "read_tail"
     )]
     pub notice: Option<String>,
-}
-
-/// A band at the end of a frame, as its own byte with no mark before it. Only a frame that ends
-/// sooner leaves it out: no byte stands for "none", and in text neither does null.
-mod band_tail {
-    use serde::de::{Deserialize, Deserializer, Error, Unexpected, Visitor};
-    use serde::ser::Serializer;
-
-    #[derive(Default)]
-    struct Tail(Option<u8>);
-
-    impl<'de> Deserialize<'de> for Tail {
-        fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-            u8::deserialize(from).map(|band| Tail(Some(band)))
-        }
-    }
-
-    struct Given;
-
-    impl<'de> Visitor<'de> for Given {
-        type Value = Tail;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a band from 0 to 3, or no field")
-        }
-        fn visit_none<E: Error>(self) -> Result<Tail, E> {
-            Err(E::invalid_type(Unexpected::Other("null"), &self))
-        }
-        fn visit_some<D: Deserializer<'de>>(self, from: D) -> Result<Tail, D::Error> {
-            Tail::deserialize(from)
-        }
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u8>, D::Error> {
-        // Text asks for an option, so the door's schema lists the field as one a call may leave out.
-        let Tail(band) = if from.is_human_readable() {
-            from.deserialize_option(Given)?
-        } else {
-            super::read_tail(from)?
-        };
-        Ok(band)
-    }
-
-    pub(super) fn serialize<S: Serializer>(band: &Option<u8>, to: S) -> Result<S::Ok, S::Error> {
-        match band {
-            Some(band) => to.serialize_u8(*band),
-            None => to.serialize_unit(),
-        }
-    }
-}
-
-/// `talk.relay.read`: reads addressed mail for one bound relay seat without consumption.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RelayReadArgs {
-    pub binding: Id,
-    pub room: Id,
-    #[serde(default)]
-    pub after: Option<String>,
-    #[serde(default)]
-    pub page: Option<String>,
-    #[serde(default)]
-    pub rows: Option<u32>,
 }
 
 /// The kind of one item returned by `talk.relay.read`.

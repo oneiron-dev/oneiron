@@ -22,32 +22,15 @@ pub fn is_reserved(name: &Name) -> bool {
     name == &CORE || CORE_PREFIXES.iter().any(|p| name.is_under(p) || p.is_under(name))
 }
 
-fn relay_word(word: &Name) -> bool {
-    matches!(
-        word.as_str(),
-        "relay.denied" | "relay.bad_source" | "relay.source_conflict"
-    )
-}
-
-pub(crate) fn shared_relay_error(pack: &Name, word: &Name) -> bool {
-    matches!(pack.as_str(), "talk" | "notes") && relay_word(word)
-}
-
-fn talk_relay_word(word: &Name) -> bool {
-    matches!(word.as_str(), "relay.bad_option" | "relay.closed")
-}
-
 fn word_allowed(decl: &Declaration, prefixes: &[Name], word: &Name) -> bool {
-    if relay_word(word) {
-        return shared_relay_error(&decl.name, word) && !decl.words.receipt_words.contains(word);
-    }
-    if talk_relay_word(word) {
-        return decl.name.as_str() == "talk" && !decl.words.receipt_words.contains(word);
+    if crate::room_binding::is_room_binding_error_word(word) {
+        return crate::room_binding::decl_uses_room_binding(decl)
+            && !decl.words.receipt_words.contains(word);
     }
     under_own(prefixes, word)
 }
 
-fn under_own(prefixes: &[Name], name: &Name) -> bool {
+pub(crate) fn under_own(prefixes: &[Name], name: &Name) -> bool {
     prefixes.iter().any(|p| name.is_under(p))
 }
 
@@ -111,6 +94,7 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         }
     }
     definitions::check(decl, &mut seen)?;
+    crate::room_binding::check(decl, &mut seen)?;
     for verb in &decl.verbs {
         if !under_own(&prefixes, &verb.name) {
             return not_own("verb", &verb.name);
@@ -581,7 +565,7 @@ fn check_path(pack: &Name, path: &str) -> Result<(), Refusal> {
 }
 
 /// Names seen inside one declaration, by sort.
-struct Seen<'a> {
+pub(crate) struct Seen<'a> {
     pack: &'a Name,
     names: BTreeSet<(String, Name)>,
     paths: BTreeSet<String>,
@@ -591,10 +575,10 @@ impl<'a> Seen<'a> {
     fn new(pack: &'a Name) -> Seen<'a> {
         Seen { pack, names: BTreeSet::new(), paths: BTreeSet::new() }
     }
-    fn twice(&self, what: &str) -> Refusal {
+    pub(crate) fn twice(&self, what: &str) -> Refusal {
         Refusal::new(words::DECLARED_TWICE, format!("the pack {} declares the {what} twice", self.pack))
     }
-    fn once(&mut self, sort: &str, name: &Name) -> Result<(), Refusal> {
+    pub(crate) fn once(&mut self, sort: &str, name: &Name) -> Result<(), Refusal> {
         if self.names.insert((sort.to_string(), name.clone())) { Ok(()) } else { Err(self.twice(&format!("{sort} {name}"))) }
     }
     fn once_in_list(&self, of: &Name, sort: &str, list: &[Name]) -> Result<(), Refusal> {

@@ -1,28 +1,15 @@
-//! Both inward verbs consume the same vault-local event. Keep a digest, not
+//! Inward bound writes consume the same vault-local event. Keep a digest, not
 //! a second copy of the words. Only the Gate makes the pack's private input.
-use super::{Judged, ReadState, relay::denied};
+use super::{Judged, ReadState, room_seat::denied};
 use crate::kinds::RELAY_SOURCE;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
-use core_rows::scope::{Moment, Place};
+use core_pack_api::room_binding::{EventShape, EventSource, words};
+use core_rows::scope::Place;
 use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 
-pub(super) fn writes(judged: &Judged) -> bool {
-    matches!(
-        (judged.owner.as_str(), judged.verb.name.as_str()),
-        ("talk", "talk.relay.say" | "talk.relay.press") | ("notes", "notes.relay_stop")
-    )
-}
-
-#[derive(Serialize, Deserialize)]
-struct Source {
-    route: String,
-    id: String,
-    at: Moment,
-}
-
-fn source_key(source: &Source) -> RowKey {
+fn source_key(source: &EventSource) -> RowKey {
     let id = Id::of(
         Purpose::new("gate.relay.source"),
         &[source.route.as_bytes(), source.id.as_bytes()],
@@ -34,34 +21,33 @@ fn source_key(source: &Source) -> RowKey {
 pub(super) struct Event {
     pub binding: Id,
     pub room: Id,
-    source: Source,
+    source: EventSource,
 }
 
 fn bad_source() -> Refusal {
     Refusal::new(
-        Name::new("relay.bad_source"),
+        words::RELAY_BAD_SOURCE,
         "expected a route, event id and time",
     )
 }
 
 impl Event {
-    pub(super) fn read(judged: &Judged) -> Result<Self, Refusal> {
+    pub(super) fn read(judged: &Judged, shape: EventShape) -> Result<Self, Refusal> {
         let (event, rest) =
             postcard::take_from_bytes::<Self>(&judged.input.args).map_err(|_| bad_source())?;
-        let end = match judged.verb.name.as_str() {
-            "talk.relay.say" => {
+        let end = match shape {
+            EventShape::Bare => rest,
+            EventShape::Text => {
                 postcard::take_from_bytes::<&str>(rest)
                     .map_err(|_| bad_source())?
                     .1
             }
-            "talk.relay.press" => {
+            EventShape::RowAndText => {
                 let (_, rest) = postcard::take_from_bytes::<Id>(rest).map_err(|_| bad_source())?;
                 postcard::take_from_bytes::<&str>(rest)
                     .map_err(|_| bad_source())?
                     .1
             }
-            "notes.relay_stop" => rest,
-            _ => return Err(denied()),
         };
         if !end.is_empty()
             || event.source.route.trim().is_empty()
@@ -134,7 +120,7 @@ impl Delivery {
             let kept: Kept = row.read_in_form().map_err(|_| denied())?;
             if kept.digest != digest || row.place != place || kept.room != event.room {
                 return Err(Refusal::new(
-                    Name::new("relay.source_conflict"),
+                    words::RELAY_SOURCE_CONFLICT,
                     "source already used",
                 ));
             }
@@ -192,7 +178,7 @@ struct Evidence {
     binding: Id,
     grant: Id,
     call: Id,
-    source: Source,
+    source: EventSource,
 }
 
 // A Grant is a condition of the original commit, not a lease on the pause.

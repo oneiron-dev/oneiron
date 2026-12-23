@@ -35,6 +35,7 @@ pub mod hooks;
 pub mod manifest;
 pub mod organ;
 pub mod removal;
+pub mod room_binding;
 pub mod outside;
 pub mod validate;
 
@@ -89,6 +90,7 @@ pub use manifest::Manifest;
 pub use organ::{OrganBuild, OrganRecipe, OrganRunner, OrganStart, build_to_start};
 pub use outside::IntentOutcome;
 pub use removal::{Removal, removal, route_open};
+pub use room_binding::{RoomBindingEntry, RoomSeatVerb};
 pub use validate::{check_format, is_reserved, own_prefixes, validate};
 
 use core_base::register::{Invariant, Name};
@@ -208,6 +210,9 @@ pub mod words {
     /// Need G34: a carry the declaration names is not admitted (its why says which rule: the entry, its life, a
     /// target missing, direct-only, another bridge's entry, or a write under `reads_only`).
     pub const CARRY_NOT_ADMITTED: Name = Name::new("pack.carry_not_admitted");
+    /// A declared room binding or bound verb does not fit its shape (not a plain table, not a write/read verb, or
+    /// mismatched event shape).
+    pub const ROOM_BINDING: Name = Name::new("pack.room_binding");
 
     /// The runtime's own words. The contract's are `core_pack_api::words::ALL`; [`crate::words`] gives both.
     pub const ALL: &[Name] = &[
@@ -218,7 +223,7 @@ pub mod words {
         TEXT_NOT_SHOWN, TEXT_UNREADABLE, TEXT_BASE_PINNED, TEXT_OWNER_ONLY,
         REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, WORK_ENTRY, LOGGED_READ, READER_RULE_UNFIT, KEY_AT_ROW_UNFIT,
         BLOCKING_HOOK_ASKS_NO_POWER, JOB_CALL, DOCUMENT_LAYOUT_UNFIT, KEEPER_PORT_FILLED_TWICE, KEEPER_PORT_CORE_ONLY,
-        CARRY_NOT_ADMITTED,
+        CARRY_NOT_ADMITTED, ROOM_BINDING,
     ];
 }
 

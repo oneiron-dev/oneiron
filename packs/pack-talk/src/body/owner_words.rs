@@ -55,8 +55,7 @@ fn through_a_relay(call: &Call<'_>, turn: &TurnSeen, owners: &[Id]) -> Option<bo
 /// The binding a stored row holds. The ceiling behind it is for what the phone is shown, and
 /// decides nothing of what the phone says.
 fn bound_by(row: &[u8]) -> Option<RelayBinding> {
-    let (row, rest) = postcard::take_from_bytes::<BindingRow>(row).ok()?;
-    rest.is_empty().then_some(row.binding)
+    BindingRow::decode(row).map(|row| row.binding)
 }
 
 /// The words are an Owner's when the evidence `talk.relay.say` committed with the turn says so, and

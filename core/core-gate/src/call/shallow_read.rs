@@ -16,7 +16,7 @@
 //!   forwarded to the home/peer when reachable (`partial: false`), and answered locally with
 //!   `partial: true` when the link is cut.
 
-use super::{BodyOut, Flight, FromOuter, Judged, Ran, hands, judge_flight, relay, run_cut};
+use super::{BodyOut, Flight, FromOuter, Judged, Ran, hands, judge_flight, room_seat, run_cut};
 use crate::Gate;
 use crate::host::{
     PeerReadOutcome, PeerReadRequest, PeerReadResponse, PresentedWire, ShownWire, SourcesWire,
@@ -257,7 +257,7 @@ pub(super) fn run_body_or_fetch(
     times: Times,
 ) -> Result<Ran, Refusal> {
     if !eligible_for_shallow_read(gate, read, f, judged, times) {
-        return relay::run_body_guarded(gate, read, f, judged, times);
+        return room_seat::run_body_guarded(gate, read, f, judged, times);
     }
     run_shallow_body_or_fetch(gate, read, f, judged, times)
 }
@@ -275,11 +275,11 @@ fn run_shallow_body_or_fetch(
         return match fetch_from_peer(gate, f, judged, false) {
             Ok((_, resp)) => finish_remote(judged, times, resp.outcome, false).map(Ran::Answered),
             Err(refusal) if refusal.word != core_replica::words::PEER_UNREACHABLE => Err(refusal),
-            Err(_) => relay::run_body_guarded(gate, read, f, judged, times),
+            Err(_) => room_seat::run_body_guarded(gate, read, f, judged, times),
         };
     }
 
-    let local = relay::run_body_guarded(gate, read, f, judged, times);
+    let local = room_seat::run_body_guarded(gate, read, f, judged, times);
     let is_search = judged.verb.name == crate::core_body::part_a::memory::SEARCH
         || matches!(&local, Ok(Ran::Answered(out)) if out.searched);
 
@@ -673,7 +673,7 @@ impl Gate {
             ));
         }
 
-        let ran = relay::run_body_guarded(self, &read, &flight, &judged, times);
+        let ran = room_seat::run_body_guarded(self, &read, &flight, &judged, times);
         match ran {
             Err(refusal) => Ok(PeerReadResponse {
                 outcome: PeerReadOutcome::Refused { refusal },

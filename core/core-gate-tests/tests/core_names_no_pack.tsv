@@ -26,22 +26,10 @@ core/core-gate-read/src/view/case_sources.rs	loop	a run that may write is shown 
 core/core-gate-read/src/view/case_sources.rs	loop.step	a run that may write is shown no sealed test case: the Gate reads the case rows itself and shuts when one is missing
 core/core-gate/src/budget.rs	budget	the notice of a limit reached is told by the one pack that keeps the limits
 core/core-gate/src/budget.rs	budget.tell	the notice of a limit reached is told by the one pack that keeps the limits
-core/core-gate/src/call.rs	notes.relay_stop	a seat bound to a room: goes when the pack that keeps the binding declares it
-core/core-gate/src/call.rs	talk	a seat bound to a room: goes when the pack that keeps the binding declares it
-core/core-gate/src/call.rs	talk.conversation	a seat bound to a room: goes when the pack that keeps the binding declares it
-core/core-gate/src/call.rs	talk.relay.bind	a seat bound to a room: goes when the pack that keeps the binding declares it
-core/core-gate/src/call.rs	talk.relay.binding	a seat bound to a room: goes when the pack that keeps the binding declares it
-core/core-gate/src/call.rs	talk.relay.press	a seat bound to a room: goes when the pack that keeps the binding declares it
-core/core-gate/src/call.rs	talk.relay.read	a seat bound to a room: goes when the pack that keeps the binding declares it
-core/core-gate/src/call.rs	talk.relay.say	a seat bound to a room: goes when the pack that keeps the binding declares it
 core/core-gate/src/call.rs	talk.wake.clock	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
-core/core-gate/src/call/inward.rs	notes	a seat bound to a room: goes when the pack that keeps the binding declares it
 core/core-gate/src/call/inward.rs	notes.note	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
 core/core-gate/src/call/inward.rs	notes.relay.evidence	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
 core/core-gate/src/call/inward.rs	notes.relay_stop	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
-core/core-gate/src/call/inward.rs	talk	a seat bound to a room: goes when the pack that keeps the binding declares it
-core/core-gate/src/call/inward.rs	talk.relay.press	a seat bound to a room: goes when the pack that keeps the binding declares it
-core/core-gate/src/call/inward.rs	talk.relay.say	a seat bound to a room: goes when the pack that keeps the binding declares it
 core/core-gate/src/call/nested.rs	notes.note	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
 core/core-gate/src/call/nested.rs	notes.private_note	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
 core/core-gate/src/call/nested/calls_talk.rs	talk	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
@@ -108,8 +96,6 @@ core/core-pack-api/src/definition.rs	documents	the one pack that writes the bran
 core/core-pack-api/src/definition.rs	program	the core's own word, no pack: a field of a definition
 core/core-pack-api/src/runner.rs	sandbox.fence.in_program	the core's own word, no pack: the fence of a guest, a port of the core
 core/core-pack-api/src/runner.rs	sandbox.fence.js_in_program	the core's own word, no pack: the fence of a guest, a port of the core
-core/core-pack/src/validate.rs	notes	a seat bound to a room: goes when the pack that keeps the binding declares it
-core/core-pack/src/validate.rs	talk	a seat bound to a room: goes when the pack that keeps the binding declares it
 core/core-rows/src/memory.rs	import	the core's own word, no pack: a move of Memory
 core/core-rows/src/time.rs	queue	the core's own word, no pack: a step of the profile
 core/core-scope/src/acts.rs	room	the core's own word, no pack: a room of Scope

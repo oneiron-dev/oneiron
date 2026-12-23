@@ -45,6 +45,8 @@ pub struct VerbEntry {
     pub direct_only_in_program: bool,
     /// This verb may call on behalf of its caller without adding this pack to the chain.
     pub runs_caller_program: bool,
+    /// Room-seat guard role declared in `room_bindings` or `bound_verbs`.
+    pub room_seat: Option<crate::room_binding::RoomSeatVerb>,
     /// The plain facts its pack says of it (`Declaration::verb_marks`); most verbs have none.
     pub marks: BTreeSet<core_pack_api::VerbMark>,
 }
@@ -87,6 +89,8 @@ pub struct Tables {
     pub work: BTreeMap<Name, (Name, core_pack_api::WorkDecl)>,
     /// Need G34: the carries the packs in force declare, by their entry verb, each with its bridge pack.
     pub carries: BTreeMap<Name, (Name, core_pack_api::CarryDecl)>,
+    /// The declared room-binding kinds of the packs in force, keyed by binding kind.
+    pub room_bindings: BTreeMap<Name, crate::room_binding::RoomBindingEntry>,
     /// The role presets of the packs that went in (`RolePreset`), by role. Only a verb of the declaring pack's OWN
     /// that reaches no guarded effect is here: a power of the core, of another pack or of a guarded effect is held
     /// by a Grant, never by a preset. A pack of the build is in these tables whatever its state in a vault: the
@@ -451,6 +455,9 @@ struct TablesBuilder {
     hears: BTreeMap<Name, Vec<Name>>,
     work: BTreeMap<Name, (Name, core_pack_api::WorkDecl)>,
     carries: BTreeMap<Name, (Name, core_pack_api::CarryDecl)>,
+    room_bindings: BTreeMap<Name, crate::room_binding::RoomBindingEntry>,
+    /// Cross-pack room-binding references from `bound_verbs`: `(owner, verb, binding_kind)`.
+    bound_refs: Vec<(Name, Name, Name)>,
     /// References kept until the end, when every declaration is in: (pack, sort, name).
     references: Vec<(Name, &'static str, Name)>,
     /// The two references that may WAIT for a pack that is not here (`check_references`), each with its pack: the
@@ -526,6 +533,8 @@ impl TablesBuilder {
             hears: BTreeMap::new(),
             work: BTreeMap::new(),
             carries: BTreeMap::new(),
+            room_bindings: BTreeMap::new(),
+            bound_refs: Vec::new(),
             references: Vec::new(),
             may_wait: Vec::new(),
             values: Vec::new(),
@@ -559,6 +568,8 @@ impl TablesBuilder {
             hears: t.hears.iter().filter(|(n, _)| *n != without).map(|(n, kinds)| (n.clone(), kinds.clone())).collect(),
             work: t.work.iter().filter(|(_, (owner, _))| owner != without).map(|(n, w)| (n.clone(), w.clone())).collect(),
             carries: t.carries.iter().filter(|(_, (owner, _))| owner != without).map(|(n, c)| (n.clone(), c.clone())).collect(),
+            room_bindings: t.room_bindings.iter().filter(|(_, e)| &e.owner != without).map(|(k, e)| (k.clone(), e.clone())).collect(),
+            bound_refs: Vec::new(),
             references: Vec::new(),
             may_wait: Vec::new(),
             values: Vec::new(),
@@ -573,11 +584,10 @@ impl TablesBuilder {
         self.add_inner(decl, true)
     }
 
-    fn already_shared(&self, owner: &Name, word: &Name) -> bool {
-        self.words.get(word).is_some_and(|(first, _)| {
-            crate::validate::shared_relay_error(first, word)
-                && crate::validate::shared_relay_error(owner, word)
-        })
+    fn already_shared(&self, decl: &Declaration, word: &Name) -> bool {
+        self.words.contains_key(word)
+            && crate::room_binding::is_room_binding_error_word(word)
+            && crate::room_binding::decl_uses_room_binding(decl)
     }
 
     /// As `add`, for an install while the vault runs: its keys are already in the build, so they
@@ -643,6 +653,7 @@ impl TablesBuilder {
                         || decl.direct_only.contains(&v.name)
                         || (*owner == CORE && is_a_cores_direct_only_write(v)),
                     runs_caller_program: decl.runs_caller_program(&v.name),
+                    room_seat: room_seat_for(decl, &v.name),
                     marks: decl.verb_marks.iter().filter(|(verb, _)| *verb == v.name).map(|(_, mark)| *mark).collect(),
                     decl: v.clone(),
                 };
@@ -671,7 +682,7 @@ impl TablesBuilder {
                 .receipt_words
                 .iter()
                 .chain(&decl.words.error_words)
-                .filter(|w| !self.already_shared(owner, w))
+                .filter(|w| !self.already_shared(decl, w))
                 .map(|w| (w.clone(), ()))
                 .collect(),
             &mut ws,
@@ -679,6 +690,29 @@ impl TablesBuilder {
         let mut purposes = Vec::new();
         stage(&self.purposes, "purpose", owner, decl.words.purposes.iter().map(|p| (p.clone(), ())).collect(), &mut purposes)?;
         let keeps = self.keeper_ports_filled(decl)?;
+        let mut room_bindings = Vec::new();
+        for rb in &decl.room_bindings {
+            if let Some(first) = self.room_bindings.get(&rb.kind) {
+                return Err(twice("room binding", &rb.kind, &first.owner, owner));
+            }
+            let table = decl
+                .kinds
+                .iter()
+                .find(|k| k.name == rb.kind)
+                .expect("validated: room binding kind is declared")
+                .table
+                .clone();
+            room_bindings.push((
+                rb.kind.clone(),
+                crate::room_binding::RoomBindingEntry {
+                    owner: owner.clone(),
+                    kind: rb.kind.clone(),
+                    table,
+                    bind_verb: rb.bind_verb.clone(),
+                    conversation_purpose: rb.conversation_purpose.clone(),
+                },
+            ));
+        }
 
         // Everything fits: take it.
         fn put<T>(map: &mut BTreeMap<Name, (Name, T)>, owner: &Name, items: Vec<(Name, T)>) {
@@ -752,6 +786,12 @@ impl TablesBuilder {
         for carry in &decl.carries {
             self.carries.insert(carry.entry.clone(), (owner.clone(), carry.clone()));
         }
+        for (kind, entry) in room_bindings {
+            self.room_bindings.insert(kind, entry);
+        }
+        for bv in &decl.bound_verbs {
+            self.bound_refs.push((owner.clone(), bv.verb.clone(), bv.binding_kind.clone()));
+        }
         // The ports it fills are resolved with the other names of card T15 (`resolve_names`): a port of a pack not in
         // this build waits for it.
         for v in &decl.values {
@@ -778,6 +818,28 @@ impl TablesBuilder {
                 return Err(Refusal::new(words::UNKNOWN_REFERENCE, format!("the pack {owner} names the {sort} {} (in {}), which nobody in this build declares", used.name, used.by)));
             }
             waiting.push(used.clone());
+        }
+        for (owner, verb, binding_kind) in &self.bound_refs {
+            if self.room_bindings.contains_key(binding_kind) {
+                continue;
+            }
+            let under = |p: &Name| binding_kind.is_under(p);
+            if *binding_kind == CORE
+                || CORE_PREFIXES.iter().any(under)
+                || binding_kind.is_under(owner)
+            {
+                return Err(Refusal::new(
+                    words::UNKNOWN_REFERENCE,
+                    format!(
+                        "the pack {owner} binds {verb} to the room binding kind {binding_kind}, which nobody in this build declares in room_bindings"
+                    ),
+                ));
+            }
+            waiting.push(NameUsed {
+                table: NameTable::Kind,
+                name: binding_kind.clone(),
+                by: verb.clone(),
+            });
         }
         for (owner, sort, name) in &self.references {
             let found = match *sort {
@@ -931,6 +993,7 @@ impl TablesBuilder {
             hears: self.hears,
             work: self.work,
             carries: self.carries,
+            room_bindings: self.room_bindings,
             role_presets,
             waiting,
             core_powers_without_verb,
@@ -963,6 +1026,31 @@ impl Tables {
     pub fn keeper_of(&self, port: &Name) -> Option<&Pin> {
         self.keepers.get(port)
     }
+}
+
+
+fn room_seat_for(decl: &Declaration, verb: &Name) -> Option<crate::room_binding::RoomSeatVerb> {
+    if let Some(rb) = decl.room_bindings.iter().find(|rb| &rb.bind_verb == verb) {
+        let table = decl
+            .kinds
+            .iter()
+            .find(|k| k.name == rb.kind)
+            .expect("validated: room binding kind is declared")
+            .table
+            .clone();
+        return Some(crate::room_binding::RoomSeatVerb::Bind {
+            kind: rb.kind.clone(),
+            table,
+            conversation_purpose: rb.conversation_purpose.clone(),
+        });
+    }
+    decl.bound_verbs
+        .iter()
+        .find(|bv| &bv.verb == verb)
+        .map(|bv| crate::room_binding::RoomSeatVerb::Bound {
+            binding_kind: bv.binding_kind.clone(),
+            event: bv.event,
+        })
 }
 
 #[cfg(test)]

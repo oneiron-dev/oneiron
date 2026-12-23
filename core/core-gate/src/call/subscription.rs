@@ -7,7 +7,7 @@
 //! reads inside a pack body).
 
 use super::{
-    BoundKey, Flight, FromOuter, InnerRead, Judged, Ran, closed_write, commit, hands, relay,
+    BoundKey, Flight, FromOuter, InnerRead, Judged, Ran, closed_write, commit, hands, room_seat,
     session_evidence, to_the_hold_boxed, unstored,
 };
 use crate::Gate;
@@ -327,7 +327,7 @@ fn run_nested_inner(
         ));
     }
     let exit = closed_write::Exit::open(read, &judged.verb);
-    let out = match exit.of(relay::run_body_guarded(gate, read, f, &judged, times)) {
+    let out = match exit.of(room_seat::run_body_guarded(gate, read, f, &judged, times)) {
         Ok(Ran::Answered(out)) => out,
         Ok(Ran::WaitsOn(..)) => {
             return unstored(Refusal::new(
@@ -489,7 +489,7 @@ impl Gate {
         }
 
         let exit = closed_write::Exit::open(&read, &judged.verb);
-        let ran = exit.of(relay::run_body_guarded(
+        let ran = exit.of(room_seat::run_body_guarded(
             guard.gate, &read, &flight, &judged, times,
         ));
         let out = match ran {

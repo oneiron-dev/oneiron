@@ -10,8 +10,8 @@ use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape, Travel};
 use core_pack_api::{
-    BodyForm, Declaration, EffectDecl, PlaceFrom, RolePreset, ShownTo, Undo, VerbDecl, VerbMark,
-    Version,
+    BodyForm, BoundVerbDecl, Declaration, EffectDecl, EventShape, PlaceFrom, RolePreset,
+    RoomBindingDecl, ShownTo, Undo, VerbDecl, VerbMark, Version,
 };
 
 /// The version of this pack's declaration.
@@ -68,6 +68,28 @@ pub fn declaration() -> Declaration {
         guarded: false,
     }];
     d.verbs = declared_verbs();
+    d.room_bindings = vec![RoomBindingDecl {
+        kind: kinds::RELAY_BINDING,
+        bind_verb: verbs::RELAY_BIND,
+        conversation_purpose: Name::new("talk.conversation"),
+    }];
+    d.bound_verbs = vec![
+        BoundVerbDecl {
+            verb: verbs::RELAY_READ,
+            binding_kind: kinds::RELAY_BINDING,
+            event: None,
+        },
+        BoundVerbDecl {
+            verb: verbs::RELAY_SAY,
+            binding_kind: kinds::RELAY_BINDING,
+            event: Some(EventShape::Text),
+        },
+        BoundVerbDecl {
+            verb: verbs::RELAY_PRESS,
+            binding_kind: kinds::RELAY_BINDING,
+            event: Some(EventShape::RowAndText),
+        },
+    ];
     d.keys = declared_keys();
     // One deadline for each open stream, armed at the begin and again at each append; it fires once, as the pack's
     // own act, on the machine that holds the stream's row (the row stays on one machine).

@@ -11,7 +11,10 @@ use core_pack_api::decls::setting::{AbsentEnd, ChangeHook, CompareRule, KeyDecl,
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
 use core_pack_api::declaration::run_before;
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version};
+use core_pack_api::{
+    BodyForm, BoundVerbDecl, Declaration, EffectDecl, EventShape, FileDecl, GrantAsked, HookAt,
+    HookDecl, OutcomeKind, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version,
+};
 use core_pack_api::{Citation, VerbMark};
 
 /// The version of this pack's declaration.
@@ -30,6 +33,11 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
+    d.bound_verbs = vec![BoundVerbDecl {
+        verb: verbs::RELAY_STOP,
+        binding_kind: Name::new("talk.relay.binding"),
+        event: Some(EventShape::Bare),
+    }];
     d.keys = declared_keys();
     // Each runs once per vault: on the home machine, and a run whose lease ran out may be taken again.
     d.jobs = vec![

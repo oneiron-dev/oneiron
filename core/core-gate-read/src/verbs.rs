@@ -70,6 +70,14 @@ impl VerbTable {
     pub fn here_of(&self, pack: &Name) -> Option<Here> {
         self.packs.get(pack).copied()
     }
+    /// The installed non-core pack owning `name` and its state on this machine, if any.
+    pub fn owner_here(&self, name: &Name) -> Option<(&Name, Here)> {
+        self.packs
+            .iter()
+            .filter(|(pack, _)| **pack != CORE && name.is_under(pack))
+            .max_by_key(|(pack, _)| pack.as_str().len())
+            .map(|(pack, here)| (pack, *here))
+    }
     /// The role presets of the packs in force: these powers join the role's row of the role table where a call's
     /// power is judged. A pack that is a candidate, switched off, removed or not installed has no verb in this
     /// table and adds nothing; a preset goes with its pack.

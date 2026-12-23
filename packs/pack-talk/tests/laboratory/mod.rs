@@ -198,6 +198,35 @@ impl Lab {
         self.vault.reopen();
     }
 
+    /// Reopens the vault linking today's compiled Talk and Notes declarations WITHOUT accepting an
+    /// upgrade (keeping the existing bodies so an unguarded call would still run).
+    pub fn reopen_linking_today(&mut self) {
+        let talk = pack_talk::declaration();
+        let notes = pack_notes::declaration();
+        for decl in [talk, notes] {
+            if let Some(slot) = self
+                .vault
+                .build
+                .compiled
+                .iter_mut()
+                .find(|d| d.name == decl.name)
+            {
+                *slot = decl;
+            }
+        }
+        self.vault.reopen();
+    }
+
+    /// Removes an installed pack as the Owner and ticks until the verb table rebuilds.
+    pub fn remove_pack(&mut self, pack: Name) {
+        let place = core_vault::log::log_place();
+        let ans = self
+            .vault
+            .owner_answer(core_pack::verbs::REMOVE, &pack, place);
+        self.vault.done_or_confirmed(ans, &core_pack::verbs::REMOVE);
+        self.vault.ticks(8);
+    }
+
     /// New rows that no verb of this build writes, put by a post of the Owner's.
     pub fn plant(&mut self, rows: Vec<Draft>) {
         let new =

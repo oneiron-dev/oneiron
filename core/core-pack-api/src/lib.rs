@@ -38,6 +38,7 @@ pub mod forms;
 pub mod leave;
 pub mod outside;
 pub mod reaction_chain;
+pub mod room_binding;
 pub mod roster;
 pub mod run_evidence;
 pub mod runner;
@@ -87,6 +88,7 @@ pub use forms::{FormNames, FormWalker, named_by};
 pub use outside::{
     FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey,
 };
+pub use room_binding::{BoundVerbDecl, EventShape, RoomBindingDecl};
 pub use roster::{READ_ROSTER, ScopeRoster, ScopeRosterMember, ScopeRosterQuery};
 pub use runner::{
     GuestStep, ImportAnswer, InProgramFence, InProgramGuest, RunnerDrop, RunnerInstance,

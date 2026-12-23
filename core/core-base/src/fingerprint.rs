@@ -69,7 +69,13 @@ impl Id {
     /// parts (u32 LE) | for each part: length (u64 LE) | bytes`, hashed with BLAKE3.
     /// Lengths are framed, so `["ab","c"]` and `["a","bc"]` never meet.
     pub fn of(purpose: Purpose, parts: &[&[u8]]) -> Id {
-        Id::framed(purpose, parts, false)
+        Id::framed(purpose.0, parts, false)
+    }
+
+    /// The id of `parts` under a declared purpose given as a [`Name`](crate::register::Name):
+    /// identical framing to [`Id::of`] when the name carries the same text as a [`Purpose`].
+    pub fn of_named(purpose: &crate::register::Name, parts: &[&[u8]]) -> Id {
+        Id::framed(purpose.as_str(), parts, false)
     }
 
     /// [`Id::of`] for parts that hold a secret (a key, a kept value): the same framing and the same digest
@@ -86,14 +92,14 @@ impl Id {
     /// crate and is NOT overwritten here. A framed input within one chunk (a key of 32 bytes, a short kept
     /// value) never meets it: its one output becomes the reader, which is wiped.
     pub fn of_secret(purpose: Purpose, parts: &[&[u8]]) -> Id {
-        Id::framed(purpose, parts, true)
+        Id::framed(purpose.0, parts, true)
     }
 
-    fn framed(purpose: Purpose, parts: &[&[u8]], wipe: bool) -> Id {
+    fn framed(purpose: &str, parts: &[&[u8]], wipe: bool) -> Id {
         let mut h = blake3::Hasher::new();
         h.update(&[RULE_VERSION]);
-        h.update(&(purpose.0.len() as u16).to_le_bytes());
-        h.update(purpose.0.as_bytes());
+        h.update(&(purpose.len() as u16).to_le_bytes());
+        h.update(purpose.as_bytes());
         h.update(&(parts.len() as u32).to_le_bytes());
         for p in parts {
             h.update(&(p.len() as u64).to_le_bytes());
@@ -306,5 +312,11 @@ mod tests {
     #[test]
     fn file_hash_is_plain_blake3() {
         assert_eq!(file_hash(b"abc"), *blake3::hash(b"abc").as_bytes());
+    }
+
+    #[test]
+    fn of_named_matches_of_for_the_same_purpose_text() {
+        let named = crate::register::Name::new("test.thing");
+        assert_eq!(Id::of_named(&named, &[b"a", b"bc"]), Id::of(P, &[b"a", b"bc"]));
     }
 }
