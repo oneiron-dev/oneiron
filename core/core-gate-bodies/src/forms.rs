@@ -21,6 +21,7 @@ pub fn all(w: &mut impl FormWalker) {
     part_b::grant_pact_scoped::forms(w);
     part_b::grant_hosted_guests::forms(w);
     part_b::grant_pact_disconnect::forms(w);
+    part_b::act_switch::forms(w);
     part_b::machine::forms(w);
     part_b::secret::forms(w);
     part_b::line::forms(w);

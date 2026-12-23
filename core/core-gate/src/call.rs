@@ -3298,8 +3298,22 @@ fn run_body_with_input(
             // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
             let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts)
                 .and(last_uses_at_give(&read, &acts, times));
+            let output =
+                if *verb == crate::core_body::part_b::act_switch::SET_POWER && !acts.is_empty() {
+                    crate::core_body::part_b::act_switch::answer_after_signing(
+                        &read,
+                        &cx,
+                        &view,
+                        &f.input,
+                        &facts,
+                        &acts,
+                        answer.output,
+                    )?
+                } else {
+                    answer.output
+                };
             Ok(Ran::Answered(BodyOut {
-                output: answer.output,
+                output,
                 exact_grants: None,
                 batch,
                 acts,

@@ -69,6 +69,8 @@ pub mod grant_pact_scoped;
 pub mod grant_hosted_guests;
 #[path = "grant_pact_disconnect.rs"]
 pub mod grant_pact_disconnect;
+#[path = "act_switch.rs"]
+pub mod act_switch;
 #[path = "line.rs"]
 pub mod line;
 #[path = "machine.rs"]
@@ -93,6 +95,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
     all.extend(grant_pact_scoped::verbs());
     all.extend(grant_hosted_guests::verbs());
     all.extend(grant_pact_disconnect::verbs());
+    all.extend(act_switch::verbs());
     all.extend(machine::verbs());
     all.extend(secret::verbs());
     all.extend(line::verbs());

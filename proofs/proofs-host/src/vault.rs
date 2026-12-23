@@ -803,4 +803,129 @@ impl Vault {
     pub fn tables_holding(&mut self, value: &[u8]) -> Vec<String> {
         self.stored_rows().into_iter().filter(|(key, row)| holds(&row.body, value) || holds(&key.key, value)).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect()
     }
+
+    /// Rebuilds the folded authority state read-only from the persisted log and evaluates
+    /// `Folded::act_power_at` directly for `(verb, holder, place)` on this machine.
+    pub fn act_power_judgement(
+        &mut self,
+        verb: &Name,
+        holder: Holder,
+        place: Place,
+    ) -> core_grant::ActPowerJudgement {
+        use core_gate::folded::{FoldContext, Folded};
+        use core_grant::{
+            ActPowerContext, ActPowerJudgement, ActPowerQuery, ActPowerRoute, AgentReach,
+        };
+        use core_pack_api::rows::replica::CopyState;
+        use core_pack_api::rows::scope::Moment;
+
+        let now = Moment(self.now());
+        let times = core_gate::types::Times {
+            recording: now,
+            authority: now,
+        };
+        let snapshot = self.host().gate().store_snapshot();
+        let machine = self.host().gate().machine();
+        let core = core_gate::tables::core_decl().expect("core declaration");
+        let tables = core_gate::tables::build_tables(&core, &self.build.compiled, &snapshot)
+            .expect("tables");
+        let copy = CopyState {
+            storage: machine,
+            joined: true,
+        };
+        let fold_cx = FoldContext {
+            tables: &tables,
+            times,
+            machine,
+            copy: &copy,
+        };
+        let folded = Folded::from_log(&snapshot, &fold_cx).expect("fold from log");
+        let Some(desc) = folded.act_power_descriptor(&tables, verb) else {
+            return ActPowerJudgement::Missing(Refusal::new(
+                core_grant::words::MISSING_POWER,
+                format!("{verb} is not an active registered act power"),
+            ));
+        };
+        let chain = core_gate::core_body::part_b::act_switch::parent_chain_at(&snapshot, &place)
+            .expect("parent chain");
+        let machine_reach = match holder.as_person() {
+            Some(p) => match core_machine::agent_reach(
+                &folded.machine,
+                &folded.people,
+                &folded.rooting(),
+                &p,
+                Some(MachineId(machine)),
+            ) {
+                core_machine::AgentReach::Acts => AgentReach::Acts,
+                core_machine::AgentReach::Proposes => AgentReach::Proposes,
+            },
+            None => AgentReach::Acts,
+        };
+        let pause_key = core_pack_api::decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
+        let pause_after = if tables.keys.get(&pause_key).is_some() {
+            let at = core_setting::ReadAt {
+                chain: chain.clone(),
+                ..core_setting::ReadAt::vault()
+            };
+            core_setting::value_in_force(&snapshot, &tables.keys, &pause_key, &at)
+                .map(|v| v.value)
+                .unwrap_or(SettingValue::Int(0))
+        } else {
+            SettingValue::Absent
+        };
+        let last_use = |id: &GrantId| core_grant::access::last_use_of(&snapshot, id);
+        let reach = Reach::At(place);
+        let query = ActPowerQuery {
+            descriptor: &desc,
+            holder,
+            reach: &reach,
+            chain: &chain,
+            route: ActPowerRoute::Direct {
+                direct_owner_eligible: true,
+                machine_reach,
+                run_grants: None,
+            },
+            context: ActPowerContext::Live {
+                authority_now: times.authority,
+                recording_now: times.recording,
+                pause_after: &pause_after,
+                last_use_of: &last_use,
+            },
+            role_presets: None,
+        };
+        folded.act_power_at(&query)
+    }
+
+    /// Snapshot of every stored Setting row (across all Setting tables, with version and body)
+    /// and every Setting signed act in the authority log, for proving a write touched no Setting.
+    pub fn setting_history_snapshot(
+        &mut self,
+    ) -> (Vec<(RowKey, Id, Vec<u8>)>, Vec<core_vault::ActId>) {
+        use core_pack_api::rows::store::View;
+
+        let snapshot = self.host().gate().store_snapshot();
+        let tables = [
+            core_setting::TABLE_VALUE,
+            core_setting::TABLE_DEFAULT,
+            core_setting::TABLE_ACCEPTED,
+            core_setting::TABLE_MARK,
+            core_setting::TABLE_CHANGE,
+            core_setting::TABLE_FIT,
+            core_setting::TABLE_PROPOSED,
+        ];
+        let mut rows = Vec::new();
+        for table in tables {
+            for (raw_key, row) in snapshot.scan(&table, b"") {
+                rows.push((RowKey::new(table.clone(), raw_key), row.version(), row.body));
+            }
+        }
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut acts: Vec<core_vault::ActId> = core_vault::log::acts(&snapshot)
+            .into_iter()
+            .filter(|act| core_setting::ACT_KINDS.contains(&act.body.kind))
+            .map(|act| act.id())
+            .collect();
+        acts.sort();
+        (rows, acts)
+    }
 }
