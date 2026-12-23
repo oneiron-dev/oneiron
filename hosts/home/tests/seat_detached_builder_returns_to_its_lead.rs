@@ -36,6 +36,8 @@ fn company() -> (Company, Value) {
         outside_agent: true,
         question_prefix: String::new(),
         document_prefix: String::new(),
+        question_fields: BTreeMap::new(),
+        document_fields: BTreeMap::new(),
     };
     let put = c.ask(
         "call",

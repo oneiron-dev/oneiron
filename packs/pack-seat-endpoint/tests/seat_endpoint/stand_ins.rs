@@ -265,6 +265,8 @@ pub fn vault(setup: Setup) -> Vault {
         outside_agent: setup.marked,
         question_prefix: String::new(),
         document_prefix: String::new(),
+        question_fields: BTreeMap::new(),
+        document_fields: BTreeMap::new(),
     };
     let of_another_role = OfferRow { name: SLUG_OF_ANOTHER_ROLE.to_string(), paid: PaidBy::Free, outside_agent: false, ..offer.clone() };
     let roles = BTreeMap::from([(ROLE.to_string(), vec![SLUG.to_string()]), ("chat".to_string(), vec![SLUG_OF_ANOTHER_ROLE.to_string()])]);

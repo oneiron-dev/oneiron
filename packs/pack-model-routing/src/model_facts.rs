@@ -11,7 +11,7 @@ use crate::forms::{
     CallKind, Chosen, Locality, Message, Model, ModelDescribed, Offer, OfferRow, Part, Provider,
     Role, Season, bounds,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 
 /// Why a catalogue row is refused; the text names the field.
@@ -154,8 +154,9 @@ pub fn check_offer(offer: &Offer) -> Result<(), FactFault> {
     kinds("kinds", &offer.kinds)
 }
 
-/// Checks an offer's row: its offer, and that each prefix is no longer than a name. A prefix is what the model was
-/// trained on, taken as it is written: it may be empty, and a space at its end is part of it.
+/// Checks an offer's row: its offer, that each prefix is no longer than a name, and its body fields
+/// ([`check_body_fields`]). A prefix is what the model was trained on, taken as it is written: it may be empty, and a
+/// space at its end is part of it.
 pub fn check_offer_row(row: &OfferRow) -> Result<(), FactFault> {
     check_offer(&row.clone().offer())?;
     for (field, prefix) in [
@@ -164,6 +165,27 @@ pub fn check_offer_row(row: &OfferRow) -> Result<(), FactFault> {
     ] {
         if prefix.len() > bounds::NAME_BYTES {
             return Err(FactFault::OverBound(field.into()));
+        }
+    }
+    check_body_fields("question_fields", &row.question_fields)?;
+    check_body_fields("document_fields", &row.document_fields)
+}
+
+/// Checks one set of body fields: no more than a list's entries, each with a name, no name and no value longer than a
+/// name, and each value JSON text, as a wire reads the `params` of a request. Which names a wire writes itself is that
+/// wire's to say, and it refuses them.
+fn check_body_fields(set: &str, fields: &BTreeMap<String, String>) -> Result<(), FactFault> {
+    if fields.len() > bounds::LIST_ENTRIES {
+        return Err(FactFault::OverBound(set.into()));
+    }
+    for (field, value) in fields {
+        name(set, field)?;
+        if value.len() > bounds::NAME_BYTES {
+            return Err(FactFault::OverBound(set.into()));
+        }
+        if serde_json::from_str::<serde_json::Value>(value).is_err() {
+            let why = "its value is no JSON text (a text stands in quotes)";
+            return Err(FactFault::Invalid(format!("{set}.{field}: {why}")));
         }
     }
     Ok(())
@@ -410,6 +432,8 @@ mod tests {
             outside_agent: false,
             question_prefix: question,
             document_prefix: document,
+            question_fields: BTreeMap::new(),
+            document_fields: BTreeMap::new(),
         };
         let (longest, over) = (
             "q".repeat(bounds::NAME_BYTES),
@@ -432,6 +456,62 @@ mod tests {
             ..row(String::new(), String::new())
         };
         assert!(check_offer_row(&nameless).is_err(), "its offer is checked");
+    }
+
+    #[test]
+    fn the_body_fields_of_an_offer_are_named_hold_json_and_are_within_the_bounds() {
+        type Fields = BTreeMap<String, String>;
+        let row = |question: &Fields, document: &Fields| OfferRow {
+            name: "o".into(),
+            model: "fam/m".into(),
+            provider: "p".into(),
+            wire_model: "m".into(),
+            kinds: vec![CallKind::Embed],
+            paid: PaidBy::Free,
+            outside_agent: false,
+            question_prefix: String::new(),
+            document_prefix: String::new(),
+            question_fields: question.clone(),
+            document_fields: document.clone(),
+        };
+        let sets = ["question_fields", "document_fields"];
+        let checked = |stated: &Fields| {
+            let none = Fields::new();
+            [row(stated, &none), row(&none, stated)].map(|row| check_offer_row(&row))
+        };
+        let one = |name: &str, value: &str| Fields::from([(name.to_string(), value.to_string())]);
+        let numbered = |n: usize| (n.to_string(), "1".to_string());
+        let many = |count: usize| (0..count).map(numbered).collect::<Fields>();
+        let (name, value) = (
+            "n".repeat(bounds::NAME_BYTES),
+            "1".repeat(bounds::NAME_BYTES),
+        );
+        for taken in [
+            one("input_type", "\"query\""),
+            one("options", r#"{"task": ["query", 1, null]}"#),
+            one(&name, &value),
+            many(bounds::LIST_ENTRIES),
+        ] {
+            assert_eq!(checked(&taken), [Ok(()), Ok(())], "{taken:?}");
+        }
+        for over in [
+            one(&format!("{name}n"), "1"),
+            one("options", &format!("{value}1")),
+            many(bounds::LIST_ENTRIES + 1),
+        ] {
+            let refused = sets.map(|set| Err::<(), _>(FactFault::OverBound(set.into())));
+            assert_eq!(checked(&over), refused, "{over:?}");
+        }
+        // A text without its quotes is no JSON: the refusal names the set and the field.
+        for (invalid, at) in [(one("", "1"), ": "), (one("input_type", "query"), ".input_type: ")] {
+            for (refused, set) in checked(&invalid).into_iter().zip(sets) {
+                let named = format!("{set}{at}");
+                assert!(
+                    matches!(&refused, Err(FactFault::Invalid(why)) if why.starts_with(&named)),
+                    "{refused:?}"
+                );
+            }
+        }
     }
 
     #[test]

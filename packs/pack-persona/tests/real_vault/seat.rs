@@ -240,6 +240,8 @@ fn campaign_vault() -> Vault {
             outside_agent: false,
             question_prefix: String::new(),
             document_prefix: String::new(),
+            question_fields: BTreeMap::new(),
+            document_fields: BTreeMap::new(),
         };
         put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &offer);
         offers.push(offer.name);
@@ -255,6 +257,8 @@ fn campaign_vault() -> Vault {
         outside_agent: false,
         question_prefix: String::new(),
         document_prefix: String::new(),
+        question_fields: BTreeMap::new(),
+        document_fields: BTreeMap::new(),
     };
     put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &paid);
     offers.push(paid.name);
@@ -268,6 +272,8 @@ fn campaign_vault() -> Vault {
         outside_agent: false,
         question_prefix: String::new(),
         document_prefix: String::new(),
+        question_fields: BTreeMap::new(),
+        document_fields: BTreeMap::new(),
     };
     put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &hosted);
     offers.push(hosted.name);

@@ -605,6 +605,8 @@ fn put_offers(v: &mut Vault) {
             outside_agent: false,
             question_prefix: String::new(),
             document_prefix: String::new(),
+            question_fields: BTreeMap::new(),
+            document_fields: BTreeMap::new(),
         };
         let _: RowsChanged = v.owner(model_verbs::OFFER_PUT, &offer, home());
     }

@@ -16,6 +16,8 @@ fn mark(vault: &mut proofs_host::Vault, pack: &str) {
         outside_agent: true,
         question_prefix: String::new(),
         document_prefix: String::new(),
+        question_fields: Default::default(),
+        document_fields: Default::default(),
     };
     let put: RowsChanged = vault.owner(verbs::OFFER_PUT, &marked, home());
     assert_eq!(put.put, 1);

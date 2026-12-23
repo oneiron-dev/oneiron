@@ -1118,6 +1118,8 @@ fn put_model_and_offers(
             outside_agent: false,
             question_prefix: String::new(),
             document_prefix: String::new(),
+            question_fields: BTreeMap::new(),
+            document_fields: BTreeMap::new(),
         };
         let _: RowsChanged = v.owner(model_verbs::OFFER_PUT, &offer, place);
         roles_map.insert((*role).into(), Value::List(vec![Value::Text(offer.name)]));

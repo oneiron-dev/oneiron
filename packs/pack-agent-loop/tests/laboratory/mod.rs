@@ -466,6 +466,8 @@ fn bind_the_house(v: &mut Vault, paid: PaidBy) {
             outside_agent: false,
             question_prefix: String::new(),
             document_prefix: String::new(),
+            question_fields: BTreeMap::new(),
+            document_fields: BTreeMap::new(),
         };
         put(routing::OFFER_PUT, &|| bytes(&offer));
     }

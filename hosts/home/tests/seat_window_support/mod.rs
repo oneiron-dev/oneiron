@@ -373,6 +373,8 @@ pub fn scripted_catalogue() -> (Provider, Model, OfferRow, Season) {
         outside_agent: false,
         question_prefix: String::new(),
         document_prefix: String::new(),
+        question_fields: BTreeMap::new(),
+        document_fields: BTreeMap::new(),
     };
     let season = Season {
         name: "latest".to_owned(),

@@ -204,9 +204,20 @@ impl Lab {
         let _: RowsChanged = self.vault.owner(verb, row, home());
     }
 
-    /// The Owner states the prefixes of the offer `one` as JSON at the door, an empty one by leaving it out, and the
-    /// host ticks once.
+    /// The Owner states the prefixes of the offer `one`, an empty one by leaving it out.
     fn prefix(&mut self, question: &str, document: &str) {
+        let mut stated = json!({});
+        for (field, prefix) in [("question_prefix", question), ("document_prefix", document)] {
+            if !prefix.is_empty() {
+                stated[field] = prefix.into();
+            }
+        }
+        self.state(&stated);
+    }
+
+    /// The Owner puts the offer `one` as JSON at the door with what `stated` holds beside its six fields, and the host
+    /// ticks once.
+    fn state(&mut self, stated: &serde_json::Value) {
         let mut offer = json!({
             "name": "one",
             "model": "stand-in/one",
@@ -215,10 +226,8 @@ impl Lab {
             "kinds": ["Embed"],
             "paid": "Free",
         });
-        for (field, prefix) in [("question_prefix", question), ("document_prefix", document)] {
-            if !prefix.is_empty() {
-                offer[field] = prefix.into();
-            }
+        for (field, value) in stated.as_object().expect("the fields it states") {
+            offer[field] = value.clone();
         }
         let core = core_gate::tables::core_decl().expect("the core's declaration");
         let routes = [pack_model_routing::declaration()];
@@ -704,4 +713,100 @@ fn a_question_and_a_row_too_long_for_the_model_are_cut_shorter_behind_their_whol
     assert_eq!(behind("passage: "), documents);
     let prefixed = |text: &String| text.starts_with("query: ") || text.starts_with("passage: ");
     assert!(asked.iter().all(prefixed), "{asked:?}");
+}
+
+/// What the Owner states for a model whose server reads the role from a field of the body.
+fn told_by_a_field(question_prefix: &str, document_prefix: &str) -> serde_json::Value {
+    json!({
+        "question_prefix": question_prefix,
+        "document_prefix": document_prefix,
+        "question_fields": { "input_type": "\"query\"" },
+        "document_fields": { "input_type": "\"passage\"", "truncate": "true" },
+    })
+}
+
+/// The body of every request holds the fields the Owner stated for what its texts are, and none of the other role's, on
+/// both codecs, alone and beside that role's prefix. An offer that comes to state them has its index filled again.
+#[test]
+fn a_question_and_a_row_carry_the_body_fields_of_their_role_on_both_codecs() {
+    for codec in ["openai.embed", "infinity.embed"] {
+        let mut lab = Lab::speaking(codec);
+        let boat = lab.row(BOAT);
+        lab.name("one");
+        lab.filled();
+        let mut seen = lab.noted("bodies").len();
+        for (question, document) in [("", ""), ("query: ", "passage: ")] {
+            lab.state(&told_by_a_field(question, document));
+            lab.filled();
+            assert_eq!(lab.meant_by(WHICH_VESSEL), [boat.clone()]);
+            let bodies = lab.noted("bodies");
+            let sent = BTreeSet::from_iter(bodies[seen..].iter().cloned());
+            seen = bodies.len();
+            let row = |text: &str| {
+                json!({
+                    "encoding_format": "float",
+                    "input": [format!("{document}{text}")],
+                    "input_type": "passage",
+                    "model": "one",
+                    "truncate": true,
+                })
+            };
+            let asked = json!({
+                "encoding_format": "float",
+                "input": [format!("{question}{WHICH_VESSEL}")],
+                "input_type": "query",
+                "model": "one",
+            });
+            let expected = [asked, row(BOAT), row("ready")].map(|body| body.to_string());
+            assert_eq!(sent, BTreeSet::from(expected), "{codec}");
+        }
+    }
+}
+
+/// Each shorter try of a text the model refuses is a request like the first: it holds the body fields of its role
+/// beside the whole prefix.
+#[test]
+fn every_shorter_try_of_a_question_and_a_row_carries_the_body_fields_and_the_prefix_of_its_role() {
+    let mut lab = Lab::open();
+    lab.flag("most", "150");
+    lab.state(&told_by_a_field("query: ", "passage: "));
+    let boat = lab.row(&[BOAT; 20].join(" "));
+    lab.name("one");
+    lab.filled();
+    assert_eq!(lab.meant_by(&[WHICH_VESSEL; 30].join(" ")), [boat]);
+
+    let mut tries: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for body in lab.noted("bodies") {
+        let sent: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+        let said = |at: &serde_json::Value| at.as_str().expect("a text").to_string();
+        let (role, text) = (said(&sent["input_type"]), said(&sent["input"][0]));
+        assert!(text.starts_with(&format!("{role}: ")), "{body}");
+        assert_eq!(sent.get("truncate").is_some(), role == "passage", "{body}");
+        tries.entry(role).or_default().insert(text);
+    }
+    // Each text whole, then three times the half of what was asked. The word that proves the server is a document too.
+    assert_eq!((tries["query"].len(), tries["passage"].len()), (4, 5));
+}
+
+/// A field the request holds itself is refused by its name, whichever role it is stated for, and also where a request
+/// for texts alone would let it by: the offer is not served and nothing is sent, until the Owner takes the field away.
+#[test]
+fn an_offer_that_states_a_field_the_request_holds_itself_is_not_served() {
+    let mut lab = Lab::open();
+    lab.row(BOAT);
+    lab.name("one");
+    let filled = lab.filled();
+    let sent = lab.noted("bodies");
+    for stated in [
+        json!({ "question_fields": { "input": "[\"another\"]" } }),
+        json!({ "document_fields": { "input_type": "\"passage\"", "model": "\"other\"" } }),
+        json!({ "question_fields": { "messages": "[]" } }),
+    ] {
+        lab.state(&stated);
+        assert_eq!(lab.counts(), None, "{stated}");
+        lab.vault.ticks(3);
+    }
+    assert_eq!(lab.noted("bodies"), sent);
+    lab.state(&json!({}));
+    assert_eq!(lab.filled(), filled);
 }

@@ -1211,3 +1211,22 @@ Tests and words only; no body changed.
   there, and no job starts at it. That path takes only offers that generate, paid by a plan. (3) `PACK.md` does not
   name the prefixes: the page is a file of the declaration, so one word in it is an upgrade that the Owner of every
   standing vault must accept. It goes in with the next change of the declaration.
+
+## The body fields of an offer (`embedder-role-body-fields-when-wire-names-no-role-word`)
+- WHAT: `OfferRow` has `question_fields` and `document_fields` behind its prefixes: what the vault's embedder at home
+  (`hosts/node/src/outside/home_embedder.rs`) puts into the body of a question's request and of a request for rows'
+  texts. They are for a model that marks a question by a token of its own: a tokenizer splits such a token where a text
+  spells it, so its server reads the role from a field (`input_type`, `task`). Each is a map of a field's name to its
+  value as JSON TEXT, as the `params` of a `SlotRequest` are: in an offer put as JSON the text `query` is
+  `"question_fields": {"input_type": "\"query\""}`. Both are empty by default. An offer may state prefixes and fields.
+- THE CHECK (`model_facts::check_offer_row`): a set holds at most `LIST_ENTRIES` fields; each has a name; no name and no
+  value is longer than `NAME_BYTES`; each value is JSON. Which names a wire writes itself is not this pack's to know:
+  such an offer is put, and the host does not serve it and says which field (`EmbedShape::fixed_field`).
+- THE BYTES: by place a row now has exactly one of FOUR lengths; the fourth is all eleven fields, and only a row that
+  states a body field has it. Every other row has the bytes it had, in a put, stored and as JSON: a stored row with a
+  prefix names nine fields still, or it would not read as canonical. The law is a property,
+  `tests::an_offers_row_with_a_body_field_is_all_eleven_fields_and_one_with_none_keeps_the_bytes_it_had`; the one of the
+  prefixes stands beside it for the rows with no body field.
+- The declaration names the form and not its fields, so it did not change.
+- LIMITS: the three of the prefixes hold for the fields as well: a call of `model.embed` goes without them, `gpu-jobs`
+  finds no offer that states one, and `PACK.md` does not name them.

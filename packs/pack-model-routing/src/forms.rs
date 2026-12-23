@@ -63,7 +63,7 @@ pub mod names {
     pub const PROVIDER: Name = Name::new("model.form.provider");
     /// [`super::Model`].
     pub const MODEL: Name = Name::new("model.form.model");
-    /// [`super::OfferRow`]; with no mark and no prefix its bytes are a [`super::Offer`].
+    /// [`super::OfferRow`]; one that states nothing behind its six fields has the bytes of a [`super::Offer`].
     pub const OFFER: Name = Name::new("model.form.offer");
     /// [`super::Season`].
     pub const SEASON: Name = Name::new("model.form.season");
@@ -87,10 +87,11 @@ pub mod names {
 
 /// The ceilings on what a caller, a filler or a catalogue row can choose. No Setting lifts them.
 pub mod bounds {
-    /// The longest name of a role, a purpose, an offer, a provider, a model or a season, and the longest prefix of an
-    /// offer, in bytes.
+    /// The longest name of a role, a purpose, an offer, a provider, a model or a season, the longest prefix of an
+    /// offer, and the longest name and the longest value of a body field it states, in bytes.
     pub const NAME_BYTES: usize = 200;
-    /// The most offers one role is bound to, and the most roles of one season.
+    /// The most offers one role is bound to, the most roles of one season, and the most body fields an offer states for
+    /// questions or for documents.
     pub const LIST_ENTRIES: usize = 64;
     /// The most messages of one request, and the most parts of one message or of one answer. Set high: a long
     /// run's transcript is thousands of messages.

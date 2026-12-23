@@ -312,6 +312,8 @@ mod tests {
             outside_agent,
             question_prefix: String::new(),
             document_prefix: String::new(),
+            question_fields: Default::default(),
+            document_fields: Default::default(),
         };
         let (marked, unmarked) = (
             postcard::to_allocvec(&offer(true)).unwrap(),

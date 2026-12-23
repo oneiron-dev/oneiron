@@ -48,11 +48,12 @@ pub struct Provider {
 }
 
 /// A row of `model.offer` as it is stored and as `model.offer.put` takes it: the six fields of its [`Offer`], then
-/// its mark and its two prefixes. A row with none of the three has the bytes of its `Offer`, stored and in a put, so a
-/// caller that writes an `Offer` puts a row with no mark and no prefix.
+/// its mark, its two prefixes and its two sets of body fields. A row that states none of these has the bytes of its
+/// `Offer`, stored and in a put, so a caller that writes an `Offer` puts a row that states none.
 ///
-/// Postcard reads by place, so there the row has exactly one of three lengths: its `Offer`; its `Offer` and the mark;
-/// its `Offer`, the mark and BOTH prefixes. It is read to the end of its bytes, so nothing can stand after it.
+/// Postcard reads by place, so there the row has exactly one of four lengths: its `Offer`; its `Offer` and the mark;
+/// its `Offer`, the mark and BOTH prefixes; all eleven fields, BOTH sets among them. It is read to the end of its
+/// bytes, so nothing can stand after it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
 pub struct OfferRow {
@@ -64,7 +65,7 @@ pub struct OfferRow {
     pub paid: PaidBy,
     /// An agent outside this engine answers at this offer (a seat at an endpoint). Every walk passes it over with
     /// [`super::Unable::OutsideAgent`]; only an attempt that names it is served by it. Left out of the bytes when
-    /// neither it nor a prefix is set, so a row and a put written before the field read as not marked.
+    /// neither it nor a field behind it is set, so a row and a put written before the field read as not marked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outside_agent: bool,
     /// What the vault's embedder at home puts before the words of a question, for a model that was trained to tell a
@@ -76,10 +77,21 @@ pub struct OfferRow {
     /// The same before a row's text.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub document_prefix: String,
+    /// What the body of a question's request holds beside the wire's own fields, on the same wires, for a model that
+    /// marks a question by a token of its own: a tokenizer splits that token where a text spells it, so the server
+    /// reads the role from a field (`input_type`, `task`). Each value is JSON text, as in the `params` of a
+    /// [`super::SlotRequest`]: the text `query` is `"query"`, with its quotes. Empty, the default: none. An offer may
+    /// state prefixes and fields at once. Both sets are part of the space of the vectors, and a call of `model.embed`
+    /// goes without them as it goes without the prefixes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub question_fields: BTreeMap<String, String>,
+    /// The same in a request for the texts of rows.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub document_fields: BTreeMap<String, String>,
 }
 
 impl OfferRow {
-    /// The offer of this row, without its mark and its prefixes.
+    /// The offer of this row: its first six fields.
     pub fn offer(self) -> Offer {
         Offer {
             name: self.name,
@@ -91,7 +103,7 @@ impl OfferRow {
         }
     }
 
-    /// The row whose Postcard bytes these are, whole: one of its three lengths and no byte more.
+    /// The row whose Postcard bytes these are, whole: one of its four lengths and no byte more.
     fn by_place(bytes: &[u8]) -> Option<OfferRow> {
         let (offer, after) = postcard::take_from_bytes::<Offer>(bytes).ok()?;
         let ((outside_agent, question_prefix, document_prefix), rest) = match after {
@@ -101,6 +113,10 @@ impl OfferRow {
                 ((mark, String::new(), String::new()), rest)
             }
             _ => postcard::take_from_bytes(after).ok()?,
+        };
+        let ((question_fields, document_fields), rest) = match rest {
+            [] => (Default::default(), rest),
+            _ => postcard::take_from_bytes(rest).ok()?,
         };
         rest.is_empty().then_some(OfferRow {
             name: offer.name,
@@ -112,6 +128,8 @@ impl OfferRow {
             outside_agent,
             question_prefix,
             document_prefix,
+            question_fields,
+            document_fields,
         })
     }
 }
@@ -119,11 +137,13 @@ impl OfferRow {
 impl Serialize for OfferRow {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         let prefixed = !(self.question_prefix.is_empty() && self.document_prefix.is_empty());
-        if to.is_human_readable() || !prefixed {
+        let fielded = !(self.question_fields.is_empty() && self.document_fields.is_empty());
+        if to.is_human_readable() || !(prefixed || fielded) {
             return Self::serialize(self, to);
         }
-        // A reader by place finds a prefix only behind the mark and beside the other one, and a binary writer does not
-        // say whether it writes by place or by name: with a prefix set, both write every field.
+        // A reader by place finds a prefix only behind the mark and beside the other one, and a set of body fields only
+        // behind both prefixes and beside the other set. A binary writer does not say whether it writes by place or by
+        // name: both write every field up to the last pair with one set.
         let OfferRow {
             name,
             model,
@@ -134,8 +154,10 @@ impl Serialize for OfferRow {
             outside_agent,
             question_prefix,
             document_prefix,
+            question_fields,
+            document_fields,
         } = self;
-        let mut row = to.serialize_struct("OfferRow", 9)?;
+        let mut row = to.serialize_struct("OfferRow", if fielded { 11 } else { 9 })?;
         row.serialize_field("name", name)?;
         row.serialize_field("model", model)?;
         row.serialize_field("provider", provider)?;
@@ -145,6 +167,10 @@ impl Serialize for OfferRow {
         row.serialize_field("outside_agent", outside_agent)?;
         row.serialize_field("question_prefix", question_prefix)?;
         row.serialize_field("document_prefix", document_prefix)?;
+        if fielded {
+            row.serialize_field("question_fields", question_fields)?;
+            row.serialize_field("document_fields", document_fields)?;
+        }
         row.end()
     }
 }
@@ -180,7 +206,7 @@ impl<'de> Visitor<'de> for BinaryRow {
             bytes.push(byte);
         }
         OfferRow::by_place(&bytes)
-            .ok_or_else(|| A::Error::custom("no offer's row in one of its three lengths"))
+            .ok_or_else(|| A::Error::custom("no offer's row in one of its four lengths"))
     }
 }
 

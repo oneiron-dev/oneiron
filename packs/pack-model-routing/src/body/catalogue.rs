@@ -339,8 +339,9 @@ fn fault(fault: FactFault) -> Refusal {
     }
 }
 
-/// The offer a caller puts, in exactly one of the three lengths of an [`OfferRow`]: a caller that writes an [`Offer`]
-/// puts a row with no mark and no prefix. Bytes that end within a prefix are refused, never filled up.
+/// The offer a caller puts, in exactly one of the four lengths of an [`OfferRow`]: a caller that writes an [`Offer`]
+/// puts a row that states nothing more. Bytes that end within a prefix or a set of body fields are refused, never
+/// filled up.
 fn read_offer(bytes: &[u8]) -> Result<OfferRow, Refusal> {
     read(bytes, "the row")
 }

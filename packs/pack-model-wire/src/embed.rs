@@ -150,6 +150,28 @@ impl EmbedShape {
             _ => None,
         }
     }
+    /// The fields this shape writes itself beside `model`, in a call of texts alone or in one with another part. A
+    /// caller of texts alone may name Cohere's `input_type`, which stands before the role's; beside an image it would
+    /// name the image's as well.
+    fn fixed(self, texts: bool) -> &'static [&'static str] {
+        match (self, texts) {
+            (Self::Cohere, true) => &["texts", "images", "embedding_types"],
+            (Self::Cohere, false) => &["texts", "images", "input_type", "embedding_types"],
+            (Self::OpenAi, false) => &["messages"],
+            (Self::Infinity, false) => &["input", "modality"],
+            _ => &["input"],
+        }
+    }
+    /// The first of the fields an offer states that names one this shape writes itself, in whichever call. An offer's
+    /// fields go into every request of their role, so who takes an offer asks once, before anything is sent. A param of
+    /// one call is judged with that call ([`EmbedShape::documents_as`]).
+    pub fn fixed_field(self, stated: &BTreeMap<String, String>) -> Option<&str> {
+        let fixed = |name: &str| {
+            let of_a_call = |texts| self.fixed(texts).contains(&name);
+            name == "model" || of_a_call(true) || of_a_call(false)
+        };
+        stated.keys().map(String::as_str).find(|name| fixed(name))
+    }
     /// The documents of a call that says no role, as `model.embed` has no field for one: its texts are documents and
     /// go as they are ([`EmbedShape::documents_as`]).
     pub fn documents(self, request: &SlotRequest, wire_model: &str) -> WireResult<Vec<EmbedDocument>> {
@@ -163,7 +185,8 @@ impl EmbedShape {
     /// Old `prepare_embed` with `EmbedDocument::check` and `documents`: the whole call is checked before its first
     /// document is sent; texts go as one batch, a call with an image or audio part goes in its provider's own shape,
     /// one vector per part, in order (FIX 866). `role` says what the texts are: to Cohere by its own word, to any other
-    /// wire by the role's prefix before each text. Jina is given a prefix in a call of texts alone.
+    /// wire by the role's prefix before each text. Jina is given a prefix in a call of texts alone. The body fields an
+    /// offer states for the role come as the request's `params`, as any caller's do, and stand beside the prefix.
     pub fn documents_as(
         self,
         request: &SlotRequest,
@@ -181,16 +204,8 @@ impl EmbedShape {
         if self == Self::OpenAi && !texts && request.route.host.as_deref() == Some(crate::requests::hosts::OPENAI) {
             return Err(fail(FailureClass::Unsupported, "embed media"));
         }
-        // Old `check`: a param that names a fixed field, or audio to Cohere, is refused before anything is built. A
-        // caller of texts alone may name their `input_type`, which stands before the role's; beside an image it would
-        // name the image's as well.
-        let fixed: &[&str] = match (self, texts) {
-            (Self::Cohere, true) => &["texts", "images", "embedding_types"],
-            (Self::Cohere, false) => &["texts", "images", "input_type", "embedding_types"],
-            (Self::OpenAi, false) => &["messages"],
-            (Self::Infinity, false) => &["input", "modality"],
-            _ => &["input"],
-        };
+        // Old `check`: a param that names a fixed field, or audio to Cohere, is refused before anything is built.
+        let fixed = self.fixed(texts);
         let audio = all.iter().any(|part| matches!(part, Part::Audio { .. }));
         if fixed.iter().any(|field| request.params.contains_key(*field)) || (audio && matches!(self, Self::Jina | Self::Cohere)) {
             return Err(fail(FailureClass::InvalidRequest, "embed fields"));
@@ -463,6 +478,70 @@ mod tests {
         for role in [EmbedRole::Question, EmbedRole::Document] {
             assert_eq!(body(&texts, role)["input_type"], "clustering");
             assert!(built(&mixed, role).is_err());
+        }
+    }
+
+    /// A wire with no word for the role can be told it by a field of the body: the fields of a role ride as the
+    /// request's params and stand there as JSON, alone or beside the role's prefix. A name the shape writes itself is
+    /// refused, whatever the role.
+    #[test]
+    fn the_fields_of_a_role_stand_in_the_body_with_its_prefix_or_alone_and_none_takes_a_fixed_ones_place() {
+        let prefixes = EmbedPrefixes {
+            question: "query: ".into(),
+            document: "passage: ".into(),
+        };
+        for shape in [EmbedShape::OpenAi, EmbedShape::Infinity, EmbedShape::Jina] {
+            for (role, word, prefixed) in [
+                (EmbedRole::Question, "query", "query: one"),
+                (EmbedRole::Document, "passage", "passage: one"),
+            ] {
+                let mut asked = request(vec![text("one")]);
+                asked.params = BTreeMap::from([
+                    ("input_type".to_string(), json!(word).to_string()),
+                    ("truncate".to_string(), "true".to_string()),
+                ]);
+                let built = |asked: &SlotRequest, prefixes: &EmbedPrefixes| -> WireResult<Value> {
+                    let documents = shape.documents_as(asked, "embed-wire-name", role, prefixes)?;
+                    let body = &documents[0].request.body;
+                    Ok(serde_json::from_slice::<Value>(body).expect("JSON"))
+                };
+                for (prefixes, text) in [(&EmbedPrefixes::default(), "one"), (&prefixes, prefixed)] {
+                    let body = json!({
+                        "model": "embed-wire-name",
+                        "input": [text],
+                        "input_type": word,
+                        "truncate": true,
+                        "encoding_format": "float",
+                    });
+                    assert_eq!(built(&asked, prefixes), Ok(body), "{shape:?}");
+                }
+                for fixed in ["input", "model"] {
+                    let mut named = asked.clone();
+                    named.params.insert(fixed.into(), "\"other\"".into());
+                    let refused = built(&named, &prefixes).expect_err(fixed);
+                    assert_eq!(refused.class, FailureClass::InvalidRequest);
+                }
+            }
+        }
+    }
+
+    /// What an offer states goes into every request of a role, so a name is found that the shape writes in any call,
+    /// also one it writes only beside an image.
+    #[test]
+    fn a_field_an_offer_states_is_found_by_its_name_when_the_shape_writes_it_itself() {
+        let stated = |name: &str| {
+            let fields = ["a_task", name, "z_task"].map(|name| (name.to_string(), "1".to_string()));
+            BTreeMap::from(fields)
+        };
+        for (shape, fixed) in [
+            (EmbedShape::OpenAi, vec!["input", "model", "messages"]),
+            (EmbedShape::Infinity, vec!["input", "model", "modality"]),
+            (EmbedShape::Jina, vec!["input", "model"]),
+        ] {
+            for name in fixed {
+                assert_eq!(shape.fixed_field(&stated(name)), Some(name), "{shape:?}");
+            }
+            assert_eq!(shape.fixed_field(&stated("input_type")), None, "{shape:?}");
         }
     }
 

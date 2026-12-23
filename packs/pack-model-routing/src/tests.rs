@@ -264,6 +264,8 @@ fn unable_has_eleven_variants_in_the_published_order_and_an_offer_that_is_not_ma
         outside_agent,
         question_prefix: String::new(),
         document_prefix: String::new(),
+        question_fields: BTreeMap::new(),
+        document_fields: BTreeMap::new(),
     };
     assert_eq!(postcard::to_allocvec(&row(false)).expect("plain data"), before, "a row that is not marked has the bytes of its offer");
     let marked = postcard::to_allocvec(&row(true)).expect("plain data");
@@ -286,11 +288,21 @@ fn a_prefix(of_a_model: &'static str) -> impl Strategy<Value = String> {
     ]
 }
 
+/// The body fields an Owner may state on an offer for one role: none, or a few, each value JSON text.
+fn some_body_fields() -> impl Strategy<Value = BTreeMap<String, String>> {
+    let value = prop_oneof![
+        Just("\"query\"".to_string()),
+        Just("{\"k\":[1,null]}".to_string()),
+        "[1-9]{1,3}"
+    ];
+    proptest::collection::btree_map("\\PC{1,12}", value, 0..3)
+}
+
 proptest! {
-    // The law of the bytes of an offer's row, for every mark and every two prefixes. By place it is its offer, its
-    // offer and the mark, or its offer, the mark and BOTH prefixes, so a prefix is never read as the other one or as
-    // the mark; bytes that end inside a prefix, and a byte after both, are refused. By name (stored, or as JSON) it
-    // reads back whole, and JSON leaves out each field that is not set.
+    // The law of the bytes of an offer's row that states no body field, for every mark and every two prefixes. By
+    // place it is its offer, its offer and the mark, or its offer, the mark and BOTH prefixes, so a prefix is never
+    // read as the other one or as the mark; bytes that end inside a prefix, and a byte after both, are refused. By
+    // name (stored, or as JSON) it reads back whole, and JSON leaves out each field that is not set.
     #[test]
     fn an_offers_row_reads_back_from_exactly_one_of_three_lengths_and_no_prefix_is_read_as_another_field(
         outside_agent: bool,
@@ -318,6 +330,8 @@ proptest! {
             outside_agent,
             question_prefix,
             document_prefix,
+            question_fields: BTreeMap::new(),
+            document_fields: BTreeMap::new(),
         };
         let prefixed = !(row.question_prefix.is_empty() && row.document_prefix.is_empty());
         let its_offer = postcard::to_allocvec(&offer).unwrap();
@@ -346,6 +360,86 @@ proptest! {
         prop_assert_eq!(named("outside_agent"), outside_agent);
         prop_assert_eq!(named("question_prefix"), !row.question_prefix.is_empty());
         prop_assert_eq!(named("document_prefix"), !row.document_prefix.is_empty());
+        prop_assert_eq!(&serde_json::from_value::<OfferRow>(json).unwrap(), &row);
+    }
+
+    // The fourth length. A row that states a body field for either role is, by place, all eleven fields whatever its
+    // mark and its prefixes are: neither set is read as the other one or as a prefix, and bytes that end inside a
+    // set, or go on after both, are refused. A row that states none has the bytes it had before a row could state
+    // one, stored as well: nine names when it has a prefix, eleven only with a body field. JSON leaves out a set that
+    // is empty.
+    #[test]
+    fn an_offers_row_with_a_body_field_is_all_eleven_fields_and_one_with_none_keeps_the_bytes_it_had(
+        mark: bool,
+        prefixes in (a_prefix("query: "), a_prefix("passage: ")),
+        fields in (some_body_fields(), some_body_fields()),
+        after: u8,
+    ) {
+        use crate::forms::{CallKind, OfferRow, PaidBy};
+        use core_pack_api::rows::form;
+        use serde_json::json;
+        let row = OfferRow {
+            name: "o".into(),
+            model: "fam/m".into(),
+            provider: "p".into(),
+            wire_model: "m".into(),
+            kinds: vec![CallKind::Embed],
+            paid: PaidBy::Free,
+            outside_agent: mark,
+            question_prefix: prefixes.0.clone(),
+            document_prefix: prefixes.1.clone(),
+            question_fields: fields.0.clone(),
+            document_fields: fields.1.clone(),
+        };
+        let prefixed = !(prefixes.0.is_empty() && prefixes.1.is_empty());
+        let fielded = !(fields.0.is_empty() && fields.1.is_empty());
+        let offer = ("o", "fam/m", "p", "m", row.kinds.as_slice(), PaidBy::Free);
+        let lengths = [
+            postcard::to_allocvec(&offer).unwrap(),
+            postcard::to_allocvec(&(offer, mark)).unwrap(),
+            postcard::to_allocvec(&(offer, mark, &prefixes)).unwrap(),
+            postcard::to_allocvec(&(offer, mark, &prefixes, &fields)).unwrap(),
+        ];
+        let its_own = match (fielded, prefixed, mark) {
+            (true, _, _) => 3,
+            (false, true, _) => 2,
+            (false, false, true) => 1,
+            (false, false, false) => 0,
+        };
+        let bytes = postcard::to_allocvec(&row).unwrap();
+        prop_assert_eq!(&bytes, &lengths[its_own]);
+        let read = |bytes: &[u8]| postcard::from_bytes::<OfferRow>(bytes);
+        prop_assert_eq!(&read(&bytes).unwrap(), &row);
+        if fielded {
+            prop_assert!(read(&[bytes.as_slice(), &[after]].concat()).is_err());
+            for end in lengths[2].len() + 1..bytes.len() {
+                prop_assert!(read(&bytes[..end]).is_err(), "cut to {} of {}", end, bytes.len());
+            }
+        }
+
+        let stored = form::encode(&row).unwrap();
+        prop_assert_eq!(&form::decode::<OfferRow>(&stored).unwrap(), &row);
+        let mut names = json!({
+            "name": "o",
+            "model": "fam/m",
+            "provider": "p",
+            "wire_model": "m",
+            "kinds": ["Embed"],
+            "paid": "Free",
+            "outside_agent": mark,
+            "question_prefix": prefixes.0,
+            "document_prefix": prefixes.1,
+        });
+        if fielded {
+            names["question_fields"] = json!(fields.0);
+            names["document_fields"] = json!(fields.1);
+        }
+        if fielded || prefixed {
+            prop_assert_eq!(&stored, &form::encode(&names).unwrap());
+        }
+        let json = serde_json::to_value(&row).unwrap();
+        prop_assert_eq!(json.get("question_fields").is_some(), !fields.0.is_empty());
+        prop_assert_eq!(json.get("document_fields").is_some(), !fields.1.is_empty());
         prop_assert_eq!(&serde_json::from_value::<OfferRow>(json).unwrap(), &row);
     }
 }

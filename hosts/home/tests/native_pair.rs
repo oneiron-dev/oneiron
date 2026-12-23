@@ -1041,6 +1041,8 @@ impl Lab {
             outside_agent: false,
             question_prefix: String::new(),
             document_prefix: String::new(),
+            question_fields: BTreeMap::new(),
+            document_fields: BTreeMap::new(),
         };
         let _: RowsChanged = self.owner_raw(at, &model::OFFER_PUT, &offer);
         let tiers = map([("build.hard", Setting::List(vec![text("orchard-alpha")]))]);

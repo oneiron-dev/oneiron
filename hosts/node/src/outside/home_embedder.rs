@@ -4,16 +4,19 @@
 //!
 //! WHICH ONE is the Owner's word, in one place: the role [`ROLE`] of the model routes (`model.roles`, else the season
 //! in force) names an offer. Its provider says the address (`127.0.0.1:<port>`), the base path and the codec; its
-//! model, the provider's name for it and its two prefixes make the space of the vectors. THE PROGRAM that serves it
-//! is this machine's and stands in no row: the opener names one for each provider ([`crate::Opening::embedders`],
-//! `run --embedder`). It runs as the host's user, unconfined, as the Owner's own programs do. An offer whose provider
-//! has no program here, another address, another codec or a login is not served, and the host says why on its error
-//! output. With the role cleared, the process ends and the index answers as it did before.
+//! model, the provider's name for it and what it states for the two roles below make the space of the vectors. THE
+//! PROGRAM that serves it is this machine's and stands in no row: the opener names one for each provider
+//! ([`crate::Opening::embedders`], `run --embedder`). It runs as the host's user, unconfined, as the Owner's own
+//! programs do. An offer whose provider has no program here, another address, another codec or a login, and one that
+//! states a body field the request holds itself, is not served, and the host says why on its error output. With the
+//! role cleared, the process ends and the index answers as it did before.
 //!
 //! EVERY REQUEST SAYS WHAT ITS TEXTS ARE, a question or documents ([`EmbedRole`]). Neither wire has a word for that, so
-//! the offer states what goes before each: `question_prefix` and `document_prefix`, empty unless the Owner puts them
-//! (some models want `query: ` and `passage: `). Another prefix is another space: the index is filled again, and no
-//! vector made behind one is compared with a question asked behind another.
+//! the offer states it, by one means or by both: what goes before each text, `question_prefix` and `document_prefix`
+//! (some models want `query: ` and `passage: `), and what the body holds beside the wire's own fields,
+//! `question_fields` and `document_fields` (some servers read `input_type` or `task`). Each is empty unless the Owner
+//! puts it. Another prefix or another field is another space: the index is filled again, and no vector made with one
+//! is compared with a question asked with another.
 //!
 //! WHAT IS PROVED before a word is handed over: nobody listened at the address when the process was started, the
 //! process lives, every socket that listens there is held by the process's own group, and it gives a word a vector.
@@ -126,18 +129,48 @@ struct Route {
     base_path: String,
     shape: EmbedShape,
     prefixes: EmbedPrefixes,
+    question_fields: BTreeMap<String, String>,
+    document_fields: BTreeMap<String, String>,
     program: Vec<String>,
 }
 
 impl Route {
-    /// The space of the vectors it gives. The offer's prefixes are part of it, each in its own place, since a vector
-    /// made behind one says nothing beside a vector made behind another. An offer that states neither keeps the space
-    /// it had before an offer could, and its index is not filled again.
+    /// The space of the vectors it gives. The offer's prefixes and its body fields are part of it, each role's in a
+    /// place of its own, since a vector made with one says nothing beside a vector made with another. An offer that
+    /// states no field keeps the space it had before an offer could, and so does one that states no prefix either: its
+    /// index is not filled again.
     fn space(&self) -> Id {
         let EmbedPrefixes { question, document } = &self.prefixes;
         let names = [&self.model, &self.wire_model, question, document].map(|name| name.as_bytes());
-        let unprefixed = question.is_empty() && document.is_empty();
-        Id::of(PURPOSE_SPACE, &names[..if unprefixed { 2 } else { 4 }])
+        // Postcard writes how many fields a set holds and how long each name and each value is: no two sets that differ
+        // have the same bytes.
+        let sets = [&self.question_fields, &self.document_fields];
+        let written = sets.map(|fields| postcard::to_allocvec(fields).expect("plain data"));
+        let parts: Vec<&[u8]> = names
+            .into_iter()
+            .chain(written.iter().map(Vec::as_slice))
+            .collect();
+        let stated = if sets.iter().any(|fields| !fields.is_empty()) {
+            6
+        } else if question.is_empty() && document.is_empty() {
+            2
+        } else {
+            4
+        };
+        Id::of(PURPOSE_SPACE, &parts[..stated])
+    }
+
+    /// What the body of a request holds beside the wire's own fields, by the role of its texts. Cohere has a word of
+    /// its own for the role (`input_type`), and is handed nothing an offer states for it.
+    fn fields(&self, role: EmbedRole) -> BTreeMap<String, String> {
+        let stated = match role {
+            EmbedRole::Question => &self.question_fields,
+            EmbedRole::Document => &self.document_fields,
+        };
+        match self.shape {
+            EmbedShape::OpenAi | EmbedShape::Infinity | EmbedShape::Jina => stated.clone(),
+            EmbedShape::Cohere => BTreeMap::new(),
+        }
     }
 }
 
@@ -245,6 +278,18 @@ fn route_of(
     if offer.wire_model.starts_with('-') {
         return Err("a program could read its provider's name for the model as an option".into());
     }
+    // The wire refuses every request that holds such a field. The offer is told of here, and no program is started that
+    // could be asked nothing.
+    for (set, fields) in [
+        ("question_fields", &offer.question_fields),
+        ("document_fields", &offer.document_fields),
+    ] {
+        if let Some(field) = shape.fixed_field(fields) {
+            return Err(format!(
+                "its {set} state {field:?}, a field the request holds itself"
+            ));
+        }
+    }
     let filled = |word: &String| {
         word.replace("{host}", &address.ip().to_string())
             .replace("{port}", &address.port().to_string())
@@ -260,6 +305,8 @@ fn route_of(
             question: offer.question_prefix.clone(),
             document: offer.document_prefix.clone(),
         },
+        question_fields: offer.question_fields.clone(),
+        document_fields: offer.document_fields.clone(),
         program: program.iter().map(filled).collect(),
     })
 }
@@ -804,7 +851,7 @@ impl Server {
 
     /// The vectors of `texts`, in their order: none when no whole answer of finite numbers comes within `within`.
     /// `role` says what the texts are. They are handed over as they are, and the wire puts the offer's prefix for that
-    /// role before each, on every request anew.
+    /// role before each and its fields for that role into the body, on every request anew.
     fn vectors(&self, texts: &[&str], role: EmbedRole, within: Duration) -> Option<Vec<Vec<f32>>> {
         let part = |text: &&str| slot::Part::Text {
             text: text.to_string(),
@@ -826,7 +873,7 @@ impl Server {
             },
             messages: vec![message],
             tools: Vec::new(),
-            params: BTreeMap::new(),
+            params: self.route.fields(role),
             provider_options: BTreeMap::new(),
             schema: None,
             deadline: None,
@@ -955,8 +1002,20 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    fn space(question: &str, document: &str) -> Id {
-        let route = Route {
+    type Fields = BTreeMap<String, String>;
+
+    fn fields(stated: &[(&str, &str)]) -> Fields {
+        let owned = |(name, value): &(&str, &str)| (name.to_string(), value.to_string());
+        stated.iter().map(owned).collect()
+    }
+
+    fn route(
+        question: &str,
+        document: &str,
+        question_fields: Fields,
+        document_fields: Fields,
+    ) -> Route {
+        Route {
             model: "fam/m".into(),
             wire_model: "m".into(),
             address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 1),
@@ -966,14 +1025,68 @@ mod tests {
                 question: question.into(),
                 document: document.into(),
             },
+            question_fields,
+            document_fields,
             program: Vec::new(),
-        };
-        route.space()
+        }
+    }
+
+    fn space(question: &str, document: &str) -> Id {
+        route(question, document, Fields::new(), Fields::new()).space()
+    }
+
+    fn few_fields() -> impl Strategy<Value = Fields> {
+        proptest::collection::btree_map("a{1,2}", "a{0,1}", 0..3)
     }
 
     #[test]
     fn a_route_with_no_prefix_has_the_space_its_model_had_before_an_offer_could_state_one() {
         assert_eq!(space("", ""), Id::of(PURPOSE_SPACE, &[b"fam/m", b"m"]));
+    }
+
+    #[test]
+    fn a_route_with_no_body_field_keeps_the_space_it_had_by_its_prefixes() {
+        for (question, document) in [("query: ", "passage: "), ("query: ", ""), ("", "passage: ")] {
+            let parts = ["fam/m", "m", question, document].map(str::as_bytes);
+            assert_eq!(space(question, document), Id::of(PURPOSE_SPACE, &parts));
+        }
+    }
+
+    #[test]
+    fn a_body_field_of_another_role_name_or_value_is_another_space() {
+        let stated = [
+            (fields(&[]), fields(&[])),
+            (fields(&[("a", "1")]), fields(&[])),
+            (fields(&[]), fields(&[("a", "1")])),
+            (fields(&[("a", "1")]), fields(&[("a", "1")])),
+            (fields(&[("a", "2")]), fields(&[])),
+            (fields(&[("a", "11")]), fields(&[])),
+            (fields(&[("a1", "1")]), fields(&[])),
+            (fields(&[("a", "1"), ("b", "1")]), fields(&[])),
+            (fields(&[("a", "1")]), fields(&[("b", "1")])),
+        ];
+        let count = stated.len();
+        let spaces = stated.map(|(question, document)| route("", "", question, document).space());
+        assert_eq!(BTreeSet::from(spaces).len(), count);
+    }
+
+    #[test]
+    fn a_request_holds_the_fields_of_its_own_role_and_one_to_cohere_holds_none() {
+        let (asked, kept) = (
+            fields(&[("task", "\"query\"")]),
+            fields(&[("task", "\"passage\"")]),
+        );
+        let held = |shape| {
+            let route = Route {
+                shape,
+                ..route("", "", asked.clone(), kept.clone())
+            };
+            [EmbedRole::Question, EmbedRole::Document].map(|role| route.fields(role))
+        };
+        for shape in [EmbedShape::OpenAi, EmbedShape::Infinity, EmbedShape::Jina] {
+            assert_eq!(held(shape), [asked.clone(), kept.clone()], "{shape:?}");
+        }
+        assert_eq!(held(EmbedShape::Cohere), [Fields::new(), Fields::new()]);
     }
 
     proptest! {
@@ -984,6 +1097,18 @@ mod tests {
             other in ("[q ]{0,2}", "[q ]{0,2}"),
         ) {
             prop_assert_eq!(space(&one.0, &one.1) == space(&other.0, &other.1), one == other);
+        }
+
+        // One letter, so that what differs between two routes is most often only where a name, a value or a role ends.
+        #[test]
+        fn two_routes_of_one_model_share_a_space_only_when_prefixes_and_body_fields_are_all_the_same(
+            one in ("a{0,1}", few_fields(), few_fields()),
+            other in ("a{0,1}", few_fields(), few_fields()),
+        ) {
+            let space_of = |(prefix, question, document): &(String, Fields, Fields)| {
+                route(prefix, "", question.clone(), document.clone()).space()
+            };
+            prop_assert_eq!(space_of(&one) == space_of(&other), one == other);
         }
     }
 }

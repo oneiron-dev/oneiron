@@ -58,6 +58,8 @@ fn offer(name: &str, wire_model: &str, place: Place) -> Rowed {
         outside_agent: false,
         question_prefix: String::new(),
         document_prefix: String::new(),
+        question_fields: BTreeMap::new(),
+        document_fields: BTreeMap::new(),
     };
     row(kinds::OFFER, name, place, &offer)
 }

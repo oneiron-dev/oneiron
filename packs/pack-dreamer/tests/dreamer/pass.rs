@@ -122,6 +122,8 @@ fn vault() -> Vault {
         outside_agent: false,
         question_prefix: String::new(),
         document_prefix: String::new(),
+        question_fields: BTreeMap::new(),
+        document_fields: BTreeMap::new(),
     };
     let season = Season { name: "latest".to_string(), roles: BTreeMap::from([(model_switch::FIRST.as_str().to_string(), vec![SLUG.to_string()])]), replaced: None };
     put(&mut vault, pack_model_routing::verbs::PROVIDER_PUT, &provider);

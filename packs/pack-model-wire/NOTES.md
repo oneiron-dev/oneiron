@@ -512,3 +512,13 @@ held is waited on, only one refused ends `NotSent`.
   image it still is, since the word would name the image's as well.
 - `OpenAi` and `Infinity` have no word for it: the role's prefix goes before each text, also beside a media part. `Jina`
   has it in a call of texts alone.
+
+## The body fields of a role (`embedder-role-body-fields-when-wire-names-no-role-word`)
+- What an offer states for a role comes to `EmbedShape::documents_as` as the request's `params`, as any caller's params
+  do, and stands in the body beside the role's prefix. The codec sends and refuses what it did before.
+- `EmbedShape::fixed_field` finds the first of an offer's fields that names one the shape writes itself in ANY call:
+  `model` and `input`, `messages` for `OpenAi`, `modality` for `Infinity`. The host asks it before it serves an offer. A
+  param of one call is still judged with that call: beside texts alone `messages` and `modality` are no fixed field, and
+  a caller of `model.embed` may send them as before.
+- `Jina` has no word for the role either, so it would be handed an offer's fields; the host's embedder speaks `OpenAi`
+  and `Infinity` alone. Cohere is told the role by its own `input_type` and is handed none.
