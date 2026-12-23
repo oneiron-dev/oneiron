@@ -7,6 +7,7 @@ mod beside;
 pub mod cache;
 pub mod confine;
 mod door_path;
+pub mod home_embedder;
 mod http;
 pub mod job_journal;
 pub mod local_scope;

@@ -4,6 +4,13 @@ macro_rules! methods {
     /// propose. The rules are Memory's; the body names only this trait.
     // CHOICE[T14]: Memory's own code makes the index, mark and lineage rows of a pack's record; the body gets the batch back.
     fn memory(&self) -> &dyn MemoryCalls;
+    /// The vector of a question in the space of the vault's own index, with that space, for a body whose caller
+    /// handed none: the two go into [`core_rows::memory::Query`] as they are, and a caller's own vector stands before
+    /// them. The embedder bound at home makes it, so no word leaves the machine. `None`: none is bound, or it gave
+    /// none within `within_ms` and its own short bound; the words then answer alone.
+    fn question_vector(&self, _question: &str, _within_ms: u64) -> Option<(Vec<f32>, Id)> {
+        None
+    }
     /// Need TASK-ABOUT-READ: an ERASE-ONLY bind. The entity or the Record at `entity` (need LANE-N2: a row about a
     /// project goes with the project's erase), of the calling pack's own kind and shown to the act's reader, goes
     /// with the erase of each row of `rows` (each shown to that reader too); else ONE word,

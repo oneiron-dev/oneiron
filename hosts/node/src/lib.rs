@@ -139,6 +139,10 @@ pub struct Opening {
     /// reads' commits reach the disk with the next commit that must be durable, before anything leaves the machine,
     /// or at `stop` and the close.
     pub read_wait: Duration,
+    /// The programs that serve the vault's embedder on this machine, one for each provider the role
+    /// `retrieval_embedder` of the model routes may lead to ([`outside::home_embedder`]). With none, no embedder is
+    /// bound; an embedder handed in under `ports` is kept, and these are then not read.
+    pub embedders: outside::home_embedder::Programs,
 }
 
 pub use host_door_client::RECOVERY_KIT_HEAD;
@@ -332,6 +336,7 @@ impl Opening {
             beside: Vec::new(),
             speakers: outside::Speakers::default(),
             read_wait: core_store::DEFAULT_READ_WAIT,
+            embedders: BTreeMap::new(),
         }
     }
 }
@@ -492,6 +497,9 @@ pub struct Host {
     outside_ports: Vec<Arc<dyn OutsidePort + Send + Sync>>,
     /// Bound address of the live WebSocket door while serving, if bound.
     ws_bound: Option<String>,
+    /// What serves the vault's embedder here, when the opener gave programs for it: it follows the role before each
+    /// tick, so that the tick fills through what the role names now.
+    home_embedder: Option<Arc<outside::home_embedder::HomeEmbedder>>,
 }
 
 /// The bytes live on this program's heap ([`heap::live_and_peak`]), as the step profile's phases read them.
@@ -625,6 +633,7 @@ impl Host {
             beside,
             speakers,
             read_wait,
+            embedders,
         } = opening;
         let mut keystore = Keystore::open(&keys)?;
         // The first recovery root of a vault this open makes (start A) is a kit's. Its seed is drawn here; its two
@@ -662,6 +671,11 @@ impl Host {
         let vault_ids = vault_ids::VaultIds::default();
         let forms = Arc::new(vault_ids.bind(forms::Forms::of(&core, &compiled, &forms)));
         configure(&mut ports, forms.clone());
+        let home_embedder = (ports.embedder.is_none() && !embedders.is_empty())
+            .then(|| Arc::new(outside::home_embedder::HomeEmbedder::of(embedders)));
+        if let Some(home) = &home_embedder {
+            ports.embedder = Some(home.clone());
+        }
         ports.clock = Some(clock.clone());
         ports.path = Some(Box::new(UnitFrames(path.clone())));
         ports
@@ -756,6 +770,7 @@ impl Host {
             items: Vec::new(),
             outside_ports,
             ws_bound: None,
+            home_embedder,
         };
         host.gate.wait_reads_for(read_wait);
         host.take_back_came_in();
@@ -990,6 +1005,9 @@ impl Host {
     /// One tick at the time the host reads.
     pub fn tick(&mut self, budget: TickBudget) -> TickReport {
         self.speakers_now();
+        if let Some(home) = &self.home_embedder {
+            home.follow(&mut self.gate);
+        }
         let report = self.gate.tick(self.clock.now(), budget);
         self.reconcile_report_intake();
         report

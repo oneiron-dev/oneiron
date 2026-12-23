@@ -42,6 +42,12 @@ pub struct TextEntry {
     pub fingerprint: Id,
 }
 
+impl TextEntry {
+    fn is_blank(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+}
+
 /// The vector of one row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VectorEntry {
@@ -72,14 +78,28 @@ pub fn owe_vectors_again(view: &dyn View) -> Batch {
 }
 
 /// How many rows with a text entry have no vector of `space` yet: what is left of the backfill
-/// after a change of embedding space ([`owe_vectors_again`]). The host serves a new space, by
-/// naming it in its queries, only when this is 0: until then a search in the new space would miss
-/// the rows not yet filled, and a search in the old space still finds the vectors not yet replaced.
+/// after a change of embedding space ([`owe_vectors_again`]). A question is embedded in the space
+/// bound now, whatever is left: until this is 0 its vector misses the rows not yet filled, which
+/// the words still find, and `memory.vector_status` says how many they are.
 pub fn vectors_owed_in(view: &dyn View, space: Id) -> usize {
-    view.scan(&TABLE_TEXT, b"")
-        .into_iter()
-        .filter(|(key, _)| view.get(&vector_key(key)).and_then(|row| row.body::<VectorEntry>()).is_none_or(|have| have.space != space))
-        .count()
+    rows_without_vector(view, space).len()
+}
+
+/// The rows with a text entry that have no vector of `space` yet, by their encoded keys. A row whose text is blank has
+/// nothing to embed and is none of them.
+pub fn rows_without_vector(view: &dyn View, space: Id) -> Vec<Vec<u8>> {
+    let stands = |key: &[u8]| {
+        let have = view.get(&vector_key(key)).and_then(|row| row.body::<VectorEntry>());
+        have.is_some_and(|have| have.space == space)
+    };
+    let blank = |row: &Row| row.body::<TextEntry>().is_some_and(|entry| entry.is_blank());
+    let texts = view.scan(&TABLE_TEXT, b"").into_iter();
+    texts.filter(|(key, row)| !stands(key) && !blank(row)).map(|(key, _)| key).collect()
+}
+
+/// How many vectors of `space` stand: what a question of that space is compared with.
+pub fn vectors_standing_in(view: &dyn View, space: Id) -> usize {
+    view.scan(&TABLE_VECTOR, b"").into_iter().filter(|(_, row)| row.body::<VectorEntry>().is_some_and(|have| have.space == space)).count()
 }
 
 /// What the landing of a vector row that arrived from another machine owes, to be joined onto the
@@ -145,6 +165,9 @@ pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) 
         && have.space == space
     {
         return link_held(view, &encoded, key, &text_row, have);
+    }
+    if text.is_blank() {
+        return VectorFill::NothingOwed;
     }
     let Some(vector) = embedder.embed(&text.text) else { return VectorFill::NoAnswer };
     if vector.is_empty() || !vector.iter().all(|x| x.is_finite()) {

@@ -155,10 +155,21 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
             found.entry(row.0).or_insert_with(|| Candidate::of(row.1)).words = score;
         }
     }
-    if let Some(vector) = &args.vector
+    // A caller that hands no vector has its question embedded by the vault's own embedder, where one is bound. The
+    // wait for it takes at most half of what the deadline leaves, so that the reads after it have their time.
+    let embedded = match &args.vector {
+        None if !question.is_empty() => core.question_vector(question, millis_left(core, deadline) / 2),
+        _ => None,
+    };
+    let (vector, vector_space) = match embedded {
+        Some((vector, space)) => (Some(vector), Some(space)),
+        None => (args.vector.clone(), args.vector_space),
+    };
+    let has_vector = vector.is_some();
+    if let Some(vector) = vector
         && (reads.is_empty() || !past_deadline(core, deadline, &mut why))
     {
-        let query = Query { vector: Some(vector.clone()), vector_space: args.vector_space, limit, ..Query::default() };
+        let query = Query { vector: Some(vector), vector_space, limit, ..Query::default() };
         let hits = read_until_enough(core, view, query, read_wanted, (&asked_kinds, &wants), &mut gated, (Read::Vector, &mut why));
         reads.push(ReadMade { read: Read::Vector, hits: hits.len() as u32 });
         for (row, score) in hits {
@@ -219,7 +230,7 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
     // no word hit, abstain. A row found only by the vector under its weak floor is withheld and counted.
     // Old `reply_abstains`, whole: each candidate's raw scores by the read that gave them, the question's text
     // checked first, the floors of the question's space keyed by kind where the key names that space.
-    let space = args.vector_space.map(|id| id.to_hex()).unwrap_or_default();
+    let space = vector_space.map(|id| id.to_hex()).unwrap_or_default();
     let candidates: Vec<RowKey> = found.keys().cloned().collect();
     let raw_scores: HashMap<RowKey, Vec<RawScore>> = found
         .iter()
@@ -228,7 +239,13 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
             (key.clone(), reads.into_iter().filter(|(_, score)| *score > 0.0).map(|(source, score)| RawScore { source, score }).collect())
         })
         .collect();
-    let abstain_question = AbstainQuestion { text: (!question.is_empty()).then_some(question), has_vector: args.vector.is_some(), space: &space, anomalous_repeat_run: ANOMALOUS_REPEAT_RUN, min_gap_ratio: MIN_VECTOR_SCORE_GAP_RATIO };
+    let abstain_question = AbstainQuestion {
+        text: (!question.is_empty()).then_some(question),
+        has_vector,
+        space: &space,
+        anomalous_repeat_run: ANOMALOUS_REPEAT_RUN,
+        min_gap_ratio: MIN_VECTOR_SCORE_GAP_RATIO,
+    };
     let kinds_of: HashMap<&RowKey, &str> = found.iter().map(|(key, c)| (key, c.row.kind.as_str())).collect();
     if reply_abstains(&candidates, &raw_scores, &SpaceEvidence::default(), abstain_question, &keys.floors, |key| kinds_of.get(key).copied()) {
         let cut = cut_of_the_gate(gated);
@@ -428,6 +445,13 @@ fn spread_matches(
     let (turns, stretches) = spread_over_time(&clocks, window, most);
     *order = turns.into_iter().map(|row| order[row]).chain(below).collect();
     stretches
+}
+
+/// What the act has left of its deadline, in milliseconds: with none no bound, and the whole of it under a core that
+/// measures no time.
+fn millis_left(core: &dyn CoreCalls, deadline: Option<u64>) -> u64 {
+    let Some(deadline_ms) = deadline else { return u64::MAX };
+    deadline_ms.saturating_sub(core.act_spent_micros().unwrap_or(0) / 1_000)
 }
 
 /// Whether the act has spent its deadline, in the whole milliseconds the core measures; the first time, the reply

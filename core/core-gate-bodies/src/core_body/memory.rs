@@ -9,8 +9,9 @@
 
 pub use super::memory_edit::{DocumentEditForm, EditChange};
 pub use super::memory_read::{DocumentReadForm, Slice};
-use super::{answer, args, inside_act_place, kind_decl, read_answer, write_context};
+use super::{answer, args, encode, inside_act_place, kind_decl, read_answer, write_context};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
+use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_checkin::{classes, effects as guarded};
 use core_decls::grant::powers;
@@ -47,6 +48,8 @@ pub const READ_DOCUMENT: Name = Name::new("memory.read_document");
 /// alone).
 pub const READ_DOCUMENT_AT: Name = Name::new("memory.read_document_at");
 pub const SEARCH: Name = Name::new("memory.search");
+/// How many vectors the index still owes in the space of the embedder bound to it, and how many stand.
+pub const VECTOR_STATUS: Name = Name::new("memory.vector_status");
 /// The verbs named like the powers Grant's role table gives for them (a power is a verb's name).
 pub const ARCHIVE: Name = powers::ARCHIVE;
 pub const RESTORE: Name = Name::new("memory.restore");
@@ -88,6 +91,8 @@ const F_DOCUMENT_AT: Name = Name::new("memory.document_at");
 const F_DOCUMENT_SEEN: Name = Name::new("memory.document_seen");
 const F_SEARCH_QUERY: Name = Name::new("memory.search_query");
 const F_SEARCH_HITS: Name = Name::new("memory.search_hits");
+const F_NOTHING: Name = Name::new("memory.nothing");
+const F_VECTOR_COUNTS: Name = Name::new("memory.vector_counts");
 const F_REDACTION: Name = Name::new("memory.redaction");
 const F_ERASE_STATEMENT: Name = Name::new("memory.erase_statement");
 const F_ERASE_REPORT: Name = Name::new("memory.erase_report");
@@ -145,6 +150,10 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb {
             decl: search_decl(),
             run: search,
+        },
+        CoreVerb {
+            decl: vector_status_decl(),
+            run: |_, view, _, _| Ok(vector_status(view, None)),
         },
         CoreVerb {
             decl: archive_decl(),
@@ -405,6 +414,9 @@ fn read_document_at_decl() -> VerbDecl {
 fn search_decl() -> VerbDecl {
     read(SEARCH, F_SEARCH_QUERY, F_SEARCH_HITS)
 }
+fn vector_status_decl() -> VerbDecl {
+    read(VECTOR_STATUS, F_NOTHING, F_VECTOR_COUNTS)
+}
 fn archive_decl() -> VerbDecl {
     write(
         ARCHIVE,
@@ -663,6 +675,8 @@ fn lengths(text: &str) -> (u64, u64) {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SearchQuery {
     pub words: Option<String>,
+    /// The caller's own vector, of the unnamed space. With none, the words are asked by their meaning too where an
+    /// embedder is bound ([`search_by_meaning`]).
     pub vector: Option<Vec<f32>>,
     pub tables: Vec<Name>,
     /// 0: no cut.
@@ -676,6 +690,18 @@ pub struct SearchHit {
     pub score: f32,
     #[serde(with = "core_rows::store::row_positional")]
     pub row: Row,
+}
+
+/// The answer of `memory.vector_status` while an embedder is bound, over the rows the caller reads (`None`: none is
+/// bound, so that nothing counted can be taken for a filled index). A measurement waits for `owed` to be 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VectorCounts {
+    /// The space of the bound embedder: every vector it makes is of it.
+    pub space: Id,
+    /// The indexed rows that have no vector of the space yet.
+    pub owed: u64,
+    /// The vectors of the space that stand.
+    pub standing: u64,
 }
 
 /// An erase as it is reported: its stage, and complete only when every machine that held the
@@ -1289,11 +1315,27 @@ fn search(
     input: &[u8],
     _facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
+    search_by_meaning(cx, view, input, |_| None)
+}
+
+/// `memory.search`, given what embeds a question in the space of the bound embedder: words that come with no vector of
+/// the caller's are asked by their meaning too, and by themselves alone where it gives none.
+pub fn search_by_meaning(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    embed: impl FnOnce(&str) -> Option<(Vec<f32>, Id)>,
+) -> Result<CoreAnswer, Refusal> {
     let a: SearchQuery = args(&search_decl(), cx, input)?;
+    let question = a.words.as_deref().filter(|words| !words.trim().is_empty());
+    let (vector, vector_space) = match a.vector {
+        Some(handed) => (Some(handed), None),
+        None => question.and_then(embed).unzip(),
+    };
     let query = Query {
         words: a.words,
-        vector: a.vector,
-        vector_space: None,
+        vector,
+        vector_space,
         tables: a.tables,
         limit: limit(a.limit),
     };
@@ -1306,6 +1348,30 @@ fn search(
         })
         .collect();
     Ok(read_answer(&hits))
+}
+
+/// `memory.vector_status`, given the space of the bound embedder: two counts over the caller's view, kept by it until
+/// the index changes. It asks no embedder and waits for none.
+pub fn vector_status(view: &dyn View, bound: Option<Id>) -> CoreAnswer {
+    let counts = bound.map(|space| {
+        let sum = [
+            VECTOR_STATUS.as_str().as_bytes(),
+            space.to_stored().as_slice(),
+        ]
+        .concat();
+        let kept = view.kept(&sum);
+        kept.and_then(|counts| postcard::from_bytes::<VectorCounts>(&counts).ok())
+            .unwrap_or_else(|| {
+                let counts = VectorCounts {
+                    space,
+                    owed: core_memory::index::vectors_owed_in(view, space) as u64,
+                    standing: core_memory::index::vectors_standing_in(view, space) as u64,
+                };
+                view.keep(&sum, &encode(&counts));
+                counts
+            })
+    });
+    read_answer(&counts)
 }
 
 fn archive(
@@ -2428,6 +2494,8 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<Option<DocumentSeen>>(F_DOCUMENT_SEEN);
     w.form::<SearchQuery>(F_SEARCH_QUERY);
     w.form::<Vec<SearchHit>>(F_SEARCH_HITS);
+    w.form::<()>(F_NOTHING);
+    w.form::<Option<VectorCounts>>(F_VECTOR_COUNTS);
     w.form::<Redaction>(F_REDACTION);
     w.form::<Erased>(F_ERASE_STATEMENT);
     w.form::<Option<EraseReport>>(F_ERASE_REPORT);

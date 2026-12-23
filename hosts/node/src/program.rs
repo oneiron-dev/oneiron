@@ -19,6 +19,11 @@
 //!   that name at that address (`host:port`), in the clear. `--deadline-secs <n>` and `--largest-answer <bytes>` are
 //!   the two bounds of every request that leaves; with no `--largest-answer` an answer may be of any size. Each
 //!   destination is printed as a line `reaches ...`.
+//!   Each `--embedder <provider>=["<program>", "<argument>", ...]` gives the program that serves the provider of that
+//!   name on this machine, when the role `retrieval_embedder` of the model routes leads to it: a server of
+//!   `openai.embed` or `infinity.embed` that runs in the foreground and listens at the provider's address
+//!   (`127.0.0.1:<port>`) alone, whose arguments may hold `{host}`, `{port}` and `{model}`
+//!   ([`crate::outside::home_embedder`]). `ONEIRON_EMBEDDER` gives the same, one on each line.
 //! - `<program> run --unit <data> <keys> [--seats <path>]`: serve an existing rooted vault
 //!   only. Never make a vault, keys or a recovery kit on a service start.
 //! - `<program> pair answer`: the offer `machine.show_link` gave on a machine of the vault, read from the standard
@@ -92,6 +97,7 @@ pub(crate) mod unit;
 
 use crate::door::{self, DOOR_VAR, OwnKey};
 use crate::forms::{Forms, WalkForms};
+use crate::outside::home_embedder;
 use crate::outside::{Address, DoorPath, Network, ProcessPort, Reached, Resolver, SharedPath};
 use crate::{Host, OpenMode, Opening};
 use core_base::fingerprint::Id;
@@ -356,7 +362,7 @@ impl Program {
         let p = self.name;
         eprintln!("usage: {p} host clock PROFILE");
         eprintln!(
-            "usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] [--code-fence none] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json> | --args-stdin] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | --as <folder> prove <call>... | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | form-schema <form name> | stop | id | <data folder> <keys folder> <turns>"
+            "usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--embedder <provider>=<program as json>]... [--deadline-secs <n>] [--largest-answer <bytes>] [--code-fence none] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json> | --args-stdin] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | --as <folder> prove <call>... | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | form-schema <form name> | stop | id | <data folder> <keys folder> <turns>"
         );
         eprintln!("usage: {p} run --unit <data> <keys> [--seats <path>]");
         eprintln!(
@@ -482,6 +488,10 @@ impl Program {
         let mut seats = None;
         let mut local_scope_file: Option<&str> = None;
         let mut local_models = crate::local_models::config_from_env();
+        let mut embedders = match home_embedder::programs_from_env() {
+            Ok(programs) => programs,
+            Err(why) => return bad(&why),
+        };
         let mut hidden = Vec::new();
         let (mut reach, mut deadline, mut largest_answer) = (Vec::new(), DEADLINE, LARGEST_ANSWER);
         let mut code_fence = true;
@@ -512,6 +522,12 @@ impl Program {
                     };
                     reach.push((name.to_string(), address));
                 }
+                ("--embedder", named) => match home_embedder::read_program(named) {
+                    Ok((provider, program)) => {
+                        embedders.insert(provider, program);
+                    }
+                    Err(why) => return bad(&why),
+                },
                 ("--deadline-secs", secs) => match secs.parse() {
                     Ok(secs) => deadline = Duration::from_secs(secs),
                     Err(_) => {
@@ -548,6 +564,7 @@ impl Program {
             }
         }
         let mut opening = self.opening(data, keys);
+        opening.embedders = embedders;
         let _local_models_ready =
             crate::local_models::install_on_opening(&mut opening, &local_models);
         if let Some(file) = local_scope_file {

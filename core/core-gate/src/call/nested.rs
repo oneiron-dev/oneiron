@@ -1590,6 +1590,7 @@ impl CoreCalls for GateCalls<'_> {
     calls_grants::slot_expect_grants!();
 
     calls_memory::slot_memory!();
+    calls_memory::slot_question_vector!();
     calls_memory::slot_supersede_own_claim!();
     calls_memory::slot_delete_own_kind_picked!();
     calls_memory::slot_bind_goes_with!();

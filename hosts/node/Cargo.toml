@@ -47,6 +47,7 @@ pack-model-library = { path = "../../packs/pack-model-library" }
 pack-model-routing = { path = "../../packs/pack-model-routing" }
 pack-notes = { path = "../../packs/pack-notes" }
 pack-model-training = { path = "../../packs/pack-model-training" }
+pack-model-wire = { path = "../../packs/pack-model-wire" }
 pack-skills = { path = "../../packs/pack-skills" }
 postcard = { workspace = true }
 ring = "0.17"
@@ -73,6 +74,7 @@ wasmtime = { version = "=48.0.11", default-features = false, features = ["compon
 core-checkin = { workspace = true }
 pack-linux-scope = { path = "../../packs/pack-linux-scope" }
 pack-program = { path = "../../packs/pack-program" }
+pack-recall-ranking = { path = "../../packs/pack-recall-ranking" }
 pack-room-participation = { path = "../../packs/pack-room-participation" }
 pack-talk = { path = "../../packs/pack-talk" }
 pack-tasks = { path = "../../packs/pack-tasks" }

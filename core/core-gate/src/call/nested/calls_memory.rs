@@ -8,6 +8,16 @@ macro_rules! slot_memory {
 }
 pub(super) use slot_memory;
 
+macro_rules! slot_question_vector {
+    () => {
+        fn question_vector(&self, question: &str, within_ms: u64) -> Option<(Vec<f32>, Id)> {
+            let gate = self.gate.try_borrow().ok()?;
+            gate.question_vector(question, within_ms)
+        }
+    };
+}
+pub(super) use slot_question_vector;
+
 macro_rules! slot_supersede_own_claim {
     () => {
         fn supersede_own_claim(

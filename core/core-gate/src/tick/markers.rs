@@ -22,6 +22,7 @@ pub(super) use model_index::{has_runnable_vector_work, latch_stale_vector_marker
 use core_memory::index::Embedder;
 use core_base::register::{Name, Refusal};
 use core_rows::store::{Batch, Expected, Marker, RowKey};
+use std::sync::atomic::Ordering;
 
 /// One family of markers and the function that drains it.
 // The work names and the lines are read by the tests (every marker of the workspace is named once) and the notes.
@@ -738,8 +739,15 @@ fn notices(gate: &mut Gate, pass: &mut Pass<'_>) {
 // ---------------------------------------------------------------------------------------------
 
 /// `memory.index.vector`: with no embedder port the markers stay (the port's empty state: no
-/// vectors; the word index and the graph walk answer meanwhile).
+/// vectors; the word index and the graph walk answer meanwhile). No write and no read waits for a
+/// fill: it ends where the embedder has all it can work on, and one vector after a line came to
+/// the door.
 fn vectors(gate: &mut Gate, pass: &mut Pass<'_>) {
+    match model_index::owe_after_bind(gate, pass.times) {
+        Ok(Some(done)) => pass.landed(done),
+        Ok(None) => {}
+        Err(r) => pass.refuse(r),
+    }
     let Some(ready) = model_index::bound_home_embedder(gate) else {
         return;
     };
@@ -747,7 +755,10 @@ fn vectors(gate: &mut Gate, pass: &mut Pass<'_>) {
     let snap = gate.store.snapshot();
     model_index::prune_marker_state(gate, &snap);
     for marker in markers {
-        if !model_index::marker_is_runnable(gate, &marker, &ready, pass.times) {
+        let Some(progress) = ready.embedder.progress() else {
+            return;
+        };
+        if !model_index::marker_is_runnable(gate, &marker, &ready, progress, pass.times) {
             continue;
         }
         if !pass.take() {
@@ -757,6 +768,10 @@ fn vectors(gate: &mut Gate, pass: &mut Pass<'_>) {
             Ok(Some(done)) => {
                 pass.landed(done);
                 pass.drained(1);
+                if gate.door_waiting.as_ref().is_some_and(|line| line.load(Ordering::SeqCst)) {
+                    pass.report.more = true;
+                    return;
+                }
             }
             Ok(None) => {}
             Err(r) => pass.refuse(r),

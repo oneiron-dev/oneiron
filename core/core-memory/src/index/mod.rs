@@ -51,6 +51,7 @@ pub use order::{ORDER_BUILT, ORDER_FACET_FIELD, ORDER_TAGS_FIELD, OrderEntries, 
 pub use upkeep::{RowEntries, Upkeep};
 pub use vector_rows::{NodeEntry, node_key};
 pub use vector::{GRAPH_FROM, PURPOSE_SPACE, PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, owe_vectors_again, text_fingerprint, text_key, unnamed_space, vector_arrived, vector_arrived_over, vector_fill, vector_key, vector_relink, vectors_owed_in};
+pub use vector::{rows_without_vector, vectors_standing_in};
 pub use words::{
     BM25_B, BM25_K1, ByChannel, CHANNELS, ChannelRule, PURPOSE_SOURCES, PURPOSE_TERM, Posting, WordCount, WordDocument, channel_terms,
     document_key, partition_key, partition_key_of, posting_key, sources_id, term_id, tokenise, counts_in,
@@ -414,6 +415,18 @@ pub trait Embedder {
     // TRIAL[join-space]: a default, so that an embedder written before the space had a name still compiles; a host's embedder names its own.
     fn space(&self) -> Id {
         vector::unnamed_space()
+    }
+    /// The vector of a question, in this space, for a search whose caller handed none. A reader waits for it, so it
+    /// is answered within `within_ms` and within a bound of the embedder's own, or not at all: the words then answer
+    /// alone. An embedder that only fills the index answers none.
+    fn embed_question(&self, _question: &str, _within_ms: u64) -> Option<Vec<f32>> {
+        None
+    }
+    /// How far an embedder that answers later has come: a count that moves with every answer that came in. A text it
+    /// had no vector for is handed over again once the count moved, and no sooner. `None`: it has all it can work on
+    /// and is handed nothing. One that answers at once stays where it is.
+    fn progress(&self) -> Option<u64> {
+        Some(0)
     }
 }
 

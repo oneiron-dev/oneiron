@@ -752,6 +752,8 @@ pub(crate) struct BoundIndexEmbedder {
     pub(crate) registry: Arc<host::model_channel::Registry>,
     pub(crate) path: host::model_channel::ModelPath,
     pub(crate) generation: u64,
+    /// The link names a home channel: no other is asked for its space.
+    pub(crate) at_home: bool,
 }
 
 /// Exact state under which a `WORK_VECTOR` marker received `VectorFill::NoAnswer`.
@@ -760,6 +762,8 @@ pub(crate) struct DeferredVectorWork {
     pub(crate) binding_gen: u64,
     pub(crate) session_gen: core_base::fingerprint::Id,
     pub(crate) space: core_base::fingerprint::Id,
+    /// How far the embedder had come before it was asked ([`core_memory::index::Embedder::progress`]).
+    pub(crate) progress: u64,
     pub(crate) marker_token: core_base::fingerprint::Id,
     pub(crate) text_version: core_base::fingerprint::Id,
     pub(crate) source_version: core_base::fingerprint::Id,
@@ -799,6 +803,8 @@ pub(crate) struct StaleVectorWitness {
 #[derive(Default)]
 pub(crate) struct IndexEmbedderState {
     pub(crate) binding: Option<BoundIndexEmbedder>,
+    /// Set by a bind until a tick has looked whether the bound space lacks a vector that nothing owes.
+    pub(crate) bound_anew: bool,
     pub(crate) next_binding_gen: u64,
     pub(crate) deferred_no_answer: std::collections::BTreeMap<Vec<u8>, DeferredVectorWork>,
     pub(crate) stale_witnesses: std::collections::BTreeMap<Vec<u8>, StaleVectorWitness>,

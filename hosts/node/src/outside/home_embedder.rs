@@ -1,0 +1,924 @@
+//! The vault's embedder at home: one process on this machine's loopback that this host starts, proves and ends, asked
+//! over a wire the engine speaks (`openai.embed`, `infinity.embed`) and bound to the index as a supervised channel
+//! (`Gate::bind_index_embedder`). Whatever model its server holds serves.
+//!
+//! WHICH ONE is the Owner's word, in one place: the role [`ROLE`] of the model routes (`model.roles`, else the season
+//! in force) names an offer. Its provider says the address (`127.0.0.1:<port>`), the base path and the codec; its
+//! model and the provider's name for it make the space of the vectors. THE PROGRAM that serves it is this machine's
+//! and stands in no row: the opener names one for each provider ([`crate::Opening::embedders`], `run --embedder`). It
+//! runs as the host's user, unconfined, as the Owner's own programs do. An offer whose provider has no program here,
+//! another address, another codec or a login is not served, and the host says why on its error output. With the role
+//! cleared, the process ends and the index answers as it did before.
+//!
+//! WHAT IS PROVED before a word is handed over: nobody listened at the address when the process was started, the
+//! process lives, every socket that listens there is held by the process's own group, and it gives a word a vector.
+//! A socket's holder is read on Linux; another system shows it to no plain read, and there whoever listens at the
+//! address while the process lives is taken for it. A process that ended is started again; until then, and while its
+//! listener is not the one that was proved, nothing is handed over.
+//!
+//! NO WRITE WAITS: the Gate's tick hands the texts over and takes the vectors that came in ([`Embedder`]), and one
+//! thread beside the loop asks the server, a few texts at a time. A QUESTION is asked on the turn that answers it, for
+//! [`QUESTION`] at most; once one waited for nothing, no other waits until the server has answered something.
+
+use super::http::{Address, HttpPort, Network, Reached, Resolver};
+use super::process::WATCH;
+use crate::detached::nearest_rows;
+use core_base::fingerprint::{Id, Purpose};
+use core_gate::Gate;
+use core_gate::effect::{OutsidePort, SendOutcome, WireRequest};
+use core_gate::host::model_channel::{ChannelKind, Link, ModelPath, ModelPort, Session, Transport};
+use core_gate::tables::ports::EMBEDDER;
+use core_memory::index::{Embedder, PURPOSE_SPACE, WORK_VECTOR, text_fingerprint, unnamed_space};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::{CompiledBody, FarAnswer, PortCall};
+use core_rows::scope::Place;
+use core_rows::store::View;
+use core_vault::log::{identity, log_place};
+use pack_model_routing::forms::{Bind, CallKind, Model, Offer, OfferRow, Provider, Season};
+use pack_model_routing::role_binding::{self, BindingFrom};
+use pack_model_routing::{keys, kinds};
+use pack_model_wire::embed::EmbedShape;
+use pack_model_wire::{Wire, forms as slot};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// The role of the model routes that names the vault's embedder.
+pub const ROLE: &str = "retrieval_embedder";
+
+/// The programs an opener names: for each provider of `model.provider`, the program that serves it on this machine
+/// and its arguments. In each, `{host}`, `{port}` and `{model}` stand for the provider's address and for the offer's
+/// name of the model.
+pub type Programs = BTreeMap<String, Vec<String>>;
+
+/// The variable that names programs to a host that is started with no flag of them: one on each line, each as
+/// `run --embedder` takes it.
+pub const PROGRAMS_VAR: &str = "ONEIRON_EMBEDDER";
+
+/// The longest a reader waits for the vector of a question.
+pub const QUESTION: Duration = Duration::from_secs(1);
+/// A question with less time left is not asked, and one that has this much left when it was let wait waited for
+/// nothing: a request's own time is counted in whole milliseconds.
+const A_MOMENT: Duration = Duration::from_millis(5);
+/// The longest a request of the fill may take, on its own thread.
+const FILL: Duration = Duration::from_secs(60);
+/// The most texts that wait for the server, and the most one request takes. A request takes fewer when that many
+/// take longer than [`A_BATCH`]: a question that comes meanwhile waits behind it.
+const WINDOW: usize = 64;
+const TEXTS: usize = 32;
+const A_BATCH: Duration = Duration::from_millis(250);
+/// The most bytes of one answer.
+const LARGEST_ANSWER: usize = 64 << 20;
+/// A text that is refused is not cut shorter than this.
+const SHORTEST: usize = 64;
+/// What a server is asked to prove that it answers.
+const A_WORD: &str = "ready";
+/// A vector nobody took for so long is of a text that is gone.
+const UNTAKEN: Duration = Duration::from_secs(60);
+/// How often a server that comes up, or that has nothing to do, is looked at.
+const COMES_UP: Duration = Duration::from_millis(100);
+const IDLE: Duration = Duration::from_secs(1);
+/// The pause of a server at fault, twice as long each time until it answers.
+const PAUSE: Duration = Duration::from_millis(250);
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+
+const SESSION: Purpose = Purpose::new("host.embedder.session");
+const REQUEST: Purpose = Purpose::new("host.embedder.request");
+static STARTED: AtomicU64 = AtomicU64::new(0);
+
+/// One program as `run --embedder` takes it: `<provider>=<JSON array of the program and its arguments>`.
+pub(crate) fn read_program(named: &str) -> Result<(String, Vec<String>), String> {
+    let wrong =
+        || format!("an embedder is <provider>=[\"<program>\", \"<argument>\", ...]: {named}");
+    let (provider, words) = named.split_once('=').ok_or_else(wrong)?;
+    let words: Vec<String> = serde_json::from_str(words).map_err(|_| wrong())?;
+    if provider.is_empty() || words.first().is_none_or(String::is_empty) {
+        return Err(wrong());
+    }
+    Ok((provider.to_string(), words))
+}
+
+/// The programs [`PROGRAMS_VAR`] names.
+pub(crate) fn programs_from_env() -> Result<Programs, String> {
+    let named = std::env::var(PROGRAMS_VAR).unwrap_or_default();
+    let lines = named.lines().map(str::trim);
+    lines
+        .filter(|line| !line.is_empty())
+        .map(read_program)
+        .collect()
+}
+
+/// What the role names, as this host serves it: a change of any part ends one process and starts another.
+#[derive(Clone, PartialEq, Eq)]
+struct Route {
+    model: String,
+    wire_model: String,
+    address: SocketAddrV4,
+    base_path: String,
+    shape: EmbedShape,
+    program: Vec<String>,
+}
+
+/// What the role names now. `Ok(None)`: nothing. `Err`: something this host does not serve, and why.
+fn named(gate: &Gate, view: &dyn View, programs: &Programs) -> Result<Option<Route>, String> {
+    let in_force = |key| gate.machine_setting_in_force(&key);
+    let listed = |roles: Value| {
+        let offers = roles.as_map()?.get(ROLE)?.as_list()?.iter();
+        let offers = offers.filter_map(Value::as_text).map(str::to_string);
+        Some((ROLE.to_string(), offers.collect::<Vec<_>>()))
+    };
+    let roles = in_force(keys::ROLES).and_then(listed).into_iter().collect();
+    let season = in_force(keys::SEASON);
+    let season = season.as_ref().and_then(Value::as_text);
+    // The role is the vault's, the catalogue's rows stand where the Owner put them: at the vault's own place, or for
+    // the whole of a world. The first place whose rows serve the role is taken, the vault's own before the others.
+    let rows = view.scan(&kinds::OFFER, &[]).into_iter();
+    let worlds: BTreeSet<Place> = rows
+        .map(|(_, row)| row.place)
+        .filter(|place| *place == Place::whole_world(place.world))
+        .collect();
+    let mut why = None;
+    for place in std::iter::once(log_place()).chain(worlds) {
+        let offers = nearest_rows(view, &kinds::OFFER, place, |row: &OfferRow| {
+            row.name.clone()
+        });
+        // An offer an agent outside this engine answers at is passed over, as in every walk.
+        let offers = offers
+            .into_iter()
+            .filter(|(_, (_, row))| !row.outside_agent);
+        let offers = offers.map(|(name, (_, row))| (name, row.offer())).collect();
+        let models = nearest_rows(view, &kinds::MODEL, place, |row: &Model| row.id.clone());
+        let seasons = nearest_rows(view, &kinds::SEASON, place, |row: &Season| row.name.clone());
+        let from = BindingFrom {
+            purposes: &BTreeMap::new(),
+            roles: &roles,
+            season: season
+                .and_then(|name| seasons.get(name))
+                .map(|(_, row)| row),
+            callers_models: &[],
+            prefer_local: false,
+            offers: &offers,
+            models: &models.into_iter().map(|(id, (_, row))| (id, row)).collect(),
+            localities: &BTreeMap::new(),
+        };
+        // A role nothing lists offers for names nothing, and so does an empty list.
+        let bound = role_binding::bind(&Bind::Role(ROLE.into()), CallKind::Embed, &from);
+        let Some(bound) = bound.filter(|b| !(b.able.is_empty() && b.unable.is_empty())) else {
+            continue;
+        };
+        let by_name = |row: &Provider| row.name.clone();
+        let providers = nearest_rows(view, &kinds::PROVIDER, place, by_name);
+        for offer in bound.able.iter().filter_map(|name| offers.get(name)) {
+            let provider = providers.get(&offer.provider).map(|(_, row)| row);
+            match route_of(offer, provider, programs) {
+                Ok(route) => return Ok(Some(route)),
+                Err(e) => why = why.or(Some(format!("the offer {}: {e}", offer.name))),
+            }
+        }
+        why = why.or(Some(
+            "no offer it names is one of the catalogue for embeddings".into(),
+        ));
+    }
+    why.map_or(Ok(None), Err)
+}
+
+/// The route of an offer this host serves; `Err`: why it does not. `model.local_only` stops none: what is served
+/// here never leaves the machine.
+fn route_of(
+    offer: &Offer,
+    provider: Option<&Provider>,
+    programs: &Programs,
+) -> Result<Route, String> {
+    let provider = provider.ok_or("its provider is not in the catalogue")?;
+    let name = &provider.name;
+    let codec = provider
+        .codecs
+        .get(&CallKind::Embed)
+        .filter(|_| provider.filler == Wire::Embed.pack());
+    let shape = codec
+        .and_then(|codec| EmbedShape::of_codec(codec))
+        .filter(|shape| matches!(shape, EmbedShape::OpenAi | EmbedShape::Infinity))
+        .ok_or_else(|| {
+            format!("its provider {name} speaks neither openai.embed nor infinity.embed")
+        })?;
+    if provider.login.is_some() {
+        return Err(format!(
+            "its provider {name} takes a login, and a program of this machine is handed none"
+        ));
+    }
+    let address = provider
+        .host
+        .as_deref()
+        .and_then(|host| host.parse::<SocketAddrV4>().ok());
+    let address = address
+        .filter(|at| *at.ip() == Ipv4Addr::LOCALHOST && at.port() != 0)
+        .ok_or_else(|| format!("its provider {name} is not at 127.0.0.1:<port>"))?;
+    let program = programs
+        .get(name)
+        .ok_or_else(|| format!("this host was given no program for its provider {name}"))?;
+    if offer.wire_model.starts_with('-') {
+        return Err("a program could read its provider's name for the model as an option".into());
+    }
+    let filled = |word: &String| {
+        word.replace("{host}", &address.ip().to_string())
+            .replace("{port}", &address.port().to_string())
+            .replace("{model}", &offer.wire_model)
+    };
+    Ok(Route {
+        model: offer.model.clone(),
+        wire_model: offer.wire_model.clone(),
+        address,
+        base_path: provider.base_path.trim_end_matches('/').to_string(),
+        shape,
+        program: program.iter().map(filled).collect(),
+    })
+}
+
+/// The one embedder object a host that was given programs installs at its open. What serves behind it follows the
+/// role ([`HomeEmbedder::follow`]); with nothing named, it answers nothing.
+pub struct HomeEmbedder {
+    programs: Programs,
+    follows: Mutex<Follows>,
+}
+
+/// The role as it was last read, the commit it was read at, and the server of what it named.
+struct Follows {
+    read_at: Option<u64>,
+    named: Result<Option<Route>, String>,
+    server: Option<Arc<Server>>,
+}
+
+impl HomeEmbedder {
+    pub(crate) fn of(programs: Programs) -> HomeEmbedder {
+        let follows = Follows {
+            read_at: None,
+            named: Ok(None),
+            server: None,
+        };
+        HomeEmbedder {
+            programs,
+            follows: Mutex::new(follows),
+        }
+    }
+
+    fn follows(&self) -> MutexGuard<'_, Follows> {
+        self.follows.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn server(&self) -> Option<Arc<Server>> {
+        self.follows().server.clone()
+    }
+
+    /// Reads the role again when the vault moved on. What it names now is started and bound to the index; what it
+    /// named before is let go. The host asks this before each tick.
+    pub(crate) fn follow(self: &Arc<Self>, gate: &mut Gate) {
+        let seq = gate.seq();
+        if self.follows().read_at == Some(seq) {
+            return;
+        }
+        self.follows().read_at = Some(seq);
+        let view = gate.store_snapshot();
+        // A copy that has not joined yet holds no vault to bind for.
+        let Some(vault) = identity(&view).map(|identity| identity.vault.0) else {
+            return;
+        };
+        let named = named(gate, &view, &self.programs);
+        if self.follows().named == named {
+            return;
+        }
+        gate.unbind_index_embedder();
+        let server = match &named {
+            Ok(Some(route)) => Some(Server::start(route.clone())),
+            Ok(None) => None,
+            Err(why) => {
+                eprintln!("host.embedder: the role {ROLE} is not served here: {why}");
+                None
+            }
+        };
+        let before = {
+            let mut follows = self.follows();
+            follows.named = named;
+            std::mem::replace(&mut follows.server, server.clone())
+        };
+        if let Some(before) = before {
+            before.end();
+        }
+        if let Some(server) = server {
+            let bound = gate.bind_index_embedder(self.clone(), server.link(vault));
+            debug_assert!(bound, "this host installed this very embedder at its open");
+        }
+    }
+}
+
+impl Drop for HomeEmbedder {
+    fn drop(&mut self) {
+        if let Some(server) = self.server() {
+            server.end();
+        }
+    }
+}
+
+impl Embedder for HomeEmbedder {
+    fn embed(&self, text: &str) -> Option<Vec<f32>> {
+        self.server()?.take_or_ask(text)
+    }
+    fn space(&self) -> Id {
+        self.server()
+            .map_or_else(unnamed_space, |server| server.space)
+    }
+    fn embed_question(&self, question: &str, within_ms: u64) -> Option<Vec<f32>> {
+        self.server()?
+            .question(question, Duration::from_millis(within_ms))
+    }
+    fn progress(&self) -> Option<u64> {
+        self.server()?.progress()
+    }
+}
+
+/// The server of one route: its process, the texts it was handed and the vectors that came in.
+struct Server {
+    route: Route,
+    space: Id,
+    http: HttpPort,
+    state: Mutex<State>,
+    /// Told when a text comes to wait, when a question waited for nothing, and at the end.
+    news: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    ended: bool,
+    process: Option<Process>,
+    /// The texts that wait for the server, the first first; the ones it is asked for now are still among them.
+    waiting: VecDeque<(Id, String)>,
+    /// The vectors that came in, each with when, until the tick takes them.
+    came: BTreeMap<Id, (Instant, Vec<f32>)>,
+    /// The texts the server gives no vector, however short they are cut.
+    refused: BTreeSet<Id>,
+    /// How many requests of the fill were answered, a refusal among them.
+    answers: u64,
+    /// The texts that found no room since an answer came or was taken.
+    passed_over: usize,
+    /// How many texts the next request takes; 0 is 1.
+    texts: usize,
+    /// A question waited for nothing, and the server has answered nothing since.
+    silent: bool,
+    /// The last line the host said of it.
+    said: String,
+}
+
+/// The process of a server, and the watcher that ends its whole group when this host lets go of it or is gone.
+struct Process {
+    child: Child,
+    watcher: Child,
+    session: Id,
+    /// The sockets it was proved to listen with; none until it is.
+    sockets: BTreeSet<u64>,
+    /// It was proved, and it gave a word a vector.
+    answers: bool,
+}
+
+impl Process {
+    /// The watcher reads the end of its input and ends the group, at once and by force after a while. Both are
+    /// waited for beside the host, the process last: its number is nobody else's before the watcher is done.
+    fn end(mut self) {
+        drop(self.watcher.stdin.take());
+        std::thread::spawn(move || {
+            let _ = self.watcher.wait();
+            let _ = self.child.wait();
+        });
+    }
+}
+
+/// What the thread of a server does after a step.
+enum Next {
+    /// The server answered: on at once.
+    Answered,
+    Now,
+    /// The process comes up: it is looked at again soon.
+    Soon,
+    /// The server is at fault: a pause, longer each time.
+    Later,
+}
+
+impl Server {
+    fn start(route: Route) -> Arc<Server> {
+        let reached = Reached {
+            address: Address::Fixed(route.address.into()),
+            look_up: None,
+            over_tls: false,
+            leaves_in_the_clear_beyond_this_machine: false,
+        };
+        let network = Network {
+            leads_to: BTreeMap::from([(route.address.to_string(), reached)]),
+            deadline: FILL,
+            largest_answer: LARGEST_ANSWER,
+            more_trusted_roots: Vec::new(),
+            resolver: Resolver::Fixed(BTreeMap::new()),
+        };
+        let names = [route.model.as_bytes(), route.wire_model.as_bytes()];
+        let server = Arc::new(Server {
+            space: Id::of(PURPOSE_SPACE, &names),
+            http: HttpPort::new(network),
+            state: Mutex::default(),
+            news: Condvar::new(),
+            route,
+        });
+        let runs = server.clone();
+        std::thread::spawn(move || runs.run());
+        server
+    }
+
+    /// The link the Gate proves before it hands a text over: a supervised channel to this very process.
+    fn link(self: &Arc<Self>, vault: Id) -> Link {
+        let body = pack_model_wire::body(Wire::Embed);
+        let transport = Transport::Runtime(self.clone());
+        let path = ModelPath {
+            call: PortCall::new(EMBEDDER, WORK_VECTOR).filled_by(Wire::Embed.pack()),
+            entry: Wire::Embed.serve(),
+            pin: body.pin(),
+            body: Arc::new(body),
+            transport: transport.clone(),
+            outside: Vec::new(),
+        };
+        let server = self.clone();
+        let attest = move || {
+            Some(Session {
+                vault,
+                generation: server.session()?,
+                kind: ChannelKind::Supervised,
+                transport: transport.clone(),
+            })
+        };
+        Link {
+            path,
+            expected: ChannelKind::Supervised,
+            attest: Some(Arc::new(attest)),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// One line to whoever runs the host, once until another takes its place. It names no word of a row.
+    fn say(&self, line: String) {
+        let mut state = self.state();
+        if state.said != line && !state.ended {
+            eprintln!(
+                "host.embedder: {} at {}: {line}",
+                self.route.model, self.route.address
+            );
+            state.said = line;
+        }
+    }
+
+    /// The session of the process, while that very process lives and is proved to answer.
+    fn session(&self) -> Option<Id> {
+        let mut state = self.state();
+        let process = state.process.as_mut().filter(|process| process.answers)?;
+        matches!(process.child.try_wait(), Ok(None)).then_some(process.session)
+    }
+
+    /// The end of it: the process is ended, and nothing is asked any more.
+    fn end(&self) {
+        let mut state = self.state();
+        state.ended = true;
+        state.waiting.clear();
+        if let Some(process) = state.process.take() {
+            process.end();
+        }
+        self.news.notify_all();
+    }
+
+    // What the tick and a question ask, on the Gate's thread.
+
+    /// The vector of a text that came in; else the text waits for the server, when there is room.
+    fn take_or_ask(&self, text: &str) -> Option<Vec<f32>> {
+        let key = text_fingerprint(text);
+        let mut state = self.state();
+        if let Some((_, vector)) = state.came.remove(&key) {
+            state.passed_over = 0;
+            return Some(vector);
+        }
+        if state.refused.contains(&key) || state.waiting.iter().any(|(waits, _)| *waits == key) {
+            return None;
+        }
+        if state.waiting.len() < WINDOW {
+            state.waiting.push_back((key, text.to_string()));
+            self.news.notify_all();
+        } else {
+            state.passed_over += 1;
+        }
+        None
+    }
+
+    /// The count of the answers, while there is room for a text or a vector to be taken. A vector that is not found
+    /// among as many texts as may wait is of a text that is gone: it holds the tick at no more of them.
+    fn progress(&self) -> Option<u64> {
+        let state = self.state();
+        let to_take = !state.came.is_empty() && state.passed_over < WINDOW;
+        (state.waiting.len() < WINDOW || to_take).then_some(state.answers)
+    }
+
+    /// The vector of a question, within `within` and [`QUESTION`]. One the model refuses is asked by its first half,
+    /// as a row's text is ([`Server::alone`]). A server that let one question wait for nothing gets no other before
+    /// it has answered something: its thread asks it.
+    fn question(&self, question: &str, within: Duration) -> Option<Vec<f32>> {
+        if self.state().silent || within < A_MOMENT {
+            return None;
+        }
+        let until = Instant::now() + within.min(QUESTION);
+        let mut asked = question;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if let Some(mut vectors) = self.vectors(&[asked], left) {
+                return vectors.pop();
+            }
+            if until.saturating_duration_since(Instant::now()) < A_MOMENT {
+                self.state().silent = true;
+                self.news.notify_all();
+                return None;
+            }
+            asked = &question[..question.floor_char_boundary(asked.len() / 2)];
+            if asked.len() < SHORTEST {
+                return None;
+            }
+        }
+    }
+
+    // What the server's own thread does.
+
+    /// Starts the process, proves it and asks it for what waits, until the end.
+    fn run(&self) {
+        let mut pause = PAUSE;
+        loop {
+            let next = if self.session().is_some() {
+                self.fill()
+            } else {
+                self.stand_up()
+            };
+            let wait = match next {
+                Next::Answered => {
+                    pause = PAUSE;
+                    Duration::ZERO
+                }
+                Next::Now => Duration::ZERO,
+                Next::Soon => COMES_UP,
+                Next::Later => {
+                    let longer = (pause * 2).min(LONGEST_PAUSE);
+                    std::mem::replace(&mut pause, longer)
+                }
+            };
+            let waited = self
+                .news
+                .wait_timeout_while(self.state(), wait, |state| !state.ended);
+            if waited.unwrap_or_else(PoisonError::into_inner).0.ended {
+                return;
+            }
+        }
+    }
+
+    /// One step toward a process that is proved to answer at the address.
+    fn stand_up(&self) -> Next {
+        let mut state = self.state();
+        let runs = state
+            .process
+            .as_mut()
+            .map(|process| (process.child.id(), process.child.try_wait()));
+        let group = match runs {
+            Some((group, Ok(None))) => group,
+            Some((_, ended)) => {
+                state.process.take().into_iter().for_each(Process::end);
+                state.refused.clear();
+                drop(state);
+                let how = ended.ok().flatten().map(|status| status.to_string());
+                self.say(format!(
+                    "its program ended ({}) and is started again",
+                    how.unwrap_or_default()
+                ));
+                return Next::Later;
+            }
+            None => {
+                drop(state);
+                return self.launch().map_or_else(
+                    |why| {
+                        self.say(format!("its program is not started: {why}"));
+                        Next::Later
+                    },
+                    |()| Next::Soon,
+                );
+            }
+        };
+        drop(state);
+        let sockets = listening_at(self.route.address);
+        if sockets.is_empty() || !held_by(group, &sockets) {
+            return Next::Soon;
+        }
+        if let Some(process) = &mut self.state().process {
+            process.sockets = sockets;
+        }
+        if self.vectors(&[A_WORD], FILL).is_none() {
+            return Next::Soon;
+        }
+        let mut state = self.state();
+        state.silent = false;
+        if let Some(process) = &mut state.process {
+            process.answers = true;
+        }
+        drop(state);
+        self.say("it answers".into());
+        Next::Now
+    }
+
+    /// Starts the program at an address nobody listens at, in a process group of its own, with a watcher as every
+    /// program of this host has one ([`WATCH`]). It is handed nothing of the host's own: no variable that names it.
+    fn launch(&self) -> Result<(), String> {
+        let free = TcpListener::bind(self.route.address);
+        drop(free.map_err(|e| format!("another program is at the address ({})", e.kind()))?);
+        let mut words = self.route.program.iter();
+        let mut command = Command::new(words.next().ok_or("it has no name")?);
+        command.args(words).process_group(0);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("ONEIRON_") {
+                command.env_remove(name);
+            }
+        }
+        let mut child = command.spawn().map_err(|e| e.to_string())?;
+        let group = child.id().to_string();
+        let mut watcher = Command::new("sh");
+        watcher.args(["-c", WATCH, "sh", &group]).process_group(0);
+        watcher
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let watcher = match watcher.spawn() {
+            Ok(watcher) => watcher,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("nothing would end it with this host: {e}"));
+            }
+        };
+        let count = STARTED.fetch_add(1, Ordering::Relaxed).to_le_bytes();
+        let process = Process {
+            session: Id::of(SESSION, &[&std::process::id().to_le_bytes(), &count]),
+            child,
+            watcher,
+            sockets: BTreeSet::new(),
+            answers: false,
+        };
+        self.say("its program is started; it must listen at this very address to be asked".into());
+        let mut state = self.state();
+        if state.ended {
+            process.end();
+        } else {
+            state.process = Some(process);
+        }
+        Ok(())
+    }
+
+    /// One request for the texts that wait first; with none, a look at a silent server or a wait for a text.
+    fn fill(&self) -> Next {
+        let mut state = self.state();
+        if state.waiting.is_empty() && !state.silent && !state.ended {
+            let waited = self.news.wait_timeout(state, IDLE);
+            state = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
+        let silent = state.silent;
+        let first = state.waiting.iter().take(state.texts.max(1));
+        let texts: Vec<String> = first.map(|(_, text)| text.clone()).collect();
+        drop(state);
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        if texts.is_empty() {
+            let answers = silent && self.vectors(&[A_WORD], FILL).is_some();
+            if answers {
+                self.state().silent = false;
+            }
+            return if silent && !answers {
+                Next::Later
+            } else {
+                Next::Now
+            };
+        }
+        let began = Instant::now();
+        match self.vectors(&texts, FILL) {
+            Some(vectors) => {
+                self.answered(vectors, Some(began.elapsed()));
+                Next::Answered
+            }
+            None if texts.len() > 1 => {
+                self.state().texts = 1;
+                Next::Now
+            }
+            None => self.alone(texts[0]),
+        }
+    }
+
+    /// The text that waits first got no vector alone. When a word gets none either, the server is at fault: the text
+    /// waits, whole, behind the others. Else the text is, most often too long for the model: what it begins with is
+    /// asked in its place, the half of it and again the half. One that is refused to the last is given up for as long
+    /// as this process lives, and its row stays owed.
+    fn alone(&self, text: &str) -> Next {
+        let mut asked = text;
+        while self.vectors(&[A_WORD], FILL).is_some() {
+            if let Some(vectors) = self.vectors(&[asked], FILL) {
+                self.answered(vectors, None);
+                return Next::Answered;
+            }
+            asked = &text[..text.floor_char_boundary(asked.len() / 2)];
+            if asked.len() < SHORTEST {
+                let mut state = self.state();
+                state.answers += 1;
+                if let Some((key, _)) = state.waiting.pop_front() {
+                    state.refused.insert(key);
+                }
+                drop(state);
+                self.say(
+                    "it refuses a row's text however short it is cut: the row has no vector".into(),
+                );
+                return Next::Answered;
+            }
+        }
+        let mut state = self.state();
+        if let Some(first) = state.waiting.pop_front() {
+            state.waiting.push_back(first);
+        }
+        Next::Later
+    }
+
+    /// The vectors of the texts that wait first. `took`: how long the request took that asked for them as they are.
+    fn answered(&self, vectors: Vec<Vec<f32>>, took: Option<Duration>) {
+        let mut state = self.state();
+        state.texts = match took {
+            Some(took) if took > A_BATCH => vectors.len() / 2,
+            Some(took) if took < A_BATCH / 2 => (vectors.len() * 2).clamp(state.texts, TEXTS),
+            _ => state.texts,
+        };
+        let now = Instant::now();
+        state
+            .came
+            .retain(|_, (when, _)| now.duration_since(*when) < UNTAKEN);
+        for vector in vectors {
+            if let Some((key, _)) = state.waiting.pop_front() {
+                state.came.insert(key, (now, vector));
+            }
+        }
+        state.answers += 1;
+        state.passed_over = 0;
+        state.silent = false;
+    }
+
+    /// The vectors of `texts`, in their order: none when no whole answer of finite numbers comes within `within`.
+    fn vectors(&self, texts: &[&str], within: Duration) -> Option<Vec<Vec<f32>>> {
+        let part = |text: &&str| slot::Part::Text {
+            text: text.to_string(),
+            signature: None,
+        };
+        let message = slot::Message {
+            role: slot::Role::User,
+            parts: texts.iter().map(part).collect(),
+        };
+        let asked = slot::SlotRequest {
+            kind: slot::CallKind::Embed,
+            model: self.route.wire_model.clone(),
+            route: slot::Route {
+                provider: self.route.model.clone(),
+                codec: String::new(),
+                host: None,
+                base_path: self.route.base_path.clone(),
+                login: None,
+            },
+            messages: vec![message],
+            tools: Vec::new(),
+            params: BTreeMap::new(),
+            provider_options: BTreeMap::new(),
+            schema: None,
+            deadline: None,
+            limits: slot::limits_not_stated(),
+            voice: None,
+            raw_controls: Vec::new(),
+        };
+        let shape = self.route.shape;
+        let document = shape
+            .documents(&asked, &self.route.wire_model)
+            .ok()?
+            .pop()?;
+        let request = WireRequest {
+            act: Id::of(REQUEST, &[&document.request.body]),
+            number: 0,
+            destination: self.route.address.to_string(),
+            method: document.request.method,
+            path: format!("{}{}", self.route.base_path, document.request.path),
+            query: document.request.query,
+            headers: document.request.headers,
+            header: None,
+            payload: document.request.body,
+            is_look_up: false,
+            within_ms: Some(u64::try_from(within.as_millis()).unwrap_or(u64::MAX)),
+        };
+        let answer = self.sent(request.act, &postcard::to_allocvec(&request).ok()?)?;
+        let answer = FarAnswer::read(&answer).filter(|answer| answer.status == 200)?;
+        let body = serde_json::from_slice(&answer.body).ok()?;
+        let vectors = shape.vectors(&body, document.count)?;
+        vectors
+            .iter()
+            .flatten()
+            .all(|x| x.is_finite())
+            .then_some(vectors)
+    }
+
+    /// One request to the process, and its whole answer. It leaves only while the sockets that listen at the address
+    /// are the ones the process was proved by; else the process is proved again before anything is asked.
+    fn sent(&self, act: Id, request: &[u8]) -> Option<Vec<u8>> {
+        let listening = listening_at(self.route.address);
+        {
+            let mut state = self.state();
+            let process = state.process.as_mut()?;
+            if listening.is_empty() || process.sockets != listening {
+                process.answers = false;
+                return None;
+            }
+        }
+        match self.http.send(act, request) {
+            SendOutcome::Sent { answer } => Some(answer),
+            SendOutcome::Failed { .. } | SendOutcome::Unknown => None,
+        }
+    }
+}
+
+impl ModelPort for Server {
+    /// One request of the wire (a `WireRequest`) to the process of `generation`, and its answer (a `FarAnswer`).
+    fn accept(&self, generation: Id, bytes: &[u8]) -> Option<Vec<u8>> {
+        let same = self.session() == Some(generation);
+        same.then(|| self.sent(Id::of(REQUEST, &[bytes]), bytes))
+            .flatten()
+    }
+}
+
+/// The sockets that listen at exactly `at`, by the system's numbers: the ones a connection to it comes to.
+#[cfg(target_os = "linux")]
+fn listening_at(at: SocketAddrV4) -> BTreeSet<u64> {
+    const LISTENS: &str = "0A";
+    let here = format!(
+        "{:08X}:{:04X}",
+        u32::from_ne_bytes(at.ip().octets()),
+        at.port()
+    );
+    let table = std::fs::read_to_string("/proc/net/tcp").unwrap_or_default();
+    let socket = |line: &str| {
+        let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+        let listens = fields.get(1) == Some(&here.as_str()) && fields.get(3) == Some(&LISTENS);
+        fields.get(9).filter(|_| listens)?.parse().ok()
+    };
+    table.lines().filter_map(socket).collect()
+}
+
+/// Whether the processes of the group `group` hold every one of `sockets`.
+#[cfg(target_os = "linux")]
+fn held_by(group: u32, sockets: &BTreeSet<u64>) -> bool {
+    let entries = |folder: String| std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let in_group = |process: &std::path::Path| {
+        // Behind the program's name, which may hold anything: the state, the parent, the group.
+        let stat = std::fs::read_to_string(process.join("stat")).unwrap_or_default();
+        let behind = stat.rsplit_once(')').map_or("", |(_, behind)| behind);
+        behind.split_ascii_whitespace().nth(2) == Some(group.to_string().as_str())
+    };
+    let mut left = sockets.clone();
+    for process in entries("/proc".into())
+        .map(|entry| entry.path())
+        .filter(|path| in_group(path))
+    {
+        for handle in entries(process.join("fd").display().to_string()) {
+            let leads_to = std::fs::read_link(handle.path()).unwrap_or_default();
+            let leads_to = leads_to.to_string_lossy();
+            let socket = leads_to
+                .strip_prefix("socket:[")
+                .and_then(|rest| rest.strip_suffix(']'));
+            if let Some(socket) = socket.and_then(|number| number.parse().ok()) {
+                left.remove(&socket);
+            }
+        }
+    }
+    left.is_empty()
+}
+
+/// This system shows nobody which socket listens: that one does, at an address where a connection is taken.
+#[cfg(not(target_os = "linux"))]
+fn listening_at(at: SocketAddrV4) -> BTreeSet<u64> {
+    let taken = std::net::TcpStream::connect_timeout(&at.into(), COMES_UP).is_ok();
+    taken.then_some(0).into_iter().collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn held_by(_group: u32, _sockets: &BTreeSet<u64>) -> bool {
+    true
+}

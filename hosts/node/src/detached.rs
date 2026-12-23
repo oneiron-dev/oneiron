@@ -430,7 +430,7 @@ pub(crate) fn parse_completion_strict(bytes: &[u8]) -> Option<Completion> {
 }
 
 /// Nearest in-force rows of a `pack-model-routing` catalogue table at or above `place`.
-fn nearest_rows<T: Serialize + serde::de::DeserializeOwned>(
+pub(crate) fn nearest_rows<T: Serialize + serde::de::DeserializeOwned>(
     view: &dyn View,
     kind: &Name,
     place: Place,

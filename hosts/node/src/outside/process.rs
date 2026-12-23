@@ -167,7 +167,8 @@ pub(super) fn scratch_given(
 }
 
 /// The watcher's line: it waits for the end of its input, then ends the process group `$1` (TERM, and KILL after).
-const WATCH: &str = r#"read line; kill -TERM -- "-$1" 2>/dev/null; sleep 5; kill -KILL -- "-$1" 2>/dev/null"#;
+pub(super) const WATCH: &str =
+    r#"read line; kill -TERM -- "-$1" 2>/dev/null; sleep 5; kill -KILL -- "-$1" 2>/dev/null"#;
 
 /// What one request asks for, in its body's JSON.
 #[derive(Deserialize)]

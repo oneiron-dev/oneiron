@@ -43,7 +43,8 @@ pub struct RunRow {
 pub struct AskArgs {
     /// The question's words. Empty with a `vector`: a search by the vector alone.
     pub question: String,
-    /// The question's vector, made by the caller's embedder; the pack never invents a missing one.
+    /// The question's vector, made by the caller's embedder. `None`: the embedder bound to the vault's index makes
+    /// one of the question's words (`CoreCalls::question_vector`); with none bound the words answer alone.
     pub vector: Option<Vec<f32>>,
     /// The space `vector` was made in (the id the embedder names); `None`: an embedder that names none.
     pub vector_space: Option<Id>,

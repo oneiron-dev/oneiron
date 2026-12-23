@@ -4,7 +4,8 @@
 //! installed embedder object bound via [`Gate::bind_index_embedder`] to a proved home
 //! [`ModelChannel`] (`InProcess`, `Supervised`, or live `Paired` as `Yours` for this vault and
 //! owner) may embed, and only after verifying the exact live index source revision and transitive
-//! lineage (`NarrowedView::word_sources`) on the same stable snapshot.
+//! lineage (`NarrowedView::word_sources`) on the same stable snapshot. A question is embedded by the
+//! same bound embedder on the same proof ([`Gate::question_vector`]).
 
 use super::{CoreCommit, land};
 use crate::commit::{
@@ -23,8 +24,8 @@ use core_base::register::Refusal;
 use core_gate_read::model_routes::{self, Destination};
 use core_machine::MachineId;
 use core_memory::index::{
-    Embedder, TextEntry, VectorFill, WORK_VECTOR, decode_row_key, encode_row_key, text_key,
-    vector_fill,
+    Embedder, TextEntry, VectorFill, WORK_VECTOR, decode_row_key, encode_row_key,
+    owe_vectors_again, rows_without_vector, text_key, vector_fill,
 };
 use core_memory::keys::{archive_key_of, entity_of_document_key, mark_key_of, row_of_side_key};
 use core_memory::shapes::TABLE_DOCUMENT;
@@ -150,7 +151,8 @@ impl FeedRecency {
 
 impl Gate {
     /// Binds the installed `Ports::embedder` object to `link` when `embedder` is the exact
-    /// installed object and `link` targets `(ports::EMBEDDER, WORK_VECTOR)`.
+    /// installed object and `link` targets `(ports::EMBEDDER, WORK_VECTOR)`. After a bind to
+    /// another space the next tick owes the vectors again ([`owe_after_bind`]).
     pub fn bind_index_embedder(
         &mut self,
         embedder: Arc<dyn Embedder + Send + Sync>,
@@ -170,34 +172,98 @@ impl Gate {
         let generation = self.index_embedder.next_binding_gen.saturating_add(1);
         self.index_embedder.next_binding_gen = generation;
         let path = link.path.clone();
+        let at_home = is_home_channel(link.expected);
         self.index_embedder.binding = Some(BoundIndexEmbedder {
             embedder: Arc::downgrade(&embedder),
             registry: Arc::new(Registry::new(vec![link])),
             path,
             generation,
+            at_home,
         });
+        self.index_embedder.bound_anew = true;
         self.index_embedder.deferred_no_answer.clear();
         true
     }
+
+    /// Ends the binding: from here no row's words and no question reach the embedder. The vectors
+    /// that stand are kept, for a caller that hands a vector of their space and for a bind to it.
+    pub fn unbind_index_embedder(&mut self) {
+        self.index_embedder.binding = None;
+        self.index_embedder.deferred_no_answer.clear();
+    }
+
+    /// The space of the embedder bound at home, whether it answers now or not. `None`: none is.
+    pub(crate) fn bound_index_space(&self) -> Option<Id> {
+        let installed = self.ports.embedder.as_ref()?;
+        installed_binding(self, installed)?;
+        let bound = self.index_embedder.binding.as_ref()?;
+        bound.at_home.then(|| installed.space())
+    }
+
+    /// The vector of a question in the bound space, with that space: what lets a search by words
+    /// alone find a row by its meaning. `None`: no embedder proves a home channel, or it gives no
+    /// vector within `within_ms` and its own bound; the words then answer alone.
+    pub(crate) fn question_vector(&self, question: &str, within_ms: u64) -> Option<(Vec<f32>, Id)> {
+        let installed = self.ports.embedder.as_ref()?;
+        let proved = prove_home_channel(self, installed)?;
+        let facts = Facts {
+            path: &proved.path,
+            vault: proved.vault,
+            owner: proved.owner,
+            machines: &self.folded.machine,
+        };
+        let vector = proved
+            .registry
+            .with_channel(proved.channel, &facts, |transport, _| {
+                matches!(transport, Transport::Runtime(_))
+                    .then(|| installed.embed_question(question, within_ms))
+            })
+            .flatten()
+            .flatten()?;
+        let usable = !vector.is_empty() && vector.iter().all(|x| x.is_finite());
+        usable.then(|| (vector, installed.space()))
+    }
+}
+
+/// The first tick after a bind: when a row has no vector of the bound space and no marker of its
+/// own, as after a change of embedder, every vector is owed again ([`owe_vectors_again`]). A row
+/// written from then on owes its own.
+pub(super) fn owe_after_bind(gate: &mut Gate, times: Times) -> Result<Option<CommitDone>, Refusal> {
+    if !std::mem::take(&mut gate.index_embedder.bound_anew) {
+        return Ok(None);
+    }
+    let Some(space) = gate.bound_index_space() else {
+        return Ok(None);
+    };
+    let snap = gate.store.snapshot();
+    let lacking = rows_without_vector(&snap, space);
+    if lacking.iter().all(|key| snap.owes_for(&WORK_VECTOR, key)) {
+        return Ok(None);
+    }
+    let commit =
+        CoreCommit::new(gate, WORK_VECTOR, &space.to_stored()).batch(owe_vectors_again(&snap));
+    let landed = land(gate, commit, times);
+    gate.index_embedder.bound_anew = landed.is_err();
+    landed.map(Some)
 }
 
 /// Returns the installed embedder and live runtime session metadata when bound and currently
 /// proving a home channel; clears deferred `NoAnswer` suppression when readiness drops.
 pub(super) fn bound_home_embedder(gate: &mut Gate) -> Option<BoundHomeReady> {
-    let Some(installed) = gate.ports.embedder.clone() else {
+    let ready = ready_home(gate);
+    if ready.is_none() {
         gate.index_embedder.deferred_no_answer.clear();
-        return None;
-    };
-    let Some(proved) = prove_home_channel(gate, &installed) else {
-        gate.index_embedder.deferred_no_answer.clear();
-        return None;
-    };
+    }
+    ready
+}
+
+/// The installed embedder and its live runtime session, while it is bound and proves a home channel.
+fn ready_home(gate: &Gate) -> Option<BoundHomeReady> {
+    let installed = gate.ports.embedder.clone()?;
+    let proved = prove_home_channel(gate, &installed)?;
     let owner = proved.owner;
     let binding_gen = proved.binding_gen;
-    let Some(session_gen) = proved_runtime_session(gate, proved) else {
-        gate.index_embedder.deferred_no_answer.clear();
-        return None;
-    };
+    let session_gen = proved_runtime_session(gate, proved)?;
     let space = installed.space();
     Some(BoundHomeReady {
         embedder: installed,
@@ -206,6 +272,25 @@ pub(super) fn bound_home_embedder(gate: &mut Gate) -> Option<BoundHomeReady> {
         session_gen,
         space,
     })
+}
+
+impl BoundHomeReady {
+    /// True while the embedder's last word on `marker` was no answer and neither the marker, its
+    /// text, its source, the binding nor what the embedder has answered has moved since.
+    fn waits(&self, gate: &Gate, snap: &Snapshot, marker: &Marker, progress: u64) -> bool {
+        let Some(asked) = gate.index_embedder.deferred_no_answer.get(&marker.key) else {
+            return false;
+        };
+        let stands =
+            |key: &RowKey, version: Id| snap.get(key).is_some_and(|row| row.version() == version);
+        asked.binding_gen == self.binding_gen
+            && asked.session_gen == self.session_gen
+            && asked.space == self.space
+            && asked.progress == progress
+            && asked.marker_token == marker.token
+            && stands(&text_key(&marker.key), asked.text_version)
+            && decode_row_key(&marker.key).is_some_and(|row| stands(&row, asked.source_version))
+    }
 }
 
 /// Drops in-memory deferral and stale-witness entries whose markers are no longer pending.
@@ -287,60 +372,51 @@ pub(crate) fn latch_stale_vector_markers(gate: &mut Gate) {
 
 /// True when `gate` has a proved home embedder and at least one runnable `WORK_VECTOR` marker.
 pub(crate) fn has_runnable_vector_work(gate: &Gate, snap: &Snapshot) -> bool {
-    let Some(installed) = gate.ports.embedder.as_ref() else {
+    if gate.ports.embedder.is_none() {
         return false;
-    };
+    }
     let markers = snap.markers(&WORK_VECTOR);
     if markers.is_empty() {
         return false;
     }
-    let Some(proved) = prove_home_channel(gate, installed) else {
+    let Some(ready) = ready_home(gate) else {
         return false;
     };
-    let owner = proved.owner;
-    let binding_gen = proved.binding_gen;
-    let Some(session_gen) = proved_runtime_session(gate, proved) else {
+    let Some(progress) = ready.embedder.progress() else {
         return false;
     };
-    let space = installed.space();
     let feed = FeedRecency::of(gate);
     let times = Times {
         recording: Moment(0),
         authority: Moment(0),
     };
-    markers.iter().any(
-        |m| match resolve_live_source(gate, snap, m, owner, times, &feed) {
-            IndexSourceState::NothingOwed => true,
-            IndexSourceState::Blocked => false,
-            IndexSourceState::Live(witness) => {
-                !is_deferred_no_answer(gate, m, binding_gen, session_gen, space, &witness)
-            }
-        },
-    )
+    markers.iter().any(|m| {
+        !ready.waits(gate, snap, m, progress)
+            && !matches!(
+                resolve_live_source(gate, snap, m, ready.owner, times, &feed),
+                IndexSourceState::Blocked
+            )
+    })
 }
 
 /// True when `marker` is actionable (live and not deferred, or nothing-owed) under the current
-/// snapshot of `gate`.
+/// snapshot of `gate`, for an embedder that has come to `progress`.
 pub(super) fn marker_is_runnable(
     gate: &Gate,
     marker: &Marker,
     ready: &BoundHomeReady,
+    progress: u64,
     times: Times,
 ) -> bool {
     let snap = gate.store.snapshot();
-    let feed = FeedRecency::of(gate);
-    match resolve_live_source(gate, &snap, marker, ready.owner, times, &feed) {
-        IndexSourceState::NothingOwed => true,
-        IndexSourceState::Blocked => false,
-        IndexSourceState::Live(witness) => !is_deferred_no_answer(
-            gate,
-            marker,
-            ready.binding_gen,
-            ready.session_gen,
-            ready.space,
-            &witness,
-        ),
+    if ready.waits(gate, &snap, marker, progress) {
+        return false;
     }
+    let feed = FeedRecency::of(gate);
+    !matches!(
+        resolve_live_source(gate, &snap, marker, ready.owner, times, &feed),
+        IndexSourceState::Blocked
+    )
 }
 
 /// Drains one `WORK_VECTOR` marker only through the bound installed home embedder and exact live
@@ -366,6 +442,10 @@ pub(super) fn vector_one_bound(
     };
     let binding_gen = proved.binding_gen;
     let space = installed.space();
+    // Read before the text is handed over: an answer that comes in from here on is not missed.
+    let Some(progress) = installed.progress() else {
+        return Ok(None);
+    };
     let snap = gate.store.snapshot();
     let source = {
         let feed = FeedRecency::of(gate);
@@ -388,19 +468,25 @@ pub(super) fn vector_one_bound(
         owner: proved.owner,
         machines: &gate.folded.machine,
     };
-    let Some((session_gen, filled)) = proved
+    let Some((asked, filled)) = proved
         .registry
         .with_channel(proved.channel, &facts, |transport, session_gen| {
             if !matches!(transport, Transport::Runtime(_)) {
                 return None;
             }
-            if is_deferred_no_answer(gate, marker, binding_gen, session_gen, space, &witness) {
+            let asked = DeferredVectorWork {
+                binding_gen,
+                session_gen,
+                space,
+                progress,
+                marker_token: marker.token,
+                text_version: witness.text_version,
+                source_version: witness.source_version,
+            };
+            if gate.index_embedder.deferred_no_answer.get(&marker.key) == Some(&asked) {
                 return None;
             }
-            Some((
-                session_gen,
-                vector_fill(&snap, &marker.key, installed.as_ref()),
-            ))
+            Some((asked, vector_fill(&snap, &marker.key, installed.as_ref())))
         })
         .flatten()
     else {
@@ -418,17 +504,9 @@ pub(super) fn vector_one_bound(
             commit.batch(batch)
         }
         VectorFill::NoAnswer => {
-            gate.index_embedder.deferred_no_answer.insert(
-                marker.key.clone(),
-                DeferredVectorWork {
-                    binding_gen,
-                    session_gen,
-                    space,
-                    marker_token: marker.token,
-                    text_version: witness.text_version,
-                    source_version: witness.source_version,
-                },
-            );
+            gate.index_embedder
+                .deferred_no_answer
+                .insert(marker.key.clone(), asked);
             return Ok(None);
         }
     };
@@ -440,27 +518,6 @@ pub(super) fn vector_one_bound(
 fn clear_marker_state(gate: &mut Gate, marker_key: &[u8]) {
     gate.index_embedder.deferred_no_answer.remove(marker_key);
     gate.index_embedder.stale_witnesses.remove(marker_key);
-}
-
-fn is_deferred_no_answer(
-    gate: &Gate,
-    marker: &Marker,
-    binding_gen: u64,
-    session_gen: Id,
-    space: Id,
-    witness: &LiveWitness,
-) -> bool {
-    gate.index_embedder
-        .deferred_no_answer
-        .get(&marker.key)
-        .is_some_and(|deferred| {
-            deferred.binding_gen == binding_gen
-                && deferred.session_gen == session_gen
-                && deferred.space == space
-                && deferred.marker_token == marker.token
-                && deferred.text_version == witness.text_version
-                && deferred.source_version == witness.source_version
-        })
 }
 
 fn live_vault_owner(gate: &Gate) -> Option<PersonId> {

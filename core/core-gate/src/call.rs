@@ -3888,6 +3888,12 @@ fn run_body_with_input(
                     &read.snapshot
                 };
                 crate::core_body::part_b::vault::receipts(&cx, receipt_view, &f.input, &facts)?
+            } else if *verb == crate::core_body::part_a::memory::SEARCH {
+                let embed = |question: &str| gate.question_vector(question, u64::MAX);
+                crate::core_body::part_a::memory::search_by_meaning(&cx, &view, &f.input, embed)?
+            } else if *verb == crate::core_body::part_a::memory::VECTOR_STATUS {
+                let bound = gate.bound_index_space();
+                crate::core_body::part_a::memory::vector_status(&view, bound)
             } else {
                 body(&cx, &view, &f.input, &facts)?
             };
