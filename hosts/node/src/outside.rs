@@ -18,6 +18,7 @@ mod process;
 pub mod rented;
 pub mod retire;
 pub(crate) mod websocket;
+pub mod weights;
 
 pub use beside::Beside;
 pub use confine::Confine;

@@ -29,6 +29,26 @@ at the intended place. The plan at one place is independent of every other place
   cap on put, even if a description claims a copy. A new cap does not hide old revisions.
   The floor is a minimum to preserve, not a claim of free space.
 
+## Copies
+
+Grant `library.copy.report` to a machine that keeps copies, and `library.copy.where` to whoever
+may see where they stand, at the plan's place.
+
+* A machine reads a copy's manifest, its licence and every other pinned file in one run, then
+  reports it. The evidence names the machine, place, volume, copy, build, pin and manifest
+  digests, the run and its times, logical and measured bytes, and the file and reason if it
+  failed. It is refused from any other caller or place, when it contradicts itself or holds a
+  name no plan could, and when it is not newer than the run that stands. Proof of a build the
+  plan in force does not name is refused too. A machine that is sent no plan (any residence
+  level below a full copy) still reports: its evidence is held against the plan wherever it is
+  read. The same evidence again changes nothing.
+* `library.copy.where` takes `{}`. `wanted` lists the builds the plan asks for with no proved
+  copy here. A copy stands `Missing`, `Held` (there, not proved), `Verified` or `Served`.
+  `planned` says whether the plan in force names its build, `due` whether it must be read again.
+* `library.copy.verify_every_ms` is the Owner's cadence for reading each copy again. Unset means
+  **not set**: no check is scheduled. Zero leaves every copy due. A machine that is off marks
+  nothing; its copies are still shown `due` once their time has passed.
+
 ## Jobs: asked for here, run by the GPU queue
 
 A lead asks for a run with `library.job.request`, an operator approves it with
@@ -61,4 +81,5 @@ which places it under its own checks.
   job can be given up with such a word. For another run, ask under a new ticket.
 
 There is no file, account, acquisition or inference operation here. No description,
-rank or byte total proves possession, availability, access, safety or permission.
+rank or byte total proves possession, availability, access, safety or permission. Evidence proves
+a copy's bytes and nothing else: no leave to run them, and nothing about the hub.

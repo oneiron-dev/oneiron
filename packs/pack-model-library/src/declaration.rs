@@ -75,11 +75,12 @@ pub fn declaration() -> Declaration {
         JOB_HELD,
         JOB_UNKNOWN,
     ];
+    crate::copy::declare(&mut d);
     d
 }
 
 /// A cap of the Owner's: the smaller is stricter, zero is a real cap and no value is none.
-fn cap(name: Name) -> KeyDecl {
+pub(crate) fn cap(name: Name) -> KeyDecl {
     KeyDecl::new(
         name,
         Value::Absent,

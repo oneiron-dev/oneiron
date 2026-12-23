@@ -1,12 +1,15 @@
-//! A catalogue of intent, and the jobs asked for over it. Nothing here discovers, fetches, runs or
-//! serves models.
+//! A catalogue of intent, the jobs asked for over it, and what machines proved of their copies of
+//! it. Nothing here discovers, fetches, runs or serves models.
 
 pub mod catalogue;
+pub mod copy;
 mod declaration;
 pub mod forms;
 pub mod job;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_copy;
 
 pub use declaration::declaration;
 pub use forms::{Entry, PlanRevision, forms};

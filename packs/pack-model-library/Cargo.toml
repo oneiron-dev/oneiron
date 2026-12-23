@@ -1,6 +1,6 @@
 [package]
 name = "pack-model-library"
-description = "Place-scoped model plans and the Owner's byte budget, separate from observed copies."
+description = "Place-scoped model plans and the Owner's byte budget, and beside them what machines proved of their copies."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

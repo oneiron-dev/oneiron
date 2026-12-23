@@ -4,7 +4,7 @@
 use crate::forms::{Build, Entry, Hub, List, PlanRevision, Put, PutResult, Read};
 use crate::{
     BUDGET, DIGEST, HEAD, INVALID_PLAN, OWNER_REQUIRED, PUT, READ, REVISION, STALE_REVISION,
-    UNREADABLE, job,
+    UNREADABLE, copy, job,
 };
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -62,16 +62,27 @@ impl CompiledBody for Library {
             .find(|v| &v.name == name)
             .ok_or_else(unreadable)?;
         let frame = read_input(verb, &cx.place, input)?;
+        let direct = !core.called_by_a_body();
         if name == &PUT {
-            let owner = cx.actor_is_owner(&core.owners()?) && !core.called_by_a_body();
+            let owner = cx.actor_is_owner(&core.owners()?) && direct;
             return put(args(&frame.args)?, cx, view, owner);
         }
-        if name != &READ {
-            return job::call(name, &frame.args, cx, view, core);
+        if name == &copy::REPORT {
+            return copy::report(args(&frame.args)?, cx, view, direct);
         }
-        let list = scoped_read(args(&frame.args)?, cx, view)?;
+        if name == &copy::VERIFY {
+            return copy::ask_again(input, cx, view, direct);
+        }
+        let output = if name == &copy::WHERE {
+            let copy::Where {} = args(&frame.args)?;
+            encode(&copy::copies(cx, view)?)
+        } else if name == &READ {
+            encode(&scoped_read(args(&frame.args)?, cx, view)?)
+        } else {
+            return job::call(name, &frame.args, cx, view, core);
+        };
         Ok(Answer {
-            output: encode(&list),
+            output,
             ..Answer::default()
         })
     }
@@ -300,23 +311,20 @@ fn validate(plan: &Put) -> Result<Totals<'_>, Refusal> {
     Ok(totals)
 }
 
+/// The build an entry asks for: none when it describes a copy, or its hub has no weights to give.
+pub(crate) fn wanted_build(e: &Entry) -> Option<&Build> {
+    let asks = matches!(e.hub, Hub::Public | Hub::Gated) && e.held_description.is_none();
+    asks.then(|| e.smaller.as_ref().unwrap_or(&e.original))
+}
+
 fn count_entry(e: &Entry, totals: &mut Totals<'_>) -> Result<(), Refusal> {
-    match e.hub {
-        Hub::NoWeights => Ok(()),
-        Hub::Public | Hub::Gated | Hub::Gone if e.held_description.is_some() => {
-            add(&mut totals.held, e.original.size_bytes.unwrap_or(0))
-        }
-        Hub::Public | Hub::Gated => {
-            let size = e
-                .smaller
-                .as_ref()
-                .unwrap_or(&e.original)
-                .size_bytes
-                .unwrap_or(0);
-            add(&mut totals.wanted, size)
-        }
-        Hub::Gone => Ok(()),
+    if let Some(build) = wanted_build(e) {
+        return add(&mut totals.wanted, build.size_bytes.unwrap_or(0));
     }
+    if e.hub == Hub::NoWeights || e.held_description.is_none() {
+        return Ok(());
+    }
+    add(&mut totals.held, e.original.size_bytes.unwrap_or(0))
 }
 
 fn proposal<'a>(idx: usize, e: &'a Entry, totals: &mut Totals<'a>) -> Result<(), Refusal> {
@@ -388,7 +396,7 @@ fn reference(s: &str, reject_globs: bool) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn build(b: &Build, allow_empty_weights_meta: bool) -> Result<(), Refusal> {
+pub(crate) fn build(b: &Build, allow_empty_weights_meta: bool) -> Result<(), Refusal> {
     literal(&b.repo, "")?;
     if b.repo.matches('/').count() > 1 || b.repo.contains("..") || b.repo.ends_with('.') {
         return Err(invalid("expected a Hub repository"));

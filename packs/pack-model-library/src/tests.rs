@@ -1,4 +1,7 @@
 use crate::catalogue::scoped_read;
+use crate::copy::{
+    COPY, DUE, INVALID_COPY, NOT_IN_PLAN, OLD_RUN, VERIFY, VERIFY_EVERY, WRONG_CALLER,
+};
 use crate::forms::{Build, Hub, INPUT, LIST, List, Put, PutResult, QUERY, Read, SAVED};
 use crate::*;
 use core_pack_api::base::fingerprint::Id;
@@ -84,12 +87,14 @@ fn declaration_and_body_agree() {
     let mut names = FormNames::default();
     forms(&mut names);
     let d = declaration();
-    assert_eq!(names.against(&d), Ok(10));
+    assert_eq!(names.against(&d), Ok(15));
     assert_eq!(d.pin(), body().pin());
     assert_eq!(d.body, BodyForm::Compiled);
-    assert!(d.jobs.is_empty());
+    let jobs: Vec<_> = d.jobs.iter().map(|job| &job.name).collect();
+    assert_eq!(jobs, [&VERIFY]);
     assert!(d.work.is_empty());
-    assert_eq!(d.kinds.len(), 3);
+    let kinds: Vec<_> = d.kinds.iter().map(|kind| &kind.name).collect();
+    assert_eq!(kinds, [&HEAD, &REVISION, &JOB, &COPY, &DUE]);
     assert!(d.kinds.iter().all(|k| k.shape == Shape::Table));
     assert_eq!(d.effects.len(), 1);
     assert!(!d.effects[0].guarded);
@@ -106,7 +111,19 @@ fn declaration_and_body_agree() {
     assert!(read_verb.ports.is_empty());
     assert_eq!((&read_verb.input, &read_verb.output), (&QUERY, &LIST));
 
-    assert_eq!(d.keys.len(), 6);
+    let keys: Vec<_> = d.keys.iter().map(|key| &key.name).collect();
+    assert_eq!(
+        keys,
+        [
+            &BUDGET,
+            &GPU_MS_PER_DAY,
+            &ACTIVE_JOBS,
+            &RUN_MS_PER_JOB,
+            &FACTS_PER_DAY,
+            &GPU_MACHINES,
+            &VERIFY_EVERY,
+        ]
+    );
     let key = &d.keys[0];
     assert_eq!(key.name, BUDGET);
     assert_eq!(key.default, Value::Absent);
@@ -127,6 +144,10 @@ fn declaration_and_body_agree() {
             JOB_CONFLICT,
             JOB_HELD,
             JOB_UNKNOWN,
+            WRONG_CALLER,
+            NOT_IN_PLAN,
+            OLD_RUN,
+            INVALID_COPY,
         ]
     );
 }

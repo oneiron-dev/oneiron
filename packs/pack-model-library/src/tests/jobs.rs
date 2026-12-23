@@ -98,9 +98,14 @@ fn jobs_add_settings_and_references_and_no_execution() {
         assert_eq!(key.places, [PlaceKind::Vault], "{name}");
         assert!(!key.set_by.is_normal(), "{name} is the Owner's to set");
     }
-    assert!(d.jobs.is_empty() && d.work.is_empty());
+    // The copies' one Schedule, and the one power it is fired under: it marks a row, runs nothing.
+    let schedules: Vec<_> = d.jobs.iter().map(|job| &job.name).collect();
+    assert_eq!(schedules, [&VERIFY]);
+    assert!(d.work.is_empty());
     assert!(d.ports_offered.is_empty() && d.ports_filled.is_empty());
-    assert!(d.grant_asked.powers.is_empty() && d.words.role_presets.is_empty());
+    let powers: Vec<_> = d.grant_asked.powers.iter().collect();
+    assert_eq!(powers, [&VERIFY]);
+    assert!(d.words.role_presets.is_empty());
     assert_eq!(d.direct_only, [JOB_APPROVE]);
     for name in [JOB_REQUEST, JOB_APPROVE, JOB_RETURN] {
         let verb = d.verbs.iter().find(|verb| verb.name == name).unwrap();
