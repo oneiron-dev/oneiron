@@ -4,7 +4,8 @@
 mod laboratory;
 
 use core_gate::core_body::part_a::memory::{SEARCH, SearchHit, SearchQuery};
-use core_gate::core_body::part_a::scope::{Nothing, READ_ROOMS, ScopeRoom};
+use core_gate::core_body::part_a::scope::{MAKE_ROOM, Nothing, READ_ROOMS, ScopeRoom};
+use core_pack_api::ActInput;
 use core_pack_api::decls::grant::{Holder, Reach, roles};
 use core_pack_api::rows::conversation::*;
 use core_pack_api::rows::memory::{RecordBody, Source};
@@ -447,7 +448,8 @@ fn cross_place_room_link_never_sets_conversations_roster() {
     assert_eq!(hits_c.len(), 1);
 }
 
-/// A room returned by `scope.read_rooms` with `in_now: false` (ingester left) is skipped.
+/// A room returned by `scope.read_rooms` with `in_now: false` (ingester left) is skipped, alone at its place or
+/// listed before the room at the same place that the ingester is in.
 #[test]
 fn left_room_with_in_now_false_is_skipped_in_roster_selection() {
     let mut k = Kept::open();
@@ -471,24 +473,44 @@ fn left_room_with_in_now_false_is_skipped_in_roster_selection() {
     assert!(k.lab.rows(&TABLE_CONVERSATION).is_empty());
     assert!(k.found(k.reader, "luminescentorchard").is_empty());
 
-    // At a place where the ingester is currently in a room (`in_now: true`), that room is chosen.
-    let active_place = world("active");
-    let active_room = k.lab.make_room(active_place);
+    // `scope.make_room` keeps a place to one room, so two stand at one place when two machines each made theirs before
+    // they heard of the other. The seat joins both.
+    let place = inside(left_room.place, "made on two machines");
+    let mut second = k.lab.vault.pair_a_second_machine();
+    second.reopen(); // a member's role is in force on a joined copy from its next open
+    let made_here = k.lab.make_room(place).id;
+    let frame = ActInput {
+        place: Some(place),
+        args: raw(&Nothing),
+        ..ActInput::default()
+    };
+    let made = second.call_frame_signed(Some(k.reader.key), MAKE_ROOM, frame, place);
+    let made_there: Id = decode(&done(made, &MAKE_ROOM).0);
+    k.lab.vault.exchange_with(&mut second);
+    let in_order = [made_here.min(made_there), made_here.max(made_there)];
+    let [left_room, active_room] = in_order.map(|id| Room { id, place });
+    for room in [left_room, active_room] {
+        k.lab.enter(room);
+        k.lab.join(k.seat);
+    }
+
+    // The leave is stamped by a clock an hour ahead, so the ingest falls inside the seat's stay in the left room and
+    // the Gate would take either roster: `in_now` alone tells them apart. A leave stamped before the ingest closes the
+    // place to the seat whichever room is named, for every room at a row's place must admit its reader.
+    let now = k.lab.vault.now();
+    k.lab.vault.machine.later(3_600_000);
+    k.lab.enter(left_room);
+    k.lab.leave(k.seat);
+    k.lab.vault.machine.at(now);
     k.lab.enter(active_room);
-    k.lab.vault.give(
-        Holder::person(k.seat.person),
-        Some(roles::MEMBER),
-        &[],
-        Reach::At(active_place),
-    );
-    k.lab.allow(k.seat, &[powers::SESSION_INGEST]);
-    k.lab.join(k.seat);
-    let seen_active: Vec<ScopeRoom> = k.lab.done(Some(k.seat.key), READ_ROOMS, &Nothing);
-    assert!(
-        seen_active
-            .iter()
-            .any(|r| r.room == active_room.id && r.in_now)
-    );
+    let seen: Vec<ScopeRoom> = k.lab.done(Some(k.seat.key), READ_ROOMS, &Nothing);
+    let listed = |room: Room, in_now| ScopeRoom {
+        room: room.id,
+        place,
+        in_now,
+    };
+    assert_eq!(seen, [listed(left_room, false), listed(active_room, true)]);
+
     let active = k.ingest(&session("while enrolled"));
     assert_eq!(
         conversation_within(&mut k.lab, active.conversation),
