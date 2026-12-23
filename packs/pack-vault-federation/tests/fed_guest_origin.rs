@@ -150,7 +150,7 @@ fn read(vault: &mut Vault, place: Place) -> ReadAnswer {
 fn shipped_pin_and_the_three_original_read_fields_stay_intact() {
     let pin = declaration().pin();
     assert_eq!(pin, body().pin());
-    assert_eq!(pin.version, Version::new(0, 2, 0));
+    assert_eq!(pin.version, Version::new(0, 4, 0));
     assert_eq!(
         hex::encode(&pin.hash.0),
         "be85c085b1bcd4505937e6fcf073a1b21ec1015704135131eaf9febd19bf5bbd"

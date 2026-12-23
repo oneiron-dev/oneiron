@@ -228,3 +228,17 @@ fn an_erase_reaches_a_ready_filing_with_the_body_switched_off() {
     };
     assert_eq!(row.read_in_form::<Head>().unwrap(), kept);
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION.
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.1.0 8980a7ab0118313c83259188ceba34e32466662f7ba354a9f661455e4ec7b0fd",
+    );
+}
+
+#[rustfmt::skip]
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;
