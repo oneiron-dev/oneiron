@@ -6,7 +6,9 @@
 //! own request, with its own schema and its own checks of the reply.
 
 use core_gate::core_body::part_a::memory::{
-    EDIT_DOCUMENT, EditDocumentInput, PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput,
+    ARCHIVE, DELETE, DELETE_OWN, DELETE_PICKED, EDIT_DOCUMENT, ERASE, ERASE_PICKED,
+    EditDocumentInput, PUT_ENTITY, PUT_RECORD, PickedRow, PutEntityInput, PutRecordInput, REDACT,
+    Redaction,
 };
 use core_gate::types::{CallAnswer, ReceiptEnd};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -1172,6 +1174,328 @@ fn a_release_that_changes_a_screening_list_is_an_owners_to_bring() {
         1,
         "an Owner's upgrade brings the new list"
     );
+}
+
+#[test]
+fn non_owner_cannot_delete_erase_or_redact_owner_only_shipped_text() {
+    let mut desk = Desk::open(vec![the_slates(), the_tools()]);
+    let (list, longer) = the_list();
+    assert_eq!(kept_out(&mut desk, "before"), 0);
+
+    // Owner edits the Owner-only screening list so an active fork is in force.
+    let _: Edited = desk.vault.owner(documents::EDIT, &longer, log_place());
+    assert_eq!(kept_out(&mut desk, "owner_fork"), 1);
+    let active_text = desk.seen(&list).text;
+    let entity = desk
+        .seen(&list)
+        .entity
+        .expect("the entity keeping the Owner-only fork");
+    let entity_key = RowKey::by_id(TABLE_ENTITY, entity.0);
+
+    // Collect document text-op and layout-op rows belonging to that entity.
+    let doc_keys: Vec<RowKey> = desk
+        .vault
+        .rows_and_reopen()
+        .into_iter()
+        .map(|(k, _)| k)
+        .filter(|k| {
+            k.table == core_memory::shapes::TABLE_DOCUMENT
+                && core_memory::keys::entity_of_document_key(k) == Some(entity)
+        })
+        .collect();
+    let text_op_key = doc_keys
+        .iter()
+        .find(|k| core_memory::text_ops::op_of_key(k).is_some())
+        .cloned()
+        .expect("Owner-only fork has text op rows");
+    let layout_op_key = doc_keys
+        .iter()
+        .find(|k| core_memory::layout_ops::layout_op_of_key(k).is_some())
+        .cloned()
+        .expect("Owner-only fork has layout op rows");
+
+    // Mira sees the vault place and holds Memory delete / delete_own / erase / archive powers, but is no Owner.
+    let mira = desk.vault.let_in("Mira", Some(log_place()));
+    desk.vault.give(
+        Holder::person(mira.person),
+        None,
+        &[DELETE, DELETE_OWN, ERASE, ARCHIVE],
+        Reach::At(log_place()),
+    );
+
+    let assert_mira_refused = |desk: &mut Desk, verb: Name, args: Vec<u8>, label: &str| {
+        let frame = ActInput {
+            place: Some(log_place()),
+            args,
+            ..ActInput::default()
+        };
+        let answer = desk.vault.call(Some(mira.key), verb, frame, log_place());
+        let refusal = match desk.vault.settled(answer) {
+            Err((refusal, _)) => refusal,
+            Ok(done) => panic!("{label} must be refused, got {done:?}"),
+        };
+        assert_eq!(
+            refusal.word.as_str(),
+            "pack.text_owner_only",
+            "{label}: {refusal}"
+        );
+    };
+
+    // Every Memory removal/redaction/archive verb on the entity, text op, and layout op is refused.
+    for (target_name, target_key) in [
+        ("entity", &entity_key),
+        ("text_op", &text_op_key),
+        ("layout_op", &layout_op_key),
+    ] {
+        let picked = PickedRow {
+            key: target_key.clone(),
+            pick: None,
+        };
+        let redaction = Redaction {
+            key: target_key.clone(),
+            text: "wiped".into(),
+        };
+        assert_mira_refused(
+            &mut desk,
+            DELETE,
+            postcard::to_allocvec(target_key).expect("plain data"),
+            &format!("delete {target_name}"),
+        );
+        assert_mira_refused(
+            &mut desk,
+            DELETE_PICKED,
+            postcard::to_allocvec(&picked).expect("plain data"),
+            &format!("delete_picked {target_name}"),
+        );
+        assert_mira_refused(
+            &mut desk,
+            DELETE_OWN,
+            postcard::to_allocvec(target_key).expect("plain data"),
+            &format!("delete_own {target_name}"),
+        );
+        assert_mira_refused(
+            &mut desk,
+            ERASE,
+            postcard::to_allocvec(target_key).expect("plain data"),
+            &format!("erase {target_name}"),
+        );
+        assert_mira_refused(
+            &mut desk,
+            ERASE_PICKED,
+            postcard::to_allocvec(&picked).expect("plain data"),
+            &format!("erase_picked {target_name}"),
+        );
+        assert_mira_refused(
+            &mut desk,
+            REDACT,
+            postcard::to_allocvec(&redaction).expect("plain data"),
+            &format!("redact {target_name}"),
+        );
+        assert_mira_refused(
+            &mut desk,
+            ARCHIVE,
+            postcard::to_allocvec(target_key).expect("plain data"),
+            &format!("archive {target_name}"),
+        );
+    }
+
+    assert_eq!(
+        kept_out(&mut desk, "after_attacks"),
+        1,
+        "text_in_force still serves the Owner's fork"
+    );
+    assert_eq!(desk.seen(&list).text, active_text);
+
+    // Even when Mira seeded the entity and wrote the accepted fork ops herself, `delete_own` cannot remove them.
+    let param_path = pack_tool_connectors::screening::PARAMETER_INJECTION_FILE;
+    let param_list = file(&pack_tool_connectors::PACK, param_path);
+    let param_shipped = shipped(&the_tools().1, param_path);
+    let first_line = param_shipped
+        .lines()
+        .next()
+        .expect("parameter injection list has lines");
+    let param_edit = change(
+        &param_list,
+        first_line,
+        &format!("{first_line}\nmiras accepted phrase"),
+    );
+    let proposed: Edited =
+        desk.vault
+            .done_by(Some(mira.key), documents::EDIT, &param_edit, log_place());
+    let accept = AcceptArgs::Fork {
+        fork: proposed.document,
+        how: AcceptHow::Merge,
+    };
+    let _: Settled = desk.vault.owner(documents::ACCEPT, &accept, log_place());
+    let param_entity = desk
+        .seen(&param_list)
+        .entity
+        .expect("entity for parameter injection list");
+    let param_entity_key = RowKey::by_id(TABLE_ENTITY, param_entity.0);
+    let mira_own_doc_key = desk
+        .vault
+        .rows_and_reopen()
+        .into_iter()
+        .find(|(k, row)| {
+            k.table == core_memory::shapes::TABLE_DOCUMENT
+                && core_memory::keys::entity_of_document_key(k) == Some(param_entity)
+                && row.stamp.who == mira.person.0
+        })
+        .map(|(k, _)| k)
+        .expect("Mira wrote document op rows for the fork she proposed");
+    assert_mira_refused(
+        &mut desk,
+        DELETE_OWN,
+        postcard::to_allocvec(&param_entity_key).expect("plain data"),
+        "delete_own Mira-seeded entity",
+    );
+    assert_mira_refused(
+        &mut desk,
+        DELETE_OWN,
+        postcard::to_allocvec(&mira_own_doc_key).expect("plain data"),
+        "delete_own Mira-written document op",
+    );
+    assert!(
+        desk.seen(&param_list)
+            .text
+            .contains("miras accepted phrase"),
+        "accepted fork on parameter injection list stays intact"
+    );
+
+    // Owner's own erase still works and falls back to the shipped file.
+    desk.vault.erase(&entity_key, log_place());
+    assert_eq!(
+        kept_out(&mut desk, "after_owner_erase"),
+        0,
+        "Owner's own erase reverts to the shipped list"
+    );
+}
+
+#[test]
+fn non_owner_upgrade_with_active_fork_cannot_drop_rename_kind_or_clear_owner_only() {
+    const TAKE_UP: Name = Name::new("pack.accept_upgrade");
+    let tools = the_tools();
+    let mut desk = Desk::open(vec![the_slates(), tools.clone()]);
+    let (list, longer) = the_list();
+    let path = list.path.clone();
+
+    // Owner creates an active fork on `phrases/hidden_instructions.txt`.
+    let _: Edited = desk.vault.owner(documents::EDIT, &longer, log_place());
+    assert_eq!(kept_out(&mut desk, "before_upgrade"), 1);
+    let active_text = desk.seen(&list).text;
+
+    // Owner opens `pack.accept_upgrade` to Mira, who is no Owner.
+    let mira = desk.vault.let_in("Mira", None);
+    let opened = owner_open_key(TAKE_UP.as_str()).expect("the verb is one the Owner may open");
+    let powers = [TAKE_UP, setting_key_power(&opened).expect("a power's name")];
+    desk.vault
+        .give(Holder::person(mira.person), None, &powers, Reach::Vault);
+
+    let link_tools = |desk: &mut Desk, release: &Declaration, bytes: &'static [u8]| {
+        let mut files = pack_tool_connectors::body().shipped_files();
+        for held in files.iter_mut().filter(|(held, _)| *held == path) {
+            held.1 = bytes;
+        }
+        let body = pack_tool_connectors::body();
+        let body = Steered::pinned(release.pin(), body, Steps::default()).shipping(files);
+        desk.link(vec![the_slates(), linked(release.clone(), body)]);
+    };
+
+    let mira_accept = |desk: &mut Desk, release: &Declaration| -> CallAnswer {
+        let frame = ActInput {
+            args: release.encode(),
+            ..ActInput::default()
+        };
+        desk.vault
+            .call_frame_signed(Some(mira.key), TAKE_UP, frame, log_place())
+    };
+
+    // (a) Changing ONLY the file's bytes while an active fork is in force passes, and the fork stays in force.
+    let updated_bytes: &'static str =
+        format!("{}another shipped phrase\n", shipped(&tools.1, &path)).leak();
+    let mut bytes_only = tools.0.clone();
+    bytes_only.version = Version::new(tools.0.version.major + 1, 0, 0);
+    for file in bytes_only.files.iter_mut().filter(|f| f.path == path) {
+        *file = FileDecl::of(&path, updated_bytes.as_bytes());
+    }
+    link_tools(&mut desk, &bytes_only, updated_bytes.as_bytes());
+    done(mira_accept(&mut desk, &bytes_only), &TAKE_UP);
+    desk.vault.ticks(8);
+    assert_eq!(
+        desk.seen(&list).text,
+        active_text,
+        "Owner's active fork stays in force after bytes-only upgrade"
+    );
+    assert_eq!(kept_out(&mut desk, "after_bytes_only"), 1);
+
+    // (b) Clearing `owner_only` (moving the text to a plain preset) is refused even with an active fork.
+    let mut cleared = bytes_only.clone();
+    cleared.version = Version::new(bytes_only.version.major + 1, 0, 0);
+    for def in &mut cleared.definitions {
+        if def.kind == pack_tool_connectors::kinds::TEXT {
+            def.policy.retain(|p| p.file != path);
+            def.presets.push(path.clone());
+        }
+    }
+    link_tools(&mut desk, &cleared, updated_bytes.as_bytes());
+    let refusal = refused(mira_accept(&mut desk, &cleared));
+    assert_eq!(
+        refusal.word.as_str(),
+        "pack.text_owner_only",
+        "clearing owner_only must be refused: {refusal}"
+    );
+
+    // (c) Renaming the text's kind (keeping `parameter_injection.txt` untouched under `tools.text`) is refused,
+    // both with unchanged bytes and with changed bytes.
+    let renamed_bytes: &'static str = format!("{updated_bytes}renamed kind phrase\n").leak();
+    for (bump, bytes, label) in [
+        (2, updated_bytes.as_bytes(), "renaming kind (same bytes)"),
+        (3, renamed_bytes.as_bytes(), "renaming kind (new bytes)"),
+    ] {
+        let mut renamed = bytes_only.clone();
+        renamed.version = Version::new(bytes_only.version.major + bump, 0, 0);
+        for file in renamed.files.iter_mut().filter(|f| f.path == path) {
+            *file = FileDecl::of(&path, bytes);
+        }
+        for def in &mut renamed.definitions {
+            if def.kind == pack_tool_connectors::kinds::TEXT {
+                def.policy.retain(|p| p.file != path);
+            }
+        }
+        let (kind_v2, def_v2) = core_pack_api::shipped_texts(Name::new("tools.text_renamed"), &[]);
+        renamed.kinds.push(kind_v2);
+        renamed
+            .definitions
+            .push(def_v2.for_owners(Name::new("tools.policy.hidden_instructions"), &path));
+        link_tools(&mut desk, &renamed, bytes);
+        let refusal = refused(mira_accept(&mut desk, &renamed));
+        assert_eq!(
+            refusal.word.as_str(),
+            "pack.text_owner_only",
+            "{label} must be refused: {refusal}"
+        );
+    }
+
+    // (d) Dropping the Owner-only text entry (keeping `parameter_injection.txt` untouched) is refused.
+    let mut dropped = bytes_only.clone();
+    dropped.version = Version::new(bytes_only.version.major + 4, 0, 0);
+    for def in &mut dropped.definitions {
+        if def.kind == pack_tool_connectors::kinds::TEXT {
+            def.policy.retain(|p| p.file != path);
+        }
+    }
+    link_tools(&mut desk, &dropped, updated_bytes.as_bytes());
+    let refusal = refused(mira_accept(&mut desk, &dropped));
+    assert_eq!(
+        refusal.word.as_str(),
+        "pack.text_owner_only",
+        "dropping Owner-only text must be refused: {refusal}"
+    );
+
+    // Re-link the release still in force and confirm the Owner's fork is unchanged.
+    link_tools(&mut desk, &bytes_only, updated_bytes.as_bytes());
+    assert_eq!(desk.seen(&list).text, active_text);
+    assert_eq!(kept_out(&mut desk, "after_refusals"), 1);
 }
 
 // ---------------------------------------------------------------------------------------------

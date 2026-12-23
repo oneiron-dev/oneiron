@@ -34,6 +34,51 @@ pub fn entity_of(kind: &Name, path: &str) -> EntityId {
     core_memory::entity_id(kind, path.as_bytes())
 }
 
+/// The Owner-only shipped text that `(key, row)` belongs to, if any: checks an entity row or any document/layout row
+/// under it against `texts`, keeping the hot path free of hashing when no Owner-only text is in force or when a live
+/// entity is of another kind.
+pub fn owner_only_shipped_text<'a>(
+    texts: &'a core_pack::files::text::Texts,
+    key: &RowKey,
+    row: Option<&core_rows::store::Row>,
+) -> Option<&'a ShippedFile> {
+    if !texts.all().any(|(_, shipped)| shipped.owner_only) {
+        return None;
+    }
+    if key.table == core_rows::memory::TABLE_ENTITY {
+        if let Some(row) = row {
+            let of_kind = texts.of_kind(&row.kind)?;
+            if !of_kind.files.iter().any(|shipped| shipped.owner_only) {
+                return None;
+            }
+            if let Some(entity) = Id::from_stored(&key.key).map(EntityId)
+                && let Some(matched) = of_kind
+                    .files
+                    .iter()
+                    .find(|shipped| entity_of(&shipped.kind, &shipped.file.path) == entity)
+            {
+                return matched.owner_only.then_some(matched);
+            }
+            return of_kind.files.iter().find(|shipped| shipped.owner_only);
+        }
+        let entity = Id::from_stored(&key.key).map(EntityId)?;
+        return texts.all().find_map(|(_, shipped)| {
+            (shipped.owner_only && entity_of(&shipped.kind, &shipped.file.path) == entity)
+                .then_some(shipped)
+        });
+    }
+    if key.table == core_memory::shapes::TABLE_DOCUMENT {
+        let entity = core_memory::keys::entity_of_document_key(key)
+            .or_else(|| key.key.get(..33).and_then(Id::from_stored).map(EntityId))?;
+        return texts.all().find_map(|(_, shipped)| {
+            (shipped.owner_only && entity_of(&shipped.kind, &shipped.file.path) == entity)
+                .then_some(shipped)
+        });
+    }
+    row.and_then(|row| texts.of_kind(&row.kind))
+        .and_then(|of_kind| of_kind.files.iter().find(|shipped| shipped.owner_only))
+}
+
 /// The file `path` of `pack` at the pin in force, and what the declaration of that pin says of it as a text (`None`: a
 /// file, but no text a vault forks). `whole`: the whole view, whose catalogue row says which pin that is.
 pub fn in_force(

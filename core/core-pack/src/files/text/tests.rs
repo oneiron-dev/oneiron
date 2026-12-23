@@ -105,6 +105,41 @@ proptest! {
         let found = words_in_force(&PLAN, of_file, of_branch).expect("one text block resolves");
         prop_assert_eq!(found, branch.or(shipped));
     }
+
+    /// A non-Owner bringing a declaration may only change an Owner-only text's bytes (and only when a fork is in
+    /// force); dropping it, renaming its kind, or clearing `owner_only` is always refused.
+    #[test]
+    fn non_owner_bring_refuses_drop_kind_rename_or_cleared_owner_only(
+        kept_owner_only in any::<bool>(),
+        kept_words in words_of_a_release(),
+        incoming in prop::option::of((any::<bool>(), any::<bool>(), words_of_a_release())),
+    ) {
+        let other_kind = Name::new("garden.other_text");
+        let kept = ShippedFile {
+            kind: PLAN,
+            file: file(&kept_words),
+            owner_only: kept_owner_only,
+        };
+        let brought: Vec<ShippedFile> = incoming
+            .iter()
+            .map(|(same_kind, owner_only, words)| ShippedFile {
+                kind: if *same_kind { PLAN } else { other_kind.clone() },
+                file: file(words),
+                owner_only: *owner_only,
+            })
+            .collect();
+        let got = judge_non_owner_bring(&kept, &brought);
+        let expected = if !kept_owner_only {
+            OwnerBring::Allowed
+        } else {
+            match &incoming {
+                Some((true, true, words)) if words == &kept_words => OwnerBring::Allowed,
+                Some((true, true, _)) => OwnerBring::NeedsActiveFork,
+                _ => OwnerBring::Refused,
+            }
+        };
+        prop_assert_eq!(got, expected);
+    }
 }
 
 /// What the cells of a text's head say reads back as it was kept, and a cell that does not read refuses.

@@ -14,12 +14,16 @@ use crate::types::CoreFacts;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_gate_read::overlay::Overlay;
-use core_gate_read::shipped_text::{Branches, branches, stage_update, words_of};
+use core_gate_read::shipped_text::{
+    Branches, branches, owner_only_shipped_text, stage_update, words_of,
+};
 use core_grant::HolderPerson;
-use core_pack::files::text::{LinkedFiles, ShippedFile, Staged, shipped_files};
+use core_pack::files::text::{
+    LinkedFiles, OwnerBring, ShippedFile, Staged, judge_non_owner_bring, shipped_files,
+};
 use core_pack_api::{ActContext, Declaration, Pin};
 use core_rows::memory::WriteContext;
-use core_rows::store::{Batch, KindDecl, View};
+use core_rows::store::{Batch, KindDecl, Row, RowKey, View};
 
 /// Refuses one of Memory's own verbs on the entity that keeps a vault's branches of a text a pack ships: its head reads
 /// as the file its pin declared, for whoever calls, and its words are changed on a branch.
@@ -34,20 +38,51 @@ pub(crate) fn no_shipped_text(facts: &CoreFacts<'_>, kind: &Name) -> Result<(), 
     Err(Refusal::new(core_pack::words::TEXT_BASE_PINNED, why))
 }
 
-/// Refuses a declaration that would change which words of a text kept for the Owners are in force, where the one who
-/// brings it is no Owner: with no branch of the vault's in force it is the file of the pin in force that every body
-/// reads, so another file there is a change of the text. Where a branch is in force its words stay whoever brings the
-/// pack, and the new file waits beside it.
+/// True for a call an Owner of the vault made himself: not for another person, an agent, a pack, a machine, or a
+/// nested call made by another body inside an Owner's act.
+fn is_direct_owner(cx: &ActContext, facts: &CoreFacts<'_>) -> bool {
+    let (grants, people) = (&facts.folded.grant, &facts.folded.people);
+    facts.called_by.is_none()
+        && cx
+            .actor
+            .as_person()
+            .is_some_and(|person| core_grant::is_owner(person, grants, people))
+}
+
+/// Refuses a Memory verb (`delete`, `delete_picked`, `delete_own`, `erase`, `erase_picked`, `redact`, `archive`,
+/// `restore`) on an entity or document row keeping an Owner-only shipped text when the caller is not an Owner acting
+/// directly.
+pub(crate) fn owners_text_row(
+    cx: &ActContext,
+    facts: &CoreFacts<'_>,
+    key: &RowKey,
+    row: Option<&Row>,
+) -> Result<(), Refusal> {
+    let Some(shipped) = owner_only_shipped_text(&facts.tables.texts, key, row) else {
+        return Ok(());
+    };
+    if is_direct_owner(cx, facts) {
+        return Ok(());
+    }
+    let why = format!(
+        "{} is kept for the Owners: only an Owner may remove or alter the rows that keep it",
+        shipped.file.path
+    );
+    Err(Refusal::new(core_pack::words::TEXT_OWNER_ONLY, why))
+}
+
+/// Refuses a declaration that would change which words of a text kept for the Owners are in force, or drop, rename the
+/// kind of, or clear `owner_only` on such a text, where the one who brings it is no Owner: with no branch of the
+/// vault's in force it is the file of the pin in force that every body reads, so another file there is a change of the
+/// text. Where a branch is in force only a change of the file's bytes passes for a non-Owner, and the new file waits
+/// beside it.
 pub(super) fn owners_bring(
     cx: &ActContext,
     view: &dyn View,
     facts: &CoreFacts<'_>,
     decl: &Declaration,
 ) -> Result<(), Refusal> {
-    let (grants, people) = (&facts.folded.grant, &facts.folded.people);
-    let actor = cx.actor.as_person();
-    let is_owner = actor.is_some_and(|person| core_grant::is_owner(person, grants, people));
-    if is_owner && facts.called_by.is_none() {
+    if is_direct_owner(cx, facts) {
         return Ok(());
     }
     let row = core_pack::read_row(view, &decl.name)?;
@@ -57,20 +92,25 @@ pub(super) fn owners_bring(
     };
     let in_force = row.declaration(&pin.hash)?;
     let brought = shipped_files(decl);
+    let refuse = |path: &str| {
+        let pack = &decl.name;
+        let why = format!(
+            "this declaration of {pack} changes {path}, which is kept for the Owners: an Owner brings it"
+        );
+        Err(Refusal::new(core_pack::words::TEXT_OWNER_ONLY, why))
+    };
     for kept in shipped_files(&in_force) {
-        let same = |new: &ShippedFile| new.owner_only && new.file == kept.file;
-        if !kept.owner_only || brought.iter().any(same) {
-            continue;
-        }
-        let kind = in_force.kinds.iter().find(|kind| kind.name == kept.kind);
-        let forked = kind.map(|kind| branches(view, kind, &kept.file.path));
-        let forked = forked.transpose()?.flatten();
-        if forked.as_ref().and_then(Branches::active).is_none() {
-            let (pack, path) = (&decl.name, &kept.file.path);
-            let why = format!(
-                "this declaration of {pack} changes {path}, which is kept for the Owners: an Owner brings it"
-            );
-            return Err(Refusal::new(core_pack::words::TEXT_OWNER_ONLY, why));
+        match judge_non_owner_bring(&kept, &brought) {
+            OwnerBring::Allowed => continue,
+            OwnerBring::Refused => return refuse(&kept.file.path),
+            OwnerBring::NeedsActiveFork => {
+                let kind = in_force.kinds.iter().find(|kind| kind.name == kept.kind);
+                let forked = kind.map(|kind| branches(view, kind, &kept.file.path));
+                let forked = forked.transpose()?.flatten();
+                if forked.as_ref().and_then(Branches::active).is_none() {
+                    return refuse(&kept.file.path);
+                }
+            }
         }
     }
     Ok(())

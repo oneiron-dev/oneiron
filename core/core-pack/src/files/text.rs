@@ -269,6 +269,38 @@ pub fn is_current(staged: &Staged, target_rests_on: &RestsOn, in_force: &FileDec
     staged.brings.file.hash == in_force.hash && staged.over == target_rests_on.file.hash
 }
 
+/// Whether a non-Owner's incoming declaration may take the place of one shipped text `kept` of the pin in force.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerBring {
+    /// Not an Owner-only text, or kept identically (`owner_only`, `kind`, and `file` all unchanged).
+    Allowed,
+    /// Only the file's bytes changed (still `owner_only`, same `kind`, same `path`): allowed only while an active
+    /// fork holds force in the vault.
+    NeedsActiveFork,
+    /// Dropped, `kind` renamed, or `owner_only` cleared: refused for a non-Owner even while an active fork holds
+    /// force.
+    Refused,
+}
+
+/// Judges what a non-Owner's incoming `brought` texts do to one shipped text `kept` of the pin in force.
+pub fn judge_non_owner_bring(kept: &ShippedFile, brought: &[ShippedFile]) -> OwnerBring {
+    if !kept.owner_only {
+        return OwnerBring::Allowed;
+    }
+    let same = |new: &ShippedFile| new.owner_only && new.kind == kept.kind && new.file == kept.file;
+    if brought.iter().any(same) {
+        return OwnerBring::Allowed;
+    }
+    let same_owner_text = |new: &ShippedFile| {
+        new.owner_only && new.kind == kept.kind && new.file.path == kept.file.path
+    };
+    if brought.iter().any(same_owner_text) {
+        OwnerBring::NeedsActiveFork
+    } else {
+        OwnerBring::Refused
+    }
+}
+
 /// The words in force: those of the vault's branch where it has one, else the shipped file's, by the one rule that
 /// resolves a definition over its preset (`core_pack_api::definition::resolve`). `None` where there is neither.
 pub fn words_in_force(

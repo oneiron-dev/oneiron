@@ -15,7 +15,7 @@ use core_pack_api::{ContentHash, TextBranch, TextInForce};
 use core_rows::document::{DocumentId, DocumentRead, TextChange};
 use core_rows::memory::{EntityId, Source, WriteContext};
 use core_rows::shipped::{ShippedBranch, ShippedRef, ShippedText, ShippedUpdate};
-use core_rows::store::{Batch, KindDecl, RowKey, View};
+use core_rows::store::{Batch, KindDecl, RowKey, View, Want};
 
 /// A text as the pin in force ships it.
 struct Named {
@@ -174,6 +174,30 @@ impl ActMemory<'_> {
                 "the branches of a shipped text start from the file its pin declares, with the first fork of it",
             )),
         }
+    }
+
+    /// Refuses a pack body's archive, restore, or delete of an entity or document row keeping an Owner-only shipped
+    /// text when the act is not a direct Owner act.
+    pub(super) fn owner_text_row_writable(&self, key: &RowKey) -> Result<(), Refusal> {
+        let whole = self.0.whole();
+        let row = whole.get(key);
+        let Some(shipped) =
+            shipped_text::owner_only_shipped_text(&self.0.tables().texts, key, row.as_ref())
+        else {
+            return Ok(());
+        };
+        self.may_choose(shipped)
+    }
+
+    /// Refuses a pack body's batch if any row it deletes belongs to an Owner-only shipped text and the act is not a
+    /// direct Owner act.
+    pub(super) fn owner_text_batch_writable(&self, batch: &Batch) -> Result<(), Refusal> {
+        for want in &batch.wants {
+            if let Want::Delete(key) = want {
+                self.owner_text_row_writable(key)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn shipped_text_named(

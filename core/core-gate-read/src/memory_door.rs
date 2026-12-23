@@ -90,6 +90,9 @@ impl ActMemory<'_> {
         field: &str,
         pick: Option<core_memory::ChildPick>,
     ) -> Result<Batch, Refusal> {
+        if self.shown(key) {
+            self.owner_text_row_writable(key)?;
+        }
         let deleted = core_memory::delete_of_own_kind_with_children(
             SideRows(&self.0.whole()),
             &|key| self.shown(key),
@@ -99,7 +102,11 @@ impl ActMemory<'_> {
             key,
             field,
             pick,
-        );
+        )
+        .and_then(|batch| {
+            self.owner_text_batch_writable(&batch)?;
+            Ok(batch)
+        });
         self.kept(deleted, |batch| batch)
     }
     /// Need TASK-ABOUT-READ: an erase-only bind of an entity or a Record of the calling pack's own kind to rows the
@@ -461,6 +468,9 @@ impl MemoryCalls for ActMemory<'_> {
         cx: &WriteContext,
         key: &RowKey,
     ) -> Result<Batch, Refusal> {
+        if self.shown(key) {
+            self.owner_text_row_writable(key)?;
+        }
         self.kept(
             core_memory::archive(self.0, &self.proved(cx), key),
             |batch| batch,
@@ -701,6 +711,9 @@ impl MemoryCalls for ActMemory<'_> {
         cx: &WriteContext,
         key: &RowKey,
     ) -> Result<Batch, Refusal> {
+        if self.shown(key) {
+            self.owner_text_row_writable(key)?;
+        }
         let deleted = core_memory::delete_of_own_kind(
             SideRows(&self.0.whole()),
             &|key| self.shown(key),
@@ -708,7 +721,11 @@ impl MemoryCalls for ActMemory<'_> {
             &self.0.tables().kinds,
             &self.proved(cx),
             key,
-        );
+        )
+        .and_then(|batch| {
+            self.owner_text_batch_writable(&batch)?;
+            Ok(batch)
+        });
         self.kept(deleted, |batch| batch)
     }
     /// Over the act's own view, never the view handed in. That view gives every edit of a document or none, so a
@@ -798,6 +815,7 @@ impl MemoryCalls for ActMemory<'_> {
         key: &RowKey,
     ) -> Result<Batch, Refusal> {
         self.archived_of_own_kind(key).ok_or_else(|| Refusal::new(words::NOT_SHOWN, "no archived row of this pack's kind that this act's readers are shown stands at this key"))?;
+        self.owner_text_row_writable(key)?;
         self.kept(core_memory::restore(&self.0.whole(), key), |batch| batch)
     }
     fn read_archived_row(&self, _handed: &dyn View, key: &RowKey) -> Option<Row> {

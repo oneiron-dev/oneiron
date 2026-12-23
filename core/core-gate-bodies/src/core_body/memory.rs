@@ -1315,7 +1315,9 @@ fn archive(
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&archive_decl(), cx, input)?;
-    not_a_packs_own(cx, facts, &key, &row_inside(view, cx, &key)?, &ARCHIVE)?;
+    let row = row_inside(view, cx, &key)?;
+    not_a_packs_own(cx, facts, &key, &row, &ARCHIVE)?;
+    super::pack::text_update::owners_text_row(cx, facts, &key, Some(&row))?;
     let batch = core_memory::archive(view, &write_context(cx, facts)?, &key)?;
     Ok(answer(&key, batch))
 }
@@ -1328,13 +1330,9 @@ fn restore(
 ) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&restore_decl(), cx, input)?;
     // A row a pack archived is that pack's to restore, as to archive.
-    not_a_packs_own(
-        cx,
-        facts,
-        &key,
-        &target_inside(view, cx, &key, true)?,
-        &RESTORE,
-    )?;
+    let row = target_inside(view, cx, &key, true)?;
+    not_a_packs_own(cx, facts, &key, &row, &RESTORE)?;
+    super::pack::text_update::owners_text_row(cx, facts, &key, Some(&row))?;
     let batch = core_memory::restore(view, &key)?;
     Ok(answer(&key, batch))
 }
@@ -1378,6 +1376,14 @@ fn delete_row(
     };
     judge_reach(cx, view, &shown, facts, power.clone(), &statement)?;
     judge_promoted(cx, view, facts, power, &key, children)?;
+    for reached in &statement.reach {
+        super::pack::text_update::owners_text_row(
+            cx,
+            facts,
+            &reached.key,
+            view.get(&reached.key).as_ref(),
+        )?;
+    }
     for claim in statement
         .reach
         .iter()
@@ -1535,6 +1541,7 @@ fn delete(
     not_another_notions(&key)?;
     let row = target_inside(view, cx, &key, true)?;
     not_a_packs_own(cx, facts, &key, &row, &DELETE)?;
+    super::pack::text_update::owners_text_row(cx, facts, &key, Some(&row))?;
     delete_row(
         cx,
         view,
@@ -1559,6 +1566,7 @@ fn delete_picked(
     not_another_notions(&key)?;
     let row = target_inside(view, cx, &key, true)?;
     not_a_packs_own(cx, facts, &key, &row, &DELETE_PICKED)?;
+    super::pack::text_update::owners_text_row(cx, facts, &key, Some(&row))?;
     delete_row(
         cx,
         view,
@@ -1582,6 +1590,7 @@ fn delete_own(
     not_another_notions(&key)?;
     let row = target_inside(view, cx, &key, true)?;
     not_a_packs_own(cx, facts, &key, &row, &DELETE_OWN)?;
+    super::pack::text_update::owners_text_row(cx, facts, &key, Some(&row))?;
     if row.stamp.who != cx.actor.id {
         return Err(Refusal::new(
             super::words::NOT_OWN_ROW,
@@ -1661,6 +1670,7 @@ fn erase_row(
     if let Some(row) = &found {
         inside_act_place(cx, &row.place)?;
     }
+    super::pack::text_update::owners_text_row(cx, facts, &key, found.as_ref())?;
     let shown =
         |row: &RowKey| core_memory::erase_target(view, &callers_value(view, cx, row), row).is_ok();
     // The kinds handed in are the register in force on this machine, WHOLE: with a register cut down to one pack's
@@ -1681,6 +1691,14 @@ fn erase_row(
     };
     judge_reach(cx, view, &shown, facts, powers::ERASE, &statement)?;
     judge_promoted(cx, view, facts, powers::ERASE, &key, children)?;
+    for reached in &statement.reach {
+        super::pack::text_update::owners_text_row(
+            cx,
+            facts,
+            &reached.key,
+            view.get(&reached.key).as_ref(),
+        )?;
+    }
     // What the erase names beside the rows: the large bytes they use (Memory's closure, asked over the same view).
     let large_bytes = core_memory::erased_with(
         view,
@@ -1742,6 +1760,7 @@ fn redact(
 ) -> Result<CoreAnswer, Refusal> {
     let a: Redaction = args(&redact_decl(), cx, input)?;
     let row = row_inside(view, cx, &a.key)?;
+    super::pack::text_update::owners_text_row(cx, facts, &a.key, Some(&row))?;
     let kind = kind_decl(facts, &row.kind)?;
     let batch = core_memory::redact(view, kind, &write_context(cx, facts)?, &a.key, a.text)?;
     Ok(answer(&a.key, batch))
