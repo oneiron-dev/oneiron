@@ -819,6 +819,7 @@ dependencies = [
  "core-vault",
  "pack-tasks",
  "postcard",
+ "proc-macro2",
  "proofs-harness",
  "serde",
  "serde_json",

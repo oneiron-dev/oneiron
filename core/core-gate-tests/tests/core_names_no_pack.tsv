@@ -1,0 +1,139 @@
+# Texts under core/ that are a pack's name, or a name under one, and may stand for now: file, text, why.
+# This list only shrinks. A line whose text is gone from its file is taken out: the test asks for it.
+# No line is added for a new rule about one pack: what the core must know of a pack, the pack declares.
+# `*` in place of the text is every such text of the file.
+core/core-decls/src/setting.rs	import.settles	the core's own word, no pack: the last part of a key every importing pack declares under its own name
+core/core-decls/src/setting.rs	model.roles	the key a seat's slot is signed under
+core/core-gate-bodies/src/core_body/scope.rs	room	the core's own word, no pack: a room of Scope
+core/core-gate-read/src/judge/fork_choice.rs	dispatch	one name out of the key of the tasks pack is handed to a spawn of dispatch: it reads the spawn's form
+core/core-gate-read/src/judge/fork_choice.rs	dispatch.spawn	one name out of the key of the tasks pack is handed to a spawn of dispatch: it reads the spawn's form
+core/core-gate-read/src/judge/fork_choice.rs	tasks	one name out of the key of the tasks pack is handed to a spawn of dispatch: it reads the spawn's form
+core/core-gate-read/src/judge/fork_choice.rs	tasks.task	one name out of the key of the tasks pack is handed to a spawn of dispatch: it reads the spawn's form
+core/core-gate-read/src/model_routes.rs	model.clone.	the names of routes derived from another one
+core/core-gate-read/src/model_routes.rs	model.route.	the names of routes derived from another one
+core/core-gate-read/src/model_routes.rs	model.train.	the names of routes derived from another one
+core/core-gate-read/src/view/case_sources.rs	dispatch	a run that may write is shown no sealed test case: the Gate reads the case rows itself and shuts when one is missing
+core/core-gate-read/src/view/case_sources.rs	dispatch.child	a run that may write is shown no sealed test case: the Gate reads the case rows itself and shuts when one is missing
+core/core-gate-read/src/view/case_sources.rs	experiment	a run that may write is shown no sealed test case: the Gate reads the case rows itself and shuts when one is missing
+core/core-gate-read/src/view/case_sources.rs	experiment.candidate	a run that may write is shown no sealed test case: the Gate reads the case rows itself and shuts when one is missing
+core/core-gate-read/src/view/case_sources.rs	experiment.case	a run that may write is shown no sealed test case: the Gate reads the case rows itself and shuts when one is missing
+core/core-gate-read/src/view/case_sources.rs	experiment.cases	a run that may write is shown no sealed test case: the Gate reads the case rows itself and shuts when one is missing
+core/core-gate-read/src/view/case_sources.rs	experiment.family	a run that may write is shown no sealed test case: the Gate reads the case rows itself and shuts when one is missing
+core/core-gate-read/src/view/case_sources.rs	experiment.flag	a run that may write is shown no sealed test case: the Gate reads the case rows itself and shuts when one is missing
+core/core-gate-read/src/view/case_sources.rs	experiment.fork	a run that may write is shown no sealed test case: the Gate reads the case rows itself and shuts when one is missing
+core/core-gate-read/src/view/case_sources.rs	experiment.weave	a run that may write is shown no sealed test case: the Gate reads the case rows itself and shuts when one is missing
+core/core-gate-read/src/view/case_sources.rs	loop	a run that may write is shown no sealed test case: the Gate reads the case rows itself and shuts when one is missing
+core/core-gate-read/src/view/case_sources.rs	loop.step	a run that may write is shown no sealed test case: the Gate reads the case rows itself and shuts when one is missing
+core/core-gate/src/budget.rs	budget	the notice of a limit reached is told by the one pack that keeps the limits
+core/core-gate/src/budget.rs	budget.tell	the notice of a limit reached is told by the one pack that keeps the limits
+core/core-gate/src/call.rs	notes.relay_stop	a seat bound to a room: goes when the pack that keeps the binding declares it
+core/core-gate/src/call.rs	talk	a seat bound to a room: goes when the pack that keeps the binding declares it
+core/core-gate/src/call.rs	talk.conversation	a seat bound to a room: goes when the pack that keeps the binding declares it
+core/core-gate/src/call.rs	talk.relay.bind	a seat bound to a room: goes when the pack that keeps the binding declares it
+core/core-gate/src/call.rs	talk.relay.binding	a seat bound to a room: goes when the pack that keeps the binding declares it
+core/core-gate/src/call.rs	talk.relay.press	a seat bound to a room: goes when the pack that keeps the binding declares it
+core/core-gate/src/call.rs	talk.relay.read	a seat bound to a room: goes when the pack that keeps the binding declares it
+core/core-gate/src/call.rs	talk.relay.say	a seat bound to a room: goes when the pack that keeps the binding declares it
+core/core-gate/src/call.rs	talk.wake.clock	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
+core/core-gate/src/call/before_wait.rs	agentdef	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/call/before_wait.rs	agentdef.bind	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/call/inward.rs	notes	a seat bound to a room: goes when the pack that keeps the binding declares it
+core/core-gate/src/call/inward.rs	notes.note	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
+core/core-gate/src/call/inward.rs	notes.relay.evidence	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
+core/core-gate/src/call/inward.rs	notes.relay_stop	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
+core/core-gate/src/call/inward.rs	talk	a seat bound to a room: goes when the pack that keeps the binding declares it
+core/core-gate/src/call/inward.rs	talk.relay.press	a seat bound to a room: goes when the pack that keeps the binding declares it
+core/core-gate/src/call/inward.rs	talk.relay.say	a seat bound to a room: goes when the pack that keeps the binding declares it
+core/core-gate/src/call/nested.rs	agentdef	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/call/nested.rs	agentdef.bind	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/call/nested.rs	notes.note	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
+core/core-gate/src/call/nested.rs	notes.private_note	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
+core/core-gate/src/call/nested/calls_talk.rs	talk	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
+core/core-gate/src/call/nested/calls_talk.rs	tools	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
+core/core-gate/src/call/nested/fork_context.rs	agentdef.resolve	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/nested/fork_context.rs	agentdef.save	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/nested/home_reads.rs	gpu	the side door of the gpu pack: goes when each of its reads is a declared line of a port
+core/core-gate/src/call/nested/home_reads.rs	model.agent.models	the side door of the gpu pack: goes when each of its reads is a declared line of a port
+core/core-gate/src/call/nested/home_reads.rs	model.cooldown	the side door of the gpu pack: goes when each of its reads is a declared line of a port
+core/core-gate/src/call/nested/home_reads.rs	model.here	the side door of the gpu pack: goes when each of its reads is a declared line of a port
+core/core-gate/src/call/nested/home_reads.rs	model.model	the side door of the gpu pack: goes when each of its reads is a declared line of a port
+core/core-gate/src/call/nested/home_reads.rs	model.offer	the side door of the gpu pack: goes when each of its reads is a declared line of a port
+core/core-gate/src/call/nested/home_reads.rs	model.provider	the side door of the gpu pack: goes when each of its reads is a declared line of a port
+core/core-gate/src/call/nested/home_reads.rs	model.roles	the side door of the gpu pack: goes when each of its reads is a declared line of a port
+core/core-gate/src/call/nested/home_reads.rs	room	the core's own word, no pack: a field of the map talk.carry holds; goes with the side door
+core/core-gate/src/call/nested/home_reads.rs	talk	the side door of the gpu pack: goes when each of its reads is a declared line of a port
+core/core-gate/src/call/nested/home_reads.rs	talk.carry	the side door of the gpu pack: goes when each of its reads is a declared line of a port
+core/core-gate/src/call/nested/home_reads.rs	talk.conversation	the side door of the gpu pack: goes when each of its reads is a declared line of a port
+core/core-gate/src/call/nested/home_reads.rs	talk.turn.post	the side door of the gpu pack: goes when each of its reads is a declared line of a port
+core/core-gate/src/call/recall.rs	notes	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/call/recall.rs	notes.list	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/call/recall.rs	talk	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/call/recall.rs	talk.read.room	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/call/recall.rs	talk.read.turn	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/call/run_cut/forks.rs	agentdef.definition	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/run_cut/forks.rs	agentdef.no_such_definition	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/run_cut/forks.rs	agentdef.resolve	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/run_cut/layout.rs	board	the layout a spawned run starts with is kept by the board pack
+core/core-gate/src/call/run_cut/layout.rs	board.layout.default	the layout a spawned run starts with is kept by the board pack
+core/core-gate/src/call/run_cut/spawn.rs	agentdef	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/run_cut/spawn.rs	agentdef.def_{}	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/run_cut/spawn.rs	agentdef.get	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/run_cut/spawn.rs	agentdef.made_from	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/run_cut/spawn.rs	agentdef.seat_of	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/run_cut/spawn.rs	dispatch	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/run_cut/spawn.rs	dispatch.child	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/run_cut/spawn.rs	dispatch.run.id	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/run_cut/spawn.rs	dispatch.seat	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/run_cut/spawn.rs	dispatch.seat.run	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/run_cut/spawn.rs	dispatch.spawn	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/run_cut/spawn.rs	dispatch.step	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
+core/core-gate/src/call/session_evidence.rs	import	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
+core/core-gate/src/call/session_evidence.rs	import.input_unreadable	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
+core/core-gate/src/call/session_evidence.rs	import.session	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
+core/core-gate/src/call/session_evidence.rs	talk	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
+core/core-gate/src/call/session_evidence.rs	talk.import	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
+core/core-gate/src/call/session_evidence.rs	talk.read.session	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
+core/core-gate/src/call/session_evidence.rs	talk.session.ingest	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
+core/core-gate/src/call/shallow_read.rs	notes.list	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/call/shallow_read.rs	tasks.list	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/call/shallow_read.rs	tasks.questions	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/call/shallow_read.rs	tasks.tree	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/commit/run_measure.rs	plan.alone	the core's own word, no pack: how a run's work was shared
+core/core-gate/src/commit/run_measure.rs	plan.exclusive	the core's own word, no pack: how a run's work was shared
+core/core-gate/src/commit/run_measure.rs	plan.planned	the core's own word, no pack: how a run's work was shared
+core/core-gate/src/commit/run_measure.rs	plan.unknown	the core's own word, no pack: how a run's work was shared
+core/core-gate/src/commit/run_measure/joins.rs	plan	a field of a run's measure, and the pack whose expected spend is counted in tokens
+core/core-gate/src/effect/step/named.rs	budget.limits	a paid step reads the limits through their pack and shuts when one is hidden from it
+core/core-gate/src/effect/step/named.rs	budget.limits.read	a paid step reads the limits through their pack and shuts when one is hidden from it
+core/core-gate/src/lib.rs	gpu.order.authorize	the side door of the gpu pack: goes when each of its reads is a declared line of a port
+core/core-gate/src/live.rs	model.generate	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/meter.rs	gpu	the side door of the gpu pack: goes when each of its reads is a declared line of a port
+core/core-gate/src/meter.rs	linux-scope.host	the side door of the gpu pack: goes when each of its reads is a declared line of a port
+core/core-gate/src/meter.rs	linux-scope.host.launch	the side door of the gpu pack: goes when each of its reads is a declared line of a port
+core/core-gate/src/meter/decision.rs	budget.limits	the limits a paid step was decided under
+core/core-gate/src/switch.rs	booking	the core's own word, no pack: what a digest is of
+core/core-gate/src/tables.rs	model.slot	the port whose answer names the model that made an act's words
+core/core-gate/src/tables/model_subjects.rs	channels.thread	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/tables/model_subjects.rs	codemode.run	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/tables/model_subjects.rs	notes.note	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/tables/model_subjects.rs	notes.private_note	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/tables/model_subjects.rs	persona.subject	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/tables/model_subjects.rs	persona.unadmitted	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/tables/model_subjects.rs	skills.load	a fact the pack can say of itself: goes when its declaration says it
+core/core-gate/src/tables/model_subjects.rs	tasks.task	a fact the pack can say of itself: goes when its declaration says it
+core/core-grant/src/fold.rs	talk.read.room	the two powers an agent has in the house room from its admission
+core/core-grant/src/fold.rs	talk.turn.post	the two powers an agent has in the house room from its admission
+core/core-machine/src/lib.rs	phone	the core's own word, no pack: a class of device
+core/core-memory/src/kinds.rs	talk.session.ingest	the one power another pack writes this kind of the core's under (KindDecl::writer_admission)
+core/core-pack-api/src/body/calls_agent.rs	board.layout	the key rule of the board's layout rows, written once for the pack and the Gate
+core/core-pack-api/src/definition.rs	program	the core's own word, no pack: a field of a definition
+core/core-pack-api/src/runner.rs	sandbox.fence.in_program	the core's own word, no pack: the fence of a guest, a port of the core
+core/core-pack-api/src/runner.rs	sandbox.fence.js_in_program	the core's own word, no pack: the fence of a guest, a port of the core
+core/core-pack/src/validate.rs	notes	a seat bound to a room: goes when the pack that keeps the binding declares it
+core/core-pack/src/validate.rs	talk	a seat bound to a room: goes when the pack that keeps the binding declares it
+core/core-rows/src/memory.rs	import	the core's own word, no pack: a move of Memory
+core/core-rows/src/time.rs	queue	the core's own word, no pack: a step of the profile
+core/core-scope/src/acts.rs	room	the core's own word, no pack: a room of Scope
+core/core-secret/src/scan/wordlist.rs	*	the core's own word, no pack: English words that make a passphrase
+core/core-setting/src/lib.rs	tasks.fork_template	the key that choice is read from
+core/core-setting/src/slot.rs	model	the core's own word, no pack: a field of a seat's slot
