@@ -1,11 +1,9 @@
 //! What a failed program said: a member's code that ends on an uncaught error ends `Failed`, and the run's
-//! output is the error's own text, at most 4,096 bytes and never half a character. A resume answers it again,
+//! output is the error's own text, all of it however long it is. A resume answers it again,
 //! after a stop of the host too, and there is no result to read. Any other end says what it did before.
 use proofs_host::kit::Kit;
 use proofs_host::program::{Seat, note, output, read, with, word};
 use serde_json::{Value, json};
-
-const MOST: usize = 4_096;
 
 struct Desk {
     kit: Kit,
@@ -60,9 +58,7 @@ fn a_members_python_says_why_it_failed_and_its_resume_says_it_again() {
         );
         return;
     }
-    let long = "f".repeat(5_000);
-    let cut =
-        |head: &str, fill: &str| format!("{head}{}", fill.repeat((MOST - head.len()) / fill.len()));
+    let long = "f".repeat(20_000);
     let mut failures = vec![];
     for (code, imports, said) in [
         (
@@ -89,7 +85,7 @@ fn a_members_python_says_why_it_failed_and_its_resume_says_it_again() {
         (
             format!("def {long}(a):\n    return a\n{long}()"),
             vec![],
-            cut("TypeError: ", "f"),
+            format!("TypeError: {long}() missing 1 required positional argument: 'a'"),
         ),
     ] {
         let (run, words) = desk.run("python", &code, &imports);
@@ -123,13 +119,9 @@ fn a_run_that_finishes_is_held_or_runs_out_ends_in_the_bytes_it_did() {
         (&finished["state"], &*words),
         (&json!("Finished"), "forty-two")
     );
-    // The bound falls inside a character, which is left out whole.
-    let (_, words) = runs("throw new Error('雪'.repeat(5000));", &[]);
-    assert!(
-        words.contains("雪雪") && (MOST - 3..=MOST).contains(&words.len()),
-        "{}",
-        words.len()
-    );
+    // A long error comes home whole.
+    let (_, words) = runs("throw new Error('雪'.repeat(20_000));", &[]);
+    assert!(words.contains(&"雪".repeat(20_000)), "{}", words.len());
     let (budget, words) = runs("while (true) {}", &[]);
     assert_eq!(
         (&budget["state"], &*words),

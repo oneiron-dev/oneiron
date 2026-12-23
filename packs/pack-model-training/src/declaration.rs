@@ -5,7 +5,7 @@ use crate::{PACK, effects, gpu, keys, kinds, ports, skills, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::decls::grant::owner_open_key;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Loss, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
@@ -22,16 +22,6 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// forked there with a changed program, it is a recipe a start names by its version.
 pub const DECISION_SKILL: &str = include_str!("../skills/train-decision/SKILL.md");
 pub const DECISION_PROGRAM: &str = include_str!("../skills/train-decision/scripts/train.py");
-
-/// Today's values of the numbers the old code held as constants.
-pub mod defaults {
-    /// Old `crates/oneiron-server/src/ai_host/training_pack/question_trial.rs`, `READ_BUDGET`.
-    pub const TRIAL_READ_BUDGET_SECS: i64 = 120;
-    /// Old `crates/oneiron-server/src/models/drafter_evaluator.rs`, `MAX_FOLLOWED_DIVERGENCES`.
-    pub const DRAFTER_FOLLOWED_DIVERGENCES_MAX: i64 = 8;
-    /// Old `drafter_evaluator.rs`: the three 30 minute waits, one Setting.
-    pub const DRAFTER_READY_DEADLINE_SECS: i64 = 1_800;
-}
 
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
@@ -249,16 +239,17 @@ fn give_up() -> VerbDecl {
     verb
 }
 
-/// The Setting keys, each with today's value and one mark.
+/// The Setting keys, each with its default and one mark.
 fn declared_keys() -> Vec<KeyDecl> {
-    use defaults::*;
-    let int = |name: Name, value: i64| {
+    // A cap or a deadline nobody set is none: nothing that still works is ended for a number no person gave.
+    let not_set = |name: Name| {
         KeyDecl::new(
             name,
-            Value::Int(value),
-            Value::Int(value),
-            CompareRule::NotComparable,
+            Value::Absent,
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
         )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
     };
     let name = |key: Name, value: &str| {
         let v = Value::Name(Name::parse(value).expect("a default word is a name"));
@@ -267,15 +258,9 @@ fn declared_keys() -> Vec<KeyDecl> {
     let mut keys = vec![
         name(keys::NOT_WORSE_MARGIN, "noise"),
         name(keys::PROBE_TOLERANCE, "recipe"),
-        int(keys::TRIAL_READ_BUDGET_SECS, TRIAL_READ_BUDGET_SECS),
-        int(
-            keys::DRAFTER_FOLLOWED_DIVERGENCES_MAX,
-            DRAFTER_FOLLOWED_DIVERGENCES_MAX,
-        ),
-        int(
-            keys::DRAFTER_READY_DEADLINE_SECS,
-            DRAFTER_READY_DEADLINE_SECS,
-        ),
+        not_set(keys::TRIAL_READ_BUDGET_SECS),
+        not_set(keys::DRAFTER_FOLLOWED_DIVERGENCES_MAX),
+        not_set(keys::DRAFTER_READY_DEADLINE_SECS),
         KeyDecl::new(
             keys::DATA_RIGHTS_CONFIRMED,
             Value::Bool(false),

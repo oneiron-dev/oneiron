@@ -164,11 +164,11 @@ pub mod keys {
     pub const COHORT_RETIRE_AFTER: Name = Name::new("experiment.cohort.retire_after");
     /// Families of sources below which a verdict is unknown.
     pub const CONFIRM_MIN_FAMILIES: Name = Name::new("experiment.confirm.min_families");
-    /// The most candidates one firing of the job exposes and confirms; the rest stays owed.
+    /// The most candidates one firing of the job exposes and confirms; the rest stays owed. Not set: every one.
     pub const PASS_MAX_STEPS: Name = Name::new("experiment.pass.max_steps");
-    /// The most running campaigns one firing of the job walks.
+    /// The most running campaigns one firing of the job walks. Not set: every one.
     pub const PASS_MAX_ROOTS: Name = Name::new("experiment.pass.max_roots");
-    /// The most cases one call of `experiment.cases.author` takes.
+    /// The most cases one call of `experiment.cases.author` takes. Not set: any number.
     pub const CASES_AUTHORING_MAX_CANDIDATES: Name = Name::new("experiment.cases.authoring_max_candidates");
     /// The score, in parts per thousand, at or above which the near-copy audit of a cut flags a pair for review.
     pub const CASES_NEAR_COPY_THRESHOLD: Name = Name::new("experiment.cases.near_copy_threshold");

@@ -73,6 +73,11 @@ impl Call<'_> {
             _ => 0,
         }
     }
+    /// A cap of one of the pack's keys: the number somebody set, and no cap while nobody set one.
+    pub fn cap(&self, key: &Name) -> u64 {
+        let set = self.cx.settings.get(key).and_then(Value::as_int);
+        set.map_or(u64::MAX, |n| u64::try_from(n).unwrap_or(0))
+    }
     /// Who writes, as Memory's moves ask it: the act's proved writer, as the core tells it. Where it tells none, the
     /// proved actor's id with the class that claims no person.
     pub fn writer(&self) -> WriteContext {

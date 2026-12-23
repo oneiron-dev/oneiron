@@ -111,6 +111,22 @@ fn mapped_storage_and_load() {
     );
 }
 
+/// Where nobody set a reserve, and the machine asks for none, a disk keeps nothing back: the last of it is still room.
+#[test]
+fn a_disk_nobody_set_a_reserve_for_keeps_nothing_back() {
+    let mut rig = Rig::open();
+    let mut last = probe("almost full", world(), 1);
+    last.mount.floor = 0;
+    let head = published(&mut rig, vec![last]);
+    let disk = &head.places[0];
+    assert_eq!(disk.reserve, 0);
+    assert!(
+        matches!(disk.state, State::Known(_, false)),
+        "{:?}",
+        disk.state
+    );
+}
+
 /// A reader is shown the disks of their own place, paged as if there were no others, and never what runs.
 #[test]
 fn scoped_inventory_read() {

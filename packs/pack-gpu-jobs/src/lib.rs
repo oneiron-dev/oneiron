@@ -216,7 +216,7 @@ pub mod effects {
 pub mod keys {
     use crate::fleet::pool;
     use core_pack_api::base::register::Name;
-    /// RISKY. `off` (default), `on`, `paused`, `draining`: pairing alone makes no machine run work.
+    /// RISKY. `on` (default), `off`, `paused`, `draining`: a paired machine runs work until the Owner says otherwise.
     pub const MACHINE_EXECUTION: Name = Name::new("gpu.machine.execution");
     /// RISKY. The network modes a workload may open on the machine; default none.
     pub const MACHINE_NETWORK: Name = Name::new("gpu.machine.network");
@@ -226,12 +226,14 @@ pub mod keys {
     pub const WRITE_OFF_WAIT_MS: Name = Name::new("gpu.write_off.wait_ms");
     /// RISKY. How long a stopped box keeps its disk, inside the quote.
     pub const RENT_KEEP_OUTPUT_MS: Name = Name::new("gpu.rent.keep_output_ms");
-    /// RISKY. Workload digests allowed for one machine and work role. No entries by default.
+    /// RISKY. Workload digests allowed for one machine and work role. Not set by default: every one is.
     pub const LANE_ENTRIES: Name = Name::new("gpu.machine.lane_entries");
-    /// RISKY. Measured host pressure above this permille closes admission (default 900; smaller is stricter).
+    /// RISKY. Measured host pressure above this permille closes admission (smaller is stricter). Not set by default:
+    /// pressure closes nothing.
     pub const MACHINE_PRESSURE_HIGH_PERMILLE: Name =
         Name::new("gpu.machine.pressure_high_permille");
-    /// RISKY. Measured available RAM below this permille of total closes admission (default 100; larger is stricter).
+    /// RISKY. Measured available RAM below this permille of total closes admission (larger is stricter). Not set by
+    /// default: there is no floor.
     pub const MACHINE_FREE_FLOOR_PERMILLE: Name = Name::new("gpu.machine.free_floor_permille");
     /// RISKY. Company worlds (hex ids) sharing home machines by duration. Empty by default.
     pub const STEER_WORLDS: Name = Name::new("gpu.order.steer.worlds");
@@ -261,6 +263,7 @@ pub mod keys {
     ];
 
     pub const MACHINE_KEEP_FREE: Name = Name::new("gpu.machine.keep_free");
+    /// The work roles a machine takes. Not set by default: every role.
     pub const MACHINE_WORK_ROLES: Name = Name::new("gpu.machine.work_roles");
     pub const MACHINE_ACCEPTS: Name = Name::new("gpu.machine.accepts");
     pub const LOOP_PLACE_EVERY: Name = Name::new("gpu.loop.place_every");
@@ -269,6 +272,7 @@ pub mod keys {
     pub const CAPS: Name = Name::new("gpu.caps");
     pub const DECIDE_DEADLINE_MS: Name = Name::new("gpu.decide.deadline_ms");
     pub const DECIDE_PLACE_WAIT_REASK_MS: Name = Name::new("gpu.decide.place_wait_reask_ms");
+    // Each of these six is not set by default: no cap.
     pub const RANK_OPTIONS_MAX: Name = Name::new("gpu.rank.options_max");
     pub const PLACE_OPTIONS_MAX: Name = Name::new("gpu.place.options_max");
     pub const WORKLOAD_ARGS_MAX: Name = Name::new("gpu.workload.args_max");

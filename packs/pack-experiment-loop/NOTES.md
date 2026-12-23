@@ -417,14 +417,15 @@ CHANGED FOR A CALLER IN THE GROW RUN FOR A MODEL SEAT, no form of a port or of a
 port: the loop's Grant asks for `model.offers` and `model.attempt.free.unkept`, so a filler's run may call those
 two inside a campaign. A run that calls any other verb of the pack `model` is refused `grant.missing_power`.
 
-## New limits of the ports run (`case_cut_audit`)
+## No cap until somebody sets one
 
-- `COMPARISONS_MAX` = 1,000,000 pairs scored by one near-copy audit (members with text times compared cases with
-  text; a case without text counts for nothing, FIX 10144). The old code took any count. The number lets the 256
-  members of one authoring pass (the default of `experiment.cases.authoring_max_candidates`) meet about 3,900 cases
-  of other purposes, and holds one audit to a few seconds: a million pairs of about 300 shingles each took 4.3 s on
-  one core of the builders' machine. Above it the audit is refused (`CutAuditRefusal::TooManyComparisons`, naming
-  both counts and the ceiling) before any pair is scored; a larger cut is audited in parts.
+`experiment.pass.max_steps`, `experiment.pass.max_roots` and `experiment.cases.authoring_max_candidates` are not set:
+one firing of the job takes every step it finds and one call every case it is handed. A number somebody sets is the
+most, and it is enforced. The near-copy audit has no ceiling on its pairs either (it had 1,000,000): it finds the
+compared cases a member shares a shingle with by an index, so a cut of any size is audited whole.
+
+## The new range of the ports run (`case_cut_audit`)
+
 - `SHINGLE_SIZE_MAX` = 32 tokens. The old size was the constant 5; as a Setting it could grow until the shingling
   is quadratic in a text's tokens (each window is joined once). A size of 0 or above 32 is refused
   (`ShingleSizeOutOfRange`), as is a threshold above 1000 per mille, which could flag no pair (`ThresholdAboveWhole`).

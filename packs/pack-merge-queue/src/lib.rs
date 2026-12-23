@@ -122,6 +122,8 @@ pub mod keys {
     pub const CHECKS_FAST: Name = Name::new("queue.checks.fast");
     pub const CHECKS_SLOW: Name = Name::new("queue.checks.slow");
     pub const SPECULATION_WIDTH: Name = Name::new("queue.speculation.width");
+    /// The widest window the width may ask for. Not set by default: a width of any number is taken.
+    pub const SPECULATION_WINDOW_MAX: Name = Name::new("queue.speculation.window_max");
     pub const CHECKS_AT_ONCE: Name = Name::new("queue.checks_at_once");
     pub const CHECK_NETWORK: Name = Name::new("queue.check.network");
     pub const CONTRACT_FAILS_ON: Name = Name::new("queue.contract.fails_on");
@@ -202,8 +204,9 @@ pub mod words {
     pub const NO_SUCH_ROW: Name = Name::new("queue.no_such_row");
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("queue.no_such_entry");
-    /// The value of `queue.speculation.width` is over the ceiling in code (`staging::WINDOW_CEILING`): a window of
-    /// `w` changes stages `2^w - 1` paths.
+    /// The value of `queue.speculation.width` is over `queue.speculation.window_max`, where that key is set, or it
+    /// stages a batch on more paths than this machine has memory for: a window of `w` changes stages `2^w - 1`
+    /// paths. No number in code stands above the Setting.
     pub const WIDTH_OVER_CEILING: Name = Name::new("queue.width_over_ceiling");
     /// The caller does not hold the open try of the task a hold names.
     pub const TRY_NOT_HELD: Name = Name::new("queue.try_not_held");

@@ -13,8 +13,9 @@
 //! REFUSED for it. Where the old code refused (non-commercial and unknown without the owner's key; conditional
 //! without a named decision), the want is answered `local.licence_shown` with the licence's line, and the same want
 //! with the person's yes is taken. The person's yes is the "decision" the old conditional class asked a manifest
-//! to name. `local.licences.noncommercial` true takes a non-commercial or unknown licence without the yes, as the
-//! old `models.install.allow_noncommercial_licences` admitted it; it never stood for a conditional one.
+//! to name. `local.licences.noncommercial` true, the default, takes a non-commercial or unknown licence without the
+//! yes, as the old `models.install.allow_noncommercial_licences` admitted it: a person picks and runs any model on
+//! their own machine, a research-licensed one too. Set to false it asks the yes. It never stood for a conditional one.
 //! Not kept: the vault handle the old policy was read through (the Setting comes in the act's values), the log line.
 
 use crate::forms::Licence;

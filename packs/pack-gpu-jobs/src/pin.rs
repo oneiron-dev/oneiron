@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 
-use crate::declaration::defaults;
 use crate::forms::{DeviceClaim, Request, Sharing, WorkloadPin};
 use crate::{keys, purposes};
 use core_pack_api::base::fingerprint::Id;
@@ -42,31 +41,33 @@ pub fn grace_ms(pin: &WorkloadPin) -> Option<u64> {
 /// The grammar of a name a pin carries. Old: `NAME_GRAMMAR`.
 const NAME_GRAMMAR: &str = "a name of 1-64 characters a-z, 0-9, '-', '_' or '.'";
 
-/// The bounds of a pin's shape, each a Setting whose default is the old constant.
+/// The bounds of a pin's shape, each a Setting that starts not set: a pin of any size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PinBounds {
-    /// `gpu.workload.args_max` (old `PIN_ARGS_MAX`, 64).
+    /// `gpu.workload.args_max`.
     pub args_max: usize,
-    /// `gpu.workload.arg_bytes_max` (old `PIN_ARG_BYTES_MAX`, 4096).
+    /// `gpu.workload.arg_bytes_max`.
     pub arg_bytes_max: usize,
-    /// `gpu.workload.outputs_max` (old `PIN_OUTPUTS_MAX`, 32).
+    /// `gpu.workload.outputs_max`.
     pub outputs_max: usize,
-    /// `gpu.request.device_claims_max` (old `REQUEST_DEVICE_CLAIMS_MAX`, 8).
+    /// `gpu.request.device_claims_max`.
     pub device_claims_max: usize,
 }
 
 impl PinBounds {
-    /// The bounds in force; a value that does not read, or is below 0, is the default.
+    /// The bounds in force; one that is not set bounds nothing.
     pub fn of_settings(settings: &SettingsInForce) -> PinBounds {
-        let read = |key: &Name, default: i64| {
-            let value = settings.get(key).and_then(Value::as_int).filter(|value| *value >= 0).unwrap_or(default);
-            usize::try_from(value).unwrap_or(usize::MAX)
+        let read = |key: &Name| {
+            let most = settings.get(key).and_then(Value::as_int);
+            most.map_or(usize::MAX, |most| {
+                usize::try_from(most.max(0)).unwrap_or(usize::MAX)
+            })
         };
         PinBounds {
-            args_max: read(&keys::WORKLOAD_ARGS_MAX, defaults::WORKLOAD_ARGS_MAX),
-            arg_bytes_max: read(&keys::WORKLOAD_ARG_BYTES_MAX, defaults::WORKLOAD_ARG_BYTES_MAX),
-            outputs_max: read(&keys::WORKLOAD_OUTPUTS_MAX, defaults::WORKLOAD_OUTPUTS_MAX),
-            device_claims_max: read(&keys::REQUEST_DEVICE_CLAIMS_MAX, defaults::REQUEST_DEVICE_CLAIMS_MAX),
+            args_max: read(&keys::WORKLOAD_ARGS_MAX),
+            arg_bytes_max: read(&keys::WORKLOAD_ARG_BYTES_MAX),
+            outputs_max: read(&keys::WORKLOAD_OUTPUTS_MAX),
+            device_claims_max: read(&keys::REQUEST_DEVICE_CLAIMS_MAX),
         }
     }
 }
@@ -214,8 +215,15 @@ mod tests {
     use super::*;
     use crate::forms::NETWORK_NONE;
 
+    /// The bounds an Owner set, each read from its Setting.
     fn bounds() -> PinBounds {
-        PinBounds::of_settings(&SettingsInForce::new())
+        let set = [
+            (keys::WORKLOAD_ARGS_MAX, Value::Int(64)),
+            (keys::WORKLOAD_ARG_BYTES_MAX, Value::Int(4096)),
+            (keys::WORKLOAD_OUTPUTS_MAX, Value::Int(32)),
+            (keys::REQUEST_DEVICE_CLAIMS_MAX, Value::Int(8)),
+        ];
+        PinBounds::of_settings(&SettingsInForce::from_iter(set))
     }
 
     fn claim(kind: &'static str, count: u32, memory_mib: u64) -> DeviceClaim {
@@ -234,6 +242,21 @@ mod tests {
             retry_safe: true,
             resumable: false,
         }
+    }
+
+    /// Nobody set a bound: a pin past every one of the old numbers is a pin.
+    #[test]
+    fn a_pin_has_no_bound_until_one_is_set() {
+        let declared = crate::declaration().keys.into_iter();
+        let unset = SettingsInForce::from_iter(declared.map(|key| (key.name, key.default)));
+        let mut large = pin();
+        large.args = vec!["x".repeat(100); 100];
+        large.outputs = (0..100).map(|n| format!("out/{n}")).collect();
+        large.request.devices = vec![claim("gpu", 1, 0); 100];
+        assert_eq!(
+            check_pin_shape(&large, &PinBounds::of_settings(&unset)),
+            Ok(())
+        );
     }
 
     /// Door 2's refusals: each bound and each grammar, by the old phrase.

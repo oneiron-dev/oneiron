@@ -90,7 +90,7 @@ pub enum ProposalState {
     Green,
     /// It went back to its writer with a failing verdict ([`ProposalRow::returned_with`]).
     Returned,
-    /// It waits for a person: a held review, a removed public name, or no check is named.
+    /// It waits for a person: a held review, a removed public name, a landing that did not go through.
     HeldForPerson,
     /// Its writer took it back before it landed.
     Withdrawn,
@@ -144,7 +144,7 @@ pub struct CheckRequest {
     pub network: Name,
     /// With `queue.review` = `review`: how many independent critics must accept (`queue.review.critics`); else 0.
     pub critics: u32,
-    /// The most votes one review collects before it is judged (`queue.review.votes`).
+    /// The most votes one review collects before it is judged (`queue.review.votes`); `u32::MAX` while nobody set it.
     pub votes: u32,
 }
 

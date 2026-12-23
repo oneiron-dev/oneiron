@@ -60,9 +60,10 @@ pub mod verbs {
 /// Its Settings.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// RISKY (ruling (a)): on, code from outside the vault does not run before a reviewer's yes.
+    /// RISKY (ruling (a)): on, code from outside the vault does not run before a reviewer's yes. Off by default.
     pub const OUTSIDE_CODE_REVIEW: Name = Name::new("codemode.outside_code.review");
-    /// Monotonic budget of one whole program, including its imports, in milliseconds.
+    /// Monotonic budget of one whole program, including its imports, in milliseconds. Not set by default: a program
+    /// ends by itself.
     pub const RUN_DEADLINE_MS: Name = Name::new("codemode.run_deadline_ms");
     /// A type check gives feedback and refuses nothing (`feedback`).
     pub const TYPECHECK: Name = Name::new("codemode.typecheck");

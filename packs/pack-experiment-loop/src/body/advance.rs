@@ -152,9 +152,11 @@ enum Work {
 /// progress (old `autoreason_campaign/research/continuation/pass.rs`: each step is persisted on its own, a step
 /// that is held or refused is not taken again as if it were new): a whole pass starts after the campaign the last
 /// one stopped at; a step that waits is passed over and spends nothing; a step that was refused as the rows stand
-/// is tried again only after every fresh step; and the caps count what was really tried, a trade-off as a serving.
+/// is tried again only after every fresh step; and the caps, where somebody set them, count what was really tried, a
+/// trade-off as a serving.
 fn pass(call: &Call, only: Option<&BTreeSet<Id>>) -> Result<Answer, Refusal> {
-    let (max_steps, max_roots) = (call.int(&keys::PASS_MAX_STEPS), call.int(&keys::PASS_MAX_ROOTS));
+    let max_steps = call.cap(&keys::PASS_MAX_STEPS);
+    let max_roots = call.cap(&keys::PASS_MAX_ROOTS);
     // The sealed cohorts within reach, the newest first.
     let mut cohorts: Vec<(Id, CohortRow, Place)> = super::cases::cohorts_placed(call)?.into_iter().filter(|(_, cohort, _)| cohort.sealed).collect();
     cohorts.sort_by(|a, b| b.1.cut_at.cmp(&a.1.cut_at).then(a.0.cmp(&b.0)));

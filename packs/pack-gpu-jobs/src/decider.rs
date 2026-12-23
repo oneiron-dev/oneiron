@@ -28,21 +28,21 @@ const PLACE_WAIT_REASK_MS_MAX: u64 = 3_600_000;
 pub struct SlotPolicy {
     /// The pack that fills `gpu.decide` (`gpu.decide.filled_by`); `None`: the default rule decides every slot.
     pub filled_by: Option<Name>,
-    /// `gpu.decide.deadline_ms`, at most 60000.
+    /// `gpu.decide.deadline_ms`.
     pub deadline_ms: u64,
     /// `gpu.decide.place_wait_reask_ms`, at most 3600000.
     pub place_wait_reask_ms: u64,
 }
 
 impl SlotPolicy {
-    /// The policy in force, with the old bounds (`SLOT_DEADLINE_MS_MAX`, `PLACE_WAIT_REASK_MS_MAX`): a value
-    /// above a bound is read as the bound, a value that does not read as the default.
+    /// The policy in force: the deadline as it is set, and the wait with its old bound
+    /// (`PLACE_WAIT_REASK_MS_MAX`): a value above it is read as the bound. A value that does not read is the default.
     pub fn of_settings(settings: &SettingsInForce) -> SlotPolicy {
         let int = |key: &Name, default: i64| u64::try_from(settings.get(key).and_then(Value::as_int).filter(|value| *value >= 0).unwrap_or(default)).unwrap_or(0);
         let filled_by = settings.get(&keys::DECIDE_FILLED_BY).and_then(Value::as_text).filter(|text| !text.is_empty()).and_then(|text| Name::parse(text).ok());
         SlotPolicy {
             filled_by,
-            deadline_ms: int(&keys::DECIDE_DEADLINE_MS, defaults::DECIDE_DEADLINE_MS).min(defaults::DECIDE_DEADLINE_MAX_MS.unsigned_abs()),
+            deadline_ms: int(&keys::DECIDE_DEADLINE_MS, defaults::DECIDE_DEADLINE_MS),
             place_wait_reask_ms: int(&keys::DECIDE_PLACE_WAIT_REASK_MS, defaults::DECIDE_PLACE_WAIT_REASK_MS).min(PLACE_WAIT_REASK_MS_MAX),
         }
     }
@@ -113,7 +113,8 @@ mod tests {
         SlotPolicy { filled_by: Some(Name::new("decider")), deadline_ms: 5_000, place_wait_reask_ms: 60_000 }
     }
 
-    /// The old defaults, the old ceilings (a value above one is the ceiling), and an empty filler is none.
+    /// The old defaults, the old ceiling of the wait (a value above it is the ceiling), a deadline as it is set
+    /// whatever its number, and an empty filler is none.
     #[test]
     fn the_policy_reads_the_old_defaults_and_ceilings() {
         let read = SlotPolicy::of_settings(&SettingsInForce::new());
@@ -123,7 +124,12 @@ mod tests {
         settings.insert(keys::DECIDE_PLACE_WAIT_REASK_MS, Value::Int(i64::MAX));
         settings.insert(keys::DECIDE_FILLED_BY, Value::Text("decider".into()));
         let read = SlotPolicy::of_settings(&settings);
-        assert_eq!(read, SlotPolicy { filled_by: Some(Name::new("decider")), deadline_ms: 60_000, place_wait_reask_ms: 3_600_000 });
+        let set = SlotPolicy {
+            filled_by: Some(Name::new("decider")),
+            deadline_ms: 600_000,
+            place_wait_reask_ms: 3_600_000,
+        };
+        assert_eq!(read, set);
     }
 
     #[test]

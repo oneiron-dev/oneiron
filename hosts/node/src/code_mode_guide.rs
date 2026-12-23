@@ -14,9 +14,6 @@ pub const HELP_TOOL: &str = "help";
 pub const NAME: &str = "the Code Mode guide";
 pub const READ: &str = "help {}";
 
-/// The most bytes the guide takes of a start, the end of each line counted.
-pub const MOST: usize = 1_500;
-
 /// A short line a fact. No line begins with a verb's name, for the listing after them is read by its lines, and none
 /// ends in three dots, which in a start mean a text cut short.
 const GUIDE: [&str; 14] = [
@@ -39,19 +36,7 @@ const GUIDE: [&str; 14] = [
 /// How many of the lines a first call needs: to the end of the example.
 const FIRST_CALL: usize = 9;
 
-const fn bytes(lines: &[&str]) -> usize {
-    let (mut all, mut i) = (0, 0);
-    while i < lines.len() {
-        all += lines[i].len() + 1;
-        i += 1;
-    }
-    all
-}
-
-// A longer guide does not build.
-const _: () = assert!(bytes(&GUIDE) <= MOST);
-
-/// The guide, in the order it is read.
+/// The guide, whole, in the order it is read.
 pub fn lines() -> &'static [&'static str] {
     &GUIDE
 }

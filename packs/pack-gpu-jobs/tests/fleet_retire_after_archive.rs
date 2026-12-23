@@ -246,6 +246,8 @@ impl Rig {
             (keys::LOOP_SERVE_EVERY, hour.to_value()),
             (keys::SCOPE_FILLED_BY, Value::Text(SCOPE.into())),
             (keys::MACHINE_EXECUTION, Value::Name(Name::new("on"))),
+            // Nobody's disk keeps room back by itself: the Owner says how much each one keeps.
+            (fleet::DEFAULT_RESERVE_MIB, Value::Int(51_200)),
         ] {
             let change = home.set(None, key, value);
             home.done_or_confirmed(change, &SETTING_SET);

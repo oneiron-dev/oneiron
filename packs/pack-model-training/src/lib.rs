@@ -83,11 +83,13 @@ pub mod keys {
     pub const NOT_WORSE_MARGIN: Name = Name::new("train.not_worse.margin");
     /// The largest logit difference at which the export still counts as the checkpoint: `recipe` or thousandths.
     pub const PROBE_TOLERANCE: Name = Name::new("train.probe.tolerance");
-    /// One read of a paired trial, in seconds; a later read counts as missing (old `READ_BUDGET`).
+    /// One read of a paired trial, in seconds; a later read counts as missing (old `READ_BUDGET`, 120). Not set: a
+    /// read takes as long as it takes.
     pub const TRIAL_READ_BUDGET_SECS: Name = Name::new("train.trial.read_budget_secs");
-    /// Old `MAX_FOLLOWED_DIVERGENCES` of the drafter's evaluation.
+    /// The most divergences the drafter's evaluation follows (old `MAX_FOLLOWED_DIVERGENCES`, 8). Not set: every one.
     pub const DRAFTER_FOLLOWED_DIVERGENCES_MAX: Name = Name::new("train.drafter.followed_divergences_max");
-    /// The one wait for a drafter to be ready (one case, and the activation).
+    /// The one wait for a drafter to be ready (one case, and the activation), in seconds (old: 30 minutes). Not set:
+    /// no deadline.
     pub const DRAFTER_READY_DEADLINE_SECS: Name = Name::new("train.drafter.ready_deadline_secs");
     /// RISKY. The confirmation for training data sent to a cloud ("I own the data this vault sends for training,
     /// or hold the rights to it."). Nothing in this pack reads it: the cloud's own run admission does.

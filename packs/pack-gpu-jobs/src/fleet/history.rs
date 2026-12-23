@@ -13,7 +13,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::Holder;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Expected, KindDecl, RowKey, Shape};
 use core_pack_api::{Answer, Declaration, Undo, VerbDecl};
@@ -27,14 +27,12 @@ pub const HISTORY: Name = Name::new("gpu.order.history");
 pub const NOTES: Name = Name::new("gpu.order_note");
 /// The author already used this replay id for another note of the order.
 pub const NOTE_CONFLICT: Name = Name::new("gpu.note_conflict");
+/// The most bytes of a note's text. Not set by default: a note is as long as its author makes it.
+pub const NOTE_MAX_BYTES: Name = Name::new("gpu.order.note_max_bytes");
 
 /// How many entries a page holds when the caller names no count.
 pub const LOCAL_COUNT: u32 = 20;
 pub const MERGED_COUNT: u32 = 30;
-/// The most a caller may ask for. It bounds one answer; it is no policy.
-const COUNT_CEILING: u32 = 256;
-/// The most bytes of a note's text. It bounds one row; it is no policy.
-const NOTE_BYTES_CEILING: usize = 4_096;
 
 const NOTE_FORM: Name = Name::new("gpu.form.order_note");
 const NOTE_REF_FORM: Name = Name::new("gpu.form.order_note_ref");
@@ -85,6 +83,15 @@ pub(super) fn declare(d: &mut Declaration) {
             CompareRule::NotComparable,
         )
         .at(&[PlaceKind::Vault, PlaceKind::Machine]),
+    );
+    d.keys.push(
+        KeyDecl::new(
+            NOTE_MAX_BYTES,
+            Value::Absent,
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int),
     );
 }
 
@@ -155,8 +162,12 @@ pub(crate) fn note(c: &Call) -> Result<Answer, Refusal> {
         let why = "no attempt of this number is placed here";
         return Err(refuse(words::NO_SUCH_ATTEMPT, why));
     }
-    if text.trim().is_empty() || text.len() > NOTE_BYTES_CEILING {
-        let why = format!("a note holds 1 to {NOTE_BYTES_CEILING} bytes of text");
+    if text.trim().is_empty() {
+        return Err(refuse(words::INPUT_UNREADABLE, "a note holds some text"));
+    }
+    let (most, bytes) = (c.setting_int(&NOTE_MAX_BYTES, i64::MAX), text.len());
+    if bytes as u64 > most {
+        let why = format!("the note has {bytes} bytes; {NOTE_MAX_BYTES} in force is {most}");
         return Err(refuse(words::INPUT_UNREADABLE, why));
     }
     let author = c.cx.actor;
@@ -741,8 +752,8 @@ pub(crate) fn read(c: &Call) -> Result<Answer, Refusal> {
         HistoryOf::Local => LOCAL_COUNT,
         HistoryOf::Merged => MERGED_COUNT,
     });
-    if !(1..=COUNT_CEILING).contains(&count) {
-        let why = format!("a page of the history holds 1 to {COUNT_CEILING} entries");
+    if count == 0 {
+        let why = "a page of the history holds at least 1 entry";
         return Err(refuse(words::INPUT_UNREADABLE, why));
     }
     let offers = c.offers().into_iter();

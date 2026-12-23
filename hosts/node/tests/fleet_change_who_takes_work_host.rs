@@ -6,12 +6,12 @@
 use core_gate::core_body::part_a::setting::{SET, SlotValue};
 use core_gate::types::Times;
 use core_grant::Reach;
-use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::{SettingPlace, Value};
 use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::{ActInput, Declaration, Version};
 use core_rows::store::View as _;
 use host_node::forms::Forms;
 use host_node::outside::local_scope;
@@ -363,4 +363,62 @@ fn adapter_round_trip() {
         clear_at: Some(Moment(200)),
     };
     let _ = door_frame(&forms, CLEAR_INCIDENT, &clear_sample);
+}
+
+fn runs(vault: &mut Vault) -> bool {
+    let me = vault.this_machine().id;
+    local_scope::execution_on_authorized(vault.host().gate(), me)
+}
+
+fn state(word: &'static str) -> Value {
+    Value::Name(Name::new(word))
+}
+
+/// A machine nobody set the key for runs work, and so does one whose key was cleared. An Owner's `off` stops it, and
+/// a pause stops it from the moment it is asked for, after a clear too.
+#[test]
+fn a_machine_nobody_set_runs_work_until_a_person_stops_it() {
+    let mut home = Vault::open(Build::default().with_pack(declaration(), body()));
+    home.install(&declaration());
+    home.never_ask_for_reversible_work();
+    let me = home.this_machine();
+    let powers = [SET, EXECUTION_KEY_POWER, SWITCH_ACK];
+    home.give(me, None, &powers, Reach::Vault);
+    assert!(runs(&mut home));
+    home.put_setting(keys::MACHINE_EXECUTION, state("off"));
+    assert!(!runs(&mut home));
+    home.clear_setting(keys::MACHINE_EXECUTION);
+    assert!(runs(&mut home));
+
+    let pause = SwitchRequest {
+        machine: me.id,
+        expected_revision: None,
+        mode: SwitchMode::Paused,
+        reason: None,
+    };
+    let asked: SwitchStatus = home.owner(SWITCH, &pause, vault_place());
+    assert!(!asked.acked && !runs(&mut home));
+    let SwitchDriveOutcome::Acked(paused) = home.host().drive_machine_switch() else {
+        panic!("the machine takes the pause")
+    };
+    assert_eq!((paused.request, paused.mode), (asked.request, pause.mode));
+    assert!(!runs(&mut home));
+}
+
+/// A vault goes on with the default it accepted: one made while that was `off` runs nothing under a build whose
+/// default is `on`, until somebody sets the key.
+#[test]
+fn a_vault_that_accepted_off_runs_nothing_until_the_key_is_set() {
+    let mut key = declaration().keys;
+    key.retain(|key| key.name == keys::MACHINE_EXECUTION);
+    key[0].default = state("off");
+    let mut before = Declaration::new(pack_gpu_jobs::PACK, Version::new(0, 1, 0));
+    before.keys = key;
+    let mut home = Vault::open(Build::default().with_declaration(before));
+    home.build = Build::default().with_pack(declaration(), body());
+    home.reopen();
+    home.install(&declaration());
+    assert!(!runs(&mut home));
+    home.put_setting(keys::MACHINE_EXECUTION, state("on"));
+    assert!(runs(&mut home));
 }

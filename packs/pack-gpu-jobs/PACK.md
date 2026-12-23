@@ -24,8 +24,9 @@ This pack decides which machine runs a work order, and when.
 - Learn whether an order stands under a key of your own (`gpu.order.by_key`): the order, or nothing. It places none.
 - Learn which disk of a machine takes some bytes (`gpu.storage.fit`): every place asked for in order, and the first
   that fits. No room and no answer are two different words. `gpu.storage.check` refuses unless they fit.
-- Note a run (`gpu.order.note`): what it is at, or what came of it, in your words. The author and the time are
-  yours and the call's; under one replay id a note stands once. A note ends no run and wakes no one.
+- Note a run (`gpu.order.note`): what it is at, or what came of it, in your words, as long as you make it until
+  `gpu.order.note_max_bytes` is set. The author and the time are yours and the call's; under one replay id a note
+  stands once. A note ends no run and wakes no one.
 - Read the history (`gpu.order.history`): the runs of this machine, or of all merged, the newest first, each with
   its waits, start, end, retry, pins, receipts and what was measured of it, and the notes on it. A measure nobody
   could read is empty, never zero. A machine not heard lately, a key that names no order and a lost row are each
@@ -57,8 +58,10 @@ that fills `gpu.scope` is judged as an inner act with its own class. The same ho
 placing loop's let-go of a box; a rent is a person's own act (`gpu.box.rent`), and the amount in its frame is
 the provider's quote, read first with `gpu.box.quote`.
 
-An order holds no device and no money while it waits. A machine runs work only when its own row
-`gpu.machine.execution` says `on`. A rented box is asked for only under an account that
+An order holds no device and no money while it waits. A machine runs work while `gpu.machine.execution` is `on`
+there, which it is until the Owner says otherwise; until he sets a list, it takes every work role and every
+workload. No number bounds a workload's arguments, outputs or device claims, and neither pressure nor free memory
+closes a machine, until the Setting for it is set. A rented box is asked for only under an account that
 `gpu.rent.accounts` names, and only from a line that can pay the quote. A box that was asked to go and that its
 provider still shows is asked again after `gpu.rent.down_again_after_ms` (two minutes), for as long as it is shown;
 its row counts the requests. A request that waits for the Owner's yes is one ask for its box: no second one is sent

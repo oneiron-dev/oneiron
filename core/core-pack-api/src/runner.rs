@@ -88,18 +88,14 @@ pub fn run_expired() -> bool {
     run_deadline().is_some_and(|end| Instant::now() >= end)
 }
 
-/// The most bytes a [`TrapText`] holds.
-pub const TRAP_TEXT_BYTES: usize = 4_096;
-
-/// What a guest's program said as it failed: the text of its uncaught error, beside the word of its
-/// trap ([`RunnerStep::Trapped`]). It can NOT hold more than [`TRAP_TEXT_BYTES`] of UTF-8: a longer
-/// text is cut after the last character that fits whole.
+/// What a guest's program said as it failed: the text of its uncaught error, whole, beside the word
+/// of its trap ([`RunnerStep::Trapped`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrapText(String);
 
 impl TrapText {
     pub fn new(said: &str) -> TrapText {
-        TrapText(said[..said.floor_char_boundary(TRAP_TEXT_BYTES)].to_owned())
+        TrapText(said.to_owned())
     }
     pub fn into_bytes(self) -> Vec<u8> {
         self.0.into_bytes()

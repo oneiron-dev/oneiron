@@ -100,7 +100,14 @@ fn declared_keys() -> Vec<KeyDecl> {
         at_machine(keys::IDLE_STOP, Value::Bool(false)),
         at_machine(keys::WARM, warm),
         KeyDecl::new(keys::UPDATE, Value::Name(Name::new("follow_season")), Value::Name(Name::new("follow_season")), CompareRule::NotComparable),
-        at_machine(keys::LICENCES_NONCOMMERCIAL, Value::Bool(false)),
+        // The person picks and runs any model on their own machine, a research-licensed one too: no yes is asked.
+        KeyDecl::new(
+            keys::LICENCES_NONCOMMERCIAL,
+            Value::Bool(true),
+            Value::Bool(false),
+            CompareRule::NotComparable,
+        )
+        .at(&machine),
         int(keys::FETCH_RETRY_FIRST_SECS, FETCH_RETRY_FIRST_SECS),
         int(keys::FETCH_RETRY_LONGEST_SECS, FETCH_RETRY_LONGEST_SECS),
         int(keys::DISPATCH_LIVE_STREAK_CAP, 8),

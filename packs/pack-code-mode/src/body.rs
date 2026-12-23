@@ -450,7 +450,7 @@ impl CodeModeBody {
             output,
             calls,
         } = ran;
-        // What a failed program said is bounded where it is made: it stays on the end row itself.
+        // What a failed program said stays whole on the end row itself: a resume says it again from there.
         let long = state == RunState::Finished && output.len() as u64 > inline_bytes(cx);
         let kept = if long {
             Some((core.stage_blob(&output)?, output.len() as u64))
@@ -480,8 +480,8 @@ impl CodeModeBody {
         ))
     }
 
-    /// The stored program staged and run to its end, within the budget of one run; with the declarations of the
-    /// surface it was handed.
+    /// The stored program staged and run to its end, within the budget of one run where one is set; with the
+    /// declarations of the surface it was handed.
     fn run_program(
         &self,
         cx: &ActContext,
@@ -500,7 +500,10 @@ impl CodeModeBody {
                 Ok((Ran::stopped(state, vec![]), None))
             }
         };
-        runner::with_run_deadline(deadline_ms(cx), run)
+        match deadline_ms(cx) {
+            Some(ms) => runner::with_run_deadline(ms, run),
+            None => run(),
+        }
     }
 
     /// The new call rows and the end row, each written from the run's record (which `batch` may put).
@@ -776,7 +779,7 @@ fn review_waits(cx: &ActContext) -> bool {
 }
 
 /// The key as [`review_waits`] reads it, in force at `place` (inside the act's place). A read the core refuses
-/// is read as the key's default, on: a guard that cannot read its key keeps the run unrun.
+/// is read as on: a guard that cannot read its key keeps the run unrun.
 fn review_waits_at(core: &dyn CoreCalls, place: &Place) -> bool {
     !matches!(
         core.setting_at(&keys::OUTSIDE_CODE_REVIEW, place),
@@ -1107,11 +1110,10 @@ pub(crate) fn journalled_refusal(import: &Name, word: &Name) -> CallAnswer {
     }
 }
 
-fn deadline_ms(cx: &ActContext) -> u64 {
-    match cx.settings.get(&keys::RUN_DEADLINE_MS) {
-        Some(Value::Int(ms)) => (*ms).max(0) as u64,
-        _ => crate::declaration::defaults::RUN_DEADLINE_MS as u64,
-    }
+/// The time a whole run has, where one is set: with none the run ends by itself.
+fn deadline_ms(cx: &ActContext) -> Option<u64> {
+    let set = cx.settings.get(&keys::RUN_DEADLINE_MS)?.as_int()?;
+    Some(set.max(0) as u64)
 }
 
 /// One step, with what the program said if it ended in a trap.

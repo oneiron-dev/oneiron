@@ -145,20 +145,30 @@ pub(crate) fn verified_ack(
     ok.then_some(ack)
 }
 
+/// Whether the slot of `gpu.machine.execution` at `place` holds a value. A slot that was cleared keeps the act that
+/// cleared it as its head, and that act puts nothing in force: the pack reads none there either.
+fn holds_a_value(view: &dyn View, place: SettingPlace) -> bool {
+    let slot = core_setting::value_row_key(&keys::MACHINE_EXECUTION, &place);
+    view.get(&slot).is_some()
+}
+
 /// Returns the settled person-signed `gpu.machine.execution` act `Id` currently in force for
 /// `machine` (preferring `SettingPlace::Machine(machine)` over `SettingPlace::Vault`), if any.
 pub(crate) fn live_person_setting_act(read: &ReadState, machine: Id) -> Option<Id> {
-    let machine_heads = read.folded.setting.heads(&core_setting::SlotId {
-        key: keys::MACHINE_EXECUTION,
-        place: SettingPlace::Machine(machine),
-    });
+    let heads_at = |place: SettingPlace| {
+        if !holds_a_value(&read.snapshot, place) {
+            return Vec::new();
+        }
+        read.folded.setting.heads(&core_setting::SlotId {
+            key: keys::MACHINE_EXECUTION,
+            place,
+        })
+    };
+    let machine_heads = heads_at(SettingPlace::Machine(machine));
     let heads = if !machine_heads.is_empty() {
         machine_heads
     } else {
-        read.folded.setting.heads(&core_setting::SlotId {
-            key: keys::MACHINE_EXECUTION,
-            place: SettingPlace::Vault,
-        })
+        heads_at(SettingPlace::Vault)
     };
     let [head] = heads.as_slice() else {
         return None;
@@ -174,9 +184,14 @@ pub(crate) fn live_person_setting_act(read: &ReadState, machine: Id) -> Option<I
 }
 
 pub(crate) fn live_person_setting_act_on_gate(gate: &Gate, machine: Id) -> Option<Id> {
-    let (act_id, who) = gate
-        .setting_slot_signed_act(&keys::MACHINE_EXECUTION, SettingPlace::Machine(machine))
-        .or_else(|| gate.setting_slot_signed_act(&keys::MACHINE_EXECUTION, SettingPlace::Vault))?;
+    let snapshot = gate.store_snapshot();
+    let act_at = |place: SettingPlace| {
+        holds_a_value(&snapshot, place)
+            .then(|| gate.setting_slot_signed_act(&keys::MACHINE_EXECUTION, place))
+            .flatten()
+    };
+    let (act_id, who) =
+        act_at(SettingPlace::Machine(machine)).or_else(|| act_at(SettingPlace::Vault))?;
     who.person_id().map(|_| act_id)
 }
 

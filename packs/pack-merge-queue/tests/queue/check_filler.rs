@@ -137,6 +137,8 @@ impl CompiledBody for Checker {
             let mut person_sees = if view.get(&RowKey::by_id(FOR_A_PERSON, request.tree)).is_some() { vec![REMOVED_NAME.to_owned()] } else { Vec::new() };
             person_sees.extend(read_refused);
             let accepts = view.get(&RowKey::by_id(ACCEPTS, request.tree)).and_then(|row| row.read::<u32>()).unwrap_or(0);
+            // It collects no more votes than it is asked for.
+            let accepts = accepts.min(request.votes);
             let check = CheckAnswer { tree: request.tree, inputs: request.inputs, outcome, machine: None, fence: Fence { name: "a-test-fence".into(), proved: true }, log, outputs: vec![NamedOutput { name: OUTPUT_NAME.into(), status: 0, bytes: [OUTPUT, request.tree.short().as_bytes()].concat() }], person_sees, accepts, votes: accepts };
             answer(&check, Batch::new().expect(key.clone(), expected).put(Draft::of(key, RAN, cx.place, &count)))
         } else {

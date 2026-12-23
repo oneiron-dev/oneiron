@@ -3,6 +3,7 @@
 //! Rules over values: no row, no view, no clock and no Setting inside.
 
 use crate::composition::LineComposition;
+use crate::forms::StagedPath;
 use core_pack_api::base::fingerprint::{Id, file_hash};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,13 +11,21 @@ use std::collections::{BTreeMap, BTreeSet};
 /// a `u64` whose all-ones value is kept free), not a policy: a longer line is split into batches.
 pub const MASK_WIDTH: usize = 63;
 
-/// The widest window staged: a window of `w` stages `2^w - 1` paths, so the width a Setting hands in is held under
-/// this ceiling (today's value is 6).
-pub const WINDOW_CEILING: usize = 8;
-
-/// The window width every rule over a batch's paths uses: the handed-in width, at least 1, under the ceiling.
+/// The window width every rule over a batch's paths uses: the handed-in width, at least 1. One window over the
+/// whole batch is the widest there is: a batch holds no more changes than a mask ([`MASK_WIDTH`]).
 pub(crate) fn window_width(width: usize) -> usize {
-    width.clamp(1, WINDOW_CEILING)
+    width.clamp(1, MASK_WIDTH)
+}
+
+/// Whether this machine has memory for the paths of a batch of `count` proposals in windows of `width`: a window
+/// of `w` proposals has `2^w - 1` of them.
+pub(crate) fn paths_fit(count: usize, width: usize) -> bool {
+    let (count, width) = (count.min(MASK_WIDTH), window_width(width));
+    let windows = (0..count)
+        .step_by(width)
+        .map(|start| width.min(count - start));
+    let paths = windows.map(|span| (1_usize << span) - 1).sum();
+    Vec::<StagedPath>::new().try_reserve_exact(paths).is_ok()
 }
 
 /// The masks a batch of `count` proposals stages, ascending: for each window of `width` proposals, every nonempty
@@ -251,10 +260,11 @@ mod tests {
 
     proptest! {
         /// FIX 9948: every nonempty subset of one window over every earlier window whole; the last mask is the full
-        /// batch; every landed prefix is a mask; the width is the value handed in, under its ceiling.
+        /// batch; every landed prefix is a mask; the width is the value handed in, at least 1.
         #[test]
         fn a_batch_stages_every_subset_of_one_window_over_earlier_windows_whole_fix_9948(count in 0_usize..80, width in 0_usize..12) {
             let masks = speculative_masks(count, width);
+            prop_assert_eq!(window_width(width), width.max(1));
             let (count, width) = (count.min(MASK_WIDTH), window_width(width));
             prop_assert!(masks.windows(2).all(|pair| pair[0] < pair[1]));
             let expected: usize = (0..count).step_by(width).map(|start| (1_usize << width.min(count - start)) - 1).sum();

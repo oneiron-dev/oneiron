@@ -321,6 +321,22 @@ fn weighted_rank() {
     assert!(at(class) == 0 && at(other) < at(more) && at(a2) < at(b2));
 }
 
+/// However many orders wait, the choice among them names each one, until the Owner sets how many it names.
+#[test]
+fn a_choice_names_its_whole_line_until_the_owner_sets_how_many() {
+    for (set, named) in [(None, 9), (Some(8), 8)] {
+        let mut f = Local::on(&[]);
+        let most = set.map(|most| (keys::RANK_OPTIONS_MAX, Value::Int(most)));
+        f.0.settings.extend(most);
+        let line = (0..9).map(|n| f.order("a", &format!("order {n}"), 1, |_| {}));
+        let line: Vec<Id> = line.collect();
+        f.places();
+        let seen = f.read("a", line[0]);
+        let whole: Vec<String> = line.iter().map(Id::to_hex).collect();
+        assert_eq!(seen.placements[0].1.ranked.options, whole[..named]);
+    }
+}
+
 /// The enrolment is a list of worlds as texts or names, or a map to true or a label; false or no name is none.
 #[test]
 fn enrollment_encodings() {

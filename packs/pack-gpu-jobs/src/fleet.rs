@@ -28,7 +28,9 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, SetBy, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, ChangeHook, CompareRule, KeyDecl, PlaceKind, SetBy, Value, ValueType,
+};
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, KindDecl, Row, RowKey, Shape};
 use core_pack_api::{Answer, Declaration, FormWalker, Undo, VerbDecl};
 use serde::{Serialize, de::DeserializeOwned};
@@ -78,7 +80,8 @@ const DISK_PLAN_FORM: Name = Name::new("gpu.form.disk_plan");
 
 const TIMEOUT: i64 = 4_000;
 pub(crate) const STALE: i64 = 60_000;
-const RESERVE: i64 = 50 * 1024;
+/// How a default reserve that cannot be read is read, in MiB. One that is not set reserves nothing.
+const RESERVE_UNREADABLE: i64 = 50 * 1024;
 
 thread_local! {
     static SERVING_MACHINE: Cell<Option<Id>> = const { Cell::new(None) };
@@ -164,26 +167,36 @@ mod machine {
         d.keys.extend([
             key(PROBE_TIMEOUT_MS, Value::Int(TIMEOUT)).at(&machine),
             key(STALE_AFTER_MS, Value::Int(STALE)).at(&machine),
-            key(DEFAULT_RESERVE_MIB, Value::Int(RESERVE)).at(&machine),
+            KeyDecl::new(
+                DEFAULT_RESERVE_MIB,
+                Value::Absent,
+                Value::Int(RESERVE_UNREADABLE),
+                CompareRule::LargerIsStricter,
+            )
+            .absent(AbsentEnd::Loosest, ValueType::Int)
+            .at(&machine),
             key(RESERVE_MIB, Value::Map(Default::default())).at(&machine),
             key(EVERY, cadence).on_change(ChangeHook {
                 jobs_armed_again: vec![OBSERVE],
                 waits_cleared: vec![],
             }),
+            // Not set, neither of these two closes a machine.
             KeyDecl::new(
                 keys::MACHINE_PRESSURE_HIGH_PERMILLE,
-                Value::Int(admission::DEFAULT_PRESSURE_HIGH_PERMILLE),
+                Value::Absent,
                 Value::Int(0),
                 CompareRule::SmallerIsStricter,
             )
+            .absent(AbsentEnd::Loosest, ValueType::Int)
             .at(&machine)
             .risky(),
             KeyDecl::new(
                 keys::MACHINE_FREE_FLOOR_PERMILLE,
-                Value::Int(admission::DEFAULT_FREE_FLOOR_PERMILLE),
+                Value::Absent,
                 Value::Int(i64::from(admission::PERMILLE_MAX)),
                 CompareRule::LargerIsStricter,
             )
+            .absent(AbsentEnd::Loosest, ValueType::Int)
             .at(&machine)
             .risky(),
         ]);
@@ -297,7 +310,7 @@ fn publish(c: &Call, sample: Sample) -> Snapshot {
         probes,
     } = sample;
     let timeout = c.setting_int(&PROBE_TIMEOUT_MS, TIMEOUT);
-    let default = c.setting_int(&DEFAULT_RESERVE_MIB, RESERVE);
+    let default = c.setting_int(&DEFAULT_RESERVE_MIB, 0);
     let reserves = c.setting(&RESERVE_MIB).and_then(Value::as_map);
     let places = probes
         .into_iter()
@@ -414,10 +427,11 @@ pub(crate) fn inventory(c: &Call) -> Result<Answer, Refusal> {
     Ok(answer(&Some(head)))
 }
 
+/// The mark `key` stands for, and the act that set it. `default`: the catalogue's own number, where it has one.
 fn verify_setting(
     c: &Call,
     key: &Name,
-    default: i64,
+    default: Option<i64>,
     must_be_risky: bool,
 ) -> (VerifiedMark, Option<MarkOrigin>) {
     let (Ok(owners), Some(cx_val), Ok(origin)) =
@@ -430,8 +444,10 @@ fn verify_setting(
     }
     let signers: Vec<Option<Id>> = origin.acts.iter().map(|act| act.who.person_id()).collect();
     let mark = admission::verified_mark(&origin.value, default, &signers, &owners);
+    let readable =
+        origin.value == Value::Absent || origin.value.as_int().is_some_and(|raw| raw >= 0);
     let act_origin = match origin.acts.as_slice() {
-        [act] if origin.value.as_int().is_some_and(|v| v >= 0) => Some(MarkOrigin {
+        [act] if readable => Some(MarkOrigin {
             act: act.act,
             at: act.at,
         }),
@@ -441,19 +457,11 @@ fn verify_setting(
 }
 
 fn live_marks_with_origins(c: &Call) -> (EffectiveMarks, MarkOrigins) {
-    let (pressure_high_permille, pressure_origin) = verify_setting(
-        c,
-        &keys::MACHINE_PRESSURE_HIGH_PERMILLE,
-        admission::DEFAULT_PRESSURE_HIGH_PERMILLE,
-        true,
-    );
-    let (free_floor_permille, memory_origin) = verify_setting(
-        c,
-        &keys::MACHINE_FREE_FLOOR_PERMILLE,
-        admission::DEFAULT_FREE_FLOOR_PERMILLE,
-        true,
-    );
-    let (stale_after_ms, stale_origin) = verify_setting(c, &STALE_AFTER_MS, STALE, false);
+    let (pressure_high_permille, pressure_origin) =
+        verify_setting(c, &keys::MACHINE_PRESSURE_HIGH_PERMILLE, None, true);
+    let (free_floor_permille, memory_origin) =
+        verify_setting(c, &keys::MACHINE_FREE_FLOOR_PERMILLE, None, true);
+    let (stale_after_ms, stale_origin) = verify_setting(c, &STALE_AFTER_MS, Some(STALE), false);
     (
         EffectiveMarks {
             pressure_high_permille,
@@ -691,7 +699,7 @@ fn compose_assessment(
     let admission_reasons = admission::check(machine, &obs, &marks, c.cx.at);
     let waive_missing_ram = policy_paired
         && marks.stale_after_ms.is_valid()
-        && marks.free_floor_permille.is_owner_widest_memory();
+        && marks.free_floor_permille.waives_memory();
     let (origin, mut ordinary) = snapshot::assess_parts(
         head.as_ref(),
         pin,

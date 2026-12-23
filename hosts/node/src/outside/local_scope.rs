@@ -3380,10 +3380,12 @@ fn live_marks(read: &ReadState, at: &core_setting::ReadAt, owners: &[PersonId]) 
             at,
             read.folded.rooted,
         );
-        match (origin, default.value().and_then(|v| i64::try_from(v).ok())) {
-            (Ok(origin), Some(default)) if !risky || origin.mark == SetBy::Risky => {
+        match origin {
+            Ok(origin) if !risky || origin.mark == SetBy::Risky => {
                 // An act nobody can be named for proves nothing; it is no absence of an act.
                 let signers: Vec<_> = origin.acts.iter().map(signer).collect();
+                // `None`: the catalogue has no number of its own.
+                let default = default.value().and_then(|v| i64::try_from(v).ok());
                 admission::verified_mark(&origin.in_force.value, default, &signers, &owners)
             }
             _ => VerifiedMark::Unproved,
@@ -3639,6 +3641,14 @@ fn is_paired_machine_execution_write(
     ack.setting_act == *setting_act
 }
 
+/// The default of `gpu.machine.execution` that this vault accepted: what counts where nobody set the key, neither at
+/// the machine nor at the vault. An older vault holds the older default until it takes the new one.
+fn accepted_execution(view: &dyn View) -> Option<Value> {
+    let key = core_setting::default_row_key(&gpu_keys::MACHINE_EXECUTION);
+    let row: core_setting::DefaultRow = view.get(&key)?.read()?;
+    (row.key == gpu_keys::MACHINE_EXECUTION).then_some(row.value)
+}
+
 fn read_execution_setting_value(
     read: &ReadState,
     owners: &[PersonId],
@@ -3663,9 +3673,15 @@ fn read_execution_setting_value(
             StoredRowValue::Unreadable => None,
         };
     }
+    let vault = setting_row_key(&gpu_keys::MACHINE_EXECUTION, None);
+    if view.get(&vault).is_none() {
+        return accepted_execution(view);
+    }
     read_owner_setting_value(view, owners, &gpu_keys::MACHINE_EXECUTION, None)
 }
 
+/// Whether the value in force of `gpu.machine.execution` counts: an Owner's own, one of a paired switch, or the
+/// default where nobody set the key; and no pending switch fences the machine.
 fn execution_set_by_owner_or_paired_switch(
     read: &ReadState,
     owners: &[PersonId],
@@ -3680,7 +3696,7 @@ fn execution_set_by_owner_or_paired_switch(
             || is_paired_machine_execution_write(read, owners, machine, &row);
     }
     view.get(&setting_row_key(&gpu_keys::MACHINE_EXECUTION, None))
-        .is_some_and(|row| is_direct_owner_write(view, owners, &row))
+        .is_none_or(|row| is_direct_owner_write(view, owners, &row))
 }
 
 fn is_direct_owner_write_on_gate(gate: &Gate, view: &dyn View, row: &Row) -> bool {
@@ -3765,8 +3781,8 @@ fn is_paired_machine_execution_write_on_gate(
 }
 
 /// Checks whether `machine`'s `gpu.machine.execution` Setting on `gate` stands as `"on"`
-/// under either a direct Owner write or Rule A's paired-machine switch proof, with no
-/// pending switch fence standing.
+/// under either a direct Owner write or Rule A's paired-machine switch proof, or by the
+/// vault's accepted default where nobody set the key, with no pending switch fence standing.
 pub fn execution_on_authorized(gate: &Gate, machine: Id) -> bool {
     let snapshot = gate.store_snapshot();
     let view: &dyn View = &snapshot;
@@ -3813,7 +3829,7 @@ pub fn execution_on_authorized(gate: &Gate, machine: Id) -> bool {
             StoredRowValue::Unreadable => None,
         }
     } else {
-        None
+        accepted_execution(view)
     };
     value
         .and_then(|v| v.as_name().cloned())

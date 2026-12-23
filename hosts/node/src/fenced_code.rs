@@ -8,9 +8,10 @@
 //! caller (code mode's body, through the Gate) answers it in the next step. A name the start does not import traps
 //! the guest in the runner (`IMPORT_NOT_NAMED`), never here.
 //!
-//! What it does NOT do: count fuel (the step's time and the process's limits bound it), hand the program its input
-//! (code mode's `GuestInput`), or turn an import's text into the verb's form: an import's arguments are the bytes
-//! the program passes (a text as its UTF-8, any other value as its JSON), its answer the bytes as text.
+//! What it does NOT do: count fuel or time (the process's limits bound it, and the run's own deadline where one is
+//! set), hand the program its input (code mode's `GuestInput`), or turn an import's text into the verb's form: an
+//! import's arguments are the bytes the program passes (a text as its UTF-8, any other value as its JSON), its answer
+//! the bytes as text.
 
 #[cfg(not(target_os = "macos"))]
 use crate::child::LANDLOCK_RUN_FENCE;
@@ -34,7 +35,9 @@ use std::time::Duration;
 pub const GUEST_TRAPPED: Name = Name::new("host.code_guest_trapped");
 /// The Setting a step past the guest's bounds names.
 pub const GUEST_BUDGET: Name = Name::new("host.code_guest.budget");
-pub(crate) const GUEST_STEP: Duration = Duration::from_secs(60);
+/// The fences give a step no time of their own: a program that works is not ended. The run's own deadline ends it
+/// where one is set (`codemode.run_deadline_ms`), in the middle of a step too (`runner::limit_wait`).
+pub(crate) const GUEST_STEP: Duration = Duration::MAX;
 /// The interpreter of the guests.
 pub const PYTHON: &str = "/usr/bin/python3";
 
@@ -42,9 +45,9 @@ pub const PYTHON: &str = "/usr/bin/python3";
 /// bytes and the message) and answers each with one frame of the same tag. The first message is the program; it runs
 /// with every name it uses bound to an import of that name, so that a call of a dotted name answers its step and
 /// waits on the next one. An uncaught error answers what its traceback ends with, as Python words it: the line of the
-/// error, not where it was, and any notes on it after that; its type alone where no memory is left to word it. That is
-/// cut to fit a frame (a character is one byte or more, so never shorter than a [`TrapText`]), and half a surrogate
-/// pair in it is spelled out.
+/// error, not where it was, and any notes on it after that; its type alone where no memory is left to word it. It is
+/// told whole, in parts that each fit a frame (a character is at most 12 bytes of JSON) and are asked for one by one;
+/// half a surrogate pair in it is spelled out.
 const DRIVER: &str = r#"import sys, json, io, builtins
 frame_in, frame_out = sys.stdin.buffer, sys.stdout.buffer
 def ask():
@@ -105,7 +108,12 @@ except BaseException as e:
         said = (said[-1] if isinstance(e, SyntaxError) else ''.join(said)).strip()
     except BaseException:
         said = type(e).__name__
-    answer(state['tag'], {'trapped': said[:4096].encode('utf-8', 'backslashreplace').decode()})
+    said, at = said.encode('utf-8', 'backslashreplace').decode(), 0
+    while len(said) - at > 5000:
+        answer(state['tag'], {'trapped': said[at:at + 5000], 'more': True})
+        at += 5000
+        state['tag'], _ = ask()
+    answer(state['tag'], {'trapped': said[at:]})
 "#;
 
 /// The fence code mode's starts are run behind: python3 behind the Landlock fence with a run's folder.
@@ -203,6 +211,28 @@ struct FencedGuest {
     said: Option<TrapText>,
 }
 
+impl FencedGuest {
+    /// One message to the driver and its answer; `None` when the guest is gone.
+    fn ask(&mut self, message: &Value) -> Option<Value> {
+        let bytes = self.lease.step(message.to_string().as_bytes()).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// The text of the program's error, put together from its parts. No program holds more text than its memory: one
+    /// that goes on past that tells no error of its own.
+    fn told(&mut self, step: &Value) -> Option<TrapText> {
+        let mut said = step["trapped"].as_str()?.to_owned();
+        let mut more = step["more"] == true;
+        while more && (said.len() as u64) < budget().memory_bytes {
+            let next = self.ask(&json!({})).unwrap_or_default();
+            let part = next["trapped"].as_str().unwrap_or_default();
+            said.push_str(part);
+            more = next["more"] == true && !part.is_empty();
+        }
+        Some(TrapText::new(&said))
+    }
+}
+
 impl InProgramGuest for FencedGuest {
     fn step(&mut self, answer: Option<ImportAnswer>, _fuel: &mut u64) -> GuestStep {
         let message = match (self.first.take(), answer) {
@@ -215,8 +245,11 @@ impl InProgramGuest for FencedGuest {
             (None, Some(ImportAnswer::Refused { word })) => json!({"refused": word.as_str()}),
             (None, None) => return GuestStep::Trapped { word: GUEST_TRAPPED },
         };
-        let Ok(bytes) = self.lease.step(message.to_string().as_bytes()) else { return GuestStep::Trapped { word: GUEST_TRAPPED } };
-        let Ok(step) = serde_json::from_slice::<Value>(&bytes) else { return GuestStep::Trapped { word: GUEST_TRAPPED } };
+        let Some(step) = self.ask(&message) else {
+            return GuestStep::Trapped {
+                word: GUEST_TRAPPED,
+            };
+        };
         if step["held"] == true {
             return GuestStep::Trapped {
                 word: core_pack_api::runner::IMPORT_HELD,
@@ -229,7 +262,7 @@ impl InProgramGuest for FencedGuest {
         match (step["import"].as_str().and_then(|n| Name::parse(n).ok()), bytes_of("args")) {
             (Some(import), Some(args)) => GuestStep::Import { import, args },
             _ => {
-                self.said = step["trapped"].as_str().map(TrapText::new);
+                self.said = self.told(&step);
                 GuestStep::Trapped {
                     word: GUEST_TRAPPED,
                 }

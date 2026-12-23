@@ -166,9 +166,6 @@ pub fn file_name_plain(name: &str) -> bool {
         || name.split('/').any(|part| matches!(part, "" | "." | "..")))
 }
 
-/// The most outputs one workload names at gpu-jobs (its `gpu.workload.outputs_max`, default 32).
-pub const OUTPUTS_MAX: usize = 32;
-
 /// The longest file name a checkpoint pins, and the longest base pin.
 pub const FILE_NAME_BYTES_MAX: usize = 255;
 pub const MODEL_PIN_BYTES_MAX: usize = 200;

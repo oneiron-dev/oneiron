@@ -131,8 +131,8 @@ Every PORT row of the brief's section 3 not taken, or taken in part:
   every member with every other case (it needs a ceiling): a choice for the spine.
 - Live measurement: `skill_optimize/exploration_trial.rs` (457; the stall question is rows and an ask).
 - The tree of candidates: `autoreason_campaign/research.rs` (591) and `research/{binding, children, continuation,
-  continuation/pass, recording, source_erase}.rs` (rows; the pass size 16 steps over 32 roots is the Setting
-  `experiment.pass.max_steps` and `max_roots`); `config.rs` (489; the OF-366 configuration, pure, but built on the
+  continuation/pass, recording, source_erase}.rs` (rows; the pass size, 16 steps over 32 roots there, is the Setting
+  `experiment.pass.max_steps` and `max_roots`, not set here: no cap); `config.rs` (489; the OF-366 configuration, pure, but built on the
   claim tournament's and the extraction evaluation's types, `dreamer_runner`, `dreamer_tournament`, `extraction_eval`,
   whose owners are other packs: the spine decides whether the OF-366 shape survives).
 - The archive: `archive/{axes_job, judge, producers, records}.rs`, `report.rs` (295): receipts and rows.

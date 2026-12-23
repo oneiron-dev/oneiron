@@ -4,7 +4,7 @@
 //! were staged in ([`KeptFile`]).
 
 use crate::forms::{FileKind, FilePin};
-use crate::pure::{self, FILE_NAME_BYTES_MAX, OUTPUTS_MAX};
+use crate::pure::{self, CHECKPOINT_FILES_MAX, FILE_NAME_BYTES_MAX};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, RowKey};
@@ -68,11 +68,11 @@ pub fn files_well_formed<'a>(
     Ok(())
 }
 
-/// The files a recipe writes (a run's outputs): a checkpoint of at most `OUTPUTS_MAX` files (gpu-jobs'
-/// `gpu.workload.outputs_max`, default 32).
+/// The files a recipe writes (a run's outputs): a checkpoint of no more files than one pins, for more would not
+/// come home. How many outputs an order names is gpu-jobs' to bound, where its `gpu.workload.outputs_max` is set.
 pub fn writes_well_formed(writes: &[(FileKind, String)]) -> Result<(), String> {
     let named = writes.iter().map(|(kind, name)| (*kind, name.as_str()));
-    files_well_formed(named, OUTPUTS_MAX)
+    files_well_formed(named, CHECKPOINT_FILES_MAX)
 }
 
 /// The files that came back, each with the kind its recipe declared it with (old `CheckpointFileKind`). `None` unless

@@ -24,12 +24,27 @@ use proofs_host::{LetIn, decode, done};
 
 const HIGH: Name = keys::MACHINE_PRESSURE_HIGH_PERMILLE;
 const FLOOR: Name = keys::MACHINE_FREE_FLOOR_PERMILLE;
+/// The marks the Owner sets here: with none set, no reading closes a machine.
+const MARKS: [(Name, i64); 2] = [(HIGH, 900), (FLOOR, 100)];
 const UNKNOWN: [Name; 2] = [words::PRESSURE_UNKNOWN, words::FREE_MEMORY_UNKNOWN];
 const PLACED: OrderState = OrderState::Placed { n: 1 };
 
-/// Two machines that served once.
-fn fleet() -> Rig {
+fn mark(rig: &mut Rig) {
+    for (key, permille) in MARKS {
+        rig.home.put_setting(key, Value::Int(permille));
+    }
+}
+
+/// Two machines under the Owner's marks.
+fn marked() -> Rig {
     let mut rig = Rig::open();
+    mark(&mut rig);
+    rig
+}
+
+/// The two that served once.
+fn fleet() -> Rig {
+    let mut rig = marked();
     rig.serve();
     rig
 }
@@ -62,6 +77,34 @@ fn delegate(rig: &mut Rig) -> LetIn {
 fn sets(rig: &mut Rig, who: LetIn, key: Name, value: i64) {
     let set = rig.home.set_signed(Some(who.key), key, Value::Int(value));
     rig.home.done_or_confirmed(set, &Name::new("setting.set"));
+}
+
+/// With no mark set no reading closes a machine and none is asked for. A mark the Owner sets does both, and one that he
+/// takes back closes nothing.
+#[test]
+fn a_machine_nobody_set_a_mark_for_is_closed_by_no_reading() {
+    let mut rig = Rig::open();
+    rig.serve();
+    let full = || capacity(1_000, 0);
+    for (tag, pressure, ram) in [
+        ("under full load", Some(1_000), full()),
+        ("with no figure", None, None),
+    ] {
+        rig.measured(pressure, ram);
+        let order = waits_for_node(&mut rig, tag);
+        assert_eq!(state(&mut rig, order), PLACED, "{tag}");
+    }
+    mark(&mut rig);
+    rig.serve();
+    rig.measured(Some(1_000), full());
+    let order = waits_for_node(&mut rig, "under the marks");
+    let both = [words::PRESSURE_HIGH, words::FREE_MEMORY_LOW];
+    assert_eq!(rig.why(order), both);
+    for (key, _) in MARKS {
+        rig.home.clear_setting(key);
+    }
+    rig.place();
+    assert_eq!(state(&mut rig, order), PLACED);
 }
 
 /// The mark itself is still room; past it the machine is out before any choice, whoever wished for it, and a wait
@@ -124,9 +167,8 @@ fn after_first_reading_missing_or_stale_reading_closes_admission() {
         stale,
         "a stretch by another than the Owner"
     );
-    for key in [STALE_AFTER_MS, HIGH, FLOOR] {
-        rig.home.clear_setting(key);
-    }
+    rig.home.clear_setting(STALE_AFTER_MS);
+    mark(&mut rig);
     rig.scope.tell(node, |facts| drop(facts.bounds.pop()));
     rig.serve_node();
     rig.place();
@@ -170,7 +212,7 @@ fn after_first_reading_missing_or_stale_reading_closes_admission() {
 }
 
 /// The Owner's widest mark, and nobody else's, opens a machine whose platform gives no figure, at the next placing;
-/// each mark opens its own reading alone, and clearing it closes the machine again.
+/// each mark opens its own reading alone, and a narrower one closes the machine again once that machine serves.
 #[test]
 fn owners_widest_mark_opens_missing_reading_and_nothing_else_does() {
     let mut rig = fleet();
@@ -183,8 +225,8 @@ fn owners_widest_mark_opens_missing_reading_and_nothing_else_does() {
     rig.serve();
     rig.place();
     assert_eq!(rig.why(order), UNKNOWN, "a delegate's mark");
+    mark(&mut rig);
     rig.home.put_setting(HIGH, Value::Int(1_000));
-    rig.home.clear_setting(FLOOR);
     rig.place();
     assert_eq!(rig.why(order), [words::FREE_MEMORY_UNKNOWN]);
     rig.home.put_setting(FLOOR, Value::Int(0));
@@ -197,8 +239,9 @@ fn owners_widest_mark_opens_missing_reading_and_nothing_else_does() {
     rig.place();
     assert_eq!(state(&mut rig, order), PLACED);
     assert_eq!(rig.serve_node().launched, [(order, 1)]);
-    rig.home.clear_setting(HIGH);
-    let next = waits_for_node(&mut rig, "after the clear");
+    rig.home.put_setting(HIGH, Value::Int(900));
+    rig.serve_node();
+    let next = waits_for_node(&mut rig, "under a mark again");
     assert_eq!(rig.why(next), [words::PRESSURE_UNKNOWN]);
 }
 
@@ -207,7 +250,7 @@ fn owners_widest_mark_opens_missing_reading_and_nothing_else_does() {
 /// try again.
 #[test]
 fn post_assignment_load_spike_refuses_before_launch_without_consuming_retry() {
-    let mut rig = Rig::open();
+    let mut rig = marked();
     let (home, node) = (rig.home_id, rig.node_id);
     let never = words::NEVER_STARTED.as_str().to_string();
     let no_tries = Value::Map([(never, retry_entry(0, 60_000))].into());
@@ -267,7 +310,7 @@ fn peer_isolation_unincorporated_report_mismatched_generation_and_wait_semantics
     rig.later(2_000);
     let order = waits_for_node(&mut rig, "home's own marks");
     assert_eq!(state(&mut rig, order), PLACED);
-    rig.home.clear_setting(HIGH);
+    rig.home.put_setting(HIGH, Value::Int(900));
     rig.serve();
 
     rig.measured(Some(950), capacity(1_000, 500));

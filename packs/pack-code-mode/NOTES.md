@@ -1,5 +1,9 @@
 # pack-code-mode: notes of the first build (core wave, run 1) and its mend runs (runs 2 to 5)
 
+- ROW limits-not-set-in-compute-packs. `codemode.run_deadline_ms` is not set by default: a run ends by itself, and the
+  fences have no time of their own for a step (`hosts/node`). `codemode.outside_code.review` is off by default: what
+  the notes below say of the key holds while the Owner has it on. The text of a failed program's error is kept whole.
+
 - ROW context-read-and-code-as-the-viewer. `codemode.view` (a read; `ViewArgs` to `Viewed`) answers sources for the one
   who looks: a `Question` (byte for byte the `ReadDecl` of `pack-lens`) or a `Block` of Code Mode. `src/body/view.rs`.
   - A block goes the way of a run: `program_of` (its source and the review key), `prepare`, `run_program` (the staging,

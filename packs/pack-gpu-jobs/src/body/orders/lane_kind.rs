@@ -118,8 +118,9 @@ fn lane_of(ticket: &JobTicket, pin: &WorkloadPin) -> Result<Option<Lane>, Refusa
 }
 
 /// Holds a lane job against the live projection, when its ticket is authorised and again when it is
-/// redeemed: one machine is its destination, the Owner lists this workload for this kind there, the
-/// admission epoch is the ticket's, and the lead is in the room that sees the result.
+/// redeemed: one machine is its destination, the Owner lists this workload for this kind there or
+/// set no list, the admission epoch is the ticket's, and the lead is in the room that sees the
+/// result.
 pub(super) fn admit(
     call: &Call,
     ticket: &JobTicket,
@@ -140,7 +141,8 @@ pub(super) fn admit(
     };
     let live = place_exit::lane(call, &asked)?;
     if live.epoch != Some(bound.epoch)
-        || !place_exit::entries(call, machine, &asked.role).contains(workload)
+        || place_exit::entries(call, machine, &asked.role)
+            .is_some_and(|listed| !listed.contains(workload))
         || !reports::in_room(call, ticket.target.room, ticket.target.lead)
     {
         return Err(invalid());

@@ -53,5 +53,5 @@ fn keyed_seat_round_trip() {
     home.by(&seat, "gpu.order.cancel", cancel);
     let closed = home.by(&seat, "gpu.order.read", json!({"order": order}));
     shows!(closed, {"state": {"state": "Cancelled"}, "cancelled": {"why": "gpu.stopped"}, "placements": [], "attempts": []});
-    assert_eq!(home.setting("gpu.machine.execution"), "off");
+    assert_eq!(home.setting("gpu.machine.execution"), "on");
 }

@@ -12,10 +12,6 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::BlobHash;
 use serde::{Deserialize, Serialize};
 
-/// Catalogue default for `gpu.machine.pressure_high_permille` (smaller is stricter).
-pub const DEFAULT_PRESSURE_HIGH_PERMILLE: i64 = 900;
-/// Catalogue default for `gpu.machine.free_floor_permille` (larger is stricter).
-pub const DEFAULT_FREE_FLOOR_PERMILLE: i64 = 100;
 /// Maximum valid stall-share permille (1000 = 100% stalled).
 pub const PERMILLE_MAX: u32 = 1_000;
 /// Capability bound advertised by a scope that carries a host load reader.
@@ -39,8 +35,8 @@ impl Generation {
 
 /// Verified effective value of one admission Setting on a machine.
 ///
-/// Only `VerifiedMark::Owner` can ever hold an Owner's widest mark that waives
-/// a measure's reading; catalogue defaults and unproved values cannot.
+/// Only a mark that is not set, or an Owner's widest, waives a measure's reading;
+/// catalogue defaults and unproved values cannot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VerifiedMark {
     /// Catalogue default on genuine absence.
@@ -49,13 +45,15 @@ pub enum VerifiedMark {
     Owner(u64),
     /// Unproved, delegated, ambiguous, negative, wrong type, stale fold, or weakened mark.
     Unproved,
+    /// No mark stands: nobody set one, or an Owner took it back. Added last: a stored mark keeps its bytes.
+    NotSet,
 }
 
 impl VerifiedMark {
     pub fn value(self) -> Option<u64> {
         match self {
             Self::Default(v) | Self::Owner(v) => Some(v),
-            Self::Unproved => None,
+            Self::Unproved | Self::NotSet => None,
         }
     }
 
@@ -63,14 +61,14 @@ impl VerifiedMark {
         !matches!(self, Self::Unproved)
     }
 
-    /// True only when the Owner set `gpu.machine.pressure_high_permille >= 1000`.
-    pub fn is_owner_widest_pressure(self) -> bool {
-        matches!(self, Self::Owner(v) if v >= u64::from(PERMILLE_MAX))
+    /// True only when `gpu.machine.pressure_high_permille` is not set, or the Owner set it `>= 1000`.
+    pub fn waives_pressure(self) -> bool {
+        self == Self::NotSet || matches!(self, Self::Owner(v) if v >= u64::from(PERMILLE_MAX))
     }
 
-    /// True only when the Owner set `gpu.machine.free_floor_permille == 0`.
-    pub fn is_owner_widest_memory(self) -> bool {
-        matches!(self, Self::Owner(0))
+    /// True only when `gpu.machine.free_floor_permille` is not set, or the Owner set it to 0.
+    pub fn waives_memory(self) -> bool {
+        matches!(self, Self::NotSet | Self::Owner(0))
     }
 }
 
@@ -85,8 +83,8 @@ pub struct EffectiveMarks {
 impl EffectiveMarks {
     pub fn defaults() -> Self {
         Self {
-            pressure_high_permille: VerifiedMark::Default(DEFAULT_PRESSURE_HIGH_PERMILLE as u64),
-            free_floor_permille: VerifiedMark::Default(DEFAULT_FREE_FLOOR_PERMILLE as u64),
+            pressure_high_permille: VerifiedMark::NotSet,
+            free_floor_permille: VerifiedMark::NotSet,
             stale_after_ms: VerifiedMark::Default(super::STALE as u64),
         }
     }
@@ -102,20 +100,26 @@ impl EffectiveMarks {
 
 /// The mark a live value gives: the Owner's when exactly one act set it and a current Owner
 /// signed that act, the catalogue's when nobody set it and it is the default, else unproved.
+/// `default` is the catalogue's own number, `None` where it has none: a value that is not set is
+/// then no mark, as is one that an Owner took back.
 /// `signers` are the persons behind the acts that set the value. The pack and the node that lets
 /// a unit go read their marks by this one rule, so both reach the same verdict.
 pub fn verified_mark(
     value: &Value,
-    default: i64,
+    default: Option<i64>,
     signers: &[Option<Id>],
     owners: &[Id],
 ) -> VerifiedMark {
-    let Some(raw) = value.as_int().filter(|v| *v >= 0) else {
+    let raw = value.as_int().filter(|v| *v >= 0);
+    if raw.is_none() && *value != Value::Absent {
         return VerifiedMark::Unproved;
+    }
+    let mark = |proved: fn(u64) -> VerifiedMark| {
+        raw.map_or(VerifiedMark::NotSet, |raw| proved(raw as u64))
     };
     match signers {
-        [] if raw == default => VerifiedMark::Default(raw as u64),
-        [Some(signer)] if owners.contains(signer) => VerifiedMark::Owner(raw as u64),
+        [] if raw == default => mark(VerifiedMark::Default),
+        [Some(signer)] if owners.contains(signer) => mark(VerifiedMark::Owner),
         _ => VerifiedMark::Unproved,
     }
 }
@@ -345,7 +349,7 @@ fn check_published(machine: Id, load: &Load, marks: &EffectiveMarks) -> Vec<Bloc
 }
 
 fn pressure_on_load(machine: Id, load: &Load, mark: VerifiedMark) -> Option<Blocker> {
-    if mark.is_owner_widest_pressure() {
+    if mark.waives_pressure() {
         return None;
     }
     let Some(high) = mark.value() else {
@@ -371,7 +375,7 @@ fn pressure_on_load(machine: Id, load: &Load, mark: VerifiedMark) -> Option<Bloc
 }
 
 fn memory_on_load(machine: Id, load: &Load, mark: VerifiedMark) -> Option<Blocker> {
-    if mark.is_owner_widest_memory() {
+    if mark.waives_memory() {
         return None;
     }
     let Some(floor) = mark.value() else {
@@ -398,7 +402,7 @@ fn memory_on_load(machine: Id, load: &Load, mark: VerifiedMark) -> Option<Blocke
 
 fn check_unavailable(machine: Id, marks: &EffectiveMarks, stale: bool) -> Vec<Blocker> {
     let mut out = Vec::new();
-    if !marks.pressure_high_permille.is_owner_widest_pressure() {
+    if !marks.pressure_high_permille.waives_pressure() {
         let key = if stale && marks.pressure_high_permille.is_valid() {
             STALE_AFTER_MS
         } else {
@@ -406,7 +410,7 @@ fn check_unavailable(machine: Id, marks: &EffectiveMarks, stale: bool) -> Vec<Bl
         };
         out.push(blocker(words::PRESSURE_UNKNOWN, machine, key));
     }
-    if !marks.free_floor_permille.is_owner_widest_memory() {
+    if !marks.free_floor_permille.waives_memory() {
         let key = if stale && marks.free_floor_permille.is_valid() {
             STALE_AFTER_MS
         } else {
@@ -423,7 +427,7 @@ fn unincorporated_pressure(
     pending: Option<&Load>,
     mark: VerifiedMark,
 ) -> Option<Blocker> {
-    if mark.is_owner_widest_pressure() {
+    if mark.waives_pressure() {
         return None;
     }
     let Some(high) = mark.value() else {
@@ -461,7 +465,7 @@ fn unincorporated_memory(
     pending: Option<&Load>,
     mark: VerifiedMark,
 ) -> Option<Blocker> {
-    if mark.is_owner_widest_memory() {
+    if mark.waives_memory() {
         return None;
     }
     let Some(floor) = mark.value() else {
@@ -522,66 +526,34 @@ pub(crate) struct SharedVaultOrigins {
     pub stale_after_ms: bool,
 }
 
-#[derive(Clone, Copy)]
-struct ThresholdRule {
-    default: u64,
-    higher_is_wider: bool,
-}
-
-fn is_strictly_wider(a: u64, b: u64, higher_is_wider: bool) -> bool {
-    if higher_is_wider { a > b } else { a < b }
-}
-
+/// `wider`: whether its first number closes less than its second. `waives`: whether a mark closes nothing at all.
 fn reconcile_threshold_mark(
     peer: VerifiedMark,
     peer_origin: Option<MarkOrigin>,
     shared_vault_origin: bool,
     home: VerifiedMark,
     home_origin: Option<MarkOrigin>,
-    rule: ThresholdRule,
+    wider: fn(u64, u64) -> bool,
+    waives: fn(VerifiedMark) -> bool,
 ) -> VerifiedMark {
-    let home_wider_than_default = match home {
-        VerifiedMark::Owner(h) => is_strictly_wider(h, rule.default, rule.higher_is_wider),
-        _ => false,
-    };
     let origin_changed = shared_vault_origin && home_origin != peer_origin;
     match (peer, home) {
-        // Under SmallerIsStricter / LargerIsStricter, a value strictly wider than default
-        // can only come from SettingPlace::Vault (never SettingPlace::Machine(home) alone).
-        (VerifiedMark::Default(_), VerifiedMark::Owner(h)) if home_wider_than_default => {
-            VerifiedMark::Owner(h)
-        }
-        (VerifiedMark::Owner(p), VerifiedMark::Owner(h))
-            if home_wider_than_default
-                && origin_changed
-                && is_strictly_wider(h, p, rule.higher_is_wider) =>
-        {
-            VerifiedMark::Owner(h)
-        }
-        (VerifiedMark::Unproved, VerifiedMark::Owner(h))
-            if home_wider_than_default && origin_changed =>
-        {
-            VerifiedMark::Owner(h)
-        }
-        // home == Default proves Vault is absent (cleared): revert Vault-widened or shared Vault acts,
-        // while preserving local Machine(peer) overrides and local Machine(peer) delegate taints.
-        (VerifiedMark::Owner(p), VerifiedMark::Default(d))
-            if d == rule.default
-                && (is_strictly_wider(p, d, rule.higher_is_wider) || shared_vault_origin) =>
-        {
-            VerifiedMark::Default(d)
-        }
-        (VerifiedMark::Unproved, VerifiedMark::Default(d))
-            if d == rule.default && shared_vault_origin =>
-        {
-            VerifiedMark::Default(d)
-        }
         // Unproved change on home (e.g. Vault delegate relaxation or unreadable/conflicted fold)
         // never opens a peer; an Owner's SettingPlace::Machine(home) never produces Unproved.
         (_, VerifiedMark::Unproved) => VerifiedMark::Unproved,
-        // Tighter Owner marks on home (<= default pressure / >= default floor) cannot be
-        // distinguished from SettingPlace::Machine(home) without projecting onto peers;
-        // peer refreshes on LOOP_SERVE and enforces its own live policy before launch.
+        // The stored default of a peer whose build still had one: nobody set a mark there.
+        (VerifiedMark::Default(_), _) => VerifiedMark::NotSet,
+        // The stricter of Vault and Machine(home) is in force at home: a wider value than the
+        // Vault act the peer observed proves that act gone, and the Vault no stricter than it.
+        (VerifiedMark::Owner(p), VerifiedMark::Owner(h)) if origin_changed && wider(h, p) => home,
+        // Only the Vault's own widest shows as the widest at home.
+        (VerifiedMark::Unproved, VerifiedMark::Owner(_)) if origin_changed && waives(home) => home,
+        // home == NotSet proves Vault is absent (cleared): revert shared Vault acts, while
+        // preserving local Machine(peer) overrides and local Machine(peer) delegate taints.
+        (_, VerifiedMark::NotSet) if shared_vault_origin => VerifiedMark::NotSet,
+        // Tighter Owner marks on home cannot be distinguished from SettingPlace::Machine(home)
+        // without projecting onto peers; peer refreshes on LOOP_SERVE and enforces its own live
+        // policy before launch.
         _ => peer,
     }
 }
@@ -620,10 +592,8 @@ pub(crate) fn reconcile_vault_marks(
             shared.pressure_high_permille,
             home.pressure_high_permille,
             home_origins.pressure_high_permille,
-            ThresholdRule {
-                default: DEFAULT_PRESSURE_HIGH_PERMILLE as u64,
-                higher_is_wider: true,
-            },
+            |a, b| a > b,
+            VerifiedMark::waives_pressure,
         ),
         free_floor_permille: reconcile_threshold_mark(
             peer.free_floor_permille,
@@ -631,10 +601,8 @@ pub(crate) fn reconcile_vault_marks(
             shared.free_floor_permille,
             home.free_floor_permille,
             home_origins.free_floor_permille,
-            ThresholdRule {
-                default: DEFAULT_FREE_FLOOR_PERMILLE as u64,
-                higher_is_wider: false,
-            },
+            |a, b| a < b,
+            VerifiedMark::waives_memory,
         ),
         stale_after_ms: reconcile_stale_mark(
             peer.stale_after_ms,
@@ -733,10 +701,49 @@ mod tests {
         bs.iter().map(|b| b.word.clone()).collect()
     }
 
+    /// The marks an Owner set: pressure closes above 900 permille, memory below 100.
+    fn set_marks() -> EffectiveMarks {
+        EffectiveMarks {
+            pressure_high_permille: VerifiedMark::Owner(900),
+            free_floor_permille: VerifiedMark::Owner(100),
+            ..EffectiveMarks::defaults()
+        }
+    }
+
+    #[test]
+    fn a_mark_that_is_not_set_closes_on_no_reading_and_a_stricter_one_at_home_is_not_the_peers() {
+        let m = machine("unset");
+        let starved = snap(m, 1, 1, 1, 10, load_with(Some(1_000), Some(ram(1_000, 0))));
+        for snapshot in [Some(&starved), None] {
+            let obs = Observations {
+                snapshot,
+                pending: None,
+                reading_required: true,
+                policy_paired: true,
+                expected_generation: None,
+            };
+            let closed = |marks| words_of(&check(m, &obs, &marks, Moment(10)));
+            assert_eq!(closed(EffectiveMarks::defaults()), Vec::new());
+            assert_eq!(closed(set_marks()).len(), 2);
+        }
+        // Home's own mark may be of its machine alone; a peer of an older build stored its default.
+        let (none, home) = (MarkOrigins::default(), set_marks());
+        let shared = SharedVaultOrigins::default();
+        let older = EffectiveMarks {
+            pressure_high_permille: VerifiedMark::Default(900),
+            free_floor_permille: VerifiedMark::Default(100),
+            ..EffectiveMarks::defaults()
+        };
+        for peer in [EffectiveMarks::defaults(), older] {
+            let marks = reconcile_vault_marks(peer, none, shared, home, none);
+            assert_eq!(marks, EffectiveMarks::defaults());
+        }
+    }
+
     #[test]
     fn widened_arithmetic_handles_huge_memory_totals_without_overflow() {
         let m = machine("wide");
-        let marks = EffectiveMarks::defaults();
+        let marks = set_marks();
         let total = u64::MAX / 10;
         let ok_free = total / 10 + 1;
         let low_free = total / 10;
@@ -822,7 +829,7 @@ mod tests {
     #[test]
     fn unincorporated_pending_reports_closed_and_missing_independently() {
         let m = machine("m4");
-        let marks = EffectiveMarks::defaults();
+        let marks = set_marks();
         let head = snap(
             m,
             1,

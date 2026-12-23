@@ -65,8 +65,8 @@ pub enum Locality {
 /// The answer of `gpu.machine.pick`, over the machines the caller may know of.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PickSeen {
-    /// What PLACE decides while no decider is asked; `None`: nothing fits. Its options are the few of the decision
-    /// slot, `candidates` holds every one.
+    /// What PLACE decides while no decider is asked; `None`: nothing fits. Its options are the ones the decision
+    /// slot lists, `candidates` holds every one.
     pub default: Option<Decision>,
     /// How many fit.
     pub fits: u32,
@@ -274,7 +274,7 @@ fn pick(c: &Call) -> Result<Answer, Refusal> {
         .filter(|(machine, _)| judged[*machine].blocked.is_empty())
         .filter_map(|(machine, known)| Some((*machine, known.offer.as_ref()?)))
         .collect();
-    let options_max = c.setting_int(&keys::PLACE_OPTIONS_MAX, 6) as usize;
+    let options_max = c.setting_int(&keys::PLACE_OPTIONS_MAX, i64::MAX) as usize;
     let (ranked, default) = place::ranked(&question.order, &fits, options_max).unzip();
     let ranked = ranked.iter().flatten();
     let mut all: Vec<Candidate> = ranked.filter_map(|m| judged.remove(m)).collect();

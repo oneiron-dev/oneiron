@@ -8,8 +8,11 @@ use crate::code_stand_in::{self, CodeStandIn, POINTER_ADVANCE, PointerAdvanceArg
 use crate::{a_try, base, change, hold_of, home, id, owner, owner_answer, pointer, repository, run, run_and_words, status};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::setting::Value;
-use pack_merge_queue::forms::{BatchState, CheckOutcome, CheckPhase, Moved, ProposalRef, ProposalState, RecheckArgs, Rechecked};
-use pack_merge_queue::{body, declaration, keys, verbs};
+use pack_merge_queue::forms::{
+    BatchState, CheckOutcome, CheckPhase, DriveArgs, Driven, Moved, ProposalRef, ProposalState,
+    RecheckArgs, Rechecked,
+};
+use pack_merge_queue::{body, declaration, keys, verbs, words};
 use proofs_host::{Build, Vault, done, refused};
 
 /// A rooted vault with the stand-in of `code-history`, the filler `checker` and this pack; `fast` and `slow` are
@@ -29,6 +32,88 @@ fn checked_vault(fast: &[&str], slow: &[&str]) -> (Vault, Id) {
 
 fn runs(vault: &mut Vault) -> Vec<u32> {
     owner(vault, RUNS, &())
+}
+
+/// With nothing set, no check is named and a change waits for nobody: the queue's own work stages the prefixes the
+/// head moves through and no other path, lands both changes and lets green follow. No person acts after the entry.
+#[test]
+fn with_no_check_named_every_entered_change_lands_and_green_follows_with_no_person() {
+    let mut vault = crate::vault();
+    vault.never_ask_for_reversible_work();
+    let repository = repository(&mut vault);
+    for name in ["change one", "change two"] {
+        let entered = change(repository, name, &[], None);
+        let _: Moved = owner(&mut vault, verbs::ENTER, &entered);
+    }
+    run(&mut vault, 12);
+    let after = status(&mut vault, repository);
+    let states: Vec<_> = after.proposals.iter().map(|row| row.state).collect();
+    assert_eq!(states, [ProposalState::Green, ProposalState::Green]);
+    assert_eq!(
+        (after.batches.len(), after.batches[0].paths.len()),
+        (1, 2),
+        "the prefixes alone"
+    );
+    assert_eq!(
+        (after.head, after.green),
+        (after.batches[0].landed, after.batches[0].landed)
+    );
+}
+
+/// No number in code stands above `queue.speculation.width`: an Owner who asks for windows of nine changes gets a
+/// batch of nine staged on every one of its paths.
+#[test]
+fn a_window_is_as_wide_as_the_owner_asks() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    done(
+        vault.set(None, keys::SPECULATION_WIDTH, Value::Int(9)),
+        &keys::SPECULATION_WIDTH,
+    );
+    for n in 0..9 {
+        let entered = change(repository, &format!("change {n}"), &[], None);
+        let _: Moved = owner(&mut vault, verbs::ENTER, &entered);
+    }
+    run(&mut vault, 5);
+    let batch = status(&mut vault, repository).batches.swap_remove(0);
+    assert_eq!(
+        (batch.proposals.len(), batch.paths.len()),
+        (9, (1 << 9) - 1)
+    );
+}
+
+/// The widest window is the Owner's to say (`queue.speculation.window_max`). A width over the one that is set refuses
+/// the step with a word whose reason names the key, and no path of the batch is staged; once it lets the width
+/// through, the batch that waited is staged on every path.
+#[test]
+fn a_width_over_the_window_max_the_owner_set_is_refused_by_name_and_nothing_is_staged() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let (width, most) = (keys::SPECULATION_WIDTH, keys::SPECULATION_WINDOW_MAX);
+    done(vault.set(None, width.clone(), Value::Int(3)), &width);
+    done(vault.set(None, most.clone(), Value::Int(2)), &most);
+    for n in 0..3 {
+        let entered = change(repository, &format!("change {n}"), &[], None);
+        let _: Moved = owner(&mut vault, verbs::ENTER, &entered);
+    }
+    let drive = DriveArgs {
+        repository,
+        roll_back_to_green: false,
+    };
+    // The first step forms the batch; the next one is to stage it.
+    let _: Driven = owner(&mut vault, verbs::DRIVE, &drive);
+    let refusal = refused(owner_answer(&mut vault, verbs::DRIVE, &drive));
+    assert_eq!(refusal.word, words::WIDTH_OVER_CEILING);
+    let why = "queue.speculation.window_max is 2";
+    assert!(refusal.why.ends_with(why), "{refusal}");
+    let batch = status(&mut vault, repository).batches.swap_remove(0);
+    assert_eq!((batch.state, batch.paths.len()), (BatchState::Queued, 0));
+
+    done(vault.set(None, most.clone(), Value::Int(3)), &most);
+    let _: Driven = owner(&mut vault, verbs::DRIVE, &drive);
+    let batch = status(&mut vault, repository).batches.swap_remove(0);
+    assert_eq!(
+        (batch.proposals.len(), batch.paths.len()),
+        (3, (1 << 3) - 1)
+    );
 }
 
 /// Sentence 4, its third clause: `queue.land_reviewed` on a change with a failed verdict answers `queue.red`,
@@ -135,6 +220,35 @@ fn under_review_only_the_filler_the_vaults_policy_names_gives_review_votes_and_w
     run(&mut vault, 6);
     assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::Green);
     assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: tree, moves: 2 });
+}
+
+/// A review collects every vote its filler has, until the Owner sets how many it collects (`queue.review.votes`): with
+/// one, the two critics who must accept are never there and the change waits for a person.
+#[test]
+fn a_review_collects_every_vote_until_the_owner_sets_how_many() {
+    for (most, collected, state) in [
+        (None, 100, ProposalState::Green),
+        (Some(1), 1, ProposalState::HeldForPerson),
+    ] {
+        let (mut vault, repository) = checked_vault(&["checker"], &[]);
+        let text = |value: &str| Value::Text(value.to_owned());
+        let review = [
+            (keys::REVIEW, text("review")),
+            (keys::REVIEW_FILLER, text("checker")),
+        ];
+        let votes = most.map(|most| (keys::REVIEW_VOTES, Value::Int(most)));
+        for (key, value) in review.into_iter().chain(votes) {
+            done(vault.set(None, key.clone(), value), &key);
+        }
+        let tree = commit_id(repository, base(), &[id("change one")]);
+        let _: () = owner(&mut vault, SET_ACCEPTS, &(tree, 100_u32));
+        let entered = change(repository, "change one", &[], None);
+        let _: Moved = owner(&mut vault, verbs::ENTER, &entered);
+        run(&mut vault, 12);
+        let after = status(&mut vault, repository);
+        assert_eq!(after.verdicts[0].accepts, collected);
+        assert_eq!(after.proposals[0].state, state, "{most:?}");
+    }
 }
 
 /// The brief's PORT row "a real overlap becomes a task", with the REAL pack `tasks` in the vault. Two changes

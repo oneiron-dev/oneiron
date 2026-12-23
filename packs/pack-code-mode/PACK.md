@@ -11,6 +11,9 @@ from the journal stops the run with `codemode.diverged`), and `codemode.cancel` 
 awaits from a verb's function then holds the short ids, wherever the host has that view of the answer, and a later
 call takes them back. The run keeps the choice, and a resume follows it. Without it the program sees whole ids.
 
+A program ends by itself: a run has an end of its own only where `codemode.run_deadline_ms` is set. A run whose
+program failed answers the whole text of the program's error.
+
 `codemode.view` is a read: it answers a list of sources as they stand at that moment, each by itself, for a board or
 an opening to show. A `Question` is one read verb of any pack with that verb's own arguments: its order, its count and
 its filters are the verb's, and a verb that needs a place is read at the place of the view. A `Code` block is a program

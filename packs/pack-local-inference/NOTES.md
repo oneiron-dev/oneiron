@@ -84,8 +84,9 @@ The pure modules of the earlier run: `PORTED.md`.
 - LICENCE (ruling (b) of the brief): the old code REFUSED a non-commercial or unknown licence without the owner's
   `models.install.allow_noncommercial_licences`, and a conditional one without a decision named in the manifest. Now
   each is answered `local.licence_shown` with the licence's one line, and the same want with the person's yes is
-  taken. `local.licences.noncommercial` true takes a non-commercial or unknown licence with no yes; it never stood for
-  a conditional one (as before). The table is kept row for row; the class still comes from the table alone.
+  taken. `local.licences.noncommercial` true, the default, takes a non-commercial or unknown licence with no yes; set
+  to false it asks the yes. It never stood for a conditional one (as before). The table is kept row for row; the class
+  still comes from the table alone.
 - THE CARD'S READ (mend run 3): `card_licence` takes off ONE matched pair of the same quote; a stray quote, or a quote
   left inside after the pair, stays in the id (no table id: asked). A card names none (asked) when a second key a
   YAML reader reads as `license` stands in it (spaced, quoted, escaped, explicit, aliased, anchored or tagged), when
@@ -104,9 +105,9 @@ The pure modules of the earlier run: `PORTED.md`.
 - LICENCE FROM THE CARD: `want` classes the licence the hub's model card declares AT THE PINNED COMMIT (`README.md`,
   fetched by the declared resolve GET `weights_pin::card_path`; the want verb now calls `local.source.file`), never
   the id the caller put in the pin. A card that names none, or names one the table does not class, is `Unknown`:
-  asked (shown with "none named on the card"), never taken as permissive; `local.licences.noncommercial` true takes
-  it with no yes, as the old setting took an unknown licence. The card's bytes are bound to the commit by the GET's
-  path (mend run 2: the want now checks that path itself, see below).
+  never taken as permissive; `local.licences.noncommercial` true (the default) takes it with no yes, as the old
+  setting took an unknown licence, and false asks (shown with "none named on the card"). The card's bytes are bound to
+  the commit by the GET's path (mend run 2: the want now checks that path itself, see below).
 - ONE PIN A ROW, ONE PIN A MODEL: a want whose pin is not the standing row's is refused (`NotTheStandingPin`); a
   want of a model that another pin of this machine holds is refused (`ModelPinnedOtherwise`: drop the other first).
   `model.slot` names a model, not a revision, so describe calls two pins of one model never ready.

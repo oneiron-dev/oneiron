@@ -6,10 +6,10 @@
 //! The text is read for this comparison alone; a shingle is kept only as its hash, and nothing here serves a cohort.
 //! Which cases are compared, the coverage gaps and the audit's row are the spine's (they read rows).
 //!
-//! Two limits are new in this port (the old code took any count): [`SHINGLE_SIZE_MAX`], so that a shingle size set
-//! by a Setting keeps the shingling linear in the text, and [`COMPARISONS_MAX`], on members times compared cases.
+//! One range is new in this port: [`SHINGLE_SIZE_MAX`], so that a shingle size set by a Setting keeps the shingling
+//! linear in the text. A cut of any size is audited whole, as the old code did.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
@@ -27,11 +27,6 @@ pub const THRESHOLD_PER_MILLE: u32 = 800;
 /// The largest shingle size the audit takes (new): each window is joined once, so the shingling costs at most this
 /// many tokens per token of text.
 pub const SHINGLE_SIZE_MAX: usize = 32;
-/// The most pairs one audit scores (new). It lets the 256 members of one authoring pass (the default of
-/// `experiment.cases.authoring_max_candidates`) meet about 3,900 cases of other purposes, and holds one audit to a
-/// few seconds: a million pairs of about 300 shingles each took 4.3 s on one core of the builders' machine. A larger
-/// cut is audited in parts.
-pub const COMPARISONS_MAX: u64 = 1_000_000;
 
 /// The method a cut was audited by, pinned on its row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,12 +80,6 @@ pub enum CutAuditRefusal {
     ShingleSizeOutOfRange { given: usize, max: usize },
     /// The threshold is above 1000 per mille: no pair could ever be flagged.
     ThresholdAboveWhole { given: u32 },
-    /// Members with text times compared cases with text is above [`COMPARISONS_MAX`].
-    TooManyComparisons {
-        members: u64,
-        compared: u64,
-        max: u64,
-    },
 }
 
 /// Token shingles of `texts` under the pinned normaliser, each kept only as its `hash`. A text shorter than one
@@ -153,19 +142,28 @@ pub fn near_copies<K: Copy>(
     };
     let left = shingled(members);
     let right = shingled(compared);
-    let (members_with_text, compared_with_text) = (left.len() as u64, right.len() as u64);
-    let comparisons = members_with_text.saturating_mul(compared_with_text);
-    if comparisons > COMPARISONS_MAX {
-        return Err(CutAuditRefusal::TooManyComparisons {
-            members: members_with_text,
-            compared: compared_with_text,
-            max: COMPARISONS_MAX,
-        });
+    let comparisons = (left.len() as u64).saturating_mul(right.len() as u64);
+    // The compared cases that hold each shingle. A pair that shares none scores nothing without being walked, so a
+    // cut of any size costs what its texts share.
+    let mut holders: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    for (at, (_, other_set)) in right.iter().enumerate() {
+        for shingle in other_set {
+            holders.entry(*shingle).or_default().push(at);
+        }
     }
     let mut flags = Vec::new();
     for (member, member_set) in &left {
-        for (other, other_set) in &right {
-            let intersection = member_set.intersection(other_set).count() as u64;
+        let mut shared: BTreeMap<usize, u64> = BTreeMap::new();
+        if threshold_per_mille == 0 {
+            // Every pair is flagged, one that shares nothing too.
+            shared.extend((0..right.len()).map(|at| (at, 0)));
+        }
+        let met = member_set.iter().filter_map(|shingle| holders.get(shingle));
+        for at in met.flatten() {
+            *shared.entry(*at).or_default() += 1;
+        }
+        for (at, intersection) in shared {
+            let (other, other_set) = &right[at];
             let union = member_set.len() as u64 + other_set.len() as u64 - intersection;
             // `intersection / union >= threshold / 1000`, in whole numbers: no rounding.
             if intersection * 1000 >= u64::from(threshold_per_mille) * union {
@@ -191,6 +189,22 @@ mod tests {
         bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
             (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
         })
+    }
+
+    /// No cut is too large to audit: more than a million pairs are scored, the last of them too.
+    #[test]
+    fn a_cut_of_more_than_a_million_pairs_is_audited_whole() {
+        let cases = |of: &str| -> Vec<(u32, Vec<String>)> {
+            (0..1_001)
+                .map(|n| (n, vec![format!("{of} number {n}")]))
+                .collect()
+        };
+        let (mut members, compared) = (cases("a member"), cases("another"));
+        members.push(compared[1_000].clone());
+        let (comparisons, flags) =
+            near_copies(&members, &compared, SHINGLE_SIZE, THRESHOLD_PER_MILLE, fnv).unwrap();
+        assert_eq!((comparisons, flags.len()), (1_002 * 1_001, 1));
+        assert_eq!(flags[0].other_case, 1_000);
     }
 
     fn texts() -> impl Strategy<Value = Vec<String>> {

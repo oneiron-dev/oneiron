@@ -210,19 +210,22 @@ struct Case {
     inside: bool,
     /// Each machine that took it has an order before, with a lease on its disk.
     leased: bool,
+    /// Nobody set a mark of a machine's load, or how many options a slot lists. Else each is set.
+    unset: bool,
 }
 
 fn cases() -> impl Strategy<Value = Case> {
     let machine = (subsequence(DIFFERS, 0..=3), subsequence(LACKS, 0..=2));
     let machine = machine.prop_map(|(differs, lacks)| [differs, lacks].concat());
     let fleet = prop::collection::vec(machine, 1..=8);
-    let asked = (fleet, subsequence(ASKS, 0..=3), any::<[bool; 3]>());
-    asked.prop_map(|(fleet, asked, [names_disk, inside, leased])| Case {
+    let asked = (fleet, subsequence(ASKS, 0..=3), any::<[bool; 4]>());
+    asked.prop_map(|(fleet, asked, [names_disk, inside, leased, unset])| Case {
         fleet,
         asked,
         names_disk,
         inside,
         leased,
+        unset,
     })
 }
 
@@ -255,6 +258,13 @@ impl Case {
     fn told(&self, machines: &[Machine]) -> (Rows, PickAsk) {
         let mut rows = Rows::new([]);
         (rows.at, rows.known) = (NOW.0, Some((id("home"), id("owner"))));
+        if !self.unset {
+            rows.settings.extend([
+                (keys::MACHINE_PRESSURE_HIGH_PERMILLE, Value::Int(900)),
+                (keys::MACHINE_FREE_FLOOR_PERMILLE, Value::Int(100)),
+                (keys::PLACE_OPTIONS_MAX, Value::Int(6)),
+            ]);
+        }
         machines.iter().for_each(|machine| rows.tell(machine));
         rows.who = id("home");
         if self.leased {
@@ -482,6 +492,10 @@ fn dry_choice_matches_rule() {
     let default = alike.default.unwrap();
     assert_eq!((alike.fits, default.options.len()), (8, 6));
     assert!(alike.candidates[..8].is_sorted_by_key(|one| one.machine));
+    // Where nobody set how many it holds, the slot lists every one of them.
+    case.unset = true;
+    assert_eq!(check(&case).default.unwrap().options.len(), 8);
+    case.unset = false;
 
     // What nobody measured is not spare, and a strength that nobody reported is not there.
     let lacks = |name: &str| *LACKS.iter().find(|(own, _)| *own == name).unwrap();

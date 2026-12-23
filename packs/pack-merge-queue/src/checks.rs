@@ -48,7 +48,8 @@ pub enum PathsAgree {
 /// phase or inputs differ from the owed check does not stand for it, whatever its outcome. `Red` wins over
 /// `Waiting` (the halving then says which path it needs next, so no check runs that it does not need), and
 /// `Waiting` over `NotJudged`. A batch whose staged paths are not exactly `staging::speculative_masks(count,
-/// width)` is never `AllPass`.
+/// width)`, or that pins no width, is never `AllPass`. A batch that owes no check at all (no fast check was named
+/// when it was staged) has nothing to wait for: it agrees once its paths are staged.
 pub fn all_paths_pass(count: usize, width: usize, staged: &[u64], owed: &[OwedCheck], verdicts: &[BoundVerdict]) -> PathsAgree {
     let (mut missing, mut failing, mut not_judged) = (Vec::new(), Vec::new(), Vec::new());
     for check in owed {
@@ -62,8 +63,11 @@ pub fn all_paths_pass(count: usize, width: usize, staged: &[u64], owed: &[OwedCh
     let mut every_path: Vec<u64> = staged.to_vec();
     every_path.sort_unstable();
     every_path.dedup();
-    // A staged path that owes no check is no pass: a batch whose list of checks reads empty never lands by it.
-    let all_staged = every_path == crate::staging::speculative_masks(count, width) && staged.iter().all(|mask| owed.iter().any(|check| check.mask == *mask));
+    // Of a batch that owes checks, a staged path that owes none is no pass.
+    let judged = |mask: &u64| owed.is_empty() || owed.iter().any(|check| check.mask == *mask);
+    let all_staged = width > 0
+        && every_path == crate::staging::speculative_masks(count, width)
+        && staged.iter().all(judged);
     if !failing.is_empty() {
         PathsAgree::Red { failing }
     } else if !missing.is_empty() || !all_staged {

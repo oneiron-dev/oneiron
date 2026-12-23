@@ -7,6 +7,7 @@ Many agents change one repository at once. The queue decides what gets in, in wh
 - The head advances after the fast checks of every path passed. The green pointer follows after the slow checks.
 - A red batch is cut in halves until the bad change is found. That change goes back to its writer with the failing
   verdict; the others are staged again.
+- With no fast check named a change waits for nobody: it is staged and lands, and green follows.
 - A check is named by the repository's Settings `queue.checks.fast` and `queue.checks.slow`. Each item names who
   answers it: the queue's own contract check, a command of the repository, or another pack that fills the port
   `queue.check`. In this build the queue's own two (`contract`, `command`) answer "could not run", which lands

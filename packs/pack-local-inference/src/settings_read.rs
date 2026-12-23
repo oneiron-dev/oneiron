@@ -95,7 +95,7 @@ pub fn machine_settings(settings: &SettingsInForce) -> MachineSettings {
         on: bool_or(settings, &keys::ON, true),
         idle_stop: bool_or(settings, &keys::IDLE_STOP, false),
         warm,
-        licences_noncommercial: bool_or(settings, &keys::LICENCES_NONCOMMERCIAL, false),
+        licences_noncommercial: bool_or(settings, &keys::LICENCES_NONCOMMERCIAL, true),
         park_sweep_every_secs: int_or(settings, &keys::SESSION_PARK_SWEEP_EVERY_SECS, 30),
         fetch_retry_first_secs: int_or(settings, &keys::FETCH_RETRY_FIRST_SECS, 5),
         fetch_retry_longest_secs: int_or(settings, &keys::FETCH_RETRY_LONGEST_SECS, 60),
@@ -122,6 +122,8 @@ pub fn idle_unload_timeout(settings: &SettingsInForce) -> Option<std::time::Dura
 mod tests {
     use super::*;
     use crate::declaration;
+    use crate::forms::Licence;
+    use crate::weights_licence::{LicenceAnswer, admit_want};
     use proptest::prelude::*;
 
     /// The values the declaration gives every key by default.
@@ -137,6 +139,25 @@ mod tests {
         assert_eq!(park_settings(&defaults), ParkSettings::default());
         assert_eq!(planner_settings(&defaults), PlannerSettings::default());
         assert_eq!(machine_settings(&defaults), machine_settings(&SettingsInForce::new()), "each key's default is the number read when it is missing");
+    }
+
+    /// A person runs any model on their own machine, a research-licensed one too: it asks a yes only where the key is
+    /// set to false.
+    #[test]
+    fn a_noncommercial_licence_asks_no_yes_until_the_key_is_set_to_false() {
+        let asks = |settings: &SettingsInForce| {
+            let free = machine_settings(settings).licences_noncommercial;
+            let licence = Licence {
+                id: "cc-by-nc-4.0".into(),
+                file: "LICENSE".into(),
+            };
+            let answer = admit_want("m", Some(&licence.id), &licence, free, false);
+            matches!(answer, LicenceAnswer::ShowFirst { .. })
+        };
+        let mut settings = declared_defaults();
+        assert!(!asks(&settings));
+        settings.insert(keys::LICENCES_NONCOMMERCIAL, Value::Bool(false));
+        assert!(asks(&settings));
     }
 
     #[test]

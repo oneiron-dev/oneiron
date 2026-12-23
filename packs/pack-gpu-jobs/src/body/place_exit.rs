@@ -32,6 +32,8 @@ fn execution_origin(call: &Call, machine: Id) -> Option<core_pack_api::SettingOr
 // between serving passes. Only a settled signed revision identifies this particular drain.
 // Under Rule A, a machine's own `setting.set` at its slot counts ONLY when paired with a
 // matching person-signed `gpu.machine.switch` request AND `gpu.machine.switch_ack` for that act.
+// Where nobody set the key the default stands: it runs work, no drain is there, and the machine's
+// own id is the epoch.
 fn epoch_for(call: &Call, machine: Id, serving: bool) -> Option<Id> {
     let origin = execution_origin(call, machine)?;
     if origin.mark != SetBy::Risky {
@@ -40,8 +42,11 @@ fn epoch_for(call: &Call, machine: Id, serving: bool) -> Option<Id> {
     if serving && call.setting(&keys::MACHINE_EXECUTION) != Some(&origin.value) {
         return None;
     }
-    let [head] = origin.acts.as_slice() else {
-        return None;
+    let on = Value::Name(Name::new(fit::EXECUTION_ON));
+    let head = match origin.acts.as_slice() {
+        [head] => head,
+        [] if origin.value == on => return Some(machine),
+        _ => return None,
     };
     if head.who.person_id().is_some() {
         return Some(head.act);
@@ -98,8 +103,10 @@ fn recorded(call: &Call, machine: Id) -> Option<Observation> {
     call.view.get(&key)?.read_in_form::<Observation>().ok()
 }
 
+/// The signed act the machine last served under; `None` where nobody had set its execution.
 pub(crate) fn recorded_ack(call: &Call, machine: Id) -> Option<Id> {
-    recorded(call, machine).and_then(|o| o.ack)
+    let ack = recorded(call, machine)?.ack;
+    ack.filter(|act| *act != machine)
 }
 
 fn scope_matches(call: &Call, machine: Id, serving: bool) -> bool {
@@ -123,21 +130,26 @@ fn usable(call: &Call, machine: Id, offer: &OfferRow) -> bool {
         && !fit::window_passed(offer.seen_at, call.cx.at, call.window_ms())
 }
 
-// The Owner's `gpu.machine.work_roles` must authorise the role.
-// The digests keep the order of the Owner's list, each once.
-pub(super) fn entries(call: &Call, machine: Id, role: &str) -> Vec<Id> {
-    let roles = call
-        .setting(&keys::MACHINE_WORK_ROLES)
-        .and_then(Value::as_list)
-        .unwrap_or_default();
-    let in_force = roles.iter().any(|v| v.as_text() == Some(role));
+// The workloads the lane of a role admits; `None`, every one. Where the Owner set
+// `gpu.machine.work_roles` it must authorise the role, and where he set
+// `gpu.machine.lane_entries` it must name the digest: those keep his order, each once.
+pub(super) fn entries(call: &Call, machine: Id, role: &str) -> Option<Vec<Id>> {
+    let roles = call.setting(&keys::MACHINE_WORK_ROLES);
+    let listed_role = |value: &Value| {
+        let roles = value.as_list().unwrap_or_default();
+        roles.iter().any(|v| v.as_text() == Some(role))
+    };
+    let in_force = roles.is_some_and(|value| *value == Value::Absent || listed_role(value));
     let mut listed = Vec::new();
     if role.is_empty() || !in_force {
-        return listed;
+        return Some(listed);
+    }
+    let entries = call.setting(&keys::LANE_ENTRIES);
+    if entries == Some(&Value::Absent) {
+        return None;
     }
     let key = format!("{}/{role}", machine.to_hex());
-    let texts = call
-        .setting(&keys::LANE_ENTRIES)
+    let texts = entries
         .and_then(Value::as_map)
         .and_then(|m| m.get(&key))
         .and_then(Value::as_list)
@@ -152,7 +164,7 @@ pub(super) fn entries(call: &Call, machine: Id, role: &str) -> Vec<Id> {
             listed.push(id);
         }
     }
-    listed
+    Some(listed)
 }
 
 // A replicated pin is data, not proof. Validate its shape and its place-bound digest.
@@ -250,7 +262,7 @@ pub(crate) fn blockers_at(
             && epoch_for(call, machine, serving).is_some()
             && has_scope
             && usable(call, machine, offer)
-            && entries(call, machine, role).contains(&order.workload)
+            && entries(call, machine, role).is_none_or(|listed| listed.contains(&order.workload))
             && fits_now(call, order, pinned, offer, serving)
             && match lies() {
                 Some(place) => {
@@ -412,7 +424,11 @@ fn project(
         place: args.place,
         placed: None,
     };
-    for id in entries(call, machine, &args.role) {
+    let every = || {
+        let pins = call.rows::<WorkloadRow>(&kinds::WORKLOAD, &[]).into_iter();
+        pins.filter_map(|(key, _)| Id::from_stored(&key)).collect()
+    };
+    for id in entries(call, machine, &args.role).unwrap_or_else(every) {
         if let Some(pin) = call.row(&RowKey::by_id(kinds::WORKLOAD, id))
             && fits(call, &asker, args, offer, id, &pin, false)?
         {

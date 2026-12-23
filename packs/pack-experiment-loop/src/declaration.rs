@@ -6,7 +6,9 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::{owner_open_key, powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, ChangeHook, CompareRule, KeyDecl, PlaceKind, Value, ValueType,
+};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
     BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach,
@@ -24,11 +26,6 @@ pub const ADVANCE_EVERY_MS: u64 = 3_600_000;
 pub const COHORT_RETIRE_AFTER: i64 = 1;
 /// Families of sources below which a verdict is unknown (old `MIN_FAMILIES`, the paired estimate).
 pub const CONFIRM_MIN_FAMILIES: i64 = 10;
-/// One pass does 16 steps over 32 roots and leaves the rest owed (old `research/continuation/pass.rs`).
-pub const PASS_MAX_STEPS: i64 = 16;
-pub const PASS_MAX_ROOTS: i64 = 32;
-/// The count of one authoring pass (old `eval_set/authoring.rs`).
-pub const CASES_AUTHORING_MAX_CANDIDATES: i64 = 256;
 
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -351,6 +348,18 @@ fn declared_keys() -> Vec<KeyDecl> {
     let int = |name: Name, n: i64, rule: CompareRule| {
         KeyDecl::new(name, Value::Int(n), Value::Int(n), rule).at(&vault)
     };
+    // A cap nobody set is no cap: one pass takes every step it finds, one call every case it is handed. The least is
+    // one: a pass of no step and a call of no case do nothing.
+    let cap = |name: Name| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            Value::Int(1),
+            CompareRule::SmallerIsStricter,
+        )
+        .at(&vault)
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+    };
     let hourly = Trigger::Every {
         period_ms: ADVANCE_EVERY_MS,
         first: None,
@@ -378,21 +387,9 @@ fn declared_keys() -> Vec<KeyDecl> {
             CONFIRM_MIN_FAMILIES,
             CompareRule::NotComparable,
         ),
-        int(
-            keys::PASS_MAX_STEPS,
-            PASS_MAX_STEPS,
-            CompareRule::NotComparable,
-        ),
-        int(
-            keys::PASS_MAX_ROOTS,
-            PASS_MAX_ROOTS,
-            CompareRule::NotComparable,
-        ),
-        int(
-            keys::CASES_AUTHORING_MAX_CANDIDATES,
-            CASES_AUTHORING_MAX_CANDIDATES,
-            CompareRule::NotComparable,
-        ),
+        cap(keys::PASS_MAX_STEPS),
+        cap(keys::PASS_MAX_ROOTS),
+        cap(keys::CASES_AUTHORING_MAX_CANDIDATES),
         // The near-copy audit of a cut: today's threshold and shingle size (old `eval_set/cut_audit.rs`).
         int(
             keys::CASES_NEAR_COPY_THRESHOLD,

@@ -6,7 +6,9 @@ use crate::{PACK, effects, jobs, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, Value, ValueType,
+};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
@@ -28,16 +30,8 @@ pub mod defaults {
     /// Two cadences of the loops: the old `jobs.status.stale_after_steps` was two job steps.
     pub const OFFER_STALE_AFTER_MS: i64 = 2 * LOOP_EVERY_MS as i64;
     pub const RENT_KEEP_OUTPUT_MS: i64 = 43_200_000;
-    pub const RETRY_COUNT_MAX: i64 = 32;
     pub const DECIDE_DEADLINE_MS: i64 = 5_000;
-    pub const DECIDE_DEADLINE_MAX_MS: i64 = 60_000;
     pub const DECIDE_PLACE_WAIT_REASK_MS: i64 = 60_000;
-    pub const RANK_OPTIONS_MAX: i64 = 8;
-    pub const PLACE_OPTIONS_MAX: i64 = 6;
-    pub const WORKLOAD_ARGS_MAX: i64 = 64;
-    pub const WORKLOAD_ARG_BYTES_MAX: i64 = 4_096;
-    pub const WORKLOAD_OUTPUTS_MAX: i64 = 32;
-    pub const REQUEST_DEVICE_CLAIMS_MAX: i64 = 8;
     pub const QUOTE_VALID_MS: i64 = 600_000;
     /// Four cadences of the loops. A provider's delete is an operation that runs for tens of seconds: the pass after
     /// a request still finds the box up while that delete runs, and a second request then would be a second delete
@@ -271,6 +265,16 @@ fn declared_keys() -> Vec<KeyDecl> {
     let machine = [PlaceKind::Vault, PlaceKind::Machine];
     let project = [PlaceKind::Vault, PlaceKind::Project];
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
+    // No cap until one is set; the smaller cap is the stricter, and `least` the strictest.
+    let no_cap = |name: Name, least: i64| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            Value::Int(least),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+    };
     let name_of = |text: &'static str| Value::Name(Name::new(text));
     let cadence = Trigger::Every { period_ms: LOOP_EVERY_MS, first: None }.to_value();
     let empty_list = || Value::List(Vec::new());
@@ -278,18 +282,28 @@ fn declared_keys() -> Vec<KeyDecl> {
     let keep_free = map(&[("memory_mib", Value::Int(0)), ("threads", Value::Int(0))]);
     let retry = map(&[("gpu.never_started", retry_entry(3, 30_000)), ("gpu.start_window_passed", retry_entry(1, 30_000)), ("gpu.lost", retry_entry(0, 0)), (RETRY_ON_ENTRY, retry_entry(1, 30_000))]);
     vec![
-        // RISKY: pairing alone makes no machine run work. The value in force on a machine decides there.
-        KeyDecl::new(keys::MACHINE_EXECUTION, name_of("off"), name_of("off"), CompareRule::NotComparable).at(&machine).risky(),
+        // RISKY: a paired machine runs work until its value says otherwise. The value in force on a machine decides
+        // there.
+        KeyDecl::new(
+            keys::MACHINE_EXECUTION,
+            name_of("on"),
+            name_of("off"),
+            CompareRule::NotComparable,
+        )
+        .at(&machine)
+        .risky(),
         // RISKY: a workload opens the machine's network only when its pin and this list both allow the mode.
         KeyDecl::new(keys::MACHINE_NETWORK, empty_list(), empty_list(), CompareRule::SubsetIsStricter).at(&machine).risky(),
         // RISKY: `<provider pack>/<account id in hex>` to the lines (ids in hex) that may pay under it.
         KeyDecl::new(keys::RENT_ACCOUNTS, empty_map(), empty_map(), CompareRule::SubsetPerEntryIsStricter).risky(),
+        // Not set: every workload is admitted. Once set, a lane it does not name admits none.
         KeyDecl::new(
             keys::LANE_ENTRIES,
-            empty_map(),
+            Value::Absent,
             empty_map(),
             CompareRule::SubsetPerEntryIsStricter,
         )
+        .absent(AbsentEnd::Loosest, ValueType::Map)
         .risky(),
         // RISKY: an Owner's write-off of an unconfirmed try is refused before this long.
         KeyDecl::new(keys::WRITE_OFF_WAIT_MS, Value::Int(WRITE_OFF_WAIT_MS), Value::Int(WRITE_OFF_WAIT_MS), CompareRule::LargerIsStricter).risky(),
@@ -297,22 +311,31 @@ fn declared_keys() -> Vec<KeyDecl> {
         // CHOICE[GQ-4]: the disk is kept inside the quote; no second hold is taken for it.
         KeyDecl::new(keys::RENT_KEEP_OUTPUT_MS, Value::Int(RENT_KEEP_OUTPUT_MS), Value::Int(RENT_KEEP_OUTPUT_MS), CompareRule::NotComparable).risky(),
         KeyDecl::new(keys::MACHINE_KEEP_FREE, keep_free.clone(), keep_free, CompareRule::NotComparable).at(&machine),
-        KeyDecl::new(keys::MACHINE_WORK_ROLES, empty_list(), empty_list(), CompareRule::NotComparable).at(&machine),
+        // Not set: every role is admitted.
+        KeyDecl::new(
+            keys::MACHINE_WORK_ROLES,
+            Value::Absent,
+            empty_list(),
+            CompareRule::SubsetIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::List)
+        .at(&machine),
         KeyDecl::new(keys::MACHINE_ACCEPTS, name_of("any"), name_of("any"), CompareRule::NotComparable).at(&machine),
         KeyDecl::new(keys::LOOP_PLACE_EVERY, cadence.clone(), cadence.clone(), CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![jobs::LOOP_PLACE], waits_cleared: Vec::new() }),
         KeyDecl::new(keys::LOOP_SERVE_EVERY, cadence.clone(), cadence, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![jobs::LOOP_SERVE], waits_cleared: Vec::new() }),
-        // What the pack tries again by itself; a person may always ask again. A count above 32 is read as 32.
+        // What the pack tries again by itself; a person may always ask again.
         KeyDecl::new(keys::RETRY, retry.clone(), retry, CompareRule::NotComparable).at(&project),
         // No cap by default.
         KeyDecl::new(keys::CAPS, empty_map(), empty_map(), CompareRule::NotComparable).at(&project),
         int(keys::DECIDE_DEADLINE_MS, DECIDE_DEADLINE_MS).at(&project),
         int(keys::DECIDE_PLACE_WAIT_REASK_MS, DECIDE_PLACE_WAIT_REASK_MS).at(&project),
-        int(keys::RANK_OPTIONS_MAX, RANK_OPTIONS_MAX),
-        int(keys::PLACE_OPTIONS_MAX, PLACE_OPTIONS_MAX),
-        int(keys::WORKLOAD_ARGS_MAX, WORKLOAD_ARGS_MAX),
-        int(keys::WORKLOAD_ARG_BYTES_MAX, WORKLOAD_ARG_BYTES_MAX),
-        int(keys::WORKLOAD_OUTPUTS_MAX, WORKLOAD_OUTPUTS_MAX),
-        int(keys::REQUEST_DEVICE_CLAIMS_MAX, REQUEST_DEVICE_CLAIMS_MAX),
+        // A slot that lists no option decides nothing: the least is one.
+        no_cap(keys::RANK_OPTIONS_MAX, 1),
+        no_cap(keys::PLACE_OPTIONS_MAX, 1),
+        no_cap(keys::WORKLOAD_ARGS_MAX, 0),
+        no_cap(keys::WORKLOAD_ARG_BYTES_MAX, 0),
+        no_cap(keys::WORKLOAD_OUTPUTS_MAX, 0),
+        no_cap(keys::REQUEST_DEVICE_CLAIMS_MAX, 0),
         int(keys::QUOTE_VALID_MS, QUOTE_VALID_MS),
         // A box that is letting go and that its provider still shows is asked to go again after this long.
         int(keys::RENT_DOWN_AGAIN_AFTER_MS, RENT_DOWN_AGAIN_AFTER_MS),

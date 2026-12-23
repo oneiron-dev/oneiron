@@ -22,7 +22,7 @@ use core_pack_api::{
 };
 use core_store::{Store, WriteHandle};
 use pack_gpu_jobs::fleet::admission::{
-    AdmissionRecord, EffectiveMarks, Generation, MarkOrigins, PolicyObservation,
+    AdmissionRecord, EffectiveMarks, Generation, MarkOrigins, PolicyObservation, VerifiedMark,
 };
 use pack_gpu_jobs::fleet::boxes::{COOLDOWN, Cooldown, Refused};
 use pack_gpu_jobs::fleet::cache::{self, Root, Stage, Tree};
@@ -1119,13 +1119,22 @@ impl Rows {
             self.put(HEAD, own, report);
         }
         let offered = row(RowKey::by_id(kinds::OFFER, own), offer);
+        // Whatever mark the settings hold is the Owner's.
+        let mark = |key: &Name| match self.settings[key].as_int() {
+            Some(mark) => VerifiedMark::Owner(mark as u64),
+            None => VerifiedMark::NotSet,
+        };
         let marks = AdmissionRecord::Policy(PolicyObservation {
             machine: own,
             offer_seen_at: offer.seen_at,
             offer_hash: BlobHash::of(&offered.body),
             generation: machine.reports.then(|| Generation::of(&report.stamp)),
             measured: machine.reports,
-            marks: EffectiveMarks::defaults(),
+            marks: EffectiveMarks {
+                pressure_high_permille: mark(&keys::MACHINE_PRESSURE_HIGH_PERMILLE),
+                free_floor_permille: mark(&keys::MACHINE_FREE_FLOOR_PERMILLE),
+                ..EffectiveMarks::defaults()
+            },
             origins: MarkOrigins::default(),
         });
         let mut pass = Batch::new();

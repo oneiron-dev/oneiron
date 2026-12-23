@@ -6,10 +6,19 @@ use crate::code_stand_in::{POINTER, REGISTER, RegisterArgs};
 use crate::{a_try, base, call_as, change, done_as, elsewhere, hold_of, home, id, owner, pointer, repository, run, status, vault};
 use core_grant::Reach;
 use core_pack_api::decls::grant::Holder;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::RowKey;
 use pack_merge_queue::forms::{CheckOutcome, CheckPhase, Fence, HoldMoved, Moved, ProposalRef, ProposalState, RecordArgs, Recorded, ReuseArgs, Reused, Status, StatusArgs};
-use pack_merge_queue::{verbs};
-use proofs_host::{refused};
+use pack_merge_queue::{keys, verbs};
+use proofs_host::{Vault, done, refused};
+
+/// The Owner's `queue.review` = `held`: every change waits for a person's landing once its paths are staged.
+fn hold_every_change(vault: &mut Vault) {
+    done(
+        vault.set(None, keys::REVIEW, Value::Text("held".into())),
+        &keys::REVIEW,
+    );
+}
 
 /// Sentence 4, its second clause: a member holds `queue.enter` by the preset and not the power to land. Given
 /// `queue.land_reviewed` by name and not the power of `code.pointer.advance`, the nested advance is judged under
@@ -20,20 +29,24 @@ fn a_member_with_queue_enter_and_no_power_to_advance_the_pointer_cannot_move_the
     let mut vault = vault();
     vault.never_ask_for_reversible_work();
     let repository = repository(&mut vault);
+    hold_every_change(&mut vault);
     let member = vault.let_in("a member", Some(home()));
     let entered: Moved = done_as(call_as(&mut vault, &member.key, verbs::ENTER, &change(repository, "a member's change", &[], None), home()));
-    run(&mut vault, 3);
+    run(&mut vault, 8);
     assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::HeldForPerson, "the change waits for a person");
     let land = ProposalRef { repository, proposal: entered.proposal };
     refused(call_as(&mut vault, &member.key, verbs::LAND_REVIEWED, &land, home()));
     // Given the landing by name AND the power to record a commit, the member is stopped by the one power left: the
-    // pointer's. The commit was recorded (that power is his), and the refusal names the verb that moves the head.
+    // pointer's. The commit stands since the queue staged the change, and the refusal names the verb that moves the head.
     vault.give(Holder::person(member.person), None, &[verbs::LAND_REVIEWED, core_pack_api::base::register::Name::new("code.commit.record")], Reach::At(home()));
     let stopped = refused(call_as(&mut vault, &member.key, verbs::LAND_REVIEWED, &land, home()));
     assert!(format!("{} {}", stopped.word, stopped.why).contains("code.pointer.advance"), "the pointer's power is what stops him: {stopped:?}");
     let commits = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str() == "code.commit").count();
     vault.reopen();
-    assert_eq!(commits, 1, "the commit was recorded under the member's own Grant: only the head's move was refused");
+    assert_eq!(
+        commits, 1,
+        "the queue's own step recorded it: only the head's move was refused"
+    );
     run(&mut vault, 3);
     assert_eq!(pointer(&mut vault, repository, "head"), crate::code_stand_in::PointerRow { to: base(), moves: 1 }, "the head did not move");
     assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::HeldForPerson);
@@ -49,9 +62,10 @@ fn closed_and_reopened_between_the_intake_the_landing_and_green_each_pointer_mov
     let mut vault = vault();
     vault.never_ask_for_reversible_work();
     let repository = repository(&mut vault);
+    hold_every_change(&mut vault);
     let entered: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
     vault.reopen();
-    run(&mut vault, 3);
+    run(&mut vault, 8);
     assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::HeldForPerson);
     let _: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &ProposalRef { repository, proposal: entered.proposal });
     vault.reopen();
@@ -76,9 +90,10 @@ fn a_reader_who_may_not_read_the_repositorys_project_gets_no_proposal_no_verdict
     let mut vault = vault();
     vault.never_ask_for_reversible_work();
     let repository = repository(&mut vault);
+    hold_every_change(&mut vault);
     let entered: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[id("a symbol")], None));
     // A batch exists when the outsider reads: the change waited, and the Owner landed it.
-    run(&mut vault, 3);
+    run(&mut vault, 8);
     let _: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &ProposalRef { repository, proposal: entered.proposal });
     let a_real_try = a_try(&mut vault, None, "a task");
     let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &hold_of(repository, a_real_try, &[id("a symbol")]));

@@ -110,7 +110,7 @@ fn family_of_source(call: &Call, thing: &RowKey, source: &RowKey) -> Result<Opti
 }
 
 pub(crate) fn author(call: &Call, args: AuthorArgs) -> Result<Answer, Refusal> {
-    let most = call.int(&keys::CASES_AUTHORING_MAX_CANDIDATES);
+    let most = call.cap(&keys::CASES_AUTHORING_MAX_CANDIDATES);
     if args.cases.len() as u64 > most {
         return Err(Refusal::new(
             words::TOO_MANY_CASES,
@@ -343,9 +343,22 @@ fn near_copy_audit(
                 .expect("eight bytes"),
         )
     };
-    let (comparisons, flagged) = crate::case_cut_audit::near_copies(&member_texts, &other_texts, shingle_size as usize, threshold as u32, hash).map_err(|refusal| match refusal {
-        crate::case_cut_audit::CutAuditRefusal::TooManyComparisons { members, compared, max } => Refusal::new(words::CEILING_REACHED, format!("the near-copy audit would score {members} cases of the cut against {compared} cases of other purposes, more than {max} pairs (COMPARISONS_MAX)")),
-        other => Refusal::new(words::CEILING_REACHED, format!("{} or {} is out of the audit's range ({other:?})", keys::CASES_SHINGLE_SIZE, keys::CASES_NEAR_COPY_THRESHOLD)),
+    let (comparisons, flagged) = crate::case_cut_audit::near_copies(
+        &member_texts,
+        &other_texts,
+        shingle_size as usize,
+        threshold as u32,
+        hash,
+    )
+    .map_err(|refusal| {
+        Refusal::new(
+            words::CEILING_REACHED,
+            format!(
+                "{} or {} is out of the audit's range ({refusal:?})",
+                keys::CASES_SHINGLE_SIZE,
+                keys::CASES_NEAR_COPY_THRESHOLD
+            ),
+        )
     })?;
     // A flag is for review and changes no membership: a cut with more flagged pairs than one act keeps is still
     // cut whole. Every pair is counted; the first FLAGS_KEPT_MAX, in the audit's order, are kept as rows.

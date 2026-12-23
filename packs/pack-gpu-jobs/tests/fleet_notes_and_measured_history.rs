@@ -88,6 +88,7 @@ fn progress_and_outcome() {
     let again: NoteRef = rig.home.done_by(Some(bea.key), NOTE, &progress, a);
     let owners: NoteRef = rig.home.owner(NOTE, &progress, a);
     assert!(again.note == first.note && owners.note != first.note);
+    rig.home.put_setting(NOTE_MAX_BYTES, Value::Int(4_096));
     let long = "x".repeat(4_097);
     for (order, attempt, text, replay, word) in [
         (order, Some(1), "epoch 4 of 10", "r1", NOTE_CONFLICT),
@@ -99,9 +100,13 @@ fn progress_and_outcome() {
         let wrong = note(order, attempt, NoteAbout::Progress, text, replay);
         let refusal = refused(rig.home.call_as(&bea.key, NOTE, &wrong, a));
         assert_eq!(refusal.word, word, "{text}");
+        let names_the_bound = refusal.why.contains(NOTE_MAX_BYTES.as_str());
+        assert_eq!(names_the_bound, text == long, "{refusal}");
     }
 
-    let claim = note(order, Some(1), NoteAbout::Outcome, "loss 0.1", "r3");
+    // With no bound set a note is as long as its author makes it.
+    rig.home.clear_setting(NOTE_MAX_BYTES);
+    let claim = note(order, Some(1), NoteAbout::Outcome, &long, "r3");
     let _: NoteRef = rig.home.done_by(Some(bea.key), NOTE, &claim, a);
     let run = rig.run(order, 1);
     assert_eq!((run.phase, run.end), (Some(AttemptPhase::Running), None));
@@ -124,7 +129,7 @@ fn progress_and_outcome() {
         HistoryWhat::Note(note) => note.text,
         run => panic!("she placed no order: {run:?}"),
     });
-    assert_eq!(told.collect::<Vec<_>>(), ["loss 0.1", "epoch 3 of 10"]);
+    assert_eq!(told.collect::<Vec<_>>(), [&*long, "epoch 3 of 10"]);
     rig.home.erase(&RowKey::by_id(kinds::ORDER, order), a);
     rig.sync();
     rig.serve();
@@ -257,10 +262,10 @@ fn measured_log_pages() {
             (Some(KeySeen::Absent), 0)
         );
     }
-    for count in [0, 257] {
-        let refusal = refused(rig.home.owner_answer(HISTORY, &counted(merged(), count), a));
-        assert_eq!(refusal.word, words::INPUT_UNREADABLE);
-    }
+    let none = refused(rig.home.owner_answer(HISTORY, &counted(merged(), 0), a));
+    assert_eq!(none.word, words::INPUT_UNREADABLE);
+    let whole = pages(&counted(merged(), 257), |ask| rig.history(ask));
+    assert_eq!(whole, (all, vec![36]), "a page is as long as it is asked");
 }
 
 /// One order that waits, runs, fails, is tried again and succeeds: each run with its own wait, start, end, pins and

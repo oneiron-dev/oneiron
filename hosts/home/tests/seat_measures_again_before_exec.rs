@@ -1421,6 +1421,9 @@ fn normal_service_reports_real_units() {
 #[test]
 fn late_pressure_bars_release() {
     let mut rig = Rig::open();
+    // The Owner's marks: with none set, no reading bars a start.
+    rig.mark(gpu_keys::MACHINE_PRESSURE_HIGH_PERMILLE, 900);
+    rig.mark(gpu_keys::MACHINE_FREE_FLOOR_PERMILLE, 100);
     let kernel = rig.env.kernel.clone();
     rig.published(0);
     let first = rig.order("live", 3_000_000);

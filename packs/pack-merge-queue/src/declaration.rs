@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, WorkDecl};
@@ -21,7 +21,6 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 pub const SPECULATION_WIDTH: i64 = 6;
 pub const CHECKS_AT_ONCE: i64 = 1;
 pub const REVIEW_CRITICS: i64 = 2;
-pub const REVIEW_VOTES: i64 = 64;
 pub const BLAME_AFTER: i64 = 3;
 pub const DRIVE_EVERY_MS: i64 = 1000;
 /// The values of `queue.review`, the strictest last.
@@ -134,21 +133,35 @@ fn declared_verbs() -> Vec<VerbDecl> {
     declared
 }
 
-/// The fourteen keys. One is risky: the network of a repository's own command.
+/// The sixteen keys. One is risky: the network of a repository's own command.
 fn declared_keys() -> Vec<KeyDecl> {
     let project = [PlaceKind::Vault, PlaceKind::Project];
     let text = |value: &str| Value::Text(value.to_owned());
     let texts = |values: &[&str]| Value::List(values.iter().map(|value| text(value)).collect());
+    // No cap until one is set; the smaller cap is the stricter. The least is one: a window of no change and a review
+    // of no vote are none.
+    let no_cap = |name: Name| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            Value::Int(1),
+            CompareRule::SmallerIsStricter,
+        )
+        .at(&project)
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+    };
     let fails_on = texts(&[FAILS_ON_REMOVED_PUBLIC_NAME, FAILS_ON_CHANGED_SCHEMA, FAILS_ON_CHANGED_COMMAND_OUTPUT]);
     vec![
-        // No order between two lists of checks. With no fast check named a change waits and a holder of
-        // `code.head.advance` may land it; with no slow check named the green pointer follows the head.
-        // CHOICE[MQ-5]: with no check named a change waits and a person may land it.
+        // No order between two lists of checks. A check is there when somebody names it. CHOICE[MQ-5]: with no
+        // fast check named a change owes none, waits for nobody and lands; with no slow check named the green
+        // pointer follows the head.
         KeyDecl::new(keys::CHECKS_FAST, texts(&[]), texts(&[]), CompareRule::NotComparable).at(&project),
         KeyDecl::new(keys::CHECKS_SLOW, texts(&[]), texts(&[]), CompareRule::NotComparable).at(&project),
-        // How many changes are staged in one window: 1 to 8. A window of `w` stages `2^w - 1` paths, so the value
-        // is held under a ceiling in code (`staging::WINDOW_CEILING`); a larger one refuses the step, which names it.
+        // How many changes are staged in one window: the pace of the speculation. A window of `w` stages `2^w - 1`
+        // paths; a change past the window waits in the next one.
         KeyDecl::new(keys::SPECULATION_WIDTH, Value::Int(SPECULATION_WIDTH), Value::Int(SPECULATION_WIDTH), CompareRule::NotComparable).at(&project),
+        // The widest window. Not set: any width is taken. Once it is set, a wider one refuses the step, which names it.
+        no_cap(keys::SPECULATION_WINDOW_MAX),
         // How many checks one step asks for. The next check waits and is not refused.
         KeyDecl::new(keys::CHECKS_AT_ONCE, Value::Int(CHECKS_AT_ONCE), Value::Int(CHECKS_AT_ONCE), CompareRule::NotComparable).at(&project),
         // RISKY: a repository's own command is foreign code that reads the tree it checks (a secret leaving).
@@ -160,7 +173,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         // A value that does not read is `held`.
         KeyDecl::new(keys::REVIEW, text(REVIEW_LAND_ON_GREEN), text(REVIEW_HELD), CompareRule::NotComparable).at(&project),
         KeyDecl::new(keys::REVIEW_CRITICS, Value::Int(REVIEW_CRITICS), Value::Int(REVIEW_CRITICS), CompareRule::LargerIsStricter).at(&project),
-        KeyDecl::new(keys::REVIEW_VOTES, Value::Int(REVIEW_VOTES), Value::Int(REVIEW_VOTES), CompareRule::NotComparable).at(&project),
+        // The most votes one review collects. Not set: a review collects any number.
+        no_cap(keys::REVIEW_VOTES),
         // The filler whose verdicts are review votes (the old vault's review policy): no default filler, and an
         // empty or unreadable value names none, so under `review` the change waits for a person.
         KeyDecl::new(keys::REVIEW_FILLER, text(""), text(""), CompareRule::NotComparable).at(&project),

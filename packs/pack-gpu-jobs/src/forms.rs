@@ -969,6 +969,7 @@ pub struct LaneExpiry {
 /// Pins are scoped; retiring a machine must account for all its obligations.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaneAdmission {
+    /// The signed act that set the machine's execution; the machine's own id while nobody set it.
     pub epoch: Option<Id>,
     pub allowed: Vec<Id>,
     pub blockers: Vec<Name>,

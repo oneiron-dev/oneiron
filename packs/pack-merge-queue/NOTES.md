@@ -179,8 +179,10 @@ What changed in the rules:
   such a hold ends at the moment its declarer named.
 - WHAT A BATCH OWES IS PINNED WHEN IT IS STAGED (`BatchRow::owes`: the fast list, the slow list, the width; the
   old plan was frozen with the base, `merge_queue/plan.rs` and `check_execute.rs`). The checks, the review, the
-  diagnosis and green read them from the batch's row. A staged path that owes no check is never a pass, and a
-  landed batch that pins nothing holds green. The review's two numbers are read live (not pinned).
+  diagnosis and green read them from the batch's row. A batch staged while no fast check is named pins an empty
+  list and the width 1 (the prefixes the head moves through, no other path): it owes nothing and lands. In a batch
+  that owes checks a staged path that owes none is never a pass, and a batch that pins nothing (width 0) neither
+  lands nor turns green. The review's two numbers are read live (not pinned).
 - THE POINTER FIRST (`land` in `body/step.rs`). The batch's row holds the exact intent of every move since its
   staging: the base and each prefix's commit, under the batch's key. Before it asks for a move, the step reads the
   real head (`code.pointer.read`) and settles the prefixes the head already carries, so a stop between the nested
@@ -410,8 +412,8 @@ NOT done in this run, each with its reason:
   row for the line (the ids of the batches that wait and of those landed and not green): a list kept by the body.
 - A queue that cannot read a pointer cannot tell "another holder moved it" from "my own held move was approved
   later": it ends the batch (head) or holds green. It needs the commit pack's read of a pointer.
-- Receipt words `queue.held` and `queue.no_check` end the step that holds a change or finds no check named;
-  `queue.reused` ends a reuse, which cannot happen today. The keys `queue.blame.after` and
+- The receipt word `queue.held` ends the step that holds a change; `queue.no_check` ends no step any more (a change
+  with no check named lands); `queue.reused` ends a reuse, which cannot happen today. The keys `queue.blame.after` and
   `queue.contract.fails_on` are declared and read by no code yet (the blame count and the contract comparison wait
   for the commit pack).
 
@@ -455,12 +457,14 @@ that calls another pack's verb is held for a person (need G10).
 | 9 | a run records a check: names of the environment and one digest, no value; a second run of the project reuses it and names the source try; void when the tree changed; another project gets none | PASSED on what a body can prove. NOT PASSED: MQ-N1 (that the asking try is the caller's own live try is the caller's word; a reused verdict lands nothing) | `a_run_records_a_check_and_a_second_run_of_the_same_project_reuses_it_and_names_the_source_try` |
 
 The four every pack owes: installed and used with no step by hand
-(`with_no_check_named_a_change_waits_then_the_owner_lands_it_expecting_the_head_and_green_follows_under_the_owners_row`);
+(`with_no_check_named_every_entered_change_lands_and_green_follows_with_no_person`);
 close, reopen and tick (sentence 5's two tests); a second reader (sentence 6's test: the same place without the
 power, another place with it); an erase with the body switched off (sentence 7's test).
 
 Other doors: `a_change_is_entered_once_withdrawn_by_its_writer_alone_and_queued_again_by_entering_it_again`,
-`a_speculation_width_of_40_is_refused_with_the_word_that_names_the_ceiling_and_nothing_is_staged`,
+`a_window_is_as_wide_as_the_owner_asks`,
+`a_width_over_the_window_max_the_owner_set_is_refused_by_name_and_nothing_is_staged`,
+`a_review_collects_every_vote_until_the_owner_sets_how_many`,
 `a_batch_whose_commit_is_refused_is_not_staged_and_its_changes_wait_for_a_person_with_the_reason`,
 `a_passed_check_that_names_a_removed_public_name_holds_the_change_for_a_person_while_the_setting_is_on`,
 `a_check_that_gives_no_verdict_lands_nothing_returns_nothing_and_is_asked_again_until_its_filler_decides`,
@@ -509,8 +513,13 @@ operations before it ended (`composition.rs`; the case is in `proptest-regressio
   row names (`queue.hold.ends`); that it ends with its try is G89 and the hearing of `tasks` (not started).
 - CHOICE[MQ-4]: "the head is the queue's" is a Grant: the pack asks for the power of `code.pointer.advance` and
   writes no pointer row.
-- CHOICE[MQ-5]: with no fast check named a change waits (`no_check`) and a person lands it with
-  `queue.land_reviewed`; once checks are named it is queued again.
+- CHOICE[MQ-5]: a check is there when somebody names it. With no fast check named a change waits for nobody: it is
+  staged and lands. A row that was held `no_check` before that rule is landed by a person with
+  `queue.land_reviewed`, or queued again by it once checks are named.
+- No number in code stands above `queue.speculation.width` (6, a pace: a change past the window waits in the next
+  one). `queue.speculation.window_max` is not set; once somebody names one, a wider window refuses its step,
+  `queue.width_over_ceiling`. So does a batch whose paths this machine has no memory for.
+  `queue.review.votes` is not set: a review collects any number of votes until somebody names one.
 - CHOICE[MQ-8]: a roll-back to green is a pointer move by the queue; `queue.drive` with `roll_back_to_green` is the
   declared undo of a landing, proved through the base host.
 - CHOICE[MQ-9]: `queue.review` and its two numbers are carried. `held` (and a value that does not read) leaves a

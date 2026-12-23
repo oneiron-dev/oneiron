@@ -9,10 +9,12 @@ use super::verdicts::{ITEM_BYTES_CEILING, LOG_BYTES_CEILING, OUTPUTS_CEILING, in
 use super::{Act, done, encode, order, read};
 use crate::batch_split::{self, FollowedBase, FollowedBatch};
 use crate::checks::{self, BoundVerdict, OwedCheck, PathsAgree};
-use crate::declaration::{CHECKS_AT_ONCE, DRIVE_EVERY_MS, REVIEW_LAND_ON_GREEN, REVIEW_REVIEW, REVIEW_VOTES, SPECULATION_WIDTH};
+use crate::declaration::{
+    CHECKS_AT_ONCE, DRIVE_EVERY_MS, REVIEW_LAND_ON_GREEN, REVIEW_REVIEW, SPECULATION_WIDTH,
+};
 use crate::diagnosis::{self, Diagnosis, PathVerdict};
 use crate::forms::{BatchRow, BatchState, CheckAnswer, CheckOutcome, CheckPhase, CheckRequest, Decision, DriveArgs, Driven, Fence, Moved, NamedOutput, Owes, PaceRow, ProposalRef, ProposalRow, ProposalState, Quarantine, StagedPath, Step, VerdictRow};
-use crate::staging::{self, MASK_WIDTH, WINDOW_CEILING};
+use crate::staging::{self, MASK_WIDTH};
 use crate::survivors::{self, QuarantinedSource, SurvivorCaller, SurvivorFormation, SurvivorLink, SurvivorRefusal};
 use crate::{WORK_STEP, check_inputs, jobs, keys, kinds, leaned as names, overlap, port, purposes, words};
 use core_pack_api::rows::scope::Moment;
@@ -252,23 +254,34 @@ pub(crate) fn pointer(act: &Act, repository: Id, which: &str) -> Option<Id> {
     leaned::pointer(act.cx, act.core, repository, which)
 }
 
-/// A Setting that is a count (`queue.review.critics`, `queue.review.votes`), read where the step needs it. A value
-/// that does not fit a count (below zero, or over the largest count) is refused and the refusal names the key: the
-/// step fails closed, and no value wraps to zero.
+/// A Setting that is a count (`queue.review.critics`, `queue.review.votes`), read where the step needs it;
+/// `default` is what a key that is not set counts. A value that does not fit a count (below zero, or over the
+/// largest count) is refused and the refusal names the key: the step fails closed, and no value wraps to zero.
 fn count(act: &Act, key: &Name, default: i64) -> Result<u32, Refusal> {
     let value = act.int(key, default);
     u32::try_from(value).map_err(|_| Refusal::new(words::SETTING_OUT_OF_RANGE, format!("{key} is {value}: it is a count from 0 to {}", u32::MAX)))
 }
 
-/// The window's width in force: the value of `queue.speculation.width`, at least 1. A value over the ceiling in
-/// code refuses the step with the word that names it: nothing is staged wider than the ceiling, and nothing is
-/// staged narrower than the Owner asked without saying so.
-fn width(act: &Act) -> Result<usize, Refusal> {
-    let asked = act.int(&keys::SPECULATION_WIDTH, SPECULATION_WIDTH).max(1);
-    if asked > WINDOW_CEILING as i64 {
-        return Err(Refusal::new(words::WIDTH_OVER_CEILING, format!("{} is {asked}: a window of that many changes stages 2^{asked} - 1 paths; the ceiling is {WINDOW_CEILING}", keys::SPECULATION_WIDTH)));
+/// The window's width in force for a batch of `changes`: the value of `queue.speculation.width`, at least 1, and one
+/// window over the whole batch at most. No number in code stands above the Setting. A value over
+/// `queue.speculation.window_max`, where that key is set, refuses the step before a path is committed, and the
+/// refusal names both keys; so does a batch it would stage on more paths than this machine has memory for. Nothing
+/// is staged narrower than the Owner asked without saying so.
+fn width(act: &Act, changes: usize) -> Result<usize, Refusal> {
+    let (key, most_key) = (&keys::SPECULATION_WIDTH, &keys::SPECULATION_WINDOW_MAX);
+    let refused = |why: String| Err(Refusal::new(words::WIDTH_OVER_CEILING, why));
+    let asked = act.int(key, SPECULATION_WIDTH).max(1);
+    let most = act.int(most_key, i64::MAX).max(1);
+    if asked > most {
+        let paths = format!("a window of that many changes stages 2^{asked} - 1 paths");
+        return refused(format!("{key} is {asked}: {paths}; {most_key} is {most}"));
     }
-    Ok(asked as usize)
+    let width = asked.min(MASK_WIDTH as i64) as usize;
+    if !staging::paths_fit(changes, width) {
+        let why = "this machine has no memory for the paths of a batch of";
+        return refused(format!("{key} is {asked}: {why} {changes} changes"));
+    }
+    Ok(width)
 }
 
 /// The batches in one of `states`, in the order they were formed and so the order their commits land in: by the
@@ -409,7 +422,8 @@ fn batch_id(act: &Act, repository: Id, base: Id, members: &[Id]) -> Id {
 }
 
 /// The queued proposals become batches: in the order the holds give, a line longer than a mask is wide split into
-/// consecutive batches, each following the one before it. With no fast check named a change waits for a person.
+/// consecutive batches, each following the one before it. With no fast check named a batch is formed all the same: it
+/// owes no check, waits for no person and lands.
 fn form(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepEnd>, Refusal> {
     let (queued, taken): (Vec<ProposalRow>, Vec<ProposalRow>) = act.proposals(repository).into_iter().partition(|proposal| proposal.state == ProposalState::Queued);
     if queued.is_empty() {
@@ -435,10 +449,6 @@ fn form(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepEn
             let waits_already = queued.iter().all(|proposal| proposal.held_for.iter().any(|reason| reason == HELD_BASE_MOVED));
             return did(Step::Waiting, None, if waits_already { Batch::new() } else { move_proposals(act, repository, &ids, held_for(HELD_BASE_MOVED))? }, false).map(Some);
         }
-    }
-    if act.texts(&keys::CHECKS_FAST).is_empty() {
-        // CHOICE[MQ-5]: with no check named a change waits and a holder of `code.head.advance` may land it.
-        return did_waiting(None, move_proposals(act, repository, &ids, held_for(HELD_NO_CHECK))?, words::NO_CHECK).map(Some);
     }
     // Nothing is formed beside a batch that waits: a new batch takes its base from the head the line reached, and
     // a batch formed while an older one is still to land would sit on that older batch's base and could never land.
@@ -482,7 +492,18 @@ fn stage(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepE
     // WHAT THE BATCH OWES IS PINNED HERE, with its staging (the old plan was frozen with the base: `plan.rs`, and
     // `check_execute.rs` read the frozen plan): the two lists and the width as the Settings give them now. Every
     // later step reads them from the batch's row.
-    let owes = Owes { fast: act.texts(&keys::CHECKS_FAST), slow: act.texts(&keys::CHECKS_SLOW), width: width(act)? as u32 };
+    let fast = act.texts(&keys::CHECKS_FAST);
+    // With no fast check named no path is judged: only the prefixes the head moves through are staged.
+    let window = if fast.is_empty() {
+        1
+    } else {
+        width(act, batch.proposals.len())?
+    };
+    let owes = Owes {
+        fast,
+        slow: act.texts(&keys::CHECKS_SLOW),
+        width: window as u32,
+    };
     let mut paths = Vec::new();
     for mask in staging::speculative_masks(batch.proposals.len(), owes.width as usize) {
         let of_mask: Vec<Id> = changes.iter().enumerate().filter(|(index, _)| mask & (1 << index) != 0).map(|(_, change)| *change).collect();
@@ -643,7 +664,8 @@ fn check(act: &Act, batch: &BatchRow, owed: &OwedCheck, green: Option<Id>) -> Re
                 slow: batch.owes.slow.clone(),
                 network: Name::parse(act.text(&keys::CHECK_NETWORK).unwrap_or(crate::declaration::NETWORK_NONE)).unwrap_or(Name::new(crate::declaration::NETWORK_NONE)),
                 critics: if review { count(act, &keys::REVIEW_CRITICS, crate::declaration::REVIEW_CRITICS)? } else { 0 },
-                votes: count(act, &keys::REVIEW_VOTES, REVIEW_VOTES)?,
+                // Not set: any number of votes.
+                votes: count(act, &keys::REVIEW_VOTES, i64::from(u32::MAX))?,
             };
             match act.core.call_port(&PortCall::new(port::CHECK, port::RUN).filled_by(pack), &encode(&request), None) {
                 PortAnswer::Answered(bytes) => match read::<CheckAnswer>(&bytes, "the filler's answer") {
@@ -1178,7 +1200,8 @@ pub fn land_reviewed(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
             let rows = move_proposals(act, a.repository, &[row.proposal], in_state(ProposalState::Queued))?;
             return owing_a_step(act, a.repository, done(&Moved { proposal: row.proposal, state: ProposalState::Queued }, rows));
         }
-        // No check is named and no batch lists it: one batch of this change alone, staged on the head.
+        // A row that waits since the days a change with no check named was held (nothing holds one so any more), and
+        // still none is named: one batch of this change alone, staged on the head.
         None if row.held_for.iter().any(|reason| reason == HELD_NO_CHECK) => {
             // Nothing is formed beside a batch that waits.
             if batches.iter().any(waits_in_line) {

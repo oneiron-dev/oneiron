@@ -5,7 +5,7 @@
 //!
 //! Ported from the old `crates/oneiron/src/work_order/after.rs` and `work_order/setting_keys.rs`: values in,
 //! values out.
-use crate::declaration::{RETRY_ON_ENTRY, defaults};
+use crate::declaration::RETRY_ON_ENTRY;
 use crate::forms::{DECIDED_BY_DEFAULT, Decision, End, OrderRow, WorkloadPin};
 use crate::blocker::{self, Clearing};
 use crate::words;
@@ -20,7 +20,7 @@ pub const AFTER_RULE: &str = "typed_retry@1";
 /// How many tries one cause gets by itself, and the wait before each. Old: `RetryRule`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RetryRule {
-    pub count: u8,
+    pub count: u32,
     pub first_ms: u64,
     /// The wait doubles with each try of the cause.
     pub doubling: bool,
@@ -37,8 +37,7 @@ pub struct RetryPolicy {
 }
 
 impl RetryPolicy {
-    /// The policy a value of `gpu.retry` holds: an entry it lacks or that does not read takes the default's, and
-    /// a count above 32 is read as 32 (`declaration::defaults::RETRY_COUNT_MAX`).
+    /// The policy a value of `gpu.retry` holds: an entry it lacks or that does not read takes the default's.
     /// Old: `RetryPolicy::default` and its `SettingValue` reader.
     pub fn of_setting(value: &Value) -> RetryPolicy {
         let entries = value.as_map();
@@ -46,7 +45,11 @@ impl RetryPolicy {
             let Some(fields) = entries.and_then(|map| map.get(entry)).and_then(Value::as_map) else { return default };
             let int = |field: &str| fields.get(field).and_then(Value::as_int).filter(|n| *n >= 0);
             match (int("count"), int("first_ms")) {
-                (Some(count), Some(first_ms)) => RetryRule { count: count.min(RETRY_COUNT_MAX) as u8, first_ms: first_ms as u64, doubling: default.doubling },
+                (Some(count), Some(first_ms)) => RetryRule {
+                    count: u32::try_from(count).unwrap_or(u32::MAX),
+                    first_ms: first_ms as u64,
+                    doubling: default.doubling,
+                },
                 _ => default,
             }
         };
@@ -59,9 +62,6 @@ impl RetryPolicy {
         }
     }
 }
-
-/// The most tries one rule may give: a count above it is read as it. Old: `RETRY_COUNT_MAX` of `work_order/after.rs`.
-const RETRY_COUNT_MAX: i64 = defaults::RETRY_COUNT_MAX;
 
 impl Default for RetryPolicy {
     /// The old table: 3 tries of an end that never started, the wait doubling from 30 s; one of a start window
@@ -106,7 +106,7 @@ pub fn after_rule(order: &OrderRow, pin: &WorkloadPin, end: &End, tries_by_cause
             Some(rule) => {
                 // The ends of this class before this one.
                 let earlier = tries_by_cause.iter().filter(|(ended, _)| class_of(ended) == class_of(cause.as_str())).fold(0_u32, |sum, (_, n)| sum.saturating_add(*n));
-                if earlier >= u32::from(rule.count) {
+                if earlier >= rule.count {
                     (options, AfterPick::GiveUp, format!("{} tries of this end are used", rule.count))
                 } else {
                     let factor = if rule.doubling { 1_u64.checked_shl(earlier).unwrap_or(u64::MAX) } else { 1 };
@@ -178,14 +178,18 @@ mod tests {
     }
 
     /// The declared default of `gpu.retry` reads as the old table; an entry that does not read takes the default's,
-    /// and a count above 32 is read as 32.
+    /// and a count is read as it is set, however large.
     #[test]
-    fn the_setting_reads_as_the_old_table_and_a_count_above_32_as_32() {
+    fn the_setting_reads_as_the_old_table_and_a_count_as_it_is_set() {
         let declared = crate::declaration().keys.into_iter().find(|key| key.name == crate::keys::RETRY).expect("declared").default;
         assert_eq!(RetryPolicy::of_setting(&declared), RetryPolicy::default());
-        let value = Value::Map(BTreeMap::from([("gpu.lost".to_string(), retry_entry(99, 5)), ("retry_on".to_string(), retry_entry(-1, 5))]));
+        let value = Value::Map(BTreeMap::from([
+            ("gpu.lost".to_string(), retry_entry(5_000, 5)),
+            ("retry_on".to_string(), retry_entry(-1, 5)),
+        ]));
         let read = RetryPolicy::of_setting(&value);
-        assert_eq!((read.lost.count, read.lost.first_ms, read.on_request), (32, 5, RetryPolicy::default().on_request));
+        assert_eq!((read.lost.count, read.lost.first_ms), (5_000, 5));
+        assert_eq!(read.on_request, RetryPolicy::default().on_request);
         assert_eq!(RetryPolicy::of_setting(&Value::Absent), RetryPolicy::default());
     }
 

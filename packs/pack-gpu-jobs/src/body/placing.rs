@@ -792,8 +792,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         running: BTreeMap::new(),
         capped: BTreeMap::new(),
         options: (
-            call.setting_int(&keys::RANK_OPTIONS_MAX, 8) as usize,
-            call.setting_int(&keys::PLACE_OPTIONS_MAX, 6) as usize,
+            call.setting_int(&keys::RANK_OPTIONS_MAX, i64::MAX) as usize,
+            call.setting_int(&keys::PLACE_OPTIONS_MAX, i64::MAX) as usize,
         ),
         now,
         shares: Shares::default(),

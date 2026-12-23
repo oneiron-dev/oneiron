@@ -11,7 +11,7 @@ use crate::forms::{DOOR_FRAME, Forms};
 use crate::runner::{GuestStep, InProgramFence, InProgramGuest};
 use core_base::register::Name;
 use core_pack_api::ImportAnswer;
-use core_pack_api::runner::{HELP, IMPORT_HELD, TRAP_TEXT_BYTES, TrapText};
+use core_pack_api::runner::{HELP, IMPORT_HELD, TrapText};
 use model_view::{Call, View};
 use rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256;
 use serde_json::{Value, json};
@@ -117,6 +117,11 @@ impl QuickJs {
         store.data().port.lock().unwrap().fuel = store.get_fuel()?;
         let step = match result? {
             Ok(step) => step,
+            // RUN finished with the whole text of the error before it threw on.
+            Err(_) if store.data().said => {
+                let said = String::from_utf8_lossy(&store.data().output);
+                return Ok(Err(TrapText::new(&said)));
+            }
             Err(said) => return Ok(Err(uncaught(&said))),
         };
         wasmtime::ensure!(step.proposals.is_empty(), "unexpected guest proposals");
@@ -145,12 +150,12 @@ fn uncaught(said: &str) -> TrapText {
 // (runnerHeld), which ends the guest on the hold only if it gave one.
 // "model" as the third argument asks to be shown the answer in the model view;
 // a call without it is carried as it always was.
-// Any other error that escapes is thrown on as its text (said): its name and
-// message, and a Denied's word where the message does not have it. It is cut
-// here so that no message is too long for the component to hand over; the
-// host's own cut (TrapText) is the bound. The component hands over no text with
-// half a surrogate pair in it and none past a NUL, so U+FFFD stands for each.
-// An error that gives no text is thrown as it is.
+// Any other error that escapes is told to the host as its text (said): its name
+// and message, and a Denied's word where the message does not have it. An error
+// has no length the component is sure to hand over, so the text goes the way of
+// a finished answer, which is sent in as many frames as it needs (finish puts
+// U+FFFD for half a surrogate pair), and runnerSaid says that this is what it
+// is. An error that gives no text is thrown as it is.
 const RUN: &str = r#"
     const [source, data] = await runnerStart();
     globalThis.Denied = class Denied extends Error {
@@ -177,13 +182,8 @@ const RUN: &str = r#"
             return value;
         };
         const said = (e) => {
-            try {
-                const word = e instanceof Denied && !e.message.includes(e.word);
-                const text = word ? `${e.name}: ${e.word}: ${e.message}` : String(e);
-                return text.slice(0, 4096).toWellFormed().replaceAll("\0", "\ufffd");
-            } catch {
-                return e;
-            }
+            const word = e instanceof Denied && !e.message.includes(e.word);
+            return word ? `${e.name}: ${e.word}: ${e.message}` : String(e);
         };
         const AsyncFunction = (async () => {}).constructor;
         try {
@@ -193,12 +193,16 @@ const RUN: &str = r#"
                 await runnerHeld();
                 throw e;
             }
-            throw said(e);
+            let told = false;
+            try {
+                finish(said(e));
+                await runnerSaid();
+                told = true;
+            } catch {}
+            throw told ? "told" : e;
         }
     }
 "#;
-// A character is one byte or more, so RUN's cut never takes what a TrapText would keep.
-const _: () = assert!(TRAP_TEXT_BYTES <= 4096);
 
 fn request(code: &[u8], input: &[u8]) -> anyhow::Result<String> {
     anyhow::ensure!(
@@ -385,6 +389,8 @@ struct Step {
     finished: bool,
     /// The host has handed this guest a hold: only then may it end on one.
     held: bool,
+    /// The output is what the program's uncaught error said, should the guest end on one.
+    said: bool,
 }
 
 impl Step {
@@ -407,6 +413,7 @@ impl Step {
             output: Vec::new(),
             finished: false,
             held: false,
+            said: false,
         }
     }
 
@@ -459,6 +466,7 @@ impl GuestImports for Step {
             "runnerStart".into(),
             "runnerCall".into(),
             "runnerHeld".into(),
+            "runnerSaid".into(),
         ])
     }
 
@@ -506,6 +514,10 @@ impl GuestImports for Step {
             "runnerHeld" if self.held => {
                 let ended = GuestStep::Trapped { word: IMPORT_HELD };
                 self.port.lock().unwrap().import = Some(ended);
+                Ok("null".into())
+            }
+            "runnerSaid" => {
+                self.said = true;
                 Ok("null".into())
             }
             _ => denied(),

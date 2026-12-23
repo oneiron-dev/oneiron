@@ -268,6 +268,7 @@ fn drained(a: &LaneAdmission) -> bool {
 #[test]
 fn lane_piece() {
     let mut l = Lane::open(false, None);
+    switch(&mut l.v, "off");
     let first = l.told();
     for word in [words::EXECUTION_OFF, words::NO_SCOPE] {
         assert!(first.blockers.contains(&word));
@@ -334,6 +335,32 @@ fn lane_piece() {
     l.placed(full, |_| {});
     l.placed(full, |_| {});
     assert_eq!(l.pass(SERVE).launched.len(), 1);
+    l.close();
+}
+
+/// With nothing set the lane takes every role and every pinned workload, and has an epoch that a ticket can name. What
+/// the Owner sets closes it: a list without the workload, a list without the role, execution off.
+#[test]
+fn a_lane_nobody_closed_takes_every_role_and_every_pinned_workload() {
+    let mut l = Lane::open(false, None);
+    l.filler(STAND_IN.as_str());
+    let mut pins = [l.pin("one", 1), l.pin("two", 1)];
+    pins.sort();
+    l.pass(SERVE);
+    let mut open = l.told();
+    open.allowed.sort();
+    assert!(open.blockers.is_empty() && open.allowed == pins, "{open:?}");
+    assert!(open.epoch.is_some() && open.ack == open.epoch);
+    l.placed(pins[0], |_| {});
+
+    l.entries(&pins[1..]);
+    assert_eq!(l.allowed(), pins[1..]);
+    l.roles(&["inference"]);
+    let closed = l.told();
+    assert!(closed.allowed.is_empty() && closed.blockers == [words::LANE_CLOSED]);
+    switch(&mut l.v, "off");
+    let off = l.told();
+    assert!(off.blockers.contains(&words::EXECUTION_OFF) && off.epoch != open.epoch);
     l.close();
 }
 

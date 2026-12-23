@@ -921,6 +921,31 @@ fn the_binder_refuses(lane: &mut Lane) {
     }
 }
 
+/// Where the Owner set nothing the lane takes a job of every kind, and a ticket from before he set the switch is void.
+#[test]
+fn a_lane_nobody_set_up_takes_a_job_of_every_kind() {
+    let mut lane = Lane::open();
+    for key in [
+        keys::MACHINE_EXECUTION,
+        keys::MACHINE_WORK_ROLES,
+        keys::LANE_ENTRIES,
+    ] {
+        lane.s.v.clear_setting(key);
+    }
+    lane.pass(jobs::LOOP_SERVE);
+    for (kind, _) in KINDS {
+        let ticket = lane.bound(kind);
+        lane.authorized(&ticket);
+        lane.redeemed(&ticket);
+    }
+    let early = lane.bound("reprove");
+    lane.authorized(&early);
+    switch(&mut lane.s.v, "on");
+    lane.pass(jobs::LOOP_SERVE);
+    let before = "an admission from before the Owner's switch";
+    denied(lane.redeem(&early), words::INVALID_BINDING, before);
+}
+
 #[test]
 fn lane_piece() {
     let mut lane = Lane::open();
