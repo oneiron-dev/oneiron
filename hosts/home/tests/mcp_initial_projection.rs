@@ -58,13 +58,11 @@ fn mcp_initial_projection() {
     assert_eq!(run["content"][0]["text"], "grant.missing_power", "{run}");
     let ended = json!({"run_ref": run["structuredContent"]["output"]["run"]});
     assert_eq!(mcp.word("resume", ended), "codemode.run_ended");
-
-    // With nothing set, the reply that made the note and the one that finds it both name it by its short number.
-    let find = json!({"words": "quince", "kind": null, "count": null});
-    let note = home.by(&seat, "notes.find", find.clone())[0]["note"]["note"].take();
-    let number = home.number(&seat, &note, "notes.find", find.clone());
-    let found = mcp.output("notes_find", json!({ "args": find }))[0]["note"]["note"].take();
-    assert_eq!([&found, &made["note"]], [&number; 2]);
+    let find = json!({"args": {"words": "quince", "kind": null, "count": null}});
+    assert_eq!(
+        mcp.output("notes_find", find)[0]["note"]["note"],
+        made["note"]
+    );
 
     // The start's map lies in the key folder and is read whole, in parts within the budget.
     let map = "café, 雪 \" \n".repeat(200);

@@ -289,14 +289,7 @@ fn a_start_shows_the_marks_on_a_turn_and_who_put_them() {
         assert_eq!(lines.next(), None);
         line.to_owned()
     };
-    // Each start is asked for full ids, which are held against those of the turn, its room and its people.
-    let whole = |session, query| {
-        let asked = ["start", "--session", session, "--query", query];
-        let mut start = home.hook(&ada, &room, &asked);
-        start.env(hook::REPLY_VIEW_VAR, "whole");
-        start
-    };
-    let start = |session, query| line(&said(output_of(&mut whole(session, query))));
+    let start = |session, query| line(&home.briefing(&ada, &room, session, query));
 
     let bare = start("s1", "stones gate");
     let (kept, words) = bare.split_once(": ").unwrap();
@@ -322,6 +315,7 @@ fn a_start_shows_the_marks_on_a_turn_and_who_put_them() {
     for key in ["board.start.rank_ms", "board.start.deadline_ms"] {
         home.set(key, json!({"Int": 60_000}));
     }
-    let shown = ranked(&whole("s4", "stones gate"));
+    let asked = ["start", "--session", "s4", "--query", "stones gate"];
+    let shown = ranked(&home.hook(&ada, &room, &asked));
     assert_eq!(line(&shown), format!("{marked}: {words}"));
 }

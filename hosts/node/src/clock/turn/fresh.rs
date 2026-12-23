@@ -12,15 +12,14 @@
 //! is verified at. Its outcome as kept (its messages after its opening) is shown to the harness as data, labelled
 //! with the turn's full id and tree, between the normal opening and the literal task, within `outcome_bytes`; an
 //! outcome cut to fit says so and names the ONE read that gives it whole. No unit is shown twice: a line of the
-//! opening that shows the pinned turn, by its full id or by the vault's short number for it, names it there without
-//! its text, which the block shows. It is read again once the turn is open, before the harness is released, and must
-//! read the same. Missing authority is not empty context: a pinned turn that cannot be read, verified, or shown with
-//! at least its recovery read releases no harness, and the outcome's failure names why. A first turn pins none and
-//! shows none.
+//! opening that shows the pinned turn names it there without its text, which the block shows. It is read again once
+//! the turn is open, before the harness is released, and must read the same. Missing authority is not empty context: a pinned turn
+//! that cannot be read, verified, or shown with at least its recovery read releases no harness, and the outcome's
+//! failure names why. A first turn pins none and shows none.
 
 use super::{
     OPENED, Opening, Outcome, RoomSnapshot, Turn, Validated, exec_failure_why, exec_harness,
-    finish_turn, has_unkept_message, open_turn, prompt_stdin, record_unread, result_as_lead,
+    finish_turn, has_unkept_message, open_turn, prompt_stdin, read_turn, record_unread,
     snapshot_room, validate_session, validate_token, validate_with,
 };
 use serde_json::{Value, json};
@@ -65,17 +64,7 @@ struct Opened {
     valid: Validated,
     snapshot: RoomSnapshot,
     opening: Opening,
-    previous: Option<Previous>,
-}
-
-/// The pinned turn as it was read.
-struct Previous {
-    /// What an opening may name it by: its full id, and the vault's short number for it once it has one.
-    names: [String; 2],
-    /// Its moment, as an opening writes it.
-    at: String,
-    /// The block of its outcome.
-    block: String,
+    previous: Option<String>,
 }
 
 /// Runs ONE fresh turn of `t` (whose `resume` is not read): `entry_args`, the locally approved arguments (the form
@@ -145,8 +134,8 @@ fn release_fresh(
     if !allow_exec() {
         return Err("exec_denied");
     }
-    let verified = match recheck(t, &opened.valid, ask, opened.previous.as_ref()) {
-        Ok(previous) => previous,
+    let verified = match recheck(t, &opened.valid, ask, opened.previous.as_deref()) {
+        Ok(block) => block,
         Err(cat) => {
             if cat != "predecessor_unread" {
                 let why = "the previous outcome did not read the same at use";
@@ -155,9 +144,10 @@ fn release_fresh(
             return Err(cat);
         }
     };
+    let pinned = ask.predecessor.map(|(id, _)| id);
     Ok(fresh_stdin(
         &opened.opening.recall,
-        verified.as_ref(),
+        pinned.zip(verified.as_deref()),
         &t.task,
     ))
 }
@@ -225,46 +215,29 @@ fn is_full_id(id: &str) -> bool {
     id.len() == 66 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The pinned turn, read now by its id under the lead's reach, with the block of its outcome; none when none is
-/// pinned.
-fn previous_outcome(t: &Turn, v: &Validated, ask: &Ask) -> Result<Option<Previous>, &'static str> {
+/// The block of the pinned turn's outcome, read now by its id under the lead's reach; none when none is pinned.
+fn previous_outcome(t: &Turn, v: &Validated, ask: &Ask) -> Result<Option<String>, &'static str> {
     let Some((id, revision)) = ask.predecessor else {
         return Ok(None);
     };
-    // The answer as it was, with the vault's short numbers beside it, which the start shows.
-    let params = json!({
-        "verb": "talk.read.turn",
-        "place": v.place_value,
-        "id_view": "model",
-        "args": {"room": t.room, "turn": id},
-    });
-    let read = result_as_lead(t, v, &params, "predecessor_unread")?;
-    let turn = &read["output"]["turn"];
-    if !turn.is_object() {
-        return Err("predecessor_unread");
-    }
-    let outcome = kept_outcome(turn, t, id).ok_or("predecessor_unverified")?;
-    let block = fitted_block(&t.room, id, revision, &outcome, ask.outcome_bytes)
-        .ok_or("predecessor_unfit")?;
-    let number = read["model_output"]["turn"]["turn"].as_str().unwrap_or(id);
-    Ok(Some(Previous {
-        names: [id, number].map(str::to_string),
-        at: turn["row"]["at"].to_string(),
-        block,
-    }))
+    let turn = read_turn(t, v, id, "predecessor_unread")?;
+    let outcome = kept_outcome(&turn, t, id).ok_or("predecessor_unverified")?;
+    let block = fitted_block(&t.room, id, revision, &outcome, ask.outcome_bytes);
+    block.map(Some).ok_or("predecessor_unfit")
 }
 
 /// Recheck at release: the pinned turn read again once release is granted gives the same block, or nothing is
-/// released. Returns the turn as read here, after the start: a number the start shows it by is known by now.
+/// released. Returns the freshly read block.
 fn recheck(
     t: &Turn,
     v: &Validated,
     ask: &Ask,
-    previous: Option<&Previous>,
-) -> Result<Option<Previous>, &'static str> {
+    previous: Option<&str>,
+) -> Result<Option<String>, &'static str> {
     let again = previous_outcome(t, v, ask)?;
-    let same = again.as_ref().map(|p| &p.block) == previous.map(|p| &p.block);
-    same.then_some(again).ok_or("predecessor_changed")
+    (again.as_deref() == previous)
+        .then_some(again)
+        .ok_or("predecessor_changed")
 }
 
 /// Drop only the leading opening message if present; later answer parts are kept verbatim even if they begin with
@@ -345,33 +318,25 @@ fn fitted_block(
     Some(format!("{}\n{cut}\n{rest}", head(cut.len())))
 }
 
-/// What the harness reads: the normal opening, the previous outcome's block when a turn is pinned, the literal task
-/// last.
-fn fresh_stdin(recall: &str, previous: Option<&Previous>, task: &str) -> Vec<u8> {
+/// What the harness reads: the normal opening, the previous outcome's block when a turn is pinned (its id, its
+/// block), the literal task last.
+fn fresh_stdin(recall: &str, previous: Option<(&str, &str)>, task: &str) -> Vec<u8> {
     match previous {
-        Some(pinned) => prompt_stdin(
-            &opening_above(recall, pinned),
-            &format!("{}\n\n{task}", pinned.block),
-        ),
+        Some((id, block)) => {
+            prompt_stdin(&opening_above(recall, id), &format!("{block}\n\n{task}"))
+        }
         None => prompt_stdin(recall, task),
     }
 }
 
-/// The opening above the block of the pinned turn: line for line the start's, but that a line showing that turn
-/// (`- turn <turn> in room <room>, kept by <person> at <moment>[, marked <marks>][, before this session]: <its text>`)
-/// names it without its text, which the block shows: no unit twice. The text begins at the first `: ` after the turn's
-/// own moment: the room and the person stand before that by names, which may hold one.
-fn opening_above(recall: &str, pinned: &Previous) -> String {
-    let [id, number] = &pinned.names;
-    let own = [id, number].map(|name| format!("- turn {name} in room "));
-    let moment = format!(" at {}", pinned.at);
-    let line_of = |line: &str| {
-        let shows = own.iter().any(|own| line.starts_with(own));
-        let said = line.split_once(&moment).filter(|_| shows);
-        match said.and_then(|(head, rest)| Some((head, rest.split_once(": ")?.0))) {
-            Some((head, marks)) => format!("{head}{moment}{marks}: {SHOWN_BELOW}\n"),
-            None => line.to_string(),
-        }
+/// The opening above the block of the pinned turn `id`: line for line the start's, but that a line showing that turn
+/// (`- turn <id> in room <room>, kept by <person> at <moment>[, before this session]: <its text>`) names it without
+/// its text, which the block shows: no unit twice.
+fn opening_above(recall: &str, id: &str) -> String {
+    let own = format!("- turn {id} in room ");
+    let line_of = |line: &str| match line.split_once(": ") {
+        Some((head, _)) if line.starts_with(&own) => format!("{head}: {SHOWN_BELOW}\n"),
+        _ => line.to_string(),
     };
     recall.split_inclusive('\n').map(line_of).collect()
 }

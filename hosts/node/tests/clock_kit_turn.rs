@@ -5,7 +5,7 @@
 mod turn;
 
 use proofs_host::kit::Company;
-use proofs_host::program::{kit_env, said, script, text};
+use proofs_host::program::{said, script, text};
 use serde_json::{Value, json};
 use std::process::Command;
 use turn::Turn;
@@ -13,8 +13,7 @@ use turn::Turn;
 const CHARTER: &str = "Keep every receipt honest and bounded.";
 const TASK: &str =
     "review \"quoted\" 見積り; touch PWNED && echo $(touch PWNED) `touch PWNED` $HOME *";
-/// Writes down what it was given, writes a note through the kit's own server, which it asks for the note's full id as
-/// the kept turn names it, and ends as it is told.
+/// Writes down what it was given, writes a note through the kit's own server, and ends as it is told.
 const HARNESS: &str = r#"#!/usr/bin/python3 -I
 import json, os, signal, subprocess, sys
 mode = open('../mode').read()
@@ -23,7 +22,7 @@ env = {**os.environ, **server['env']}
 note = dict(kind='observation', title='turn', text='written through the installed server', tags=[], about=[],
             overrides={}, source='Observed', written_from=[], origin=None)
 calls = [dict(id=1, method='initialize', params={}),
-         dict(id=2, method='tools/call', params=dict(name='notes_create', arguments=dict(args=note, view='whole')))]
+         dict(id=2, method='tools/call', params=dict(name='notes_create', arguments=dict(args=note)))]
 lines = ''.join(json.dumps(dict(jsonrpc='2.0', **call)) + '\n' for call in calls)
 seen = dict(argv=sys.argv[1:], cwd=os.getcwd(), env=dict(os.environ), brief=sys.stdin.read())
 if mode == 'good':
@@ -228,12 +227,5 @@ fn turns() {
         company.servers(&servers);
         refuses(base("other"), "invalid_mcp_config");
     }
-    company.servers(&json!({"oneiron":company.server()}));
-    kit_env(
-        &company.new.join(".mcp.json"),
-        "ONEIRON_REPLY_VIEW",
-        "whole\n",
-    );
-    refuses(base("other"), "invalid_mcp_config");
     assert_eq!((company.turns(&company.room, 64), seen().len()), before);
 }

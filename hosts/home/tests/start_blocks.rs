@@ -38,9 +38,8 @@ struct Desk {
 }
 
 impl Desk {
-    /// Its starts are asked for full ids, which are held against the vault's own; one that names a view has that.
     fn new(packs: &[&str]) -> Desk {
-        let home = Home::with_env(packs, &[("ONEIRON_REPLY_VIEW", "whole")]);
+        let home = Home::with(packs);
         home.never_ask();
         home.plans();
         let seat = home.owner_key("owner");

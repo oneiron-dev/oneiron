@@ -1,14 +1,12 @@
 //! What a start shows a seat with a board: its state, then what changed, then what its words recall over the Owner's
 //! bar, within his bytes and his time; and what could not be read is said, never left out in silence.
+use host_node::hook::CARRIED_SHOWN;
 use host_node::hook::stream::{StartReceipt, score_milli};
-use host_node::hook::{CARRIED_SHOWN, REPLY_VIEW_VAR};
 use proofs_host::between::{Between, unavailable};
 use proofs_host::program::{Home, Seat, said, text};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-/// The seat's starts are asked for full ids, unless a test says otherwise: what one shows is held against the ids the
-/// vault and the start's receipt hold.
 struct Desk {
     home: Home,
     seat: Seat,
@@ -17,8 +15,7 @@ struct Desk {
 
 impl Desk {
     fn new() -> Desk {
-        let packs = ["notes", "talk", "tasks", "board"];
-        let home = Home::with_env(&packs, &[(REPLY_VIEW_VAR, "whole")]);
+        let home = Home::with(&["notes", "talk", "tasks", "board"]);
         home.never_ask();
         home.plans();
         home.set("board.start.rank_ms", json!({"Int": 5000}));
@@ -216,29 +213,18 @@ fn charter_survives_board_clipping_and_is_not_stamped_by_a_tiny_fit() {
 }
 
 /// A read that is refused or too late costs its own part, said in the first line; the start asks the door three times
-/// at most. So does one with nothing set, which shows the vault's short numbers and reads names beside them.
+/// at most.
 #[test]
 fn a_refused_note_count_discards_the_whole_pool_but_not_the_plan_or_charter() {
     let desk = Desk::new();
     desk.plan("rules", "Mind the tide at the pier.", &["charter"]);
     desk.plan("today", "inspect the new moorings", &[]);
-    let lamp = json!(desk.memory("carried lamp", "an amber lighthouse"));
-    let all = json!({"kind": null, "tag": null, "about": null, "count": 64});
-    let number = desk.home.number(&desk.seat, &lamp, "notes.list", all);
-    refused_or_late(&desk, Some("whole"), text(&lamp));
-    refused_or_late(&desk, None, &number);
-}
-
-/// The same in one view, which shows the note of the lamp by `lamp`.
-fn refused_or_late(desk: &Desk, view: Option<&str>, lamp: &str) {
-    let named = format!("- note {lamp}: \"carried lamp\" (");
+    let lamp = desk.memory("carried lamp", "an amber lighthouse");
     let start = |instead: fn(&Value) -> Option<Value>| {
         let between = Between::new(&desk.home.seats, instead);
         let mut hook = desk
             .home
             .hook(&desk.seat, &desk.room, &["start", "--query", "amber"]);
-        hook.env_remove(REPLY_VIEW_VAR)
-            .envs(view.map(|view| (REPLY_VIEW_VAR, view)));
         let shown = said(hook.env("ONEIRON_DOOR", &between.door).output().unwrap());
         let calls = between
             .asked()
@@ -250,7 +236,7 @@ fn refused_or_late(desk: &Desk, view: Option<&str>, lamp: &str) {
     };
     let (shown, receipt) = start(|_| None);
     assert!(
-        shown.contains(&named) && !shown.contains("partial:") && receipt.rank == "ranked",
+        shown.contains(&lamp) && !shown.contains("partial:") && receipt.rank == "ranked",
         "{shown}"
     );
 
@@ -263,7 +249,7 @@ fn refused_or_late(desk: &Desk, view: Option<&str>, lamp: &str) {
     let refused = start(|call| (call["verb"] == "notes.find").then(unavailable));
     for ((shown, receipt), why) in [(late, "timeout"), (refused, "failed")] {
         assert!(
-            shown.starts_with("partial:") && !shown.contains(lamp) && !shown.contains("lamp"),
+            shown.starts_with("partial:") && !shown.contains(&lamp),
             "{shown}"
         );
         assert!(

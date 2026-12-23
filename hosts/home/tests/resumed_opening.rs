@@ -3,7 +3,7 @@
 use host_node::door::DOOR_VAR;
 use host_node::hook::{
     BEAT_BOUND_SECONDS, DOOR_SESSION, ENDED_WITHOUT_END_MARK, GIVEN_AT_DOOR, OPEN_TURNS,
-    REPLY_VIEW_VAR, SESSION_VAR, UNREAD, WROTE,
+    SESSION_VAR, UNREAD, WROTE,
 };
 use proofs_host::program::{Home, Seat, fed, note, said, text, with, world};
 use serde_json::{Value, json};
@@ -20,8 +20,7 @@ struct Desk {
 
 impl Desk {
     fn new() -> Desk {
-        // Its starts are asked for full ids, which are held against the turns' own.
-        let home = Home::with_env(&["notes", "talk"], &[(REPLY_VIEW_VAR, "whole")]);
+        let home = Home::with(&["notes", "talk"]);
         home.never_ask();
         let seat = home.seat("seat");
         home.member(&seat);

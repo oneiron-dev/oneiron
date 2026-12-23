@@ -3,15 +3,13 @@
 //! its `output`, the same output as a model reads it (`model_output`), written from the types of the verb's own form;
 //! nothing here looks for an ID in a text, and an ID in a call goes to the door as the caller wrote it.
 //!
-//! A session has the model's view with nothing set (row mcp-and-start-show-the-model-view). Full IDs are for whoever
-//! asks for them, by one of [`FULL_VIEWS`]: on the session's command line (`--reply-view`), else in
-//! [`host_node::hook::REPLY_VIEW_VAR`]; one call names its own view in [`VIEW_FIELD`], beside its args.
+//! A session shows full IDs unless its command line (`--reply-view`) or [`host_node::hook::REPLY_VIEW_VAR`] names the
+//! model's view; one call names its own in [`VIEW_FIELD`], beside its args.
 //!
 //! [`View::shown`] is the one place where a reply takes its view. It stands after the session's note of what the call
 //! wrote, which needs the full ID, and before the reply's text, its structured copy and its parts, which are all made
 //! of the one output it leaves.
 
-use host_node::hook::FULL_VIEWS;
 use serde_json::{Value, json};
 
 /// The field of a tool's arguments, beside `args`, that names the view of this one reply. A field of that name inside
@@ -21,26 +19,24 @@ pub(super) const VIEW_FIELD: &str = "view";
 /// How a reply shows the vault's IDs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum View {
-    /// Full IDs, for whoever asks for them.
-    Whole,
-    /// The door's short ID wherever a thing has one: what a session has when nothing names its view.
+    /// Full IDs, as every reply was before this row.
     #[default]
+    Whole,
+    /// The door's short ID wherever a thing has one.
     Model,
 }
 
 impl View {
     /// The view that `word` names, on the command line, in the environment and in a call alike.
     pub(super) fn named(word: &str) -> Option<View> {
-        if FULL_VIEWS.contains(&word) {
-            return Some(View::Whole);
-        }
-        (word == View::Model.word()).then_some(View::Model)
+        [View::Whole, View::Model]
+            .into_iter()
+            .find(|view| view.word() == word)
     }
 
     pub(super) fn word(self) -> &'static str {
         match self {
-            // Also what the start this server runs is told, so it is a word that start reads as full IDs.
-            View::Whole => FULL_VIEWS[0],
+            View::Whole => "whole",
             View::Model => "model",
         }
     }

@@ -873,17 +873,6 @@ impl Home {
         output(self.call_as(seat, &self.place, verb, args))
     }
 
-    /// The vault's short number for `id`, which this call of the seat's shows. A thing made here has one at once; one
-    /// that came from another machine gets it at a tick, which is waited for.
-    pub fn number(&self, seat: &Seat, id: &Value, verb: &str, args: Value) -> String {
-        let params = json!({"verb": verb, "place": self.place, "args": args, "id_view": "model"});
-        wait_for("a short number", || {
-            let done = self.tell_as(seat, params.clone())["result"].take();
-            let number = beside(id, &done["output"], &done["model_output"])?;
-            (number != id).then(|| text(number).to_string())
-        })
-    }
-
     /// The same in the verb's own types, as a program that links its pack calls it (`args_raw`, `output_raw`).
     pub fn typed<A: serde::Serialize, O: serde::de::DeserializeOwned>(
         &self,
@@ -951,29 +940,6 @@ impl Home {
         json!({"placing": {"room": room, "thread": null, "head": self.turns(room, 1)["head"], "answers": null, "addressed": addressed, "once_for": null, "continues": null, "regenerates": null, "started_session": null},
             "parts": [{"text": words, "quote": null}], "end": "Complete"})
     }
-}
-
-/// What `shown` holds in the place where `full` holds `id`.
-fn beside<'a>(id: &Value, full: &Value, shown: &'a Value) -> Option<&'a Value> {
-    match full {
-        Value::Array(items) => {
-            let mut pairs = items.iter().zip(shown.as_array()?);
-            pairs.find_map(|(full, shown)| beside(id, full, shown))
-        }
-        Value::Object(fields) => {
-            let mut fields = fields.iter();
-            fields.find_map(|(name, full)| beside(id, full, shown.get(name)?))
-        }
-        _ => (full == id).then_some(shown),
-    }
-}
-
-/// Puts a variable into what a kit's file `.mcp.json` gives the vault's server.
-pub fn kit_env(servers: &Path, name: &str, value: &str) {
-    let kit = std::fs::read(servers).expect("the kit's servers");
-    let mut kit: Value = serde_json::from_slice(&kit).expect("the kit is JSON");
-    kit["mcpServers"]["oneiron"]["env"][name] = json!(value);
-    std::fs::write(servers, kit.to_string()).expect("the kit is written");
 }
 
 /// The arguments of `notes.create`.

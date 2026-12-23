@@ -75,13 +75,11 @@ fn what_the_guide_says_is_so() {
         assert!(guide.contains(line) && start.contains(line), "{line}");
     }
 
-    // Its own example picks the fields of a plan, which a program of the seat's is shown by its short number; without
-    // `finish` nothing is given, and `return` is no way to.
+    // Its own example picks the fields of a plan; without `finish` nothing is given, and `return` is no way to.
     let (_, rest) = guide.split_once("\n```js\n").unwrap();
     let (example, _) = rest.split_once("\n```\n").unwrap();
     let picked: Value = serde_json::from_str(&finished(&mut mcp, example)).unwrap();
-    let number = home.number(&seat, &plan, "notes.list", json!({}));
-    assert_eq!(picked, json!([{"id": number, "title": "Orchard plan"}]));
+    assert_eq!(picked, json!([{"id": plan, "title": "Orchard plan"}]));
     let (unfinished, _) = example.rsplit_once('\n').unwrap();
     assert_eq!(finished(&mut mcp, unfinished), "");
     let returned = json!({"code": format!("{unfinished}\nreturn picked;")});

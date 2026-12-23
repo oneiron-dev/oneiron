@@ -86,12 +86,10 @@ impl Claude<'_> {
         self.run("sh", &command, &self.settings["env"], &event.to_string())
     }
 
-    /// The kit's own server, asked for full ids, by which a kept turn names what was written.
     fn mcp(&self, input: &str) -> String {
         let args: Vec<_> = list(&self.server["args"]).iter().map(text).collect();
         let mut env = self.server["env"].clone();
         env["ONEIRON_SESSION"] = json!("one");
-        env["ONEIRON_REPLY_VIEW"] = json!("whole");
         self.run(text(&self.server["command"]), &args, &env, input)
     }
 }

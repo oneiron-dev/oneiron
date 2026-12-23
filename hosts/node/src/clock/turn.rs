@@ -105,8 +105,6 @@ impl Outcome {
 #[derive(Default)]
 struct KitEnv {
     reply_budget: Option<String>,
-    /// How the kit's replies and starts show the vault's ids; none: the model's short ones.
-    reply_view: Option<String>,
     harness: Option<String>,
     model: Option<String>,
 }
@@ -531,12 +529,6 @@ fn validate_mcp_optional_entry(
             ok.then(|| kit.reply_budget = Some(val.to_string()))
                 .ok_or("invalid_mcp_config")
         }
-        // Any word: the start and the kit's server read one that names no view as none.
-        "ONEIRON_REPLY_VIEW" => {
-            let ok = !val.chars().any(char::is_control);
-            ok.then(|| kit.reply_view = Some(val.to_string()))
-                .ok_or("invalid_mcp_config")
-        }
         "ONEIRON_HARNESS" => (val == "claude-code")
             .then(|| kit.harness = Some(val.to_string()))
             .ok_or("invalid_mcp_config"),
@@ -581,24 +573,13 @@ fn call_as_lead(
         "verb": verb,
         "place": v.place_value,
         "args": args,
-    });
-    let mut result = result_as_lead(t, v, &params, err)?;
-    result.get_mut("output").map(Value::take).ok_or(err)
-}
-
-/// The result of the call `params` tells, done and answered to the lead.
-fn result_as_lead(
-    t: &Turn,
-    v: &Validated,
-    params: &Value,
-    err: &'static str,
-) -> Result<Value, &'static str> {
-    let (mut reply, _) =
-        call_as(&v.seats_canon, &v.lead_key, &params.to_string()).map_err(|_| err)?;
+    })
+    .to_string();
+    let (reply, _) = call_as(&v.seats_canon, &v.lead_key, &params).map_err(|_| err)?;
     if reply.get("error").is_some() {
         return Err(err);
     }
-    let result = reply.get_mut("result").map(Value::take).ok_or(err)?;
+    let result = reply.get("result").ok_or(err)?;
     if result.get("answer").and_then(Value::as_str) != Some("done") {
         return Err(err);
     }
@@ -609,7 +590,7 @@ fn result_as_lead(
     if actor_kind != Some("Person") || actor_id != Some(t.lead.as_str()) {
         return Err(err);
     }
-    Ok(result)
+    result.get("output").cloned().ok_or(err)
 }
 
 fn read_room_page(
@@ -799,9 +780,6 @@ fn apply_kit_env(cmd: &mut Command, t: &Turn, v: &Validated) {
     }
     if let Some(budget) = &v.kit_env.reply_budget {
         cmd.env("ONEIRON_REPLY_BUDGET", budget);
-    }
-    if let Some(view) = &v.kit_env.reply_view {
-        cmd.env("ONEIRON_REPLY_VIEW", view);
     }
     if let Some(harness) = &v.kit_env.harness {
         cmd.env("ONEIRON_HARNESS", harness);

@@ -1,6 +1,6 @@
-//! `hook start` in the model view, which it has with nothing set, as the model reads it: the vault's short numbers in
-//! place of full ids, and a person's or a room's name once, where it is first shown. The door is a stand-in that gives
-//! every answer with full ids, and once more with numbers to a call that asks for the model view.
+//! `hook start` in the model view, as the model reads it: the vault's short numbers in place of full ids, and a
+//! person's or a room's name once, where it is first shown. The door is a stand-in that gives every answer with full
+//! ids, and once more with numbers to a call that asks for the model view.
 
 use proofs_host::native::{StandInDoor, any_challenge};
 use proofs_host::program::said;
@@ -228,10 +228,9 @@ impl World {
     }
 }
 
-/// One start: what it printed, the methods it asked the door, and every request of calls it made.
+/// One start: what it printed, and every request it made with its calls.
 struct Start {
     text: String,
-    methods: Vec<String>,
     asked: Vec<Vec<Value>>,
 }
 
@@ -262,20 +261,14 @@ fn start(door: &StandInDoor, view: Option<&str>, more: &[&str]) -> Start {
         &place(1).to_string(),
     ]);
     let text = said(command.args(more).output().unwrap());
-    let heard = door.heard();
-    let methods = heard.iter().map(|(method, _)| method.clone());
-    let methods = methods.filter(|method| method != "beat").collect();
-    let told = heard
+    let told = door
+        .heard()
         .into_iter()
         .filter(|(method, _)| method.starts_with("call"));
     let asked = told
         .map(|(_, params)| params["calls"].as_array().cloned().unwrap_or(vec![params]))
         .collect();
-    Start {
-        text,
-        methods,
-        asked,
-    }
+    Start { text, asked }
 }
 
 fn shown(world: World, more: &[&str]) -> Start {
@@ -435,10 +428,10 @@ fn a_name_that_may_not_be_shown_leaves_the_bare_number() {
     );
 }
 
-/// A start that names no session has the names with its recall, in its request; what is refused shows bare numbers. A
-/// door that knows no numbers gives a name with the full id, and a number given to two things is neither's.
+/// Names come with one request; what is refused shows bare numbers. A door that knows no numbers gives a name with the
+/// full id, and a number given to two things is neither's.
 #[test]
-fn names_are_read_in_the_recalls_one_request() {
+fn names_are_read_in_one_request_or_not_at_all() {
     let more = ["--query", "gate", "--room", &id("ro1")];
     let world = |refused: &[&'static str]| World {
         board: false,
@@ -495,19 +488,14 @@ fn names_are_read_in_the_recalls_one_request() {
         );
         assert_eq!((start.name_requests(), start.text), (1, lines));
     }
-    // So it asks the door no more often than one with full ids, whether it has anybody to name or not.
-    for (world, more) in [(world(&[]), &more[..]), (World::default(), &[])] {
-        let door = world.opened();
-        let [short, whole] = [None, Some("whole")].map(|view| start(&door, view, more));
-        assert_eq!(short.methods, whole.methods);
-        assert_eq!((short.name_requests(), whole.name_requests()), (1, 0));
-    }
-    let empty = shown(World::default(), &[]).text;
-    assert_eq!(empty, "the vault: keyframe, no changes\n");
+    let start = shown(World::default(), &[]);
+    assert_eq!(
+        (&*start.text, start.name_requests()),
+        ("the vault: keyframe, no changes\n", 0)
+    );
 }
 
-/// A start asked for full ids gives them and no name, and asks nothing of the view. Any other has the model's: with
-/// nothing set, and with a word that names no view.
+/// Without the word `model` a start gives full ids and no name, and asks nothing of the view.
 #[test]
 fn only_the_model_view_asks_for_numbers_and_shows_them() {
     let door = wall().opened();
@@ -518,29 +506,24 @@ fn only_the_model_view_asks_for_numbers_and_shows_them() {
                 text.replace(&format!("{kind}{n}"), &id(&format!("{kind}{n}")))
             })
         });
-    for view in [
-        None,
-        Some(""),
-        Some("short"),
-        MODEL,
-        Some("whole"),
-        Some("full"),
-    ] {
-        let model = !matches!(view, Some("whole" | "full"));
+    for view in [None, Some(""), Some("full"), MODEL] {
         let start = start(&door, view, &[]);
         let asks = |call: &Value| call["id_view"] == "model";
         assert!(
-            start.asked.iter().flatten().all(|call| asks(call) == model),
+            start
+                .asked
+                .iter()
+                .flatten()
+                .all(|call| asks(call) == (view == MODEL)),
             "{view:?}"
         );
         assert_eq!(
             (start.name_requests(), start.text),
-            if model {
+            if view == MODEL {
                 (1, WALL.into())
             } else {
                 (0, full.clone())
-            },
-            "{view:?}"
+            }
         );
     }
 }

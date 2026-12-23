@@ -1,6 +1,6 @@
-//! THE MODEL VIEW OF A START (row start-names-vault-ids-once), which a start has unless it is asked for
-//! full ids (row mcp-and-start-show-the-model-view): what it refers to is shown by the short number the
-//! door gives for it, with its name where the opening first shows it and the number alone after that.
+//! THE MODEL VIEW OF A START (row start-names-vault-ids-once): with `ONEIRON_REPLY_VIEW=model`, what
+//! a start refers to is shown by the short number the door gives for it, with its name where the
+//! opening first shows it and the number alone after that.
 //!
 //! A start goes on making its lines with full ids. The cursor, the receipts, the judge, the opening
 //! it posts and every later read are made from those lines, and no number reaches them. Beside each
@@ -12,15 +12,15 @@
 //! In every other view nothing is marked, and a line is printed as it was made, byte for byte.
 
 use super::stream::Display;
-use super::{Hook, READ_AGAIN, Told, cut_name, exchange, one_line, seat_name};
+use super::{Hook, READ_AGAIN, cut_name, exchange, one_line, seat_name};
 use crate::door;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What names the people and the rooms, read as the seat at its own place: the Gate gives what this
-/// seat may see there, and a name it does not give is not shown.
+/// What names the people and the rooms, in ONE request made as the seat at its own place: the Gate
+/// gives what this seat may see there, and a name it does not give is not shown.
 const NAME_READS: [&str; 2] = ["people.read", "scope.read_rooms"];
 
 /// The most characters of a title a start prints. A mention is never cut, so a longer one names
@@ -81,8 +81,6 @@ struct Book {
     owners: BTreeMap<String, String>,
     /// By full id the name this start may show.
     labels: BTreeMap<String, String>,
-    /// Whether this start has asked for the names. It asks once.
-    names_asked: bool,
 }
 
 thread_local! {
@@ -217,38 +215,23 @@ pub(super) fn heard(verb: &str, answer: &Value) {
     });
 }
 
-/// How many reads of names a sessionless start tells with its recall, in the ONE request of that: none
-/// in the view with full ids.
-pub(super) fn name_reads() -> usize {
-    read(|_| NAME_READS.len()).unwrap_or_default()
-}
-
 impl Hook {
-    /// The params of the reads of names, each under its own of `told`.
-    pub(super) fn name_params(&self, told: &[Told]) -> impl Iterator<Item = String> {
-        let reads = NAME_READS.iter().zip(told);
-        reads.map(move |(verb, told)| self.params(verb, "null", Some(told)))
-    }
-
-    /// Takes the `answers` to them, their numbers and names as every answer's are. A read refused, or
+    /// Reads the names, when the lines (or the calls of parts) `shown` refer to a person or a room
+    /// that has no name or no number yet: ONE request, however many they are. A read refused, or
     /// not answered, names nothing: the start says no word of it and shows the bare id.
-    pub(super) fn take_names(&self, told: &[Told], answers: Vec<Value>) {
-        write(|book| book.names_asked |= !told.is_empty());
-        for ((verb, told), answer) in NAME_READS.iter().zip(told).zip(answers) {
-            let _ = self.answered_raw(verb, "null", told, answer);
-        }
-    }
-
-    /// Before the first line is shown. A start that did not read the names with its recall (it names its
-    /// session, or made none) reads them here, when the lines (or the calls of parts) `shown` refer to a
-    /// person or a room that has no name or no number yet: ONE request, however many they are.
     pub(super) fn read_names<'a>(&self, shown: impl IntoIterator<Item = &'a str>) {
-        if read(|book| !book.names_asked && book.lacking(shown)) == Some(true)
+        if read(|book| book.lacking(shown)) == Some(true)
             && let Ok(told) = self.told(NAME_READS.len())
         {
-            let params: Vec<_> = self.name_params(&told).collect();
+            let calls = NAME_READS.iter().zip(&told);
+            let params: Vec<_> = calls
+                .map(|(verb, told)| self.params(verb, "null", Some(told)))
+                .collect();
             let answers = door::ask_calls(&self.door, &params).unwrap_or_default();
-            self.take_names(&told, answers);
+            for ((verb, told), answer) in NAME_READS.iter().zip(&told).zip(answers) {
+                // Its numbers and names are taken as every answer's are.
+                let _ = self.answered_raw(verb, "null", told, answer);
+            }
         }
         write(Book::settle);
     }
@@ -313,7 +296,6 @@ impl Book {
             aliases: BTreeMap::new(),
             owners: BTreeMap::new(),
             labels: BTreeMap::new(),
-            names_asked: false,
         }
     }
 
