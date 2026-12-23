@@ -76,6 +76,7 @@ mod recall;
 mod receipt_words_tests;
 pub(crate) mod run_cut;
 pub(crate) mod run_proposal;
+mod shallow_read;
 // Both the reusable connections and the named reply streams belong to this open
 // Gate. A new book on reopen has neither the old readers nor permission to resend.
 #[path = "call"]
@@ -811,6 +812,9 @@ pub(crate) struct FromOuter {
     pub(crate) program_opening: Option<nested::opening::ProgramOpeningOrigin>,
     /// Resumed claim-setting proposal committing under the approving current holder's authority.
     setting_proposal_commit: Option<Box<(setting_proposal::SettingProposalRecord, Id)>>,
+    /// The verified `(Challenge, Presented)` of a top-level host call, carried so a shallow
+    /// machine can forward the caller's exact cryptographic proof to a peer on demand.
+    pub(crate) peer_auth: Option<(Challenge, core_people::Presented)>,
 }
 
 impl FromOuter {
@@ -1463,6 +1467,19 @@ fn flight_of_with_outer(
         times,
     )
     .map_err(unstored)?;
+    if matches!(origin, Origin::Host) && from_outer.peer_auth.is_none() {
+        from_outer.peer_auth = Some(match bound {
+            Some(bound) => bound.handshake().clone(),
+            None => {
+                let asked = gate.asked_at.filter(|(call, _)| *call == req.call);
+                let at = asked.map_or(times, |(_, at)| Times {
+                    authority: at,
+                    ..times
+                });
+                (gate.challenge_for(req.call, at), req.presented.clone())
+            }
+        });
+    }
     let request = commit::request_digest(&req, &actor.holder());
     match run_cut::consume_launch_cut(read, &mut req, &origin, &actor, &row) {
         Ok(Some(cut)) => {
@@ -2983,7 +3000,9 @@ fn to_the_end(
     }
     // Ruling 0015: the shared Closed write exit binds a denial the family signalled on its bound check.
     let exit = closed_write::Exit::open(&read, &judged.verb);
-    let out = match exit.of(relay::run_body_guarded(gate, &read, &f, &judged, times)) {
+    let out = match exit.of(shallow_read::run_body_or_fetch(
+        gate, &read, &f, &judged, times,
+    )) {
         Ok(Ran::Answered(out)) => out,
         // Need G2: an entry that hears does its stretch in ONE commit, with the cursor; it cannot wait on a held act.
         Ok(Ran::WaitsOn(..)) if f.heard.is_some() => {
@@ -3233,6 +3252,10 @@ pub(crate) struct BodyOut {
     owner_access: Option<core_decls::grant::OwnerAccess>,
     /// Write-side producer observations collected from `CoreCalls::note_run_fact` during this run.
     run_facts: Vec<core_pack_api::run_evidence::ProducerFact>,
+    /// True when the body performed a Memory word/vector search (`memory.search`, `notes.find`, etc.).
+    searched: bool,
+    /// True when a shallow copy answered a search offline from its local rows only.
+    partial: bool,
 }
 
 /// How a body's run ended, when it did not refuse.
@@ -3455,6 +3478,8 @@ fn open_held_step(
         floor: None,
         owner_access: None,
         run_facts: Vec::new(),
+        searched: false,
+        partial: false,
     })
 }
 
@@ -3662,6 +3687,8 @@ fn run_body_with_input(
                     owner_tracker.used()
                 },
                 run_facts: Vec::new(),
+                searched: *verb == crate::core_body::part_a::memory::SEARCH,
+                partial: false,
             }))
         }
         VerbBody::Pack(body) => {
@@ -3976,6 +4003,8 @@ fn run_body_with_input(
                     owner_used
                 },
                 run_facts,
+                searched: view.was_searched(),
+                partial: false,
             }))
         }
     }
@@ -5179,6 +5208,7 @@ fn write(
     let said = commit::Said {
         made_with,
         cost: out.paid.cost,
+        partial: out.partial,
     };
     let outer_read = match &f.origin {
         Origin::Nested { read: above, .. } => above

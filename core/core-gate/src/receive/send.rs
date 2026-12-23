@@ -19,6 +19,39 @@ use core_store::Snapshot;
 use core_vault::{ActId, Ancestry, SignedAct};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Encodes the travelling Replica row units for the specific authorized `keys` on behalf of
+/// `peer` (used by `Gate::serve_peer_read` after caller authorization has already been proved).
+/// Enforces copy join, `Carriage`, marks, fold views, roster exclusion, and large-bytes uses.
+pub(crate) fn admitted_row_units(
+    gate: &Gate,
+    snapshot: &Snapshot,
+    peer: MachineId,
+    times: Times,
+    keys: &BTreeSet<RowKey>,
+) -> Vec<Vec<u8>> {
+    if !gate.copy.joined || peer_copy(snapshot, peer).state == StoredBehind::BehindErase {
+        return Vec::new();
+    }
+    let wants = peer_wants(gate, snapshot, peer, times);
+    let units: Vec<Unit> = keys
+        .iter()
+        .filter_map(|key| {
+            core_replica::row_unit_if_admitted(
+                snapshot,
+                &gate.folded.machine,
+                &wants,
+                Some(&TABLE_CATALOGUE),
+                key,
+            )
+        })
+        .collect();
+    let units = filtered(gate, snapshot, units, None);
+    in_sending_order(units)
+        .iter()
+        .map(core_replica::encode)
+        .collect()
+}
+
 /// The encoded units this machine sends `peer` now, in the order of sending.
 pub(super) fn units_for(gate: &Gate, peer: MachineId, times: Times) -> Vec<Vec<u8>> {
     in_sending_order(sent_to(gate, &gate.store.snapshot(), peer, times, None)).iter().map(core_replica::encode).collect()

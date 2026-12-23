@@ -425,6 +425,16 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
         ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Refused)?;
         return Err(r);
     }
+    // A thin index entry is kept out whenever its target row is deleted or erased (RP-3, RP-4).
+    if c.key.table == crate::TABLE_THIN_INDEX {
+        let Some(target) = crate::thin_index::target_of_thin_index_key(&c.key) else {
+            return set_aside(view, &c.key, &c.row, words::UNIT_UNREADABLE);
+        };
+        if let Err(r) = keeps_out(view, &target, &c.row.stamp) {
+            ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Refused)?;
+            return Err(r);
+        }
+    }
     for (k, r) in &c.with {
         if let Err(r) = may_ride(view, c, k, r, h) {
             ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Refused)?;
@@ -1026,8 +1036,10 @@ fn take_mark(view: &dyn View, m: &MarkUnit, erase: bool, h: &Handed<'_>, cuts: C
     // purge), with every index entry (ME-8), and so do the rows of this machine's own reach. A
     // machine that never held the row keeps the mark alone.
     let mut sweep_owed = false;
+    let mut thin_targets = vec![marked.clone()];
     match arrived {
         Some(a) => {
+            thin_targets.extend(a.reach.iter().map(|r| r.key.clone()));
             sweep_owed = owes_sweep_here(&a.batch);
             taken.batch = taken.batch.and(a.batch);
             if erase {
@@ -1036,11 +1048,22 @@ fn take_mark(view: &dyn View, m: &MarkUnit, erase: bool, h: &Handed<'_>, cuts: C
         }
         // Replica's own mark: the row held at its key goes where the mark keeps it out. A row written
         // again after a mark ordered by stamps stands, whichever of the two arrived first.
-        None if view.get(&marked).is_some_and(|held| !delete_mark_of(&stands).keeps_out(&held.stamp)) => {}
+        None if view.get(&marked).is_some_and(|held| !delete_mark_of(&stands).keeps_out(&held.stamp)) => {
+            thin_targets.clear();
+        }
         None => {
             let mut removal = Removal::new(view);
             removal.remove(&marked);
             taken.batch = taken.batch.and(removal.finish());
+        }
+    }
+    for target in thin_targets {
+        let idx = crate::thin_index::thin_index_key(&target);
+        if let Some(held) = view.get(&idx) {
+            taken.batch = taken
+                .batch
+                .expect(idx.clone(), Expected::Version(held.version()))
+                .delete(idx);
         }
     }
     // The erase takes Replica's delete mark of its row with it, and those of the rows it reaches here, as at the commit

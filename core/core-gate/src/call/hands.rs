@@ -810,6 +810,8 @@ pub(super) fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedV
         floor: view.served_floor(),
         owner_access: None,
         run_facts: Vec::new(),
+        searched: false,
+        partial: false,
     }
 }
 

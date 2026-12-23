@@ -29,6 +29,7 @@ fn receipt(at: u64, machine: &PublicKey) -> Receipt {
         made_with: None,
             carried: None,
             cost: None,
+            partial: false,
     }
 }
 

@@ -73,6 +73,7 @@ fn receipt(call: CallId, end: ReceiptEnd) -> Receipt {
         made_with,
         carried: None,
         cost: None,
+        partial: false,
     }
 }
 

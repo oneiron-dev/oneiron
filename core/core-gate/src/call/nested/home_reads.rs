@@ -196,28 +196,22 @@ fn detached_facts(nested: &GateCalls<'_>, input: &[u8]) -> InnerCall {
     let read = gate.read_state(nested.times);
     let now = nested.times.authority;
     let grant_stands = crate::grant_authorizes_job(&read, lead, grant_id, place, now);
-    let (roles_value, rule_revision) = match crate::effective_setting_value(
-        &read,
-        &Name::new("model.roles"),
-        place,
-        Some(lead),
-    ) {
-        Some((val, rev)) => (Some(val), rev),
-        None => (None, None),
-    };
-    let agent_models = crate::effective_setting_value(
-        &read,
-        &Name::new("model.agent.models"),
-        place,
-        Some(lead),
-    )
-    .and_then(|(v, _)| v.as_list().map(|items| {
-        items
-            .iter()
-            .filter_map(|item| item.as_text().map(str::to_string))
-            .collect::<Vec<_>>()
-    }))
-    .unwrap_or_default();
+    let (roles_value, rule_revision) =
+        match crate::effective_setting_value(&read, &Name::new("model.roles"), place, Some(lead)) {
+            Some((val, rev)) => (Some(val), rev),
+            None => (None, None),
+        };
+    let agent_models =
+        crate::effective_setting_value(&read, &Name::new("model.agent.models"), place, Some(lead))
+            .and_then(|(v, _)| {
+                v.as_list().map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_text().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .unwrap_or_default();
 
     let view = &read.snapshot;
     let offer_rows: Vec<(Place, Id, Vec<u8>)> = view
@@ -263,7 +257,6 @@ fn detached_facts(nested: &GateCalls<'_>, input: &[u8]) -> InnerCall {
     ))
 }
 
-
 fn order_meter_booking(nested: &GateCalls<'_>, input: &[u8]) -> InnerCall {
     let (effect, place) = match decode_args::<(Id, Place)>(input) {
         Ok(args) => args,
@@ -299,14 +292,8 @@ fn order_meter_shortage(nested: &GateCalls<'_>, input: &[u8]) -> InnerCall {
             "the Gate is already lent to a call of this body",
         ));
     };
-    match crate::meter::probe_shortage(
-        &gate,
-        effect,
-        &ticket_key,
-        place,
-        launch_body,
-        nested.times,
-    ) {
+    match crate::meter::probe_shortage(&gate, effect, &ticket_key, place, launch_body, nested.times)
+    {
         Ok(short) => encode(&short),
         Err(refusal) => InnerCall::Refused(refusal),
     }
@@ -452,9 +439,7 @@ fn gpu_authority(nested: &GateCalls<'_>, input: &[u8]) -> InnerCall {
         core_rows::scope::Axis::Whole => core_scope::ParentChain::alone(place),
     };
     let room_member = match (room_opt, person_opt) {
-        (Some(room), Some(person))
-            if gate.folded.people.is_in(&core_people::PersonId(person)) =>
-        {
+        (Some(room), Some(person)) if gate.folded.people.is_in(&core_people::PersonId(person)) => {
             snapshot
                 .get(&core_rows::store::RowKey::by_id(
                     core_scope::TABLE_ROOM,
@@ -499,16 +484,15 @@ fn gpu_authority(nested: &GateCalls<'_>, input: &[u8]) -> InnerCall {
         carry_configured = !origin.acts.is_empty();
         if origin.mark == core_decls::setting::SetBy::Risky && origin.acts.len() == 1 {
             let act_id = origin.acts[0];
-            let signer = core_vault::log::act(&snapshot, &core_vault::ActId(act_id)).and_then(
-                |signed| {
+            let signer =
+                core_vault::log::act(&snapshot, &core_vault::ActId(act_id)).and_then(|signed| {
                     signed.body.actor.or_else(|| {
                         gate.folded
                             .people
                             .person_of_key(&signed.body.signer)
                             .map(Into::into)
                     })
-                },
-            );
+                });
             if signer.is_some_and(|p| owners.contains(&p))
                 && let Some(map) = origin.in_force.value.as_map()
             {
@@ -671,9 +655,7 @@ fn verify_opening_intake(nested: &GateCalls<'_>, input: &[u8]) -> InnerCall {
     let Ok(turn_kept) = form::decode::<WireTurnKept>(&turn_body.kept) else {
         return encode(&0u8);
     };
-    if turn_body.conversation != conversation
-        || turn_body.author != lead
-        || turn_kept.room != room
+    if turn_body.conversation != conversation || turn_body.author != lead || turn_kept.room != room
     {
         return encode(&0u8);
     }

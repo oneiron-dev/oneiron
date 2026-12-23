@@ -17,8 +17,8 @@
 //! own steps names a model or a kit, its acts say what the try it goes on from kept (`core_run::made_with_so_far`).
 
 use super::Flight;
-use crate::types::{Origin, ReadState, ReceiptEnd, Times};
 use crate::Gate;
+use crate::types::{Origin, ReadState, ReceiptEnd, Times};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_machine::MachineId;
@@ -44,7 +44,8 @@ fn at_the_hold(view: &dyn View, f: &Flight) -> Option<MadeWith> {
     if f.resumed.is_none() && f.waited.is_none() {
         return None;
     }
-    let hold = crate::commit::find_call(view, &f.call).filter(|kept| kept.end == ReceiptEnd::Held)?;
+    let hold =
+        crate::commit::find_call(view, &f.call).filter(|kept| kept.end == ReceiptEnd::Held)?;
     crate::commit::read_receipt(view, &hold.receipt)?.made_with
 }
 
@@ -56,9 +57,15 @@ pub(super) fn handed_on(view: &dyn View, f: &Flight) -> Option<MadeWith> {
 
 /// What stands for this act before its own answer, with its open try and the kit last handed on in it: what the
 /// try keeps so far, or else what the receipt of its hold said or the act whose body started it handed on.
-fn before_its_answer(view: &dyn View, f: &Flight) -> (Option<core_run::TryRow>, Option<MadeWith>, Option<Id>) {
+fn before_its_answer(
+    view: &dyn View,
+    f: &Flight,
+) -> (Option<core_run::TryRow>, Option<MadeWith>, Option<Id>) {
     let open = open_try(view, f);
-    let (of_try, kit) = open.as_ref().map(|tr| core_run::made_with_so_far(view, tr)).unwrap_or_default();
+    let (of_try, kit) = open
+        .as_ref()
+        .map(|tr| core_run::made_with_so_far(view, tr))
+        .unwrap_or_default();
     (open, of_try.or_else(|| handed_on(view, f)), kit)
 }
 
@@ -74,8 +81,11 @@ pub(super) fn kept(view: &dyn View, f: &Flight) -> Option<MadeWith> {
 /// name a model inside the try of the pack that called it.
 pub(super) fn at_the_model_slot(gate: &Gate, owner: &Name, origin: &Origin) -> bool {
     let slot = crate::tables::ports::MODEL_SLOT;
-    let Some(offers) = gate.tables.ports.owner_of(&slot) else { return false };
-    offers == owner || matches!(origin, Origin::Nested { fills: Some(fill), .. } if fill.line.port == slot && fill.by_pack == *offers)
+    let Some(offers) = gate.tables.ports.owner_of(&slot) else {
+        return false;
+    };
+    offers == owner
+        || matches!(origin, Origin::Nested { fills: Some(fill), .. } if fill.line.port == slot && fill.by_pack == *offers)
 }
 
 /// The door of what a body named. A kit from a verb whose declaration does not list the effect for it refuses the
@@ -85,38 +95,97 @@ pub(super) fn at_the_model_slot(gate: &Gate, owner: &Name, origin: &Origin) -> b
 /// (`gate.model_name_out_of_bounds`); they are read by Secret's scan as a put of the pack's is (need SKILL-N4), and
 /// a name that holds a value of a pattern other than `scan_allows` refuses the act. A model the answer named that
 /// is the model asked is no other model: it is left out.
-pub(super) fn checked(verb: &core_pack_api::VerbDecl, at_the_slot: bool, named: Named, scan_allows: Option<&Name>) -> Result<Named, Refusal> {
-    let not_declared = |why: String| Err(Refusal::new(crate::words::MADE_WITH_NOT_DECLARED, format!("{} answered with {why}", verb.name)));
+pub(super) fn checked(
+    verb: &core_pack_api::VerbDecl,
+    at_the_slot: bool,
+    named: Named,
+    scan_allows: Option<&Name>,
+) -> Result<Named, Refusal> {
+    let not_declared = |why: String| {
+        Err(Refusal::new(
+            crate::words::MADE_WITH_NOT_DECLARED,
+            format!("{} answered with {why}", verb.name),
+        ))
+    };
     if named.model.is_some() && !(at_the_slot && verb.effects.contains(&EFFECT_A_MODEL_ANSWERS)) {
-        return not_declared(format!("the model that made its words: only a verb that lists the effect {EFFECT_A_MODEL_ANSWERS}, of the pack that offers the port {} or filling an operation of it that this pack called, names a model", crate::tables::ports::MODEL_SLOT));
+        return not_declared(format!(
+            "the model that made its words: only a verb that lists the effect {EFFECT_A_MODEL_ANSWERS}, of the pack that offers the port {} or filling an operation of it that this pack called, names a model",
+            crate::tables::ports::MODEL_SLOT
+        ));
     }
     if named.kit.is_some() && !verb.effects.contains(&EFFECT_COMPILES_A_KIT) {
-        return not_declared(format!("a kit it compiled, and its declaration does not list the effect {EFFECT_COMPILES_A_KIT}"));
+        return not_declared(format!(
+            "a kit it compiled, and its declaration does not list the effect {EFFECT_COMPILES_A_KIT}"
+        ));
     }
-    let model = named.model.map(|(model, answered)| (answered.filter(|other| *other != model), model)).map(|(answered, model)| (model, answered));
-    let names = || model.iter().flat_map(|(model, answered)| std::iter::once(model).chain(answered));
+    let model = named
+        .model
+        .map(|(model, answered)| (answered.filter(|other| *other != model), model))
+        .map(|(answered, model)| (model, answered));
+    let names = || {
+        model
+            .iter()
+            .flat_map(|(model, answered)| std::iter::once(model).chain(answered))
+    };
     if names().any(|name| name.trim().is_empty() || name.len() > MODEL_NAME_BYTES) {
-        return Err(Refusal::new(crate::words::MODEL_NAME_OUT_OF_BOUNDS, format!("{} answered with a name of a model that is empty or longer than {MODEL_NAME_BYTES} bytes", verb.name)));
+        return Err(Refusal::new(
+            crate::words::MODEL_NAME_OUT_OF_BOUNDS,
+            format!(
+                "{} answered with a name of a model that is empty or longer than {MODEL_NAME_BYTES} bytes",
+                verb.name
+            ),
+        ));
     }
-    if let Some(pattern) = names().find_map(|name| core_secret::scan::first_pattern_in(name.as_bytes(), scan_allows)) {
-        return Err(core_secret::scan::refused_for_pattern(&pattern, "the name of the model a body answered with"));
+    if let Some(pattern) =
+        names().find_map(|name| core_secret::scan::first_pattern_in(name.as_bytes(), scan_allows))
+    {
+        return Err(core_secret::scan::refused_for_pattern(
+            &pattern,
+            "the name of the model a body answered with",
+        ));
     }
-    Ok(Named { model, kit: named.kit })
+    Ok(Named {
+        model,
+        kit: named.kit,
+    })
 }
 
 /// What the receipt of this act says made its words, from what its body named ([`checked`]) and what stands for it
 /// before its answer, and Run's batch that keeps what the body named for the later acts of the try. Run refuses for
 /// a try whose fence no longer stands.
-pub(super) fn of_act(gate: &Gate, read: &ReadState, f: &Flight, named: Named, times: Times) -> Result<(Option<MadeWith>, Batch), Refusal> {
+pub(super) fn of_act(
+    gate: &Gate,
+    read: &ReadState,
+    f: &Flight,
+    named: Named,
+    times: Times,
+) -> Result<(Option<MadeWith>, Batch), Refusal> {
     let view = &read.snapshot;
     let (open, kept, kit_of_try) = before_its_answer(view, f);
-    let kit = named.kit.or(kit_of_try).or(kept.as_ref().and_then(|kept| kept.kit));
-    let model = named.model.clone().or(kept.map(|kept| (kept.model, kept.answered)));
-    let made_with = model.map(|(model, answered)| MadeWith { model, answered, kit });
+    let kit = named
+        .kit
+        .or(kit_of_try)
+        .or(kept.as_ref().and_then(|kept| kept.kit));
+    let model = named
+        .model
+        .clone()
+        .or(kept.map(|kept| (kept.model, kept.answered)));
+    let made_with = model.map(|(model, answered)| MadeWith {
+        model,
+        answered,
+        kit,
+    });
     // The entry of a pack's work ends its try in this same commit (`work::batch_of`): no act of that try follows it.
     let keep = match open {
-        Some(tr) if (named.model.is_some() || named.kit.is_some()) && !matches!(f.origin, Origin::Work { .. }) => {
-            let here = core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now: times.authority };
+        Some(tr)
+            if (named.model.is_some() || named.kit.is_some())
+                && !matches!(f.origin, Origin::Work { .. }) =>
+        {
+            let here = core_run::Here {
+                machine: MachineId(gate.machine),
+                copy: gate.copy,
+                now: times.authority,
+            };
             core_run::keep_made_with(view, &here, tr.reference(), named.model, named.kit)?
         }
         _ => Batch::new(),

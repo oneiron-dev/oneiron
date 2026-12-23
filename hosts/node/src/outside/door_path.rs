@@ -79,6 +79,77 @@ impl Given {
         let units = params.get("units").and_then(Value::as_array).ok_or("give holds no list of units")?;
         self.accept(from, units.iter().map(Value::as_str))
     }
+    /// Draws a fresh one-shot 32-byte nonce for a requesting peer machine's `peer_read` on this connection.
+    pub fn draw_fetch_challenge(&self, params: Option<&Value>) -> Result<(MachineId, [u8; 32], Value), String> {
+        if self.proves().is_none() {
+            return Err("this door proves no machine: cannot challenge peer_read".into());
+        }
+        let params = params.ok_or("fetch_challenge names no requesting machine")?;
+        let from = params.get("from").cloned().unwrap_or(Value::Null);
+        let from: MachineId = serde_json::from_value(from.clone()).map_err(|e| {
+            format!("fetch_challenge's from is no machine: {}", crate::forms::unquoted(&e.to_string(), &from))
+        })?;
+        let mut nonce = [0u8; 32];
+        getrandom::getrandom(&mut nonce).map_err(|e| e.to_string())?;
+        Ok((from, nonce, json!({ "nonce": core_base::hex::encode(&nonce) })))
+    }
+    /// Verifies a peer machine's signature over the one-shot `fetch_challenge` nonce and the
+    /// encoded `PeerReadRequest` hash. Returns the proved requesting machine id and raw request bytes.
+    pub fn verify_peer_read(
+        &self,
+        expected: Option<(MachineId, [u8; 32])>,
+        params: Option<&Value>,
+    ) -> Result<(MachineId, Vec<u8>), String> {
+        let Some((expected_from, nonce)) = expected else {
+            return Err("peer_read requires fetch_challenge on the same connection first".into());
+        };
+        let Some(me) = self.proves() else {
+            return Err("this door proves no machine".into());
+        };
+        let params = params.ok_or("peer_read names no parameters")?;
+        let from_val = params.get("from").cloned().unwrap_or(Value::Null);
+        let from: MachineId = serde_json::from_value(from_val.clone()).map_err(|e| {
+            format!("peer_read's from is no machine: {}", crate::forms::unquoted(&e.to_string(), &from_val))
+        })?;
+        if from != expected_from {
+            return Err("peer_read's from does not match fetch_challenge's from".into());
+        }
+        let key: PublicKey = params
+            .get("key")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .ok_or("peer_read holds no valid public key")?;
+        let signature: Signature = params
+            .get("signature")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .ok_or("peer_read holds no valid signature")?;
+        let req_bytes = params
+            .get("request")
+            .and_then(Value::as_str)
+            .and_then(core_base::hex::decode_vec_any_case)
+            .ok_or("peer_read's request is not hex")?;
+        let req_hash = core_base::fingerprint::file_hash(&req_bytes);
+        if !core_replica::path::peer_fetch_proved(from, me, &nonce, &req_hash, &key, &signature) {
+            return Err("peer_read's machine proof does not verify".into());
+        }
+        Ok((from, req_bytes))
+    }
+    /// Signs a `peer_read` request from this machine to `to` over `nonce` and `request_hash`.
+    fn sign_peer_fetch(
+        &self,
+        to: MachineId,
+        nonce: &[u8],
+        request_hash: &[u8; 32],
+    ) -> Result<(MachineId, PublicKey, Signature), String> {
+        let signer = self.signer();
+        let signer = signer
+            .as_ref()
+            .ok_or("this host keeps no machine key to authenticate peer_read")?;
+        let key = signer.public();
+        let me = MachineId::of_key(&key);
+        let msg = core_replica::path::peer_fetch_proof_message(me, to, nonce, request_hash);
+        let signature = signer.sign(&msg);
+        Ok((me, key, signature))
+    }
 }
 
 /// The path door to door: the door of each machine this machine hands messages to, and what was handed to its own.
@@ -160,5 +231,104 @@ impl Port for DoorPath {
     }
     fn take(&mut self, _at: MachineId) -> Vec<(MachineId, Vec<u8>)> {
         self.given.take()
+    }
+}
+
+/// Executes one mutually-authenticated `peer_read` RPC over a single connection to `door`:
+/// 1. Verifies the serving door proves it is `to` (`prove`);
+/// 2. Obtains a fresh one-shot nonce from `to` (`fetch_challenge`);
+/// 3. Signs `(from, to, nonce, hash(request))` with this machine's own key and calls `peer_read`.
+fn fetch_read_over_door(
+    door: &Path,
+    given: &Given,
+    from: MachineId,
+    to: MachineId,
+    request: &core_gate::host::PeerReadRequest,
+) -> Result<core_gate::host::PeerReadResponse, String> {
+    let mut stream = UnixStream::connect(door).map_err(|e| e.to_string())?;
+    stream
+        .set_read_timeout(Some(GIVE_WAIT))
+        .and_then(|()| stream.set_write_timeout(Some(GIVE_WAIT)))
+        .map_err(|e| e.to_string())?;
+    let mut answers = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    let from_json = serde_json::to_value(from).map_err(|e| e.to_string())?;
+
+    // 1. Verify the peer door proves it is `to`.
+    let mut nonce_s = [0u8; 32];
+    getrandom::getrandom(&mut nonce_s).map_err(|e| e.to_string())?;
+    let proof = exchange(
+        &mut stream,
+        &mut answers,
+        "prove",
+        &json!({ "from": from_json, "nonce": core_base::hex::encode(&nonce_s) }),
+    )?;
+    let key: Option<PublicKey> = proof
+        .get("key")
+        .and_then(|k| serde_json::from_value(k.clone()).ok());
+    let signature: Option<Signature> = proof
+        .get("signature")
+        .and_then(|s| serde_json::from_value(s.clone()).ok());
+    match (key, signature) {
+        (Some(key), Some(signature))
+            if core_replica::path::peer_proved(from, to, &nonce_s, &key, &signature) => {}
+        (Some(key), Some(_)) if MachineId::of_key(&key) != to => {
+            return Err(format!(
+                "the door does not prove it is that machine: the machine {} answers there",
+                MachineId::of_key(&key)
+            ));
+        }
+        _ => return Err("the door does not prove it is that machine: its proof does not verify".into()),
+    }
+
+    // 2. Request a one-shot challenge nonce from `to`.
+    let chal = exchange(
+        &mut stream,
+        &mut answers,
+        "fetch_challenge",
+        &json!({ "from": from_json }),
+    )?;
+    let nonce_h = chal
+        .get("nonce")
+        .and_then(Value::as_str)
+        .and_then(core_base::hex::decode_vec_any_case)
+        .ok_or("fetch_challenge returned no valid hex nonce")?;
+
+    // 3. Sign the request hash with this machine's own key and invoke `peer_read`.
+    let req_bytes = postcard::to_allocvec(request).map_err(|e| e.to_string())?;
+    let req_hash = core_base::fingerprint::file_hash(&req_bytes);
+    let (signed_from, my_key, my_sig) = given.sign_peer_fetch(to, &nonce_h, &req_hash)?;
+    if signed_from != from {
+        return Err("the machine key lent to DoorPath does not match request.from_machine".into());
+    }
+    let reply = exchange(
+        &mut stream,
+        &mut answers,
+        "peer_read",
+        &json!({
+            "from": from_json,
+            "key": serde_json::to_value(my_key).map_err(|e| e.to_string())?,
+            "signature": serde_json::to_value(my_sig).map_err(|e| e.to_string())?,
+            "request": core_base::hex::encode(&req_bytes),
+        }),
+    )?;
+    let resp_bytes = reply
+        .get("response")
+        .and_then(Value::as_str)
+        .and_then(core_base::hex::decode_vec_any_case)
+        .ok_or("peer_read returned no valid hex response")?;
+    postcard::from_bytes(&resp_bytes).map_err(|e| format!("peer_read response does not decode: {e}"))
+}
+
+impl core_gate::host::PeerFetchPort for DoorPath {
+    fn fetch_read(
+        &self,
+        to: MachineId,
+        request: &core_gate::host::PeerReadRequest,
+    ) -> Result<core_gate::host::PeerReadResponse, Refusal> {
+        let Some(door) = self.door_of(to) else {
+            return Err(unreachable(to, "no door is known for it (run --peer <machine>=<door>)"));
+        };
+        fetch_read_over_door(&door, &self.given, request.from_machine, to, request)
+            .map_err(|why| unreachable(to, why))
     }
 }

@@ -33,14 +33,21 @@ pub(crate) fn is_hearing(tables: &Tables, origin: &Origin) -> bool {
 
 /// The fingerprint of a heard row's table and key, as it stands at the head of the keys of its told marks.
 fn of_row(row: &RowKey) -> [u8; 33] {
-    Id::of(crate::tick::PURPOSE_TICK, &[b"told mark", row.table.as_str().as_bytes(), &row.key]).to_stored()
+    Id::of(
+        crate::tick::PURPOSE_TICK,
+        &[b"told mark", row.table.as_str().as_bytes(), &row.key],
+    )
+    .to_stored()
 }
 
 /// The key of the told mark of `row` for `pack`: a fingerprint of the row's table and key, then the pack's name.
 /// It holds no byte of the row's own key (a pack's key may be the row's words), and the marks of one row stand
 /// together, whoever the pack.
 pub(crate) fn mark_key(pack: &Name, row: &RowKey) -> RowKey {
-    RowKey::new(TABLE_HEARD, [&of_row(row)[..], pack.as_str().as_bytes()].concat())
+    RowKey::new(
+        TABLE_HEARD,
+        [&of_row(row)[..], pack.as_str().as_bytes()].concat(),
+    )
 }
 
 /// The pack a told mark is kept for, from the mark's key.
@@ -55,14 +62,28 @@ pub(crate) const DROPPED: core_rows::scope::Moment = core_rows::scope::Moment(0)
 
 /// Every pack the catalogue names or a told mark is kept for.
 pub(crate) fn packs_with_a_row_or_a_mark(view: &dyn View) -> std::collections::BTreeSet<Name> {
-    let named = view.scan(&core_pack::TABLE_CATALOGUE, b"").into_iter().filter_map(|(key, _)| Name::parse(std::str::from_utf8(&key).ok()?).ok());
-    named.chain(view.scan(&TABLE_HEARD, b"").into_iter().filter_map(|(key, _)| pack_of(&key))).collect()
+    let named = view
+        .scan(&core_pack::TABLE_CATALOGUE, b"")
+        .into_iter()
+        .filter_map(|(key, _)| Name::parse(std::str::from_utf8(&key).ok()?).ok());
+    named
+        .chain(
+            view.scan(&TABLE_HEARD, b"")
+                .into_iter()
+                .filter_map(|(key, _)| pack_of(&key)),
+        )
+        .collect()
 }
 
 /// The deletes of every told mark of `pack`: a pack that is removed keeps none.
 pub(crate) fn marks_of(view: &dyn View, pack: &Name) -> Batch {
-    let its = view.scan(&TABLE_HEARD, b"").into_iter().filter(|(key, _)| pack_of(key).as_ref() == Some(pack));
-    its.fold(Batch::new(), |marks, (key, _)| marks.delete(RowKey::new(TABLE_HEARD, key)))
+    let its = view
+        .scan(&TABLE_HEARD, b"")
+        .into_iter()
+        .filter(|(key, _)| pack_of(key).as_ref() == Some(pack));
+    its.fold(Batch::new(), |marks, (key, _)| {
+        marks.delete(RowKey::new(TABLE_HEARD, key))
+    })
 }
 
 /// For the batch of an ERASE (Memory's purge): the deletes of the told marks of the rows it takes away that no
@@ -78,7 +99,15 @@ pub(crate) fn marks_going_with(view: &dyn View, tables: &Tables, batch: &Batch) 
         let kind = view.get(row).map(|row| row.kind);
         for (key, _) in view.scan(&TABLE_HEARD, &of_row(row)) {
             let active = |pack: &Name| matches!(core_pack::read_row(view, pack), Ok(Some((_, row))) if row.state == core_pack::catalogue::PackState::Active);
-            let will_be_told = pack_of(&key).zip(kind.as_ref()).is_some_and(|(pack, kind)| active(&pack) && tables.hears.get(&pack).is_some_and(|kinds| kinds.contains(kind)));
+            let will_be_told = pack_of(&key)
+                .zip(kind.as_ref())
+                .is_some_and(|(pack, kind)| {
+                    active(&pack)
+                        && tables
+                            .hears
+                            .get(&pack)
+                            .is_some_and(|kinds| kinds.contains(kind))
+                });
             if !will_be_told {
                 marks = marks.delete(RowKey::new(TABLE_HEARD, key));
             }
@@ -112,12 +141,39 @@ pub(crate) fn told(view: &dyn View, pack: &Name, row: &RowKey) -> Option<Told> {
 // CHOICE[G2-own-writes]: the writes of the act that hears are not told to it; every other act's writes to a kind the pack hears are, the pack's own verbs included. The design's "every change in order from a cursor (a pack's feed)" (chapter 9, "Five ways a view is kept") is a view kept from changes; an entry woken by its own upkeep would never rest.
 /// `stretch`: the marks of the stretch this act was handed. A row it was told of for the first time has its mark
 /// among them and not yet in the Store; when the entry deletes that row in this same act, the mark goes too.
-pub(crate) fn own_writes(view: &dyn View, tables: &Tables, pack: &Name, batch: &Batch, stretch: &Batch, basis: Id) -> Batch {
-    let Some(kinds) = tables.hears.get(pack) else { return Batch::new() };
-    let marked_now = |key: &RowKey| stretch.wants.iter().any(|want| matches!(want, Want::Put(draft) if draft.key == mark_key(pack, key)));
-    batch.wants.iter().fold(Batch::new(), |marks, want| match want {
-        Want::Put(draft) if kinds.contains(&draft.kind) => marks.put(mark(pack, &draft.key, draft.place, Told { basis, archived: false })),
-        Want::Delete(key) if told(view, pack, key).is_some() || marked_now(key) => marks.delete(mark_key(pack, key)),
-        _ => marks,
-    })
+pub(crate) fn own_writes(
+    view: &dyn View,
+    tables: &Tables,
+    pack: &Name,
+    batch: &Batch,
+    stretch: &Batch,
+    basis: Id,
+) -> Batch {
+    let Some(kinds) = tables.hears.get(pack) else {
+        return Batch::new();
+    };
+    let marked_now = |key: &RowKey| {
+        stretch
+            .wants
+            .iter()
+            .any(|want| matches!(want, Want::Put(draft) if draft.key == mark_key(pack, key)))
+    };
+    batch
+        .wants
+        .iter()
+        .fold(Batch::new(), |marks, want| match want {
+            Want::Put(draft) if kinds.contains(&draft.kind) => marks.put(mark(
+                pack,
+                &draft.key,
+                draft.place,
+                Told {
+                    basis,
+                    archived: false,
+                },
+            )),
+            Want::Delete(key) if told(view, pack, key).is_some() || marked_now(key) => {
+                marks.delete(mark_key(pack, key))
+            }
+            _ => marks,
+        })
 }

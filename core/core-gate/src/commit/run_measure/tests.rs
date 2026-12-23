@@ -217,6 +217,7 @@ fn old_head_without_measure_and_mismatched_head_return_none() {
         made_with: None,
         carried: None,
         cost: None,
+        partial: false,
     };
     let stamp = Stamp {
         who: actor.id,
@@ -349,6 +350,7 @@ fn required_live_loss_and_sweep_invalidate_measure_and_reverse_deps() {
         made_with: None,
         carried: None,
         cost: None,
+        partial: false,
     };
     let mut m = sample_measure(
         13,

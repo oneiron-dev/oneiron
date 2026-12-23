@@ -12,11 +12,11 @@
 //! keystore), and only when it speaks for the actor: a person's key bound to that person, or a
 //! machine's own key. The fold would otherwise judge the act as someone else's.
 
+use crate::Gate;
 use crate::judge::ProvedActor;
 use crate::types::{ActDraft, ReadState, Times};
-use crate::Gate;
-use core_people::ProofKind;
 use core_base::register::{Name, Refusal};
+use core_people::ProofKind;
 use core_secret::{KeyHandle, PublicKey};
 use core_vault::{ActBody, SignedAct};
 use std::collections::BTreeMap;
@@ -38,7 +38,8 @@ pub(crate) enum MustSign {
 
 /// The kinds outside People whose rule names a signer other than the acting key. Closed: any
 /// other kind that is not People's is signed by the acting key.
-pub(crate) const OTHER_SIGNERS: &[(Name, MustSign)] = &[(core_vault::part::KIND_ROOT_HANDED_ON, MustSign::VaultRoot)];
+pub(crate) const OTHER_SIGNERS: &[(Name, MustSign)] =
+    &[(core_vault::part::KIND_ROOT_HANDED_ON, MustSign::VaultRoot)];
 
 /// The Gate's key for People's signer of a draft. The acting key stands for every signer this
 /// machine can only be: the acting person's key (`ActingKey`, `NamedKey`), the executing Owner's
@@ -51,7 +52,11 @@ fn gate_key_for(signer: core_people::Signer) -> MustSign {
         Signer::RecoveryRoot => MustSign::RecoveryRootOfActor,
         Signer::VaultRoot => MustSign::VaultRoot,
         Signer::NewKey => MustSign::NewKey,
-        Signer::ActingKey | Signer::OwnerGradeKey | Signer::OurHost | Signer::NamedKey | Signer::Machine => MustSign::ActingKey,
+        Signer::ActingKey
+        | Signer::OwnerGradeKey
+        | Signer::OurHost
+        | Signer::NamedKey
+        | Signer::Machine => MustSign::ActingKey,
     }
 }
 
@@ -66,30 +71,60 @@ impl DraftToSign {
     /// The draft with its signer: People's (`signer_for`, as `people` stands), else
     /// [`OTHER_SIGNERS`], else the acting key.
     pub(crate) fn of(people: &core_people::PeoplePart, draft: &ActDraft) -> DraftToSign {
-        let theirs = core_people::ActDraft { kind: draft.kind.clone(), payload: draft.payload.clone() };
+        let theirs = core_people::ActDraft {
+            kind: draft.kind.clone(),
+            payload: draft.payload.clone(),
+        };
         let signer = match core_people::signer_for(people, &theirs) {
             Some(s) => gate_key_for(s),
-            None => OTHER_SIGNERS.iter().find(|(kind, _)| *kind == draft.kind).map_or(MustSign::ActingKey, |(_, s)| *s),
+            None => OTHER_SIGNERS
+                .iter()
+                .find(|(kind, _)| *kind == draft.kind)
+                .map_or(MustSign::ActingKey, |(_, s)| *s),
         };
-        DraftToSign { draft: draft.clone(), signer }
+        DraftToSign {
+            draft: draft.clone(),
+            signer,
+        }
     }
 }
 
 /// The key this machine holds that speaks for `actor`, if any (`CoreFacts::signer`).
 // TRIAL[gate-g6-15]: the Gate keeps one signing key; a nested call's act, a pack's and anyone's whose key is not this machine's are given no acting key, so their drafts end in `gate.no_key_here`.
-pub(crate) fn signer_for(gate: &Gate, folded: &crate::folded::Folded, actor: &ProvedActor) -> Option<(KeyHandle, PublicKey)> {
+pub(crate) fn signer_for(
+    gate: &Gate,
+    folded: &crate::folded::Folded,
+    actor: &ProvedActor,
+) -> Option<(KeyHandle, PublicKey)> {
     let key = gate.signing_key?;
     let public = gate.keystore.public(&key)?;
     let speaks = match actor {
         // Start B (step 2, 4.5): our host's key signs for the signed-in Owner while no owner key is
         // enrolled; Grant's rule says for whom a key signs, the same rule the fold reads (gate-jb-9).
-        ProvedActor::Person(p) if core_grant::person_signing(&folded.grant, &folded.people, &folded.rooting(), &public).ok() == Some(p.person) => true,
+        ProvedActor::Person(p)
+            if core_grant::person_signing(
+                &folded.grant,
+                &folded.people,
+                &folded.rooting(),
+                &public,
+            )
+            .ok()
+                == Some(p.person) =>
+        {
+            true
+        }
         // Card T23: a caller proved by a sign-in alone holds no key. This machine's own key signs,
         // and the act names the caller as its actor ([`named_actor`]); the fold counts it only
         // while this machine holds the power to sign people in.
-        ProvedActor::Person(p) | ProvedActor::Invitee { proved: p, .. } if p.kind == ProofKind::SignIn => {
-            let own = crate::open::read_machine_key(&gate.store.snapshot()).filter(|k| folded.machine.machine_of_key(k).is_some())?;
-            return gate.keystore.holds(&KeyHandle(own.id())).then_some((KeyHandle(own.id()), own));
+        ProvedActor::Person(p) | ProvedActor::Invitee { proved: p, .. }
+            if p.kind == ProofKind::SignIn =>
+        {
+            let own = crate::open::read_machine_key(&gate.store.snapshot())
+                .filter(|k| folded.machine.machine_of_key(k).is_some())?;
+            return gate
+                .keystore
+                .holds(&KeyHandle(own.id()))
+                .then_some((KeyHandle(own.id()), own));
         }
         ProvedActor::Person(_) => false,
         ProvedActor::Machine(m) if folded.machine.machine_of_key(&public) == Some(*m) => true,
@@ -112,9 +147,17 @@ pub(crate) fn signer_for(gate: &Gate, folded: &crate::folded::Folded, actor: &Pr
 /// The person an act signed with `signer` names as its actor (card T23): the proved caller, when
 /// the key that signs is a machine's (the caller signed in and holds no key here). `None`: the act
 /// is its signer's own.
-fn named_actor(folded: &crate::folded::Folded, actor: &ProvedActor, signer: &PublicKey) -> Option<core_base::fingerprint::Id> {
+fn named_actor(
+    folded: &crate::folded::Folded,
+    actor: &ProvedActor,
+    signer: &PublicKey,
+) -> Option<core_base::fingerprint::Id> {
     match actor {
-        ProvedActor::Person(p) | ProvedActor::Invitee { proved: p, .. } if folded.machine.machine_of_key(signer).is_some() => Some(p.person.0),
+        ProvedActor::Person(p) | ProvedActor::Invitee { proved: p, .. }
+            if folded.machine.machine_of_key(signer).is_some() =>
+        {
+            Some(p.person.0)
+        }
         _ => None,
     }
 }
@@ -125,14 +168,24 @@ fn no_key(why: &str) -> Refusal {
 
 /// The handle and public key of the key `signer` names for this act. A key is used only when the
 /// keystore holds it: the Gate never signs with a key it does not keep.
-fn key_for(gate: &Gate, read: &ReadState, actor: &ProvedActor, signer: MustSign) -> Result<(KeyHandle, PublicKey), Refusal> {
+fn key_for(
+    gate: &Gate,
+    read: &ReadState,
+    actor: &ProvedActor,
+    signer: MustSign,
+) -> Result<(KeyHandle, PublicKey), Refusal> {
     match signer {
-        MustSign::ActingKey => signer_for(gate, &read.folded, actor).ok_or_else(|| no_key("the key that must sign this act is not kept on this machine")),
+        MustSign::ActingKey => signer_for(gate, &read.folded, actor)
+            .ok_or_else(|| no_key("the key that must sign this act is not kept on this machine")),
         MustSign::RecoveryRootOfActor => {
             let ProvedActor::Person(p) = actor else {
                 return Err(no_key("only a person's own recovery root signs this act"));
             };
-            let root = read.folded.people.recovery_root_of(&p.person).ok_or_else(|| no_key("the person has no recovery root"))?;
+            let root = read
+                .folded
+                .people
+                .recovery_root_of(&p.person)
+                .ok_or_else(|| no_key("the person has no recovery root"))?;
             // The caller proved with the root itself: the Gate signs with no key the caller did not present.
             if !matches!(p.kind, ProofKind::Key { key, .. } if key == root) {
                 return Err(Refusal::new(
@@ -141,13 +194,26 @@ fn key_for(gate: &Gate, read: &ReadState, actor: &ProvedActor, signer: MustSign)
                 ));
             }
             let handle = KeyHandle(root.id());
-            gate.keystore.public(&handle).map(|public| (handle, public)).ok_or_else(|| no_key("the recovery root is not kept on this machine"))
+            gate.keystore
+                .public(&handle)
+                .map(|public| (handle, public))
+                .ok_or_else(|| no_key("the recovery root is not kept on this machine"))
         }
-        MustSign::NewKey => Err(no_key("this act is signed by a key with no standing before it, which only its holder's device keeps (call::invitee)")),
+        MustSign::NewKey => Err(no_key(
+            "this act is signed by a key with no standing before it, which only its holder's device keeps (call::invitee)",
+        )),
         MustSign::VaultRoot => {
-            let root = read.folded.vault.root().map(|r| r.key).ok_or_else(|| no_key("the vault has no root key in force"))?;
+            let root = read
+                .folded
+                .vault
+                .root()
+                .map(|r| r.key)
+                .ok_or_else(|| no_key("the vault has no root key in force"))?;
             let handle = KeyHandle(root.id());
-            gate.keystore.public(&handle).map(|public| (handle, public)).ok_or_else(|| no_key("the vault's root key is not kept on this machine"))
+            gate.keystore
+                .public(&handle)
+                .map(|public| (handle, public))
+                .ok_or_else(|| no_key("the vault's root key is not kept on this machine"))
         }
     }
 }
@@ -176,17 +242,29 @@ pub fn signature_use_of(kind: &Name, payload: &[u8]) -> core_secret::SignatureUs
 /// (format 1). A dual record of a key with no pins proves nothing to any machine
 /// and Vault's frame counts none, so such a key signs classically and the fold's line says what that is worth:
 /// an act on the policy below the line in force is refused there, in the policy's own word.
-pub(crate) fn use_signed_here(pins: Option<&core_secret::SignerKeys>, kind: &Name, payload: &[u8]) -> core_secret::SignatureUse {
-    pins.map_or(core_secret::SignatureUse::FrequentAct, |_| signature_use_of(kind, payload))
+pub(crate) fn use_signed_here(
+    pins: Option<&core_secret::SignerKeys>,
+    kind: &Name,
+    payload: &[u8],
+) -> core_secret::SignatureUse {
+    pins.map_or(core_secret::SignatureUse::FrequentAct, |_| {
+        signature_use_of(kind, payload)
+    })
 }
 
 /// Whether an act a caller's own device handed in counts as signed FOR THE USE it was asked for, by the device
 /// key's TRUSTED pins as this machine's fold holds them (never by a key the act carries): with pins, an act of a
 /// use that writes a dual record must be that record under the pinned keys, and any other act counts as the
 /// frame counts it; a key with no pins signs format 1 alone, and the fold's line decides what that is worth.
-pub(crate) fn device_signed_for(act: &SignedAct, use_of: core_secret::SignatureUse, pins: Option<&core_secret::SignerKeys>) -> bool {
+pub(crate) fn device_signed_for(
+    act: &SignedAct,
+    use_of: core_secret::SignatureUse,
+    pins: Option<&core_secret::SignerKeys>,
+) -> bool {
     match pins {
-        Some(pinned) if core_secret::rule_of(use_of).written.is_some() => act.verify_verdict(pinned).meets(core_secret::rule_of(use_of)),
+        Some(pinned) if core_secret::rule_of(use_of).written.is_some() => act
+            .verify_verdict(pinned)
+            .meets(core_secret::rule_of(use_of)),
         pinned => act.counts(pinned),
     }
 }
@@ -194,25 +272,51 @@ pub(crate) fn device_signed_for(act: &SignedAct, use_of: core_secret::SignatureU
 /// Signs the drafts in order, each with the key [`DraftToSign::of`] names for it. The first names
 /// the heads of the log as its parents; each later one names the one before; each signer's
 /// number counts on from its last act in the log and from the drafts it signed before in this run.
-pub(crate) fn sign_drafts(gate: &Gate, read: &ReadState, actor: &ProvedActor, drafts: &[ActDraft], times: Times) -> Result<Vec<SignedAct>, Refusal> {
+pub(crate) fn sign_drafts(
+    gate: &Gate,
+    read: &ReadState,
+    actor: &ProvedActor,
+    drafts: &[ActDraft],
+    times: Times,
+) -> Result<Vec<SignedAct>, Refusal> {
     sign_in_order(gate, read, actor, None, drafts, times)
 }
 
 /// The pack tap: the key this machine keeps that signs for `person`, the person whose install act named the agent
 /// a pack's body admits. `None` when no key here speaks for them. It can NOT sign as anyone else: the fold judges
 /// the act as that person's own, under their powers.
-pub(crate) fn key_of_person(gate: &Gate, folded: &crate::folded::Folded, person: core_people::PersonId) -> Option<(KeyHandle, PublicKey)> {
+pub(crate) fn key_of_person(
+    gate: &Gate,
+    folded: &crate::folded::Folded,
+    person: core_people::PersonId,
+) -> Option<(KeyHandle, PublicKey)> {
     let key = gate.signing_key?;
     let public = gate.keystore.public(&key)?;
-    (core_grant::person_signing(&folded.grant, &folded.people, &folded.rooting(), &public).ok() == Some(person)).then_some((key, public))
+    (core_grant::person_signing(&folded.grant, &folded.people, &folded.rooting(), &public).ok()
+        == Some(person))
+    .then_some((key, public))
 }
 
 /// [`sign_drafts`] with every draft signed by `key` ([`key_of_person`]), in order, as that key's own acts.
-pub(crate) fn sign_drafts_with(gate: &Gate, read: &ReadState, actor: &ProvedActor, key: (KeyHandle, PublicKey), drafts: &[ActDraft], times: Times) -> Result<Vec<SignedAct>, Refusal> {
+pub(crate) fn sign_drafts_with(
+    gate: &Gate,
+    read: &ReadState,
+    actor: &ProvedActor,
+    key: (KeyHandle, PublicKey),
+    drafts: &[ActDraft],
+    times: Times,
+) -> Result<Vec<SignedAct>, Refusal> {
     sign_in_order(gate, read, actor, Some(key), drafts, times)
 }
 
-fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Option<(KeyHandle, PublicKey)>, drafts: &[ActDraft], times: Times) -> Result<Vec<SignedAct>, Refusal> {
+fn sign_in_order(
+    gate: &Gate,
+    read: &ReadState,
+    actor: &ProvedActor,
+    fixed: Option<(KeyHandle, PublicKey)>,
+    drafts: &[ActDraft],
+    times: Times,
+) -> Result<Vec<SignedAct>, Refusal> {
     if drafts.is_empty() {
         return Ok(Vec::new());
     }
@@ -220,21 +324,38 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
     // a key's pins but the root's own (the pins of a second key are not built yet). An offer a body drafted from pins
     // the caller handed in is left out, not refused: the act it was offered for is signed at line 1 without it, so a
     // device that always hands its pins in is never stuck.
-    let left_out = |draft: &&ActDraft| !read.tables.line_raise_allowed && draft.kind == core_vault::part::KIND_SIGNER_PINNED && postcard::from_bytes::<core_vault::part::PinOffered>(&draft.payload).is_ok();
-    let kept: Vec<ActDraft> = drafts.iter().filter(|draft| !left_out(draft)).cloned().collect();
+    let left_out = |draft: &&ActDraft| {
+        !read.tables.line_raise_allowed
+            && draft.kind == core_vault::part::KIND_SIGNER_PINNED
+            && postcard::from_bytes::<core_vault::part::PinOffered>(&draft.payload).is_ok()
+    };
+    let kept: Vec<ActDraft> = drafts
+        .iter()
+        .filter(|draft| !left_out(draft))
+        .cloned()
+        .collect();
     let drafts = kept.as_slice();
     if drafts.is_empty() {
         return Ok(Vec::new());
     }
     // The close names what it drops: a draft that closes the policy's window is signed only when its own value names
     // every live capsule it drops (grammar 2's `drops`), on every way of signing.
-    for draft in drafts.iter().filter(|draft| core_gate_read::crypto_policy::writes_the_policy(&draft.kind, &draft.payload)) {
-        let written = core_setting::SettingActPayload::values_written(&draft.kind, &draft.payload, &core_secret::policy::KEY_CRYPTO_POLICY);
+    for draft in drafts.iter().filter(|draft| {
+        core_gate_read::crypto_policy::writes_the_policy(&draft.kind, &draft.payload)
+    }) {
+        let written = core_setting::SettingActPayload::values_written(
+            &draft.kind,
+            &draft.payload,
+            &core_secret::policy::KEY_CRYPTO_POLICY,
+        );
         core_secret::policy::line_raise_built(&written, read.tables.line_raise_allowed)?;
         core_gate_read::crypto_policy::close_names_its_drops(&read.snapshot, &written)?;
     }
     let Some(vault) = read.folded.vault.vault() else {
-        return Err(Refusal::new(crate::core_body::part_b::words::NEEDS_ROOT, "a signed act of the authority log needs a rooted vault"));
+        return Err(Refusal::new(
+            crate::core_body::part_b::words::NEEDS_ROOT,
+            "a signed act of the authority log needs a rooted vault",
+        ));
     };
     let mut next_seq: BTreeMap<PublicKey, u64> = BTreeMap::new();
     let mut parents = core_vault::log::heads(&read.snapshot);
@@ -243,13 +364,21 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
     // The keys whose pins THIS run offered: an offer already in the log was vouched by nobody here, so it never
     // spares the offer the act that binds the key must name as its parent.
     let mut offered: Vec<PublicKey> = Vec::new();
-    let mut to_sign_all: Vec<DraftToSign> = drafts.iter().map(|d| DraftToSign::of(&read.folded.people, d)).collect();
+    let mut to_sign_all: Vec<DraftToSign> = drafts
+        .iter()
+        .map(|d| DraftToSign::of(&read.folded.people, d))
+        .collect();
     // A body's offer of a key's pins is signed by the key that signs the act it is offered for, the next draft, when
     // that draft binds the offered key: that act builds on it and so vouches for it. An offer before any other draft
     // keeps its own signer.
     for i in (1..to_sign_all.len()).rev() {
-        let offered_key = postcard::from_bytes::<core_vault::part::PinOffered>(&to_sign_all[i - 1].draft.payload).ok().map(|offer| offer.key);
-        let binds_it = offered_key.is_some_and(|key| key_the_draft_binds(&to_sign_all[i].draft).is_some_and(|(_, bound)| bound == key));
+        let offered_key =
+            postcard::from_bytes::<core_vault::part::PinOffered>(&to_sign_all[i - 1].draft.payload)
+                .ok()
+                .map(|offer| offer.key);
+        let binds_it = offered_key.is_some_and(|key| {
+            key_the_draft_binds(&to_sign_all[i].draft).is_some_and(|(_, bound)| bound == key)
+        });
         if to_sign_all[i - 1].draft.kind == core_vault::part::KIND_SIGNER_PINNED && binds_it {
             to_sign_all[i - 1].signer = to_sign_all[i].signer;
         }
@@ -257,19 +386,39 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
     for to_sign in to_sign_all {
         // "Sign this first": the acting key is on the caller's own device. The act is the device's to sign, one
         // act a round: it is framed here, and taken only as the device signed exactly that frame for this call.
-        if let Some(device) = own_device_key(gate, read, actor).filter(|_| fixed.is_none() && to_sign.signer == MustSign::ActingKey) {
+        if let Some(device) = own_device_key(gate, read, actor)
+            .filter(|_| fixed.is_none() && to_sign.signer == MustSign::ActingKey)
+        {
             // The device's key is not kept here: its pins come in with the verb's arguments, or the door says so.
-            if let Some((person, _)) = key_the_draft_binds(&to_sign.draft).filter(|(_, bound)| read.folded.vault.pins_of(bound).is_none() && !offered.contains(bound)) {
+            if let Some((person, _)) = key_the_draft_binds(&to_sign.draft).filter(|(_, bound)| {
+                read.folded.vault.pins_of(bound).is_none() && !offered.contains(bound)
+            }) {
                 pins_or_refusal(read, drafts, &to_sign.draft, person)?;
             }
-            let seq = next_seq.entry(device).or_insert_with(|| read.folded.vault.seq_of(&device).map_or(0, |(n, _)| n));
+            let seq = next_seq
+                .entry(device)
+                .or_insert_with(|| read.folded.vault.seq_of(&device).map_or(0, |(n, _)| n));
             *seq += 1;
             // Judged by the device key's pins for the use this act is signed for (a policy act: its dual record). The
             // pins are the FOLD's (`VaultPart::pins_of`), the ones the act is judged by: the log also holds a pin the
             // fold refused (a key's pin act after its first act), under which every dual act would count for nothing.
-            let (use_of, pins) = (signature_use(&to_sign.draft), read.folded.vault.pins_of(&device));
-            let framed = ActBody { vault: Some(vault), kind: to_sign.draft.kind, payload: to_sign.draft.payload, signer: device, seq: *seq, parents, at: times.authority, actor: None };
-            let act = gate.own_key.signed_as_framed(framed, &|act| device_signed_for(act, use_of, pins.as_ref()))?;
+            let (use_of, pins) = (
+                signature_use(&to_sign.draft),
+                read.folded.vault.pins_of(&device),
+            );
+            let framed = ActBody {
+                vault: Some(vault),
+                kind: to_sign.draft.kind,
+                payload: to_sign.draft.payload,
+                signer: device,
+                seq: *seq,
+                parents,
+                at: times.authority,
+                actor: None,
+            };
+            let act = gate
+                .own_key
+                .signed_as_framed(framed, &|act| device_signed_for(act, use_of, pins.as_ref()))?;
             parents = vec![act.id()];
             offered.extend(core_vault::offered_pins(&act).map(|(key, _)| key));
             out.push(act);
@@ -285,14 +434,41 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
         // exactly these pins (Vault's `take_pins_at_binding`). Where the key is not kept here the verb hands its pins
         // in (`EnrolPinnedKeyArgs`, `BindOwnKeyArgs`); an Owner's key that comes with none while line 2 stands is
         // refused ([`pins_or_refusal`]).
-        if let Some(bound) = key_the_draft_binds(&to_sign.draft).filter(|(_, bound)| read.tables.line_raise_allowed && read.folded.vault.pins_of(bound).is_none() && !offered.contains(bound)) {
+        if let Some(bound) = key_the_draft_binds(&to_sign.draft).filter(|(_, bound)| {
+            read.tables.line_raise_allowed
+                && read.folded.vault.pins_of(bound).is_none()
+                && !offered.contains(bound)
+        }) {
             match core_vault::signer_pinned(&gate.keystore, &KeyHandle(bound.1.id()), vault) {
                 Some(pinned) => {
-                    let seq = next_seq.entry(public).or_insert_with(|| read.folded.vault.seq_of(&public).map_or(0, |(n, _)| n));
+                    let seq = next_seq
+                        .entry(public)
+                        .or_insert_with(|| read.folded.vault.seq_of(&public).map_or(0, |(n, _)| n));
                     *seq += 1;
-                    let payload = postcard::to_allocvec(&core_vault::part::PinOffered { pinned, key: bound.1 }).expect("a pin encodes");
-                    let body = ActBody { vault: Some(vault), kind: core_vault::part::KIND_SIGNER_PINNED, payload, signer: public, seq: *seq, parents, at: times.authority, actor: None };
-                    let act = SignedAct::sign_for_use(body, &gate.keystore, &key, core_secret::SignatureUse::FrequentAct).ok_or_else(|| no_key("the keystore did not sign the offer of the key's pins"))?;
+                    let payload = postcard::to_allocvec(&core_vault::part::PinOffered {
+                        pinned,
+                        key: bound.1,
+                    })
+                    .expect("a pin encodes");
+                    let body = ActBody {
+                        vault: Some(vault),
+                        kind: core_vault::part::KIND_SIGNER_PINNED,
+                        payload,
+                        signer: public,
+                        seq: *seq,
+                        parents,
+                        at: times.authority,
+                        actor: None,
+                    };
+                    let act = SignedAct::sign_for_use(
+                        body,
+                        &gate.keystore,
+                        &key,
+                        core_secret::SignatureUse::FrequentAct,
+                    )
+                    .ok_or_else(|| {
+                        no_key("the keystore did not sign the offer of the key's pins")
+                    })?;
                     parents = vec![act.id()];
                     out.push(act);
                     offered.push(bound.1);
@@ -300,12 +476,32 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
                 None => pins_or_refusal(read, drafts, &to_sign.draft, bound.0)?,
             }
         }
-        let seq = next_seq.entry(public).or_insert_with(|| read.folded.vault.seq_of(&public).map_or(0, |(n, _)| n));
+        let seq = next_seq
+            .entry(public)
+            .or_insert_with(|| read.folded.vault.seq_of(&public).map_or(0, |(n, _)| n));
         *seq += 1;
-        let named = if fixed.is_none() && to_sign.signer == MustSign::ActingKey { named_actor(&read.folded, actor, &public) } else { None };
-        let use_of = use_signed_here(read.folded.vault.pins_of(&public).as_ref(), &to_sign.draft.kind, &to_sign.draft.payload);
-        let body = ActBody { vault: Some(vault), kind: to_sign.draft.kind, payload: to_sign.draft.payload, signer: public, seq: *seq, parents, at: times.authority, actor: named };
-        let act = SignedAct::sign_for_use(body, &gate.keystore, &key, use_of).ok_or_else(|| no_key("the keystore did not sign with the key this act needs"))?;
+        let named = if fixed.is_none() && to_sign.signer == MustSign::ActingKey {
+            named_actor(&read.folded, actor, &public)
+        } else {
+            None
+        };
+        let use_of = use_signed_here(
+            read.folded.vault.pins_of(&public).as_ref(),
+            &to_sign.draft.kind,
+            &to_sign.draft.payload,
+        );
+        let body = ActBody {
+            vault: Some(vault),
+            kind: to_sign.draft.kind,
+            payload: to_sign.draft.payload,
+            signer: public,
+            seq: *seq,
+            parents,
+            at: times.authority,
+            actor: named,
+        };
+        let act = SignedAct::sign_for_use(body, &gate.keystore, &key, use_of)
+            .ok_or_else(|| no_key("the keystore did not sign with the key this act needs"))?;
         parents = vec![act.id()];
         offered.extend(core_vault::offered_pins(&act).map(|(key, _)| key));
         out.push(act);
@@ -398,14 +594,8 @@ fn check_exact_policy_writes(read: &ReadState, drafts: &[ActDraft]) -> Result<()
     Ok(())
 }
 
-fn prepare_exact_drafts(
-    people: &core_people::PeoplePart,
-    drafts: &[ActDraft],
-) -> Vec<DraftToSign> {
-    let mut all: Vec<DraftToSign> = drafts
-        .iter()
-        .map(|d| DraftToSign::of(people, d))
-        .collect();
+fn prepare_exact_drafts(people: &core_people::PeoplePart, drafts: &[ActDraft]) -> Vec<DraftToSign> {
+    let mut all: Vec<DraftToSign> = drafts.iter().map(|d| DraftToSign::of(people, d)).collect();
     for i in (1..all.len()).rev() {
         let offered_key =
             postcard::from_bytes::<core_vault::part::PinOffered>(&all[i - 1].draft.payload)
@@ -465,11 +655,21 @@ fn sign_one_exact(
 /// The person and the key a People draft enrols, binds to that person, or holds a way back for: the acts after which
 /// the key may speak for the person. `None` for every other draft (a recovery root's enrolment among them).
 fn key_the_draft_binds(draft: &ActDraft) -> Option<(core_people::PersonId, PublicKey)> {
-    use core_people::acts::{HumanBinding, KIND_HUMAN_BINDING, KIND_KEY_ENROLLED, KIND_WAY_BACK_HELD, KeyEnrolment, WayBackHeld};
+    use core_people::acts::{
+        HumanBinding, KIND_HUMAN_BINDING, KIND_KEY_ENROLLED, KIND_WAY_BACK_HELD, KeyEnrolment,
+        WayBackHeld,
+    };
     match &draft.kind {
-        k if *k == KIND_KEY_ENROLLED => postcard::from_bytes::<KeyEnrolment>(&draft.payload).ok().filter(|e| e.class != core_people::KeyClass::RecoveryRoot).map(|e| (e.person, e.key)),
-        k if *k == KIND_HUMAN_BINDING => postcard::from_bytes::<HumanBinding>(&draft.payload).ok().map(|b| (b.person, b.key)),
-        k if *k == KIND_WAY_BACK_HELD => postcard::from_bytes::<WayBackHeld>(&draft.payload).ok().map(|h| (h.person, h.new_key)),
+        k if *k == KIND_KEY_ENROLLED => postcard::from_bytes::<KeyEnrolment>(&draft.payload)
+            .ok()
+            .filter(|e| e.class != core_people::KeyClass::RecoveryRoot)
+            .map(|e| (e.person, e.key)),
+        k if *k == KIND_HUMAN_BINDING => postcard::from_bytes::<HumanBinding>(&draft.payload)
+            .ok()
+            .map(|b| (b.person, b.key)),
+        k if *k == KIND_WAY_BACK_HELD => postcard::from_bytes::<WayBackHeld>(&draft.payload)
+            .ok()
+            .map(|h| (h.person, h.new_key)),
         _ => None,
     }
 }
@@ -481,17 +681,29 @@ fn key_the_draft_binds(draft: &ActDraft) -> Option<(core_people::PersonId, Publi
 /// asked the same at its start (`WayBackPinnedArgs`): its landing binds an owner key, which the fold counts only pinned.
 /// The person's standing is asked AFTER the commit: an Owner as folded, or made one by a give of the Owner's role among
 /// `drafts`. The door is the early, kind refusal; the fold judges every binding by the same rule (S1 of the pin line).
-fn pins_or_refusal(read: &ReadState, drafts: &[ActDraft], draft: &ActDraft, person: core_people::PersonId) -> Result<(), Refusal> {
+fn pins_or_refusal(
+    read: &ReadState,
+    drafts: &[ActDraft],
+    draft: &ActDraft,
+    person: core_people::PersonId,
+) -> Result<(), Refusal> {
     use core_people::acts::{KIND_HUMAN_BINDING, KIND_KEY_ENROLLED, KIND_WAY_BACK_HELD};
     let binds = [KIND_KEY_ENROLLED, KIND_HUMAN_BINDING, KIND_WAY_BACK_HELD].contains(&draft.kind);
     let made_owner_here = |d: &ActDraft| {
         d.kind == core_grant::fold::act_kinds::GIVE
-            && postcard::from_bytes::<core_grant::fold::Give>(&d.payload).is_ok_and(|g| g.role == Some(core_grant::roles::OWNER) && core_grant::HolderPerson::as_person(&g.holder) == Some(person))
+            && postcard::from_bytes::<core_grant::fold::Give>(&d.payload).is_ok_and(|g| {
+                g.role == Some(core_grant::roles::OWNER)
+                    && core_grant::HolderPerson::as_person(&g.holder) == Some(person)
+            })
     };
-    if !binds || !(core_grant::is_owner(person, &read.folded.grant, &read.folded.people) || drafts.iter().any(made_owner_here)) {
+    if !binds
+        || !(core_grant::is_owner(person, &read.folded.grant, &read.folded.people)
+            || drafts.iter().any(made_owner_here))
+    {
         return Ok(());
     }
-    let line = core_secret::policy::line_asked(&read.crypto_policy().value).unwrap_or(core_secret::SIGNATURE_FORMAT);
+    let line = core_secret::policy::line_asked(&read.crypto_policy().value)
+        .unwrap_or(core_secret::SIGNATURE_FORMAT);
     if line < core_secret::SIGNATURE_FORMAT_DUAL {
         return Ok(());
     }
@@ -505,7 +717,9 @@ fn pins_or_refusal(read: &ReadState, drafts: &[ActDraft], draft: &ActDraft, pers
 /// machine signs with when it speaks for the actor, else the key on the actor's own device, which signs through
 /// "sign this first" ([`OwnKeyActs`]). `None`: nobody's key signs for this actor here.
 pub(crate) fn acting_key(gate: &Gate, read: &ReadState, actor: &ProvedActor) -> Option<PublicKey> {
-    signer_for(gate, &read.folded, actor).map(|(_, public)| public).or_else(|| own_device_key(gate, read, actor))
+    signer_for(gate, &read.folded, actor)
+        .map(|(_, public)| public)
+        .or_else(|| own_device_key(gate, read, actor))
 }
 
 /// The key on a device of the caller's own that must sign their act: a person proved by a key that this machine
@@ -513,7 +727,12 @@ pub(crate) fn acting_key(gate: &Gate, read: &ReadState, actor: &ProvedActor) -> 
 fn own_device_key(gate: &Gate, read: &ReadState, actor: &ProvedActor) -> Option<PublicKey> {
     match actor {
         ProvedActor::Person(p) => match p.kind {
-            ProofKind::Key { key, .. } if !gate.keystore.holds(&KeyHandle(key.id())) && signer_for(gate, &read.folded, actor).is_none() => Some(key),
+            ProofKind::Key { key, .. }
+                if !gate.keystore.holds(&KeyHandle(key.id()))
+                    && signer_for(gate, &read.folded, actor).is_none() =>
+            {
+                Some(key)
+            }
             _ => None,
         },
         _ => None,
@@ -547,7 +766,9 @@ struct OwnKeyState {
 
 impl OwnKeyActs {
     fn state(&self) -> std::sync::MutexGuard<'_, OwnKeyState> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     /// A host's call starts: the frames asked from now on are asked under its id.
     pub(crate) fn runs(&self, call: crate::CallId) {
@@ -588,24 +809,57 @@ impl OwnKeyActs {
     }
     /// The act the device signed over exactly `framed` (its own moment of signing apart), or the refusal that asks
     /// for it, with the frame kept.
-    fn signed_as_framed(&self, framed: ActBody, signed_for_its_use: &dyn Fn(&SignedAct) -> bool) -> Result<SignedAct, Refusal> {
+    fn signed_as_framed(
+        &self,
+        framed: ActBody,
+        signed_for_its_use: &dyn Fn(&SignedAct) -> bool,
+    ) -> Result<SignedAct, Refusal> {
         let mut state = self.state();
         let Some(call) = state.running else {
-            return Err(no_key("the key that must sign this act is on the caller's own device, and only a host's call asks a device to sign"));
+            return Err(no_key(
+                "the key that must sign this act is on the caller's own device, and only a host's call asks a device to sign",
+            ));
         };
-        let asked_here = |body: &ActBody| state.asked.get(&call).is_some_and(|frames| frames.contains(body));
-        let fits = |act: &&SignedAct| act.body.at <= framed.at && act.body == ActBody { at: act.body.at, ..framed.clone() } && asked_here(&act.body) && signed_for_its_use(act);
-        if let Some(act) = state.handed.get(&call).and_then(|acts| acts.iter().find(fits)) {
+        let asked_here = |body: &ActBody| {
+            state
+                .asked
+                .get(&call)
+                .is_some_and(|frames| frames.contains(body))
+        };
+        let fits = |act: &&SignedAct| {
+            act.body.at <= framed.at
+                && act.body
+                    == ActBody {
+                        at: act.body.at,
+                        ..framed.clone()
+                    }
+                && asked_here(&act.body)
+                && signed_for_its_use(act)
+        };
+        if let Some(act) = state
+            .handed
+            .get(&call)
+            .and_then(|acts| acts.iter().find(fits))
+        {
             return Ok(act.clone());
         }
         // The same frame asked again (its moment apart: the tick's resume after a yes, then the seat's telling) is
         // kept once: the device signs the first, which still fits.
         let frames = state.asked.entry(call).or_default();
-        if !frames.iter().any(|kept| *kept == ActBody { at: kept.at, ..framed.clone() }) {
+        if !frames.iter().any(|kept| {
+            *kept
+                == ActBody {
+                    at: kept.at,
+                    ..framed.clone()
+                }
+        }) {
             frames.push(framed);
         }
         state.asked_now = true;
-        Err(Refusal::new(crate::words::SIGN_THIS_FIRST, "this act is signed by the key on the caller's own device: sign the bytes this Gate keeps for the call, hand them in, and tell the same call again"))
+        Err(Refusal::new(
+            crate::words::SIGN_THIS_FIRST,
+            "this act is signed by the key on the caller's own device: sign the bytes this Gate keeps for the call, hand them in, and tell the same call again",
+        ))
     }
 }
 

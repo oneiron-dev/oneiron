@@ -230,6 +230,8 @@ fn lookup(
         floor: view.served_floor(),
         owner_access: None,
         run_facts: Vec::new(),
+        searched: view.was_searched(),
+        partial: false,
     };
     Ok(Lookup { out, document })
 }

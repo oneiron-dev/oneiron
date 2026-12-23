@@ -29,23 +29,35 @@ impl Gate {
     // TRIAL[gate-a2-2]: the fixed `CallAnswer` has no answer "sign this first" and the Gate keeps no state between a host's two steps; built: a second door beside `call` that proves and drafts and writes nothing; the land is an ordinary `call` whose input carries the signed act.
     pub fn prepare_invitee_accept(&self, req: &CallReq, times: Times) -> Result<ActBody, Refusal> {
         if req.verb != people::ACCEPT_INVITE {
-            return Err(Refusal::new(crate::words::NO_SUCH_VERB, format!("only {} has a prepare step", people::ACCEPT_INVITE)));
+            return Err(Refusal::new(
+                crate::words::NO_SUCH_VERB,
+                format!("only {} has a prepare step", people::ACCEPT_INVITE),
+            ));
         }
         let read = self.read_state(times);
-        let vault = read
-            .folded
-            .vault
-            .vault()
-            .ok_or_else(|| Refusal::new(part_b::words::NEEDS_ROOT, "a vault with no root takes no signed act; the accept lands as rows at once"))?;
+        let vault = read.folded.vault.vault().ok_or_else(|| {
+            Refusal::new(
+                part_b::words::NEEDS_ROOT,
+                "a vault with no root takes no signed act; the accept lands as rows at once",
+            )
+        })?;
         let challenge = self.challenge_for(req.call, times);
         let actor = judge::prove_actor(&read, req, &Origin::Host, &challenge)?;
-        let proved = judge::invitee_of(&actor)
-            .ok_or_else(|| Refusal::new(core_people::words::KEY_NOT_BOUND, "the caller is not an invitee proved by this invitation"))?;
+        let proved = judge::invitee_of(&actor).ok_or_else(|| {
+            Refusal::new(
+                core_people::words::KEY_NOT_BOUND,
+                "the caller is not an invitee proved by this invitation",
+            )
+        })?;
         let a: people::AcceptArgs = part_b::args(&req.verb, &req.input)?;
         let people::AcceptWith::Key { class, .. } = a.with else {
-            return Err(Refusal::new(core_people::words::KEY_NOT_BOUND, "only an accept with a key of the invitee's own has a prepare step"));
+            return Err(Refusal::new(
+                core_people::words::KEY_NOT_BOUND,
+                "only an accept with a key of the invitee's own has a prepare step",
+            ));
         };
-        let draft = core_people::invitee::invitee_accept_draft(&read.snapshot, &proved, a.secret, class)?;
+        let draft =
+            core_people::invitee::invitee_accept_draft(&read.snapshot, &proved, a.secret, class)?;
         let mut heads = core_vault::log::heads(&read.snapshot);
         heads.sort();
         Ok(draft.body(Some(vault), proved.key, 1, heads, times.authority))

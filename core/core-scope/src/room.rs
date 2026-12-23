@@ -169,6 +169,10 @@ impl RoomRoster {
     pub fn log(&self) -> &ChangeLog {
         &self.log
     }
+    /// The earliest moment recorded in this room's roster log (its creation time).
+    pub fn made_at(&self) -> Option<Moment> {
+        self.log.lines().map(Change::at).min()
+    }
 
     pub(crate) fn fold(&self) -> BTreeMap<Id, MemberFold> {
         self.log.fold(&self.roles)

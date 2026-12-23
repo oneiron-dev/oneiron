@@ -16,7 +16,7 @@ use crate::{KIND_CONFLICT, KIND_PEER, PURPOSE_HOLDING_DIGEST, TABLE_CONFLICT, TA
 use core_base::fingerprint::Id;
 use core_machine::{MachineId, MachinePart, Residence};
 use core_memory::index;
-use core_rows::memory::{TABLE_CLAIM, TABLE_HOLDERS, TABLE_RECORD};
+use core_rows::memory::{TABLE_CLAIM, TABLE_HOLDERS};
 use core_memory::shapes::{TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, TABLE_MARK};
 use core_rows::memory::TABLE_ENTITY;
 use core_memory::{Mark, WayIn, holders_key, lineage_key, mark_of, parts_of};
@@ -84,8 +84,8 @@ const CORE_NOTIONS: &[&str] = &[
 /// a pack lives in the windows of its world, as Memory's do). Every other table is the vault's
 /// structure, the core's stand-in for the page's "root document".
 // TRIAL[replica-6]: what each level holds is read from the pages (third pass: ARCH-0023b `#partial-sync`, `#predicted-residence`, ARCH-0068 `#sync-kinds`; the table in `crate::RESIDENCE_LEVELS`); "the root document" is read as the core notions' tables, and a pack's table as content (the second pass sent it as structure).
-fn is_content(table: &Name) -> bool {
-    [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM, TABLE_EDGE, TABLE_DOCUMENT].contains(table)
+pub fn is_content(table: &Name) -> bool {
+    core_memory::shapes::is_content_table(table)
         || table.is_under(&Name::new("memory.index"))
         || !CORE_NOTIONS.contains(&table.first_segment())
 }
@@ -102,21 +102,19 @@ struct Wants {
 
 fn wants_of(snapshot: &dyn WholeView, peer: &PeerWants) -> Wants {
     let said = follows_of(snapshot, peer.machine);
-    let mut opened = BTreeSet::new();
-    for key in said.iter().flat_map(|f| f.opened.iter()) {
-        opened.insert(key.clone());
-        opened.extend(parts_of(snapshot, key));
-    }
+    let opened = said.as_ref().map(|f| f.opened.clone()).unwrap_or_default();
     wants_with(peer, said.as_ref(), opened)
 }
 
 /// [`wants_of`] for the judgement of the ONE row at `key`: `opened` holds `key` when the peer opened
-/// that row or an entity it is a part of, and no other row. It reads the peer's own word and the
-/// key's bytes and scans no table, however many rows the peer opened. A full copy holds every row
-/// whatever it opened ([`level_holds`]): its word of what it opened is not looked at.
+/// that row or a parent entity/conversation it is a part of, and no other row. It reads the peer's own
+/// word and the key's bytes and scans no table, however many rows the peer opened. A full copy holds
+/// every row whatever it opened ([`level_holds`]): its word of what it opened is not looked at.
 fn wants_of_one_row(snapshot: &dyn WholeView, peer: &PeerWants, key: &RowKey) -> Wants {
     let said = follows_of(snapshot, peer.machine);
-    let opened = |f: &crate::Follows| f.opened.contains(key) || entities_of_part(key).iter().any(|e| f.opened.contains(e));
+    let opened = |f: &crate::Follows| {
+        f.opened.contains(key) || parents_of_part(key).iter().any(|p| f.opened.contains(p))
+    };
     let is_opened = peer.level != Level::FullCopy && said.as_ref().is_some_and(opened);
     wants_with(peer, said.as_ref(), is_opened.then(|| key.clone()).into_iter().collect())
 }
@@ -130,28 +128,64 @@ fn wants_with(peer: &PeerWants, said: Option<&crate::Follows>, opened: BTreeSet<
     }
 }
 
-/// The entities the row at `key` is a part of, by its key alone: `core_memory::parts_of` asked the
-/// other way (an entity's document, its claims, the edges from it and to it).
-// TRIAL[cw2-b4-replica-4]: the layout of a part's key is Memory's to say (an entity's stored id leads the key of its document, claim and edge rows; an edge's key holds the second entity's id next): this belongs beside `parts_of` in core-memory. Until it is there, `opened_one_row_tests` holds the two against each other.
-fn entities_of_part(key: &RowKey) -> Vec<RowKey> {
-    let ids = match &key.table {
+/// The parent entities or conversations the row at `key` is a part of, by its key alone (zero table scans):
+/// - `memory.edge`: both endpoint entities;
+/// - `memory.document` / `memory.claim`: the subject entity;
+/// - `memory.session` / `memory.turn` / `memory.message`: the conversation;
+/// - pack tables whose key leads with a 33-byte stored id followed by end, `/`, or another stored id:
+///   the entity or conversation with that id (covers `tasks.*`, `notes.*`, `talk.*`, etc.).
+fn parents_of_part(key: &RowKey) -> Vec<RowKey> {
+    let entity_ids = match &key.table {
         table if *table == TABLE_EDGE => 2,
         table if *table == TABLE_DOCUMENT || *table == TABLE_CLAIM => 1,
         _ => 0,
     };
-    key.key.chunks_exact(33).take(ids).filter(|id| Id::from_stored(id).is_some()).map(|id| RowKey::new(TABLE_ENTITY, id.to_vec())).collect()
+    if entity_ids > 0 {
+        return key
+            .key
+            .chunks_exact(33)
+            .take(entity_ids)
+            .filter(|id| Id::from_stored(id).is_some())
+            .map(|id| RowKey::new(TABLE_ENTITY, id.to_vec()))
+            .collect();
+    }
+    if core_rows::conversation::KEPT_TABLES.contains(&key.table)
+        && key.table != core_rows::conversation::TABLE_CONVERSATION
+    {
+        return core_rows::conversation::conversation_of(key).into_iter().collect();
+    }
+    if !CORE_NOTIONS.contains(&key.table.first_segment())
+        && let Some(first) = key.key.get(..33)
+        && Id::from_stored(first).is_some()
+    {
+        let rest = &key.key[33..];
+        let hangs = rest.is_empty()
+            || rest[0] == b'/'
+            || rest.get(..33).is_some_and(|next| Id::from_stored(next).is_some());
+        if hangs {
+            return vec![
+                RowKey::new(TABLE_ENTITY, first.to_vec()),
+                RowKey::new(core_rows::conversation::TABLE_CONVERSATION, first.to_vec()),
+            ];
+        }
+    }
+    Vec::new()
+}
+
+fn is_opened(want: &Wants, key: &RowKey) -> bool {
+    !want.opened.is_empty()
+        && (want.opened.contains(key) || parents_of_part(key).iter().any(|p| want.opened.contains(p)))
 }
 
 /// What a level holds of one row the peer's Grant admits, by the table [`crate::RESIDENCE_LEVELS`].
-/// Every level above thin holds the base: the structure, a thin index of the current windows
-/// (an entity written since the window's start: what exists, its title, its time) and what it
-/// opened ("Every other machine holds the root document, a thin index and what it opened",
-/// CROSS-ARCH-0024 `#path-e-residence`); the other levels add to it ("It extends OF-534 along the
-/// world and month windows", `#my-network` item 02).
-// TRIAL[replica-27]: the core has no form for a thin index entry (what exists, titles and times, without the body); built: the entity row itself, without its parts; a record, a claim, an edge or a document in the window comes only by another rule.
+/// Every level above thin holds the base: the structure, a thin index of what exists (via
+/// `replica.thin_index`), and what it opened ("Every other machine holds the root document, a thin
+/// index and what it opened", CROSS-ARCH-0024 `#path-e-residence`); the other levels add to it.
 fn level_holds(level: Level, want: &Wants, key: &RowKey, row: &Row) -> bool {
     let in_window = want.since.is_some_and(|s| row.stamp.when >= s);
-    let base = !is_content(&key.table) || want.opened.contains(key) || (key.table == TABLE_ENTITY && in_window);
+    let base = !is_content(&key.table)
+        || is_opened(want, key)
+        || (key.table == TABLE_ENTITY && in_window);
     match level {
         Level::Thin => false,
         Level::Shallow => base,
@@ -317,8 +351,45 @@ pub fn sends_to(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWan
 /// of its own sender. It reads the snapshot handed in and nothing else: no Store's bytes, no row
 /// outside what `units_for_peer` would give this peer.
 pub fn row_unit_for_peer(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants, catalogue_table: Option<&Name>, key: &RowKey) -> Option<Unit> {
-    let row = snapshot.get(key).filter(|_| sends_to(snapshot, machines, peer))?;
-    unit_for_peer(snapshot, peer, &wants_of_one_row(snapshot, peer, key), catalogue_table, key, &row).filter(|u| matches!(u, Unit::Row(_)))
+    if !sends_to(snapshot, machines, peer) {
+        return None;
+    }
+    if let Some(row) = snapshot.get(key) {
+        let matched = unit_for_peer(snapshot, peer, &wants_of_one_row(snapshot, peer, key), catalogue_table, key, &row)
+            .filter(|u| matches!(u, Unit::Row(c) if c.key == *key));
+        if matched.is_some() || key.table != crate::TABLE_THIN_INDEX {
+            return matched;
+        }
+    }
+    // Thin index rows are synthesized from unopened entities on a full copy (zero table scans).
+    if key.table == crate::TABLE_THIN_INDEX
+        && let Some(target) = crate::thin_index::target_of_thin_index_key(key)
+        && let Some(row) = snapshot.get(&target)
+    {
+        return unit_for_peer(snapshot, peer, &wants_of_one_row(snapshot, peer, &target), catalogue_table, &target, &row)
+            .filter(|u| matches!(u, Unit::Row(c) if c.key == *key));
+    }
+    None
+}
+
+/// Packages ONE row at `key` as a travelling `Unit::Row` for `peer` when `peer` is in the vault,
+/// its `Carriage` admits the row's place, the row travels and is not kept out by any delete/erase
+/// mark — bypassing only `level_holds` for an on-demand fetch whose caller authorization was already
+/// proved by the Gate's `NarrowedView`.
+pub fn row_unit_if_admitted(
+    snapshot: &dyn WholeView,
+    machines: &MachinePart,
+    peer: &PeerWants,
+    catalogue_table: Option<&Name>,
+    key: &RowKey,
+) -> Option<Unit> {
+    if !sends_to(snapshot, machines, peer) {
+        return None;
+    }
+    let row = snapshot.get(key)?;
+    let full = PeerWants { level: Level::FullCopy, ..peer.clone() };
+    let want = wants_with(&full, None, BTreeSet::new());
+    unit_for_peer(snapshot, &full, &want, catalogue_table, key, &row).filter(|u| matches!(u, Unit::Row(_)))
 }
 
 /// The unit one row is sent as, or none when this peer is not sent it.
@@ -346,7 +417,30 @@ fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catal
             _ => Unit::Row(CarriedRow::new(key.clone(), row.clone(), MergeRule::StrongerMark, Vec::new())),
         });
     }
-    if !peer.carriage.admits(&row.place) || kept_out(snapshot, key, row) || !level_holds(peer.level, want, key, row) {
+    if !peer.carriage.admits(&row.place) || kept_out(snapshot, key, row) {
+        return None;
+    }
+    if key.table == crate::TABLE_THIN_INDEX {
+        if peer.level == Level::Thin || peer.level == Level::FullCopy {
+            return None;
+        }
+        // If this machine also holds the full target row, visiting the target emits the authoritative unit.
+        if let Some(target) = crate::thin_index::target_of_thin_index_key(key)
+            && snapshot.get(&target).is_some()
+        {
+            return None;
+        }
+        return Some(Unit::Row(CarriedRow::new(
+            key.clone(),
+            row.clone(),
+            MergeRule::LaterStamp,
+            Vec::new(),
+        )));
+    }
+    if !level_holds(peer.level, want, key, row) {
+        if peer.level != Level::Thin && key.table == TABLE_ENTITY {
+            return crate::thin_index::unit_for_entity(snapshot, key, row);
+        }
         return None;
     }
     // A row read by its holders alone reaches a peer only with the list it is judged by (the row only named holders

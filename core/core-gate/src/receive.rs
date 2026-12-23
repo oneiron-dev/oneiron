@@ -42,7 +42,7 @@ pub(crate) mod handed;
 pub use send::{Handing, Outgoing, Pass};
 mod model_ids;
 mod pending;
-mod send;
+pub(crate) mod send;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -356,6 +356,79 @@ impl Gate {
         let verb = crate::core_body::part_b::replica::SAY_FOLLOWS;
         let plan = crate::open::plan_of(call, verb, Holder::machine(self.machine), Origin::Host, ReceiptEnd::Applied, batch);
         Ok(crate::commit::commit_at(self, plan, times)?.receipt)
+    }
+
+    /// Adds `opened` to this machine's `replica.follows` row (`core_replica::say_opened`) so that
+    /// future sync automatically delivers updates for every opened item/room. No-op (zero commit)
+    /// when every key in `opened` is already recorded.
+    pub fn record_opened(&mut self, opened: &[core_rows::store::RowKey], times: Times) -> Result<bool, Refusal> {
+        self.serves()?;
+        let view = self.store.snapshot();
+        let this = MachineId(self.machine);
+        let existing = core_replica::follows_of(&view, this);
+        let new_keys: Vec<core_rows::store::RowKey> = opened
+            .iter()
+            .filter(|k| existing.as_ref().is_none_or(|f| !f.opened.contains(*k)))
+            .cloned()
+            .collect();
+        if new_keys.is_empty() {
+            return Ok(false);
+        }
+        let carries = core_replica::Carriage::of(&self.folded.grant, this);
+        let batch = core_replica::say_opened(&view, this, &carries, &new_keys, times.recording)?;
+        let call = CallId(Id::of(
+            PURPOSE_RECEIVE,
+            &[b"say_opened", &self.machine.to_stored(), &self.seq().to_le_bytes()],
+        ));
+        let verb = crate::core_body::part_b::replica::SAY_FOLLOWS;
+        let plan = crate::open::plan_of(
+            call,
+            verb,
+            Holder::machine(self.machine),
+            Origin::Host,
+            ReceiptEnd::Applied,
+            batch,
+        );
+        let _ = crate::commit::commit_at(self, plan, times)?;
+        Ok(true)
+    }
+
+    /// True when this copy has joined, is NOT the vault's home machine, and its residence level
+    /// in force is below `Level::FullCopy` (e.g. default `Level::Shallow`).
+    pub fn is_shallow_copy(&self, times: Times) -> bool {
+        if !self.copy.joined {
+            return false;
+        }
+        let this = MachineId(self.machine);
+        if self.folded.machine.effective_home() == Some(this) {
+            return false;
+        }
+        let snapshot = self.store.snapshot();
+        let level = handed::level_in_force(
+            &snapshot,
+            &self.tables,
+            &self.folded.grant,
+            this,
+            times.authority,
+        );
+        level != core_replica::Level::FullCopy
+    }
+
+    /// The preferred peer machine to fetch content or forward searches to (the home machine when
+    /// standing and distinct from this machine; otherwise another standing machine in the vault).
+    pub fn fetch_peer(&self) -> Option<MachineId> {
+        let this = MachineId(self.machine);
+        if let Some(home) = self.folded.machine.effective_home()
+            && home != this
+            && self.folded.machine.is_in(&home)
+        {
+            return Some(home);
+        }
+        self.folded
+            .machine
+            .everyone_in()
+            .into_iter()
+            .find(|m| *m != this)
     }
 }
 

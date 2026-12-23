@@ -1227,9 +1227,11 @@ impl MemoryCalls for ActMemory<'_> {
         narrowed::read_rows_after(view, table, filter, prefix, after, limit)
     }
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
+        self.0.note_searched();
         narrowed::plain_search(view, query)
     }
     fn search_each(&self, view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
+        self.0.note_searched();
         if matches!(self.0.body(), BodyOf::Pack(_)) && std::ptr::addr_eq(view, self.0 as &dyn View)
         {
             let base = self.0.whole();

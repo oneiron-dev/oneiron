@@ -56,6 +56,33 @@ pub const SEAL_IMAGE: Name = Name::new("replica.seal_image");
 pub const HAND_OVER_HOME: Name = Name::new("replica.hand_over_home");
 pub const NO_OTHER_MACHINE_LEFT: Name = Name::new("replica.no_other_machine_left");
 pub const SAY_FOLLOWS: Name = Name::new("replica.say_follows");
+pub const THIN_INDEX: Name = Name::new("replica.thin_index");
+
+/// Input of `replica.thin_index`: optional kind filter (`scope.room`, `tasks.task`, `notes.note`, ...).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThinIndexArgs {
+    #[serde(default)]
+    pub kind: Option<Name>,
+}
+
+/// One item visible to the caller in the thin index: what exists, its title and its time,
+/// without any body, document, or turns.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThinIndexItem {
+    pub key: core_rows::store::RowKey,
+    pub kind: Name,
+    pub place: core_rows::scope::Place,
+    pub title: String,
+    pub time: core_rows::scope::Moment,
+    /// True when the full row is locally held on this machine; false when only the thin index line is held.
+    pub local: bool,
+}
+
+/// Output of `replica.thin_index`: all rooms, tasks, notes and entities visible to this caller at the act's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThinIndexSeen {
+    pub items: Vec<ThinIndexItem>,
+}
 
 /// `replica.say_follows` (its input form `replica.say_follows_args`): what this machine follows,
 /// in Replica's row `replica.follows` (the worlds, the start of its window, what it opened). The
@@ -140,11 +167,132 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
             decl: write(NO_OTHER_MACHINE_LEFT, "replica.nothing", "replica.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &copies, &[], NO_OTHER_MACHINE_LEFT),
             run: no_other_machine_left,
         },
+        CoreVerb {
+            decl: core_pack_api::VerbDecl {
+                power: core_decls::grant::powers::READ,
+                ..core_pack_api::VerbDecl::read(
+                    THIN_INDEX,
+                    Name::new("replica.thin_index_args"),
+                    Name::new("replica.thin_index_seen"),
+                )
+            },
+            run: thin_index,
+        },
     ]
 }
 
 /// Replica's `say_follows` for the machine that calls: only a machine for itself (Replica refuses
 /// another machine's row), and only worlds its Grant admits (`Carriage::of`, as `receive` reads it).
+/// `replica.thin_index`: lists every room, task, note and entity visible to the caller at `cx.place`
+/// by title and time, combining folded room rosters (`scope.room` + `scope.room_description`), locally
+/// held content entities (`memory.entity`), and thin index rows (`replica.thin_index`).
+/// Strictly enforces caller identity, place scope, room roster membership, held-row `readers`, and
+/// delete/erase/archive presence — never leaking rooms or held items the caller cannot see.
+fn thin_index(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    use core_scope::ScopeValueRules;
+    let a: ThinIndexArgs = args(&THIN_INDEX, input)?;
+    let matches_kind = |kind: &Name| a.kind.as_ref().is_none_or(|wanted| wanted == kind);
+    let mut items: Vec<ThinIndexItem> = Vec::new();
+    let mut seen_targets: BTreeSet<core_rows::store::RowKey> = BTreeSet::new();
+
+    // 1. Rooms: authorized identically to `scope.read_rooms`.
+    let room_kind = core_scope::TABLE_ROOM;
+    if matches_kind(&room_kind)
+        && let Ok(person) = super::person_of(cx)
+        && facts.folded.people.is_in(&person)
+    {
+        let standing = if facts.owner_access().is_open() {
+            core_scope::VaultStanding::Owner
+        } else {
+            core_scope::VaultStanding::Other
+        };
+        for (_, row) in view.scan(&core_scope::TABLE_ROOM, b"") {
+            let Ok(room) = core_scope::room::RoomRoster::from_bytes(&row.body) else {
+                continue;
+            };
+            if !room.place().is_inside(&cx.place)
+                || room.read_by(&person.0, standing, &core_rows::scope::Window::ALWAYS).is_none()
+            {
+                continue;
+            }
+            let key = core_rows::store::RowKey::by_id(core_scope::TABLE_ROOM, room.room());
+            let title = core_scope::description::read(view, room.room())
+                .and_then(|d| d.title)
+                .unwrap_or_default();
+            let time = room.made_at().unwrap_or(row.stamp.when);
+            seen_targets.insert(key.clone());
+            items.push(ThinIndexItem {
+                key,
+                kind: room_kind.clone(),
+                place: *room.place(),
+                title,
+                time,
+                local: true,
+            });
+        }
+    }
+
+    // 2. Locally held entities (tasks, notes, etc.): authorized via `core_memory::read_rows`.
+    let filter = core_memory::read::Filter {
+        kinds: a.kind.iter().cloned().collect(),
+        inside: Some(cx.place),
+        written: core_rows::scope::Window::ALWAYS,
+    };
+    for seen in core_memory::read_rows(view, &cx.scope, &core_rows::memory::TABLE_ENTITY, &filter, 0) {
+        if let Some(body) = seen.row.read::<core_rows::memory::EntityBody>() {
+            seen_targets.insert(seen.key.clone());
+            items.push(ThinIndexItem {
+                key: seen.key,
+                kind: seen.row.kind,
+                place: seen.row.place,
+                title: body.label,
+                time: seen.row.stamp.when,
+                local: true,
+            });
+        }
+    }
+
+    // 3. Thin index rows (`replica.thin_index`) for unopened entities on a shallow machine.
+    for (_, row) in view.scan(&core_replica::TABLE_THIN_INDEX, b"") {
+        let Ok(entry) = row.read_in_form::<core_replica::ThinIndexEntry>() else {
+            continue;
+        };
+        if seen_targets.contains(&entry.target) || !matches_kind(&entry.kind) {
+            continue;
+        }
+        if !row.place.is_inside(&cx.place) {
+            continue;
+        }
+        if !cx.scope.admits(&row.place, row.stamp.when, 0) {
+            continue;
+        }
+        if !core_memory::readers_field_admits(view, &cx.scope, &row) {
+            continue;
+        }
+        if core_memory::presence(view, &entry.target)
+            .is_some_and(|p| p != core_memory::PresenceState::Shown)
+        {
+            continue;
+        }
+        seen_targets.insert(entry.target.clone());
+        items.push(ThinIndexItem {
+            key: entry.target,
+            kind: entry.kind,
+            place: row.place,
+            title: entry.title,
+            time: entry.time,
+            local: false,
+        });
+    }
+
+    items.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.key.cmp(&b.key)));
+    Ok(CoreAnswer {
+        output: output(&ThinIndexSeen { items }),
+        batch: Batch::new(),
+        acts: Vec::new(),
+    })
+}
+
 fn say_follows(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: SayFollowsArgs = args(&SAY_FOLLOWS, input)?;
     let this = super::this_machine(facts);
@@ -465,4 +613,6 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<HandOverOnCompareArgs>(Name::new("replica.hand_over_args"));
     w.bytes(Name::new("replica.hand_over_record"));
     w.form::<SayFollowsArgs>(Name::new("replica.say_follows_args"));
+    w.form::<ThinIndexArgs>(Name::new("replica.thin_index_args"));
+    w.form::<ThinIndexSeen>(Name::new("replica.thin_index_seen"));
 }

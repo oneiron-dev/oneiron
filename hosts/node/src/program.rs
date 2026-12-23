@@ -605,6 +605,7 @@ impl Program {
                 runner_line(ports.runner.is_some(), python)
             );
         };
+        opening.ports.peer_fetch = Some(Arc::new(path.clone()));
         let opening = Opening {
             path: SharedPath::new(path.clone()),
             network,

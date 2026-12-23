@@ -202,6 +202,8 @@ pub struct NarrowedView {
     run_sight: Option<Box<RunSightState>>,
     /// What the input-only runs on this act's way were given ([`NarrowedView::with_inputs_only`]).
     inputs: inputs::InputsOnly,
+    /// Set when the body ran a Memory search (`plain_search` or `search_each`) through this view.
+    searched: std::cell::Cell<bool>,
 }
 
 struct RunSightState {
@@ -443,7 +445,17 @@ impl NarrowedView {
             documents_given: RefCell::new(BTreeMap::new()),
             run_sight: None,
             inputs: inputs::InputsOnly::default(),
+            searched: std::cell::Cell::new(false),
         }
+    }
+
+    pub(crate) fn note_searched(&self) {
+        self.searched.set(true);
+    }
+
+    /// True if the body ran a Memory word/vector search (`plain_search` or `search_each`) on this view.
+    pub fn was_searched(&self) -> bool {
+        self.searched.get()
     }
 
     /// The name a sum is kept under: what was asked, whose body reads, each reader (the moment its value was

@@ -63,6 +63,7 @@ pub mod path;
 mod reach;
 pub mod receive;
 pub mod residence;
+pub mod thin_index;
 pub mod unit;
 
 #[cfg(test)]
@@ -121,7 +122,7 @@ mod sends_changes_tests;
 pub use residence::{RESIDENCE_LEVELS, ResidenceLevelRow, level_row, residence_level};
 
 pub use behind::{
-    Level, PeerWants, caught_up, eviction, exchanged, fresh_state_for, holding_digest, row_unit_for_peer, take_replacement, take_replacement_with, units_for_peer, units_for_peer_counted, units_for_rows, wants_mark,
+    Level, PeerWants, caught_up, eviction, exchanged, fresh_state_for, holding_digest, is_content, row_unit_for_peer, row_unit_if_admitted, take_replacement, take_replacement_with, units_for_peer, units_for_peer_counted, units_for_rows, wants_mark,
 };
 #[allow(deprecated)]
 pub use holding::erase_progress;
@@ -138,6 +139,7 @@ pub use bytes::{
     name_uses, piece_to_serve,
 };
 pub use receive::{Handed, Outcome, RemovalCut, Taken, Then, drop_set_aside, receive, receive_with_bytes, receive_with_cuts, relink, retry_held};
+pub use thin_index::{ThinIndexEntry, target_of_thin_index_key, thin_index_key};
 pub use unit::{CarriedRow, CarriedUse, CatalogueUnit, MarkUnit, Unit, decode, encode};
 
 // What Run and the Gate must know of this copy (seam 11) is a plain value of `core-rows`; named here for the crates
@@ -172,6 +174,9 @@ pub const KIND_PEER: Name = Name::new("replica.peer");
 /// Per machine, what it says it follows: its worlds, its window, what it opened (third pass).
 pub const TABLE_FOLLOWS: Name = Name::new("replica.follows");
 pub const KIND_FOLLOWS: Name = Name::new("replica.follows");
+/// Thin index entries for shallow machines: what exists, titles and times without bodies.
+pub const TABLE_THIN_INDEX: Name = Name::new("replica.thin_index");
+pub const KIND_THIN_INDEX: Name = Name::new("replica.thin_index");
 
 /// The work owed when an arriving row of a kind that is indexed lands: Memory's index entries
 /// are made from it at `tick` (step 2, 4.4: "markers for the indexes").
@@ -259,6 +264,8 @@ pub fn kinds() -> Vec<KindDecl> {
         local(KIND_PEER, TABLE_PEER, "how far this copy is behind a peer is this copy's own state"),
         // Third pass: a machine's word about what it follows travels, so every sender reads it.
         KindDecl::new(KIND_FOLLOWS, TABLE_FOLLOWS, Shape::Table),
+        // Thin index entries travel to shallow/partial peers.
+        KindDecl::new(KIND_THIN_INDEX, TABLE_THIN_INDEX, Shape::Table),
     ]
 }
 

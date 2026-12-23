@@ -28,15 +28,28 @@ pub struct HookNote {
 impl HookNote {
     // TRIAL[join-hook-duration]: a length of time is read from one steady clock by the host that ran the step and handed in as a value (`core_rows::time`); the host's `Clock` port gives moments only, so a hook's run is recorded as not measured here.
     pub(crate) fn of(hook: &Name, note: String) -> HookNote {
-        HookNote { hook: hook.clone(), note, took: Measured::NotMeasured(NotMeasured::NotSupportedHere) }
+        HookNote {
+            hook: hook.clone(),
+            note,
+            took: Measured::NotMeasured(NotMeasured::NotSupportedHere),
+        }
     }
 
     /// Need SKILL-N4: a note is a pack's free text kept on a stored row. One that holds a value of a pattern of
     /// Secret's scan other than `allowed` is kept as a line that names the pattern, never a byte of it; a hook's
     /// note refuses nothing (PK21), so the act goes on.
     pub(crate) fn scanned(&self, allowed: Option<&Name>) -> HookNote {
-        let kept = |pattern: Name| format!("the note held a value of the pattern {pattern} and is not kept; the Setting {} lets one pattern through", core_secret::scan::KEY_SCAN_ALLOWS_PATTERN);
-        HookNote { note: core_secret::scan::first_pattern_in(self.note.as_bytes(), allowed).map_or_else(|| self.note.clone(), kept), ..self.clone() }
+        let kept = |pattern: Name| {
+            format!(
+                "the note held a value of the pattern {pattern} and is not kept; the Setting {} lets one pattern through",
+                core_secret::scan::KEY_SCAN_ALLOWS_PATTERN
+            )
+        };
+        HookNote {
+            note: core_secret::scan::first_pattern_in(self.note.as_bytes(), allowed)
+                .map_or_else(|| self.note.clone(), kept),
+            ..self.clone()
+        }
     }
 }
 
@@ -67,21 +80,40 @@ pub fn read_measurement(view: &dyn View, call: &CallId) -> Option<Measurement> {
 /// `allowed`: the one pattern of Secret's scan the Owner lets through ([`HookNote::scanned`]).
 /// The packs' need MR18-1: the rows an act FURTHER OUT read, which reach this act through its request
 /// (`Origin::Nested::read`), are named too, so a kept answer made from them leaves with their erase.
-pub(super) fn row(f: &Flight, place: Place, notes: &[HookNote], allowed: Option<&Name>, served: &[ServedRow], inside: &[RowKey], keeps: bool) -> Batch {
+pub(super) fn row(
+    f: &Flight,
+    place: Place,
+    notes: &[HookNote],
+    allowed: Option<&Name>,
+    served: &[ServedRow],
+    inside: &[RowKey],
+    keeps: bool,
+) -> Batch {
     let above: &[(RowKey, core_base::fingerprint::Id)] = match &f.origin {
         crate::types::Origin::Nested { read, .. } => read,
         _ => &[],
     };
-    if notes.is_empty() && !(keeps && !(served.is_empty() && inside.is_empty() && above.is_empty())) {
+    if notes.is_empty() && !(keeps && !(served.is_empty() && inside.is_empty() && above.is_empty()))
+    {
         return Batch::new();
     }
     let body = Measurement {
         call: f.call,
         verb: f.row.entry.decl.name.clone(),
         hooks: notes.iter().map(|note| note.scanned(allowed)).collect(),
-        served: served.iter().map(|s| s.key.clone()).chain(inside.iter().cloned()).chain(above.iter().map(|(key, _)| key.clone())).collect(),
+        served: served
+            .iter()
+            .map(|s| s.key.clone())
+            .chain(inside.iter().cloned())
+            .chain(above.iter().map(|(key, _)| key.clone()))
+            .collect(),
     };
-    Batch::new().put(Draft::of(measurement_key(&f.call), KIND_MEASUREMENT, place, &body))
+    Batch::new().put(Draft::of(
+        measurement_key(&f.call),
+        KIND_MEASUREMENT,
+        place,
+        &body,
+    ))
 }
 
 /// For an erase's sweep (the audit's H14; cards T11 and T21): what the Gate kept of every act that READ one of the
@@ -95,14 +127,33 @@ pub(crate) fn drop_kept_of_rows_read(view: &dyn View, erased: &[RowKey]) -> Batc
     use core_rows::store::Expected;
     let mut batch = Batch::new();
     for (_, row) in view.scan(&TABLE_MEASUREMENT, &[]) {
-        let Some(measured) = row.read::<Measurement>().filter(|measured| measured.served.iter().any(|served| erased.contains(served))) else { continue };
+        let Some(measured) = row
+            .read::<Measurement>()
+            .filter(|measured| measured.served.iter().any(|served| erased.contains(served)))
+        else {
+            continue;
+        };
         let at = measurement_key(&measured.call);
-        batch = batch.expect(at.clone(), Expected::Version(row.version())).delete(at);
+        batch = batch
+            .expect(at.clone(), Expected::Version(row.version()))
+            .delete(at);
         let call_at = RowKey::by_id(crate::kinds::TABLE_CALL, measured.call.0);
-        let Some(stored) = view.get(&call_at) else { continue };
-        if let Some(mut kept) = stored.read::<KeptCall>().filter(|kept| kept.answer.is_some()) {
+        let Some(stored) = view.get(&call_at) else {
+            continue;
+        };
+        if let Some(mut kept) = stored
+            .read::<KeptCall>()
+            .filter(|kept| kept.answer.is_some())
+        {
             kept.answer = None;
-            batch = batch.expect(call_at.clone(), Expected::Version(stored.version())).put(Draft::of(call_at, crate::kinds::KIND_CALL, stored.place, &kept));
+            batch = batch
+                .expect(call_at.clone(), Expected::Version(stored.version()))
+                .put(Draft::of(
+                    call_at,
+                    crate::kinds::KIND_CALL,
+                    stored.place,
+                    &kept,
+                ));
         }
     }
     batch

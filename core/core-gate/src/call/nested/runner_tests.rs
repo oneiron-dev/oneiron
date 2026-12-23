@@ -10,9 +10,20 @@ use core_pack_api::ContentHash;
 struct OneImport(BTreeSet<RunnerInstance>);
 
 impl LocalRunner for OneImport {
-    fn start(&mut self, _act: [u8; 32], instance: RunnerInstance, start: &RunnerStart, _code: &[u8]) -> RunnerStep {
+    fn start(
+        &mut self,
+        _act: [u8; 32],
+        instance: RunnerInstance,
+        start: &RunnerStart,
+        _code: &[u8],
+    ) -> RunnerStep {
         self.0.insert(instance);
-        RunnerStep::Import { instance, step: 1, import: SEARCH, args: start.input.clone() }
+        RunnerStep::Import {
+            instance,
+            step: 1,
+            import: SEARCH,
+            args: start.input.clone(),
+        }
     }
     fn resume(&mut self, _act: [u8; 32], _resume: &RunnerResume) -> RunnerStep {
         RunnerStep::Done { output: Vec::new() }
@@ -26,7 +37,12 @@ const SEARCH: Name = Name::new("code.tool.search");
 const ACT: [u8; 32] = [1; 32];
 
 fn request(input: &[u8]) -> RunnerStart {
-    RunnerStart::new(ContentHash::of(b"code"), input.to_vec(), Name::new("test.fence"), vec![SEARCH])
+    RunnerStart::new(
+        ContentHash::of(b"code"),
+        input.to_vec(),
+        Name::new("test.fence"),
+        vec![SEARCH],
+    )
 }
 
 fn handle(n: usize) -> [u8; 32] {
@@ -41,13 +57,19 @@ fn start(bindings: &mut Bindings, local: &mut OneImport, n: usize, input: &[u8])
         Ok(instance) => local.start(ACT, instance, &start, b"code"),
         Err(diverged) => return diverged,
     };
-    let step = bindings.slots.get_mut(&handle(n)).expect("bound").after(step);
+    let step = bindings
+        .slots
+        .get_mut(&handle(n))
+        .expect("bound")
+        .after(step);
     bindings.forget_past_the_bounds(local);
     step
 }
 
 fn diverged() -> RunnerStep {
-    RunnerStep::Trapped { word: runner::REPLAY_DIVERGED }
+    RunnerStep::Trapped {
+        word: runner::REPLAY_DIVERGED,
+    }
 }
 
 /// The door at the bound: the open Gate keeps the steps of at most `MAX_RUNNER_SLOTS` slots; the slot past it forgets
@@ -57,28 +79,66 @@ fn diverged() -> RunnerStep {
 fn past_the_bound_of_slots_the_oldest_is_forgotten_and_its_rerun_diverges() {
     let (mut bindings, mut local) = (Bindings::default(), OneImport::default());
     for n in 0..MAX_RUNNER_SLOTS {
-        assert!(matches!(start(&mut bindings, &mut local, n, b"in"), RunnerStep::Import { .. }));
+        assert!(matches!(
+            start(&mut bindings, &mut local, n, b"in"),
+            RunnerStep::Import { .. }
+        ));
     }
-    assert_eq!((bindings.slots.len(), local.0.len()), (MAX_RUNNER_SLOTS, MAX_RUNNER_SLOTS), "at the bound, none is forgotten");
-    assert!(matches!(start(&mut bindings, &mut local, MAX_RUNNER_SLOTS, b"in"), RunnerStep::Import { .. }));
-    assert_eq!(bindings.slots.len(), MAX_RUNNER_SLOTS, "one past the bound forgets one");
-    assert_eq!(local.0.len(), MAX_RUNNER_SLOTS, "the forgotten slot's guest ended");
+    assert_eq!(
+        (bindings.slots.len(), local.0.len()),
+        (MAX_RUNNER_SLOTS, MAX_RUNNER_SLOTS),
+        "at the bound, none is forgotten"
+    );
+    assert!(matches!(
+        start(&mut bindings, &mut local, MAX_RUNNER_SLOTS, b"in"),
+        RunnerStep::Import { .. }
+    ));
+    assert_eq!(
+        bindings.slots.len(),
+        MAX_RUNNER_SLOTS,
+        "one past the bound forgets one"
+    );
+    assert_eq!(
+        local.0.len(),
+        MAX_RUNNER_SLOTS,
+        "the forgotten slot's guest ended"
+    );
     let held = local.0.len();
-    assert_eq!(start(&mut bindings, &mut local, 0, b"in"), diverged(), "the oldest slot's re-run");
+    assert_eq!(
+        start(&mut bindings, &mut local, 0, b"in"),
+        diverged(),
+        "the oldest slot's re-run"
+    );
     assert_eq!(local.0.len(), held, "nothing started for it");
-    assert!(matches!(start(&mut bindings, &mut local, 1, b"in"), RunnerStep::Import { .. }), "a slot within the bound replays");
+    assert!(
+        matches!(
+            start(&mut bindings, &mut local, 1, b"in"),
+            RunnerStep::Import { .. }
+        ),
+        "a slot within the bound replays"
+    );
 }
 
 /// The door of the bound on steps: past `MAX_RUNNER_STEPS` digests in all, the oldest slot is forgotten too.
 #[test]
 fn past_the_bound_of_steps_the_oldest_slot_is_forgotten() {
     let (mut bindings, mut local) = (Bindings::default(), OneImport::default());
-    assert!(matches!(start(&mut bindings, &mut local, 0, b"in"), RunnerStep::Import { .. }));
+    assert!(matches!(
+        start(&mut bindings, &mut local, 0, b"in"),
+        RunnerStep::Import { .. }
+    ));
     let slot = bindings.slots.get_mut(&handle(0)).expect("bound");
     for n in 2..=MAX_RUNNER_STEPS as u32 {
-        slot.steps.insert(n, digest(PURPOSE_RUNNER_ASKED, &[&n.to_le_bytes()]));
+        slot.steps
+            .insert(n, digest(PURPOSE_RUNNER_ASKED, &[&n.to_le_bytes()]));
     }
-    assert!(matches!(start(&mut bindings, &mut local, 1, b"in"), RunnerStep::Import { .. }), "one step past the bound");
+    assert!(
+        matches!(
+            start(&mut bindings, &mut local, 1, b"in"),
+            RunnerStep::Import { .. }
+        ),
+        "one step past the bound"
+    );
     assert!(!bindings.slots.contains_key(&handle(0)) && bindings.slots.contains_key(&handle(1)));
     assert_eq!(start(&mut bindings, &mut local, 0, b"in"), diverged());
 }
@@ -89,9 +149,16 @@ fn past_the_bound_of_steps_the_oldest_slot_is_forgotten() {
 fn only_a_read_that_answered_forgets_its_slots_at_its_end() {
     for (answered, kept, left) in [(true, false, 0), (false, false, 1), (true, true, 1)] {
         let (mut bindings, mut local) = (Bindings::default(), OneImport::default());
-        assert!(matches!(start(&mut bindings, &mut local, 0, b"in"), RunnerStep::Import { .. }));
+        assert!(matches!(
+            start(&mut bindings, &mut local, 0, b"in"),
+            RunnerStep::Import { .. }
+        ));
         bindings.end_act(ACT, (answered, kept), Some(&mut local));
-        assert_eq!((bindings.slots.len(), local.0.len()), (left, 0), "{answered} {kept}");
+        assert_eq!(
+            (bindings.slots.len(), local.0.len()),
+            (left, 0),
+            "{answered} {kept}"
+        );
     }
 }
 
@@ -101,9 +168,19 @@ fn only_a_read_that_answered_forgets_its_slots_at_its_end() {
 #[test]
 fn a_start_with_another_request_on_a_slot_with_kept_steps_diverges() {
     let (mut bindings, mut local) = (Bindings::default(), OneImport::default());
-    let RunnerStep::Import { instance: first, .. } = start(&mut bindings, &mut local, 0, b"in") else { panic!("an import") };
+    let RunnerStep::Import {
+        instance: first, ..
+    } = start(&mut bindings, &mut local, 0, b"in")
+    else {
+        panic!("an import")
+    };
     assert_eq!(start(&mut bindings, &mut local, 0, b"other"), diverged());
-    assert!(local.0.is_empty(), "the guest left waiting ended, and nothing started");
-    let RunnerStep::Import { instance, .. } = start(&mut bindings, &mut local, 0, b"in") else { panic!("the same request replays") };
+    assert!(
+        local.0.is_empty(),
+        "the guest left waiting ended, and nothing started"
+    );
+    let RunnerStep::Import { instance, .. } = start(&mut bindings, &mut local, 0, b"in") else {
+        panic!("the same request replays")
+    };
     assert_ne!(instance, first);
 }

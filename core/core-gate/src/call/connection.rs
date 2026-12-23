@@ -33,12 +33,17 @@ pub struct BoundKey {
     machine: Id,
     boot: Id,
     bound_holder: Holder,
+    handshake: (core_people::Challenge, Presented),
 }
 
 impl BoundKey {
     /// The verified public key bound to this connection.
     pub fn key(&self) -> PublicKey {
         self.key
+    }
+
+    pub(super) fn handshake(&self) -> &(core_people::Challenge, Presented) {
+        &self.handshake
     }
 
     /// Re-resolves this bound key live against `gate` and `read`, rejecting vault/instance
@@ -218,6 +223,7 @@ impl Gate {
             machine: self.machine,
             boot: self.boot,
             bound_holder: actor.holder(),
+            handshake: (challenge, presented.clone()),
         })
     }
 

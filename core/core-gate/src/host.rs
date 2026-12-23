@@ -10,6 +10,11 @@ use std::sync::Arc;
 
 pub mod model_channel;
 pub mod named;
+pub mod peer_fetch;
+
+pub use peer_fetch::{
+    PeerFetchPort, PeerReadOutcome, PeerReadRequest, PeerReadResponse, PresentedWire,
+};
 
 /// What a host gets back from `call`.
 #[derive(Clone, Debug)]
@@ -114,6 +119,9 @@ pub struct Ports {
     /// Immutable host registry of trusted model channel links ([`model_channel::Registry`]).
     /// Empty by default: no model operation resolves or dispatches without explicit host wiring.
     pub model_channels: model_channel::Registry,
+    /// On-demand read and search forwarding port for shallow copies ([`PeerFetchPort`]).
+    /// Empty by default (offline / standalone).
+    pub peer_fetch: Option<Arc<dyn PeerFetchPort + Send + Sync>>,
 }
 
 impl Ports {

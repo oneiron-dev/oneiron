@@ -345,6 +345,14 @@ pub struct Receipt {
     /// again, unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<core_rows::act::Cost>,
+    /// True when a shallow copy answered a search offline from its local rows only because the
+    /// home machine could not be reached (`oneiron-arch-0023b:518,538`). Left out when `false`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub partial: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// The header of the act a commit belongs to. `commit.rs` makes the receipt and the stamp from it.

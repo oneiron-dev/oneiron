@@ -361,6 +361,8 @@ pub(crate) struct Said {
     pub made_with: Option<core_rows::act::MadeWith>,
     /// What the act paid a far side (needs WEB-N2 and G21; `call::paid`).
     pub cost: Option<core_rows::act::Cost>,
+    /// True when a shallow copy answered a search offline from its local rows only.
+    pub partial: bool,
 }
 
 /// What made its words, and no cost: an act that is held, waits or is refused.
@@ -369,6 +371,7 @@ impl From<Option<core_rows::act::MadeWith>> for Said {
         Said {
             made_with,
             cost: None,
+            partial: false,
         }
     }
 }
@@ -788,6 +791,7 @@ fn land_with_outcomes(
             _ => None,
         },
         cost: said.cost,
+        partial: said.partial,
     };
     let ops_before_receipt = ops.len();
     let mut has_signature = false;

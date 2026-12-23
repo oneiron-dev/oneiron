@@ -239,6 +239,12 @@ enum What {
     Line { line: String, side: Side },
     /// One typed call of an admitted WebSocket, whose caller is the key its connection proved.
     Rpc(Box<ws_rpc::Call>),
+    /// Connection-verified `peer_read` payload from another machine of this vault.
+    PeerRead {
+        id: Value,
+        from: core_machine::MachineId,
+        req_bytes: Vec<u8>,
+    },
 }
 
 impl What {
@@ -247,6 +253,7 @@ impl What {
         match self {
             What::Line { line, .. } => method_and_verb(line),
             What::Rpc(call) => (ws_rpc::METHOD.into(), call.verb().to_string()),
+            What::PeerRead { .. } => ("peer_read".into(), String::new()),
         }
     }
 }
@@ -630,6 +637,15 @@ impl Host {
                 let (answer, ends) = self.answer_rpc(call);
                 (answer, ends, None)
             }
+            What::PeerRead {
+                id,
+                from,
+                req_bytes,
+            } => (
+                self.answer_peer_read(id.clone(), *from, req_bytes),
+                Ends::Nothing,
+                None,
+            ),
         };
         let rows = core_store::rows_read().saturating_sub(before);
         DOOR_ROWS_READ.fetch_add(rows, Ordering::Relaxed);
@@ -780,7 +796,8 @@ impl Host {
             )),
             "give" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it was opened with no path door to door".into(), None)),
             "prove" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it proves no machine to one".into(), None)),
-            "answer_pairing" | "give" | "prove" => Err(not_the_owners_side("answer_pairing, give and prove are taken on the Owner's side of the door alone")),
+            "fetch_challenge" | "peer_read" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it was opened with no path door to door".into(), None)),
+            "answer_pairing" | "give" | "prove" | "fetch_challenge" | "peer_read" => Err(not_the_owners_side("answer_pairing, give, prove, fetch_challenge and peer_read are taken on the Owner's side of the door alone")),
             "stop" | "stop_if_idle" if side == Side::Owners => {
                 let if_idle = method == "stop_if_idle";
                 return (String::new(), Some(Stop { id, if_idle }));
@@ -794,6 +811,35 @@ impl Host {
             Err((code, message, data)) => error(id, code, &message, data),
         };
         (reply, None)
+    }
+
+    fn answer_peer_read(
+        &mut self,
+        id: Value,
+        from: core_machine::MachineId,
+        req_bytes: &[u8],
+    ) -> String {
+        let req: core_gate::host::PeerReadRequest = match postcard::from_bytes(req_bytes) {
+            Ok(req) => req,
+            Err(e) => {
+                return error(
+                    id,
+                    -32602,
+                    &format!("peer_read request does not decode: {e}"),
+                    None,
+                );
+            }
+        };
+        match self.gate.serve_peer_read(from, req, self.clock.now()) {
+            Ok(resp) => {
+                let bytes = postcard::to_allocvec(&resp).expect("PeerReadResponse encodes");
+                result(id, json!({ "response": core_base::hex::encode(&bytes) }))
+            }
+            Err(refusal) => {
+                let (code, message, data) = refused(refusal);
+                error(id, code, &message, data)
+            }
+        }
     }
 
     fn door_status(&self) -> Value {
@@ -1873,18 +1919,24 @@ impl Host {
         output_of: impl FnOnce(&Forms, &Name, &[u8]) -> Option<Value>,
     ) -> Result<Value, (i64, String, Option<Value>)> {
         match answer {
-            CallAnswer::Done { output, receipt } => Ok(object([
-                ("answer", "done".into()),
-                (
-                    "output",
+            CallAnswer::Done { output, receipt } => {
+                let partial = receipt.partial;
+                let mut map = serde_json::Map::new();
+                map.insert("answer".into(), "done".into());
+                map.insert(
+                    "output".into(),
                     output_of(&self.forms, &called, &output).unwrap_or(Value::Null),
-                ),
-                ("output_raw", core_base::hex::encode(&output).into()),
-                (
-                    "receipt",
+                );
+                map.insert("output_raw".into(), core_base::hex::encode(&output).into());
+                if partial {
+                    map.insert("partial".into(), Value::Bool(true));
+                }
+                map.insert(
+                    "receipt".into(),
                     serde_json::to_value(receipt).unwrap_or(Value::Null),
-                ),
-            ])),
+                );
+                Ok(Value::Object(map))
+            }
             CallAnswer::Held { held, receipt } => Ok(json!({
                 "answer": "held",
                 "held": serde_json::to_value(held).unwrap_or(Value::Null),
@@ -2777,6 +2829,51 @@ fn given_here(line: &str, given: Option<&Given>) -> Option<String> {
     })
 }
 
+/// Connection-thread gate for `fetch_challenge` and `peer_read` (Owner's side with `Given` only):
+/// - `fetch_challenge`: draws a fresh one-shot nonce stored on THIS connection and replies immediately;
+/// - `peer_read`: consumes the nonce, cryptographically verifies the requesting peer machine's signature
+///   over `(from, to, nonce, hash(request))`, and either replies with an error immediately or hands the
+///   verified `(id, from, req_bytes)` to the main loop.
+fn peer_read_here(
+    line: &str,
+    side: Side,
+    given: Option<&Given>,
+    fetch_nonce: &mut Option<(core_machine::MachineId, [u8; 32])>,
+) -> (
+    Option<String>,
+    Option<(Value, core_machine::MachineId, Vec<u8>)>,
+) {
+    if side != Side::Owners {
+        return (None, None);
+    }
+    let Some(given) = given else {
+        return (None, None);
+    };
+    let Ok(request) = serde_json::from_str::<Request>(line) else {
+        return (None, None);
+    };
+    let id = request.id.unwrap_or(Value::Null);
+    let params = || {
+        request
+            .params
+            .and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok())
+    };
+    match request.method.as_deref() {
+        Some("fetch_challenge") => match given.draw_fetch_challenge(params().as_ref()) {
+            Ok((from, nonce, value)) => {
+                *fetch_nonce = Some((from, nonce));
+                (Some(result(id, value)), None)
+            }
+            Err(why) => (Some(error(id, -32602, &why, None)), None),
+        },
+        Some("peer_read") => match given.verify_peer_read(fetch_nonce.take(), params().as_ref()) {
+            Ok((from, req_bytes)) => (None, Some((id, from, req_bytes))),
+            Err(why) => (Some(error(id, -32602, &why, None)), None),
+        },
+        _ => (None, None),
+    }
+}
+
 /// The answer to a `beat`, made on the door's thread beside the host's loop; `None` for every other line.
 fn beat_here(line: &str) -> Option<String> {
     if !line.contains(BEAT) {
@@ -2830,6 +2927,7 @@ fn conversation(
     observer: Option<&StepObserver>,
 ) {
     let (mut lines, mut out) = (BufReader::new(&*talk.stream), &*talk.stream);
+    let mut fetch_nonce: Option<(core_machine::MachineId, [u8; 32])> = None;
     while let Some(line) = talk.next_line(&mut lines) {
         // The step profile: the line's handle, as the reader returned the line whole.
         let steps = observer.map(StepObserver::line_read);
@@ -2837,7 +2935,12 @@ fn conversation(
             continue;
         }
         talk.stands(Stands::Busy);
-        if let Some(answer) = beat_here(&line).or_else(|| given_here(&line, given.as_ref())) {
+        let immediate = beat_here(&line).or_else(|| given_here(&line, given.as_ref()));
+        let (immediate, verified_peer_read) = match immediate {
+            Some(answer) => (Some(answer), None),
+            None => peer_read_here(&line, side, given.as_ref(), &mut fetch_nonce),
+        };
+        if let Some(answer) = immediate {
             if writeln!(out, "{answer}")
                 .and_then(|()| out.flush())
                 .is_err()
@@ -2848,11 +2951,19 @@ fn conversation(
             continue;
         }
         let (reply, answer) = mpsc::channel();
-        let asked = Asked {
-            what: What::Line {
+        let what = match verified_peer_read {
+            Some((id, from, req_bytes)) => What::PeerRead {
+                id,
+                from,
+                req_bytes,
+            },
+            None => What::Line {
                 line: line.clone(),
                 side,
             },
+        };
+        let asked = Asked {
+            what,
             reply: Reply::Line(reply, talk.stream.clone()),
             came: Instant::now(),
             steps,

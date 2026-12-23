@@ -53,6 +53,44 @@ pub fn peer_proved(from: MachineId, to: MachineId, nonce: &[u8], key: &PublicKey
     MachineId::of_key(key) == to && core_secret::verify(key, PURPOSE_PEER_PROOF, &peer_proof_message(from, to, nonce), signature)
 }
 
+/// Domain-separated message that requesting machine `from` signs with its own key to authenticate
+/// an on-demand `peer_read` request to machine `to` for the fresh one-shot `nonce` drawn by `to`
+/// and the content hash `request_hash` of the encoded request.
+pub fn peer_fetch_proof_message(
+    from: MachineId,
+    to: MachineId,
+    nonce: &[u8],
+    request_hash: &[u8; 32],
+) -> Vec<u8> {
+    [
+        b"oneiron.peer_fetch.v1".as_slice(),
+        &from.0.to_stored()[..],
+        &to.0.to_stored()[..],
+        nonce,
+        &request_hash[..],
+    ]
+    .concat()
+}
+
+/// Verifies that `key` and `signature` prove the requesting machine `from` to `to` for one
+/// `peer_read` request with `nonce` and `request_hash`.
+pub fn peer_fetch_proved(
+    from: MachineId,
+    to: MachineId,
+    nonce: &[u8],
+    request_hash: &[u8; 32],
+    key: &PublicKey,
+    signature: &Signature,
+) -> bool {
+    MachineId::of_key(key) == from
+        && core_secret::verify(
+            key,
+            PURPOSE_PEER_PROOF,
+            &peer_fetch_proof_message(from, to, nonce, request_hash),
+            signature,
+        )
+}
+
 /// The driver in memory: one queue per machine, in one process. Starts nothing; whoever holds it
 /// moves the bytes when it calls `send` and `take`.
 #[derive(Debug, Default)]
