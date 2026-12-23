@@ -176,8 +176,8 @@ the core or a model, waits, or holds a handle.
   `admit.rs`, `categories.rs`, `residence_page.rs`, `post_blend.rs`; `rerank.rs` goes with the rerank and
   `trace_assembly.rs` with the run rows), the collectors of `pipeline/channels.rs`, `scoped_channels.rs`,
   `support.rs` lines 1 to 112, `media_channel.rs`, `media_query_memory.rs` and `phonetic_vector_channel.rs`. Every one
-  scans the store and becomes a read of Memory through the view. Memory has no graph walk and no read by time yet
-  (brief section 5, NEW).
+  scans the store and becomes a read of Memory through the view. The graph walk is one (`MemoryCalls::graph_walk`, read
+  by `src/body/walk.rs`); Memory has no read by time yet (brief section 5, NEW).
 - Widening the time window: the rest of `temporal_bound.rs`. The window grows until it holds enough rows the reader
   may read, and a refused row does not count (#10363). That needs reads through the view; the cases are in
   `pipeline/tests/temporal.rs`.

@@ -6,6 +6,7 @@
 
 use crate::stored::Body;
 use super::{IndexedRow, Narrowing, TABLE_EDGE};
+use crate::EntityId;
 use core_base::fingerprint::Id;
 use core_rows::store::{RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -54,13 +55,36 @@ pub(super) fn edges_of(edges: &[(Id, Id, f32)]) -> BTreeMap<(Id, Id), f32> {
     out
 }
 
+/// The rows a body's walk stands on and crosses, asked of its reader's own read (`given`): each is
+/// read once, however many edges lead to it. With no such read (`super::graph_walk`, whose caller
+/// reads what hangs on each node itself) an edge's entry alone says whether it is crossed.
+struct Ground<'a> {
+    given: Option<&'a dyn Fn(&RowKey) -> bool>,
+    asked: BTreeMap<RowKey, bool>,
+}
+
+impl Ground<'_> {
+    fn holds(&mut self, key: impl FnOnce() -> RowKey) -> bool {
+        let Some(given) = self.given else { return true };
+        *self.asked.entry(key()).or_insert_with_key(given)
+    }
+}
+
 /// The edges at `node` that the reader may see, in the two groups the walk normalises apart: the
 /// edges that leave the node and the edges that enter it, each neighbour with the sum of its weights.
-fn neighbours(view: &dyn View, narrowing: Narrowing<'_>, node: &Id) -> [Vec<(Id, f64)>; 2] {
+fn neighbours(
+    view: &dyn View,
+    narrowing: Narrowing<'_>,
+    ground: &mut Ground<'_>,
+    node: &Id,
+) -> [Vec<(Id, f64)>; 2] {
     let mut groups: [BTreeMap<Id, f64>; 2] = [BTreeMap::new(), BTreeMap::new()];
     for (_, row) in view.scan(&TABLE_EDGE, &node.to_stored()) {
         let Some(edge) = row.body::<EdgeEntry>() else { continue };
-        if super::admitted_now(view, narrowing, &edge.of) {
+        if super::admitted_now(view, narrowing, &edge.of)
+            && ground.holds(|| edge.of.row.clone())
+            && ground.holds(|| crate::entity_key(EntityId(edge.other)))
+        {
             *groups[usize::from(edge.outward)].entry(edge.other).or_default() += f64::from(edge.weight);
         }
     }
@@ -75,8 +99,21 @@ fn neighbours(view: &dyn View, narrowing: Narrowing<'_>, node: &Id) -> [Vec<(Id,
 /// mass goes back to the seeds. A node's weight is the mass that reached it over all rounds, its
 /// start included. An edge the reader may not see adds no weight to any sum, so the walk is the one
 /// it would be without it. Deterministic: every map is ordered and every sum is taken in that order.
-pub(super) fn walk(view: &dyn View, narrowing: Narrowing<'_>, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
-    let seeds: BTreeSet<Id> = seeds.iter().copied().collect();
+///
+/// A body's walk (`given`) also asks for the rows themselves. An entry carries the marks its edge was
+/// written with and nothing of who reads either end, so it can stand where the reader is not given
+/// the edge's own row (a holders list, a readers field) or the entity at its other end (held,
+/// archived since). Such an edge is not crossed, and a seed that is not given starts nothing.
+pub(super) fn walk(
+    view: &dyn View,
+    narrowing: Narrowing<'_>,
+    given: Option<&dyn Fn(&RowKey) -> bool>,
+    seeds: &[Id],
+    steps: u32,
+) -> Vec<(Id, f32)> {
+    let mut ground = Ground { given, asked: BTreeMap::new() };
+    let mut stands = |seed: &Id| ground.holds(|| crate::entity_key(EntityId(*seed)));
+    let seeds: BTreeSet<Id> = seeds.iter().copied().filter(|seed| stands(seed)).collect();
     if seeds.is_empty() {
         return Vec::new();
     }
@@ -88,7 +125,8 @@ pub(super) fn walk(view: &dyn View, narrowing: Narrowing<'_>, seeds: &[Id], step
         let whole: f64 = frontier.values().sum();
         let mut next: BTreeMap<Id, f64> = BTreeMap::new();
         for (node, mass) in &frontier {
-            for group in adjacency.entry(*node).or_insert_with(|| neighbours(view, narrowing, node)).iter() {
+            let around = || neighbours(view, narrowing, &mut ground, node);
+            for group in adjacency.entry(*node).or_insert_with(around).iter() {
                 let strength: f64 = group.iter().map(|(_, w)| w).sum();
                 if strength > 0.0 && strength.is_finite() {
                     for (other, w) in group {

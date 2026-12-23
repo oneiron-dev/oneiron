@@ -4,6 +4,7 @@
 mod ask;
 mod render;
 mod step;
+mod walk;
 #[cfg(test)]
 mod stand_in_tests;
 

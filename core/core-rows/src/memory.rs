@@ -797,6 +797,17 @@ pub trait MemoryCalls {
             }
         }
     }
+    /// Row recall-walks-the-graph-from-seeds: the walk with restart over the graph index (the edges of a kind whose
+    /// `Indexed::graph` is set), from the entities `seeds`, at most `steps` links deep, each edge followed both ways:
+    /// every entity it reached with its weight, the seeds among them, heaviest first, ties by id. An edge is crossed
+    /// only where the view gives the edge's own row and the entity at its other end, and a seed the view does not give
+    /// starts nothing: the weights are those of a vault that holds no withheld row. It can NOT reach: a row (read what
+    /// hangs on an entity with [`MemoryCalls::read_row`] and [`MemoryCalls::read_rows_after`]); an edge of a kind that is
+    /// not indexed for the graph; any sign that an edge or an entity is withheld. A Memory that keeps no graph index
+    /// answers nothing.
+    fn graph_walk(&self, _view: &dyn View, _seeds: &[Id], _steps: u32) -> Vec<(Id, f32)> {
+        Vec::new()
+    }
     /// Need G37: the text document `document` at the version `at` (`None`: as it stands now), with the version read
     /// and the place of each character. `None`, one answer for all of these: the entity is not there, withheld or not
     /// shown; an operation of the version is not shown to the act's reader (one hidden operation withholds the read

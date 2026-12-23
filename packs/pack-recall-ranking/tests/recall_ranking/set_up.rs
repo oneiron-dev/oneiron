@@ -30,6 +30,16 @@ pub fn opened() -> Vault {
     vault
 }
 
+/// [`opened`] with the laboratory's pack of linked entities beside it (`proofs_host::linking_pack`).
+pub fn opened_with_links() -> Vault {
+    let (links, their_body) = proofs_host::linking_pack::linking();
+    let build = Build::default().with_pack(declaration(), body());
+    let mut vault = Vault::open(build.with_pack(links.clone(), their_body));
+    vault.install(&declaration());
+    vault.install(&links);
+    vault
+}
+
 /// A record of Memory's own indexed kind, put by the Owner with the core's own verb at `place`, its id made from
 /// `origin` (never from its text). Its key.
 pub fn record_at(vault: &mut Vault, origin: &str, text: &str, place: Place) -> RowKey {

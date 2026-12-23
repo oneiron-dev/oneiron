@@ -83,6 +83,7 @@ pub mod scoped {
     use super::{ReaderScope, opened};
     use crate::index::Query;
     use crate::read::{self, Filter, Found, Seen};
+    use core_base::fingerprint::Id;
     use core_base::register::Name;
     use core_rows::store::{Row, RowKey, View};
 
@@ -97,6 +98,16 @@ pub mod scoped {
     }
     pub fn plain_search(view: &dyn View, reader: &ReaderScope, query: &Query) -> Vec<Found> {
         opened(reader).map(|scope| read::plain_search(view, scope, query)).unwrap_or_default()
+    }
+    pub fn graph_walk(
+        view: &dyn View,
+        reader: &ReaderScope,
+        seeds: &[Id],
+        steps: u32,
+    ) -> Vec<(Id, f32)> {
+        opened(reader)
+            .map(|scope| crate::index::graph_walk_shown(view, scope, seeds, steps))
+            .unwrap_or_default()
     }
 }
 
@@ -250,7 +261,8 @@ pub fn search_each(view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -
     }
 }
 
-/// A walk of the graph over the edge entries the view gives (`crate::index::graph_walk_narrowed`).
+/// A walk of the graph over the edge entries the view gives (`crate::index::graph_walk_narrowed`), across edges and
+/// over entities whose own rows it gives too: a row the view withholds is neither stood on nor crossed.
 pub fn graph_walk(view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
     index::graph_walk_narrowed(view, seeds, steps)
 }
@@ -570,6 +582,9 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
         scoped::plain_search(view, &self.reader, query)
     }
+    fn graph_walk(&self, view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
+        scoped::graph_walk(view, &self.reader, seeds, steps)
+    }
     fn newest(&self, view: &dyn View, at: &core_rows::memory::Newest, after: Option<&[u8]>, limit: usize) -> Option<(Vec<Seen>, Option<Vec<u8>>)> {
         let scope = opened(&self.reader).filter(|_| index::order_kept())?;
         Some(newest(view, at, after, limit, &|of| of.admitted(scope), &|key| scoped::read_row(view, &self.reader, key)))
@@ -694,6 +709,9 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     }
     fn search_each(&self, view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
         search_each(view, query, each)
+    }
+    fn graph_walk(&self, view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
+        graph_walk(view, seeds, steps)
     }
     fn newest(&self, view: &dyn View, at: &core_rows::memory::Newest, after: Option<&[u8]>, limit: usize) -> Option<(Vec<Seen>, Option<Vec<u8>>)> {
         index::order_kept().then(|| newest(view, at, after, limit, &|_| true, &|key| read_row(view, key)))

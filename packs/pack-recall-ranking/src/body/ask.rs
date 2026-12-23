@@ -1,8 +1,10 @@
 //! `recall.ask`: one ranked search over the rows the act's view gives (the design's 3.8, steps 1 to 7, as far as
 //! the core's reads go today). The word read and the vector read are made apart, so each keeps its own raw score
-//! for the floors; their lists are blended by the old linear-log blend (`linear_blend`), rows the question did not
-//! match go below those it did, and the reply is cut to the rows asked.
+//! for the floors; from medium effort up the walk of the graph (`walk`) adds the rows linked to the seeds; their lists
+//! are blended by the old linear-log blend (`linear_blend`), rows the question did not match go below those it did,
+//! and the reply is cut to the rows asked.
 
+use super::walk::{self, Walk};
 use super::{Keys, refused, render};
 use crate::effort_plan::{EffortProfile, plan_reads};
 use crate::empty_reply::{DroppedFor, EmptyReason, check_rows_distinct, empty_hint, empty_reason};
@@ -48,6 +50,24 @@ struct Candidate {
     words: f32,
     vector: f32,
     time: f32,
+    /// The walk's weight of the entity the row is or is about; 0 where the walk did not come.
+    walk: f32,
+}
+
+impl Candidate {
+    fn of(row: Row) -> Candidate {
+        Candidate { row, words: 0.0, vector: 0.0, time: 0.0, walk: 0.0 }
+    }
+
+    /// What each read gave the row.
+    fn parts(&self) -> [(ScorePart, f32); 4] {
+        [
+            (ScorePart::Words, self.words),
+            (ScorePart::Vector, self.vector),
+            (ScorePart::Time, self.time),
+            (ScorePart::Graph, self.walk),
+        ]
+    }
 }
 
 pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArgs, skip: Option<Skip>) -> Result<Reply, Refusal> {
@@ -83,7 +103,8 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
     let requested = args.rows.unwrap_or(keys.rows_default) as usize;
     let rows_wanted = scoped_word_read_limit(if requested == 0 { usize::MAX } else { requested }, keys.list_depth);
     let rows_lowered = requested == 0 || requested > rows_wanted;
-    // `recall.effort.profiles` is not declared: no number of a profile changes a read the body makes today.
+    // `recall.effort.profiles` is not declared: today's table stands in code. Of its numbers `walk_depth` alone changes
+    // a read the body makes today.
     let profile = EffortProfile::today(effort);
     let now_secs = cx.at.0 / 1000;
     let plan = plan_reads(effort, profile, args.window.is_some(), now_secs, rows_wanted);
@@ -105,14 +126,20 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
     let passed_over = skip.map(|s| s.0).unwrap_or_default();
     let read_wanted = rows_wanted.saturating_add(passed_over.len());
     let limit = fusion_fetch_limit(scoped_word_read_limit(read_wanted, keys.list_depth), keys.list_depth);
+    // The word read's best rows, as many as the reply may serve: what the walk starts from when the caller names no
+    // seed. The rows a Continue passes over stay among them, so it walks from the rows its ask walked from.
+    let mut best: Vec<RowKey> = Vec::new();
 
     // (2) The first reads: words, then the vector, each asked again doubled while the kinds asked for left too few.
     let question = args.question.trim();
     if !question.is_empty() {
         let hits = read_until_enough(core, view, Query { words: Some(question.to_owned()), limit, ..Query::default() }, read_wanted, (&asked_kinds, &wants), &mut gated, (Read::Words, &mut why));
         reads.push(ReadMade { read: Read::Words, hits: hits.len() as u32 });
+        if plan.seed_walk_depth.is_some() && args.seeds.is_empty() {
+            best.extend(hits.iter().take(rows_wanted).map(|((key, _), _)| key.clone()));
+        }
         for (row, score) in hits {
-            found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).words = score;
+            found.entry(row.0).or_insert_with(|| Candidate::of(row.1)).words = score;
         }
     }
     if let Some(vector) = &args.vector
@@ -122,7 +149,7 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
         let hits = read_until_enough(core, view, query, read_wanted, (&asked_kinds, &wants), &mut gated, (Read::Vector, &mut why));
         reads.push(ReadMade { read: Read::Vector, hits: hits.len() as u32 });
         for (row, score) in hits {
-            found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).vector = score;
+            found.entry(row.0).or_insert_with(|| Candidate::of(row.1)).vector = score;
         }
     }
     // (3) The read by time. The learned clock is the core's `Filter::written`; a claim's occurred clock is not a
@@ -136,15 +163,24 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
             let hits = read_by_learned_time(core, view, window.from_ms, window.until_ms, cx.at.0, &filter_kinds, &wants, limit, &mut gated, &mut why);
             reads.push(ReadMade { read: Read::Time, hits: hits.len() as u32 });
             for (key, row, score) in hits {
-                found.entry(key).or_insert(Candidate { row, words: 0.0, vector: 0.0, time: 0.0 }).time = score;
+                found.entry(key).or_insert_with(|| Candidate::of(row)).time = score;
             }
         }
         (Some(_), _) | (None, Some(_)) => why.push(Why::ReadNotMade { read: Read::Time, need: "G11".into() }),
         (None, None) => {}
     }
-    // The walk from the caller's seeds (medium and up) and from the best rows (high and up) is no read of the core.
-    if plan.seed_walk_depth.is_some() || plan.expand_walk_depth.is_some() {
-        why.push(Why::ReadNotMade { read: Read::Walk, need: "NEW".into() });
+    // The walk of the graph (medium and up), as many links deep as the effort's profile says.
+    if let Some(links) = plan.seed_walk_depth
+        && (reads.is_empty() || !past_deadline(core, deadline, &mut why))
+    {
+        let filter = Filter { kinds: filter_kinds, ..Filter::default() };
+        let seeds = walk::seeds(core, view, &args.seeds, best);
+        let walk = Walk { links, filter, wants: &wants, limit };
+        let hits = walk.rows_from(core, view, &seeds, &mut gated, &mut why);
+        reads.push(ReadMade { read: Read::Walk, hits: hits.len() as u32 });
+        for (key, row, weight) in hits {
+            found.entry(key).or_insert_with(|| Candidate::of(row)).walk = weight;
+        }
     }
     // No model stage is started: a nested call that refuses where it would be held is not in the core (G41), so
     // a stage that could ask is not started (CHOICE[RANK-1]: a ranked search does not wait for a person).
@@ -178,19 +214,32 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
     }
     let mut withheld = 0_u32;
     found.retain(|_, c| {
-        let weak = c.words <= 0.0 && c.time <= 0.0 && c.vector < keys.floors.resolve(&space, Some(c.row.kind.as_str())).floor;
+        let floor = keys.floors.resolve(&space, Some(c.row.kind.as_str())).floor;
+        let weak = c.words <= 0.0 && c.time <= 0.0 && c.vector < floor;
+        // A row the walk came to stays by its links; a vector score under the floor is no evidence there either, so
+        // the question did not match the row.
+        if weak && c.walk > 0.0 {
+            c.vector = 0.0;
+            return true;
+        }
         withheld += u32::from(weak);
         !weak
     });
+    let matched = |c: &Candidate| matched_by_question(&c.parts(), time_is_question);
 
     // (4) The blend (old `oneiron-retrieval` `fusion.rs`, `linear_blend`): each read's list z-scored against its own
     // top `recall.fusion.list_depth` rows, a row a list missed at that list's lowest z; recency by the kind's
     // half-life as one of the four modulators; the weights of `recall.blend.w`; a claim's access factor by its aging
     // class (`claim_decay`, `recall.decay.access`). Salience, confidence and gravity stay neutral (NOTES.md).
-    let lists: Vec<Vec<(&RowKey, f32)>> = [|c: &Candidate| c.words, |c: &Candidate| c.vector, |c: &Candidate| c.time]
+    let mut lists: Vec<Vec<(&RowKey, f32)>> = [|c: &Candidate| c.words, |c: &Candidate| c.vector, |c: &Candidate| c.time]
         .iter()
         .map(|score_of| found.iter().map(|(key, c)| (key, score_of(c))).filter(|(_, score)| *score > 0.0).collect())
         .collect();
+    // The walk's list holds the rows the question did not match: the walk orders those among themselves and never
+    // the matches. A match the walk did not come to (a record has no entity, a seed is no find) would take the
+    // list's lowest z and sink below a weaker match that has links.
+    let linked = found.iter().filter(|(_, c)| c.walk > 0.0 && !matched(c));
+    lists.push(linked.map(|(key, c)| (key, c.walk)).collect());
     let mut inputs = candidates_from_ranked_lists(&lists, &[], keys.list_depth);
     for input in &mut inputs {
         let row = &found[input.id].row;
@@ -212,9 +261,11 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
     let mut order: Vec<MatchRow<usize>> = ranked
         .iter()
         .enumerate()
-        .map(|(index, (_, c, _, score))| {
-            let parts = [(ScorePart::Words, c.words), (ScorePart::Vector, c.vector), (ScorePart::Time, c.time)];
-            MatchRow { row: index, score: *score, matched: matched_by_question(&parts, time_is_question), named_entity: false }
+        .map(|(index, (_, c, _, score))| MatchRow {
+            row: index,
+            score: *score,
+            matched: matched(c),
+            named_entity: false,
         })
         .collect();
     rank_unmatched_below_matches(&mut order, true);
@@ -402,7 +453,11 @@ pub(super) fn status_gate(key: &RowKey, row: &Row) -> Option<Gated> {
     }
 }
 
-fn passes_status_gate(key: &RowKey, row: &Row, gated: &mut BTreeMap<RowKey, Gated>) -> bool {
+pub(super) fn passes_status_gate(
+    key: &RowKey,
+    row: &Row,
+    gated: &mut BTreeMap<RowKey, Gated>,
+) -> bool {
     let Some(gate) = status_gate(key, row) else { return true };
     gated.insert(key.clone(), gate);
     false
@@ -456,8 +511,7 @@ fn fold_into_turns(core: &dyn CoreCalls, view: &dyn View, found: &mut BTreeMap<R
     let mut evidence: HashMap<usize, Vec<(ScorePart, f32)>> = HashMap::new();
     let mut rows = Vec::with_capacity(found.len());
     for (index, c) in found.values().enumerate() {
-        let parts = [(ScorePart::Words, c.words), (ScorePart::Vector, c.vector), (ScorePart::Time, c.time)];
-        evidence.insert(index, parts.into_iter().filter(|(_, score)| *score > 0.0).collect());
+        evidence.insert(index, c.parts().into_iter().filter(|(_, score)| *score > 0.0).collect());
         rows.push((index, 0.0));
     }
     fold_messages_into_turns(&mut rows, &mut evidence, |index| folds.get(index).copied().unwrap_or(Folded::Itself));
@@ -466,7 +520,7 @@ fn fold_into_turns(core: &dyn CoreCalls, view: &dyn View, found: &mut BTreeMap<R
         let key = keys[index].clone();
         let mut candidate = match (before.remove(&key), turns.remove(&index)) {
             (Some(candidate), _) => candidate,
-            (None, Some(row)) => Candidate { row, words: 0.0, vector: 0.0, time: 0.0 },
+            (None, Some(row)) => Candidate::of(row),
             (None, None) => continue,
         };
         for (part, score) in evidence.remove(&index).unwrap_or_default() {
@@ -474,6 +528,7 @@ fn fold_into_turns(core: &dyn CoreCalls, view: &dyn View, found: &mut BTreeMap<R
                 ScorePart::Words => candidate.words = score,
                 ScorePart::Vector => candidate.vector = score,
                 ScorePart::Time => candidate.time = score,
+                ScorePart::Graph => candidate.walk = score,
                 _ => {}
             }
         }
@@ -521,7 +576,8 @@ pub(super) fn cut_to_reader_budget(served: &mut Vec<Served>, tokens: u64, critic
 fn served_row(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, c: &Candidate, (relevance, recency): (f64, f64), m: &MatchRow<usize>) -> Served {
     let sources = core.memory().sources_of(view, key).unwrap_or_default();
     let mut parts = Vec::new();
-    for (signal, value) in [(Signal::Words, c.words), (Signal::Vector, c.vector)] {
+    let raw = [(Signal::Words, c.words), (Signal::Vector, c.vector), (Signal::Walk, c.walk)];
+    for (signal, value) in raw {
         if value > 0.0 {
             parts.push(Part { signal, value });
         }

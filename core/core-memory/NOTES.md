@@ -493,6 +493,10 @@ Nothing public was renamed, re-typed or removed. Every item below is an addition
    `narrowed` holds the scoped reads with no `ScopeValue`: `read_row`, `read_rows`, `count_rows`, `read_by_kind`,
    `read_by_place`, `read_by_time`, `read_record`, `read_entity_seen`, `read_claim`, `claims_about`, `read_document`,
    `plain_search` and `graph_walk`. They trust the view, and the module head says plainly what goes wrong otherwise.
+   - Since row recall-walks-the-graph-from-seeds a body asks for the walk (`MemoryCalls::graph_walk`), and the walk reads
+     through the view each edge it crosses and each entity it stands on, as `plain_search` reads back each hit. An entry
+     carries the marks its edge was written with and not who holds either end, so before that a walk crossed an entity
+     held by others or archived since. Test: `held_rows::a_walk_crosses_no_row_its_reader_is_not_given`.
    - Behind them in `index` are `search_narrowed`, `graph_walk_narrowed` and the rule for the Gate's view,
      `index::entry_admitted(scope, key, row)`. The kernels take one `Narrowing` (scope or view), so both doors run the same
      code.

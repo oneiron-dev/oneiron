@@ -83,8 +83,8 @@ pub fn run_of(act: core_pack_api::base::Id) -> core_pack_api::base::Id {
 }
 
 /// Its Setting keys. All are NORMAL (the brief's ruling (a)): none stands before one of the four losses. A key is
-/// declared only where code honours it: `recall.effort.profiles` waits for the walk, the time rounds, the policy
-/// steps and the rerank (NEW, G11, G41); `recall.deadline_ms.call` and `.default` are not declared yet (`NOTES.md`).
+/// declared only where code honours it: `recall.effort.profiles` waits for the time rounds, the policy steps and
+/// the rerank (G11, G41); `recall.deadline_ms.call` and `.default` are not declared yet (`NOTES.md`).
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// The effort when the caller names none: `light`, `medium`, `high`, `xhigh`, `max`.

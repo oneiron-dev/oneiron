@@ -470,6 +470,10 @@ impl MemoryCalls for ReadOnlyMemory<'_> {
         self.inner.plain_search(view, query)
     }
 
+    fn graph_walk(&self, view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
+        self.inner.graph_walk(view, seeds, steps)
+    }
+
     fn search_each(&self, view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
         self.inner.search_each(view, query, each)
     }

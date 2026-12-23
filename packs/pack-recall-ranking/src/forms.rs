@@ -1,6 +1,6 @@
 //! The input and output forms of `recall.ask` and `recall.step` (the `args` inside the core's frame, and the output
 //! bytes), in postcard. Frozen for the packs that call them (`context-board`, `meetings`, `voice`): a field is never
-//! added in the middle; the core never reads them.
+//! added in the middle, a value of an enum only at its end; the core never reads them.
 
 use core_pack_api::base::Id;
 use core_pack_api::base::register::Name;
@@ -45,7 +45,8 @@ pub struct AskArgs {
     pub vector_space: Option<Id>,
     /// Only rows of these kinds; empty: every kind.
     pub kinds: Vec<Name>,
-    /// Rows to walk the graph from (medium effort and above).
+    /// Rows to walk the graph from (medium effort and above): an entity from itself, a claim from its subject; a row
+    /// with no entity starts nothing. Empty: the word read's best rows.
     pub seeds: Vec<RowKey>,
     /// A window by time; `None`: the effort's anchor of now.
     pub window: Option<TimeWindow>,
@@ -190,7 +191,7 @@ pub enum Read {
     Vector,
     Sounds,
     Time,
-    /// A walk of the graph from the caller's seeds or from the best rows.
+    /// A walk of the graph from the caller's seeds, or from the word read's best rows when none is named.
     Walk,
     /// The rows a row was written from.
     Sources,
@@ -244,6 +245,9 @@ pub enum Signal {
     Recency,
     /// The question matched it (1) or did not (0).
     Matched,
+    /// The walk's raw weight of the entity the row is or is about: the row is linked to a seed. It is no match: it
+    /// orders the rows the question did not match, below those it did.
+    Walk,
 }
 
 /// A row ranked and not served.

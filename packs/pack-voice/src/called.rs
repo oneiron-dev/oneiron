@@ -498,6 +498,7 @@ pub enum Signal {
     Fused,
     Recency,
     Matched,
+    Walk,
 }
 
 /// The names file's `Cut` (named apart from a cut of a reply here).

@@ -866,6 +866,7 @@ pub enum RecallSignal {
     Fused,
     Recency,
     Matched,
+    Walk,
 }
 
 /// One row recall served (`Served`): its key and its words; the scores are read past, never sent.

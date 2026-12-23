@@ -1,8 +1,12 @@
 //! The row only named holders read (the first build run): Memory writes a held row's holders row at its birth (it
 //! names its writer), keeps it through the holder's rewrite, judges the row by it on every read, takes it with the row,
-//! and an erased person leaves every list; a held row enters no shared index.
+//! and an erased person leaves every list; a held row enters no shared index, and no other reader's walk of the graph
+//! crosses it.
 
 use super::body_moves::{Vault, id, page, page_kind, whole};
+use core_base::register::Name;
+use core_memory::narrowed::{ReaderScope, ScopeSeal, scoped};
+use core_memory::shapes::KIND_EDGE;
 use core_memory::*;
 use core_rows::memory::{Holders};
 use core_rows::scope::{Moment, Window, level};
@@ -47,4 +51,48 @@ fn a_held_rows_writer_is_its_first_holder_and_only_its_holders_read_it() {
     assert!(write_target(&view, &owner(), &key, true).is_ok() && erase_target(&view, &owner(), &key).is_ok(), "the Owner writes and erases it");
     let hits = plain_search(&view, &member("ann"), &core_rows::memory::Query { words: Some("harbour".into()), ..Default::default() });
     assert!(hits.is_empty(), "a held row enters no shared index");
+}
+
+/// The index entry of an edge says nothing of who reads its two ends, so a body's walk asks for the rows: what is linked
+/// through ann's held page alone is reached by her walk and not by bo's, and by nobody's once that page is archived.
+#[test]
+fn a_walk_crosses_no_row_its_reader_is_not_given() {
+    let mut v = Vault::new();
+    let ann = person("ann", 10);
+    let mut pages = Vec::new();
+    for (origin, kind) in [("pier", page_kind()), ("diary", held()), ("mill", page_kind())] {
+        let new = page(origin, None, vec![]);
+        let put = body_moves::put_entity_with_document(&v.view(), &|_| true, &kind, &ann, new);
+        let (page, batch) = put.expect("the page is put");
+        v.apply(&ann, batch);
+        pages.push(page);
+    }
+    let edge = kinds().into_iter().find(|k| k.name == KIND_EDGE).expect("Memory's edge kind");
+    for ends in pages.windows(2) {
+        let new = NewEdge {
+            from: ends[0],
+            to: ends[1],
+            relation: Name::new("test.links_to"),
+            weight: 1.0,
+            place: whole(),
+            level: level::PUBLIC,
+            written_from: vec![],
+        };
+        let batch = put_edge(&v.view(), &edge, &ann, new).expect("the edge is put");
+        v.apply(&ann, batch);
+    }
+    let start = pages[0].0;
+    let reached = |v: &Vault, name: &str| {
+        let reader = ReaderScope::sealed(member(name));
+        let mut nodes = scoped::graph_walk(&v.view(), &reader, &[start], 2);
+        nodes.sort_by_key(|(node, _)| *node);
+        nodes.into_iter().map(|(node, _)| EntityId(node)).collect::<Vec<_>>()
+    };
+    let mut all = pages.clone();
+    all.sort();
+    assert_eq!(reached(&v, "ann"), all);
+    assert_eq!(reached(&v, "bo"), [pages[0]]);
+    let batch = archive(&v.view(), &ann, &entity_key(pages[1])).expect("the page is archived");
+    v.apply(&ann, batch);
+    assert_eq!(reached(&v, "ann"), [pages[0]]);
 }

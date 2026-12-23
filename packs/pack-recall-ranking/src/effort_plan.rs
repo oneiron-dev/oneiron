@@ -10,10 +10,10 @@
 pub enum Effort {
     /// Words, vectors and a read by time of now.
     Light,
-    /// Light plus a graph walk from the caller's seeds.
+    /// Light plus a graph walk from the caller's seeds, or from the word read's best rows when the caller names none.
     #[default]
     Medium,
-    /// Medium plus a wider walk and a rerank of the top block.
+    /// Medium with a deeper walk, plus a rerank of the top block.
     High,
     Xhigh,
     Max,
@@ -46,7 +46,7 @@ impl Effort {
 /// The numbers of one effort (an entry of the Setting `recall.effort.profiles`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EffortProfile {
-    /// How many steps the graph walk takes from its seeds.
+    /// How many links the graph walk goes from its seeds; 0 is no walk.
     pub walk_depth: u32,
     /// How many of the best rows the rerank reorders.
     pub rerank_block: usize,
@@ -86,11 +86,12 @@ pub struct ReadPlan {
     /// Present when the caller named no window by time. It finds rows near now; it is marked so its rows
     /// take no room a matched row needs (see `budget_cut`).
     pub now_anchor: Option<NowAnchor>,
-    /// The depth of the walk from the caller's seeds that ranks them: one step from medium up.
+    /// How many links the walk goes from its seeds, by the profile: the one depth the body walks to. `None` at light.
     pub seed_walk_depth: Option<u32>,
     /// The boosts every effort applies: recency, salience, confidence.
     pub boost_recency_salience_confidence: bool,
-    /// The wider walk that adds rows, from high up, at the profile's depth.
+    /// Present from high up, where the walk goes past medium's one link: the profile's depth, as `seed_walk_depth`
+    /// gives it (one walk makes both).
     pub expand_walk_depth: Option<u32>,
     /// The block the rerank reorders, from high up.
     pub rerank_block: Option<usize>,
@@ -116,7 +117,7 @@ pub fn plan_reads(effort: Effort, profile: EffortProfile, caller_named_window: b
     });
     ReadPlan {
         now_anchor,
-        seed_walk_depth: (effort != Effort::Light).then_some(1),
+        seed_walk_depth: (profile.walk_depth > 0).then_some(profile.walk_depth),
         boost_recency_salience_confidence: true,
         expand_walk_depth: effort.reranks().then_some(profile.walk_depth),
         rerank_block: effort.reranks().then_some(profile.rerank_block),

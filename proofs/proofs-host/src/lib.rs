@@ -18,6 +18,8 @@
 //!   "as a machine" exists ([`Vault::as_this_machine`]).
 //! - [`calling_pack`]: a small pack whose one verb calls a verb it is given by name, so that a call "as another
 //!   pack" exists.
+//! - [`linking_pack`]: a small pack of entities linked by edges of its own, so that a walk of the graph index has
+//!   links to follow.
 //! - [`Steered`]: a pack's body with one step of the test's in front of it, for a race or a row of an earlier build.
 //! - The stand-in service of `proofs-outside-service` ([`Service`], [`Route`], [`Answer`]) and
 //!   [`Build::reaching`], which leads a destination's name to it; over TLS, with a throw-away [`Authority`],
@@ -32,6 +34,7 @@ pub mod calling_pack;
 mod kept_login;
 pub mod kit;
 mod large_bytes;
+pub mod linking_pack;
 pub mod models;
 pub mod native;
 pub mod openings;

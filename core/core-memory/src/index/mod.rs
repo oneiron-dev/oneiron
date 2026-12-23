@@ -296,12 +296,27 @@ fn finish_hits(
 /// weight, heaviest first. Replica calls this for the sixth residence level.
 // CHOICE[C74]: Replica calls Memory's walk directly; the predictor is no port.
 pub fn graph_walk(view: &dyn View, scope: &ScopeValue, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
-    graph::walk(view, Narrowing::Scope(scope), seeds, steps)
+    graph::walk(view, Narrowing::Scope(scope), None, seeds, steps)
 }
 
-/// The walk for a body behind a view the Gate narrowed, under the rule of [`search_narrowed`].
+/// [`graph_walk`] for a body, by its reader's scope: it stands only on entities the reader is shown
+/// and crosses only edges whose own row the reader is shown (`crate::read_row`).
+pub(crate) fn graph_walk_shown(
+    view: &dyn View,
+    scope: &ScopeValue,
+    seeds: &[Id],
+    steps: u32,
+) -> Vec<(Id, f32)> {
+    let given = |key: &RowKey| crate::read_row(view, scope, key).is_some();
+    graph::walk(view, Narrowing::Scope(scope), Some(&given), seeds, steps)
+}
+
+/// The walk for a body behind a view the Gate narrowed, under the rule of [`search_narrowed`]. As a hit of that
+/// search is read back through the view, so is each entity this walk stands on and each edge it crosses: a row the
+/// view does not give is never stood on or crossed, and weighs nothing.
 pub fn graph_walk_narrowed(view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
-    graph::walk(view, Narrowing::View, seeds, steps)
+    let given = |key: &RowKey| crate::narrowed::read_row(view, key).is_some();
+    graph::walk(view, Narrowing::View, Some(&given), seeds, steps)
 }
 
 /// How a search narrows to what its reader may see (third pass): by the reader's scope value, or

@@ -29,6 +29,7 @@ or of a pack names it outside its tests.
 | `let_in`: a person invited, accepted, their key enrolled, a member's role given | `src/people.rs` | the mail and notes packs' tests, `tests/set_up.rs` |
 | `pair_a_second_machine`, `exchange_with`, `exchange_after_an_erase_with`, `this_machine`, `as_this_machine` | `src/second_machine.rs` | `packs/pack-mail/tests/mail/fetch_callers.rs`, `tests/set_up.rs` |
 | `calling_pack::calling(verb)`: a pack whose one verb (and job) calls a verb by name | `src/calling_pack.rs` | `packs/pack-mail/tests/mail/fetch_callers.rs`, `tests/set_up.rs` |
+| `linking_pack::linking()`: a pack of entities linked by edges of its own, indexed for the graph; `node`, `held_node` (its holders alone read it) and `link` put them as the Owner | `src/linking_pack.rs` | `packs/pack-recall-ranking/tests/recall_ranking/walk.rs` |
 | `keep_login`: a bearer login the Owner keeps for an account, bound to one host and the verbs named | `src/kept_login.rs` | `hosts/home/tests/limits_outside_packs.rs` |
 | `Service`, `Route`, `Answer`, `Seen`, `Mode`, `Authority`, `Certified`, `an_address_that_refuses` of `proofs-outside-service`, joined in | `src/lib.rs` | the mail pack's and the host's tests |
 | `archive` (the Owner's `replica.export`), `restore_on_a_new_machine(archive)` (a new machine's empty copy takes it in by the bring-in, proved by the Owner's key; read it by the scan) | `src/archive.rs` | need TASK-RESTORE (tasks), `tests/asked_by_packs/` |

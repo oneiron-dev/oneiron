@@ -453,7 +453,8 @@ impl NarrowedView {
         self.searched.set(true);
     }
 
-    /// True if the body ran a Memory word/vector search (`plain_search` or `search_each`) on this view.
+    /// True if the body asked Memory's indexes on this view: a word/vector search (`plain_search` or
+    /// `search_each`) or a walk of the graph (`graph_walk`).
     pub fn was_searched(&self) -> bool {
         self.searched.get()
     }

@@ -76,12 +76,24 @@ kept first by the reader's budget.
    the best at the list's depth kept. Each table is read up to 8,192 rows (old `MAX_TEMPORAL_SEEK_BUFFER`) in key
    order (a read ordered by time is G11); a window past it names `ReadCeiling`. Any other clock, and the anchor of
    now: named as not made (G11, the occurred clock of a claim).
+   Then, from medium effort up, the walk of the graph (`body/walk.rs` over the core's `MemoryCalls::graph_walk`; row
+   recall-walks-the-graph-from-seeds), as many links deep as the effort's `EffortProfile::walk_depth` says (1, 2, 4,
+   10; light walks nowhere). A link is one stored edge between two entities, of a kind that indexes its edges for the
+   graph. The walk starts from the caller's `seeds` that the reader is given, or, when the caller names none, from the
+   word read's best rows, as many as the reply may serve. An entity's row seeds itself and a claim its subject; a row
+   with no entity (a record) seeds nothing. Its finds are the row of each entity reached (the seeds' own over no link)
+   and the claims about it, each with the entity's weight; a seed row is no find of its own walk. At most the reads'
+   limit is kept, and the rows it reads end at four times that (`ReadCeiling`). An edge is crossed only where the
+   reader's view gives the edge's own row and the entity at its other end, so a withheld row is never crossed,
+   and the weights are those of a vault without it.
    Then a message hit folds into its turn (`turn_fold`; NAMES[talk]: `talk.message` with its field `turn`,
    `talk.turn`): the turn takes its place with the better score on each read, when the reader is given the turn and
    the kinds asked admit it.
 5. The floors before the blend, by the old `reply_abstains` whole: a malformed question, or vector scores all under
    their space's and kind's floors with no word hit (or a uniformly mediocre list), abstain (`abstained`, no row). A row found only by the vector
-   under its weak floor is withheld and counted in `withheld_by_floor`.
+   under its weak floor is withheld and counted in `withheld_by_floor`; one the walk came to as well stays by its links,
+   as a row the question did not match. Links are no evidence for `reply_abstains`: as in the old code, they keep no
+   reply it withholds.
 6. The blend: the old linear-log blend (`linear_blend`, ported in this run from `oneiron-retrieval/src/fusion.rs`):
    each read's list z-scored against its own top `recall.fusion.list_depth` rows, a row a list missed at that list's
    lowest z, summed as the channel relevance; recency `2^(-age/half_life)` by the kind's `recall.decay.half_life`
@@ -90,6 +102,9 @@ kept first by the reader's budget.
    claim replaced, withdrawn or held until now; a reaction at its standalone weight). Salience, confidence and
    gravity stay neutral: the old ones read fields of a record's body that the core's rows do not carry.
    Rows the question did not match go below those it did (FIX 22182). Each row once (`check_rows_distinct`).
+   A CHOICE: the walk's list holds only the rows the question did not match, so the walk orders those among themselves
+   and never the matches. In a list of every row it came to, a match with no links (a record has no entity) would take
+   the lowest z and sink below a weaker match that has some.
 7. The cut to the rows asked (the rest named in `cut`), each served row with its key, version, kind, place, sources
    (`sources_of`: shown keys and a count of the rest), score, the parts of its score and its words as the view gives
    them (a record's text; a claim's predicate and value; an entity's LABEL, its summary rung: a search over documents
@@ -108,7 +123,7 @@ kept first by the reader's budget.
    unless `recall.capture.runs` is on (off by default until `recall.prune` exists). With it on, a run id may name
    NO row: the Gate lands an act without its work when the hook fails, cannot start or its enqueue is not taken
    (core-gate's `HookWork`); a caller treats a run with no row as never recorded.
-- The mark: `full` when every read of the plan was made; `degraded` when one was not (G11 time, NEW walk), a model
+- The mark: `full` when every read of the plan was made; `degraded` when one was not (G11 time), a model
   stage was not started (G41) or a read met a ceiling; `abstained`; `skipped`; `stopped` (`Step::Stop`). A receipt
   ends in the mark's word (none for `full` and `stopped`).
 
@@ -159,15 +174,18 @@ holds the caller's question and the keys of the rows served to it); it is never 
   `recall.partial` is declared. What waits: a deadline in the act's frame (RANK-N2's other half), and the keys
   `recall.deadline_ms.call` and `recall.deadline_ms.default`, still NOT DECLARED (today's 100 and 5,000 ms stand in
   code; declaring them is the next run's first small piece); a caller's zero is still refused.
-- The key `recall.effort.profiles` is NOT DECLARED (the mend run of 3 Dec): none of its numbers changed a read.
-  `walk_depth` waits for the walk (NEW), `time_rounds` for the widening of a window on a claim's occurred clock
+- The key `recall.effort.profiles` is NOT DECLARED (the mend run of 3 Dec): none of its numbers changed a read then.
+  `walk_depth` does now (the walk); `time_rounds` waits for the widening of a window on a claim's occurred clock
   (G11), `policy_steps` for the loop of reads (RANK-N1, G141), `rerank_block` for the rerank (G41). Today's table
   (`EffortProfile::today`) stands in code.
-- The graph walk (medium and up), the anchor of now, a window on a claim's occurred clock, sounds, the widening of a
-  time window by rounds: NEW and G11. The learned-clock half of the light plan's anchor of now (asked by the second
-  reading) is NOT read: the old anchor added the rows nearest now as candidates, served below the matched ones, which
-  needs a read nearest now first (key order would pick any 8,192) and would change sentence 1's replies; more than
-  the ten minutes the lead set.
+- The walk has no edge to cross in real use yet: `code.edge` (`pack-code-history`), the one kind of edges a shipped
+  pack declares, is not indexed for the graph, and no verb writes Memory's own `memory.edge`. Until a pack's edges
+  are, a walk adds only the seeds' own entities and what is said about them. It has no ceiling of its own on the edges
+  it crosses, a hub's included (the core's `index/NOTES.md`), and the deadline is asked before it, not within it.
+- The anchor of now, a window on a claim's occurred clock, sounds, the widening of a time window by rounds: G11. The
+  learned-clock half of the light plan's anchor of now (asked by the second reading) is NOT read: the old anchor added
+  the rows nearest now as candidates, served below the matched ones, which needs a read nearest now first (key order
+  would pick any 8,192) and would change sentence 1's replies; more than the ten minutes the lead set.
 - The rerank in two passes, the model-written second question: G41 (and G113 for pass 2, G83 for the line). No call
   of `model-routing` is made, so it is no dev-dependency yet.
 - The affect signal through `affect.read` (`recall.signal.affect.on`): not built. Affect has landed and its names are
@@ -196,6 +214,8 @@ holds the caller's question and the keys of the rows served to it); it is never 
 ## Names other packs lean on
 `recall.ask` and `recall.step`, with their forms field by field: `src/forms.rs` (written out in the job's NAMES.md).
 The reply form `recall.form.reply` (`Reply`, `Why`) is FROZEN, as before the CHANGED (2) lines: eleven fields, seven
-Why values; a caller's exact copy reads every reply (`tests::an_older_callers_copy_of_the_reply`).
+Why values; a caller's exact copy reads every reply (`tests::an_older_callers_copy_of_the_reply`). `Signal`, inside a
+served row, has a sixth value since the walk (`Walk`, added at the end): a copy without it cannot read a reply that
+serves a walked row, so the copies in `pack-agent-loop` (`RecallSignal`) and `pack-voice` (`called::Signal`) have it.
 No kind is published and no port is offered or filled. The pack READS two kinds by name: `talk.message` (its field
 `turn`) and `talk.turn` (NAMES[talk], as `tagging`'s published names read them).

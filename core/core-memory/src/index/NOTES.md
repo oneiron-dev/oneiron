@@ -36,7 +36,9 @@ ranking is a pack"), 4.1, 4.3 items 4 and 5; S1-Q2 answer A; step 2, 3.7, 3.8, 4
   by fixed steps): the seeds share the restart mass equally; per step a node sends 0.85 of its mass to its neighbours in
   proportion to the weights of edges whose row the reader may see; the seeds get 0.15 of the whole mass back, and a node with no
   such edge sends its share back to the seeds. Edges count both ways. Steps are capped at 64. Ordered maps and ordered sums: the
-  same on every run. Heaviest first, ties by id.
+  same on every run. Heaviest first, ties by id. A body's walk (`graph_walk_narrowed`, `graph_walk_shown`) also asks for the
+  rows: it crosses an edge only where its reader is given the edge's own row and the entity at its other end, and a seed the
+  reader is not given starts nothing. `graph_walk` (Replica's) goes by the entries alone.
 - **`search`.** Narrows first, then scores, then cuts (C71). Every number is over admitted entries only: each term's document
   frequency (its admitted postings), the document count and mean length of the corpus (see TRIAL[memory-index-2]), each
   vector's similarity (its own vector alone). Score = BM25 + cosine similarity where above zero. Order by score, then row key;

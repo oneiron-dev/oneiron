@@ -13,6 +13,7 @@
 //! It can NOT reach: a row the act's view does not give, a kind of another pack, a table of Memory's by a draft.
 
 use crate::view::{BodyOf, NarrowedView};
+use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_memory::read::{Filter, Found, Seen};
 use core_memory::shapes::TABLE_DOCUMENT;
@@ -1255,6 +1256,10 @@ impl MemoryCalls for ActMemory<'_> {
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
         self.0.note_searched();
         narrowed::plain_search(view, query)
+    }
+    fn graph_walk(&self, view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
+        self.0.note_searched();
+        narrowed::graph_walk(view, seeds, steps)
     }
     fn search_each(&self, view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
         self.0.note_searched();
