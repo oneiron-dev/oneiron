@@ -35,6 +35,7 @@ pub mod declaration;
 pub mod definition;
 pub mod facts;
 pub mod forms;
+pub mod gate_facts;
 pub mod leave;
 pub mod outside;
 pub mod reaction_chain;

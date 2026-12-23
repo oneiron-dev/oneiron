@@ -12,46 +12,22 @@ use crate::{kinds, purposes, verbs, words};
 use core_pack_api::base::fingerprint::{FileHasher, Id, Purpose, file_hash};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
+use core_pack_api::gate_facts::{
+    self, CallOutcomeAnswer, CallOutcomeRequest, HomeIdentityAnswer, HomeIdentityRequest,
+    MeterSettlement, MeterSettlementAnswer, MeterSettlementRequest, SettledMeasure,
+};
 use core_pack_api::rows::conversation::{ConversationId, TABLE_TURN, TurnBody, TurnId, turn_key};
 use core_pack_api::rows::form;
-use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey};
-use core_pack_api::{ActInput, Answer, InnerCall};
+use core_pack_api::{ActInput, Answer, PortCall};
 use forms_talk as talk;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-const HOME_IDENTITY: Name = Name::new("gate.internal.home_identity");
-pub(crate) const METER_SETTLEMENT: Name = Name::new("gate.internal.meter_settlement");
-const NAMED_CALL: Name = Name::new("gate.internal.named_call");
 const TALK_PACK: Name = Name::new("talk");
 const TALK_JOB_END: Name = Name::new("talk.turn.job_end");
 const PURPOSE_TALK_CONVERSATION: Purpose = Purpose::new("talk.conversation");
 const VERDICT_MAX_BYTES: usize = 256;
-
-#[derive(Deserialize)]
-pub(crate) struct SettledMeasure {
-    pub(crate) evidence: Id,
-    pub(crate) start: Moment,
-    pub(crate) empty: Moment,
-    pub(crate) charged: u64,
-    pub(crate) receipt: Id,
-    cash: Option<u64>,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct MeterSettlement {
-    line: Id,
-    generation: u64,
-    hold: Id,
-    take: u32,
-    effect: Id,
-    unit: String,
-    compute_seconds: bool,
-    quantum_ms: u64,
-    units: u64,
-    pub(crate) settled: Option<SettledMeasure>,
-}
 
 /// `talk`'s `BoundJobEnd` by its field order: a post, then the four bound ids. The post is `talk`'s published form; no
 /// crate of forms holds the whole yet.
@@ -87,28 +63,28 @@ pub(super) fn unread_key(order: Id) -> RowKey {
     part(kinds::RESULT_UNREAD, order, &[])
 }
 
-pub(crate) fn call_gate<T: Serialize, O: serde::de::DeserializeOwned>(
+pub(crate) fn call_fact<T: Serialize, O: Serialize + serde::de::DeserializeOwned>(
     call: &Call,
-    verb: &Name,
-    args: &T,
+    operation: Name,
+    request: &T,
 ) -> Result<O, Refusal> {
-    let frame = ActInput {
-        args: encode(args),
-        ..Default::default()
-    }
-    .encode();
-    match call.core.call_verb(verb, &frame) {
-        InnerCall::Done(bytes) => postcard::from_bytes(&bytes)
-            .map_err(|_| refuse(words::RESULT_INVALID, "gate query reply did not decode")),
-        InnerCall::Refused(r) => Err(r),
-        _ => Err(refuse(words::RESULT_DENIED, "gate query was not answered")),
-    }
+    let port_call = PortCall::new(gate_facts::PORT, operation);
+    let req_bytes = core_pack_api::rows::form::encode(request)
+        .map_err(|_| refuse(words::RESULT_INVALID, "gate.facts request did not encode"))?;
+    let bytes = call
+        .core
+        .call_port(&port_call, &req_bytes, None)
+        .answered()?;
+    core_pack_api::rows::form::decode(&bytes)
+        .map_err(|_| refuse(words::RESULT_INVALID, "gate.facts reply did not decode"))
 }
 
 /// The vault and the machine this call runs on, as the Gate states them.
 pub(crate) fn home_identity(call: &Call) -> Result<(Option<Id>, Id), Refusal> {
-    call_gate(call, &HOME_IDENTITY, &())
-        .map_err(|_| refuse(words::RESULT_DENIED, "local home identity is unavailable"))
+    let ans: HomeIdentityAnswer =
+        call_fact(call, gate_facts::HOME_IDENTITY, &HomeIdentityRequest {})
+            .map_err(|_| refuse(words::RESULT_DENIED, "local home identity is unavailable"))?;
+    Ok((ans.vault, ans.machine))
 }
 
 pub(super) fn require_issuer(call: &Call) -> Result<(Option<Id>, Id), Refusal> {
@@ -244,13 +220,18 @@ fn verify_attempt_matches_evidence(
 
 fn verify_meter_charge(call: &Call, ev: &EndEvidence) -> Result<u64, Refusal> {
     let expected_seconds = ev.end.occupied_ms.div_ceil(1_000);
-    let settled: Option<MeterSettlement> =
-        call_gate(call, &METER_SETTLEMENT, &ev.key).map_err(|_| {
-            refuse(
-                words::RESULT_DENIED,
-                "unable to verify issuer meter settlement",
-            )
-        })?;
+    let settled: Option<MeterSettlement> = call_fact::<_, MeterSettlementAnswer>(
+        call,
+        gate_facts::METER_SETTLEMENT,
+        &MeterSettlementRequest { effect: ev.key },
+    )
+    .map_err(|_| {
+        refuse(
+            words::RESULT_DENIED,
+            "unable to verify issuer meter settlement",
+        )
+    })?
+    .settlement;
     match settled {
         None => {
             if ev.charge.is_some() {
@@ -1016,18 +997,16 @@ fn reconcile(call: &Call) -> Result<Answer, Refusal> {
         &[target.room.to_stored().as_slice()],
     ));
     let prefix = conversation.0.to_stored().to_vec();
-    let (status, receipt, rows): (u8, Option<Id>, Vec<(Vec<u8>, Vec<u8>)>) = call_gate(
+    let outcome: CallOutcomeAnswer = call_fact(
         call,
-        &NAMED_CALL,
-        &(
-            report.call.clone(),
-            TALK_JOB_END,
-            Holder::person(target.carrier),
-            target.place,
+        gate_facts::CALL_OUTCOME,
+        &CallOutcomeRequest {
+            call_name: report.call.clone(),
+            verb: TALK_JOB_END,
             input_frame,
-            TABLE_TURN,
-            prefix,
-        ),
+            changed_table: TABLE_TURN,
+            changed_prefix: prefix,
+        },
     )
     .map_err(|_| {
         refuse(
@@ -1035,11 +1014,13 @@ fn reconcile(call: &Call) -> Result<Answer, Refusal> {
             "unable to verify home delivery evidence",
         )
     })?;
-    let next = match (status, receipt) {
-        (3, Some(receipt)) => match verified_marked_turn(target, &rows) {
-            Some(turn) => Delivery::Applied { receipt, turn },
-            None => Delivery::Unknown,
-        },
+    let next = match outcome {
+        CallOutcomeAnswer::Applied { receipt, changed } => {
+            match verified_marked_turn(target, &changed) {
+                Some(turn) => Delivery::Applied { receipt, turn },
+                None => Delivery::Unknown,
+            }
+        }
         _ => Delivery::Unknown,
     };
     if next == report.status {

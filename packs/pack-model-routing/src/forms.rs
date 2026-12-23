@@ -9,7 +9,11 @@
 //! the failure classes are kept; the backend trait became the port's two operations. What this pack JUDGES of them (the
 //! class of a refused fill, what the walk does after a class) are functions here.
 
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::scope::Place;
+use core_pack_api::{FieldDecl, FormDecl, FormShape};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -75,6 +79,10 @@ pub mod names {
     pub const CONTINUATION: Name = Name::new("model.form.continuation");
     /// [`super::ContinuationReply`].
     pub const CONTINUATIONS: Name = Name::new("model.form.continuations");
+    /// [`super::CatalogueForLeadAsk`].
+    pub const CATALOGUE_FOR_LEAD_ASK: Name = Name::new("model.form.catalogue_for_lead_ask");
+    /// [`super::CatalogueForLeadAnswer`].
+    pub const CATALOGUE_FOR_LEAD_ANSWER: Name = Name::new("model.form.catalogue_for_lead_answer");
 }
 
 /// The ceilings on what a caller, a filler or a catalogue row can choose. No Setting lifts them.
@@ -369,6 +377,109 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<HealCount>(names::HEAL_COUNT);
     w.form::<ContinuationRequest>(names::CONTINUATION);
     w.form::<ContinuationReply>(names::CONTINUATIONS);
+    w.form::<CatalogueForLeadAsk>(names::CATALOGUE_FOR_LEAD_ASK);
+    w.form::<CatalogueForLeadAnswer>(names::CATALOGUE_FOR_LEAD_ANSWER);
+}
+
+/// Request of `model.catalogue.for_lead`: a lead, a Grant, and a power of the asking pack.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogueForLeadAsk {
+    pub lead: Id,
+    pub grant: Id,
+    pub power: Name,
+}
+
+/// One offer row returned by `model.catalogue.for_lead`, with its place and version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogueOfferRow {
+    pub place: Place,
+    pub version: Id,
+    pub body: Vec<u8>,
+}
+
+/// One provider, model, or cooldown row returned by `model.catalogue.for_lead`, with its place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CataloguePlacedRow {
+    pub place: Place,
+    pub body: Vec<u8>,
+}
+
+/// The catalogue snapshot returned by `model.catalogue.for_lead` when the named Grant stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogueForLead {
+    pub roles: Option<Value>,
+    pub rule_revision: Option<Id>,
+    pub agent_models: Vec<String>,
+    pub offers: Vec<CatalogueOfferRow>,
+    pub providers: Vec<CataloguePlacedRow>,
+    pub models: Vec<CataloguePlacedRow>,
+    pub cooldowns: Vec<CataloguePlacedRow>,
+    pub here: Vec<Vec<u8>>,
+}
+
+/// Answer of `model.catalogue.for_lead`: `None` when the named Grant does not stand.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogueForLeadAnswer {
+    pub facts: Option<CatalogueForLead>,
+}
+
+/// Declared shapes of the forms of the `model.catalogue` port.
+pub fn catalogue_form_decls() -> Vec<FormDecl> {
+    let field = |name: &str, shape: FormShape| FieldDecl {
+        name: name.to_string(),
+        shape,
+    };
+    let opt = |shape: FormShape| FormShape::Optional(Box::new(shape));
+    let list = |shape: FormShape| FormShape::List(Box::new(shape));
+    let axis = || {
+        FormShape::OneOf(vec![
+            field("Whole", FormShape::Nothing),
+            field("One", FormShape::Bytes),
+        ])
+    };
+    let place = || {
+        FormShape::Record(vec![
+            field("world", FormShape::Bytes),
+            field("facet", axis()),
+            field("relationship", axis()),
+            field("project", axis()),
+        ])
+    };
+    let offer_row = FormShape::Record(vec![
+        field("place", place()),
+        field("version", FormShape::Bytes),
+        field("body", FormShape::Bytes),
+    ]);
+    let placed_row = || {
+        FormShape::Record(vec![
+            field("place", place()),
+            field("body", FormShape::Bytes),
+        ])
+    };
+    let facts = FormShape::Record(vec![
+        field("roles", opt(FormShape::Bytes)),
+        field("rule_revision", opt(FormShape::Bytes)),
+        field("agent_models", list(FormShape::Text)),
+        field("offers", list(offer_row)),
+        field("providers", list(placed_row())),
+        field("models", list(placed_row())),
+        field("cooldowns", list(placed_row())),
+        field("here", list(FormShape::Bytes)),
+    ]);
+    vec![
+        FormDecl {
+            name: names::CATALOGUE_FOR_LEAD_ASK,
+            shape: FormShape::Record(vec![
+                field("lead", FormShape::Bytes),
+                field("grant", FormShape::Bytes),
+                field("power", FormShape::Text),
+            ]),
+        },
+        FormDecl {
+            name: names::CATALOGUE_FOR_LEAD_ANSWER,
+            shape: FormShape::Record(vec![field("facts", opt(facts))]),
+        },
+    ]
 }
 
 #[cfg(test)]

@@ -43,9 +43,6 @@ macro_rules! slot_call_verb {
             if let Err(refusal) = self.no_carried_answer_held() {
                 return InnerCall::Refused(refusal);
             }
-            if let Some(answer) = home_reads::try_read(self, verb, input) {
-                return answer;
-            }
             match self.placed(verb, input) {
                 Ok((input, at)) => {
                     self.inner_act(verb, input, self.chain.clone(), None, None, at, None)

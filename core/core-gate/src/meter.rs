@@ -842,29 +842,9 @@ impl Meter {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SettledMeasure {
-    pub evidence: Id,
-    pub start: Moment,
-    pub empty: Moment,
-    pub charged: u64,
-    pub receipt: Id,
-    pub cash: Option<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct MeterSettlement {
-    pub line: Id,
-    pub generation: u64,
-    pub hold: Id,
-    pub take: u32,
-    pub effect: Id,
-    pub unit: String,
-    pub compute_seconds: bool,
-    pub quantum_ms: u64,
-    pub units: u64,
-    pub settled: Option<SettledMeasure>,
-}
+pub(crate) use core_pack_api::gate_facts::{
+    EffectMoney, LeaseSeen, MeterSettlement, SettledMeasure,
+};
 
 /// Private Gate entry for metering a nested fill whose outside port requires issuer metering.
 /// Proves the authorising person solely from the receipt of the fill's unchanged bound row
@@ -1102,41 +1082,6 @@ pub(crate) fn read_settlement(
     }))
 }
 
-/// What a pack may read of one effect it reserves money for: the lease and the facts it was admitted with.
-/// Generic evidence: ids, amounts and row versions, never what a restriction says.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct LeaseSeen {
-    pub line: Id,
-    pub generation: u64,
-    pub hold: Id,
-    pub take: u32,
-    pub amount: u64,
-    pub unit: Name,
-    pub payer: Id,
-    pub person: Id,
-    pub account: String,
-    pub provider: String,
-    /// The Grants the reservation was judged under.
-    pub under: Vec<Id>,
-    /// Each limit it was admitted under: the row and the version read.
-    pub restrictions: Vec<(RowKey, Id)>,
-    /// The act that asks is the one the reservation was made for.
-    pub own: bool,
-}
-
-/// How money stands for one effect at this issuer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum EffectMoney {
-    /// Nothing was ever reserved for it.
-    None,
-    /// The draw did not fit a limit. The effect is never paid under this key.
-    NoRoom,
-    Reserved(LeaseSeen),
-    /// Proved unsent: the hold went back.
-    Returned,
-    Settled(LeaseSeen),
-}
-
 /// `effect` as this issuer's record has it, for the act `asking`, at `place` alone.
 pub(crate) fn read_effect_money(
     gate: &Gate,
@@ -1220,14 +1165,17 @@ pub(crate) fn read_booking(
 
 /// Read-only probe for whether an unbooked bound placement currently hits `gate.meter_no_room`
 /// (either already recorded in `budget.fact` for `effect`, or rejected by the live home
-/// admission policy before `gpu.loop.serve` commits `MeterSuspension::NoRoom`).
+/// admission policy). Scoped to orders whose authorizing receipt belongs to a verb of `asking_pack`.
 /// Performs zero mutations and takes no holds.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn probe_shortage(
     gate: &Gate,
+    asking_pack: &Name,
     effect: Id,
     ticket_key: &RowKey,
     place: Place,
-    launch_body: Vec<u8>,
+    operation: &Name,
+    frame: &effect::RequestFrame,
     times: Times,
 ) -> Result<bool, Refusal> {
     gate.serves()?;
@@ -1242,15 +1190,14 @@ pub(crate) fn probe_shortage(
     {
         return Ok(true);
     }
-    if launch_body.is_empty() {
+    if frame.body.is_empty() {
         return Ok(false);
     }
-    let op = Name::new("linux-scope.host.launch");
     let Some(port) = gate
         .ports
         .outside
         .values()
-        .find(|p| p.meters_operation(Some(&op)))
+        .find(|p| p.meters_operation(Some(operation)))
         .cloned()
     else {
         return Ok(false);
@@ -1279,7 +1226,7 @@ pub(crate) fn probe_shortage(
     let Some(order_verb_row) = gate.verbs.get(&auth_receipt.verb) else {
         return Ok(false);
     };
-    if order_verb_row.owner.as_str() != "gpu" {
+    if order_verb_row.owner != *asking_pack {
         return Ok(false);
     }
     let person_id = auth_receipt.actor.id;
@@ -1310,19 +1257,12 @@ pub(crate) fn probe_shortage(
     ) else {
         return Ok(false);
     };
-    let frame = effect::RequestFrame {
-        host: "linux-scope.host".into(),
-        method: "POST".into(),
-        path: "/scope/launch".into(),
-        body: launch_body,
-        ..effect::RequestFrame::default()
-    };
     let mut quote = match port.meter_quote(
         &read,
         probe_call,
         person_id,
         place,
-        Some(&op),
+        Some(operation),
         &frame.encode(),
         times.authority,
     ) {

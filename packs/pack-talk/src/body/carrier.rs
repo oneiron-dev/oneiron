@@ -501,9 +501,9 @@ struct ParsedHandler {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ParsedEntry {
-    room: Id,
-    lead: Id,
+pub(super) struct ParsedEntry {
+    pub(super) room: Id,
+    pub(super) lead: Id,
     handlers: BTreeMap<String, ParsedHandler>,
 }
 
@@ -609,7 +609,7 @@ fn parse_handler(kind_key: &str, val: &Value) -> Option<ParsedHandler> {
     }
 }
 
-fn parse_entry(val: &Value) -> Option<ParsedEntry> {
+pub(super) fn parse_entry(val: &Value) -> Option<ParsedEntry> {
     let map = val.as_map()?;
     if map.len() != 3 {
         return None;

@@ -14,19 +14,23 @@ use crate::forms::{
     ReportPageAsk, ReportPageSeen, ReportState, ResultRecord, ScopeLaunch, StatusPhase, Wait,
     WorkloadRow,
 };
-use crate::{kinds, verbs, words};
-use core_pack_api::Answer;
-use core_pack_api::base::fingerprint::Id;
+use crate::{keys, kinds, ports, verbs, words};
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::grant::Holder;
+use core_pack_api::gate_facts::{
+    self, HoldsPowerAnswer, HoldsPowerRequest, MeterBookingAnswer, MeterBookingRequest,
+    MeterShortageAnswer, MeterShortageRequest, OpeningIntakeAnswer, OpeningIntakeRequest,
+};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, RowKey};
+use core_pack_api::{Answer, PortAnswer, PortCall, RequestFrame};
 use serde::{Deserialize, Serialize};
 
-const ORDER_METER_BOOKING: Name = Name::new("gate.internal.order_meter_booking");
-const ORDER_METER_SHORTAGE: Name = Name::new("gate.internal.order_meter_shortage");
-const GPU_AUTHORITY: Name = Name::new("gate.internal.gpu_authority");
-const VERIFY_OPENING_INTAKE: Name = Name::new("gate.internal.verify_opening_intake");
+const PURPOSE_TALK_CONVERSATION: Purpose = Purpose::new("talk.conversation");
+const TALK_TURN_POST: Name = Name::new("talk.turn.post");
+const LINUX_SCOPE_LAUNCH_OP: Name = Name::new("linux-scope.host.launch");
+const LINUX_SCOPE_HOST: &str = "linux-scope.host";
+const LINUX_SCOPE_LAUNCH_PATH: &str = "/scope/launch";
 
 const MAX_PAGE_LIMIT: u32 = 64;
 
@@ -115,47 +119,96 @@ fn exact_input<T: serde::de::DeserializeOwned>(call: &Call) -> Result<T, Refusal
     }
 }
 
-type GpuAuthorityAnswer = (bool, bool, Option<(Id, Id, Id)>, bool);
+#[derive(Serialize)]
+struct WireRoomStandingAsk {
+    room: Id,
+    person: Id,
+}
 
-fn query_authority(
-    call: &Call,
-    room: Option<Id>,
-    person: Option<Id>,
-    explicit_power: Option<(Holder, Name)>,
-) -> Option<GpuAuthorityAnswer> {
-    results::call_gate(
-        call,
-        &GPU_AUTHORITY,
-        &(call.cx.place, room, person, explicit_power),
-    )
-    .ok()
+#[derive(Clone, Copy, Deserialize)]
+enum WireCarryStanding {
+    NotSet,
+    Invalid,
+    Good { act: Id, room: Id, lead: Id },
+}
+
+#[derive(Clone, Copy, Deserialize)]
+struct WireRoomStandingAnswer {
+    in_room: bool,
+    carry: WireCarryStanding,
+}
+
+enum RoomStandingOutcome {
+    Answered(WireRoomStandingAnswer),
+    NoTalkInVault,
+    Refused,
+}
+
+fn no_talk_in_vault(refusal: &Refusal) -> bool {
+    refusal.word.as_str() == "gate.not_available_here"
+        || (refusal.word.as_str() == "pack.route_halted"
+            && refusal
+                .why
+                .contains("the pack talk is not installed in this vault"))
+}
+
+fn query_room_standing(call: &Call, room: Id, person: Id) -> RoomStandingOutcome {
+    let Some(filler) = call.filler(&keys::ROOM_FILLED_BY) else {
+        return RoomStandingOutcome::Refused;
+    };
+    let port_call = PortCall::new(ports::TALK_ROOM, ports::TALK_ROOM_STANDING).filled_by(filler);
+    let req = encode(&WireRoomStandingAsk { room, person });
+    match call.core.call_port(&port_call, &req, None) {
+        PortAnswer::Answered(bytes) => {
+            match postcard::take_from_bytes::<WireRoomStandingAnswer>(&bytes) {
+                Ok((ans, [])) => RoomStandingOutcome::Answered(ans),
+                _ => RoomStandingOutcome::Refused,
+            }
+        }
+        PortAnswer::Refused(refusal) if no_talk_in_vault(&refusal) => {
+            RoomStandingOutcome::NoTalkInVault
+        }
+        _ => RoomStandingOutcome::Refused,
+    }
 }
 
 pub(crate) fn has_explicit_machine_list(call: &Call) -> bool {
     if call.cx.actor != call.cx.for_whom {
         return false;
     }
-    query_authority(call, None, None, Some((call.cx.actor, verbs::MACHINE_LIST)))
-        .is_some_and(|(_, _, _, explicit)| explicit)
+    results::call_fact::<_, HoldsPowerAnswer>(
+        call,
+        gate_facts::HOLDS_POWER,
+        &HoldsPowerRequest {
+            holder: call.cx.actor,
+            power: verbs::MACHINE_LIST,
+        },
+    )
+    .is_ok_and(|ans| ans.holds)
 }
 
 /// Whether `person` is in `room` now, whoever asks.
 pub(super) fn in_room(call: &Call, room: Id, person: Id) -> bool {
-    query_authority(call, Some(room), Some(person), None).is_some_and(|(member, ..)| member)
+    matches!(
+        query_room_standing(call, room, person),
+        RoomStandingOutcome::Answered(ans) if ans.in_room
+    )
 }
 
 /// Checks whether `person` holds live consumption reach under verified Owner-signed `talk.carry`
 /// and active enrollment in `room` at `call.cx.place`.
 fn has_live_carry_reach(call: &Call, room: Id, person: Id) -> bool {
-    let Some((room_member, _, verified_carry, _)) =
-        query_authority(call, Some(room), Some(person), None)
-    else {
-        return false;
-    };
-    let Some((_, carry_room, carry_lead)) = verified_carry else {
-        return false;
-    };
-    room_member && carry_room == room && carry_lead == person
+    matches!(
+        query_room_standing(call, room, person),
+        RoomStandingOutcome::Answered(WireRoomStandingAnswer {
+            in_room: true,
+            carry: WireCarryStanding::Good {
+                room: carry_room,
+                lead: carry_lead,
+                ..
+            },
+        }) if carry_room == room && carry_lead == person
+    )
 }
 
 /// Returns the current consuming lead for `order`, respecting any recorded `ReportProgress` handover.
@@ -192,17 +245,17 @@ pub(super) fn legacy_bound_lead_allowed(
     if caller != current_lead {
         return false;
     }
-    let Some((room_member, carry_configured, verified_carry, _)) =
-        query_authority(call, Some(bound.ticket.target.room), Some(caller), None)
-    else {
-        return !handed_over;
-    };
-    if carry_configured {
-        return room_member
-            && verified_carry
-                .is_some_and(|(_, r, l)| r == bound.ticket.target.room && l == caller);
+    match query_room_standing(call, bound.ticket.target.room, caller) {
+        RoomStandingOutcome::NoTalkInVault => !handed_over,
+        RoomStandingOutcome::Refused => false,
+        RoomStandingOutcome::Answered(standing) => match standing.carry {
+            WireCarryStanding::NotSet => !handed_over,
+            WireCarryStanding::Invalid => false,
+            WireCarryStanding::Good { room, lead, .. } => {
+                standing.in_room && room == bound.ticket.target.room && lead == caller
+            }
+        },
     }
-    !handed_over
 }
 
 fn find_report_at_place(call: &Call, report: Id) -> Option<(ResultRecord, Moment, Binding)> {
@@ -263,9 +316,13 @@ fn report_state_of(
 }
 
 fn meter_booking_for_placement(call: &Call, key: Id) -> Option<(Id, u64)> {
-    results::call_gate::<_, Option<(Id, u64)>>(call, &ORDER_METER_BOOKING, &(key, call.cx.place))
-        .ok()
-        .flatten()
+    results::call_fact::<_, MeterBookingAnswer>(
+        call,
+        gate_facts::METER_BOOKING,
+        &MeterBookingRequest { effect: key },
+    )
+    .ok()
+    .and_then(|ans| ans.held.map(|b| (b.hold, b.booked_seconds)))
 }
 
 fn meter_booking_for_order(
@@ -538,12 +595,24 @@ pub(super) fn order_status(call: &Call) -> Result<Answer, Refusal> {
             })
             .unwrap_or_default();
         let ticket_key = orders::ticket_key_at(bound.ticket.target.place, bound.ticket.ticket);
-        if results::call_gate::<_, bool>(
+        let frame = RequestFrame {
+            host: LINUX_SCOPE_HOST.into(),
+            method: "POST".into(),
+            path: LINUX_SCOPE_LAUNCH_PATH.into(),
+            body: launch_body,
+            ..RequestFrame::default()
+        };
+        if results::call_fact::<_, MeterShortageAnswer>(
             call,
-            &ORDER_METER_SHORTAGE,
-            &(placement.key, ticket_key, call.cx.place, launch_body),
+            gate_facts::METER_SHORTAGE,
+            &MeterShortageRequest {
+                effect: placement.key,
+                ticket_key,
+                operation: LINUX_SCOPE_LAUNCH_OP,
+                frame,
+            },
         )
-        .unwrap_or(false)
+        .is_ok_and(|ans| ans.short)
         {
             suspension = Some(MeterSuspension::NoRoom {
                 machine: placement.machine,
@@ -792,17 +861,22 @@ fn report_intake(call: &Call) -> Result<Answer, Refusal> {
             ))
         };
     }
-    let verified: u8 = results::call_gate(
+    let conversation = Id::of(
+        PURPOSE_TALK_CONVERSATION,
+        &[bound.ticket.target.room.to_stored().as_slice()],
+    );
+    let verified: OpeningIntakeAnswer = results::call_fact(
         call,
-        &VERIFY_OPENING_INTAKE,
-        &(
-            bound.ticket.target.room,
-            call.cx.place,
-            req.lead,
-            req.opening,
-            req.receipt,
+        gate_facts::OPENING_INTAKE,
+        &OpeningIntakeRequest {
+            conversation,
+            turn: req.opening,
+            author: req.lead,
+            room_id: bound.ticket.target.room,
+            verb: TALK_TURN_POST,
+            receipt: req.receipt,
             published_at,
-        ),
+        },
     )
     .map_err(|_| {
         refuse(
@@ -811,14 +885,14 @@ fn report_intake(call: &Call) -> Result<Answer, Refusal> {
         )
     })?;
     match verified {
-        2 => {}
-        1 => {
+        OpeningIntakeAnswer::Complete => {}
+        OpeningIntakeAnswer::NotReady => {
             return Err(refuse(
                 words::REPORT_NOT_READY,
                 "opening turn has not durably completed intake",
             ));
         }
-        _ => {
+        OpeningIntakeAnswer::Denied => {
             return Err(refuse(
                 words::REPORT_DENIED,
                 "opening turn and receipt do not prove complete intake for this report",
@@ -946,20 +1020,22 @@ fn report_handover(call: &Call) -> Result<Answer, Refusal> {
             "consumed or acknowledged report cannot be handed over",
         ));
     }
-    let Some((room_member, _, verified_carry, _)) =
-        query_authority(call, Some(bound.ticket.target.room), Some(req.to), None)
+    let RoomStandingOutcome::Answered(standing) =
+        query_room_standing(call, bound.ticket.target.room, req.to)
     else {
         return Err(refuse(
             words::REPORT_DENIED,
             "unable to verify carry revision or successor membership",
         ));
     };
-    let carry_ok = verified_carry.is_some_and(|(rev, room, lead)| {
-        rev == req.revision && room == bound.ticket.target.room && lead == req.to
-    });
+    let carry_ok = matches!(
+        standing.carry,
+        WireCarryStanding::Good { act, room, lead }
+            if act == req.revision && room == bound.ticket.target.room && lead == req.to
+    );
     let to_powers_ok = call.core.person_has_own_power(req.to, &verbs::REPORT_PAGE)
         && call.core.person_has_own_power(req.to, &verbs::REPORT_ACK);
-    if !carry_ok || !room_member || !to_powers_ok {
+    if !carry_ok || !standing.in_room || !to_powers_ok {
         return Err(refuse(
             words::REPORT_DENIED,
             "successor lead lacks verified carry revision, room membership, or report powers",

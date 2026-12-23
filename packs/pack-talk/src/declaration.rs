@@ -2,7 +2,7 @@
 
 use crate::forms::names as form;
 use crate::lead_defaults;
-use crate::{PACK, board_section, effects, keys, kinds, powers, receipts, verbs, words};
+use crate::{PACK, board_section, effects, keys, kinds, ports, powers, receipts, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles;
@@ -10,8 +10,8 @@ use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::store::{KindDecl, Shape, Travel};
 use core_pack_api::{
-    BodyForm, BoundVerbDecl, Declaration, EffectDecl, EventShape, PlaceFrom, RolePreset,
-    RoomBindingDecl, ShownTo, Undo, VerbDecl, VerbMark, Version,
+    BodyForm, BoundVerbDecl, Declaration, EffectDecl, EventShape, PlaceFrom, PortDecl,
+    PortOperation, Reach, RolePreset, RoomBindingDecl, ShownTo, Undo, VerbDecl, VerbMark, Version,
 };
 
 /// The version of this pack's declaration.
@@ -94,10 +94,25 @@ pub fn declaration() -> Declaration {
             .at_its_subject()
             .under_power(verbs::STREAM_END_IDLE),
     ];
+    d.ports_offered = vec![
+        PortDecl::new(
+            ports::ROOM,
+            form::ROOM_STANDING_ASK,
+            form::ROOM_STANDING_ANSWER,
+        )
+        .with(PortOperation::new(
+            ports::ROOM_STANDING,
+            Reach::Inside,
+            form::ROOM_STANDING_ASK,
+            form::ROOM_STANDING_ANSWER,
+        )),
+    ];
+    d.forms = crate::forms::room_form_decls();
     // Need G50 (landed): this pack is the ONE keeper of the core's four kinds of a conversation.
     d.ports_filled = vec![
         board_section::PORT,
         core_pack_api::rows::conversation::PORT_CONVERSATION_KEEPER,
+        ports::ROOM,
     ];
     d.grant_asked.powers = [
         powers::SESSION_INGEST,
@@ -504,6 +519,16 @@ fn declared_verbs() -> Vec<VerbDecl> {
             form::SECTION_ANSWER,
         )
         .filling(board_section::PORT, board_section::FILL),
+        // Declared under `talk.board_section` (which the pack's Grant already holds on every standing vault).
+        VerbDecl {
+            power: verbs::BOARD_SECTION,
+            ..VerbDecl::read(
+                verbs::ROOM_STANDING,
+                form::ROOM_STANDING_ASK,
+                form::ROOM_STANDING_ANSWER,
+            )
+            .filling(ports::ROOM, ports::ROOM_STANDING)
+        },
     ]
 }
 

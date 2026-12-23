@@ -590,7 +590,14 @@ pub(crate) fn validate_live_selection(read: &ReadState, ticket: &JobTicket, now:
     }
     let place = ticket.target.place;
     let lead = ticket.target.lead;
-    if !core_gate::grant_authorizes_job(read, lead, ticket.target.grant, place, now) {
+    if !core_gate::grant_authorizes_job(
+        read,
+        lead,
+        ticket.target.grant,
+        place,
+        now,
+        &pack_gpu_jobs::verbs::ORDER_AUTHORIZE,
+    ) {
         return false;
     }
     let Some((roles_val, _)) =

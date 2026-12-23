@@ -23,7 +23,7 @@ pub(crate) use place_exit::{blockers_at, rented_from};
 pub(crate) use placing::attempt_key;
 pub(crate) use renting::claim::is_paid_box;
 pub(crate) use renting::{history as box_history, refusal_seen};
-pub(crate) use results::{METER_SETTLEMENT, MeterSettlement, call_gate, home_identity};
+pub(crate) use results::{call_fact, home_identity};
 pub(crate) use waits::{proved_starts, waits_of};
 
 use crate::declaration::declaration;

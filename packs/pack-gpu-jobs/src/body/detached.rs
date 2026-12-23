@@ -8,14 +8,14 @@ use super::orders::{exact, workload_id_at};
 use super::{encode, refuse};
 use crate::forms::{Difficulty, JobTicket, NETWORK_NONE, WorkloadPin, route_of};
 use crate::pin::{UNIT_SCOPE_FORM, WireUnitSpec};
-use crate::words;
+use crate::{keys, ports, verbs, words};
 use core_pack_api::base::fingerprint::{Id, file_hash};
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::{SlotStanding, Value as SettingValue, ValueInForce};
 use core_pack_api::rows::form;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::{ActInput, Answer, InnerCall};
+use core_pack_api::{ActInput, Answer, InnerCall, PortAnswer, PortCall};
 use forms_model_call::{
     Bind, CallKind, CooldownWhy, Locality, OfferAble, OfferRoute, OffersAsked, OffersShownOnRoutes,
     PaidBy, PassedOver,
@@ -30,7 +30,6 @@ pub(super) const COMPLETE_FILE: &str = "COMPLETE";
 pub(super) const PRODUCT_MAX_BYTES: usize = 65_536;
 pub(super) const COMPLETE_MAX_BYTES: usize = 4_096;
 const VERDICT_MAX_BYTES: usize = 256;
-const DETACHED_FACTS: Name = Name::new("gate.internal.detached_facts");
 const MODEL_ROLES_KEY: Name = Name::new("model.roles");
 const MODEL_OFFERS_VERB: Name = Name::new("model.offers");
 const SETTING_READ_VERB: Name = Name::new("setting.read");
@@ -176,8 +175,7 @@ struct WireHere {
     serve_keeps_no_answer: bool,
 }
 
-type DetachedFactsReply = (
-    bool,
+type DetachedFactsReply = Option<(
     Option<SettingValue>,
     Option<Id>,
     Vec<String>,
@@ -186,7 +184,7 @@ type DetachedFactsReply = (
     Vec<(Place, Vec<u8>)>,
     Vec<(Place, Vec<u8>)>,
     Vec<Vec<u8>>,
-);
+)>;
 
 fn is_plain_rel(path: &str) -> bool {
     if path.is_empty()
@@ -447,9 +445,19 @@ fn read_shown(bytes: &[u8]) -> Result<OffersShownOnRoutes, Refusal> {
 }
 
 fn fetch_detached_facts(call: &Call, ticket: &JobTicket) -> Result<DetachedFactsReply, Refusal> {
-    let args = encode(&(ticket.target.lead, ticket.target.grant, ticket.target.place));
-    match call_verb(call, &DETACHED_FACTS, args) {
-        InnerCall::Done(bytes) => exact(&bytes),
+    if ticket.target.place != call.cx.place {
+        return Err(invalid());
+    }
+    let filler = call.filler(&keys::MODELS_FILLED_BY).ok_or_else(invalid)?;
+    let port_call =
+        PortCall::new(ports::MODEL_CATALOGUE, ports::MODEL_CATALOGUE_FOR_LEAD).filled_by(filler);
+    let args = encode(&(
+        ticket.target.lead,
+        ticket.target.grant,
+        verbs::ORDER_AUTHORIZE,
+    ));
+    match call.core.call_port(&port_call, &args, None) {
+        PortAnswer::Answered(bytes) => exact(&bytes),
         _ => Err(invalid()),
     }
 }
@@ -494,9 +502,8 @@ pub(super) fn verify_authorize_plan_v1(
         return Err(invalid());
     }
 
-    // 3. Narrow read-only Gate facts for revision, rule_revision, and provider account binding.
-    let (
-        grant_stands,
+    // 3. Catalogue facts from `model.catalogue.for_lead` for revision, rule_revision, and provider account binding.
+    let Some((
         _roles_val,
         rule_revision,
         _agent_models,
@@ -505,8 +512,11 @@ pub(super) fn verify_authorize_plan_v1(
         model_rows,
         _cooldown_rows,
         _here_rows,
-    ) = fetch_detached_facts(call, ticket)?;
-    if !grant_stands || rule_revision != Some(selection.rule_revision) {
+    )) = fetch_detached_facts(call, ticket)?
+    else {
+        return Err(invalid());
+    };
+    if rule_revision != Some(selection.rule_revision) {
         return Err(invalid());
     }
 
@@ -653,8 +663,7 @@ pub(super) fn verify_place_bound_plan_v1(call: &Call, ticket: &JobTicket) -> Res
     let selection = decode_selection(&ticket.rule)?;
     check_selection_shape(ticket, &selection)?;
 
-    let (
-        grant_stands,
+    let Some((
         roles_val,
         _rule_revision,
         agent_models,
@@ -663,10 +672,10 @@ pub(super) fn verify_place_bound_plan_v1(call: &Call, ticket: &JobTicket) -> Res
         model_rows,
         cooldown_rows,
         here_rows,
-    ) = fetch_detached_facts(call, ticket)?;
-    if !grant_stands {
+    )) = fetch_detached_facts(call, ticket)?
+    else {
         return Err(invalid());
-    }
+    };
     let Some(roles_val) = roles_val else {
         return Err(invalid());
     };

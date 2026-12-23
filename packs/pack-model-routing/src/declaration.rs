@@ -74,7 +74,9 @@ pub fn declaration() -> Declaration {
     // On every machine: each asks the fillers it has what they serve there. (The job that tells owners that a model
     // retires is not declared: a pack cannot leave a notice for a person yet, and a job that does nothing is no job.)
     d.jobs = vec![JobDecl::new(verbs::HERE_REPORT, When::Setting(keys::HERE_EVERY)).may_be_taken_again().under_power(verbs::HERE_REPORT)];
-    d.ports_offered = vec![slot_port()];
+    d.ports_offered = vec![slot_port(), catalogue_port()];
+    d.ports_filled = vec![port::CATALOGUE];
+    d.forms = crate::forms::catalogue_form_decls();
     d.words = Words { purposes: Vec::new(), receipt_words: vec![words::SERVED], error_words: error_words(), role_presets: role_presets() };
     // The work no person starts: the one job. The attempt verbs are called by the walk's body, and
     // `model.generate` by the body of `model.choose`: acts inside the caller's own, so the pack holds their powers
@@ -92,6 +94,17 @@ fn slot_port() -> PortDecl {
         .with(PortOperation::new(port::SERVE, Reach::Inside, form::SLOT_REQUEST, form::SLOT_ANSWER))
         .with(PortOperation::new(port::DESCRIBE, Reach::Inside, form::NOTHING, form::SLOT_DESCRIBED))
         .with(PortOperation::new(port::CONTINUE, Reach::Inside, form::CONTINUATION, form::CONTINUATIONS).host_filled())
+}
+
+/// The port `model.catalogue`: offered and filled by this pack to serve place-cut catalogue facts for a lead.
+fn catalogue_port() -> PortDecl {
+    PortDecl::new(port::CATALOGUE, form::CATALOGUE_FOR_LEAD_ASK, form::CATALOGUE_FOR_LEAD_ANSWER)
+        .with(PortOperation::new(
+            port::CATALOGUE_FOR_LEAD,
+            Reach::Inside,
+            form::CATALOGUE_FOR_LEAD_ASK,
+            form::CATALOGUE_FOR_LEAD_ANSWER,
+        ))
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -143,6 +156,19 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // The job's verb. No verb undoes a report, and the next report replaces its rows: the undo is not stated.
     // (Declared one-way, a pack's own job asks a person at every firing.)
     all.push(write(verbs::HERE_REPORT, form::NOTHING, form::ROWS_CHANGED, Undo::Unstated, &[effects::ROWS]).calling(port::SLOT, port::DESCRIBE));
+    // Declared under `model.bind` (which the pack's own Grant already holds on every standing vault).
+    let mut for_lead = VerbDecl::read(
+        verbs::CATALOGUE_FOR_LEAD,
+        form::CATALOGUE_FOR_LEAD_ASK,
+        form::CATALOGUE_FOR_LEAD_ANSWER,
+    )
+    .filling(port::CATALOGUE, port::CATALOGUE_FOR_LEAD)
+    .calling(
+        core_pack_api::gate_facts::PORT,
+        core_pack_api::gate_facts::PERSON_SETTING,
+    );
+    for_lead.power = verbs::BIND;
+    all.push(for_lead);
     all
 }
 

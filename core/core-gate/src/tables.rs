@@ -585,7 +585,11 @@ fn gate_part() -> NotionPart {
     p.part.keys.extend(large_bytes_keys());
     // Need N4: the two effects a pack's verb lists to say that a model answers it, or that it compiles a kit.
     p.part.effects = vec![effect(effects::GATE), effect(core_pack_api::body::EFFECT_A_MODEL_ANSWERS), effect(core_pack_api::body::EFFECT_COMPILES_A_KIT)];
-    p.part.ports_offered = vec![core_pack_api::runner::port_decl()];
+    p.part.ports_offered = vec![
+        core_pack_api::runner::port_decl(),
+        core_pack_api::gate_facts::port_decl(),
+    ];
+    p.part.forms = core_pack_api::gate_facts::form_decls();
     p.part.words.error_words = gate_words();
     p.part.words.receipt_words = crate::open::receipt_words();
     let switched = crate::switch::receipt_words();
@@ -709,6 +713,7 @@ fn concat(parts: &[NotionPart]) -> Declaration {
         d.hears.extend(p.hears.iter().cloned());
         d.ports_offered.extend(p.ports_offered.iter().cloned());
         d.ports_filled.extend(p.ports_filled.iter().cloned());
+        d.forms.extend(p.forms.iter().cloned());
         d.words.purposes.extend(p.words.purposes.iter().cloned());
         d.words.receipt_words.extend(p.words.receipt_words.iter().cloned());
         d.words.error_words.extend(p.words.error_words.iter().cloned());

@@ -171,7 +171,13 @@ fn no_verb_declares_money_a_port_a_loss_or_a_guarded_effect_and_ask_again_about_
     let d = declaration();
     assert!(d.verbs.iter().all(|verb| verb.money.is_none() && !verb.can_make_money_leave()), "no verb can make money leave");
     assert!(d.verbs.iter().all(|verb| verb.losses.is_empty()), "no verb declares a loss: none hands a kept value over, and a pasted secret meets the scan at the put");
-    assert!(d.verbs.iter().all(|verb| verb.ports.is_empty() && verb.on_outcome.is_none()) && d.requests.shapes.is_empty() && d.ports_offered.is_empty(), "no verb calls a port or leaves the vault");
+    assert!(
+        d.verbs.iter().all(|verb| verb.ports.is_empty() && verb.on_outcome.is_none())
+            && d.requests.shapes.is_empty()
+            && d.ports_offered.iter().map(|p| &p.name).collect::<Vec<_>>()
+                == [&pack_talk::ports::ROOM],
+        "no verb calls a port or leaves the vault, and only talk.room is offered"
+    );
     assert!(d.effects.iter().all(|effect| !effect.guarded) && d.sealed_formats.is_empty());
     assert!(d.keys.iter().all(|key| {
         (key.set_by == core_pack_api::decls::setting::SetBy::Risky)

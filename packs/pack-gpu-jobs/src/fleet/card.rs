@@ -469,11 +469,18 @@ pub(super) fn declare(d: &mut Declaration) {
     d.verbs.extend([
         write(BOOK, BOOK_FORM, ORDER_FORM, Undo::ByVerb { verb: WITHDRAW }),
         // A claim ends by itself.
-        write(CLAIM, CLAIM_FORM, CLAIMED_FORM, Undo::Unstated),
+        write(CLAIM, CLAIM_FORM, CLAIMED_FORM, Undo::Unstated).calling(
+            core_pack_api::gate_facts::PORT,
+            core_pack_api::gate_facts::HOME_IDENTITY,
+        ),
         // A withdrawn job is not booked again: its lead authorises another.
-        write(WITHDRAW, WITHDRAW_FORM, STAGE_FORM, Undo::OneWay),
+        write(WITHDRAW, WITHDRAW_FORM, STAGE_FORM, Undo::OneWay)
+            .calling(crate::ports::TALK_ROOM, crate::ports::TALK_ROOM_STANDING),
         VerbDecl::read(DUE, DUE_FORM, NEXTS_FORM),
-        write(TURN, TURN_FORM, NEXT_FORM, Undo::Unstated),
+        write(TURN, TURN_FORM, NEXT_FORM, Undo::Unstated).calling(
+            core_pack_api::gate_facts::PORT,
+            core_pack_api::gate_facts::METER_SETTLEMENT,
+        ),
         // The machine starts a job for its booker, so the booker's own leave to book must stand then.
         VerbDecl {
             power: BOOK,

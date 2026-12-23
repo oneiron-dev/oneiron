@@ -10,6 +10,7 @@ mod kept;
 mod placed_wake;
 mod reactions;
 mod relay;
+mod room_standing;
 mod stream;
 mod watch;
 
@@ -400,6 +401,8 @@ impl CompiledBody for TalkBody {
             // NEED[G50]: the section's rows. Today no turn exists in any vault, and the section says so: no row.
             let _request: board_section::SectionRequest = self.args(name, cx, input)?;
             Ok(done(&board_section::SectionAnswer::default(), Batch::new()))
+        } else if is(&verbs::ROOM_STANDING) {
+            room_standing::standing(&call, self.args(name, cx, input)?)
         } else {
             relay::dispatch(&call, name, input)
         }

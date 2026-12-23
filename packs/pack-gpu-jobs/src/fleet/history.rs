@@ -51,7 +51,12 @@ pub(super) fn walk(w: &mut impl core_pack_api::FormWalker) {
 /// Both verbs are in no role preset: a Grant that names them gives them.
 pub(super) fn declare(d: &mut Declaration) {
     d.verbs.extend([
-        VerbDecl::read(HISTORY, ASK_FORM, PAGE_FORM),
+        VerbDecl::read(HISTORY, ASK_FORM, PAGE_FORM)
+            .calling(
+                core_pack_api::gate_facts::PORT,
+                core_pack_api::gate_facts::HOME_IDENTITY,
+            )
+            .calling(crate::ports::TALK_ROOM, crate::ports::TALK_ROOM_STANDING),
         VerbDecl::write(
             NOTE,
             NOTE_FORM,
@@ -59,7 +64,8 @@ pub(super) fn declare(d: &mut Declaration) {
             REVERSIBLE_WORK,
             Undo::Unstated,
             &[effects::ROWS],
-        ),
+        )
+        .calling(crate::ports::TALK_ROOM, crate::ports::TALK_ROOM_STANDING),
     ]);
     d.kinds.extend(
         [NOTES, MEASURED, SAMPLED].map(|name| KindDecl::new(name.clone(), name, Shape::Table)),

@@ -36,19 +36,6 @@ core/core-gate/src/call/nested/calls_talk.rs	talk	the pause of a wake is proved 
 core/core-gate/src/call/nested/calls_talk.rs	tools	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
 core/core-gate/src/call/nested/fork_context.rs	agentdef.resolve	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
 core/core-gate/src/call/nested/fork_context.rs	agentdef.save	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
-core/core-gate/src/call/nested/home_reads.rs	gpu	the side door of the gpu pack: goes when each of its reads is a declared line of a port
-core/core-gate/src/call/nested/home_reads.rs	model.agent.models	the side door of the gpu pack: goes when each of its reads is a declared line of a port
-core/core-gate/src/call/nested/home_reads.rs	model.cooldown	the side door of the gpu pack: goes when each of its reads is a declared line of a port
-core/core-gate/src/call/nested/home_reads.rs	model.here	the side door of the gpu pack: goes when each of its reads is a declared line of a port
-core/core-gate/src/call/nested/home_reads.rs	model.model	the side door of the gpu pack: goes when each of its reads is a declared line of a port
-core/core-gate/src/call/nested/home_reads.rs	model.offer	the side door of the gpu pack: goes when each of its reads is a declared line of a port
-core/core-gate/src/call/nested/home_reads.rs	model.provider	the side door of the gpu pack: goes when each of its reads is a declared line of a port
-core/core-gate/src/call/nested/home_reads.rs	model.roles	the side door of the gpu pack: goes when each of its reads is a declared line of a port
-core/core-gate/src/call/nested/home_reads.rs	room	the core's own word, no pack: a field of the map talk.carry holds; goes with the side door
-core/core-gate/src/call/nested/home_reads.rs	talk	the side door of the gpu pack: goes when each of its reads is a declared line of a port
-core/core-gate/src/call/nested/home_reads.rs	talk.carry	the side door of the gpu pack: goes when each of its reads is a declared line of a port
-core/core-gate/src/call/nested/home_reads.rs	talk.conversation	the side door of the gpu pack: goes when each of its reads is a declared line of a port
-core/core-gate/src/call/nested/home_reads.rs	talk.turn.post	the side door of the gpu pack: goes when each of its reads is a declared line of a port
 core/core-gate/src/call/run_cut/forks.rs	agentdef.definition	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
 core/core-gate/src/call/run_cut/forks.rs	agentdef.no_such_definition	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
 core/core-gate/src/call/run_cut/forks.rs	agentdef.resolve	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
@@ -80,10 +67,6 @@ core/core-gate/src/commit/run_measure.rs	plan.unknown	the core's own word, no pa
 core/core-gate/src/commit/run_measure/joins.rs	plan	a field of a run's measure, and the pack whose expected spend is counted in tokens
 core/core-gate/src/effect/step/named.rs	budget.limits	a paid step reads the limits through their pack and shuts when one is hidden from it
 core/core-gate/src/effect/step/named.rs	budget.limits.read	a paid step reads the limits through their pack and shuts when one is hidden from it
-core/core-gate/src/lib.rs	gpu.order.authorize	the side door of the gpu pack: goes when each of its reads is a declared line of a port
-core/core-gate/src/meter.rs	gpu	the side door of the gpu pack: goes when each of its reads is a declared line of a port
-core/core-gate/src/meter.rs	linux-scope.host	the side door of the gpu pack: goes when each of its reads is a declared line of a port
-core/core-gate/src/meter.rs	linux-scope.host.launch	the side door of the gpu pack: goes when each of its reads is a declared line of a port
 core/core-gate/src/meter/decision.rs	budget.limits	the limits a paid step was decided under
 core/core-gate/src/switch.rs	booking	the core's own word, no pack: what a digest is of
 core/core-gate/src/tables.rs	model.slot	the port whose answer names the model that made an act's words

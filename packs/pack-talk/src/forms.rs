@@ -6,6 +6,7 @@
 use core_pack_api::base::fingerprint::Id;
 pub use core_pack_api::reaction_chain::Reactor;
 use core_pack_api::rows::scope::Moment;
+use core_pack_api::{FieldDecl, FormDecl, FormShape};
 use forms_talk::RoomFromBytes;
 pub use forms_talk::{
     Addressed, AnsweredLink, AskAgain, AskHow, End, Message, OnceFor, OnceScope, PartArgs,
@@ -73,6 +74,8 @@ pub mod names {
     pub const RELAY_PRESS_ARGS: Name = Name::new("talk.form.relay_press_args");
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
+    pub const ROOM_STANDING_ASK: Name = Name::new("talk.form.room_standing_ask");
+    pub const ROOM_STANDING_ANSWER: Name = Name::new("talk.form.room_standing_answer");
 }
 
 /// Extended input for a bound `talk.turn.job_end`: plain `PostArgs` followed by the four bound ids.
@@ -1845,6 +1848,70 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<RelayPressArgs>(names::RELAY_PRESS_ARGS);
     w.form::<SectionRequest>(names::SECTION_REQUEST);
     w.form::<SectionAnswer>(names::SECTION_ANSWER);
+    w.form::<RoomStandingAsk>(names::ROOM_STANDING_ASK);
+    w.form::<RoomStandingAnswer>(names::ROOM_STANDING_ANSWER);
+}
+
+/// Request of `talk.room.standing`: a room and a person at the caller's place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomStandingAsk {
+    pub room: Id,
+    pub person: Id,
+}
+
+/// How `talk.carry` stands at the caller's place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CarryStanding {
+    /// No stored value decided `talk.carry` (the default is in force).
+    NotSet,
+    /// A stored value decided `talk.carry` (including one whose signer nobody can name), and it is
+    /// not a valid Owner-signed entry for this place.
+    Invalid,
+    /// A valid Owner-signed `talk.carry` entry stands for this place.
+    Good { act: Id, room: Id, lead: Id },
+}
+
+/// Answer of `talk.room.standing`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomStandingAnswer {
+    pub in_room: bool,
+    pub carry: CarryStanding,
+}
+
+/// Declared shapes of the forms of the `talk.room` port.
+pub fn room_form_decls() -> Vec<FormDecl> {
+    let field = |name: &str, shape: FormShape| FieldDecl {
+        name: name.to_string(),
+        shape,
+    };
+    let carry = FormShape::OneOf(vec![
+        field("NotSet", FormShape::Nothing),
+        field("Invalid", FormShape::Nothing),
+        field(
+            "Good",
+            FormShape::Record(vec![
+                field("act", FormShape::Bytes),
+                field("room", FormShape::Bytes),
+                field("lead", FormShape::Bytes),
+            ]),
+        ),
+    ]);
+    vec![
+        FormDecl {
+            name: names::ROOM_STANDING_ASK,
+            shape: FormShape::Record(vec![
+                field("room", FormShape::Bytes),
+                field("person", FormShape::Bytes),
+            ]),
+        },
+        FormDecl {
+            name: names::ROOM_STANDING_ANSWER,
+            shape: FormShape::Record(vec![
+                field("in_room", FormShape::Bool),
+                field("carry", carry),
+            ]),
+        },
+    ]
 }
 
 #[cfg(test)]

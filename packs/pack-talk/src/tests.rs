@@ -99,7 +99,11 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
     );
     assert!(declared.iter().all(|kind| !core_pack_api::rows::conversation::KEPT_TABLES.contains(kind)), "none of the core's four");
     assert!(d.ports_filled.contains(&core_pack_api::rows::conversation::PORT_CONVERSATION_KEEPER), "it fills the keeper's port");
-    assert!(d.hears.is_empty() && d.hooks.is_empty() && d.ports_offered.is_empty());
+    assert!(
+        d.hears.is_empty()
+            && d.hooks.is_empty()
+            && d.ports_offered.iter().map(|p| &p.name).collect::<Vec<_>>() == [&crate::ports::ROOM]
+    );
     assert_eq!(
         d.keys
             .iter()

@@ -141,9 +141,18 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let by = |verb: Name| Undo::ByVerb { verb };
     let scope = |verb: VerbDecl, operations: &[Name]| operations.iter().cloned().fold(verb, |verb, operation| verb.calling(ports::SCOPE, operation));
     let rent_port = |verb: VerbDecl, operations: &[Name]| operations.iter().cloned().fold(verb, |verb, operation| verb.calling(ports::RENT, operation));
+    let facts = |verb: VerbDecl, operations: &[Name]| {
+        operations.iter().cloned().fold(verb, |verb, operation| {
+            verb.calling(core_pack_api::gate_facts::PORT, operation)
+        })
+    };
+    let room = |verb: VerbDecl| verb.calling(ports::TALK_ROOM, ports::TALK_ROOM_STANDING);
     // Money can leave through a rent: the amount and the payer's line are in the frame, and the hold stands before
     // the body runs.
-    let mut rent = rent_port(write(verbs::BOX_RENT, form::RENT_ARGS, form::BOX_OUTCOME, by(verbs::BOX_LET_GO), &[effects::ROWS, effects::RENT]), &[ports::RENT_QUOTE, ports::RENT_UP]);
+    let mut rent = facts(
+        rent_port(write(verbs::BOX_RENT, form::RENT_ARGS, form::BOX_OUTCOME, by(verbs::BOX_LET_GO), &[effects::ROWS, effects::RENT]), &[ports::RENT_QUOTE, ports::RENT_UP]),
+        &[core_pack_api::gate_facts::EFFECT_MONEY],
+    );
     rent.losses = vec![Loss::MoneyLeaving];
     rent.money = Some(MoneyOut { quote: Quote::Input { unit: UNIT_OF_PAYER }, payer: PayerLine::Input });
     // An output held only on the box goes with it. Both let-gos send the delete of a rented machine and its disk:
@@ -157,7 +166,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let_go_unknown.losses = vec![Loss::DataWithNoCopy];
     // A pass leaves states and placements that the next pass reads: no verb takes a pass back.
     // It lets a box go when the rule of `gpu.box.let_go` allows it: a box nobody lets go costs until someone looks.
-    let mut place_loop = rent_port(write(jobs::LOOP_PLACE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &[effects::ROWS, effects::RENT]).calling(ports::DECIDE, ports::DECIDE_CHOOSE), &[ports::RENT_LOOK_UP, ports::RENT_DOWN]);
+    let mut place_loop = facts(
+        rent_port(write(jobs::LOOP_PLACE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &[effects::ROWS, effects::RENT]).calling(ports::DECIDE, ports::DECIDE_CHOOSE), &[ports::RENT_LOOK_UP, ports::RENT_DOWN]),
+        &[core_pack_api::gate_facts::EFFECT_MONEY],
+    );
     // The same request as `gpu.box.let_go` under the same rule, so the same loss: an output held only on the box.
     place_loop.losses = vec![Loss::DataWithNoCopy];
     // The serving loop launches, watches, stops and collects in its own act: it is judged for the whole vault, so it
@@ -165,36 +177,41 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let serve_loop = scope(write(jobs::LOOP_SERVE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &[effects::ROWS, effects::LAUNCH, effects::STOP]), &[ports::SCOPE_DESCRIBE, ports::SCOPE_LAUNCH, ports::SCOPE_LOOK_UP, ports::SCOPE_OUTPUT, ports::SCOPE_STOP, ports::SCOPE_SIGNAL, ports::SCOPE_FORGET]);
     vec![
         VerbDecl::read(verbs::WORKLOAD_READ, form::WORKLOAD_REF, form::WORKLOAD_SEEN),
-        VerbDecl::read(verbs::ORDER_READ, form::ORDER_QUERY, form::ORDER_SEEN),
-        VerbDecl::read(verbs::ORDER_LIST, form::NOTHING, form::ORDERS_SEEN),
+        room(VerbDecl::read(verbs::ORDER_READ, form::ORDER_QUERY, form::ORDER_SEEN)),
+        room(VerbDecl::read(verbs::ORDER_LIST, form::NOTHING, form::ORDERS_SEEN)),
         // A caller learns whether its order stands without placing one.
-        VerbDecl::read(verbs::ORDER_BY_KEY, form::CALLER_KEY, form::ORDER_FOUND),
+        room(VerbDecl::read(verbs::ORDER_BY_KEY, form::CALLER_KEY, form::ORDER_FOUND)),
         VerbDecl::read(
             verbs::MACHINE_ADMISSION,
             form::ADMISSION_ARGS,
             form::LANE_ADMISSION,
         ),
-        VerbDecl::read(verbs::MACHINE_LIST, form::NOTHING, form::MACHINES_SEEN),
+        facts(
+            VerbDecl::read(verbs::MACHINE_LIST, form::NOTHING, form::MACHINES_SEEN),
+            &[core_pack_api::gate_facts::HOLDS_POWER],
+        ),
         // An output's bytes are answered by a read: no answer of it is kept.
-        VerbDecl::read(verbs::OUTPUT_READ, form::OUTPUT_ASK, form::OUTPUTS_SEEN),
+        room(VerbDecl::read(verbs::OUTPUT_READ, form::OUTPUT_ASK, form::OUTPUTS_SEEN)),
         write(verbs::WORKLOAD_PIN, form::WORKLOAD_PIN, form::WORKLOAD_REF, by(verbs::WORKLOAD_WITHDRAW), &rows),
         write(verbs::WORKLOAD_WITHDRAW, form::WORKLOAD_REF, form::WORKLOAD_REF, by(verbs::WORKLOAD_PIN), &rows),
         write(verbs::ORDER_PLACE, form::PLACE_ARGS, form::ORDER_OUTCOME, by(verbs::ORDER_CANCEL), &rows),
-        write(
+        room(write(
             verbs::ORDER_AUTHORIZE,
             form::JOB_TICKET,
             form::TICKET_ID,
             Undo::Unstated,
             &rows,
-        ),
-        write(
+        ))
+        .calling(ports::MODEL_CATALOGUE, ports::MODEL_CATALOGUE_FOR_LEAD),
+        room(write(
             verbs::ORDER_PLACE_BOUND,
             form::REDEMPTION,
             form::ORDER_OUTCOME,
             by(verbs::ORDER_CANCEL),
             &rows,
-        ),
-        VerbDecl::read(verbs::ORDER_BOUND, form::ORDER_REF, form::BOUND_ORDER),
+        ))
+        .calling(ports::MODEL_CATALOGUE, ports::MODEL_CATALOGUE_FOR_LEAD),
+        room(VerbDecl::read(verbs::ORDER_BOUND, form::ORDER_REF, form::BOUND_ORDER)),
         VerbDecl::read(
             verbs::ORDER_FOR_TICKET,
             form::TICKET_ID,
@@ -204,7 +221,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::ORDER_PLACE_OPEN, form::PLACE_ARGS, form::ORDER_OUTCOME, OUTBOUND_SEND, by(verbs::ORDER_CANCEL), &rows),
         // A cancelled order is not opened again: a new order is placed.
         // The machine that serves a running attempt stops it at its next pass, when it reads the cancel row.
-        write(verbs::ORDER_CANCEL, form::CANCEL_ARGS, form::ORDER_OUTCOME, Undo::OneWay, &[effects::ROWS, effects::STOP]),
+        room(write(verbs::ORDER_CANCEL, form::CANCEL_ARGS, form::ORDER_OUTCOME, Undo::OneWay, &[effects::ROWS, effects::STOP])),
         // Separately granted. Release and priority are the undo, never another placement.
         write(
             verbs::ORDER_STEER,
@@ -234,16 +251,40 @@ fn declared_verbs() -> Vec<VerbDecl> {
         let_go_unknown,
         // One write clears a machine's drain and records the moment: a refused call clears neither half.
         write(verbs::MACHINE_CLEAR_DRAIN, form::MACHINE_REF, form::MACHINE_REF, Undo::OneWay, &rows),
-        write(verbs::RESULT_OBSERVE, form::END_EVIDENCE, form::COST, Undo::Unstated, &rows),
-        write(verbs::RESULT_FINISH, form::FINISH, form::RESULT_RECORD, Undo::Unstated, &rows),
-        VerbDecl::read(verbs::RESULT_READ, form::ORDER_REF, form::RESULT_SEEN),
+        facts(
+            write(verbs::RESULT_OBSERVE, form::END_EVIDENCE, form::COST, Undo::Unstated, &rows),
+            &[
+                core_pack_api::gate_facts::HOME_IDENTITY,
+                core_pack_api::gate_facts::METER_SETTLEMENT,
+            ],
+        ),
+        facts(
+            write(verbs::RESULT_FINISH, form::FINISH, form::RESULT_RECORD, Undo::Unstated, &rows),
+            &[core_pack_api::gate_facts::HOME_IDENTITY],
+        ),
+        room(VerbDecl::read(verbs::RESULT_READ, form::ORDER_REF, form::RESULT_SEEN)),
         VerbDecl::read(verbs::RESULT_DELIVERY, form::ORDER_REF, form::REPORT_FOUND),
-        write(verbs::RESULT_RECONCILE, form::ORDER_REF, form::DELIVERY, Undo::Unstated, &rows),
-        VerbDecl::read(verbs::ORDER_STATUS, form::ORDER_REF, form::ORDER_STATUS_SEEN),
-        VerbDecl::read(verbs::REPORT_PAGE, form::REPORT_PAGE_ASK, form::REPORT_PAGE_SEEN),
-        write(verbs::REPORT_INTAKE, form::REPORT_INTAKE, form::REPORT_ID, Undo::Unstated, &rows),
-        write(verbs::REPORT_ACK, form::REPORT_ACK, form::REPORT_ID, Undo::Unstated, &rows),
-        write(verbs::REPORT_HANDOVER, form::REPORT_HANDOVER, form::REPORT_ID, Undo::Unstated, &rows),
+        facts(
+            write(verbs::RESULT_RECONCILE, form::ORDER_REF, form::DELIVERY, Undo::Unstated, &rows),
+            &[core_pack_api::gate_facts::CALL_OUTCOME],
+        ),
+        facts(
+            room(VerbDecl::read(verbs::ORDER_STATUS, form::ORDER_REF, form::ORDER_STATUS_SEEN)),
+            &[
+                core_pack_api::gate_facts::METER_BOOKING,
+                core_pack_api::gate_facts::METER_SHORTAGE,
+            ],
+        ),
+        room(VerbDecl::read(verbs::REPORT_PAGE, form::REPORT_PAGE_ASK, form::REPORT_PAGE_SEEN)),
+        facts(
+            room(write(verbs::REPORT_INTAKE, form::REPORT_INTAKE, form::REPORT_ID, Undo::Unstated, &rows)),
+            &[
+                core_pack_api::gate_facts::HOME_IDENTITY,
+                core_pack_api::gate_facts::OPENING_INTAKE,
+            ],
+        ),
+        room(write(verbs::REPORT_ACK, form::REPORT_ACK, form::REPORT_ID, Undo::Unstated, &rows)),
+        room(write(verbs::REPORT_HANDOVER, form::REPORT_HANDOVER, form::REPORT_ID, Undo::Unstated, &rows)),
         place_loop,
         serve_loop,
     ]
@@ -354,6 +395,10 @@ fn declared_keys() -> Vec<KeyDecl> {
         // RISKY: the pack named here receives every workload's text, and its word ends an attempt and states the
         // hashes of its outputs.
         KeyDecl::new(keys::SCOPE_FILLED_BY, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&machine).risky(),
+        // RISKY: which pack fills `model.catalogue` for detached job tickets; default `model`.
+        KeyDecl::new(keys::MODELS_FILLED_BY, Value::Text("model".into()), Value::Text(String::new()), CompareRule::NotComparable).risky(),
+        // RISKY: which pack fills `talk.room` for room membership and carry standing; default `talk`.
+        KeyDecl::new(keys::ROOM_FILLED_BY, Value::Text("talk".into()), Value::Text(String::new()), CompareRule::NotComparable).risky(),
         KeyDecl::new(
             keys::STEER_WORLDS,
             empty_list(),

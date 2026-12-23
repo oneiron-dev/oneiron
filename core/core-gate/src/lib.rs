@@ -697,15 +697,15 @@ pub fn effective_setting_value(
 }
 
 /// True when `grant_id` currently stands as an ordinary place-scoped Grant for `lead` holding
-/// `gpu.order.authorize` at `place` at `now`.
+/// `power` at `place` at `now`.
 pub fn grant_authorizes_job(
     read: &types::ReadState,
     lead: core_base::fingerprint::Id,
     grant_id: core_base::fingerprint::Id,
     place: core_rows::scope::Place,
     now: core_rows::scope::Moment,
+    power: &core_base::register::Name,
 ) -> bool {
-    let power = core_base::register::Name::new("gpu.order.authorize");
     let covers = |reach: core_grant::Reach| match reach {
         core_grant::Reach::Vault => true,
         core_grant::Reach::At(at) => place.is_inside(&at),
@@ -716,14 +716,14 @@ pub fn grant_authorizes_job(
         .is_some_and(|(g, state)| {
             state == core_grant::GrantState::Standing
                 && g.holder == core_decls::grant::Holder::person(lead)
-                && g.powers.contains(&power)
+                && g.powers.contains(power)
                 && g.kind.is_ordinary()
                 && matches!(g.reach, core_grant::Reach::At(at) if place.is_inside(&at))
                 && g.kind.ends().is_none_or(|end| end > now)
                 && !g
                     .narrowings
                     .iter()
-                    .any(|n| covers(n.at) && n.removes.contains(&power))
+                    .any(|n| covers(n.at) && n.removes.contains(power))
         })
 }
 

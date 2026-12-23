@@ -133,6 +133,8 @@ pub mod verbs {
     /// Read: the heal count of one model at the caller's place. Input [`crate::forms::Named`] (the model's id),
     /// output [`crate::forms::HealCount`].
     pub const HEAL_COUNT: Name = Name::new("model.heal.count");
+    /// Port filler for `model.catalogue.for_lead`. Only the core calls it.
+    pub const CATALOGUE_FOR_LEAD: Name = Name::new("model.catalogue.for_lead");
 
     /// The eight kinds of call and the three unkept twins, each with the kind it asks a filler for.
     pub const CALLS: [(Name, crate::forms::CallKind); 11] = {
@@ -151,6 +153,10 @@ pub mod port {
     pub const DESCRIBE: Name = Name::new("model.slot.describe");
     /// Continue text from a file supplied by value. Only the host fills this operation.
     pub const CONTINUE: Name = Name::new("model.slot.continue");
+    /// The catalogue port, offered and filled by this pack.
+    pub const CATALOGUE: Name = Name::new("model.catalogue");
+    /// Role list, lead models, and place-cut catalogue rows for one lead and standing Grant.
+    pub const CATALOGUE_FOR_LEAD: Name = Name::new("model.catalogue.for_lead");
 }
 
 /// Its Setting keys. Every key is NORMAL.

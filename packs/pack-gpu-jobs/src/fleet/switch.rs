@@ -196,7 +196,10 @@ pub(super) fn declare(d: &mut Declaration) {
         &[effects::ROWS],
     );
 
-    let drained_verb = VerbDecl::read(DRAINED, DRAINED_ASK_FORM, DRAINED_SEEN_FORM);
+    let drained_verb = VerbDecl::read(DRAINED, DRAINED_ASK_FORM, DRAINED_SEEN_FORM).calling(
+        core_pack_api::gate_facts::PORT,
+        core_pack_api::gate_facts::HOLDS_POWER,
+    );
 
     let clear_incident_verb = VerbDecl::write(
         CLEAR_INCIDENT,
@@ -205,6 +208,10 @@ pub(super) fn declare(d: &mut Declaration) {
         REVERSIBLE_WORK,
         Undo::OneWay,
         &[effects::ROWS],
+    )
+    .calling(
+        core_pack_api::gate_facts::PORT,
+        core_pack_api::gate_facts::HOLDS_POWER,
     );
 
     d.verbs.extend([

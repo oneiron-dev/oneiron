@@ -22,43 +22,24 @@ use core_pack_api::base::fingerprint::{Id, file_hash};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
+use core_pack_api::gate_facts::{
+    self, EffectMoney as Money, EffectMoneyAnswer, EffectMoneyRequest,
+};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Expected, RowKey};
 use core_pack_api::{Amount, Answer, LineRead, PortAnswer, PortCall};
-use serde::{Deserialize, Serialize};
-
-const EFFECT_MONEY: Name = Name::new("gate.internal.effect_money");
-
-/// The core's record of the money of one effect (`gate.internal.effect_money`).
-#[derive(Deserialize)]
-struct LeaseSeen {
-    line: Id,
-    generation: u64,
-    hold: Id,
-    take: u32,
-    amount: u64,
-    unit: Name,
-    payer: Id,
-    person: Id,
-    account: String,
-    provider: String,
-    under: Vec<Id>,
-    restrictions: Vec<(RowKey, Id)>,
-    own: bool,
-}
-
-#[derive(Deserialize)]
-enum Money {
-    None,
-    NoRoom,
-    Reserved(LeaseSeen),
-    Returned,
-    #[allow(dead_code)]
-    Settled(LeaseSeen),
-}
+use serde::Serialize;
 
 fn money(call: &Call, effect: Id, place: Place) -> Result<Money, Refusal> {
-    results::call_gate(call, &EFFECT_MONEY, &(effect, place))
+    let ans: EffectMoneyAnswer = results::call_fact(
+        call,
+        gate_facts::EFFECT_MONEY,
+        &EffectMoneyRequest {
+            effect,
+            place: Some(place),
+        },
+    )?;
+    Ok(ans.money)
 }
 
 pub(in crate::body) fn key(order: Id, n: u16) -> RowKey {

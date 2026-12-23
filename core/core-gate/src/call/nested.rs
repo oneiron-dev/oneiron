@@ -68,7 +68,7 @@ mod calls_view;
 mod calls_window;
 mod calls_work;
 mod fork_context;
-mod home_reads;
+mod gate_facts;
 mod inner_act;
 mod model_reads;
 pub(crate) mod opening;
@@ -267,6 +267,8 @@ pub(crate) struct GateCalls<'g> {
     started: Option<u64>,
     /// Need TASKS-CALLER-PACK: the pack whose body called this act (`FromOuter::by_pack`).
     calling: Option<Name>,
+    /// The pack this act serves when it is a fill of a port (`Origin::Nested { fills: Some(fill), .. }`).
+    fill_for_pack: Option<Name>,
     /// Need CRIT-RUN-ACTOR: the run this act belongs to (`Flight::run_of_act`).
     run: Option<core_pack_api::ActRun>,
     /// Need N4: the work whose open try this act is a step of (`Flight::work_of_try`).
@@ -371,6 +373,7 @@ impl<'g> GateCalls<'g> {
             random: ([0; 32], Cell::new(0)),
             started,
             calling: None,
+            fill_for_pack: None,
             run: None,
             work_of_try: None,
             made_with: None,
@@ -411,6 +414,11 @@ impl<'g> GateCalls<'g> {
         self.random = (random, Cell::new(0));
         self.calling = calling;
         self.run = run;
+        self
+    }
+    /// The pack this act serves when it runs as a fill of a port.
+    pub(crate) fn filling_for(&mut self, pack: Option<Name>) -> &mut Self {
+        self.fill_for_pack = pack;
         self
     }
     /// Trusted sole-Owner caller-program provenance for `InnerCaller::Program` opening holds.
@@ -1917,6 +1925,10 @@ impl<'g> GateCalls<'g> {
                 drop(gate);
                 let mut gate = self.gate.try_borrow_mut().map_err(|_| lent())?;
                 return self.runner_call(&mut gate, call, slot, request);
+            }
+            if reach == Reach::Inside && call.port == core_pack_api::gate_facts::PORT {
+                drop(gate);
+                return self.gate_facts_call(call, request);
             }
             if operation.is_some_and(|op| op.is_host_filled()) {
                 let tool = self.local_tool(&gate, call)?;

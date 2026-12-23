@@ -8,12 +8,22 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::{CompiledBody, Declaration, NameTable, NameTables, Reach};
 
-/// The names the core owns that the pack uses: Check-in's classes.
+/// The names owned outside this pack that its declaration uses: Check-in's classes and the
+/// declared external ports (`gate.facts`, `model.catalogue`, `talk.room`).
 struct TheCore;
 
 impl NameTables for TheCore {
     fn holds(&self, table: NameTable, name: &Name) -> bool {
-        matches!(table, NameTable::CheckinClass) && classes::ALL.contains(name)
+        match table {
+            NameTable::CheckinClass => classes::ALL.contains(name),
+            NameTable::Port => [
+                core_pack_api::gate_facts::PORT,
+                ports::MODEL_CATALOGUE,
+                ports::TALK_ROOM,
+            ]
+            .contains(name),
+            _ => false,
+        }
     }
 }
 
@@ -38,10 +48,35 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
 #[test]
 fn the_ports_the_loops_the_send_and_the_money_are_declared_as_the_gate_reads_them() {
     let decl = declaration();
+    let gate_facts = core_pack_api::gate_facts::port_decl();
     for verb in &decl.verbs {
         for call in &verb.ports {
-            let port = decl.ports_offered.iter().find(|port| port.name == call.port).expect("a port of the pack");
-            assert_eq!(port.operation(&call.operation).map(|operation| operation.reach), Some(Reach::Inside), "{} calls {}", verb.name, call.operation);
+            if let Some(port) = decl.ports_offered.iter().find(|port| port.name == call.port) {
+                assert_eq!(
+                    port.operation(&call.operation).map(|operation| operation.reach),
+                    Some(Reach::Inside),
+                    "{} calls {}",
+                    verb.name,
+                    call.operation
+                );
+            } else if call.port == gate_facts.name {
+                assert_eq!(
+                    gate_facts.operation(&call.operation).map(|operation| operation.reach),
+                    Some(Reach::Inside),
+                    "{} calls {}",
+                    verb.name,
+                    call.operation
+                );
+            } else {
+                assert!(
+                    (call.port == ports::MODEL_CATALOGUE && call.operation == ports::MODEL_CATALOGUE_FOR_LEAD)
+                        || (call.port == ports::TALK_ROOM && call.operation == ports::TALK_ROOM_STANDING),
+                    "{} calls unexpected external port line {} {}",
+                    verb.name,
+                    call.port,
+                    call.operation
+                );
+            }
         }
     }
     let verb = |name: &Name| decl.verbs.iter().find(|verb| &verb.name == name).expect("declared");

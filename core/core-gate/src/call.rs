@@ -4108,8 +4108,15 @@ fn run_body_with_input(
                 handed,
                 ports,
             );
+            let fill_for_pack = match &f.origin {
+                Origin::Nested {
+                    fills: Some(fill), ..
+                } => Some(fill.by_pack.clone()),
+                _ => None,
+            };
             calls
                 .of_act(random, f.from_outer.by_pack.clone(), run)
+                .filling_for(fill_for_pack)
                 .in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f))
                 .in_run(lanes)
                 .with_run_cut(

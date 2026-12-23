@@ -6,6 +6,7 @@
 
 mod attempt;
 mod catalogue;
+mod catalogue_port;
 mod heal;
 mod walk;
 mod window_codec;
@@ -234,6 +235,7 @@ impl CompiledBody for ModelBody {
             n if n == &verbs::HERE_REPORT => catalogue::here_report(&act),
             n if n == &verbs::HEAL_REPORT => heal::report(&act),
             n if n == &verbs::HEAL_COUNT => heal::count(&act),
+            n if n == &verbs::CATALOGUE_FOR_LEAD => catalogue_port::for_lead(&act),
             _ => catalogue::put_or_remove(&act),
         }
     }

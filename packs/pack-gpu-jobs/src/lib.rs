@@ -252,6 +252,8 @@ pub mod keys {
         RENT_KEEP_OUTPUT_MS,
         OFFER_STALE_AFTER_MS,
         SCOPE_FILLED_BY,
+        MODELS_FILLED_BY,
+        ROOM_FILLED_BY,
         STEER_WORLDS,
         MACHINE_PRESSURE_HIGH_PERMILLE,
         MACHINE_FREE_FLOOR_PERMILLE,
@@ -299,6 +301,10 @@ pub mod keys {
     pub const OFFER_STALE_AFTER_MS: Name = Name::new("gpu.offer.stale_after_ms");
     /// The pack that fills `gpu.scope` on a machine; empty (default): the machine launches nothing.
     pub const SCOPE_FILLED_BY: Name = Name::new("gpu.scope.filled_by");
+    /// RISKY. The pack that fills `model.catalogue` for detached job tickets; default `model`.
+    pub const MODELS_FILLED_BY: Name = Name::new("gpu.models.filled_by");
+    /// RISKY. The pack that fills `talk.room` for room membership and carry standing; default `talk`.
+    pub const ROOM_FILLED_BY: Name = Name::new("gpu.room.filled_by");
     /// The pack that fills `gpu.decide`; empty (default): the default rule decides every slot.
     pub const DECIDE_FILLED_BY: Name = Name::new("gpu.decide.filled_by");
 }
@@ -351,6 +357,12 @@ pub mod ports {
     pub const DECIDE: Name = Name::new("gpu.decide");
     /// One slot: request `forms::SlotAsk`, answer `forms::SlotAnswer`. A read.
     pub const DECIDE_CHOOSE: Name = Name::new("gpu.decide.choose");
+    /// The model pack's catalogue port and operation called by `gpu.order.authorize` and `gpu.order.place_bound`.
+    pub const MODEL_CATALOGUE: Name = Name::new("model.catalogue");
+    pub const MODEL_CATALOGUE_FOR_LEAD: Name = Name::new("model.catalogue.for_lead");
+    /// The talk pack's room port and operation called for room membership and `talk.carry` standing.
+    pub const TALK_ROOM: Name = Name::new("talk.room");
+    pub const TALK_ROOM_STANDING: Name = Name::new("talk.room.standing");
 }
 
 /// The purposes of its ids.

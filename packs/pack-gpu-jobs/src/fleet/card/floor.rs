@@ -1,10 +1,11 @@
 //! The pool's cards and the jobs booked on them, as one act reads them.
 
-use super::super::super::body::{METER_SETTLEMENT, MeterSettlement, call_gate, parted};
+use super::super::super::body::{call_fact, parted};
 use super::law::{Fit, Offer, Sight, Waiter, fits, share_out};
 use super::*;
 use crate::blocker;
 use crate::forms::{OrderRow, SteerRow};
+use core_pack_api::gate_facts::{self, MeterSettlementAnswer, MeterSettlementRequest};
 use pool::Assignment;
 use std::collections::BTreeMap;
 
@@ -468,7 +469,12 @@ impl Floor {
         let mut out = Vec::new();
         for there in self.owed(one, &runtimes) {
             let card = there.intent.id;
-            let told: Option<MeterSettlement> = call_gate(c, &METER_SETTLEMENT, &card)?;
+            let told = call_fact::<_, MeterSettlementAnswer>(
+                c,
+                gate_facts::METER_SETTLEMENT,
+                &MeterSettlementRequest { effect: card },
+            )?
+            .settlement;
             if let Some(end) = told.and_then(|told| told.settled) {
                 out.push(Charge {
                     card,

@@ -13,6 +13,15 @@
 //! `talk.turn.tail` and `talk.turn.once` beside them, and none of the four.
 
 pub mod board_section;
+
+/// The ports this pack offers.
+pub mod ports {
+    use core_pack_api::base::register::Name;
+    /// Room membership and `talk.carry` standing at the caller's place, offered and filled by `talk`.
+    pub const ROOM: Name = Name::new("talk.room");
+    /// Operation: `(room, person)` -> membership and `talk.carry` standing at this place.
+    pub const ROOM_STANDING: Name = Name::new("talk.room.standing");
+}
 mod body;
 pub mod conversation_shape;
 mod declaration;
@@ -166,6 +175,8 @@ pub mod verbs {
     /// The entry that fills the context board's port `board.section`: the reader's room, its recent turns as
     /// references. Only the core calls it.
     pub const BOARD_SECTION: Name = Name::new("talk.board_section");
+    /// The entry that fills this pack's own port `talk.room` (`talk.room.standing`). Only the core calls it.
+    pub const ROOM_STANDING: Name = Name::new("talk.room.standing");
     /// Read: what is due at the frame's ONE place for a room's lead (`forms::WakeArgs` to `forms::WakeLine`), the
     /// carrier's read of the wake, under a power of its own.
     pub const WAKE_READ: Name = Name::new("talk.wake.read");
