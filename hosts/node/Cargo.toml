@@ -40,10 +40,12 @@ host-door-client = { workspace = true }
 host-job-unit = { path = "../job-unit" }
 libc = "0.2"
 pack-budget-presets = { path = "../../packs/pack-budget-presets" }
+pack-context-board = { path = "../../packs/pack-context-board" }
 pack-gpu-jobs = { path = "../../packs/pack-gpu-jobs" }
 pack-local-inference = { path = "../../packs/pack-local-inference" }
 pack-model-library = { path = "../../packs/pack-model-library" }
 pack-model-routing = { path = "../../packs/pack-model-routing" }
+pack-notes = { path = "../../packs/pack-notes" }
 pack-model-training = { path = "../../packs/pack-model-training" }
 pack-skills = { path = "../../packs/pack-skills" }
 postcard = { workspace = true }
@@ -62,9 +64,7 @@ zstd = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 core-checkin = { workspace = true }
-pack-context-board = { path = "../../packs/pack-context-board" }
 pack-linux-scope = { path = "../../packs/pack-linux-scope" }
-pack-notes = { path = "../../packs/pack-notes" }
 pack-program = { path = "../../packs/pack-program" }
 pack-room-participation = { path = "../../packs/pack-room-participation" }
 pack-talk = { path = "../../packs/pack-talk" }

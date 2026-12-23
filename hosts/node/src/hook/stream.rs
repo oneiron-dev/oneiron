@@ -1,6 +1,7 @@
 //! One optional, words-only read and blend. No unranked fallback under Board policy.
 use super::*;
 use host_door_client::Deadline;
+use pack_context_board::keys;
 use serde::{Deserialize, Serialize};
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime};
@@ -60,20 +61,17 @@ pub struct StartReceipt {
     pub recall: Vec<RankedLine>,
     pub state: Vec<String>,
     pub recovery: Vec<String>,
+    /// The start view the start was made by, where the board gave its plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<start_blocks::ViewUsed>,
 }
 
 const FLOOR: &str = "board.recall.push_floor";
-const COUNT: &str = "board.start.count";
-const BYTES: &str = "board.start.bytes";
 pub(super) const LIMIT: &str = "board.start.deadline_ms";
 const RANK: &str = "board.start.rank_ms";
-const PROFILE: &str = "board.start.ranking";
 const JUDGE: &str = "board.start.judge";
-const FIT: &str = "board.start.fit";
-const LABELS: &str = "board.start.labels_min";
-const BOARD: [&str; 9] = [
-    FLOOR, COUNT, BYTES, LIMIT, RANK, PROFILE, JUDGE, FIT, LABELS,
-];
+/// What the Owner's Settings alone say of a start. How much it carries is said by its view ([`start_blocks::Values`]).
+const BOARD: [&str; 4] = [FLOOR, LIMIT, RANK, JUDGE];
 /// Of the pack `judge`: the reading of "ask a person?" at which a start's judgment abstains.
 const ASK_UP: &str = "judge.side.ask_up_permille";
 const RECALL: [&str; 3] = [
@@ -103,7 +101,18 @@ pub(super) fn calls() -> impl Iterator<Item = (&'static str, &'static str, Strin
     )
 }
 
-type Answers<'a> = BTreeMap<&'a str, Result<Value, String>>;
+pub(super) type Answers<'a> = BTreeMap<&'a str, Result<Value, String>>;
+
+fn setting<'a>(answers: &'a Answers<'_>, key: &str) -> Option<&'a Value> {
+    answers.get(key)?.as_ref().ok()?.get("output")
+}
+
+/// The time a start has at the door and the moment it ends, from what the vault holds for [`LIMIT`].
+pub(super) fn deadline(hook: &Hook, answers: &Answers<'_>) -> (u64, Instant) {
+    let ms = deadline_ms(setting(answers, LIMIT));
+    let until = hook.started.checked_add(Duration::from_millis(ms));
+    (ms, until.unwrap_or(hook.started))
+}
 
 /// Whether the live catalogue names the pack `name` as Active. Linked declarations supply setting defaults even to a
 /// vault which never installed the pack, so only the catalogue tells what is in force.
@@ -124,6 +133,17 @@ fn ask_up(answers: &Answers) -> Option<Value> {
     active(answers, "judge").then(|| setting["output"]["value"].clone())
 }
 
+/// What a start is judged by where the Owner's switch asks for it: the fit and the fewest labels its view says.
+fn judging(answers: &Answers, values: &start_blocks::Values) -> Option<Settings> {
+    let fit = json!({ "value": values.fit });
+    let labels = json!({"value": {"Int": values.labels_min}});
+    let settings = Settings::read(setting(answers, JUDGE)?, &fit, &labels)?;
+    Some(Settings {
+        ask_up: ask_up(answers),
+        ..settings
+    })
+}
+
 pub(super) struct Policy {
     pub bar: u64,
     pub count: usize,
@@ -138,11 +158,19 @@ pub(super) struct Policy {
 }
 
 impl Policy {
-    pub fn read(hook: &Hook, answers: &Answers, count: usize) -> Option<Self> {
-        let read = |key: &str| answers.get(key)?.as_ref().ok()?.get("output");
+    /// The policy of a start of a vault whose board is in force: what its view says it may carry, and the Owner's
+    /// Settings beside it.
+    pub fn read(
+        hook: &Hook,
+        answers: &Answers,
+        count: usize,
+        start_view: &start_blocks::View,
+    ) -> Option<Self> {
+        let read = |key: &str| setting(answers, key);
         if !active(answers, "board") {
             return None;
         }
+        let values = &start_view.values;
         let mut sources = json!({});
         let installed = active(answers, "recall");
         for key in BOARD
@@ -153,9 +181,10 @@ impl Policy {
                 sources[key] = setting["source"].clone();
             }
         }
-        let mut profile = read(PROFILE)
-            .map(|s| s["value"]["Map"].clone())
-            .unwrap_or_default();
+        for (key, source) in &start_view.sources {
+            sources[*key] = source.clone();
+        }
+        let mut profile = json!(values.ranking)["Map"].clone();
         if installed && profile.is_object() {
             for key in RECALL {
                 if let Some(setting) = read(key) {
@@ -165,32 +194,23 @@ impl Policy {
         }
         let int = |key| read(key).and_then(|s| s["value"]["Int"].as_u64());
         let positive = |key, default| int(key).filter(|n| *n > 0).unwrap_or(default);
-        let deadline_ms = deadline_ms(read(LIMIT));
-        let deadline = hook
-            .started
-            .checked_add(Duration::from_millis(deadline_ms))
-            .unwrap_or(hook.started);
+        let (deadline_ms, deadline) = deadline(hook, answers);
         let count = if hook.count_set {
-            sources[COUNT] = json!("--count");
+            sources[keys::START_COUNT.as_str()] = json!("--count");
             count
         } else {
-            int(COUNT).unwrap_or(3) as usize
+            values.count()
         };
         Some(Self {
             bar: int(FLOOR).unwrap_or(1000),
             count,
-            bytes: positive(BYTES, 327680) as usize,
+            bytes: values.byte_limit(),
             deadline_ms,
             rank_ms: positive(RANK, 250),
             start_shown: super::start_shown_from_setting(read(super::START_SHOWN_KEY)),
             deadline,
             profile,
-            judging: (|| Settings::read(read(JUDGE)?, read(FIT)?, read(LABELS)?))().map(
-                |settings| Settings {
-                    ask_up: ask_up(answers),
-                    ..settings
-                },
-            ),
+            judging: judging(answers, values),
             sources,
         })
     }
@@ -661,5 +681,22 @@ mod tests {
         };
         assert_eq!(ask_up(&answered("Active")), Some(json!({"Int": 700})));
         assert_eq!(ask_up(&answered("Halted")), None);
+    }
+
+    #[test]
+    fn a_start_is_judged_by_the_fit_and_the_fewest_labels_of_its_view() {
+        let switch = json!({"output": {"mark": "Risky", "value": {"Text": "trial"}}});
+        let answers = BTreeMap::from([(JUDGE, Ok(switch))]);
+        let fit = json!({"Map": {"a scope's pin": {"Text": "the map fitted to it"}}});
+        let judged = |labels_min| {
+            let values = start_blocks::Values {
+                fit: from_value(fit.clone()).unwrap(),
+                labels_min,
+                ..start_blocks::Values::shipped()
+            };
+            judging(&answers, &values).map(|by| (by.mode, by.fit, by.minimum))
+        };
+        assert_eq!(judged(7), Some(("trial", fit["Map"].clone(), 7)));
+        assert!(judged(0).is_none());
     }
 }

@@ -1,6 +1,9 @@
 //! The sources of `codemode.view` (`pack-code-mode`) in JSON: a question's arguments are written in the form of the
 //! verb it names, and its rows are shown in that verb's form, as in a call of that verb by itself. What a block
 //! ended with is shown as the text it is.
+//!
+//! The questions of a start in an answer of `board.frame.peek` (`pack-context-board`) are shown the same way: what a
+//! read answered in that read's own form, the words of a block and of its program as text.
 
 use super::{Forms, NotTheForm};
 use core_base::register::Name;
@@ -9,6 +12,7 @@ use serde_json::{Value, json};
 const VIEW: &str = "codemode.view";
 /// Its input form.
 const VIEW_FORM: &str = "codemode.form.view";
+const PEEK: &str = "board.frame.peek";
 
 const SAYS: &str = "The `args` of a Question are the JSON that the verb it names takes when it is \
     called by itself, or the bytes of that verb's input form as a list of numbers.";
@@ -26,6 +30,13 @@ fn sources<'a>(verb: &Name, value: &'a mut Value) -> impl Iterator<Item = &'a mu
     let value = (verb.as_str() == VIEW).then_some(value);
     let sources = value.and_then(|value| value.get_mut("sources")?.as_array_mut());
     sources.into_iter().flatten()
+}
+
+/// The questions of a start in an answer of `board.frame.peek`; none in any other verb's.
+fn slots<'a>(verb: &Name, answer: &'a mut Value) -> impl Iterator<Item = &'a mut Value> {
+    let answer = (verb.as_str() == PEEK).then_some(answer);
+    let slots = answer.and_then(|answer| answer.pointer_mut("/view/start/slots")?.as_array_mut());
+    slots.into_iter().flatten()
 }
 
 fn verb_of(source: &Value) -> Option<Name> {
@@ -62,8 +73,8 @@ impl Forms {
         Ok(())
     }
 
-    /// Shows each source in `answer`, the JSON of an answer of `verb`: rows as `shown` gives their verb's answer, a
-    /// block's output as text. Bytes that are neither stay the list they are.
+    /// Shows each source in `answer`, the JSON of an answer of `verb`, and each question of a start: rows as `shown`
+    /// gives their verb's answer, a block's output as text. Bytes that are neither stay the list they are.
     pub(super) fn show_sources(
         &self,
         verb: &Name,
@@ -80,6 +91,20 @@ impl Forms {
                 && let Some(Ok(text)) = output_of(ran).map(String::from_utf8)
             {
                 ran["output"] = text.into();
+            }
+        }
+        for slot in slots(verb, answer) {
+            // A question that was not answered has no bytes at all, and stays so.
+            let Some(output) = output_of(slot).filter(|output| !output.is_empty()) else {
+                continue;
+            };
+            let written = match slot["read"].as_str().map(Name::parse) {
+                None => String::from_utf8(output).ok().map(Value::from),
+                Some(Ok(read)) => shown(self, &read, &output),
+                Some(Err(_)) => None,
+            };
+            if let Some(written) = written {
+                slot["output"] = written;
             }
         }
     }

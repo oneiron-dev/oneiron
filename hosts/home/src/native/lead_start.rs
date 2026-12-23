@@ -6,7 +6,7 @@ use core_pack_api::base::{
 };
 use host_node::{
     door::{self, OwnKey},
-    hook::{self, stream::StartReceipt},
+    hook::{self, start_blocks, stream::StartReceipt},
 };
 use pack_talk::forms::{End, OpenAsks, TurnRead, TurnSeen};
 use serde_json::{Value, json};
@@ -547,11 +547,21 @@ impl<'a> Reader<'a> {
         }
         if let Some(f) = frame {
             f.references(&refs, fitted)?;
-            let limit = self.read("setting.read", json!("board.start.bytes"))?;
+            // The fit is of the plan the hook was given: the board gives it again for the
+            // same moment while all it was made from stands, and its bytes are the limit used.
+            let limited = match &f.receipt.view {
+                Some(used) => {
+                    let plan = json!(start_blocks::asked(used.opened));
+                    let plan = self.read("board.frame.peek", plan)?;
+                    used.stands(&plan) && used.values.byte_limit() == f.receipt.byte_limit
+                }
+                None => {
+                    let limit = self.read("setting.read", json!("board.start.bytes"))?;
+                    limit["value"]["Int"] == f.receipt.byte_limit
+                }
+            };
             let floor = self.read("setting.read", json!("board.recall.push_floor"))?;
-            if limit["value"]["Int"] != f.receipt.byte_limit
-                || floor["value"]["Int"] != f.receipt.bar
-            {
+            if !limited || floor["value"]["Int"] != f.receipt.bar {
                 return Err("start policy changed".into());
             }
         }

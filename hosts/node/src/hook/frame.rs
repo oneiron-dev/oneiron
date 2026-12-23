@@ -2,6 +2,7 @@
 use super::stream::{Hit, Policy, RankedLine, StartReceipt};
 use super::*;
 use core_base::{fingerprint::file_hash, hex};
+use pack_context_board::count_tokens;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{self, Write};
@@ -103,6 +104,8 @@ struct Cursor {
 pub(super) struct Unit {
     group: &'static str,
     id: String,
+    /// The block of the start view it was made of, by its number there.
+    block: Option<usize>,
     revision: Option<String>,
     lines: Vec<String>,
     part: Part,
@@ -131,6 +134,7 @@ impl Unit {
         Self {
             group,
             id: id.into(),
+            block: None,
             revision: None,
             lines: lines.to_vec(),
             part,
@@ -160,6 +164,10 @@ impl Unit {
         unit.part.name = code_mode_guide::NAME.into();
         unit.part.call = guide_call();
         unit
+    }
+    pub fn of_block(mut self, at: usize) -> Self {
+        self.block = Some(at);
+        self
     }
     pub fn carried(mut self, named: String) -> Self {
         self.carried = Some(named);
@@ -218,6 +226,8 @@ pub(super) struct Frame {
     pub policy: Policy,
     pub units: Vec<Unit>,
     pub complete: BTreeSet<&'static str>,
+    /// What still stands though no unit shows it, by its key: it is not gone.
+    pub still: BTreeSet<String>,
     pub pending: Pending,
     pub reserved: BTreeSet<String>,
     pub batch: Option<stream::Batch>,
@@ -248,13 +258,11 @@ impl Frame {
         if listed(DIRECTION_TAG).is_some_and(|list| list.len() < 4) {
             complete.insert(DIRECTION_TAG);
         }
-        if listed("checkin.open_asks").is_some() {
-            complete.insert("ask");
-        }
         Self {
             policy,
             units: Vec::new(),
             complete,
+            still: BTreeSet::new(),
             pending: Pending::default(),
             reserved: BTreeSet::new(),
             batch: None,
@@ -330,7 +338,8 @@ impl Frame {
             let Some((group, id)) = key.split_once(':') else {
                 continue;
             };
-            if !current.contains(key) && self.complete.contains(group) {
+            let stands = current.contains(key) || self.still.contains(key);
+            if !stands && self.complete.contains(group) {
                 if NEWEST_KINDS.contains(&group)
                     || matches!(group, "plan" | "project" | "direction" | "handover")
                 {
@@ -483,24 +492,39 @@ impl Frame {
     }
 
     /// Reserve complete blocks. Include the diagnostic, recovery line, LF and
-    /// the settled clipping map in the same byte count as the payload.
-    fn fit(&mut self, unread: &[Unread], mode: &str, shared: bool) -> Output {
+    /// the settled clipping map in the same byte count as the payload. `rooms`: the
+    /// tokens each block of the start view may take that says a size of its own.
+    fn fit(
+        &mut self,
+        mut rooms: Vec<Option<usize>>,
+        unread: &[Unread],
+        mode: &str,
+        shared: bool,
+    ) -> Output {
         self.units.sort_by_key(|u| u.priority(shared));
         let cap = self.policy.bytes;
         let prefix = self.prefix(unread);
         let mut names = view::Opening::default();
         let mut left = cap.saturating_sub(names.bytes(&prefix));
         for u in &mut self.units {
+            let room = u.block.and_then(|at| rooms[at].as_mut());
             // Only a unit that is shown names what it refers to: one that is cut names nothing.
             let mut named = names.clone();
-            let mut size = named.bytes(&u.lines);
-            while size > left && u.reduce() {
+            let mut lines = named.lines(&u.lines);
+            let tokens = |lines: &[String]| count_tokens(&lines.join("\n"));
+            let fits = |lines: &[String], room: Option<&usize>| {
+                bytes(lines) <= left && room.is_none_or(|room| tokens(lines) <= *room)
+            };
+            while !fits(&lines, room.as_deref()) && u.reduce() {
                 named = names.clone();
-                size = named.bytes(&u.lines);
+                lines = named.lines(&u.lines);
             }
-            if size <= left {
+            if fits(&lines, room.as_deref()) {
                 u.shown = true;
-                left -= size;
+                left -= bytes(&lines);
+                if let Some(room) = room {
+                    *room -= tokens(&lines);
+                }
                 names = named;
             }
         }
@@ -530,6 +554,7 @@ impl Frame {
     pub fn finish(
         mut self,
         hook: &Hook,
+        start_view: start_blocks::View,
         session: Option<&str>,
         mark: Option<&str>,
         room: Option<&str>,
@@ -609,7 +634,7 @@ impl Frame {
             .first()
             .map(|_| view::line(view::person(text_of(whom))));
         hook.read_names(told.chain(writer.as_deref()));
-        let mut output = self.fit(&unread, mode, shared);
+        let mut output = self.fit(start_view.rooms(), &unread, mode, shared);
         let refs: Vec<_> = self.shown().flat_map(|u| u.refs.iter().cloned()).collect();
         let names: Vec<_> = self.shown().filter_map(|u| u.carried.as_deref()).collect();
         let named = if names.is_empty() {
@@ -736,6 +761,14 @@ impl Frame {
                 .as_ref()
                 .filter(|_| !self.judgments.is_empty())
                 .map_or("off", |settings| settings.mode);
+            let mut sizes = output.sizes.iter().copied();
+            let fitted = self.units.iter().map(|unit| start_blocks::Fitted {
+                block: unit.block,
+                key: unit.key(),
+                lines: unit.lines.len(),
+                bytes: if unit.shown { sizes.next() } else { None },
+            });
+            let view = start_view.used(fitted);
             let outcome = if Instant::now() >= self.policy.deadline {
                 "deadline"
             } else if !unread.is_empty() {
@@ -773,6 +806,7 @@ impl Frame {
                     judgments: self.judgments,
                     state,
                     recovery: output.recovery,
+                    view,
                 },
             );
         }
@@ -798,7 +832,7 @@ pub(super) struct Late<'a> {
     pub group: &'static str,
     pub args: String,
     pub told: &'a Told,
-    pub charter: Option<standing::Charter>,
+    pub charter: Option<start_blocks::charter::Charter>,
 }
 impl Late<'_> {
     fn expand(

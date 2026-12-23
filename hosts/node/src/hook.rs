@@ -54,6 +54,12 @@
 //!   slice read there (row m3-long-charter-shown-whole) is read on by further slices at the same version, in ONE more
 //!   request, to its end, and shown whole, in order and once; past [`CHARTER_SHOWN`] characters it is shown to them
 //!   with one last line that says so and names the read that gives the rest.
+//!   THE BLOCKS OF THE START VIEW (row start-reads-asks-and-charter-as-blocks): the open asks and the charter are two
+//!   blocks of the board's start view, and how much a start carries (its count, its bytes, the ranking, the fit) are
+//!   fields of it, so a reader changes what its starts show by an edit of its own view (`board.layout.set`), which
+//!   holds from its next start on. With a Board the view is asked in the recall request, in one call after all the
+//!   others, and the receipt keeps the pin of what was used; with none it is the view this program ships
+//!   ([`start_blocks`]).
 //!   THE CODE MODE GUIDE (row code-mode-guide-at-the-start-and-in-verbs): with Code Mode in force, a session's first
 //!   start and its first after a compaction (with a Board, each keyframe) show a seat granted `codemode.execute` at
 //!   its place how to write and run a program ([`crate::code_mode_guide`]), for one read more (`pack.list_verbs`, as
@@ -190,6 +196,7 @@ mod model_start;
 pub mod outcome;
 mod resumed;
 mod standing;
+pub mod start_blocks;
 pub mod stream;
 pub use late_end::{END_NOT_KEPT, NOT_KEPT_IN_TIME};
 pub use live_import::{LOG_KEPT, SESSION_LOGS, TRANSCRIPT};
@@ -1072,7 +1079,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
         None,
         std::env::var(PLACE_VAR).ok(),
         std::env::var(ROOM_VAR).ok(),
-        3usize,
+        None::<usize>,
     );
     let mut session = None;
     let mut compact = false;
@@ -1086,7 +1093,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             ["--session", id] => session = Some(id.to_string()),
             ["--table", at] => table = Some(at.to_string()),
             ["--count", n] => match n.parse() {
-                Ok(n) => count = n,
+                Ok(n) => count = Some(n),
                 Err(_) => return usage(),
             },
             _ => return usage(),
@@ -1133,7 +1140,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
     };
     let hook = Hook {
         started,
-        count_set: rest.chunks(2).any(|pair| pair[0] == "--count"),
+        count_set: count.is_some(),
         initial_limit: RefCell::new(initial_limit),
         notice: RefCell::new(None),
         silent: Default::default(),
@@ -1162,6 +1169,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
                 compact || standing::compact_event(&input),
             );
             let session = session_named(id);
+            let count = count.unwrap_or_else(|| start_blocks::Values::shipped().count());
             let started = resumed::run_start(&hook, &words, count, session.as_deref(), epoch);
             live_import::recover(&hook, logged.as_deref());
             started
@@ -4614,7 +4622,8 @@ impl Hook {
             };
             calls.push(("talk.read.room", "talk.read.room", args));
         }
-        calls.push(("checkin.open_asks", "checkin.open_asks", "null".into()));
+        // The questions of the start's blocks, each where the start always put it.
+        calls.extend(start_blocks::question("asks"));
         // THE DIRECTION AT THE TABLE (row m3-look-cycle-inside): with a table, its direction note, the newest note there
         // tagged `direction`, read at the table's place in the same request; its text in the last one.
         if self.table.is_some() {
@@ -4627,15 +4636,19 @@ impl Hook {
                 ),
             ));
         }
-        // Read the charter metadata, policy, and owed job reports with the recall.
+        // Read the charter metadata, policy, and owed job reports with the recall; and the board's own view of the
+        // start, after all that is asked without it.
+        let asked_at = start_blocks::now();
         if self.place.is_some() {
-            calls.extend(standing::calls());
+            calls.extend(start_blocks::question("charter"));
+            calls.push(standing::policy_call());
             calls.extend(stream::calls());
             calls.push((
                 "gpu.report.page",
                 "gpu.report.page",
                 r#"{"after":null,"limit":64}"#.into(),
             ));
+            calls.push(start_blocks::peek(asked_at));
         }
         // THE FIRST START OF A SESSION: one name more, for the read of the person's newest opened turn, when the start
         // names a session and reads the room.
@@ -4714,9 +4727,11 @@ impl Hook {
             .collect();
         let elapsed = reading.elapsed();
         self.initial_limit.take();
-        let mut board = stream::Policy::read(self, &answered, count)
+        let _limit = stream::active(&answered, "board")
+            .then(|| Deadline::enter(stream::deadline(self, &answered).1));
+        let mut start_view = start_blocks::View::read(self, &answered, asked_at);
+        let mut board = stream::Policy::read(self, &answered, count, &start_view)
             .map(|policy| frame::Frame::new(policy, &answered));
-        let _limit = board.as_ref().map(|b| Deadline::enter(b.policy.deadline));
         let notice = self.notice.take();
         if board.is_none() {
             if let Some(line) = &notice {
@@ -4732,7 +4747,10 @@ impl Hook {
         let reads = || {
             calls
                 .iter()
-                .filter(|(_, verb, _)| !matches!(*verb, "setting.read" | "pack.list_catalogue"))
+                .filter(|(_, verb, _)| {
+                    let policy = ["setting.read", "pack.list_catalogue", "board.frame.peek"];
+                    !policy.contains(verb)
+                })
                 .map(|(label, ..)| &answered[label])
         };
         if let Some(Err(first)) = reads().next()
@@ -5054,55 +5072,15 @@ impl Hook {
                 .iter()
                 .map(|item| format!("report {}", item.report.to_hex())),
         );
-        // The person's open asks, each as the vault gives it (the person they were answered to: the tasks given to it).
-        let mut asker = Value::Null;
-        match answered
-            .remove("checkin.open_asks")
-            .unwrap_or_else(|| Err("checkin.open_asks: not asked".into()))
-        {
-            Ok(asks) => {
-                if asker.is_null() {
-                    asker = asks
-                        .pointer("/receipt/actor/id")
-                        .cloned()
-                        .unwrap_or(Value::Null);
-                }
-                let asks_at = lines.len();
-                for ask in asks["output"].as_array().into_iter().flatten() {
-                    lines.push(view::line(format!(
-                        "- open ask {} ({}), asked by {}, on rung {}; checkin.answer takes it with the effect {}",
-                        view::thing(text_of(&ask["ask"])),
-                        text_of(&ask["class"]),
-                        view::person(text_of(&ask["asker"])),
-                        text_of(&ask["rung"]),
-                        view::thing(text_of(&ask["effect"]))
-                    )));
-                    if let Some(b) = &mut board {
-                        b.add(
-                            Unit::new(
-                                "ask",
-                                &text_of(&ask["ask"]),
-                                &lines[lines.len() - 1..],
-                                "checkin.open_asks null".into(),
-                            )
-                            .state(ask),
-                        );
-                    }
-                }
-                if lines.len() > asks_at {
-                    let n = lines.len() - asks_at;
-                    parts.push(Part::of(
-                        &lines[asks_at],
-                        n,
-                        format!("your {n} open asks"),
-                        "checkin.open_asks",
-                        "null",
-                        None,
-                    ));
-                }
-            }
-            Err(e) => unread.push(Unread::of("your open asks", &e)),
-        }
+        // What the start's view shows but the charter, in its order: the person's open asks, each as the vault gives it.
+        // The person they were answered to is the one tasks are given to.
+        let asker = start_view.reader.clone();
+        start_view.show(&mut start_blocks::Page {
+            lines: &mut lines,
+            parts: &mut parts,
+            unread: &mut unread,
+            board: board.as_mut(),
+        });
         // The direction note at the table: the newest note there tagged `direction`.
         let direction: Option<Value> = match answered.remove(DIRECTION_TAG) {
             None => None,
@@ -5132,12 +5110,15 @@ impl Hook {
                 std::fs::read_to_string(file).unwrap_or_default()
             });
         let first_start = epoch.as_ref().map(|e| e.first_start(self));
-        let mut charter = standing::select(self, &answered, epoch, &mut recalled);
-        let charter_id = charter
-            .as_ref()
-            .and_then(|_| recalled.last())
-            .and_then(|s| s.strip_prefix("note "))
-            .map(str::to_owned);
+        let mut charter = start_blocks::charter::select(
+            self,
+            &mut start_view,
+            &answered,
+            epoch,
+            &mut recalled,
+            &mut unread,
+        );
+        let charter_block = charter.as_ref().map(|charter| (charter.id(), charter.at));
         let total = lines.len()
             + unkept_lines.len()
             + usize::from(plan.is_some())
@@ -5223,7 +5204,7 @@ impl Hook {
         // The direction note's text, whole, at the table's place (row m3-look-cycle-inside), in the same request.
         let direction_told = told.get(calls.len() + 4);
         let charter_told = told.get(calls.len() + 2 + 3 * usize::from(self.table.is_some()));
-        let mut charter_args = charter.as_ref().and_then(standing::Charter::first_slice);
+        let mut charter_args = charter.as_ref().and_then(|charter| charter.first_slice());
         // Even without a post, read the sessionless charter in one batch.
         if shared
             && board.is_some()
@@ -5237,8 +5218,11 @@ impl Hook {
         // fit the actual text before committing to any optional recall IDs.
         let can_batch = shared && room.is_some() && head.is_some();
         if can_batch
-            && let (Some(b), Some(told), Some(id)) = (&mut board, charter_told, &charter_id)
+            && let (Some(b), Some(told), Some((id, at))) =
+                (&mut board, charter_told, &charter_block)
             && b.policy.bytes >= CHARTER_SHOWN as usize * 4 + 32_768
+            // One kept to a room of its own is fitted by its text, not by its reference.
+            && charter.as_ref().is_some_and(|charter| !charter.sized)
             && let Some(args) = charter_args.take()
         {
             let read = format!("memory.read_document_at {args}");
@@ -5247,7 +5231,11 @@ impl Hook {
                 view::aside(&**id),
                 view::call(&*read)
             ))];
-            b.add(Unit::new("charter", id, &lines, read).with_refs(vec![format!("note {id}")]));
+            b.add(
+                Unit::new("charter", id, &lines, read)
+                    .with_refs(vec![format!("note {id}")])
+                    .of_block(*at),
+            );
             late.push(frame::Late {
                 group: "charter",
                 args,
@@ -5475,13 +5463,14 @@ impl Hook {
                 &mut parts,
             )
         });
-        if let (Some(b), Some(id), Some(part)) = (&mut board, &charter_id, parts.last())
+        if let (Some(b), Some((id, at)), Some(part)) = (&mut board, &charter_block, parts.last())
             && lines.len() > charter_at
         {
             let read = part.call.trim_start_matches(READ_AGAIN).to_owned();
             b.add(
                 Unit::new("charter", id, &lines[charter_at..], read)
-                    .with_refs(vec![format!("note {id}")]),
+                    .with_refs(vec![format!("note {id}")])
+                    .of_block(*at),
             );
         }
         // The tasks given to the person by name at the table, each with its state and its line.
@@ -5696,8 +5685,8 @@ impl Hook {
                 _ => {}
             }
             return b.finish(
-                self, session, mark, room, head, asked, &words, &whom, post_told, unread, delivery,
-                generation, late,
+                self, start_view, session, mark, room, head, asked, &words, &whom, post_told,
+                unread, delivery, generation, late,
             );
         }
         let carried_at = unkept_lines.len() + usize::from(plan.is_some());
