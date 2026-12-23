@@ -137,17 +137,9 @@ pub(super) fn select_power(
                 bound.push((e.key.clone(), v));
             }
         }
-        let is_lead = cx.actor == cx.for_whom
-            && cx.actor.person_id().is_some_and(|lead| {
-                now.types
-                    .keys()
-                    .any(|n| binding(&now, n).is_some_and(|(_, active)| active.lead == lead))
-            });
-        return Some(Ok(if is_lead {
-            PowerRequirement::optional_act_power_bound(bound)
-        } else {
-            PowerRequirement::act_power_bound(bound)
-        }));
+        // Nobody asks for this read: without event read authority the body answers a bound lead and refuses
+        // everybody else.
+        return Some(Ok(PowerRequirement::optional_act_power_bound(bound)));
     }
     None
 }

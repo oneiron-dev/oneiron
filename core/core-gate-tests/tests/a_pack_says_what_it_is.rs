@@ -10,6 +10,7 @@ use core_decls::setting::{CompareRule, KeyDecl, SlotValue, Value};
 use core_gate::Gate;
 use core_gate::core_body::part_a::setting::SET;
 use core_gate::open::vault_place;
+use core_pack::read_row;
 use core_pack::verbs::REMOVE;
 use core_pack_api::{Answer, Citation, VerbMark, Version};
 use core_rows::memory::{EntityBody, TABLE_ENTITY};
@@ -124,7 +125,12 @@ fn an_old_vault_cites_its_tasks_and_notes_as_ever_and_a_skills_load_not_at_all()
     assert!(given.is_some());
 
     let mut lab = lab.reopen_with(vec![tasks(), notes(), skills()]);
-    assert_eq!(lab.gate.changed_packs().len(), 3);
+    // They ask nothing new, so this open took all three by itself and none waits for a yes.
+    assert_eq!(lab.gate.changed_packs().len(), 0);
+    for Pack(program, _) in [tasks(), notes(), skills()] {
+        let (_, row) = read_row(&lab.rows(), &program.name).unwrap().unwrap();
+        assert_eq!(row.pin_in_force(), Some(program.pin()));
+    }
     let task = lab.keep_entity(OWNER, pack_tasks::kinds::TASK, "new", garden());
     let note = lab.keep_entity(OWNER, pack_notes::kinds::NOTE, "new", garden());
     let load = lab.keep(OWNER, pack_skills::kinds::LOAD, "shown", garden());

@@ -10,6 +10,7 @@ use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
 use core_pack_api::decls::grant::{Holder, HolderKind};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{KeyDecl, Value};
+use core_pack_api::gate_facts::{self, HomeIdentityAnswer, HomeIdentityRequest};
 use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{
     Batch, BlobHash, ByteRange, Change, Draft, KindDecl, Op, Row, RowKey, Shape, Stamp as RowStamp,
@@ -1387,10 +1388,7 @@ struct Alone<'a>(&'a Rows);
 
 impl CoreCalls for Alone<'_> {
     fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
-        match self.0.known {
-            Some((machine, _)) => InnerCall::Done(bytes(&(Some(id("vault")), machine))),
-            None => InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("no {verb}"))),
-        }
+        InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("no {verb}")))
     }
     fn owners(&self) -> Result<Vec<Id>, Refusal> {
         let untold = || Refusal::new(words::NO_SUCH_ENTRY, "this core tells of no Owners");
@@ -1418,8 +1416,17 @@ impl CoreCalls for Alone<'_> {
     fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
         None
     }
-    fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
-        panic!("no port here: {}", call.port)
+    /// As the Gate answers it: the call names no filler and no other place, and the request is read.
+    fn call_port(&self, call: &PortCall, asked: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
+        let identity = PortCall::new(gate_facts::PORT, gate_facts::HOME_IDENTITY);
+        match self.0.known {
+            Some((machine, _)) if *call == identity => {
+                HomeIdentityRequest::read(asked).expect("the Gate reads the request");
+                let vault = Some(id("vault"));
+                PortAnswer::Answered(HomeIdentityAnswer { vault, machine }.encode())
+            }
+            _ => panic!("no port here: {}", call.port),
+        }
     }
     fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
         unreachable!()
