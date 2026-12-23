@@ -1,4 +1,4 @@
-//! Proofs that need to see the heap: what a refused capsule makes the parser
+//! Proofs that need to see the heap: what a key of a wrong length makes the reader
 //! allocate, and what the FrodoKEM provider leaves in the blocks it frees. This test
 //! binary runs on an allocator that counts and looks, which is why it is a binary of
 //! its own.
@@ -9,9 +9,9 @@ use std::cell::Cell;
 #[path = "shared/replay.rs"]
 mod shared;
 
-use leaf_crypto::{
-    SuiteId,
-};
+use shared::replay;
+
+use leaf_crypto::{Algorithm, AlgorithmId, Error, SuiteId, algorithm};
 
 thread_local! {
     /// While set, this thread's allocations are counted and its freed blocks searched.
@@ -142,27 +142,73 @@ fn pattern(len: usize, salt: usize) -> Vec<u8> {
     (0..len).map(|i| (i * 13 + salt) as u8).collect()
 }
 
-struct Zeros;
+/// Where the secret matrix stands in a FrodoKEM-1344 private key: after the value
+/// `s` (32 bytes), the seed of the public matrix (16) and the public matrix (21,504).
+const FRODO_SECRET_MATRIX: usize = 32 + 16 + 21_504;
 
-impl rand_core::TryRng for Zeros {
-    type Error = core::convert::Infallible;
-    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-        Ok(0)
+/// The promise: the FrodoKEM provider frees no block that still holds the private
+/// key, the part's secret or the drawn message. Its crate's own key and secret
+/// values state a wipe on drop and run none; the provider holds each in a wiping
+/// holder.
+///
+/// And the limit the leaf cannot mend, pinned so that it is seen when it ends: in
+/// the crate's decapsulation one buffer (`fin_k`) is freed unwiped. For an
+/// encapsulation the algorithm rejects it holds `s`, the private key's rejection
+/// value, so exactly one freed block holds `s` then. The day that count is 0, the
+/// pinned crate wipes the buffer, and the row's doc line and the notes change.
+///
+/// The ONLY test that goes red when the private key's wiping holder is gone.
+#[test]
+fn the_frodokem_provider_frees_no_key_and_no_secret_unwiped() {
+    let frodo: &Algorithm<'_> = algorithm(AlgorithmId::FRODO_KEM_1344_AES).expect("row");
+    let (key_draw, draw) = (pattern(112, 3), pattern(96, 5));
+    let keys = frodo.generate_key(&mut replay(&key_draw)).expect("key");
+    let private = keys.secret_key.expose().to_vec();
+    let (s, matrix) = (&private[..32], &private[FRODO_SECRET_MATRIX..][..32]);
+    let sealed = frodo
+        .encapsulate(&keys.public_key, &mut replay(&draw))
+        .expect("encapsulate");
+    let (secret, message) = (sealed.shared_secret.expose().to_vec(), &draw[..32]);
+
+    // Key generation, from the same draw: the same key is made and dropped.
+    for sought in [s, matrix] {
+        let (made, _, left) = watched(sought, || {
+            frodo.generate_key(&mut replay(&key_draw)).map(drop)
+        });
+        assert_eq!((made, left), (Ok(()), 0), "key generation");
     }
-    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-        Ok(0)
+    // Key generation with a draw that fails: the provider's adapter fills with
+    // zeros, a key is made of them, and it is thrown away wiped.
+    let zeros = frodo.generate_key(&mut replay(&[0; 112])).expect("key");
+    let of_zeros = &zeros.secret_key.expose()[FRODO_SECRET_MATRIX..][..32];
+    let (made, _, left) = watched(of_zeros, || frodo.generate_key(&mut replay(&[])).map(drop));
+    assert_eq!((made, left), (Err(Error::Rng), 0), "a failed draw");
+
+    for sought in [&secret[..], message] {
+        let (made, _, left) = watched(sought, || {
+            frodo
+                .encapsulate(&keys.public_key, &mut replay(&draw))
+                .map(drop)
+        });
+        assert_eq!((made, left), (Ok(()), 0), "encapsulation");
     }
-    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
-        dst.fill(0);
-        Ok(())
+    for sought in [s, matrix, &secret[..], message] {
+        let (made, _, left) = watched(sought, || {
+            frodo.decapsulate(&private, &sealed.encapsulation).map(drop)
+        });
+        assert_eq!((made, left), (Ok(()), 0), "decapsulation");
     }
+
+    // The limit: a rejected encapsulation leaves `s` in one freed block of the crate.
+    let mut rejected = sealed.encapsulation.clone();
+    rejected[100] ^= 0x01;
+    let (made, _, left) = watched(s, || frodo.decapsulate(&private, &rejected).map(drop));
+    assert_eq!(made, Ok(()));
+    assert_eq!(
+        left, 1,
+        "the crate's one unwiped buffer (see this test's doc)"
+    );
 }
-
-impl rand_core::TryCryptoRng for Zeros {}
-
-const KEY_ID: &[u8] = b"recipient-key-1";
-const RECIPIENT: &[u8] = b"escrow-e";
-const VAULT: &[u8] = b"vault-1";
 
 /// One byte over or under ML-DSA-87's public key is refused before a byte is
 /// allocated for it: the length is checked on the borrowed slice.

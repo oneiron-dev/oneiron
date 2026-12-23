@@ -199,6 +199,68 @@ impl PartProvider for Stepping {
     }
 }
 
+/// The promise: every part's step runs even when one fails, at the seal and at the
+/// open, wherever in the list the failing part stands; the caller learns one word
+/// at the end and not which part. A failed draw is the generator's word, and the
+/// later parts' steps still ran.
+///
+/// The ONLY test that goes red when a seal stops at the part that failed.
+#[test]
+fn every_parts_step_runs_even_when_one_fails() {
+    let good = [const { Stepping::new(false) }; 3];
+    let bad = [const { Stepping::new(true) }; 3];
+    let ids = [0x7f01u16, 0x7f02, 0x7f03];
+    let part =
+        |from: &'static [Stepping; 3], i: usize| Algorithm::stand_in(Stepping::facts(ids[i]), &from[i]);
+    let good: &'static [Stepping; 3] = Box::leak(Box::new(good));
+    let bad: &'static [Stepping; 3] = Box::leak(Box::new(bad));
+    let honest = [0, 1, 2].map(|i| part(good, i));
+    let class = CapsuleClass::BetweenYourMachines;
+    let steps = || [0, 1, 2].map(|i| good[i].steps() + bad[i].steps());
+
+    let all: Vec<&Algorithm<'_>> = honest.iter().collect();
+    let keys = keys_of(&all, b"stepping");
+    let envelope = seal_list(&keys.sealing(), class, &mut rng()).expect("seal");
+    assert_eq!(steps(), [1, 1, 1]);
+    assert_eq!(
+        open_list(&envelope, &keys.opening(), class).expect("open"),
+        PAYLOAD
+    );
+    assert_eq!(steps(), [1, 1, 1]);
+
+    for failing in 0..3 {
+        let broken = part(bad, failing);
+        let mut to = keys.sealing();
+        to[failing].part = &broken;
+        let sealed = seal_list(&to, class, &mut rng());
+        assert_eq!(
+            sealed.err(),
+            Some(Error::KemKeyRejected),
+            "seal, part {failing}"
+        );
+        assert_eq!(steps(), [1, 1, 1], "seal, part {failing}");
+
+        let mut with = keys.opening();
+        with[failing].part = &broken;
+        let opened = open_list(&envelope, &with, class);
+        assert_eq!(
+            opened.err(),
+            Some(Error::OpenFailed),
+            "open, part {failing}"
+        );
+        assert_eq!(steps(), [1, 1, 1], "open, part {failing}");
+    }
+    // The generator fails inside the first part's step (after the salt and the
+    // nonce, 32 and 24 bytes): the two later parts' steps still run.
+    let sealed = seal_list(
+        &keys.sealing(),
+        class,
+        &mut Failing(fixed(b"short"), 32 + 24 + 16),
+    );
+    assert_eq!(sealed.err(), Some(Error::Rng));
+    assert_eq!(steps(), [1, 1, 1]);
+}
+
 /// A generator that fails once it has given `.1` bytes.
 struct Failing(Fixed, usize);
 

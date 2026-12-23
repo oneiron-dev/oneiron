@@ -182,12 +182,15 @@ mod rejection {
         Algorithm, AlgorithmFacts, AlgorithmId, CombinerKey, Draw, Family, PartEncapsulation,
         PartKeyPair, PartKind, PartProvider, PartSizes,
     };
-    use crate::envelope::parts::{rejection_value};
-
-
+    use crate::envelope::parts::{Bound, open, rejection_value};
+    use crate::envelope::{
+        CapsuleClass, OpenKey, OpenPolicy, PartKey, PartRecipient, Purpose, SealKey, SealParams,
+        WrapParams, WrapType, seal,
+    };
+    use crate::envelope::CapsuleList;
     use crate::error::{Error, Result};
-    use crate::keys::{PartSecret};
-
+    use crate::keys::{Argon2Cost, PartSecret};
+    use crate::suite::SuiteId;
 
     const SIZES: PartSizes = PartSizes { public_key: 32, secret_key: 32, encapsulation: 32, shared_secret: 32 };
     const ENCAPSULATION: [u8; 32] = [0x45; 32];
@@ -252,6 +255,52 @@ mod rejection {
             combiner_key: CombinerKey::Whole,
         };
         Algorithm::stand_in(facts, provider)
+    }
+
+    /// The promise: a failing open and a passing open of one capsule write the SAME wrap
+    /// secret (the transcript ran whole, the failing part's rejection value in its
+    /// secret's place) and derive the same payload key, which opens the payload; only
+    /// the reject flag tells them apart, and it refuses with the word of a wrong key and
+    /// leaves the caller's plaintext buffer wiped.
+    ///
+    /// The ONLY test that goes red when an open drops the reject flag of a failed part.
+    #[test]
+    fn a_failing_and_a_passing_open_take_the_same_steps() {
+        let (holds, fails) = (Gives { fails: false }, Gives { fails: true });
+        let (holding, failing) = (part(&holds), part(&fails));
+        let key: [u8; 32] = core::array::from_fn(|i| (i * 29 + 3) as u8);
+        let private = PartSecret::from_slice(&key);
+        let class = CapsuleClass::BetweenYourMachines;
+        let suite = SuiteId::XCHACHA20POLY1305_V1;
+        let params = SealParams { suite, purpose: Purpose::EscrowRecipient, epoch: 2, key_id: b"key-1", recipient: b"escrow-e", vault_id: b"vault-1" };
+        let policy = OpenPolicy {
+            purpose: params.purpose,
+            vault_id: params.vault_id,
+            recipient: params.recipient,
+            key_id: params.key_id,
+            wraps: &[WrapType::HybridCapsule],
+            aead_suites: &[suite],
+            kem_suites: &[CapsuleList::EXCHANGE],
+            min_epoch: 1,
+            argon2_max: Argon2Cost::RFC9106_SECOND,
+        };
+        let to = [PartRecipient { part: &holding, public_key: &key, key_record: [9; 16] }];
+        let sealed = seal(&params, SealKey::Parts { class, recipients: &to }, b"payload", &mut Zeros).expect("seal");
+        let with = |part| [PartKey { part, secret_key: &private, public_key: &key }];
+        let (with_holding, with_failing) = (with(&holding), with(&failing));
+
+        let WrapParams::Parts(list) = &sealed.header().wrap_params else { panic!("a list") };
+        let bound = Bound { class, purpose: params.purpose, vault_id: params.vault_id, recipient: params.recipient, epoch: params.epoch };
+        let (mut passed, mut failed) = ([0u8; 32], [0u8; 32]);
+        assert_eq!(open(list, &with_holding, &bound, &mut passed), Ok(false));
+        assert_eq!(open(list, &with_failing, &bound, &mut failed), Ok(true), "the reject flag");
+        assert!(failed == passed && failed != [0; 32], "the failing open finished the same transcript");
+
+        assert_eq!(&sealed.open(OpenKey::Parts { class, keys: &with_holding }, &policy).expect("open")[..], b"payload");
+        assert_eq!(sealed.open(OpenKey::Parts { class, keys: &with_failing }, &policy).err(), Some(Error::OpenFailed), "the cipher opened it; the flag refused");
+        let mut buffer = [0xaa; 7];
+        let into = sealed.open_with_aad_into(OpenKey::Parts { class, keys: &with_failing }, &policy, &[], &mut buffer);
+        assert_eq!((into, buffer), (Err(Error::OpenFailed), [0; 7]), "and the plaintext it wrote is wiped");
     }
 }
 
