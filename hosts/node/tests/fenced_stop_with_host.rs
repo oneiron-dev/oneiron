@@ -757,57 +757,66 @@ fn sandbox_run_sigterm_and_native_stop_kill_setsid_and_job_control_descendants()
 fn sandbox_run_host_fd_eof_kills_guest_and_descendants_without_closing_guest_stdin() {
     const HOST_WATCH_FD: libc::c_int = 42;
 
-    // 1. FD hygiene: the `--host-fd` read descriptor must NOT leak into the guest command.
+    // 1. FD hygiene: the `--host-fd` read descriptor must NOT leak into the guest command,
+    // and a control run proves the probe reports `LEAKED` when fd 42 is actually open.
     {
-        let dir = tempfile::tempdir().expect("workspace tempdir");
-        let scratch = tempfile::tempdir().expect("scratch tempdir");
-        let run_tmp = tempfile::tempdir().expect("isolated temp dir");
-        let admit = format!("tmp:{}", scratch.path().display());
-        let (host_rd, host_wr) = make_cloexec_pipe();
-        let check_fd = format!(
-            concat!(
-                "if [ -d /proc/self/fd ]; then ",
-                "[ -e /proc/self/fd/{fd} ] && echo LEAKED || echo CLEAN; ",
-                "elif [ -d /dev/fd ]; then ",
-                "[ -e /dev/fd/{fd} ] && echo LEAKED || echo CLEAN; ",
-                "else echo CLEAN; fi"
-            ),
+        let probe = format!(
+            "( : <&{fd} ) 2>/dev/null && echo LEAKED || echo CLEAN",
             fd = HOST_WATCH_FD,
         );
+        let run_probe = |script: &str| -> Value {
+            let dir = tempfile::tempdir().expect("workspace tempdir");
+            let scratch = tempfile::tempdir().expect("scratch tempdir");
+            let run_tmp = tempfile::tempdir().expect("isolated temp dir");
+            let admit = format!("tmp:{}", scratch.path().display());
+            let (host_rd, host_wr) = make_cloexec_pipe();
 
-        let mut command = Command::new(HOST_NODE_BIN);
-        command
-            .args([
-                "sandbox-run",
-                "--sh",
-                "--admit",
-                &admit,
-                "--host-fd",
-                &HOST_WATCH_FD.to_string(),
-            ])
-            .arg(dir.path())
-            .arg(&check_fd)
-            .env("TMPDIR", run_tmp.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        attach_inherited_fd(&mut command, host_rd.as_raw_fd(), HOST_WATCH_FD);
-        let child = command.spawn().expect("spawn sandbox-run with --host-fd");
-        drop(host_rd);
-        let out = child.wait_with_output().expect("wait sandbox-run");
-        drop(host_wr);
-        assert!(
-            out.status.success(),
-            "sandbox-run failed: status={:?} stderr={}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let receipt: Value = serde_json::from_slice(&out.stdout).expect("JSON receipt");
-        assert_eq!(receipt["exit"], json!(0), "receipt={receipt}");
+            let mut command = Command::new(HOST_NODE_BIN);
+            command
+                .args([
+                    "sandbox-run",
+                    "--sh",
+                    "--admit",
+                    &admit,
+                    "--host-fd",
+                    &HOST_WATCH_FD.to_string(),
+                ])
+                .arg(dir.path())
+                .arg(script)
+                .env("TMPDIR", run_tmp.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            attach_inherited_fd(&mut command, host_rd.as_raw_fd(), HOST_WATCH_FD);
+            let child = command.spawn().expect("spawn sandbox-run with --host-fd");
+            drop(host_rd);
+            let out = child.wait_with_output().expect("wait sandbox-run");
+            drop(host_wr);
+            assert!(
+                out.status.success(),
+                "sandbox-run failed: status={:?} stderr={}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let receipt: Value = serde_json::from_slice(&out.stdout).expect("JSON receipt");
+            assert_eq!(receipt["exit"], json!(0), "receipt={receipt}");
+            receipt
+        };
+
+        let check_fd = format!("bash -c '{probe}'");
+        let receipt = run_probe(&check_fd);
         assert_eq!(
             receipt["last"],
             json!("CLEAN"),
             "host death-watch fd must not leak into guest command: {receipt}"
+        );
+
+        let control_fd = format!("bash -c 'exec {fd}</dev/null; {probe}'", fd = HOST_WATCH_FD);
+        let control_receipt = run_probe(&control_fd);
+        assert_eq!(
+            control_receipt["last"],
+            json!("LEAKED"),
+            "fd leak probe control must observe open fd {HOST_WATCH_FD}: {control_receipt}"
         );
     }
 

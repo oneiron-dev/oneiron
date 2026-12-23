@@ -1247,13 +1247,12 @@ fn build_command(
     let out_file = File::create(&files.out).ok()?;
     let err_file = File::create(&files.err).ok()?;
     let fenced = asked.fenced && !asked.owners;
-    let mut host_death_wr = None;
-    let mut command = match (runner, asked.owners, fenced) {
+    let (mut command, host_death_wr) = match (runner, asked.owners, fenced) {
         (_, true, _) => {
             let mut command = Command::new("sh");
             command.args(["-c", &asked.command]);
             command.stdin(Stdio::null());
-            command
+            (command, None)
         }
         (Some(runner), false, true) => {
             // Preserve the exact fenced carriage used by `ProcessPort` (`git`, port-owned
@@ -1275,30 +1274,31 @@ fn build_command(
             if let Some(scratch) = scratch {
                 carried.push_str(&format!(" tmp:{}", scratch.display()));
             }
-            let (host_rd, host_wr) = crate::sandbox_run::make_host_death_pipe().ok()?;
-            host_death_wr = Some(host_wr);
             let pairs: Vec<String> = asked
                 .env
                 .iter()
                 .map(|(name, value)| format!("{name}={value}"))
                 .collect();
             let mut command = Command::new(runner);
-            command.args([
-                "sandbox-run",
-                "--sh",
-                "--host-fd",
-                "0",
-                "--keep",
-                &asked.keep.to_string(),
-                "--carry",
-                &carried,
-            ]);
+            command.args(["sandbox-run", "--sh"]);
+            // On Linux `NATIVE_WATCH` reads `/proc` to give the guest tree its two-second
+            // `SIGTERM` grace on controller loss; `--host-fd 0` would revoke the guest at once.
+            // Off Linux (macOS), `/proc` is absent so `--host-fd 0` stays in place.
+            #[cfg(target_os = "linux")]
+            let (host_stdin, host_wr) = (Stdio::null(), None);
+            #[cfg(not(target_os = "linux"))]
+            let (host_stdin, host_wr) = {
+                let (host_rd, host_wr) = crate::sandbox_run::make_host_death_pipe().ok()?;
+                command.args(["--host-fd", "0"]);
+                (Stdio::from(host_rd), Some(host_wr))
+            };
+            command.args(["--keep", &asked.keep.to_string(), "--carry", &carried]);
             if !asked.admit.trim().is_empty() {
                 command.args(["--admit", asked.admit.trim()]);
             }
             command.arg(worktree).arg(&asked.command).args(&pairs);
-            command.stdin(Stdio::from(host_rd));
-            command
+            command.stdin(host_stdin);
+            (command, host_wr)
         }
         (None, false, true) => return None,
         (_, false, false) => {
@@ -1308,7 +1308,7 @@ fn build_command(
                     .args("sh", &["-c", &asked.command], Some(worktree)),
             );
             command.stdin(Stdio::null());
-            command
+            (command, None)
         }
     };
     command
@@ -3326,6 +3326,58 @@ const S: &str = "SYS_CLOSE_RANGE syscall(";"#,
             signal_group(pid, SIGTERM);
             until(|| matches!(child.try_wait(), Ok(Some(_))));
             until(|| !pgid_alive(pid));
+        }
+    }
+
+    /// Fenced `native_stop` runs omit `--host-fd` on Linux (where `NATIVE_WATCH` gives the guest
+    /// tree its two-second `SIGTERM` grace on controller death) and keep `--host-fd 0` off Linux.
+    #[test]
+    fn fenced_build_command_uses_host_fd_only_off_linux() {
+        let dir = tempfile::tempdir().unwrap();
+        let act = Id::of(Purpose::new("test.native_stop.build_command"), &[b"act"]);
+        let asked = Asked {
+            worktree: dir.path().display().to_string(),
+            command: "true".into(),
+            env: Vec::new(),
+            keep: 4,
+            tree: false,
+            owners: false,
+            fenced: true,
+            admit: String::new(),
+            actor: String::new(),
+        };
+        let mut files = RunFiles::prepare(act);
+        let (command, host_death_wr) = build_command(
+            &ProcessPort::default(),
+            Some(Path::new("/bin/host-node")),
+            dir.path(),
+            &asked,
+            &mut files,
+        )
+        .expect("fenced build_command");
+        let args: Vec<&OsStr> = command.get_args().collect();
+        #[cfg(target_os = "linux")]
+        {
+            assert!(
+                !args.contains(&OsStr::new("--host-fd")),
+                "Linux native_stop must not pass --host-fd to sandbox-run: {args:?}"
+            );
+            assert!(
+                host_death_wr.is_none(),
+                "Linux native_stop must not hold a host_death_wr pipe"
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == [OsStr::new("--host-fd"), OsStr::new("0")]),
+                "non-Linux native_stop must keep --host-fd 0: {args:?}"
+            );
+            assert!(
+                host_death_wr.is_some(),
+                "non-Linux native_stop must keep host_death_wr"
+            );
         }
     }
 }
