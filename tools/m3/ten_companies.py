@@ -251,7 +251,7 @@ def fill(cs, want, secs):
     def one(c):
         kit = Kit(c)
         try:
-            s = kit.session()
+            s = kit.session(**WHOLE)
             try:
                 page = s.done("talk_read_room", {"room": c["room"], "after": None, "rows": None}, None, c["person"])
                 head, n = page["head"], len(page["turns"])

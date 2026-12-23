@@ -94,10 +94,14 @@ class Session:
             raise Red(f"the answer to {method} carries the id {answer.get('id')}, not {msg['id']}")
         return answer
 
-    def call(self, tool, args, place):
+    def call(self, tool, args, place, view=None):
+        """One tools/call. `view` ("whole" or "model") names the view of this one reply in the call itself, beside its
+        args, so it reaches the server over any transport (ssh hands no variable on); None leaves the session's own."""
         arguments = {"args": args}
         if place is not None:
             arguments["place"] = place
+        if view is not None:
+            arguments["view"] = view
         a = self.send("tools/call", {"name": tool, "arguments": arguments})
         if "error" in a:
             raise Red(f"tools/call {tool} was answered with a protocol error: {json.dumps(a['error'])[:300]}")
