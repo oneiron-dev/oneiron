@@ -800,6 +800,23 @@ def _parse_let_stmt(stmt: str) -> tuple[str, str, str, str] | None:
     return (m.group(1) or ""), m.group(2), (m.group(3) or ""), rhs
 
 
+def _is_unsafe_let_stmt(stmt: str, parsed: tuple[str, str, str, str] | None) -> bool:
+    """True if `stmt` is a `let` statement other than plain discard `let _[: Ty] = <expr>`."""
+    cleaned = mask_rust(stmt).lstrip()
+    while True:
+        m_attr = re.match(r"^#\s*\[", cleaned)
+        if not m_attr:
+            break
+        open_idx = m_attr.end() - 1
+        close = matching_close(cleaned, open_idx)
+        if close <= open_idx or cleaned[close] != "]":
+            return True
+        cleaned = cleaned[close + 1 :].lstrip()
+    if not re.match(r"^let\b", cleaned):
+        return False
+    return not (parsed is not None and parsed[0] == "" and parsed[1] == "_")
+
+
 def _split_match_guard(lhs: str) -> tuple[str, str | None]:
     """Split match arm LHS `<pat> [if <guard>]` at top-level `if`."""
     masked = mask_rust(lhs)
@@ -986,9 +1003,9 @@ def rewrite_for_combined_switch(
                         tup = ", ".join(o_names)
                         return f"let ({tup}) = if {sw} {{ {new_n} ({tup}) }} else {{ {old_n} ({tup}) }};"
 
-        # Rule C7: Standalone statement(s) ending with `;` (no escaping `let <ident> =`)
-        o_binds = any(x is not None and x[1] != "_" for x in o_lets)
-        n_binds = any(x is not None and x[1] != "_" for x in n_lets)
+        # Rule C7: Standalone statement(s) ending with `;` (no escaping or destructuring `let`)
+        o_binds = any(_is_unsafe_let_stmt(s, p) for s, p in zip(o_stmts, o_lets))
+        n_binds = any(_is_unsafe_let_stmt(s, p) for s, p in zip(n_stmts, n_lets))
         if not o_binds and not n_binds and not old_n.startswith(".") and not new_n.startswith("."):
             return f"if {sw} {{ {new_n} }} else {{ {old_n} }}"
         return None
@@ -1217,19 +1234,12 @@ class ScratchEditor:
 
     def set_pruned_tests(self, members: dict[str, MemberInfo], needed_by_crate: dict[str, set[str]]) -> None:
         """Keep only needed top-level `tests/*.rs` for crates in `needed_by_crate` (no [[test]])."""
-        # First restore any previously pruned test that is now needed or whose crate is no longer pruned.
+        # Restore all previously pruned tests first so every crate's `tests/` tree
+        # is complete before scanning transitive `mod`/`#[path]` helper dependencies.
         for orig, backup in list(self._pruned.items()):
-            still_prune = False
-            for cname, needed in needed_by_crate.items():
-                m = members.get(cname)
-                if m and str(orig).startswith(str(m.abs_dir / "tests") + os.sep):
-                    rel = os.path.relpath(orig, m.abs_dir).replace(os.sep, "/")
-                    if rel not in needed:
-                        still_prune = True
-                    break
-            if not still_prune:
+            if backup.exists():
                 shutil.move(str(backup), str(orig))
-                del self._pruned[orig]
+            del self._pruned[orig]
 
         for cname, needed in needed_by_crate.items():
             m = members.get(cname)
@@ -1256,28 +1266,44 @@ class ScratchEditor:
                     candidates.append(p)
             if not candidates:
                 continue
-            # Scan kept files under tests/ so we never hide a helper file referenced by `mod` or `#[path]`.
-            cand_set = set(candidates)
-            kept_texts: list[str] = []
+            # Scan kept files under tests/ to a fixed point so we never hide a helper
+            # file referenced directly or transitively by `mod` or `#[path]`.
+            remaining = list(candidates)
+            rem_set = set(remaining)
+            to_scan: list[Path] = []
             for root_d, _dirs, files in os.walk(tests_dir):
                 for fn in files:
                     if not fn.endswith(".rs"):
                         continue
                     fp = Path(root_d) / fn
-                    if fp in cand_set:
-                        continue
+                    if fp not in rem_set:
+                        to_scan.append(fp)
+
+            while to_scan and remaining:
+                batch_texts: list[str] = []
+                for fp in to_scan:
                     try:
-                        kept_texts.append(fp.read_text(encoding="utf-8", errors="replace"))
+                        batch_texts.append(fp.read_text(encoding="utf-8", errors="replace"))
                     except OSError:
                         pass
-            joined_kept = "\n".join(kept_texts)
+                joined_batch = "\n".join(batch_texts)
+                newly_kept: list[Path] = []
+                still_remaining: list[Path] = []
+                for p in remaining:
+                    stem = p.stem
+                    if p.name in joined_batch or re.search(rf"\bmod\s+{re.escape(stem)}\b", joined_batch):
+                        newly_kept.append(p)
+                    else:
+                        still_remaining.append(p)
+                remaining = still_remaining
+                to_scan = newly_kept
+
+            if not remaining:
+                continue
             self._prune_dir.mkdir(parents=True, exist_ok=True)
             crate_bak = self._prune_dir / cname
             crate_bak.mkdir(parents=True, exist_ok=True)
-            for p in candidates:
-                stem = p.stem
-                if p.name in joined_kept or re.search(rf"\bmod\s+{re.escape(stem)}\b", joined_kept):
-                    continue
+            for p in remaining:
                 dst = crate_bak / p.name
                 shutil.move(str(p), str(dst))
                 self._pruned[p] = dst
@@ -1492,18 +1518,21 @@ def parse_named_guard_outcome(output: str, returncode: int, exact_test: str) -> 
     Never counts an unrelated test failing as catching the break.
     """
     m = re.search(
-        rf"^test {re.escape(exact_test)} \.\.\. (ok|FAILED|ignored)\b",
+        rf"^test {re.escape(exact_test)}(?: - should panic)? \.\.\. (ok|FAILED|ignored)\b",
         output,
         re.MULTILINE,
     )
+    has_summary = bool(re.search(r"^test result:\s+", output, re.MULTILINE))
     if m:
         status = m.group(1)
         if status == "ok" and returncode != 0:
+            if has_summary:
+                return "ok"
             return "crashed"
         return status
     if re.search(r"^running 0 tests\b", output, re.MULTILINE):
         return "missing"
-    if re.search(r"^running 1 test\b", output, re.MULTILINE) and returncode != 0:
+    if re.search(r"^running 1 test\b", output, re.MULTILINE) and returncode != 0 and not has_summary:
         return "crashed"
     return "missing"
 
@@ -2301,6 +2330,42 @@ def _pick_contract_batch_only(
     return best[1] if best else None
 
 
+def _check_contract_c_ignored(output: str, test_filter: str) -> bool:
+    """Verify `(c)` plain `cargo test` reported 1 ignored test for `test_filter`."""
+    return (
+        sum_test_counts(output) == (0, 0, 1)
+        and re.search(
+            rf"^test {re.escape(test_filter)}(?: - should panic)? \.\.\. ignored\b",
+            output,
+            re.MULTILINE,
+        )
+        is not None
+    )
+
+
+def _check_contract_a2_weakened(returncode: int, output: str, guarantee: str) -> str | None:
+    """Verify `(a-2)` weakened guard passed plain and failed specifically for not staying red."""
+    if returncode == 0:
+        return "weakened guard was not caught!"
+    if guarantee not in output:
+        return f"output did not name guarantee `{guarantee}`"
+    if "plain build failed" in output:
+        return "weakened guard hit `plain build failed` instead of passing plain"
+    if "plain run was" in output:
+        return "weakened guard failed plain check (`plain run was`) instead of passing plain"
+    if "did not stay red" not in output:
+        return "output did not report weakened guard failed because it `did not stay red`"
+    return None
+
+
+def _check_contract_a1_combined(output: str) -> tuple[bool, int, int]:
+    """Verify `(a-1)` planned and actually passed >= 2 `[combined]` guards."""
+    m_sw = re.search(r"\((\d+) combined-switch,", output)
+    planned = int(m_sw.group(1)) if m_sw else 0
+    combined_passes = len(re.findall(r"^PASS\s+\[combined\]", output, re.MULTILINE))
+    return (planned >= 2 and combined_passes >= 2), planned, combined_passes
+
+
 def cmd_prove_contract(
     workspace_root: Path,
     target_dir: Path,
@@ -2417,10 +2482,11 @@ def cmd_prove_contract(
                     print(f"[contract (c) FAIL] {cname}: plain cargo test failed:\n{p_ign.stdout[-600:]}", file=sys.stderr)
                     return 1
                 passed_c, failed_c, ignored_c = sum_test_counts(p_ign.stdout)
-                if (passed_c, failed_c, ignored_c) != (0, 0, 1) or f"test {probe.test_filter} ... ignored" not in p_ign.stdout:
+                if not _check_contract_c_ignored(p_ign.stdout, probe.test_filter):
                     print(
                         f"[contract (c) FAIL] {cname}: expected plain cargo test to report "
-                        f"`0 passed; 0 failed; 1 ignored`, got ({passed_c}, {failed_c}, {ignored_c})",
+                        f"`0 passed; 0 failed; 1 ignored` for `{probe.test_filter}`, "
+                        f"got ({passed_c}, {failed_c}, {ignored_c})",
                         file=sys.stderr,
                     )
                     print(p_ign.stdout[-600:], file=sys.stderr)
@@ -2482,15 +2548,9 @@ def cmd_prove_contract(
             finally:
                 editor.restore_file(test_fp, preserve_mtime=False)
 
-            if p_a2.returncode == 0:
-                print(f"[contract (a-2) FAIL] {cname}: weakened guard was not caught!", file=sys.stderr)
-                print(p_a2.stdout, file=sys.stderr)
-                return 1
-            if probe.guarantee not in p_a2.stdout:
-                print(
-                    f"[contract (a-2) FAIL] {cname}: output did not name guarantee `{probe.guarantee}`",
-                    file=sys.stderr,
-                )
+            a2_err = _check_contract_a2_weakened(p_a2.returncode, p_a2.stdout, probe.guarantee)
+            if a2_err is not None:
+                print(f"[contract (a-2) FAIL] {cname}: {a2_err}", file=sys.stderr)
                 print(p_a2.stdout, file=sys.stderr)
                 return 1
             print(
@@ -2523,10 +2583,11 @@ def cmd_prove_contract(
                 print(f"[contract (a-1) FAIL] {cname}: plain tree check exited {p_a1.returncode}", file=sys.stderr)
                 return 1
             if is_large:
-                m_sw = re.search(r"\((\d+) combined-switch,", p_a1.stdout)
-                if not m_sw or int(m_sw.group(1)) < 2:
+                ok_comb, planned_sw, combined_passes = _check_contract_a1_combined(p_a1.stdout)
+                if not ok_comb:
                     print(
-                        f"[contract (a-1) FAIL] {cname}: expected combined one-build switch path to run",
+                        f"[contract (a-1) FAIL] {cname}: expected combined one-build switch path to run "
+                        f"and pass >= 2 guards (planned={planned_sw}, passed [combined]={combined_passes})",
                         file=sys.stderr,
                     )
                     return 1
@@ -2703,6 +2764,14 @@ def cmd_self_test() -> int:
     assert rewrite_for_combined_switch('| "grant.take_back"', "", "delete_line", "b1") is None
     assert rewrite_for_combined_switch("let _wipe = Wipe;", "", "delete_line", "b1") is None
     assert rewrite_for_combined_switch("Ok(x) => Err(x),", "", "delete_arm", "b1") is None
+    assert rewrite_for_combined_switch("let (a, b) = mix(a, b);", "let (a, b) = (a, b);", "replace", "b1") is None
+    assert rewrite_for_combined_switch("let (_g1, _g2) = acquire();", "", "delete_line", "b1") is None
+    assert rewrite_for_combined_switch("let (_g1, _g2) = acquire();", "", "replace", "b1") is None
+    assert rewrite_for_combined_switch("let (_g1, _g2) = acquire();", "();", "replace", "b1") is None
+    assert rewrite_for_combined_switch("let Foo { x, y } = make();", "let Foo { x, y } = fake();", "replace", "b1") is None
+    assert rewrite_for_combined_switch(
+        "let Some(x) = opt else { return; };", "let Some(x) = Some(0) else { return; };", "replace", "b1"
+    ) is None
 
     # 3b. Stderr error extractor ignores warnings and captures error blocks
     sample_stderr = (
@@ -2740,7 +2809,22 @@ def cmd_self_test() -> int:
         "test my::named_guard ... ok\n"
         "test result: FAILED. 1 passed; 1 failed; 0 ignored;\n"
     )
-    assert parse_named_guard_outcome(unrelated_fail, 101, "my::named_guard") != "FAILED"
+    assert parse_named_guard_outcome(unrelated_fail, 101, "my::named_guard") == "ok"
+    assert parse_named_guard_outcome(
+        "running 1 test\nfatal runtime error: abort\n",
+        -6,
+        "my::named_guard",
+    ) == "crashed"
+    assert parse_named_guard_outcome(
+        "running 1 test\ntest my::named_guard ... ok\n",
+        -6,
+        "my::named_guard",
+    ) == "crashed"
+    assert parse_named_guard_outcome(
+        "running 1 test\ntest other_test ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;\n",
+        101,
+        "my::named_guard",
+    ) == "missing"
     assert parse_named_guard_outcome(
         "running 1 test\ntest my::named_guard ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n",
         0,
@@ -2756,10 +2840,106 @@ def cmd_self_test() -> int:
         0,
         "my::named_guard",
     ) == "ignored"
+    assert parse_named_guard_outcome(
+        "running 1 test\ntest my::panic_guard - should panic ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n",
+        0,
+        "my::panic_guard",
+    ) == "ok"
+    assert parse_named_guard_outcome(
+        "running 1 test\ntest my::panic_guard - should panic ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;\n",
+        101,
+        "my::panic_guard",
+    ) == "FAILED"
+    assert parse_named_guard_outcome(
+        "running 1 test\ntest my::panic_guard - should panic ... ignored, slow guard\ntest result: ok. 0 passed; 0 failed; 1 ignored;\n",
+        0,
+        "my::panic_guard",
+    ) == "ignored"
+    unrelated_fail_panic = (
+        "running 2 tests\n"
+        "test other_test ... FAILED\n"
+        "test my::panic_guard - should panic ... ok\n"
+        "test result: FAILED. 1 passed; 1 failed; 0 ignored;\n"
+    )
+    assert parse_named_guard_outcome(unrelated_fail_panic, 101, "my::panic_guard") == "ok"
     assert sum_test_counts(
         "test result: ok. 0 passed; 0 failed; 0 ignored;\n"
         "test result: ok. 0 passed; 0 failed; 1 ignored;\n"
     ) == (0, 0, 1)
+
+    # 5. ScratchEditor.set_pruned_tests restores transitive helper modules when needed set changes
+    with tempfile.TemporaryDirectory(prefix="cg-prune-") as ptd2:
+        pr_root = Path(ptd2)
+        (pr_root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*"]\n', encoding="utf-8")
+        pcdir = pr_root / "crates" / "prune-demo"
+        (pcdir / "src").mkdir(parents=True)
+        (pcdir / "tests").mkdir(parents=True)
+        (pcdir / "Cargo.toml").write_text(
+            '[package]\nname = "prune-demo"\nversion = "0.1.0"\nedition = "2024"\n',
+            encoding="utf-8",
+        )
+        (pcdir / "src" / "lib.rs").write_text("", encoding="utf-8")
+        (pcdir / "tests" / "a.rs").write_text("#[test]\nfn a() {}\n", encoding="utf-8")
+        (pcdir / "tests" / "b.rs").write_text("mod fixture;\n#[test]\nfn b() { fixture::ok(); }\n", encoding="utf-8")
+        (pcdir / "tests" / "fixture.rs").write_text("mod subhelper;\npub fn ok() { subhelper::go(); }\n", encoding="utf-8")
+        (pcdir / "tests" / "subhelper.rs").write_text("pub fn go() {}\n", encoding="utf-8")
+        pm2, _, _ = load_workspace(pr_root)
+        ed2 = ScratchEditor(pr_root)
+        ed2.set_pruned_tests(pm2, {"prune-demo": {"tests/a.rs"}})
+        assert (pcdir / "tests" / "a.rs").is_file()
+        assert not (pcdir / "tests" / "b.rs").exists()
+        assert not (pcdir / "tests" / "fixture.rs").exists()
+        assert not (pcdir / "tests" / "subhelper.rs").exists()
+        ed2.set_pruned_tests(pm2, {"prune-demo": {"tests/b.rs"}})
+        assert not (pcdir / "tests" / "a.rs").exists()
+        assert (pcdir / "tests" / "b.rs").is_file()
+        assert (pcdir / "tests" / "fixture.rs").is_file()
+        assert (pcdir / "tests" / "subhelper.rs").is_file()
+        ed2.restore_all_pruned()
+        assert (pcdir / "tests" / "a.rs").is_file()
+        assert (pcdir / "tests" / "b.rs").is_file()
+        assert (pcdir / "tests" / "fixture.rs").is_file()
+        assert (pcdir / "tests" / "subhelper.rs").is_file()
+
+    # 6. Contract proof validators ((a-1) [combined] PASS lines, (a-2) did-not-stay-red, (c) should-panic)
+    a1_fallback_only = (
+        "core-secret: 3 guard(s) (3 combined-switch, 0 isolated)\n"
+        "  note: combined switch build fell back to isolated mode for 3 break(s)\n"
+        "PASS  [isolated] core-secret g1 (plain=ok, break=FAILED 1/1)\n"
+        "PASS  [isolated] core-secret g2 (plain=ok, break=FAILED 1/1)\n"
+        "PASS  [isolated] core-secret g3 (plain=ok, break=FAILED 1/1)\n"
+    )
+    assert not _check_contract_a1_combined(a1_fallback_only)[0]
+    a1_real_combined = (
+        "core-secret: 3 guard(s) (3 combined-switch, 0 isolated)\n"
+        "PASS  [combined] core-secret g1 (plain=ok, break=FAILED 1/1)\n"
+        "PASS  [combined] core-secret g2 (plain=ok, break=FAILED 1/1)\n"
+        "PASS  [isolated] core-secret g3 (plain=ok, break=FAILED 1/1)\n"
+    )
+    assert _check_contract_a1_combined(a1_real_combined) == (True, 3, 2)
+
+    assert _check_contract_a2_weakened(
+        1,
+        "FAIL  [isolated] demo (NOTES.md:1) [loss] must reject | guard=g | plain build failed:\nerror\n",
+        "must reject",
+    ) is not None
+    assert _check_contract_a2_weakened(
+        1,
+        "FAIL  [combined] demo (NOTES.md:1) [loss] must reject | guard=g | plain run was `FAILED`\n",
+        "must reject",
+    ) is not None
+    assert _check_contract_a2_weakened(
+        1,
+        "FAIL  [isolated] demo (NOTES.md:1) [loss] must reject | guard=g | "
+        "named guard did not stay red under break (0/1 red; got `ok`)\n",
+        "must reject",
+    ) is None
+
+    assert _check_contract_c_ignored(
+        "running 1 test\ntest my::panic_guard - should panic ... ignored, slow guard\n"
+        "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out\n",
+        "my::panic_guard",
+    )
 
     print("check_guards self-test OK")
     return 0
