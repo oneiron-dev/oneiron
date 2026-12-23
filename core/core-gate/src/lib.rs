@@ -195,6 +195,10 @@ pub struct Gate {
     /// What the inner act that just ended read, on its way up to the body that called it (`call::run_nested`
     /// takes it at once). Memory of this open Gate only.
     pub(crate) read_inside: Option<call::InnerRead>,
+    /// Shared read-dependency trace attached while evaluating a WebSocket subscription read.
+    pub(crate) sub_trace: Option<Arc<std::sync::Mutex<core_store::ReadTrace>>>,
+    /// True while evaluating a zero-write subscription read: nested calls also run read-only.
+    pub(crate) read_only_eval: bool,
     /// The host's call now running whose challenge was handed out before its dispatch, and the moment that
     /// challenge was made for ([`Gate::call_asked_at`]). Only the proof reads it. Memory of this open Gate only.
     pub(crate) metered: Option<core_base::Id>,
@@ -335,6 +339,8 @@ impl Gate {
             signing_key: None,
             nested: 0,
             read_inside: None,
+            sub_trace: None,
+            read_only_eval: false,
             metered: None,
             quoted_call: None,
             asked_at: None,
@@ -371,8 +377,12 @@ impl Gate {
     /// One read state at this moment: the newest snapshot with the folded state that belongs to
     /// it. Every judgement of one step reads this one value.
     pub fn read_state(&self, times: Times) -> ReadState {
+        let mut snapshot = self.store.snapshot();
+        if let Some(trace) = &self.sub_trace {
+            snapshot.attach_trace(Arc::clone(trace));
+        }
         ReadState {
-            snapshot: self.store.snapshot(),
+            snapshot,
             folded: self.folded.clone(),
             tables: self.tables.clone(),
             verbs: self.verbs.clone(),
@@ -476,6 +486,12 @@ impl Gate {
     /// Read-only store snapshot for host-side caller-proved queries.
     pub fn store_snapshot(&self) -> core_store::Snapshot {
         self.store.snapshot()
+    }
+
+    /// Feed items (each carrying key, kind, deleted flag, and place) committed strictly after
+    /// `after` that the Store's feed still keeps, in commit order.
+    pub fn feed_items_since(&self, after: u64) -> Vec<core_store::FeedItem> {
+        self.store.feed_items_since(after)
     }
 
     /// Value in force of a machine-level Setting key on this Gate's machine (using Setting's own

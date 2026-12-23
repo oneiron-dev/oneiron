@@ -750,6 +750,21 @@ impl Home {
         door::read_ws_door(&self.machine.keys()).expect("the host publishes ws-door")
     }
 
+    /// Enrols a device signing key of the Owner's own in `folder`, returning a [`Seat`] for
+    /// authenticating as the Owner over the WebSocket or seats door.
+    pub fn owner_key(&self, folder: &str) -> Seat {
+        let owner = self.first_person().clone();
+        let seat = Seat {
+            id: owner.clone(),
+            folder: self.file(folder),
+        };
+        let args = OwnKey::make(&seat.folder)
+            .expect("a key folder")
+            .enrol_args(read(&self.status["vault"]), read(&owner));
+        self.owner("people.enrol_key", json!(args));
+        seat
+    }
+
     /// Connects `seat` to the host's TCP WebSocket door at `addr`, proving its key with an
     /// optional browser-style `Origin` header and no decoded size cap.
     pub fn connect_ws(
@@ -757,6 +772,17 @@ impl Home {
         seat: &Seat,
         addr: &str,
         origin: Option<&str>,
+    ) -> door::ws_client::Wire<std::net::TcpStream> {
+        self.connect_ws_with_beat(seat, addr, origin, None)
+    }
+
+    /// Like [`Home::connect_ws`], with optional holder-configured silence detection (`beat`).
+    pub fn connect_ws_with_beat(
+        &self,
+        seat: &Seat,
+        addr: &str,
+        origin: Option<&str>,
+        beat: Option<door::ws_client::sub::Beat>,
     ) -> door::ws_client::Wire<std::net::TcpStream> {
         let stream = std::net::TcpStream::connect(addr).expect("connect WebSocket door");
         stream
@@ -766,7 +792,7 @@ impl Home {
             .set_write_timeout(Some(PATIENCE))
             .expect("write timeout");
         let uri = format!("ws://{addr}/door");
-        door::ws_client::Wire::open_with_options(stream, &uri, origin, &seat.key(), None)
+        door::ws_client::Wire::open_with_beat(stream, &uri, origin, &seat.key(), None, beat)
             .expect("authenticated WebSocket handshake")
     }
 

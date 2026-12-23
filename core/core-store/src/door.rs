@@ -160,6 +160,8 @@ pub struct Snapshot {
     sums: crate::sums::Sums,
     /// The tables read from this snapshot since [`Snapshot::note_reads`]; `None`: reads are not noted.
     reads: Option<Arc<Mutex<crate::kept::Reads>>>,
+    /// Optional subscription read trace (`None` for ordinary calls).
+    trace: Option<Arc<Mutex<crate::kept::ReadTrace>>>,
     /// The step profile's handle of the call whose body reads this copy ([`Snapshot::carry_steps`]); `None`: no
     /// read is timed, and the clock is not read.
     steps: Option<StepHandle>,
@@ -182,6 +184,7 @@ impl Snapshot {
             filed: state.filed.clone(),
             sums: state.sums.clone(),
             reads: None,
+            trace: None,
             steps: None,
         }
     }
@@ -196,7 +199,11 @@ impl Snapshot {
     /// from has changed between the moment it was kept at and this one. The keeper puts in `what` everything
     /// else the value hangs on (who reads, what was asked).
     pub fn kept(&self, what: &[u8]) -> Option<crate::KeptValue> {
-        self.kept.get(what, |table| self.changed(table))
+        let (value, tables) = self.kept.get_with_tables(what, |table| self.changed(table))?;
+        for table in &tables {
+            self.trace_table(table);
+        }
+        Some(value)
     }
 
     /// Keeps `value` under `what` beside the store, never in it (no row, no commit; gone when the store
@@ -240,9 +247,41 @@ impl Snapshot {
         }
     }
 
+    /// Attaches a shared [`crate::ReadTrace`] to this snapshot and every clone made from it.
+    pub fn attach_trace(&mut self, trace: Arc<Mutex<crate::kept::ReadTrace>>) {
+        self.trace = Some(trace);
+    }
+
+    fn trace_key(&self, key: &RowKey) {
+        if let Some(trace) = &self.trace {
+            hold(trace).note_key(key);
+        }
+    }
+
+    fn trace_prefix(&self, table: &Name, prefix: &[u8]) {
+        if let Some(trace) = &self.trace {
+            hold(trace).note_prefix(table, prefix);
+        }
+    }
+
+    fn trace_range(&self, table: &Name, from: &[u8], to: Option<&[u8]>) {
+        if let Some(trace) = &self.trace {
+            hold(trace).note_range(table, from, to);
+        }
+    }
+
+    fn trace_table(&self, table: &Name) {
+        if let Some(trace) = &self.trace {
+            hold(trace).note_table(table);
+        }
+    }
+
     fn note_whole(&self) {
         if let Some(reads) = &self.reads {
             hold(reads).whole = true;
+        }
+        if let Some(trace) = &self.trace {
+            hold(trace).note_whole();
         }
     }
 
@@ -322,6 +361,7 @@ impl WholeView for Snapshot {
     /// view reaches a body or a reader, and it is a `View`, not a `WholeView`).
     fn written_at(&self, key: &RowKey) -> Option<u64> {
         self.note(&key.table);
+        self.trace_key(key);
         self.commit_of_row.get(key).copied()
     }
 }
@@ -480,6 +520,7 @@ impl View for Snapshot {
     fn get(&self, key: &RowKey) -> Option<Row> {
         let _span = self.read_span();
         self.note(&key.table);
+        self.trace_key(key);
         let row = self.rows.get(key).filter(|r| self.admits(r)).cloned();
         if row.is_some() {
             ROWS_READ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -492,6 +533,7 @@ impl View for Snapshot {
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
         let _span = self.read_span();
         self.note(table);
+        self.trace_prefix(table, prefix);
         let start = RowKey { table: table.clone(), key: prefix.to_vec() };
         counted(self.rows.range_from(&start).take_while(|(k, _)| &k.table == table && k.key.starts_with(prefix)).filter(|(_, r)| self.admits(r)).map(|(k, r)| (k.key.clone(), r.clone())).collect())
     }
@@ -500,6 +542,7 @@ impl View for Snapshot {
     fn scan_range(&self, table: &Name, from: &[u8], to: Option<&[u8]>, limit: usize) -> Vec<(Vec<u8>, Row)> {
         let _span = self.read_span();
         self.note(table);
+        self.trace_range(table, from, to);
         let start = RowKey { table: table.clone(), key: from.to_vec() };
         counted(self.rows.range_from(&start).take_while(|(k, _)| &k.table == table && to.is_none_or(|to| k.key.as_slice() < to)).filter(|(_, r)| self.admits(r)).take(limit).map(|(k, r)| (k.key.clone(), r.clone())).collect())
     }
@@ -512,6 +555,7 @@ impl View for Snapshot {
         }
         let _span = self.read_span();
         self.note(&index.table);
+        self.trace_table(&index.table);
         let first: Filed = (index.name.clone(), key.to_vec(), Vec::new());
         let ours = |(name, filed, _): &&Filed| *name == index.name && filed.as_slice() == key;
         let filed = self.filed.range_from(&first).map(|(entry, _)| entry).take_while(ours);
@@ -535,6 +579,7 @@ impl View for Snapshot {
         let index = self.indexes.iter().find(|index| &index.name == name)?;
         let _span = self.read_span();
         self.note(&index.table);
+        self.trace_table(&index.table);
         let bound = |key: &[u8]| (name.clone(), key.to_vec(), Vec::new());
         let first = bound(lo);
         let mut end = hi.map(bound);
@@ -565,6 +610,7 @@ impl View for Snapshot {
         let bytes = value.downcast::<Vec<u8>>().ok().map(|bytes| (*bytes).clone())?;
         for table in tables {
             self.note(table);
+            self.trace_table(table);
         }
         Some(bytes)
     }
@@ -741,6 +787,13 @@ impl Store {
     pub fn feed_since(&self, after: u64) -> Vec<FeedEntry> {
         let s = self.now();
         s.feed.after(|i| i.entry.seq <= after).map(|i| i.entry.clone()).collect()
+    }
+
+    /// The feed items (carrying each changed row's place and write moment beside its [`FeedEntry`])
+    /// with a commit number above `after` that the feed still keeps, in commit order.
+    pub fn feed_items_since(&self, after: u64) -> Vec<crate::FeedItem> {
+        let s = self.now();
+        s.feed.after(|i| i.entry.seq <= after).cloned().collect()
     }
 
     /// True when the feed keeps more than `most` entries with a commit number above `after`.

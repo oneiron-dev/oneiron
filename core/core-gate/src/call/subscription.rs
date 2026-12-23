@@ -1,0 +1,735 @@
+//! Zero-write read evaluation and read-dependency capture for live WebSocket subscriptions.
+//!
+//! A subscription evaluates a declared pure read verb for a connection's [`BoundKey`] through the
+//! same admission, Grant, Sight, Readers, Settings, hook-before, body, and audience-source checks
+//! as [`Gate::call_bound`], while guaranteeing **zero writes** to the Store (no receipt, no call
+//! row, no read log, no Grant last-use row, no staged blob kept — even for nested `call_verb`
+//! reads inside a pack body).
+
+use super::{
+    BoundKey, Flight, FromOuter, InnerRead, Judged, Ran, closed_write, commit, hands, relay,
+    session_evidence, to_the_hold_boxed, unstored,
+};
+use crate::Gate;
+use crate::judge::{self, Waits};
+use crate::types::{CallAnswer, CallId, CallReq, Origin, Receipt, ReceiptEnd, ReceiptId, Times};
+use core_base::register::{Name, Refusal};
+use core_pack_api::{Access, Callers, VerbDecl};
+use core_rows::scope::Place;
+use core_rows::store::RowKey;
+use core_store::{FeedItem, ReadTrace};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// Structural, authority, visibility, and schema tables whose mutation may alter authorization,
+/// key standing, room rosters, held-row visibility, Settings, or verb definitions for any
+/// subscription (including currently refused ones).
+pub fn is_structural_table(table: &Name) -> bool {
+    matches!(
+        table.as_str(),
+        "vault.act"
+            | "vault.end"
+            | "vault.verdict"
+            | "vault.held"
+            | "vault.held_wait"
+            | "vault.identity"
+            | "vault.signer_pins"
+            | "grant.grant"
+            | "grant.pass"
+            | "grant.guest"
+            | "people.invitation"
+            | "scope.room"
+            | "scope.room_project"
+            | "scope.thread"
+            | "scope.contact"
+            | "scope.house_agents"
+            | "scope.room_description"
+            | "setting.value"
+            | "setting.default"
+            | "setting.accepted"
+            | "setting.mark"
+            | "setting.fit"
+            | "pack.catalogue"
+            | "pack.version_hash"
+            | "machine.machine"
+            | "project.in_force"
+            | "project.root"
+            | "project.card"
+            | "project.revision"
+            | "memory.holders"
+            | "memory.owner_access"
+            | "memory.erased_by_key"
+            | "memory.erase_swept"
+            | "memory.archived"
+            | "memory.mark"
+            | "memory.goes_with_row"
+            | "checkin.mode_row"
+            | "checkin.sudo"
+            | "gate.carry_session"
+    )
+}
+
+/// Core tables whose scans are not scoped to the call's world/place (e.g. `gate.receipt` read by
+/// `vault.receipts`, or `checkin.ask` read by `checkin.open_asks`).
+fn is_vault_wide_table(table: &Name) -> bool {
+    let s = table.as_str();
+    s.starts_with("gate.")
+        || s.starts_with("checkin.")
+        || s.starts_with("schedule.")
+        || s.starts_with("run.")
+        || s.starts_with("line.")
+        || s.starts_with("replica.")
+        || s.starts_with("secret.")
+        || s.starts_with("store.")
+}
+
+/// True when a committed row at `row_place` may fall inside or overlap a table scan executed at
+/// `read_place`.
+fn place_may_overlap(read_place: Option<Place>, row_place: Place) -> bool {
+    let Some(read_place) = read_place else {
+        return true;
+    };
+    let log = core_vault::log::log_place();
+    read_place == log || row_place == log || read_place.stricter(&row_place).is_some()
+}
+
+/// Coarse dependency footprint captured during one zero-write subscription evaluation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReadDeps {
+    pub place: Option<Place>,
+    pub keys: BTreeSet<RowKey>,
+    pub prefixes: BTreeSet<(Name, Vec<u8>)>,
+    pub ranges: BTreeSet<(Name, Vec<u8>, Option<Vec<u8>>)>,
+    pub tables: BTreeSet<Name>,
+    pub whole: bool,
+    pub refused: bool,
+}
+
+impl ReadDeps {
+    fn refused_only(place: Option<Place>) -> Self {
+        Self {
+            place,
+            refused: true,
+            ..Self::default()
+        }
+    }
+
+    fn from_trace(
+        trace: &Arc<Mutex<ReadTrace>>,
+        place: Option<Place>,
+        served: &[crate::types::ServedRow],
+        read_inside: &[RowKey],
+        refused: bool,
+    ) -> Self {
+        let mut t = trace.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        for row in served {
+            t.note_key(&row.key);
+        }
+        for key in read_inside {
+            t.note_key(key);
+        }
+        Self {
+            place,
+            keys: t.keys,
+            prefixes: t.prefixes,
+            ranges: t.ranges,
+            tables: t.tables,
+            whole: t.whole,
+            refused,
+        }
+    }
+
+    /// True if `item` could alter the answer of the read that produced `self`.
+    pub fn matches_item(&self, item: &FeedItem) -> bool {
+        let key = &item.entry.key;
+        if is_structural_table(&key.table) || self.whole {
+            return true;
+        }
+        if self.keys.contains(key) {
+            return true;
+        }
+        if self
+            .prefixes
+            .iter()
+            .any(|(table, prefix)| table == &key.table && key.key.starts_with(prefix))
+        {
+            return true;
+        }
+        if self.ranges.iter().any(|(table, lo, hi)| {
+            table == &key.table
+                && key.key.as_slice() >= lo.as_slice()
+                && hi
+                    .as_ref()
+                    .is_none_or(|hi| key.key.as_slice() < hi.as_slice())
+        }) {
+            return true;
+        }
+        if self.tables.contains(&key.table) {
+            return is_vault_wide_table(&key.table) || place_may_overlap(self.place, item.place);
+        }
+        false
+    }
+
+    /// True if any item in `items` could alter this read's answer.
+    pub fn matches_any(&self, items: &[FeedItem]) -> bool {
+        items.iter().any(|item| self.matches_item(item))
+    }
+}
+
+/// Outcome of one zero-write subscription evaluation.
+#[derive(Debug)]
+pub enum SubscriptionEval {
+    /// The read succeeded with zero writes.
+    Done {
+        output: Vec<u8>,
+        partial: bool,
+        deps: ReadDeps,
+    },
+    /// The caller is currently refused on this read (keep subscription open unless `disconnect`).
+    Refused {
+        refusal: Refusal,
+        /// True when the bound key itself no longer stands (`check_bound` failed): close the wire.
+        disconnect: bool,
+        deps: ReadDeps,
+    },
+    /// The requested verb is not a subscribable pure read (write verb, logged read, CoreOnly, or
+    /// unknown verb). Deliver the refusal once and do not keep a subscription open.
+    NotSubscribable(Refusal),
+}
+
+fn is_pure_read_decl(tables: &core_pack::Tables, decl: &VerbDecl) -> bool {
+    matches!(decl.access, Access::Read)
+        && decl.logged_in.is_none()
+        && decl.effects.is_empty()
+        && decl.losses.is_empty()
+        && decl.money.is_none()
+        && !judge::leaves_store(tables, decl)
+}
+
+fn is_subscribable_read(tables: &core_pack::Tables, decl: &VerbDecl) -> bool {
+    is_pure_read_decl(tables, decl) && decl.callers != Callers::CoreOnly
+}
+
+fn has_write_side_effects(out: &super::BodyOut) -> bool {
+    !out.batch.is_empty()
+        || !out.bound.is_empty()
+        || !out.acts.is_empty()
+        || !out.outside.is_empty()
+        || !out.arms.is_empty()
+        || !out.work.is_empty()
+        || !out.gate_ops.is_empty()
+        || !matches!(out.after, hands::After::Nothing)
+}
+
+/// RAII guard restoring `Gate`'s subscription-evaluation state and unstaging any temporary blobs.
+struct EvalGuard<'a> {
+    gate: &'a mut Gate,
+    staged_before: usize,
+}
+
+impl<'a> EvalGuard<'a> {
+    fn enter(gate: &'a mut Gate, trace: Arc<Mutex<ReadTrace>>) -> Self {
+        let staged_before = gate.staged_parts.len();
+        gate.sub_trace = Some(trace);
+        gate.read_only_eval = true;
+        Self {
+            gate,
+            staged_before,
+        }
+    }
+}
+
+impl Drop for EvalGuard<'_> {
+    fn drop(&mut self) {
+        self.gate.sub_trace = None;
+        self.gate.read_only_eval = false;
+        for part in self.gate.staged_parts.split_off(self.staged_before) {
+            commit::unstage_blob(self.gate, &part);
+        }
+    }
+}
+
+fn unstored_nested_receipt(
+    gate: &Gate,
+    f: &Flight,
+    judged: &Judged,
+    times: Times,
+    partial: bool,
+) -> Receipt {
+    Receipt {
+        id: ReceiptId::of(&[b"ws.sub.nested", &f.call.0.to_stored()]),
+        call: f.call,
+        verb: judged.verb.name.clone(),
+        actor: judged.actor.holder(),
+        for_whom: judged.for_whom,
+        place: judged.input.place,
+        at: times.recording,
+        machine: gate.machine,
+        under: Vec::new(),
+        end: ReceiptEnd::Applied,
+        word: None,
+        changed: Vec::new(),
+        acts: Vec::new(),
+        outer: match &f.origin {
+            Origin::Nested { outer, .. } => Some(*outer),
+            _ => None,
+        },
+        proved: None,
+        made_with: None,
+        carried: None,
+        cost: None,
+        partial,
+    }
+}
+
+/// Zero-write execution of a nested `call_verb` invoked from inside a subscribed pack read body.
+pub(super) fn run_nested_read_only(
+    gate: &mut Gate,
+    mut f: Box<Flight>,
+    times: Times,
+) -> CallAnswer {
+    let read = gate.read_state(times);
+    if !is_pure_read_decl(&read.tables, &f.row.entry.decl) {
+        return unstored(Refusal::new(
+            crate::words::READ_WROTE,
+            format!(
+                "a subscription only reads: inner call {} writes, logs, or leaves the vault",
+                f.row.entry.decl.name
+            ),
+        ));
+    }
+    let staged_before = gate.staged_parts.len();
+    let answer = run_nested_inner(gate, &read, &mut f, times);
+    for part in gate.staged_parts.split_off(staged_before) {
+        commit::unstage_blob(gate, &part);
+    }
+    answer
+}
+
+fn run_nested_inner(
+    gate: &mut Gate,
+    read: &crate::types::ReadState,
+    f: &mut Flight,
+    times: Times,
+) -> CallAnswer {
+    let (judged, _notes) = match to_the_hold_boxed(gate, read, f) {
+        Ok(reached) => reached,
+        Err((refusal, _, _)) => return unstored(refusal),
+    };
+    if matches!(judged.wait, Waits::Ask { .. }) {
+        return unstored(Refusal::new(
+            crate::words::READ_WROTE,
+            format!(
+                "a subscription only reads: inner call {} would wait for an ask",
+                judged.verb.name
+            ),
+        ));
+    }
+    let exit = closed_write::Exit::open(read, &judged.verb);
+    let out = match exit.of(relay::run_body_guarded(gate, read, f, &judged, times)) {
+        Ok(Ran::Answered(out)) => out,
+        Ok(Ran::WaitsOn(..)) => {
+            return unstored(Refusal::new(
+                crate::words::READ_WROTE,
+                format!(
+                    "a subscription only reads: inner call {} waited on an inner act",
+                    judged.verb.name
+                ),
+            ));
+        }
+        Err(refusal) => return unstored(refusal),
+    };
+    if has_write_side_effects(&out) {
+        return unstored(Refusal::new(
+            crate::words::READ_WROTE,
+            format!(
+                "a subscription only reads: inner call {} attempted to write",
+                judged.verb.name
+            ),
+        ));
+    }
+    if let Err(refusal) = judged.audience.bind_sources(&out.sources, times.authority) {
+        return unstored(refusal);
+    }
+    gate.read_inside = Some(InnerRead {
+        served: out
+            .served
+            .iter()
+            .map(|s| s.key.clone())
+            .chain(out.read_inside.iter().cloned())
+            .collect(),
+        sources: out.sources.clone(),
+        read_bytes: out.read_bytes,
+        floor: out.floor.clone(),
+    });
+    let output = session_evidence::reconstruct_reply(gate, read, f, &judged, out.output);
+    CallAnswer::Done {
+        output,
+        receipt: unstored_nested_receipt(gate, f, &judged, times, out.partial),
+    }
+}
+
+impl Gate {
+    /// Evaluates one pure read verb for `bound` with **zero writes** to the Store (no receipt, no
+    /// call row, no read log, no Grant last-use row) and returns the output or refusal along with
+    /// the [`ReadDeps`] footprint needed to detect when a future commit may change the answer.
+    pub fn eval_subscription_read(
+        &mut self,
+        bound: &BoundKey,
+        verb: &Name,
+        input: Vec<u8>,
+        place: Place,
+        times: Times,
+    ) -> SubscriptionEval {
+        let seq_before = self.seq();
+        if let Err(refusal) = self.serves() {
+            return SubscriptionEval::Refused {
+                refusal,
+                disconnect: false,
+                deps: ReadDeps::refused_only(Some(place)),
+            };
+        }
+
+        let initial_read = self.read_state(times);
+        let actor = match bound.resolve_for(self, &initial_read) {
+            Ok(actor) => actor,
+            Err(refusal) => {
+                return SubscriptionEval::Refused {
+                    refusal,
+                    disconnect: true,
+                    deps: ReadDeps::refused_only(None),
+                };
+            }
+        };
+        let Some(row) = initial_read.verbs.get(verb).cloned() else {
+            return SubscriptionEval::NotSubscribable(Refusal::new(
+                crate::words::NO_SUCH_VERB,
+                format!("no verb {verb} is in the table of verbs"),
+            ));
+        };
+        if !is_subscribable_read(&initial_read.tables, &row.entry.decl) {
+            return SubscriptionEval::NotSubscribable(Refusal::new(
+                crate::words::READ_WROTE,
+                format!("a subscription only reads: {verb} writes, logs, or leaves the vault"),
+            ));
+        }
+
+        let trace = Arc::new(Mutex::new(ReadTrace::default()));
+        let guard = EvalGuard::enter(self, trace.clone());
+        let read = guard.gate.read_state(times);
+
+        let call = CallId::of(&[
+            b"ws.sub",
+            &bound.key().to_stored(),
+            verb.as_str().as_bytes(),
+            &input,
+            &seq_before.to_le_bytes(),
+        ]);
+        let call_req = CallReq {
+            call,
+            verb: verb.clone(),
+            input: input.clone(),
+            presented: bound.handshake().1.clone(),
+            for_whom: None,
+            place,
+        };
+        let request = commit::request_digest(&call_req, &actor.holder());
+        let mut flight = Flight {
+            call,
+            row,
+            origin: Origin::Host,
+            actor,
+            request,
+            input,
+            place,
+            for_whom: None,
+            resumed: None,
+            hold: None,
+            clear: Vec::new(),
+            waited: None,
+            notes: Vec::new(),
+            from_outer: FromOuter::default(),
+            heard: None,
+            hooks_floor: None,
+        };
+
+        let (judged, _notes) = match to_the_hold_boxed(guard.gate, &read, &mut flight) {
+            Ok(reached) => reached,
+            Err((refusal, judged, _)) => {
+                let resolved_place = judged.as_ref().map(|j| j.input.place).or(Some(place));
+                let deps = ReadDeps::from_trace(&trace, resolved_place, &[], &[], true);
+                drop(guard);
+                debug_assert_eq!(self.seq(), seq_before);
+                return SubscriptionEval::Refused {
+                    refusal,
+                    disconnect: false,
+                    deps,
+                };
+            }
+        };
+
+        if matches!(judged.wait, Waits::Ask { .. }) {
+            let deps = ReadDeps::from_trace(&trace, Some(judged.input.place), &[], &[], true);
+            drop(guard);
+            debug_assert_eq!(self.seq(), seq_before);
+            return SubscriptionEval::Refused {
+                refusal: Refusal::new(
+                    crate::words::READ_WROTE,
+                    format!("a subscription only reads: {verb} would wait for an ask"),
+                ),
+                disconnect: false,
+                deps,
+            };
+        }
+
+        let exit = closed_write::Exit::open(&read, &judged.verb);
+        let ran = exit.of(relay::run_body_guarded(
+            guard.gate, &read, &flight, &judged, times,
+        ));
+        let out = match ran {
+            Ok(Ran::Answered(out)) => out,
+            Ok(Ran::WaitsOn(..)) => {
+                let deps = ReadDeps::from_trace(&trace, Some(judged.input.place), &[], &[], true);
+                drop(guard);
+                debug_assert_eq!(self.seq(), seq_before);
+                return SubscriptionEval::Refused {
+                    refusal: Refusal::new(
+                        crate::words::READ_WROTE,
+                        format!("a subscription only reads: {verb} waited on an inner act"),
+                    ),
+                    disconnect: false,
+                    deps,
+                };
+            }
+            Err(refusal) => {
+                let deps = ReadDeps::from_trace(&trace, Some(judged.input.place), &[], &[], true);
+                drop(guard);
+                debug_assert_eq!(self.seq(), seq_before);
+                return SubscriptionEval::Refused {
+                    refusal,
+                    disconnect: false,
+                    deps,
+                };
+            }
+        };
+
+        if has_write_side_effects(&out) {
+            let deps = ReadDeps::from_trace(
+                &trace,
+                Some(judged.input.place),
+                &out.served,
+                &out.read_inside,
+                true,
+            );
+            drop(guard);
+            debug_assert_eq!(self.seq(), seq_before);
+            return SubscriptionEval::Refused {
+                refusal: Refusal::new(
+                    crate::words::READ_WROTE,
+                    format!("a subscription only reads: {verb} attempted to write"),
+                ),
+                disconnect: false,
+                deps,
+            };
+        }
+
+        if let Err(refusal) = judged.audience.bind_sources(&out.sources, times.authority) {
+            let deps = ReadDeps::from_trace(
+                &trace,
+                Some(judged.input.place),
+                &out.served,
+                &out.read_inside,
+                true,
+            );
+            drop(guard);
+            debug_assert_eq!(self.seq(), seq_before);
+            return SubscriptionEval::Refused {
+                refusal,
+                disconnect: false,
+                deps,
+            };
+        }
+
+        let output =
+            session_evidence::reconstruct_reply(guard.gate, &read, &flight, &judged, out.output);
+        let deps = ReadDeps::from_trace(
+            &trace,
+            Some(judged.input.place),
+            &out.served,
+            &out.read_inside,
+            false,
+        );
+        drop(guard);
+        debug_assert_eq!(
+            self.seq(),
+            seq_before,
+            "subscription evaluation must write nothing"
+        );
+        SubscriptionEval::Done {
+            output,
+            partial: out.partial,
+            deps,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+    use crate::core_body::part_b::vault as vault_verbs;
+    use crate::open::{OpenArgs, Start, StoreAt};
+    use crate::types::Ports;
+    use core_base::fingerprint::{Id, Purpose};
+    use core_pack_api::ActInput;
+    use core_rows::scope::Moment;
+    use core_rows::store::View;
+    use core_secret::Keystore;
+    use core_store::FeedEntry;
+
+    fn at(ms: u64) -> Times {
+        Times {
+            recording: Moment(ms),
+            authority: Moment(ms),
+        }
+    }
+
+    fn open_gate() -> Gate {
+        Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: Keystore::in_memory(),
+            compiled: Vec::new(),
+            bodies: Vec::new(),
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Ann".into(),
+            times: at(1_000),
+        })
+        .expect("gate opens")
+    }
+
+    fn bind_owner(gate: &Gate, tag: &[u8], ms: u64) -> BoundKey {
+        let call = CallId::of(&[b"sub-bind", tag]);
+        let presented = gate
+            .present_signing_key(call, at(ms))
+            .expect("owner signing key");
+        gate.bind_key(call, &presented, at(ms))
+            .expect("owner key binds")
+    }
+
+    #[test]
+    fn subscription_eval_writes_nothing_captures_receipt_deps_and_refuses_writes() {
+        let mut gate = open_gate();
+        let owner = bind_owner(&gate, b"owner", 1_100);
+        let seq_before = gate.seq();
+        let receipts_before = gate
+            .store_snapshot()
+            .scan(&crate::kinds::TABLE_RECEIPT, b"")
+            .len();
+
+        // 1. Evaluating `vault.receipts` writes zero receipts and captures `gate.receipt`.
+        let ask = vault_verbs::ReceiptsAsk {
+            from: Moment(0),
+            to: Moment(u64::MAX),
+            after: None,
+        };
+        let input = ActInput {
+            args: postcard::to_allocvec(&ask).unwrap(),
+            ..ActInput::default()
+        }
+        .encode();
+        let eval = gate.eval_subscription_read(
+            &owner,
+            &vault_verbs::RECEIPTS,
+            input,
+            core_vault::log::log_place(),
+            at(1_200),
+        );
+        let SubscriptionEval::Done { output, deps, .. } = eval else {
+            panic!("expected Done for owner vault.receipts, got {eval:?}");
+        };
+        assert!(!output.is_empty());
+        assert_eq!(gate.seq(), seq_before, "subscription read must not commit");
+        assert_eq!(
+            gate.store_snapshot()
+                .scan(&crate::kinds::TABLE_RECEIPT, b"")
+                .len(),
+            receipts_before,
+            "subscription read must write zero receipt rows"
+        );
+        assert!(
+            deps.tables.contains(&crate::kinds::TABLE_RECEIPT),
+            "vault.receipts must trace gate.receipt: {deps:?}"
+        );
+
+        // 2. Write verb is cleanly refused as NotSubscribable without writing anything.
+        let write_input = ActInput {
+            args: postcard::to_allocvec(&PutRecordInput {
+                kind: Name::new("memory.record"),
+                text: "nope".into(),
+                fields: Default::default(),
+                source: core_rows::memory::Source::UserStated,
+                level: 0,
+                written_from: Vec::new(),
+                origin: b"write-sub".to_vec(),
+            })
+            .unwrap(),
+            ..ActInput::default()
+        }
+        .encode();
+        let write_eval = gate.eval_subscription_read(
+            &owner,
+            &PUT_RECORD,
+            write_input,
+            core_vault::log::log_place(),
+            at(1_210),
+        );
+        assert!(
+            matches!(write_eval, SubscriptionEval::NotSubscribable(ref r) if r.word == crate::words::READ_WROTE),
+            "write verb must be refused as NotSubscribable: {write_eval:?}"
+        );
+        assert_eq!(gate.seq(), seq_before);
+
+        // 3. `ReadDeps` matches exact key, prefix, range, table+place, and structural tables only.
+        let w1 = Place::whole_world(Id::of(Purpose::new("test.sub.deps"), &[b"w1"]));
+        let w2 = Place::whole_world(Id::of(Purpose::new("test.sub.deps"), &[b"w2"]));
+        let mut deps = ReadDeps {
+            place: Some(w1),
+            ..ReadDeps::default()
+        };
+        deps.prefixes
+            .insert((Name::new("memory.turn"), b"roomA/".to_vec()));
+        deps.tables.insert(Name::new("memory.entity"));
+
+        let item = |table: &'static str, key: &[u8], place: Place| FeedItem {
+            entry: FeedEntry {
+                seq: 2,
+                key: RowKey::new(Name::new(table), key.to_vec()),
+                kind: Name::new(table),
+                deleted: false,
+            },
+            place,
+            written: Moment(2_000),
+        };
+        assert!(deps.matches_item(&item("memory.turn", b"roomA/t1", w1)));
+        assert!(!deps.matches_item(&item("memory.turn", b"roomB/t1", w1)));
+        assert!(deps.matches_item(&item("memory.entity", b"task1", w1)));
+        assert!(!deps.matches_item(&item("memory.entity", b"task2", w2)));
+        assert!(deps.matches_item(&item("grant.grant", b"g1", core_vault::log::log_place())));
+        assert!(!deps.matches_item(&item("grant.nonce", b"n1", core_vault::log::log_place())));
+
+        // 4. Unknown verb returns NotSubscribable(NO_SUCH_VERB) with zero writes.
+        let unknown = gate.eval_subscription_read(
+            &owner,
+            &Name::new("nope.missing_verb"),
+            Vec::new(),
+            core_vault::log::log_place(),
+            at(1_220),
+        );
+        assert!(
+            matches!(unknown, SubscriptionEval::NotSubscribable(ref r) if r.word == crate::words::NO_SUCH_VERB),
+            "unknown verb must be refused as NotSubscribable: {unknown:?}"
+        );
+        assert_eq!(gate.seq(), seq_before);
+    }
+}

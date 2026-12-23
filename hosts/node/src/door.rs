@@ -99,6 +99,7 @@ pub mod inherited;
 mod vault_ids;
 mod ws_listener;
 pub mod ws_rpc;
+mod ws_sub;
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -257,6 +258,12 @@ enum What {
     Line { line: String, side: Side },
     /// One typed call of an admitted WebSocket, whose caller is the key its connection proved.
     Rpc(Box<ws_rpc::Call>),
+    /// A live WebSocket read subscription opened on an admitted connection.
+    SubOpen(Box<ws_sub::SubOpen>),
+    /// A live WebSocket subscription closed by its connection.
+    SubClose(ws_sub::SubClose),
+    /// Cleanup of all subscriptions held by a disconnected WebSocket connection.
+    WsConnClosed(ws_sub::ConnId),
     /// Internal WebSocket upgrade challenge/bind request handled on the door's loop.
     WsAuth(ws_listener::WsAuth),
     /// Connection-verified `peer_read` payload from another machine of this vault.
@@ -273,6 +280,9 @@ impl What {
         match self {
             What::Line { line, .. } => method_and_verb(line),
             What::Rpc(call) => (ws_rpc::METHOD.into(), call.verb().to_string()),
+            What::SubOpen(open) => (ws_sub::METHOD_OPEN.into(), open.verb().to_string()),
+            What::SubClose(_) => (ws_sub::METHOD_CLOSE.into(), "-".into()),
+            What::WsConnClosed(_) => ("ws.close".into(), "-".into()),
             What::WsAuth(_) => ("ws.auth".into(), "-".into()),
             What::PeerRead { .. } => ("peer_read".into(), String::new()),
         }
@@ -492,7 +502,15 @@ impl Host {
         // tick that sees it raised leaves its background work for the next turn (row m3-write-cost-flat-in-a-big-store).
         let waiting = Arc::new(AtomicBool::new(false));
         let (send, asked) = mpsc::channel::<Asked>();
-        let route = ws_rpc::Route::new(send.clone(), waiting.clone(), self.forms.clone());
+        let mut subs = ws_sub::SubBook::default();
+        let mut subs_seq = self.gate.seq();
+        let commit_seq = Arc::new(AtomicU64::new(subs_seq));
+        let route = ws_rpc::Route::with_commit(
+            send.clone(),
+            waiting.clone(),
+            self.forms.clone(),
+            Arc::clone(&commit_seq),
+        );
         let listeners = listening(route.clone())?;
         // Bind the WebSocket door immediately from `machine.ws_listen` (defaulting to `127.0.0.1:0`)
         // before Unix acceptors start, so the first `status` and `<keys>/ws-door` see it ready.
@@ -560,6 +578,7 @@ impl Host {
             self.state_keys_once();
             self.lend_peer_proof();
             self.sync_ws_listener(&mut ws_manager, &mut ws_seq);
+            self.notify_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
             quiet.after_turn(self.gate.seq());
             if trace {
                 let [came_in, ticked, went_out] = turn.took.map(|took| took.as_millis());
@@ -602,10 +621,17 @@ impl Host {
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             while let Some(one) = next {
-                let is_ws_auth = matches!(one.what, What::WsAuth(_));
-                if let Some((one, stop)) =
-                    self.take_up(one, trace, &pending, Some((&mut ws_manager, &mut ws_seq)))
-                {
+                let is_ws_internal = matches!(
+                    one.what,
+                    What::WsAuth(_) | What::SubClose(_) | What::WsConnClosed(_)
+                );
+                if let Some((one, stop)) = self.take_up(
+                    one,
+                    trace,
+                    &pending,
+                    Some((&mut ws_manager, &mut ws_seq)),
+                    Some((&mut subs, &mut subs_seq, &commit_seq)),
+                ) {
                     if stop.if_idle {
                         if_idle = Some((one, stop));
                     } else {
@@ -613,7 +639,7 @@ impl Host {
                     }
                     break;
                 }
-                if !is_ws_auth {
+                if !is_ws_internal {
                     line_at = Some(Instant::now());
                 }
                 waiting.store(false, Ordering::SeqCst);
@@ -701,10 +727,32 @@ impl Host {
         trace: bool,
         pending: &mpsc::Sender<()>,
         ws: Option<(&mut ws_listener::Manager, &mut u64)>,
+        subs: Option<(&mut ws_sub::SubBook, &mut u64, &AtomicU64)>,
     ) -> Option<(Asked, Stop)> {
-        if let What::WsAuth(auth) = one.what {
-            self.answer_ws_auth(auth);
-            return None;
+        match one.what {
+            What::WsAuth(auth) => {
+                self.answer_ws_auth(auth);
+                return None;
+            }
+            What::SubOpen(open) => {
+                if let Some((book, seq, commit_seq)) = subs {
+                    self.answer_sub_open(*open, book, seq, commit_seq);
+                }
+                return None;
+            }
+            What::SubClose(close) => {
+                if let Some((book, _, _)) = subs {
+                    book.remove_sub(close);
+                }
+                return None;
+            }
+            What::WsConnClosed(conn) => {
+                if let Some((book, _, _)) = subs {
+                    book.remove_conn(conn);
+                }
+                return None;
+            }
+            _ => {}
         }
         // The step profile: the loop takes the line up, and the line's parse begins.
         Step::Parse.begins(one.steps.as_ref());
@@ -720,7 +768,9 @@ impl Host {
                 let (answer, ends) = self.answer_rpc(call);
                 (answer, ends, None)
             }
-            What::WsAuth(_) => unreachable!(),
+            What::WsAuth(_) | What::SubOpen(_) | What::SubClose(_) | What::WsConnClosed(_) => {
+                unreachable!()
+            }
             What::PeerRead {
                 id,
                 from,
@@ -754,6 +804,11 @@ impl Host {
             && may_change_ws_setting(&one.what)
         {
             self.sync_ws_listener(ws_manager, ws_seq);
+        }
+        // Push affected subscription updates BEFORE replying to the committing call so causal
+        // ordering (`sub.data` before `rpc.response`) holds on the committing connection.
+        if let Some((book, seq, commit_seq)) = subs {
+            self.notify_subscriptions(book, seq, commit_seq);
         }
         one.answer(answer, ends, pending);
         None
@@ -800,7 +855,7 @@ impl Host {
                 break;
             }
             if let Ok(one) = asked.recv_timeout(ACCEPT_LOOK) {
-                match self.take_up(one, trace, pending, None) {
+                match self.take_up(one, trace, pending, None, None) {
                     // The door stops on another's word: this asker is not the one to start the next host.
                     Some((one, stop)) if stop.if_idle => one.answer_if_idle(stop, false, pending),
                     stop => stops.extend(stop),
@@ -2427,7 +2482,11 @@ fn may_change_ws_setting(what: &What) -> bool {
                 || line.contains("setting.clear")
                 || line.contains("checkin.answer")
         }
-        What::WsAuth(_) | What::PeerRead { .. } => false,
+        What::WsAuth(_)
+        | What::SubOpen(_)
+        | What::SubClose(_)
+        | What::WsConnClosed(_)
+        | What::PeerRead { .. } => false,
     }
 }
 

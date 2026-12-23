@@ -10,8 +10,22 @@ use tungstenite::{Error, Message};
 /// The kind of a call, as `host_door_client::ws` sends it.
 const REQUEST: &str = "rpc.request";
 
+/// The kind of a subscription open request.
+const SUB_OPEN: &str = "sub.open";
+
+/// The kind of a subscription close request.
+const SUB_CLOSE: &str = "sub.close";
+
 /// The kind of the app's own ping, and of its answer: the same envelope sent back.
 const PING: &str = "ping";
+
+/// One application envelope the door's multiplexed pump handles.
+pub(super) enum DoorFrame {
+    Rpc(Frame),
+    SubOpen(Frame),
+    SubClose(Frame),
+    Ping(Frame),
+}
 
 /// Fixed scratch read buffer size: never scaled by any length the peer names.
 const READ_CHUNK: usize = 16 * 1024;
@@ -435,6 +449,22 @@ impl<S: Read + Write> Wire<S> {
             match frame.kind.as_str() {
                 REQUEST => return Ok(Some(frame)),
                 PING => self.send(&frame)?,
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// The next door envelope (`rpc.request`, `sub.open`, `sub.close`, or `ping`), or `None` once
+    /// the peer closed the connection. Returning `Ping` lets the non-blocking pump restore
+    /// blocking writes before echoing the ping back.
+    pub(super) fn next_door_frame(&mut self) -> io::Result<Option<DoorFrame>> {
+        while let Some(frame) = self.next_frame()? {
+            match frame.kind.as_str() {
+                REQUEST => return Ok(Some(DoorFrame::Rpc(frame))),
+                SUB_OPEN => return Ok(Some(DoorFrame::SubOpen(frame))),
+                SUB_CLOSE => return Ok(Some(DoorFrame::SubClose(frame))),
+                PING => return Ok(Some(DoorFrame::Ping(frame))),
                 _ => {}
             }
         }

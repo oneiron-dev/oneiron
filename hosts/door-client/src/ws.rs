@@ -1,13 +1,22 @@
 //! A blocking WebSocket door on a stream supplied by the caller. No discovery,
 //! reconnect or retry: an open wire belongs to exactly one proved public key.
+//!
+//! Supports multiple RPC calls and live subscriptions in flight concurrently on one [`Wire`] in
+//! separate ID namespaces (`rpc.request` / `rpc.response` and `sub.open` / `sub.data` /
+//! `sub.close`), with optional holder-configured silence detection ([`sub::Beat`]).
 
 pub mod codec;
 pub mod rpc;
+pub mod sub;
 
 use crate::OwnKey;
 use crate::answers::RawAnswer;
 use core_secret::PublicKey;
+use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
 use tungstenite::client::{IntoClientRequest, client_with_config};
 use tungstenite::error::ProtocolError;
 use tungstenite::protocol::frame::coding::CloseCode;
@@ -35,6 +44,33 @@ impl Frame {
     }
 }
 
+/// A synchronous transport stream whose read timeout can be inspected and adjusted for
+/// [`Wire::next`] / [`Wire::next_timeout`] and holder-configured [`sub::Beat`] silence checks.
+pub trait TimeoutStream: Read + Write {
+    fn read_timeout(&self) -> io::Result<Option<Duration>>;
+    fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()>;
+}
+
+impl TimeoutStream for TcpStream {
+    fn read_timeout(&self) -> io::Result<Option<Duration>> {
+        TcpStream::read_timeout(self)
+    }
+
+    fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        TcpStream::set_read_timeout(self, dur)
+    }
+}
+
+impl TimeoutStream for UnixStream {
+    fn read_timeout(&self) -> io::Result<Option<Duration>> {
+        UnixStream::read_timeout(self)
+    }
+
+    fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        UnixStream::set_read_timeout(self, dur)
+    }
+}
+
 fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
@@ -51,6 +87,13 @@ fn wire_error(error: Error) -> io::Error {
         | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => disconnected(),
         other => io::Error::new(io::ErrorKind::InvalidData, other),
     }
+}
+
+fn is_timeout_error(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
 }
 
 fn upgrade<S: Read + Write>(
@@ -98,19 +141,61 @@ fn upgrade<S: Read + Write>(
     Ok(socket)
 }
 
-/// The only reader and writer of the upgraded stream. Each call borrows it
-/// exclusively until the answer is complete or the connection is lost.
-pub struct Wire<S = std::net::TcpStream> {
+struct BeatState {
+    config: sub::Beat,
+    last_heard: Instant,
+    next_beat: Instant,
+    pending_ping: Option<u64>,
+    next_ping_id: u64,
+}
+
+impl BeatState {
+    fn new(config: sub::Beat) -> Self {
+        let now = Instant::now();
+        Self {
+            config,
+            last_heard: now,
+            next_beat: now + config.every,
+            pending_ping: None,
+            next_ping_id: u64::MAX,
+        }
+    }
+
+    fn record_heard(&mut self) {
+        let now = Instant::now();
+        self.last_heard = now;
+        self.next_beat = now + self.config.every;
+        self.pending_ping = None;
+    }
+
+    fn reset_after_silent(&mut self) {
+        self.record_heard();
+    }
+
+    fn alloc_ping_id(&mut self) -> u64 {
+        let id = self.next_ping_id;
+        self.next_ping_id = self.next_ping_id.wrapping_sub(1);
+        id
+    }
+}
+
+/// The only reader and writer of the upgraded stream. Supports both blocking single-call helpers
+/// and multiplexed in-flight RPCs + live subscriptions through [`Wire::start_call`],
+/// [`Wire::open_sub`], [`Wire::close_sub`], and [`Wire::next`].
+pub struct Wire<S = TcpStream> {
     socket: Option<WebSocket<S>>,
     actor: PublicKey,
     decoded_limit: Option<usize>,
     peer_decoders: Vec<String>,
     inbox: rpc::Inbox,
+    subs: sub::Inbox,
+    queued: VecDeque<sub::Event>,
+    beat: Option<BeatState>,
 }
 
 impl<S: Read + Write> Wire<S> {
     pub fn open(stream: S, uri: &str, key: &OwnKey, decoded_limit: usize) -> io::Result<Self> {
-        Self::open_with_options(stream, uri, None, key, Some(decoded_limit))
+        Self::open_with_beat(stream, uri, None, key, Some(decoded_limit), None)
     }
 
     /// Opens an authenticated WebSocket wire with an optional `Origin` header and an optional
@@ -122,6 +207,19 @@ impl<S: Read + Write> Wire<S> {
         key: &OwnKey,
         decoded_limit: Option<usize>,
     ) -> io::Result<Self> {
+        Self::open_with_beat(stream, uri, origin, key, decoded_limit, None)
+    }
+
+    /// Opens an authenticated WebSocket wire with optional `Origin`, decoded limit, and
+    /// holder-configured path silence detection ([`sub::Beat`]).
+    pub fn open_with_beat(
+        stream: S,
+        uri: &str,
+        origin: Option<&str>,
+        key: &OwnKey,
+        decoded_limit: Option<usize>,
+        beat: Option<sub::Beat>,
+    ) -> io::Result<Self> {
         let socket = upgrade(stream, uri, origin, key, decoded_limit)?;
         let mut wire = Self {
             socket: Some(socket),
@@ -129,12 +227,16 @@ impl<S: Read + Write> Wire<S> {
             decoded_limit,
             peer_decoders: Vec::new(),
             inbox: rpc::Inbox::with_limit(decoded_limit),
+            subs: sub::Inbox::with_limit(decoded_limit),
+            queued: VecDeque::new(),
+            beat: None,
         };
         wire.send(codec::hello()?)?;
         wire.peer_decoders = wire
             .receive()
             .and_then(codec::peer_hello)
             .map_err(|e| wire.fail(e))?;
+        wire.beat = beat.map(BeatState::new);
         Ok(wire)
     }
 
@@ -142,16 +244,61 @@ impl<S: Read + Write> Wire<S> {
         &self.peer_decoders
     }
 
+    fn check_actor(&self, key: &OwnKey) -> io::Result<()> {
+        if self.actor != key.public() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "different WebSocket actor",
+            ));
+        }
+        Ok(())
+    }
+
     /// Sends one application `ping` envelope and waits for the echoed `ping` payload.
+    /// Any completed RPC or subscription events arriving in between are preserved for [`Wire::next`].
     pub fn ping(&mut self, id: u64, payload: &[u8]) -> io::Result<Vec<u8>> {
         self.send(Frame::whole("ping", id, payload.to_vec()))
             .map_err(|e| self.fail(e))?;
         loop {
             let frame = self.receive().map_err(|e| self.fail(e))?;
             if frame.kind == "ping" && frame.id == id {
+                if let Some(beat) = &mut self.beat {
+                    beat.record_heard();
+                }
                 return Ok(frame.payload);
             }
+            if let Some(event) = self.dispatch_frame(frame).map_err(|e| self.fail(e))? {
+                self.queued.push_back(event);
+            }
         }
+    }
+
+    /// Starts an RPC call (`rpc.request`) without blocking for its answer, allowing multiple RPCs
+    /// and subscriptions in flight concurrently on this `Wire` (with separate RPC and subscription
+    /// ID spaces).
+    pub fn start_call(&mut self, key: &OwnKey, id: u64, bytes: &[u8]) -> io::Result<()> {
+        self.check_actor(key)?;
+        self.inbox.begin(id)?;
+        self.send(Frame::whole("rpc.request", id, bytes.to_vec()))
+            .map_err(|e| self.fail(e))
+    }
+
+    /// Opens a live subscription (`sub.open`) under subscription `id` (separate namespace from RPC
+    /// call IDs). Answers arrive as [`sub::Event::Sub`] via [`Wire::next`].
+    pub fn open_sub(&mut self, key: &OwnKey, id: u64, bytes: &[u8]) -> io::Result<()> {
+        self.check_actor(key)?;
+        self.subs.open(id)?;
+        self.send(Frame::whole("sub.open", id, bytes.to_vec()))
+            .map_err(|e| self.fail(e))
+    }
+
+    /// Closes an active subscription (`sub.close`) so no further pushes are delivered for `id`.
+    pub fn close_sub(&mut self, id: u64) -> io::Result<()> {
+        self.subs.close(id);
+        self.queued
+            .retain(|event| !matches!(event, sub::Event::Sub(update) if update.id == id));
+        self.send(Frame::whole("sub.close", id, Vec::new()))
+            .map_err(|e| self.fail(e))
     }
 
     /// Return the whole response payload. A door refusal is an error, not a disconnect.
@@ -160,12 +307,7 @@ impl<S: Read + Write> Wire<S> {
     }
 
     fn request(&mut self, key: &OwnKey, id: u64, bytes: &[u8]) -> io::Result<Vec<u8>> {
-        if self.actor != key.public() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "different WebSocket actor",
-            ));
-        }
+        self.check_actor(key)?;
         self.inbox.begin(id)?;
         self.exchange(id, bytes).map_err(|e| self.fail(e))
     }
@@ -174,8 +316,11 @@ impl<S: Read + Write> Wire<S> {
         self.send(Frame::whole("rpc.request", id, bytes.to_vec()))?;
         loop {
             let frame = self.receive()?;
-            if let Some((_, answer)) = self.inbox.accept(frame)? {
-                return Ok(answer);
+            if let Some(event) = self.dispatch_frame(frame)? {
+                match event {
+                    sub::Event::Rpc { id: done_id, line } if done_id == id => return Ok(line),
+                    other => self.queued.push_back(other),
+                }
             }
         }
     }
@@ -214,6 +359,20 @@ impl<S: Read + Write> Wire<S> {
         }
     }
 
+    fn dispatch_frame(&mut self, frame: Frame) -> io::Result<Option<sub::Event>> {
+        if let Some(beat) = &mut self.beat {
+            beat.record_heard();
+        }
+        match frame.kind.as_str() {
+            "rpc.response" => Ok(self
+                .inbox
+                .accept(frame)?
+                .map(|(id, line)| sub::Event::Rpc { id, line })),
+            "sub.data" => Ok(self.subs.accept(frame)?.map(sub::Event::Sub)),
+            _ => Ok(None),
+        }
+    }
+
     fn send(&mut self, frame: Frame) -> io::Result<()> {
         let socket = self.socket.as_mut().ok_or_else(disconnected)?;
         socket
@@ -233,7 +392,12 @@ impl<S: Read + Write> Wire<S> {
                         self.decoded_limit,
                     );
                 }
-                Message::Ping(_) | Message::Pong(_) => continue,
+                Message::Ping(_) | Message::Pong(_) => {
+                    if let Some(beat) = &mut self.beat {
+                        beat.record_heard();
+                    }
+                    continue;
+                }
                 Message::Close(_) => {
                     // Tungstenite queued the matching close when it read the peer's.
                     let _ = socket.flush();
@@ -246,6 +410,8 @@ impl<S: Read + Write> Wire<S> {
 
     fn fail(&mut self, error: io::Error) -> io::Error {
         self.inbox.closed();
+        self.subs.closed();
+        self.queued.clear();
         if error.kind() == io::ErrorKind::InvalidData {
             let _ = self.finish(CloseCode::Protocol);
         } else {
@@ -269,6 +435,241 @@ impl<S: Read + Write> Wire<S> {
 
     pub fn close(&mut self) -> io::Result<()> {
         self.inbox.closed();
+        self.subs.closed();
+        self.queued.clear();
         self.finish(CloseCode::Normal)
+    }
+}
+
+impl<S: TimeoutStream> Wire<S> {
+    /// Waits for and returns the next completed event ([`sub::Event::Rpc`], [`sub::Event::Sub`],
+    /// or [`sub::Event::Silent`] when the holder-configured [`sub::Beat`] threshold elapses with
+    /// no reply from the peer), preserving exact wire arrival order.
+    pub fn next(&mut self) -> io::Result<sub::Event> {
+        match self.poll_next(None)? {
+            Some(event) => Ok(event),
+            None => Err(disconnected()),
+        }
+    }
+
+    /// Like [`Wire::next`], returning `Ok(None)` if `wait` elapses with no event while the path
+    /// stays alive. Still sends [`sub::Beat`] pings and returns `Ok(Some(Event::Silent))` if the
+    /// path goes silent before `wait` expires.
+    pub fn next_timeout(&mut self, wait: Duration) -> io::Result<Option<sub::Event>> {
+        self.poll_next(Some(Instant::now() + wait))
+    }
+
+    fn poll_next(&mut self, deadline: Option<Instant>) -> io::Result<Option<sub::Event>> {
+        if let Some(event) = self.queued.pop_front() {
+            return Ok(Some(event));
+        }
+        let saved_timeout = self
+            .socket
+            .as_ref()
+            .ok_or_else(disconnected)?
+            .get_ref()
+            .read_timeout()?;
+        let outcome = self.poll_next_inner(deadline, saved_timeout);
+        if let Some(socket) = self.socket.as_ref() {
+            let _ = socket.get_ref().set_read_timeout(saved_timeout);
+        }
+        outcome
+    }
+
+    fn poll_next_inner(
+        &mut self,
+        deadline: Option<Instant>,
+        saved_timeout: Option<Duration>,
+    ) -> io::Result<Option<sub::Event>> {
+        loop {
+            let now = Instant::now();
+
+            // Drive holder-configured beat probes and silence check before blocking on read.
+            let mut beat_slice: Option<Duration> = None;
+            let mut send_ping_id: Option<u64> = None;
+            if let Some(beat) = &mut self.beat {
+                if beat.pending_ping.is_none() && now >= beat.next_beat {
+                    let id = beat.alloc_ping_id();
+                    beat.pending_ping = Some(id);
+                    // If the caller returned to `next()` late, give a live peer at least one
+                    // bounded grace window to answer the fresh ping without shifting the exact
+                    // `silent_after` deadline during continuous polling.
+                    let grace = beat
+                        .config
+                        .every
+                        .min(beat.config.silent_after.saturating_sub(beat.config.every));
+                    if beat.last_heard + beat.config.silent_after < now + grace {
+                        let keep = beat.config.silent_after.saturating_sub(grace);
+                        beat.last_heard = now.checked_sub(keep).unwrap_or(now);
+                    }
+                    send_ping_id = Some(id);
+                }
+                let silent_at = beat.last_heard + beat.config.silent_after;
+                if beat.pending_ping.is_some() && now >= silent_at {
+                    beat.reset_after_silent();
+                    return Ok(Some(sub::Event::Silent));
+                }
+                let until_silent = silent_at.saturating_duration_since(now);
+                let next_wake = if beat.pending_ping.is_none() {
+                    until_silent.min(beat.next_beat.saturating_duration_since(now))
+                } else {
+                    until_silent
+                };
+                beat_slice = Some(next_wake.max(Duration::from_millis(1)));
+            }
+
+            if let Some(ping_id) = send_ping_id {
+                self.send(Frame::whole("ping", ping_id, Vec::new()))
+                    .map_err(|e| self.fail(e))?;
+            }
+
+            let wait_slice = if let Some(end) = deadline {
+                if now >= end {
+                    return Ok(None);
+                }
+                Some(
+                    end.saturating_duration_since(now)
+                        .max(Duration::from_millis(1)),
+                )
+            } else {
+                None
+            };
+
+            let slice = match (beat_slice, wait_slice) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => saved_timeout,
+            };
+            let has_internal_timeout = beat_slice.is_some() || wait_slice.is_some();
+
+            self.socket
+                .as_ref()
+                .ok_or_else(disconnected)?
+                .get_ref()
+                .set_read_timeout(slice)?;
+
+            match self.receive() {
+                Ok(frame) => {
+                    if let Some(event) = self.dispatch_frame(frame).map_err(|e| self.fail(e))? {
+                        return Ok(Some(event));
+                    }
+                }
+                Err(err) if has_internal_timeout && is_timeout_error(&err) => {
+                    continue;
+                }
+                Err(err) => return Err(self.fail(err)),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_people::Challenge;
+    use std::net::TcpListener;
+    use std::thread;
+    use tungstenite::accept_hdr;
+    use tungstenite::handshake::server::Request;
+
+    fn loopback_pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        for s in [&client, &server] {
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            s.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+        }
+        (client, server)
+    }
+
+    fn handshake_peer(mut server: TcpStream, key: PublicKey) -> WebSocket<TcpStream> {
+        let challenge = Challenge {
+            vault: None,
+            machine: key.id(),
+            nonce: crate::fresh_bytes(),
+            at: Default::default(),
+        };
+        writeln!(server, "{}", serde_json::to_string(&challenge).unwrap()).unwrap();
+        let mut ws = accept_hdr(server, |_req: &Request, resp| Ok(resp)).unwrap();
+        let Message::Binary(hello_in) = ws.read().unwrap() else {
+            panic!("expected client hello");
+        };
+        let hello_frame = Frame::decode(&hello_in).unwrap();
+        assert_eq!(hello_frame.kind, "hello");
+        ws.send(Message::binary(
+            Frame::whole("hello", 0, vec![0x90]).encode().unwrap(),
+        ))
+        .unwrap();
+        ws
+    }
+
+    #[test]
+    fn holder_configured_beat_stays_quiet_when_peer_echoes_and_fires_when_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = OwnKey::make(dir.path()).unwrap();
+        let key = own.public();
+
+        // 1. Live peer echoing ping: idle longer than 2x silent_after must NOT fire Silent.
+        {
+            let (client, server) = loopback_pair();
+            let peer = thread::spawn(move || {
+                let mut ws = handshake_peer(server, key);
+                loop {
+                    match ws.read() {
+                        Ok(Message::Binary(bytes)) => {
+                            let frame = Frame::decode(&bytes).unwrap();
+                            if frame.kind == "ping" {
+                                ws.send(Message::binary(frame.encode().unwrap())).unwrap();
+                            }
+                        }
+                        Ok(Message::Close(_)) | Err(_) => break,
+                        _ => {}
+                    }
+                }
+            });
+            let beat =
+                sub::Beat::with_interval(Duration::from_millis(200), Duration::from_millis(50))
+                    .unwrap();
+            let mut wire =
+                Wire::open_with_beat(client, "ws://localhost/door", None, &own, None, Some(beat))
+                    .unwrap();
+            let idle = wire.next_timeout(Duration::from_millis(450)).unwrap();
+            assert_eq!(idle, None, "live peer answering pings must not fire Silent");
+            wire.close().unwrap();
+            peer.join().unwrap();
+        }
+
+        // 2. Silent peer ignoring ping: fires Event::Silent at the holder-configured threshold.
+        for threshold_ms in [150u64, 420u64] {
+            let (client, server) = loopback_pair();
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+            let peer = thread::spawn(move || {
+                let _ws = handshake_peer(server, key);
+                // Stay open and completely silent until the client finishes.
+                let _ = done_rx.recv();
+            });
+            let threshold = Duration::from_millis(threshold_ms);
+            let beat = sub::Beat::new(threshold).unwrap();
+            let mut wire =
+                Wire::open_with_beat(client, "ws://localhost/door", None, &own, None, Some(beat))
+                    .unwrap();
+            let began = Instant::now();
+            let event = wire.next().unwrap();
+            let elapsed = began.elapsed();
+            assert_eq!(event, sub::Event::Silent);
+            assert!(
+                elapsed >= threshold.saturating_sub(Duration::from_millis(25)),
+                "fired too early for {threshold_ms}ms: {elapsed:?}"
+            );
+            assert!(
+                elapsed < threshold + Duration::from_secs(2),
+                "fired too late for {threshold_ms}ms: {elapsed:?}"
+            );
+            let _ = done_tx.send(());
+            let _ = wire.close();
+            peer.join().unwrap();
+        }
     }
 }

@@ -131,6 +131,10 @@ impl Answer {
     pub fn last(bytes: Vec<u8>) -> Self {
         Self { bytes, last: true }
     }
+
+    pub(super) fn into_parts(self) -> (Vec<u8>, bool) {
+        (self.bytes, self.last)
+    }
 }
 
 impl From<Vec<u8>> for Answer {

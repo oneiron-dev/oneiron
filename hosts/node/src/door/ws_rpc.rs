@@ -21,13 +21,14 @@
 //! no longer speaks for the caller it was bound to, the call is refused and the connection is closed. A caller refused
 //! for any other reason stays connected.
 
+use super::ws_sub::{ConnId, SubClose, SubOpen, sub_line};
 use super::{
     Asked, Ends, Reply, What, call_named, error, not_the_form, place_of, result, signed_acts,
     unquoted_text,
 };
 use crate::Host;
 use crate::forms::{DOOR_FRAME, Forms};
-use crate::ws::{Answer, Complete, Socket, Wire};
+use crate::ws::{Answer, Complete, DoorHandler, Sink, Socket, Wire};
 use core_base::register::Name;
 use core_gate::call::BoundKey;
 use core_gate::types::{CallAnswer, CallId, CallReq};
@@ -39,7 +40,7 @@ use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Instant;
 
@@ -128,6 +129,45 @@ fn line(answered: Result<Value, NotDone>) -> String {
     line
 }
 
+fn read_sub_open(
+    conn: ConnId,
+    id: u64,
+    generation: u64,
+    key: &BoundKey,
+    forms: &Forms,
+    payload: &[u8],
+    sink: Sink,
+) -> Result<SubOpen, NotDone> {
+    let bad = |why: &str| (-32602, why.to_string(), None);
+    let text = std::str::from_utf8(payload).map_err(|_| bad("the call is no JSON text"))?;
+    if !text.trim_start().starts_with('{') {
+        return Err(bad("the call is no JSON object"));
+    }
+    let request: Request = serde_json::from_str(text).map_err(|e| {
+        let why = unquoted_text(&e, text);
+        bad(&format!("the call does not read: {why}"))
+    })?;
+    if !request.acts_raw.is_empty() {
+        return Err(bad("a subscription takes no signed acts"));
+    }
+    let verb = Name::parse(&request.verb).map_err(|_| bad("the call's verb is no name"))?;
+    let args = match forms.rpc_request_bytes(&verb, request.args) {
+        Some(Ok(bytes)) => bytes,
+        Some(Err(not)) => return Err(not_the_form(&not)),
+        None => return Err(not_projected(&verb)),
+    };
+    Ok(SubOpen {
+        conn,
+        id,
+        generation,
+        key: key.clone(),
+        verb,
+        args,
+        place: place_of(forms, request.place)?,
+        sink,
+    })
+}
+
 /// The way of admitted WebSockets into the queue of the door that gave it ([`Host::serve_with_sockets`]).
 #[derive(Clone)]
 pub struct Route {
@@ -135,32 +175,48 @@ pub struct Route {
     /// Raised with each call, as with each line: a tick of the loop yields to it.
     waiting: Arc<AtomicBool>,
     forms: Arc<Forms>,
+    commit: Arc<AtomicU64>,
+    next_conn: Arc<AtomicU64>,
 }
 
 impl Route {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn new(
         queue: mpsc::Sender<Asked>,
         waiting: Arc<AtomicBool>,
         forms: Arc<Forms>,
     ) -> Self {
+        Self::with_commit(queue, waiting, forms, Arc::new(AtomicU64::new(0)))
+    }
+
+    pub(super) fn with_commit(
+        queue: mpsc::Sender<Asked>,
+        waiting: Arc<AtomicBool>,
+        forms: Arc<Forms>,
+        commit: Arc<AtomicU64>,
+    ) -> Self {
         Self {
             queue,
             waiting,
             forms,
+            commit,
+            next_conn: Arc::new(AtomicU64::new(1)),
         }
     }
 
     /// Serves one admitted connection as the caller `key` was bound to, on the calling thread: each connection has its
-    /// own. Its calls wait in the door's queue among everybody's, and more may come before one is answered. `Ok` once
-    /// the peer closed it, or once this end did because the key no longer speaks for that caller; an error when the
-    /// connection breaks or the door has stopped. The connection ends with it.
+    /// own. Its calls and subscriptions wait in the door's queue among everybody's, and more may come before one is
+    /// answered. `Ok` once the peer closed it, or once this end did because the key no longer speaks for that caller;
+    /// an error when the connection breaks or the door has stopped. The connection ends with it.
     pub fn serve<S: Socket>(&self, mut wire: Wire<S>, key: BoundKey) -> io::Result<()> {
-        wire.pump_queued(
-            |request, complete| match Call::read(&key, &self.forms, &request) {
-                Ok(call) => self.submit(call, complete),
-                Err(not) => complete(line(Err(not)).into_bytes().into()),
-            },
-        )
+        let conn = ConnId(self.next_conn.fetch_add(1, Ordering::Relaxed));
+        let mut handler = ConnHandler {
+            route: self,
+            conn,
+            key,
+            opened_any_sub: false,
+        };
+        wire.pump_door(&mut handler)
     }
 
     /// Hands the loop one call, and the way back for its answer.
@@ -174,6 +230,103 @@ impl Route {
         self.queue.send(asked).map_err(|_| stopped())?;
         self.waiting.store(true, Ordering::SeqCst);
         Ok(())
+    }
+
+    fn submit_sub_open(&self, open: SubOpen) -> io::Result<()> {
+        let asked = Asked {
+            what: What::SubOpen(Box::new(open)),
+            reply: Reply::None,
+            came: Instant::now(),
+            steps: None,
+        };
+        self.queue.send(asked).map_err(|_| stopped())?;
+        self.waiting.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn submit_sub_close(&self, close: SubClose) -> io::Result<()> {
+        let asked = Asked {
+            what: What::SubClose(close),
+            reply: Reply::None,
+            came: Instant::now(),
+            steps: None,
+        };
+        self.queue.send(asked).map_err(|_| stopped())?;
+        self.waiting.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn submit_conn_closed(&self, conn: ConnId) {
+        let asked = Asked {
+            what: What::WsConnClosed(conn),
+            reply: Reply::None,
+            came: Instant::now(),
+            steps: None,
+        };
+        let _ = self.queue.send(asked);
+        self.waiting.store(true, Ordering::SeqCst);
+    }
+}
+
+struct ConnHandler<'a> {
+    route: &'a Route,
+    conn: ConnId,
+    key: BoundKey,
+    opened_any_sub: bool,
+}
+
+impl DoorHandler for ConnHandler<'_> {
+    fn on_rpc(&mut self, request: Vec<u8>, complete: Complete<Answer>) -> io::Result<()> {
+        match Call::read(&self.key, &self.route.forms, &request) {
+            Ok(call) => self.route.submit(call, complete),
+            Err(not) => complete(line(Err(not)).into_bytes().into()),
+        }
+    }
+
+    fn on_sub_open(
+        &mut self,
+        id: u64,
+        generation: u64,
+        request: Vec<u8>,
+        sink: Sink,
+    ) -> io::Result<()> {
+        match read_sub_open(
+            self.conn,
+            id,
+            generation,
+            &self.key,
+            &self.route.forms,
+            &request,
+            sink.clone(),
+        ) {
+            Ok(open) => {
+                self.opened_any_sub = true;
+                self.route.submit_sub_open(open)
+            }
+            Err(not) => {
+                let commit = self.route.commit.load(Ordering::Relaxed);
+                let bytes = sub_line(Err(not), commit).into_bytes();
+                sink.push_sub(id, generation, bytes, false, false)
+            }
+        }
+    }
+
+    fn on_sub_close(&mut self, id: u64, generation: u64) -> io::Result<()> {
+        if self.opened_any_sub {
+            self.route.submit_sub_close(SubClose {
+                conn: self.conn,
+                id,
+                generation,
+            })
+        } else {
+            Ok(())
+        }
+    }
+
+    fn on_close(&mut self) {
+        if self.opened_any_sub {
+            self.route.submit_conn_closed(self.conn);
+        }
     }
 }
 

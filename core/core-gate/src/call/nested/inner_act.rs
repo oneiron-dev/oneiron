@@ -184,7 +184,7 @@ impl<'g> GateCalls<'g> {
         }
         // Needs BOOK-N2 and EXP-N1: the inner act committed, so this act's view reads the store as
         // that commit left it and the body is shown the rows its own inner act just wrote.
-        if matches!(answer, CallAnswer::Done { .. }) {
+        if !gate.read_only_eval && matches!(answer, CallAnswer::Done { .. }) {
             self.header
                 .memory
                 .act_view()

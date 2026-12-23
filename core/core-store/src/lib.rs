@@ -104,7 +104,7 @@ pub use constraints::{KEY_REFUSE_A_SECOND_OPEN, KEY_REFUSE_A_STALE_CHANGE, KEY_R
 pub use engine::{CommitStep, CompactionStep, StoreStep};
 pub use files::{FolderFiles, LockTaken, StoreFiles};
 pub use folder::FolderLease;
-pub use kept::KeptValue;
+pub use kept::{KeptValue, ReadTrace};
 pub use door::{DEFAULT_READ_WAIT, Landed};
 pub use door::{Compacted, FeedPage, OpenedAs, ProofOfCommit, Snapshot, SnapshotMode, Store, WriteHandle, journal_bytes_by_kind, rows_read, trace_images, write_times};
 pub use life::{

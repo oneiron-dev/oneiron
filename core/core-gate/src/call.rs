@@ -121,6 +121,7 @@ pub(crate) mod session {
 }
 mod setting_proposal;
 pub(crate) mod sign;
+pub mod subscription;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -144,6 +145,7 @@ pub(crate) use measurement::drop_kept_of_rows_read;
 pub use measurement::{HookNote, Measurement, measurement_key, read_measurement};
 pub use session::RunScope;
 pub use sign::signature_use_of; // the use a caller's own device signs a frame for ("sign this first")
+pub use subscription::{ReadDeps, SubscriptionEval, is_structural_table};
 pub use waiting::{WaitingAct, parked_of, read_waiting, waiting_key};
 pub(crate) use waiting::{send_decided, wake_parked};
 
@@ -1075,8 +1077,12 @@ fn run_nested_boxed(
     gate.read_inside = None;
     let mut out = match admit_nested(gate, call, prepared, times) {
         Ok(flight) => {
-            let mut asked = Vec::new();
-            box_nested_outcome(through_the_door_boxed(gate, flight, times, &mut asked))
+            if gate.read_only_eval {
+                box_nested_outcome(subscription::run_nested_read_only(gate, flight, times))
+            } else {
+                let mut asked = Vec::new();
+                box_nested_outcome(through_the_door_boxed(gate, flight, times, &mut asked))
+            }
         }
         Err(out) => out,
     };

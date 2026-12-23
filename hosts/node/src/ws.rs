@@ -12,6 +12,7 @@ mod input;
 mod receive;
 mod reply;
 mod route;
+mod sub;
 pub mod upgrade;
 mod write;
 
@@ -26,6 +27,7 @@ use tungstenite::protocol::{Role, WebSocketConfig};
 use write::Tx;
 
 pub use route::{Answer, Complete, Socket};
+pub use sub::{DoorHandler, Sink};
 
 /// One application envelope. An absent `last` is not an explicit `false`: each crosses as it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
