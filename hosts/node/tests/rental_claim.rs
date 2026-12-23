@@ -444,11 +444,12 @@ fn account() -> Id {
     id("the account at the provider")
 }
 
-/// The far side: its price, whether it answers a create, what it quoted, every create that reached it, and what it
-/// shows of each key.
+/// The far side: its price, whether it answers a create and with which status, what it quoted, every create that
+/// reached it, and what it shows of each key.
 struct Far {
     maximum: u64,
     silent: bool,
+    status: u16,
     quoted: Vec<Offer>,
     sent: Vec<Up>,
     shows: BTreeMap<Id, RentState>,
@@ -518,6 +519,7 @@ fn provider() -> Provider {
     let far = Far {
         maximum: MAXIMUM,
         silent: false,
+        status: 200,
         quoted: Vec::new(),
         sent: Vec::new(),
         shows: BTreeMap::new(),
@@ -622,12 +624,12 @@ impl OutsidePort for Provider {
         if far.silent {
             return SendOutcome::Unknown;
         }
-        let accepted = FarAnswer {
-            status: 200,
+        let answered = FarAnswer {
+            status: far.status,
             ..FarAnswer::default()
         };
         SendOutcome::Sent {
-            answer: accepted.encode(),
+            answer: answered.encode(),
         }
     }
 
@@ -1186,6 +1188,31 @@ impl Rig {
         })
     }
 
+    /// A box was claimed and its provider refused to make it. The home is free by then, and has the attempt.
+    fn home_after_a_refused_create(label: &str) -> (Rig, BoundOrder, Offer, Attempt) {
+        let (mut rig, bound) = Rig::proposed(label);
+        rig.far.lock().unwrap().status = 422;
+        let offer = rig.quote(&bound).unwrap();
+        let attempt = rig.claimed(&bound, &offer);
+        rig.home_ends_its_run();
+        rig.pass(6);
+        assert_eq!(rig.sent(), 1, "the create left, and was refused");
+        (rig, bound, offer, attempt)
+    }
+
+    /// The home has the attempt while the line still holds the box's maximum. The carrier that asks again is told of
+    /// the home and never of a box, and all of it goes back.
+    fn asked_again_all_goes_back(&mut self, bound: &BoundOrder, offer: &Offer, attempt: &Attempt) {
+        let machine = machine(HOME);
+        assert_eq!(self.state(bound), ClaimState::Home { machine });
+        assert_eq!(self.counted(), (MAXIMUM, 0));
+        assert_eq!(self.held(bound, offer), words::ORDER_CLAIMED);
+        assert_eq!(self.counted(), (0, 0));
+        assert_eq!(self.stage(attempt), Stage::Returned);
+        let round = self.claim(bound).unwrap().round;
+        assert_eq!(round, 2, "the home ended the round it found");
+    }
+
     fn stage(&mut self, attempt: &Attempt) -> Stage {
         let now = Moment(self.vault.now());
         let times = Times {
@@ -1699,4 +1726,77 @@ fn the_create_of_an_order_stopped_before_it_left_does_not_leave() {
         (rig.counted(), rig.stage(&attempt)),
         ((0, 0), Stage::Returned)
     );
+}
+
+/// The provider refuses the create, and the home that is free by then takes the attempt. The same offer asked again,
+/// under the same limits, is no claim of the box that was never made.
+#[test]
+fn a_box_that_was_never_made_is_not_claimed_once_a_home_has_the_attempt() {
+    let (mut rig, bound, offer, attempt) = Rig::home_after_a_refused_create("a refused create");
+    rig.asked_again_all_goes_back(&bound, &offer, &attempt);
+}
+
+/// The same, and the Owner signed the limit anew before the carrier asks again.
+#[test]
+fn a_limit_signed_after_a_refused_create_strands_no_reservation() {
+    let (mut rig, bound, offer, attempt) = Rig::home_after_a_refused_create("then a new limit");
+    rig.sign_limit(900);
+    rig.asked_again_all_goes_back(&bound, &offer, &attempt);
+}
+
+/// The home takes the attempt while the rent waits in Check-in, and the Owner signs the limit anew before the carrier
+/// asks again.
+#[test]
+fn a_limit_signed_after_a_home_overtook_a_question_strands_no_reservation() {
+    let (mut rig, bound) = asking("a home, then a new limit");
+    let offer = rig.quote(&bound).unwrap();
+    let Admitted::Asked { attempt, .. } = rig.admit(&bound, &offer) else {
+        panic!("the rent waits for an answer")
+    };
+    rig.home_ends_its_run();
+    rig.pass(4);
+    rig.sign_limit(900);
+    rig.asked_again_all_goes_back(&bound, &offer, &attempt);
+}
+
+/// A longer wait set during a question takes the proposal back, and nobody has the attempt: the round is still the
+/// one that reserved. Asked again under a new limit, the rent is held and its reservation goes back.
+#[test]
+fn a_proposal_that_was_taken_back_keeps_nothing_reserved() {
+    let (mut rig, bound) = asking("a longer wait");
+    let offer = rig.quote(&bound).unwrap();
+    let Admitted::Asked { attempt, .. } = rig.admit(&bound, &offer) else {
+        panic!("the rent waits for an answer")
+    };
+    rig.set(keys::RENT_OVERFLOW_AFTER_SECS, Value::Int(900));
+    rig.pass(1);
+    let claim = rig.claim(&bound).unwrap();
+    assert_eq!((claim.state, claim.round), (ClaimState::Waiting, 1));
+    rig.sign_limit(900);
+    assert_eq!(rig.held(&bound, &offer), words::INVALID_BINDING);
+    assert_eq!(
+        (rig.counted(), rig.stage(&attempt)),
+        ((0, 0), Stage::Returned)
+    );
+}
+
+/// A signed limit has room for one box and not for two. The round after a refused create is authorised under it: what
+/// the first one held goes back in the same call, and is not counted against the second.
+#[test]
+fn a_round_is_not_counted_against_what_the_one_before_it_gave_back() {
+    let (mut rig, bound) = Rig::proposed("room for one box");
+    rig.sign_limit(2 * MAXIMUM - 1);
+    rig.far.lock().unwrap().status = 422;
+    let offer = rig.quote(&bound).unwrap();
+    rig.claimed(&bound, &offer);
+    rig.pass(6);
+    let claim = rig.claim(&bound).unwrap();
+    assert_eq!((claim.state, claim.round), (ClaimState::Waiting, 2));
+    assert_eq!(rig.counted(), (MAXIMUM, 0));
+
+    rig.far.lock().unwrap().status = 200;
+    rig.until(claim.busy_since.0 + 600 * SECOND);
+    let offer = rig.quote(&bound).unwrap();
+    rig.claimed(&bound, &offer);
+    assert_eq!(rig.counted(), (MAXIMUM, 0));
 }

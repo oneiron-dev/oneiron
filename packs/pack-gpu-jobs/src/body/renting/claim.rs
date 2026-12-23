@@ -492,9 +492,12 @@ pub(in crate::body) fn home_takes(
     {
         return Ok(batch);
     }
-    let (busy_since, round) = before
-        .as_ref()
-        .map_or((call.cx.at, 1), |row| (row.busy_since, row.round));
+    // The round this home finds is over with whoever had it: what a proposal reserved, or a box that was never made,
+    // is an earlier round's from here on, and the issuer gives it back.
+    let (busy_since, round) = before.as_ref().map_or((call.cx.at, 1), |row| {
+        let over = !matches!(row.state, ClaimState::Home { .. });
+        (row.busy_since, row.round.saturating_add(u32::from(over)))
+    });
     let facts = facts(call, id, order, Vec::new()).or(before.map(|row| row.facts));
     let Some(facts) = facts else {
         // Not one that may rent, and nothing stands to take from: the rent finds no proposal.

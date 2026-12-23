@@ -114,8 +114,8 @@ pub fn quote(
 /// same offer it answers the same attempt and reserves nothing more. A changed offer, a cheaper one too, is not the
 /// one that was authorised: what was reserved for the earlier one goes back, and the changed one is authorised under
 /// the next round the loop proposes. Whoever was answered anything but `Held` asks again until the box is made or the
-/// answer is `Held`: that is when a reservation nothing was sent under, for a question a home overtook or a create
-/// that was stopped before it left, goes back.
+/// answer is `Held`: that is when a reservation nothing was sent under, for a question a home overtook, a proposal
+/// that was taken back or a create that did not leave or did not take, goes back.
 pub fn admit(
     host: &mut Host,
     bound: &BoundOrder,
@@ -179,8 +179,12 @@ fn take(
         region: rent.region.clone(),
     };
     let effect = all_in::create_effect(order, n, claim.round, &args.provider, args.account);
-    if claim.state != ClaimState::Proposed && host.gate.read_metered(effect, times)?.is_none() {
-        // Nothing is reserved for an attempt no box is proposed for. The pack says why none is.
+    if claim.state != ClaimState::Proposed {
+        // Nothing stays reserved for an attempt no box is proposed for, whatever the signed limits say by now: a
+        // proposal that was taken back still has its round. The pack says why none is proposed.
+        if let Some(reading) = host.gate.read_metered(effect, times)? {
+            give_back(host, &reading.admission.lease, times)?;
+        }
         let why = self::quote(host, bound, &args, prove).err();
         return Err(why.unwrap_or_else(|| {
             refuse(
@@ -189,6 +193,8 @@ fn take(
             )
         }));
     }
+    // Read again: what an earlier round held may have gone back just now, and counts against no limit any more.
+    let view = host.gate.store_snapshot();
     let line = paying_line(host, &view, bound, offer)?;
     let input = ActInput {
         payer: Some(line.line.0),

@@ -1094,9 +1094,10 @@ compete. Any other order is as it was: its rent is a person's call, by the ordin
   made of the attempt, the round and the operation; it is not the launch's key. A failed draw writes `CapReached`
   with its account, and the order says `gpu.rented_cap_reached`. No other account is tried; after another whole wait
   it is a new round.
-  A reservation nothing was sent under (a home took the attempt during a question, the offer changed, the create was
-  stopped before it left) goes back when the issuer's side is asked again, never by time. A held act whose
-  reservation went back ends refused at its yes.
+  A reservation nothing was sent under (a home took the attempt during a question or after a create that failed, the
+  offer changed, the proposal was taken back, the create was stopped before it left) goes back when the issuer's side
+  is asked again, never by time. A home that takes the attempt from anyone ends the round it finds, so what that round
+  reserved is an earlier one's. A held act whose reservation went back ends refused at its yes.
 - THE CREATE is bound to the claim. The provider's fill commits its request before this act commits the claim, so the
   core lets a paid request that names a bound row leave only after the paying act ended done, and only while the row
   is as that act wrote it. An order stopped in between writes `stopped` into the claim, and nothing leaves.
