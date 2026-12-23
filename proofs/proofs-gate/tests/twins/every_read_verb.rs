@@ -12,13 +12,16 @@
 
 use core_gate::core_body::part_a::memory::{self as memory_verbs, KindSelection, SearchQuery, TableSelection, TimeSelection};
 use core_gate::core_body::part_a::project as project_verbs;
-use core_gate::core_body::part_a::setting::{self as setting_verbs, ItemKey, RowSlot};
+use core_gate::core_body::part_a::setting::{self as setting_verbs, ItemKey, RowSlot, Slot};
+use core_gate::core_body::part_b::act_switch::{self as act_switch_verbs, WhoMayArgs};
 use core_gate::core_body::part_b::line::{self as line_verbs, LineArgs};
+use core_gate::core_body::part_b::replica::{self as replica_verbs, ThinIndexArgs};
 use core_gate::core_body::part_b::vault as vault_verbs;
 use core_pack_api::VerbDecl;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{EntityId, TABLE_RECORD};
-use core_pack_api::rows::scope::Window;
+use core_pack_api::rows::scope::{Axis, Place, Window};
+use core_setting::SettingPlace;
 use proofs_test_client::forms::{DigestArgs, FindArgs, ListArgs};
 use proofs_gate::scene::{ReaderOf, Scene};
 use proofs_gate::{Difference, encode, id, read_verbs, vault_place};
@@ -58,6 +61,29 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
     } else if *name == setting_verbs::READ_ITEM {
         // The cap of the garden's line, the cap of the cellar's line that only the woven vault holds, and no item's.
         items(scene).into_iter().map(|item| encode(&ItemKey { key: core_line::KEY_CAP, item })).chain([encode(&ItemKey { key: proofs_test_client::keys::DEFAULT_COUNT, item: id("no item of the bench") })]).collect()
+    } else if *name == setting_verbs::READ_SLOT {
+        // The count's slot at the vault, at no item (the key takes no value there), at the garden's
+        // project, at the project that only the woven vault holds and at no project. Then the cap's
+        // slot at each item of the bench, the hidden ones too.
+        let projects = [scene.project]
+            .into_iter()
+            .chain(scene.hidden_project)
+            .map(|project| SettingPlace::Project(project.0))
+            .chain([SettingPlace::Project(id("no project of the bench"))]);
+        let counts = [
+            SettingPlace::Vault,
+            SettingPlace::Item(id("no item of the bench")),
+        ]
+        .into_iter()
+        .chain(projects)
+        .map(|place| (proofs_test_client::keys::DEFAULT_COUNT, place));
+        let caps = items(scene)
+            .into_iter()
+            .map(|item| (core_line::KEY_CAP, SettingPlace::Item(item)));
+        counts
+            .chain(caps)
+            .map(|(key, place)| encode(&Slot { key, place }))
+            .collect()
     } else if *name == setting_verbs::READ_AT_ROW {
         // The plots pack's key at the garden's plot, at the cellar's plot that only the woven vault holds, and at
         // no plot; then a key at each row of the bench, the hidden ones too, under each kind. A row the reader is
@@ -110,6 +136,18 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
     } else if *name == core_gate::core_body::part_b::checkin::OWN_ASK_STATE {
         // The reader's own held ask in every twin, the Owner's hidden erase ask in the woven twin only, and an id no ask has.
         [scene.own_ask].into_iter().chain(scene.hidden_ask).chain([core_checkin::AskId::of(&[b"no ask of the bench"])]).map(|ask| encode(&ask)).collect()
+    } else if *name == act_switch_verbs::WHO_MAY {
+        // Every risky act at the place, then one of them alone: the reader is shown their own
+        // standing, and of the roles only what their reach covers.
+        [None, Some(core_gate::core_body::part_a::scope::ADD_TO_ROOM)]
+            .map(|verb| encode(&WhoMayArgs { verb }))
+            .to_vec()
+    } else if *name == replica_verbs::THIN_INDEX {
+        // What stands at the place, of every kind and then the contacts alone. The woven vault
+        // holds a room, a private thread and a contact more: the reader is told of none of them.
+        [None, Some(core_memory::KIND_CONTACT)]
+            .map(|kind| encode(&ThinIndexArgs { kind }))
+            .to_vec()
     } else if *name == core_pack_api::AGENTS_BROUGHT {
         vec![proofs_test_client::declaration().encode()]
     } else {
@@ -122,9 +160,32 @@ fn roster_ids(scene: &Scene) -> Vec<core_pack_api::base::fingerprint::Id> {
     [scene.room].into_iter().chain(scene.hidden_rosters.iter().map(|(_, of)| *of)).chain([id("no room of the bench")]).collect()
 }
 
-/// The items a value of a family key is asked at: the garden's line, the hidden line, and an id no item has.
+/// The items a value of a family key is asked at: the garden's line, the hidden line, the item
+/// whose cap was cleared out of the reader's sight, and an id no item has.
 fn items(scene: &Scene) -> Vec<core_pack_api::base::fingerprint::Id> {
-    [scene.line.0].into_iter().chain(scene.hidden_line.map(|line| line.0)).chain([id("no item of the bench")]).collect()
+    let hidden = scene.hidden_line.map(|line| line.0);
+    let with_no_row = [Scene::cleared_item(), id("no item of the bench")];
+    [scene.line.0]
+        .into_iter()
+        .chain(hidden)
+        .chain(with_no_row)
+        .collect()
+}
+
+/// Where `setting.read_slot` is asked besides the places of every verb. A slot is read only at a
+/// place it belongs to: the vault's and an item's at a whole world, a project's inside the project.
+/// Anywhere else every twin refuses it for the place, and a hidden slot is never put to the test.
+/// It is not asked inside the project that only the woven vault holds: there the door itself,
+/// before any body and for every verb, refuses a project the vault does not have.
+fn places_of_a_slot(verb: &Name, scene: &Scene) -> Vec<Place> {
+    if *verb != setting_verbs::READ_SLOT {
+        return Vec::new();
+    }
+    let in_the_project = Place {
+        project: Axis::One(scene.project.0),
+        ..scene.garden
+    };
+    vec![Scene::own_world(), in_the_project]
 }
 
 fn core_memory_kind() -> Name {
@@ -206,7 +267,10 @@ fn ask_every_read_verb(reader_of: ReaderOf) -> Asking {
             // Every question at the reader's own place; the first one also at the vault's place and in a world
             // the reader of one place does not reach.
             let places = if nth == 0 { vec![scene.garden, vault_place(), scene.cellar] } else { vec![scene.garden] };
-            for place in places {
+            for place in places
+                .into_iter()
+                .chain(places_of_a_slot(&decl.name, &scene))
+            {
                 let asked = scene.twins.ask(&decl.name, question.clone(), place);
                 line.asked += 1;
                 if asked.plain.applied {

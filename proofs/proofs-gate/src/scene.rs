@@ -4,7 +4,7 @@
 use crate::{GateTwins, Vault, Who, decode, encode, id, line_spec, read_verbs, vault_place};
 use core_gate::CallAnswer;
 use core_gate::core_body::part_a::memory::{self as memory_verbs, PutEntityInput, PutRecordInput};
-use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue};
+use core_gate::core_body::part_a::setting::{self as setting_verbs, Slot, SlotValue};
 use core_gate::core_body::part_a::scope::{self as scope_verbs, History, Nothing, RoomAdd, ThreadAdd};
 use core_checkin::AskId;
 use core_gate::core_body::part_b::checkin as checkin_verbs;
@@ -27,7 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Whose reads are compared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReaderOf {
-    /// A person whose Grant reaches one thread of one world.
+    /// A person whose Grant reaches one thread of one world, and who has a world of their own
+    /// ([`Scene::own_world`]).
     OnePlace,
     /// A person who is no Owner, with the read power over the whole vault: every world, below the sealed band.
     EveryWorld,
@@ -164,6 +165,9 @@ impl Scene {
             ReaderOf::EveryWorld => Reach::Vault,
         };
         let owner = core_grant::HolderPerson::as_person(&base.give(reader, read_powers(), reach).actor).expect("the Owner is a person");
+        if reader_of == ReaderOf::OnePlace {
+            base.give(reader, [powers::READ].into(), Reach::At(Scene::own_world()));
+        }
         base.give(other, [powers::READ, powers::WORK].into_iter().collect(), Reach::At(thread));
         // The other person's own writes in their thread land without an ask.
         base.never_asks(owner, other.0);
@@ -227,6 +231,19 @@ impl Scene {
         Place { facet: Axis::One(id("a private thread's facet")), ..garden }
     }
 
+    /// A whole world that every reader reaches and nothing of the bench lies in. A slot of the
+    /// vault's own level, an item's too, is read at a whole world or refused for the place, and the
+    /// reader of one place reaches no other whole world.
+    pub fn own_world() -> Place {
+        Place::whole_world(id("the reader's own world"))
+    }
+
+    /// An item whose cap the Owner cleared, in the woven twin of the reader of one place only: the
+    /// signed act of its slot stands, and no row does.
+    pub fn cleared_item() -> Id {
+        id("an item whose cap was cleared")
+    }
+
     /// The scene: the base, copied into its twins, then the hidden acts woven into the second.
     pub fn weave(reader_of: ReaderOf) -> Scene {
         let world = id("the home world");
@@ -283,6 +300,13 @@ impl Scene {
                     Err(why) => not_woven.push(format!("a cap at a line the reader's Grant does not reach: {why}")),
                 }
             }
+            // A cap cleared at another item the reader's Grant does not reach: a signed act of the
+            // slot that leaves no row.
+            let clear = encode(&Slot {
+                key: core_line::KEY_CAP,
+                place: core_setting::SettingPlace::Item(Scene::cleared_item()),
+            });
+            crate::done(twins.hidden(Who::Owner, &setting_verbs::CLEAR, clear, vault_place()));
             // A document is asked for by its entity's id.
             if page.is_ok() {
                 match document("a contact of the cellar", |verb, args| twins.hidden(Who::Owner, verb, args, cellar)) {

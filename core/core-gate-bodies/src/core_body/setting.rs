@@ -739,8 +739,12 @@ fn read_slot(
             format!("the setting key {} admits no value at {:?}", a.key, a.place.kind()),
         ));
     }
-    if let SettingPlace::Item(item) = a.place
-        && item_within_reach(cx, view, facts, &a.key, item).is_none()
+    // An item's slot sits at the level of the whole vault. Beyond the caller's reach it reads as
+    // one never written, judged by that place and not by its row: the signed acts of a cleared
+    // slot outlive the row, and their heads would tell of them.
+    if matches!(a.place, SettingPlace::Item(_))
+        && !crate::core_body::within_reach(cx, view, facts, powers::READ)
+            .covers(&core_setting::store_place(&a.place))
     {
         return Ok(read_answer(&SlotRevision {
             key: a.key,
