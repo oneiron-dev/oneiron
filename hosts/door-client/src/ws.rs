@@ -56,8 +56,9 @@ fn wire_error(error: Error) -> io::Error {
 fn upgrade<S: Read + Write>(
     mut stream: S,
     uri: &str,
+    origin: Option<&str>,
     key: &OwnKey,
-    limit: usize,
+    limit: Option<usize>,
 ) -> io::Result<WebSocket<S>> {
     // The fixed-size challenge precedes HTTP. No upgrade response can follow
     // this line until we have sent the GET.
@@ -79,9 +80,14 @@ fn upgrade<S: Read + Write>(
     request
         .headers_mut()
         .insert("X-Oneiron-Proof", proof.parse().map_err(io::Error::other)?);
+    if let Some(origin) = origin {
+        request
+            .headers_mut()
+            .insert("Origin", origin.parse().map_err(io::Error::other)?);
+    }
     let config = WebSocketConfig::default()
-        .max_frame_size(Some(limit))
-        .max_message_size(Some(limit));
+        .max_frame_size(limit)
+        .max_message_size(limit);
     let (socket, response) = client_with_config(request, stream, Some(config))
         .map_err(|e| io::Error::other(e.to_string()))?;
     // We ask for no extension, so permessage-deflate cannot be agreed. tungstenite leaves it to
@@ -97,20 +103,32 @@ fn upgrade<S: Read + Write>(
 pub struct Wire<S = std::net::TcpStream> {
     socket: Option<WebSocket<S>>,
     actor: PublicKey,
-    decoded_limit: usize,
+    decoded_limit: Option<usize>,
     peer_decoders: Vec<String>,
     inbox: rpc::Inbox,
 }
 
 impl<S: Read + Write> Wire<S> {
     pub fn open(stream: S, uri: &str, key: &OwnKey, decoded_limit: usize) -> io::Result<Self> {
-        let socket = upgrade(stream, uri, key, decoded_limit)?;
+        Self::open_with_options(stream, uri, None, key, Some(decoded_limit))
+    }
+
+    /// Opens an authenticated WebSocket wire with an optional `Origin` header and an optional
+    /// decoded envelope limit (`None` leaves reception uncapped).
+    pub fn open_with_options(
+        stream: S,
+        uri: &str,
+        origin: Option<&str>,
+        key: &OwnKey,
+        decoded_limit: Option<usize>,
+    ) -> io::Result<Self> {
+        let socket = upgrade(stream, uri, origin, key, decoded_limit)?;
         let mut wire = Self {
             socket: Some(socket),
             actor: key.public(),
             decoded_limit,
             peer_decoders: Vec::new(),
-            inbox: rpc::Inbox::bounded(decoded_limit),
+            inbox: rpc::Inbox::with_limit(decoded_limit),
         };
         wire.send(codec::hello()?)?;
         wire.peer_decoders = wire
@@ -122,6 +140,18 @@ impl<S: Read + Write> Wire<S> {
 
     pub fn peer_decoders(&self) -> &[String] {
         &self.peer_decoders
+    }
+
+    /// Sends one application `ping` envelope and waits for the echoed `ping` payload.
+    pub fn ping(&mut self, id: u64, payload: &[u8]) -> io::Result<Vec<u8>> {
+        self.send(Frame::whole("ping", id, payload.to_vec()))
+            .map_err(|e| self.fail(e))?;
+        loop {
+            let frame = self.receive().map_err(|e| self.fail(e))?;
+            if frame.kind == "ping" && frame.id == id {
+                return Ok(frame.payload);
+            }
+        }
     }
 
     /// Return the whole response payload. A door refusal is an error, not a disconnect.
@@ -197,7 +227,11 @@ impl<S: Read + Write> Wire<S> {
             match socket.read().map_err(wire_error)? {
                 Message::Binary(bytes) => {
                     // The peer may send what our own hello offered, whatever it reads itself.
-                    return codec::decode(&bytes, &codec::decoders(), self.decoded_limit);
+                    return codec::decode_with_limit(
+                        &bytes,
+                        &codec::decoders(),
+                        self.decoded_limit,
+                    );
                 }
                 Message::Ping(_) | Message::Pong(_) => continue,
                 Message::Close(_) => {

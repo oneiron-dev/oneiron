@@ -22,6 +22,24 @@ pub fn door_in(keys: &Path) -> PathBuf {
     keys.join("door")
 }
 
+/// The file where the serving host writes the bound address of its WebSocket door.
+pub fn ws_door_in(keys: &Path) -> PathBuf {
+    keys.join("ws-door")
+}
+
+/// Reads the serving host's bound WebSocket door address from `keys`.
+pub fn read_ws_door(keys: &Path) -> io::Result<String> {
+    let text = std::fs::read_to_string(ws_door_in(keys))?;
+    let addr = text.trim();
+    if addr.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "empty WebSocket door address file",
+        ));
+    }
+    Ok(addr.to_owned())
+}
+
 /// The word the Gate answers a call with when the caller's own device must sign an act first.
 pub const SIGN_THIS_FIRST: &str = "gate.sign_this_first";
 

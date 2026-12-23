@@ -170,7 +170,7 @@ impl OwnKey {
     /// This key's proof for a call: its signature over the challenge the door handed out
     /// (`challenge` as the door gave it), under People's caller-proof purpose. The message is made
     /// here from the challenge, never taken as bytes from the door.
-    pub(crate) fn prove(&self, challenge: &Value) -> Result<Value, String> {
+    pub fn prove(&self, challenge: &Value) -> Result<Value, String> {
         let challenge: core_people::Challenge = serde_json::from_value(challenge.clone())
             .map_err(|e| format!("host.door: the challenge does not read: {e}"))?;
         let message = challenge.message();

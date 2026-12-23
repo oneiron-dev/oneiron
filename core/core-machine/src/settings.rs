@@ -38,6 +38,12 @@ pub const CARD_TOOL_WAIT_DEFAULT_MS: i64 = 4_000;
 pub const KEY_START_SHOWN_CHARS: Name = Name::new("machine.start_shown_chars");
 /// Default inline preview length for [`KEY_START_SHOWN_CHARS`]: 2,000 characters.
 pub const START_SHOWN_DEFAULT_CHARS: i64 = 2_000;
+/// Where this machine's WebSocket door listens: a bindable host/network address or Unix socket
+/// path. Default: loopback with an ephemeral port (`127.0.0.1:0`).
+pub const KEY_WS_LISTEN: Name = Name::new("machine.ws_listen");
+/// Default listen address of a machine's WebSocket door when [`KEY_WS_LISTEN`] is unset or
+/// unreadable.
+pub const DEFAULT_WS_LISTEN: &str = "127.0.0.1:0";
 
 /// The six residence levels (CROSS-ARCH-0024 `#my-network`, item 02: "Thin, shallow (the default),
 /// follow worlds, recent N months, predicted, full copy"), in the page's order.
@@ -208,6 +214,18 @@ pub fn setting_keys() -> Vec<KeyDecl> {
             CompareRule::NotComparable,
         )
         .at(&[PlaceKind::Machine]),
+        // Risky: setting a network address exposes plain-TCP frames on that network, so only the
+        // Owner (or a Grant of the Owner's that names the key) may change it. Install-local: a
+        // machine's bind address or local Unix socket path is about this machine alone.
+        KeyDecl::new(
+            KEY_WS_LISTEN,
+            Value::Text(DEFAULT_WS_LISTEN.into()),
+            Value::Text(DEFAULT_WS_LISTEN.into()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Machine])
+        .sync(Sync::Install)
+        .risky(),
     ]
 }
 

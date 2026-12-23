@@ -93,6 +93,7 @@ use crate::ws;
 mod company_frame;
 pub mod inherited;
 mod vault_ids;
+mod ws_listener;
 pub mod ws_rpc;
 
 use core_base::fingerprint::{Id, Purpose};
@@ -120,10 +121,12 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub use host_door_client::answers::RawAnswer;
+pub use host_door_client::ws as ws_client;
 pub use host_door_client::{
     DOOR_VAR, OWN_KEY_FILE, OwnKey, PATH_SILENT, SIGN_THIS_FIRST, SILENT_AFTER, arrived, ask,
     ask_calls, ask_calls_with, ask_raw, ask_waiting, call_as, calls_with_arrivals, door_in,
-    found_door, fresh_name, fresh_proofs_as, plain_bytes, proofs_as,
+    found_door, fresh_name, fresh_proofs_as, plain_bytes, proofs_as, read_ws_door, ws_door_in,
 };
 
 /// THE LOOP'S OWN CLOCK (row m3-seat-answered-while-six-others-call): with this variable set (to anything) at `run`,
@@ -239,6 +242,8 @@ enum What {
     Line { line: String, side: Side },
     /// One typed call of an admitted WebSocket, whose caller is the key its connection proved.
     Rpc(Box<ws_rpc::Call>),
+    /// Internal WebSocket upgrade challenge/bind request handled on the door's loop.
+    WsAuth(ws_listener::WsAuth),
     /// Connection-verified `peer_read` payload from another machine of this vault.
     PeerRead {
         id: Value,
@@ -253,6 +258,7 @@ impl What {
         match self {
             What::Line { line, .. } => method_and_verb(line),
             What::Rpc(call) => (ws_rpc::METHOD.into(), call.verb().to_string()),
+            What::WsAuth(_) => ("ws.auth".into(), "-".into()),
             What::PeerRead { .. } => ("peer_read".into(), String::new()),
         }
     }
@@ -264,6 +270,8 @@ enum Reply {
     Line(mpsc::Sender<Answer>, Arc<UnixStream>),
     /// To the WebSocket its call came on, under the call's id.
     Rpc(ws::Complete<ws::Answer>),
+    /// No door reply (used for internal `What::WsAuth`, which carries its own reply channel).
+    None,
 }
 
 /// What ends once an answer is given.
@@ -335,7 +343,7 @@ impl Asked {
         let stream = match &self.reply {
             Reply::Line(_, stream) => stream,
             // A typed call brings no word to stop: nothing stops for one.
-            Reply::Rpc(_) => return false,
+            Reply::Rpc(_) | Reply::None => return false,
         };
         let mut next = 0u8;
         let look = libc::MSG_PEEK | libc::MSG_DONTWAIT;
@@ -362,6 +370,7 @@ impl Asked {
                 });
                 return;
             }
+            Reply::None => return,
         };
         let profile = self.steps.and_then(|steps| Some((steps.kept()?, steps)));
         let _ = reply.send(Answer {
@@ -421,7 +430,7 @@ impl Host {
     ) -> io::Result<()> {
         let sides = door_sides(door, seats);
         // The host binds each path itself once it serves, and removes at the stop what it bound.
-        self.serve_on(|route| {
+        self.serve_on(door, |route| {
             sockets(route)?;
             sides
                 .into_iter()
@@ -447,13 +456,14 @@ impl Host {
         listeners: Vec<UnixListener>,
     ) -> io::Result<()> {
         let supplied = supplied(owner, seats, listeners)?;
-        self.serve_on(|_| Ok(supplied))
+        self.serve_on(owner, |_| Ok(supplied))
     }
 
     /// The door's one loop, whoever made the listeners: `listening` gives them once it serves, and is handed the way
     /// of an admitted WebSocket into the loop's queue.
     fn serve_on(
         &mut self,
+        owner_door: &Path,
         listening: impl FnOnce(ws_rpc::Route) -> io::Result<Vec<Listening>>,
     ) -> io::Result<()> {
         say_probe_cost(self.steps.as_deref());
@@ -467,7 +477,13 @@ impl Host {
         let waiting = Arc::new(AtomicBool::new(false));
         let (send, asked) = mpsc::channel::<Asked>();
         let route = ws_rpc::Route::new(send.clone(), waiting.clone(), self.forms.clone());
-        let listeners = listening(route)?;
+        let listeners = listening(route.clone())?;
+        // Bind the WebSocket door immediately from `machine.ws_listen` (defaulting to `127.0.0.1:0`)
+        // before Unix acceptors start, so the first `status` and `<keys>/ws-door` see it ready.
+        let mut ws_manager =
+            ws_listener::Manager::new(owner_door, route, send.clone(), waiting.clone());
+        let mut ws_seq = self.gate.seq();
+        self.sync_ws_listener(&mut ws_manager, &mut ws_seq);
         let supplied = listeners.iter().all(|(at, _, _)| at.is_none());
         let talks = Arc::new(Talks::default());
         let mut accepting = Vec::new();
@@ -527,6 +543,7 @@ impl Host {
             let kept = Instant::now();
             self.state_keys_once();
             self.lend_peer_proof();
+            self.sync_ws_listener(&mut ws_manager, &mut ws_seq);
             quiet.after_turn(self.gate.seq());
             if trace {
                 let [came_in, ticked, went_out] = turn.took.map(|took| took.as_millis());
@@ -569,7 +586,10 @@ impl Host {
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             while let Some(one) = next {
-                if let Some((one, stop)) = self.take_up(one, trace, &pending) {
+                let is_ws_auth = matches!(one.what, What::WsAuth(_));
+                if let Some((one, stop)) =
+                    self.take_up(one, trace, &pending, Some((&mut ws_manager, &mut ws_seq)))
+                {
                     if stop.if_idle {
                         if_idle = Some((one, stop));
                     } else {
@@ -577,7 +597,9 @@ impl Host {
                     }
                     break;
                 }
-                line_at = Some(Instant::now());
+                if !is_ws_auth {
+                    line_at = Some(Instant::now());
+                }
                 waiting.store(false, Ordering::SeqCst);
                 // Between two lines: the commits of the plain reads that wait are written once the oldest reached
                 // its bound (a write that fails stops the Store: every later commit is refused with its word).
@@ -587,7 +609,10 @@ impl Host {
                     .then(|| asked.try_recv().ok())
                     .flatten();
             }
+            self.sync_ws_listener(&mut ws_manager, &mut ws_seq);
         }
+        ws_manager.stop_accepting();
+        self.ws_bound = None;
         if supplied {
             talks.stopped.store(true, Ordering::SeqCst);
             let sides: Vec<_> = accepting
@@ -612,7 +637,44 @@ impl Host {
         for (at, thread) in accepting {
             end_accepting(at.as_deref(), thread);
         }
+        ws_manager.shutdown();
         Ok(())
+    }
+
+    fn ws_listen_setting(&self) -> String {
+        self.gate
+            .machine_setting_in_force(&core_machine::KEY_WS_LISTEN)
+            .and_then(|value| value.as_text().map(str::to_owned))
+            .unwrap_or_else(|| core_machine::DEFAULT_WS_LISTEN.to_owned())
+    }
+
+    fn sync_ws_listener(&mut self, ws: &mut ws_listener::Manager, ws_seq: &mut u64) {
+        let seq = self.gate.seq();
+        if seq == *ws_seq && ws.initialized() {
+            return;
+        }
+        *ws_seq = seq;
+        let configured = self.ws_listen_setting();
+        ws.reconcile(&configured);
+        self.ws_bound = ws.bound().map(str::to_owned);
+    }
+
+    fn answer_ws_auth(&mut self, auth: ws_listener::WsAuth) {
+        match auth {
+            ws_listener::WsAuth::Challenge { call, reply } => {
+                let _ = reply.send(self.challenge(call));
+            }
+            ws_listener::WsAuth::Bind {
+                call,
+                presented,
+                reply,
+            } => {
+                let _ = reply.send(ws::upgrade::bind_connection_key(self, call, &presented));
+            }
+            ws_listener::WsAuth::DropChallenge { call } => {
+                self.asked.remove(&call);
+            }
+        }
     }
 
     /// Takes one piece of work up and answers it. The Owner's word to stop is given back, to be
@@ -622,7 +684,12 @@ impl Host {
         one: Asked,
         trace: bool,
         pending: &mpsc::Sender<()>,
+        ws: Option<(&mut ws_listener::Manager, &mut u64)>,
     ) -> Option<(Asked, Stop)> {
+        if let What::WsAuth(auth) = one.what {
+            self.answer_ws_auth(auth);
+            return None;
+        }
         // The step profile: the loop takes the line up, and the line's parse begins.
         Step::Parse.begins(one.steps.as_ref());
         let before = core_store::rows_read();
@@ -637,6 +704,7 @@ impl Host {
                 let (answer, ends) = self.answer_rpc(call);
                 (answer, ends, None)
             }
+            What::WsAuth(_) => unreachable!(),
             What::PeerRead {
                 id,
                 from,
@@ -665,6 +733,11 @@ impl Host {
         }
         if let Some(stop) = stop {
             return Some((one, stop));
+        }
+        if let Some((ws_manager, ws_seq)) = ws
+            && may_change_ws_setting(&one.what)
+        {
+            self.sync_ws_listener(ws_manager, ws_seq);
         }
         one.answer(answer, ends, pending);
         None
@@ -708,7 +781,7 @@ impl Host {
                 break;
             }
             if let Ok(one) = asked.recv_timeout(ACCEPT_LOOK) {
-                match self.take_up(one, trace, pending) {
+                match self.take_up(one, trace, pending, None) {
                     // The door stops on another's word: this asker is not the one to start the next host.
                     Some((one, stop)) if stop.if_idle => one.answer_if_idle(stop, false, pending),
                     stop => stops.extend(stop),
@@ -858,6 +931,7 @@ impl Host {
             "first_person": self.gate.first_person().map(|p| serde_json::to_value(p).unwrap_or(Value::Null)),
             "joined": standing.joined,
             "rooted": standing.rooted,
+            "ws_door": self.ws_bound,
             "packs_changed": self.gate.changed_packs().iter().map(|c| json!({
                 "pack": c.pack.as_str(),
                 "in_force": c.in_force.to_string(),
@@ -2288,6 +2362,23 @@ fn unix_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis())
+}
+
+/// Fast check for requests that may update `machine.ws_listen`, so the live listener rebinds
+/// before the reply goes out without touching read/write paths for unrelated verbs.
+fn may_change_ws_setting(what: &What) -> bool {
+    match what {
+        What::Rpc(call) => matches!(
+            call.verb().as_str(),
+            "setting.set" | "setting.clear" | "checkin.answer"
+        ),
+        What::Line { line, .. } => {
+            line.contains("setting.set")
+                || line.contains("setting.clear")
+                || line.contains("checkin.answer")
+        }
+        What::WsAuth(_) | What::PeerRead { .. } => false,
+    }
 }
 
 /// A line's method and, for a `call`, its verb (for `calls`, the verbs of its calls joined by `+`), as the trace says them.

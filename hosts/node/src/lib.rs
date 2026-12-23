@@ -481,6 +481,8 @@ pub struct Host {
     /// ([`door::STEP_PROFILE_VAR`]). `None` when the profile is off.
     steps: Option<Arc<core_rows::time::StepObserver>>,
     outside_ports: Vec<Arc<dyn OutsidePort + Send + Sync>>,
+    /// Bound address of the live WebSocket door while serving, if bound.
+    ws_bound: Option<String>,
 }
 
 /// What the loop knows of its hand-overs to one machine. Its progress with that machine is `applied`, and that moves
@@ -727,6 +729,7 @@ impl Host {
             came_in,
             steps,
             outside_ports,
+            ws_bound: None,
         };
         host.gate.wait_reads_for(read_wait);
         host.take_back_came_in();

@@ -481,6 +481,7 @@ impl Home {
     pub fn restart(&mut self) {
         self.stop();
         self.open();
+        self.status = self.ask("status", json!({}))["result"].take();
     }
 
     /// One question at the Owner's door, its answer as it is.
@@ -638,6 +639,40 @@ impl Home {
             "setting.set",
             json!({"key": key, "place": "Vault", "value": value}),
         );
+    }
+
+    /// The Owner sets a machine-scoped key for this machine, to a value as the door writes it.
+    pub fn set_machine(&self, key: &str, value: Value) {
+        self.owner_at(
+            &Value::Null,
+            "setting.set",
+            json!({"key": key, "place": {"Machine": self.status["machine"]}, "value": value}),
+        );
+    }
+
+    /// The serving host's bound WebSocket door address, learned from `<keys>/ws-door`.
+    pub fn ws_door(&self) -> String {
+        door::read_ws_door(&self.machine.keys()).expect("the host publishes ws-door")
+    }
+
+    /// Connects `seat` to the host's TCP WebSocket door at `addr`, proving its key with an
+    /// optional browser-style `Origin` header and no decoded size cap.
+    pub fn connect_ws(
+        &self,
+        seat: &Seat,
+        addr: &str,
+        origin: Option<&str>,
+    ) -> door::ws_client::Wire<std::net::TcpStream> {
+        let stream = std::net::TcpStream::connect(addr).expect("connect WebSocket door");
+        stream
+            .set_read_timeout(Some(PATIENCE))
+            .expect("read timeout");
+        stream
+            .set_write_timeout(Some(PATIENCE))
+            .expect("write timeout");
+        let uri = format!("ws://{addr}/door");
+        door::ws_client::Wire::open_with_options(stream, &uri, origin, &seat.key(), None)
+            .expect("authenticated WebSocket handshake")
     }
 
     /// One call under a seat's own key at the seats' door, its answer as it is.

@@ -686,3 +686,54 @@ fn a_machine_act_that_does_not_read_counts_for_nothing() {
     assert_eq!(w.part, before);
     let _unused: Verdict = Verdict::No(Refusal::new(words::NO_ROOT, "type check"));
 }
+
+#[test]
+fn ws_listen_is_a_risky_machine_setting_with_loopback_ephemeral_default() {
+    use core_decls::setting::{CompareRule, PlaceKind, SetBy, Sync};
+
+    let decl = setting_keys()
+        .into_iter()
+        .find(|k| k.name == KEY_WS_LISTEN)
+        .expect("machine.ws_listen is declared");
+    assert_eq!(decl.places, vec![PlaceKind::Machine]);
+    assert_eq!(decl.sync, Sync::Install);
+    assert_eq!(decl.set_by, SetBy::Risky);
+    assert_eq!(decl.rule, CompareRule::NotComparable);
+    assert_eq!(decl.default, Value::Text(DEFAULT_WS_LISTEN.into()));
+    assert_eq!(decl.strictest, Value::Text(DEFAULT_WS_LISTEN.into()));
+
+    let mut w = World::start_a();
+    let keys = KeyTable::build(
+        setting_keys()
+            .into_iter()
+            .map(|k| (Name::new("machine"), k)),
+    )
+    .unwrap();
+    apply(&mut w.wh, core_setting::first_commit(&keys)).unwrap();
+    let at = ReadAt { machine: Some(w.home.0), ..ReadAt::vault() };
+    assert_eq!(
+        value_in_force(&w.store.snapshot(), &keys, &KEY_WS_LISTEN, &at).unwrap().value,
+        Value::Text(DEFAULT_WS_LISTEN.into())
+    );
+    let set = core_setting::set(
+        &w.store.snapshot(),
+        &keys,
+        &KEY_WS_LISTEN,
+        SettingPlace::Machine(w.home.0),
+        Value::Text("0.0.0.0:9000".into()),
+    )
+    .unwrap();
+    apply(&mut w.wh, set).unwrap();
+    assert_eq!(
+        value_in_force(&w.store.snapshot(), &keys, &KEY_WS_LISTEN, &at).unwrap().value,
+        Value::Text("0.0.0.0:9000".into())
+    );
+    assert!(core_setting::set(
+        &w.store.snapshot(),
+        &keys,
+        &KEY_WS_LISTEN,
+        SettingPlace::Vault,
+        Value::Text("127.0.0.1:0".into()),
+    )
+    .is_err());
+}

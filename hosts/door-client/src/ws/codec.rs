@@ -7,12 +7,12 @@ use std::collections::BTreeMap;
 use std::io::{self, Read};
 use zstd::stream::read::Decoder;
 
-/// The plain bytes of a compressed envelope, refused once they pass the limit.
-type Decompress = fn(&[u8], usize) -> io::Result<Vec<u8>>;
+/// The plain bytes of a compressed envelope, refused once they pass the limit when set.
+type Decompress = fn(&[u8], Option<usize>) -> io::Result<Vec<u8>>;
 
 /// Each codec this client reads. The hello takes its names from here, so none is ever offered
 /// without the bounded decoder that reads it.
-const DECODERS: [(&str, Decompress); 1] = [("zstd", decompress)];
+const DECODERS: [(&str, Decompress); 1] = [("zstd", decompress_with_limit)];
 
 pub fn decoders() -> Vec<String> {
     DECODERS.iter().map(|&(name, _)| name.to_owned()).collect()
@@ -21,7 +21,16 @@ pub fn decoders() -> Vec<String> {
 /// One envelope, bare or in a wrapper. `negotiated` is what the reading end offered in its hello,
 /// and `limit` holds for the message as it came and for the envelope a wrapper holds.
 pub fn decode(bytes: &[u8], negotiated: &[String], limit: usize) -> io::Result<Frame> {
-    if bytes.len() > limit {
+    decode_with_limit(bytes, negotiated, Some(limit))
+}
+
+/// [`decode`] with an optional decoded bound (`None` leaves reception uncapped).
+pub fn decode_with_limit(
+    bytes: &[u8],
+    negotiated: &[String],
+    limit: Option<usize>,
+) -> io::Result<Frame> {
+    if limit.is_some_and(|limit| bytes.len() > limit) {
         return Err(invalid("frame exceeds the decoded limit"));
     }
     let Some((codec, payload)) = wrapper(bytes)? else {
@@ -61,20 +70,34 @@ fn wrapper(bytes: &[u8]) -> io::Result<Option<(&str, &[u8])>> {
 /// (3.1.1.1.2) recommends that decoders support and encoders stay within.
 const WINDOW_LOG_MAX: u32 = 23;
 
-/// The bytes of exactly one zstd frame, at most `limit` of them. They are counted as they come
-/// out, so nothing rests on the size a frame names or leaves out.
+#[cfg(test)]
 fn decompress(frame: &[u8], limit: usize) -> io::Result<Vec<u8>> {
+    decompress_with_limit(frame, Some(limit))
+}
+
+/// The bytes of exactly one zstd frame, at most `limit` of them when set. They are counted as they
+/// come out, so nothing rests on the size a frame names or leaves out.
+fn decompress_with_limit(frame: &[u8], limit: Option<usize>) -> io::Result<Vec<u8>> {
     let mut decoder = Decoder::with_buffer(frame)?.single_frame();
     decoder.window_log_max(WINDOW_LOG_MAX)?;
     let mut plain = Vec::new();
-    // One byte over the limit is enough to refuse: what follows it is never decoded.
-    (&mut decoder)
-        .take((limit as u64).saturating_add(1))
-        .read_to_end(&mut plain)
-        // zstd calls a frame cut short UnexpectedEof, which Wire would take for a lost peer.
-        .map_err(|_| invalid("invalid zstd frame"))?;
-    if plain.len() > limit {
-        return Err(invalid("zstd frame exceeds the decoded limit"));
+    match limit {
+        Some(limit) => {
+            // One byte over the limit is enough to refuse: what follows it is never decoded.
+            (&mut decoder)
+                .take((limit as u64).saturating_add(1))
+                .read_to_end(&mut plain)
+                // zstd calls a frame cut short UnexpectedEof, which Wire would take for a lost peer.
+                .map_err(|_| invalid("invalid zstd frame"))?;
+            if plain.len() > limit {
+                return Err(invalid("zstd frame exceeds the decoded limit"));
+            }
+        }
+        None => {
+            decoder
+                .read_to_end(&mut plain)
+                .map_err(|_| invalid("invalid zstd frame"))?;
+        }
     }
     if !decoder.finish().is_empty() {
         return Err(invalid("trailing data after the zstd frame"));

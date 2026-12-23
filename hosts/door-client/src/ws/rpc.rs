@@ -21,9 +21,9 @@ pub struct Inbox {
 }
 
 impl Inbox {
-    pub(super) fn bounded(limit: usize) -> Self {
+    pub(super) fn with_limit(limit: Option<usize>) -> Self {
         Self {
-            limit: Some(limit),
+            limit,
             // Only the blocking Wire accepts a whole, unmarked reply at sequence zero.
             unmarked_is_final: true,
             ..Self::default()

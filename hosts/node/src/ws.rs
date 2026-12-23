@@ -18,6 +18,7 @@ mod write;
 pub use upgrade::Admitted;
 
 use input::Rx;
+use rmpv::ValueRef;
 use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
 use tungstenite::WebSocket;
@@ -83,6 +84,54 @@ impl<S: Read + Write> Wire<S> {
     /// The decoders the peer advertised: what it could read, not what it is sent.
     pub fn peer(&self) -> &[String] {
         &self.peer
+    }
+
+    /// Borrows the underlying transport stream.
+    pub fn stream(&self) -> &S {
+        self.tx.socket.get_ref()
+    }
+
+    /// Exchanges the initial `hello` envelopes on an upgraded socket: receives the peer's
+    /// advertised decoder list, records it on this wire, and replies with [`decoders`].
+    pub fn handshake_hello(&mut self) -> io::Result<()> {
+        let frame = self.receive()?;
+        if frame.kind != "hello" || frame.id != 0 || frame.seq != 0 || frame.last.is_some() {
+            return Err(invalid("expected a peer hello"));
+        }
+        let mut rest = frame.payload.as_slice();
+        let value = rmpv::decode::read_value_ref_with_max_depth(&mut rest, 5)
+            .map_err(|_| invalid("invalid MessagePack peer hello"))?;
+        if !rest.is_empty() {
+            return Err(invalid("bytes after the peer hello"));
+        }
+        let ValueRef::Array(items) = value else {
+            return Err(invalid("expected a peer decoder list"));
+        };
+        let mut peer = Vec::with_capacity(items.len());
+        for item in items {
+            let ValueRef::String(name) = item else {
+                return Err(invalid("peer decoder name not text"));
+            };
+            let name = name
+                .into_str()
+                .ok_or_else(|| invalid("peer decoder name not UTF-8"))?;
+            peer.push(name.to_owned());
+        }
+        self.peer = peer;
+        let ours: Vec<ValueRef<'_>> = decoders()
+            .iter()
+            .map(|&name| ValueRef::from(name))
+            .collect();
+        let mut payload = Vec::new();
+        rmpv::encode::write_value_ref(&mut payload, &ValueRef::Array(ours))
+            .map_err(io::Error::other)?;
+        self.send(&Frame {
+            kind: "hello".to_owned(),
+            id: 0,
+            seq: 0,
+            last: None,
+            payload,
+        })
     }
 
     /// The next envelope of any kind. Pings and pongs are answered and passed over; a text message
@@ -419,6 +468,43 @@ mod tests {
             client.send(Message::binary(bogus)).unwrap();
             assert_eq!(
                 wire.receive().unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+
+    #[test]
+    fn handshake_hello_records_peer_decoders_and_sends_server_hello() {
+        let (mut client, mut wire) = pair_with(Limits::default(), &[]);
+        let mut offer = Vec::new();
+        rmpv::encode::write_value(&mut offer, &Value::Array(vec!["zstd".into()])).unwrap();
+        client
+            .send(Message::binary(written(&frame(
+                "hello", 0, 0, None, &offer,
+            ))))
+            .unwrap();
+        wire.handshake_hello().unwrap();
+        assert_eq!(wire.peer(), ["zstd"]);
+        let reply = returned(&mut client);
+        let mut expected_ours = Vec::new();
+        rmpv::encode::write_value(
+            &mut expected_ours,
+            &Value::Array(decoders().iter().map(|&name| name.into()).collect()),
+        )
+        .unwrap();
+        assert_eq!(reply, frame("hello", 0, 0, None, &expected_ours));
+
+        // Non-hello frames and malformed payloads are refused as InvalidData.
+        for bad in [
+            frame("rpc.request", 0, 0, None, &offer),
+            frame("hello", 1, 0, None, &offer),
+            frame("hello", 0, 0, Some(true), &offer),
+            frame("hello", 0, 0, None, &[0x80]), // map instead of array
+        ] {
+            let (mut client, mut wire) = pair_with(Limits::default(), &[]);
+            client.send(Message::binary(written(&bad))).unwrap();
+            assert_eq!(
+                wire.handshake_hello().unwrap_err().kind(),
                 io::ErrorKind::InvalidData
             );
         }
