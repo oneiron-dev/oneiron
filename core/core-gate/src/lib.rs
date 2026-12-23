@@ -57,8 +57,9 @@ pub use core_gate_read::{fold, folded, judge, memory_door, view, words};
 /// share ([`crate::host`]).
 pub mod types {
     pub use crate::host::{
-        CallAnswer, Clock, LocalPort, LocalRunner, PeerFetchPort, PeerReadOutcome,
-        PeerReadRequest, PeerReadResponse, Ports, PresentedWire, SteadyClock,
+        AddressedWire, CallAnswer, Clock, LocalPort, LocalRunner, PeerFetchPort, PeerReadOutcome,
+        PeerReadRequest, PeerReadResponse, Ports, PresentedWire, ShownWire, SourceWire,
+        SourcesWire, SteadyClock,
     };
     pub use core_gate_read::types::*;
 }

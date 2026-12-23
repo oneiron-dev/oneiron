@@ -274,21 +274,34 @@ pub fn keys_for_rows(
     let mut looked = 0;
     let mut keys: BTreeSet<RowKey> = BTreeSet::new();
     let mut lists_of_unsent: BTreeSet<RowKey> = BTreeSet::new();
+    let shallow_thin = peer.level != Level::FullCopy && peer.level != Level::Thin;
     for key in changed {
         if key.table == TABLE_LINEAGE {
-            keys.extend(core_memory::row_of_lineage_key(key));
+            if let Some(about) = core_memory::row_of_lineage_key(key) {
+                if shallow_thin {
+                    lists_of_unsent.insert(about.clone());
+                }
+                keys.insert(about);
+            }
         } else if key.table == TABLE_HOLDERS {
             if let Some(about) = core_memory::row_of_holders_key(key) {
                 keys.extend(parts_of(snapshot, &about));
                 looked += 1;
                 let row = units_at_keys(snapshot, machines, peer, catalogue_table,
                     std::slice::from_ref(&about));
-                if row.is_empty() {
+                if !row.iter().any(|u| matches!(u, Unit::Row(c) if c.key == about)) {
                     lists_of_unsent.insert(about.clone());
                 }
                 keys.insert(about);
             }
         } else {
+            if shallow_thin
+                && key.table != crate::TABLE_THIN_INDEX
+                && !key.table.is_under(&Name::new("memory.index"))
+                && core_rows::store::core_only_table(&key.table).is_none()
+            {
+                lists_of_unsent.insert(key.clone());
+            }
             keys.insert(key.clone());
         }
     }

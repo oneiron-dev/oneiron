@@ -124,15 +124,27 @@ pub fn call_on<T: Serialize>(
     args: &T,
     ms: u64,
 ) -> CallAnswer {
+    call_on_at(gate, device, verb, args, vault_place(), ms)
+}
+
+/// A call of `device` on another machine's Gate at `ms`, at `place`.
+pub fn call_on_at<T: Serialize>(
+    gate: &mut Gate,
+    device: &Device,
+    verb: Name,
+    args: &T,
+    place: Place,
+    ms: u64,
+) -> CallAnswer {
     let call = CallId::of(&[b"on another machine", &ms.to_le_bytes()]);
-    let input = frame_on(gate, &verb, encode(args), vault_place());
+    let input = frame_on(gate, &verb, encode(args), place);
     let req = CallReq {
         call,
         verb,
         input,
         presented: device.present(gate, call, at(ms)),
         for_whom: None,
-        place: vault_place(),
+        place,
     };
     gate.call(req, at(ms))
 }

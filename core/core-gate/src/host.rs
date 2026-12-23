@@ -13,7 +13,8 @@ pub mod named;
 pub mod peer_fetch;
 
 pub use peer_fetch::{
-    PeerFetchPort, PeerReadOutcome, PeerReadRequest, PeerReadResponse, PresentedWire,
+    AddressedWire, PeerFetchPort, PeerReadOutcome, PeerReadRequest, PeerReadResponse,
+    PresentedWire, ShownWire, SourceWire, SourcesWire,
 };
 
 /// What a host gets back from `call`.

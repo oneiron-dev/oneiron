@@ -5,13 +5,18 @@
 //! cryptographic proof (`Challenge` + `PresentedWire`), which the serving peer independently
 //! verifies through People + Grant + `NarrowedView` before returning any answer or Replica units.
 
+use crate::types::ServedRow;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_decls::grant::Holder;
 use core_machine::MachineId;
 use core_people::{Challenge, PersonId, Presented};
-use core_rows::scope::Place;
+use core_rows::readers::Readers;
+use core_rows::scope::{Moment, Place};
 use core_rows::store::RowKey;
+use core_scope::addressed::Addressed;
+use core_scope::audience::Shown;
+use core_scope::reader::{Source, Sources};
 use core_secret::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 
@@ -125,11 +130,129 @@ pub struct PeerReadRequest {
     pub want_units: bool,
 }
 
+/// Serializable wire mirror of [`core_scope::audience::Shown`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShownWire {
+    pub row: Id,
+    pub place: Place,
+    pub written: Moment,
+    pub level: u8,
+}
+
+impl From<&Shown> for ShownWire {
+    fn from(s: &Shown) -> Self {
+        Self {
+            row: s.row,
+            place: s.place,
+            written: s.written,
+            level: s.level,
+        }
+    }
+}
+
+impl From<ShownWire> for Shown {
+    fn from(w: ShownWire) -> Self {
+        Self {
+            row: w.row,
+            place: w.place,
+            written: w.written,
+            level: w.level,
+        }
+    }
+}
+
+/// Serializable wire mirror of [`core_scope::addressed::Addressed`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddressedWire {
+    pub recipients: Vec<Id>,
+    pub roles: Vec<Name>,
+    pub excluded: Vec<Id>,
+}
+
+impl From<&Addressed> for AddressedWire {
+    fn from(a: &Addressed) -> Self {
+        Self {
+            recipients: a.recipients.clone(),
+            roles: a.roles.clone(),
+            excluded: a.excluded.clone(),
+        }
+    }
+}
+
+impl From<AddressedWire> for Addressed {
+    fn from(w: AddressedWire) -> Self {
+        Self {
+            recipients: w.recipients,
+            roles: w.roles,
+            excluded: w.excluded,
+        }
+    }
+}
+
+/// Serializable wire mirror of [`core_scope::reader::Source`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceWire {
+    pub shown: ShownWire,
+    pub to: Option<AddressedWire>,
+}
+
+impl From<&Source> for SourceWire {
+    fn from(s: &Source) -> Self {
+        Self {
+            shown: ShownWire::from(&s.shown),
+            to: s.to.as_ref().map(AddressedWire::from),
+        }
+    }
+}
+
+impl From<SourceWire> for Source {
+    fn from(w: SourceWire) -> Self {
+        Self {
+            shown: w.shown.into(),
+            to: w.to.map(Into::into),
+        }
+    }
+}
+
+/// Serializable wire mirror of [`core_scope::reader::Sources`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SourcesWire {
+    Proved(Vec<SourceWire>),
+    Unproved,
+}
+
+impl From<&Sources> for SourcesWire {
+    fn from(s: &Sources) -> Self {
+        match s {
+            Sources::Proved(items) => Self::Proved(items.iter().map(SourceWire::from).collect()),
+            Sources::Unproved => Self::Unproved,
+        }
+    }
+}
+
+impl From<SourcesWire> for Sources {
+    fn from(w: SourcesWire) -> Self {
+        match w {
+            SourcesWire::Proved(items) => Self::Proved(items.into_iter().map(Into::into).collect()),
+            SourcesWire::Unproved => Self::Unproved,
+        }
+    }
+}
+
 /// The outcome of the authorized read on the serving peer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PeerReadOutcome {
-    Done { output: Vec<u8> },
-    Refused { refusal: Refusal },
+    Done {
+        output: Vec<u8>,
+        sources: SourcesWire,
+        served: Vec<ServedRow>,
+        read_inside: Vec<RowKey>,
+        shown: Vec<ShownWire>,
+        floor: Option<Readers>,
+    },
+    Refused {
+        refusal: Refusal,
+    },
 }
 
 /// What the serving peer answers after independently verifying both the requesting machine and

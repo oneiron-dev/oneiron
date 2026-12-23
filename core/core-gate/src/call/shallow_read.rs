@@ -18,7 +18,9 @@
 
 use super::{BodyOut, Flight, FromOuter, Judged, Ran, hands, judge_flight, relay, run_cut};
 use crate::Gate;
-use crate::host::{PeerReadOutcome, PeerReadRequest, PeerReadResponse, PresentedWire};
+use crate::host::{
+    PeerReadOutcome, PeerReadRequest, PeerReadResponse, PresentedWire, ShownWire, SourcesWire,
+};
 use crate::judge;
 use crate::receive::handed::carriage_of;
 use crate::receive::send::admitted_row_units;
@@ -27,7 +29,8 @@ use crate::verbs::VerbBody;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_machine::MachineId;
-use core_pack_api::{Access, Callers};
+use core_pack_api::Access;
+use core_replica::Carriage;
 use core_rows::conversation::{
     KEPT_TABLES, TABLE_CONVERSATION, TABLE_MESSAGE, TABLE_SESSION, TABLE_TURN, conversation_of,
 };
@@ -119,13 +122,15 @@ fn eligible_for_shallow_read(
     judged: &Judged,
     times: Times,
 ) -> bool {
-    matches!(f.origin, Origin::Host)
+    gate.copy.joined
+        && gate.folded.rooted
+        && f.from_outer.peer_auth.is_some()
+        && matches!(f.origin, Origin::Host)
         && matches!(judged.verb.access, Access::Read)
         && judged.verb.logged_in.is_none()
-        && judged.verb.callers != Callers::CoreOnly
+        && gate.is_shallow_copy_on(&read.snapshot, times)
         && may_read_content(&f.row.owner, &judged.verb.name)
-        && gate.is_shallow_copy(times)
-        && f.from_outer.peer_auth.is_some()
+        && super::callers_admit_at(&judged.verb, &f.row.owner, &f.origin, false, false).is_ok()
         && run_cut::cut_for(read, f).ok().flatten().is_none()
 }
 
@@ -167,7 +172,15 @@ fn fetch_from_peer(
     Ok((peer, resp))
 }
 
-fn remote_body_out(output: Vec<u8>, partial: bool) -> BodyOut {
+fn remote_body_out(
+    output: Vec<u8>,
+    sources: core_scope::reader::Sources,
+    served: Vec<ServedRow>,
+    read_inside: Vec<RowKey>,
+    shown: Vec<core_scope::audience::Shown>,
+    floor: Option<core_rows::readers::Readers>,
+    partial: bool,
+) -> BodyOut {
     BodyOut {
         output,
         exact_grants: None,
@@ -176,10 +189,10 @@ fn remote_body_out(output: Vec<u8>, partial: bool) -> BodyOut {
         outside: Vec::new(),
         bound: core_rows::store::Batch::new(),
         gate_ops: Vec::new(),
-        shown: Vec::new(),
-        sources: core_scope::reader::Sources::Proved(Vec::new()),
-        served: Vec::new(),
-        read_inside: Vec::new(),
+        shown,
+        sources,
+        served,
+        read_inside,
         asked: Vec::new(),
         after: hands::After::Nothing,
         staged: Default::default(),
@@ -192,11 +205,45 @@ fn remote_body_out(output: Vec<u8>, partial: bool) -> BodyOut {
         ends_in: None,
         named: Default::default(),
         paid: Default::default(),
-        floor: None,
+        floor,
         owner_access: None,
         run_facts: Vec::new(),
         searched: false,
         partial,
+    }
+}
+
+fn finish_remote(
+    judged: &Judged,
+    times: Times,
+    outcome: PeerReadOutcome,
+    partial: bool,
+) -> Result<BodyOut, Refusal> {
+    match outcome {
+        PeerReadOutcome::Done {
+            output,
+            sources,
+            served,
+            read_inside,
+            shown,
+            floor,
+        } => {
+            let sources: core_scope::reader::Sources = sources.into();
+            // SC26: verify proved sources and audience on this machine before accepting any output
+            // or caching any Replica units.
+            judged.audience.bind_sources(&sources, times.authority)?;
+            let shown = shown.into_iter().map(Into::into).collect();
+            Ok(remote_body_out(
+                output,
+                sources,
+                served,
+                read_inside,
+                shown,
+                floor,
+                partial,
+            ))
+        }
+        PeerReadOutcome::Refused { refusal } => Err(refusal),
     }
 }
 
@@ -214,18 +261,24 @@ pub(super) fn run_body_or_fetch(
     if !eligible_for_shallow_read(gate, read, f, judged, times) {
         return relay::run_body_guarded(gate, read, f, judged, times);
     }
+    run_shallow_body_or_fetch(gate, read, f, judged, times)
+}
 
+#[inline(never)]
+fn run_shallow_body_or_fetch(
+    gate: &mut Gate,
+    read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+    times: Times,
+) -> Result<Ran, Refusal> {
     // Read verb whose pack body is not compiled on this shallow machine: forward to peer that has it.
     if matches!(f.row.body, VerbBody::NotHere) {
-        if let Ok((_, resp)) = fetch_from_peer(gate, f, judged, false) {
-            return match resp.outcome {
-                PeerReadOutcome::Done { output } => {
-                    Ok(Ran::Answered(remote_body_out(output, false)))
-                }
-                PeerReadOutcome::Refused { refusal } => Err(refusal),
-            };
-        }
-        return relay::run_body_guarded(gate, read, f, judged, times);
+        return match fetch_from_peer(gate, f, judged, false) {
+            Ok((_, resp)) => finish_remote(judged, times, resp.outcome, false).map(Ran::Answered),
+            Err(refusal) if refusal.word != core_replica::words::PEER_UNREACHABLE => Err(refusal),
+            Err(_) => relay::run_body_guarded(gate, read, f, judged, times),
+        };
     }
 
     let local = relay::run_body_guarded(gate, read, f, judged, times);
@@ -234,12 +287,8 @@ pub(super) fn run_body_or_fetch(
 
     if is_search {
         return match fetch_from_peer(gate, f, judged, false) {
-            Ok((_, resp)) => match resp.outcome {
-                PeerReadOutcome::Done { output } => {
-                    Ok(Ran::Answered(remote_body_out(output, false)))
-                }
-                PeerReadOutcome::Refused { refusal } => Err(refusal),
-            },
+            Ok((_, resp)) => finish_remote(judged, times, resp.outcome, false).map(Ran::Answered),
+            Err(refusal) if refusal.word != core_replica::words::PEER_UNREACHABLE => Err(refusal),
             Err(_) => match local {
                 Ok(Ran::Answered(mut out)) => {
                     out.partial = true;
@@ -269,21 +318,22 @@ pub(super) fn run_body_or_fetch(
         return local;
     }
 
-    let Ok((peer, resp)) = fetch_from_peer(gate, f, judged, true) else {
-        return local;
+    let (peer, resp) = match fetch_from_peer(gate, f, judged, true) {
+        Ok(got) => got,
+        Err(refusal) if refusal.word != core_replica::words::PEER_UNREACHABLE => {
+            return Err(refusal);
+        }
+        Err(_) => return local,
     };
 
+    let body_out = finish_remote(judged, times, resp.outcome, false)?;
     if !resp.units.is_empty() {
         let _ = gate.receive(peer, resp.units, times);
     }
     if !resp.opened.is_empty() {
         let _ = gate.record_opened(&resp.opened, times);
     }
-
-    match resp.outcome {
-        PeerReadOutcome::Done { output } => Ok(Ran::Answered(remote_body_out(output, false))),
-        PeerReadOutcome::Refused { refusal } => Err(refusal),
-    }
+    Ok(Ran::Answered(body_out))
 }
 
 /// Extracts the canonical opened root key (conversation or entity or standalone content key)
@@ -323,11 +373,51 @@ fn opened_root_of(snapshot: &Snapshot, key: &RowKey) -> Option<RowKey> {
 /// Collects the authorized content rows and opened root keys for a completed pack read on the
 /// serving peer. Every row included MUST have been served by `out.served` OR pass
 /// `judged.view(&read).get(&k)` (full `NarrowedView` authorization for this caller!).
+fn row_admitted_by_carriage(carriage: &Carriage, key: &RowKey, place: &Place) -> bool {
+    if *place == core_vault::log::log_place() {
+        return true;
+    }
+    if key.table == core_memory::shapes::TABLE_MARK || key.table == core_replica::TABLE_DELETE_MARK
+    {
+        return carriage.admits_world(place.world);
+    }
+    carriage.admits(place)
+}
+
+fn served_admitted_by_carriage(
+    snapshot: &Snapshot,
+    carriage: &Carriage,
+    served: &[ServedRow],
+    read_inside: &[RowKey],
+) -> bool {
+    served
+        .iter()
+        .all(|s| row_admitted_by_carriage(carriage, &s.key, &s.place))
+        && read_inside.iter().all(|k| {
+            snapshot
+                .get(k)
+                .is_some_and(|r| row_admitted_by_carriage(carriage, k, &r.place))
+        })
+}
+
+fn keys_admitted_by_carriage(
+    snapshot: &Snapshot,
+    carriage: &Carriage,
+    keys: &BTreeSet<RowKey>,
+) -> bool {
+    keys.iter().all(|k| {
+        snapshot
+            .get(k)
+            .is_some_and(|r| row_admitted_by_carriage(carriage, k, &r.place))
+    })
+}
+
 fn collect_pack_units(
     read: &ReadState,
     owner: &Name,
     judged: &Judged,
     out: &BodyOut,
+    peer_carriage: &Carriage,
 ) -> (BTreeSet<RowKey>, BTreeSet<RowKey>) {
     let mut ship = BTreeSet::new();
     let mut opened = BTreeSet::new();
@@ -388,14 +478,20 @@ fn collect_pack_units(
         let prefix = &conv_key.key;
         for table in [TABLE_SESSION, TABLE_TURN, TABLE_MESSAGE] {
             for (raw_k, row) in caller_view.scan(&table, prefix) {
-                allowed_places.insert(row.place);
-                ship.insert(RowKey::new(table.clone(), raw_k));
+                let key = RowKey::new(table.clone(), raw_k);
+                if row_admitted_by_carriage(peer_carriage, &key, &row.place) {
+                    allowed_places.insert(row.place);
+                    ship.insert(key);
+                }
             }
         }
         for table in &pack_tables {
             for (raw_k, row) in caller_view.scan(table, prefix) {
-                if allowed_places.contains(&row.place) {
-                    ship.insert(RowKey::new(table.clone(), raw_k));
+                let key = RowKey::new(table.clone(), raw_k);
+                if allowed_places.contains(&row.place)
+                    && row_admitted_by_carriage(peer_carriage, &key, &row.place)
+                {
+                    ship.insert(key);
                 }
             }
         }
@@ -505,10 +601,8 @@ impl Gate {
                 opened: Vec::new(),
             });
         };
-        if !matches!(row.entry.decl.access, Access::Read)
-            || row.entry.decl.logged_in.is_some()
-            || row.entry.decl.callers == Callers::CoreOnly
-        {
+        super::callers_admit_at(&row.entry.decl, &row.owner, &Origin::Host, false, false)?;
+        if !matches!(row.entry.decl.access, Access::Read) || row.entry.decl.logged_in.is_some() {
             return Err(Refusal::new(
                 crate::words::NOT_AVAILABLE_HERE,
                 format!("peer read serves pure read verbs only, not {}", req.verb),
@@ -574,6 +668,12 @@ impl Gate {
                 });
             }
         };
+        if !peer_carriage.admits(&judged.input.place) {
+            return Err(Refusal::new(
+                core_replica::words::NOT_CARRIED_HERE,
+                "the requesting machine's Grant does not admit the act's place",
+            ));
+        }
 
         let ran = relay::run_body_guarded(self, &read, &flight, &judged, times);
         match ran {
@@ -587,23 +687,55 @@ impl Gate {
                 "a peer read cannot park waiting on an inner hold",
             )),
             Ok(Ran::Answered(out)) => {
-                if !req.want_units {
+                if !served_admitted_by_carriage(
+                    &read.snapshot,
+                    &peer_carriage,
+                    &out.served,
+                    &out.read_inside,
+                ) {
+                    return Err(Refusal::new(
+                        core_replica::words::NOT_CARRIED_HERE,
+                        "a served row or inner read lies outside the requesting machine's Grant",
+                    ));
+                }
+                if let Err(refusal) = judged.audience.bind_sources(&out.sources, times.authority) {
                     return Ok(PeerReadResponse {
-                        outcome: PeerReadOutcome::Done { output: out.output },
+                        outcome: PeerReadOutcome::Refused { refusal },
                         units: Vec::new(),
                         opened: Vec::new(),
                     });
                 }
-                let (ship, opened) = if is_pack_body {
-                    collect_pack_units(&read, &owner, &judged, &out)
+                let (units, opened) = if req.want_units {
+                    let (ship, opened) = if is_pack_body {
+                        collect_pack_units(&read, &owner, &judged, &out, &peer_carriage)
+                    } else {
+                        collect_core_units(&read, &judged, &out)
+                    };
+                    if !keys_admitted_by_carriage(&read.snapshot, &peer_carriage, &ship)
+                        || !keys_admitted_by_carriage(&read.snapshot, &peer_carriage, &opened)
+                    {
+                        return Err(Refusal::new(
+                            core_replica::words::NOT_CARRIED_HERE,
+                            "a row to ship lies outside the requesting machine's Grant",
+                        ));
+                    }
+                    let units = admitted_row_units(self, &read.snapshot, from_peer, times, &ship);
+                    (units, opened.into_iter().collect())
                 } else {
-                    collect_core_units(&read, &judged, &out)
+                    (Vec::new(), Vec::new())
                 };
-                let units = admitted_row_units(self, &read.snapshot, from_peer, times, &ship);
+                let outcome = PeerReadOutcome::Done {
+                    output: out.output,
+                    sources: SourcesWire::from(&out.sources),
+                    served: out.served,
+                    read_inside: out.read_inside,
+                    shown: out.shown.iter().map(ShownWire::from).collect(),
+                    floor: out.floor,
+                };
                 Ok(PeerReadResponse {
-                    outcome: PeerReadOutcome::Done { output: out.output },
+                    outcome,
                     units,
-                    opened: opened.into_iter().collect(),
+                    opened,
                 })
             }
         }

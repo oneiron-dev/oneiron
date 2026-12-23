@@ -699,6 +699,30 @@ impl Lab {
         log::verdict(&self.rows(), &act_id).unwrap()
     }
 
+    /// A second machine of the Owner's, paired with `reach`, carrying this lab's compiled packs and `ports`.
+    pub fn pair_shallow(&mut self, reach: Reach, ports: Ports) -> Gate {
+        let mut peer = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), self.next())
+            .compiled(self.packs.iter().map(|p| p.0.clone()).collect())
+            .bodies(self.packs.iter().map(|p| p.1.clone()).collect())
+            .ports(ports)
+            .start(Start::Joining)
+            .open()
+            .unwrap();
+        let link = ShowLinkArgs {
+            reach,
+            answer: Some(LinkAnswer {
+                owner: self.owner,
+                class: MachineClass::Yours,
+            }),
+            temporary: None,
+        };
+        let pin: ChallengeBoundPin = self.read(OWNER, SHOW_LINK, &link);
+        let t = self.next();
+        let reply = peer.answer_pairing_as(&pin, DeviceClass::Phone, t).unwrap();
+        self.owner(REDEEM, &reply);
+        peer
+    }
+
     /// A second machine of the Owner's, paired, with nothing exchanged yet (`exchange_until_quiet`).
     pub fn pair(&mut self) -> Gate {
         let mut peer = joining(self.next());

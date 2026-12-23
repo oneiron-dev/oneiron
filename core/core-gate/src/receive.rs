@@ -396,7 +396,7 @@ impl Gate {
     /// True when this copy has joined, is NOT the vault's home machine, and its residence level
     /// in force is below `Level::FullCopy` (e.g. default `Level::Shallow`).
     pub fn is_shallow_copy(&self, times: Times) -> bool {
-        if !self.copy.joined {
+        if !self.copy.joined || !self.folded.rooted {
             return false;
         }
         let this = MachineId(self.machine);
@@ -404,8 +404,19 @@ impl Gate {
             return false;
         }
         let snapshot = self.store.snapshot();
+        self.is_shallow_copy_on(&snapshot, times)
+    }
+
+    pub(crate) fn is_shallow_copy_on(&self, snapshot: &core_store::Snapshot, times: Times) -> bool {
+        if !self.copy.joined || !self.folded.rooted {
+            return false;
+        }
+        let this = MachineId(self.machine);
+        if self.folded.machine.effective_home() == Some(this) {
+            return false;
+        }
         let level = handed::level_in_force(
-            &snapshot,
+            snapshot,
             &self.tables,
             &self.folded.grant,
             this,

@@ -425,7 +425,8 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
         ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Refused)?;
         return Err(r);
     }
-    // A thin index entry is kept out whenever its target row is deleted or erased (RP-3, RP-4).
+    // A thin index entry is kept out whenever its target row is deleted or erased (RP-3, RP-4),
+    // and is never kept beside a locally held target row (the full row is the sole authority).
     if c.key.table == crate::TABLE_THIN_INDEX {
         let Some(target) = crate::thin_index::target_of_thin_index_key(&c.key) else {
             return set_aside(view, &c.key, &c.row, words::UNIT_UNREADABLE);
@@ -433,6 +434,19 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
         if let Err(r) = keeps_out(view, &target, &c.row.stamp) {
             ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Refused)?;
             return Err(r);
+        }
+        if view.get(&target).is_some() {
+            let mut taken = Taken::unchanged();
+            if let Some(stale) = view.get(&c.key) {
+                taken.batch = taken
+                    .batch
+                    .expect(c.key.clone(), Expected::Version(stale.version()))
+                    .delete(c.key.clone());
+            }
+            let to = if taken.is_empty() { AS::Unchanged } else { AS::Applied };
+            ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, to)?;
+            taken.outcome = if to == AS::Applied { Outcome::Applied } else { Outcome::Unchanged };
+            return Ok(taken);
         }
     }
     for (k, r) in &c.with {
@@ -475,6 +489,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
                     Err(lacks) => return waits_for_bytes(lacks, lacking),
                 };
                 let (taken, lineage_changed) = take_companions(view, taken, c, kind, standing, cuts)?;
+                let taken = drop_stale_thin_index(view, taken, &c.key);
                 let taken = with_vector_node(taken, &c.key, Some(held), landed, h);
                 return Ok(with_index(view, taken, kind, &c.key, landed || lineage_changed, h));
             }
@@ -506,11 +521,26 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
             Err(r) => return refuse(r.word, r.why),
         }
     }
+    let mut taken = drop_stale_thin_index(view, taken, &c.key);
     let to = if taken.is_empty() { AS::Unchanged } else { AS::Applied };
     ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, to)?;
     taken.outcome = if to == AS::Applied { Outcome::Applied } else { Outcome::Unchanged };
     let taken = with_vector_node(taken, &c.key, held.as_ref(), landed, h);
     Ok(with_index(view, taken, kind, &c.key, landed || lineage_changed, h))
+}
+
+/// Removes any stale `replica.thin_index` row when a full `memory.entity` row lands or stands here.
+fn drop_stale_thin_index(view: &dyn View, mut taken: Taken, key: &RowKey) -> Taken {
+    if key.table == TABLE_ENTITY {
+        let idx = crate::thin_index::thin_index_key(key);
+        if let Some(stale) = view.get(&idx) {
+            taken.batch = taken
+                .batch
+                .expect(idx.clone(), Expected::Version(stale.version()))
+                .delete(idx);
+        }
+    }
+    taken
 }
 
 /// A vector entry that lands takes the node of the vector held before it out of the graph of that

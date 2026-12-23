@@ -249,7 +249,10 @@ fn thin_index(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
         let Ok(entry) = row.read_in_form::<core_replica::ThinIndexEntry>() else {
             continue;
         };
-        if seen_targets.contains(&entry.target) || !matches_kind(&entry.kind) {
+        if seen_targets.contains(&entry.target)
+            || view.get(&entry.target).is_some()
+            || !matches_kind(&entry.kind)
+        {
             continue;
         }
         if !row.place.is_inside(&cx.place) {
