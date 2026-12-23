@@ -193,7 +193,16 @@ impl CompiledBody for Bench {
                 let (runs, source_reads) = view.get(&key).and_then(|row| row.read::<(u64, u64)>()).unwrap_or((0, 0));
                 // Each run keeps its output as a record of its own: content goes to Memory.
                 let kind = self.0.kinds.iter().find(|kind| kind.name == BENCH_OUTPUT).expect("declared");
-                let new = core_pack_api::rows::memory::NewRecord { place: cx.place, text: output, fields: Default::default(), source: core_pack_api::rows::memory::Source::Generated, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: bytes(&(run.version, &run.case, runs + 1)) };
+                let new = core_pack_api::rows::memory::NewRecord {
+                    place: cx.place,
+                    text: output,
+                    fields: Default::default(),
+                    source: core_pack_api::rows::memory::Source::Generated,
+                    level: core_pack_api::rows::scope::level::PRIVATE,
+                    written_from: Vec::new(),
+                    origin: bytes(&(run.version, &run.case, runs + 1)),
+                    occurred: None,
+                };
                 let (kept, record) = core.memory().put_record(view, kind, &writer(cx), new)?;
                 answer(bytes(&Ran { output: record_key(kept), digest: says, measures }), record.put(Draft::of(key, BENCH_RAN, cx.place, &(runs + 1, source_reads + source_read))))
             }
@@ -222,7 +231,16 @@ impl CompiledBody for Bench {
                 // A record written from another row: the test's source with a lineage.
                 let (from, text): (RowKey, String) = read(&request)?;
                 let kind = self.0.kinds.iter().find(|kind| kind.name == BENCH_DERIVED).expect("declared");
-                let new = core_pack_api::rows::memory::NewRecord { place: cx.place, text, fields: Default::default(), source: core_pack_api::rows::memory::Source::Generated, level: core_pack_api::rows::scope::level::PRIVATE, written_from: vec![from], origin: cx.act.to_stored().to_vec() };
+                let new = core_pack_api::rows::memory::NewRecord {
+                    place: cx.place,
+                    text,
+                    fields: Default::default(),
+                    source: core_pack_api::rows::memory::Source::Generated,
+                    level: core_pack_api::rows::scope::level::PRIVATE,
+                    written_from: vec![from],
+                    origin: cx.act.to_stored().to_vec(),
+                    occurred: None,
+                };
                 let (id, batch) = core.memory().put_record(view, kind, &writer(cx), new)?;
                 answer(bytes(&id.0), batch)
             }

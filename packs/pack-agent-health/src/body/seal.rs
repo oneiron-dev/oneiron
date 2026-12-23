@@ -150,7 +150,16 @@ impl HealthBody {
         let text = args.objectives.iter().map(render).collect::<Vec<_>>().join("\n");
         let origin = [b"health.seal/".as_slice(), &id_part(args.try_id)].concat();
         let fields = [(RESULT_FIELD.to_owned(), args.result.to_hex())].into();
-        let new = NewRecord { place: cx.place, text, fields, source, level: level::PRIVATE, written_from: Vec::new(), origin };
+        let new = NewRecord {
+            place: cx.place,
+            text,
+            fields,
+            source,
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+            origin,
+            occurred: None,
+        };
         let kind = self.declaration.kinds.iter().find(|k| k.name == kinds::SEAL).expect("the seal is declared");
         // Memory refuses a second record of one origin (`memory.row_exists`): said here in the pack's own word.
         let (RecordId(seal), batch) = core.memory().put_record(view, kind, &WriteContext { writer, at: cx.at }, new).map_err(|refusal| {

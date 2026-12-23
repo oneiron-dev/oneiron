@@ -187,7 +187,16 @@ fn a_reader_who_may_not_read_a_passage_gets_no_candidate_from_it() {
     // (his own words, put by the core's verb) gives her no candidate and no span, no feature of it.
     let sealed = {
         use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
-        let args = PutRecordInput { kind: core_pack_api::base::register::Name::new("notes.note"), text: WORDS.into(), fields: Default::default(), source: core_pack_api::rows::memory::Source::UserStated, level: core_pack_api::rows::scope::level::SEALED, written_from: vec![], origin: b"extract-test-sealed".to_vec() };
+        let args = PutRecordInput {
+            kind: core_pack_api::base::register::Name::new("notes.note"),
+            text: WORDS.into(),
+            fields: Default::default(),
+            source: core_pack_api::rows::memory::Source::UserStated,
+            level: core_pack_api::rows::scope::level::SEALED,
+            written_from: vec![],
+            origin: b"extract-test-sealed".to_vec(),
+            occurred: None,
+        };
         let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&args).expect("plain"), ..core_pack_api::ActInput::default() };
         let key: core_pack_api::rows::store::RowKey = postcard::from_bytes(&done(vault.owner_frame(PUT_RECORD, frame, home()), &PUT_RECORD).0).expect("the key");
         key

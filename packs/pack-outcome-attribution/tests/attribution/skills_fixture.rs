@@ -74,6 +74,7 @@ impl CompiledBody for SkillsFixture {
                 level: level::PRIVATE,
                 written_from: Vec::new(),
                 origin: cx.act.to_stored().to_vec(),
+                occurred: None,
             };
             let writer = WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Agent }), at: cx.at };
             let (RecordId(id), batch) = core.memory().put_record(view, &self.declaration.kinds[0], &writer, new)?;

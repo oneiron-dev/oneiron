@@ -147,6 +147,7 @@ impl MeetingsBody {
             level: level::PRIVATE,
             written_from: cited,
             origin: cx.act.to_stored().to_vec(),
+            occurred: None,
         };
         let (RecordId(brief), batch) = core.memory().put_record(view, self.kind(&kinds::BRIEF), &written, new)?;
         let delivered = WatchRow { brief: Some(brief), brief_due_ms: None, ..watch.clone() };

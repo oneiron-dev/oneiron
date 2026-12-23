@@ -67,7 +67,17 @@ impl ClaimWrite<'_> {
             WriterClass::Agent => Source::Observed,
             _ => Source::ToolOutput,
         };
-        match self.memory.put_record(self.view, kind, &cx, NewRecord { place: self.cx.place, text, fields: stored, source, level, written_from, origin }) {
+        let new = NewRecord {
+            place: self.cx.place,
+            text,
+            fields: stored,
+            source,
+            level,
+            written_from,
+            origin,
+            occurred: None,
+        };
+        match self.memory.put_record(self.view, kind, &cx, new) {
             Ok((id, batch)) => Ok(Some((record_key(id), batch))),
             Err(refusal) if refusal.word.as_str() == "memory.row_exists" => Ok(None),
             Err(refusal) => Err(refusal),

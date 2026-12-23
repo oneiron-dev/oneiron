@@ -149,6 +149,7 @@ impl Claims<'_> {
             level: level::PRIVATE,
             written_from: rows.iter().map(|row| row.claim.clone()).collect(),
             origin: self.cx.act.to_stored().to_vec(),
+            occurred: None,
         };
         let (id, batch) = self.memory.put_record(self.view, kind, &writer, new)?;
         let output = postcard::to_allocvec(&CardWritten { card: record_key(id), stamp: compiled.stamp }).expect("plain data encodes");

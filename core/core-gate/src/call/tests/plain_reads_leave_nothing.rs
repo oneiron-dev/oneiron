@@ -92,6 +92,7 @@ fn put(gate: &mut Gate, text: &str, t: Times) -> (RowKey, Receipt) {
         level: 0,
         written_from: Vec::new(),
         origin: t.recording.0.to_be_bytes().to_vec(),
+        occurred: None,
     };
     let (output, receipt) = done(by_owner(gate, text, PUT_RECORD, &record, t));
     let key = postcard::from_bytes(&output).expect("a write of a record gives its key");

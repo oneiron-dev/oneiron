@@ -201,6 +201,7 @@ fn put(vault: &mut Vault, text: String) -> RowKey {
         level: level::PRIVATE,
         written_from: Vec::new(),
         origin: Vec::new(),
+        occurred: None,
     };
     vault.owner_at(PUT_RECORD, &record, home())
 }

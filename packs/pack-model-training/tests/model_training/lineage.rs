@@ -14,7 +14,16 @@ use proofs_host::Vault;
 
 /// The Owner writes a record derived from `from` with the core's own verb: a row whose sources are real.
 pub fn derived(vault: &mut Vault, text: &str, from: Vec<RowKey>) -> RowKey {
-    let input = PutRecordInput { kind: KIND_RECORD, text: text.into(), fields: Default::default(), source: Source::UserStated, level: level::PRIVATE, written_from: from, origin: Vec::new() };
+    let input = PutRecordInput {
+        kind: KIND_RECORD,
+        text: text.into(),
+        fields: Default::default(),
+        source: Source::UserStated,
+        level: level::PRIVATE,
+        written_from: from,
+        origin: Vec::new(),
+        occurred: None,
+    };
     let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&input).expect("encodes"), ..core_pack_api::ActInput::default() };
     proofs_host::decode(&proofs_host::done(vault.owner_frame(PUT_RECORD, frame, home()), &PUT_RECORD).0)
 }

@@ -121,6 +121,7 @@ impl NotesBody {
             written_from: Vec::new(),
             // One note per act: a repeat of the same act meets the note it wrote and is refused.
             origin: cx.act.to_stored().to_vec(),
+            occurred: None,
         };
         let (id, batch) = memory.put_record(view, self.note_kind(), &write_context(cx), new)?;
         Ok(Answer { output: encode(&PutOutput { note: id.0, bytes }), batch, waits_on: None, ..Answer::default() })

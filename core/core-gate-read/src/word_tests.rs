@@ -124,6 +124,7 @@ impl Vault {
             level: 0,
             written_from: vec![],
             origin: at.to_string().into_bytes(),
+            occurred: None,
         };
         let (rid, batch) = core_memory::put_record(&self.store.snapshot(), kind, &cx, new).unwrap();
         self.apply(at, batch);

@@ -32,7 +32,7 @@ use core_pack_api::rows::memory::{
     ApprovalState, BeliefState, ClaimBody, EntityBody, EntityId, Filter, Query, RecordBody,
     TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD,
 };
-use core_pack_api::rows::memory::{ByClocks, Seen};
+use core_pack_api::rows::memory::{ByClocks, Seen, occurred_of};
 use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
@@ -427,8 +427,8 @@ pub(super) fn holds_enough(kept: &[(RowKey, Row, f32)], wanted: usize, asked: &A
 }
 
 /// The rows of Memory's three content tables whose clocks meet the window.
-/// Every row has the learned clock, its write. Only a claim that names a time it holds has the occurred clock: so
-/// `Occurred` and `Both` read claims alone, and `Either` reads what each clock finds.
+/// Every row has the learned clock, its write. Only a claim that names a time it holds and a record that says when it
+/// occurred have the occurred clock: so `Occurred` and `Both` read those alone, and `Either` reads what each clock finds.
 /// Each read takes up to `TIME_READ_ROWS_AT_MOST` rows of its table in key order; one that fills it names the ceiling
 /// in `why`.
 pub(super) fn rows_of_window(
@@ -442,14 +442,15 @@ pub(super) fn rows_of_window(
 ) -> BTreeMap<RowKey, Row> {
     let asked = moments_of(window);
     let by_write = [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM].map(|table| (table, asked, None));
-    let by_hold = |written: Window| (TABLE_CLAIM, written, Some(asked));
+    let by_hold =
+        |written: Window| [TABLE_CLAIM, TABLE_RECORD].map(|table| (table, written, Some(asked)));
     let reads = match window.clock {
         Clock::Learned => by_write.to_vec(),
-        Clock::Occurred => vec![by_hold(Window::ALWAYS)],
-        Clock::Both => vec![by_hold(asked)],
+        Clock::Occurred => by_hold(Window::ALWAYS).to_vec(),
+        Clock::Both => by_hold(asked).to_vec(),
         Clock::Either => by_write
             .into_iter()
-            .chain([by_hold(Window::ALWAYS)])
+            .chain(by_hold(Window::ALWAYS))
             .collect(),
     };
     let mut rows: BTreeMap<RowKey, Row> = BTreeMap::new();
@@ -497,12 +498,15 @@ fn moments_of(window: TimeWindow) -> Window {
 
 /// The `limit` rows of a window best by their time, scored as the old read by time scores them: `alpha × proximity +
 /// (1 − alpha) × recency`, alpha by the age of the window's end (`proximity_weights`), ties by the distance from the
-/// window's middle, then as the vault learned them, then by key.
+/// window's middle, then as the vault learned them, then by key. `nothing_else`: no other read found a row, so nothing
+/// ranks the records of the window but when each was written; of those that say when they occurred it keeps the first
+/// (`as_they_occurred`).
 pub(super) fn nearest_of_window(
     mut rows: BTreeMap<RowKey, Row>,
     window: TimeWindow,
     now_ms: u64,
     limit: usize,
+    nothing_else: bool,
 ) -> Hits {
     let clock = match window.clock {
         Clock::Learned => AnchorClock::Learned,
@@ -521,10 +525,17 @@ pub(super) fn nearest_of_window(
         .map(|(key, row)| time_score(key, row, &scoring))
         .collect();
     sort_time_scores(&mut scores);
-    scores.truncate(limit);
-    let nearest = scores.into_iter().filter_map(|TimeScore { row: (_, key), score, .. }| {
-        let row = rows.remove(&key)?;
-        Some((key, row, score))
+    let mut order: Vec<usize> = (0..scores.len()).collect();
+    if nothing_else {
+        as_they_occurred(&mut order, |at| {
+            let (_, key) = &scores[at].row;
+            (key, &rows[key])
+        });
+    }
+    let nearest = order.into_iter().zip(&scores).take(limit);
+    let nearest = nearest.filter_map(|(at, place)| {
+        let (key, row) = rows.remove_entry(&scores[at].row.1)?;
+        Some((key, row, place.score))
     });
     nearest.collect()
 }
@@ -555,11 +566,12 @@ pub(super) fn first_of_window(
 /// The rows nearest now inside each of `places` (`None`: wherever the asker reads), for the effort's anchor of now,
 /// each with its score by time (a claim's times its decay): the rows written within the anchor's radius
 /// (`window_radius`: seven days) and the claims that say they hold within it, of each read the `limit` written last,
-/// which are the nearest. At max effort both clocks must meet the anchor, the learned one from the start of time: only
-/// the claims that hold within it are read. The question ranks none of them, so a claim the status gate keeps out, or
-/// whose time is over, is left out and named nowhere. Where the ask names `fields`, a read is asked again for twice as
-/// many while too few of its rows hold them, up to the ceiling of a read by time, which is then named in `why`, and not
-/// past the deadline. With the rows goes whether a read came back full: it may hold more.
+/// which are the nearest. A record is not asked for when it occurred: it was written after it did, so its write finds it.
+/// At max effort both clocks must meet the anchor, the learned one from the start of time: only the claims that hold
+/// within it are read, and the records that occurred within it. The question ranks none of them, so a claim the status
+/// gate keeps out, or whose time is over, is left out and named nowhere. Where the ask names `fields`, a read is asked
+/// again for twice as many while too few of its rows hold them, up to the ceiling of a read by time, which is then named
+/// in `why`, and not past the deadline. With the rows goes whether a read came back full: it may hold more.
 pub(super) fn read_near_now(
     asked: &Ask,
     anchor: NowAnchor,
@@ -631,6 +643,8 @@ pub(super) fn read_near_now(
             for table in [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM] {
                 take(last_written(inside, table, near, None));
             }
+        } else {
+            take(last_written(inside, TABLE_RECORD, always, Some(near)));
         }
     }
     let scoring = time_scoring(clock, (at, at), learned, sigma, at);
@@ -701,12 +715,10 @@ fn time_score(key: &RowKey, row: &Row, scoring: &TimeScoring) -> TimeScore<(Mome
     )
 }
 
-/// The occurred clock of a row: the time a claim says it holds. `None` for a claim that names none and for a row that
-/// is no claim.
+/// The occurred clock of a row: the time a claim says it holds, or the moment a record says it occurred. `None` for one
+/// that says none and for an entity.
 pub(super) fn occurred(key: &RowKey, row: &Row) -> Option<Window> {
-    (key.table == TABLE_CLAIM)
-        .then(|| row.read::<ClaimBody>())??
-        .dated()
+    occurred_of(&key.table, row)
 }
 
 /// The fields of a record or an entity; none for a row that has none.
@@ -730,8 +742,33 @@ pub(super) fn holds_fields(key: &RowKey, row: &Row, fields: &BTreeMap<String, St
     fields.iter().all(|(field, value)| held.get(field) == Some(value))
 }
 
-/// A row's two times as a served row carries them: when what it says occurred (the start of the time a claim holds, or
-/// its end where it names no start), and when the vault wrote the version served.
+/// Puts the records of `order` that say when they occurred in that order, the first of them first, those of one moment
+/// as the vault learned them and then by their keys, into the places they hold among themselves. Every other row keeps
+/// its place. So a conversation stands as it went, in whatever order it was put. `order` holds numbers of rows, and
+/// `row` gives the row of a number.
+pub(super) fn as_they_occurred<'r>(
+    order: &mut [usize],
+    row: impl Fn(usize) -> (&'r RowKey, &'r Row),
+) {
+    let mut places: Vec<usize> = Vec::new();
+    let mut records: Vec<(Moment, Moment, &RowKey, usize)> = Vec::new();
+    for (place, &at) in order.iter().enumerate() {
+        let (key, row) = row(at);
+        if key.table == TABLE_RECORD
+            && let (Some(occurred), learned) = times_of(key, row)
+        {
+            places.push(place);
+            records.push((occurred, learned, key, at));
+        }
+    }
+    records.sort();
+    for (place, (.., at)) in places.into_iter().zip(records) {
+        order[place] = at;
+    }
+}
+
+/// A row's two times as a served row carries them: when what it says occurred (the moment a record says; the start of the
+/// time a claim holds, or its end where it names no start), and when the vault wrote the version served.
 pub(super) fn times_of(key: &RowKey, row: &Row) -> (Option<Moment>, Moment) {
     (
         occurred(key, row).and_then(|holds| holds.from.or(holds.until)),

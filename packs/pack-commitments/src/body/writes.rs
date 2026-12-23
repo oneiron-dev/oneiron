@@ -148,6 +148,7 @@ impl CommitmentsBody {
             level: level::PRIVATE,
             written_from,
             origin: cx.act.to_stored().to_vec(),
+            occurred: None,
         };
         let (RecordId(id), batch) =
             core.memory()
@@ -764,6 +765,7 @@ impl CommitmentsBody {
             level: level::PRIVATE,
             written_from,
             origin,
+            occurred: None,
         };
         let (RecordId(id), batch) =
             act.core

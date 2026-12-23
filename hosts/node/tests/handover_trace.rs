@@ -94,6 +94,7 @@ fn paired() -> (Vault, MachineId) {
             level: 0,
             written_from: vec![],
             origin: a.now().to_le_bytes().to_vec(),
+            occurred: None,
         };
         let input = ActInput {
             place: Some(place),

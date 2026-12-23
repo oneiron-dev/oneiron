@@ -211,7 +211,16 @@ impl CompiledBody for PagesBody {
                 answer(Vec::new(), first.and(second))
             }
             "keep" => {
-                let new = core_rows::memory::NewRecord { place: cx.place, text: ask.text.clone(), fields: Default::default(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: ask.name.clone().into_bytes() };
+                let new = core_rows::memory::NewRecord {
+                    place: cx.place,
+                    text: ask.text.clone(),
+                    fields: Default::default(),
+                    source: Source::UserStated,
+                    level: core_rows::scope::level::PRIVATE,
+                    written_from: Vec::new(),
+                    origin: ask.name.clone().into_bytes(),
+                    occurred: None,
+                };
                 let (id, batch) = memory.put_record(view, &note_kind(), &writer(cx), new)?;
                 answer(encode(&core_rows::memory::record_key(id)), batch)
             }
@@ -299,7 +308,16 @@ impl CompiledBody for PagesBody {
             // Need DOCED-KIND's record forgeries: put_record's record row answered without the rest of its move's batch,
             // and its move's batch with the record drafted again at the sealed level.
             "keep_alone" | "keep_sealed" => {
-                let new = core_rows::memory::NewRecord { place: cx.place, text: ask.text.clone(), fields: Default::default(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: ask.name.clone().into_bytes() };
+                let new = core_rows::memory::NewRecord {
+                    place: cx.place,
+                    text: ask.text.clone(),
+                    fields: Default::default(),
+                    source: Source::UserStated,
+                    level: core_rows::scope::level::PRIVATE,
+                    written_from: Vec::new(),
+                    origin: ask.name.clone().into_bytes(),
+                    occurred: None,
+                };
                 let (id, batch) = memory.put_record(view, &note_kind(), &writer(cx), new)?;
                 let key = core_rows::memory::record_key(id);
                 let row = batch.wants.iter().find_map(|w| match w {
@@ -328,7 +346,16 @@ impl CompiledBody for PagesBody {
                     let (id, made) = memory.put_entity(view, &ink_page_kind(), &writer(cx), new)?;
                     (core_memory::entity_key(head.entity), core_memory::entity_key(id), made)
                 } else {
-                    let new = core_rows::memory::NewRecord { place: cx.place, text: "a note of ink".into(), fields: Default::default(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"origin 8".to_vec() };
+                    let new = core_rows::memory::NewRecord {
+                        place: cx.place,
+                        text: "a note of ink".into(),
+                        fields: Default::default(),
+                        source: Source::UserStated,
+                        level: core_rows::scope::level::PRIVATE,
+                        written_from: Vec::new(),
+                        origin: b"origin 8".to_vec(),
+                        occurred: None,
+                    };
                     let (id, made) = memory.put_record(view, &ink_note_kind(), &writer(cx), new)?;
                     (ask.key.clone().ok_or_else(bad)?, core_rows::memory::record_key(id), made)
                 };
@@ -340,7 +367,16 @@ impl CompiledBody for PagesBody {
                 let beside = match verb {
                     "put_over_edit" => self.edit(cx, view, core, &Ask { text: "inked ".into(), ..ask.clone() })?.1,
                     "note_over_keep" => {
-                        let new = core_rows::memory::NewRecord { place: cx.place, text: "a note in ink".into(), fields: Default::default(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"kept beside".to_vec() };
+                        let new = core_rows::memory::NewRecord {
+                            place: cx.place,
+                            text: "a note in ink".into(),
+                            fields: Default::default(),
+                            source: Source::UserStated,
+                            level: core_rows::scope::level::PRIVATE,
+                            written_from: Vec::new(),
+                            origin: b"kept beside".to_vec(),
+                            occurred: None,
+                        };
                         memory.put_record(view, &note_kind(), &writer(cx), new)?.1
                     }
                     "put_over_archive" | "note_over_archive" => {
@@ -355,7 +391,16 @@ impl CompiledBody for PagesBody {
             // in the record table every pack shares), and beside them a count of that table drafted by hand
             // (`keep_count`); `keep_beside_own` answers the two notes alone.
             "keep_count" | "keep_beside_own" => {
-                let note = |origin: &str| core_rows::memory::NewRecord { place: cx.place, text: "a note".into(), fields: Default::default(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: origin.as_bytes().to_vec() };
+                let note = |origin: &str| core_rows::memory::NewRecord {
+                    place: cx.place,
+                    text: "a note".into(),
+                    fields: Default::default(),
+                    source: Source::UserStated,
+                    level: core_rows::scope::level::PRIVATE,
+                    written_from: Vec::new(),
+                    origin: origin.as_bytes().to_vec(),
+                    occurred: None,
+                };
                 let (_, admitted) = memory.put_record(view, &note_kind(), &writer(cx), note(&format!("{} admitted", ask.name)))?;
                 let (_, own) = memory.put_record(view, &ink_note_kind(), &writer(cx), note(&format!("{} own", ask.name)))?;
                 let batch = admitted.and(own);

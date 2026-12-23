@@ -25,6 +25,7 @@ fn the_words_a_row_was_put_with_are_given_where_every_reader_is_given_the_whole_
         level: level::RESTRICTED,
         written_from: vec![],
         origin: b"act-2/nest".to_vec(),
+        occurred: None,
     };
     let (secret, batch) = put_record(&v.view(), &record_kind(), &human(20), secret).unwrap();
     v.apply(&human(20), batch);

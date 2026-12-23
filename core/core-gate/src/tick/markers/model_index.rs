@@ -1185,6 +1185,7 @@ mod tests {
                 level: band,
                 written_from: Vec::new(),
                 origin: tag.as_bytes().to_vec(),
+                occurred: None,
             },
         )
         .expect("put_record");

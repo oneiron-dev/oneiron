@@ -380,6 +380,7 @@ impl Scene {
             level: level::PRIVATE,
             written_from: Vec::new(),
             origin: Vec::new(),
+            occurred: None,
         };
         self.vault.owner_at(PUT_RECORD, &record, home())
     }

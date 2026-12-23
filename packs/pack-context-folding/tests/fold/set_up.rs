@@ -55,7 +55,16 @@ pub fn turn(vault: &mut Vault, text: &str, place: Place) -> RowKey {
 /// the core's `memory.put_record`); its key.
 pub fn turn_at(vault: &mut Vault, text: &str, place: Place, band: u8) -> RowKey {
     use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
-    let input = PutRecordInput { kind: proofs_test_client::kinds::NOTE, text: text.to_string(), fields: Default::default(), source: Source::UserStated, level: band, written_from: Vec::new(), origin: Vec::new() };
+    let input = PutRecordInput {
+        kind: proofs_test_client::kinds::NOTE,
+        text: text.to_string(),
+        fields: Default::default(),
+        source: Source::UserStated,
+        level: band,
+        written_from: Vec::new(),
+        origin: Vec::new(),
+        occurred: None,
+    };
     let frame = core_pack_api::ActInput { place: Some(place), args: postcard::to_allocvec(&input).expect("encodes"), ..core_pack_api::ActInput::default() };
     proofs_host::decode(&proofs_host::done(vault.owner_frame(PUT_RECORD, frame, place), &PUT_RECORD).0)
 }

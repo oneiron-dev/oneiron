@@ -22,7 +22,7 @@ use core_rows::memory::Query;
 use core_rows::memory::{
     EdgeBody, EntityBody, EntityId, NewEdge, NewRecord, Source, TABLE_EDGE, edge_key, record_key,
 };
-use core_rows::scope::Window;
+use core_rows::scope::{Moment, Window};
 use core_rows::store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -554,7 +554,8 @@ fn read_erase_decl() -> VerbDecl {
 // ---------------------------------------------------------------------------------------------
 
 /// A record to keep. Its place is the act's; its id comes from its kind and its origin (the act's
-/// id when the origin is empty), never from its content.
+/// id when the origin is empty), never from its content. When the vault learned it is no field: the
+/// stamp of the write says it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PutRecordInput {
     pub kind: Name,
@@ -564,6 +565,14 @@ pub struct PutRecordInput {
     pub level: u8,
     pub written_from: Vec<RowKey>,
     pub origin: Vec<u8>,
+    /// When what it tells of happened, where the caller knows. Last, and no byte where it is left
+    /// out: the arguments of a caller from before the field are this form's own.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "core_gate_read::opening::read_trailing_option"
+    )]
+    pub occurred: Option<Moment>,
 }
 
 /// An entity to put, or whose own small facts to rewrite. Its id is made from its kind and origin.
@@ -1076,6 +1085,7 @@ fn put_record(
         level: a.level,
         written_from: a.written_from,
         origin: origin_or_act(a.origin, cx),
+        occurred: a.occurred,
     };
     let (id, batch) = core_memory::put_record(view, kind, &wcx, new)?;
     Ok(answer(&record_key(id), batch))
@@ -2024,6 +2034,7 @@ mod tests {
             written_from: Vec::new(),
             // An origin of its own, never the content (Memory's rule of ids): the text's bytes, each moved by one.
             origin: text.bytes().map(|b| b.wrapping_add(1)).collect(),
+            occurred: None,
         }
     }
 
@@ -2114,6 +2125,46 @@ mod tests {
             hits.iter().map(|h| h.key.clone()).collect::<Vec<_>>(),
             vec![key]
         );
+    }
+
+    /// A caller says when what a record tells of occurred, and the stamp of the write says when the vault learned it. The
+    /// arguments of a caller from before the moment, seven fields and no byte after them, are the form of a record that
+    /// names none, and are read as it. A moment cut short is refused, not taken for none.
+    #[test]
+    fn a_record_is_put_with_when_it_occurred_and_a_caller_from_before_the_field_still_puts_one() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        b.owner(ana);
+        let undated = record_input("the kettle is on", Source::UserStated);
+        let dated = PutRecordInput {
+            occurred: Some(Moment(1_546_300_800_000)),
+            ..record_input("we met in the snow", Source::UserStated)
+        };
+        let a = undated.clone();
+        let seven = (
+            a.kind,
+            a.text,
+            a.fields,
+            a.source,
+            a.level,
+            a.written_from,
+            a.origin,
+        );
+        let before = postcard::to_allocvec(&seven).unwrap();
+        assert_eq!(postcard::to_allocvec(&undated).unwrap(), before);
+        let bytes = postcard::to_allocvec(&dated).unwrap();
+        for (args, occurred) in [(before, None), (bytes.clone(), dated.occurred)] {
+            let put = b.call_raw(&PUT_RECORD, ana, world(), args).unwrap();
+            let row = b
+                .view()
+                .get(&output(&put))
+                .expect("the record is in the store");
+            assert_eq!(row.read::<RecordBody>().unwrap().occurred, occurred);
+            assert_eq!(row.stamp.when, b.now(), "learned when it was written");
+        }
+        let cut = bytes[..bytes.len() - 1].to_vec();
+        let refused = b.call_raw(&PUT_RECORD, ana, world(), cut).unwrap_err();
+        assert_eq!(refused.word, super::super::words::INPUT_UNREADABLE);
     }
 
     #[test]

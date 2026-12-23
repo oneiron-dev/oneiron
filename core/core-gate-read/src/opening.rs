@@ -366,7 +366,9 @@ pub fn decode_legacy_preview(bytes: &[u8]) -> Result<OpeningPreview, Refusal> {
     })
 }
 
-fn read_trailing_option<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+/// The reader of an optional field at the end of a form: `None` where the bytes end before it, as they do from every
+/// caller of before the field. Bytes that end inside it, and a value it does not take, are refused.
+pub fn read_trailing_option<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

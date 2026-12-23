@@ -172,7 +172,16 @@ impl Body {
     fn record(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, text: String, number: u8) -> Result<Batch, Refusal> {
         let kind = declaration().kinds.remove(0);
         let origin = [cx.act.to_stored().as_slice(), &[number]].concat();
-        let new = NewRecord { place: cx.place, origin, text, fields: BTreeMap::new(), source: Source::Generated, level: level::PRIVATE, written_from: Vec::new() };
+        let new = NewRecord {
+            place: cx.place,
+            origin,
+            text,
+            fields: BTreeMap::new(),
+            source: Source::Generated,
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+            occurred: None,
+        };
         let cx = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Agent }, at: cx.at };
         core.memory().put_record(view, &kind, &cx, new).map(|(_, batch)| batch)
     }

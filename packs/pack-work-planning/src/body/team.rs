@@ -420,6 +420,7 @@ impl Act<'_> {
             level: level::PRIVATE,
             written_from: vec![task_key(team.row.task)],
             origin,
+            occurred: None,
         };
         let (RecordId(record), batch) = self.core.memory().put_record(
             self.view,

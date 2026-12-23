@@ -199,6 +199,7 @@ fn keep_by(owner: &PurposeSigner, gate: &mut Gate, place: Place, ms: u64) -> Row
         level: core_rows::scope::level::PRIVATE,
         written_from: Vec::new(),
         origin,
+        occurred: None,
     };
     let verb = Name::new("memory.put_record");
     call_by(owner, gate, verb, &input, place, ms);

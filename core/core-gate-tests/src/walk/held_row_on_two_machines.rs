@@ -129,7 +129,16 @@ impl CompiledBody for DiaryBody {
             return Ok(Answer { batch, ..Answer::default() });
         }
         if *name == RECALL {
-            let new = core_rows::memory::NewRecord { place: cx.place, text: WORDS.into(), fields: Default::default(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: vec![page_key()], origin: b"a-recall".to_vec() };
+            let new = core_rows::memory::NewRecord {
+                place: cx.place,
+                text: WORDS.into(),
+                fields: Default::default(),
+                source: Source::UserStated,
+                level: core_rows::scope::level::PRIVATE,
+                written_from: vec![page_key()],
+                origin: b"a-recall".to_vec(),
+                occurred: None,
+            };
             let (_, batch) = memory.put_record(view, &recalled_kind(), &writer, new)?;
             return Ok(Answer { batch, ..Answer::default() });
         }

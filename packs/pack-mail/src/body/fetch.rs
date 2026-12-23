@@ -593,6 +593,7 @@ impl<'a> Landing<'a> {
                     level: level::PRIVATE,
                     written_from: given.then(|| account_key(self.account)).into_iter().collect(),
                     origin,
+                    occurred: None,
                 };
                 let (RecordId(record), put) = self.core.memory().put_record_in_batch(
                     self.view,
@@ -645,6 +646,7 @@ impl<'a> Landing<'a> {
                 level: body.level,
                 written_from: Vec::new(),
                 origin: Id::of(purposes::MESSAGE, &named_by).to_stored().to_vec(),
+                occurred: None,
             };
             let kind = self.body.kind(&kinds::MESSAGE);
             let (RecordId(record), put) = memory.put_record(view, kind, &writer, new)?;

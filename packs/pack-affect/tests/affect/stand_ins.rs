@@ -141,7 +141,16 @@ impl CompiledBody for StandIn {
             let text = postcard::to_allocvec(&kept).expect("plain data").iter().map(|b| format!("{b:02x}")).collect();
             // As the names of `tag` say: the record's field `turn` is the turn's key bytes in lowercase hex.
             let fields = [("turn".to_string(), a.turn.key.iter().map(|b| format!("{b:02x}")).collect::<String>())].into_iter().collect();
-            let new = NewRecord { place, text, fields, source: Source::Observed, level: level::PRIVATE, written_from: vec![a.turn.clone()], origin: cx.act.to_stored().to_vec() };
+            let new = NewRecord {
+                place,
+                text,
+                fields,
+                source: Source::Observed,
+                level: level::PRIVATE,
+                written_from: vec![a.turn.clone()],
+                origin: cx.act.to_stored().to_vec(),
+                occurred: None,
+            };
             let (id, batch) = core.memory().put_record(view, &self.0.kinds[0], &writer, new)?;
             let current = Draft::of(RowKey::new(CURRENT, a.turn.key.clone()), CURRENT, place, &record_key(id));
             answer(&(), batch.and(core.memory().put_table_row(view, &self.0.kinds[1], &writer, current, std::slice::from_ref(&a.turn))?))

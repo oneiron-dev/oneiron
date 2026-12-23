@@ -266,6 +266,7 @@ fn put_version(
         },
         level: level::PRIVATE,
         written_from: Vec::new(),
+        occurred: None,
     };
     let (_, batch) = memory.put_record(view, &plan_kind(), &by, new)?;
     Ok(batch)

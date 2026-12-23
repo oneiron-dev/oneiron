@@ -110,7 +110,16 @@ fn requests(vault: &mut Vault) -> usize {
 /// A note of the Owner's own words at the public level, put by the core's `memory.put_record`, at its version.
 fn public_note(vault: &mut Vault, text: &str) -> SourceAt {
     use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
-    let args = PutRecordInput { kind: Name::new("notes.note"), text: text.into(), fields: Default::default(), source: core_pack_api::rows::memory::Source::UserStated, level: core_pack_api::rows::scope::level::PUBLIC, written_from: vec![], origin: format!("extract-test-public-{}", text.len()).into_bytes() };
+    let args = PutRecordInput {
+        kind: Name::new("notes.note"),
+        text: text.into(),
+        fields: Default::default(),
+        source: core_pack_api::rows::memory::Source::UserStated,
+        level: core_pack_api::rows::scope::level::PUBLIC,
+        written_from: vec![],
+        origin: format!("extract-test-public-{}", text.len()).into_bytes(),
+        occurred: None,
+    };
     let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&args).expect("plain"), ..core_pack_api::ActInput::default() };
     let key: RowKey = proofs_host::decode(&proofs_host::done(vault.owner_frame(PUT_RECORD, frame, home()), &PUT_RECORD).0);
     let version = vault.stored_rows().into_iter().find(|(k, _)| k == &key).map(|(_, row)| row.version()).expect("the note");

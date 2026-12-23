@@ -112,7 +112,16 @@ fn fields_of(counted: &Counted) -> BTreeMap<String, String> {
 /// Memory's write; no Grant by hand; the row is stored with the writer class `Human`), naming the creative's
 /// artifact in `written_from` as its writer owes.
 fn put_result(vault: &mut Vault, counted: &Counted, artifact: &RowKey, place: Place) -> RowKey {
-    let input = PutRecordInput { kind: kinds::RESULT, text: String::new(), fields: fields_of(counted), source: Source::Observed, level: level::PRIVATE, written_from: vec![artifact.clone()], origin: counted.origin.to_vec() };
+    let input = PutRecordInput {
+        kind: kinds::RESULT,
+        text: String::new(),
+        fields: fields_of(counted),
+        source: Source::Observed,
+        level: level::PRIVATE,
+        written_from: vec![artifact.clone()],
+        origin: counted.origin.to_vec(),
+        occurred: None,
+    };
     let frame = ActInput { place: Some(place.clone()), args: postcard::to_allocvec(&input).expect("plain data"), ..ActInput::default() };
     decode(&done(vault.owner_frame(PUT_RECORD, frame, place), &PUT_RECORD).0)
 }

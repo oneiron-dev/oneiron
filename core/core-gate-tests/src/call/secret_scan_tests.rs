@@ -122,7 +122,16 @@ impl CompiledBody for Scribe {
 
 /// The Owner's call of Memory's own write verb with a record of this text.
 fn put(gate: &mut crate::Gate, id: &str, text: &str, ms: u64) -> crate::types::CallAnswer {
-    let record = PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: text.into(), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: id.as_bytes().to_vec() };
+    let record = PutRecordInput {
+        kind: core_memory::shapes::KIND_RECORD,
+        text: text.into(),
+        fields: Default::default(),
+        source: core_rows::memory::Source::UserStated,
+        level: core_rows::scope::level::PRIVATE,
+        written_from: Vec::new(),
+        origin: id.as_bytes().to_vec(),
+        occurred: None,
+    };
     call(gate, id, PUT_RECORD.as_str(), &record, home(), at(ms))
 }
 

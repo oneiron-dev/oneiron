@@ -964,6 +964,7 @@ impl ToolsBody {
                 &cx.act.to_stored(),
             ]
             .concat(),
+            occurred: None,
         };
         let kept = QualificationRow {
             suite: receipt.suite,

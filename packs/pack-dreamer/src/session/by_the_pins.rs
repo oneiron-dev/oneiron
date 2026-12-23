@@ -247,6 +247,7 @@ fn the_marks_are_found_by_the_taggers_number_as_far_as_the_owner_sets() {
         },
         source: Source::Inferred,
         level: 0,
+        occurred: None,
     };
     let stamp = Stamp {
         who: id("tagger"),

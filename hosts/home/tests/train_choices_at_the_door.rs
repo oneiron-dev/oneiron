@@ -22,6 +22,7 @@ fn train_choices_at_the_door() {
             level: level::PRIVATE,
             written_from: Vec::new(),
             origin: Vec::new(),
+            occurred: None,
         };
         home.owner(PUT_RECORD.as_str(), json!(record))
     });

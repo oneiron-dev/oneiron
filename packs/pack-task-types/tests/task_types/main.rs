@@ -79,6 +79,7 @@ pub fn a_task_at_level(vault: &mut Vault, text: &str, place: Place, level: u8) -
         written_from: Vec::new(),
         // An origin of its own, never the content (Memory's rule of ids).
         origin: Id::of(TEST, &[text.as_bytes(), b"origin"]).to_stored().to_vec(),
+        occurred: None,
     };
     done_as(at(vault, None, &PUT_RECORD, &input, place), &PUT_RECORD)
 }

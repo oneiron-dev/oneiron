@@ -431,6 +431,7 @@ impl Desk {
             level: level::PUBLIC,
             written_from: Vec::new(),
             origin: Vec::new(),
+            occurred: None,
         };
         self.memory(PUT_RECORD, &put)
     }

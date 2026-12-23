@@ -99,7 +99,16 @@ pub(super) fn take(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: 
     // whose reach covers its place and whose floor reaches its band, so the band is the sealed one: the Owner
     // reads what arrived, and nobody else does, by Memory's search or by this pack's list. AN ADMIN READS
     // NOTHING OF IT until a record kind can name its readers (request MAKER-N5).
-    let new = NewRecord { place: cx.place, text, fields, source: Source::ToolOutput, level: level::SEALED, written_from: Vec::new(), origin };
+    let new = NewRecord {
+        place: cx.place,
+        text,
+        fields,
+        source: Source::ToolOutput,
+        level: level::SEALED,
+        written_from: Vec::new(),
+        origin,
+        occurred: None,
+    };
     let (RecordId(arrived), put) = core.memory().put_record(view, body.kind(&kinds::ARRIVED), &writer, new)?;
     done(&Taken { arrived }, put.and(Batch::new().expect(key, expected).put(flood)))
 }

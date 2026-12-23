@@ -102,7 +102,16 @@ pub(super) fn draft_put(body: &MailBody, cx: &ActContext, view: &dyn View, core:
         written_from = carried.sources();
     }
     let origin = Id::of(purposes::DRAFT, &[&id.to_stored(), &revision.to_be_bytes()]).to_stored().to_vec();
-    let new = NewRecord { place: cx.place, text: args.text, fields, source: Source::Generated, level: level::PRIVATE, written_from, origin };
+    let new = NewRecord {
+        place: cx.place,
+        text: args.text,
+        fields,
+        source: Source::Generated,
+        level: level::PRIVATE,
+        written_from,
+        origin,
+        occurred: None,
+    };
     let (RecordId(draft), put) = core.memory().put_record(view, body.kind(&kinds::DRAFT), &write_context(cx, WriterClass::Agent), new)?;
     let row = OutgoingRow { account: args.account, login: account.login, revision, draft, answers: args.answers, state: OutgoingState::Drafted, sent_under: None, message_id: None, provider_id: None, provider_thread: None, failed_with: None, settled_at: None };
     // The outgoing row is written from its account's row: whoever may read the account at the row's place may read
@@ -212,7 +221,16 @@ pub(super) fn draft_put_parts(body: &MailBody, cx: &ActContext, view: &dyn View,
     let origin = Id::of(purposes::DRAFT, &[&args.outgoing.to_stored(), &revision.to_be_bytes()]).to_stored().to_vec();
     // The revision is written from the parts' sources as the parts' row is: the erase of one of them takes the words
     // that would carry it (the envelope's row), so a send already journalled does not leave with the part either.
-    let new = NewRecord { place: cx.place, text: current.text, fields, source: Source::Generated, level: level::PRIVATE, written_from: sources, origin };
+    let new = NewRecord {
+        place: cx.place,
+        text: current.text,
+        fields,
+        source: Source::Generated,
+        level: level::PRIVATE,
+        written_from: sources,
+        origin,
+        occurred: None,
+    };
     let (RecordId(draft), put) = core.memory().put_record(view, body.kind(&kinds::DRAFT), &writer, new)?;
     let row = OutgoingRow { account: old.account, login: account.login, revision, draft, answers: old.answers, state: OutgoingState::Drafted, sent_under: None, message_id: None, provider_id: None, provider_thread: None, failed_with: None, settled_at: None };
     let key = outgoing_key(args.outgoing);

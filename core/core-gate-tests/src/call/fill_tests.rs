@@ -434,7 +434,16 @@ fn g1_a_done_fill_found_again_is_judged_with_the_outer_audience_as_it_stands_now
     let mut gate = installed(&dir, &["alpha"]);
     let (second, _, _) = crate::g1::second_person(&mut gate);
     give(&mut gate, second, "the second person may read", &[&core_decls::grant::powers::READ], 1_500);
-    let record = crate::core_body::part_a::memory::PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "for the two of us".into(), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"record 1".to_vec() };
+    let record = crate::core_body::part_a::memory::PutRecordInput {
+        kind: core_memory::shapes::KIND_RECORD,
+        text: "for the two of us".into(),
+        fields: Default::default(),
+        source: core_rows::memory::Source::UserStated,
+        level: core_rows::scope::level::PRIVATE,
+        written_from: Vec::new(),
+        origin: b"record 1".to_vec(),
+        occurred: None,
+    };
     done(call(&mut gate, "a record", "memory.put_record", &record, home(), at(1_550)));
     let shown = |gate: &mut Gate, ms: u64| {
         let args = postcard::to_allocvec(&("alpha".to_string(), "then refuse, count the records".to_string())).expect("a test value encodes");

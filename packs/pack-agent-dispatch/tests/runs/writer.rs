@@ -245,6 +245,7 @@ mod sealed_source_support {
                         level: level::PRIVATE,
                         written_from: Vec::new(),
                         origin,
+                        occurred: None,
                     },
                 )?;
                 let output = postcard::to_allocvec(&Ran {
@@ -479,6 +480,7 @@ mod sealed_source_support {
                         level: level::PRIVATE,
                         written_from: Vec::new(),
                         origin: req.origin,
+                        occurred: None,
                     },
                 )?;
                 let key = record_key(id);

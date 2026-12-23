@@ -288,6 +288,7 @@ pub(crate) fn put_record_read(
         writer: cx.writer,
         source: new.source,
         level: new.level,
+        occurred: new.occurred,
     };
     let mut batch = Batch::new()
         .expect(key.clone(), Expected::Absent)

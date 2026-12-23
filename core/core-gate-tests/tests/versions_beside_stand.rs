@@ -1200,6 +1200,7 @@ fn erase_wipes_versions_beside_and_redaction_seals_derived_version() {
             level: level::PRIVATE,
             written_from: Vec::new(),
             origin: b"source-rec-1".to_vec(),
+            occurred: None,
         },
         place,
     ));
@@ -1585,6 +1586,7 @@ fn settle_versions_refuses_later_stands_records_undeclared_and_core_tables() {
             level: level::PRIVATE,
             written_from: Vec::new(),
             origin: b"rec-settle-guard".to_vec(),
+            occurred: None,
         },
         place,
     ));

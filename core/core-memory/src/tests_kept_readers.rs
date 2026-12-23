@@ -78,7 +78,17 @@ fn g50_a_record_written_from_a_private_threads_turn_is_read_by_its_roster_standi
     apply(&mut handle, 6, rows(batch, TABLE_THREAD, &KIND_THREAD_AUDIENCE, place("thread"), thread.to_bytes(), id("the thread")));
     let summary = record_key(RecordId::of(&[b"a summary"]));
     let lineage = crate::lineage::lineage_for(&store.snapshot(), std::slice::from_ref(&turn)).expect("the turn is a source");
-    let body = RecordBody { text: "a summary of the private word".into(), fields: Default::default(), writer: Writer { id: id("ana"), class: WriterClass::Human }, source: Source::UserStated, level: level::PRIVATE };
+    let body = RecordBody {
+        text: "a summary of the private word".into(),
+        fields: Default::default(),
+        writer: Writer {
+            id: id("ana"),
+            class: WriterClass::Human,
+        },
+        source: Source::UserStated,
+        level: level::PRIVATE,
+        occurred: None,
+    };
     let written = Batch::new().put(Draft::of(summary.clone(), crate::shapes::KIND_RECORD, place("room"), &body)).put(crate::lineage::lineage_draft(&summary, place("room"), &lineage));
     apply(&mut handle, 7, written.clone());
 
@@ -151,7 +161,17 @@ fn g50_the_source_judge_ends_on_a_row_naming_itself_two_rows_naming_each_other_a
     let mut chain = vec![start.clone()];
     for n in 0..64u64 {
         let key = record_key(RecordId::of(&[n.to_le_bytes().as_slice()]));
-        let body = RecordBody { text: format!("link {n}"), fields: Default::default(), writer: Writer { id: id("ana"), class: WriterClass::Human }, source: Source::UserStated, level: level::PRIVATE };
+        let body = RecordBody {
+            text: format!("link {n}"),
+            fields: Default::default(),
+            writer: Writer {
+                id: id("ana"),
+                class: WriterClass::Human,
+            },
+            source: Source::UserStated,
+            level: level::PRIVATE,
+            occurred: None,
+        };
         let lineage = crate::lineage::lineage_for(&store.snapshot(), &chain[chain.len() - 1..]).expect("the link before stands");
         apply(&mut handle, 12 + n, Batch::new().put(Draft::of(key.clone(), crate::shapes::KIND_RECORD, place("thread"), &body)).put(crate::lineage::lineage_draft(&key, place("thread"), &lineage)));
         chain.push(key);
@@ -244,6 +264,7 @@ fn root_house_room_does_not_leak_absent_child_derived_row() {
         },
         source: Source::UserStated,
         level: level::PRIVATE,
+        occurred: None,
     };
     let derived_batch = Batch::new()
         .put(Draft::of(
@@ -461,6 +482,7 @@ fn root_house_room_does_not_block_child_subplace_derived_row() {
         },
         source: Source::UserStated,
         level: level::PRIVATE,
+        occurred: None,
     };
     apply(
         &mut handle,
@@ -612,6 +634,7 @@ fn root_house_room_preserves_belongs_home_reads() {
             },
             source: Source::UserStated,
             level: level::PRIVATE,
+            occurred: None,
         };
         apply(
             handle,

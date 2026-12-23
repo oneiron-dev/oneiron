@@ -91,6 +91,7 @@ impl ClipboardBody {
             level: level::SEALED,
             written_from: Vec::new(),
             origin: cx.act.to_stored().to_vec(),
+            occurred: None,
         };
         let (id, batch) = memory.put_record(view, self.kind(&kinds::CLIP), &write_context(cx), new)?;
         Ok(Answer { output: encode(&Captured { clip: id.0 }), batch, ..Answer::default() })

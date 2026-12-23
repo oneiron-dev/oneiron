@@ -84,7 +84,16 @@ impl CompiledBody for DocumentsStandIn {
         if name == &FORK {
             let fork: ForkArgs = postcard::from_bytes(&args).expect("fork args");
             let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at };
-            let new = NewRecord { place: cx.place, text: fork.text, fields: Default::default(), source: Source::UserStated, level: fork.level, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
+            let new = NewRecord {
+                place: cx.place,
+                text: fork.text,
+                fields: Default::default(),
+                source: Source::UserStated,
+                level: fork.level,
+                written_from: Vec::new(),
+                origin: cx.act.to_stored().to_vec(),
+                occurred: None,
+            };
             let (RecordId(id), batch) = memory.put_record(view, &kind(), &writer, new)?;
             Ok(Answer { output: postcard::to_allocvec(&id).expect("an id"), batch, ..Answer::default() })
         } else {

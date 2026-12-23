@@ -431,6 +431,7 @@ fn memo_batch(g: &Gate, writer: Id, origin: &[u8], written_from: Vec<RowKey>) ->
         level: 0,
         written_from,
         origin: origin.to_vec(),
+        occurred: None,
     };
     let (record, batch) = core_memory::put_record(&g.store.snapshot(), &kind, &cx, new).expect("Memory's move");
     (core_rows::memory::record_key(record), batch)

@@ -30,6 +30,7 @@ fn owners_row(vault: &mut Vault, text: &str) -> RowKey {
         level: core_pack_api::rows::scope::level::PRIVATE,
         written_from: Vec::new(),
         origin: b"owner-sovereign-program".to_vec(),
+        occurred: None,
     };
     let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&put).expect("plain data"), ..Default::default() };
     let (bytes, _) = proofs_host::done(vault.call(None, PUT_RECORD, frame, home()), &PUT_RECORD);

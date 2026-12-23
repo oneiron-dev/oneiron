@@ -99,6 +99,7 @@ impl Lab {
                 level: level::PRIVATE,
                 written_from: Vec::new(),
                 origin: Vec::new(),
+                occurred: None,
             };
             c.by(&c.team.lead, PUT_RECORD.as_str(), json!(record))
         };

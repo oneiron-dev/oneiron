@@ -5,10 +5,10 @@ use core_gate::types::CallAnswer;
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::memory::Source;
-use core_pack_api::rows::scope::{Place, Window, level};
+use core_pack_api::rows::scope::{Moment, Place, Window, level};
 use core_pack_api::rows::store::RowKey;
 use core_secret::KeyHandle;
-use pack_recall_ranking::forms::{AskArgs, Reply};
+use pack_recall_ranking::forms::{AskArgs, Reply, Step, StepArgs};
 use pack_recall_ranking::{body, declaration, verbs};
 use proofs_host::{Build, Vault, decode, done};
 
@@ -43,6 +43,21 @@ pub fn opened_with_links() -> Vault {
 /// A record of Memory's own indexed kind, put by the Owner with the core's own verb at `place`, its id made from
 /// `origin` (never from its text). Its key.
 pub fn record_at(vault: &mut Vault, origin: &str, text: &str, place: Place) -> RowKey {
+    put_record(vault, origin, text, place, None)
+}
+
+/// [`record`] that says when what it tells of occurred.
+pub fn record_that_occurred(vault: &mut Vault, origin: &str, text: &str, at: Moment) -> RowKey {
+    put_record(vault, origin, text, home(), Some(at))
+}
+
+fn put_record(
+    vault: &mut Vault,
+    origin: &str,
+    text: &str,
+    place: Place,
+    occurred: Option<Moment>,
+) -> RowKey {
     let new = PutRecordInput {
         kind: core_memory::shapes::KIND_RECORD,
         text: text.into(),
@@ -51,6 +66,7 @@ pub fn record_at(vault: &mut Vault, origin: &str, text: &str, place: Place) -> R
         level: level::PRIVATE,
         written_from: Vec::new(),
         origin: origin.as_bytes().to_vec(),
+        occurred,
     };
     let frame = ActInput { place: Some(place), args: postcard::to_allocvec(&new).expect("plain data"), ..ActInput::default() };
     decode(&done(vault.call(None, PUT_RECORD, frame, place), &PUT_RECORD).0)
@@ -76,6 +92,17 @@ pub fn ask_by(vault: &mut Vault, who: Option<KeyHandle>, args: &AskArgs) -> Repl
 
 pub fn ask(vault: &mut Vault, args: &AskArgs) -> Reply {
     ask_by(vault, None, args)
+}
+
+/// A `recall.step` by the Owner at `home()` that is done: its reply.
+pub fn step(vault: &mut Vault, handle: Option<Vec<u8>>, step: Step) -> Reply {
+    let args = postcard::to_allocvec(&StepArgs { handle, step }).expect("plain data");
+    let frame = ActInput {
+        place: Some(home()),
+        args,
+        ..ActInput::default()
+    };
+    decode(&done(vault.call(None, verbs::STEP, frame, home()), &verbs::STEP).0)
 }
 
 /// A question at light effort, with no window (the effort adds its anchor of now).
@@ -155,7 +182,16 @@ pub fn withdraw(vault: &mut Vault, key: &RowKey) {
 
 /// A record written from `source`, put by the Owner with the core's own verb: its key.
 pub fn derived(vault: &mut Vault, origin: &str, text: &str, source: &RowKey) -> RowKey {
-    let new = PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: text.into(), fields: Default::default(), source: Source::Inferred, level: level::PRIVATE, written_from: vec![source.clone()], origin: origin.as_bytes().to_vec() };
+    let new = PutRecordInput {
+        kind: core_memory::shapes::KIND_RECORD,
+        text: text.into(),
+        fields: Default::default(),
+        source: Source::Inferred,
+        level: level::PRIVATE,
+        written_from: vec![source.clone()],
+        origin: origin.as_bytes().to_vec(),
+        occurred: None,
+    };
     let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&new).expect("plain data"), ..ActInput::default() };
     decode(&done(vault.call(None, PUT_RECORD, frame, home()), &PUT_RECORD).0)
 }

@@ -198,6 +198,7 @@ pub fn file(
         level: level::PRIVATE,
         written_from: Vec::new(),
         origin,
+        occurred: None,
     };
     let (RecordId(revision), record_batch) =
         core.memory()

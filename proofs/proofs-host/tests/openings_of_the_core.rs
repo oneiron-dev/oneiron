@@ -174,6 +174,7 @@ fn openings_of_the_core() {
             level: 0,
             written_from: vec![],
             origin: vec![],
+            occurred: None,
         };
         let notes = Place::whole_world(id(0, "notes"));
         let row = decode(&owner(v, PUT_RECORD, &note, notes));

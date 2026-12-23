@@ -135,7 +135,17 @@ fn a_record_that_does_not_read_or_is_of_another_key_or_holds_outputs_out_of_orde
     let output = |path: &str| StoredOutput { path: path.into(), sha256: [0; 32], size_bytes: 0, blob: BlobHash([0; 32]) };
     let result = |key: ReapiDigest, outputs: Vec<StoredOutput>| ResultRow { key, outputs, exit_code: 0, log: None, run: who, run_tree: who, fence: Fence { name: "f".into(), proved: false } };
     let record = |fields: BTreeMap<String, String>| {
-        let body = RecordBody { text: String::new(), fields, writer: Writer { id: who, class: WriterClass::Outside }, source: Source::ToolOutput, level: 1 };
+        let body = RecordBody {
+            text: String::new(),
+            fields,
+            writer: Writer {
+                id: who,
+                class: WriterClass::Outside,
+            },
+            source: Source::ToolOutput,
+            level: 1,
+            occurred: None,
+        };
         Row::new(kinds::RESULT, place, stamp, postcard::to_allocvec(&body).unwrap())
     };
     let good = result(key, vec![output("a"), output("b")]);

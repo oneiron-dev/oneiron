@@ -85,7 +85,20 @@ fn due_in(vault: &Vault, ms: u64) -> Schedule {
 /// (with the field that names a promise) the Owner's word that releases it.
 fn record(vault: &mut Vault, text: &str, fields: &[(&str, String)]) -> RowKey {
     let fields: BTreeMap<String, String> = fields.iter().map(|(name, value)| (name.to_string(), value.clone())).collect();
-    let input = PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: text.into(), fields, source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: [b"test origin of: ".as_slice(), &Id::of(TEST, &[text.as_bytes()]).to_stored()].concat() };
+    let input = PutRecordInput {
+        kind: core_memory::shapes::KIND_RECORD,
+        text: text.into(),
+        fields,
+        source: Source::UserStated,
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+        origin: [
+            b"test origin of: ".as_slice(),
+            &Id::of(TEST, &[text.as_bytes()]).to_stored(),
+        ]
+        .concat(),
+        occurred: None,
+    };
     let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&input).expect("plain data"), ..ActInput::default() };
     let (output, _) = done(vault.owner_frame(memory_verbs::PUT_RECORD, frame, home()), &memory_verbs::PUT_RECORD);
     decode(&output)

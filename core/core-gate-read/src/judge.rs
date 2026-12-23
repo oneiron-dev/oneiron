@@ -4329,6 +4329,7 @@ mod tests {
                 level: level::PRIVATE,
                 written_from,
                 origin: origin.to_vec(),
+                occurred: None,
             };
             let (rid, batch) = core_memory::put_record(&store.snapshot(), &memo, &cx, new)
                 .expect("the memo is put");

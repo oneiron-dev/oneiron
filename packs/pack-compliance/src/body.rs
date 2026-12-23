@@ -241,6 +241,7 @@ fn put_rows(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, held: &InFor
             // A record that does not show cannot be named as a source: the new one would be read by no one.
             written_from: at_place.filter(|stands| stands.words.is_some()).map(|stands| record_key(stands.names.record)).into_iter().collect(),
             origin,
+            occurred: None,
         };
         let (record, put) = core.memory().put_record(view, record_kind, &by, new)?;
         batch = batch.and(put);

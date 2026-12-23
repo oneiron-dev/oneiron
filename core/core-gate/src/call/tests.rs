@@ -248,6 +248,7 @@ fn put_record_frame(text: &str, origin: &[u8]) -> Vec<u8> {
         level: level::PRIVATE,
         written_from: Vec::new(),
         origin: origin.to_vec(),
+        occurred: None,
     };
     ActInput {
         place: Some(world()),

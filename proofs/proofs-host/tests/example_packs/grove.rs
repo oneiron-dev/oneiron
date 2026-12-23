@@ -137,7 +137,16 @@ impl CompiledBody for GroveBody {
             done(&(), core.delete_own_kind_picked(view, &writer(cx), &tree_key(felled), pick)?)
         } else if name == &WRITE_NOTE {
             let text: String = args(input)?;
-            let new = NewRecord { place: cx.place, text, fields: Default::default(), source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
+            let new = NewRecord {
+                place: cx.place,
+                text,
+                fields: Default::default(),
+                source: Source::UserStated,
+                level: level::PRIVATE,
+                written_from: Vec::new(),
+                origin: cx.act.to_stored().to_vec(),
+                occurred: None,
+            };
             let (RecordId(id), batch) = memory.put_record(view, self.kind(&NOTE), &writer(cx), new)?;
             done(&id, batch)
         } else if name == &BIND {

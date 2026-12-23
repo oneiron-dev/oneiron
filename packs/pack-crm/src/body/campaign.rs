@@ -248,7 +248,16 @@ pub(crate) fn ladder_put(call: &Call, new: LadderPut) -> Result<Answer, Refusal>
     crate::ladder::check_ladder(&new.ladder).map_err(|why| refuse(words::LADDER_INVALID, why))?;
     let text = new.ladder.stages.iter().map(|stage| stage.label.as_str()).collect::<Vec<_>>().join("\n");
     let fields = [(rows::LADDER_FIELD.to_owned(), serde_json::to_string(&new.ladder).expect("plain data"))].into_iter().collect();
-    let record = NewRecord { place: call.cx.place, text, fields, source: call.source(), level: level::PRIVATE, written_from: Vec::new(), origin: rows::origin(&[b"ladder", &call.cx.act.to_stored()]) };
+    let record = NewRecord {
+        place: call.cx.place,
+        text,
+        fields,
+        source: call.source(),
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+        origin: rows::origin(&[b"ladder", &call.cx.act.to_stored()]),
+        occurred: None,
+    };
     let (RecordId(ladder), batch) = call.core.memory().put_record(call.view, call.kind(&kinds::LADDER), &call.writer(), record)?;
     done(&LadderAnswer { ladder }, batch)
 }

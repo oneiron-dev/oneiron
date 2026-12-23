@@ -589,6 +589,7 @@ fn what_a_run_recalls_is_gathered_by_a_plan_with_its_program_in_a_vault_as_it_is
             level: level::PRIVATE,
             written_from: Vec::new(),
             origin: origin.as_bytes().to_vec(),
+            occurred: None,
         };
         desk.owner(PUT_RECORD.as_str(), json!(new));
     }

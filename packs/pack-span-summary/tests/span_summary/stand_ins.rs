@@ -106,7 +106,16 @@ impl CompiledBody for TalkBody {
             if posted.summary_reply {
                 fields.insert("talk.summary_of".to_string(), "earlier".to_string());
             }
-            let new = NewRecord { place: cx.place, text: posted.text, fields, source: Source::UserStated, level: posted.level, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
+            let new = NewRecord {
+                place: cx.place,
+                text: posted.text,
+                fields,
+                source: Source::UserStated,
+                level: posted.level,
+                written_from: Vec::new(),
+                origin: cx.act.to_stored().to_vec(),
+                occurred: None,
+            };
             let (RecordId(id), batch) = memory.put_record(view, &self.0.kinds[0], &person(cx), new)?;
             done(&id, batch)
         } else if name == &READ_SPAN {

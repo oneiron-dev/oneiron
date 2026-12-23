@@ -41,6 +41,7 @@ fn record(store: &Store, handle: &mut WriteHandle, origin: &str) -> RowKey {
         level: 0,
         written_from: vec![],
         origin: origin.as_bytes().to_vec(),
+        occurred: None,
     };
     let (rid, batch) = put_record(&store.snapshot(), &kind, &cx(10), new).expect("the record is put");
     apply(handle, 10, batch);

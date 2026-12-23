@@ -248,6 +248,15 @@ fn told(how: &str, text: &str, state: &str) -> String {
 }
 
 fn memo(gate: &mut Gate, origin: &str, ms: u64) {
-    let memo = PutRecordInput { kind: MEMO, text: format!("the memo {origin}"), fields: BTreeMap::new(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: origin.as_bytes().to_vec() };
+    let memo = PutRecordInput {
+        kind: MEMO,
+        text: format!("the memo {origin}"),
+        fields: BTreeMap::new(),
+        source: Source::UserStated,
+        level: core_rows::scope::level::PRIVATE,
+        written_from: Vec::new(),
+        origin: origin.as_bytes().to_vec(),
+        occurred: None,
+    };
     done(call(gate, origin, "memory.put_record", &memo, home(), at(ms)));
 }

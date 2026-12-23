@@ -39,6 +39,7 @@ fn a_redaction_arrives(reversed: bool, deleted_here: bool) {
         level: 0,
         written_from: vec![source.clone()],
         origin: b"d1".to_vec(),
+        occurred: None,
     };
     let (rid, batch) = put_record(&b.view(), &memo_kind(), &b.cx(20), summary).expect("the summary");
     b.write(20, batch);

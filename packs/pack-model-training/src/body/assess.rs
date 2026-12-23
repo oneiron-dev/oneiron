@@ -515,6 +515,7 @@ impl Records<'_> {
             level: level::SEALED,
             written_from,
             origin: origin.to_stored().to_vec(),
+            occurred: None,
         };
         let kind = self.pack.kind(&kinds::TEST_OUTPUT);
         let (RecordId(id), put) = memory.put_record(self.view, kind, &by, record)?;

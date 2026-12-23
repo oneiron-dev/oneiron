@@ -79,6 +79,7 @@ pub fn put_with_log(act: &Act, row: &VerdictRow, log: &[u8]) -> Result<Batch, Re
         level: level::PRIVATE,
         written_from,
         origin: [&row.verdict.to_stored()[..], &act.cx.act.to_stored()[..]].concat(),
+        occurred: None,
     };
     let (RecordId(log_record), put) = act.core.memory().put_record(act.view, act.kind(&kinds::VERDICT_LOG), &act.writer(), new)?;
     Ok(put.and(act.put_verdict(&VerdictRow { log_record: Some(log_record), log_bytes: log.len() as u64, ..row.clone() })?))

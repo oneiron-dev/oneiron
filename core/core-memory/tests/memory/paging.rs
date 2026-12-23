@@ -26,7 +26,16 @@ fn the_pages_of_a_listing_are_the_whole_narrowed_listing_and_no_hidden_row_short
     let kind = kinds().into_iter().find(|k| k.name == KIND_RECORD).expect("the record kind");
     let mut put = |place: Place, text: &str, at: u64| -> RowKey {
         let cx = WriteContext { writer: Writer { id: id("writer-a"), class: WriterClass::Human }, at: Moment(at) };
-        let new = NewRecord { place, text: text.into(), fields: Default::default(), source: Source::Observed, level: 0, written_from: Vec::new(), origin: format!("act-{at}/1").into_bytes() };
+        let new = NewRecord {
+            place,
+            text: text.into(),
+            fields: Default::default(),
+            source: Source::Observed,
+            level: 0,
+            written_from: Vec::new(),
+            origin: format!("act-{at}/1").into_bytes(),
+            occurred: None,
+        };
         let (record, batch) = put_record(&store.snapshot(), &kind, &cx, new).expect("a record is put");
         let stamp = Stamp { who: cx.writer.id, when: cx.at, basis: id("act"), machine: id("machine") };
         handle.apply(Change::from_batch(batch, &stamp)).expect("the batch applies");

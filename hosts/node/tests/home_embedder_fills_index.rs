@@ -215,6 +215,7 @@ impl Lab {
             level: level::PRIVATE,
             written_from: Vec::new(),
             origin: self.vault.now().to_le_bytes().to_vec(),
+            occurred: None,
         };
         decode(&self.call(PUT_RECORD, at(home(), &new)))
     }

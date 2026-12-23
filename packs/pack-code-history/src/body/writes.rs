@@ -193,7 +193,16 @@ impl Act<'_> {
             let fields = BTreeMap::from([(field.0.to_owned(), field.1)]);
             let origin = [&act[..], b"/name/", &(number as u64).to_le_bytes()].concat();
             let written_from = named_from.into_iter().chain([repository.clone()]).collect();
-            let new = NewRecord { place: self.place, text: path, fields, source: Source::UserStated, level: level::PRIVATE, written_from, origin };
+            let new = NewRecord {
+                place: self.place,
+                text: path,
+                fields,
+                source: Source::UserStated,
+                level: level::PRIVATE,
+                written_from,
+                origin,
+                occurred: None,
+            };
             let (RecordId(name), with) = memory.put_record_in_batch(self.view, self.kind(&kinds::PATH_NAME), &writer, new, &batch)?;
             stored.named.insert(name, entry);
             batch = batch.and(with);
@@ -205,7 +214,16 @@ impl Act<'_> {
     fn put_commit(&self, repository: &RowKey, message: String, mut stored: CommitStored, tree: Option<&StoredTree>, mut batch: Batch) -> Result<(Id, Batch), Refusal> {
         let (memory, writer) = (self.core.memory(), self.writer());
         let act = self.cx.act.to_stored();
-        let record = |text: String, fields: BTreeMap<String, String>, origin: Vec<u8>| NewRecord { place: self.place, text, fields, source: Source::UserStated, level: level::PRIVATE, written_from: vec![repository.clone()], origin };
+        let record = |text: String, fields: BTreeMap<String, String>, origin: Vec<u8>| NewRecord {
+            place: self.place,
+            text,
+            fields,
+            source: Source::UserStated,
+            level: level::PRIVATE,
+            written_from: vec![repository.clone()],
+            origin,
+            occurred: None,
+        };
         if let Some(tree) = tree {
             // The key's value is the size of one part: a larger tree is kept in more Records and is not refused.
             let part = self.cx.settings.get(&keys::SNAPSHOT_FILES).and_then(Value::as_int).unwrap_or(keys::SNAPSHOT_FILES_DEFAULT).max(1) as usize;
@@ -322,7 +340,16 @@ impl Act<'_> {
         let (at, repository) = self.in_repository(args.repository)?;
         at.commit(args.repository, args.base)?;
         let fields = BTreeMap::from([("repository".to_owned(), id_text(args.repository)), ("base".to_owned(), id_text(args.base))]);
-        let new = NewRecord { place: at.place, text: args.intent, fields, source: Source::UserStated, level: level::PRIVATE, written_from: vec![repository], origin: at.cx.act.to_stored().to_vec() };
+        let new = NewRecord {
+            place: at.place,
+            text: args.intent,
+            fields,
+            source: Source::UserStated,
+            level: level::PRIVATE,
+            written_from: vec![repository],
+            origin: at.cx.act.to_stored().to_vec(),
+            occurred: None,
+        };
         let (RecordId(change), batch) = at.core.memory().put_record(at.view, at.kind(&kinds::CHANGE), &at.writer(), new)?;
         done(&ChangeNamed { change }, batch, words::OPENED)
     }

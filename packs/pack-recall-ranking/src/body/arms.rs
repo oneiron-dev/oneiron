@@ -467,9 +467,10 @@ impl Run<'_> {
         }
     }
 
-    /// The rows whose clocks meet the window: the nearest, or, where the leg says so, the earliest. Without a window the
-    /// rows nearest now are an operation's (`nearest_now`), once the room the matches leave is known. A window is read
-    /// once: made again deeper, the leg hands on the next of the rows it left.
+    /// The rows whose clocks meet the window: the nearest, or, where the leg says so, the earliest. Of the records of the
+    /// ask's own window, while nothing else ranks them, the first to occur (`asks_only_when`). Without a window the rows
+    /// nearest now are an operation's (`nearest_now`), once the room the matches leave is known. A window is read once:
+    /// made again deeper, the leg hands on the next of the rows it left.
     fn by_time(&mut self, reading: &Reading) -> Option<Listed> {
         let window = self.window_of(reading.leg)?;
         let asked = self.asked;
@@ -503,7 +504,8 @@ impl Run<'_> {
         let mut rows = if reading.leg.with.contains_key(TAKE) {
             first_of_window(rows, window, most)
         } else {
-            nearest_of_window(rows, window, asked.cx.at.0, most)
+            let nothing_else = reading.leg.window.is_none() && self.asks_only_when();
+            nearest_of_window(rows, window, asked.cx.at.0, most, nothing_else)
         };
         if self.by_budget {
             let rest = rows.split_off(limit.min(rows.len()));

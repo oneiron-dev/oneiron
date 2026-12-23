@@ -423,6 +423,7 @@ fn turn(vault: &mut Vault, number: usize, speaker: &str, text: &str, place: Plac
         level: level::PRIVATE,
         written_from: Vec::new(),
         origin: encode(&(number, place)),
+        occurred: None,
     };
     let answer = vault.call(None, PUT_RECORD, at(place, &new), place);
     done(answer, &PUT_RECORD);

@@ -475,6 +475,7 @@ impl Act<'_> {
                 level: shown.level(),
                 written_from: shown.sources(),
                 origin: if numbered { observation_origin(turn, made).to_vec() } else { self.cx.act.to_stored().to_vec() },
+                occurred: None,
             };
             let (record, put) = memory.put_record(self.view, self.kind(&kinds::OBSERVATION), &self.writer(), new)?;
             let names = Current { record: record_key(record), made };

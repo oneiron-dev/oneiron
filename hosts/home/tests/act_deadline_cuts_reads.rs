@@ -91,6 +91,7 @@ fn a_tight_deadline_ends_a_read_of_the_core_on_its_way_and_the_act_gives_what_it
             level: level::PRIVATE,
             written_from: Vec::new(),
             origin: n.to_be_bytes().to_vec(),
+            occurred: None,
         };
         let (_, partial) = act(&mut vault, PUT_RECORD, &new, Some(1));
         assert!(!partial, "a write is whole");

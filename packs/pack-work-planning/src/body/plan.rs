@@ -259,6 +259,7 @@ impl Act<'_> {
             )
             .to_stored()
             .to_vec(),
+            occurred: None,
         };
         let (RecordId(plan), batch) =
             self.core

@@ -18,7 +18,16 @@ fn member(name: &str) -> ScopeValue {
     reader_scope(id(name), Moment(1000), Proved::Sights(&[Sight { place: whole(), window: Window::ALWAYS, floor: level::SEALED }]))
 }
 fn clip(v: &mut Vault, by: &WriteContext, text: &str, band: u8, from: Vec<RowKey>) -> RowKey {
-    let new = NewRecord { place: whole(), text: text.into(), fields: Default::default(), source: Source::UserStated, level: band, written_from: from, origin: format!("act-{}/1", by.at.0).into_bytes() };
+    let new = NewRecord {
+        place: whole(),
+        text: text.into(),
+        fields: Default::default(),
+        source: Source::UserStated,
+        level: band,
+        written_from: from,
+        origin: format!("act-{}/1", by.at.0).into_bytes(),
+        occurred: None,
+    };
     let (rid, batch) = put_record(&v.view(), &record_kind(), by, new).expect("the record is put");
     v.apply(by, batch);
     record_key(rid)

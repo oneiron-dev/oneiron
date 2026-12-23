@@ -45,7 +45,16 @@ impl Vault {
         self.handle.apply(Change::from_batch(batch, &stamp)).expect("the batch applies");
     }
     fn record(&mut self, at: u64, text: &str, from: Vec<RowKey>) -> RowKey {
-        let new = NewRecord { place: whole(), text: text.into(), fields: Default::default(), source: Source::Observed, level: 0, written_from: from, origin: format!("act-{at}/1").into_bytes() };
+        let new = NewRecord {
+            place: whole(),
+            text: text.into(),
+            fields: Default::default(),
+            source: Source::Observed,
+            level: 0,
+            written_from: from,
+            origin: format!("act-{at}/1").into_bytes(),
+            occurred: None,
+        };
         let (record, batch) = put_record(&self.view(), &kind(KIND_RECORD), &human(at), new).expect("the record is put");
         self.apply(&human(at), batch);
         record_key(record)

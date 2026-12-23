@@ -93,7 +93,16 @@ impl CommitmentsBody {
         let origin = [held.id.to_stored().as_slice(), &due.occurrence.to_stored(), &[due.phase as u8]].concat();
         let fields = BTreeMap::from([(DueRow::FIELD.to_string(), serde_json::to_string(due).expect("a due row encodes as JSON"))]);
         let writer = writer(cx, core);
-        let new = NewRecord { place: held.row.place, text: String::new(), fields, source: derived(&writer), level: level::PRIVATE, written_from: vec![held.key.clone()], origin };
+        let new = NewRecord {
+            place: held.row.place,
+            text: String::new(),
+            fields,
+            source: derived(&writer),
+            level: level::PRIVATE,
+            written_from: vec![held.key.clone()],
+            origin,
+            occurred: None,
+        };
         let (RecordId(id), batch) = core.memory().put_record(view, self.kind(&kinds::DUE), &writer, new)?;
         Ok((id, batch))
     }

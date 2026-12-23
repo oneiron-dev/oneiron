@@ -142,6 +142,7 @@ pub(super) fn open(
         level: level::PRIVATE,
         written_from: Vec::new(),
         origin: cx.act.to_stored().to_vec(),
+        occurred: None,
     };
     let (RecordId(seat), batch) =
         core.memory()
@@ -246,6 +247,7 @@ pub(super) fn offer(
         level: level::PRIVATE,
         written_from: vec![record_key(RecordId(args.seat))],
         origin: cx.act.to_stored().to_vec(),
+        occurred: None,
     };
     let (RecordId(reason), batch) =
         core.memory()
@@ -577,6 +579,7 @@ pub(super) fn site_action_put(
         level: level::PRIVATE,
         written_from: Vec::new(),
         origin: cx.act.to_stored().to_vec(),
+        occurred: None,
     };
     let (RecordId(action), batch) =
         core.memory()

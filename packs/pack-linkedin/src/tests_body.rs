@@ -506,7 +506,16 @@ impl Bench {
         let core = TheBox::new(site);
         let settings = declaration().keys.into_iter().map(|k| (k.name, k.default)).collect();
         let kind = KindDecl::new(Name::new("linkedin.bench_turn"), TABLE_RECORD, Shape::Record);
-        let new = NewRecord { place: home(), text: WORDS.into(), fields: Default::default(), source: Source::Observed, level: 0, written_from: Vec::new(), origin: b"the turn".to_vec() };
+        let new = NewRecord {
+            place: home(),
+            text: WORDS.into(),
+            fields: Default::default(),
+            source: Source::Observed,
+            level: 0,
+            written_from: Vec::new(),
+            origin: b"the turn".to_vec(),
+            occurred: None,
+        };
         let writer = WriteContext { writer: Writer { id: owner().id, class: WriterClass::Agent }, at: Moment(1) };
         let (record, batch) = BenchMemory.put_record(&core.store.snapshot(), &kind, &writer, new).expect("the turn is made");
         core.apply(batch, Moment(1));

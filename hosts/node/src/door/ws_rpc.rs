@@ -769,6 +769,7 @@ mod tests {
             level: 0,
             written_from: Vec::new(),
             origin: b"mia's first note".to_vec(),
+            occurred: None,
         };
         let note = json!({
             "verb": PUT_RECORD.as_str(),

@@ -94,6 +94,7 @@ fn a_clip_is_sealed_from_a_member_who_reads_the_clips_place_through_the_cores_re
         level: core_pack_api::rows::scope::level::PRIVATE,
         written_from: Vec::new(),
         origin: b"a plain record".to_vec(),
+        occurred: None,
     };
     // The core's put reads its place from the input's frame.
     let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&plain).expect("plain data"), ..Default::default() };

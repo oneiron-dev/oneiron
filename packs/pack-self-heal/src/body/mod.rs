@@ -164,7 +164,19 @@ impl Act<'_> {
     /// reader of every row it is written from, and goes with the erase of any of them.
     pub fn put_record(&self, kind: &Name, origin: Vec<u8>, place: Place, fields: Vec<(&str, String)>, written_from: Vec<RowKey>) -> Result<(Id, Batch), Refusal> {
         let (writer, source) = self.writer_and_source();
-        let new = NewRecord { place, text: String::new(), fields: fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect(), source, level: level::PRIVATE, written_from, origin };
+        let new = NewRecord {
+            place,
+            text: String::new(),
+            fields: fields
+                .into_iter()
+                .map(|(name, value)| (name.to_string(), value))
+                .collect(),
+            source,
+            level: level::PRIVATE,
+            written_from,
+            origin,
+            occurred: None,
+        };
         let (RecordId(id), batch) = self.core.memory().put_record(self.view, self.body.kind(kind), &WriteContext { writer, at: self.cx.at }, new)?;
         Ok((id, batch))
     }

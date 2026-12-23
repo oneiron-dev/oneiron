@@ -2421,6 +2421,7 @@ mod tests {
             level,
             written_from: Vec::new(),
             origin: origin.as_bytes().to_vec(),
+            occurred: None,
         };
         let (rid, batch) = core_memory::put_record(&view(v, caller), &kind, &cx, new)?;
         let stamp = Stamp {
@@ -2570,6 +2571,7 @@ mod tests {
                 level: level::PRIVATE,
                 written_from: Vec::new(),
                 origin: origin.to_vec(),
+                occurred: None,
             };
             let (note, batch) = core_memory::put_record(&v.store.snapshot(), &kinds[0], &cx, new)
                 .expect("Memory's put of a record");

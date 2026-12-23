@@ -69,6 +69,7 @@ fn a_sealed_output_is_graded_for_the_person_who_wrote_it_and_for_no_other_member
             level: level::SEALED,
             written_from: Vec::new(),
             origin: version.to_vec(),
+            occurred: None,
         };
         let put = bed.vault.call_at(Some(wren), PUT_RECORD, &sealed, home());
         let output: RowKey = decode(&done(put, &PUT_RECORD).0);

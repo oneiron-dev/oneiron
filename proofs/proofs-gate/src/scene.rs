@@ -130,6 +130,7 @@ pub fn record(text: &str, origin: &str, level: u8) -> PutRecordInput {
         level,
         written_from: Vec::new(),
         origin: origin.as_bytes().to_vec(),
+        occurred: None,
     }
 }
 

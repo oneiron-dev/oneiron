@@ -321,6 +321,7 @@ fn ten_thousand_long_turns_search_and_recall_answer_under_100_ms_with_no_shared_
             level: 0,
             written_from: Vec::new(),
             origin: format!("turn/{i}").into_bytes(),
+            occurred: None,
         };
         let _: RowKey = owner_call(&mut vault, PUT_RECORD, &input, home);
     }

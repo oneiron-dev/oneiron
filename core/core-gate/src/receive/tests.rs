@@ -263,6 +263,7 @@ fn put_memo(g: &mut Gate, o: &Owner, origin: &str, text: &str, from: Vec<RowKey>
         level: 0,
         written_from: from,
         origin: origin.as_bytes().to_vec(),
+        occurred: None,
     };
     let (rid, batch) = put_record(&g.store.snapshot(), &kind, &o.writes(at), new).expect("the record is put");
     write(g, o, &format!("memo {origin}"), batch, at);

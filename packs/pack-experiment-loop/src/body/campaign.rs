@@ -287,6 +287,7 @@ pub(crate) fn open(call: &Call, args: OpenArgs) -> Result<Answer, Refusal> {
         level: level::PRIVATE,
         written_from: vec![rows::campaign_key(id)],
         origin: id.to_stored().to_vec(),
+        occurred: None,
     };
     let (record, written) = call.core.memory().put_record_in_batch(
         call.view,

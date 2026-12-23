@@ -83,7 +83,16 @@ pub(super) fn vault() -> (Vault, Rows, BlobHash, BlobHash) {
     v.apply(&cx, batch);
 
     let sample_kind = declared().into_iter().find(|k| k.name == SAMPLE).unwrap();
-    let new = NewRecord { place: whole(), text: "ten seconds of speech".into(), fields: BTreeMap::new(), source: Source::UserStated, level: 0, written_from: vec![], origin: b"act-2/1".to_vec() };
+    let new = NewRecord {
+        place: whole(),
+        text: "ten seconds of speech".into(),
+        fields: BTreeMap::new(),
+        source: Source::UserStated,
+        level: 0,
+        written_from: vec![],
+        origin: b"act-2/1".to_vec(),
+        occurred: None,
+    };
     let (rid, b) = put_record(&v.view(), &sample_kind, &cx, new).expect("the sample");
     v.apply(&cx, b);
     let sample = record_key(rid);

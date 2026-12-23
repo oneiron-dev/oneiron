@@ -15,5 +15,14 @@ fn ticks(gate: &mut Gate, from: u64) {
 }
 
 fn memo(origin: &str) -> crate::core_body::part_a::memory::PutRecordInput {
-    crate::core_body::part_a::memory::PutRecordInput { kind: Name::new("desk.memo"), text: format!("the memo {origin}"), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: origin.as_bytes().to_vec() }
+    crate::core_body::part_a::memory::PutRecordInput {
+        kind: Name::new("desk.memo"),
+        text: format!("the memo {origin}"),
+        fields: Default::default(),
+        source: core_rows::memory::Source::UserStated,
+        level: core_rows::scope::level::PRIVATE,
+        written_from: Vec::new(),
+        origin: origin.as_bytes().to_vec(),
+        occurred: None,
+    }
 }

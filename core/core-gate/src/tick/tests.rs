@@ -421,6 +421,7 @@ fn memo(g: &mut Gate, at: u64) -> RowKey {
         level: 0,
         written_from: Vec::new(),
         origin: b"trial origin 1".to_vec(),
+        occurred: None,
     };
     let (rid, batch) =
         core_memory::put_record(&g.store.snapshot(), &kind, &cx, new).expect("a record");

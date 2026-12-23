@@ -52,6 +52,7 @@ fn derived(c: &Copy, at: u64, origin: &str, text: &str, from: &RowKey, kind: &Ki
         level: 0,
         written_from: vec![from.clone()],
         origin: origin.as_bytes().to_vec(),
+        occurred: None,
     };
     let (rid, batch) = put_record(&c.view(), kind, &c.cx(at), new).expect("the derived record is put");
     (record_key(rid), batch)

@@ -111,7 +111,7 @@ by.
 - `.ranked` is the whole search, the rows nearest now among its rows. It is cut to no budget where its leg names no
   `tokens`. What it read, what kept it from being whole and the claims its gate kept out stand in the reply of the ask.
 - `.time` with `take: first` goes by the time a row occurred, where it says one, else by its write; on the learned clock
-  by the write alone. Only a claim says a time today (`a-record-carries-the-time-it-occurred` is not landed).
+  by the write alone. A claim says the time it holds, and a record the moment it was put with, where it was.
 - The programs of a plan are told the place of each row in each list only where the plan holds one: no other plan pays
   for it.
 - THE CAP. A step of a program has `machine.code_guest.budget` units of fuel (200,000,000 unless the Owner set another
@@ -252,15 +252,23 @@ said, and one the Setting holds at a vault, a project or a person, cuts as it di
    `turn`, old `text.rs` 501 to 505), counting the rows a step passes over as wanted too. The list depth past 1,000
    leaves today's 80 (it would lift the ceiling of every read).
 4. A window by time, on the clock it names. Every row has the learned clock, its write: `read_rows` with
-   `Filter::written` over records, entities and claims. Only a claim that names a time it holds has the occurred clock:
-   `read_by_clocks` (the core's answer to G11) gives the claims whose `holds` meets the window, whenever they were
-   written. `Learned` is the first read, `Occurred` the second, `Both` the second with the write in the window too,
-   `Either` what the two find. A window is a read of its own beside the words and the vector, not a filter over them.
+   `Filter::written` over records, entities and claims. Only a claim that names a time it holds and a record put with
+   the moment it `occurred` have the occurred clock: `read_by_clocks` (the core's answer to G11) gives the claims whose
+   `holds` meets the window and the records whose moment lies in it, whenever they were written. `Learned` is the first
+   read, `Occurred` the second, `Both` the second with the write in the window too, `Either` what the two find. A window
+   is a read of its own beside the words and the vector, not a filter over them.
    Each read takes the kinds asked for and up to 8,192 rows (old `MAX_TEMPORAL_SEEK_BUFFER`) in key order; one past it
    names `ReadCeiling`. Each row is scored as the old read by time scores it (`alpha × proximity + (1 − alpha) ×
    recency`, alpha by the age of the window's end) on the window's clock, a row with no occurred clock on the learned
    one, the best at the list's depth kept. Where the window reads the occurred clock, a claim whose time is over is
    what was asked for: its access factor (step 6) is its age's, not zero.
+   Where a window on `Occurred` is the only read that found a row, nothing ranks the records of it but when each was
+   written, which for a conversation replayed is the order of the replay. So the records that say when they occurred
+   take the places they hold among themselves in that order, the first of them first and those of one moment as the
+   vault learned them (`as_they_occurred`); a claim keeps its place. It is done before the rows of the window are cut to
+   the list, and once more after the blend, before the cut to the rows asked and the reader's budget: a short reply holds
+   the beginning of a conversation longer than the list too, and a Continue goes on from there. Where the words, a vector
+   or the walk found a row, the order is by the match, as in every ask.
    Then, from medium effort up, the walk of the graph (`body/walk.rs` over the core's `MemoryCalls::graph_walk`; row
    recall-walks-the-graph-from-seeds), as many links deep as its leg's `links` says (in the efforts' own plans 1, 2, 4,
    10; light has no such leg). A link is one stored edge between two entities, of a kind that indexes its edges for the
@@ -276,14 +284,14 @@ said, and one the Setting holds at a vault, a project or a person, cuts as it di
    nothing (more) matches, whatever the walk finds. It reads the rows written in the last seven days (`window_radius`)
    and the claims that say they hold within seven days of now, of each read the last written, as many as the rows asked
    (where none are, 320 at first: a second such read would cost more than the rows); at max effort, whose anchor both
-   clocks must meet, the claims alone. They are of the worlds the matches stand in (an ask that names no question and
-   no seed to walk from: of every world the asker reads), so that, as with every other read here, the rows do not hang
-   on the place the ask is made from. Each is scored by its time, a claim's times its access factor (zero for one
-   whose time is over: it is left out), and the best take the room, below every row found, with `Matched` 0; of equal
-   scores the last written. They are not in the blend: no score or place of a row found changes, and none of them
-   scores above one. For this one read the core goes through the tables of records and claims to their ends, once for
-   each of those worlds (entities it finds by the order Memory keeps of a world), so an ask whose matches fill its
-   rows costs nothing more.
+   clocks must meet, those claims and the records that occurred within them, and no other row. They are of the worlds
+   the matches stand in (an ask that names no question and no seed to walk from: of every world the asker reads), so
+   that, as with every other read here, the rows do not hang on the place the ask is made from. Each is scored by its
+   time, a claim's times its access factor (zero for one whose time is over: it is left out), and the best take the
+   room, below every row found, with `Matched` 0; of equal scores the last written. They are not in the blend: no
+   score or place of a row found changes, and none of them scores above one. For this one read the core goes through
+   the tables of records and claims to their ends, once for each of those worlds (entities it finds by the order
+   Memory keeps of a world), so an ask whose matches fill its rows costs nothing more.
    Then a message hit folds into its turn (`turn_fold`; NAMES[talk]: `talk.message` with its field `turn`,
    `talk.turn`): the turn takes its place with the better score on each read, when the reader is given the turn and
    the kinds asked admit it.
@@ -412,7 +420,8 @@ holds the caller's question and the keys of the rows served to it); it is never 
   it crosses, a hub's included (the core's `index/NOTES.md`); the deadline ends it on its way.
 - Sounds: G11. The widening of a time window by rounds: not built. BUILT by the row
   `recall-reads-a-claims-occurred-clock` (step 4): a window on a claim's occurred clock, and the anchor of now as the
-  old one was, the rows nearest now served below the matched ones. So a default ask (an agent's window, a call) is
+  old one was, the rows nearest now served below the matched ones; and by `a-record-carries-the-time-it-occurred`, the
+  same clock of a record, whose writer says it. So a default ask (an agent's window, a call) is
   served rows it did not match where its matches leave room; the text forms do not yet write a row's two times.
 - The rerank in two passes, the model-written second question: G41 (and G113 for pass 2, G83 for the line). No call
   of `model-routing` is made, so it is no dev-dependency yet.

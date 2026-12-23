@@ -139,7 +139,16 @@ impl CompiledBody for Seat {
                 }
                 let kind = self.0.kinds.iter().find(|kind| kind.name == SEAT_OUTPUT).expect("declared");
                 let writer = core_pack_api::rows::memory::WriteContext { writer: core_pack_api::rows::memory::Writer { id: cx.actor.id, class: core_pack_api::rows::memory::WriterClass::Agent }, at: cx.at };
-                let new = core_pack_api::rows::memory::NewRecord { place: cx.place, text: text.clone(), fields: Default::default(), source: core_pack_api::rows::memory::Source::Generated, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: bytes(&(run.version, &run.case)) };
+                let new = core_pack_api::rows::memory::NewRecord {
+                    place: cx.place,
+                    text: text.clone(),
+                    fields: Default::default(),
+                    source: core_pack_api::rows::memory::Source::Generated,
+                    level: core_pack_api::rows::scope::level::PRIVATE,
+                    written_from: Vec::new(),
+                    origin: bytes(&(run.version, &run.case)),
+                    occurred: None,
+                };
                 let (kept, batch) = core.memory().put_record(view, kind, &writer, new)?;
                 answer(bytes(&Ran { output: record_key(kept), digest: digest_of(&text), measures: Vec::new() }), batch)
             }

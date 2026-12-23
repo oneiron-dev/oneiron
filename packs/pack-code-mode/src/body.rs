@@ -333,6 +333,7 @@ impl CodeModeBody {
             level: level::PRIVATE,
             written_from,
             origin: cx.act.to_stored().to_vec(),
+            occurred: None,
         };
         let (RecordId(run), batch) =
             core.memory()

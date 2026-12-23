@@ -111,7 +111,16 @@ fn register() -> Register<KindDecl> {
 }
 
 fn new_record(place: Place, text: &str, from: Vec<RowKey>, origin: &str) -> NewRecord {
-    NewRecord { place, text: text.into(), fields: Default::default(), source: Source::Observed, level: 0, written_from: from, origin: origin.as_bytes().to_vec() }
+    NewRecord {
+        place,
+        text: text.into(),
+        fields: Default::default(),
+        source: Source::Observed,
+        level: 0,
+        written_from: from,
+        origin: origin.as_bytes().to_vec(),
+        occurred: None,
+    }
 }
 fn record(v: &mut Vault, cx: &WriteContext, place: Place, text: &str, from: Vec<RowKey>, origin: &str) -> RowKey {
     let (rid, b) = put_record(&v.view(), &kind(KIND_RECORD), cx, new_record(place, text, from, origin)).expect("the record is put");

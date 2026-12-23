@@ -260,6 +260,7 @@ impl BuildCacheBody {
             // result that was removed is stored again by the same run or by a new one: the removed record's id,
             // which Memory keeps out for good, is never asked for again.
             origin: [&key.hash[..], &cx.act.to_stored()].concat(),
+            occurred: None,
         };
         let (RecordId(result), mut batch) = core.memory().put_record(view, self.kind(&kinds::RESULT), &writer(cx, core), new)?;
         let at = record_key(RecordId(result));

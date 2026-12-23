@@ -294,6 +294,7 @@ fn record_frame(text: &str, origin: &[u8]) -> Vec<u8> {
         level: core_rows::scope::level::PRIVATE,
         written_from: Vec::new(),
         origin: origin.to_vec(),
+        occurred: None,
     };
     ActInput { place: Some(place()), args: encode(&args), ..ActInput::default() }.encode()
 }

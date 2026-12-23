@@ -10,8 +10,10 @@
 //! fixed, the same answers make the same file, byte for byte.
 //!
 //! What the door has no word for is left in the fixture: a session's vector, its type number and
-//! its two clocks. A query's vector is left with them, as it could meet no row's. So a packs file
-//! holds what the vault finds by words, and the printed line counts the vectors left out.
+//! when it was learned, which the vault says itself. When it occurred is left there too: this
+//! client does not send it. A query's vector is left with them, as it could meet no row's. So a
+//! packs file holds what the vault finds by words, and the printed line counts the vectors left
+//! out.
 //!
 //! Exit code 0: done, told in one line of JSON. 1: not done, the reason on the standard error.
 //! 2: bad usage.
@@ -173,6 +175,7 @@ impl Session {
             level: level::PRIVATE,
             written_from: Vec::new(),
             origin: self.id.clone().into_bytes(),
+            occurred: None,
         })
     }
 }

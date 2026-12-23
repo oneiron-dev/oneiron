@@ -82,7 +82,16 @@ pub(super) fn bind(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: 
         // The source says what the proved writer is: a person states the binding, anyone else is seen making it.
         let writer = writer(cx, core);
         let source = if writer.writer.class == WriterClass::Human { Source::UserStated } else { Source::Observed };
-        let new = NewRecord { place: cx.place, text: String::new(), fields: BTreeMap::new(), source, level: level::PRIVATE, written_from: Vec::new(), origin };
+        let new = NewRecord {
+            place: cx.place,
+            text: String::new(),
+            fields: BTreeMap::new(),
+            source,
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+            origin,
+            occurred: None,
+        };
         let (id, batch) = core.memory().put_record(view, body.kind(&kinds::THREAD), &writer, new)?;
         let thread = record_key(id);
         let key = binding_key(&thread);

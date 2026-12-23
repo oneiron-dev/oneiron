@@ -118,7 +118,16 @@ impl CompiledBody for Keeper {
             "keep_scan" => {
                 use core_rows::memory::{NewRecord, RecordId, Source, WriteContext, Writer, WriterClass};
                 let hash = core.stage_blob(&ask.bytes)?;
-                let new = NewRecord { place: cx.place, text: format!("the scan {}", ask.name), fields: Default::default(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: ask.name.clone().into_bytes() };
+                let new = NewRecord {
+                    place: cx.place,
+                    text: format!("the scan {}", ask.name),
+                    fields: Default::default(),
+                    source: Source::UserStated,
+                    level: core_rows::scope::level::PRIVATE,
+                    written_from: Vec::new(),
+                    origin: ask.name.clone().into_bytes(),
+                    occurred: None,
+                };
                 let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at };
                 let (RecordId(record), put) = core.memory().put_record(view, &scan_kind(self.0), &writer, new)?;
                 Ok(Answer { batch: put.use_blob(RowKey::by_id(core_rows::memory::TABLE_RECORD, record), hash), ..Answer::default() })
@@ -127,7 +136,16 @@ impl CompiledBody for Keeper {
             // text is the name, whole, and its origin the name backwards (Memory makes no id from a record's text).
             "keep_by_core" => {
                 use crate::core_body::part_a::memory::PutRecordInput;
-                let args = PutRecordInput { kind: of(self.0, "scan"), text: ask.name.clone(), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: ask.name.bytes().rev().collect() };
+                let args = PutRecordInput {
+                    kind: of(self.0, "scan"),
+                    text: ask.name.clone(),
+                    fields: Default::default(),
+                    source: core_rows::memory::Source::UserStated,
+                    level: core_rows::scope::level::PRIVATE,
+                    written_from: Vec::new(),
+                    origin: ask.name.bytes().rev().collect(),
+                    occurred: None,
+                };
                 let frame = ActInput { place: Some(cx.place), args: postcard::to_allocvec(&args).map_err(|_| bad())?, ..ActInput::default() };
                 match core.call_verb(&Name::new("memory.put_record"), &frame.encode()) {
                     core_pack_api::InnerCall::Refused(refusal) => Err(refusal),

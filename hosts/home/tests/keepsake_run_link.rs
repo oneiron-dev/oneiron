@@ -143,6 +143,7 @@ impl Scene {
             level: level::PRIVATE,
             written_from: Vec::new(),
             origin: Vec::new(),
+            occurred: None,
         };
         let answer = self.vault.call_at(who, PUT_RECORD, &record, place);
         decode(&done(answer, &PUT_RECORD).0)

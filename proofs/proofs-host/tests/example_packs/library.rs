@@ -288,7 +288,17 @@ impl LibraryBody {
     /// A view of the body's own making that also "gives" a page at `page`'s key.
     fn made_up<'a>(&self, cx: &ActContext, view: &'a dyn View, page: Id) -> MadeUp<'a> {
         let stamp = Stamp { who: cx.actor.id, when: cx.at, basis: cx.act, machine: cx.act };
-        let fake = RecordBody { text: "a page of the body's own making".into(), fields: Default::default(), writer: Writer { id: cx.actor.id, class: WriterClass::Human }, source: Source::UserStated, level: level::PRIVATE };
+        let fake = RecordBody {
+            text: "a page of the body's own making".into(),
+            fields: Default::default(),
+            writer: Writer {
+                id: cx.actor.id,
+                class: WriterClass::Human,
+            },
+            source: Source::UserStated,
+            level: level::PRIVATE,
+            occurred: None,
+        };
         MadeUp(view, record_key(RecordId(page)), Row::new(kinds::PAGE, cx.place, stamp, postcard::to_allocvec(&fake).expect("plain data")))
     }
 }
@@ -306,7 +316,16 @@ impl CompiledBody for LibraryBody {
         let memory = core.memory();
         if name == &verbs::ADD_PAGE {
             let page: PageArgs = args(input)?;
-            let new = NewRecord { place: cx.place, text: page.text, fields: Default::default(), source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
+            let new = NewRecord {
+                place: cx.place,
+                text: page.text,
+                fields: Default::default(),
+                source: Source::UserStated,
+                level: level::PRIVATE,
+                written_from: Vec::new(),
+                origin: cx.act.to_stored().to_vec(),
+                occurred: None,
+            };
             let (RecordId(id), batch) = memory.put_record(view, self.kind(&kinds::PAGE), &writer(cx), new)?;
             done(&id, batch)
         } else if name == &verbs::DROP_PAGE {
@@ -319,7 +338,16 @@ impl CompiledBody for LibraryBody {
                 BesideItsPage::AtAnotherMoment => WriteContext { at: core_pack_api::rows::scope::Moment(cx.at.0 + 1), ..writer(cx) },
                 _ => writer(cx),
             };
-            let page = |text: String| NewRecord { place: cx.place, text, fields: Default::default(), source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
+            let page = |text: String| NewRecord {
+                place: cx.place,
+                text,
+                fields: Default::default(),
+                source: Source::UserStated,
+                level: level::PRIVATE,
+                written_from: Vec::new(),
+                origin: cx.act.to_stored().to_vec(),
+                occurred: None,
+            };
             let (RecordId(id), batch) = memory.put_record(view, self.kind(&kinds::PAGE), &wcx, page(text.clone()))?;
             let draft = Draft::of(RowKey::new(kinds::CARD, CARD_BESIDE_ITS_PAGE.to_vec()), kinds::CARD, cx.place, &Card { note: text.clone() });
             let beside = memory.put_table_row_in_batch(view, self.kind(&kinds::CARD), &wcx, draft, &[record_key(RecordId(id))], &batch)?;
@@ -365,7 +393,16 @@ impl CompiledBody for LibraryBody {
                 let (claim, batch) = memory.state_claim(view, self.kind(&kinds::FACT), &writer(cx), new)?;
                 return done(&claim.0, batch);
             }
-            let new = NewRecord { place: cx.place, text: "a page at a named origin".into(), fields: Default::default(), source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: origin.into_bytes() };
+            let new = NewRecord {
+                place: cx.place,
+                text: "a page at a named origin".into(),
+                fields: Default::default(),
+                source: Source::UserStated,
+                level: level::PRIVATE,
+                written_from: Vec::new(),
+                origin: origin.into_bytes(),
+                occurred: None,
+            };
             let (RecordId(id), batch) = memory.put_record(view, self.kind(&kinds::PAGE), &writer(cx), new)?;
             done(&id, batch)
         } else if name == &verbs::STATE_FACT {

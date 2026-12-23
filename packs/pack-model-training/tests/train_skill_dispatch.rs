@@ -589,6 +589,7 @@ fn kept_row(s: &mut Seats, n: usize) -> RowKey {
         level: level::PRIVATE,
         written_from: Vec::new(),
         origin: format!("row {n}").into_bytes(),
+        occurred: None,
     };
     let put = ActInput {
         place: Some(place()),

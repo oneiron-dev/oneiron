@@ -161,6 +161,7 @@ impl Two {
             level: 0,
             written_from: Vec::new(),
             origin: self.a.now().to_le_bytes().to_vec(),
+            occurred: None,
         };
         self.act(PUT_RECORD, postcard::to_allocvec(&record).unwrap(), true);
     }

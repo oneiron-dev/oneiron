@@ -51,6 +51,7 @@ fn write(a: &mut Vault, text: &str) -> RowKey {
         level: 0,
         written_from: Vec::new(),
         origin: a.now().to_le_bytes().to_vec(),
+        occurred: None,
     };
     let args = postcard::to_allocvec(&record).unwrap();
     let input = ActInput {
@@ -192,6 +193,7 @@ fn post(door: &Connection, text: &str) -> Vec<u8> {
         level: 0,
         written_from: Vec::new(),
         origin: fresh_name().into_bytes(),
+        occurred: None,
     };
     let args = postcard::to_allocvec(&record).unwrap();
     call(door, "memory.put_record", &args, place())

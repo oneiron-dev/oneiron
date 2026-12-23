@@ -76,7 +76,16 @@ fn note_kind() -> KindDecl {
     k
 }
 fn record(v: &mut Vault, cx: &WriteContext, place: Place, text: &str, from: Vec<RowKey>, origin: &str) -> RowKey {
-    let new = NewRecord { place, text: text.into(), fields: Default::default(), source: Source::Observed, level: 0, written_from: from, origin: origin.as_bytes().to_vec() };
+    let new = NewRecord {
+        place,
+        text: text.into(),
+        fields: Default::default(),
+        source: Source::Observed,
+        level: 0,
+        written_from: from,
+        origin: origin.as_bytes().to_vec(),
+        occurred: None,
+    };
     let (rid, b) = put_record(&v.view(), &kind(KIND_RECORD), cx, new).expect("the record is put");
     v.apply(cx.at.0, b);
     record_key(rid)

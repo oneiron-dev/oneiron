@@ -86,6 +86,7 @@ pub(crate) fn keep_record(a: &mut Gate, text: &str, t: u64) -> RowKey {
         level: core_rows::scope::level::PRIVATE,
         written_from: Vec::new(),
         origin: format!("walk record {t}").into_bytes(),
+        occurred: None,
     };
     done(call(a, me, &format!("record {t}"), "memory.put_record", &input, home(), at(t)));
     core_rows::memory::record_key(core_memory::record_id(&core_memory::shapes::KIND_RECORD, format!("walk record {t}").as_bytes()))

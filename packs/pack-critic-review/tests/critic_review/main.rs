@@ -45,7 +45,16 @@ pub fn open() -> Vault {
 
 /// A piece of finished work: a record of Memory's, put by the Owner at home with the core's verb.
 pub fn put_work(vault: &mut Vault, text: &str) -> RowKey {
-    let args = PutRecordInput { kind: TABLE_RECORD, text: text.into(), fields: Default::default(), source: Source::UserStated, level: level::PRIVATE, written_from: vec![], origin: format!("critic-test-work-{}", text.len()).into_bytes() };
+    let args = PutRecordInput {
+        kind: TABLE_RECORD,
+        text: text.into(),
+        fields: Default::default(),
+        source: Source::UserStated,
+        level: level::PRIVATE,
+        written_from: vec![],
+        origin: format!("critic-test-work-{}", text.len()).into_bytes(),
+        occurred: None,
+    };
     let frame = ActInput { place: Some(home()), args: encode(&args), ..ActInput::default() };
     decode(&done(vault.owner_frame(PUT_RECORD, frame, home()), &PUT_RECORD).0)
 }

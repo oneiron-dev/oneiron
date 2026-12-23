@@ -473,6 +473,7 @@ fn a_sealed_row_is_read_by_the_owner_and_by_no_holder_of_a_vault_wide_read_grant
         level,
         written_from: Vec::new(),
         origin: origin.as_bytes().to_vec(),
+        occurred: None,
     };
     done(b.call(
         me,

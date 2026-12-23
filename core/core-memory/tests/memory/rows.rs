@@ -70,6 +70,7 @@ fn record(v: &mut Vault, cx: &WriteContext, place: Place, text: &str, from: Vec<
         level: 0,
         written_from: from,
         origin: origin.as_bytes().to_vec(),
+        occurred: None,
     };
     let (rid, b) = put_record(&v.view(), &kind(KIND_RECORD), cx, new).expect("the record is put");
     v.apply(cx, b);
@@ -147,6 +148,35 @@ fn an_agents_tool_and_import_claims_keep_their_labels_and_only_critical_ones_wai
     }
 }
 
+/// A record keeps the moment its writer says it occurred beside the moment the vault learned it, which is the write's
+/// own; one whose writer says none has none. A redaction of its words leaves when it occurred as it was.
+#[test]
+fn a_record_keeps_when_it_occurred_beside_when_the_vault_learned_it() {
+    let mut v = Vault::new();
+    for (origin, occurred) in [("dated", Some(Moment(19))), ("undated", None)] {
+        let new = NewRecord {
+            place: whole(),
+            text: "we met by the weir".into(),
+            fields: Default::default(),
+            source: Source::Observed,
+            level: 0,
+            written_from: vec![],
+            origin: origin.as_bytes().to_vec(),
+            occurred,
+        };
+        let (id, b) = put_record(&v.view(), &kind(KIND_RECORD), &human(2026), new).unwrap();
+        v.apply(&human(2026), b);
+        let key = record_key(id);
+        let row = v.view().get(&key).unwrap();
+        assert_eq!(row.body::<RecordBody>().unwrap().occurred, occurred, "{origin}");
+        assert_eq!(row.stamp.when, Moment(2026), "{origin}: learned when it was written");
+        let b = redact(&v.view(), &kind(KIND_RECORD), &human(2027), &key, "we met".into()).unwrap();
+        v.apply(&human(2027), b);
+        let redacted: RecordBody = v.view().get(&key).unwrap().body().unwrap();
+        assert_eq!((redacted.text.as_str(), redacted.occurred), ("we met", occurred), "{origin}");
+    }
+}
+
 /// ME15: a late arrival and a write made again never bring back a deleted or an erased row.
 #[test]
 fn me_4_a_deleted_row_is_never_made_again_by_a_late_arrival() {
@@ -158,6 +188,7 @@ fn me_4_a_deleted_row_is_never_made_again_by_a_late_arrival() {
     let again = put_record(&v.view(), &kind(KIND_RECORD), &human(30), NewRecord {
         place: whole(), text: "x".into(), fields: Default::default(), source: Source::Observed, level: 0,
         written_from: vec![], origin: b"r".to_vec(),
+        occurred: None,
     });
     assert_eq!(again.unwrap_err().word, w::ROW_DELETED);
     let e = record(&mut v, &human(40), whole(), "y", vec![], "e");

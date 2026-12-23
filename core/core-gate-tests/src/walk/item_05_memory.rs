@@ -29,6 +29,7 @@ pub(super) fn record(text: &str, origin: &str) -> PutRecordInput {
         level: level::PRIVATE,
         written_from: Vec::new(),
         origin: origin.as_bytes().to_vec(),
+        occurred: None,
     }
 }
 

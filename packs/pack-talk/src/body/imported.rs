@@ -455,6 +455,7 @@ fn publish(call: &Call<'_>, out: &Ingested, evidence: Vec<Evidence>) -> Result<B
                 pin.turn,
                 pin.message,
             ],
+            occurred: None,
         };
         let (_, put) = memory.put_record(call.view, &kind, &writer, record)?;
         batch = batch.and(put);

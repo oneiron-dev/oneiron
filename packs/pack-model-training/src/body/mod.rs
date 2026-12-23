@@ -600,6 +600,7 @@ impl TrainBody {
             level: level::SEALED,
             written_from: set_layout::made_from(places, entered),
             origin: part_origin(new.run, part),
+            occurred: None,
         };
         let by = WriteContext {
             writer: new.by,

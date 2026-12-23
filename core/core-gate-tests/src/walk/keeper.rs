@@ -188,7 +188,14 @@ impl CompiledBody for TalkBody {
             // A record of Memory's own kind, nobody's to read, drafted by hand beside a turn: an invisible message.
             "record" => {
                 let key = core_rows::memory::record_key(core_rows::memory::RecordId::of(&[b"an invisible message"]));
-                let body = core_rows::memory::RecordBody { text: ask.text.clone(), fields: Default::default(), writer: writer(cx).writer, source: Source::UserStated, level: level::SEALED };
+                let body = core_rows::memory::RecordBody {
+                    text: ask.text.clone(),
+                    fields: Default::default(),
+                    writer: writer(cx).writer,
+                    source: Source::UserStated,
+                    level: level::SEALED,
+                    occurred: None,
+                };
                 born(Batch::new(), key_in(ask.within, &ask.name), cx, &a_turn(cx, &ask)).expect(key.clone(), Expected::Absent).put(Draft::of(key, core_memory::shapes::KIND_RECORD, cx.place, &body))
             }
             // A turn and a word-index entry that names it, well formed, drafted by hand.
@@ -201,14 +208,32 @@ impl CompiledBody for TalkBody {
             }
             // A note of the pack's own, written from a turn (a fold's stub, a summary): its lineage names the turn.
             "summary" => {
-                let new = NewRecord { place: cx.place, text: ask.text.clone(), fields: Default::default(), source: Source::UserStated, level: ask.level, written_from: vec![key_in(ask.within, &ask.name)], origin: format!("the summary of {}", ask.name).into_bytes() };
+                let new = NewRecord {
+                    place: cx.place,
+                    text: ask.text.clone(),
+                    fields: Default::default(),
+                    source: Source::UserStated,
+                    level: ask.level,
+                    written_from: vec![key_in(ask.within, &ask.name)],
+                    origin: format!("the summary of {}", ask.name).into_bytes(),
+                    occurred: None,
+                };
                 core.memory().put_record(view, &note_kind(&self.0), &writer(cx), new)?.1
             }
             // A note of the pack's own carrying a turn's words that does NOT name the turn (`written_from` is the body's
             // own list): the served floor's case (`todays_limit_served_floor_run_5_...`).
             "copy" => {
                 let text = view.get(&key_in(ask.within, &ask.name)).and_then(|row| row.read_in_form::<TurnBody>().ok()).map(|turn| turn.text).ok_or_else(bad)?;
-                let new = NewRecord { place: cx.place, text, fields: Default::default(), source: Source::UserStated, level: ask.level, written_from: Vec::new(), origin: format!("a copy of {}", ask.name).into_bytes() };
+                let new = NewRecord {
+                    place: cx.place,
+                    text,
+                    fields: Default::default(),
+                    source: Source::UserStated,
+                    level: ask.level,
+                    written_from: Vec::new(),
+                    origin: format!("a copy of {}", ask.name).into_bytes(),
+                    occurred: None,
+                };
                 core.memory().put_record(view, &note_kind(&self.0), &writer(cx), new)?.1
             }
             _ => return Err(bad()),

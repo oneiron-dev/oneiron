@@ -1452,6 +1452,7 @@ impl TestVault {
                 level: level::PRIVATE,
                 written_from: Vec::new(),
                 origin: origin_tag.as_bytes().to_vec(),
+                occurred: None,
             },
             place,
         );
@@ -3589,6 +3590,7 @@ fn test_10_erase_and_redaction_sweep_erased_marks_and_derived_keys_without_rerec
             level: level::PRIVATE,
             written_from: vec![src_key.clone()],
             origin: b"derived-erase-10".to_vec(),
+            occurred: None,
         },
         pl,
     );

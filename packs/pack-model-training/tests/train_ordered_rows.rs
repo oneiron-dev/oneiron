@@ -62,6 +62,7 @@ fn record(text: &str) -> PutRecordInput {
         level: level::PRIVATE,
         written_from: Vec::new(),
         origin: Vec::new(),
+        occurred: None,
     }
 }
 

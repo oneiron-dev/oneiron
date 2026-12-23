@@ -112,6 +112,7 @@ impl Bench {
             level: level::PRIVATE,
             written_from: Vec::new(),
             origin: encode(run),
+            occurred: None,
         };
         let writer = WriteContext {
             writer: Writer {
@@ -197,6 +198,7 @@ fn record(text: &str, origin: &[u8]) -> PutRecordInput {
         level: level::PRIVATE,
         written_from: Vec::new(),
         origin: origin.into(),
+        occurred: None,
     }
 }
 

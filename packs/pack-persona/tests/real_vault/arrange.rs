@@ -86,7 +86,16 @@ pub fn forged(vault: &mut Vault, by: LetIn, of: Id, kind: Name, text: &str, fiel
     let hex_of = |id: Id| hex::encode(&id.to_stored());
     let named = [("person", hex_of(of)), ("author", hex_of(vault.owner_person().0))];
     let fields = named.iter().chain(fields).map(|(field, value)| (field.to_string(), value.clone())).collect();
-    let put = PutRecordInput { text: text.into(), fields, source: Source::Observed, level: level::PRIVATE, written_from: Vec::new(), origin: kind.as_str().as_bytes().to_vec(), kind };
+    let put = PutRecordInput {
+        text: text.into(),
+        fields,
+        source: Source::Observed,
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+        origin: kind.as_str().as_bytes().to_vec(),
+        kind,
+        occurred: None,
+    };
     let answer = vault.call(Some(by.key), PUT_RECORD, framed(&put, home()), home());
     let (_, receipt) = vault.settled(answer).expect("Memory takes the record");
     receipt.changed.into_iter().find(|key| key.table == TABLE_RECORD).expect("a record is written")

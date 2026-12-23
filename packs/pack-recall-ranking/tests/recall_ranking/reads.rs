@@ -3,15 +3,18 @@
 
 use crate::set_up::*;
 use core_gate::types::CallAnswer;
-use core_memory::shapes::KIND_CLAIM;
+use core_memory::shapes::{KIND_CLAIM, KIND_RECORD};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Moment, Window};
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::store::{Row, RowKey};
 use pack_recall_ranking::forms::{
-    AskArgs, Clock, Cut, CutWhy, Mark, Read, Reply, Signal, TimeWindow,
+    AskArgs, Clock, Cut, CutWhy, Mark, Read, Reply, Signal, Step, TimeWindow,
 };
+use pack_recall_ranking::keys;
 use proofs_host::decode;
 use proofs_host::linking_pack::{link, node};
+use std::collections::BTreeMap;
 
 /// The start of 2019 and of 2020, and a day of December 2026, in milliseconds since the epoch.
 const Y2019: u64 = 1_546_300_800_000;
@@ -112,6 +115,124 @@ fn a_claim_written_today_that_holds_for_2019_is_found_by_the_time_it_holds_and_c
         row.occurred, None,
         "a claim that names no time carries none"
     );
+}
+
+/// A turn put today that occurred in 2019 is found by a window on 2019 by the moment it occurred (`Occurred`, and
+/// `Either`), not by its write (`Learned`, and `Both`, which its write must meet too); `Both` finds it in a window from
+/// 2019 to today. It is served with both its times, the moment it was put with and the one the vault wrote it at. A
+/// turn put with no moment is found by its write alone, and carries the time of it and no other.
+#[test]
+fn a_turn_put_today_that_occurred_in_2019_is_found_by_when_it_occurred_and_carries_both_its_times()
+{
+    let mut vault = opened();
+    vault.machine.at(TODAY);
+    let at = Moment(Y2019 + 100 * DAY);
+    let dated = record_that_occurred(&mut vault, "t1", "the ferry was late again", at);
+    let undated = record(&mut vault, "t2", "the kettle is on");
+    let stored: BTreeMap<RowKey, Row> = vault.stored_rows().into_iter().collect();
+    vault.reopen();
+    let written = |key: &RowKey| stored[key].stamp.when;
+    assert!(
+        (TODAY..TODAY + DAY).contains(&written(&dated).0),
+        "written today"
+    );
+    let mut asked = |until_ms, clock| {
+        let window = TimeWindow {
+            from_ms: Some(Y2019),
+            until_ms: Some(until_ms),
+            clock,
+        };
+        ask(
+            &mut vault,
+            &AskArgs {
+                window: Some(window),
+                kinds: vec![KIND_RECORD],
+                rows: Some(10),
+                ..light("")
+            },
+        )
+    };
+    for clock in [Clock::Occurred, Clock::Either] {
+        let reply = asked(Y2020, clock);
+        assert_eq!(served(&reply), vec![&dated], "{clock:?}");
+        let row = &reply.rows[0];
+        assert_eq!((row.occurred, row.learned), (Some(at), written(&dated)));
+        assert_eq!(reply.mark, Mark::Full, "{clock:?}: {:?}", reply.why);
+    }
+    for clock in [Clock::Learned, Clock::Both] {
+        let reply = asked(Y2020, clock);
+        assert!(
+            reply.rows.is_empty(),
+            "{clock:?}: nothing was written in 2019, {:?}",
+            reply.rows
+        );
+    }
+    assert_eq!(served(&asked(TODAY + DAY, Clock::Both)), vec![&dated]);
+    let by_write = asked(TODAY + DAY, Clock::Learned);
+    let times = by_write.rows.iter();
+    let times = times.map(|row| (&row.key, (row.occurred, row.learned)));
+    assert_eq!(
+        times.collect::<BTreeMap<_, _>>(),
+        BTreeMap::from([
+            (&dated, (Some(at), written(&dated))),
+            (&undated, (None, written(&undated))),
+        ])
+    );
+}
+
+/// A conversation is served as it went by a window on when it occurred, in whatever order its turns were put: here in
+/// two, neither its own. It has more turns than a list of the ask holds, and still the first reply is its beginning and
+/// each Continue goes on from there. Two turns of one moment stand as the vault learned them.
+#[test]
+fn a_conversation_replayed_out_of_order_is_served_in_the_order_it_occurred() {
+    for replay in [[8, 3, 5, 0, 7, 1, 6, 2, 4], [4, 7, 2, 8, 0, 6, 1, 5, 3_u64]] {
+        let mut vault = opened();
+        vault.machine.at(TODAY);
+        vault.put_setting(keys::FUSION_LIST_DEPTH, Value::Int(4));
+        let mut turns: Vec<(Moment, usize, RowKey)> = Vec::new();
+        for (put, n) in replay.into_iter().enumerate() {
+            let at = Moment(Y2019 + n.min(7) * DAY);
+            let (origin, text) = (format!("t{n}"), format!("the word of turn {n}"));
+            let turn = record_that_occurred(&mut vault, &origin, &text, at);
+            turns.push((at, put, turn));
+        }
+        turns.sort();
+        let window = TimeWindow {
+            from_ms: Some(Y2019),
+            until_ms: Some(Y2020),
+            clock: Clock::Occurred,
+        };
+        let asked = AskArgs {
+            window: Some(window),
+            rows: Some(4),
+            ..light("")
+        };
+        let mut reply = step(&mut vault, None, Step::Search(asked));
+        for four in turns.chunks(4) {
+            let in_order: Vec<&RowKey> = four.iter().map(|(.., turn)| turn).collect();
+            assert_eq!(served(&reply), in_order, "put in the order {replay:?}");
+            reply = step(&mut vault, reply.handle, Step::Continue);
+        }
+    }
+}
+
+/// At max effort both clocks of a row must lie near now: an ask that names nothing is answered with the turn that
+/// occurred yesterday, not with those written beside it, which occurred long ago or say no moment.
+#[test]
+fn at_max_effort_the_records_nearest_now_are_those_that_occurred_near_it() {
+    let mut vault = opened();
+    vault.machine.at(TODAY);
+    let yesterday = Moment(TODAY - DAY);
+    let near = record_that_occurred(&mut vault, "n1", "the lock was mended", yesterday);
+    record_that_occurred(&mut vault, "n2", "the ferry was late", Moment(Y2019));
+    record(&mut vault, "n3", "the kettle is on");
+    let asked = AskArgs {
+        effort: Some("max".into()),
+        kinds: vec![KIND_RECORD],
+        rows: Some(10),
+        ..AskArgs::default()
+    };
+    assert_eq!(served(&ask(&mut vault, &asked)), vec![&near]);
 }
 
 /// A light ask with every read made is `full`. Its anchor of now is one of those reads: in the room the matches leave,

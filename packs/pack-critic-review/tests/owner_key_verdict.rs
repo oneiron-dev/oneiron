@@ -36,6 +36,7 @@ fn verdict(v: &mut Vault, n: u32) -> OwnerVerdictArgs {
         level: level::PRIVATE,
         written_from: vec![],
         origin: vec![],
+        occurred: None,
     };
     let put = v.owner_frame(PUT_RECORD, at(home(), &work), home());
     let spec = LineSpec {

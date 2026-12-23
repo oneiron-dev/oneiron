@@ -113,7 +113,14 @@ fn notes(names: &[&str]) -> (Notes, Vec<SourceAt>) {
     let agent = Writer { id: id("scout"), class: WriterClass::Agent };
     let stamp = Stamp { who: agent.id, when: Moment(10), basis: id("act"), machine: id("machine") };
     let note = |n: &&str| {
-        let body = RecordBody { text: WORDS.into(), fields: BTreeMap::new(), writer: agent, source: Source::Generated, level: 0 };
+        let body = RecordBody {
+            text: WORDS.into(),
+            fields: BTreeMap::new(),
+            writer: agent,
+            source: Source::Generated,
+            level: 0,
+            occurred: None,
+        };
         (record_key(RecordId(id(n))), Row::new(Name::new("notes.note"), place(), stamp, postcard::to_allocvec(&body).expect("plain")))
     };
     let notes = Notes(names.iter().map(note).collect());

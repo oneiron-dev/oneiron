@@ -40,7 +40,16 @@ pub(super) fn room() -> Place {
     Place { relationship: Axis::One(id("the room")), ..whole() }
 }
 pub(super) fn record_at(v: &mut Vault, place: Place, text: &str, origin: &str) -> RowKey {
-    let new = NewRecord { place, text: text.into(), fields: Default::default(), source: Source::UserStated, level: 0, written_from: vec![], origin: origin.as_bytes().to_vec() };
+    let new = NewRecord {
+        place,
+        text: text.into(),
+        fields: Default::default(),
+        source: Source::UserStated,
+        level: 0,
+        written_from: vec![],
+        origin: origin.as_bytes().to_vec(),
+        occurred: None,
+    };
     let (rid, batch) = put_record(&v.view(), &record_kind(), &human(10), new).expect("the record");
     v.apply(&human(10), batch);
     core_rows::memory::record_key(rid)

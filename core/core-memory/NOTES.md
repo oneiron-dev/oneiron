@@ -725,13 +725,15 @@ the address claim of a new contact has another id; a fold of a confirmation buil
 
 ## Built
 
-- **The three shapes** (`src/shapes.rs`). A record (`RecordBody`, table `memory.record`), an entity (the fixed `EntityBody`,
-  table `memory.entity`) with a text document kept as one row per stamped edit (`DocumentEdit`, table `memory.document`), and
-  a claim (`ClaimBody`, table `memory.claim`, keyed by its subject first). A claim has two clocks: `holds` (when it is true)
-  and `believed` (when the vault believed it). Edges between entities (`EdgeBody`, table `memory.edge`) carry a weight that
-  is written in place. Every row carries who wrote it (the stamp, plus `Writer` in the body), when (the stamp), where (its
-  `Place`, whose four keys are four fields with no default; a doctest shows that a place with three keys does not compile)
-  and what it came from (its `Lineage`). Ids come from a kind and an origin, never from content (`record_id`, `claim_id`).
+- **The three shapes** (`src/shapes.rs`). A record (`RecordBody`, table `memory.record`; its writer may say when what it
+  tells of `occurred`, and its stamp says when the vault learned it, which no writer can say), an entity (the fixed
+  `EntityBody`, table `memory.entity`) with a text document kept as one row per stamped edit (`DocumentEdit`, table
+  `memory.document`), and a claim (`ClaimBody`, table `memory.claim`, keyed by its subject first). A claim has two clocks:
+  `holds` (when it is true) and `believed` (when the vault believed it). Edges between entities (`EdgeBody`, table
+  `memory.edge`) carry a weight that is written in place. Every row carries who wrote it (the stamp, plus `Writer` in the
+  body), when (the stamp), where (its `Place`, whose four keys are four fields with no default; a doctest shows that a
+  place with three keys does not compile) and what it came from (its `Lineage`). Ids come from a kind and an origin, never
+  from content (`record_id`, `claim_id`).
 - **Lineage** (`src/lineage.rs`). A derived row's `Lineage` sits beside it in `memory.lineage` (ARCH-0099 1.3: "in the side
   table, not in the row's body"). It holds the rows it was written from and every source its words came from, at any depth,
   each as it was read at the write: place, written moment, level. It only grows. From it alone: `admits` (a reader sees the

@@ -34,6 +34,7 @@ fn put(store: &Store, handle: &mut WriteHandle, at: u64, text: &str, from: Vec<R
         level: 0,
         written_from: from,
         origin: origin.as_bytes().to_vec(),
+        occurred: None,
     };
     let class = if at == 10 { WriterClass::Human } else { WriterClass::Agent };
     let (rid, batch) = put_record(&store.snapshot(), &kind, &cx(at, class), new).expect("the record is put");

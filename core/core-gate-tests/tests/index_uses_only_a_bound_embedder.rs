@@ -77,6 +77,7 @@ fn notes() -> Pack {
                 source: Source::UserStated,
                 level: level::PRIVATE,
                 written_from: Vec::new(),
+                occurred: None,
             };
             let kept = run
                 .core
@@ -265,6 +266,7 @@ fn only_the_present_words_of_a_row_are_embedded() {
         fields: Default::default(),
         source: Source::UserStated,
         level: level::PRIVATE,
+        occurred: None,
     };
     let t = vault.lab.next();
     let stamp = Stamp {

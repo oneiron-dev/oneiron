@@ -355,6 +355,7 @@ impl Loop {
             level: level::PRIVATE,
             written_from: Vec::new(),
             origin: origin.as_bytes().to_vec(),
+            occurred: None,
         };
         self.v.owner_at(PUT_RECORD, &put, home())
     }

@@ -60,7 +60,16 @@ pub(super) fn card_kind() -> KindDecl {
     KindDecl::new(Name::new("test.card"), Name::new("test.card"), Shape::Table).read_by(ReaderRule::ReadersOfSources)
 }
 pub(super) fn record(v: &mut Vault, at: u64, text: &str, origin: &str) -> RowKey {
-    let new = NewRecord { place: whole(), text: text.into(), fields: BTreeMap::new(), source: Source::UserStated, level: 0, written_from: vec![], origin: origin.as_bytes().to_vec() };
+    let new = NewRecord {
+        place: whole(),
+        text: text.into(),
+        fields: BTreeMap::new(),
+        source: Source::UserStated,
+        level: 0,
+        written_from: vec![],
+        origin: origin.as_bytes().to_vec(),
+        occurred: None,
+    };
     let (rid, b) = put_record(&v.view(), &record_kind(), &human(at), new).expect("the record is put");
     v.apply(&human(at), b);
     record_key(rid)

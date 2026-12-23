@@ -27,7 +27,16 @@ fn the_writer_of_a_sealed_row_is_given_it_by_a_packs_body_and_another_member_is_
     let mut vault = vault();
     let bob = vault.let_in("Bob", Some(home()));
     let carol = vault.let_in("Carol", Some(home()));
-    let sealed = PutRecordInput { kind: kinds::PAGE, text: "the member's sealed page".into(), fields: Default::default(), source: Source::UserStated, level: level::SEALED, written_from: Vec::new(), origin: b"sealed/own".to_vec() };
+    let sealed = PutRecordInput {
+        kind: kinds::PAGE,
+        text: "the member's sealed page".into(),
+        fields: Default::default(),
+        source: Source::UserStated,
+        level: level::SEALED,
+        written_from: Vec::new(),
+        origin: b"sealed/own".to_vec(),
+        occurred: None,
+    };
     let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&sealed).expect("plain data"), ..ActInput::default() };
     let key: RowKey = decode(&done(vault.call(Some(bob.key.clone()), PUT_RECORD, frame, home()), &PUT_RECORD).0);
     let page = Id::from_stored(&key.key).expect("a record's key is its id");

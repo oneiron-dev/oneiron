@@ -73,6 +73,7 @@ impl ExtractBody {
                 level: claim.level,
                 written_from: vec![asked.claim.clone()],
                 origin,
+                occurred: None,
             };
             let (id, put) = core.memory().put_record(view, hint_kind(self), &wcx, new)?;
             batch = batch.and(put);

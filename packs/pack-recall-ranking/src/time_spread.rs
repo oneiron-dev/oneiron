@@ -6,7 +6,8 @@ use crate::forms::TimeWindow;
 use core_pack_api::rows::scope::{Moment, Window};
 use std::collections::HashMap;
 
-/// The two clocks of a row: the time a claim says it holds, and when the vault learned the row.
+/// The two clocks of a row: the time a claim says it holds or the moment a record says it occurred, and when the vault
+/// learned the row.
 pub type Clocks = (Option<Window>, Moment);
 
 /// The order to serve `rows` in, which stand best first, so that each of at most `most` stretches of

@@ -157,11 +157,12 @@ pub struct TimeWindow {
     pub clock: Clock,
 }
 
-/// Which clock of a row a window reads. A row that names no time it occurred (a record, an entity, a claim that holds
-/// at all times) has the learned clock alone: `Occurred` and `Both` never find it.
+/// Which clock of a row a window reads. A row that names no time it occurred (an entity, a record put without one, a
+/// claim that holds at all times) has the learned clock alone: `Occurred` and `Both` never find it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Clock {
-    /// When the thing happened (a claim's `holds`): a moment of it lies in the window.
+    /// When the thing happened (a claim's `holds`, a record's `occurred`): a moment of it lies in the window. Records
+    /// that nothing but such a window asks for are served in that order, the first of them first.
     Occurred,
     /// When the vault learned it (the row's write).
     Learned,
@@ -423,8 +424,8 @@ pub struct Served {
     pub parts: Vec<Part>,
     /// Its words as the reader is given them, whole or a passage of them (`Reply::served_as` says which).
     pub text: String,
-    /// When what it says occurred: the start of the time a claim holds, or its end where it names no start. `None` for
-    /// a claim that names no time and for a row that is no claim.
+    /// When what it says occurred: the moment a record was put with; the start of the time a claim holds, or its end
+    /// where it names no start. `None` for a record or a claim that names no time and for an entity.
     pub occurred: Option<Moment>,
     /// When the vault learned it: the write of the version served.
     pub learned: Moment,

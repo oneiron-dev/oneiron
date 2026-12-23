@@ -176,6 +176,7 @@ impl SlateBody {
             level: level::PRIVATE,
             written_from: about_a_person(view, stored.actor),
             origin: cx.act.to_stored().to_vec(),
+            occurred: None,
         };
         let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Outside }, at: cx.at };
         let (RecordId(id), mut batch) = core.memory().put_record(view, self.kind(&kinds::DESCRIPTION), &writer, new)?;

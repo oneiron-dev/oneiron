@@ -627,6 +627,7 @@ impl Loaded {
                 level: level::PRIVATE,
                 written_from,
                 origin,
+                occurred: None,
             },
         )?;
         if row.sequence == 0 {

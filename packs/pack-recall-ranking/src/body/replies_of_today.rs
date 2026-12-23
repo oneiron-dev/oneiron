@@ -2,8 +2,10 @@
 //! stand-in of the core, and one kept line for each in `replies_of_today.tsv`: its name, the hash of the reply's bytes,
 //! and every read the body asked of the core, in order, with its limit and the rows it named. The lines were recorded
 //! while an effort's reads still stood in code: they hold that an effort's own plan answers as the effort did, with the
-//! same reads. A change that is meant to move an answer records them anew: the test prints each line it finds. Below them,
-//! over the same vault: how many rows a reply that abstains says the floors withheld.
+//! same reads. A change that is meant to move an answer records them anew: the test prints each line it finds. When a
+//! record came to say when it occurred (23 Dec 2026), the reads of the records by that clock joined the lines, and no
+//! hash of a reply changed. Below them, over the same vault: how many rows a reply that abstains says the floors
+//! withheld.
 //!
 //! The shipped value of `recall.rows.default` was 20 then, and every case still runs under it.
 
@@ -305,6 +307,7 @@ fn record(name: &str, kind: &'static str, hours: &str, text: &str) -> (String, R
         },
         source: Source::Observed,
         level: 0,
+        occurred: None,
     };
     let key = RowKey::by_id(TABLE_RECORD, id(name.as_bytes()));
     (name.into(), key, row(kind, hours, &body))

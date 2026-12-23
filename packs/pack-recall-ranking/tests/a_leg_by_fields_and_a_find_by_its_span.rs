@@ -123,6 +123,7 @@ fn turn(
         level: level::PRIVATE,
         written_from: Vec::new(),
         origin: origin.into(),
+        occurred: None,
     };
     owner(vault, PUT_RECORD, &new, place)
 }

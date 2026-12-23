@@ -701,6 +701,7 @@ mod tests {
                 level: 0,
                 written_from: Vec::new(),
                 origin: b"write-sub".to_vec(),
+                occurred: None,
             })
             .unwrap(),
             ..ActInput::default()

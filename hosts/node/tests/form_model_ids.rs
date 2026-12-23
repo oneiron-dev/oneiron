@@ -244,6 +244,7 @@ fn an_opened_row_shows_references_and_a_body_that_does_not_open_tells_no_lookup_
         writer: Writer { id: writer, class },
         source: Source::Observed,
         level: 0,
+        occurred: None,
     });
     let longer = [&body[..], &[0]].concat();
     let (who, when, basis, machine) = (id(1), Moment(7), id(50), id(3));

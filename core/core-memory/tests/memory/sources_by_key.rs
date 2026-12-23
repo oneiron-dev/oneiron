@@ -28,7 +28,16 @@ struct Made {
 fn made() -> Made {
     let mut v = Vault::new();
     let shown_source = record(&mut v, 10, "a public sighting", "act-1/1");
-    let restricted = NewRecord { place: whole(), text: "a restricted sighting".into(), fields: Default::default(), source: Source::UserStated, level: level::RESTRICTED, written_from: vec![], origin: b"act-1/2".to_vec() };
+    let restricted = NewRecord {
+        place: whole(),
+        text: "a restricted sighting".into(),
+        fields: Default::default(),
+        source: Source::UserStated,
+        level: level::RESTRICTED,
+        written_from: vec![],
+        origin: b"act-1/2".to_vec(),
+        occurred: None,
+    };
     let (rid, batch) = put_record(&v.view(), &super::body_moves::record_kind(), &human(11), restricted).expect("the restricted record");
     v.apply(&human(11), batch);
     let restricted_source = record_key(rid);

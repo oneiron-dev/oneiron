@@ -426,7 +426,16 @@ pub(crate) fn load(act: &Act, args: LoadArgs) -> Result<Answer, Refusal> {
             let writer = act.writer();
             let origin = [b"load/".as_slice(), &version.id.to_stored(), &args.run.to_stored(), if before.is_some() { b"/whole".as_slice() } else { b"" }].concat();
             let field = hex(&serde_json::to_vec(&seen).expect("plain data"));
-            let record = NewRecord { place: version.row.place, text: String::new(), fields: [(super::FIELD_LOAD.to_owned(), field)].into(), source: source_of(&writer), level: level::PRIVATE, written_from: vec![skill_key(version.id)], origin };
+            let record = NewRecord {
+                place: version.row.place,
+                text: String::new(),
+                fields: [(super::FIELD_LOAD.to_owned(), field)].into(),
+                source: source_of(&writer),
+                level: level::PRIVATE,
+                written_from: vec![skill_key(version.id)],
+                origin,
+                occurred: None,
+            };
             let (RecordId(record), batch) = act.memory().put_record(act.view, act.kind(&kinds::LOAD), &writer, record)?;
             // The row a load is looked up by is written from the version AND from every Record of this load, so an
             // erase of one of them takes it. That run's later load of the version then meets the key the erase

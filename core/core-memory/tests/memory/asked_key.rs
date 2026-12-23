@@ -14,7 +14,16 @@ use core_rows::store::{Row, RowKey, Stamp, View};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn record_at(v: &mut Vault, at: u64, text: &str, level: u8, from: Vec<RowKey>, origin: &str) -> RowKey {
-    let new = NewRecord { place: whole(), text: text.into(), fields: BTreeMap::new(), source: Source::UserStated, level, written_from: from, origin: origin.as_bytes().to_vec() };
+    let new = NewRecord {
+        place: whole(),
+        text: text.into(),
+        fields: BTreeMap::new(),
+        source: Source::UserStated,
+        level,
+        written_from: from,
+        origin: origin.as_bytes().to_vec(),
+        occurred: None,
+    };
     let (rid, b) = put_record(&v.view(), &record_kind(), &human(at), new).expect("the record is put");
     v.apply(&human(at), b);
     record_key(rid)

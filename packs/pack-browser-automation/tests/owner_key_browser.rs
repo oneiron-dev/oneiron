@@ -229,6 +229,7 @@ fn an_opening_forges_no_listing_takes_no_held_seat_and_makes_no_person_of_an_age
         level: level::PRIVATE,
         written_from: Vec::new(),
         origin: b"forged".to_vec(),
+        occurred: None,
     };
     done(
         v.call(Some(person.key), PUT_RECORD, at(home(), &forged), home()),

@@ -193,7 +193,16 @@ impl ClaimWrite<'_> {
         let mut written_from: Vec<RowKey> = turns.iter().map(|turn| turn.document.clone()).collect();
         written_from.sort();
         written_from.dedup();
-        let new = NewRecord { place: self.cx.place, text, fields, source, level: level::PRIVATE, written_from, origin: origin.to_stored().to_vec() };
+        let new = NewRecord {
+            place: self.cx.place,
+            text,
+            fields,
+            source,
+            level: level::PRIVATE,
+            written_from,
+            origin: origin.to_stored().to_vec(),
+            occurred: None,
+        };
         let (id, batch) = self.memory.put_record(self.view, kind, &cx, new)?;
         Ok((record_key(id), batch))
     }

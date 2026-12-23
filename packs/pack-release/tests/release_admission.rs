@@ -63,6 +63,7 @@ fn filed(detail: &Detail) -> Shown {
         },
         source: Source::UserStated,
         level: level::PRIVATE,
+        occurred: None,
     };
     let drafts = [
         Draft::in_form(head_key(at, request), HEAD, at, &head),

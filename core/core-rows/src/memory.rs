@@ -272,6 +272,9 @@ pub struct WriteContext {
 }
 
 /// The body of a record: immutable evidence. Its words change only by a redaction.
+///
+/// A record has two times. When what it tells of happened is its writer's to say (`occurred`); when the vault learned
+/// it is the moment of its stamp, which the Gate writes and no writer names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordBody {
     pub text: String,
@@ -280,6 +283,16 @@ pub struct RecordBody {
     pub source: Source,
     /// The sensitivity level (see `core_scope::Sight::floor`).
     pub level: u8,
+    /// When what it tells of happened, as its writer said: one moment, its occurred clock ([`occurred_of`]). `None`:
+    /// the writer said none, or the row is older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "moment_if_said")]
+    pub occurred: Option<Moment>,
+}
+
+/// The reader of the last field of a record's body: the moment where one was written, else none (the body is
+/// positional, so one written before the field ends where the field would begin).
+fn moment_if_said<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Option<Moment>, D::Error> {
+    Ok(Option::<Moment>::deserialize(reader).unwrap_or_default())
 }
 
 /// The key of a record.
@@ -311,6 +324,9 @@ pub struct NewRecord {
     pub written_from: Vec<RowKey>,
     /// What makes this record one of its own (see `core_memory::record_id`).
     pub origin: Vec<u8>,
+    /// When what it tells of happened, where its writer knows. No field says when the vault learned it: the stamp of
+    /// the write does.
+    pub occurred: Option<Moment>,
 }
 
 core_base::typed_id!(
@@ -569,11 +585,25 @@ impl Filter {
     }
 }
 
+/// The occurred clock of a row of `table`: the time a claim says it holds ([`ClaimBody::dated`]), or the moment a record
+/// says it occurred ([`RecordBody::occurred`]), as a stretch that ends where it starts. `None`: the row says neither, and
+/// has the clock of its write alone, as every row of another table has.
+pub fn occurred_of(table: &Name, row: &Row) -> Option<Window> {
+    if *table == TABLE_CLAIM {
+        return row.read::<ClaimBody>()?.dated();
+    }
+    if *table == TABLE_RECORD {
+        let at = row.read::<RecordBody>()?.occurred;
+        return at.map(|_| Window { from: at, until: at });
+    }
+    None
+}
+
 /// What a read by a row's two clocks asks beside its [`Filter`] ([`MemoryCalls::read_by_clocks`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct ByClocks {
-    /// Only claims that name a time they hold ([`ClaimBody::dated`]) which meets this window ([`Window::meets`]); no
-    /// row that is not a claim. `None`: every row the filter selects.
+    /// Only rows whose occurred clock ([`occurred_of`]) meets this window ([`Window::meets`]): claims that name a time
+    /// they hold and records that say when they occurred. `None`: every row the filter selects.
     pub holds: Option<Window>,
     /// The rows written last come first, so that a cut leaves out the earliest; else key order.
     pub last_written_first: bool,
@@ -582,14 +612,8 @@ pub struct ByClocks {
 impl ByClocks {
     /// True when the row of `table` meets the window on the occurred clock, or none is asked.
     pub fn selects(&self, table: &Name, row: &Row) -> bool {
-        self.holds.is_none_or(|asked| {
-            let claim = (*table == TABLE_CLAIM)
-                .then(|| row.read::<ClaimBody>())
-                .flatten();
-            claim
-                .and_then(|claim| claim.dated())
-                .is_some_and(|holds| holds.meets(&asked))
-        })
+        let meets = |asked: Window| occurred_of(table, row).is_some_and(|held| held.meets(&asked));
+        self.holds.is_none_or(meets)
     }
     /// What this read keeps of `rows` of `table`, given in key order and whole: at most `limit` (0: no cut).
     pub fn pick(&self, table: &Name, mut rows: Vec<Seen>, limit: usize) -> Vec<Seen> {
@@ -847,7 +871,8 @@ pub trait MemoryCalls {
         rows
     }
     /// Need G11: the rows of `table` the filter selects, read by their two clocks: claims by the time they say they
-    /// hold, whenever they were written, and any table with the rows written last first ([`ByClocks`]); at most `limit`
+    /// hold and records by the moment they say they occurred, whenever they were written, and any table with the rows
+    /// written last first ([`ByClocks`]); at most `limit`
     /// (0: no cut). The narrowing comes before the cut. It can NOT reach a row `read_rows` does not give, and a row
     /// outside the window or past the cut is not among those the act was served. For the rows written last first it
     /// reads the table to its end, but for entities written since a moment inside a place, which Memory keeps in that
@@ -1151,6 +1176,64 @@ mod tests {
         assert_eq!(claim_of_key(&claim_key(ann, older)), Some((ann, older)), "a claim's key reads back as its subject and its id");
         assert_eq!(claim_of_key(&edge_key(ann, bo, &Name::new("test.knows"))), None, "an edge's key is no claim's");
         assert!(claim.believed_at(Moment(1_764_547_200_001)) && !claim.believed_at(Moment(1_764_547_200_009)), "believed from its first moment until its close");
+    }
+
+    /// The body bytes of a record as `core-memory` wrote them until 23 Dec 2026, when a record could not yet say when
+    /// what it tells of happened.
+    const RECORD_BEFORE: &str = concat!(
+        "10746865206b6574746c65206973206f6e0104726f6f6d076b69746368656e",
+        "2101c1e532b34746fd75def0830159ff8417f57b1008d52d5ec0c9e472ff9efc39b2000102",
+    );
+
+    fn record_of(occurred: Option<Moment>) -> RecordBody {
+        let ann = Id::of(core_base::fingerprint::Purpose::new("test.rows.memory"), &[b"ann"]);
+        RecordBody {
+            text: "the kettle is on".into(),
+            fields: [("room".into(), "kitchen".into())].into(),
+            writer: Writer { id: ann, class: WriterClass::Human },
+            source: Source::Observed,
+            level: 2,
+            occurred,
+        }
+    }
+
+    fn row_written(body: Vec<u8>, when: Moment) -> Row {
+        let who = record_of(None).writer.id;
+        let stamp = crate::store::Stamp { who, when, basis: who, machine: who };
+        Row::new(Name::new("test.kind"), Place::whole_world(who), stamp, body)
+    }
+
+    #[test]
+    fn a_record_written_before_it_could_say_when_it_occurred_reads_as_one_that_says_none_and_keeps_its_bytes() {
+        let said = format!("{RECORD_BEFORE}0180f8d6b5802d");
+        let in_2019 = Some(Moment(1_546_300_800_000));
+        for (bytes, occurred) in [(RECORD_BEFORE, None), (said.as_str(), in_2019)] {
+            let row = row_written(core_base::hex::decode_vec(bytes).unwrap(), Moment(1));
+            assert_eq!(row.read::<RecordBody>(), Some(record_of(occurred)));
+            let key = record_key(RecordId::of(&[b"kettle"]));
+            let again = Draft::of(key, row.kind, row.place, &record_of(occurred));
+            let again = core_base::hex::encode(&again.body);
+            assert_eq!(again, bytes, "it is written again in the same bytes");
+        }
+    }
+
+    proptest::proptest! {
+        /// A window on the occurred clock takes a record by the moment it says and by nothing else of it: whenever it
+        /// was written, and one that says none in no window.
+        #[test]
+        fn a_window_on_the_occurred_clock_takes_a_record_by_the_moment_it_says_alone(
+            ends in proptest::array::uniform2(proptest::option::of(0u64..6)),
+            occurred in proptest::option::of(0u64..6),
+            written in 0u64..6,
+        ) {
+            let [from, until] = ends.map(|end| end.map(Moment));
+            let window = Window { from, until };
+            let occurred = occurred.map(Moment);
+            let body = postcard::to_allocvec(&record_of(occurred)).unwrap();
+            let asked = ByClocks { holds: Some(window), ..ByClocks::default() };
+            let taken = asked.selects(&TABLE_RECORD, &row_written(body, Moment(written)));
+            proptest::prop_assert_eq!(taken, occurred.is_some_and(|at| window.contains(at)));
+        }
     }
 }
 

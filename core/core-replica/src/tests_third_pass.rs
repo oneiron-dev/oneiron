@@ -55,6 +55,7 @@ fn record_at(c: &Copy, at: u64, origin: &str, place: Place) -> (RowKey, Batch) {
         level: 0,
         written_from: Vec::new(),
         origin: origin.as_bytes().to_vec(),
+        occurred: None,
     };
     let (rid, batch) = put_record(&c.view(), &memo_kind(), &c.cx(at), new).expect("the record is put");
     (record_key(rid), batch)

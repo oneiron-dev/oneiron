@@ -4,8 +4,8 @@
 use super::{PROCESS, Placed, ROWS_AT_FIRST, Run};
 use crate::blend_signals::recency;
 use crate::body::ask::{
-    Candidate, TO_ANSWER_MS, cut_to_span, decay_of, fold_into_turns, is_late, occurred,
-    read_near_now, rows_under_ceiling, serve_in_budget, served_row, words_of,
+    Candidate, TO_ANSWER_MS, as_they_occurred, cut_to_span, decay_of, fold_into_turns, is_late,
+    occurred, read_near_now, rows_under_ceiling, serve_in_budget, served_row, words_of,
 };
 use crate::body::refused;
 use crate::effort_plan::NowAnchor;
@@ -14,7 +14,7 @@ use crate::evidence_floors::{
     ANOMALOUS_REPEAT_RUN, AbstainQuestion, MIN_VECTOR_SCORE_GAP_RATIO, RawScore, ScoreSource,
     SpaceEvidence, reply_abstains, text_is_anomalous,
 };
-use crate::forms::{Cut, CutWhy, ModelStage, Read, ReadMade, Served, ServedText, Why};
+use crate::forms::{Clock, Cut, CutWhy, ModelStage, Read, ReadMade, Served, ServedText, Why};
 use crate::linear_blend::{BlendWeights, candidates_from_weighted_lists, linear_log_blend};
 use crate::match_rank::{MatchRow, rank_unmatched_below_matches};
 use crate::plan::{Operation, Ranked, Span};
@@ -291,6 +291,17 @@ impl Run<'_> {
             })
             .collect();
         rank_unmatched_below_matches(&mut order, true);
+        if self.asks_only_when() {
+            // Each place keeps the score the blend gave it.
+            let mut rows: Vec<usize> = order.iter().map(|m| m.row).collect();
+            as_they_occurred(&mut rows, |row| {
+                let key = &ranked[row].0.key;
+                (key, &set[key].row)
+            });
+            for (place, row) in order.iter_mut().zip(rows) {
+                place.row = row;
+            }
+        }
         // Rows and references agree: each key is served once.
         let in_order: Vec<&RowKey> = order.iter().map(|m| &ranked[m.row].0.key).collect();
         check_rows_distinct(in_order.iter())
@@ -308,6 +319,19 @@ impl Run<'_> {
         self.placed = Some(placed);
         (self.cut_to_rows, self.packed) = (false, false);
         Ok(())
+    }
+
+    /// Whether the ask names a window on the clock of when a thing happened and no read but the one by time has found a
+    /// row. Nothing then ranks the records of the window but when each was written, so they stand as they occurred.
+    pub(in crate::body) fn asks_only_when(&self) -> bool {
+        let by_time = |at: usize| {
+            let list = self.lists.get(at);
+            list.is_some_and(|list| list.read == Some(Read::Time))
+        };
+        let by_time_alone = |c: &Candidate| c.finds.iter().all(|(at, _)| by_time(*at));
+        let window = self.asked.args.window;
+        window.is_some_and(|window| window.clock == Clock::Occurred)
+            && self.set.values().all(by_time_alone)
     }
 
     /// The order a program gives: a row is named by its number, from 0, in the order the set stands in. A row it leaves

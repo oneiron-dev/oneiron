@@ -223,6 +223,7 @@ impl CompiledBody for SourcesBody {
                 level: level::PRIVATE,
                 written_from: Vec::new(),
                 origin: cx.act.to_stored().to_vec(),
+                occurred: None,
             };
             let (RecordId(id), batch) = core.memory().put_record(view, kind, &wcx, new)?;
             Ok(Answer {
@@ -412,6 +413,7 @@ impl CompiledBody for SimpleAddBody {
             level: level::PRIVATE,
             written_from: Vec::new(),
             origin: cx.act.to_stored().to_vec(),
+            occurred: None,
         };
         let (RecordId(id), batch) = core.memory().put_record(view, kind, &wcx, new)?;
         Ok(Answer {

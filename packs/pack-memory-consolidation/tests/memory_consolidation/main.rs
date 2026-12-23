@@ -60,7 +60,16 @@ fn entity(vault: &mut Vault, origin: &str, place: Place) -> EntityId {
 }
 
 fn record(vault: &mut Vault, origin: &str, text: &str, sensitivity: u8) -> RowKey {
-    let new = PutRecordInput { kind: Name::new("memory.record"), text: text.into(), fields: Default::default(), source: Source::UserStated, level: sensitivity, written_from: Vec::new(), origin: origin.as_bytes().to_vec() };
+    let new = PutRecordInput {
+        kind: Name::new("memory.record"),
+        text: text.into(),
+        fields: Default::default(),
+        source: Source::UserStated,
+        level: sensitivity,
+        written_from: Vec::new(),
+        origin: origin.as_bytes().to_vec(),
+        occurred: None,
+    };
     core_verb(vault, PUT_RECORD, &new, home())
 }
 

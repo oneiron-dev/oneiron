@@ -259,6 +259,7 @@ pub(super) fn preview(
         level: level::PRIVATE,
         written_from: vec![RowKey::by_id(TABLE_ENTITY, args.issue)],
         origin,
+        occurred: None,
     };
     let (RecordId(record), put) = core.memory().put_record(
         view,

@@ -1118,6 +1118,7 @@ mod tests {
                 level: level::PRIVATE,
                 written_from: Vec::new(),
                 origin: origin.as_bytes().to_vec(),
+                occurred: None,
             };
             let (rid, batch) = core_memory::put_record(&store.snapshot(), &k, &cx(), new).expect("Memory's move");
             apply(w, batch).expect("the record lands");

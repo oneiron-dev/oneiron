@@ -507,6 +507,7 @@ fn step_rows(
         level: level::PRIVATE,
         written_from: vec![record_key(RecordId(seat))],
         origin: cx.act.to_stored().to_vec(),
+        occurred: None,
     };
     let (RecordId(id), batch) =
         core.memory()

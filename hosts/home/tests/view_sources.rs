@@ -225,6 +225,7 @@ fn saved(v: &mut Vault) -> (RowKey, Value) {
         level: level::PRIVATE,
         written_from: Vec::new(),
         origin: Vec::new(),
+        occurred: None,
     };
     let frame = ActInput {
         place: Some(project()),

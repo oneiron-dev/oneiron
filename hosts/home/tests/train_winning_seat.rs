@@ -229,6 +229,7 @@ fn trained(home: &Served, agent: &Seat) -> (Id, Id) {
             level: level::PRIVATE,
             written_from: Vec::new(),
             origin: Vec::new(),
+            occurred: None,
         };
         home.by(agent, "memory.put_record", json!(record))
     };

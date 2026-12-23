@@ -231,5 +231,6 @@ fn record(kind: Name, text: &str, ms: u64) -> PutRecordInput {
         level: level::PRIVATE,
         written_from: Vec::new(),
         origin: ms.to_le_bytes().to_vec(),
+        occurred: None,
     }
 }

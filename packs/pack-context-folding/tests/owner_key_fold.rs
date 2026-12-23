@@ -32,6 +32,7 @@ fn turns(v: &mut Vault) -> Vec<RowKey> {
             level: level::PUBLIC,
             written_from: Vec::new(),
             origin: Vec::new(),
+            occurred: None,
         };
         decode(
             &done(
