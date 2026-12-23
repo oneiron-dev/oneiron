@@ -51,7 +51,17 @@ pub struct Seats {
 
 /// The packs of the seats' vault with these two as they are now or as they were before an upgrade.
 pub fn build(scope: &Scope, gpu: Pack, talk: Pack) -> (Build, Vec<Declaration>) {
-    let (stand_in, its_body) = scope.pack(false, None);
+    build_with_launch_host(scope, gpu, talk, true)
+}
+
+/// Same as [`build`], choosing whether the stand-in scope filler declares `(linux-scope.host, linux-scope.host.launch)`.
+pub fn build_with_launch_host(
+    scope: &Scope,
+    gpu: Pack,
+    talk: Pack,
+    launch_host: bool,
+) -> (Build, Vec<Declaration>) {
+    let (stand_in, its_body) = scope.pack_with_launch_host(false, None, launch_host);
     let mut build = Build::default()
         .with_pack(tasks::declaration(), tasks::body())
         .with_pack(pack_notes::declaration(), pack_notes::body());
@@ -82,9 +92,19 @@ impl Seats {
         Seats::of(gpu, talk)
     }
 
+    #[allow(dead_code)]
+    pub fn open_without_launch_host() -> Seats {
+        let (gpu, talk) = now();
+        Seats::of_with_launch_host(gpu, talk, false)
+    }
+
     pub fn of(gpu: Pack, talk: Pack) -> Seats {
+        Seats::of_with_launch_host(gpu, talk, true)
+    }
+
+    fn of_with_launch_host(gpu: Pack, talk: Pack, launch_host: bool) -> Seats {
         let scope = Scope::default();
-        let (build, packs) = build(&scope, gpu, talk);
+        let (build, packs) = build_with_launch_host(&scope, gpu, talk, launch_host);
         let mut v = Vault::open(build);
         for pack in &packs {
             v.install(pack);

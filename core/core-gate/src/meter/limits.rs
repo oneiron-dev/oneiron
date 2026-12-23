@@ -497,15 +497,19 @@ fn scoped(all: &[Meter], q: &Quote, scope: &Scope) -> Result<LineCount, Refusal>
     Ok(count)
 }
 
-pub(super) fn reservation(
+/// Read-only room check for `probe_shortage`: evaluates price and policy bounds without inspecting
+/// the global `budget.fact` refusal fence (`refused_effect(q.effect)`), which `probe_shortage`
+/// checks with pack, place, and beneficiary ownership scoping.
+pub(super) fn probe_room(
     view: &dyn View,
     q: &Quote,
     gate: &Gate,
     line: &LineRow,
-    call: CallId,
     times: Times,
-) -> Result<(Batch, budget::Room), Refusal> {
-    reservation_at(view, q, gate, line, call, times, times.authority)
+) -> Result<budget::Room, Refusal> {
+    q.check_price(times.authority)?;
+    let (_, room) = policy(view, q, gate, line, true, times.authority)?;
+    Ok(room)
 }
 
 pub(super) fn reservation_at(

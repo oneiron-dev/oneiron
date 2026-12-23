@@ -220,6 +220,17 @@ impl Scope {
     /// The declaration and the body of the pack that answers from it: `rents` adds the provider's own job, and the
     /// entry `asks` waits for the Owner's yes.
     pub fn pack(&self, rents: bool, asks: Option<&str>) -> (Declaration, StandIn) {
+        self.pack_with_launch_host(rents, asks, true)
+    }
+
+    /// Same as [`Self::pack`], with explicit control over whether `stand-in.launch` declares the
+    /// outside `(linux-scope.host, linux-scope.host.launch)` port call.
+    pub fn pack_with_launch_host(
+        &self,
+        rents: bool,
+        asks: Option<&str>,
+        launch_host: bool,
+    ) -> (Declaration, StandIn) {
         let entry = |op: &str| Name::parse(&format!("{STAND_IN}.{op}")).unwrap();
         let rows = entry("rows");
         let mut d = Declaration::new(STAND_IN, Version::new(0, 1, 0));
@@ -327,8 +338,15 @@ impl Scope {
                 true => (DELETE_ITEMS, Undo::OneWay),
                 false => (REVERSIBLE_WORK, Undo::Unstated),
             };
-            let write = VerbDecl::write(entry(op), ask, told, class, undo, effects);
-            d.verbs.push(write.filling(port, operation));
+            let mut write = VerbDecl::write(entry(op), ask, told, class, undo, effects)
+                .filling(port, operation);
+            if launch_host && op == "launch" {
+                write = write.calling(
+                    Name::new("linux-scope.host"),
+                    Name::new("linux-scope.host.launch"),
+                );
+            }
+            d.verbs.push(write);
         }
         if rents {
             let (tell, nothing) = (entry("tell"), form::NOTHING);

@@ -63,6 +63,7 @@ use seats::{Job, Seats, build as seats_build, denied, elsewhere, now, place};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 // ---- Shared test pack `porch` ----
 
@@ -184,17 +185,63 @@ fn porch_declaration() -> Declaration {
     d
 }
 
-struct PorchBody(Declaration);
+const RIVAL: Name = Name::new("rival");
+const RIVAL_GUARDS: Name = Name::new("rival.guards");
+const RIVAL_WRITE: Name = Name::new("rival.write");
+const RIVAL_ROW: Name = Name::new("rival.row");
+const RIVAL_ROWS_EFFECT: Name = Name::new("rival.rows");
+const RIVAL_FORM_IN: Name = Name::new("rival.form.in");
+const RIVAL_FORM_OUT: Name = Name::new("rival.form.out");
+
+/// A second pack that legitimately reaches `linux-scope.host.launch` via `gpu.scope.launch`,
+/// used to test cross-pack and cross-place non-interference on `gate.facts.meter_shortage`.
+fn rival_declaration() -> Declaration {
+    let mut d = Declaration::new(RIVAL, Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(RIVAL_ROW, RIVAL_ROW, Shape::Table)];
+    d.effects = vec![EffectDecl {
+        name: RIVAL_ROWS_EFFECT,
+        guarded: false,
+    }];
+    let guards = VerbDecl::read(RIVAL_GUARDS, RIVAL_FORM_IN, RIVAL_FORM_OUT)
+        .calling(gate_facts::PORT, gate_facts::METER_SHORTAGE);
+    let write = VerbDecl::write(
+        RIVAL_WRITE,
+        RIVAL_FORM_IN,
+        RIVAL_FORM_OUT,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &[RIVAL_ROWS_EFFECT],
+    )
+    .calling(ports::SCOPE, ports::SCOPE_LAUNCH);
+    d.verbs = vec![guards, write];
+    d
+}
+
+struct PorchBody {
+    decl: Declaration,
+    row_kind: Name,
+}
 
 impl PorchBody {
     fn new() -> Self {
-        Self(porch_declaration())
+        Self {
+            decl: porch_declaration(),
+            row_kind: PORCH_ROW,
+        }
+    }
+
+    fn rival() -> Self {
+        Self {
+            decl: rival_declaration(),
+            row_kind: RIVAL_ROW,
+        }
     }
 }
 
 impl CompiledBody for PorchBody {
     fn pin(&self) -> Pin {
-        self.0.pin()
+        self.decl.pin()
     }
 
     fn call(
@@ -206,7 +253,7 @@ impl CompiledBody for PorchBody {
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
         let verb = self
-            .0
+            .decl
             .verbs
             .iter()
             .find(|v| &v.name == name)
@@ -345,9 +392,14 @@ impl CompiledBody for PorchBody {
                 bytes(&decoded)
             }
             PorchAsk::WriteRow { key } => {
-                let rk = RowKey::by_id(PORCH_ROW, key);
+                let rk = RowKey::by_id(self.row_kind.clone(), key);
                 return Ok(Answer {
-                    batch: Batch::new().put(Draft::of(rk.clone(), PORCH_ROW, cx.place, &key)),
+                    batch: Batch::new().put(Draft::of(
+                        rk.clone(),
+                        self.row_kind.clone(),
+                        cx.place,
+                        &key,
+                    )),
                     output: bytes(&rk),
                     ..Answer::default()
                 });
@@ -668,10 +720,23 @@ fn reserve_compute_booking(s: &mut Seats, line: LineId, effect: Id, seconds: u64
     })
 }
 
-/// Persists a genuine `NoRoom` `budget.fact` row for `gpu`'s `effect` at `place()` by attempting
-/// an over-cap `reserve_metered` under `gpu.order.authorize`.
-fn record_gpu_no_room(s: &mut Seats, line: LineId, effect: Id, seconds: u64) {
-    let call = CallId::of(&[b"no-room", &effect.to_stored()]);
+/// Attempts `reserve_metered` under `verb` at `at_place` for `s.lead`, either booking a meter
+/// row (`expect_no_room == false`) or persisting a `NoRoom` `budget.fact` row (`expect_no_room == true`).
+fn reserve_metered_under(
+    s: &mut Seats,
+    line: LineId,
+    verb: Name,
+    at_place: Place,
+    effect: Id,
+    seconds: u64,
+    expect_no_room: bool,
+) {
+    let tag: &[u8] = if expect_no_room {
+        b"no-room"
+    } else {
+        b"booked"
+    };
+    let call = CallId::of(&[tag, verb.as_str().as_bytes(), &effect.to_stored()]);
     let machine = MachineId(s.v.this_machine().id);
     let quote = Quote {
         request: IssuerRequest {
@@ -700,20 +765,54 @@ fn record_gpu_no_room(s: &mut Seats, line: LineId, effect: Id, seconds: u64) {
         let challenge = gate.challenge_for(call, times).message();
         let req = CallReq {
             call,
-            verb: verbs::ORDER_AUTHORIZE,
+            verb,
             input: frame(Vec::new()).encode(),
             presented: device.proof(&lead.key, &challenge),
             for_whom: None,
-            place: place(),
+            place: at_place,
         };
-        let err = gate.reserve_metered(&req, &quote, times).unwrap_err();
-        assert_eq!(err.word.as_str(), "gate.meter_no_room");
+        let res = gate.reserve_metered(&req, &quote, times);
+        if expect_no_room {
+            assert_eq!(res.unwrap_err().word.as_str(), "gate.meter_no_room");
+        } else {
+            res.unwrap();
+        }
     });
 }
 
+/// Persists a genuine `NoRoom` `budget.fact` row for `gpu`'s `effect` at `place()` by attempting
+/// an over-cap `reserve_metered` under `gpu.order.authorize`.
+fn record_gpu_no_room(s: &mut Seats, line: LineId, effect: Id, seconds: u64) {
+    reserve_metered_under(
+        s,
+        line,
+        verbs::ORDER_AUTHORIZE,
+        place(),
+        effect,
+        seconds,
+        true,
+    );
+}
+
+fn scope_launch_body(key: Id) -> Vec<u8> {
+    bytes(&ScopeLaunch {
+        key,
+        scope_form: laboratory::STAND_IN,
+        spec: Vec::new(),
+        args: Vec::new(),
+        request: Request::default(),
+        devices: Vec::new(),
+        cutoff_at: None,
+        require: Vec::new(),
+        network: NETWORK_NONE,
+        outputs: Vec::new(),
+    })
+}
+
 struct MeteredLaunchPort {
-    line: LineId,
+    lines: BTreeMap<Place, LineId>,
     amount: u64,
+    quote_calls: Arc<AtomicUsize>,
 }
 
 impl OutsidePort for MeteredLaunchPort {
@@ -736,11 +835,12 @@ impl OutsidePort for MeteredLaunchPort {
         read: &ReadState,
         call: CallId,
         person: Id,
-        _place: Place,
+        place: Place,
         operation: Option<&Name>,
         request: &[u8],
         _now: Moment,
     ) -> Result<Quote, Refusal> {
+        self.quote_calls.fetch_add(1, Ordering::SeqCst);
         if operation.map(Name::as_str) != Some("linux-scope.host.launch") {
             return Err(Refusal::new(
                 Name::new("gate.meter_unavailable"),
@@ -751,14 +851,18 @@ impl OutsidePort for MeteredLaunchPort {
             .ok_or_else(|| Refusal::new(Name::new("gate.meter_unavailable"), "frame unreadable"))?;
         let ask: ScopeLaunch = postcard::from_bytes(&req_frame.body)
             .map_err(|_| Refusal::new(Name::new("gate.meter_unavailable"), "launch unreadable"))?;
-        let line_row = core_line::read_line(&read.snapshot, &self.line)
+        let line_id = *self
+            .lines
+            .get(&place)
+            .ok_or_else(|| Refusal::new(Name::new("gate.meter_unavailable"), "line missing"))?;
+        let line_row = core_line::read_line(&read.snapshot, &line_id)
             .ok_or_else(|| Refusal::new(Name::new("gate.meter_unavailable"), "line missing"))?;
         Ok(Quote {
             request: IssuerRequest {
                 issuer: line_row.issuer,
                 generation: line_row.generation,
                 hold: HoldRequest {
-                    line: self.line,
+                    line: line_id,
                     amount: self.amount,
                     unit: line_row.unit,
                     held_for: HeldFor::Act(call.0),
@@ -1165,9 +1269,17 @@ fn must_prove_1_porch_gets_same_answers_as_gpu_undeclared_stops_and_gate_interna
     }
 
     // (B) Live metered outside port / exhausted cap path (NO `budget.fact` row for `placement_live`).
+    // `stand_in` declares `(linux-scope.host, linux-scope.host.launch)` on `stand-in.launch`, so
+    // `gpu` reaches `linux-scope.host.launch` transitively through `gpu.scope.launch`, while
+    // `porch` cannot reach it.
+    let quote_calls = Arc::new(AtomicUsize::new(0));
     s.v.build = s.v.build.clone().with_outside(
         Name::new("linux-scope.host"),
-        Arc::new(MeteredLaunchPort { line, amount: 80 }),
+        Arc::new(MeteredLaunchPort {
+            lines: BTreeMap::from([(place(), line)]),
+            amount: 80,
+            quote_calls: quote_calls.clone(),
+        }),
     );
     s.v.reopen();
 
@@ -1185,23 +1297,17 @@ fn must_prove_1_porch_gets_same_answers_as_gpu_undeclared_stops_and_gate_interna
         status_live.blocker.as_ref().map(|b| b.word.clone()),
         Some(words::CAP_FULL)
     );
+    assert!(
+        quote_calls.load(Ordering::SeqCst) > 0,
+        "gpu live probe must reach MeteredLaunchPort::meter_quote"
+    );
 
     // Valid ScopeLaunch body that MeteredLaunchPort quotes at 80 (> 58 remaining room).
-    let live_launch_body = bytes(&ScopeLaunch {
-        key: placement_live,
-        scope_form: laboratory::STAND_IN,
-        spec: Vec::new(),
-        args: Vec::new(),
-        request: Request::default(),
-        devices: Vec::new(),
-        cutoff_at: None,
-        require: Vec::new(),
-        network: NETWORK_NONE,
-        outputs: Vec::new(),
-    });
+    let live_launch_body = scope_launch_body(placement_live);
 
-    // 2b. porch with gpu's `ticket_live` + valid launch body is genuinely stopped by
-    //     `order_verb_row.owner != *asking_pack`; dummy ticket and empty body are also stopped.
+    // 2b. porch is stopped in ALL live-path attack variants — including with porch's OWN valid row
+    //     `porch_row_here` + live launch body — and never reaches `port.meter_quote` / `hold_as`.
+    quote_calls.store(0, Ordering::SeqCst);
     for (label, effect, tk, body) in [
         (
             "live + gpu ticket_key",
@@ -1222,10 +1328,16 @@ fn must_prove_1_porch_gets_same_answers_as_gpu_undeclared_stops_and_gate_interna
             live_launch_body.clone(),
         ),
         (
+            "live + porch own valid row + launch body",
+            placement_live,
+            porch_row_here.clone(),
+            live_launch_body.clone(),
+        ),
+        (
             "NoRoom fact + porch row + launch body (must not fall through to outside port)",
             placement_no_room,
             porch_row_here.clone(),
-            live_launch_body.clone(),
+            scope_launch_body(placement_no_room),
         ),
     ] {
         let ans: MeterShortageAnswer = s.call(
@@ -1240,20 +1352,34 @@ fn must_prove_1_porch_gets_same_answers_as_gpu_undeclared_stops_and_gate_interna
         );
         assert!(!ans.short, "porch must not probe shortage ({label})");
     }
+    assert_eq!(
+        quote_calls.load(Ordering::SeqCst),
+        0,
+        "porch must never reach port.meter_quote"
+    );
 
     // 3b. Different Place (`elsewhere()`) returns `short == false` on the live metered path too.
-    let elsewhere_live: MeterShortageAnswer = s.v.done_by(
-        Some(s.lead.key),
-        PORCH_GUARDS,
-        &PorchAsk::MeterShortage {
-            effect: placement_live,
-            ticket_key: ticket_live,
-            operation: launch_op,
-            body: live_launch_body,
-        },
-        elsewhere(),
-    );
-    assert!(!elsewhere_live.short);
+    for (label, tk) in [
+        ("elsewhere + gpu ticket_key", ticket_live),
+        ("elsewhere + porch row", porch_row_elsewhere),
+    ] {
+        let elsewhere_live: MeterShortageAnswer = s.v.done_by(
+            Some(s.lead.key),
+            PORCH_GUARDS,
+            &PorchAsk::MeterShortage {
+                effect: placement_live,
+                ticket_key: tk,
+                operation: launch_op.clone(),
+                body: live_launch_body.clone(),
+            },
+            elsewhere(),
+        );
+        assert!(
+            !elsewhere_live.short,
+            "different place must not probe shortage ({label})"
+        );
+    }
+    assert_eq!(quote_calls.load(Ordering::SeqCst), 0);
 
     // `gate.facts.meter_settlement` and `gate.facts.opening_intake` refuse non-machine callers.
     assert_eq!(
@@ -1319,6 +1445,271 @@ fn must_prove_1_porch_gets_same_answers_as_gpu_undeclared_stops_and_gate_interna
         },
     );
     assert_eq!(outcome, CallOutcomeAnswer::NotFound);
+}
+
+#[test]
+fn meter_shortage_fails_closed_when_no_pack_declares_outside_launch() {
+    // Open seats with a `stand_in` that does NOT declare `(linux-scope.host, linux-scope.host.launch)`,
+    // so NO installed pack in the vault declares that outside operation (`!any_declarer`).
+    let mut s = Seats::open_without_launch_host();
+    s.v.build =
+        s.v.build
+            .clone()
+            .with_pack(porch_declaration(), PorchBody::new());
+    s.v.reopen();
+    s.v.install(&porch_declaration());
+    s.v.give(
+        Holder::person(s.lead.person),
+        None,
+        &[verbs::ORDER_STATUS, PORCH_GUARDS, PORCH_WRITE],
+        Reach::At(place()),
+    );
+    set_carry(&mut s.v, place(), s.room, s.lead.person.0);
+    let machine = s.v.this_machine();
+    s.scope
+        .tell(machine.id, |facts| facts.scopes.push(UNIT_SCOPE_FORM));
+
+    let unit = Unit::new(UnitClass::ComputeSeconds, SECONDS);
+    let line = s.v.open_line_with_cap(s.lead.person, unit, place(), 50);
+    let quote_calls = Arc::new(AtomicUsize::new(0));
+    s.v.build = s.v.build.clone().with_outside(
+        Name::new("linux-scope.host"),
+        Arc::new(MeteredLaunchPort {
+            lines: BTreeMap::from([(place(), line)]),
+            amount: 80,
+            quote_calls: quote_calls.clone(),
+        }),
+    );
+    s.v.reopen();
+
+    let (_, order_live) = s.ordered("undeclared-live-cap");
+    for pass in [jobs::LOOP_SERVE, jobs::LOOP_PLACE] {
+        let _: PassReport = s.v.owner(pass, &(), place());
+    }
+    let placement_live = s.seen(order_live).placements[0].1.key;
+    quote_calls.store(0, Ordering::SeqCst);
+
+    let porch_row_here: RowKey = s.call(
+        s.lead,
+        PORCH_WRITE,
+        &PorchAsk::WriteRow {
+            key: id("porch-undeclared-here"),
+        },
+    );
+    let launch_op = Name::new("linux-scope.host.launch");
+    let live_launch_body = scope_launch_body(placement_live);
+
+    // Unrelated pack (`porch`) with its own valid row + live launch body fails closed (`short == false`)
+    // and never reaches `port.meter_quote` / `core_line::hold_as`.
+    let porch_ans: MeterShortageAnswer = s.call(
+        s.lead,
+        PORCH_GUARDS,
+        &PorchAsk::MeterShortage {
+            effect: placement_live,
+            ticket_key: porch_row_here,
+            operation: launch_op,
+            body: live_launch_body,
+        },
+    );
+    assert!(!porch_ans.short);
+    assert_eq!(
+        quote_calls.load(Ordering::SeqCst),
+        0,
+        "when no pack declares linux-scope.host.launch, porch must never reach port.meter_quote"
+    );
+
+    // `gpu` itself also fails closed when no installed filler declares `linux-scope.host.launch`.
+    let gpu_status: OrderStatusSeen =
+        s.call(s.lead, verbs::ORDER_STATUS, &OrderRef { order: order_live });
+    assert_ne!(gpu_status.reason, Some(words::CAP_FULL));
+    assert_eq!(quote_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn meter_shortage_has_no_cross_pack_or_cross_place_oracle_and_enforces_quote_effect() {
+    // `Seats::open()` installs `stand_in` declaring `(linux-scope.host, linux-scope.host.launch)`.
+    // Install `rival`, which declares calling `(gpu.scope, gpu.scope.launch)` so it legitimately
+    // reaches `linux-scope.host.launch` alongside `gpu`.
+    let mut s = Seats::open();
+    s.v.build =
+        s.v.build
+            .clone()
+            .with_pack(rival_declaration(), PorchBody::rival());
+    s.v.reopen();
+    s.v.install(&rival_declaration());
+
+    for at_place in [place(), elsewhere()] {
+        s.v.give(
+            Holder::person(s.lead.person),
+            None,
+            &[RIVAL_GUARDS, RIVAL_WRITE],
+            Reach::At(at_place),
+        );
+    }
+
+    let unit = Unit::new(UnitClass::ComputeSeconds, SECONDS);
+    let line_here =
+        s.v.open_line_with_cap(s.lead.person, unit.clone(), place(), 100);
+    let line_elsewhere = s.v.open_line_with_cap(s.lead.person, unit, elsewhere(), 50);
+    let quote_calls = Arc::new(AtomicUsize::new(0));
+    s.v.build = s.v.build.clone().with_outside(
+        Name::new("linux-scope.host"),
+        Arc::new(MeteredLaunchPort {
+            lines: BTreeMap::from([(place(), line_here), (elsewhere(), line_elsewhere)]),
+            amount: 80,
+            quote_calls,
+        }),
+    );
+    s.v.reopen();
+
+    // Persist at `place()`:
+    // 1. A `gpu`-owned booked `meter` row (42s held out of 100, leaving 58 < 80).
+    let gpu_booked_effect = id("oracle-gpu-booked");
+    reserve_metered_under(
+        &mut s,
+        line_here,
+        verbs::ORDER_AUTHORIZE,
+        place(),
+        gpu_booked_effect,
+        42,
+        false,
+    );
+    // 2. A `gpu`-owned `NoRoom` `budget.fact` row (80 > 58 remaining).
+    let gpu_no_room_effect = id("oracle-gpu-no-room");
+    record_gpu_no_room(&mut s, line_here, gpu_no_room_effect, 80);
+    // 3. A `rival`-owned booked `meter` row at `place()` (5s held, leaving 53 < 80).
+    let rival_booked_here = id("oracle-rival-booked-here");
+    reserve_metered_under(
+        &mut s,
+        line_here,
+        RIVAL_WRITE,
+        place(),
+        rival_booked_here,
+        5,
+        false,
+    );
+    // 4. A `rival`-owned `NoRoom` `budget.fact` row at `place()` (80 > 53 remaining).
+    let rival_no_room_here = id("oracle-rival-no-room-here");
+    reserve_metered_under(
+        &mut s,
+        line_here,
+        RIVAL_WRITE,
+        place(),
+        rival_no_room_here,
+        80,
+        true,
+    );
+    let fresh_effect = id("oracle-fresh-unrecorded");
+
+    let rival_row_here: RowKey = s.call(
+        s.lead,
+        RIVAL_WRITE,
+        &PorchAsk::WriteRow {
+            key: id("rival-ticket-here"),
+        },
+    );
+    let rival_row_elsewhere: RowKey = s.v.done_by(
+        Some(s.lead.key),
+        RIVAL_WRITE,
+        &PorchAsk::WriteRow {
+            key: id("rival-ticket-elsewhere"),
+        },
+        elsewhere(),
+    );
+    let launch_op = Name::new("linux-scope.host.launch");
+
+    let ask_rival = |s: &mut Seats, at_place: Place, tk: &RowKey, effect: Id, body: Vec<u8>| {
+        let ans: MeterShortageAnswer = s.v.done_by(
+            Some(s.lead.key),
+            RIVAL_GUARDS,
+            &PorchAsk::MeterShortage {
+                effect,
+                ticket_key: tk.clone(),
+                operation: launch_op.clone(),
+                body,
+            },
+            at_place,
+        );
+        ans.short
+    };
+
+    // Own records at `place()`: rival's own booked meter row returns `false`; rival's own NoRoom
+    // fact returns `true` even with an empty body.
+    assert!(!ask_rival(
+        &mut s,
+        place(),
+        &rival_row_here,
+        rival_booked_here,
+        scope_launch_body(rival_booked_here),
+    ));
+    assert!(ask_rival(
+        &mut s,
+        place(),
+        &rival_row_here,
+        rival_no_room_here,
+        Vec::new(),
+    ));
+
+    // Cross-pack zero oracle at `place()`: `rival` gets identical `short` answers across `gpu`'s
+    // `NoRoom` fact, `gpu`'s booked `meter` row, and a fresh unrecorded effect.
+    let cross_pack_live: Vec<bool> = [gpu_no_room_effect, gpu_booked_effect, fresh_effect]
+        .into_iter()
+        .map(|eff| {
+            ask_rival(
+                &mut s,
+                place(),
+                &rival_row_here,
+                eff,
+                scope_launch_body(eff),
+            )
+        })
+        .collect();
+    assert_eq!(cross_pack_live, vec![true, true, true]);
+
+    let cross_pack_empty: Vec<bool> = [gpu_no_room_effect, gpu_booked_effect, fresh_effect]
+        .into_iter()
+        .map(|eff| ask_rival(&mut s, place(), &rival_row_here, eff, Vec::new()))
+        .collect();
+    assert_eq!(cross_pack_empty, vec![false, false, false]);
+
+    // Cross-place zero oracle at `elsewhere()`: `rival` gets identical `short` answers across
+    // `place()`'s `NoRoom` facts (both rival's own and gpu's), `place()`'s booked `meter` rows
+    // (both rival's own and gpu's), and a fresh unrecorded effect.
+    let cross_place_effects = [
+        rival_no_room_here,
+        rival_booked_here,
+        gpu_no_room_effect,
+        gpu_booked_effect,
+        fresh_effect,
+    ];
+    let cross_place_live: Vec<bool> = cross_place_effects
+        .into_iter()
+        .map(|eff| {
+            ask_rival(
+                &mut s,
+                elsewhere(),
+                &rival_row_elsewhere,
+                eff,
+                scope_launch_body(eff),
+            )
+        })
+        .collect();
+    assert_eq!(cross_place_live, vec![true, true, true, true, true]);
+
+    let cross_place_empty: Vec<bool> = cross_place_effects
+        .into_iter()
+        .map(|eff| ask_rival(&mut s, elsewhere(), &rival_row_elsewhere, eff, Vec::new()))
+        .collect();
+    assert_eq!(cross_place_empty, vec![false, false, false, false, false]);
+
+    // Mismatched `quote.effect != effect` returns `short == false`.
+    assert!(!ask_rival(
+        &mut s,
+        place(),
+        &rival_row_here,
+        fresh_effect,
+        scope_launch_body(id("oracle-different-quoted-effect")),
+    ));
 }
 
 // ---- MUST PROVE 2 ----

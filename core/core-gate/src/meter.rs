@@ -1196,48 +1196,87 @@ fn refused_fact_owned_by(
         .is_some_and(|verb_row| verb_row.owner == *asking_pack)
 }
 
-/// When the tables declare at least one verb calling `(port, operation)`, confirms that
-/// `asking_pack` can reach `(port, operation)` either directly or through declared port fills.
-/// When no verb in the tables declares `(port, operation)` (e.g. a host-wired port without a
-/// declaring pack in tests), returns `true`.
+/// Verifies that a persisted `gate.meter` row for `effect` belongs to `asking_pack`, `place`,
+/// and `beneficiary` via its persisting admission receipt and row provenance.
+fn meter_owned_by(
+    gate: &Gate,
+    view: &dyn View,
+    effect: Id,
+    asking_pack: &Name,
+    place: Place,
+    beneficiary: core_decls::grant::Holder,
+) -> Result<bool, Refusal> {
+    let meter_key = key(b'e', effect);
+    let Some(meter_row) = view.get(&meter_key) else {
+        return Ok(false);
+    };
+    if meter_row.place != place {
+        return Ok(false);
+    }
+    let meter: Meter = meter_row.read_in_form().map_err(|_| unavailable())?;
+    if meter.imported()
+        || meter.place != place
+        || meter.quote.effect != effect
+        || meter.quote.request.issuer != MachineId(gate.machine)
+        || beneficiary.person_id() != Some(meter.quote.person)
+    {
+        return Ok(false);
+    }
+    let Some(admission_receipt) = commit::read_receipt(view, &meter.admission.receipt) else {
+        return Ok(false);
+    };
+    if !matches!(
+        admission_receipt.end,
+        ReceiptEnd::Applied | ReceiptEnd::IntentWritten
+    ) || admission_receipt.machine != gate.machine
+        || admission_receipt.place != place
+        || admission_receipt.for_whom != beneficiary
+        || !admission_receipt.changed.contains(&meter_key)
+    {
+        return Ok(false);
+    }
+    let owner_verb = meter
+        .authorizer_verb
+        .as_ref()
+        .unwrap_or(&admission_receipt.verb);
+    Ok(gate
+        .verbs
+        .get(owner_verb)
+        .is_some_and(|verb_row| verb_row.owner == *asking_pack))
+}
+
+fn pin_is_active(view: &dyn View, pin: &core_pack_api::Pin) -> bool {
+    if pin.name == core_pack::CORE {
+        return true;
+    }
+    let Ok(read) = core_pack::read_row(view, &pin.name) else {
+        return false;
+    };
+    core_pack::route_open(read.as_ref().map(|(_, row)| row), pin).is_ok()
+}
+
+/// Confirms that `asking_pack` has an active declaration in `tables.pins` that can reach
+/// `(port, operation)` either directly or transitively through active declared port fills.
+/// Fails closed (`false`) whenever no active verb in `tables.pins` declares `(port, operation)`.
 fn pack_can_reach_outside_op(
+    view: &dyn View,
     tables: &core_pack::Tables,
     asking_pack: &Name,
     port: &Name,
     operation: &Name,
 ) -> bool {
+    let active_pins: Vec<&core_pack_api::Pin> = tables
+        .pins
+        .iter()
+        .filter(|pin| pin_is_active(view, pin))
+        .collect();
     let matches_line = |call: &core_pack_api::PortCall, p: &Name, op: &Name| {
         call.port == *p && call.operation == *op
     };
-    let mut seen_ports: Vec<(Name, Name)> = Vec::new();
-    let mut work_ports: Vec<(Name, Name)> = Vec::new();
-    let mut any_declarer = false;
-    for pin in &tables.pins {
-        for v in tables.verbs_of(&pin.name) {
-            if v.decl
-                .ports
-                .iter()
-                .any(|c| matches_line(c, port, operation))
-            {
-                any_declarer = true;
-                if pin.name == *asking_pack {
-                    return true;
-                }
-                if let Some(fill) = &v.decl.fills {
-                    let line = (fill.port.clone(), fill.operation.clone());
-                    if !seen_ports.contains(&line) {
-                        seen_ports.push(line.clone());
-                        work_ports.push(line);
-                    }
-                }
-            }
-        }
-    }
-    if !any_declarer {
-        return true;
-    }
+    let mut seen_ports: Vec<(Name, Name)> = vec![(port.clone(), operation.clone())];
+    let mut work_ports: Vec<(Name, Name)> = vec![(port.clone(), operation.clone())];
     while let Some((line_port, line_op)) = work_ports.pop() {
-        for pin in &tables.pins {
+        for pin in &active_pins {
             for v in tables.verbs_of(&pin.name) {
                 if v.decl
                     .ports
@@ -1311,12 +1350,12 @@ pub(crate) fn probe_shortage(
     if !read.folded.people.is_in(&person) {
         return Ok(false);
     }
-    if find(view, effect)?.is_some() {
+    if meter_owned_by(gate, view, effect, asking_pack, place, auth_receipt.actor)? {
         return Ok(false);
     }
     let fact_key = limits::refused_effect(effect);
-    if let Some(fact_row) = view.get(&fact_key) {
-        return Ok(refused_fact_owned_by(
+    if let Some(fact_row) = view.get(&fact_key)
+        && refused_fact_owned_by(
             gate,
             view,
             &fact_key,
@@ -1324,7 +1363,9 @@ pub(crate) fn probe_shortage(
             asking_pack,
             place,
             auth_receipt.actor,
-        ));
+        )
+    {
+        return Ok(true);
     }
     if frame.body.is_empty() {
         return Ok(false);
@@ -1337,7 +1378,7 @@ pub(crate) fn probe_shortage(
     else {
         return Ok(false);
     };
-    if !pack_can_reach_outside_op(&gate.tables, asking_pack, port_name, operation) {
+    if !pack_can_reach_outside_op(view, &gate.tables, asking_pack, port_name, operation) {
         return Ok(false);
     }
     let port = port.clone();
@@ -1378,8 +1419,16 @@ pub(crate) fn probe_shortage(
     };
     quote.person = person_id;
     if quote.mode != Mode::Measured
+        || quote.effect != effect
         || quote.request.hold.held_for != HeldFor::Act(probe_call.0)
-        || find(view, quote.effect)?.is_some()
+        || meter_owned_by(
+            gate,
+            view,
+            quote.effect,
+            asking_pack,
+            place,
+            auth_receipt.actor,
+        )?
     {
         return Ok(false);
     }
@@ -1394,8 +1443,11 @@ pub(crate) fn probe_shortage(
     let Ok(line) = quote.line(gate, view) else {
         return Ok(false);
     };
-    let room = match limits::reservation(view, &quote, gate, &line, probe_call, times) {
-        Ok((_, room)) => room,
+    if !place.is_inside(&line.place) && line.place != core_vault::log::log_place() {
+        return Ok(false);
+    }
+    let room = match limits::probe_room(view, &quote, gate, &line, times) {
+        Ok(room) => room,
         Err(r) => return Ok(r.word == no_room().word),
     };
     if room.short() {
@@ -1993,6 +2045,8 @@ mod tests {
     };
     use core_rows::scope::Axis;
     use core_rows::store::{KindDecl, Shape};
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     const ALPHA: Name = Name::new("alpha");
@@ -2010,6 +2064,13 @@ mod tests {
     const BETA_UNDO: Name = Name::new("beta.undo");
     const BETA_EFF: Name = Name::new("beta.eff");
     const BETA_FORM: Name = Name::new("beta.form");
+
+    const GAMMA: Name = Name::new("gamma");
+    const GAMMA_ROW: Name = Name::new("gamma.row");
+    const GAMMA_WRITE: Name = Name::new("gamma.write");
+    const GAMMA_UNDO: Name = Name::new("gamma.undo");
+    const GAMMA_EFF: Name = Name::new("gamma.eff");
+    const GAMMA_FORM: Name = Name::new("gamma.form");
 
     const SECONDS: Name = Name::new("alpha.seconds");
     const TEST_P: Purpose = Purpose::new("test.gate.meter.probe_shortage");
@@ -2124,8 +2185,9 @@ mod tests {
     }
 
     struct MeteredTestPort {
-        line: Arc<Mutex<Option<LineId>>>,
+        lines: Arc<Mutex<BTreeMap<Place, LineId>>>,
         amount: u64,
+        quote_calls: Arc<AtomicUsize>,
     }
 
     impl OutsidePort for MeteredTestPort {
@@ -2148,16 +2210,22 @@ mod tests {
             read: &crate::ReadState,
             call: CallId,
             person: Id,
-            _place: Place,
+            place: Place,
             _operation: Option<&Name>,
             request: &[u8],
             _now: Moment,
         ) -> Result<Quote, Refusal> {
+            self.quote_calls.fetch_add(1, Ordering::SeqCst);
             let frame = RequestFrame::read(request).ok_or_else(unavailable)?;
             if frame.body.is_empty() {
                 return Err(unavailable());
             }
-            let line_id = self.line.lock().unwrap().ok_or_else(unavailable)?;
+            let line_id = *self
+                .lines
+                .lock()
+                .unwrap()
+                .get(&place)
+                .ok_or_else(unavailable)?;
             let line = core_line::read_line(&read.snapshot, &line_id).ok_or_else(unavailable)?;
             Ok(Quote {
                 request: IssuerRequest {
@@ -2222,13 +2290,15 @@ mod tests {
         let beta_decl = pack_decl(
             BETA, BETA_ROW, BETA_WRITE, BETA_UNDO, BETA_EFF, BETA_FORM, false,
         );
-        let shared_line = Arc::new(Mutex::new(None));
+        let shared_lines = Arc::new(Mutex::new(BTreeMap::new()));
+        let quote_calls = Arc::new(AtomicUsize::new(0));
         let mut ports = crate::Ports::default();
         ports.outside.insert(
             ALPHA_HOST,
             Arc::new(MeteredTestPort {
-                line: shared_line.clone(),
+                lines: shared_lines.clone(),
                 amount: 80,
+                quote_calls: quote_calls.clone(),
             }),
         );
         let mut gate = Gate::open(OpenArgs {
@@ -2342,7 +2412,7 @@ mod tests {
         .unwrap();
         let cap_commit = CoreCommit::new(&gate, Name::new("test.cap"), b"cap").batch(cap_batch);
         tick::land(&mut gate, cap_commit, at(1090)).unwrap();
-        *shared_line.lock().unwrap() = Some(line);
+        shared_lines.lock().unwrap().insert(place_a, line);
 
         // 1. Persist a genuine NoRoom `budget.fact` row for alpha's `effect_no_room` at place_a.
         let effect_no_room = tid("alpha-no-room-effect");
@@ -2495,12 +2565,27 @@ mod tests {
         );
 
         // 2. Live metered outside port / exhausted cap path (NO budget.fact row for effect_live).
-        let effect_live = tid("alpha-live-effect");
+        // `MeteredTestPort` quotes `effect = Id::of(TEST_P, &[&frame.body])`, so `effect_live`
+        // matches `live_frame.body` while a mismatched `effect` is rejected by `quote.effect == effect`.
+        let effect_live = tid("launch-payload");
         assert!(
             probe_shortage(
                 &gate,
                 &ALPHA,
                 effect_live,
+                &alpha_ticket_a,
+                place_a,
+                &ALPHA_LAUNCH,
+                &live_frame,
+                at(1120),
+            )
+            .unwrap()
+        );
+        assert!(
+            !probe_shortage(
+                &gate,
+                &ALPHA,
+                tid("alpha-mismatched-effect"),
                 &alpha_ticket_a,
                 place_a,
                 &ALPHA_LAUNCH,
@@ -2557,6 +2642,573 @@ mod tests {
                 place_b,
                 &ALPHA_LAUNCH,
                 &live_frame,
+                at(1120),
+            )
+            .unwrap()
+        );
+    }
+
+    fn open_line_with_cap(
+        gate: &mut Gate,
+        owner: Id,
+        place: Place,
+        cap: i64,
+        tag: &[u8],
+        ms: u64,
+    ) -> LineId {
+        let spec = LineSpec {
+            payer: owner,
+            issuer: Some(MachineId(gate.machine)),
+            unit: Unit::new(UnitClass::ComputeSeconds, SECONDS),
+            place,
+        };
+        let (line, open_batch) = core_line::open_line(
+            &gate.store.snapshot(),
+            &effect::this_machine(gate),
+            &spec,
+            Id::of(TEST_P, &[tag]),
+        )
+        .unwrap();
+        let open_commit = CoreCommit::new(gate, Name::new("test.line"), tag).batch(open_batch);
+        tick::land(gate, open_commit, at(ms)).unwrap();
+        let cap_batch = core_setting::set(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &core_line::KEY_CAP,
+            core_line::cap_place(&line),
+            core_setting::Value::Int(cap),
+        )
+        .unwrap();
+        let cap_commit = CoreCommit::new(gate, Name::new("test.cap"), tag).batch(cap_batch);
+        tick::land(gate, cap_commit, at(ms + 1)).unwrap();
+        line
+    }
+
+    fn live_frame_for(tag: &str) -> RequestFrame {
+        RequestFrame {
+            host: ALPHA_HOST.as_str().into(),
+            method: "POST".into(),
+            path: "/launch".into(),
+            body: tag.as_bytes().to_vec(),
+            ..RequestFrame::default()
+        }
+    }
+
+    #[test]
+    fn probe_shortage_fails_closed_when_no_active_pack_declares_outside_op() {
+        // Case A: neither installed pack declares `(ALPHA_HOST, ALPHA_LAUNCH)` (`!any_declarer`).
+        let alpha_decl = pack_decl(
+            ALPHA,
+            ALPHA_ROW,
+            ALPHA_WRITE,
+            ALPHA_UNDO,
+            ALPHA_EFF,
+            ALPHA_FORM,
+            false,
+        );
+        let beta_decl = pack_decl(
+            BETA, BETA_ROW, BETA_WRITE, BETA_UNDO, BETA_EFF, BETA_FORM, false,
+        );
+        let shared_lines = Arc::new(Mutex::new(BTreeMap::new()));
+        let quote_calls = Arc::new(AtomicUsize::new(0));
+        let mut ports = crate::Ports::default();
+        ports.outside.insert(
+            ALPHA_HOST,
+            Arc::new(MeteredTestPort {
+                lines: shared_lines.clone(),
+                amount: 80,
+                quote_calls: quote_calls.clone(),
+            }),
+        );
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: core_secret::Keystore::in_memory(),
+            compiled: vec![alpha_decl.clone(), beta_decl.clone()],
+            bodies: vec![
+                Arc::new(WriteBody {
+                    decl: alpha_decl.clone(),
+                    row_kind: ALPHA_ROW,
+                }),
+                Arc::new(WriteBody {
+                    decl: beta_decl.clone(),
+                    row_kind: BETA_ROW,
+                }),
+            ],
+            ports,
+            start: Start::OwnersKey,
+            first_person: "Owner".into(),
+            times: at(1000),
+        })
+        .unwrap();
+        let root = core_vault::log::log_place();
+        for (tag, decl, ms) in [
+            (b"inst-a".as_slice(), &alpha_decl, 1010),
+            (b"inst-b".as_slice(), &beta_decl, 1020),
+        ] {
+            assert!(matches!(
+                call_owner(
+                    &mut gate,
+                    tag,
+                    core_pack::verbs::INSTALL,
+                    decl.encode(),
+                    root,
+                    ms
+                ),
+                CallAnswer::Done { .. }
+            ));
+        }
+        gate.tick(at(1030), crate::tick::TickBudget::default());
+
+        let place_a = place_named("place-a");
+        let owner = gate.first_person().unwrap().0;
+        for (tag, verb, arg, ms) in [
+            (b"wa".as_slice(), ALPHA_WRITE, b"alpha-a".as_slice(), 1040),
+            (b"ba".as_slice(), BETA_WRITE, b"beta-a".as_slice(), 1050),
+        ] {
+            assert!(matches!(
+                call_owner(&mut gate, tag, verb, arg.to_vec(), place_a, ms),
+                CallAnswer::Done { .. }
+            ));
+        }
+        let alpha_ticket = RowKey::by_id(ALPHA_ROW, Id::of(TEST_P, &[b"alpha-a"]));
+        let beta_ticket = RowKey::by_id(BETA_ROW, Id::of(TEST_P, &[b"beta-a"]));
+        let line = open_line_with_cap(&mut gate, owner, place_a, 50, b"open-a", 1060);
+        shared_lines.lock().unwrap().insert(place_a, line);
+
+        let effect = tid("undeclared-live");
+        let frame = live_frame_for("undeclared-live");
+        for (pack, ticket) in [(&ALPHA, &alpha_ticket), (&BETA, &beta_ticket)] {
+            assert!(
+                !probe_shortage(
+                    &gate,
+                    pack,
+                    effect,
+                    ticket,
+                    place_a,
+                    &ALPHA_LAUNCH,
+                    &frame,
+                    at(1070),
+                )
+                .unwrap()
+            );
+        }
+        assert_eq!(
+            quote_calls.load(Ordering::SeqCst),
+            0,
+            "fail-closed reachability must never invoke port.meter_quote"
+        );
+
+        // Case B: a pack declaring `(ALPHA_HOST, ALPHA_LAUNCH)` is switched off -> still fails closed.
+        let alpha_with_host = pack_decl(
+            ALPHA,
+            ALPHA_ROW,
+            ALPHA_WRITE,
+            ALPHA_UNDO,
+            ALPHA_EFF,
+            ALPHA_FORM,
+            true,
+        );
+        let lines_b = Arc::new(Mutex::new(BTreeMap::new()));
+        let quotes_b = Arc::new(AtomicUsize::new(0));
+        let mut ports_b = crate::Ports::default();
+        ports_b.outside.insert(
+            ALPHA_HOST,
+            Arc::new(MeteredTestPort {
+                lines: lines_b.clone(),
+                amount: 80,
+                quote_calls: quotes_b.clone(),
+            }),
+        );
+        let mut gate_b = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: core_secret::Keystore::in_memory(),
+            compiled: vec![alpha_with_host.clone()],
+            bodies: vec![Arc::new(WriteBody {
+                decl: alpha_with_host.clone(),
+                row_kind: ALPHA_ROW,
+            })],
+            ports: ports_b,
+            start: Start::OwnersKey,
+            first_person: "Owner".into(),
+            times: at(2000),
+        })
+        .unwrap();
+        assert!(matches!(
+            call_owner(
+                &mut gate_b,
+                b"inst-a-b",
+                core_pack::verbs::INSTALL,
+                alpha_with_host.encode(),
+                root,
+                2010
+            ),
+            CallAnswer::Done { .. }
+        ));
+        gate_b.tick(at(2020), crate::tick::TickBudget::default());
+        assert!(matches!(
+            call_owner(
+                &mut gate_b,
+                b"wa-b",
+                ALPHA_WRITE,
+                b"alpha-a".to_vec(),
+                place_a,
+                2030
+            ),
+            CallAnswer::Done { .. }
+        ));
+        let owner_b = gate_b.first_person().unwrap().0;
+        let line_b = open_line_with_cap(&mut gate_b, owner_b, place_a, 50, b"open-b", 2040);
+        lines_b.lock().unwrap().insert(place_a, line_b);
+        assert!(matches!(
+            call_owner(
+                &mut gate_b,
+                b"off-a",
+                core_pack::verbs::SWITCH_OFF,
+                postcard::to_allocvec(&ALPHA).unwrap(),
+                root,
+                2050
+            ),
+            CallAnswer::Done { .. }
+        ));
+        gate_b.tick(at(2060), crate::tick::TickBudget::default());
+        assert!(
+            !probe_shortage(
+                &gate_b,
+                &ALPHA,
+                effect,
+                &alpha_ticket,
+                place_a,
+                &ALPHA_LAUNCH,
+                &frame,
+                at(2070),
+            )
+            .unwrap()
+        );
+        assert_eq!(quotes_b.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn probe_shortage_has_no_cross_pack_or_cross_place_oracle_and_checks_quote_effect() {
+        let alpha_decl = pack_decl(
+            ALPHA,
+            ALPHA_ROW,
+            ALPHA_WRITE,
+            ALPHA_UNDO,
+            ALPHA_EFF,
+            ALPHA_FORM,
+            true,
+        );
+        // `gamma` also declares calling `(ALPHA_HOST, ALPHA_LAUNCH)` so it legitimately reaches
+        // the same metered outside port as `alpha`.
+        let mut gamma_decl = pack_decl(
+            GAMMA,
+            GAMMA_ROW,
+            GAMMA_WRITE,
+            GAMMA_UNDO,
+            GAMMA_EFF,
+            GAMMA_FORM,
+            false,
+        );
+        gamma_decl.verbs[0] = gamma_decl.verbs[0]
+            .clone()
+            .calling(ALPHA_HOST, ALPHA_LAUNCH);
+
+        let shared_lines = Arc::new(Mutex::new(BTreeMap::new()));
+        let quote_calls = Arc::new(AtomicUsize::new(0));
+        let mut ports = crate::Ports::default();
+        ports.outside.insert(
+            ALPHA_HOST,
+            Arc::new(MeteredTestPort {
+                lines: shared_lines.clone(),
+                amount: 80,
+                quote_calls: quote_calls.clone(),
+            }),
+        );
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: core_secret::Keystore::in_memory(),
+            compiled: vec![alpha_decl.clone(), gamma_decl.clone()],
+            bodies: vec![
+                Arc::new(WriteBody {
+                    decl: alpha_decl.clone(),
+                    row_kind: ALPHA_ROW,
+                }),
+                Arc::new(WriteBody {
+                    decl: gamma_decl.clone(),
+                    row_kind: GAMMA_ROW,
+                }),
+            ],
+            ports,
+            start: Start::OwnersKey,
+            first_person: "Owner".into(),
+            times: at(1000),
+        })
+        .unwrap();
+        let root = core_vault::log::log_place();
+        for (tag, decl, ms) in [
+            (b"inst-a".as_slice(), &alpha_decl, 1010),
+            (b"inst-g".as_slice(), &gamma_decl, 1020),
+        ] {
+            assert!(matches!(
+                call_owner(
+                    &mut gate,
+                    tag,
+                    core_pack::verbs::INSTALL,
+                    decl.encode(),
+                    root,
+                    ms
+                ),
+                CallAnswer::Done { .. }
+            ));
+        }
+        gate.tick(at(1030), crate::tick::TickBudget::default());
+
+        let place_a = place_named("place-a");
+        let place_b = place_named("place-b");
+        let owner = gate.first_person().unwrap().0;
+        for (tag, verb, arg, place, ms) in [
+            (
+                b"wa".as_slice(),
+                ALPHA_WRITE,
+                b"alpha-a".as_slice(),
+                place_a,
+                1040,
+            ),
+            (
+                b"wb".as_slice(),
+                ALPHA_WRITE,
+                b"alpha-b".as_slice(),
+                place_b,
+                1050,
+            ),
+            (
+                b"ga".as_slice(),
+                GAMMA_WRITE,
+                b"gamma-a".as_slice(),
+                place_a,
+                1060,
+            ),
+            (
+                b"gb".as_slice(),
+                GAMMA_WRITE,
+                b"gamma-b".as_slice(),
+                place_b,
+                1070,
+            ),
+        ] {
+            assert!(matches!(
+                call_owner(&mut gate, tag, verb, arg.to_vec(), place, ms),
+                CallAnswer::Done { .. }
+            ));
+        }
+        let alpha_ticket_a = RowKey::by_id(ALPHA_ROW, Id::of(TEST_P, &[b"alpha-a"]));
+        let alpha_ticket_b = RowKey::by_id(ALPHA_ROW, Id::of(TEST_P, &[b"alpha-b"]));
+        let gamma_ticket_a = RowKey::by_id(GAMMA_ROW, Id::of(TEST_P, &[b"gamma-a"]));
+
+        let line_a = open_line_with_cap(&mut gate, owner, place_a, 50, b"line-a", 1080);
+        let line_b = open_line_with_cap(&mut gate, owner, place_b, 50, b"line-b", 1090);
+        {
+            let mut guard = shared_lines.lock().unwrap();
+            guard.insert(place_a, line_a);
+            guard.insert(place_b, line_b);
+        }
+
+        let unit = Unit::new(UnitClass::ComputeSeconds, SECONDS);
+        // 1. Alpha books `alpha-booked` at `place_a` (amount 10 <= cap 50, leaving 40 < 80).
+        let booked_tag = "alpha-booked";
+        let effect_booked = tid(booked_tag);
+        let book_call = CallId::of(&[b"alpha-book"]);
+        let book_req = CallReq {
+            call: book_call,
+            verb: ALPHA_WRITE,
+            input: ActInput::default().encode(),
+            presented: gate.present_signing_key(book_call, at(1100)).unwrap(),
+            for_whom: None,
+            place: place_a,
+        };
+        let book_quote = Quote {
+            request: IssuerRequest {
+                issuer: MachineId(gate.machine),
+                generation: 1,
+                hold: HoldRequest {
+                    line: line_a,
+                    amount: 10,
+                    unit: unit.clone(),
+                    held_for: HeldFor::Act(book_call.0),
+                },
+            },
+            effect: effect_booked,
+            client: MachineId(gate.machine),
+            person: owner,
+            provider: "home".into(),
+            account: "local".into(),
+            parents: Vec::new(),
+            mode: Mode::Measured,
+            quantum_ms: 1_000,
+            units: 1,
+            restrictions: Vec::new(),
+        };
+        gate.reserve_metered(&book_req, &book_quote, at(1100))
+            .unwrap();
+
+        // 2. Alpha records a `NoRoom` `budget.fact` row for `alpha-no-room` at `place_a` (80 > 40).
+        let no_room_tag = "alpha-no-room";
+        let effect_no_room = tid(no_room_tag);
+        let block_call = CallId::of(&[b"alpha-block"]);
+        let block_req = CallReq {
+            call: block_call,
+            verb: ALPHA_WRITE,
+            input: ActInput::default().encode(),
+            presented: gate.present_signing_key(block_call, at(1110)).unwrap(),
+            for_whom: None,
+            place: place_a,
+        };
+        let block_quote = Quote {
+            request: IssuerRequest {
+                issuer: MachineId(gate.machine),
+                generation: 1,
+                hold: HoldRequest {
+                    line: line_a,
+                    amount: 80,
+                    unit,
+                    held_for: HeldFor::Act(block_call.0),
+                },
+            },
+            effect: effect_no_room,
+            client: MachineId(gate.machine),
+            person: owner,
+            provider: "home".into(),
+            account: "local".into(),
+            parents: Vec::new(),
+            mode: Mode::Measured,
+            quantum_ms: 1_000,
+            units: 1,
+            restrictions: Vec::new(),
+        };
+        assert_eq!(
+            gate.reserve_metered(&block_req, &block_quote, at(1110))
+                .unwrap_err()
+                .word,
+            no_room().word
+        );
+
+        let fresh_tag = "fresh-unrecorded";
+        let effect_fresh = tid(fresh_tag);
+        let empty_frame = RequestFrame::default();
+
+        // Alpha itself sees its own booked meter row as already booked (`false`), and its own
+        // `NoRoom` fact as short (`true`).
+        assert!(
+            !probe_shortage(
+                &gate,
+                &ALPHA,
+                effect_booked,
+                &alpha_ticket_a,
+                place_a,
+                &ALPHA_LAUNCH,
+                &live_frame_for(booked_tag),
+                at(1120),
+            )
+            .unwrap()
+        );
+        assert!(
+            probe_shortage(
+                &gate,
+                &ALPHA,
+                effect_no_room,
+                &alpha_ticket_a,
+                place_a,
+                &ALPHA_LAUNCH,
+                &empty_frame,
+                at(1120),
+            )
+            .unwrap()
+        );
+
+        // Cross-pack zero oracle: `gamma` (able to reach `ALPHA_LAUNCH`) gets identical answers
+        // for alpha's `NoRoom` fact, alpha's booked `meter` row, and a fresh unrecorded effect.
+        for (label, tag) in [
+            ("foreign NoRoom", no_room_tag),
+            ("foreign booked meter", booked_tag),
+            ("fresh unrecorded", fresh_tag),
+        ] {
+            assert!(
+                probe_shortage(
+                    &gate,
+                    &GAMMA,
+                    tid(tag),
+                    &gamma_ticket_a,
+                    place_a,
+                    &ALPHA_LAUNCH,
+                    &live_frame_for(tag),
+                    at(1120),
+                )
+                .unwrap(),
+                "gamma cross-pack live probe must be identical ({label})"
+            );
+            assert!(
+                !probe_shortage(
+                    &gate,
+                    &GAMMA,
+                    tid(tag),
+                    &gamma_ticket_a,
+                    place_a,
+                    &ALPHA_LAUNCH,
+                    &empty_frame,
+                    at(1120),
+                )
+                .unwrap(),
+                "gamma cross-pack empty probe must be identical ({label})"
+            );
+        }
+
+        // Cross-place zero oracle: `alpha` itself at `place_b` gets identical answers for its
+        // own `place_a` `NoRoom` fact, its own `place_a` booked `meter` row, and a fresh effect.
+        for (label, tag) in [
+            ("foreign-place NoRoom", no_room_tag),
+            ("foreign-place booked meter", booked_tag),
+            ("fresh unrecorded", fresh_tag),
+        ] {
+            assert!(
+                probe_shortage(
+                    &gate,
+                    &ALPHA,
+                    tid(tag),
+                    &alpha_ticket_b,
+                    place_b,
+                    &ALPHA_LAUNCH,
+                    &live_frame_for(tag),
+                    at(1120),
+                )
+                .unwrap(),
+                "alpha cross-place live probe must be identical ({label})"
+            );
+            assert!(
+                !probe_shortage(
+                    &gate,
+                    &ALPHA,
+                    tid(tag),
+                    &alpha_ticket_b,
+                    place_b,
+                    &ALPHA_LAUNCH,
+                    &empty_frame,
+                    at(1120),
+                )
+                .unwrap(),
+                "alpha cross-place empty probe must be identical ({label})"
+            );
+        }
+
+        // Mismatched `quote.effect != effect` returns `false`.
+        assert!(
+            !probe_shortage(
+                &gate,
+                &GAMMA,
+                effect_fresh,
+                &gamma_ticket_a,
+                place_a,
+                &ALPHA_LAUNCH,
+                &live_frame_for("different-quoted-effect"),
                 at(1120),
             )
             .unwrap()
