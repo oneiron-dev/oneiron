@@ -468,7 +468,7 @@ fn judge_at_tip(f: &mut Folded, view: &dyn View, cx: &FoldContext<'_>, act: &Sig
     let people_before = (end && core_people::acts::ends(&act.body.kind).is_some()).then(|| f.people.clone());
     let verdict = match judge(f, None, view, cx, act) {
         Ok(()) if end => {
-            let took = took(people_before.as_ref(), f, act);
+            let took = took(people_before.as_deref(), f, act);
             f.hold_end(act.id(), took);
             Verdict::Proved
         }
@@ -733,7 +733,7 @@ fn land_proved(f: &mut Folded, at: &Folded, took: &Took, view: &dyn View, cx: &F
 fn judge(next: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
     if next.vault.state() == RootState::EmptyFolder {
         // Every store that holds an act has had its first commit.
-        next.vault = VaultPart::made();
+        next.vault = VaultPart::made().into();
     }
     // Vault's frame checks the signature, once, and answers the act's verified parts. A frame that
     // refuses moves nothing of Vault's part (its one write is its last line), so no copy is made.
@@ -2605,9 +2605,9 @@ mod tests {
         let first = first_person();
         let v = m.view();
         let f = &m.folded;
-        assert_eq!(f.people, core_people::person::part_from_rows(&v));
-        assert_eq!(f.grant, core_grant::rows::part_from_rows(&v).0);
-        assert_eq!(f.setting, core_setting::SettingPart::from_rows(&v));
+        assert_eq!(*f.people, core_people::person::part_from_rows(&v));
+        assert_eq!(*f.grant, core_grant::rows::part_from_rows(&v).0);
+        assert_eq!(*f.setting, core_setting::SettingPart::from_rows(&v));
         assert!(!f.rooted);
         assert_eq!(f.rooting(), core_people::Rooting::None);
         assert_eq!(f.vault.state(), RootState::MadeNotRooted);

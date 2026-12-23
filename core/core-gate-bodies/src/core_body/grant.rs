@@ -426,7 +426,7 @@ mod tests {
         let (part, _) = core_grant::rows::part_from_rows(&bed.store.snapshot());
         assert!(core_grant::is_owner(person("bob"), &part, &bed.folded.people));
         // With two Owners, one may now be put out.
-        bed.folded.grant = part;
+        bed.folded.grant = part.into();
         assert!(!core_grant::would_leave_no_owner(person("ann"), &bed.folded.grant, &bed.folded.people));
     }
 

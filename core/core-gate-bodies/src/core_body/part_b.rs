@@ -412,12 +412,12 @@ pub(crate) mod testing {
             let ann = person(name);
             let first = core_people::person::first_person(ann, PersonKind::Human, name, place());
             bed.apply(first);
-            bed.folded.people = core_people::person::part_from_rows(&bed.store.snapshot());
+            bed.folded.people = core_people::person::part_from_rows(&bed.store.snapshot()).into();
             let (grant, batch) =
                 core_grant::rows::first_commit(ann, Vec::new(), [0; 32], &super::vault_place(), id("first"), &bed.folded.people)
                     .expect("the first commit's Grants");
             bed.apply(batch);
-            bed.folded.grant = grant;
+            bed.folded.grant = grant.into();
             bed
         }
         pub fn facts(&self) -> CoreFacts<'_> {

@@ -39,7 +39,7 @@ impl HandedValues {
         HandedValues {
             this,
             from,
-            machines: gate.folded.machine.clone(),
+            machines: core_machine::MachinePart::clone(&gate.folded.machine),
             this_carries: carriage_of(&gate.folded.grant, this),
             sender_carries: carriage_of(&gate.folded.grant, from),
             tables: gate.tables.clone(),

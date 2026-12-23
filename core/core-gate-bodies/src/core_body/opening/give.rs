@@ -526,7 +526,7 @@ fn people_for_access_check<'a>(
     if read.folded.people.is_in(&checked.requester) {
         Cow::Borrowed(&read.folded.people)
     } else {
-        let mut people = read.folded.people.clone();
+        let mut people = core_people::PeoplePart::clone(&read.folded.people);
         people.admit(checked.requester, checked.requester_kind);
         Cow::Owned(people)
     }

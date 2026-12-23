@@ -32,7 +32,7 @@ use core_machine::MachineId;
 use core_people::acts::Ended;
 use core_vault::{ActId, Ancestry, VaultPart};
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// A store that holds a vault id is folded from its log, never from its rows (VA-12).
 pub const ROOTED_STORE: Name = Name::new("gate.rooted_store");
@@ -71,33 +71,57 @@ pub fn house_room_agents(
         .collect()
 }
 
+/// A part of the folded state, shared by the copies of it: every act reads the state it was judged on and most acts
+/// change none of it, so a copy is a pointer; the one that changes a part makes its own first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shared<T>(Arc<T>);
+
+impl<T> From<T> for Shared<T> {
+    fn from(part: T) -> Shared<T> {
+        Shared(Arc::new(part))
+    }
+}
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
 /// The folded state: each notion's own part. With a root it is made from the authority log
 /// through the fold step; with no root (start C) from the rows of this one machine. Each notion
 /// is handed the same value either way.
 #[derive(Clone, Debug)]
 pub struct Folded {
-    pub vault: core_vault::VaultPart,
-    pub people: core_people::PeoplePart,
-    pub grant: core_grant::GrantPart,
-    pub machine: core_machine::MachinePart,
-    pub setting: core_setting::SettingPart,
-    pub secret: core_secret::acts::SecretPart,
+    pub vault: Shared<core_vault::VaultPart>,
+    pub people: Shared<core_people::PeoplePart>,
+    pub grant: Shared<core_grant::GrantPart>,
+    pub machine: Shared<core_machine::MachinePart>,
+    pub setting: Shared<core_setting::SettingPart>,
+    pub secret: Shared<core_secret::acts::SecretPart>,
     /// True when the vault has an authority root (starts A and B); false in start C.
     pub rooted: bool,
     /// The store commit this value belongs to.
     pub store_seq: u64,
     /// Replica's part: the copies that joined on the owner's word (Replica keeps the rule of
     /// `replica.no_other_machine_left`; the fixed fields have no place for it).
-    pub copies: core_replica::copies::CopiesPart,
+    pub copies: Shared<core_replica::copies::CopiesPart>,
     /// Scope's part: every room and every private thread, each folded from its signed lines.
-    pub scope: core_scope::acts::Rosters,
+    pub scope: Shared<core_scope::acts::Rosters>,
     /// Check-in's signed once-yes approvals: each single-use approval bound to one held act.
-    pub once_yes: core_checkin::OnceYesPart,
+    pub once_yes: Shared<core_checkin::OnceYesPart>,
     /// Pack's part (PK-7, F17): for each pack, the content hashes of the declarations the install acts named
     /// (`core_pack::ACT_INSTALL`, signed by the installer). A catalogue row that arrives is proved by them.
-    pub pins: BTreeMap<Name, std::collections::BTreeSet<[u8; 32]>>,
+    pub pins: Shared<BTreeMap<Name, std::collections::BTreeSet<[u8; 32]>>>,
     /// The values judgements keep asking for, made once per folded state.
-    pub(crate) values: Values,
+    pub(crate) values: Shared<Values>,
 }
 
 /// The act that started a key's standing in the fold, and the act that ended it. A key stands
@@ -231,7 +255,7 @@ impl Folded {
     /// The folded state of a store with nothing in it.
     pub fn empty() -> Folded {
         Folded {
-            vault: core_vault::VaultPart::empty(),
+            vault: core_vault::VaultPart::empty().into(),
             people: Default::default(),
             grant: Default::default(),
             machine: Default::default(),
@@ -242,8 +266,8 @@ impl Folded {
             copies: Default::default(),
             scope: Default::default(),
             once_yes: Default::default(),
-            pins: BTreeMap::new(),
-            values: Values::empty(),
+            pins: Default::default(),
+            values: Values::empty().into(),
         }
     }
 
@@ -252,7 +276,7 @@ impl Folded {
     /// start C that is rooted folds its rooting commit into empty parts (People's notes).
     pub(crate) fn base(view: &dyn View, keys: &KeyTable) -> Folded {
         let mut f = Folded::empty();
-        f.vault = VaultPart::made();
+        f.vault = VaultPart::made().into();
         f.store_seq = view.seq();
         f.refresh_role_table(view, keys);
         f
@@ -276,15 +300,15 @@ impl Folded {
             return Err(Refusal::new(ROOTED_STORE, "this store holds a vault id: its folded state is made from its log"));
         }
         let mut f = Folded::empty();
-        f.vault = VaultPart::made();
-        f.people = core_people::person::part_from_rows(view);
+        f.vault = VaultPart::made().into();
+        f.people = core_people::person::part_from_rows(view).into();
         // Rows of Grant that do not read give nothing (GR-1); Grant names them, the fold drops them.
-        f.grant = core_grant::rows::part_from_rows(view).0;
-        f.setting = SettingPart::from_rows(view);
+        f.grant = (core_grant::rows::part_from_rows(view).0).into();
+        f.setting = SettingPart::from_rows(view).into();
         // Scope's rooms and private threads, each row read strictly under its own id.
-        f.scope = core_scope::acts::Rosters::from_rows(view)?;
+        f.scope = core_scope::acts::Rosters::from_rows(view)?.into();
         // TRIAL[join-t26-one-name]: this form names the one machine by the copy's storage id, as the trial did; it stays only until `open` and `bring_in` call `at_open_of_key` with the signing key the keystore holds.
-        f.machine = core_machine::MachinePart::one_machine(cx.copy.storage);
+        f.machine = core_machine::MachinePart::one_machine(cx.copy.storage).into();
         f.store_seq = view.seq();
         f.refresh_role_table(view, &cx.tables.keys);
         crate::fold::old_powers::sync_folded_grant_translations(&mut f, view, cx.tables, true);
@@ -318,7 +342,7 @@ impl Folded {
     /// key the keystore holds before the first commit), the name its profile carries after the rooting.
     pub fn from_rows_of_key(view: &dyn View, cx: &FoldContext<'_>, machine_key: &PublicKey) -> Result<Folded, Refusal> {
         let mut f = Folded::from_rows(view, cx)?;
-        f.machine = core_machine::MachinePart::one_machine_of_key(machine_key);
+        f.machine = core_machine::MachinePart::one_machine_of_key(machine_key).into();
         Ok(f)
     }
 

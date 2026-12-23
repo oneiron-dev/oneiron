@@ -348,7 +348,7 @@ pub(crate) mod testing {
             let person = owner.as_person().expect("an Owner is a person");
             let (part, _) = core_grant::rows::first_commit(person, Vec::new(), [0; 32], &world(), id("receipt"), &self.folded.people)
                 .expect("the first Grants are made");
-            self.folded.grant = part;
+            self.folded.grant = part.into();
         }
 
         pub(crate) fn view(&self) -> Snapshot {

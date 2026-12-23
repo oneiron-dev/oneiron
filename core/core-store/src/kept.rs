@@ -13,6 +13,9 @@ use std::sync::{Arc, Mutex};
 /// A kept value: its keeper knows its type.
 pub type KeptValue = Arc<dyn Any + Send + Sync>;
 
+/// This many values are kept at most.
+const MOST: usize = 4096;
+
 static CHANGE: AtomicU64 = AtomicU64::new(1);
 
 /// The mark of one change being built: never given twice in a process, so two moments that carry the same
@@ -49,6 +52,10 @@ impl Kept {
     pub fn put(&self, what: &[u8], read: &BTreeSet<Name>, changed: impl Fn(&Name) -> u64, value: KeptValue) {
         let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
         kept.retain(|_, (read, _)| read.iter().all(|(table, mark)| changed(table) == *mark));
+        // Any of them is made again when it is asked for: a map this full starts over.
+        if kept.len() >= MOST {
+            kept.clear();
+        }
         kept.insert(what.to_vec(), (read.iter().map(|table| (table.clone(), changed(table))).collect(), value));
     }
 }

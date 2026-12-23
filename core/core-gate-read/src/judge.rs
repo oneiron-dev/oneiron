@@ -728,8 +728,32 @@ pub fn role_table_in_force(read: &ReadState, chain: &ParentChain) -> Result<Valu
         item: None,
         row: None,
     };
-    value_in_force(&read.snapshot, &read.tables.keys, &KEY_ROLE_TABLE, &at)
-        .map(|f| core_grant::with_presets(f.value, read.verbs.role_presets()))
+    let what = kept_name(b"gate.role_table", &at);
+    kept_setting(read, &what, |now| {
+        value_in_force(now, &read.tables.keys, &KEY_ROLE_TABLE, &at)
+            .map(|f| core_grant::with_presets(f.value, read.verbs.role_presets()))
+    })
+}
+
+/// The name a value read from Setting is kept under: what it is, and where, for whom and on which machine it is read.
+fn kept_name(what: &[u8], at: &ReadAt) -> Vec<u8> {
+    let read_at = postcard::to_allocvec(&(&at.chain, at.person, at.machine)).expect("a read's place encodes");
+    [what, &[0], &read_at].concat()
+}
+
+/// A value made of the Settings in force, kept beside the store: every act asks for it and few change a row of
+/// Setting. It is made again once a table it was read from changed, or with other tables of declarations or verbs.
+fn kept_setting<T: Clone + Send + Sync + 'static>(
+    read: &ReadState,
+    what: &[u8],
+    make: impl FnOnce(&core_store::Snapshot) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    struct Of<T>(std::sync::Arc<core_pack::Tables>, std::sync::Arc<crate::verbs::VerbTable>, T);
+    let fits = |of: &Of<T>| std::sync::Arc::ptr_eq(&of.0, &read.tables) && std::sync::Arc::ptr_eq(&of.1, &read.verbs);
+    let made = read.snapshot.kept_or_made(what, fits, |now| {
+        Ok::<_, Refusal>(Of(read.tables.clone(), read.verbs.clone(), make(now)?))
+    })?;
+    Ok(made.2.clone())
 }
 
 /// GR-8 for every agent among the holders, on this machine: the strictest wins.
@@ -1453,17 +1477,20 @@ pub fn settings_in_force(
         item: None,
         row: None,
     };
-    let mut out = SettingsInForce::new();
-    for decl in keys
-        .iter()
-        .filter(|d| keys.owner_of(&d.name) == Some(owner))
-    {
-        out.insert(
-            decl.name.clone(),
-            value_in_force(&read.snapshot, keys, &decl.name, &at)?.value,
-        );
-    }
-    Ok(out)
+    let what = kept_name(format!("gate.settings/{owner}").as_bytes(), &at);
+    kept_setting(read, &what, |now| {
+        let mut out = SettingsInForce::new();
+        for decl in keys
+            .iter()
+            .filter(|d| keys.owner_of(&d.name) == Some(owner))
+        {
+            out.insert(
+                decl.name.clone(),
+                value_in_force(now, keys, &decl.name, &at)?.value,
+            );
+        }
+        Ok(out)
+    })
 }
 
 /// Need G80, the read of the contract (`core_pack_api::CoreCalls::setting_at_row`): the value in force of `key`, a
@@ -4080,9 +4107,9 @@ mod tests {
 
     fn read_state(v: &Vault, p: &People, machines: MachinePart, joined: bool) -> ReadState {
         let mut folded = Folded::empty();
-        folded.people = p.people.clone();
-        folded.grant = p.grants.clone();
-        folded.machine = machines;
+        folded.people = p.people.clone().into();
+        folded.grant = p.grants.clone().into();
+        folded.machine = machines.into();
         folded.store_seq = v.store.snapshot().seq();
         ReadState {
             snapshot: v.store.snapshot(),

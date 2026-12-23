@@ -529,7 +529,7 @@ mod tests {
         core_vault::fold_frame(&mut vault, chain.first()).expect("the first act's frame");
         let ancestry = core_vault::Ancestry::of(chain.acts());
         core_vault::fold_act(&mut vault, chain.first(), &core_vault::Handed { ancestry: &ancestry, kit_anchor: None }).expect("the first act");
-        bed.folded.vault = vault;
+        bed.folded.vault = vault.into();
         bed.folded.rooted = true;
         let a = bed.run(&verb("replica.no_other_machine_left"), person("ann"), "w", &()).expect("the owner's word");
         assert_eq!(a.acts.len(), 1);

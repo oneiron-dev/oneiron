@@ -421,7 +421,7 @@ fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
         return Ok(CoreAnswer { output: Vec::new(), batch: moved.batch, acts });
     }
     // One machine with no root: Grant's rule on rows, one take-back after the other.
-    let mut part = f.grant.clone();
+    let mut part = core_grant::GrantPart::clone(&f.grant);
     for grant in standing {
         let payload = core_grant::fold::payload(&core_grant::fold::TakeBack { grant });
         let (next, _) = core_grant::rows::apply_on_one_machine(
@@ -763,7 +763,7 @@ mod tests {
         bed.apply(a.batch);
         let acc = bed.run(&verb("people.accept"), invited.person, "acc", &InvitationArgs { invitation: invited.invitation }).unwrap();
         bed.apply(acc.batch);
-        bed.folded.people = core_people::person::part_from_rows(&bed.store.snapshot());
+        bed.folded.people = core_people::person::part_from_rows(&bed.store.snapshot()).into();
         let bob = invited.person;
         let yes = core_grant::fold::OwnDataGive { holder: core_decls::grant::Holder::person(bob), powers: [core_decls::grant::powers::READ].into(), reach: core_grant::Reach::Vault };
         let given = bed.run(&verb("grant.give_own_data"), ann, "yes", &yes).expect("ann's yes over her own data");
@@ -771,7 +771,7 @@ mod tests {
         let id = core_grant::GrantId::of(&[&super::super::act_id(&bed.cx(ann, "yes")).to_stored()]);
         let state = |bed: &Bed| core_grant::rows::part_from_rows(&bed.store.snapshot()).0.own_data_grant(&id).map(|(_, s)| s);
         assert_eq!(state(&bed), Some(core_grant::GrantState::Standing));
-        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot()).0;
+        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot()).0.into();
         let out = bed.run(&verb("people.put_out"), ann, "out", &PutOutArgs { person: bob, how: PutOutHow::Remove }).expect("bob is removed");
         bed.apply(out.batch);
         assert_eq!(state(&bed), Some(core_grant::GrantState::Ended), "the put-out ended the yes he held");

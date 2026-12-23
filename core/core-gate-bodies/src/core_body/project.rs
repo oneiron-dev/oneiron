@@ -421,7 +421,7 @@ mod tests {
             widens: None,
         };
         b.call(&crate::core_body::part_b::grant::GIVE, ana, world(), &give).expect("the Owner gives");
-        b.folded.grant = core_grant::rows::part_from_rows(&b.view()).0;
+        b.folded.grant = core_grant::rows::part_from_rows(&b.view()).0.into();
         let seats: Option<Seats> = output(&b.call(&READ_SEATS, reader, elsewhere, &beds.project).expect("within reach through the parent"));
         assert_eq!(seats.and_then(|s| s.lead), Some(person), "the Grant at the parent project reaches the sub-project's seats");
     }

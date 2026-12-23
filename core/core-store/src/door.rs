@@ -214,6 +214,34 @@ impl Snapshot {
         self.kept.put(what, read, |table| self.changed(table), value);
     }
 
+    /// The value kept under `what`, if `fits` takes it; else the one `make` reads from this moment, kept for the
+    /// moments in which no table it was read from changes. What else it hangs on is in `what`, or for `fits` to see.
+    pub fn kept_or_made<T: std::any::Any + Send + Sync, E>(
+        &self,
+        what: &[u8],
+        fits: impl Fn(&T) -> bool,
+        make: impl FnOnce(&Snapshot) -> Result<T, E>,
+    ) -> Result<Arc<T>, E> {
+        struct Made<T>(Arc<T>, BTreeSet<Name>);
+        if let Some(made) = self.kept(what).and_then(|value| value.downcast::<Made<T>>().ok())
+            && fits(&made.0)
+        {
+            made.1.iter().for_each(|table| self.note(table));
+            return Ok(made.0.clone());
+        }
+        let mut noted = self.clone();
+        noted.note_reads();
+        let made = Arc::new(make(&noted)?);
+        match noted.reads_noted() {
+            Some(tables) => {
+                tables.iter().for_each(|table| self.note(table));
+                self.keep(what, &tables, Arc::new(Made(made.clone(), tables.clone())));
+            }
+            None => self.note_whole(),
+        }
+        Ok(made)
+    }
+
     /// From here every table this snapshot (and a copy made of it after) is read from is noted, until
     /// [`Snapshot::reads_noted`].
     pub fn note_reads(&mut self) {

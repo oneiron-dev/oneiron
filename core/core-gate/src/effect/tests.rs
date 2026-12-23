@@ -182,7 +182,7 @@ fn gate_with(script: Option<&Arc<Script>>, joined: bool) -> Gate {
         &folded.people,
     )
     .expect("the first Grants are made");
-    folded.grant = granted;
+    folded.grant = granted.into();
     let mut g = Gate::from_parts(
         store,
         handle,

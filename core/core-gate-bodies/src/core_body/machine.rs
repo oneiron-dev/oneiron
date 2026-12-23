@@ -425,7 +425,7 @@ mod tests {
             &super::super::vault_place(),
         )
         .expect("the pairing Grant");
-        bed.folded.grant = next;
+        bed.folded.grant = next.into();
     }
 
     #[test]

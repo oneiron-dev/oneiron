@@ -992,7 +992,7 @@ fn set_power_for_descriptor(
                     drafts.extend(part.acts);
                 }
                 let mut sim_folded = facts.folded.clone();
-                sim_folded.grant = sim_grant;
+                sim_folded.grant = sim_grant.into();
                 let answer = build_set_power_answer(
                     &sim_folded,
                     view,
@@ -1010,7 +1010,7 @@ fn set_power_for_descriptor(
                 })
             } else {
                 let mut next_folded = facts.folded.clone();
-                next_folded.grant = sim_grant;
+                next_folded.grant = sim_grant.into();
                 let answer = build_set_power_answer(
                     &next_folded,
                     view,
@@ -1815,7 +1815,7 @@ fn simulate_and_apply_acts(
     by: PersonId,
     acts: &[(Name, Vec<u8>, Reach)],
 ) -> Result<(GrantPart, BTreeSet<GrantId>, Batch), Refusal> {
-    let mut current = facts.folded.grant.clone();
+    let mut current = core_grant::GrantPart::clone(&facts.folded.grant);
     let mut newly_given = BTreeSet::new();
     let mut last_use_batch = Batch::new();
     let role_table = grant::role_table(cx);
@@ -2055,7 +2055,7 @@ mod tests {
         if !batch.is_empty() {
             bed.apply(batch);
             let (part, _) = core_grant::rows::part_from_rows(&bed.store.snapshot());
-            bed.folded.grant = part;
+            bed.folded.grant = part.into();
             bed.folded
                 .grant
                 .import_role_table(&core_grant::default_role_table());
@@ -3095,7 +3095,7 @@ mod tests {
             ),
         );
         let (replayed, _) = core_grant::rows::part_from_rows(&bed.store.snapshot());
-        bed.folded.grant = replayed;
+        bed.folded.grant = replayed.into();
         bed.folded
             .grant
             .import_role_table(&core_grant::default_role_table());

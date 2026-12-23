@@ -423,7 +423,7 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
     // In a rooted vault the check is asked of Setting's part of the folded state, on the values the fold of this act
     // will hand it: an act the fold would not count is refused here, before it is drafted and signed.
     let signer = if actor_is_owner(cx, facts) { ChangeSigner::Owner } else { ChangeSigner::UnderGrant };
-    let folded = facts.folded.rooted.then_some(&facts.folded.setting).filter(|_| row.is_none());
+    let folded = facts.folded.rooted.then_some(&*facts.folded.setting).filter(|_| row.is_none());
     let row_write = match &value {
         Some(v) => core_setting::set_as(view, keys, &key, place, v.clone(), signer, folded)?,
         None => core_setting::clear_as(view, keys, &key, place, signer, folded)?,
@@ -674,7 +674,7 @@ pub fn preflight_proposal(
     let folded = facts
         .folded
         .rooted
-        .then_some(&facts.folded.setting)
+        .then_some(&*facts.folded.setting)
         .filter(|_| row_place.is_none());
     let _ = match &value {
         Some(v) => core_setting::set_as(view, keys, &key, slot, v.clone(), ChangeSigner::Owner, folded)?,
@@ -855,7 +855,7 @@ pub fn prepare_seat_slot(
     } else {
         ChangeSigner::UnderGrant
     };
-    let folded = Some(&facts.folded.setting);
+    let folded = Some(&*facts.folded.setting);
     let _row_write = match &next_value {
         Some(v) => core_setting::set_as(view, keys, &key, a.place, v.clone(), signer, folded)?,
         None => core_setting::clear_as(view, keys, &key, a.place, signer, folded)?,
@@ -1137,7 +1137,7 @@ mod tests {
             &world(),
         )
         .expect("the Owner gives the Grant that names the key");
-        b.folded.grant = part;
+        b.folded.grant = part.into();
         b.apply(owner.id, rows).unwrap();
         let grant = b.folded.grant.standing_of(&member).first().expect("the member's Grant").id;
 

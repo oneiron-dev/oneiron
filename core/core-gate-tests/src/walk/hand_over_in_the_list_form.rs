@@ -112,8 +112,8 @@ fn what_a_machine_seals_under_a_three_part_list_is_opened_by_its_receiver_on_the
     // Gate yet; these are the doors a caller takes.
     let on_a = a.read_state(at(5_200)).crypto_policy();
     let receives_sealed = PURPOSE_RECEIVES_SEALED;
-    let records = core_secret::CapsuleContext { key_records: Some(&a.folded.machine), expected_slot: Some((m.0, receives_sealed.as_str())), ..core_secret::CapsuleContext::between_machines(core_secret::Protects::Payload) };
-    let opens_on_b = core_secret::OpenContext { by_role: core_secret::CapsuleClass::BetweenYourMachines, declared: None, key_records: &b.gate.folded.machine, slot: (m.0, receives_sealed.as_str()) };
+    let records = core_secret::CapsuleContext { key_records: Some(&*a.folded.machine), expected_slot: Some((m.0, receives_sealed.as_str())), ..core_secret::CapsuleContext::between_machines(core_secret::Protects::Payload) };
+    let opens_on_b = core_secret::OpenContext { by_role: core_secret::CapsuleClass::BetweenYourMachines, declared: None, key_records: &*b.gate.folded.machine, slot: (m.0, receives_sealed.as_str()) };
     let receives = a.folded.machine.active_receiving_key(&m).expect("B's receiving key");
     let (key, pad) = (WorldKey::fresh(), WorldKeyPad::fresh());
     let made_up = |what: &[u8]| core_base::fingerprint::Id::of(PURPOSE_IMAGE_FOR_NEXT_HOME, &[what]);

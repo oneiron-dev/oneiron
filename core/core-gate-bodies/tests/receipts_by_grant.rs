@@ -58,7 +58,7 @@ impl Bed {
             &folded.people,
         )
         .unwrap();
-        folded.grant = grant;
+        folded.grant = grant.into();
         let tables = core_pack::put_together(&core_pack::declaration_part(), &[]).unwrap();
         Self {
             store,
