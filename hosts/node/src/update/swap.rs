@@ -25,6 +25,9 @@ const KEYSTORE_LOCK: &str = "keystore.lock";
 pub(super) struct Swap {
     owner: PathBuf,
     listeners: Vec<UnixListener>,
+    /// The run of the engine that may have ended for this swap: from before a `stop` is told, and
+    /// for a `stop_if_idle` once its vault is closed. Whether it ended is told by its locks alone,
+    /// never by the answer to the stop.
     stopped: Option<Run>,
 }
 
@@ -108,17 +111,22 @@ impl Swap {
     pub fn replace(&mut self, command: &Path) -> io::Result<()> {
         if self.stopped.is_none() {
             let run = self.serving()?;
-            let stop = door::ask(&self.owner, "stop", &json!({}))?;
+            // A ends even when it refuses the stop, or dies with it in hand: from here a failure
+            // may leave nobody serving, and the rollback must start A again.
+            // The stop names A: one that A never took waits in the queue for whoever is next.
+            let only = json!({"pid": run.pid});
+            self.stopped = Some(run);
+            let stop = door::ask(&self.owner, "stop", &only)?;
             if stop["result"]["stopping"] != true {
                 return Err(io::Error::other(format!("the durable stop failed: {stop}")));
             }
-            self.stopped = Some(run);
         }
         self.start(command)
     }
 
     /// Start the placed command, be it the replacement or the restored one. If we
-    /// never stopped the old process, it must not be started a second time.
+    /// never told the old process to stop, it must not be started a second time; if it was
+    /// told and serves on, its locks refuse a second one here.
     pub fn start(&self, command: &Path) -> io::Result<()> {
         let Some(run) = &self.stopped else {
             return Ok(());
@@ -173,6 +181,13 @@ fn wait_for_close(path: &Path, until: Instant) -> io::Result<()> {
         match lock.try_lock() {
             Ok(()) => return Ok(()),
             Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(POLL),
+            Err(TryLockError::WouldBlock) => {
+                let still = format!(
+                    "the engine that was told to stop still holds {}",
+                    path.display()
+                );
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, still));
+            }
             Err(e) => return Err(e.into()),
         }
     }

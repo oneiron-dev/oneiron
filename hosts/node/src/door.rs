@@ -7,6 +7,8 @@
 //! - `status`: the vault, this machine, the commit number and the first person.
 //! - `challenge` (`call`: the call's name): the challenge a caller's key signs for that call, and its `message`.
 //!   With `calls` (a list of names) in place of `call`: `challenges`, one for each name in their order, in one answer.
+//!   It waits for its call within a window ([`crate::challenges`]), also over a change of the host behind listeners
+//!   the trusted host supplied.
 //! - `call` (`verb`; `args` as the JSON of the verb's input form (`crate::forms`), or `args_raw` in hex; `stdin`: the
 //!   field of `args` the caller filled from its standard input; `place` as the JSON of a place; `call`: the call's name;
 //!   `as`: `"this_machine"` or none for the key this machine signs with, else `{key, signature}`, a key's signature
@@ -40,7 +42,9 @@
 //!   that `host update --now` needs to replace the serving program.
 //! - `stop`: the host answers, stops serving, and closes the vault. On listeners the trusted host supplied
 //!   ([`Host::serve_listeners`]) it is answered last, after every line told on a connection the door took; what still
-//!   waits in their queue is left there, for the next host that serves them.
+//!   waits in their queue is left there, for the next host that serves them. With `pid` (as `started_as` gives it)
+//!   it is for that process alone: a `stop` whose host ended before it took it stays in that queue, and the next host
+//!   does not stop for it.
 //! - `stop_if_idle` (Owner only): a `stop` that cuts no run short, for an update that nobody pressed. The host takes one
 //!   more turn, which starts what the lines before this one asked for. When nothing is in flight then ([`Host::idle`])
 //!   and the asker is still there to start the next host, it answers `{"stopping": true}` and stops as for `stop`: the
@@ -458,8 +462,9 @@ impl Host {
     /// (`InvalidInput`) and the host stays as it was. The supplier owns the paths: the host never
     /// binds, connects to, changes or removes them, at the stop or on an error, and lets the
     /// listeners go when it stops. A supplier that keeps a copy of them swaps the host behind them
-    /// with no caller refused: this host answers all it took ([`Host::drain`]), and a connection it
-    /// did not take waits in the queue for the next.
+    /// with no caller refused: this host answers all it took ([`Host::drain`]), a connection it did
+    /// not take waits in the queue for the next, and so do the challenges whose calls did not come
+    /// ([`crate::challenges`]).
     pub fn serve_listeners(
         &mut self,
         owner: &Path,
@@ -764,7 +769,9 @@ impl Host {
     /// came on a connection this door took is answered, and each connection is ended without a line
     /// being lost on it ([`Talks::end`]). Left open are the callers of `stops`, answered after this,
     /// and any live line (bounded only when `machine.door_stop_wait_ms` is set). A challenge that
-    /// is out holds the stop up only while its proof may still come ([`Host::awaits_proof`]).
+    /// is out holds the stop up only while its proof may still come ([`Host::awaits_proof`]). One
+    /// whose proof did not is left to the next host, which takes it as this one would
+    /// ([`crate::challenges`]).
     fn drain(
         &mut self,
         asked: &mpsc::Receiver<Asked>,
@@ -781,7 +788,7 @@ impl Host {
         self.asked_behind_stop = Some(Vec::new());
         while until.is_none_or(|u| Instant::now() < u) {
             // `call_as` may send the proof of a challenge on a second connection.
-            // Only this process can check it. While one is outstanding, look for
+            // This process can answer it at once. While one is outstanding, look for
             // its continuation, even for a challenge taken just behind the stop.
             // An abandoned challenge must not keep the old program alive.
             if self.started_as.is_some() && self.awaits_proof(began, looked, grace) {
@@ -804,11 +811,12 @@ impl Host {
             }
         }
         self.asked_behind_stop = None;
-        // Nobody this door took is left who could prove what is still out: it was abandoned. None
-        // is dropped before that for its age alone: its call may stand behind a slow line, and
-        // would be refused as badly proved.
-        if self.started_as.is_some() {
-            self.asked.clear();
+        // Nobody this door took is left who could prove what is still out: such a proof comes to
+        // the next host, which opens these keys once this one closed them.
+        if let Err(e) = self.asked.leave() {
+            log_line(format!(
+                "host.door: the challenges that wait for their calls were not left to the next host: {e}"
+            ));
         }
     }
 
@@ -908,6 +916,9 @@ impl Host {
             "prove" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it proves no machine to one".into(), None)),
             "fetch_challenge" | "peer_read" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it was opened with no path door to door".into(), None)),
             "answer_pairing" | "give" | "prove" | "fetch_challenge" | "peer_read" => Err(not_the_owners_side("answer_pairing, give, prove, fetch_challenge and peer_read are taken on the Owner's side of the door alone")),
+            "stop" if side == Side::Owners && params.pid.is_some_and(|pid| pid != std::process::id()) => {
+                Err((-32001, "this stop is for another process: this host serves on".into(), None))
+            }
             "stop" | "stop_if_idle" if side == Side::Owners => {
                 let if_idle = method == "stop_if_idle";
                 return (String::new(), Some(Stop { id, if_idle }));
@@ -2121,6 +2132,8 @@ struct Params {
     /// `calls`: the params of an `arrived` answered in the same line, after the calls (row
     /// hole-hook-start-time-red-on-head).
     arrived: Option<Box<RawValue>>,
+    /// The process a `stop` is for, when it is not for whichever host hears it.
+    pid: Option<u32>,
 }
 
 /// One proof `arrived` reads a turn with: a call's name and the caller's proof over its challenge.

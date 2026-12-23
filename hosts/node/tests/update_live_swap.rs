@@ -71,6 +71,20 @@ fn ask(path: &Path, method: &str, params: Value) -> Value {
     answer["result"].clone()
 }
 
+fn line_from(stream: &UnixStream) -> String {
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).unwrap();
+    line
+}
+
+/// `line` as it stands, told at the door `path`, and the line it was answered.
+fn told(path: &Path, line: &str) -> String {
+    let mut stream = UnixStream::connect(path).unwrap();
+    stream.write_all(line.as_bytes()).unwrap();
+    line_from(&stream)
+}
+
 fn finish(mut child: Child) -> Output {
     until("process exit", || child.try_wait().unwrap().is_some());
     child.wait_with_output().unwrap()
@@ -135,6 +149,8 @@ impl Home {
             .stdout(Stdio::null());
         let a = inherited::spawn(engine, &home.listeners).unwrap();
         home.a = Some(a);
+        // On a busy machine it may open its vault for longer than a caller waits in silence.
+        door::ask_waiting(&home.owner, "linked", &json!({}), WAIT).unwrap();
         home.answered_by("engine_a");
         home
     }
@@ -154,6 +170,36 @@ impl Home {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         inherited::spawn(cmd, &self.listeners[from..]).unwrap()
+    }
+
+    /// A press that does not hear A's answer to its `stop`. The test stands at the Owner's path in front of A and carries
+    /// each line and its answer, until the press tells A to stop. Then A's own socket is at the path again, and `astray`
+    /// gets that line. What it gives is all the press hears.
+    fn press_misled(&mut self, astray: impl FnOnce(&mut Self, &str) -> &'static str) -> Child {
+        let aside = self.at("keys/door-aside");
+        fs::rename(&self.owner, &aside).unwrap();
+        let before = UnixListener::bind(&self.owner).unwrap();
+        before.set_nonblocking(true).unwrap();
+        fs::set_permissions(&self.owner, Permissions::from_mode(0o600)).unwrap();
+        let press = self.press(0);
+        loop {
+            let mut came = None;
+            until("the press tells its next line", || {
+                came = before.accept().ok();
+                came.is_some()
+            });
+            let (mut from_press, _) = came.unwrap();
+            from_press.set_nonblocking(false).unwrap();
+            let line = line_from(&from_press);
+            if line.contains(r#""method":"stop""#) {
+                fs::rename(&aside, &self.owner).unwrap();
+                let heard = astray(self, &line);
+                from_press.write_all(heard.as_bytes()).unwrap();
+                return press;
+            }
+            let answer = told(&aside, &line);
+            from_press.write_all(answer.as_bytes()).unwrap();
+        }
     }
 
     fn answered_by(&self, name: &str) {
@@ -245,5 +291,96 @@ fn update_exit_before_serving_restores_a() {
     assert_eq!(fs::metadata(installed).unwrap().ino(), inode);
     assert!(home.at(".oneiron/update-waiting/oneiron").exists());
     home.answered_by("engine_a");
+    home.stop();
+}
+
+/// A is gone though its stop failed: the press starts it again on the listeners kept meanwhile, where it answers the
+/// call that waits there and serves on. The press says so, after what failed: `why`.
+fn restarted(home: &Home, press: Child, why: &str) {
+    home.between("engine_a");
+    let pressed = finish(press);
+    let error = String::from_utf8(pressed.stderr).unwrap();
+    for why in [why, "previous engine was restored"] {
+        assert!(!pressed.status.success() && error.contains(why), "{error}");
+    }
+    assert!(home.at(".oneiron/update-waiting/oneiron").exists());
+    home.answered_by("engine_a");
+    home.stop();
+}
+
+/// A stops as it is told, and in place of its answer the press hears `heard`.
+fn stopped_unheard(heard: &'static str, why: &str) {
+    let mut home = Home::start("exit");
+    let press = home.press_misled(|home, stop| {
+        let answer = told(&home.owner, stop);
+        assert!(answer.contains(r#""stopping":true"#), "{answer}");
+        heard
+    });
+    assert!(finish(home.a.take().unwrap()).status.success());
+    restarted(&home, press, why);
+}
+
+#[test]
+fn update_a_lost_answer_to_the_stop_restarts_a() {
+    stopped_unheard("", "the door's answer is no JSON");
+}
+
+/// An engine that cannot write the commits it holds back refuses the stop, and ends all the same.
+#[test]
+fn update_a_refused_stop_restarts_a() {
+    let refusal = r#"{"id":1,"error":{"code":1,"message":"refused (store.stopped)"}}"#;
+    stopped_unheard(refusal, "the durable stop failed");
+}
+
+/// A dies before it takes the stop, whose line stays in the kept listener's queue. The engine started again takes it
+/// from there, and does not stop for it.
+#[test]
+fn update_a_stop_left_in_the_queue_does_not_stop_the_restarted_a() {
+    let mut home = Home::start("exit");
+    let press = home.press_misled(|home, stop| {
+        let mut a = home.a.take().unwrap();
+        a.kill().unwrap();
+        a.wait().unwrap();
+        let mut queued = UnixStream::connect(&home.owner).unwrap();
+        queued.write_all(stop.as_bytes()).unwrap();
+        ""
+    });
+    restarted(&home, press, "the door's answer is no JSON");
+}
+
+/// The stop never reaches A, which serves on: the press finds its locks held, starts no second engine beside it, and
+/// does not say that it restored one.
+#[test]
+fn update_a_stop_a_never_heard_starts_no_second_engine() {
+    let mut home = Home::start("exit");
+    let pressed = finish(home.press_misled(|_, _| ""));
+    let error = String::from_utf8(pressed.stderr).unwrap();
+    for why in ["could not serve", "still holds"] {
+        assert!(!pressed.status.success() && error.contains(why), "{error}");
+    }
+    assert!(!error.contains("previous engine was restored"), "{error}");
+    let serving = ask(&home.owner, "started_as", json!({}));
+    assert_eq!(serving["pid"], home.a.as_ref().unwrap().id());
+    home.stop();
+}
+
+/// A caller asked A for its challenge, and tells the call it proved once A is gone: the engine that serves next takes
+/// the proof.
+#[test]
+fn update_a_call_proved_to_a_is_answered_by_the_restored_a() {
+    let mut home = Home::start("exit");
+    let key = door::OwnKey::of_kit(&home.at("kit")).unwrap();
+    let mut proofs = door::fresh_proofs_as(&home.seats, &key, 1).unwrap();
+    let (name, proof) = proofs.remove(0);
+    let press = home.press(0);
+    home.drained();
+    let read = json!({"verb":"people.read", "args":null, "call":name, "as":proof});
+    thread::scope(|scope| {
+        let waiting = scope.spawn(|| ask(&home.seats, "call", read));
+        home.between("engine_a");
+        let read = waiting.join().unwrap();
+        assert_eq!(read["answer"], "done", "{read}");
+    });
+    assert!(!finish(press).status.success());
     home.stop();
 }

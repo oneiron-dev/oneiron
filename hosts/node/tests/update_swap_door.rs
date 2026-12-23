@@ -7,7 +7,7 @@
 use core_gate::types::{Clock, Times};
 use core_pack_api::base::register::Name;
 use core_pack_api::{BodyForm, Declaration, Version};
-use host_node::door::{SILENT_AFTER, ask_waiting, door_in};
+use host_node::door::{OwnKey, SILENT_AFTER, ask_waiting, door_in, fresh_proofs_as};
 use host_node::outside::SystemClock;
 use host_node::{Host, Opening};
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -34,12 +34,20 @@ struct Kept {
 }
 
 impl Kept {
+    /// Makes the vault too, with the kit whose key proves calls: that costs seconds of work, and here no caller waits
+    /// for it.
     fn new() -> Kept {
         let dir = tempfile::tempdir().unwrap();
         let keys = dir.path().join("keys");
         std::fs::create_dir(&keys).unwrap();
         let private = std::fs::Permissions::from_mode(0o700);
         std::fs::set_permissions(&keys, private).unwrap();
+        let made = Host::open(Opening {
+            first_person: "Ann".into(),
+            recovery_kit: vec![dir.path().join("kit")],
+            ..Opening::on_this_machine(dir.path().join("vault"), keys.clone())
+        });
+        made.unwrap().close_durably().unwrap();
         let door = door_in(&keys);
         let listener = UnixListener::bind(&door).unwrap();
         let owners = std::fs::Permissions::from_mode(0o600);
@@ -79,6 +87,65 @@ impl Kept {
         let stopped = ask_waiting(&self.door(), "stop", &json!({}), WAIT).unwrap();
         assert_eq!(stopped["result"]["stopping"], true, "{stopped}");
     }
+
+    fn answered_by(&self, name: &str) {
+        let answer = Caller::connect(&self.door()).unwrap().ask("linked");
+        assert_eq!(engine_of(&answer.unwrap()), name);
+    }
+
+    /// The name of a new call and the proof of it, over the challenge the engine gives now.
+    fn proved(&self) -> (String, Value) {
+        let key = OwnKey::of_kit(&self.dir.path().join("kit")).unwrap();
+        let mut proofs = fresh_proofs_as(&self.door(), &key, 1).unwrap();
+        proofs.remove(0)
+    }
+
+    /// The answer to the read called `name`, told with that `proof` on a connection of its own.
+    fn read(&self, (name, proof): (String, Value)) -> Value {
+        let read = json!({"verb": "people.read", "args": null, "call": name, "as": proof});
+        ask_waiting(&self.door(), "call", &read, WAIT).unwrap()
+    }
+
+    /// Tells the stop and has `behind` ask behind it: the stop's caller, and what `behind` heard. When this returns the
+    /// engine has taken the stop, and takes no connection more.
+    fn stop_and_behind_it<T: Send>(
+        &self,
+        clock: &Latch,
+        behind: impl FnOnce() -> T + Send,
+    ) -> (Caller, T) {
+        // A beat is answered beside the loop: the engine took each connection made before it.
+        let beat = || Caller::connect(&self.door()).unwrap().ask("beat").unwrap();
+        clock.shut();
+        let mut stop = Caller::connect(&self.door()).unwrap();
+        stop.tell("stop", json!({})).unwrap();
+        beat();
+        thread::sleep(REACHES_THE_QUEUE);
+        let heard = thread::scope(|scope| {
+            let behind = scope.spawn(behind);
+            thread::sleep(REACHES_THE_QUEUE);
+            beat();
+            clock.open();
+            behind.join().unwrap()
+        });
+        (stop, heard)
+    }
+
+    /// A caller comes while `ending` stops, which leaves it in the queue: the engine started next answers it, and
+    /// serves on.
+    fn next_answers_who_comes_now(
+        &self,
+        ending: Engine,
+        mut stop: Caller,
+        clock: &Arc<Latch>,
+    ) -> Engine {
+        let mut late = Caller::connect(&self.door()).unwrap();
+        late.tell("linked", json!({})).unwrap();
+        assert_eq!(stop.answer().unwrap()["result"]["stopping"], true);
+        ending.ends();
+        let next = self.engine("engine_b", clock);
+        assert_eq!(engine_of(&late.answer().unwrap()), "engine_b");
+        next
+    }
 }
 
 /// An engine that serves on a thread of its own and closes its vault before it ends.
@@ -95,11 +162,12 @@ impl Engine {
 }
 
 /// This machine's clock, which holds whoever reads it while it is shut: the engine's loop then has
-/// a call in hand for as long as the test says.
+/// a call in hand for as long as the test says. It runs `ahead` of the machine's by that many milliseconds.
 #[derive(Default)]
 struct Latch {
     shut: Mutex<(bool, bool)>,
     changed: Condvar,
+    ahead: AtomicU64,
 }
 
 impl Latch {
@@ -129,7 +197,10 @@ impl Clock for Latch {
             shut = self.changed.wait(shut).unwrap();
         }
         drop(shut);
-        SystemClock.now()
+        let (mut now, ahead) = (SystemClock.now(), self.ahead.load(Ordering::SeqCst));
+        now.recording.0 += ahead;
+        now.authority.0 += ahead;
+        now
     }
 }
 
@@ -260,4 +331,79 @@ fn update_swap_no_caller_is_refused_while_engines_change_places() {
     assert!(ENGINES.iter().all(|name| heard.iter().any(|by| by == name)));
     kept.stop();
     engine.ends();
+}
+
+/// A challenge nobody told the call for runs out: its proof is stale to the engine that gave it and to the next one. It
+/// holds no stop up, and a caller who comes behind the stop is left to the next engine.
+#[test]
+fn update_swap_an_abandoned_challenge_runs_out_and_holds_no_stop() {
+    let (kept, clock) = (Kept::new(), Arc::new(Latch::default()));
+    let a = kept.engine("engine_a", &clock);
+    kept.answered_by("engine_a");
+    let (told_late, never_told) = (kept.proved(), kept.proved());
+    let a_day = Duration::from_secs(24 * 60 * 60).as_millis() as u64;
+    clock.ahead.store(a_day, Ordering::SeqCst);
+    let stale = |answer: Value| assert_eq!(answer["error"]["data"]["word"], "people.bad_proof");
+    stale(kept.read(told_late));
+    let (stop, ()) = kept.stop_and_behind_it(&clock, || kept.answered_by("engine_a"));
+    let b = kept.next_answers_who_comes_now(a, stop, &clock);
+    stale(kept.read(never_told));
+    kept.stop();
+    b.ends();
+}
+
+/// The stop finds two challenges whose calls did not come, one of them a minute old, and a third is asked behind it (and
+/// given, for the engine answers every line it took). The next engine takes the proofs of all three.
+#[test]
+fn update_swap_each_call_proved_to_the_old_engine_is_answered_by_the_next() {
+    let (kept, clock) = (Kept::new(), Arc::new(Latch::default()));
+    let a = kept.engine("engine_a", &clock);
+    kept.answered_by("engine_a");
+    let a_minute_ago = kept.proved();
+    clock.ahead.store(60 * 1000, Ordering::SeqCst);
+    let just_now = kept.proved();
+    let (stop, behind) = kept.stop_and_behind_it(&clock, || kept.proved());
+    let b = kept.next_answers_who_comes_now(a, stop, &clock);
+    for proved in [a_minute_ago, just_now, behind] {
+        let read = kept.read(proved);
+        assert_eq!(read["result"]["answer"], "done", "{read}");
+    }
+    kept.stop();
+    b.ends();
+}
+
+/// Callers prove each call they make, its challenge and the call on two connections and up to a quarter of a second
+/// apart, while engines follow one another at the one listener: whichever of them gave the challenge, the one that
+/// hears the call takes its proof.
+#[test]
+fn update_swap_no_proved_call_is_refused_while_engines_change_places() {
+    let (kept, clock) = (Kept::new(), Arc::new(Latch::default()));
+    let over = AtomicBool::new(false);
+    let first = kept.engine("engine_a", &clock);
+    kept.answered_by("engine_a");
+    let calls = |apart: Duration| {
+        while !over.load(Ordering::SeqCst) {
+            let proved = kept.proved();
+            thread::sleep(apart);
+            let read = kept.read(proved);
+            assert_eq!(read["result"]["answer"], "done", "{read}");
+        }
+    };
+    let last = thread::scope(|scope| {
+        for n in 0..6 {
+            scope.spawn(move || calls(Duration::from_millis(50 * n)));
+        }
+        let mut engine = first;
+        for next in ["engine_b", "engine_c", "engine_d"] {
+            thread::sleep(3 * REACHES_THE_QUEUE);
+            kept.stop();
+            engine.ends();
+            engine = kept.engine(next, &clock);
+            kept.answered_by(next);
+        }
+        over.store(true, Ordering::SeqCst);
+        engine
+    });
+    kept.stop();
+    last.ends();
 }

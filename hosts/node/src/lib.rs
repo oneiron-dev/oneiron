@@ -18,6 +18,7 @@
 //! [`child`] is the supervisor of the processes the host starts (an organ, a guest's runner), and [`runner`] the
 //! runner of guests inside this program.
 
+mod challenges;
 // The boxed company turn names this crate by its own name: its test includes that file from outside.
 extern crate self as host_node;
 
@@ -430,8 +431,8 @@ pub struct Host {
     started_as: Option<door::inherited::Run>,
     clock: Arc<dyn Clock + Send + Sync>,
     path: SharedPath,
-    /// The moment each challenge handed out was made for, until its call comes in.
-    asked: BTreeMap<CallId, Times>,
+    /// The moment each challenge handed out was made for, until its call comes in or its window ends.
+    asked: challenges::Challenges,
     /// While a door stops, and at no other time: the challenges it handed out behind its stop, oldest first, each
     /// with when. A supplied door waits a while for their proofs (`Host::awaits_proof` of [`door`]).
     asked_behind_stop: Option<Vec<(CallId, Instant)>>,
@@ -708,10 +709,10 @@ impl Host {
         let mut host = Host {
             gate,
             vault_ids,
+            asked: challenges::Challenges::left_in(&keys, clock.clone()),
             clock,
             path,
             started_as: None,
-            asked: BTreeMap::new(),
             asked_behind_stop: None,
             place_from_input,
             linked,
@@ -816,8 +817,9 @@ impl Host {
         self.kit.take()
     }
 
-    /// The challenge a caller's key signs for the call `call`. The moment it is made for is kept for that call: the
-    /// proof is checked against the challenge of that moment.
+    /// The challenge a caller's key signs for the call `call`. The moment it is made for is kept for that call, until
+    /// it comes in or the challenge's window ends ([`challenges`]): the proof is checked against the challenge of that
+    /// moment.
     // TRIAL[host-4]: the Gate keeps nothing between a host's two steps (the mark gate-g6-1 of `core-gate`), so the host keeps the moment of each challenge until its call comes in; brief 22 (the Gate's entries) moves this behind `call`.
     pub fn challenge(&mut self, call: CallId) -> Challenge {
         let times = self.clock.now();
