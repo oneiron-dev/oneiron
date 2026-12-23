@@ -1,47 +1,38 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "component_name": "oneiron.plain-js.quickjs-component",
   "world": "oneiron:code-run/guest@1.0.0",
   "engine": "quickjs-2025-09-13-2",
   "upstream_url": "https://bellard.org/quickjs/quickjs-2025-09-13-2.tar.xz",
   "upstream_sha256": "996c6b5018fc955ad4d06426d0e9cb713685a00c825aa5c0418bd53f7df8b0b4",
   "toolchain": {
+    "clang": "clang version 20.1.8-wasi-sdk (https://github.com/llvm/llvm-project 87f0227cb60147a26a1eeb4fb06e3b505e9c7261)",
     "wit-bindgen": "wit-bindgen-cli 0.46.0",
-    "wasm-tools": "wasm-tools 1.239.0 (35f8671bc 2025-09-09)",
-    "clang": "clang version 20.1.8-wasi-sdk (https://github.com/llvm/llvm-project 87f0227cb60147a26a1eeb4fb06e3b505e9c7261)"
+    "wasm-tools": "wasm-tools 1.239.0 (35f8671bc 2025-09-09)"
   },
   "patched_quickjs_sha256": "81d6e4a91d3167b307b7feca196da09bfecde996ebe360499d0f40d3c9c5640c",
   "patched_dtoa_sha256": "bcbbcff57f97d02d3cbe662b059e1aaad90ef9da213cf8aefee35f548beca2fe",
   "wit_sha256": "0aac0a25e82768c1b4d729455df55071a2b16c573f36798ba15649c7f006541a",
   "sources": {
-    "guest.c": "fac7f416152488370b086423a820dc6d484e8a590d88d14743c2989b9bff53c6",
+    "guest.c": "76f6e1e4d5c69631bd9c7fb8434b0fa90b4bf7a414f0b5e2dc74994fc65e581a",
     "libc_denials.c": "34d4078d819b41381cfec7773434bc0a04a9c1d9c2895246a0a22ddf427808fd",
-    "bootstrap.js": "261c78100e8ea0a42f1eecd50e4eee9e5bd5c1eedb48b74e2e5662f95c582b41",
+    "bootstrap.js": "005e77083ffcd2c662a09c0b5608404f09634d285c8f164fe3098faccf3a72ca",
     "reader_forks.js": "8418c12bf23be76f4a4b00682a3fa524acf7b601bf373cfc3328cd2c6b3d1b6a",
-    "diff.js": "128383271eadf64d3e8ca2c0b92e104b14e39dc69b191c39da045766c0c9047a",
-    "runtime.d.ts": "f6ebfb1af8989d17f39cebfbcd4dda41a30370714ea527606f32a98fbff5f4e1",
-    "hook_guest.c": "e309ad8aa9b2d3913c353e10b034d0f47930d58e36eb2360c1d3d7bbf882f388",
-    "hook_bootstrap.js": "7647b9e3d05d4e0220b38f0f509dbd021eea47f1a0bf125550ba8f752958c8bb",
+    "diff.js": "db1f25934086819f34e288b8aef46b49f793b372a6d103791ae23ed2323b3a67",
+    "loader.js": "097aa969c23f83f6ce05e3792ffe0ace1815a02d6cd0a27cf1afa13d041c0450",
+    "loader-verbs.txt": "992d96a00cac12a477f1aae72675bba6d737492ff7b5c2fdf6878dd99c945353",
+    "host-sdk.mjs": "13599ee32c90d327d7fe083cb6ec1174e52bb8c0198ff04d79f5ac90d736c743",
     "generate_bridge.py": "ced7da842794bdeefdc3ef3fef23880e7f1cc6bee87d01c72a07cd5d75cfa799",
-    "build.py": "edeca17fc9c6bbfe45d72cfc6b119ecb650294a2cb262913451a0d67ab90747f"
+    "build.py": "9d0d9423b9a1f9621251184c0dd36503026bbd24743d3c42a4f96493be8c90c4",
+    "snapshot/Cargo.toml": "b77bdfd6995eb668db7ce830aa168283d8664a094d59051ca2b0e4bbaa24a208",
+    "snapshot/Cargo.lock": "f1bfb6728f3a2790aaa7ab00ba27123fac294ea06a4bf7f2edcb77eb0df978a2",
+    "snapshot/src/main.rs": "41a21d4ce6a502c793dd5fe3bb7212042e5f6222c41fd31c33b2580b4f8e4a1d"
   },
   "artifacts": {
     "first-party": {
       "file": "quickjs-first-party.wasm",
-      "sha256": "bd478738c6c071bdefc7c75db0ea921d026defa61eb2b4180819998b45d138fa",
-      "bytes": 1108849
-    },
-    "foreign": {
-      "file": "quickjs-foreign.wasm",
-      "sha256": "62a07a8890e388a5609c8cf753fa723416fbc44c9488f56408e3f89c1fea0d25",
-      "bytes": 1104648
-    },
-    "hook": {
-      "file": "quickjs-hook.wasm",
-      "sha256": "e9b568b9231ac6a72bd05e374b8dfc1f161ca159684846bb7ffecb078dd96926",
-      "bytes": 1023133,
-      "world": "oneiron:hook/hook@1.0.0",
-      "wit_sha256": "005f59f2f15c3df106341b1e069e42dc2a395f6da5fae91366b7ee2cb5f0d109"
+      "sha256": "196d4bd23cd1c6e3bb0fb626cd290437e00298274f4ab5c7c9780d5bad6be9ee",
+      "bytes": 1439732
     }
   }
 }

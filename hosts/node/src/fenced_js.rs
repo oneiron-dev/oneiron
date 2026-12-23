@@ -1,6 +1,7 @@
-//! One QuickJS component instance per guest. Its Wasmtime future suspends on a
-//! verb import, and now and then for a look at the run's deadline; dropping it
-//! drops the suspended stack and Store together.
+//! One QuickJS component instance per guest, each from the memory the component
+//! was built with: the interpreter booted, the SDK and the loader in place. Its
+//! Wasmtime future suspends on a verb import, and now and then for a look at the
+//! run's deadline; dropping it drops the suspended stack and Store together.
 
 mod model_view;
 
@@ -31,7 +32,7 @@ wasmtime::component::bindgen!({
 
 const COMPONENT: &[u8] =
     include_bytes!("../../../components/code-run-quickjs/artifacts/quickjs-first-party.wasm");
-const SHA256: &str = "bd478738c6c071bdefc7c75db0ea921d026defa61eb2b4180819998b45d138fa";
+const SHA256: &str = "196d4bd23cd1c6e3bb0fb626cd290437e00298274f4ab5c7c9780d5bad6be9ee";
 /// The fuel a program burns between two looks at the run's deadline: some milliseconds of work.
 const LOOK_EVERY: u64 = 10_000_000;
 const MESSAGE: usize = 1 << 20;
@@ -167,53 +168,11 @@ fn uncaught(said: &str) -> TrapText {
 // a finished answer, which is sent in as many frames as it needs (finish puts
 // U+FFFD for half a surrogate pair), and runnerSaid says that this is what it
 // is. An error that gives no text is thrown as it is.
-const RUN: &str = r#"
-    const [source, data] = await runnerStart();
-    globalThis.Denied = class Denied extends Error {
-        constructor(word, message) {
-            super(message);
-            this.name = "Denied";
-            this.word = word;
-        }
-    };
-    globalThis.Held = class Held extends Error {
-        constructor(word, message) {
-            super(message);
-            this.name = "Held";
-            this.word = word;
-        }
-    };
-    {
-        let held = null;
-        globalThis.__callVerb = async (verb, input, view) => {
-            const call = view === "model" ? [verb, input, view] : [verb, input];
-            const [word, value, hold] = await runnerCall(call);
-            if (hold === true) throw (held = new Held(word, value));
-            if (word !== null) throw new Denied(word, value);
-            return value;
-        };
-        const said = (e) => {
-            const word = e instanceof Denied && !e.message.includes(e.word);
-            return word ? `${e.name}: ${e.word}: ${e.message}` : String(e);
-        };
-        const AsyncFunction = (async () => {}).constructor;
-        try {
-            await new AsyncFunction("const input = arguments[0];\n" + source)(data);
-        } catch (e) {
-            if (held !== null && e === held) {
-                await runnerHeld();
-                throw e;
-            }
-            let told = false;
-            try {
-                finish(said(e));
-                await runnerSaid();
-                told = true;
-            } catch {}
-            throw told ? "told" : e;
-        }
-    }
-"#;
+// The component is built with this same text compiled in its memory (its build.py):
+// a step whose source it is runs that. A change here is a new component.
+const RUN: &str = include_str!("../../../components/code-run-quickjs/loader.js");
+/// The host verbs of the loader, one a line: the component is built with these names bound.
+const LOADER_VERBS: &str = include_str!("../../../components/code-run-quickjs/loader-verbs.txt");
 
 fn request(code: &[u8], input: &[u8]) -> anyhow::Result<String> {
     anyhow::ensure!(
@@ -488,12 +447,7 @@ impl GuestImports for Step {
     }
 
     fn verb_names(&mut self) -> Result<Vec<String>, String> {
-        Ok(vec![
-            "runnerStart".into(),
-            "runnerCall".into(),
-            "runnerHeld".into(),
-            "runnerSaid".into(),
-        ])
+        Ok(LOADER_VERBS.lines().map(String::from).collect())
     }
 
     fn read_file(&mut self, _: String) -> Result<Vec<u8>, String> {
@@ -568,5 +522,33 @@ impl GuestImports for Step {
 
     fn express(&mut self, _: TextInput) -> Result<SpeechOutput, String> {
         denied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fuel counts the guest's own instructions, the same on every machine. A boot takes 58 million: a
+    /// component without the snapshot, or one built with another loader or other verbs, fails here.
+    #[test]
+    fn a_run_starts_from_the_booted_interpreter() {
+        let js = QuickJs::from_component(COMPONENT).unwrap();
+        let given = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
+        for _ in 0..2 {
+            let mut fuel = given;
+            let asked = request(
+                b"globalThis.kept = (globalThis.kept ?? 0) + 1; finish(String(kept))",
+                b"",
+            );
+            let mut guest = js.program(asked.unwrap(), Arc::default(), Arc::new(|_, _| None), None);
+            let step = guest.step(None, &mut fuel);
+            assert!(
+                matches!(step, GuestStep::Done { output } if output == b"1"),
+                "a fresh guest each run"
+            );
+            let used = given - fuel;
+            assert!(used < 1_000_000, "the run used {used} fuel");
+        }
     }
 }
