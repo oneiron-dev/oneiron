@@ -346,6 +346,178 @@ fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal>
     })
 }
 
+/// Reads a private thread's turns at `call.cx.place` (bounded by the view's `kept_rows_from`),
+/// plus the single trunk `anchor_row` already point-read from the room's place (when shown to this
+/// act). Reads NO room-level row beside `anchor_row`: no head row, no room index markers, no
+/// anchor messages, no anchor session close, and no other trunk turns (TALK-N10).
+/// TALK-N10: checks a non-stream thread post's anchor first by point read. When the anchor is
+/// absent or sits outside `call.cx.place` (a private thread at its own place), returns the
+/// minimal private-thread read (only this place's turns plus that one anchor row).
+fn try_read_private_thread_post(
+    call: &Call<'_>,
+    ask: &PostAsk,
+    from_stream_rows: bool,
+    roster: Roster,
+) -> Result<Option<Read>, Refusal> {
+    if from_stream_rows || ask.from_stream.is_some() || ask.asks_again.is_some() {
+        return Ok(None);
+    }
+    let Some(anchor) = ask.placing.thread else {
+        return Ok(None);
+    };
+    let anchor_row = call.view.get(&turn_row_key(ask.placing.room, anchor));
+    if anchor_row
+        .as_ref()
+        .is_some_and(|row| call.cx.place.is_inside(&row.place))
+    {
+        return Ok(None);
+    }
+    read_private_thread(call, ask.placing.room, anchor, anchor_row, roster).map(Some)
+}
+
+fn read_private_thread(
+    call: &Call<'_>,
+    room: Id,
+    anchor: Id,
+    anchor_row: Option<core_pack_api::rows::store::Row>,
+    roster: Roster,
+) -> Result<Read, Refusal> {
+    let prefix = conversation_prefix(room);
+    let mut by_turn: BTreeMap<Id, Vec<(u32, Id, End)>> = BTreeMap::new();
+    let mut messages = BTreeMap::new();
+    for (key, row) in call.view.scan(&TABLE_MESSAGE, &prefix) {
+        let (Some(id), Some((message, text, _))) = (own_id(&key), message_of(&row)) else {
+            continue;
+        };
+        by_turn.entry(message.turn).or_default().push((
+            message.order,
+            id,
+            message.end.unwrap_or(End::Incomplete),
+        ));
+        messages.insert(id, (message, text));
+    }
+    let mut standing = Standing::default();
+    let mut shown = BTreeMap::new();
+    for (key, row) in call.view.scan(&TABLE_TURN, &prefix) {
+        let (Some(id), Some((turn, _own_text, _))) = (own_id(&key), turn_of(&row)) else {
+            continue;
+        };
+        shown.insert(id, standing.turns.len());
+        let mut held = by_turn.remove(&id).unwrap_or_default();
+        held.sort_by_key(|(order, id, _)| (*order, *id));
+        let end = held.last().map_or(turn.end, |(_, _, end)| *end);
+        let private_thread = turn.thread.filter(|_| row.place != call.cx.place);
+        for (_, message, _) in &held {
+            let scalars = messages
+                .get(message)
+                .map_or(0, |(_, text): &(Message, String)| text.chars().count());
+            standing.quotable.insert(
+                *message,
+                Quotable {
+                    turn: id,
+                    scalars: u32::try_from(scalars).unwrap_or(u32::MAX),
+                    private_thread,
+                },
+            );
+        }
+        let tail = call
+            .view
+            .get(&turn_plan::tail_key(room, id))
+            .and_then(|row| {
+                Some(TailRead {
+                    last_order: postcard::from_bytes(&row.body).ok()?,
+                    version: row.version(),
+                })
+            });
+        standing.turns.push(StandingTurn {
+            id,
+            row: turn,
+            live: true,
+            messages: held.into_iter().map(|(_, id, ..)| id).collect(),
+            end,
+            tail,
+        });
+    }
+    for session in standing
+        .turns
+        .iter()
+        .map(|t| t.row.session)
+        .collect::<BTreeSet<Id>>()
+    {
+        if call
+            .view
+            .get(&turn_plan::closed_key(room, session))
+            .is_some()
+        {
+            standing.closed_sessions.insert(session);
+        }
+    }
+    let named: BTreeSet<Id> = standing
+        .turns
+        .iter()
+        .flat_map(|t| [t.row.follows, t.row.thread])
+        .flatten()
+        .collect();
+    if let Some(row) = anchor_row
+        && let Some((turn, _own_text, _)) = turn_of(&row)
+        && turn.room == room
+        && !shown.contains_key(&anchor)
+    {
+        standing.closed_sessions.insert(turn.session);
+        standing.chain_cut.insert(anchor);
+        shown.insert(anchor, standing.turns.len());
+        standing.turns.push(StandingTurn {
+            id: anchor,
+            end: turn.end,
+            row: turn,
+            live: true,
+            messages: Vec::new(),
+            tail: None,
+        });
+    }
+    let unseen: BTreeSet<Id> = named
+        .into_iter()
+        .filter(|id| !shown.contains_key(id))
+        .collect();
+    for id in &unseen {
+        let session = Id::of(PURPOSE_UNSEEN, &[id.to_stored().as_slice()]);
+        standing.closed_sessions.insert(session);
+        let row = Turn {
+            room,
+            session,
+            author: *id,
+            at: Moment(0),
+            follows: None,
+            thread: None,
+            answers: None,
+            addressed_to: Vec::new(),
+            once_for: None,
+            regenerates: None,
+            asks_again: None,
+            started_session: None,
+            end: End::Complete,
+            mark: None,
+        };
+        standing.turns.push(StandingTurn {
+            id: *id,
+            row,
+            live: true,
+            messages: Vec::new(),
+            end: End::Complete,
+            tail: None,
+        });
+    }
+    if roster != Roster::Unread {
+        standing.roster = roster_now(call, room, roster == Roster::WithHandles)?;
+    }
+    standing.unseen = unseen;
+    Ok(Read {
+        standing,
+        shown,
+        messages,
+    })
+}
+
 /// What of the room's roster a read takes: none, its people, or its people with the names they carry (People's rows
 /// are read only for a post that addresses a typed handle, so no other act is shown them).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -471,6 +643,19 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 !ask.placing.addressed.is_empty() || ask.from_stream.is_some(),
                 handles,
             );
+            let origin = if stream.is_some()
+                || ask.from_stream.is_some()
+                || ask.mark.is_some()
+                || ask.asks_again.is_some()
+            {
+                ChoiceOrigin::Forbidden
+            } else {
+                ChoiceOrigin::Direct
+            };
+            if let Some(read) = try_read_private_thread_post(call, &ask, stream.is_some(), roster)?
+            {
+                return write_post(call, &read, &ask, None, stated, origin, true);
+            }
             // A plain post in an indexed room reads what it names, not the room (row m3-talk-turn-plan-flat-in-old-vault).
             let read = match room_index::read_for_post(call, &ask).filter(|_| stream.is_none()) {
                 Some(mut read) => {
@@ -482,16 +667,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 }
                 None => read_room(call, ask.placing.room, roster)?,
             };
-            let origin = if stream.is_some()
-                || ask.from_stream.is_some()
-                || ask.mark.is_some()
-                || ask.asks_again.is_some()
-            {
-                ChoiceOrigin::Forbidden
-            } else {
-                ChoiceOrigin::Direct
-            };
-            write_post(call, &read, &ask, stream, stated, origin)
+            write_post(call, &read, &ask, stream, stated, origin, false)
         }
         Ask::Carry { ask, asker } => {
             // In an indexed room a carried answer reads what it names, as a plain post does (row
@@ -504,7 +680,15 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 person: asker,
                 handles: Vec::new(),
             }];
-            write_post(call, &read, &ask, None, None, ChoiceOrigin::Forbidden)
+            write_post(
+                call,
+                &read,
+                &ask,
+                None,
+                None,
+                ChoiceOrigin::Forbidden,
+                false,
+            )
         }
         Ask::Bound { ask, lead } => {
             let mut read = match room_index::read_for_post(call, &ask) {
@@ -515,7 +699,15 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 person: lead,
                 handles: Vec::new(),
             }];
-            write_post(call, &read, &ask, None, None, ChoiceOrigin::Forbidden)
+            write_post(
+                call,
+                &read,
+                &ask,
+                None,
+                None,
+                ChoiceOrigin::Forbidden,
+                false,
+            )
         }
         Ask::Press {
             ask,
@@ -537,6 +729,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 None,
                 None,
                 ChoiceOrigin::Press(choice_turn),
+                false,
             )
         }
         Ask::AskAgain(args) => {
@@ -586,7 +779,15 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 args.ask,
             )
             .map_err(refused)?;
-            write_post(call, &read, &ask, None, None, ChoiceOrigin::Forbidden)
+            write_post(
+                call,
+                &read,
+                &ask,
+                None,
+                None,
+                ChoiceOrigin::Forbidden,
+                false,
+            )
         }
         Ask::React { args, put } => super::reactions::react(call, args, put),
         Ask::HeadMove(args) => {
@@ -847,6 +1048,7 @@ fn write_post(
     stream: Option<StreamRows>,
     stated: Option<u8>,
     origin: ChoiceOrigin,
+    private_thread: bool,
 ) -> Result<Answer, Refusal> {
     let cx = call.cx;
     let room = ask.placing.room;
@@ -887,7 +1089,18 @@ fn write_post(
             .map_err(|e| form_refused("the choice winner", e))?;
         batch = batch.expect(winner_key, Expected::Absent).put(draft);
     }
-    let conversation_stands = call.view.get(&conversation_row_key(room)).is_some();
+    // A private thread implies its conversation already stands at the room's place; never read
+    // that room-place conversation row (or any room-wide index marker) from a private thread post.
+    let indexing = crate::room_index_written();
+    let needs_thread_place_row = indexing
+        && private_thread
+        && plan.new_turn.is_some()
+        && call
+            .view
+            .get(&room_index::place_key(room, &place)?)
+            .is_none();
+    let conversation_stands =
+        private_thread || call.view.get(&conversation_row_key(room)).is_some();
     let band = stamped_level(stated, call.view.strictest());
     let born =
         |batch: Batch, draft: Draft| batch.expect(draft.key.clone(), Expected::Absent).put(draft);
@@ -927,33 +1140,17 @@ fn write_post(
             .map_err(|e| form_refused("the session", e))?,
         );
     }
-    // The room's index: a room that has none this act is shown is completed once, here, by adding rows only (the
-    // turns and messages this act read, each at its own row's place); a new room's first post marks it complete.
-    let indexing = crate::room_index_written();
-    if indexing && call.view.get(&room_index::marker_key(room)).is_none() {
-        batch = room_index::complete(call, read, room, place, batch)?;
-    }
-    // The same by place (row thread-read-flat): completed once, then each turn in its place's families, and the row
-    // naming its place when this act is shown none.
-    if indexing && call.view.get(&room_index::place_marker_key(room)).is_none() {
-        batch = room_index::complete_by_place(call, read, room, place, batch)?;
-    } else if indexing
-        && plan.new_turn.is_some()
-        && call
-            .view
-            .get(&room_index::place_key(room, &place)?)
-            .is_none()
-    {
-        batch = batch.put(room_index::place_row(room, place)?);
-    }
-    // The families by thread and by parent (row m3-talk-other-verbs-flat-in-old-vault): completed once, the same way.
-    if indexing && call.view.get(&room_index::links_marker_key(room)).is_none() {
-        batch = room_index::complete_links(call, read, room, place, batch)?;
-    }
-    // The families by ask and by answered message (row m3-place-asks-read-by-its-ask-index): completed once, the same way.
-    if indexing && !room_index::asks_marker_current(call, room) {
-        batch = room_index::complete_asks(call, read, room, place, batch)?;
-    }
+    batch = index_post_markers(
+        call,
+        read,
+        room,
+        place,
+        plan.new_turn.is_some(),
+        indexing,
+        private_thread,
+        needs_thread_place_row,
+        batch,
+    )?;
     if let Some(turn) = &plan.new_turn {
         let body = turn_body(turn, String::new(), band).map_err(|e| form_refused("the turn", e))?;
         batch = born(
@@ -963,7 +1160,7 @@ fn write_post(
         );
         for draft in room_index::turn_rows(room, place, turn.at, plan.turn, turn.session)?
             .into_iter()
-            .filter(|_| indexing)
+            .filter(|_| indexing && !private_thread)
         {
             batch = born(batch, draft);
         }
@@ -975,13 +1172,13 @@ fn write_post(
         }
         for draft in room_index::link_rows(room, place, turn, plan.turn)?
             .into_iter()
-            .filter(|_| indexing)
+            .filter(|_| indexing && !private_thread)
         {
             batch = born(batch, draft);
         }
         for draft in room_index::ask_rows(room, place, turn, plan.turn)?
             .into_iter()
-            .filter(|_| indexing)
+            .filter(|_| indexing && !private_thread)
         {
             batch = born(batch, draft);
         }
@@ -999,7 +1196,7 @@ fn write_post(
             )
             .map_err(|e| form_refused("a message", e))?,
         );
-        if indexing {
+        if indexing && !private_thread {
             batch = born(
                 batch,
                 room_index::message_row(room, place, message.id, plan.turn)?,
@@ -1050,6 +1247,51 @@ fn write_post(
         answer = answer.arming(verbs::STREAM_END_IDLE, key, at);
     }
     Ok(answer)
+}
+
+/// Completes room-level index markers on a trunk post, or writes only this private thread's own
+/// `ROOM_BY_PLACE` place row on a private thread post (never touching room-wide markers).
+#[allow(clippy::too_many_arguments)]
+fn index_post_markers(
+    call: &Call<'_>,
+    read: &Read,
+    room: Id,
+    place: Place,
+    has_new_turn: bool,
+    indexing: bool,
+    private_thread: bool,
+    needs_thread_place_row: bool,
+    mut batch: Batch,
+) -> Result<Batch, Refusal> {
+    if !indexing {
+        return Ok(batch);
+    }
+    if private_thread {
+        if needs_thread_place_row {
+            batch = batch.put(room_index::place_row(room, place)?);
+        }
+        return Ok(batch);
+    }
+    if call.view.get(&room_index::marker_key(room)).is_none() {
+        batch = room_index::complete(call, read, room, place, batch)?;
+    }
+    if call.view.get(&room_index::place_marker_key(room)).is_none() {
+        batch = room_index::complete_by_place(call, read, room, place, batch)?;
+    } else if has_new_turn
+        && call
+            .view
+            .get(&room_index::place_key(room, &place)?)
+            .is_none()
+    {
+        batch = batch.put(room_index::place_row(room, place)?);
+    }
+    if call.view.get(&room_index::links_marker_key(room)).is_none() {
+        batch = room_index::complete_links(call, read, room, place, batch)?;
+    }
+    if !room_index::asks_marker_current(call, room) {
+        batch = room_index::complete_asks(call, read, room, place, batch)?;
+    }
+    Ok(batch)
 }
 
 /// This pack's rows of a post: the rows the plan expects as it read them, the head it moves, the line it marks, the
@@ -1373,10 +1615,17 @@ fn answer_read(
             room_page(call, &args, turns, next_after, head, read_on)
         }
         ReadAsk::Thread(args) => {
+            let anchor_shown = shown(args.thread)
+                || (by_time.iter().any(|t| t.row.thread == Some(args.thread))
+                    && call
+                        .view
+                        .get(&turn_row_key(args.room, args.thread))
+                        .and_then(|row| turn_of(&row))
+                        .is_some_and(|(turn, ..)| turn.room == args.room && turn.thread.is_none()));
             let list: Vec<&StandingTurn> = by_time
                 .iter()
                 .copied()
-                .filter(|t| shown(args.thread) && t.row.thread == Some(args.thread))
+                .filter(|t| anchor_shown && t.row.thread == Some(args.thread))
                 .collect();
             let (mut turns, next_after) = page(&list, args.after)?;
             super::reactions::mark(call, &mut turns);

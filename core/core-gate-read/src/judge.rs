@@ -1838,6 +1838,12 @@ fn rows_filed_at(view: &dyn View, index: &RowIndex, place: &Place) -> Vec<(Vec<u
         .unwrap_or_else(|| view.scan(&index.table, b""))
 }
 
+/// Every stored private-thread roster row that may stand at `place`, looked up through
+/// [`THREADS_BY_PLACE`] where kept. Callers verify the decoded thread sits at exact `place`.
+pub fn thread_rows_at_place(view: &dyn View, place: &Place) -> Vec<(Vec<u8>, Row)> {
+    rows_filed_at(view, &THREADS_BY_PLACE, place)
+}
+
 /// The roster of the destination at `place`: a private thread or a room whose place it is, from
 /// Scope's own rows; else an empty roster. They are found by the place's key where `view` keeps
 /// [`THREADS_BY_PLACE`] and [`ROOMS_BY_PLACE`], and by a scan of each table where it does not.

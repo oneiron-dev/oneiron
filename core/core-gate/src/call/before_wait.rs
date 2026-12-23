@@ -45,8 +45,9 @@ use core_rows::act::MadeWith;
 use core_rows::document::{DocumentId, DocumentRead, TextChange, TextCursor, Version};
 use core_rows::layout::{CutWritten, DocumentCut, DocumentEdits, LayoutChange, LayoutRead};
 use core_rows::memory::{
-    ByClocks, ClaimId, EntityId, Filter, Found, LayoutOn, MemoryCalls, NewClaim, NewEdge, NewEntity,
-    NewRecord, Newest, Query, RecordId, Seen, Source, SourcesOf, SourcesSeen, WriteContext, Writer,
+    ByClocks, ClaimId, EntityId, Filter, Found, LayoutOn, MemoryCalls, NewClaim, NewEdge,
+    NewEntity, NewRecord, Newest, Query, RecordId, Seen, Source, SourcesOf, SourcesSeen,
+    WriteContext, Writer,
 };
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, BlobHash, ByteRange, Draft, KindDecl, Row, RowKey, View};
@@ -819,18 +820,12 @@ impl<'a> PackProbeCalls<'a> {
             return Some(false);
         }
         let whole = self.view.whole();
-        let row = whole.get(&RowKey::by_id(core_scope::TABLE_ROOM, room))?;
-        let roster = core_scope::room::RoomRoster::from_bytes(&row.body).ok()?;
-        let same_place = *roster.place() == self.judged.input.place;
-        let implicit = core_gate_read::folded::is_house_room_agent(
-            roster.place(),
-            person,
+        super::room_or_thread_has_member(
+            &whole,
             &self.read.folded.people,
-        );
-        Some(
-            same_place
-                && roster.state_of_with_implicit(&person, implicit)
-                    == core_scope::room::RoomState::In,
+            self.judged.input.place,
+            room,
+            person,
         )
     }
 

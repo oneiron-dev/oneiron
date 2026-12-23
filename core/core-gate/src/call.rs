@@ -7014,6 +7014,50 @@ fn wake_clock_enrolled(
     fields.len() == 3 && gap.is_some() && positive("per_hour").is_some() && deadline.is_some()
 }
 
+/// True when `person` (already proved live in People) is currently on `room`'s roster at `place`,
+/// or `place` holds one or more private threads that all hang in `room` and `person` is currently
+/// in `room` and in every private thread at `place`. Fails closed on any missing or corrupt roster.
+pub(crate) fn room_or_thread_has_member(
+    whole: &dyn View,
+    people: &core_people::PeoplePart,
+    place: Place,
+    room: Id,
+    person: Id,
+) -> Option<bool> {
+    let row = whole.get(&RowKey::by_id(core_scope::TABLE_ROOM, room))?;
+    let roster = core_scope::room::RoomRoster::from_bytes(&row.body).ok()?;
+    let implicit = core_gate_read::folded::is_house_room_agent(roster.place(), person, people);
+    let in_room =
+        roster.state_of_with_implicit(&person, implicit) == core_scope::room::RoomState::In;
+    if !in_room {
+        return Some(false);
+    }
+    if *roster.place() == place {
+        return Some(true);
+    }
+    let rows = core_gate_read::judge::thread_rows_at_place(whole, &place);
+    if rows.is_empty() {
+        return Some(false);
+    }
+    let mut matched = false;
+    for (_, row) in rows {
+        if row.place != place {
+            continue;
+        }
+        let Ok(thread) = core_scope::thread::PrivateThread::from_bytes(&row.body) else {
+            return Some(false);
+        };
+        if *thread.place() != place
+            || thread.room() != room
+            || thread.state_of(&person) != core_scope::thread::ThreadState::In
+        {
+            return Some(false);
+        }
+        matched = true;
+    }
+    Some(matched)
+}
+
 #[cfg(test)]
 mod refusal_measure_tests {
     use super::*;

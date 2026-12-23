@@ -349,19 +349,10 @@ where
 {
     let plan = match &ask {
         Ask::Post { ask, stream, .. } => {
-            if stream.is_none() && ask.placing.thread.is_none() {
+            if stream.is_none() || stream.as_ref().is_some_and(|s| s.writer_left.is_none()) {
                 require_room_member(call, ask.placing.room)?;
-                AccessPlan::Allowed
-            } else if stream.as_ref().is_some_and(|s| s.writer_left.is_none()) {
-                require_room_member(call, ask.placing.room)?;
-                AccessPlan::Allowed
-            } else if stream.is_none() {
-                // Thread post: preserve `talk.link_refused` when anchor is unseen (TALK-N10),
-                // and still refuse any write if the actor is not a member of `room` here.
-                AccessPlan::VerifyMemberIfWrites(ask.placing.room)
-            } else {
-                AccessPlan::Allowed
             }
+            AccessPlan::Allowed
         }
         // Whoever may post in the room may mark in it: the same roster, asked the same way.
         Ask::React { args, .. } => {

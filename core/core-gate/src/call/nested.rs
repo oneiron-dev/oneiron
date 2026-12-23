@@ -1243,19 +1243,7 @@ impl<'g> GateCalls<'g> {
             return Some(false);
         }
         let whole = self.header.memory.act_view().whole();
-        let row = whole.get(&RowKey::by_id(core_scope::TABLE_ROOM, room))?;
-        let roster = core_scope::room::RoomRoster::from_bytes(&row.body).ok()?;
-        let same_place = *roster.place() == self.place;
-        let implicit = core_gate_read::folded::is_house_room_agent(
-            roster.place(),
-            person,
-            &gate.folded.people,
-        );
-        Some(
-            same_place
-                && roster.state_of_with_implicit(&person, implicit)
-                    == core_scope::room::RoomState::In,
-        )
+        super::room_or_thread_has_member(&whole, &gate.folded.people, self.place, room, person)
     }
 
     fn check_person_own_power(

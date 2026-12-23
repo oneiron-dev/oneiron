@@ -73,6 +73,44 @@ impl Vault {
         }
     }
 
+    /// Sends only the non-act units (rows, marks, catalogue) owed to `other`, holding back every
+    /// signed act so content rows (such as a private thread's turn) arrive on `other` before the
+    /// signed acts that fold its roster. A later [`Vault::exchange_with`] delivers the acts.
+    pub fn deliver_rows_before_acts(&mut self, other: &mut Vault) {
+        use core_replica::{Port, Unit};
+        let (here, there) = (
+            MachineId(self.host().gate().machine()),
+            MachineId(other.host().gate().machine()),
+        );
+        self.host()
+            .send_to(there)
+            .expect("the path in memory carries it");
+        let queued = self.path.take(there);
+        let rows: Vec<Vec<u8>> = queued
+            .into_iter()
+            .filter_map(|(from, msg)| {
+                (from == here).then_some(msg).filter(|msg| {
+                    let raw = msg.strip_prefix(&[0u8]).unwrap_or(msg);
+                    !matches!(core_replica::decode(raw), Ok(Unit::Act(_)))
+                })
+            })
+            .collect();
+        self.path
+            .send(here, there, rows)
+            .expect("the path in memory carries rows");
+        let (first, second) = (self.host(), other.host());
+        let received = second.receive_asking(&mut |_, ask| first.piece_for(there, ask));
+        let refused: Vec<_> = received
+            .iter()
+            .flat_map(|(_, report)| &report.refused)
+            .collect();
+        assert!(refused.is_empty(), "nothing sent is refused: {refused:?}");
+        assert!(
+            received.iter().any(|(_, report)| report.taken > 0),
+            "at least one row unit arrived before the acts"
+        );
+    }
+
     /// The Owner, on this machine, lets the second machine hold a full copy of the vault (its residence level), and
     /// the two exchange: rows of content then reach it, each with the large bytes it uses.
     pub fn give_a_full_copy(&mut self, second: &mut Vault) {

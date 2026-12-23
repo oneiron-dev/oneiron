@@ -1,5 +1,50 @@
 # pack-talk: notes of the first build, its mend runs and the keeper's run
 
+## A post in a private thread lands (Wed 23 Dec 2026, row a-post-in-a-private-thread-lands, TALK-N10)
+- **TALK-N10 LANDED.** A member of a private thread now posts turns in it through the real Gate (the first post off its
+  trunk anchor turn and every later post in the thread). The pack checks a thread post's anchor first with one point
+  read (`View::get` of `turn_row_key(room, anchor)`): when the anchor sits outside the act's place (a private thread),
+  `read_private_thread` reads only the thread's own place-bounded turns/messages plus that one anchor row (never
+  `talk.head`, never `memory.conversation`, never any room index marker, never another trunk turn or message), opens
+  the thread's own session at the thread's place, and writes only the thread's kept rows and `ROOM_BY_PLACE` entries at
+  the thread's place. `Families::of` in `room_index.rs` point-reads only the at-most-8 ancestor places covering
+  `call.cx.place` (and `complete_by_place` scans only the indexed places' families), so trunk posts and reads at the
+  room's place never touch a private thread's index rows.
+- **Why the chosen core mechanism adds the smaller power:** between the two designs `TALK-N10` named — (a) binding
+  Scope's `PrivateThread` to an anchor turn vs. (b) holding a private thread's place inside its room's place in the
+  commit's place floor (`core-gate`'s `check_kept_rows_over`) for the put's own single trunk anchor turn row alone —
+  this row chooses **(b)** because it adds strictly less power:
+  - It adds **zero read power** and leaves `core-scope`, `core-memory/src/kept_readers.rs`, and `NarrowedView`
+    unchanged. `NarrowedView::get` already enforces every reader on the act's way and every member of the thread's
+    audience against the room's roster, time windows (`History::FromNow`), bands, and `kept_readers::roster_admits`;
+    `NarrowedView::scan` remains bounded to the thread's own place.
+  - Binding Scope's `PrivateThread` to an anchor turn would couple Scope's signed-act roster model to Memory's turn
+    layer, change `scope.start_thread`'s signed act and wire form, and — if Scope served the anchor via thread sight —
+    widen read power across disjoint places beyond a member's own room sight.
+  - By contrast, the commit place-floor rule (`private_thread_anchor_read` in `core/core-gate/src/commit/check.rs`)
+    admits a kept put (`session`, `turn`, or `message`; never `conversation`) at a private thread's place after reading
+    **only** the single verified trunk turn (`shown_id(&turn_key(conv, anchor))`, `anchor.thread == None`, standing at
+    the thread's own room's place) from direct `shown` (never from inner calls). Any other row at the room's place
+    (anchor's message, sibling trunk turn, conversation row, plain row), any foreign room's anchor, any non-trunk
+    anchor, any band below the anchor's, any reverse thread-to-room leak, and any unrostered arrival stay refused.
+  - In `core-gate`, `room_or_thread_has_member` extends `room_has_member` so that at a private thread's exact place it
+    admits only a live person who is currently in both the room and every private thread standing at that place (all of
+    which must belong to that room), allowing `house_access::guard` to require membership upfront on all posts and
+    refuse non-members and foreign rooms immediately with `talk.not_in_room`.
+- **Replaced keeper assertion:** in `tests/talk/keeper.rs`,
+  `a_private_threads_place_is_read_by_the_index_by_place_before_and_after_the_index_and_the_third_member_reads_no_thread_turn`
+  previously asserted `words::LINK_REFUSED` on a private-thread post (line 399). That replaced assertion stated a known
+  gap (the unbuilt `TALK-N10` limit) and protected nothing; it is replaced with two real private-thread posts landing
+  and proving what the test's name states (thread members read the thread turns before and after indexing by place, and
+  never trunk turns; the third member reads the trunk and no thread turn). No other landed check changes.
+- **Note correction:** earlier notes below and `CORE-CHANGE-REQUESTS.md` named a nonexistent pinned test
+  `todays_limit_a_post_in_a_private_thread_off_a_turn_at_the_rooms_place_is_refused_before_the_commit`; that test never
+  existed (the old gap check was the `keeper.rs` assertion above). The landed behaviour is proved by
+  `private_thread_posts_land_and_stay_isolated_from_non_members_and_vault_wide_reads`,
+  `private_thread_post_refuses_non_member_and_foreign_anchor`,
+  `private_thread_turn_arriving_before_roster_stays_owner_only_then_opens_to_members`, and
+  `core-gate`'s `talk_n10_place_floor_holds_a_private_threads_place_inside_its_rooms_for_its_anchor_turn_alone`.
+
 ## A mark on a message (Wed 23 Dec 2026, row talk-reactions-put-take-back-and-read-with-each-message)
 - `talk.reaction.put` and `talk.reaction.take_back` (input `talk.form.reaction_args`, `ReactionArgs { room, turn, message:
   Option<Id>, mark: String }`; output `talk.form.reacted`, `Reacted { stands, written }`): the caller's own mark on a turn,
@@ -504,15 +549,10 @@ Rules of the old stream code, case by case:
   serves at the unstamped floor (TALK-N6).
 - A stream's idle text is never posted by the deadline: the pack's own act reads no roster (TALK-N5; the core's row
   c-ownrun-1, G82).
-- A post in a private thread off a turn written at the room's place is refused before the commit, talk.link_refused
-  (pinned: `todays_limit_a_post_in_a_private_thread_off_a_turn_at_the_rooms_place_is_refused_before_the_commit`).
-  Its act, at the thread's place, is served no turn of the room's place (the keeper's third run, THE PLAN'S READ), so
-  the plan reads no anchor: the head and the thread it names are "no turn this act is shown". What the plan reads
-  there: the anchor (checked to be a trunk turn of this room shown to the writer) and, for the first post, whether
-  the conversation stands. It can do without the second (a thread implies its conversation) but not without the
-  first for a thread's first post: no row of the thread names the anchor yet, and only that read tells a trunk turn
-  from an id the writer was not shown before the commit. A read by key meets the place floor
-  (gate.kept_row_outside_its_reading). Need TALK-N10. So no private thread's turn can be written today.
+- ~~A post in a private thread off a turn written at the room's place is refused before the commit~~ **LANDED (TALK-N10,
+  row `a-post-in-a-private-thread-lands`, see the top section above).** Earlier text here cited a nonexistent pinned
+  test name (`todays_limit_a_post_in_a_private_thread_off_a_turn_at_the_rooms_place_is_refused_before_the_commit`); the
+  old gap assertion was in `tests/talk/keeper.rs` and has been replaced with real private-thread posts.
 - Typed handles resolved through the Gate, `talk.not_in_room` through the Gate: need ROSTER.
 - The two hooks: not declared. Each ends in a turn's write (G50); the notice also needs the frame of an off-record
   session (G126).
@@ -604,7 +644,7 @@ Rules of the old stream code, case by case:
 - The plan's read is the core's place-bound scan of the four kinds, with nothing beside it. The pin of talk-5 that a
   thread member's room page holds the thread's turn (so a trunk post of theirs would be refused, TALK-N8) is turned:
   `a_member_of_a_private_thread_posts_on_the_trunk_and_reads_it_at_the_rooms_place_and_the_threads_place_is_served_no_trunk_turn`.
-- A post in a private thread is refused today (above, TALK-N10, pinned).
+- A post in a private thread was refused at talk-9 (TALK-N10; now LANDED in row `a-post-in-a-private-thread-lands`, see top section).
 - A member who left reads what was written while they were in, nothing after: the pin is turned.
 - The band floor counts the roster read (an inner call): mended, as above. talk-5's band doors stand.
 - The window: measured again, as above. No window is built.

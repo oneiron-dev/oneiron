@@ -611,8 +611,40 @@ pub(crate) fn check_kept_rows_over(view: &dyn View, batch: &Batch, shown: &[core
         if let Some(read) = strictest.filter(|read| stamped < *read) {
             return refuse(KEPT_ROW_BELOW_ITS_READING, format!("a row of {} is stamped at band {stamped}, below band {read}, the strictest its act read", d.kind));
         }
-        if let Some(roster) = read().flat_map(|s| rosters().iter().filter(move |at| s.place.is_inside(at))).find(|at| !d.place.is_inside(at)) {
-            return refuse(KEPT_ROW_OUTSIDE_ITS_READING, format!("a row of {} is put outside the place {roster:?} of a roster that holds a row its act read", d.kind));
+        let anchor_read = std::cell::OnceCell::new();
+        let anchor_ok = |s: &core_scope::audience::Shown, roster: &Place| -> bool {
+            let Some((room_place, anchor_shown)) =
+                anchor_read.get_or_init(|| private_thread_anchor_read(view, batch, d))
+            else {
+                return false;
+            };
+            // `sources` carries `view.sources()` joined with inner calls, so require the anchor
+            // to have been served directly on this act's own `shown` view (never inner-only).
+            let served_directly = shown
+                .iter()
+                .any(|direct| direct.row == *anchor_shown && direct.place == *room_place);
+            served_directly
+                && s.place == *room_place
+                && s.row == *anchor_shown
+                && room_place.is_inside(roster)
+        };
+        if let Some(roster) = read()
+            .flat_map(|s| {
+                rosters()
+                    .iter()
+                    .filter(move |at| s.place.is_inside(at))
+                    .map(move |at| (s, at))
+            })
+            .find(|(s, at)| !d.place.is_inside(at) && !anchor_ok(s, at))
+            .map(|(_, at)| at)
+        {
+            return refuse(
+                KEPT_ROW_OUTSIDE_ITS_READING,
+                format!(
+                    "a row of {} is put outside the place {roster:?} of a roster that holds a row its act read",
+                    d.kind
+                ),
+            );
         }
         if let Some(table) = owner_alone() {
             return refuse(KEPT_ROW_OUTSIDE_ITS_READING, format!("a row of {} is put by an act that was served a row of {table} whose room's or thread's roster is not folded here: that row is the Owner's alone until it is", d.kind));
@@ -633,6 +665,116 @@ pub(crate) fn check_kept_rows_over(view: &dyn View, batch: &Batch, shown: &[core
         }
     }
     Ok(())
+}
+
+/// Need G50 (TALK-N10): the one trunk turn row a kept put at a private thread's place may have
+/// read from its own room's place without failing the place floor (`check_kept_rows_over`).
+///
+/// Holds a private thread's place inside its room's place for THAT put's own single trunk anchor
+/// turn alone — never for a conversation put, never for any message/sibling turn/plain row, never
+/// for an inner call's source, never for another room, and never in the reverse direction.
+fn private_thread_anchor_read(view: &dyn View, batch: &Batch, d: &Draft) -> Option<(Place, Id)> {
+    use core_rows::conversation::{
+        ConversationBody, TABLE_MESSAGE, TABLE_SESSION, TABLE_TURN,
+        TurnBody, Within, conversation_key, conversation_of, turn_key,
+    };
+    if ![TABLE_SESSION, TABLE_TURN, TABLE_MESSAGE].contains(&d.key.table) {
+        return None;
+    }
+    let conv_key = conversation_of(&d.key)?;
+    let conv_row = view.get(&conv_key)?;
+    let conv_body = conv_row.read_in_form::<ConversationBody>().ok()?;
+    let Some(Within::Room(room_id)) = conv_body.within else {
+        return None;
+    };
+    let room_row = view.get(&RowKey::by_id(core_scope::TABLE_ROOM, room_id))?;
+    let room_roster = core_scope::room::RoomRoster::from_bytes(&room_row.body).ok()?;
+    let room_place = *room_roster.place();
+    if room_row.place != room_place || d.place.is_inside(&room_place) {
+        return None;
+    }
+    let mut matched_thread = false;
+    for (_, row) in view.scan(&core_scope::TABLE_THREAD, b"") {
+        if room_place.is_inside(&row.place) {
+            return None;
+        }
+        if d.place.is_inside(&row.place) {
+            let Ok(thread) = core_scope::thread::PrivateThread::from_bytes(&row.body) else {
+                return None;
+            };
+            if !d.place.is_inside(thread.place()) || thread.room() != room_id {
+                return None;
+            }
+            matched_thread = true;
+        }
+    }
+    if !matched_thread {
+        return None;
+    }
+    let (conv_id, anchor_id) = draft_thread_anchor(view, batch, d)?;
+    if conversation_key(conv_id) != conv_key {
+        return None;
+    }
+    let anchor_key = turn_key(conv_id, anchor_id);
+    let anchor_row = view.get(&anchor_key)?;
+    if anchor_row.place != room_place {
+        return None;
+    }
+    let anchor_body = anchor_row.read_in_form::<TurnBody>().ok()?;
+    if anchor_body.conversation != conv_id || anchor_body.thread.is_some() {
+        return None;
+    }
+    Some((room_place, crate::view::shown_id(&anchor_key)))
+}
+
+/// The `(conversation, anchor_turn)` named by a kept put `d` (`session`, `turn`, or `message`) in
+/// a private thread at `d.place`. Returns `None` for any non-thread or ambiguous put.
+fn draft_thread_anchor(
+    view: &dyn View,
+    batch: &Batch,
+    d: &Draft,
+) -> Option<(
+    core_rows::conversation::ConversationId,
+    core_rows::conversation::TurnId,
+)> {
+    use core_rows::conversation::{
+        MessageBody, SessionBody, TABLE_MESSAGE, TABLE_TURN, TurnBody, turn_key,
+    };
+    if d.key.table == TABLE_TURN {
+        let turn = core_rows::form::decode::<TurnBody>(&d.body).ok()?;
+        return Some((turn.conversation, turn.thread?));
+    }
+    if d.key.table == TABLE_MESSAGE {
+        let msg = core_rows::form::decode::<MessageBody>(&d.body).ok()?;
+        let t_key = turn_key(msg.conversation, msg.turn);
+        let turn_body = batch
+            .wants
+            .iter()
+            .find_map(|want| match want {
+                Want::Put(other) if other.key == t_key && other.place == d.place => {
+                    core_rows::form::decode::<TurnBody>(&other.body).ok()
+                }
+                _ => None,
+            })
+            .or_else(|| {
+                view.get(&t_key)
+                    .filter(|r| r.place == d.place)
+                    .and_then(|r| r.read_in_form::<TurnBody>().ok())
+            })?;
+        return Some((msg.conversation, turn_body.thread?));
+    }
+    let sess = core_rows::form::decode::<SessionBody>(&d.body).ok()?;
+    let sess_id = d.key.key.get(33..).and_then(Id::from_stored)?;
+    let mut anchors = batch.wants.iter().filter_map(|want| match want {
+        Want::Put(other) if other.key.table == TABLE_TURN && other.place == d.place => {
+            let turn = core_rows::form::decode::<TurnBody>(&other.body).ok()?;
+            (turn.conversation == sess.conversation && turn.session.0 == sess_id)
+                .then_some(turn.thread?)
+        }
+        _ => None,
+    });
+    let first = anchors.next()?;
+    (!anchors.any(|other| other != first)).then_some((sess.conversation, first))
 }
 
 /// The places of every room's and private thread's roster row `view` holds, the rooms first and each table in key

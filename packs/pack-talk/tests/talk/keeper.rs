@@ -1,11 +1,16 @@
 //! The keeper's write and the reads, in a room that Scope's verb made, through the base host and the real Gate.
 
 use crate::laboratory::*;
-use core_gate::core_body::part_a::scope::{ADD_TO_THREAD, History, START_THREAD, ThreadAdd};
+use core_gate::core_body::part_a::memory::{READ_ROW, SeenRow};
+use core_gate::core_body::part_a::scope::{
+    ADD_TO_THREAD, History, REMOVE_FROM_THREAD, START_THREAD, ThreadAdd, ThreadMember,
+};
 use core_pack_api::ActInput;
-use core_pack_api::rows::conversation::TurnBody;
+use core_pack_api::decls::grant::{Holder, Reach};
+use core_pack_api::rows::conversation::{TABLE_TURN, TurnBody};
+use core_secret::KeyHandle;
 use pack_talk::forms::*;
-use pack_talk::kept_forms::turn_row_key;
+use pack_talk::kept_forms::{message_row_key, turn_row_key};
 use pack_talk::{kinds, verbs, words};
 use proofs_host::refused;
 
@@ -364,8 +369,9 @@ fn a_room_written_before_the_index_reads_the_same_pages_in_both_orders_and_its_n
     assert_eq!(pages(&mut lab), new);
 }
 
-/// At a private thread's place its two members are served no turn of the trunk, before the index and by it; the third
-/// member reads the trunk. A turn of the thread itself is refused today, so it holds none to read.
+/// At a private thread's place its two members post and read their thread's turns (and never the
+/// trunk's), before the room's index and by the index by place after it; the third member reads the
+/// trunk and no thread turn.
 #[test]
 fn a_private_threads_place_is_read_by_the_index_by_place_before_and_after_the_index_and_the_third_member_reads_no_thread_turn()
  {
@@ -386,43 +392,89 @@ fn a_private_threads_place_is_read_by_the_index_by_place_before_and_after_the_in
             },
         );
     }
-    let within = TurnPlacing {
+    let first_placing = TurnPlacing {
         thread: Some(turns[0]),
         ..on(&lab, Some(turns[0]))
     };
-    let answer = lab.call_at(
-        at,
-        Some(b.key),
-        verbs::TURN_POST,
-        &turn(within, "for a and b"),
+    let first: Posted = decode(
+        &done(
+            lab.call_at(
+                at,
+                Some(b.key),
+                verbs::TURN_POST,
+                &turn(first_placing, "for a and b"),
+            ),
+            &verbs::TURN_POST,
+        )
+        .0,
     );
-    assert_eq!(word(answer), words::LINK_REFUSED);
-    let nothing_there = |lab: &mut Lab| {
-        for (who, order) in [a, b]
-            .into_iter()
-            .flat_map(|who| BOTH.map(|order| (who, order)))
-        {
-            let page = two(lab, at, Some(who.key), order, None);
-            assert!(page.turns.is_empty() && page.head.is_none(), "{page:?}");
-        }
+    lab.vault.machine.later(1_000);
+    let second_placing = TurnPlacing {
+        thread: Some(turns[0]),
+        ..on(&lab, Some(first.turn))
     };
-    nothing_there(&mut lab);
-    assert!(lab.rows(&kinds::ROOM_BY_PLACE).is_empty());
+    let second: Posted = decode(
+        &done(
+            lab.call_at(
+                at,
+                Some(a.key),
+                verbs::TURN_POST,
+                &turn(second_placing, "second in thread"),
+            ),
+            &verbs::TURN_POST,
+        )
+        .0,
+    );
+    let thread_turns_read = |lab: &mut Lab| {
+        for who in [a, b] {
+            for (order, expected) in BOTH.into_iter().zip([
+                ["for a and b", "second in thread"],
+                ["second in thread", "for a and b"],
+            ]) {
+                let page = two(lab, at, Some(who.key), order, None);
+                assert!(page.head.is_none(), "{page:?}");
+                assert_eq!(texts(&page), expected);
+            }
+        }
+        let third_at_thread = two(lab, at, Some(c.key), RoomOrder::OldestFirst, None);
+        assert!(
+            third_at_thread.turns.is_empty() && third_at_thread.head.is_none(),
+            "third member reads no thread turn: {third_at_thread:?}"
+        );
+    };
+    thread_turns_read(&mut lab);
+    let by_place_before = lab.rows(&kinds::ROOM_BY_PLACE);
+    assert_eq!(
+        by_place_before.len(),
+        1 + 2 * 2,
+        "only the private thread's place row and two rows per thread turn before the room is indexed"
+    );
+    assert!(by_place_before.values().all(|row| row.place == at));
     let before = keys(&mut lab);
     turns.push(lab.post(Some(c.key), lab.to(&[]), "turn 5").turn);
     let by_place = lab.rows(&kinds::ROOM_BY_PLACE);
+    let at_room = by_place
+        .values()
+        .filter(|row| row.place == room.place)
+        .count();
+    let at_thread = by_place.values().filter(|row| row.place == at).count();
     assert_eq!(
-        by_place.len(),
+        at_room,
         1 + 1 + 6 * 2,
         "its marker, the room's place, two rows a turn"
     );
-    assert!(by_place.values().all(|row| row.place == room.place));
+    assert_eq!(
+        at_thread,
+        1 + 2 * 2,
+        "the thread's place and two thread turns"
+    );
+    assert_eq!(by_place.len(), at_room + at_thread);
     let after = keys(&mut lab);
     assert!(
         before.iter().all(|key| after.contains(key)),
         "no row is deleted"
     );
-    nothing_there(&mut lab);
+    thread_turns_read(&mut lab);
     for (order, texts_of) in BOTH
         .into_iter()
         .zip([["turn 0", "turn 1"], ["turn 5", "turn 4"]])
@@ -437,4 +489,665 @@ fn a_private_threads_place_is_read_by_the_index_by_place_before_and_after_the_in
         whole.turns.iter().map(|t| t.turn).collect::<Vec<_>>(),
         turns
     );
+    assert!(
+        !whole
+            .turns
+            .iter()
+            .any(|t| t.turn == first.turn || t.turn == second.turn)
+    );
+}
+
+/// TALK-N10 items 1, 2, 3: private thread posts (first off anchor, second off first) land cleanly;
+/// thread members read both turns while a non-member room member and a vault-wide reader (not
+/// Owner) get the exact absent-row answer; and the post reads ONLY the anchor turn (nothing extra
+/// from the room is read or exposed, including when a poster lacks sight of the anchor).
+#[test]
+fn private_thread_posts_land_and_stay_isolated_from_non_members_and_vault_wide_reads() {
+    let mut lab = a_room();
+    let [a, b, c] = ["member-a", "member-b", "member-c"].map(|label| reader(&mut lab, label));
+    let auditor = lab.vault.let_in("vault-wide-reader", None);
+    lab.vault.give(
+        Holder::person(auditor.person),
+        None,
+        &[Name::new("memory.read"), verbs::READ_ROOM, verbs::READ_TURN],
+        Reach::Vault,
+    );
+
+    // Anchor turn stamped PUBLIC, followed by a RESTRICTED trunk turn that the private thread post
+    // must never read (and therefore must never lift the thread turn's band to RESTRICTED).
+    let anchor = lab
+        .post_with(
+            Some(a.key),
+            verbs::TURN_POST,
+            &PostArgs {
+                level: Some(level::PUBLIC),
+                ..turn(lab.to(&[]), "public anchor")
+            },
+        )
+        .turn;
+    lab.vault.machine.later(1_000);
+    let restricted_trunk = lab
+        .post_with(
+            Some(a.key),
+            verbs::TURN_POST,
+            &restricted(lab.to(&[]), "restricted trunk secret"),
+        )
+        .turn;
+    let restricted_msg = lab
+        .page(Some(a.key))
+        .turns
+        .into_iter()
+        .find(|t| t.turn == restricted_trunk)
+        .unwrap()
+        .messages[0]
+        .message;
+    lab.vault.machine.later(1_000);
+
+    // Late joiner enters the room with History::FromNow AFTER `anchor` and `restricted_trunk`.
+    let late = lab.vault.let_in("late-member", Some(world("home")));
+    lab.join_with(late.person.0, History::FromNow);
+    lab.vault.machine.later(1_000);
+    let newer_anchor = lab
+        .post(Some(a.key), on(&lab, None), "visible to late")
+        .turn;
+    lab.vault.machine.later(1_000);
+
+    let (room, at) = (lab.room, inside(world("home"), "private-ab"));
+    let thread: Id = decode(&lab.owner_placed(START_THREAD, at, &room.id));
+    for who in [a.person.0, b.person.0] {
+        lab.owner_placed(
+            ADD_TO_THREAD,
+            at,
+            &ThreadAdd {
+                thread,
+                who,
+                history: History::Full,
+            },
+        );
+    }
+
+    // Item 1: first post off anchor, second post off first.
+    let first: Posted = decode(
+        &done(
+            lab.call_at(
+                at,
+                Some(b.key),
+                verbs::TURN_POST,
+                &PostArgs {
+                    level: Some(level::PUBLIC),
+                    ..turn(
+                        TurnPlacing {
+                            thread: Some(anchor),
+                            ..on(&lab, Some(anchor))
+                        },
+                        "private first",
+                    )
+                },
+            ),
+            &verbs::TURN_POST,
+        )
+        .0,
+    );
+    lab.vault.machine.later(1_000);
+    let second: Posted = decode(
+        &done(
+            lab.call_at(
+                at,
+                Some(a.key),
+                verbs::TURN_POST,
+                &PostArgs {
+                    level: Some(level::PUBLIC),
+                    ..turn(
+                        TurnPlacing {
+                            thread: Some(anchor),
+                            ..on(&lab, Some(first.turn))
+                        },
+                        "private second",
+                    )
+                },
+            ),
+            &verbs::TURN_POST,
+        )
+        .0,
+    );
+
+    // Item 3 (minimal sight): first private thread post read ONLY the PUBLIC anchor turn — never
+    // `restricted_trunk` (RESTRICTED) and never `talk.head` / room markers (SENSITIVE).
+    let first_stored: TurnBody = lab.rows(&TABLE_TURN)[&turn_row_key(room.id, first.turn)]
+        .read_in_form()
+        .expect("stored thread turn");
+    assert_eq!(
+        first_stored.level,
+        level::PUBLIC,
+        "thread post off PUBLIC anchor must not read RESTRICTED trunk turns or plain room rows"
+    );
+
+    // Trunk posts by both a non-member (c) and a thread member (a) still land cleanly afterwards.
+    let trunk_by_c = lab
+        .post(Some(c.key), lab.to(&[]), "trunk after thread by c")
+        .turn;
+    let trunk_by_a = lab
+        .post(Some(a.key), lab.to(&[]), "trunk after thread by a")
+        .turn;
+
+    // Item 2: thread members read both turns via Talk and Memory; room non-member (c) and
+    // vault-wide reader (auditor, not Owner) get the exact absent-row answer.
+    for member in [a, b] {
+        let page = two(&mut lab, at, Some(member.key), RoomOrder::OldestFirst, None);
+        assert_eq!(texts(&page), ["private first", "private second"]);
+        assert!(page.head.is_none());
+        let tp: ThreadPage = decode(
+            &done(
+                lab.call_at(
+                    at,
+                    Some(member.key),
+                    verbs::READ_THREAD,
+                    &ReadThreadArgs {
+                        room: room.id,
+                        thread: anchor,
+                        after: None,
+                        rows: Some(10),
+                    },
+                ),
+                &verbs::READ_THREAD,
+            )
+            .0,
+        );
+        assert_eq!(
+            tp.turns.iter().map(|t| t.turn).collect::<Vec<_>>(),
+            [first.turn, second.turn]
+        );
+        for tid in [first.turn, second.turn] {
+            let tr: TurnRead = decode(
+                &done(
+                    lab.call_at(
+                        at,
+                        Some(member.key),
+                        verbs::READ_TURN,
+                        &ReadTurnArgs {
+                            room: room.id,
+                            turn: tid,
+                        },
+                    ),
+                    &verbs::READ_TURN,
+                )
+                .0,
+            );
+            assert_eq!(tr.turn.map(|t| t.turn), Some(tid));
+            let row: Option<SeenRow> = decode(
+                &done(
+                    lab.call_at(at, Some(member.key), READ_ROW, &turn_row_key(room.id, tid)),
+                    &READ_ROW,
+                )
+                .0,
+            );
+            assert!(
+                row.is_some(),
+                "thread member reads turn via memory.read_row"
+            );
+        }
+    }
+
+    let absent_key = turn_row_key(room.id, id("no-such-turn"));
+    let absent_bytes = done(
+        lab.call_at(at, Some(auditor.key), READ_ROW, &absent_key),
+        &READ_ROW,
+    )
+    .0;
+    assert_eq!(decode::<Option<SeenRow>>(&absent_bytes), None);
+
+    for (label, outsider) in [("room non-member", c), ("vault-wide reader", auditor)] {
+        for key in [
+            turn_row_key(room.id, first.turn),
+            turn_row_key(room.id, second.turn),
+            message_row_key(room.id, first.turn, first.messages[0]),
+            message_row_key(room.id, second.turn, second.messages[0]),
+        ] {
+            let bytes = done(
+                lab.call_at(at, Some(outsider.key), READ_ROW, &key),
+                &READ_ROW,
+            )
+            .0;
+            assert_eq!(
+                bytes, absent_bytes,
+                "{label} must get exact absent-row bytes for {key:?}"
+            );
+        }
+        let page = two(
+            &mut lab,
+            at,
+            Some(outsider.key),
+            RoomOrder::OldestFirst,
+            None,
+        );
+        assert!(
+            page.turns.is_empty() && page.head.is_none(),
+            "{label} reads empty room page at thread place: {page:?}"
+        );
+        let ans = lab.call_at(
+            at,
+            Some(outsider.key),
+            verbs::READ_TURN,
+            &ReadTurnArgs {
+                room: room.id,
+                turn: first.turn,
+            },
+        );
+        assert_eq!(
+            word(ans),
+            words::NOT_IN_ROOM,
+            "{label} refused READ_TURN at thread place"
+        );
+    }
+
+    // Room trunk page for c contains trunk turns only, never private thread turns.
+    let trunk_ids: Vec<Id> = lab.page(Some(c.key)).turns.iter().map(|t| t.turn).collect();
+    assert!(trunk_ids.contains(&trunk_by_c) && trunk_ids.contains(&trunk_by_a));
+    assert!(!trunk_ids.contains(&first.turn) && !trunk_ids.contains(&second.turn));
+
+    // Item 3 (partial history / non-anchor protection): `late` cannot read `anchor`, so posting
+    // off `anchor` in a thread where `late` is a member is refused LINK_REFUSED and writes nothing;
+    // trying to quote a non-anchor trunk message in a post off `newer_anchor` is also refused.
+    let late_at = inside(world("home"), "private-late");
+    let late_thread: Id = decode(&lab.owner_placed(START_THREAD, late_at, &room.id));
+    lab.owner_placed(
+        ADD_TO_THREAD,
+        late_at,
+        &ThreadAdd {
+            thread: late_thread,
+            who: late.person.0,
+            history: History::Full,
+        },
+    );
+    let unseen_anchor_ans = lab.call_at(
+        late_at,
+        Some(late.key),
+        verbs::TURN_POST,
+        &turn(
+            TurnPlacing {
+                thread: Some(anchor),
+                ..on(&lab, Some(anchor))
+            },
+            "trying to see old anchor",
+        ),
+    );
+    assert_eq!(word(unseen_anchor_ans), words::LINK_REFUSED);
+
+    let quote_trunk = PostArgs {
+        placing: TurnPlacing {
+            thread: Some(newer_anchor),
+            ..on(&lab, Some(newer_anchor))
+        },
+        parts: vec![PartArgs {
+            text: "quoting non-anchor".into(),
+            quote: Some(QuoteArgs {
+                message: restricted_msg,
+                start: 0,
+                end: 5,
+            }),
+        }],
+        end: End::Complete,
+        level: None,
+    };
+    let quote_ans = lab.call_at(late_at, Some(late.key), verbs::TURN_POST, &quote_trunk);
+    assert_eq!(word(quote_ans), words::QUOTE_REFUSED);
+    assert!(
+        two(
+            &mut lab,
+            late_at,
+            Some(late.key),
+            RoomOrder::OldestFirst,
+            None
+        )
+        .turns
+        .is_empty()
+    );
+}
+
+/// TALK-N10 item 4: a post by somebody not in the private thread (room non-member, vault outsider,
+/// or removed thread member) is refused; and a post off an anchor that does not stand in this
+/// thread's room (either under this room's id or naming the foreign room's id) or off a non-trunk
+/// turn is refused.
+#[test]
+fn private_thread_post_refuses_non_member_and_foreign_anchor() {
+    let mut lab = a_room();
+    let room1 = lab.room;
+    let [a, b, c] = ["member-a", "member-b", "member-c"].map(|label| reader(&mut lab, label));
+    let outsider = lab.vault.let_in("outsider", Some(world("home")));
+    let r1_anchor = lab.post(Some(a.key), lab.to(&[]), "room 1 trunk").turn;
+
+    // A second room in the same world where `a` and `b` are ALSO members.
+    let room2 = lab.make_room(inside(world("home"), "other room"));
+    lab.enter(room2);
+    lab.join(a);
+    lab.join(b);
+    let r2_anchor = lab.post(Some(a.key), lab.to(&[]), "room 2 trunk").turn;
+    lab.enter(room1);
+
+    let at = inside(world("home"), "private-room1-ab");
+    let thread: Id = decode(&lab.owner_placed(START_THREAD, at, &room1.id));
+    for who in [a.person.0, b.person.0] {
+        lab.owner_placed(
+            ADD_TO_THREAD,
+            at,
+            &ThreadAdd {
+                thread,
+                who,
+                history: History::Full,
+            },
+        );
+    }
+
+    let valid_placing = TurnPlacing {
+        thread: Some(r1_anchor),
+        ..placing(room1.id, Some(r1_anchor))
+    };
+
+    // 1. Room member NOT in the private thread is refused.
+    let by_c = lab.call_at(
+        at,
+        Some(c.key),
+        verbs::TURN_POST,
+        &turn(valid_placing.clone(), "c intrusion"),
+    );
+    assert_eq!(word(by_c), words::NOT_IN_ROOM);
+
+    // 2. Outsider (not in room, not in thread) is refused.
+    let by_outsider = lab.call_at(
+        at,
+        Some(outsider.key),
+        verbs::TURN_POST,
+        &turn(valid_placing.clone(), "outsider intrusion"),
+    );
+    assert_eq!(word(by_outsider), words::NOT_IN_ROOM);
+
+    // 3. Foreign anchor under room1's id is refused (does not stand in room1).
+    let foreign_under_r1 = lab.call_at(
+        at,
+        Some(b.key),
+        verbs::TURN_POST,
+        &turn(
+            TurnPlacing {
+                thread: Some(r2_anchor),
+                ..placing(room1.id, Some(r2_anchor))
+            },
+            "foreign anchor in r1",
+        ),
+    );
+    assert_eq!(word(foreign_under_r1), words::LINK_REFUSED);
+
+    // 4. Foreign anchor naming room2's id at room1's thread place is refused (thread hangs in room1).
+    let foreign_naming_r2 = lab.call_at(
+        at,
+        Some(b.key),
+        verbs::TURN_POST,
+        &turn(
+            TurnPlacing {
+                thread: Some(r2_anchor),
+                ..placing(room2.id, Some(r2_anchor))
+            },
+            "foreign room at r1 thread",
+        ),
+    );
+    assert_eq!(word(foreign_naming_r2), words::NOT_IN_ROOM);
+
+    // Verify nothing landed from any refused post, then land one valid post by b.
+    assert!(
+        two(&mut lab, at, Some(b.key), RoomOrder::OldestFirst, None)
+            .turns
+            .is_empty()
+    );
+    let landed: Posted = decode(
+        &done(
+            lab.call_at(
+                at,
+                Some(b.key),
+                verbs::TURN_POST,
+                &turn(valid_placing.clone(), "valid thread post"),
+            ),
+            &verbs::TURN_POST,
+        )
+        .0,
+    );
+
+    // 5. Threading off a non-trunk turn (the thread turn itself) is refused.
+    let off_thread = lab.call_at(
+        at,
+        Some(b.key),
+        verbs::TURN_POST,
+        &turn(
+            TurnPlacing {
+                thread: Some(landed.turn),
+                ..placing(room1.id, Some(landed.turn))
+            },
+            "off non-trunk",
+        ),
+    );
+    assert_eq!(word(off_thread), words::SHAPE_REFUSED);
+
+    // 6. Once removed from the thread, b can no longer post in it.
+    lab.owner_placed(
+        REMOVE_FROM_THREAD,
+        at,
+        &ThreadMember {
+            thread,
+            who: b.person.0,
+        },
+    );
+    let after_removal = lab.call_at(
+        at,
+        Some(b.key),
+        verbs::TURN_POST,
+        &turn(
+            TurnPlacing {
+                thread: Some(r1_anchor),
+                ..placing(room1.id, Some(landed.turn))
+            },
+            "after removal",
+        ),
+    );
+    assert_eq!(word(after_removal), words::NOT_IN_ROOM);
+}
+
+/// TALK-N10 item 7: a private thread turn that arrives on a second machine before the thread's
+/// roster is folded is given to the Owner alone (members, non-members and vault-wide readers get
+/// absent); once the thread's roster arrives and folds, the thread's members read it while
+/// non-members and vault-wide readers still get absent.
+#[test]
+fn private_thread_turn_arriving_before_roster_stays_owner_only_then_opens_to_members() {
+    let mut lab = a_room();
+    let [a, b, c] = ["member-a", "member-b", "member-c"].map(|label| reader(&mut lab, label));
+    let owner2 = lab.vault.let_in_owner("owner-on-both-machines");
+    let auditor = lab.vault.let_in("vault-wide-reader", None);
+    lab.vault.give(
+        Holder::person(auditor.person),
+        None,
+        &[Name::new("memory.read"), verbs::READ_ROOM, verbs::READ_TURN],
+        Reach::Vault,
+    );
+    let anchor = lab
+        .post(Some(a.key), lab.to(&[]), "shared trunk anchor")
+        .turn;
+
+    // Pair Machine 2 with a full copy holding the room, people, grants, and trunk anchor — BEFORE
+    // the private thread exists on Machine 1.
+    let mut second = lab.vault.pair_a_second_machine();
+    lab.vault.give_a_full_copy(&mut second);
+    second.reopen();
+    lab.vault.machine.later(1_000);
+
+    // Create the private thread and post two turns on Machine 1 only.
+    let (room, at) = (lab.room, inside(world("home"), "private-two-machines"));
+    let thread: Id = decode(&lab.owner_placed(START_THREAD, at, &room.id));
+    for who in [a.person.0, b.person.0] {
+        lab.owner_placed(
+            ADD_TO_THREAD,
+            at,
+            &ThreadAdd {
+                thread,
+                who,
+                history: History::Full,
+            },
+        );
+    }
+    let first: Posted = decode(
+        &done(
+            lab.call_at(
+                at,
+                Some(b.key),
+                verbs::TURN_POST,
+                &turn(
+                    TurnPlacing {
+                        thread: Some(anchor),
+                        ..on(&lab, Some(anchor))
+                    },
+                    "arrives before roster",
+                ),
+            ),
+            &verbs::TURN_POST,
+        )
+        .0,
+    );
+    lab.vault.machine.later(1_000);
+    let second_turn: Posted = decode(
+        &done(
+            lab.call_at(
+                at,
+                Some(a.key),
+                verbs::TURN_POST,
+                &turn(
+                    TurnPlacing {
+                        thread: Some(anchor),
+                        ..on(&lab, Some(first.turn))
+                    },
+                    "second before roster",
+                ),
+            ),
+            &verbs::TURN_POST,
+        )
+        .0,
+    );
+
+    // Deliver content rows to Machine 2 BEFORE the signed acts that fold the private thread roster.
+    lab.vault.deliver_rows_before_acts(&mut second);
+    let snap_before = second.host().gate().store_snapshot();
+    assert!(
+        snap_before.scan(&Name::new("scope.thread"), b"").is_empty(),
+        "private thread roster has not folded on Machine 2 yet"
+    );
+    assert!(
+        snap_before
+            .get(&turn_row_key(room.id, first.turn))
+            .is_some()
+            && snap_before
+                .get(&turn_row_key(room.id, second_turn.turn))
+                .is_some(),
+        "both private thread turns have arrived in Machine 2's store"
+    );
+
+    let read_row_on_second = |v: &mut Vault, who: KeyHandle, key: &RowKey| -> Vec<u8> {
+        let frame = ActInput {
+            args: raw(key),
+            ..ActInput::default()
+        };
+        done(v.call(Some(who), READ_ROW, frame, at), &READ_ROW).0
+    };
+    let read_room_on_second = |v: &mut Vault, who: KeyHandle| -> RoomPage {
+        let args = ReadRoomArgs {
+            room: room.id,
+            after: None,
+            rows: Some(10),
+            order: Some(RoomOrder::OldestFirst),
+            limit: None,
+        };
+        let frame = ActInput {
+            args: raw(&args),
+            ..ActInput::default()
+        };
+        decode(
+            &done(
+                v.call(Some(who), verbs::READ_ROOM, frame, at),
+                &verbs::READ_ROOM,
+            )
+            .0,
+        )
+    };
+
+    let absent_bytes = read_row_on_second(
+        &mut second,
+        auditor.key,
+        &turn_row_key(room.id, id("absent")),
+    );
+    assert_eq!(decode::<Option<SeenRow>>(&absent_bytes), None);
+
+    // BEFORE roster folds: Owner reads both turns; thread members, non-member c, and vault-wide
+    // auditor ALL get the absent-row answer (Owner-only rule).
+    for tid in [first.turn, second_turn.turn] {
+        let key = turn_row_key(room.id, tid);
+        let owner_seen: Option<SeenRow> =
+            decode(&read_row_on_second(&mut second, owner2.key, &key));
+        assert!(
+            owner_seen.is_some(),
+            "Owner reads thread turn before roster folds"
+        );
+        for (label, who) in [
+            ("thread member a", a),
+            ("thread member b", b),
+            ("room non-member c", c),
+            ("vault-wide auditor", auditor),
+        ] {
+            assert_eq!(
+                read_row_on_second(&mut second, who.key, &key),
+                absent_bytes,
+                "{label} must get absent before thread roster folds"
+            );
+        }
+    }
+    assert_eq!(
+        texts(&read_room_on_second(&mut second, owner2.key)),
+        ["arrives before roster", "second before roster"]
+    );
+    for who in [a, b, c, auditor] {
+        let page = read_room_on_second(&mut second, who.key);
+        assert!(page.turns.is_empty() && page.head.is_none(), "{page:?}");
+    }
+
+    // Now exchange normally so Machine 2 receives and folds the signed thread roster acts.
+    lab.vault.exchange_with(&mut second);
+    let snap_after = second.host().gate().store_snapshot();
+    assert!(
+        snap_after
+            .get(&RowKey::by_id(Name::new("scope.thread"), thread))
+            .is_some(),
+        "private thread roster is now folded on Machine 2"
+    );
+
+    // AFTER roster folds: thread members a and b (and Owner) read both turns; non-member c and
+    // vault-wide auditor STILL get the exact absent-row answer.
+    for who in [a, b, owner2] {
+        assert_eq!(
+            texts(&read_room_on_second(&mut second, who.key)),
+            ["arrives before roster", "second before roster"]
+        );
+        for tid in [first.turn, second_turn.turn] {
+            let key = turn_row_key(room.id, tid);
+            let seen: Option<SeenRow> = decode(&read_row_on_second(&mut second, who.key, &key));
+            assert!(
+                seen.is_some(),
+                "admitted reader reads thread turn after roster folds"
+            );
+        }
+    }
+    for (label, who) in [("room non-member c", c), ("vault-wide auditor", auditor)] {
+        for tid in [first.turn, second_turn.turn] {
+            let key = turn_row_key(room.id, tid);
+            assert_eq!(
+                read_row_on_second(&mut second, who.key, &key),
+                absent_bytes,
+                "{label} still gets absent after thread roster folds"
+            );
+        }
+        let page = read_room_on_second(&mut second, who.key);
+        assert!(page.turns.is_empty() && page.head.is_none(), "{page:?}");
+    }
 }
