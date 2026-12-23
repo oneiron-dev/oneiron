@@ -14,7 +14,7 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Und
 /// The version of this pack's declaration. 0.2.0 (the minor number, after the landing of 0.1.0): `app.enable` lost
 /// its handler, `app.handle`, `app.enable` and `app.disable` their undos, and the stored `app.backend` row its form
 /// (NOTES.md, "A backend row of the landed form").
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// The text for models (`PACK.md`).
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");

@@ -211,7 +211,7 @@ fn a_connection_value_that_is_not_visible_ascii_nominates_nothing() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.2.0 44f8079ba4ae202036958b260ed5806d63119a7d4969d8e5cd2eebff3f8d8ad3");
+    declaration_pin::holds(&[crate::declaration()], "0.3.0 12cf5ca94914917757db18fae857ba283903d8aa8a00123599feecb8f17f3477");
 }
 
 #[path = "../../declaration_pin.rs"]

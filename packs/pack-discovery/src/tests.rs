@@ -74,7 +74,7 @@ fn every_power_the_packs_texts_name_is_a_published_verbs_own_name() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 65b5c5e7815b90d38ca6ccffd1a536f9cf0c3bbdc75c6ae294cf60a302693c66");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 d5342a28e4c172a638845ce6c2c1735a7591aff3022e52e672102f1388261308");
 }
 
 #[path = "../../declaration_pin.rs"]

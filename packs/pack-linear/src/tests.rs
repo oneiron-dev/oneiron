@@ -228,7 +228,7 @@ mod wire_shapes {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.2.0 8eca82b1e32a3fac8a7ee25fcd9ea4120facc97791e8c652ecdd62fc798b7c05");
+    declaration_pin::holds(&[crate::declaration()], "0.3.0 d15cb25a61ba85589ed387e95733da369a4d008d292828a6cc9e89d10659ccd0");
 }
 
 #[path = "../../declaration_pin.rs"]

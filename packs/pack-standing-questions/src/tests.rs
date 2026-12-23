@@ -199,7 +199,7 @@ fn a_frame_that_does_not_read_as_the_verbs_form_is_unreadable() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.2.0 720a1190aa58ca8206439c0c09de29e9d86700691f629fbb216e2797cd9b6d55");
+    declaration_pin::holds(&[crate::declaration()], "0.3.0 0bb9cd9405d1d2272cd9fd8eefd8a50397ea938431b6d79f48b50a759989c70b");
 }
 
 #[path = "../../declaration_pin.rs"]

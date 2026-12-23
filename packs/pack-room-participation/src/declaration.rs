@@ -16,7 +16,7 @@ use core_pack_api::{
 };
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 3, 0);
+pub const VERSION: Version = Version::new(0, 4, 0);
 
 /// Today's value, read from the old code: `ROOM_OFFER_IDLE_SECS` (24 hours; old
 /// `crates/oneiron-records/src/context_board/room_offer.rs`).

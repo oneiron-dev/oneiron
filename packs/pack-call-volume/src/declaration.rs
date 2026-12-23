@@ -11,7 +11,7 @@ use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Value, Valu
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// Today's numbers, read from the old code (`wire_health.rs`, `verbs/wire_health.rs`, `wire_health/evidence.rs`).
 pub const WINDOW_SECONDS: i64 = 60;

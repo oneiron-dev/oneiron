@@ -10,7 +10,7 @@ use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// Below this confidence (per mille) a judgment is held as unclear (`attribution.unclear.under`).
 pub const UNCLEAR_UNDER: i64 = 600;

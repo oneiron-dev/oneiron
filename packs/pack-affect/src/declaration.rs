@@ -13,7 +13,7 @@ use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// Below this count of outcomes the lookup also offers the general ways (old `coping_lookup.rs`).
 pub const COPING_COLD_START: i64 = 3;

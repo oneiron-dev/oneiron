@@ -10,7 +10,7 @@ use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// One day in milliseconds: the default cadence of the expiry job.
 pub const DAY_MS: u64 = 86_400_000;

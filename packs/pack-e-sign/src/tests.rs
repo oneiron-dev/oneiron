@@ -237,7 +237,7 @@ fn the_undo_each_verb_declares_is_true() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.5.0 bae48ccb0ad121515e9298eda6eeab1f240ace425bf3812f4c9f09fc5573eb0f",
+        "0.6.0 5fe6cb35b2b5a37f6b78a532eeb82f67fc1f9ba35097005e855077ba64aab53a",
     );
 }
 

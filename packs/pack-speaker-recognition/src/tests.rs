@@ -372,7 +372,7 @@ fn what_a_caller_hands_in_is_bounded() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 259a1132e9693012e95972788e8f29ff50006be6051f2f6a01c67e8edb1418e6");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 f8aaffc354fa0bf32e1a9108968003df78b5471e454cfd9126efc669e408c06f");
 }
 
 #[path = "../../declaration_pin.rs"]

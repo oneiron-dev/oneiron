@@ -15,7 +15,7 @@ use core_pack_api::{
     Reach, RolePreset, Undo, VerbDecl, Version, act_power_name,
 };
 
-pub const VERSION: Version = Version::new(0, 5, 0);
+pub const VERSION: Version = Version::new(0, 6, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");

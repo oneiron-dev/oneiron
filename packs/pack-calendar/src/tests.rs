@@ -300,7 +300,7 @@ fn the_packs_grant_names_of_mails_verbs_only_the_six_an_invitation_calls_and_no_
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.3.0 7f71af88636aeebe30b978f9ac308e3ee8c96b43921ede1c6d36506ed2b8b155");
+    declaration_pin::holds(&[crate::declaration()], "0.4.0 73e0a4b9945d5ca7fe1dce3b525fdfc840f0e5a80395e17281f1555f3f51befc");
 }
 
 #[path = "../../declaration_pin.rs"]

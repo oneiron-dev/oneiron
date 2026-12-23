@@ -575,7 +575,7 @@ fn a_starts_ask_reads_whole_with_and_without_its_last_fields() {
 fn declaration_pin() {
     declaration_pin::holds(
         &crate::declarations(),
-        "0.3.0 0093e9902cd799955d07aa99603ea2228f23170b397ffbb10faa2b2c3b759440",
+        "0.4.0 33a4fb6125ac99a6f8acd99853106202532649ade405b3863a9c07d8ca6b675f",
     );
 }
 

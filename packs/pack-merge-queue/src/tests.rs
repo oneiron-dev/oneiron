@@ -266,7 +266,7 @@ mod share_one {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.2.0 d1dd841c5421bf1a96fe290a5c02b3dccffaaa4b15477e4a095960d595984157");
+    declaration_pin::holds(&[crate::declaration()], "0.3.0 a64c2f573d0eee111e5e4cdf4188b394ab9170d574353f55c101ecf995b55860");
 }
 
 #[path = "../../declaration_pin.rs"]

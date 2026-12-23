@@ -153,7 +153,7 @@ fn shipped_pin_and_the_three_original_read_fields_stay_intact() {
     assert_eq!(pin.version, Version::new(0, 2, 0));
     assert_eq!(
         hex::encode(&pin.hash.0),
-        "7a114e4479c53aa3c0cc27327f80fb1621a2f58d1832a8acc05ae7f5c4c88fe2"
+        "be85c085b1bcd4505937e6fcf073a1b21ec1015704135131eaf9febd19bf5bbd"
     );
     let mut v = Vault::open(Build::default().with_pack(declaration(), body()));
     v.install(&declaration());

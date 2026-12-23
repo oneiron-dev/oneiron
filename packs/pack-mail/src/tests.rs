@@ -165,7 +165,7 @@ fn no_write_verb_answers_with_mails_words_unless_its_answer_is_not_kept() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.4.0 fd3381f426a0eab72bd1667916dad36dc180f110139a2ba6edb1724c5f9ba728");
+    declaration_pin::holds(&[crate::declaration()], "0.5.0 a9a80f580b6dc3bffb172fe0b8dc39f5223a7462dad4f2a6a660dbbb0fdad386");
 }
 
 #[path = "../../declaration_pin.rs"]

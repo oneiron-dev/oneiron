@@ -19,7 +19,7 @@ fn the_declaration_validates_with_no_body_and_its_pin_is_stable() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 e904a0ac53fbbf0b0e1fb53b4199deb86a27c81b5ef64c671941c8b49f2e2e75");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 4a142c552f5fa9d51f256856a33defc985a41e4e6b0fb427d9fa52bf6c138674");
 }
 
 #[path = "../../declaration_pin.rs"]

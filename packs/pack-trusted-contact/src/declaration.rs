@@ -11,7 +11,7 @@ use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 pub const SKILL_TEXT: &[u8] = include_bytes!("../skills/offer-trusted-contact/SKILL.md");

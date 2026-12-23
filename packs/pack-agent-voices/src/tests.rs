@@ -99,7 +99,7 @@ fn the_intake_defaults_are_todays_six_rows() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.3.0 ab5e65ab65803fe59fd309da608af84547ab28037d7a9c49517b0bd4b3a64b56",
+        "0.4.0 8363b12605f90545e84d83d11fbd1481eb774a01d843cdd75b1728c3687a52f6",
     );
 }
 

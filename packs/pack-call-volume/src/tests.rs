@@ -401,7 +401,7 @@ fn a_label_is_in_horizon_at_any_moment_while_no_horizon_is_set() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.2.0 ada5f62357efa7820c09e1b823e275147f47d50ba8d016e8aa88d50f17870ef9");
+    declaration_pin::holds(&[crate::declaration()], "0.3.0 01e8ef244548666ae1f3b510b109c9977aaf0f558b4eb547974772b9faa10517");
 }
 
 #[path = "../../declaration_pin.rs"]

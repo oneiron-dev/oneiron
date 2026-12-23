@@ -210,7 +210,7 @@ fn the_fingerprint_moves_with_the_version_the_scope_and_the_evidence_it_reads_on
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.2.0 57b2c9904e890434fb5e9d601cc7d5f8d6e1597fbbd8a420d740d7b2990b0286");
+    declaration_pin::holds(&[crate::declaration()], "0.3.0 69f5813e5067168a5faa8c95279cc6188afc8493f955d37ecb1340c18977e758");
 }
 
 #[path = "../../declaration_pin.rs"]

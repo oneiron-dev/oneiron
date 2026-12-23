@@ -12,7 +12,7 @@ use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// Today's values (old `crates/oneiron-server/src/saved_query_sweep.rs`: a loop of 60 s; old `S/sweep.rs`: a page of
 /// 256 entities; old `S/evaluator.rs`: a "why" of at most 512 bytes).

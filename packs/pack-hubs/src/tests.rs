@@ -254,7 +254,7 @@ fn a_package_one_file_past_the_old_cap_of_4096_files_is_kept_under_the_default_b
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.2.0 af011aa79d30db4a25b2e308ec853ff875d08a3ceaf97bccd0ab1aa1c10545ec");
+    declaration_pin::holds(&[crate::declaration()], "0.3.0 2f4392fdd636ba96a7c882607765a27c725758db0205b6a9e8b7475bc9069790");
 }
 
 #[path = "../../declaration_pin.rs"]

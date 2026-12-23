@@ -179,7 +179,7 @@ fn a_value_that_is_no_name_reads_as_the_callers_history_and_the_other_reaches_ar
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.3.0 fa6bcb27d18d90ad6d2cc706a270081746148f537321a9693f6468873d674df3",
+        "0.4.0 fdb1ac2e1dc6dd7012e674ad4d158aa845bcf40ebbcb1ba237c132ab93e72701",
     );
 }
 

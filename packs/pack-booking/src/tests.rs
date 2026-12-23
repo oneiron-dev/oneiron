@@ -36,7 +36,7 @@ fn while_the_invitation_is_closed_the_grant_asks_none_of_its_powers_and_no_verb_
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.5.0 b376b055a2cc4e704e83ec9442fd4431c6f1919f3ab5c37b166bd4a7d8dacc97",
+        "0.6.0 397da1828e44a0c091bb741b896bc2f5ff9bd4379ebb61658eecd763d21ae627",
     );
 }
 

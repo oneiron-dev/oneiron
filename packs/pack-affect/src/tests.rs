@@ -266,7 +266,7 @@ fn a_mood_with_a_window_off_the_scale_gives_no_reading() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 a28254e66c2a55d32c74b89fe07306a6c5963d02823274723f2fbdfd546ee7af");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 6cfcc32d767c2f2e44de02fedc68dd06ca61ecb7132ca83a7c58af04a2a7f435");
 }
 
 #[path = "../../declaration_pin.rs"]

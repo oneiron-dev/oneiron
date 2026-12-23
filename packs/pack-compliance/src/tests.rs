@@ -362,7 +362,7 @@ fn the_hook_goes_on_with_no_note_when_no_receiver_is_governed_and_asks_naming_ea
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.2.0 7d74783454623480a81d59887d3028871ee975e713f35893f09f69c51ce46f07");
+    declaration_pin::holds(&[crate::declaration()], "0.3.0 b0739fc2fcb777f8fc4169ae3f0176a6141a6c91987c32fc769f8d83e41d3580");
 }
 
 #[path = "../../declaration_pin.rs"]

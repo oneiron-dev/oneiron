@@ -164,7 +164,7 @@ fn a_clip_is_admitted_only_with_sound_a_length_an_audio_type_and_a_tag() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 8269dff0e63467a93ad5db697009708fd561844369c5d4a54e691d9c705b4d4a");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 bca9d0e7c7b1da1938ae3f08007d5dd63eb4c61fb62a89fddd03aab3c1ef3ec1");
 }
 
 #[path = "../../declaration_pin.rs"]

@@ -364,7 +364,7 @@ fn an_empty_or_unreadable_list_of_levels_still_tells_at_the_default_last_level()
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.2.0 fd571f3ebff9a15b3b581c722f31be2e3949e5c5ed25cb63c0946a7bde06c42c",
+        "0.3.0 4391be6fdd08d696235cc1ec65aef74588dde9b1974fc53d805342c6d2d1bc0d",
     );
 }
 

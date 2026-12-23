@@ -220,7 +220,7 @@ fn a_landed_proposal_row_reads_as_of_unknown_class_and_the_install_over_the_land
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.4.0 130b8b1e5b023d44a4b001a01da26c24779ba9e23326d4fc6ca92b4398891176");
+    declaration_pin::holds(&[crate::declaration()], "0.5.0 f1f8c6b51ee1b2b6b60889fe402db0e540271deaa956fa73dbc4a07909691e04");
 }
 
 #[path = "../../declaration_pin.rs"]

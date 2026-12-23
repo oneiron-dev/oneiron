@@ -14,7 +14,7 @@ use core_pack_api::{
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// One hour in milliseconds: the default cadence of each job.
 pub const HOUR_MS: u64 = 3_600_000;

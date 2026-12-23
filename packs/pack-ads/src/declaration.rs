@@ -11,7 +11,7 @@ use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, FileDecl, Version};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// Every file the pack ships: its declared path and its bytes. The skills sit at `skills/<name>/SKILL.md`.
 pub const FILES: [(&str, &[u8]); 8] = [

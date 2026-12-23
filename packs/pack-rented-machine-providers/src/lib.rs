@@ -23,7 +23,7 @@ mod tests;
 use core_pack_api::{Declaration, Version};
 
 /// The version shared by all three providers.
-pub const VERSION: Version = Version::new(0, 3, 0);
+pub const VERSION: Version = Version::new(0, 4, 0);
 
 /// All provider declarations in pin order.
 pub fn declarations() -> Vec<Declaration> {

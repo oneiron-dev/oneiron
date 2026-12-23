@@ -3,7 +3,7 @@
 //! declaration pin is unchanged, and the door accepts JSON arguments and
 //! answers with typed JSON through that walk.
 
-const PIN_LINE: &str = "0.2.0 935807bd1bb54c5e5d57797b823ea679eb07657157aed7790ddb621fa9b8d0bf";
+const PIN_LINE: &str = "0.3.0 21e3f019d7534fb9801343fe1b6f636af043bfa4ccd3687b88fb823077ba4f18";
 
 /// The declaration itself is unchanged by this row: its pin still matches.
 #[test]

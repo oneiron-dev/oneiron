@@ -278,7 +278,7 @@ fn words_read_whole_only_when_both_hashes_worked_out_again_are_the_rows() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.2.0 01d2d3c8da5bf6d260264883aa82fc650d7bbc1aacd0a82cd480aeaf8b31ffa6");
+    declaration_pin::holds(&[crate::declaration()], "0.3.0 865930c94ec386337927a318709ce3769c1d4aeb24a1001985580ff66f3cbe1d");
 }
 
 #[path = "../../declaration_pin.rs"]

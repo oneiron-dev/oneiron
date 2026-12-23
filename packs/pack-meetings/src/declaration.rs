@@ -16,7 +16,7 @@ use core_pack_api::{
 };
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 4, 0);
+pub const VERSION: Version = Version::new(0, 5, 0);
 
 /// Today's numbers, read from the old code.
 pub mod defaults {

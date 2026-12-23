@@ -37,7 +37,7 @@ fn the_lesson_verbs_are_not_declared_and_the_withdraws_undo_is_unstated() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 ef8b3ed14df6a9bd3c14a14d61349ef432f266d6bb09c4659fe14abcdf2d38f3");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 4902d1e7c76199991950895446aa06cd76002231f1b750d50f1abd7bf55151a2");
 }
 
 #[path = "../../declaration_pin.rs"]

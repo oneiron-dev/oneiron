@@ -15,7 +15,7 @@ use core_pack_api::{
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// The writer's instruction as the pack ships it: the system part of every call of the writer, whose words are those in
 /// force (`CoreCalls::text_in_force`). The core stores and hashes it.

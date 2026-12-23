@@ -15,7 +15,7 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, Mon
 use core_pack_api::VerbMark;
 use std::collections::BTreeMap;
 
-pub const VERSION: Version = Version::new(0, 7, 0);
+pub const VERSION: Version = Version::new(0, 8, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");

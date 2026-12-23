@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 /// 0.5.0: a long pass is read in pages, never refused: the two bounds are the size of one page, each page is an inner
 /// `dreamer.pass` (so the Grant asked holds the pass's own power and `memory.read` too), and the model's answer has no
 /// bound of its own.
-pub const VERSION: Version = Version::new(0, 8, 0);
+pub const VERSION: Version = Version::new(0, 9, 0);
 
 const MINUTE_MS: u64 = 60_000;
 const HOUR_MS: u64 = 60 * MINUTE_MS;

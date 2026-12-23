@@ -10,7 +10,7 @@ use core_pack_api::rows::store::{DocumentForm, KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// The text for models (`PACK.md`): what the pack is for and the grammar of a charter.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");

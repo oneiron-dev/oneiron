@@ -141,7 +141,7 @@ proptest! {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.10.0 29e829979e3debd81e63abdb2f09c96ba108123d10e605494ecbebe24653983d",
+        "0.11.0 4a04e4967e8c1f15a6a60a0a26d2d7ec176cb4da77def5212b705c876bb901b6",
     );
 }
 
