@@ -20,7 +20,7 @@ use core_pack_api::{
 use core_secret::KeyHandle;
 use core_vault::log::log_place;
 use pack_model_wire::forms::{
-    CallKind, Message, ModelLimits, Part, Role, Route, SlotAnswer, SlotRequest,
+    CallKind, Message, Part, Role, Route, SlotAnswer, SlotRequest, limits_not_stated,
 };
 use pack_model_wire::keys::RESPONSES_STORE_AT_PROVIDER as STORE;
 use pack_model_wire::{Wire, WireBody, body};
@@ -232,7 +232,7 @@ fn attempt(store: bool) -> Attempt {
         ]
         .into(),
         provider_options: [("openai".into(), options.to_string())].into(),
-        limits: ModelLimits::not_stated(),
+        limits: limits_not_stated(),
         tools: vec![],
         schema: None,
         deadline: None,

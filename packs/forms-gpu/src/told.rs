@@ -60,3 +60,17 @@ pub mod list {
         Ok(told.into_iter().map(|(n, Read(row))| (n, row)).collect())
     }
 }
+
+/// The last attempt, when there is one.
+pub mod latest {
+    use super::{AttemptRow, Read, Write};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(row: &Option<AttemptRow>, to: S) -> Result<S::Ok, S::Error> {
+        row.as_ref().map(Write).serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<AttemptRow>, D::Error> {
+        Ok(Option::<Read>::deserialize(from)?.map(|Read(row)| row))
+    }
+}

@@ -9,7 +9,8 @@
 use host_node::door;
 use host_node::session_redaction::{Clean, Redactor, distinct};
 use pack_model_wire::forms::{
-    CallKind, ImageContent, Message, ModelLimits, Part, ReasoningKind, Role, Route, SlotRequest,
+    CallKind, ImageContent, Message, Part, ReasoningKind, Role, Route, SlotRequest,
+    limits_not_stated,
 };
 use pack_model_wire::messages::build_request;
 use serde_json::{Map, Value, json};
@@ -436,7 +437,7 @@ fn request(parts: &[Value]) -> SlotRequest {
         provider_options: BTreeMap::new(),
         schema: None,
         deadline: None,
-        limits: ModelLimits::not_stated(),
+        limits: limits_not_stated(),
         voice: None,
         raw_controls: Vec::new(),
     }

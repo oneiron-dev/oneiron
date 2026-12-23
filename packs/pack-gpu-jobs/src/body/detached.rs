@@ -1,6 +1,7 @@
 //! Validation of `plan-v1:` detached CPU worker tickets and worker output manifests.
-//! Keeps `pack-gpu-jobs` independent of `pack-model-routing` and `host-node` by mirroring
-//! only the frozen postcard/stored-form wire shapes.
+//! Keeps `pack-gpu-jobs` independent of `pack-model-routing` and `host-node`: what a model's answer is made of is named
+//! from the crates of its forms. Mirrored here (`Wire...`) are only the plan's own frozen shape and the rows
+//! `pack-model-routing` stores, which no crate of forms holds.
 
 use super::Call;
 use super::orders::{exact, workload_id_at};
@@ -15,6 +16,11 @@ use core_pack_api::decls::setting::{SlotStanding, Value as SettingValue, ValueIn
 use core_pack_api::rows::form;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::{ActInput, Answer, InnerCall};
+use forms_model_call::{
+    Bind, CallKind, CooldownWhy, Locality, OfferAble, OfferRoute, OffersAsked, OffersShownOnRoutes,
+    PaidBy, PassedOver,
+};
+use forms_model_slot::{LoginHandle, ModelHere};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,100 +46,9 @@ fn invalid() -> Refusal {
     )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-enum WireCallKind {
-    Generate,
-    Embed,
-    Rerank,
-    Tag,
-    Score,
-    Transcribe,
-    Speak,
-    Image,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-enum WireLocality {
-    OnDevice,
-    OwnServer,
-    ThirdParty,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-enum WirePaidBy {
-    Use,
-    Plan,
-    Free,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-enum WireCooldownWhy {
-    RateWindow,
-    SpentWindow,
-    SpentCredit,
-    Unhealthy,
-    Cleared,
-    Recovered,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum WireFailureClass {
-    RateLimited,
-    QuotaSpent,
-    ServerError,
-    Timeout,
-    NotSent,
-    RouteRefused,
-    Auth,
-    SeatSignedOut,
-    Empty,
-    InvalidRequest,
-    ContextExceeded,
-    ContentFiltered,
-    Unsupported,
-    CutAfterSend,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum WireUnable {
-    NotInCatalogue,
-    KindNotServed,
-    Cooling { until: Moment, why: WireCooldownWhy },
-    NotReadyHere,
-    OutsideCallersModels,
-    Retired,
-    Unpaid,
-    Failed(WireFailureClass),
-    PaidNotCarried,
-    AnswerKept,
-    OutsideAgent,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WirePassedOver {
-    offer: String,
-    why: WireUnable,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireOfferAble {
-    offer: String,
-    model: String,
-    provider: String,
-    locality: WireLocality,
-    paid: WirePaidBy,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireOfferRoute {
-    offer: String,
-    route_name: String,
-    host: Option<String>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum WireExclusion {
-    Catalogue(WirePassedOver),
+    Catalogue(PassedOver),
     Missing,
     Data,
     Gate,
@@ -152,45 +67,14 @@ pub(super) struct WireSelection {
     rule_revision: Id,
     revision: Id,
     skips: Vec<(String, WireExclusion)>,
-    selected: WireOfferAble,
-    route: WireOfferRoute,
+    selected: OfferAble,
+    route: OfferRoute,
     auto: String,
     requested: Option<String>,
     effort: Option<String>,
     account: String,
     maximum_ms: u64,
     at: Moment,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum WireBind {
-    Role(String),
-    Purpose(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireOffersAsked {
-    bind: WireBind,
-    kind: WireCallKind,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireOffersShown {
-    role: String,
-    able: Vec<WireOfferAble>,
-    unable: Vec<WirePassedOver>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireOffersShownOnRoutes {
-    offers: WireOffersShown,
-    routes: Vec<WireOfferRoute>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireLoginHandle {
-    login: Id,
-    account: Id,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,11 +88,11 @@ struct WireCacheWindows {
 struct WireProvider {
     name: String,
     filler: Name,
-    locality: WireLocality,
+    locality: Locality,
     host: Option<String>,
     base_path: String,
-    login: Option<WireLoginHandle>,
-    codecs: BTreeMap<WireCallKind, String>,
+    login: Option<LoginHandle>,
+    codecs: BTreeMap<CallKind, String>,
     requests_a_minute: u64,
     cache: WireCacheWindows,
     prepaid: bool,
@@ -249,7 +133,7 @@ enum WireModelAbility {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct WireModel {
     id: String,
-    kinds: Vec<WireCallKind>,
+    kinds: Vec<CallKind>,
     takes_images: bool,
     takes_audio: bool,
     context_tokens: u64,
@@ -267,8 +151,8 @@ struct WireOfferRow {
     model: String,
     provider: String,
     wire_model: String,
-    kinds: Vec<WireCallKind>,
-    paid: WirePaidBy,
+    kinds: Vec<CallKind>,
+    paid: PaidBy,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     outside_agent: bool,
 }
@@ -277,7 +161,7 @@ struct WireOfferRow {
 struct WireCooldown {
     offer: String,
     until: Moment,
-    why: WireCooldownWhy,
+    why: CooldownWhy,
     strikes: u32,
     answers: u32,
     first_answer_at: Option<Moment>,
@@ -285,16 +169,9 @@ struct WireCooldown {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireModelHere {
-    model: String,
-    ready: bool,
-    kinds: Vec<WireCallKind>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct WireHere {
     filler: Name,
-    models: Vec<WireModelHere>,
+    models: Vec<ModelHere>,
     seen_at: Moment,
     serve_keeps_no_answer: bool,
 }
@@ -375,7 +252,7 @@ pub(super) fn decode_selection(rule: &str) -> Result<WireSelection, Refusal> {
 fn check_selection_shape(ticket: &JobTicket, choice: &WireSelection) -> Result<(), Refusal> {
     if choice.role.trim().is_empty()
         || choice.person != ticket.target.lead
-        || choice.selected.paid != WirePaidBy::Plan
+        || choice.selected.paid != PaidBy::Plan
         || choice.selected.offer.trim().is_empty()
         || choice.selected.model.trim().is_empty()
         || choice.selected.provider.trim().is_empty()
@@ -560,9 +437,9 @@ fn nearest_by_name<T: Serialize + serde::de::DeserializeOwned>(
 
 /// An answer of `model.offers`, read whole: the offers on their routes and nothing after them, or
 /// exactly one context room for each able offer after them. Any other end is no answer.
-fn read_shown(bytes: &[u8]) -> Result<WireOffersShownOnRoutes, Refusal> {
+fn read_shown(bytes: &[u8]) -> Result<OffersShownOnRoutes, Refusal> {
     let (shown, after) =
-        postcard::take_from_bytes::<WireOffersShownOnRoutes>(bytes).map_err(|_| invalid())?;
+        postcard::take_from_bytes::<OffersShownOnRoutes>(bytes).map_err(|_| invalid())?;
     if !after.is_empty() && exact::<Vec<u64>>(after)?.len() != shown.offers.able.len() {
         return Err(invalid());
     }
@@ -603,9 +480,9 @@ pub(super) fn verify_authorize_plan_v1(
     let names = role_list(&vif.value, &role_key)?;
 
     // 2. Live caller-bound `model.offers` through the Gate.
-    let asked = WireOffersAsked {
-        bind: WireBind::Role(role_key.clone()),
-        kind: WireCallKind::Generate,
+    let asked = OffersAsked {
+        bind: Bind::Role(role_key.clone()),
+        kind: CallKind::Generate,
     };
     let shown = match call_verb(call, &MODEL_OFFERS_VERB, encode(&asked)) {
         InnerCall::Done(bytes) => read_shown(&bytes)?,
@@ -644,7 +521,7 @@ pub(super) fn verify_authorize_plan_v1(
 fn verify_plan_bindings(
     selection: &WireSelection,
     names: &[String],
-    shown: &WireOffersShownOnRoutes,
+    shown: &OffersShownOnRoutes,
     offers: &BTreeMap<String, (Id, WireOfferRow)>,
     providers: &BTreeMap<String, WireProvider>,
     models: &BTreeMap<String, WireModel>,
@@ -652,20 +529,20 @@ fn verify_plan_bindings(
     // Recompute the exact expected skips and auto/selected bindings from live state.
     let mut expected_skips: Vec<(String, WireExclusion)> = Vec::new();
     let mut expected_auto: Option<String> = None;
-    let mut selected_verified: Option<(WireOfferAble, WireOfferRoute, Id, String)> = None;
+    let mut selected_verified: Option<(OfferAble, OfferRoute, Id, String)> = None;
 
     for name in names {
         if let Some(passed) = shown.offers.unable.iter().find(|p| p.offer == *name) {
             expected_skips.push((name.clone(), WireExclusion::Catalogue(passed.clone())));
             continue;
         }
-        let able_matches: Vec<&WireOfferAble> = shown
+        let able_matches: Vec<&OfferAble> = shown
             .offers
             .able
             .iter()
             .filter(|o| o.offer == *name)
             .collect();
-        let route_matches: Vec<&WireOfferRoute> =
+        let route_matches: Vec<&OfferRoute> =
             shown.routes.iter().filter(|r| r.offer == *name).collect();
         let (Some(able), Some(route)) = (
             (able_matches.len() == 1).then(|| able_matches[0]),
@@ -690,17 +567,15 @@ fn verify_plan_bindings(
             .login
             .map(|l| l.account.to_hex())
             .unwrap_or_default();
-        if able.paid == WirePaidBy::Plan
-            && (offer_row.paid != WirePaidBy::Plan || account.is_empty())
-        {
+        if able.paid == PaidBy::Plan && (offer_row.paid != PaidBy::Plan || account.is_empty()) {
             expected_skips.push((name.clone(), WireExclusion::Account));
             continue;
         }
         let cost_micro_usd = match able.paid {
-            WirePaidBy::Use => model.prices.input.max(model.prices.output).max(1),
-            WirePaidBy::Plan | WirePaidBy::Free => match offer_row.paid {
-                WirePaidBy::Use => model.prices.input.max(model.prices.output).max(1),
-                WirePaidBy::Plan | WirePaidBy::Free => 0,
+            PaidBy::Use => model.prices.input.max(model.prices.output).max(1),
+            PaidBy::Plan | PaidBy::Free => match offer_row.paid {
+                PaidBy::Use => model.prices.input.max(model.prices.output).max(1),
+                PaidBy::Plan | PaidBy::Free => 0,
             },
         };
         if cost_micro_usd > 0 {
@@ -758,10 +633,7 @@ fn is_resting_cooldown(rows: Vec<(Place, Vec<u8>)>, offer: &str, now: Moment) ->
             Some(cur) => {
                 cd.until > cur.until
                     || (cd.until == cur.until
-                        && matches!(
-                            cd.why,
-                            WireCooldownWhy::Cleared | WireCooldownWhy::Recovered
-                        ))
+                        && matches!(cd.why, CooldownWhy::Cleared | CooldownWhy::Recovered))
             }
         };
         if better {
@@ -769,10 +641,7 @@ fn is_resting_cooldown(rows: Vec<(Place, Vec<u8>)>, offer: &str, now: Moment) ->
         }
     }
     best.is_some_and(|cd| {
-        !matches!(
-            cd.why,
-            WireCooldownWhy::Cleared | WireCooldownWhy::Recovered
-        ) && cd.until > now
+        !matches!(cd.why, CooldownWhy::Cleared | CooldownWhy::Recovered) && cd.until > now
     })
 }
 
@@ -815,11 +684,11 @@ pub(super) fn verify_place_bound_plan_v1(call: &Call, ticket: &JobTicket) -> Res
         return Err(invalid());
     };
     if *offer_ver != selection.revision
-        || offer.paid != WirePaidBy::Plan
+        || offer.paid != PaidBy::Plan
         || offer.outside_agent
         || offer.model != selection.selected.model
         || offer.provider != selection.selected.provider
-        || !offer.kinds.contains(&WireCallKind::Generate)
+        || !offer.kinds.contains(&CallKind::Generate)
     {
         return Err(invalid());
     }
@@ -828,11 +697,11 @@ pub(super) fn verify_place_bound_plan_v1(call: &Call, ticket: &JobTicket) -> Res
         return Err(invalid());
     };
     let derived_locality = if provider.host.is_none() {
-        WireLocality::OnDevice
+        Locality::OnDevice
     } else {
-        WireLocality::ThirdParty
+        Locality::ThirdParty
     };
-    if !provider.codecs.contains_key(&WireCallKind::Generate)
+    if !provider.codecs.contains_key(&CallKind::Generate)
         || provider.host != selection.route.host
         || derived_locality != selection.selected.locality
         || provider.login.map(|l| l.account.to_hex()).as_deref() != Some(selection.account.as_str())
@@ -843,7 +712,7 @@ pub(super) fn verify_place_bound_plan_v1(call: &Call, ticket: &JobTicket) -> Res
     let Some(model) = models.get(&offer.model) else {
         return Err(invalid());
     };
-    if !model.kinds.contains(&WireCallKind::Generate)
+    if !model.kinds.contains(&CallKind::Generate)
         || model
             .retires_at
             .is_some_and(|retires| retires <= call.cx.at)
@@ -864,7 +733,7 @@ pub(super) fn verify_place_bound_plan_v1(call: &Call, ticket: &JobTicket) -> Res
         }
         let ready = latest.get(&provider.filler).is_some_and(|h| {
             h.models.iter().any(|m| {
-                m.model == offer.wire_model && m.ready && m.kinds.contains(&WireCallKind::Generate)
+                m.model == offer.wire_model && m.ready && m.kinds.contains(&CallKind::Generate)
             })
         });
         if !ready {

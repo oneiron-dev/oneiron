@@ -12,7 +12,7 @@ use crate::cooldown::{self, AfterAnswer};
 use crate::forms::{
     AttemptAnsweredWithHost, Cooldown, CooldownWhy, Failure, FailureClass, Finish, Locality,
     ModelLimits, Route, RungAsked, SlotAnswer, SlotRequest, SlotRequestOnRoute, Terminal, Unable,
-    bounds, raw_control_needs, raw_controls_admitted, wire_params,
+    bounds, limits_of, of_refused_fill, raw_control_needs, raw_controls_admitted, wire_params,
 };
 use crate::{keys, kinds, port, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
@@ -207,7 +207,14 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     let earlier = catalogue.cooldowns.get(&asked.offer);
     let route = Route { provider: provider.name.clone(), codec: codec.clone(), host: provider.host.clone(), base_path: provider.base_path.clone(), login: provider.login };
     let RungAsked { kind, call, .. } = asked.clone();
-    let limits = ModelLimits { provider_max_output_tokens: provider.max_output_tokens, ..catalogue.models.get(&offer.model).map(ModelLimits::of).unwrap_or_default() };
+    let limits = ModelLimits {
+        provider_max_output_tokens: provider.max_output_tokens,
+        ..catalogue
+            .models
+            .get(&offer.model)
+            .map(limits_of)
+            .unwrap_or_default()
+    };
     // No route is attested: the parameters kept for an own server are stripped for every filler.
     let params = wire_params(&call.params, ATTESTED_ROUTE.unwrap_or(Locality::ThirdParty)).unwrap_or_default();
     // A served answer names the catalogue's model on the receipt (`super::served_by`); a failure names none. Both say
@@ -288,7 +295,7 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         PortAnswer::Refused(refusal) if refusal.word.as_str() == ENVELOPE_CHANGED => return Err(of_refused_standing(refusal)),
         // THE FIRST CALL of this act's fill was refused: only a word of the Gate from before its entry proves that
         // nothing left.
-        PortAnswer::Refused(refusal) => failed(FailureClass::of_refused_fill(refusal.word.as_str()), refusal.word.as_str()),
+        PortAnswer::Refused(refusal) => failed(of_refused_fill(refusal.word.as_str()), refusal.word.as_str()),
         // The filler was asked before in this act and its answer is not at hand.
         _ => return Err(Refusal::new(words::NOT_CONFIRMED, "the filler was asked before and its answer is not at hand: nothing is sent again")),
     };

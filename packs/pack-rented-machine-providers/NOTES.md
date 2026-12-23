@@ -137,8 +137,9 @@ before); its tests: 46 tests (17 pure, 29 through the Gate, 7 of them with the l
 ONE crate, one module tree per provider (`src/gce/`); the first and only provider built is GCE (`CHOICE[first-provider]`).
 The crate's `declaration()` and `body()` are the pack `rented.gce`. It FILLS gpu-jobs' port `gpu.rent`, one entry per
 operation (`rented.gce.quote`, `.up`, `.down`, `.look_up`), built against gpu-jobs' published names (sixth issue;
-`src/rent_port.rs`, marked `NAMES[gpu-jobs]`). Its own port `rented.gce.compute` leads to GCE's compute interface
-through four declared requests (get, aggregated list: read; insert: pay; delete: write).
+`src/rent_port.rs`, marked `NAMES[gpu-jobs]`); the port's forms are the crate `forms-gpu`'s. Its own port
+`rented.gce.compute` leads to GCE's compute interface through four declared requests (get, aggregated list: read;
+insert: pay; delete: write).
 
 ## The gate (the brief's section 6), sentence by sentence: AGAINST THE STAND-IN, at the last commit
 Against a real GCE account every sentence is NOT PASSED: no real account in this build (the walls of this build).

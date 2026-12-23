@@ -150,21 +150,19 @@ impl Policy {
     }
 }
 
-impl Ask {
-    fn gib(&self) -> u64 {
-        self.rent.request.disk_mib.div_ceil(1024)
-    }
+fn gib(ask: &Ask) -> u64 {
+    ask.rent.request.disk_mib.div_ceil(1024)
+}
 
-    fn validate(&self, plan: &Plan) -> Result<(), Refusal> {
-        required(
-            self.count == 1 && self.currency == Name::new("usd.cent"),
-            "expected one GPU and USD cents",
-        )?;
-        required(
-            self.span > 0 && self.span <= plan.gpu_ms,
-            "invalid GPU duration",
-        )
-    }
+fn validate(ask: &Ask, plan: &Plan) -> Result<(), Refusal> {
+    required(
+        ask.count == 1 && ask.currency == Name::new("usd.cent"),
+        "expected one GPU and USD cents",
+    )?;
+    required(
+        ask.span > 0 && ask.span <= plan.gpu_ms,
+        "invalid GPU duration",
+    )
 }
 
 impl Plan {
@@ -210,13 +208,13 @@ fn price(
     required(until <= ask.limit.0, "custody exceeds absolute limit")?;
     let opening = add(
         live.fixed,
-        cost(live, ask.gib(), plan.bid_cents, duration, held)?,
+        cost(live, gib(&ask), plan.bid_cents, duration, held)?,
     )?;
     let maximum = plan.reserve(opening)?;
     policy.fund(live, add(local, maximum)?, until, row.cents, plan.bid_cents)?;
     let terms = encode(&(
         (&ask, &row.class, &row.region, read_at, live.expires),
-        (plan, row.cents, duration, held, ask.gib()),
+        (plan, row.cents, duration, held, gib(&ask)),
         (
             live.disk_micros,
             live.address_micros,
@@ -482,7 +480,7 @@ fn quote(
     ask: Ask,
 ) -> Result<Answer, Refusal> {
     let policy = Policy::read(cx)?;
-    ask.validate(&policy.plan)?;
+    validate(&ask, &policy.plan)?;
     let live = wire::snapshot(core)?;
     required(cx.at.0 < live.expires, "stale spot price")?;
     let offer = price(ask, cx.at, &policy, &live, usage(cx, view, &live)?.exposure)?;
@@ -504,7 +502,7 @@ impl Booking {
             "class": self.offer.class, "region": self.offer.region,
             "stopAt": self.offer.ends_at.0, "custodyUntil": self.custody_until,
             "gpuCount": self.offer.ask.count, "gpuMs": remaining,
-            "maxCents": self.plan.bid_cents, "scratchGiB": self.offer.ask.gib(),
+            "maxCents": self.plan.bid_cents, "scratchGiB": gib(&self.offer.ask),
             "disk": self.disk, "package": self.plan.package, "stream": self.plan.stream,
         });
         self.creating = Some(wire::post(core, order)?);
@@ -645,7 +643,7 @@ fn up(
         return Ok(answer(&book.gone()?, Batch::new()));
     }
     let policy = Policy::read(cx)?;
-    offer.ask.validate(&policy.plan)?;
+    validate(&offer.ask, &policy.plan)?;
     let live = wire::snapshot(core)?;
     let used = usage(cx, view, &live)?;
     required(used.starts < cap(cx, MAX_NEW)?, "start limit this turn")?;
@@ -704,7 +702,7 @@ impl Booking {
         )?;
         let opening = cost(
             live,
-            self.offer.ask.gib(),
+            gib(&self.offer.ask),
             self.plan.bid_cents,
             plan.fetch_ms,
             plan.step_ms,
@@ -936,9 +934,9 @@ pub fn run(
     match name {
         n if n == &Q => quote(cx, view, core, decode(args)?),
         n if n == &U => up(cx, view, core, decode(args)?),
-        n if n == &D => down(cx, view, core, checked(args, RentDown::read(args))?),
+        n if n == &D => down(cx, view, core, checked(args, rent::read_whole(args))?),
         n if n == &L || n == &STATEMENT => {
-            read(name, cx, view, core, checked(args, RentLookUp::read(args))?)
+            read(name, cx, view, core, checked(args, rent::read_whole(args))?)
         }
         n if n == &TOLD => outcome(
             cx,

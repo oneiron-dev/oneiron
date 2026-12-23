@@ -1,7 +1,10 @@
 //! The entries called through the body with a scripted core: what each request carries and how the answers of
 //! several requests make one.
 
-use crate::forms::{CallKind, CloneDelete, CloneDeleted, CloneLook, CloneSeen, FailureClass, LoginHandle, Message, ModelLimits, Part, Role, Route, SlotAnswer, SlotRequest, TargetState};
+use crate::forms::{
+    CallKind, CloneDelete, CloneDeleted, CloneLook, CloneSeen, FailureClass, LoginHandle, Message,
+    Part, Role, Route, SlotAnswer, SlotRequest, TargetState, limits_not_stated,
+};
 use crate::speech_hosted::{CARTESIA_VERSION, act_marker};
 use crate::wire_common::apply_output_cap;
 use crate::{Wire, body, keys, requests};
@@ -180,7 +183,20 @@ fn rerank_with_second_batch(second: PortAnswer) -> (core_pack_api::Answer, usize
     let text = |text: &str| Message { role: Role::User, parts: vec![Part::Text { text: text.into(), signature: None }] };
     let route = Route { provider: "cohere".into(), codec: "cohere.rerank".into(), host: Some(requests::hosts::COHERE.into()), base_path: String::new(), login: None };
     let messages = vec![text("the query"), text("first"), text("second")];
-    let request = SlotRequest { kind: CallKind::Rerank, model: "stand-in-reranker".into(), route, messages, tools: Vec::new(), params: Default::default(), provider_options: Default::default(), schema: None, deadline: None, limits: ModelLimits::not_stated(), voice: None, raw_controls: Vec::new() };
+    let request = SlotRequest {
+        kind: CallKind::Rerank,
+        model: "stand-in-reranker".into(),
+        route,
+        messages,
+        tools: Vec::new(),
+        params: Default::default(),
+        provider_options: Default::default(),
+        schema: None,
+        deadline: None,
+        limits: limits_not_stated(),
+        voice: None,
+        raw_controls: Vec::new(),
+    };
     let core = Scripted::answering(vec![far(200, json!({ "results": [{ "index": 0, "relevance_score": 0.5 }] })), second]);
     let owner = Holder { kind: HolderKind::Person, id: id("owner") };
     let settings: SettingsInForce = [(keys::RERANK_BATCH_DOCUMENTS, Value::Int(1))].into_iter().collect();
@@ -224,7 +240,7 @@ fn a_later_rerank_batch_held_for_a_yes_is_waited_on() {
 
 fn slot(kind: CallKind, codec: &str, host: &str, base_path: &str, parts: Vec<Part>) -> SlotRequest {
     let route = Route { provider: "stand-in".into(), codec: codec.into(), host: Some(host.into()), base_path: base_path.into(), login: Some(LoginHandle { login: id("login"), account: id("account") }) };
-    SlotRequest { kind, model: "stand-in-model".into(), route, messages: vec![Message { role: Role::User, parts }], tools: Vec::new(), params: Default::default(), provider_options: Default::default(), schema: None, deadline: None, limits: ModelLimits::not_stated(), voice: None, raw_controls: Vec::new() }
+    SlotRequest { kind, model: "stand-in-model".into(), route, messages: vec![Message { role: Role::User, parts }], tools: Vec::new(), params: Default::default(), provider_options: Default::default(), schema: None, deadline: None, limits: limits_not_stated(), voice: None, raw_controls: Vec::new() }
 }
 
 fn words() -> Part {

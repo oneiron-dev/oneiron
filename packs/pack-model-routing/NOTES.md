@@ -239,7 +239,7 @@ reader gives it:
   token lines only. Mend: refuse paid media whose billable quantity is not bounded, else freeze and count the same
   units in the quote and the settlement (old `models/launch_price.rs` priced the exact unit).
 - HIGH 8, the paid half: a filler's refusal is no proof that nothing left. Done for every attempt:
-  `FailureClass::of_refused_fill`; a paid attempt must count its quote for such an end.
+  `forms::of_refused_fill`; a paid attempt must count its quote for such an end.
 - HIGH 13: a refused walk can leave a live approval that later sends: the Gate keeps a held direct child only, and
   the filler's ask is already committed. Mend: resolve MR-5 and MR-6 before a held fill is used in a walk, or make the
   walk's refusal cancel the open ask; prove it after the confirm and a tick.
@@ -254,7 +254,7 @@ reader gives it:
   `free_offers` were built and proved in the first mend run and are in the history of this branch.
 
 ## What the third mend run changed (the outside reader's second reading: 8 HIGH, 29 MED, 7 LOW)
-- HIGH 1, a refused fill. `FailureClass::of_refused_fill` reads a closed list of the Gate's words from before the
+- HIGH 1, a refused fill. `forms::of_refused_fill` reads a closed list of the Gate's words from before the
   filler's entry (not sent, or a refused route for the scope's two); every other word is an end not known. A filler
   that knows nothing left ANSWERS a failure of the closed list; it does not refuse.
 - HIGH 2 and 3, every fill is bound to a row (`BoundEnvelope::of_row`). THE CORE'S RULE DECIDES THE SHAPE: a fill is
@@ -717,8 +717,11 @@ CORE'S ERASE of the model's row leaves it today, holding the model's id, until n
   `model.transcribe.unkept`, `model.speak.unkept`): `forms::CallAsked` in,
   `forms::CallAnsweredWithHost` out: the five fields of `forms::CallAnswered`, which other packs read and write in
   full, then the host the call ran at. `model.offers`, `model.choose`, the four attempt verbs, the catalogue's puts.
-- Every form is postcard, fields in the order of `forms.rs`; JSON travels as text. A field added to a form is added
-  at its END, and a filler or a caller must add it too: postcard has no default for a field that is not there.
+- Every form is postcard; JSON travels as text. A form another pack sends or reads stands in a crate of its own, which
+  this pack publishes and names again in `forms`: the port's in `forms-model-slot`; a call's, an attempt's and the
+  offers' in `forms-model-call`. A filler or a caller names that crate and spells none of them. A field added to a form
+  is added at its END (postcard has no default for a field that is not there), and a pack that writes the form in full
+  or takes it apart does not build until it says the field.
 - The third mend run's names (the bound fill and `AttemptAsked::ends_when_held`, the contract of the verbs off the
   record `SlotDescribed::serve_keeps_no_answer`, the port's new fields, no privilege on this machine, the closed list
   of the Gate's words for a refused fill) are written whole in the run's `NAMES.md`.
@@ -835,7 +838,7 @@ tree `dispatch_byoa/validate.rs` and `connector.rs`, `llm/manifest.rs` and `llm/
   A row that is absent cannot be bound (an envelope names a version). The way that needs no core: the caller calls
   `model.bind` once, outside its held call, so that the turn stands at its ask. Not proven by a door.
 - THE WORD AN ATTEMPT WAS TOLD. A caller met `model.not_confirmed` after a fill whose FIRST call was refused with a
-  word outside the lists of refusals from before a filler's entry (`FailureClass::of_refused_fill`). The walk dropped
+  word outside the lists of refusals from before a filler's entry (`forms::of_refused_fill`). The walk dropped
   that word; its text now ends "(the attempt was told: ...)". No word was added to the lists: a word enters them only
   with a door that proves it comes before anything is handed to the filler. That door is not built.
 - THE DOOR OF ROWS CHANGED IN A HOLD proves the offer's, the provider's and the model's row.

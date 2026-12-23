@@ -15,7 +15,7 @@ use super::catalogue::{ATTESTED_ROUTE, fill_turn_key};
 use crate::forms::{
     AfterFailure, AttemptAnsweredWithHost, Bind, Bound, CallAnsweredWithHost, CallAsked, CallKind,
     ChooseAsked, Chosen, ChosenWithHost, CooldownWhy, FailureClass, Locality, OffersAsked,
-    PassedOver, RungAsked, ServedBy, SlotAnswer, Unable, bounds,
+    PassedOver, RungAsked, ServedBy, SlotAnswer, Unable, after, bounds,
 };
 use crate::{cooldown, keys, model_facts, role_binding, schema_fit, verbs, words};
 use core_pack_api::base::register::Refusal;
@@ -193,7 +193,7 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                     .ending_in(words::SERVED);
                     return Ok(super::served_by(done, &model));
                 }
-                SlotAnswer::Failed(failure) => match failure.class.after() {
+                SlotAnswer::Failed(failure) => match after(failure.class) {
                     AfterFailure::HandOn => {
                         // The rest this failure starts, as the attempt's own row has it (but for the jitter): an
                         // offer refused for a limit in this very call is parked like one that rested before it.

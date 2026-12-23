@@ -2,14 +2,25 @@
 //! forms of its three ports (postcard). The core reads none of them. A row is stored in the form that names its
 //! fields, so a later field with a default reads the rows written before it.
 //!
+//! A form that another pack sends or reads stands in the crate `forms-gpu`: this pack publishes it there, and names it
+//! here under the path it always had. What stands below is the pack's alone.
+//!
 //! A machine, a line, a hold and a provider account are plain ids of other notions' things.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{BlobHash, RowKey};
+use core_pack_api::rows::store::BlobHash;
+pub use forms_gpu::{
+    AttemptPhase, AttemptRow, Blocker, CancelArgs, CancelSeen, CheckpointSeen, Decision,
+    DeviceClaim, DeviceFacts, End, Limits, OrderClass, OrderListed, OrderOutcome, OrderRef,
+    OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputsSeen, PlaceArgs,
+    PlacementRow, Request, RunningHere, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput,
+    ScopeOutputAsk, ScopeSeen, ScopeSignal, ScopeState, ScopeStop, ScopeTold, Sharing, Signal,
+    StopKind, TicketSeen, Tool, Wait, WarmInput, Wishes, WorkloadPin, WorkloadRef,
+};
+pub use forms_tasks::{DispatchQuery, DispatchSeen};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 /// The names of the forms, as the declaration gives them.
 pub mod names {
@@ -81,163 +92,16 @@ pub mod names {
     pub const REPORT_ID: Name = Name::new("gpu.form.report_id");
 }
 
-// ---- The typed request ----
-
-/// What one attempt of an order needs of a machine. An order that claims threads and memory and no device is an
-/// ordinary order: nothing here assumes a device.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct Request {
-    pub threads: u32,
-    pub memory_mib: u64,
-    pub disk_mib: u64,
-    pub devices: Vec<DeviceClaim>,
-    /// The tools the machine must have, each by its name and, when it matters, its version.
-    pub tools: Vec<Tool>,
-    /// The attempt takes the machine to itself: nothing else runs there while it does (a timing job).
-    pub whole_machine: bool,
-}
-
-/// Devices of one kind an attempt claims.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceClaim {
-    /// The device's kind by name (`gpu`, `npu`); no vendor is named.
-    pub kind: Name,
-    pub count: u32,
-    /// The least device memory; 0 takes any.
-    pub memory_mib: u64,
-    /// Each must be among the device's features.
-    pub features: Vec<String>,
-    pub sharing: Sharing,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Sharing {
-    Exclusive,
-    Shared,
-}
-
-/// A named tool: a machine's offer lists the ones it has, a request the ones it needs. An empty version takes any.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Tool {
-    pub name: String,
-    pub version: String,
-}
-
 // ---- Rows ----
 
 /// The network mode of a workload that opens none.
 pub const NETWORK_NONE: Name = Name::new("none");
-
-/// What a workload pins: the input of `gpu.workload.pin`; its digest is the id of these bytes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkloadPin {
-    /// The scope's own form of what runs; this pack does not read it.
-    pub spec: Vec<u8>,
-    /// The scope that reads `spec`, by the name a machine's offer lists.
-    pub scope_form: Name,
-    /// The arguments handed to the workload.
-    pub args: Vec<String>,
-    /// The most an order of this workload may ask.
-    pub request: Request,
-    /// `none`, or a named mode that opens a network.
-    pub network: Name,
-    /// The bounds the workload requires of the scope, beside the default ones.
-    pub require: Vec<Name>,
-    /// The names of the outputs it may return.
-    pub outputs: Vec<String>,
-    pub retry_safe: bool,
-    pub resumable: bool,
-}
 
 /// A `gpu.workload` row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkloadRow {
     pub pin: WorkloadPin,
     pub withdrawn: bool,
-}
-
-/// How urgent an order is: the first key of the rank rule.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum OrderClass {
-    Interactive,
-    Normal,
-    Background,
-}
-
-/// How long an order waits for a machine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Wait {
-    /// Not at all: it is given up when nothing fits at its first look.
-    No,
-    Until(Moment),
-    Open,
-}
-
-/// An order's hard limits: only these machines and devices (empty: any); the caps it counts against.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct Limits {
-    pub machines: Vec<Id>,
-    pub devices: Vec<String>,
-    pub caps: Vec<String>,
-}
-
-/// Machine preference, required warm inputs and the work role of a lane order.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct Wishes {
-    pub machine: Option<Id>,
-    /// The warm inputs the order needs on one machine, by name.
-    pub warm: Vec<WarmInput>,
-    /// A nonempty role requires lane admission. Empty is a legacy order.
-    pub role: String,
-}
-
-/// One warm input an order names. A cache may be absent (the order still starts); any other must be there.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WarmInput {
-    pub name: String,
-    pub is_cache: bool,
-}
-
-/// The input of `gpu.order.place` and `gpu.order.place_open`, and with `placed_at` the `gpu.order` row.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlaceArgs {
-    pub workload: Id,
-    /// `None` takes the workload's.
-    pub request: Option<Request>,
-    // CHOICE[GQ-1]: a cutoff is needed only where money can leave (an order that names `rent_from`).
-    pub cutoff_ms: Option<u64>,
-    pub limits: Limits,
-    pub wishes: Wishes,
-    pub class: OrderClass,
-    pub wait: Wait,
-    /// The end causes after which the order is tried again by itself.
-    pub retry_on: Vec<Name>,
-    /// The line a rented box would be paid from; `None`: the order never rents.
-    pub rent_from: Option<Id>,
-    /// The order that must be done first.
-    pub after: Option<Id>,
-    /// What the asking pack binds the outputs to; this pack keeps it and reads nothing from it.
-    pub output_to: Option<Id>,
-}
-
-/// Opt-in suffix to `tasks.get`, mirrored here to keep packs independent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchQuery {
-    pub task: Id,
-    pub dispatch_view: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchSeen {
-    pub task: Id,
-    pub place: Place,
-    pub given: Id,
-    pub by: Id,
-    pub to: Id,
-    pub attempt: Option<Id>,
-    pub revision: u32,
-    pub digest: [u8; 32],
-    pub versions: Vec<(RowKey, Id)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,71 +170,17 @@ pub struct BoundOrder {
     pub authorised_by: Id,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TicketSeen {
-    pub authorised_at: Moment,
-    pub order: Option<Id>,
-}
-
-/// A `gpu.order` row. Written once.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OrderRow {
-    pub workload: Id,
-    pub request: Request,
-    pub cutoff_ms: Option<u64>,
-    pub limits: Limits,
-    pub wishes: Wishes,
-    pub class: OrderClass,
-    pub wait: Wait,
-    pub retry_on: Vec<Name>,
-    pub rent_from: Option<Id>,
-    pub after: Option<Id>,
-    pub output_to: Option<Id>,
-    /// The workload opens a network: the order came through `gpu.order.place_open`.
-    pub network: Name,
-    /// The moment of the placing act: the rank rule's age.
-    pub placed_at: Moment,
-}
-
 /// A `gpu.open` row: the order is open since this moment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenRow {
     pub since: Moment,
 }
 
-/// How a job is stopped. The order is the strength: the strongest kind asked so far is in force. So a repeat changes
-/// nothing, a graceful request after a force changes nothing, and a force takes the place of a graceful one under way.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum StopKind {
-    /// A resumable workload is told to write a checkpoint first. Then its whole unit is told to end, and is killed
-    /// once the job's own grace has passed. A request that names no kind asks for this one.
-    #[default]
-    Graceful,
-    /// The whole unit is killed at once: no checkpoint is asked for and no grace is waited out.
-    Force,
-}
-
-impl StopKind {
-    fn is_graceful(&self) -> bool {
-        *self == StopKind::Graceful
-    }
-}
-
-/// A complete checkpoint of a resumable workload, as its scope tells of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckpointSeen {
-    pub digest: BlobHash,
-    /// The moment it was complete.
-    pub at: Moment,
-}
-
 /// A `gpu.cancel` row as it is STORED: the stop somebody asked for, and what became of it. `why` is a word of the
 /// caller's choice among this pack's words, or `gpu.stopped`. A stored row reads only when its bytes are the ones its
 /// form writes. So what is not known is left out, and a row from before the two kinds reads as what it was: a graceful
 /// stop of which nothing more is known.
+// OWN FORM: a stored row of this pack. `CancelSeen` is what a read answers of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CancelRow {
     pub why: Name,
@@ -410,21 +220,10 @@ impl CancelRow {
     }
 }
 
-/// A `gpu.cancel` row as the verbs answer it: the fields of `CancelRow`. An answer is read by the order of its fields,
-/// so it leaves none out.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CancelSeen {
-    pub why: Name,
-    pub at: Moment,
-    pub kind: StopKind,
-    pub checkpoint_asked_at: Option<Moment>,
-    pub checkpoint: Option<CheckpointSeen>,
-    pub sent: Option<StopKind>,
-    pub ended_by: Option<StopKind>,
-}
-
 /// Within one company's share only. An order with no steering row starts at Middle.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub enum SteerLevel {
     Critical,
     High,
@@ -441,130 +240,10 @@ pub struct SteerRow {
     pub at: Moment,
 }
 
-/// One reason an order waits: a word of `words`, the machine it is about, and the earliest moment it could clear.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Blocker {
-    pub word: Name,
-    pub machine: Option<Id>,
-    /// The Setting key that would let the order through, when the reason is a Setting.
-    pub key: Option<Name>,
-    pub clears_at: Option<Moment>,
-}
-
-/// The state of an order, as the placing side writes it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum OrderState {
-    /// It waits: every reason, and the earliest moment one of them could clear.
-    Open { blocked: Vec<Blocker>, earliest: Option<Moment> },
-    /// Attempt `n` is placed.
-    Placed { n: u16 },
-    Done,
-    GivenUp { why: Name },
-    Cancelled,
-}
-
-/// A `gpu.order_state` row.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OrderStateRow {
-    pub state: OrderState,
-    /// How many attempts ended with each cause.
-    pub tries_by_cause: BTreeMap<String, u32>,
-    pub retry_not_before: Option<Moment>,
-}
-
-/// One decision of a slot, with its reason in one phrase.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Decision {
-    pub options: Vec<String>,
-    pub pick: String,
-    /// `gpu.decide.default` for the default rule, else the pack that decided.
-    pub by: Name,
-    pub why: String,
-}
-
-/// A `gpu.placement` row. Written once.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlacementRow {
-    pub machine: Id,
-    pub devices: Vec<String>,
-    pub box_id: Option<Id>,
-    pub hold: Option<Id>,
-    /// The key the scope and the provider know this attempt by.
-    pub key: Id,
-    pub ranked: Decision,
-    pub placed: Decision,
-    pub at: Moment,
-}
-
-/// The phase of an attempt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AttemptPhase {
-    /// The launch was asked of the scope; its answer is not known.
-    Asked,
-    Running,
-    Stopping,
-    Ended,
-    /// Its end cannot be confirmed: it is not launched again until an Owner writes it off.
-    Unconfirmed,
-}
-
-/// How an attempt ended, as the serving machine states it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct End {
-    /// A word of `words` (`gpu.exited`, `gpu.time_limit`, ...).
-    pub cause: Name,
-    pub occupied_ms: u64,
-    pub exit: Option<i32>,
-    /// The digest of the latest complete checkpoint of a resumable workload.
-    pub checkpoint: Option<BlobHash>,
-}
-
-/// A `gpu.attempt` row.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttemptRow {
-    pub phase: AttemptPhase,
-    pub key: Id,
-    pub machine: Id,
-    pub try_number: u32,
-    pub cutoff_at: Option<Moment>,
-    pub started_at: Moment,
-    pub end: Option<End>,
-    /// The moment the attempt's end was first found unconfirmed: the wait before a write-off counts from it.
-    pub unconfirmed_since: Option<Moment>,
-    /// No machine's launch stands behind this row: its start window passed with no attempt row, and the row was
-    /// written unconfirmed. Only for such a row is the serving machine's "I do not hold this key" the word that
-    /// nothing started. Old: a dispatch the node's journal never took (`journaled` of `issuer/connector/sends.rs`).
-    #[serde(default)]
-    pub launch_not_asked: bool,
-    /// The moment since which every look-up of the key at the scope erred; `None` after one that answered.
-    #[serde(default)]
-    pub lookup_erred_since: Option<Moment>,
-    /// The moment since which the scope tells the end and an output is not home; `None` while none is owed.
-    #[serde(default)]
-    pub output_owed_since: Option<Moment>,
-    /// The end rests on the scope of the attempt's own machine, which was asked for the key and did not know it:
-    /// nothing was written under the key, and nothing will be. The end of a cancel or of a write-off has no such
-    /// word. Left out of the stored row when false, so a row from before this field reads, and is written, as it
-    /// was. No answer tells it (`forms/told.rs`).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub scope_not_known: bool,
-}
-
-/// A `gpu.output` row; its bytes are large bytes bound to the row.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OutputRow {
-    pub hash: BlobHash,
-    pub bytes: u64,
-    /// The workload's pin names this output.
-    pub declared: bool,
-    /// Why the output did not come home (`gpu.output_mismatch`: its bytes were not of the stated length and hash,
-    /// or the machine did not serve them). Such an output holds no bytes and is never asked for again.
-    pub refused: Option<Name>,
-}
-
 /// A `gpu.output` row as it is STORED: the fields every verb answers (`OutputRow`, whose form the answers keep), and
 /// at its end the parts of an output that came home in several staged parts. A part's hash opens nothing and is in
 /// no answer.
+// OWN FORM: a stored row of this pack. `OutputRow` is what the answers tell of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputStored {
     pub hash: BlobHash,
@@ -580,28 +259,13 @@ pub struct OutputStored {
 impl OutputStored {
     /// The row as the verbs answer it.
     pub fn seen(self) -> OutputRow {
-        OutputRow { hash: self.hash, bytes: self.bytes, declared: self.declared, refused: self.refused }
+        OutputRow {
+            hash: self.hash,
+            bytes: self.bytes,
+            declared: self.declared,
+            refused: self.refused,
+        }
     }
-}
-
-/// One device a machine offers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceFacts {
-    pub id: String,
-    pub kind: Name,
-    pub memory_mib: u64,
-    pub features: Vec<String>,
-    /// The key of the attempt that holds it; `None` while it is free.
-    pub held_by: Option<Id>,
-    /// When that attempt reaches its cutoff.
-    pub busy_until: Option<Moment>,
-}
-
-/// A running workload as its machine lists it, by its key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunningHere {
-    pub key: Id,
-    pub cutoff_at: Option<Moment>,
 }
 
 /// What `gpu.machine.keep_free` holds.
@@ -609,32 +273,6 @@ pub struct RunningHere {
 pub struct KeepFree {
     pub threads: u32,
     pub memory_mib: u64,
-}
-
-/// What a machine measures of itself: the answer of `gpu.scope.describe`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScopeFacts {
-    /// The machine this scope fences.
-    pub machine: Id,
-    /// The forms of workload it reads (a pin's `scope_form`).
-    pub scopes: Vec<Name>,
-    /// The bounds it can hold a workload to (`gpu.require.file_wall`, ...).
-    pub bounds: Vec<Name>,
-    pub tools: Vec<Tool>,
-    /// The warm inputs it has, by name.
-    pub warm: Vec<String>,
-    pub devices: Vec<DeviceFacts>,
-    pub threads_total: u32,
-    pub threads_free: u32,
-    pub memory_total_mib: u64,
-    pub memory_free_mib: u64,
-    pub disk_free_mib: u64,
-    pub running: Vec<RunningHere>,
-    /// The keys that ended and whose payload the scope still keeps.
-    pub ended: Vec<Id>,
-    pub ready: bool,
-    /// The moment a drain of the machine began, when it is drained.
-    pub drained_since: Option<Moment>,
 }
 
 /// A `gpu.offer` row: the machine's facts, with its own Settings as read there.
@@ -741,36 +379,15 @@ fn is_zero(count: &u32) -> bool {
 // ---- Inputs and outputs of the verbs ----
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkloadRef {
-    pub workload: Id,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkloadSeen {
     pub workload: Id,
     pub row: WorkloadRow,
 }
 
-/// The input of `gpu.order.read` and `gpu.order.list`'s item; the output of `place`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OrderRef {
-    pub order: Id,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CancelArgs {
-    /// The order's id. Not read when `key` is present.
-    pub order: Id,
-    pub why: Name,
-    /// The caller's key, in the place of the order's id: the order that stands under it is cancelled, and when none
-    /// stands nothing is placed. The same bytes as on `gpu.order.place`. At the end of the form and left out of the
-    /// bytes when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "absent_at_the_end")]
-    pub key: Option<Vec<u8>>,
-}
-
 /// The whole input of `gpu.order.cancel`: `CancelArgs`, then the kind of the stop at the end of the form. With no kind
 /// its bytes are those of `CancelArgs`, so the callers and the frames of before the kind ask for a graceful stop.
+// OWN FORM: `CancelArgs` ends at the key. A kind after a key that is absent needs the key's tag, which `CancelArgs`
+// leaves out.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct CancelRequest {
     /// The order's id. Not read when `key` is present.
@@ -804,6 +421,15 @@ impl Serialize for CancelRequest {
     }
 }
 
+/// Reads a field that stands at the END of a form and is left out of the bytes when absent: bytes that end before it
+/// read as `None`, so a form written before the field was added still reads. Postcard has no word for "no more
+/// fields": a last field that does not read is read as absent.
+fn absent_at_the_end<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    from: D,
+) -> Result<Option<T>, D::Error> {
+    Ok(Option::<T>::deserialize(from).unwrap_or(None))
+}
+
 /// Reads the kind of a stop at the END of its form: bytes that end before it name none. Anything else there is one
 /// whole kind or the form does not read: a kind this pack does not know is never taken for a graceful stop.
 fn kind_at_the_end<'de, D: serde::Deserializer<'de>>(
@@ -820,28 +446,6 @@ fn kind_at_the_end<'de, D: serde::Deserializer<'de>>(
         Ok((kind, [])) => Ok(kind),
         _ => Err(serde::de::Error::custom("unknown kind of stop")),
     }
-}
-
-/// What `place`, `place_open` and `cancel` answer: the order and its state. Ids and states, no word of content.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OrderOutcome {
-    pub order: Id,
-    pub state: OrderState,
-}
-
-/// One order as `gpu.order.read` gives it: "why it waits" is `state`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OrderSeen {
-    pub order: Id,
-    pub row: OrderRow,
-    pub state: OrderStateRow,
-    pub cancelled: Option<CancelSeen>,
-    pub placements: Vec<(u16, PlacementRow)>,
-    #[serde(with = "told::list")]
-    pub attempts: Vec<(u16, AttemptRow)>,
-    /// The outputs of the order that have a row: the attempt's number, the output's name, and the row (hash, bytes,
-    /// declared, refused). A stretch of one output's bytes is read with `gpu.output.read`.
-    pub outputs: Vec<(u16, String, OutputRow)>,
 }
 
 /// The input of `gpu.order.by_key`: the caller's key, the same bytes as after the form of `gpu.order.place`.
@@ -872,35 +476,9 @@ pub struct SteerOutcome {
 pub type OrderFound = Option<OrderSeen>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OrderListed {
-    pub order: Id,
-    pub class: OrderClass,
-    pub state: OrderState,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineSeen {
     pub machine: Id,
     pub offer: OfferRow,
-}
-
-/// The input of `gpu.output.read`: one output's stretch of bytes, read by its key, or (`name: None`) the list of an
-/// order's outputs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OutputAsk {
-    pub order: Id,
-    pub n: u16,
-    pub name: Option<String>,
-    pub from: u64,
-    pub len: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OutputsSeen {
-    /// With no name asked: every output of the order that has a row. With a name: that one output's row alone.
-    pub outputs: Vec<(u16, String, OutputRow)>,
-    /// The stretch asked for, when one output was named.
-    pub bytes: Vec<u8>,
 }
 
 /// The input of `gpu.attempt.launch` and `gpu.attempt.stop`: one attempt.
@@ -1065,7 +643,11 @@ pub struct WaitMember {
 #[serde(deny_unknown_fields)]
 pub(crate) struct OrderQuery {
     pub order: Id,
-    #[serde(default, serialize_with = "write_selector", deserialize_with = "read_selector")]
+    #[serde(
+        default,
+        serialize_with = "write_selector",
+        deserialize_with = "read_selector"
+    )]
     pub wait: bool,
 }
 
@@ -1230,114 +812,13 @@ pub struct WaitNotice {
 
 /// The bounds every launch requires by default: each workload is kept out of the others' files, signals and
 /// traces, and the network is closed.
-pub const REQUIRE_DEFAULT: &[Name] = &[Name::new("gpu.require.file_wall"), Name::new("gpu.require.own_account"), Name::new("gpu.require.closed_network")];
+pub const REQUIRE_DEFAULT: &[Name] = &[
+    Name::new("gpu.require.file_wall"),
+    Name::new("gpu.require.own_account"),
+    Name::new("gpu.require.closed_network"),
+];
 /// The bound a workload that opens a network does not require.
 pub const REQUIRE_CLOSED_NETWORK: Name = Name::new("gpu.require.closed_network");
-
-/// The request of `gpu.scope.launch`. It has no field for a secret.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScopeLaunch {
-    /// One key starts at most once: a repeat under the same key does no more and answers the state.
-    pub key: Id,
-    pub scope_form: Name,
-    pub spec: Vec<u8>,
-    pub args: Vec<String>,
-    pub request: Request,
-    /// The devices leased to it, by the ids of the machine's facts.
-    pub devices: Vec<String>,
-    pub cutoff_at: Option<Moment>,
-    /// The bounds the scope must hold it to; a scope that cannot hold one refuses with `gpu.bound_missing`.
-    pub require: Vec<Name>,
-    pub network: Name,
-    /// The outputs it may return, by name.
-    pub outputs: Vec<String>,
-}
-
-/// The request of `gpu.scope.look_up` and `gpu.scope.forget`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScopeKey {
-    pub key: Id,
-}
-
-/// The request of `gpu.scope.stop`: the key, then the kind of the stop. No kind is a graceful stop, and the bytes are
-/// then those of `ScopeKey`. At the end of the form and left out of the bytes when absent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScopeStop {
-    pub key: Id,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "kind_at_the_end"
-    )]
-    pub kind: Option<StopKind>,
-}
-
-/// What the serving machine tells a running workload.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Signal {
-    /// Write a checkpoint now: this percent of the attempt's maximum has passed.
-    Checkpoint(u8),
-    /// The attempt is close to its maximum and is stopped there.
-    Warning,
-}
-
-/// The request of `gpu.scope.signal`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScopeSignal {
-    pub key: Id,
-    pub signal: Signal,
-}
-
-/// One output a scope holds for a key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScopeOutput {
-    pub name: String,
-    pub hash: BlobHash,
-    pub bytes: u64,
-}
-
-/// What a scope answers about one key (`launch`, `stop`, `look_up`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ScopeState {
-    /// The scope never saw the key.
-    NotKnown,
-    Running { cutoff_at: Option<Moment> },
-    Stopping,
-    Ended { end: End, outputs: Vec<ScopeOutput> },
-    /// The scope cannot tell (it lost its own record): the attempt stays unconfirmed.
-    CannotTell,
-}
-
-/// What a scope can tell of a key beside its state.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScopeTold {
-    /// The strongest stop it put to the key's unit; `None`: it put none.
-    pub stop: Option<StopKind>,
-    /// The workload's latest COMPLETE checkpoint.
-    pub checkpoint: Option<CheckpointSeen>,
-}
-
-/// The answer of `gpu.scope.look_up`: the state, then what else the scope can tell. A scope that can tell nothing more
-/// answers the bytes of `ScopeState`. At the end of the form and left out of the bytes when absent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScopeSeen {
-    pub state: ScopeState,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "absent_at_the_end"
-    )]
-    pub told: Option<ScopeTold>,
-}
-
-/// The request of `gpu.scope.output`: a stretch of one output's bytes. The answer is the bytes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScopeOutputAsk {
-    pub key: Id,
-    pub name: String,
-    pub from: u64,
-    pub len: u64,
-}
 
 // ---- An attempt as the answers tell it: `forms/told.rs` ----
 
@@ -1347,7 +828,6 @@ mod told;
 
 pub mod all_in;
 mod rent;
-use rent::absent_at_the_end;
 pub use rent::*;
 
 /// A frame of the port in the ordinary form, or in the managed codec (`all_in`), which its first bytes tell.
@@ -1487,6 +967,7 @@ pub struct SlotAnswer {
 
 /// The door accepts the fields of `PlaceArgs` plus an optional `key`. Keep them flat so
 /// the door can describe and check every field, including the key, in its JSON schema.
+// OWN FORM: the door's alone, and one field longer than `PlaceArgs`, which postcard cannot hold flat inside it.
 #[derive(Serialize, Deserialize)]
 struct PlaceAtDoor {
     workload: Id,
@@ -1520,7 +1001,6 @@ fn read_key<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<CallerKe
         Ok(CallerKey::deserialize(from).ok())
     }
 }
-
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChargeRef {

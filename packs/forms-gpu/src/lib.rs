@@ -312,7 +312,7 @@ pub struct AttemptRow {
     /// The end rests on the scope of the attempt's own machine, which was asked for the key and did not know it:
     /// nothing was written under the key, and nothing will be. The end of a cancel or of a write-off has no such
     /// word. Left out of the stored row when false, so a row from before this field reads, and is written, as it
-    /// was. No answer tells it (`forms/told.rs`).
+    /// was. No answer tells it ([`told`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub scope_not_known: bool,
 }
@@ -865,4 +865,4 @@ fn remaining_bytes<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<u8>,
     from.deserialize_tuple(usize::MAX, Tail)
 }
 
-mod told;
+pub mod told;

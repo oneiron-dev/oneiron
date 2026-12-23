@@ -17,6 +17,7 @@ use core_pack_api::rows::form;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey};
 use core_pack_api::{ActInput, Answer, InnerCall};
+use forms_talk as talk;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -52,67 +53,15 @@ pub(crate) struct MeterSettlement {
     pub(crate) settled: Option<SettledMeasure>,
 }
 
-#[derive(Serialize)]
-enum WireAddressed {
-    Person(Id),
-}
-
-#[derive(Serialize)]
-struct WirePartArgs {
-    text: String,
-    quote: Option<()>,
-}
-
-#[derive(Serialize)]
-struct WireTurnPlacing {
-    room: Id,
-    thread: Option<Id>,
-    head: Option<Id>,
-    answers: Option<Id>,
-    addressed: Vec<WireAddressed>,
-    once_for: Option<()>,
-    continues: Option<Id>,
-    regenerates: Option<Id>,
-    started_session: Option<Id>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-enum WireTalkEnd {
-    Complete,
-    Incomplete,
-}
-
-#[derive(Serialize)]
-struct WirePostArgs {
-    placing: WireTurnPlacing,
-    parts: Vec<WirePartArgs>,
-    end: WireTalkEnd,
-    level: Option<u8>,
-}
-
+/// `talk`'s `BoundJobEnd` by its field order: a post, then the four bound ids. The post is `talk`'s published form; no
+/// crate of forms holds the whole yet.
 #[derive(Serialize)]
 struct WireBoundJobEnd {
-    post: WirePostArgs,
+    post: talk::PostArgs,
     order: Id,
     request: Id,
     result: Id,
     report: Id,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-enum WireTurnMark {
-    JobEnd,
-    Carried,
-}
-
-#[derive(Serialize, Deserialize)]
-struct WireTurnKept {
-    room: Id,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    addressed_to: Vec<Id>,
-    end: WireTalkEnd,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    mark: Option<WireTurnMark>,
 }
 
 pub(super) fn verb(call: &Call, name: &Name) -> Result<Answer, Refusal> {
@@ -623,7 +572,8 @@ fn verify_verdict_for_terminal(
                 return Err(invalid("verdict does not match returned verdict output"));
             }
             if super::detached::is_plan_v1(&bound.ticket.rule) {
-                let Some((prod_key, prod_stored)) = stored_map.get(&bound.ticket.deliverable) else {
+                let Some((prod_key, prod_stored)) = stored_map.get(&bound.ticket.deliverable)
+                else {
                     return Err(invalid("missing deliverable output for detached worker"));
                 };
                 let Some((comp_key, comp_stored)) = stored_map.get(super::detached::COMPLETE_FILE)
@@ -643,10 +593,14 @@ fn verify_verdict_for_terminal(
                     &bytes,
                     &comp_bytes,
                 ) else {
-                    return Err(invalid("detached worker output manifest or marker failed validation"));
+                    return Err(invalid(
+                        "detached worker output manifest or marker failed validation",
+                    ));
                 };
                 if last_cost.observed.worker_model.as_deref() != Some(reported_model.as_str()) {
-                    return Err(invalid("worker_model must match independently confirmed COMPLETE marker"));
+                    return Err(invalid(
+                        "worker_model must match independently confirmed COMPLETE marker",
+                    ));
                 }
             }
             Ok(())
@@ -724,20 +678,20 @@ fn encode_bound_job_end(
         handle.to_hex(),
         verdict
     );
-    let post = WirePostArgs {
-        placing: WireTurnPlacing {
+    let post = talk::PostArgs {
+        placing: talk::TurnPlacing {
             room: target.room,
             thread: None,
             head: None,
             answers: None,
-            addressed: vec![WireAddressed::Person(target.lead)],
+            addressed: vec![talk::Addressed::Person(target.lead)],
             once_for: None,
             continues: None,
             regenerates: None,
             started_session: None,
         },
-        parts: vec![WirePartArgs { text, quote: None }],
-        end: WireTalkEnd::Complete,
+        parts: vec![talk::PartArgs { text, quote: None }],
+        end: talk::End::Complete,
         level: None,
     };
     encode(&WireBoundJobEnd {
@@ -985,6 +939,18 @@ fn verified_marked_turn(target: &ReturnPath, rows: &[(Vec<u8>, Vec<u8>)]) -> Opt
         PURPOSE_TALK_CONVERSATION,
         &[target.room.to_stored().as_slice()],
     ));
+    // All that the turn of this pack's post keeps. A turn that keeps anything more is another post's.
+    let posted = talk::TurnKept {
+        room: target.room,
+        answers: None,
+        addressed_to: vec![target.lead],
+        once_for: None,
+        regenerates: None,
+        asks_again: None,
+        started_session: None,
+        end: talk::End::Complete,
+        mark: Some(talk::TurnMark::JobEnd),
+    };
     for (key_bytes, body_bytes) in rows {
         let turn_id = key_bytes
             .len()
@@ -996,16 +962,13 @@ fn verified_marked_turn(target: &ReturnPath, rows: &[(Vec<u8>, Vec<u8>)]) -> Opt
         let Ok(body) = form::decode::<TurnBody>(body_bytes) else {
             continue;
         };
-        let Ok(kept) = form::decode::<WireTurnKept>(&body.kept) else {
+        let Ok(kept) = form::decode::<talk::TurnKept>(&body.kept) else {
             continue;
         };
         if body.conversation == conversation
             && body.author == target.carrier
             && body.thread.is_none()
-            && kept.room == target.room
-            && kept.addressed_to == [target.lead]
-            && kept.end == WireTalkEnd::Complete
-            && kept.mark == Some(WireTurnMark::JobEnd)
+            && kept == posted
         {
             return Some(turn_id);
         }

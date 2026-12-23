@@ -10,8 +10,8 @@
 //!
 //! Where to look: [`Wire`], [`kinds`], [`keys`], [`ports`] and [`words`] are every name the packs declare;
 //! `declaration.rs` is the declarations item by item; `requests.rs` the table of outside requests; `forms.rs` the
-//! forms of the two ports filled, spelled again from their names files; `body.rs` the entries; the codec modules
-//! (`messages`, `chat`, `gemini`, ...) are values in, values out.
+//! forms of the two ports filled (the slot port's are its publisher's own types); `body.rs` the entries; the codec
+//! modules (`messages`, `chat`, `gemini`, ...) are values in, values out.
 //
 // CHOICE[families]: the owner's three family crates (text, media, speech) are three module trees of this one crate.
 

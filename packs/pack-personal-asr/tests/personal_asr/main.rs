@@ -6,7 +6,6 @@ mod gate;
 mod other_offer;
 mod runtime;
 mod scope;
-mod slot;
 mod tuning;
 
 use core_pack_api::base::register::Name;

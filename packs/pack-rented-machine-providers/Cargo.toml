@@ -12,6 +12,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-gpu = { path = "../forms-gpu" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # Writes the JSON of a create and reads the provider's JSON answers. Already in the workspace.
@@ -29,5 +30,6 @@ core-secret = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
-# The offerer of `gpu.rent`, landed: its label maker and its port's forms, compared byte for byte in tests.
+# The offerer of `gpu.rent`, landed: its label maker, compared byte for byte in tests, and the pack itself beside this
+# one.
 pack-gpu-jobs = { path = "../pack-gpu-jobs" }

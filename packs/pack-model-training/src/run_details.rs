@@ -126,6 +126,7 @@ pub struct Attempt {
 }
 
 /// How an attempt ended, and what it cost: the time its machine was taken.
+// OWN FORM: what a run's receipt keeps of it. The members are those of `gpu-jobs`' `End`, in an order of this pack's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptEnd {
     pub cause: Name,

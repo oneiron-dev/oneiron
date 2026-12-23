@@ -230,7 +230,7 @@ impl Bench {
             region,
         };
         self.call(CALL_QUOTE, &ask)
-            .map(|terms| RentTerms::read(&terms).unwrap())
+            .map(|terms| read_whole(&terms).unwrap())
     }
 
     /// A quote of one card and 40 GiB of disk.

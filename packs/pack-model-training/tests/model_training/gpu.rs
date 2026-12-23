@@ -1,6 +1,5 @@
 //! `train.start` against the REAL `gpu-jobs` pack, installed beside this one by the core's verb: the order is placed
-//! under the run's own key, the same arguments again are answered that order, and every form this pack spells for a
-//! verb of `gpu-jobs` reads and writes the same bytes as the crate's own.
+//! under the run's own key, and the same arguments again are answered that order.
 
 use crate::harness::{home};
 use core_gate::types::CallAnswer;
@@ -37,8 +36,8 @@ pub(crate) fn orders(vault: &mut Vault) -> usize {
     n
 }
 
-/// True when `value`, written with this pack's form `O`, reads with the crate's form `C` and is written back by it
-/// to the same bytes: the two forms are the same bytes, field by field.
+/// True when `value`, written as this pack makes it, reads with the crate's form `C` and is written back by it to the
+/// same bytes: the two are the same bytes.
 fn same_bytes<O: Serialize, C: Serialize + DeserializeOwned>(value: &O) -> bool {
     let bytes = postcard::to_allocvec(value).expect("our form encodes");
     postcard::from_bytes::<C>(&bytes).ok().and_then(|theirs| postcard::to_allocvec(&theirs).ok()) == Some(bytes)
@@ -57,28 +56,13 @@ fn our_place(workload: Id, run: Id) -> (ours::PlaceArgs, Vec<u8>) {
     (place, run.to_stored().to_vec())
 }
 
+/// The one input of `gpu-jobs` this pack makes with no form of the crate, the run's key, and the names it reads by it.
+/// Every form it hands on or reads is the crate's of the published forms, where its bytes are kept.
 #[test]
-fn every_form_this_pack_spells_for_a_verb_of_gpu_jobs_is_the_crates_own_byte_for_byte() {
+fn the_read_by_the_runs_key_is_gpu_jobs_own_by_its_input_its_name_and_its_word_for_no_order() {
     let id = Id::of(pack_model_training::pure::PURPOSE_RUN, &[b"a run"]);
-    let claim = ours::DeviceClaim { kind: Name::new("gpu"), count: 2, memory_mib: 16_000, features: vec!["bf16".into()], sharing: ours::Sharing::Shared };
-    let request = ours::Request { devices: vec![claim], tools: vec![ours::Tool { name: "trainer".into(), version: "1".into() }], whole_machine: true, ..request() };
-    let pin = ours::WorkloadPin { spec: b"spec".to_vec(), scope_form: Name::new("train.scope.trainer"), args: vec!["a".into()], request: request.clone(), network: Name::new("none"), require: vec![Name::new("gpu")], outputs: vec!["adapter_model.safetensors".into()], retry_safe: true, resumable: false };
-    assert!(same_bytes::<_, pack_gpu_jobs::forms::WorkloadPin>(&pin), "gpu.workload.pin's input");
-    assert!(same_bytes::<_, pack_gpu_jobs::forms::WorkloadRef>(&ours::WorkloadRef { workload: id }), "gpu.workload.pin's answer");
-    let (place, key) = our_place(id, id);
-    let place = ours::PlaceArgs { request: Some(request), cutoff_ms: Some(9), limits: ours::Limits { machines: vec![id], devices: vec!["gpu0".into()], caps: vec!["c".into()] }, wishes: ours::Wishes { machine: Some(id), warm: vec![ours::WarmInput { name: "w".into(), is_cache: true }], role: "r".into() }, retry_on: vec![Name::new("gpu.lost")], after: Some(id), ..place };
-    assert!(same_bytes::<_, (pack_gpu_jobs::forms::PlaceArgs, Vec<u8>)>(&(place, key)), "gpu.order.place's input with the caller's key");
-    assert!(same_bytes::<_, pack_gpu_jobs::forms::OrderOutcome>(&ours::OrderOutcome { order: id, state: ours::OrderState::GivenUp { why: words::ORDER_REFUSED } }), "gpu.order.place's and gpu.order.cancel's answer");
-    assert!(same_bytes::<_, pack_gpu_jobs::forms::CancelArgs>(&ours::CancelArgs { order: id, why: Name::new("train.cancelled"), key: None }), "gpu.order.cancel's input");
-    assert!(same_bytes::<_, pack_gpu_jobs::forms::CancelArgs>(&ours::CancelArgs { order: id, why: words::GIVEN_UP, key: Some(id.to_stored().to_vec()) }), "gpu.order.cancel's input by the caller's key");
     assert!(same_bytes::<_, pack_gpu_jobs::forms::CallerKey>(&id.to_stored().to_vec()), "gpu.order.by_key's input");
     assert_eq!((gpu_names::ORDER_BY_KEY, gpu_names::NO_ORDER_UNDER_KEY), (pack_gpu_jobs::verbs::ORDER_BY_KEY, pack_gpu_jobs::words::NO_ORDER_UNDER_KEY), "the read's and the word's names");
-    assert!(same_bytes::<_, pack_gpu_jobs::forms::OrderRef>(&ours::OrderRef { order: id }), "gpu.order.read's input");
-    let listed = vec![ours::OrderListed { order: id, class: ours::OrderClass::Background, state: ours::OrderState::Placed { n: 2 } }];
-    assert!(same_bytes::<_, Vec<pack_gpu_jobs::forms::OrderListed>>(&listed), "gpu.order.list's answer");
-    assert!(same_bytes::<_, pack_gpu_jobs::forms::OutputAsk>(&ours::OutputAsk { order: id, n: 1, name: Some("adapter_config.json".into()), from: 3, len: 4 }), "gpu.output.read's input");
-    let row = ours::OutputRow { hash: core_pack_api::rows::store::BlobHash::of(b"x"), bytes: 1, declared: true, refused: None };
-    assert!(same_bytes::<_, pack_gpu_jobs::forms::OutputsSeen>(&ours::OutputsSeen { outputs: vec![(1, "adapter_config.json".into(), row)], bytes: b"x".to_vec() }), "gpu.output.read's answer");
 }
 
 /// One act of a person's, its ask confirmed by the Owner when it is held, and the ticks that resume it: what those

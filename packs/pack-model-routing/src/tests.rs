@@ -1,7 +1,10 @@
 //! The declaration and the spine's own pure parts, on their own. The ported rules (`cooldown`, `call_deadline`,
 //! `quote` and the rest) carry their properties at the foot of their own files.
 
-use crate::forms::{AfterFailure, FailureClass, Finish, ImageContent, InputUsage, ModelLimits, OutputUsage, Part, ReasoningKind, Terminal, Usage};
+use crate::forms::{
+    AfterFailure, FailureClass, Finish, ImageContent, InputUsage, ModelLimits, OutputUsage, Part,
+    ReasoningKind, Terminal, Usage, after, of_refused_fill,
+};
 use crate::{declaration, port, schema_fit, verbs};
 use core_pack_api::{Access, PortCall, Undo};
 use proptest::prelude::*;
@@ -43,15 +46,48 @@ fn only_the_attempt_verbs_reach_a_filler_and_only_the_paid_ones_hold_money_and_o
 #[test]
 fn only_a_failure_of_the_request_itself_ends_a_call_and_a_cut_after_the_send_is_not_known_and_every_other_class_hands_on() {
     use FailureClass::*;
-    let ends: BTreeSet<_> = FailureClass::ALL.iter().copied().filter(|class| class.after() == AfterFailure::EndCall).collect();
+    let ends: BTreeSet<_> = FailureClass::ALL
+        .into_iter()
+        .filter(|class| after(*class) == AfterFailure::EndCall)
+        .collect();
     assert_eq!(ends, BTreeSet::from([InvalidRequest, ContextExceeded, ContentFiltered, Unsupported]));
-    let not_known: Vec<_> = FailureClass::ALL.iter().copied().filter(|class| class.after() == AfterFailure::NotKnown).collect();
+    let not_known: Vec<_> = FailureClass::ALL
+        .into_iter()
+        .filter(|class| after(*class) == AfterFailure::NotKnown)
+        .collect();
     assert_eq!(not_known, vec![CutAfterSend]);
-    let hands_on = FailureClass::ALL.iter().filter(|class| class.after() == AfterFailure::HandOn).count();
+    let hands_on = FailureClass::ALL
+        .into_iter()
+        .filter(|class| after(*class) == AfterFailure::HandOn)
+        .count();
     assert_eq!(hands_on, 9, "rate_limited, quota_spent, server_error, timeout, not_sent, route_refused, auth, seat_signed_out, empty");
     let words: BTreeSet<_> = FailureClass::ALL.iter().map(|class| class.word()).collect();
     assert_eq!(words.len(), FailureClass::ALL.len(), "one word for each class");
     assert!(declaration().words.error_words.iter().filter(|word| word.as_str().starts_with("model.failure.")).count() == 14);
+}
+
+/// The word of a class stands with the form (`FailureClass::word` of `forms-model-call`, for every pack that meets a
+/// class): it is the word this pack names for it.
+#[test]
+fn the_word_of_every_failure_class_is_the_one_this_pack_names_for_it() {
+    use crate::words::failure::*;
+    let named = [
+        RATE_LIMITED,
+        QUOTA_SPENT,
+        SERVER_ERROR,
+        TIMEOUT,
+        NOT_SENT,
+        ROUTE_REFUSED,
+        AUTH,
+        SEAT_SIGNED_OUT,
+        EMPTY,
+        INVALID_REQUEST,
+        CONTEXT_EXCEEDED,
+        CONTENT_FILTERED,
+        UNSUPPORTED,
+        CUT_AFTER_SEND,
+    ];
+    assert_eq!(FailureClass::ALL.map(FailureClass::word), named);
 }
 
 /// The rule of the old `provider_finish_reason`.
@@ -123,13 +159,13 @@ proptest! {
 // (it comes after the provider was reached), a read whose end is not known, a word this build does not know.
 #[test]
 fn only_a_refusal_of_the_gate_from_before_the_fillers_entry_hands_on_and_every_other_refusal_of_a_fill_is_an_end_not_known() {
-    use crate::forms::{AfterFailure, FILL_REFUSED_BEFORE_ITS_ENTRY, FILL_ROUTE_REFUSED_BEFORE_ITS_ENTRY, FailureClass};
+    use crate::forms::{FILL_REFUSED_BEFORE_ITS_ENTRY, FILL_ROUTE_REFUSED_BEFORE_ITS_ENTRY};
     for word in FILL_REFUSED_BEFORE_ITS_ENTRY.iter().chain(&FILL_ROUTE_REFUSED_BEFORE_ITS_ENTRY) {
-        assert_eq!(FailureClass::of_refused_fill(word).after(), AfterFailure::HandOn, "{word}");
+        assert_eq!(after(of_refused_fill(word)), AfterFailure::HandOn, "{word}");
     }
-    assert_eq!(FailureClass::of_refused_fill("scope.not_a_member"), FailureClass::RouteRefused);
+    assert_eq!(of_refused_fill("scope.not_a_member"), FailureClass::RouteRefused);
     for word in ["secret.answer_withheld", "gate.read_outcome_unknown", "gate.fill_changed", "gate.send_outcome_unknown", "a-filler.unreadable", "scope.outside_the_world", "gate.a_word_this_build_does_not_know"] {
-        assert_eq!(FailureClass::of_refused_fill(word).after(), AfterFailure::NotKnown, "{word}");
+        assert_eq!(after(of_refused_fill(word)), AfterFailure::NotKnown, "{word}");
     }
 }
 

@@ -8,7 +8,7 @@ use super::{bounded_name, encode, exactly};
 use crate::forms::{
     AttemptAsked, Bind, CallAsked, CallKind, ChooseAsked, Here, Locality, Model, ModelLimits,
     OWN_SERVER_ONLY_PARAM, OfferRow, PaidBy, Part, Provider, Route, RungAsked, SlotRequest,
-    SlotRequestOnRoute, bounds, raw_control_needs, raw_controls_admitted, route_name_of,
+    SlotRequestOnRoute, bounds, limits_of, raw_control_needs, raw_controls_admitted, route_name_of,
     wire_params,
 };
 use crate::{kinds, model_facts, verbs};
@@ -477,7 +477,7 @@ fn build_expected_slot(
     }
     let limits = ModelLimits {
         provider_max_output_tokens: provider.max_output_tokens,
-        ..ModelLimits::of(model)
+        ..limits_of(model)
     };
     let route = Route {
         provider: provider.name.clone(),

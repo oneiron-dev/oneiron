@@ -312,7 +312,7 @@ fn an_end_gce_cannot_take_is_not_asked() {
 /// of the bytes when absent: the bytes without it are the earlier issue's, and read so.
 #[test]
 fn the_offerers_word_on_the_create_is_left_out_of_the_bytes_when_absent() {
-    use crate::rent_port::{RentDown, RentLookUp};
+    use crate::rent_port::{RentDown, RentLookUp, read_whole};
     let id = Id::of(Purpose::new("rented.gce.test"), &[b"k"]);
     let down = RentDown {
         key: id,
@@ -322,14 +322,14 @@ fn the_offerers_word_on_the_create_is_left_out_of_the_bytes_when_absent() {
     };
     let earlier = postcard::to_allocvec(&(id, id, None::<String>)).expect("bytes");
     assert_eq!(postcard::to_allocvec(&down).expect("bytes"), earlier);
-    assert_eq!(RentDown::read(&earlier), Some(down.clone()));
+    assert_eq!(read_whole::<RentDown>(&earlier), Some(down.clone()));
     let look = RentLookUp {
         key: id,
         account: id,
         up_told: None,
     };
     assert_eq!(
-        RentLookUp::read(&postcard::to_allocvec(&(id, id)).expect("bytes")),
+        read_whole::<RentLookUp>(&postcard::to_allocvec(&(id, id)).expect("bytes")),
         Some(look.clone())
     );
     for told in [Some(false), Some(true)] {
@@ -339,7 +339,7 @@ fn the_offerers_word_on_the_create_is_left_out_of_the_bytes_when_absent() {
             ..down.clone()
         };
         assert_eq!(
-            RentDown::read(&postcard::to_allocvec(&with).expect("bytes")),
+            read_whole::<RentDown>(&postcard::to_allocvec(&with).expect("bytes")),
             Some(with.clone())
         );
         let with = RentLookUp {
@@ -347,7 +347,7 @@ fn the_offerers_word_on_the_create_is_left_out_of_the_bytes_when_absent() {
             ..look.clone()
         };
         assert_eq!(
-            RentLookUp::read(&postcard::to_allocvec(&with).expect("bytes")),
+            read_whole::<RentLookUp>(&postcard::to_allocvec(&with).expect("bytes")),
             Some(with.clone())
         );
     }
@@ -359,7 +359,7 @@ fn the_offerers_word_on_the_create_is_left_out_of_the_bytes_when_absent() {
 #[test]
 fn a_create_is_told_sent_not_sent_or_not_confirmed() {
     use crate::gce::body::{UpToldWord, told_create};
-    use crate::rent_port::UpTold;
+    use crate::rent_port::{UpTold, read_whole};
     use core_pack_api::OutsideOutcome;
     let told = |status: u16, body: &str| {
         told_create(&OutsideOutcome::Sent {
@@ -473,11 +473,11 @@ fn a_create_is_told_sent_not_sent_or_not_confirmed() {
         not_confirmed: true,
     };
     assert_eq!(
-        UpTold::read(&postcard::to_allocvec(&unsure).expect("bytes")),
+        read_whole::<UpTold>(&postcard::to_allocvec(&unsure).expect("bytes")),
         Some(unsure)
     );
     assert_eq!(
-        UpTold::read(&postcard::to_allocvec(&plain).expect("bytes")),
+        read_whole::<UpTold>(&postcard::to_allocvec(&plain).expect("bytes")),
         Some(plain)
     );
 }
@@ -529,219 +529,43 @@ fn the_box_carries_the_ports_key_label_byte_for_byte() {
     }
 }
 
-/// The lead's line 4: one request and one answer of each operation of the port, built on both sides with the same
-/// values, are the same bytes as the REAL offerer's forms (pack-gpu-jobs, landed), and each side reads the other's.
+/// A start's ask ends with the terms its quote answered, and the terms with the rate of a kept disk (the lead's rulings
+/// of 3 Dec). Each is left out of the bytes when absent, and may be said to be absent by a zero byte. Bytes in its
+/// place that do not read, or after it, are no ask: never an ask without it.
 #[test]
-fn every_form_of_the_port_is_the_offerers_byte_for_byte() {
-    use crate::rent_port as ours;
-    use pack_gpu_jobs::forms as theirs;
-    fn same<
-        A: serde::Serialize,
-        B: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
-    >(
-        a: &A,
-        b: &B,
-    ) {
-        let bytes = postcard::to_allocvec(a).expect("bytes");
-        assert_eq!(bytes, postcard::to_allocvec(b).expect("bytes"), "{b:?}");
-        assert_eq!(
-            &postcard::from_bytes::<B>(&bytes).expect("the offerer reads ours"),
-            b
-        );
-    }
-    let (key, account) = (
-        Id::of(Purpose::new("rented.gce.test"), &[b"k"]),
-        Id::of(Purpose::new("rented.gce.test"), &[b"a"]),
-    );
-    same(
-        &ours::RentQuoteAsk {
-            account,
-            request: Request::default(),
-            class: "g2-standard-8".into(),
-            region: "us-central1-a".into(),
-        },
-        &theirs::RentQuoteAsk {
-            account,
-            request: theirs::Request::default(),
-            class: "g2-standard-8".into(),
-            region: "us-central1-a".into(),
-        },
-    );
-    let terms = |kept| {
-        (
-            ours::RentTerms {
-                class: "c".into(),
-                region: "r".into(),
-                rate: 3,
-                startup_ms: 1,
-                teardown_ms: 2,
-                rounding_ms: 4,
-                provider_ends_box: true,
-                quoted_at: Moment(5),
-                kept_disk_rate: kept,
-            },
-            theirs::RentTerms {
-                class: "c".into(),
-                region: "r".into(),
-                rate: 3,
-                startup_ms: 1,
-                teardown_ms: 2,
-                rounding_ms: 4,
-                provider_ends_box: true,
-                quoted_at: Moment(5),
-                kept_disk_rate: kept,
-            },
-        )
+fn a_starts_ask_reads_whole_with_and_without_its_last_fields() {
+    use crate::rent_port::{RentTerms, RentUp, read_whole};
+    let id = Id::of(Purpose::new("rented.gce.test"), &[b"k"]);
+    let terms = |kept_disk_rate| RentTerms {
+        class: "c".into(),
+        region: "r".into(),
+        rate: 3,
+        startup_ms: 1,
+        teardown_ms: 2,
+        rounding_ms: 4,
+        provider_ends_box: true,
+        quoted_at: Moment(5),
+        kept_disk_rate,
     };
-    for kept in [None, Some(9)] {
-        let (a, b) = terms(kept);
-        same(&a, &b);
-    }
-    for with in [false, true] {
-        let (a, b) = terms(Some(1));
-        let up = ours::RentUp {
-            key,
-            account,
+    for (terms, last_is_absent) in [
+        (None, true),
+        (Some(terms(None)), true),
+        (Some(terms(Some(9))), false),
+    ] {
+        let up = RentUp {
+            key: id,
+            account: id,
             class: "c".into(),
             region: "r".into(),
             ends_at: Moment(7),
             link: b"l".to_vec(),
-            terms: with.then_some(a),
+            terms,
         };
-        let real = theirs::RentUp {
-            key,
-            account,
-            class: "c".into(),
-            region: "r".into(),
-            ends_at: Moment(7),
-            link: b"l".to_vec(),
-            terms: with.then_some(b),
-        };
-        same(&up, &real);
-        assert_eq!(
-            ours::RentUp::read(&postcard::to_allocvec(&real).expect("bytes")),
-            Some(up),
-            "ours reads the offerer's"
-        );
-    }
-    for up_told in [None, Some(false), Some(true)] {
-        let down = ours::RentDown {
-            key,
-            account,
-            resource: Some("z/n".into()),
-            up_told,
-        };
-        same(
-            &down,
-            &theirs::RentDown {
-                key,
-                account,
-                resource: Some("z/n".into()),
-                up_told,
-            },
-        );
-        assert_eq!(
-            ours::RentDown::read(&postcard::to_allocvec(&down).expect("bytes")),
-            Some(down)
-        );
-        let look = ours::RentLookUp {
-            key,
-            account,
-            up_told,
-        };
-        same(
-            &look,
-            &theirs::RentLookUp {
-                key,
-                account,
-                up_told,
-            },
-        );
-    }
-    for not_confirmed in [false, true] {
-        same(
-            &ours::UpTold {
-                key,
-                sent: false,
-                word: "w".into(),
-                not_confirmed,
-            },
-            &theirs::UpTold {
-                key,
-                sent: false,
-                word: "w".into(),
-                not_confirmed,
-            },
-        );
-    }
-    let word = Name::new("rented.gce.quota");
-    let states = [
-        (ours::RentState::NotThere, theirs::RentState::NotThere),
-        (ours::RentState::Asked, theirs::RentState::Asked),
-        (
-            ours::RentState::Up {
-                resource: "z/n".into(),
-                rate: 3,
-                machine: None,
-            },
-            theirs::RentState::Up {
-                resource: "z/n".into(),
-                rate: 3,
-                machine: None,
-            },
-        ),
-        (
-            ours::RentState::Gone { billed_ms: Some(6) },
-            theirs::RentState::Gone { billed_ms: Some(6) },
-        ),
-        (
-            ours::RentState::Refused { word: word.clone() },
-            theirs::RentState::Refused { word },
-        ),
-        (ours::RentState::TakenAway, theirs::RentState::TakenAway),
-        (ours::RentState::CannotTell, theirs::RentState::CannotTell),
-    ];
-    for (a, b) in &states {
-        same(a, b);
-    }
-    let report = |boxes| ours::RentReport {
-        account,
-        whole: true,
-        boxes,
-    };
-    same(
-        &report(vec![listed_box(&key)]),
-        &theirs::RentReport {
-            account,
-            whole: true,
-            boxes: vec![theirs::ReportedBox {
-                resource: "z/n".into(),
-                key_label: theirs::key_label(key),
-                status: "RUNNING".into(),
-            }],
-        },
-    );
-    // The sweep's listing is the report's box, field for field.
-    let listed = crate::rent_port::ReportedBox {
-        resource: "z/n".into(),
-        key_label: wire::key_label(&key),
-        status: "RUNNING".into(),
-    };
-    same(
-        &listed,
-        &theirs::ReportedBox {
-            resource: "z/n".into(),
-            key_label: theirs::key_label(key),
-            status: "RUNNING".into(),
-        },
-    );
-}
-
-fn listed_box(key: &Id) -> crate::rent_port::ReportedBox {
-    crate::rent_port::ReportedBox {
-        resource: "z/n".into(),
-        key_label: wire::key_label(key),
-        status: "RUNNING".into(),
+        let bytes = postcard::to_allocvec(&up).expect("bytes");
+        let followed_by = |last: u8| read_whole::<RentUp>(&[&bytes[..], &[last]].concat());
+        assert_eq!(read_whole::<RentUp>(&bytes), Some(up.clone()));
+        assert_eq!(followed_by(0), last_is_absent.then_some(up));
+        assert_eq!(followed_by(7), None);
     }
 }
 

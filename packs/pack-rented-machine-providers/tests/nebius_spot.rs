@@ -169,7 +169,8 @@ impl CompiledBody for Gpu {
         let verb = self.0.verbs.iter().find(|v| &v.name == name).unwrap();
         let args = read_input(verb, &cx.place, input)?.args;
         if name == &TOLD {
-            self.1.lock().unwrap().push(UpTold::read(&args).unwrap());
+            let told = rent::read_whole(&args).unwrap();
+            self.1.lock().unwrap().push(told);
             return Ok(Answer::default());
         }
         let call = PortCall::new(rent::PORT, verb.ports[0].operation.clone()).filled_by(spot::PACK);

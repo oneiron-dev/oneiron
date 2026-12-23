@@ -105,8 +105,7 @@ fn a_providers_finish_reason_with_an_authored_prefix_is_stored_behind_provider_b
 /// The order of the closed list is the names file's: postcard numbers the variants from 0 in that order.
 #[test]
 fn the_failure_classes_encode_in_the_order_of_the_names_file() {
-    let order = FailureClass::ALL_FOR_TESTS;
-    for (number, class) in order.into_iter().enumerate() {
+    for (number, class) in FailureClass::ALL.into_iter().enumerate() {
         assert_eq!(postcard::to_allocvec(&class).expect("plain data"), vec![number as u8]);
     }
 }
@@ -116,7 +115,7 @@ proptest! {
     /// character's edge; at most 8 reset moments, the earliest, in order; a spent kind only on a spent quota.
     #[test]
     fn a_failure_is_bounded_as_the_port_carries_it(detail in "\\PC{0,300}", resets in proptest::collection::vec(any::<u64>(), 0..20), class in 0usize..14) {
-        let class = crate::forms::FailureClass::ALL_FOR_TESTS[class];
+        let class = FailureClass::ALL[class];
         let failure = bounded(Failure { class, retry_after_secs: None, resets_at: resets.clone(), spent: Some(SpentKind::Window), detail: detail.clone() });
         prop_assert!(failure.detail.len() <= DETAIL_MAX_BYTES);
         prop_assert!(detail.starts_with(&failure.detail));
@@ -173,12 +172,14 @@ mod openai_image_answer {
 }
 
 mod capabilities {
-    use crate::forms::{CallKind, Message, ModelLimits, Part, Role, Route, SlotRequest, ToolSpec};
+    use crate::forms::{
+        CallKind, Message, ModelLimits, Part, Role, Route, SlotRequest, ToolSpec, limits_not_stated,
+    };
     use std::collections::BTreeMap;
 
     fn request(parts: Vec<Part>, tools: Vec<ToolSpec>) -> SlotRequest {
         let route = Route { provider: "p".into(), codec: "openai.chat".into(), host: None, base_path: "/v1".into(), login: None };
-        SlotRequest { kind: CallKind::Generate, model: "m".into(), route, messages: vec![Message { role: Role::User, parts }], tools, params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None, raw_controls: Vec::new() }
+        SlotRequest { kind: CallKind::Generate, model: "m".into(), route, messages: vec![Message { role: Role::User, parts }], tools, params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: limits_not_stated(), voice: None, raw_controls: Vec::new() }
     }
 
     /// Old `OutputCap::apply` took the body AFTER the caller's raw provider options were laid over it: an option
@@ -193,7 +194,7 @@ mod capabilities {
         asked.params.insert("max_output_tokens".into(), "100".into());
         asked.provider_options.insert("openai".into(), r#"{"max_tokens":99999,"max_completion_tokens":50000}"#.into());
         asked.provider_options.insert("anthropic".into(), r#"{"max_tokens":99999}"#.into());
-        let limits = ModelLimits::not_stated();
+        let limits = limits_not_stated();
         let chat = body(crate::chat::build_request(&asked, &limits, false).expect("chat"));
         assert_eq!((chat["max_tokens"].clone(), chat.get("max_completion_tokens")), (json!(100), None), "{chat}");
         let messages = body(crate::messages::build_request(&asked, &limits, 4096, false).expect("messages"));
@@ -202,7 +203,11 @@ mod capabilities {
         assert_eq!((responses["max_output_tokens"].clone(), responses.get("max_tokens"), responses.get("max_completion_tokens")), (json!(100), None, None), "{responses}");
 
         // The provider row's ceiling: sent when none is asked, the lower of it and what is asked, under the model's own.
-        let row = |provider: u64, model: u64| ModelLimits { provider_max_output_tokens: provider, max_output_tokens: model, ..ModelLimits::not_stated() };
+        let row = |provider: u64, model: u64| ModelLimits {
+            provider_max_output_tokens: provider,
+            max_output_tokens: model,
+            ..limits_not_stated()
+        };
         let caps = |params: &[(&str, &str)], limits: &ModelLimits| -> [Value; 4] {
             let mut asked = request(vec![Part::Text { text: "hi".into(), signature: None }], Vec::new());
             asked.params = params.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
@@ -239,7 +244,10 @@ mod embedding_width {
 
 /// The forms the spine sends through the crate's one multipart writer: the image edit and the transcription.
 mod forms_sent {
-    use crate::forms::{CallKind, FailureClass, ImageContent, Message, Part, Role, Route, SlotRequest};
+    use crate::forms::{
+        CallKind, FailureClass, ImageContent, Message, Part, Role, Route, SlotRequest,
+        limits_not_stated,
+    };
     use crate::media::{OPENAI_EDITS_PATH, OPENAI_GENERATIONS_PATH, TRANSCRIPTIONS_PATH, openai_image_request, transcription_answer, transcription_request};
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
@@ -249,7 +257,7 @@ mod forms_sent {
     fn request(kind: CallKind, parts: Vec<Part>, params: &[(&str, &str)]) -> SlotRequest {
         let route = Route { provider: "p".into(), codec: "c".into(), host: None, base_path: "/v1".into(), login: None };
         let params: BTreeMap<String, String> = params.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
-        SlotRequest { kind, model: "stand-in-model".into(), route, messages: vec![Message { role: Role::User, parts }], tools: Vec::new(), params, provider_options: BTreeMap::new(), schema: None, deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None, raw_controls: Vec::new() }
+        SlotRequest { kind, model: "stand-in-model".into(), route, messages: vec![Message { role: Role::User, parts }], tools: Vec::new(), params, provider_options: BTreeMap::new(), schema: None, deadline: None, limits: limits_not_stated(), voice: None, raw_controls: Vec::new() }
     }
 
     fn text(words: &str) -> Part {

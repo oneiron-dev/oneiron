@@ -20,8 +20,8 @@ licence/hash/state/failover and offline-no-payment rules, organ-side logic in is
 - the declaration whole (brief section 2), its names published (`NAMES.md` of the job), and validated by the core's
   own `core_pack::validate`;
 - the forms: the pin of a model's weights (its recipe), the row of `local.weights`, the verbs' inputs and answers,
-  and the forms of `model.slot` copied from model-routing's published names and compared with that pack's own forms
-  byte for byte;
+  and the forms of `model.slot`, named from the crates model-routing publishes them in (`forms-model-slot`,
+  `forms-model-call`), where their bytes are kept;
 - one module per rule, each naming its old file and lines: `weights_licence` (the licence line), `weights_pin` (the
   pin and the one outside request), `weights_state` (the hash and the state), `this_machine` (the process line),
   `slot_failure` (the failover line), `served_at_home` (the no-payment line);

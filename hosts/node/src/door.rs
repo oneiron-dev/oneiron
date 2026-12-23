@@ -1240,7 +1240,7 @@ impl Host {
         use core_pack_api::decls::setting::{SlotStanding, Source, ValueInForce};
         use core_rows::store::{RowKey, View};
         use pack_gpu_jobs::forms::JobTicket;
-        use pack_model_routing::forms::{Bind, CallKind, OffersAsked, OffersShownOnRoutes};
+        use pack_model_routing::forms::{Bind, CallKind, OffersAsked, read_whole};
         use pack_model_routing::{keys as model_keys, verbs as model_verbs};
 
         #[derive(serde::Deserialize)]
@@ -1480,7 +1480,7 @@ impl Host {
                 &asked_bytes,
             ) {
                 Ok(CallAnswer::Done { output, .. }) => {
-                    let Some(shown) = OffersShownOnRoutes::read_whole(&output) else {
+                    let Some(shown) = read_whole(&output) else {
                         return json!({"status": "no_answer"});
                     };
                     // `shown_raw` stays the offers on their routes alone: a program from before the

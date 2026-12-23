@@ -6,13 +6,17 @@ edition.workspace = true
 publish.workspace = true
 
 # A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this). It calls the hub
-# (`model.transcribe`), `gpu-jobs`, `entity-resolution` and `speaker-recognition` by their names alone.
+# (`model.transcribe`), `gpu-jobs`, `entity-resolution` and `speaker-recognition` by their names alone; the hub's and
+# gpu-jobs' forms are the crates' of their published forms.
 
 [package.metadata.order]
 layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-gpu = { path = "../forms-gpu" }
+forms-model-call = { path = "../forms-model-call" }
+forms-model-slot = { path = "../forms-model-slot" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # The audio the hub's slot carries is standard base64 text; the same library and version the mail and model-wire

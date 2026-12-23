@@ -179,7 +179,8 @@ pub struct Terminal {
     pub partial: Option<Failure>,
 }
 
-/// The closed list of failure classes a filler answers. The walk holds the one rule for each (`FailureClass::after`).
+/// The closed list of failure classes a filler answers. The walk holds the one rule for each (`pack-model-routing`'s
+/// `forms::after`).
 ///
 /// How the old engine's errors (old `crates/oneiron-model/src/llm/error.rs`) fall into it, for a filler that ports an
 /// old transport: rate limited -> `RateLimited` (with `retry_after_secs`, `resets_at`); quota spent -> `QuotaSpent`

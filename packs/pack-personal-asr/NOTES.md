@@ -13,9 +13,10 @@ Measured on the builders' machine, shared with other builders, at the mend run's
   MENDED-3: 34 tests at the third mend run's last commit: 9 of the pure parts and the declaration, 25 doors through the
   base host; the run added 3 lines of code and 26 of tests.
 - Lines of Rust: 3,543 (2,193 code, 1,350 tests); the mend run added 137 and took out 58 lines of code, added 206 and
-  took out 28 of tests. Of the code, 495 lines are forms of other packs spelled again (`slot_forms.rs`, the hub's;
-  `gpu_forms.rs`, gpu-jobs'): a pack names no other pack's crate, and a test compares them byte for byte with the real
-  crates. The brief estimated 1,800 lines with the tests.
+  took out 28 of tests. The brief estimated 1,800 lines with the tests.
+- The forms of other packs stand in the crates of the published forms, which this pack names: the hub's in
+  `slot_forms.rs` (`forms-model-call`, `forms-model-slot`), gpu-jobs' in `gpu_forms.rs` (`forms-gpu`). It spells none
+  of them, and reads each answer as the whole published form.
 
 No old code: the brief's section 3 is the list of cases (a recipe read as DATA; nothing of it is in the tree).
 

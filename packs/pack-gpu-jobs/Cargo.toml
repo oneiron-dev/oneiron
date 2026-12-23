@@ -12,6 +12,11 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-gpu = { path = "../forms-gpu" }
+forms-model-call = { path = "../forms-model-call" }
+forms-model-slot = { path = "../forms-model-slot" }
+forms-talk = { path = "../forms-talk" }
+forms-tasks = { path = "../forms-tasks" }
 serde = { workspace = true }
 postcard = { workspace = true }
 

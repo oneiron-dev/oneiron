@@ -3,9 +3,9 @@ use super::{Statement, refuse};
 use crate::rent_port as rent;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::scope::Moment;
 use core_pack_api::{FarAnswer, FormWalker, OutcomeTold, RequestFrame};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+pub(super) use forms_gpu::{Ask, Offer};
+use serde::{Serialize, de::DeserializeOwned};
 
 pub(super) const FRAME: Name = Name::new("rented.nebius.form.frame");
 pub(super) const FAR: Name = Name::new("rented.nebius.form.far");
@@ -27,37 +27,6 @@ pub(super) fn walk(w: &mut impl FormWalker) {
     w.form::<Statement>(REPORT);
     w.form::<RequestFrame>(FRAME);
     w.form::<FarAnswer>(FAR);
-}
-
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Ask {
-    pub rent: rent::RentQuoteAsk,
-    pub order: Id,
-    pub count: u16,
-    pub span: u64,
-    pub currency: Name,
-    pub limit: Moment,
-    pub scope: Id,
-    pub job: Id,
-    pub candidates: Vec<String>,
-}
-
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Offer {
-    pub ask: Ask,
-    pub pack: Name,
-    pub class: String,
-    pub region: String,
-    pub read_at: Moment,
-    pub expires: Moment,
-    pub ends_at: Moment,
-    pub tariff: Id,
-    pub opening: u64,
-    pub maximum: u64,
-    pub supported: bool,
-    pub custody_until: Moment,
-    #[serde(with = "core_pack_api::rows::form::bytes")]
-    pub terms: Vec<u8>,
 }
 
 pub(super) fn encode<T: Serialize>(value: &T) -> Vec<u8> {

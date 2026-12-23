@@ -28,6 +28,7 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey};
 use core_pack_api::{ActInput, InnerCall};
+use forms_tasks::Brief;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -514,18 +515,6 @@ fn dispatch(bytes: &[u8]) -> Option<DispatchSeen> {
     let (body, len) = bytes.split_last_chunk::<4>()?;
     let start = body.len().checked_sub(u32::from_le_bytes(*len) as usize)?;
     exact::<Option<DispatchSeen>>(&body[start..]).ok()?
-}
-
-// The fields of tasks.brief in postcard order. Hash only the brief, not the
-// task, revision numbers or priority surrounding it.
-#[derive(Deserialize, Serialize)]
-struct Brief {
-    objective: String,
-    intent: String,
-    limits: Vec<String>,
-    read_first: Vec<String>,
-    done_means: Vec<String>,
-    ask_when: Vec<String>,
 }
 
 fn current_brief(bytes: &[u8], seen: &DispatchSeen) -> bool {

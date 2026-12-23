@@ -1098,7 +1098,8 @@ fn statement(
     core: &dyn CoreCalls,
     args: &[u8],
 ) -> Result<Answer, Refusal> {
-    let ask = RentLookUp::read(args).ok_or_else(|| unreadable("the statement's ask"))?;
+    let ask: RentLookUp =
+        rent::read_whole(args).ok_or_else(|| unreadable("the statement's ask"))?;
     let (_, lease) = lease_of(cx, view, &ask.account, &ask.key)
         .ok_or_else(|| Refusal::new(words::NO_SUCH_LEASE, "no lease of that key"))?;
     let lease = live_lease(core, lease);
@@ -1135,9 +1136,9 @@ impl CompiledBody for RunpodBody {
             .find(|verb| &verb.name == name);
         let no_verb = || Refusal::new(words::NO_SUCH_ENTRY, format!("{PACK} has no verb {name}"));
         let args = read_input(verb.ok_or_else(no_verb)?, &cx.place, input)?.args;
-        let start = || RentUp::read(&args).ok_or_else(|| unreadable("the start's ask"));
-        let end_ask = || RentDown::read(&args).ok_or_else(|| unreadable("the end's ask"));
-        let look = || RentLookUp::read(&args).ok_or_else(|| unreadable("the look-up's ask"));
+        let start = || rent::read_whole(&args).ok_or_else(|| unreadable("the start's ask"));
+        let end_ask = || rent::read_whole(&args).ok_or_else(|| unreadable("the end's ask"));
+        let look = || rent::read_whole(&args).ok_or_else(|| unreadable("the look-up's ask"));
         match name {
             n if n == &verbs::QUOTE => quote(cx, view, core, read(&args, "the quote's ask")?),
             n if n == &verbs::UP => up(cx, view, core, start()?),

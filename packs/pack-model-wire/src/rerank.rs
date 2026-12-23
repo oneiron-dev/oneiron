@@ -133,14 +133,14 @@ pub fn ended(scores: &[Option<f32>], failed: Option<Failure>) -> WireResult<(Vec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::Route;
+    use crate::forms::{Route, limits_not_stated};
     use proptest::prelude::*;
     use std::collections::BTreeMap;
 
     fn request(messages: Vec<(Role, Vec<&str>)>) -> SlotRequest {
         let route = Route { provider: "p".into(), codec: "cohere.rerank".into(), host: None, base_path: "/v1".into(), login: None };
         let messages = messages.into_iter().map(|(role, texts)| Message { role, parts: texts.into_iter().map(|text| Part::Text { text: text.into(), signature: None }).collect() }).collect();
-        SlotRequest { kind: CallKind::Rerank, model: "stand-in-reranker".into(), route, messages, tools: Vec::new(), params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None, raw_controls: Vec::new() }
+        SlotRequest { kind: CallKind::Rerank, model: "stand-in-reranker".into(), route, messages, tools: Vec::new(), params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: limits_not_stated(), voice: None, raw_controls: Vec::new() }
     }
 
     proptest! {

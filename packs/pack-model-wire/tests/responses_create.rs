@@ -1,5 +1,5 @@
 use pack_model_wire::forms::{
-    CallKind, Message, ModelLimits, Part, Role, Route, SlotRequest, ToolSpec,
+    CallKind, Message, Part, Role, Route, SlotRequest, ToolSpec, limits_not_stated,
 };
 use pack_model_wire::responses::{ResponsesChain, ResponsesTurn, build_turn};
 use serde_json::{Value, json};
@@ -41,7 +41,7 @@ fn request() -> SlotRequest {
         provider_options: [("openai".into(), options.to_string())].into(),
         schema: None,
         deadline: None,
-        limits: ModelLimits::not_stated(),
+        limits: limits_not_stated(),
         voice: None,
         raw_controls: vec![],
     }

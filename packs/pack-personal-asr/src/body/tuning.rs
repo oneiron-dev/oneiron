@@ -6,10 +6,16 @@ use super::{AsrBody, adapters_of, answer, draft, in_force, person, row_of, rows_
 use core_pack_api::rows::scope::Place;
 use crate::body::adapters::{compared_with, put_in_force};
 use crate::forms::{DecodeAsked, Decoded, JobDone, RunRef, RunSeen, TuneAsked};
-use crate::gpu_forms::{self, Limits, OrderClass, OrderOutcome, OrderRef, OrderSeenHead, OrderState, OutputAsk, OutputsSeen, PlaceArgs, Wait, Wishes};
+use crate::gpu_forms::{
+    self, Limits, OrderClass, OrderOutcome, OrderRef, OrderSeen, OrderState, OutputAsk,
+    OutputsSeen, PlaceArgs, Wait, Wishes,
+};
 use crate::rows::{self, AdapterRow, AdapterState, ClipRow, LabelBy, LabelRow, Numbers, RunEnd, RunRow, Split};
 use crate::scoring::{self, Pair};
-use crate::slot_forms::{AttemptAnsweredHead, AttemptAsked, Bind, CallAsked, CallKind, Locality, Message, OfferAble, OffersAsked, OffersShownHead, Part, Role, SlotAnswer};
+use crate::slot_forms::{
+    AttemptAnswered, AttemptAsked, Bind, CallAsked, CallKind, Locality, Message, OfferAble,
+    OffersAsked, OffersShown, Part, Role, SlotAnswer,
+};
 use crate::{keys, kinds, other, ports, verbs, words};
 use base64::Engine;
 use core_pack_api::base::fingerprint::Id;
@@ -221,9 +227,9 @@ impl AsrBody {
                 if !matches!(run.end, RunEnd::Waits { .. } | RunEnd::Runs) {
                     continue;
                 }
-                let head: OrderSeenHead = match inner(core, &other::GPU_ORDER_READ, args_of(&OrderRef { order: run.order })) {
+                let seen: OrderSeen = match inner(core, &other::GPU_ORDER_READ, args_of(&OrderRef { order: run.order })) {
                     Inner::Done(bytes) => match postcard::take_from_bytes(&bytes) {
-                        Ok((head, _)) => head,
+                        Ok((seen, _)) => seen,
                         Err(_) => continue,
                     },
                     Inner::Held(held) => return Ok(Answer { batch, ..Answer::waiting_on(held) }),
@@ -232,7 +238,7 @@ impl AsrBody {
                         continue;
                     }
                 };
-                let end = if head.state.state == OrderState::Done {
+                let end = if seen.state.state == OrderState::Done {
                     match self.settle_one(cx, view, core, person, &run, row.place, &mut batch, &mut settled)? {
                         Runtime::Answered(end) => end,
                         Runtime::Held(held) => return Ok(Answer { batch, ..Answer::waiting_on(held) }),
@@ -242,7 +248,7 @@ impl AsrBody {
                         }
                     }
                 } else {
-                    end_of(&head.state.state)
+                    end_of(&seen.state.state)
                 };
                 if end != run.end {
                     if let RunEnd::Waits { blocked } = &end {
@@ -323,7 +329,7 @@ impl AsrBody {
         let bind = Bind::Role(self.text(cx, &keys::TEACHER_ROLE));
         let mut done = JobDone::default();
         let able: Vec<OfferAble> = match inner(core, &other::OFFERS, args_of(&OffersAsked { bind: bind.clone(), kind: CallKind::Transcribe })) {
-            Inner::Done(bytes) => postcard::take_from_bytes::<OffersShownHead>(&bytes).map(|(head, _)| head.able).unwrap_or_default(),
+            Inner::Done(bytes) => postcard::take_from_bytes::<OffersShown>(&bytes).map(|(shown, _)| shown.able).unwrap_or_default(),
             Inner::Held(held) => return Ok(Answer::waiting_on(held)),
             Inner::Not(_) => Vec::new(),
         };
@@ -357,14 +363,21 @@ impl AsrBody {
                 let asked = AttemptAsked { offer: teacher.offer.clone(), kind: CallKind::Transcribe, call, ends_when_held: false };
                 let attempt = ActInput { binds: vec![key.clone()], ..args_of(&asked) };
                 let served = match inner(core, &other::ATTEMPT_FREE_UNKEPT, attempt) {
-                    Inner::Done(bytes) => postcard::take_from_bytes::<AttemptAnsweredHead>(&bytes).map(|(head, _)| head).ok(),
+                    Inner::Done(bytes) => postcard::take_from_bytes::<AttemptAnswered>(&bytes).map(|(answered, _)| answered).ok(),
                     Inner::Held(held) => return Ok(Answer { batch, ..Answer::waiting_on(held) }),
                     Inner::Not(refusal) => {
                         done.waiting.push(refusal.word.as_str().to_string());
                         None
                     }
                 };
-                let Some(AttemptAnsweredHead { answer: SlotAnswer::Served { parts, .. }, locality, .. }) = served else { continue };
+                let Some(AttemptAnswered {
+                    answer: SlotAnswer::Served { parts, .. },
+                    locality,
+                    ..
+                }) = served
+                else {
+                    continue;
+                };
                 // Served elsewhere than the offer said: no label is kept from it.
                 if locality != teacher.locality {
                     continue;

@@ -1,6 +1,6 @@
 //! The pack's input and output forms, encoded with postcard, fields in the order written. The core never reads
-//! them; their names in the declaration are [`names`]. The forms of `gpu-jobs` this pack places an order with are
-//! spelt again in [`gpu`], byte for byte from that pack's published names.
+//! them; their names in the declaration are [`names`]. The forms of `gpu-jobs` this pack places an order with stand in
+//! [`gpu`], from the crate of the forms that pack publishes.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -666,6 +666,8 @@ pub struct ProbeOutcome {
 }
 
 /// Operation `fetch`: one stretch of one returned file; the answer is the bytes as they are.
+// OWN FORM: the request of an operation of this pack's own port `train.compute`, which a service of training fills. It
+// has the members of `gpu-jobs`' `ScopeOutputAsk` (a stretch of a scope's output) and nothing to do with that port.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComputeFetch {
     pub key: Id,
@@ -674,137 +676,20 @@ pub struct ComputeFetch {
     pub len: u64,
 }
 
-/// The forms of `gpu-jobs` this pack uses, spelt again from its published names (fourth issue), fields in order.
+/// The forms of `gpu-jobs` this pack uses, from the crate of the forms that pack publishes. An answer is read as the
+/// whole form: `gpu.order.read` answers an [`OrderSeen`], `gpu.order.by_key` one or none, and the answer of
+/// `gpu.order.bound` begins with one.
 pub mod gpu {
     use core_pack_api::base::fingerprint::{Id, Purpose};
-    use core_pack_api::base::register::Name;
-    use core_pack_api::rows::scope::Moment;
     use core_pack_api::rows::scope::Place;
-    use core_pack_api::rows::store::BlobHash;
-    use serde::{Deserialize, Serialize};
+    pub use forms_gpu::{
+        AttemptPhase, AttemptRow, Blocker, CancelArgs, CancelSeen, CheckpointSeen, Decision,
+        DeviceClaim, End, Limits, OrderClass, OrderListed, OrderOutcome, OrderRef, OrderRow,
+        OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputsSeen, PlaceArgs,
+        PlacementRow, Request, Sharing, StopKind, TicketSeen, Tool, Wait, WarmInput, Wishes,
+        WorkloadPin, WorkloadRef,
+    };
 
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Request {
-        pub threads: u32,
-        pub memory_mib: u64,
-        pub disk_mib: u64,
-        pub devices: Vec<DeviceClaim>,
-        pub tools: Vec<Tool>,
-        pub whole_machine: bool,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct DeviceClaim {
-        pub kind: Name,
-        pub count: u32,
-        pub memory_mib: u64,
-        pub features: Vec<String>,
-        pub sharing: Sharing,
-    }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Sharing {
-        Exclusive,
-        Shared,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Tool {
-        pub name: String,
-        pub version: String,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct WorkloadPin {
-        pub spec: Vec<u8>,
-        pub scope_form: Name,
-        pub args: Vec<String>,
-        pub request: Request,
-        pub network: Name,
-        pub require: Vec<Name>,
-        pub outputs: Vec<String>,
-        pub retry_safe: bool,
-        pub resumable: bool,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct WorkloadRef {
-        pub workload: Id,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-    pub struct Limits {
-        pub machines: Vec<Id>,
-        pub devices: Vec<String>,
-        pub caps: Vec<String>,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-    pub struct Wishes {
-        pub machine: Option<Id>,
-        pub warm: Vec<WarmInput>,
-        pub role: String,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct WarmInput {
-        pub name: String,
-        pub is_cache: bool,
-    }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum OrderClass {
-        Interactive,
-        Normal,
-        Background,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Wait {
-        No,
-        Until(Moment),
-        Open,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct PlaceArgs {
-        pub workload: Id,
-        pub request: Option<Request>,
-        pub cutoff_ms: Option<u64>,
-        pub limits: Limits,
-        pub wishes: Wishes,
-        pub class: OrderClass,
-        pub wait: Wait,
-        pub retry_on: Vec<Name>,
-        pub rent_from: Option<Id>,
-        pub after: Option<Id>,
-        pub output_to: Option<Id>,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Blocker {
-        pub word: Name,
-        pub machine: Option<Id>,
-        pub key: Option<Name>,
-        pub clears_at: Option<Moment>,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum OrderState {
-        Open {
-            blocked: Vec<Blocker>,
-            earliest: Option<Moment>,
-        },
-        Placed {
-            n: u16,
-        },
-        Done,
-        GivenUp {
-            why: Name,
-        },
-        Cancelled,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct OrderOutcome {
-        pub order: Id,
-        pub state: OrderState,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct CancelArgs {
-        pub order: Id,
-        pub why: Name,
-        /// The caller's key in the place of the order's id (twelfth issue): `order` is then not read. At the end of
-        /// the form and left out of the bytes when absent. This pack writes the form and never reads it.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub key: Option<Vec<u8>>,
-    }
     /// gpu-jobs' purpose of the id of an order placed under a caller's key (its `purposes::ORDER_BY_KEY`).
     pub const ORDER_BY_KEY: Purpose = Purpose::new("gpu.order_by_key");
 
@@ -821,156 +706,5 @@ pub mod gpu {
                 key,
             ],
         )
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct OrderRef {
-        pub order: Id,
-    }
-    /// `gpu.output` row body: an output's hash and length; its bytes are large bytes bound to the row.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct OutputRow {
-        pub hash: BlobHash,
-        pub bytes: u64,
-        pub declared: bool,
-        pub refused: Option<Name>,
-    }
-    /// `gpu.order`'s row as `gpu.order.read` answers it: the fields of `PlaceArgs` with `request` not optional.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct OrderRow {
-        pub workload: Id,
-        pub request: Request,
-        pub cutoff_ms: Option<u64>,
-        pub limits: Limits,
-        pub wishes: Wishes,
-        pub class: OrderClass,
-        pub wait: Wait,
-        pub retry_on: Vec<Name>,
-        pub rent_from: Option<Id>,
-        pub after: Option<Id>,
-        pub output_to: Option<Id>,
-        pub network: Name,
-        pub placed_at: Moment,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct OrderStateRow {
-        pub state: OrderState,
-        pub tries_by_cause: std::collections::BTreeMap<String, u32>,
-        pub retry_not_before: Option<Moment>,
-    }
-    /// One order of `gpu.order.list`'s answer (`Vec<OrderListed>`).
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct OrderListed {
-        pub order: Id,
-        pub class: OrderClass,
-        pub state: OrderState,
-    }
-    /// The first three fields of `gpu.order.read`'s `OrderSeen`, read with `postcard::take_from_bytes` where the
-    /// order's state is all that is asked for.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct OrderSeenHead {
-        pub order: Id,
-        pub row: OrderRow,
-        pub state: OrderStateRow,
-    }
-    /// `gpu.order.read`'s whole answer: what the take reads. An attempt, its placement and its outputs are each
-    /// listed under the attempt's number.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct OrderSeen {
-        pub order: Id,
-        pub row: OrderRow,
-        pub state: OrderStateRow,
-        pub cancelled: Option<CancelSeen>,
-        pub placements: Vec<(u16, PlacementRow)>,
-        pub attempts: Vec<(u16, AttemptRow)>,
-        pub outputs: Vec<(u16, String, OutputRow)>,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct CancelSeen {
-        pub why: Name,
-        pub at: Moment,
-        pub kind: StopKind,
-        pub checkpoint_asked_at: Option<Moment>,
-        pub checkpoint: Option<CheckpointSeen>,
-        pub sent: Option<StopKind>,
-        pub ended_by: Option<StopKind>,
-    }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum StopKind {
-        Graceful,
-        Force,
-    }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct CheckpointSeen {
-        pub digest: BlobHash,
-        pub at: Moment,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct PlacementRow {
-        pub machine: Id,
-        pub devices: Vec<String>,
-        pub box_id: Option<Id>,
-        pub hold: Option<Id>,
-        pub key: Id,
-        pub ranked: Decision,
-        pub placed: Decision,
-        pub at: Moment,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Decision {
-        pub options: Vec<String>,
-        pub pick: String,
-        pub by: Name,
-        pub why: String,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct AttemptRow {
-        pub phase: AttemptPhase,
-        pub key: Id,
-        pub machine: Id,
-        pub try_number: u32,
-        pub cutoff_at: Option<Moment>,
-        pub started_at: Moment,
-        pub end: Option<End>,
-        pub unconfirmed_since: Option<Moment>,
-        pub launch_not_asked: bool,
-        pub lookup_erred_since: Option<Moment>,
-        pub output_owed_since: Option<Moment>,
-    }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum AttemptPhase {
-        Asked,
-        Running,
-        Stopping,
-        Ended,
-        Unconfirmed,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct End {
-        pub cause: Name,
-        pub occupied_ms: u64,
-        pub exit: Option<i32>,
-        pub checkpoint: Option<BlobHash>,
-    }
-    /// `gpu.order.for_ticket`'s answer to a ticket's lead: when the ticket was authorised, and the order it became.
-    /// `gpu.order.bound` then answers that order, and its first bytes are an [`OrderSeenHead`].
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct TicketSeen {
-        pub authorised_at: Moment,
-        pub order: Option<Id>,
-    }
-    /// `gpu.output.read`'s input: with `name: None`, the order's outputs; with a name, a stretch of its bytes.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct OutputAsk {
-        pub order: Id,
-        pub n: u16,
-        pub name: Option<String>,
-        pub from: u64,
-        pub len: u64,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct OutputsSeen {
-        pub outputs: Vec<(u16, String, OutputRow)>,
-        pub bytes: Vec<u8>,
     }
 }

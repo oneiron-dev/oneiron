@@ -7,7 +7,9 @@
 use crate::caller::{ATTEMPT, Attempt, home, vault_reaching};
 use core_gate::core_body::part_a::setting::SET;
 use core_pack_api::decls::setting::Value;
-use pack_model_wire::forms::{CallKind, Message, ModelLimits, Part, Role, Route, SlotRequest};
+use pack_model_wire::forms::{
+    CallKind, Message, Part, Role, Route, SlotRequest, limits_not_stated,
+};
 use pack_model_wire::{Wire, keys};
 use proofs_host::{Answer, Route as ServiceRoute, Service, Vault};
 use std::collections::BTreeMap;
@@ -33,7 +35,7 @@ fn generate_at(host: &str) -> Attempt {
         provider_options: BTreeMap::new(),
         schema: None,
         deadline: None,
-        limits: ModelLimits::not_stated(),
+        limits: limits_not_stated(),
         voice: None,
         raw_controls: Vec::new(),
     };

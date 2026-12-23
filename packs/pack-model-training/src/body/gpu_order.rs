@@ -67,7 +67,7 @@ impl TrainBody {
     /// when none stands. A read that does not answer leaves the dispatch unsettled: nothing is placed to learn it.
     pub(super) fn order_under_key(core: &dyn CoreCalls, run: Id) -> Result<Result<Option<(Id, gpu::OrderState)>, Answer>, Refusal> {
         match nested(core, &gpu_names::ORDER_BY_KEY, &run.to_stored().to_vec()) {
-            InnerCall::Done(bytes) => Ok(Ok(postcard::take_from_bytes::<Option<gpu::OrderSeenHead>>(&bytes).or_else(|_| refuse(words::INPUT_UNREADABLE, "gpu.order.by_key's answer does not decode"))?.0.map(|seen| (seen.order, seen.state.state)))),
+            InnerCall::Done(bytes) => Ok(Ok(postcard::take_from_bytes::<Option<gpu::OrderSeen>>(&bytes).or_else(|_| refuse(words::INPUT_UNREADABLE, "gpu.order.by_key's answer does not decode"))?.0.map(|seen| (seen.order, seen.state.state)))),
             InnerCall::Held(held) => Ok(Err(Answer::waiting_on(held))),
             other => refuse(words::DISPATCH_NOT_SETTLED, format!("the run is dispatching and gpu.order.by_key did not tell whether its order stands ({other:?}): nothing is placed to learn it")),
         }
@@ -122,7 +122,7 @@ impl TrainBody {
     ) -> Result<Result<Behind, Answer>, Refusal> {
         // What gpu-jobs says of the order: `Ok(None)` when it does not tell, `Ok(Some(Nothing))` when none stands.
         let read = || match nested(core, &gpu_names::ORDER_READ, &gpu::OrderRef { order }) {
-            InnerCall::Done(bytes) => Ok(postcard::take_from_bytes::<gpu::OrderSeenHead>(&bytes).ok().map(|(seen, _)| match seen.state.state {
+            InnerCall::Done(bytes) => Ok(postcard::take_from_bytes::<gpu::OrderSeen>(&bytes).ok().map(|(seen, _)| match seen.state.state {
                 _ if own.is_some_and(|own| own != seen.row.workload) => Some(Behind::Nothing),
                 gpu::OrderState::GivenUp { .. } | gpu::OrderState::Cancelled => Some(Behind::Nothing),
                 gpu::OrderState::Done => Some(Behind::Done(order)),

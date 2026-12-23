@@ -78,6 +78,7 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::WorkloadPin, pack_gpu_jobs::forms::WorkloadPin>("WorkloadPin");
     kept.holds::<forms::WorkloadRef, pack_gpu_jobs::forms::WorkloadRef>("WorkloadRef");
     kept.still_reads::<forms::ScopeStop>("ScopeStop, before `kind`");
+    kept.still_reads::<forms::ScopeSeen>("ScopeSeen, before `told`");
     kept.still_reads::<forms::RentUp>("RentUp, before `terms`");
     kept.still_reads::<forms::RentDown>("RentDown, before `up_told`");
     kept.still_reads::<forms::RentLookUp>("RentLookUp, before `up_told`");

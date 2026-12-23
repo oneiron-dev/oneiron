@@ -562,9 +562,9 @@ impl CompiledBody for GceBody {
         let args = read_input(verb, &cx.place, input)?.args;
         match name {
             n if n == &verbs::QUOTE => quote(cx, view, read(&args, "the quote's ask")?),
-            n if n == &verbs::UP => up(cx, view, core, RentUp::read(&args).ok_or_else(|| unreadable("the start's ask"))?),
-            n if n == &verbs::DOWN => down(cx, view, core, RentDown::read(&args).ok_or_else(|| unreadable("the end's ask"))?),
-            n if n == &verbs::LOOK_UP => look_up(cx, view, core, RentLookUp::read(&args).ok_or_else(|| unreadable("the look-up's ask"))?),
+            n if n == &verbs::UP => up(cx, view, core, rent::read_whole(&args).ok_or_else(|| unreadable("the start's ask"))?),
+            n if n == &verbs::DOWN => down(cx, view, core, rent::read_whole(&args).ok_or_else(|| unreadable("the end's ask"))?),
+            n if n == &verbs::LOOK_UP => look_up(cx, view, core, rent::read_whole(&args).ok_or_else(|| unreadable("the look-up's ask"))?),
             n if n == &verbs::BOX_OUTCOME => outcome(cx, view, core, read(&args, "the outcome told")?),
             n if n == &verbs::ACCOUNT_CONNECT => connect(cx, view, read(&args, "the connect's ask")?),
             n if n == &verbs::ACCOUNT_LIST => list(cx, view),

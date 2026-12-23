@@ -415,11 +415,11 @@ impl ChatStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::{CallKind, Route};
+    use crate::forms::{CallKind, Route, limits_not_stated};
     use std::collections::BTreeMap;
 
     fn request(messages: Vec<Message>) -> SlotRequest {
-        SlotRequest { kind: CallKind::Generate, model: "chat-stand-in".into(), route: Route { provider: "openai".into(), codec: "openai.chat".into(), host: None, base_path: "/v1".into(), login: None }, messages, tools: Vec::new(), params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None, raw_controls: Vec::new() }
+        SlotRequest { kind: CallKind::Generate, model: "chat-stand-in".into(), route: Route { provider: "openai".into(), codec: "openai.chat".into(), host: None, base_path: "/v1".into(), login: None }, messages, tools: Vec::new(), params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: limits_not_stated(), voice: None, raw_controls: Vec::new() }
     }
 
     /// Old stream: the text, reasoning and tool fragments gather by index; a finish with usage ends the answer; a
@@ -449,13 +449,18 @@ mod tests {
         asked.schema = Some("{\"type\":\"object\"}".into());
         asked.params.insert("reasoning_effort".into(), "\"none\"".into());
         asked.provider_options.insert("openai".into(), "{\"reasoning\":{\"effort\":\"high\"}}".into());
-        let body: Value = serde_json::from_slice(&build_request(&asked, &ModelLimits::not_stated(), false).expect("builds").body).expect("JSON");
+        let body: Value = serde_json::from_slice(
+            &build_request(&asked, &limits_not_stated(), false)
+                .expect("builds")
+                .body,
+        )
+        .expect("JSON");
         assert_eq!(body["messages"][0], json!({ "role": "user", "content": "hello" }));
         assert_eq!(body["messages"][1], json!({ "role": "tool", "tool_call_id": "call-1", "content": "{\"ok\":true}" }));
         assert_eq!(body["response_format"]["json_schema"]["name"], json!("oneiron_response"));
         assert!(body.get("reasoning_effort").is_none() && body.get("reasoning").is_none());
         asked.provider_options.insert("openai".into(), "{\"parallel_tool_calls\":1}".into());
-        assert!(build_request(&asked, &ModelLimits::not_stated(), false).is_err());
+        assert!(build_request(&asked, &limits_not_stated(), false).is_err());
     }
 
     /// A reply with no finish reason is not a stop; a legacy function call fails the decode; arguments that are
@@ -495,7 +500,7 @@ mod tests {
         ] };
         let user = Message { role: Role::User, parts: vec![Part::Reasoning { text: "aside".into(), signature: None, kind: ReasoningKind::Full, data: None }] };
         let built = |history: bool| {
-            let limits = ModelLimits { reasoning_history: history, ..ModelLimits::not_stated() };
+            let limits = ModelLimits { reasoning_history: history, ..limits_not_stated() };
             let body: Value = serde_json::from_slice(&build_request(&request(vec![user.clone(), turn.clone()]), &limits, false).unwrap().body).unwrap();
             body["messages"].clone()
         };

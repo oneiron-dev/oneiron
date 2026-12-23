@@ -85,7 +85,7 @@ fn slot(kind: CallKind, codec: &str, host: &str) -> SlotRequest {
         provider_options: Default::default(),
         schema: None,
         deadline: Some(Moment(500)),
-        limits: ModelLimits::not_stated(),
+        limits: limits_not_stated(),
         voice: (kind == CallKind::Speak).then(|| "voice_1".into()),
         raw_controls: Vec::new(),
     }

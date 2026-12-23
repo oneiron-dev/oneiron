@@ -38,7 +38,13 @@ impl AsrBody {
     /// other offers; nothing of the audio was decoded.
     pub(super) fn slot_serve(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let request: SlotRequest = self.args(&verbs::SLOT_SERVE, cx, input)?;
-        let failed = |class: FailureClass, detail: &str| Ok(slot_answer(&SlotAnswer::Failed(Failure::of(class, detail))));
+        let failed = |class: FailureClass, detail: &str| {
+            let failure = Failure {
+                detail: detail.to_string(),
+                ..Failure::of(class)
+            };
+            Ok(slot_answer(&SlotAnswer::Failed(failure)))
+        };
         if request.kind != CallKind::Transcribe {
             return failed(FailureClass::Unsupported, words::NOT_TRANSCRIBE.as_str());
         }

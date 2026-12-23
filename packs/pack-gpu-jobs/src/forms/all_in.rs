@@ -4,61 +4,16 @@
 //! can cost. Each frame starts with [`HEADER`], then the canonical postcard of its form; the state a provider
 //! answers a create with is the port's ordinary one.
 
-use super::rent::RentQuoteAsk;
 use crate::purposes;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::scope::Moment;
+pub use forms_gpu::{Ask, Offer};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// The first bytes of every frame of this codec: the ordinary forms never start with them, and a provider that is
 /// asked only so refuses the ordinary ones.
 pub const HEADER: [u8; 7] = *b"all-in\x01";
-
-/// What one box is asked for, bound to the one attempt it would serve.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Ask {
-    pub rent: RentQuoteAsk,
-    pub order: Id,
-    pub count: u16,
-    /// The most the workload runs, in ms.
-    pub span: u64,
-    /// The unit of the line that pays.
-    pub currency: Name,
-    /// When the lead's job is over, by his deadline or a sooner end he bound: nothing of the box bills after it.
-    pub limit: Moment,
-    /// The ticket the order stands under.
-    pub scope: Id,
-    /// The key of the attempt.
-    pub job: Id,
-    /// The classes that would do; empty: the provider picks.
-    pub candidates: Vec<String>,
-}
-
-/// One exact offer for an [`Ask`]. Any other value of any field is another offer and is authorised again.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Offer {
-    pub ask: Ask,
-    /// The pack that offers.
-    pub pack: Name,
-    pub class: String,
-    pub region: String,
-    pub read_at: Moment,
-    pub expires: Moment,
-    /// The absolute end the provider keeps by itself.
-    pub ends_at: Moment,
-    pub tariff: Id,
-    pub opening: u64,
-    /// The most everything of the box may bill, in the ask's currency.
-    pub maximum: u64,
-    pub supported: bool,
-    /// Until when the box's disk is kept and paid inside the maximum.
-    pub custody_until: Moment,
-    /// The provider's own terms: opaque here, compared byte for byte.
-    #[serde(with = "core_pack_api::rows::form::bytes")]
-    pub terms: Vec<u8>,
-}
 
 /// The create: the box's key, and the offer exactly as it was given.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,54 +56,12 @@ pub fn box_of(order: Id, n: u16, round: u32) -> Id {
     )
 }
 
-impl Offer {
-    /// Why this is no offer for `ask` that may be taken at `now`; `None` when it is.
-    pub fn refuses(&self, ask: &Ask, now: Moment) -> Option<&'static str> {
-        let ask_at = &ask.rent;
-        let checks = [
-            (self.ask == *ask, "it answers another ask"),
-            (
-                ask.count == 1 && ask.span > 0,
-                "it is not for one box and a bounded run",
-            ),
-            (self.supported, "the provider does not support it"),
-            (
-                self.read_at <= now && now < self.expires,
-                "its price is not current",
-            ),
-            (
-                self.maximum > 0 && self.opening <= self.maximum,
-                "its maximum does not cover it",
-            ),
-            (
-                now < self.ends_at && self.ends_at <= self.custody_until,
-                "its end is not after now and before its custody's",
-            ),
-            (
-                self.custody_until <= ask.limit,
-                "it bills past the deadline",
-            ),
-            (
-                ask.candidates.is_empty() || ask.candidates.contains(&self.class),
-                "it is of another class",
-            ),
-            (
-                ask_at.region.is_empty() || ask_at.region == self.region,
-                "it is in another region",
-            ),
-        ];
-        checks
-            .into_iter()
-            .find(|(holds, _)| !holds)
-            .map(|(_, why)| why)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::Request;
+    use crate::forms::{RentQuoteAsk, Request};
     use core_pack_api::base::fingerprint::Purpose;
+    use core_pack_api::rows::scope::Moment;
     use proptest::prelude::*;
 
     fn id(label: &str) -> Id {
@@ -189,7 +102,7 @@ mod tests {
         }
     }
 
-    /// The providers' packs read these bytes with their own copy of the form: the header, the key, then the offer.
+    /// The providers' packs read these bytes as the header, the key, then the offer: the type this pack names too.
     #[test]
     fn a_frame_is_the_header_and_the_canonical_form() {
         let up = Up {

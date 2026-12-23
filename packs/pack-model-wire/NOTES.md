@@ -10,8 +10,9 @@ outcome entries in `body.rs`, the told forms and the sent row in `forms.rs`, the
 
 One crate, fifteen packs: one declaration for each wire protocol (`wire_chat` ... `wire_image_comfyui`, the brief's
 section 2), each filling the port `model.slot` with `<pack>.serve` and `<pack>.describe`; `wire_speech_hosted` also
-fills `agentvoice.cloner`. The port's forms are spelled again in `src/forms.rs` from the offering packs' names files.
-The spine (`lib.rs`, `declaration.rs`, `requests.rs`, `forms.rs`, `body.rs`, `capabilities.rs`, `media.rs`) and the
+fills `agentvoice.cloner`. The slot port's forms are named from the crates `model-routing` publishes them in
+(`forms-model-slot`, `forms-model-call`); the cloner's are spelled again in `src/forms.rs` from `agent-voices`' names
+file. The spine (`lib.rs`, `declaration.rs`, `requests.rs`, `forms.rs`, `body.rs`, `capabilities.rs`, `media.rs`) and the
 codec modules of two other builders were three branches; this run merged them and filled what was left open.
 
 - `serve`: the request is checked before it is built (the kind and codec the wire carries, a host its table has a
@@ -149,9 +150,8 @@ Also proved through the base host and the real Gate:
 - `a_request_is_checked_against_what_the_wire_carries_before_it_is_built_and_nothing_is_sent`.
 - `a_call_whose_deadline_has_passed_ends_as_a_timeout_before_a_request_is_built_and_nothing_is_sent` (the port's
   one deadline; a request in flight is not cut at it: need MW-16).
-- `the_ports_forms_spelled_again_here_are_byte_for_byte_the_offering_packs`: every form of `model.slot`, with every
-  variant of its enums, written by this crate reads as the offering pack's form, to the same bytes and the same
-  printed fields.
+- The forms of `model.slot`, with every variant of their enums, are held by the kept bytes of the crates that hold them
+  (`packs/forms-model-slot/kept_bytes.tsv`, `packs/forms-model-call/kept_bytes.tsv`): this crate spells none of them.
 - Of the four every pack owes, the first in part:
   `every_wire_installs_beside_the_offering_pack_and_is_reached_as_the_filler_the_caller_names`. Not done:
   close-reopen-tick, the second reader, the erase with the body switched off: the packs write no row yet.

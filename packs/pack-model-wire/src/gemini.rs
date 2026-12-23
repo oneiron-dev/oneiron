@@ -286,7 +286,7 @@ impl GeminiStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::{CallKind, Message, Route};
+    use crate::forms::{CallKind, Message, Route, limits_not_stated};
 
     /// Old test F14 H122 (rounds 7 to 9): a function call beside text, or content of a shape the reader cannot
     /// walk, never decodes as a finished, tool-free answer; a signed text part, a lone call and a final chunk with
@@ -329,17 +329,17 @@ mod tests {
             params: BTreeMap::from([("max_output_tokens".to_owned(), "64".to_owned())]),
             provider_options: BTreeMap::new(),
             schema: None,
-            deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None, raw_controls: Vec::new(),
+            deadline: None, limits: limits_not_stated(), voice: None, raw_controls: Vec::new(),
         };
-        let built = build_request(&request, &ModelLimits::not_stated(), false).expect("builds");
+        let built = build_request(&request, &limits_not_stated(), false).expect("builds");
         assert_eq!(built.path, "/models/gemini-stand-in:generateContent");
         let body: Value = serde_json::from_slice(&built.body).expect("JSON");
         assert_eq!(body["generationConfig"]["maxOutputTokens"], 64);
         request.params.insert("reasoning_effort".into(), "\"high\"".into());
-        assert!(build_request(&request, &ModelLimits::not_stated(), false).is_err());
+        assert!(build_request(&request, &limits_not_stated(), false).is_err());
         request.params.remove("reasoning_effort");
         request.messages.push(Message { role: Role::Tool, parts: vec![Part::ToolResult { call_id: "unknown".into(), output: "{}".into(), is_error: false }] });
-        assert!(build_request(&request, &ModelLimits::not_stated(), false).is_err());
+        assert!(build_request(&request, &limits_not_stated(), false).is_err());
         assert_eq!(classify_status(WireReply { status: 400, headers: &[], body: b"{\"error\":{\"status\":\"BUDGET_EXCEEDED\"}}" }).spent, Some(SpentKind::Credit));
     }
 }

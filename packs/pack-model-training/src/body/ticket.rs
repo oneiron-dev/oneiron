@@ -87,7 +87,7 @@ impl TrainBody {
         run: Id,
         row: &Row,
         body: &RunRow,
-    ) -> Result<Result<Option<gpu::OrderSeenHead>, Answer>, Refusal> {
+    ) -> Result<Result<Option<gpu::OrderSeen>, Answer>, Refusal> {
         let Some((ticket, _)) = ticket_of(body) else {
             return refuse(words::WRONG_STATE, "the run's plan names no ticket");
         };
@@ -117,6 +117,7 @@ impl TrainBody {
         }
         let bound = &gpu_names::ORDER_BOUND;
         match nested(core, bound, &gpu::OrderRef { order }) {
+            // The order as `gpu.order.read` answers it, then its ticket and who authorised it, which are not read.
             InnerCall::Done(bytes) => Ok(Ok(Some(decode(&bytes, "gpu.order.bound's answer")?))),
             InnerCall::Held(held) => Ok(Err(Answer::waiting_on(held))),
             other => untold(bound, other),
@@ -191,7 +192,7 @@ impl TrainBody {
             )
         };
         let own =
-            |seen: &gpu::OrderSeenHead| seen.row.workload == workload && !closed(&seen.state.state);
+            |seen: &gpu::OrderSeen| seen.row.workload == workload && !closed(&seen.state.state);
         Ok(seen.map(|seen| seen.filter(own).map(|seen| seen.order)))
     }
 

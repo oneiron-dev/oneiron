@@ -654,7 +654,7 @@ impl MessagesStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::{CallKind, Route};
+    use crate::forms::{CallKind, Route, limits_not_stated};
 
     fn request(messages: Vec<Message>) -> SlotRequest {
         SlotRequest {
@@ -666,7 +666,7 @@ mod tests {
             params: BTreeMap::new(),
             provider_options: BTreeMap::new(),
             schema: None,
-            deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None, raw_controls: Vec::new(),
+            deadline: None, limits: limits_not_stated(), voice: None, raw_controls: Vec::new(),
         }
     }
 
@@ -675,7 +675,7 @@ mod tests {
     }
 
     fn body_of(request: &SlotRequest) -> Value {
-        serde_json::from_slice(&build_request(request, &ModelLimits::not_stated(), 4096, false).expect("builds").body).expect("JSON")
+        serde_json::from_slice(&build_request(request, &limits_not_stated(), 4096, false).expect("builds").body).expect("JSON")
     }
 
     /// Old test: a reply that names no stop reason is not a stop.
@@ -778,7 +778,7 @@ mod tests {
         asked.provider_options.insert("anthropic".into(), "{\"a\":{\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}},\"b\":{\"cache_control\":{\"type\":\"ephemeral\"}}}".into());
         assert_eq!(body_of(&asked)["messages"][0]["content"][0]["cache_control"], json!({ "type": "ephemeral" }));
         asked.provider_options.insert(HOST_OPTIONS.into(), "{\"cache_boundaries\":[{\"at\":\"message\",\"message\":5,\"part\":0}]}".into());
-        assert!(build_request(&asked, &ModelLimits::not_stated(), 4096, false).is_err());
+        assert!(build_request(&asked, &limits_not_stated(), 4096, false).is_err());
     }
 
     /// Usage counts the cache reads and writes into the input total; a status is classed as the old wire did.

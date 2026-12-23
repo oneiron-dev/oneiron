@@ -3,7 +3,7 @@
 use super::*;
 use crate::body;
 use crate::body::codecs;
-use crate::forms::{CallKind, Finish, LoginHandle, ModelLimits, ReasoningKind, Role};
+use crate::forms::{CallKind, Finish, LoginHandle, ReasoningKind, Role, limits_not_stated};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::{Holder, HolderKind};
 use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
@@ -137,7 +137,7 @@ fn setup(wire: Wire, transport: Transport) -> (ActContext, SlotRequest) {
         provider_options: BTreeMap::new(),
         schema: None,
         deadline: Some(Moment(99)),
-        limits: ModelLimits::not_stated(),
+        limits: limits_not_stated(),
         voice: None,
         raw_controls: Vec::new(),
     };

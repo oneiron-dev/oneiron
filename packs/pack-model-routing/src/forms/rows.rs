@@ -3,18 +3,9 @@
 use super::{CallKind, Locality, LoginHandle, ModelHere};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
+pub use forms_model_call::{CooldownWhy, HealReport, PaidBy};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-
-/// How an offer is paid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum PaidBy {
-    /// Money leaves with each call: only `model.attempt.paid` may try it.
-    Use,
-    /// A plan with usage windows: a spent window is a cooldown and leads to no charge.
-    Plan,
-    Free,
-}
 
 /// How long a provider keeps a prompt cache warm (the old vendor list of `models/ladder/cache_warmth.rs`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,7 +139,14 @@ pub struct OfferRow {
 impl OfferRow {
     /// The offer of this row, without its mark.
     pub fn offer(self) -> Offer {
-        Offer { name: self.name, model: self.model, provider: self.provider, wire_model: self.wire_model, kinds: self.kinds, paid: self.paid }
+        Offer {
+            name: self.name,
+            model: self.model,
+            provider: self.provider,
+            wire_model: self.wire_model,
+            kinds: self.kinds,
+            paid: self.paid,
+        }
     }
 }
 
@@ -174,16 +172,6 @@ pub struct RowsChanged {
     pub removed: u32,
 }
 
-/// The input of `model.heal.report`: one reply of a model that a caller's loop healed. Counts alone: the report
-/// has no field for a word of the reply.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HealReport {
-    /// The id of a `model.model` row in force for the caller.
-    pub model: String,
-    /// How many repairs this one reply took: at least 1.
-    pub repairs: u32,
-}
-
 /// A row of `model.heal`, keyed by the model's id and the place, and the output of `model.heal.report` and
 /// `model.heal.count`: the replies healed, the repairs they took in all, the moment of the last report. A model
 /// with no report at the place reads as zero and no moment.
@@ -193,27 +181,6 @@ pub struct HealCount {
     pub replies: u64,
     pub repairs: u64,
     pub last_at: Option<Moment>,
-}
-
-/// Why an offer rests.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum CooldownWhy {
-    /// A rate window: until the reset the provider named, or by the strikes when it named none.
-    RateWindow,
-    /// A plan's usage window is spent: until its reset.
-    SpentWindow,
-    /// Prepaid credit is spent: until an Owner clears it.
-    SpentCredit,
-    /// It failed and rests before one probe.
-    Unhealthy,
-    /// An Owner put the offer back at `until`: no rest, and every rest of the offer written at this row's place or
-    /// inside it up to that moment counts no more. A row of its own key beside the place's rest row: it is put,
-    /// never deleted, so it travels.
-    Cleared,
-    /// The offer was stable again at `until` after a health rest: every health rest of the offer written at this
-    /// row's place, above it or inside it up to that moment counts no more. A row of its own key, put and never
-    /// deleted: another machine reads the same recovery from the same rows.
-    Recovered,
 }
 
 /// A row of `model.cooldown`, keyed by its offer and the place of the act that wrote it. One writer a row; a reader

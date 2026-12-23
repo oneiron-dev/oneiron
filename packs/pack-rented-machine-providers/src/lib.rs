@@ -8,8 +8,9 @@
 //! "GCE first"). A host adds the GCE pack with [`declaration`] and [`body`]. The second is RunPod's
 //! finite public check, [`runpod`]: a host adds it with `runpod::{declaration, body, forms}`.
 //!
-//! Where to look: [`rent_port`] holds the forms of the port this crate fills (spelled again from gpu-jobs' published
-//! names); [`gce`] is the GCE pack: its names, its declaration, its pure wire, its classes and its body.
+//! Where to look: [`rent_port`] holds the names of the port this crate fills (spelled again from gpu-jobs' published
+//! names) and its forms (the crate `forms-gpu`'s); [`gce`] is the GCE pack: its names, its declaration, its pure wire,
+//! its classes and its body.
 //! [`runpod`] is the RunPod pack: its names, declaration, forms, pure wire and body.
 
 pub mod gce;
