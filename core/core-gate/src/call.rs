@@ -824,6 +824,10 @@ pub(crate) struct FromOuter {
     /// The verified `(Challenge, Presented)` of a top-level host call, carried so a shallow
     /// machine can forward the caller's exact cryptographic proof to a peer on demand.
     pub(crate) peer_auth: Option<(Challenge, core_people::Presented)>,
+    /// Need ROOM-N3 (Design 12:33 + 14:01): kept rows of the stretch handed to the immediately
+    /// enclosing hearing entry, propagated one hop to its direct nested calls (`scope.read_roster`
+    /// and `dispatch.wake`). `None` for every other act.
+    pub(crate) heard_rows: Option<std::sync::Arc<Vec<core_gate_read::types::HeardRow>>>,
 }
 
 impl FromOuter {
@@ -840,6 +844,24 @@ impl FromOuter {
             frozen_run_bound,
             ..FromOuter::default()
         }
+    }
+
+    fn of_row_in(origin: &FrozenOrigin, read: &ReadState) -> FromOuter {
+        let mut out = Self::of_row(origin);
+        if let Some(pairs) = origin.heard_rows() {
+            let rows: Vec<_> = pairs
+                .iter()
+                .filter_map(|(key, basis)| {
+                    let row = read.snapshot.get(key)?;
+                    if row.stamp.basis != *basis {
+                        return None;
+                    }
+                    core_gate_read::types::HeardRow::of_kept(read, key, &row)
+                })
+                .collect();
+            out.heard_rows = Some(std::sync::Arc::new(rows));
+        }
+        out
     }
 }
 
@@ -1148,30 +1170,28 @@ pub(crate) fn run_heard(
     (answer, asked)
 }
 
-/// The narrowed view an act of this request would read through, judged now: what the entry that hears may be
-/// told of is what this view gives (need G2). Nothing is written.
-pub(crate) fn own_view(
+/// The narrowed view an act of this request would read through over an already-captured `read`
+/// state (so `tick::hear` builds [`HeardRow`] from the exact snapshot and folded state `view`
+/// reads over). Nothing is written.
+pub(crate) fn own_view_with(
     gate: &Gate,
+    read: &ReadState,
     req: CallReq,
     origin: Origin,
-    times: Times,
 ) -> Result<crate::view::NarrowedView, Refusal> {
-    let read = gate.read_state(times);
-    let flight = admit(gate, req, origin, FirstProof::default(), times).map_err(|turned| {
-        match turned.answer {
-            CallAnswer::Refused { refusal, .. } => refusal,
-            _ => Refusal::new(
-                crate::words::STALE,
-                "the act that hears this stretch was applied before",
-            ),
-        }
-    })?;
-    let judged = judge_flight(gate, &read, &flight, false)?;
-    let active_cut = run_cut::cut_for(&read, &flight)?;
-    Ok(run_cut::apply_sight(
-        judged.view(&read),
-        active_cut.as_ref(),
-    ))
+    let flight =
+        admit(gate, req, origin, FirstProof::default(), read.times).map_err(
+            |turned| match turned.answer {
+                CallAnswer::Refused { refusal, .. } => refusal,
+                _ => Refusal::new(
+                    crate::words::STALE,
+                    "the act that hears this stretch was applied before",
+                ),
+            },
+        )?;
+    let judged = judge_flight(gate, read, &flight, false)?;
+    let active_cut = run_cut::cut_for(read, &flight)?;
+    Ok(run_cut::apply_sight(judged.view(read), active_cut.as_ref()))
 }
 
 /// [`run`] for an act the tick starts from a marker (an outcome told to its pack, card T12): the commit
@@ -1976,6 +1996,22 @@ pub(crate) fn judge_flight_or_shortfall(
                 &input.place,
             )?
         }
+        // Need ROOM-N3 (Design 12:33 + 14:01): a hearing entry calling `scope.read_roster` must
+        // declare `scope.read_roster` in its pack declaration (`grant_asked.powers`) so the Owner
+        // sees it when accepting the pack; without it, the call is refused `grant.missing_power`.
+        (None, Origin::Nested { .. })
+            if verb.name == core_pack_api::READ_ROSTER && f.from_outer.heard_rows.is_some() =>
+        {
+            judge::judge_power_under(
+                read,
+                &verb,
+                &core_pack_api::READ_ROSTER,
+                core_grant::Reach::At(input.place),
+                &f.actor,
+                f.for_whom,
+                &input.place,
+            )?
+        }
         (None, _) => match required_power::judge_power_for_flight(
             gate,
             read,
@@ -2307,6 +2343,7 @@ fn body_would_answer(
         called_by: f.from_outer.by_pack.as_ref(),
         parent_fields: &parent_fields,
         grant_basis: judged.power.grant_basis.clone(),
+        heard_rows: None,
     };
     let view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
     if opening_answer_preflight {
@@ -2382,6 +2419,7 @@ pub(super) fn act_facts(
             called_by: f.from_outer.by_pack.as_ref(),
             parent_fields: &parent_fields,
             grant_basis: judged.power.grant_basis.clone(),
+            heard_rows: None,
         };
         let active_cut = run_cut::cut_for(read, f)?;
         let view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
@@ -3727,7 +3765,20 @@ fn run_body_with_input(
     f.from_outer
         .body_began
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    let view = run_cut::apply_sight(judged.view(&read), active_cut.as_ref());
+    let mut view = run_cut::apply_sight(judged.view(&read), active_cut.as_ref());
+    if let Some(heard_rows) = f.heard.as_ref().map(|h| h.rows.as_slice()).or(f
+        .from_outer
+        .heard_rows
+        .as_deref()
+        .map(Vec::as_slice))
+        && !heard_rows.is_empty()
+    {
+        let map = heard_rows
+            .iter()
+            .map(|h| (h.key.clone(), h.clone()))
+            .collect();
+        view = view.with_heard_rows(map);
+    }
     let cx = judged.context();
     let verb = &judged.verb.name;
     match &f.row.body {
@@ -3802,6 +3853,7 @@ fn run_body_with_input(
                 called_by: f.from_outer.by_pack.as_ref(),
                 parent_fields: &parent_fields,
                 grant_basis: judged.power.grant_basis.clone(),
+                heard_rows: f.from_outer.heard_rows.as_deref().map(Vec::as_slice),
             };
             // Check-in judges whose answer counts by the strength of the proof the Gate took (CK-2, card
             // T10): a holder's key counts only when the caller proved a key. The declared body is the
@@ -4081,6 +4133,16 @@ fn run_body_with_input(
                 .with_grant_basis(judged.power.grant_basis.clone())
                 .with_waiting_inner(waiting_inner)
                 .with_outer_program_owner(outer_program_owner)
+                .with_heard_rows(
+                    f.heard
+                        .as_ref()
+                        .map(|h| std::sync::Arc::new(h.rows.clone()))
+                        .or_else(|| {
+                            matches!(&f.origin, Origin::Job { .. })
+                                .then(|| f.from_outer.heard_rows.clone())
+                                .flatten()
+                        }),
+                )
                 .settled_by_an_answer(f.resumed.is_some());
             let owner = || judge::proved_owner(&read, &f.actor);
             let called = || body.call(verb, &cx, &view, input, calls.as_ref());
@@ -6329,7 +6391,7 @@ pub(crate) fn held_rows_stand(gate: &Gate, read: &ReadState, row: &HeldAct) -> b
         clear: Vec::new(),
         waited: None,
         notes: Vec::new(),
-        from_outer: FromOuter::of_row(&row.origin),
+        from_outer: FromOuter::of_row_in(&row.origin, read),
         heard: None,
         hooks_floor: None,
     };
@@ -6419,7 +6481,7 @@ fn resume_held_asked(
         return unstored(r);
     }
     // The pack whose body called the held act is still its caller at the resume.
-    let mut from_outer = FromOuter::of_row(&row.origin);
+    let mut from_outer = FromOuter::of_row_in(&row.origin, &read);
     let actor = row.actor.thaw();
     let pending_cut = run_cut::read_pending_launch(
         &read.snapshot,
@@ -6593,7 +6655,7 @@ pub(crate) fn resume_quote_by_standing(
                 .filter(|m| m.key == key),
         );
     }
-    let from_outer = FromOuter::of_row(&row.origin);
+    let from_outer = FromOuter::of_row_in(&row.origin, &read);
     let flight = Flight {
         call: row.call,
         row: verb,
@@ -6668,7 +6730,7 @@ pub fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, times: Time
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
         return (unstored(r), asked);
     }
-    let mut from_outer = FromOuter::of_row(&row.origin);
+    let mut from_outer = FromOuter::of_row_in(&row.origin, &read);
     let actor = row.actor.thaw();
     let pending_cut = run_cut::read_pending_launch(
         &read.snapshot,

@@ -575,7 +575,8 @@ pub(crate) fn hold_for_power(
     ) {
         Ok(origin) => origin
             .scoped(session::kept(gate, f))
-            .with_power_hold(frozen_meta),
+            .with_power_hold(frozen_meta)
+            .with_heard_rows(f.from_outer.heard_rows.as_deref().map(Vec::as_slice)),
         Err(r) => return refuse(gate, f, None, r, Stage::Judging, times),
     };
     let origin = match (program_outer, hold.program_meta) {

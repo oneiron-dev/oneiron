@@ -44,6 +44,7 @@ pub(crate) fn reader(pack: &Name) -> Vec<u8> {
 struct Stretch {
     changes: Vec<HeardChange>,
     marks: Batch,
+    rows: Vec<core_gate_read::types::HeardRow>,
     /// The commit the cursor moves to when the stretch is done.
     through: u64,
     more: bool,
@@ -85,14 +86,20 @@ pub(crate) fn untold_marks_of_an_erase(gate: &Gate, batch: &Batch, times: crate:
     for (pack, kinds) in gate.tables.hears.iter() {
         let Some(job) = gate.tables.jobs.iter().find(|d| d.what.hears() && &d.owner == pack) else { continue };
         let mut view = None;
+        let mut read_state = None;
         for want in &batch.wants {
             let core_rows::store::Want::Delete(key) = want else { continue };
             let Some(row) = whole.get(key).filter(|row| kinds.contains(&row.kind) && heard::told(&whole, pack, key).is_none()) else { continue };
             if view.is_none() {
                 let (req, origin) = request(gate, pack, &job.what, WorkId(core_base::fingerprint::Id::of(super::PURPOSE_TICK, &[b"hearing"])), HeardChanges::default());
-                view = crate::call::own_view(gate, req, origin, times).ok();
+                let rs = gate.read_state(times);
+                view = crate::call::own_view_with(gate, &rs, req, origin).ok();
+                read_state = Some(rs);
             }
-            if view.as_ref().is_some_and(|v| v.get(key).is_some()) {
+            let heard_row = read_state
+                .as_ref()
+                .and_then(|rs| core_gate_read::types::HeardRow::of_kept(rs, key, &row));
+            if view.as_ref().is_some_and(|v| v.gives_heard(key, heard_row.as_ref())) {
                 marks = marks.put(heard::mark(pack, key, row.place, Told { basis: row.stamp.basis, archived: false }));
             }
         }
@@ -132,7 +139,17 @@ fn stretch_within(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl, limi
     let whole = gate.store.snapshot();
     // The view of the pack's own act, made only when a change of a heard kind is there to be judged.
     let mut view = None;
-    let mut out = Stretch { changes: Vec::new(), marks: Batch::new(), through: page.through, more: page.through < whole.seq(), heard_kinds: false, others: 0, room: false };
+    let mut read_state = None;
+    let mut out = Stretch {
+        changes: Vec::new(),
+        marks: Batch::new(),
+        rows: Vec::new(),
+        through: page.through,
+        more: page.through < whole.seq(),
+        heard_kinds: false,
+        others: 0,
+        room: false,
+    };
     let mut cut = false;
     let mut told_here = BTreeSet::new();
     let mut last = None;
@@ -194,23 +211,28 @@ fn stretch_within(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl, limi
         }
         let mark = heard::told(&whole, pack, &entry.key);
         let known = mark.is_some();
-        let (how, marked) = match whole.get(&entry.key) {
+        let (how, marked, kept_row) = match whole.get(&entry.key) {
             // The row has gone and no later change wrote it again: told only of a row the pack was told of.
-            None if known => (HeardHow::Erased, Batch::new().delete(heard::mark_key(pack, &entry.key))),
+            None if known => (HeardHow::Erased, Batch::new().delete(heard::mark_key(pack, &entry.key)), None),
             None => continue,
             // Told already, here or on another machine, or written by the entry itself.
             Some(row) if mark.is_some_and(|mark| mark.basis == row.stamp.basis) => continue,
             Some(row) => {
                 if view.is_none() {
                     let (req, origin) = request(gate, pack, job, WorkId(core_base::fingerprint::Id::of(super::PURPOSE_TICK, &[b"hearing"])), HeardChanges::default());
-                    view = Some(crate::call::own_view(gate, req, origin, pass.times)?);
+                    let rs = gate.read_state(pass.times);
+                    view = Some(crate::call::own_view_with(gate, &rs, req, origin)?);
+                    read_state = Some(rs);
                 }
+                let heard_row = read_state
+                    .as_ref()
+                    .and_then(|rs| core_gate_read::types::HeardRow::of_kept(rs, &entry.key, &row));
                 // A row the pack's own act may not read is not told, and leaves no mark.
-                if view.as_ref().is_none_or(|v| v.get(&entry.key).is_none()) {
+                if view.as_ref().is_none_or(|v| !v.gives_heard(&entry.key, heard_row.as_ref())) {
                     told_here.remove(&entry.key);
                     continue;
                 }
-                (if known { HeardHow::Changed } else { HeardHow::Written }, Batch::new().put(heard::mark(pack, &entry.key, row.place, Told { basis: row.stamp.basis, archived: false })))
+                (if known { HeardHow::Changed } else { HeardHow::Written }, Batch::new().put(heard::mark(pack, &entry.key, row.place, Told { basis: row.stamp.basis, archived: false })), heard_row)
             }
         };
         // One more line would pass the stretch's bound INSIDE a commit: the stretch is cut here and the cursor
@@ -218,6 +240,9 @@ fn stretch_within(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl, limi
         if out.changes.len() >= at_most {
             (out.through, out.more, cut) = (before, true, true);
             break;
+        }
+        if let Some(kept_row) = kept_row {
+            out.rows.push(kept_row);
         }
         out.marks = std::mem::take(&mut out.marks).and(marked);
         out.changes.push(HeardChange { key: entry.key.clone(), kind: entry.kind.clone(), how });
@@ -358,5 +383,5 @@ pub(super) fn fire(gate: &mut Gate, pass: &mut Pass<'_>, _item: &DueItem, job: &
     pass.report.more |= found.more;
     let acknowledge = vec![Op::Acknowledge { reader: reader(pack), through: found.through, at: pass.times.recording }];
     let (req, origin) = request(gate, pack, job, work, HeardChanges { changes: found.changes, more: found.more });
-    Some(crate::call::run_heard(gate, req, origin, Heard { marks: found.marks, acknowledge }, pass.times))
+    Some(crate::call::run_heard(gate, req, origin, Heard { marks: found.marks, acknowledge, rows: found.rows }, pass.times))
 }

@@ -256,6 +256,7 @@ pub(super) fn prepare_binding(
         called_by: f.from_outer.by_pack.as_ref(),
         parent_fields: &parent_fields,
         grant_basis: judged.power.grant_basis.clone(),
+        heard_rows: None,
     };
     let active_cut = run_cut::cut_for(read, f)?;
     let view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());

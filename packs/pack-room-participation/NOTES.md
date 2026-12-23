@@ -43,31 +43,34 @@ own, so `id_of_key` takes the LAST id of a key: the first would give all turns o
 from the hook. The entry passes over a row that is no posted turn (an imported session's turn keeps its source's own
 words and addresses nobody). `Wakes::turns` counts every turn read, whether or not it wakes anyone. Tests on the rows of
 the real `talk`: `tests/room/talk.rs`.
-WHAT STANDS OPEN (the Design's ruling 20261223-1401). The pack still HEARS `talk.turn`, a kind `talk` does not declare: no
-vault opens with the two as they are (in the tests `talk` declares that kind too), and the core runs `room.heard` for no
-turn that `talk` writes. The next row, a-turn-in-a-room-wakes-the-agent-it-names, hears `memory.turn` in its place and brings the
-core's rule that shows this pack a room's turn (need ROOM-N3), with the roster's read. The test of a private thread's
-turn makes its row with the functions `talk`'s own post makes one with; that such a post lands is proved in `talk` (its
-need TALK-N10, the row a-post-in-a-private-thread-lands).
+HEARING REAL TURNS AND WAKING NAMED AGENTS (the row `a-turn-in-a-room-wakes-the-agent-it-names`, Design 20261223-1233 + 1401).
+The pack now hears `memory.turn` directly (`leans_on::TALK_TURN` removed), declares `scope.read_roster` in its own
+Grant, and wires `body/hear.rs` (`room_values`) to ask `scope.read_roster` at each heard turn's place through the Gate.
+Under the core's one hearing rule (ROOM-N3), the entry acts as each heard row's own writer (`row.stamp.who`, never body
+or argument) for that row and its room/private-thread roster only (standing members with the agent mark now; no label,
+no history, no role), with both the heard turn and the roster row counted in shown rows. Real `pack-talk` turns in rooms
+and in private threads now run `room.heard` through the Gate and write `dispatch.cursor` wakes isolated to the turn's
+readers (and the Owner). The stand-in kind in `tests/room/talk.rs` and `hosts/node/tests/start_turn_reactions.rs` is gone.
 
-What this build is: the pack's declaration and body around the pure rules ported earlier (`PORTED.md`). It builds
-everything that needs neither the core's scoped roster read (ROSTER), nor a pack's close hook of a try (G89), nor a
-room's turn shown to the pack's own act (ROOM-N3), and it guesses none of the three: the roster's values enter at ONE
-marked place (`body/hear.rs`, `room_values`, `NEED[ROSTER]`), which answers "nobody is known" today.
+What this build is: the pack's declaration and body around the pure rules ported earlier (`PORTED.md`), now wired to real
+`pack-talk` turns and `scope.read_roster` for named-agent waking in rooms and private threads. What still waits: the host
+walk for unnamed turns (`host_walk::room_host`, line 3), the before-hook's `room.not_in_thread` ground (`CompiledBody::hook`
+takes no `CoreCalls`), a pack's close hook of a try (G89), seat-acted claims/cards (G34), and subject controls (payer,
+per-agent-in-room settings).
 
 ## The gate, sentence by sentence (the brief, section 6)
 
 | # | Sentence | State | Test, or the need |
 | --- | --- | --- | --- |
-| 1 | two named agents, two wakes; the speaker none; the same feed entry twice, no third | NOT PASSED | ROSTER, ROOM-N3. The rule is proved on plain values: `a_turn_that_names_two_agents_gives_two_wakes_the_speaker_none_and_the_same_entry_heard_twice_no_third`, `a_stretch_wakes_no_speaker_nobody_twice_for_one_turn_and_one_agent_once_for_a_burst` |
+| 1 | two named agents, two wakes; the speaker none; the same feed entry twice, no third | PASSED | Through the Gate on real `pack-talk` turns in rooms and private threads (and an agent not in the room/thread is not woken, and private-thread wake rows are readable only by thread members and Owner): `real_talk_turn_in_room_wakes_named_agents_skips_speaker_and_outsider_and_never_wakes_twice`, `real_talk_turn_in_private_thread_wakes_named_agents_and_isolates_wake_rows`. Plain-value rules: `a_turn_that_names_two_agents_gives_two_wakes_the_speaker_none_and_the_same_entry_heard_twice_no_third`, `a_stretch_wakes_no_speaker_nobody_twice_for_one_turn_and_one_agent_once_for_a_burst` |
 | 2 | two named agents answer one after the other; a second post is not written | NOT PASSED | G50 (a real post and `talk.already_answered`), ROSTER (the hook's ground), G34 (an agent that acts through a seat is not the proved actor: its claim is refused today). Through the Gate today, the line alone, each agent calling AS ITSELF: `an_agent_takes_the_line_of_a_turn_a_second_finds_it_held_cannot_free_it_and_takes_it_after_the_release` (a second agent and the Owner fail to free the first agent's live claim; the line stays held); the hook's rule on plain values: `the_hook_lets_only_the_holder_of_the_line_post_and_only_in_the_scope_of_its_claim`, `with_the_guard_on_an_agents_post_with_no_once_for_or_that_cannot_be_read_is_skipped`; "not addressed": through the Gate on a turn that names nobody, an agent with no task is refused, a person may, and the holder of a task made from the turn may (`an_agent_with_no_task_claims_no_turn_that_names_nobody_a_person_may_and_the_holder_of_its_task_may`); the door of a turn that NAMES an agent, on `talk`'s real turns: `the_agent_a_real_turn_names_takes_the_line_of_that_turn_alone_and_answers_it`; the whole rule on plain values: `an_agent_claims_only_a_turn_that_names_it_or_whose_task_it_holds_and_a_person_also_one_that_names_nobody`, `an_agent_with_no_name_and_no_task_claims_no_turn_and_a_person_claims_one_that_names_nobody`; a line cannot grow by repeating: `a_line_holds_one_row_for_each_agent_however_often_it_claims_and_releases` |
-| 3 | a burst of three human turns wakes the host once; `asked_only` and `nobody` wake nobody | NOT PASSED | ROSTER, ROOM-N3. On plain values: `a_burst_of_three_human_turns_that_name_nobody_wakes_the_host_once_and_nobody_under_asked_only_or_nobody` |
+| 3 | a burst of three human turns wakes the host once; `asked_only` and `nobody` wake nobody | NOT PASSED | `host_walk::room_host` still needs: subject controls for per-agent-in-room `room.posture`, `room.unnamed_wake`, and `room.host`; agent-definitions `enabled`/`active`/pen/upkeep; arrival order; and room-to-project lookup (`project.read_seats`, `project.read_parent_chain`). On plain values: `a_burst_of_three_human_turns_that_name_nobody_wakes_the_host_once_and_nobody_under_asked_only_or_nobody` |
 | 4a | when the holder's try ends, the line is free in that commit | NOT PASSED | G89 |
 | 4b | after a close, a reopen and a tick no claim comes back held | PASSED | `after_a_close_a_reopen_and_a_tick_no_released_claim_comes_back_held_and_a_held_one_stays_held_once` |
 | 4c | a card's age deadline fires once | PASSED | `a_cards_age_deadline_fires_once_after_a_close_a_reopen_and_a_tick` |
 | 5 | the payer says yes before the card is shown; a yes adds through Scope's verb; the first turn after the add | NOT PASSED | the plan's subject controls (the payer), ROSTER (Scope's add), G50 |
 | 5, last clause | a reply on a room-wide card moves its age deadline | PASSED for a vote, the engagement this pack owns | `a_vote_on_a_room_wide_card_moves_its_age_deadline`. A reply and a mention are turns: G50 |
-| 6 | an agent not part of a thread is skipped with `room.not_in_thread` | NOT PASSED | ROSTER, G50 |
+| 6 | an agent not part of a thread is skipped with `room.not_in_thread` | NOT PASSED | Waking skips any agent outside the room or private thread (`real_talk_turn_in_room_wakes_named_agents_skips_speaker_and_outsider_and_never_wakes_twice`, `real_talk_turn_in_private_thread_wakes_named_agents_and_isolates_wake_rows`), and `room.claim` refuses an outsider with `room.not_in_thread`; the `room.guard_speech` hook itself still cannot check `speech_grounds::ground_to_speak` (`room.not_in_thread`) because `CompiledBody::hook` takes no `CoreCalls` (cannot call `scope.read_roster`, `tasks.list`, or `project.read_seats`) |
 | 7 | a reader outside a private thread gets none of its cards, claims, participants | NOT PASSED | ROSTER (a private thread's members). What holds today, with a claim AND a card standing before the outsider reads: `a_reader_with_no_power_is_refused_and_a_member_of_another_place_is_told_nothing_of_this_rooms_line`; every row is read by the readers of the row it is written from |
 | 8 | erasing a turn erases its claim rows; erasing a thread or an agent erases its cards, answers, votes | PASSED on this pack's rows, the body switched off; a note stands where `talk`'s turn will (G50 for the turn itself) | `erasing_a_turn_erases_its_claim_rows_with_the_packs_body_switched_off`, `erasing_a_thread_or_an_agent_erases_its_cards_with_their_answers_and_votes` |
 | 9a | with `room.nudge_after` off no wake is made without a new turn | NOT PASSED | ROSTER: the job `room.nudge` is not built and its key is not declared, so no test can speak of it. (The first build reported it PASSED by a test that could not fail.) |
@@ -131,10 +134,10 @@ turn of a room before ROOM-N3.
 
 ## What is NOT done, each with its reason
 
-- Whom a real turn wakes (the entry `room.heard` wakes nobody today): ROSTER for who is on the roster, who is an
-  agent, a private thread's members, the host and the companion; ROOM-N3 for a turn to hear. The entry is built and
-  asks `dispatch.wake` for what `wake_plan` gives; its tests hand it the rows of turns and prove what it reads of them
-  (`room_heard_decodes_real_talk_turn_in_room`, `room_heard_decodes_real_talk_turn_in_private_thread`), none a wake.
+- Unnamed turns and task-holder/answer wakes in `room.heard`: named agents in rooms and private threads now wake through
+  the Gate via `scope.read_roster` (ROOM-N3 landed). `host_walk::room_host` (unnamed turns, `room.unnamed_wake`,
+  `room.host`, per-agent-in-room `room.posture`), writer's companion, `answers_turn_of`, and thread task-holder wakes
+  still wait for subject controls, agent-definitions, arrival order, and room-to-project lookup.
 - The hook's "may not speak there" (`room.not_in_thread`, ROOM-I2): ROSTER. The hook guards the line and the
   slot's scope today, for a post whose proved actor is the agent, and FAILS CLOSED: with
   `room.claim_before_speaking` on (off by default since 23 Dec 2026), a post with no `once_for`, with arguments that do not decode, or on a line over
@@ -266,8 +269,8 @@ turn of a room before ROOM-N3.
 - `Who` gained `cards_refused: Option<Name>` AT ITS END (third run): `Some(room.over_bound)` when the vault holds
   more cards than one read takes; `cards` is then empty. The pack's own Grant asks for `tasks.list` (third run).
 - `room.who`, the card's five verbs, the kinds, the five keys and every form: `src/forms.rs` and `src/lib.rs`.
-- It leans on: `talk` (the turns it writes, rows of the core's kind `memory.turn`: the core's `TurnBody` and in it `talk`'s
-  `TurnKept`; the kind `talk.turn`, which it still hears; `TurnPlacing`, which both posts begin with; the verbs
+- It leans on: `talk` (the turns it writes, rows of the core's kind `memory.turn`, which this pack hears directly: the core's `TurnBody` and in it `talk`'s
+  `TurnKept`; `TurnPlacing`, which both posts begin with; the verbs
   `talk.turn.post`, `talk.stream.begin`) and
   `agent-dispatch` (`dispatch.wake`, `WakeArgs`), whose forms are the types of the crates `forms-talk` and
   `forms-dispatch`; and on `tasks` (`tasks.list`, `ListArgs` with its cursor `after`; of

@@ -927,6 +927,7 @@ mod tests {
             parent_fields: &[],
             children_in_vault: &|_, _| Vec::new(),
             grant_basis: core_decls::grant::GrantBasis::None,
+            heard_rows: None,
         };
         let from_facts: Vec<ActPowerDescriptor> = facts.active_act_power_descriptors().collect();
         let from_folded: Vec<ActPowerDescriptor> =

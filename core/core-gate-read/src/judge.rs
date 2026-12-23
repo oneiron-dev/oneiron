@@ -1974,6 +1974,61 @@ pub fn thread_rows_at_place(view: &dyn View, place: &Place) -> Vec<(Vec<u8>, Row
     rows_filed_at(view, &THREADS_BY_PLACE, place)
 }
 
+/// Every ancestor place covering `place` (at most 8: each `Axis::One` either kept or widened to
+/// `Axis::Whole`).
+fn covering_places(place: &Place) -> Vec<Place> {
+    use core_rows::scope::Axis;
+    let facets: &[Axis] = match place.facet {
+        Axis::Whole => &[Axis::Whole],
+        Axis::One(id) => &[Axis::One(id), Axis::Whole],
+    };
+    let rels: &[Axis] = match place.relationship {
+        Axis::Whole => &[Axis::Whole],
+        Axis::One(id) => &[Axis::One(id), Axis::Whole],
+    };
+    let projs: &[Axis] = match place.project {
+        Axis::Whole => &[Axis::Whole],
+        Axis::One(id) => &[Axis::One(id), Axis::Whole],
+    };
+    let mut out = Vec::new();
+    for &facet in facets {
+        for &relationship in rels {
+            for &project in projs {
+                out.push(Place {
+                    world: place.world,
+                    facet,
+                    relationship,
+                    project,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Every stored private-thread roster row whose place covers `place` (`place.is_inside(&row.place)`),
+/// looked up through [`THREADS_BY_PLACE`] at the at-most-8 ancestor places so unrelated threads are
+/// never scanned or recorded as served; falls back to scanning `scope.thread` when `view` keeps no
+/// index.
+pub fn covering_thread_rows(view: &dyn View, place: &Place) -> Vec<(Vec<u8>, Row)> {
+    let mut found = BTreeMap::new();
+    for ancestor in covering_places(place) {
+        let Some(rows) = view.indexed(&THREADS_BY_PLACE, &place_key(&ancestor)) else {
+            return view
+                .scan(&core_scope::TABLE_THREAD, b"")
+                .into_iter()
+                .filter(|(_, row)| place.is_inside(&row.place))
+                .collect();
+        };
+        for (key, row) in rows {
+            if place.is_inside(&row.place) {
+                found.entry(key).or_insert(row);
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
 /// The roster of the destination at `place`: a private thread or a room whose place it is, from
 /// Scope's own rows; else an empty roster. They are found by the place's key where `view` keeps
 /// [`THREADS_BY_PLACE`] and [`ROOMS_BY_PLACE`], and by a scan of each table where it does not.

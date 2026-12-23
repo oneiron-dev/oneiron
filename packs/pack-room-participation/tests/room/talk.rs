@@ -1,39 +1,54 @@
-//! The pack beside the real `talk`: what its four bodies that read a turn read of the rows `talk` keeps. A room's turns
-//! are posted through `talk`'s own verb in a real vault. A private thread's turn is made with the functions `talk`'s
-//! post makes one with; that such a post lands is proved by `talk`'s own tests. The core runs `room.heard` for neither
-//! yet (need ROOM-N3): the entry is handed the rows.
+//! The pack beside the real `talk` and `agent-dispatch`: `room.heard` hears `memory.turn` directly through the Gate,
+//! reads `scope.read_roster` at each heard turn's place (room or private thread), and wakes named standing agents via
+//! `dispatch.wake`. No stand-in kind is declared anywhere.
 
-use crate::{agent, home, own_acts, owner, write_as};
+use crate::{agent, at, home, own_acts, owner, write_as};
+use core_gate::core_body::part_a::scope::{
+    ADD_TO_THREAD, History, LEAVE_ROOM, REMOVE_FROM_ROOM, REMOVE_FROM_THREAD, RoomMember,
+    START_THREAD, ThreadAdd, ThreadMember,
+};
+use core_gate::core_body::part_b::checkin::{
+    ANSWER as CHECKIN_ANSWER, OPEN_ASKS as CHECKIN_OPEN_ASKS,
+};
+use core_gate::types::ReceiptEnd;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::grant::{Holder, HolderKind, Reach, powers};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::conversation::{TABLE_TURN, TurnBody, TurnId, turn_key};
-use core_pack_api::rows::scope::{Axis, Moment, Place, level};
-use core_pack_api::rows::store::{Draft, KindDecl, ReaderRule, Row, RowKey, Shape};
-use core_pack_api::{Declaration, HeardChange, HeardChanges, HeardHow};
-use pack_room_participation::forms::{
-    AwaitedSeen, ClaimArgs, OfferPostArgs, OnceFor, OnceScope, TurnPlacing, Wakes, Who, WhoArgs,
+use core_pack_api::rows::scope::{Axis, Moment, Place, Window, level};
+use core_pack_api::rows::store::{Draft, Row, RowKey, View};
+use core_pack_api::{
+    ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HeardChange, HeardChanges,
+    HeardHow, HookOutcome, HookPoint, Pin, READ_ROSTER, ScopeRoster, ScopeRosterQuery, VerbDecl,
+    Version,
 };
-use pack_room_participation::leans_on::TALK_TURN;
-use pack_room_participation::{StampedTurn, body, declaration, keys, stamped_turn, verbs, words};
+use pack_agent_dispatch::kinds::CURSOR as DISPATCH_CURSOR;
+use pack_agent_dispatch::wake_id;
+use pack_room_participation::forms::{
+    AwaitedSeen, Cause, ClaimArgs, OfferPostArgs, OnceFor, OnceScope, TurnPlacing, Wakes, Who,
+    WhoArgs,
+};
+use pack_room_participation::{
+    RoomBody, StampedTurn, body, declaration, keys, receipts, stamped_turn, verbs, words,
+};
 use pack_talk::forms::{Addressed, End, PartArgs, PostArgs, Posted, Turn};
 use pack_talk::kept_forms::{conversation_of, turn_body, turn_row_key};
 use pack_talk::verbs::TURN_POST;
 use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode, id, stamp};
-use proofs_host::{Build, KeyHandle, LetIn, Steered, Steps, Vault, decode};
+use proofs_host::{Build, KeyHandle, LetIn, Steered, Steps, Vault, decode, done};
 use std::collections::BTreeMap;
 
-/// The real `talk`. Beside its own kinds its declaration here holds the kind this pack hears, which `talk` does not
-/// declare: no vault opens with a pack that hears a kind nobody declares. Its body is its own and writes no row of it.
-fn talk() -> (Declaration, Steered) {
-    let mut talk = pack_talk::declaration();
-    let heard = KindDecl::new(TALK_TURN, TALK_TURN, Shape::Table);
-    talk.kinds.push(heard.read_by(ReaderRule::AnyoneInThePlace));
-    let body = Steered::pinned(talk.pin(), pack_talk::body(), Steps::default());
-    (talk, body)
+/// A place inside `home()` distinguished by relationship, so a room and its private threads stand at disjoint places.
+fn rel_place(tag: &str) -> Place {
+    Place {
+        relationship: Axis::One(id(tag)),
+        ..home()
+    }
 }
 
-/// A vault where the real `talk` and this pack are in force, and a room of the Owner's with one agent in it.
+/// A vault where the real `talk`, `agent-dispatch`, `tasks` and `room` packs are in force, with a room of the Owner's
+/// and one agent in it.
 struct Scene {
     vault: Vault,
     room: Id,
@@ -42,9 +57,12 @@ struct Scene {
 
 impl Scene {
     fn open() -> Scene {
-        let (talk, its_body) = talk();
         let build = Build::default()
-            .with_pack(talk, its_body)
+            .with_pack(pack_talk::declaration(), pack_talk::body())
+            .with_pack(
+                pack_agent_dispatch::declaration(),
+                pack_agent_dispatch::body(),
+            )
             .with_pack(pack_tasks::declaration(), pack_tasks::body())
             .with_pack(declaration(), body());
         let packs = build.compiled.clone();
@@ -144,6 +162,74 @@ fn said(placing: TurnPlacing) -> PostArgs {
     }
 }
 
+/// Calls a `PlaceFrom::Input` verb at `place` as `who` (`None` = Owner) and decodes its output.
+fn placed_done<T: serde::Serialize, O: serde::de::DeserializeOwned>(
+    vault: &mut Vault,
+    who: Option<KeyHandle>,
+    verb: Name,
+    args: &T,
+    place: Place,
+) -> O {
+    let ans = vault.call_frame_signed(who, verb.clone(), at(args, place), place);
+    decode(&done(ans, &verb).0)
+}
+
+/// Posts a real `pack-talk` turn at `place` as `who` (`None` = Owner), confirming if an agent's post is held by
+/// Check-in, and returns its turn id.
+fn post_at(
+    vault: &mut Vault,
+    who: Option<KeyHandle>,
+    approver: Option<KeyHandle>,
+    place: Place,
+    placing: TurnPlacing,
+) -> Id {
+    match vault.call(who, TURN_POST, at(&said(placing), place), place) {
+        core_gate::types::CallAnswer::Done { output, .. } => decode::<Posted>(&output).turn,
+        core_gate::types::CallAnswer::Held { held, .. } => {
+            vault.answer_the_ask_as(approver, held);
+            let (receipts, refused) = vault.ticks_and_refusals(8);
+            assert!(
+                refused.is_empty(),
+                "confirmed talk.turn.post refused: {refused:?}"
+            );
+            let post = receipts
+                .iter()
+                .find(|r| r.verb == TURN_POST && r.end == ReceiptEnd::Applied)
+                .unwrap_or_else(|| {
+                    panic!("confirmed talk.turn.post applied; receipts={receipts:?}")
+                });
+            let turn_key = post
+                .changed
+                .iter()
+                .find(|k| k.table == TABLE_TURN)
+                .expect("talk.turn.post wrote a memory.turn row");
+            Id::from_stored(&turn_key.key[33..]).expect("turn key ends in turn id")
+        }
+        other => panic!("expected talk.turn.post Done or Held, got {other:?}"),
+    }
+}
+
+/// All wake rows currently stored in `dispatch.cursor`, keyed by `RowKey`.
+fn stored_wakes(vault: &mut Vault) -> BTreeMap<RowKey, Row> {
+    vault
+        .rows_and_reopen()
+        .into_iter()
+        .filter(|(key, _)| key.table == DISPATCH_CURSOR && key.key.ends_with(b"/wake"))
+        .collect()
+}
+
+/// The key `dispatch.wake` stores for one `(agent, turn)` wake.
+fn dispatch_wake_key(agent_id: Id, turn_key: RowKey) -> RowKey {
+    let cause = Cause {
+        kind: TABLE_TURN,
+        row: turn_key,
+    };
+    let wid = wake_id(&agent_id, &cause);
+    let mut key = wid.to_stored().to_vec();
+    key.extend_from_slice(b"/wake");
+    RowKey::new(DISPATCH_CURSOR, key)
+}
+
 /// The core's row of a turn to an agent, as `talk`'s post plans and makes one.
 fn planned(room: Id, thread: Option<Id>) -> TurnBody {
     let turn = Turn {
@@ -172,8 +258,41 @@ fn standing(turn: Id, body: &TurnBody, place: Place) -> (RowKey, Row) {
     draft.stamped(&stamp("a post"))
 }
 
-/// What `room.heard` reads of `rows`, told of them as new ones, and what it answers. It writes nothing. A turn's key is
-/// two ids, its conversation's and then its own: the turn is read under the second, never under the first.
+/// Minimal wrapper over `RoomBody` for direct unit calls of `room.heard` where `scope.read_roster` answers `None`.
+struct WithNoRoster(RoomBody);
+
+impl CompiledBody for WithNoRoster {
+    fn pin(&self) -> Pin {
+        self.0.pin()
+    }
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        if name == &READ_ROSTER {
+            return Ok(Answer {
+                output: encode(&Option::<ScopeRoster>::None),
+                ..Answer::default()
+            });
+        }
+        self.0.call(name, cx, view, input, core)
+    }
+    fn hook(
+        &self,
+        hook: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        self.0.hook(hook, cx, view, point)
+    }
+}
+
+/// What `room.heard` reads of `rows`, told of them as new ones (with `scope.read_roster` answering `None`).
 fn heard(rows: &[(RowKey, Row)]) -> (Vec<StampedTurn>, Wakes) {
     let read = rows.iter().filter_map(|(key, row)| {
         let turn = stamped_turn(key, row)?;
@@ -192,27 +311,85 @@ fn heard(rows: &[(RowKey, Row)]) -> (Vec<StampedTurn>, Wakes) {
         changes: rows.iter().map(told_of).collect(),
         more: false,
     };
-    let body = body();
+    let stub = WithNoRoster(body());
     let cx = call_of_a_person(home(), 1, Default::default());
     let shown = Rows(rows.iter().cloned().collect());
-    let alone = BodyAlone::new(&body, cx, shown, []);
+    let alone = BodyAlone::new(&stub, cx, shown, []);
     let answer = alone.call(&verbs::HEARD, encode(&stretch));
     let answer = answer.expect("no row stops the stretch");
     assert!(answer.batch.is_empty());
     (read.collect(), decode(&answer.output))
 }
 
-/// A room's turns as the real `talk` stores them, one on the trunk and one in its thread. `room.heard` reads each under
-/// the turn's own id, with its room, its thread, its author and whom it addresses, and wakes nobody. `room.who`,
-/// `room.claim` and `room.offer.post` read the same turn through the Gate. The core runs the entry for neither turn.
+/// A tiny test-only probe pack that hears `dispatch.cursor` (`ReadersOfSources`) so tests can verify through the real
+/// Gate's `NarrowedView` exactly which callers are shown a stored wake row.
+const PROBE_PACK: Name = Name::new("probe");
+const PROBE_WAKE_SEEN: Name = Name::new("probe.wake_seen");
+const PROBE_FORM: Name = Name::new("probe.form");
+
+fn probe_decl() -> Declaration {
+    let mut d = Declaration::new(PROBE_PACK, Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.hears = vec![DISPATCH_CURSOR];
+    d.verbs = vec![VerbDecl {
+        power: PROBE_WAKE_SEEN,
+        ..VerbDecl::read(PROBE_WAKE_SEEN, PROBE_FORM, PROBE_FORM)
+    }];
+    d.grant_asked.powers.insert(powers::READ);
+    d
+}
+
+struct ProbeBody(Pin);
+
+impl CompiledBody for ProbeBody {
+    fn pin(&self) -> Pin {
+        self.0.clone()
+    }
+    fn call(
+        &self,
+        name: &Name,
+        _cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        _core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        assert_eq!(name, &PROBE_WAKE_SEEN);
+        let frame: core_pack_api::ActInput = decode(input);
+        let key: RowKey = decode(&frame.args);
+        let seen = view.get(&key).map(|row| row.body);
+        Ok(Answer {
+            output: encode(&seen),
+            ..Answer::default()
+        })
+    }
+    fn hook(
+        &self,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+/// A room's turns as the real `talk` stores them, one on the trunk and one in its thread. The core runs `room.heard`
+/// for both turns, reads every stamped field under the turn's own id, and wakes the named agent via `dispatch.wake`.
+/// `room.who`, `room.claim` and `room.offer.post` read the same turn through the Gate.
 #[test]
 fn room_heard_decodes_real_talk_turn_in_room() {
     let mut scene = Scene::open();
+    scene.vault.never_ask_for_reversible_work();
     let (trunk, reply) = scene.a_trunk_turn_and_its_reply();
     let ticked = scene.vault.ticks(8);
-    assert_eq!(own_acts(&ticked, &verbs::HEARD), 0);
+    assert!(
+        own_acts(&ticked, &verbs::HEARD) >= 1,
+        "room.heard now runs on real pack-talk turns: {ticked:?}"
+    );
 
     let (room, agent) = (scene.room, scene.agent.person.0);
+    let wakes = stored_wakes(&mut scene.vault);
+    assert_eq!(wakes.len(), 2, "both turns named the agent: {wakes:?}");
     let author = scene.vault.owner_person().0;
     let read = |id, thread| StampedTurn {
         id,
@@ -236,7 +413,7 @@ fn room_heard_decodes_real_talk_turn_in_room() {
     assert_eq!(shown.cards[0].thread, Some(trunk));
 }
 
-/// The same of a turn of a private thread, which stands at the thread's own place, apart from the room's.
+/// The same decoding of a turn of a private thread, which stands at the thread's own place, apart from the room's.
 #[test]
 fn room_heard_decodes_real_talk_turn_in_private_thread() {
     let [room, trunk, turn] = ["a room", "a trunk turn", "a turn aside"].map(id);
@@ -256,13 +433,13 @@ fn room_heard_decodes_real_talk_turn_in_private_thread() {
     assert_eq!(heard(&[row]), (vec![read], told));
 }
 
-/// A row that is no turn as `talk` posts one stops no stretch: the turn after it is read. A row of the kind this pack
-/// hears holds whatever its writer put there, and an imported session's turn keeps its source's own words where a posted
-/// one keeps `talk`'s fields.
+/// A row that is no turn as `talk` posts one stops no stretch: the turn after it is read. An imported session's turn
+/// keeps its source's own words where a posted one keeps `talk`'s fields.
 #[test]
 fn room_heard_passes_over_a_row_that_is_no_posted_turn_and_reads_the_turn_after_it() {
-    let key = RowKey::new(TALK_TURN, b"a turn".to_vec());
-    let other = Draft::new(key, TALK_TURN, home(), b"a turn".to_vec());
+    let other_kind = Name::new("other.row");
+    let key = RowKey::new(other_kind.clone(), b"not a turn".to_vec());
+    let other = Draft::new(key, other_kind, home(), b"not a turn".to_vec());
     let posted = planned(id("a room"), None);
     let imported = TurnBody {
         kept: br#"{"imported":true}"#.to_vec(),
@@ -276,6 +453,618 @@ fn room_heard_passes_over_a_row_that_is_no_posted_turn_and_reads_the_turn_after_
     let read: Vec<Id> = read.iter().map(|turn| turn.id).collect();
     assert_eq!(read, [id("a posted turn")]);
     assert_eq!(told, Wakes { turns: 1, wakes: 0 });
+}
+
+/// NOTES table line 1 (real `pack-talk` through the Gate):
+/// - A member's turn naming two standing agents produces two wakes, the speaker gets none, and ticking again produces
+///   no third wake (nor does hearing the same feed entry twice in one stretch);
+/// - An agent speaker naming itself and another agent wakes ONLY the other agent, never the speaker;
+/// - An agent removed from the room before the tick (not in the room NOW) is NOT woken;
+/// - An agent not in the room is never woken;
+/// - An Owner's turn also runs `room.heard` and wakes the named standing agent.
+#[test]
+fn real_talk_turn_in_room_wakes_named_agents_skips_speaker_and_outsider_and_never_wakes_twice() {
+    let build = Build::default()
+        .with_pack(pack_talk::declaration(), pack_talk::body())
+        .with_pack(
+            pack_agent_dispatch::declaration(),
+            pack_agent_dispatch::body(),
+        )
+        .with_pack(pack_tasks::declaration(), pack_tasks::body())
+        .with_pack(declaration(), body());
+    let packs = build.compiled.clone();
+    let mut vault = Vault::open(build);
+    for pack in &packs {
+        vault.install(pack);
+    }
+    vault.never_ask_for_reversible_work();
+
+    let alice = vault.let_in("Alice", Some(home()));
+    let agent_a = agent(&mut vault, "Agent A");
+    let agent_b = agent(&mut vault, "Agent B");
+    let agent_leaving = agent(&mut vault, "Agent Leaving");
+    let agent_out = agent(&mut vault, "Agent Outside");
+    for who in [&alice, &agent_a, &agent_b, &agent_leaving, &agent_out] {
+        vault.give(
+            Holder::person(who.person),
+            None,
+            &[TURN_POST, powers::READ],
+            Reach::At(home()),
+        );
+    }
+
+    let room_place = rel_place("room-wake-1");
+    let room = vault.make_room(
+        room_place,
+        &[
+            alice.person,
+            agent_a.person,
+            agent_b.person,
+            agent_leaving.person,
+        ],
+    );
+
+    // 1. Member Alice posts a turn naming Agent A, Agent B, and herself -> two wakes, speaker none.
+    vault.give(
+        Holder::person(alice.person),
+        None,
+        &[powers::READ, CHECKIN_OPEN_ASKS, CHECKIN_ANSWER],
+        Reach::Vault,
+    );
+    let t1 = post_at(
+        &mut vault,
+        Some(alice.key),
+        None,
+        room_place,
+        TurnPlacing {
+            room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: vec![
+                Addressed::Person(agent_a.person.0),
+                Addressed::Person(agent_b.person.0),
+                Addressed::Person(alice.person.0),
+            ],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+    );
+    let ticked = vault.ticks(8);
+    assert!(
+        ticked.iter().any(|r| r.verb == verbs::HEARD
+            && r.end == ReceiptEnd::Applied
+            && r.word == Some(receipts::WOKEN)),
+        "expected room.heard to end in room.woken: {ticked:?}"
+    );
+    let wakes = stored_wakes(&mut vault);
+    let t1_key = turn_row_key(room, t1);
+    assert_eq!(wakes.len(), 2, "two named agents -> two wakes: {wakes:?}");
+    assert!(wakes.contains_key(&dispatch_wake_key(agent_a.person.0, t1_key.clone())));
+    assert!(wakes.contains_key(&dispatch_wake_key(agent_b.person.0, t1_key.clone())));
+    assert!(
+        !wakes.contains_key(&dispatch_wake_key(alice.person.0, t1_key.clone())),
+        "speaker never woken"
+    );
+    assert!(
+        !wakes.contains_key(&dispatch_wake_key(agent_out.person.0, t1_key.clone())),
+        "outsider never woken"
+    );
+    assert!(wakes.values().all(|row| row.place == room_place));
+
+    // Re-ticking gives no third wake.
+    let more = vault.ticks(4);
+    assert_eq!(own_acts(&more, &verbs::HEARD), 0);
+    assert_eq!(
+        stored_wakes(&mut vault).len(),
+        2,
+        "no third wake after re-tick"
+    );
+
+    // 2. Agent A posts naming itself AND Agent B -> speaker Agent A gets NO wake, Agent B gets 1 wake.
+    let t2 = post_at(
+        &mut vault,
+        Some(agent_a.key),
+        Some(alice.key),
+        room_place,
+        TurnPlacing {
+            room,
+            thread: None,
+            head: Some(t1),
+            answers: None,
+            addressed: vec![
+                Addressed::Person(agent_a.person.0),
+                Addressed::Person(agent_b.person.0),
+            ],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+    );
+    vault.ticks(8);
+    let t2_key = turn_row_key(room, t2);
+    let wakes = stored_wakes(&mut vault);
+    assert_eq!(
+        wakes.len(),
+        3,
+        "only Agent B woken for t2 (not speaker Agent A)"
+    );
+    assert!(wakes.contains_key(&dispatch_wake_key(agent_b.person.0, t2_key.clone())));
+    assert!(
+        !wakes.contains_key(&dispatch_wake_key(agent_a.person.0, t2_key)),
+        "agent speaker is never woken"
+    );
+
+    // 3. Alice posts naming Agent A and Agent Leaving, then Agent Leaving is removed BEFORE tick ->
+    //    only Agent A is woken; an agent no longer in the room NOW is not woken.
+    let t3 = post_at(
+        &mut vault,
+        Some(alice.key),
+        None,
+        room_place,
+        TurnPlacing {
+            room,
+            thread: None,
+            head: Some(t2),
+            answers: None,
+            addressed: vec![
+                Addressed::Person(agent_a.person.0),
+                Addressed::Person(agent_leaving.person.0),
+            ],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+    );
+    let _: () = placed_done(
+        &mut vault,
+        None,
+        REMOVE_FROM_ROOM,
+        &RoomMember {
+            room,
+            who: agent_leaving.person.0,
+        },
+        room_place,
+    );
+    vault.ticks(8);
+    let t3_key = turn_row_key(room, t3);
+    let wakes = stored_wakes(&mut vault);
+    assert_eq!(wakes.len(), 4, "only Agent A woken for t3");
+    assert!(wakes.contains_key(&dispatch_wake_key(agent_a.person.0, t3_key.clone())));
+    assert!(
+        !wakes.contains_key(&dispatch_wake_key(agent_leaving.person.0, t3_key)),
+        "agent removed from room before tick is not woken"
+    );
+
+    // 4. Owner posts naming Agent A -> Owner's turn also runs room.heard and wakes Agent A.
+    let t4 = post_at(
+        &mut vault,
+        None,
+        None,
+        room_place,
+        TurnPlacing {
+            room,
+            thread: None,
+            head: Some(t3),
+            answers: None,
+            addressed: vec![Addressed::Person(agent_a.person.0)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+    );
+    vault.ticks(8);
+    let t4_key = turn_row_key(room, t4);
+    let wakes = stored_wakes(&mut vault);
+    assert_eq!(wakes.len(), 5, "Owner's turn wakes named agent");
+    assert!(wakes.contains_key(&dispatch_wake_key(agent_a.person.0, t4_key)));
+}
+
+/// Real `pack-talk` private-thread posts:
+/// - Waking works identically inside a private thread (two named agents -> two wakes, speaker none, agent removed
+///   from private thread before tick not woken, agent in room outside private thread not woken, no duplicate wakes);
+/// - A wake row written for a private-thread turn is readable ONLY by members of that private thread and the Owner,
+///   and NEVER by a room member outside the private thread or an outsider (even with `powers::READ` at `home()`);
+/// - `scope.read_roster` answers `None` at the private thread's place to a room member outside the thread and to
+///   the Owner when the Owner is not in the private thread.
+#[test]
+fn real_talk_turn_in_private_thread_wakes_named_agents_and_isolates_wake_rows() {
+    let probe = probe_decl();
+    let probe_body = ProbeBody(probe.pin());
+    let build = Build::default()
+        .with_pack(pack_talk::declaration(), pack_talk::body())
+        .with_pack(
+            pack_agent_dispatch::declaration(),
+            pack_agent_dispatch::body(),
+        )
+        .with_pack(pack_tasks::declaration(), pack_tasks::body())
+        .with_pack(declaration(), body())
+        .with_pack(probe.clone(), probe_body);
+    let packs = build.compiled.clone();
+    let mut vault = Vault::open(build);
+    for pack in &packs {
+        vault.install(pack);
+    }
+    vault.never_ask_for_reversible_work();
+    vault.never_ask_for(core_pack_api::decls::checkin::classes::MEMBER_ADD);
+    vault.never_ask_for(core_pack_api::decls::checkin::classes::MEMBER_REMOVE);
+
+    let alice = vault.let_in("Alice", Some(home()));
+    let agent_a = agent(&mut vault, "Agent A");
+    let agent_b = agent(&mut vault, "Agent B");
+    let agent_leaving = agent(&mut vault, "Agent Leaving PT");
+    let agent_room_only = agent(&mut vault, "Agent Room Only");
+    let outsider = vault.let_in("Outsider", Some(home()));
+    for who in [
+        &alice,
+        &agent_a,
+        &agent_b,
+        &agent_leaving,
+        &agent_room_only,
+        &outsider,
+    ] {
+        vault.give(
+            Holder::person(who.person),
+            None,
+            &[
+                TURN_POST,
+                START_THREAD,
+                ADD_TO_THREAD,
+                REMOVE_FROM_THREAD,
+                PROBE_WAKE_SEEN,
+                powers::READ,
+            ],
+            Reach::At(home()),
+        );
+    }
+
+    let room_place = rel_place("room-for-pt");
+    let pt_place = rel_place("private-thread-ab");
+    let room = vault.make_room(
+        room_place,
+        &[
+            alice.person,
+            agent_a.person,
+            agent_b.person,
+            agent_leaving.person,
+            agent_room_only.person,
+        ],
+    );
+
+    // Trunk anchor turn in the room; drain its tick first.
+    vault.give(
+        Holder::person(alice.person),
+        None,
+        &[powers::READ, CHECKIN_OPEN_ASKS, CHECKIN_ANSWER],
+        Reach::Vault,
+    );
+    let anchor = post_at(
+        &mut vault,
+        Some(alice.key),
+        None,
+        room_place,
+        TurnPlacing {
+            room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: Vec::new(),
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+    );
+    vault.ticks(8);
+    assert!(stored_wakes(&mut vault).is_empty());
+
+    // Alice starts a private thread at `pt_place` (so the Owner is NOT in the private thread!).
+    let thread: Id = placed_done(&mut vault, Some(alice.key), START_THREAD, &room, pt_place);
+    for who in [agent_a.person.0, agent_b.person.0, agent_leaving.person.0] {
+        let add = ThreadAdd {
+            thread,
+            who,
+            history: History::Full,
+        };
+        done(
+            vault.call_frame_signed(Some(alice.key), ADD_TO_THREAD, at(&add, pt_place), pt_place),
+            &ADD_TO_THREAD,
+        );
+    }
+
+    // Security proof: `scope.read_roster` answers `None` at `pt_place` to a room member outside the thread AND to the Owner.
+    for query in [
+        ScopeRosterQuery {
+            of: thread,
+            within: Window::ALWAYS,
+            labels: false,
+        },
+        ScopeRosterQuery {
+            of: room,
+            within: Window::ALWAYS,
+            labels: false,
+        },
+    ] {
+        let by_room_only: Option<ScopeRoster> =
+            vault.done_by(Some(agent_room_only.key), READ_ROSTER, &query, pt_place);
+        assert_eq!(
+            by_room_only, None,
+            "room member outside private thread gets None"
+        );
+        let by_owner: Option<ScopeRoster> = vault.done_by(None, READ_ROSTER, &query, pt_place);
+        assert_eq!(by_owner, None, "Owner outside private thread gets None");
+    }
+
+    // Alice posts a real private-thread turn via `pack-talk` addressing Agent A, Agent B, Agent Leaving, and herself.
+    let pt_turn = post_at(
+        &mut vault,
+        Some(alice.key),
+        None,
+        pt_place,
+        TurnPlacing {
+            room,
+            thread: Some(anchor),
+            head: Some(anchor),
+            answers: None,
+            addressed: vec![
+                Addressed::Person(agent_a.person.0),
+                Addressed::Person(agent_b.person.0),
+                Addressed::Person(agent_leaving.person.0),
+                Addressed::Person(alice.person.0),
+            ],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+    );
+    // Remove `agent_leaving` from the private thread BEFORE the tick runs.
+    let remove = ThreadMember {
+        thread,
+        who: agent_leaving.person.0,
+    };
+    done(
+        vault.call_frame_signed(
+            Some(alice.key),
+            REMOVE_FROM_THREAD,
+            at(&remove, pt_place),
+            pt_place,
+        ),
+        &REMOVE_FROM_THREAD,
+    );
+
+    vault.ticks(8);
+    let pt_turn_key = turn_row_key(room, pt_turn);
+    let wakes = stored_wakes(&mut vault);
+    assert_eq!(
+        wakes.len(),
+        2,
+        "two standing named agents in private thread -> two wakes: {wakes:?}"
+    );
+    assert!(wakes.contains_key(&dispatch_wake_key(agent_a.person.0, pt_turn_key.clone())));
+    assert!(wakes.contains_key(&dispatch_wake_key(agent_b.person.0, pt_turn_key.clone())));
+    assert!(
+        !wakes.contains_key(&dispatch_wake_key(alice.person.0, pt_turn_key.clone())),
+        "speaker not woken"
+    );
+    assert!(
+        !wakes.contains_key(&dispatch_wake_key(
+            agent_leaving.person.0,
+            pt_turn_key.clone()
+        )),
+        "agent removed from thread before tick not woken"
+    );
+    assert!(
+        !wakes.contains_key(&dispatch_wake_key(
+            agent_room_only.person.0,
+            pt_turn_key.clone()
+        )),
+        "room member outside thread not woken"
+    );
+    assert!(wakes.values().all(|row| row.place == pt_place));
+
+    // Re-ticking gives no third wake.
+    vault.ticks(4);
+    assert_eq!(stored_wakes(&mut vault).len(), 2);
+
+    // Agent A posting in the private thread addressing itself and Agent B wakes ONLY Agent B.
+    let pt_reply = post_at(
+        &mut vault,
+        Some(agent_a.key),
+        Some(alice.key),
+        pt_place,
+        TurnPlacing {
+            room,
+            thread: Some(anchor),
+            head: Some(pt_turn),
+            answers: None,
+            addressed: vec![
+                Addressed::Person(agent_a.person.0),
+                Addressed::Person(agent_b.person.0),
+            ],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+    );
+    vault.ticks(8);
+    let pt_reply_key = turn_row_key(room, pt_reply);
+    let wakes = stored_wakes(&mut vault);
+    assert_eq!(
+        wakes.len(),
+        3,
+        "only Agent B woken for private-thread reply"
+    );
+    assert!(wakes.contains_key(&dispatch_wake_key(agent_b.person.0, pt_reply_key.clone())));
+    assert!(
+        !wakes.contains_key(&dispatch_wake_key(agent_a.person.0, pt_reply_key)),
+        "agent speaker in private thread is not woken"
+    );
+
+    // Wake row isolation through the real Gate (`probe.wake_seen` reads `dispatch.cursor` under NarrowedView):
+    // ONLY private-thread members (Alice, Agent A, Agent B) and the Owner read the wake row; a room member outside
+    // the thread (`agent_room_only`) and an `outsider` both get `None`!
+    let wake_key = dispatch_wake_key(agent_a.person.0, pt_turn_key);
+    let read_wake_as = |vault: &mut Vault, who: Option<KeyHandle>| -> Option<Vec<u8>> {
+        vault.done_by(who, PROBE_WAKE_SEEN, &wake_key, pt_place)
+    };
+    assert!(
+        read_wake_as(&mut vault, Some(alice.key)).is_some(),
+        "thread member Alice reads wake row"
+    );
+    assert!(
+        read_wake_as(&mut vault, Some(agent_a.key)).is_some(),
+        "thread member Agent A reads wake row"
+    );
+    assert!(
+        read_wake_as(&mut vault, Some(agent_b.key)).is_some(),
+        "thread member Agent B reads wake row"
+    );
+    assert!(
+        read_wake_as(&mut vault, None).is_some(),
+        "Owner reads wake row"
+    );
+    assert!(
+        read_wake_as(&mut vault, Some(agent_room_only.key)).is_none(),
+        "room member outside private thread gets None for wake row"
+    );
+    assert!(
+        read_wake_as(&mut vault, Some(outsider.key)).is_none(),
+        "outsider gets None for wake row"
+    );
+}
+
+/// As-of-the-turn vs NOW: a writer who leaves the room after posting still has their turn heard (`room.heard` runs
+/// and decodes the turn), while `scope.read_roster` checks who is in NOW, answers `None`, and wakes nobody.
+#[test]
+fn writer_who_leaves_room_after_posting_is_still_heard_and_read_roster_answers_none() {
+    let build = Build::default()
+        .with_pack(pack_talk::declaration(), pack_talk::body())
+        .with_pack(
+            pack_agent_dispatch::declaration(),
+            pack_agent_dispatch::body(),
+        )
+        .with_pack(pack_tasks::declaration(), pack_tasks::body())
+        .with_pack(declaration(), body());
+    let packs = build.compiled.clone();
+    let mut vault = Vault::open(build);
+    for pack in &packs {
+        vault.install(pack);
+    }
+    vault.never_ask_for_reversible_work();
+
+    let alice = vault.let_in("Alice", Some(home()));
+    let agent_a = agent(&mut vault, "Agent A");
+    vault.give(
+        Holder::person(alice.person),
+        None,
+        &[TURN_POST, LEAVE_ROOM, powers::READ],
+        Reach::At(home()),
+    );
+    let room_place = rel_place("room-writer-leaves");
+    let room = vault.make_room(room_place, &[alice.person, agent_a.person]);
+
+    // Alice posts addressing Agent A, then leaves the room BEFORE the tick runs.
+    let _turn = post_at(
+        &mut vault,
+        Some(alice.key),
+        None,
+        room_place,
+        TurnPlacing {
+            room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: vec![Addressed::Person(agent_a.person.0)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+    );
+    let _: () = placed_done(&mut vault, Some(alice.key), LEAVE_ROOM, &room, room_place);
+
+    let ticked = vault.ticks(8);
+    let heard_receipt = ticked
+        .iter()
+        .find(|r| r.verb == verbs::HEARD && r.actor.kind == HolderKind::Pack)
+        .expect("room.heard still runs on the turn of a writer who left after posting");
+    assert_eq!(heard_receipt.end, ReceiptEnd::Applied);
+    assert_eq!(
+        heard_receipt.word,
+        Some(receipts::OPEN_GROUND),
+        "scope.read_roster answered None because writer is no longer in the room now"
+    );
+    assert!(
+        stored_wakes(&mut vault).is_empty(),
+        "nobody is woken when the turn's writer is no longer in the room now"
+    );
+}
+
+/// Pack declaration enforcement: if `scope.read_roster` is omitted from `pack-room-participation`'s declaration,
+/// `room.heard` is refused with `grant.missing_power` and writes no wake.
+#[test]
+fn hearing_entry_without_read_roster_declaration_is_refused_missing_power() {
+    let mut room_decl = declaration();
+    assert!(
+        room_decl.grant_asked.powers.remove(&READ_ROSTER),
+        "real declaration asks for scope.read_roster"
+    );
+    let room_body = Steered::pinned(room_decl.pin(), body(), Steps::default());
+    let build = Build::default()
+        .with_pack(pack_talk::declaration(), pack_talk::body())
+        .with_pack(
+            pack_agent_dispatch::declaration(),
+            pack_agent_dispatch::body(),
+        )
+        .with_pack(room_decl, room_body);
+    let packs = build.compiled.clone();
+    let mut vault = Vault::open(build);
+    for pack in &packs {
+        vault.install(pack);
+    }
+    vault.never_ask_for_reversible_work();
+
+    let agent_a = agent(&mut vault, "Agent A");
+    let room_place = rel_place("room-undeclared-roster");
+    let room = vault.make_room(room_place, &[agent_a.person]);
+    let _turn = post_at(
+        &mut vault,
+        None,
+        None,
+        room_place,
+        TurnPlacing {
+            room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: vec![Addressed::Person(agent_a.person.0)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+    );
+
+    let (receipts, refused) = vault.ticks_and_refusals(4);
+    let missing_power = Name::new("grant.missing_power");
+    assert!(
+        refused.iter().any(|r| r.word == missing_power)
+            || receipts.iter().any(|r| r.verb == verbs::HEARD
+                && r.end == ReceiptEnd::Refused
+                && r.word.as_ref() == Some(&missing_power)),
+        "room.heard must be refused with grant.missing_power; receipts={receipts:?}, refused={refused:?}"
+    );
+    assert!(
+        stored_wakes(&mut vault).is_empty(),
+        "refused entry writes no wake"
+    );
 }
 
 /// The turns of a room share their conversation's id, and each has a line of its own: the agent a turn names takes that

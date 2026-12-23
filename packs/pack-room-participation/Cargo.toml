@@ -27,7 +27,8 @@ core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proofs-test-client = { path = "../../proofs/proofs-test-client" }
-# The real `talk`: the turns this pack's bodies read are its own rows (`tests/room/talk.rs`).
+# The real `talk` and `agent-dispatch`: the turns this pack hears and the wakes it writes (`tests/room/talk.rs`).
+pack-agent-dispatch = { path = "../pack-agent-dispatch" }
 pack-talk = { path = "../pack-talk" }
 # `tasks` gives the test agents the ground the claim door asks for (an open task of the turn's thread).
 pack-tasks = { path = "../pack-tasks" }

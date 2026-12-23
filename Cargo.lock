@@ -6032,6 +6032,7 @@ dependencies = [
  "core-vault",
  "forms-dispatch",
  "forms-talk",
+ "pack-agent-dispatch",
  "pack-talk",
  "pack-tasks",
  "postcard",

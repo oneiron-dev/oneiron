@@ -8,32 +8,89 @@ use super::{RoomBody, encode, over_bound};
 use crate::claim_line::{PostOnALine, PostRead, SkipFor, guard_agent_post};
 use crate::forms::{Cause, TurnPlacing, WakeArgs, Wakes};
 use crate::wake_plan::{HeardTurn, RoomValues, wakes_of_a_stretch};
+use crate::wake_rule::UnnamedWake;
 use crate::{keys, leans_on, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::conversation::TABLE_TURN;
-use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::scope::{Place, Window};
 use core_pack_api::rows::store::{Row, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, HookOutcome, HookPoint, InnerCall};
-use std::collections::BTreeMap;
+use core_pack_api::{
+    ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, HeldAct, HookOutcome,
+    HookPoint, InnerCall, READ_ROSTER, ScopeRoster, ScopeRosterQuery,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
-/// What the roster's read says of one heard turn's room and thread, as plain values.
-// NEED[ROSTER]: the ONE place the roster's run changes. `scope.read_roster` gives, for the turn's room and thread:
-// the agents on the roster with their typed handles (who of `addressed_to` is an agent, whether the writer is a
-// human), a private thread's members (who is wakeable), and who is present (the host's walk,
-// `host_walk::room_host`, with `project.read_seats` and `project.read_parent_chain` for the rings; each agent's
-// posture there by `RoomBody::posture`; the value of `room.unnamed_wake`). Until that read exists the entry knows
-// nobody of the room and wakes nobody: no roster is copied and none is guessed.
-fn room_values(_cx: &ActContext, _view: &dyn View, _core: &dyn CoreCalls, _row: &Row, _turn: &StampedTurn) -> Option<RoomValues<Id>> {
-    None
+enum RosterRead {
+    Values(RoomValues<Id>),
+    Absent,
+    Held(HeldAct),
+}
+
+/// What the roster's read says of one heard turn's room or private thread, as plain values.
+/// Calls `scope.read_roster` through the Gate at the heard row's place: for a room turn that is the room's place;
+/// for a private-thread turn that is the thread's own place. The core answers as that turn's own writer is answered
+/// NOW (standing members with the agent mark, no label or history), and refuses if `scope.read_roster` is absent
+/// from this pack's Grant.
+// NEED[ROSTER-HOST]: `host_walk::room_host` (NOTES table line 3) still waits for subject controls (per-agent-in-room
+// `room.posture`, `room.unnamed_wake`, `room.host`), agent definitions (`enabled`/`active`/pen/upkeep), arrival
+// order, and room-to-project lookup (`project.read_seats`, `project.read_parent_chain`). Until those exist,
+// `unnamed_wake` is `Nobody` and `host` is `None`.
+fn room_values(cx: &ActContext, core: &dyn CoreCalls, row: &Row, turn: &StampedTurn) -> Result<RosterRead, Refusal> {
+    let query = ScopeRosterQuery {
+        of: turn.room,
+        within: Window { from: Some(cx.at), until: None },
+        labels: false,
+    };
+    let input = ActInput {
+        place: Some(row.place),
+        args: encode(&query),
+        ..ActInput::default()
+    };
+    let bytes = match core.call_verb(&READ_ROSTER, &input.encode()) {
+        InnerCall::Done(bytes) => bytes,
+        InnerCall::DoneNotAtHand(_) => return Ok(RosterRead::Absent),
+        InnerCall::Held(held) => return Ok(RosterRead::Held(held)),
+        InnerCall::Refused(refusal) => return Err(refusal),
+    };
+    let roster: Option<ScopeRoster> = postcard::from_bytes(&bytes).map_err(|_| {
+        super::unreadable("the roster's answer does not decode as Option<ScopeRoster>")
+    })?;
+    let Some(roster) = roster else {
+        return Ok(RosterRead::Absent);
+    };
+    let wakeable: BTreeSet<Id> = roster
+        .members
+        .iter()
+        .filter(|m| m.in_now && m.agent)
+        .map(|m| m.who)
+        .collect();
+    let speaker_is_human = roster
+        .members
+        .iter()
+        .find(|m| m.who == turn.author)
+        .is_none_or(|m| !m.agent);
+    let named_agents: Vec<Id> = turn
+        .addressed_to
+        .iter()
+        .copied()
+        .filter(|id| wakeable.contains(id))
+        .collect();
+    Ok(RosterRead::Values(RoomValues {
+        wakeable,
+        speaker_is_human,
+        named_agents,
+        answers_turn_of: None,
+        task_holders: BTreeSet::new(),
+        unnamed_wake: UnnamedWake::Nobody,
+        host: None,
+        writers_companion: None,
+    }))
 }
 
 /// `room.heard`: one stretch of committed changes of turns. Answering acknowledges the stretch, so a row that is no
 /// turn as `talk` posts one is passed over and stops nothing.
-// NEED[ROOM-N3]: no turn `talk` writes is in a stretch yet. The kind this pack hears (`leans_on::TALK_TURN`) is not the
-// kind of such a turn, and the core shows a turn of a room or a private thread to its roster and the Owner alone. The
-// row a-turn-in-a-room-wakes-the-agent-it-names mends both.
 pub(crate) fn heard(_body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
     let heard = HeardChanges::read(input)?;
     let mut stretch = Vec::new();
@@ -48,7 +105,11 @@ pub(crate) fn heard(_body: &RoomBody, cx: &ActContext, view: &dyn View, core: &d
         let Some(row) = view.get(&change.key) else { continue };
         let Some(turn) = stamped_turn(&change.key, &row) else { continue };
         stands_at.insert(turn.id, (change.key.clone(), row.place));
-        let Some(room) = room_values(cx, view, core, &row, &turn) else { continue };
+        let room = match room_values(cx, core, &row, &turn)? {
+            RosterRead::Values(room) => room,
+            RosterRead::Absent => continue,
+            RosterRead::Held(held) => return Ok(Answer::waiting_on(held)),
+        };
         let stands_in = (turn.room, turn.thread);
         stretch.push(HeardTurn { turn: turn.id, stands_in, speaker: turn.author, room });
     }

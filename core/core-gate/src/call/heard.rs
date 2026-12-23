@@ -23,6 +23,9 @@ pub(crate) struct Heard {
     pub marks: Batch,
     /// The move of the pack's cursor past the stretch.
     pub acknowledge: Vec<Op>,
+    /// Need ROOM-N3 (Design 12:33 + 14:01): kept rows of this stretch, each carrying its writer
+    /// strictly from `row.stamp.who` and the room or private-thread roster it belongs to.
+    pub rows: Vec<core_gate_read::types::HeardRow>,
 }
 
 /// True for the firing of the job that hears: the one origin that reaches its entry. Only `tick` makes it, with

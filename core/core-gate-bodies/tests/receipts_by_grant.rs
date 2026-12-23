@@ -125,6 +125,7 @@ impl Bed {
             parent_fields: &[],
             children_in_vault: &|_, _| Vec::new(),
             grant_basis,
+            heard_rows: None,
         };
         let frame = ActInput {
             args: postcard::to_allocvec(args).unwrap(),

@@ -208,6 +208,10 @@ pub struct NarrowedView {
     inputs: inputs::InputsOnly,
     /// Set when the body ran a Memory search (`plain_search` or `search_each`) through this view.
     searched: std::cell::Cell<bool>,
+    /// Need ROOM-N3 (Design 12:33 + 14:01): kept rows handed to a hearing entry's stretch (and
+    /// one hop to its direct nested pack calls), each paired with its writer strictly from
+    /// `row.stamp.who` and exact revision `row.stamp.basis`.
+    heard_rows: BTreeMap<RowKey, crate::types::HeardRow>,
 }
 
 struct RunSightState {
@@ -450,7 +454,27 @@ impl NarrowedView {
             run_sight: None,
             inputs: inputs::InputsOnly::default(),
             searched: std::cell::Cell::new(false),
+            heard_rows: BTreeMap::new(),
         }
+    }
+
+    /// Need ROOM-N3 (Design 12:33 + 14:01): attaches the kept rows of a hearing entry's stretch so
+    /// this pack-alone view acts as each row's own writer for that row alone and no other.
+    pub fn with_heard_rows(
+        mut self,
+        heard_rows: BTreeMap<RowKey, crate::types::HeardRow>,
+    ) -> NarrowedView {
+        self.heard_rows = heard_rows;
+        self
+    }
+
+    /// Need ROOM-N3 (Design 12:33 + 14:01): true when this view would give `key` when `heard` is
+    /// handed to a hearing entry's stretch. Does not record `key` as served.
+    pub fn gives_heard(&self, key: &RowKey, heard: Option<&crate::types::HeardRow>) -> bool {
+        let Some(row) = self.base.borrow().get(key) else {
+            return false;
+        };
+        self.gives_with_heard(key, &row, heard)
     }
 
     /// The step profile's handle of the call this view was made for, when its snapshot carries one.
@@ -904,20 +928,53 @@ impl NarrowedView {
 
     /// True when the body may be given this row.
     fn gives(&self, key: &RowKey, row: &Row) -> bool {
+        self.gives_with_heard(key, row, None)
+    }
+
+    fn heard_row_writer_with<'a>(
+        &'a self,
+        key: &RowKey,
+        row: &Row,
+        extra: Option<&'a crate::types::HeardRow>,
+    ) -> Option<&'a Reader> {
+        if !core_rows::conversation::KEPT_TABLES.contains(&key.table)
+            || !(0..self.readers.len()).all(|at| self.is_pack(at))
+        {
+            return None;
+        }
+        let heard = extra
+            .filter(|h| &h.key == key)
+            .or_else(|| self.heard_rows.get(key))?;
+        (heard.basis == row.stamp.basis && heard.writer == row.stamp.who)
+            .then_some(&heard.writer_reader)
+    }
+
+    fn gives_with_heard(
+        &self,
+        key: &RowKey,
+        row: &Row,
+        extra: Option<&crate::types::HeardRow>,
+    ) -> bool {
         if !self.run_sight_admits_row(key, row) {
             return false;
         }
         match &self.body {
             BodyOf::Core => true,
             // The row's own readers field (the served floor, D9's first step) beside every arm below: the narrower holds.
-            BodyOf::Pack(pack) if !self.field_admits(pack, key, row) => false,
+            BodyOf::Pack(pack) if !self.field_admits_with_heard(pack, key, row, extra) => false,
             BodyOf::Pack(pack) => {
                 if key.table.is_under(&MEMORY) {
                     // A pack's own Grant on the way of a person's act is asked the holders lists against that caller
                     // (see `packs` and `held_for`): it keeps the caller's name, it skips no term.
                     !self.readers.is_empty()
                         && self.readers.iter().enumerate().all(|(at, r)| {
-                            self.memory_admits(r, self.held_for(at, pack, key, row), key, row)
+                            self.memory_admits_with_heard(
+                                r,
+                                self.held_for(at, pack, key, row),
+                                key,
+                                row,
+                                extra,
+                            )
                         })
                 } else if self.tables.kinds.owner_of(&row.kind) == Some(pack) {
                     // A row of the pack's own plain table. A kind that declares who reads its rows (need G95) is
@@ -965,26 +1022,45 @@ impl NarrowedView {
     /// a person started ([`HeldFor::Caller`]) is judged by every term, those that name people against that caller
     /// (the act's first reader, whose value is `values[0]`), so a held row is given only where its holder or the
     /// Owner started the act.
-    fn field_admits(&self, pack: &Name, key: &RowKey, row: &Row) -> bool {
+    fn field_admits_with_heard(
+        &self,
+        pack: &Name,
+        key: &RowKey,
+        row: &Row,
+        extra: Option<&crate::types::HeardRow>,
+    ) -> bool {
         row.readers.is_none() || {
             let values = self.values_for_row(key, row);
-            !values.is_empty()
-                && values.iter().enumerate().all(|(at, value)| {
-                    match self.held_for(at, pack, key, row) {
-                        HeldFor::Itself => {
-                            core_memory::readers_field_admits(&*self.base.borrow(), value, row)
-                        }
-                        HeldFor::Caller => core_memory::readers_field_admits_as(
-                            &*self.base.borrow(),
-                            value,
-                            &values[0],
-                            row,
-                        ),
-                        HeldFor::OwnJob => {
-                            core_memory::readers_field_admits_acting_for_its_holder(value, row)
-                        }
+            if values.is_empty() {
+                return false;
+            }
+            if let Some(writer) = self.heard_row_writer_with(key, row, extra) {
+                let writer_scope = writer.value_over(&self.worlds_of_row(writer, key, row));
+                return values.iter().all(|value| {
+                    core_memory::readers_field_admits_as(
+                        &*self.base.borrow(),
+                        value,
+                        &writer_scope,
+                        row,
+                    )
+                });
+            }
+            values.iter().enumerate().all(|(at, value)| {
+                match self.held_for(at, pack, key, row) {
+                    HeldFor::Itself => {
+                        core_memory::readers_field_admits(&*self.base.borrow(), value, row)
                     }
-                })
+                    HeldFor::Caller => core_memory::readers_field_admits_as(
+                        &*self.base.borrow(),
+                        value,
+                        &values[0],
+                        row,
+                    ),
+                    HeldFor::OwnJob => {
+                        core_memory::readers_field_admits_acting_for_its_holder(value, row)
+                    }
+                }
+            })
         }
     }
 
@@ -1129,10 +1205,27 @@ impl NarrowedView {
     /// will write over (notes-19, notes-21).
     // TRIAL[gate-j7c-1]: a count is withheld from a writer who sees its partition only through a window (Memory's rule), so that writer's upkeep expects it absent and every later put in the partition is refused `gate.stale`, which also tells him a hidden count exists; who keeps a shared count for such a writer is open.
     // TRIAL[gate-g3-29]: Memory's moves, run by a pack's body over this view, cannot see the erase mark of a row the caller may not see (ME-4: an erased id never comes back); the commit must check a body's Memory batch against the whole view.
-    fn memory_admits(&self, reader: &Reader, held: HeldFor, key: &RowKey, row: &Row) -> bool {
+    fn memory_admits_with_heard(
+        &self,
+        reader: &Reader,
+        held: HeldFor,
+        key: &RowKey,
+        row: &Row,
+        extra: Option<&crate::types::HeardRow>,
+    ) -> bool {
         let t = &key.table;
         if content(t) {
             let scope = reader.value_over(&self.worlds_of_row(reader, key, row));
+            if let Some(writer) = self.heard_row_writer_with(key, row, extra) {
+                let writer_scope = writer.value_over(&self.worlds_of_row(writer, key, row));
+                return core_memory::read_row_for_its_caller(
+                    &*self.base.borrow(),
+                    &scope,
+                    &writer_scope,
+                    key,
+                )
+                .is_some();
+            }
             // Each reader is judged alone, with that reader's own value: so the writer of a sealed row opens it. A
             // pack's Grant on a person's way is asked the holders term against that caller, never skipped.
             return match held {
@@ -1171,7 +1264,9 @@ impl NarrowedView {
             }
             let stands = self.base.borrow().get(&about);
             return match stands {
-                Some(about_row) => self.memory_admits(reader, held, &about, &about_row),
+                Some(about_row) => {
+                    self.memory_admits_with_heard(reader, held, &about, &about_row, extra)
+                }
                 // The text line's pass 5 (HIGH): the mark of a document row an erase PURGED is given where the
                 // document is, so the text layer reads the erase of an old-door edit and keeps the operations hung
                 // on it (`core_memory::text_ops`). A mark tells that a key was erased, never a word of its row.
@@ -1195,7 +1290,7 @@ impl NarrowedView {
             if *t == core_memory::index::TABLE_ORDER || *t == core_memory::index::TABLE_ORDER_ROW {
                 let stands = self.base.borrow().get(&of.row);
                 return stands.is_some_and(|about_row| {
-                    self.memory_admits(reader, held, &of.row, &about_row)
+                    self.memory_admits_with_heard(reader, held, &of.row, &about_row, extra)
                 });
             }
             // For a reader over every world, the worlds the entry's marks name: its row's place and every seen source.
@@ -1666,7 +1761,7 @@ impl View for NarrowedView {
     /// The sum kept under `what` for this view's body and readers, when no table it was read from has changed
     /// (`core_store::Snapshot::kept`). `None`: from here the tables the store is read from are noted, until `keep`.
     fn kept(&self, what: &[u8]) -> Option<Vec<u8>> {
-        if self.run_sight.is_some() {
+        if self.run_sight.is_some() || !self.heard_rows.is_empty() {
             return None;
         }
         let kept = self
@@ -1691,7 +1786,7 @@ impl View for NarrowedView {
     }
 
     fn keep(&self, what: &[u8], sum: &[u8]) {
-        if self.run_sight.is_some() {
+        if self.run_sight.is_some() || !self.heard_rows.is_empty() {
             return;
         }
         let Some(held) = self.summing.borrow_mut().take() else {

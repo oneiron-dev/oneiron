@@ -4,7 +4,7 @@
 //! cooldown; a wake, a claim or a card gives no Scope and no power.
 //!
 //! Design: the pack design "room-participation" (designed, read, revised); its brief, sections 2, 3 and 6.
-//! THE PACK'S OWN GRANT READS EVERY TURN OF THE VAULT: it hears `talk.turn` in every room and private thread. It
+//! THE PACK'S OWN GRANT READS EVERY TURN OF THE VAULT: it hears `memory.turn` in every room and private thread. It
 //! shows nothing of them and sends nothing; the install's ask says so (`PACK.md`).
 //!
 //! The pure rules (ported; `PORTED.md` says from where) take plain values and give plain values:
@@ -62,7 +62,7 @@ pub mod verbs {
     pub const OFFER_REOPEN: Name = Name::new("room.offer.reopen");
     pub const OFFER_WITHDRAW: Name = Name::new("room.offer.withdraw");
     pub const WHO: Name = Name::new("room.who");
-    /// The entry that hears `talk.turn`; only the core calls it.
+    /// The entry that hears `memory.turn`; only the core calls it.
     pub const HEARD: Name = Name::new("room.heard");
     /// The job armed for one card: it writes "aged out".
     pub const OFFER_AGE: Name = Name::new("room.offer.age");
@@ -137,10 +137,6 @@ pub mod words {
 /// The names of other packs this pack leans on, spelt again (a pack's crate names no other pack's crate).
 pub mod leans_on {
     use core_pack_api::base::register::Name;
-    /// The kind this pack hears as a turn's. `talk` declares none of this name: it keeps a turn as the core's own row
-    /// of one (`memory.turn`), which the bodies read (`body/turn.rs`). The row
-    /// a-turn-in-a-room-wakes-the-agent-it-names hears that kind and takes this name out. NAMES[talk]
-    pub const TALK_TURN: Name = Name::new("talk.turn");
     /// `talk`'s two post verbs the hook guards. NAMES[talk]
     pub const TALK_TURN_POST: Name = Name::new("talk.turn.post");
     pub const TALK_STREAM_BEGIN: Name = Name::new("talk.stream.begin");

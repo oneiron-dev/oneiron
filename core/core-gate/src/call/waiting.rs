@@ -476,9 +476,15 @@ fn keep_under(
         Ok(active) => active,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
+    let waiting_heard = f.heard.as_ref().map(|h| h.rows.as_slice()).or(f
+        .from_outer
+        .heard_rows
+        .as_deref()
+        .map(Vec::as_slice));
     let origin = FrozenOrigin::freeze(&f.origin)
         .calling(f.from_outer.by_pack.as_ref())
-        .scoped(super::session::kept(gate, f));
+        .scoped(super::session::kept(gate, f))
+        .with_heard_rows(waiting_heard);
     let origin = match active_cut.as_ref() {
         Some(active) => {
             let prior_bound = f

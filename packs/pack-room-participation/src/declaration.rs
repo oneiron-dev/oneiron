@@ -7,8 +7,13 @@ use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::base::register::Name;
+use core_pack_api::rows::conversation::TABLE_TURN;
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
-use core_pack_api::{ActorClass, BodyForm, Callers, Declaration, EffectDecl, FileDecl, HookAt, HookDecl, OutcomeKind, PlaceFrom, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words, run_before};
+use core_pack_api::{
+    ActorClass, BodyForm, Callers, Declaration, EffectDecl, FileDecl, HookAt, HookDecl,
+    OutcomeKind, PlaceFrom, READ_ROSTER, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector,
+    Version, Words, run_before,
+};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 2, 0);
@@ -31,8 +36,8 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    // The entry that hears `talk.turn`, and the age of one card: armed at the post and again by each engagement.
-    d.hears = vec![leans_on::TALK_TURN];
+    // The entry that hears `memory.turn`, and the age of one card: armed at the post and again by each engagement.
+    d.hears = vec![TABLE_TURN];
     d.jobs = vec![
         JobDecl::hearing(verbs::HEARD).under_power(verbs::HEARD),
         JobDecl::new(verbs::OFFER_AGE, When::PerArming).at_its_subject().under_power(verbs::OFFER_AGE),
@@ -45,15 +50,18 @@ pub fn declaration() -> Declaration {
         role_presets: role_presets(),
     };
     // The Grant the pack asks for itself. THE PACK'S OWN GRANT READS EVERY TURN OF THE VAULT: the entry that hears
-    // runs at the vault's level and reads each new turn's stamped fields, in every room and private thread. It
-    // shows nothing of them and sends nothing. Beside that read: the entry itself, the wake it asks of
-    // `agent-dispatch`, the read of `tasks` the claim door asks inside a claimant's own act (who holds an open task
-    // of the turn's thread: the claimant's limits and the pack's both hold), the age-out of its own cards, and the
-    // run of its hook before `talk`'s two post verbs.
+    // runs at the vault's level and reads each new turn's stamped fields, in every room and private thread, and asks
+    // `scope.read_roster` for the standing members of each heard turn's room or private thread (answered as that
+    // turn's own writer is answered now: standing members with the agent mark, no label or history). It shows
+    // nothing of them and sends nothing. Beside those reads: the entry itself, the wake it asks of `agent-dispatch`,
+    // the read of `tasks` the claim door asks inside a claimant's own act (who holds an open task of the turn's
+    // thread: the claimant's limits and the pack's both hold), the age-out of its own cards, and the run of its hook
+    // before `talk`'s two post verbs.
     d.grant_asked.powers = [
         verbs::HEARD,
         verbs::OFFER_AGE,
         powers::READ,
+        READ_ROSTER,
         leans_on::DISPATCH_WAKE,
         leans_on::TASKS_LIST,
         run_before(&leans_on::TALK_TURN_POST),

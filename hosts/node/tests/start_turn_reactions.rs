@@ -7,7 +7,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::TABLE_CLAIM;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Draft, Expected, KindDecl, ReaderRule, RowKey, Shape};
+use core_pack_api::rows::store::RowKey;
 use core_secret::KeyHandle;
 use host_node::hook::{self, stream};
 use host_node::program::Linked;
@@ -17,7 +17,7 @@ use pack_talk::{kinds, verbs};
 use proofs_host::openings::at;
 use proofs_host::program::{program_is, said, text};
 use proofs_host::seats::Served;
-use proofs_host::{Build, Steered, Steps, Vault, decode, done, output_of};
+use proofs_host::{Build, Vault, decode, done, output_of};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::process::Command;
@@ -151,26 +151,9 @@ fn a_put_and_a_take_back_made_apart_both_stand_and_the_later_decides_on_both_mac
     assert_eq!(entries(&mut a), entries(&mut b));
 }
 
-/// Talk beside the pack that wakes the agents of a room. That pack hears the kind `talk.turn`. Talk declares no such
-/// kind (its turns are the core's `memory.turn`), and no vault opens with the two as they are
-/// (`hosts/home/src/linked.rs`, `rest_of_the_tree`). So this Talk declares it too, and its next post writes a row of
-/// it, as a turn that the pack hears.
+/// Talk beside the pack that wakes the agents of a room: both packs as they are, with no stand-in kind.
 fn beside_the_pack_that_wakes() -> Build {
-    const HEARD: Name = room_pack::leans_on::TALK_TURN;
-    let mut talk = pack_talk::declaration();
-    let turn = KindDecl::new(HEARD, HEARD, Shape::Table);
-    talk.kinds.push(turn.read_by(ReaderRule::AnyoneInThePlace));
-    let steps = Steps::default();
-    steps.next(verbs::TURN_POST, |call| {
-        let key = RowKey::new(HEARD, b"a turn".to_vec());
-        let turn = Draft::new(key.clone(), HEARD, home(), b"a turn".to_vec());
-        let mut answer = call.answer()?;
-        answer.batch = answer.batch.expect(key, Expected::Absent).put(turn);
-        Ok(answer)
-    });
-    let body = Steered::pinned(talk.pin(), pack_talk::body(), steps);
-    let build = Build::default().with_pack(talk, body);
-    build.with_pack(room_pack::declaration(), room_pack::body())
+    talk().with_pack(room_pack::declaration(), room_pack::body())
 }
 
 /// A mark is no turn and no answer. The pack that wakes a room's agents hears none of it, and it brings no wake of the

@@ -1142,9 +1142,263 @@ fn room_roster_seen(
     ))
 }
 
+fn build_scope_roster(
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    query: &ScopeRosterQuery,
+    private_thread: bool,
+    seen: Vec<core_scope::roster_read::SeenMember>,
+) -> ScopeRoster {
+    let people = &facts.folded.people;
+    let members = seen
+        .into_iter()
+        .map(|m| {
+            // A person People put out of the vault is in no room now, whatever the roster's own log still says.
+            let person = core_people::PersonId(m.who);
+            let in_vault = people.is_in(&person);
+            ScopeRosterMember {
+                who: m.who,
+                agent: people.kind(&person) == Some(core_people::PersonKind::Agent),
+                label: query
+                    .labels
+                    .then(|| core_people::person::read_person(view, &person))
+                    .flatten()
+                    .map(|row| row.label)
+                    .filter(|label| !label.is_empty()),
+                in_now: m.in_now && in_vault,
+                role: m.role.filter(|_| in_vault),
+                stretches: m.stretches,
+            }
+        })
+        .collect();
+    ScopeRoster {
+        of: query.of,
+        private_thread,
+        members,
+    }
+}
+
+/// Intersection of [`PrivateThread::read_by`] across all threads covering one place: admits
+/// `reader` only when `reader` is in every thread now, and lists only members seen in every thread.
+fn threads_read_by(
+    threads: &[PrivateThread],
+    reader: &Id,
+    within: &Window,
+) -> Option<Vec<core_scope::roster_read::SeenMember>> {
+    use core_scope::stricter::Meet;
+    let first = threads.first()?;
+    let mut common = first.read_by(reader, within)?;
+    for thread in &threads[1..] {
+        let next = thread.read_by(reader, within)?;
+        common = common
+            .into_iter()
+            .filter_map(|a| {
+                let b = next.iter().find(|m| m.who == a.who)?;
+                let stretches: Vec<Window> = a
+                    .stretches
+                    .iter()
+                    .flat_map(|sa| b.stretches.iter().filter_map(move |sb| sa.meet(sb)))
+                    .collect();
+                (!stretches.is_empty()).then_some(core_scope::roster_read::SeenMember {
+                    who: a.who,
+                    in_now: a.in_now && b.in_now,
+                    role: None,
+                    stretches,
+                })
+            })
+            .collect();
+    }
+    Some(common)
+}
+
+/// When `cx.place` itself holds one or more private threads hanging in room `query.of` (as real
+/// `pack-talk` private-thread posts ask `of: room` at `thread_place`), resolves the private
+/// thread(s)' roster at `cx.place` without touching `room_key(query.of)` at `room_place`.
+/// Returns `None` when `cx.place` holds no thread of `query.of` (fall through to normal lookup);
+/// returns `Some(None)` when `cx.place` holds thread(s) of `query.of` and `reader` is outside them
+/// (including room members and the Owner) or another thread there is corrupt or foreign.
+fn private_threads_of_room_at_place(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    reader: &Id,
+    query: &ScopeRosterQuery,
+) -> Option<Option<ScopeRoster>> {
+    let at_place: Vec<Row> = core_gate_read::judge::thread_rows_at_place(view, &cx.place)
+        .into_iter()
+        .filter(|(_, row)| row.place == cx.place)
+        .map(|(_, row)| row)
+        .collect();
+    if at_place.is_empty() {
+        return None;
+    }
+    let mut threads = Vec::with_capacity(at_place.len());
+    for row in &at_place {
+        let Ok(thread) = PrivateThread::from_bytes(&row.body) else {
+            return Some(None);
+        };
+        if *thread.place() != cx.place {
+            continue;
+        }
+        threads.push(thread);
+    }
+    if threads.is_empty() || !threads.iter().any(|t| t.room() == query.of) {
+        return None;
+    }
+    if threads.iter().any(|t| t.room() != query.of) {
+        return Some(None);
+    }
+    let Some(seen) = threads_read_by(&threads, reader, &query.within) else {
+        return Some(None);
+    };
+    Some(Some(build_scope_roster(view, facts, query, true, seen)))
+}
+
+/// Need ROOM-N3 (Design 12:33 + 14:01): `scope.read_roster` asked from a hearing entry's act.
+/// Answers as a heard turn's author (strictly from `row.stamp.who`, never from an argument or row
+/// body) is answered NOW, only for the room or private thread of a turn in THIS act's stretch:
+/// current standing members with the agent mark — no label, no stretch of history, no role,
+/// nothing of who added whom.
+fn heard_roster_seen(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    heard_rows: &[core_gate_read::types::HeardRow],
+    query: &ScopeRosterQuery,
+) -> Option<ScopeRoster> {
+    use core_gate_read::types::HeardRoster;
+    let people = &facts.folded.people;
+    let build_now = |seen: Vec<core_scope::roster_read::SeenMember>, private_thread: bool| {
+        let members = seen
+            .into_iter()
+            .filter_map(|m| {
+                let person = core_people::PersonId(m.who);
+                let in_vault = people.is_in(&person);
+                (m.in_now && in_vault).then(|| ScopeRosterMember {
+                    who: m.who,
+                    agent: people.kind(&person) == Some(core_people::PersonKind::Agent),
+                    label: None,
+                    in_now: true,
+                    role: None,
+                    stretches: Vec::new(),
+                })
+            })
+            .collect();
+        ScopeRoster {
+            of: query.of,
+            private_thread,
+            members,
+        }
+    };
+
+    // Case 1: query directly names a private thread id belonging to a heard turn in this stretch.
+    let thread_writers: Vec<Id> = heard_rows
+        .iter()
+        .filter_map(|h| match &h.roster {
+            HeardRoster::Threads { threads, .. } if threads.contains(&query.of) => Some(h.writer),
+            _ => None,
+        })
+        .collect();
+    if !thread_writers.is_empty() {
+        let row = view.get(&thread_key(query.of))?;
+        let thread = PrivateThread::of_thread(&query.of, &row.body).ok()?;
+        inside_act_place(cx, thread.place()).ok()?;
+        let seen = thread_writers.into_iter().find_map(|writer| {
+            people
+                .is_in(&core_people::PersonId(writer))
+                .then(|| thread.read_by(&writer, &Window::ALWAYS))
+                .flatten()
+        })?;
+        return Some(build_now(seen, true));
+    }
+
+    // Case 2: query names a room id at a private thread's exact place where a heard turn of that
+    // room stands in private thread(s) (real `pack-talk` private-thread posts). Never widens to
+    // the room's own roster at `room_place` or `vault_place()`.
+    let pt_groups: Vec<(&[Id], Id)> = heard_rows
+        .iter()
+        .filter_map(|h| match &h.roster {
+            HeardRoster::Threads {
+                room: Some(r),
+                threads,
+                place,
+            } if *r == query.of && *place == cx.place => Some((threads.as_slice(), h.writer)),
+            _ => None,
+        })
+        .collect();
+    if !pt_groups.is_empty() {
+        for (thread_ids, writer) in pt_groups {
+            if !people.is_in(&core_people::PersonId(writer)) {
+                continue;
+            }
+            let mut loaded = Vec::with_capacity(thread_ids.len());
+            let mut all_fit = !thread_ids.is_empty();
+            for &tid in thread_ids {
+                let Some(row) = view.get(&thread_key(tid)) else {
+                    all_fit = false;
+                    break;
+                };
+                let Ok(thread) = PrivateThread::of_thread(&tid, &row.body) else {
+                    all_fit = false;
+                    break;
+                };
+                if inside_act_place(cx, thread.place()).is_err()
+                    || !cx.place.is_inside(thread.place())
+                {
+                    all_fit = false;
+                    break;
+                }
+                loaded.push(thread);
+            }
+            if all_fit
+                && let Some(seen) = threads_read_by(&loaded, &writer, &Window::ALWAYS)
+            {
+                return Some(build_now(seen, true));
+            }
+        }
+        return None;
+    }
+
+    // Case 3: query names a room id of a heard room turn (not inside any private thread).
+    let room_writers: Vec<Id> = heard_rows
+        .iter()
+        .filter_map(|h| match &h.roster {
+            HeardRoster::Room(r) if *r == query.of => Some(h.writer),
+            _ => None,
+        })
+        .collect();
+    if room_writers.is_empty() {
+        return None;
+    }
+    let row = view.get(&room_key(query.of))?;
+    let room = RoomRoster::from_bytes(&row.body).ok()?;
+    let place = *room.place();
+    inside_act_place(cx, &place).ok()?;
+    let implicit = core_gate_read::folded::house_room_agents(&place, people);
+    let seen = room_writers.into_iter().find_map(|writer| {
+        let person = core_people::PersonId(writer);
+        if !people.is_in(&person) {
+            return None;
+        }
+        let standing = if core_grant::is_owner(person, &facts.folded.grant, people) {
+            VaultStanding::Owner
+        } else {
+            VaultStanding::Other
+        };
+        room.read_by_with_implicit(&writer, standing, &Window::ALWAYS, &implicit)
+    })?;
+    Some(build_now(seen, false))
+}
+
 fn roster_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, query: &ScopeRosterQuery) -> Option<ScopeRoster> {
+    if let Some(heard_rows) = facts.heard_rows {
+        return heard_roster_seen(cx, view, facts, heard_rows, query);
+    }
     let person = person_of(cx, facts).ok()?.0;
     let reader = person.0;
+    if let Some(found) = private_threads_of_room_at_place(cx, view, facts, &reader, query) {
+        return found;
+    }
     let (private_thread, place, seen) = match (view.get(&room_key(query.of)), view.get(&thread_key(query.of))) {
         (Some(row), _) => {
             let (place, seen) = room_roster_seen(cx, &row, &reader, &query.within, facts)?;
@@ -1157,24 +1411,7 @@ fn roster_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, query: &
         (None, None) => return None,
     };
     inside_act_place(cx, &place).ok()?;
-    let people = &facts.folded.people;
-    let members = seen?
-        .into_iter()
-        .map(|m| {
-            // A person People put out of the vault is in no room now, whatever the roster's own log still says.
-            let person = core_people::PersonId(m.who);
-            let in_vault = people.is_in(&person);
-            ScopeRosterMember {
-                who: m.who,
-                agent: people.kind(&person) == Some(core_people::PersonKind::Agent),
-                label: query.labels.then(|| core_people::person::read_person(view, &person)).flatten().map(|row| row.label).filter(|label| !label.is_empty()),
-                in_now: m.in_now && in_vault,
-                role: m.role.filter(|_| in_vault),
-                stretches: m.stretches,
-            }
-        })
-        .collect();
-    Some(ScopeRoster { of: query.of, private_thread, members })
+    Some(build_scope_roster(view, facts, query, private_thread, seen?))
 }
 
 fn read_rooms(
@@ -1508,6 +1745,210 @@ mod tests {
         assert!(b.reaches(&ADD_TO_ROOM, dreamer, room_place(), &to_room(History::FromNow)).is_empty(), "from now on");
         assert!(b.reaches(&ADD_TO_ROOM, ana, room_place(), &to_room(History::Full)).is_empty(), "a person's add");
         assert!(b.reaches(&ADD_TO_THREAD, ana, room_place(), &to_thread(History::Full)).is_empty(), "a person's add");
+    }
+
+    #[test]
+    fn hearing_entry_read_roster_answers_standing_members_only_and_none_outside_stretch() {
+        use core_decls::grant::Holder;
+        use core_gate_read::types::{HeardRoster, HeardRow};
+        use core_pack_api::ActInput;
+        use core_rows::conversation::TABLE_TURN;
+
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let ana = b.person("ana", PersonKind::Human);
+        let bob = b.person("bob", PersonKind::Human);
+        let dreamer = b.person("dreamer", PersonKind::Agent);
+        let outsider = b.person("outsider", PersonKind::Human);
+        // Give ana and dreamer real labels in People's table so we prove labels stay `None`.
+        for (who, label) in [(ana, "Ana"), (dreamer, "Dreamer")] {
+            let row = core_people::person::PersonRow {
+                person: who.as_person().unwrap(),
+                kind: if who == dreamer { PersonKind::Agent } else { PersonKind::Human },
+                standing: core_people::Standing::In,
+                label: label.to_string(),
+                first: false,
+                face: None,
+            };
+            let draft = core_people::person::person_draft(&row, world());
+            b.apply(owner.id, Batch::new().put(draft)).unwrap();
+        }
+        let room1: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
+        let room2_place = Place { relationship: Axis::One(id("other room")), ..world() };
+        let room2: Id = output(&b.call(&MAKE_ROOM, owner, room2_place, &Nothing).unwrap());
+        let add_bob = RoomAdd {
+            room: room1,
+            who: bob.id,
+            history: History::Full,
+            role: None,
+        };
+        b.call(&ADD_TO_ROOM, ana, room_place(), &add_bob).unwrap();
+        let add_dreamer = RoomAdd {
+            room: room1,
+            who: dreamer.id,
+            history: History::FromNow,
+            role: None,
+        };
+        b.call(&ADD_TO_ROOM, ana, room_place(), &add_dreamer)
+            .unwrap();
+        // Bob leaves room1 before the entry runs.
+        b.call(&LEAVE_ROOM, bob, room_place(), &room1).unwrap();
+
+        let thread_place = Place {
+            relationship: Axis::One(id("private word")),
+            ..world()
+        };
+        let thread: Id = output(&b.call(&START_THREAD, ana, thread_place, &room1).unwrap());
+        let add_pt = ThreadAdd {
+            thread,
+            who: dreamer.id,
+            history: History::Full,
+        };
+        b.call(&ADD_TO_THREAD, ana, thread_place, &add_pt).unwrap();
+
+        let pack_actor = Holder::pack(id("room"));
+        let ask_heard = |b: &Bench,
+                         place: Place,
+                         query: ScopeRosterQuery,
+                         heard: Option<&[HeardRow]>|
+         -> Option<ScopeRoster> {
+            let settings = [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())]
+                .into_iter()
+                .collect();
+            let cx = ActContext {
+                actor: pack_actor,
+                for_whom: pack_actor,
+                place,
+                settings,
+                at: b.now(),
+                act: id("heard act"),
+                scope: core_rows::scope::ScopeValue::nothing(pack_actor.id, b.now()),
+            };
+            let input = ActInput {
+                args: postcard::to_allocvec(&query).unwrap(),
+                ..ActInput::default()
+            }
+            .encode();
+            let facts = CoreFacts {
+                heard_rows: heard,
+                ..b.facts()
+            };
+            let ans = read_roster(&cx, &b.view(), &input, &facts).expect("read_roster succeeds");
+            output(&ans)
+        };
+        let now = b.now();
+        let heard_row = |writer: Id, roster: HeardRoster| HeardRow {
+            key: RowKey::by_id(TABLE_TURN, id("turn")),
+            basis: id("basis"),
+            writer,
+            writer_reader: core_gate_read::view::Reader::Value(
+                core_rows::scope::ScopeValue::nothing(writer, now),
+            ),
+            roster,
+        };
+
+        // 1. Non-entry pack act (`heard_rows: None`): answers None.
+        let q_room1 = ScopeRosterQuery {
+            of: room1,
+            within: Window::ALWAYS,
+            labels: true,
+        };
+        assert_eq!(ask_heard(&b, room_place(), q_room1, None), None);
+
+        // 2. Hearing entry with ana's turn in room1: standing members only (ana human, dreamer agent),
+        // bob (who left) excluded, no label even with labels:true, no role, no stretches!
+        let stretch_room1 = [heard_row(ana.id, HeardRoster::Room(room1))];
+        let seen =
+            ask_heard(&b, room_place(), q_room1, Some(&stretch_room1)).expect("room1 roster");
+        assert!(!seen.private_thread);
+        let summary: Vec<(Id, bool, bool)> = seen
+            .members
+            .iter()
+            .map(|m| (m.who, m.agent, m.in_now))
+            .collect();
+        let mut expected = vec![(ana.id, false, true), (dreamer.id, true, true)];
+        expected.sort_by_key(|(who, _, _)| *who);
+        assert_eq!(summary, expected);
+        assert!(
+            seen.members
+                .iter()
+                .all(|m| m.label.is_none() && m.role.is_none() && m.stretches.is_empty())
+        );
+
+        // 3. Room not in stretch (room2) answers None.
+        let q_room2 = ScopeRosterQuery {
+            of: room2,
+            within: Window::ALWAYS,
+            labels: false,
+        };
+        assert_eq!(ask_heard(&b, world(), q_room2, Some(&stretch_room1)), None);
+
+        // 4. Turn whose author left room1 (bob) answers None.
+        let stretch_bob_left = [heard_row(bob.id, HeardRoster::Room(room1))];
+        assert_eq!(
+            ask_heard(&b, room_place(), q_room1, Some(&stretch_bob_left)),
+            None
+        );
+
+        // 5. Private-thread turn by ana: querying `of: room1` at `thread_place` or `of: thread` gives
+        // thread's standing members ONLY (private_thread: true); querying `of: room1` at `room_place`
+        // or `world()` gives None (cannot widen from a private-thread turn to the room roster!).
+        let pt_roster = HeardRoster::Threads {
+            room: Some(room1),
+            threads: vec![thread],
+            place: thread_place,
+        };
+        let stretch_pt = [heard_row(ana.id, pt_roster.clone())];
+        let pt_via_room = ask_heard(&b, thread_place, q_room1, Some(&stretch_pt))
+            .expect("thread via room at thread_place");
+        assert!(pt_via_room.private_thread);
+        assert_eq!(pt_via_room.members.len(), 2);
+        assert!(
+            pt_via_room
+                .members
+                .iter()
+                .all(|m| m.label.is_none() && m.role.is_none() && m.stretches.is_empty())
+        );
+        let q_thread = ScopeRosterQuery {
+            of: thread,
+            within: Window::ALWAYS,
+            labels: true,
+        };
+        let pt_direct =
+            ask_heard(&b, thread_place, q_thread, Some(&stretch_pt)).expect("thread direct");
+        assert!(pt_direct.private_thread);
+        assert_eq!(pt_direct.members, pt_via_room.members);
+        assert_eq!(ask_heard(&b, room_place(), q_room1, Some(&stretch_pt)), None);
+        assert_eq!(ask_heard(&b, world(), q_room1, Some(&stretch_pt)), None);
+
+        // 6. Owner outside private thread: answers None both for direct call and in stretch.
+        let direct_owner_pt: Option<ScopeRoster> =
+            output(&b.call(&READ_ROSTER, owner, thread_place, &q_room1).unwrap());
+        assert_eq!(
+            direct_owner_pt, None,
+            "Owner outside private thread gets None via room id"
+        );
+        let direct_owner_pt_id: Option<ScopeRoster> =
+            output(&b.call(&READ_ROSTER, owner, thread_place, &q_thread).unwrap());
+        assert_eq!(
+            direct_owner_pt_id, None,
+            "Owner outside private thread gets None via thread id"
+        );
+        let direct_outsider_pt: Option<ScopeRoster> = output(
+            &b.call(&READ_ROSTER, outsider, thread_place, &q_room1)
+                .unwrap(),
+        );
+        assert_eq!(direct_outsider_pt, None);
+        let stretch_owner_outside_pt = [heard_row(owner.id, pt_roster)];
+        assert_eq!(
+            ask_heard(&b, thread_place, q_room1, Some(&stretch_owner_outside_pt)),
+            None
+        );
+        assert_eq!(
+            ask_heard(&b, thread_place, q_thread, Some(&stretch_owner_outside_pt)),
+            None
+        );
     }
 }
 

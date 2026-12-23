@@ -712,6 +712,7 @@ fn select_core_power(
         called_by: f.from_outer.by_pack.as_ref(),
         parent_fields: &parent_fields,
         grant_basis: GrantBasis::None,
+        heard_rows: None,
     };
     if name.as_str().starts_with("scope.") {
         return crate::core_body::part_a::scope::select_scope_power(

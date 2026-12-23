@@ -417,6 +417,7 @@ pub(crate) mod testing {
                 parent_fields: &[],
                 children_in_vault: &|_, _| Vec::new(),
                 grant_basis: core_decls::grant::GrantBasis::None,
+                heard_rows: None,
             }
         }
         pub fn grant_basis(&self, actor: PersonId) -> core_decls::grant::GrantBasis {

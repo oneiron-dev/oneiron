@@ -223,6 +223,14 @@ pub enum FrozenOrigin {
         act: Box<FrozenOrigin>,
         meta: Box<power::PowerHoldFrozen>,
     },
+    /// Need ROOM-N3 (Design 12:33 + 14:01): kept rows handed to a hearing entry's stretch whose
+    /// act (or direct nested act, e.g. `dispatch.wake`) was held by Check-in, frozen as
+    /// `(RowKey, stamp.basis)` pairs so resuming reconstructs each `HeardRow` strictly from the
+    /// stored row's `stamp.who` while that exact revision stands. Trailing positional variant.
+    HeardRows {
+        act: Box<FrozenOrigin>,
+        rows: Vec<(RowKey, Id)>,
+    },
 }
 
 /// Frozen opening-hold metadata extracted from [`FrozenOrigin::Opening`].
@@ -331,7 +339,8 @@ impl FrozenOrigin {
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. } => act.thaw(),
+            | FrozenOrigin::PowerHold { act, .. }
+            | FrozenOrigin::HeardRows { act, .. } => act.thaw(),
             FrozenOrigin::RunBound { act, bound } => match act.thaw() {
                 Origin::Nested {
                     outer,
@@ -380,7 +389,8 @@ impl FrozenOrigin {
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. }
             | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::RunBound { act, .. } => act.called_by(),
+            | FrozenOrigin::RunBound { act, .. }
+            | FrozenOrigin::HeardRows { act, .. } => act.called_by(),
             _ => None,
         }
     }
@@ -495,7 +505,8 @@ impl FrozenOrigin {
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. }
             | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::RunBound { act, .. } => act.named_rows(),
+            | FrozenOrigin::RunBound { act, .. }
+            | FrozenOrigin::HeardRows { act, .. } => act.named_rows(),
             _ => Vec::new(),
         }
     }
@@ -510,7 +521,8 @@ impl FrozenOrigin {
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. }
             | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::RunBound { act, .. } => act.callee_rows(),
+            | FrozenOrigin::RunBound { act, .. }
+            | FrozenOrigin::HeardRows { act, .. } => act.callee_rows(),
             _ => None,
         }
     }
@@ -547,7 +559,8 @@ impl FrozenOrigin {
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::RunBound { act, .. } => act.outer(),
+            | FrozenOrigin::RunBound { act, .. }
+            | FrozenOrigin::HeardRows { act, .. } => act.outer(),
             FrozenOrigin::ProgramOpening { act, outer, .. } => act.outer().or(Some(*outer)),
             FrozenOrigin::Host | FrozenOrigin::Job { .. } => None,
         }
@@ -577,7 +590,8 @@ impl FrozenOrigin {
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. } => act.rows_stand(view),
+            | FrozenOrigin::PowerHold { act, .. }
+            | FrozenOrigin::HeardRows { act, .. } => act.rows_stand(view),
             FrozenOrigin::RunBound { act, bound } => {
                 let subject_stands = match &bound.subject {
                     Some((row, Some(revision))) => {
@@ -602,6 +616,9 @@ impl FrozenOrigin {
                 rows.iter().any(|(row, _)| row == key) || act.names_row(key)
             }
             FrozenOrigin::CalledBy { act, .. } => act.names_row(key),
+            FrozenOrigin::HeardRows { act, rows } => {
+                rows.iter().any(|(row, _)| row == key) || act.names_row(key)
+            }
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. }
@@ -639,7 +656,8 @@ impl FrozenOrigin {
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. }
             | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::RunBound { act, .. } => act.scope(),
+            | FrozenOrigin::RunBound { act, .. }
+            | FrozenOrigin::HeardRows { act, .. } => act.scope(),
             _ => None,
         }
     }
@@ -659,7 +677,8 @@ impl FrozenOrigin {
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. } => act.bound_rows(out),
+            | FrozenOrigin::PowerHold { act, .. }
+            | FrozenOrigin::HeardRows { act, .. } => act.bound_rows(out),
             FrozenOrigin::RunBound { act, bound } => {
                 if let Some((row, Some(_))) = &bound.subject {
                     out.insert(row.clone());
@@ -721,7 +740,8 @@ impl FrozenOrigin {
             | FrozenOrigin::CalleeRows { act, .. }
             | FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::RunBound { act, .. } => act.opening_meta(),
+            | FrozenOrigin::RunBound { act, .. }
+            | FrozenOrigin::HeardRows { act, .. } => act.opening_meta(),
             _ => None,
         }
     }
@@ -767,7 +787,8 @@ impl FrozenOrigin {
             | FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::RunBound { act, .. } => act.program_opening_meta(),
+            | FrozenOrigin::RunBound { act, .. }
+            | FrozenOrigin::HeardRows { act, .. } => act.program_opening_meta(),
             _ => None,
         }
     }
@@ -790,7 +811,8 @@ impl FrozenOrigin {
             | FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. } => act.run_bound(),
+            | FrozenOrigin::PowerHold { act, .. }
+            | FrozenOrigin::HeardRows { act, .. } => act.run_bound(),
             _ => None,
         }
     }
@@ -813,7 +835,38 @@ impl FrozenOrigin {
             | FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::RunBound { act, .. } => act.power_hold_meta(),
+            | FrozenOrigin::RunBound { act, .. }
+            | FrozenOrigin::HeardRows { act, .. } => act.power_hold_meta(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn with_heard_rows(
+        self,
+        rows: Option<&[core_gate_read::types::HeardRow]>,
+    ) -> FrozenOrigin {
+        match rows {
+            Some(rows) if !rows.is_empty() => FrozenOrigin::HeardRows {
+                act: Box::new(self),
+                rows: rows.iter().map(|h| (h.key.clone(), h.basis)).collect(),
+            },
+            _ => self,
+        }
+    }
+
+    pub(crate) fn heard_rows(&self) -> Option<&[(RowKey, Id)]> {
+        match self {
+            FrozenOrigin::HeardRows { rows, .. } => Some(rows),
+            FrozenOrigin::BoundFill { fill, .. } => fill.heard_rows(),
+            FrozenOrigin::ReadRows { act, .. }
+            | FrozenOrigin::NamedRows { act, .. }
+            | FrozenOrigin::CalledBy { act, .. }
+            | FrozenOrigin::CalleeRows { act, .. }
+            | FrozenOrigin::Scoped { act, .. }
+            | FrozenOrigin::Opening { act, .. }
+            | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::PowerHold { act, .. }
+            | FrozenOrigin::RunBound { act, .. } => act.heard_rows(),
             _ => None,
         }
     }
@@ -1372,7 +1425,9 @@ pub(super) fn hold_quote_act(
         core_verb_by_no_pack,
         callee,
     ) {
-        Ok(origin) => origin.scoped(super::session::kept(gate, f)),
+        Ok(origin) => origin
+            .scoped(super::session::kept(gate, f))
+            .with_heard_rows(f.from_outer.heard_rows.as_deref().map(Vec::as_slice)),
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
     let pack = match &f.actor {
@@ -1810,7 +1865,9 @@ fn open_hold(
         core_verb_by_no_pack,
         callee,
     ) {
-        Ok(origin) => origin.scoped(super::session::kept(gate, f)),
+        Ok(origin) => origin
+            .scoped(super::session::kept(gate, f))
+            .with_heard_rows(f.from_outer.heard_rows.as_deref().map(Vec::as_slice)),
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
     let origin = match active_cut.as_ref() {

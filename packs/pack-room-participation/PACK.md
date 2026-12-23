@@ -4,9 +4,10 @@ This pack decides which agents take part in a room's talk. It hears each new tur
 and asks `dispatch.wake` for each; it keeps the claim line, so that agents answer one after another; and it carries
 the offer card by which an agent asks to come into a thread.
 
-WHAT ITS OWN GRANT READS: the pack's own Grant reads every turn of the vault. Its entry hears the kind `talk.turn` in
-every room and every private thread, and reads each new turn's stamped fields (who wrote it, whom it addresses, which
-turn it answers). It reads no text of a turn, shows nothing to anyone and sends nothing outside the vault.
+WHAT ITS OWN GRANT READS: the pack's own Grant reads every turn of the vault. Its entry hears the kind `memory.turn` in
+every room and every private thread, reads each new turn's stamped fields (who wrote it, whom it addresses, which
+turn it answers), and asks `scope.read_roster` for the standing members of that turn's room or private thread. It
+reads no text of a turn, shows nothing to anyone and sends nothing outside the vault.
 
 What it gives: nothing. A wake, a claim and a card give no Scope and no power. A yes on a card adds nobody by
 itself: the person who said yes calls Scope's add as themselves.

@@ -52,12 +52,22 @@ fn the_declaration_is_true_and_its_pin_is_stable() {
     // The entry that hears is the core's alone; the hook only continues or skips.
     let heard = d.verbs.iter().find(|verb| verb.name == verbs::HEARD).expect("declared");
     assert_eq!(heard.callers, Callers::CoreOnly);
-    assert_eq!(d.hears, vec![leans_on::TALK_TURN]);
+    assert_eq!(d.hears, vec![core_pack_api::rows::conversation::TABLE_TURN]);
     let hook = d.hooks.iter().find(|hook| hook.name == HOOK_GUARD_SPEECH).expect("declared");
     assert_eq!(hook.outcomes, vec![core_pack_api::OutcomeKind::Continue, core_pack_api::OutcomeKind::Skip]);
-    // What it asks for itself: no power of Scope's, of Grant's or of `talk`'s writes.
-    let asked: Vec<&str> = d.grant_asked.powers.iter().map(|power| power.as_str()).collect();
-    assert!(asked.iter().all(|power| !power.starts_with("scope.") && !power.starts_with("grant.") && !power.starts_with("people.")), "{asked:?}");
+    // What it asks for itself: `scope.read_roster` alone of Scope's powers (no roster write), and no power of Grant's, People's, or `talk`'s writes.
+    assert!(
+        d.grant_asked.powers.contains(&core_pack_api::READ_ROSTER),
+        "the hearing entry declares scope.read_roster"
+    );
+    let asked: Vec<&str> = d.grant_asked.powers.iter().map(|p| p.as_str()).collect();
+    let read_roster = core_pack_api::READ_ROSTER;
+    assert!(
+        asked.iter().all(|p| (*p == read_roster.as_str() || !p.starts_with("scope."))
+            && !p.starts_with("grant.")
+            && !p.starts_with("people.")),
+        "{asked:?}"
+    );
     assert!(!d.grant_asked.powers.contains(&leans_on::TALK_TURN_POST) && d.grant_asked.powers.contains(&run_before(&leans_on::TALK_TURN_POST)), "it runs before talk's post and may not post");
 }
 
@@ -500,7 +510,7 @@ fn who_gives_every_card_of_a_table_that_holds_more_than_one_read_used_to_take() 
             offers: "one line".into(),
             artifact: None,
             epoch: 1,
-            source: RowKey::by_id(leans_on::TALK_TURN, room),
+            source: RowKey::by_id(core_pack_api::rows::conversation::TABLE_TURN, room),
             posted_at: Moment(1),
             engaged_at: Moment(1),
             deadline: None,

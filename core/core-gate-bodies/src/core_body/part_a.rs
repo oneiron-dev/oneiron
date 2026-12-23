@@ -421,6 +421,7 @@ pub(crate) mod testing {
                 called_by: None,
                 children_in_vault: &|_, _| Vec::new(),
                 grant_basis: core_decls::grant::GrantBasis::None,
+                heard_rows: None,
             }
         }
 

@@ -184,6 +184,148 @@ pub struct CoreFacts<'a> {
     /// `LegacyOpening`, `Once`, or `None`). Read-only fact: no second authority decision, no
     /// tracker, and no `SettingOpen`.
     pub grant_basis: core_decls::grant::GrantBasis,
+    /// Need ROOM-N3 (Design 12:33 + 14:01): when this core verb (`scope.read_roster`) is called
+    /// nested directly from an entry that hears rows, the kept rows of the stretch handed to THAT
+    /// entry act. `None` for every other act.
+    pub heard_rows: Option<&'a [HeardRow]>,
+}
+
+/// Need ROOM-N3 (Design 12:33 + 14:01): the room or private-thread roster a heard kept row
+/// belongs to, proven by the Gate from the row and the folded rosters when the stretch was built.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeardRoster {
+    /// A kept row standing in a room (not covered by any private thread): grants `scope.read_roster`
+    /// only for this room.
+    Room(Id),
+    /// A kept row standing in a private thread: grants `scope.read_roster` only for the covering
+    /// private thread(s), never for the wider room roster. `room` records the room id named on the
+    /// conversation (e.g. real `pack-talk` private-thread posts) so a call asking `of: room` at the
+    /// thread's place resolves to these thread(s) alone.
+    Threads {
+        room: Option<Id>,
+        threads: Vec<Id>,
+        place: Place,
+    },
+}
+
+/// Need ROOM-N3 (Design 12:33 + 14:01): one kept row handed to a hearing entry's stretch, carrying
+/// its writer strictly from `row.stamp.who` (never from an argument or row body), its exact revision
+/// `row.stamp.basis`, and the room or private-thread roster it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeardRow {
+    pub key: core_rows::store::RowKey,
+    pub basis: Id,
+    pub writer: Id,
+    pub writer_reader: crate::view::Reader,
+    pub roster: HeardRoster,
+}
+
+impl HeardRow {
+    /// Constructs a [`HeardRow`] for `key`/`row` when `key` is a kept row belonging to a folded room
+    /// or private-thread roster (absence never opens: unrostered rows return `None`). Writer
+    /// provenance is taken strictly from `row.stamp.who`.
+    pub fn of_kept(read: &ReadState, key: &core_rows::store::RowKey, row: &core_rows::store::Row) -> Option<HeardRow> {
+        Self::of_kept_parts(&read.snapshot, &read.folded, key, row)
+    }
+
+    /// [`Self::of_kept`] over a view and folded state directly (for Gate-body benches and tests).
+    pub fn of_kept_parts(
+        view: &dyn View,
+        folded: &crate::folded::Folded,
+        key: &core_rows::store::RowKey,
+        row: &core_rows::store::Row,
+    ) -> Option<HeardRow> {
+        if !core_rows::conversation::KEPT_TABLES.contains(&key.table) {
+            return None;
+        }
+        if core_memory::kept_readers::given_to_the_owner_alone(view, key) {
+            return None;
+        }
+        let roster = heard_roster_of(view, key, row)?;
+        let writer = row.stamp.who;
+        let is_owner = core_grant::is_owner(
+            core_people::PersonId(writer),
+            &folded.grant,
+            &folded.people,
+        );
+        let writer_reader = if is_owner {
+            crate::view::Reader::Everything {
+                reader: writer,
+                at: row.stamp.when,
+            }
+        } else {
+            crate::view::Reader::Value(core_scope::ScopeValue::nothing(writer, row.stamp.when))
+        };
+        Some(HeardRow {
+            key: key.clone(),
+            basis: row.stamp.basis,
+            writer,
+            writer_reader,
+            roster,
+        })
+    }
+}
+
+fn heard_roster_of(
+    view: &dyn View,
+    key: &core_rows::store::RowKey,
+    row: &core_rows::store::Row,
+) -> Option<HeardRoster> {
+    use core_rows::conversation::{ConversationBody, Within, conversation_of};
+    let conv_key = conversation_of(key)?;
+    let conv_row = view.get(&conv_key)?;
+    let conv: ConversationBody = conv_row.read_in_form().ok()?;
+    match conv.within? {
+        Within::Thread(thread_id) => {
+            let thread_row = view.get(&core_rows::store::RowKey::by_id(
+                core_scope::TABLE_THREAD,
+                thread_id,
+            ))?;
+            let thread =
+                core_scope::thread::PrivateThread::of_thread(&thread_id, &thread_row.body).ok()?;
+            if !row.place.is_inside(thread.place()) {
+                return None;
+            }
+            let mut threads = vec![thread_id];
+            for (_, trow) in crate::judge::covering_thread_rows(view, &row.place) {
+                let other = core_scope::thread::PrivateThread::from_bytes(&trow.body).ok()?;
+                if row.place.is_inside(other.place()) && !threads.contains(&other.thread()) {
+                    threads.push(other.thread());
+                }
+            }
+            Some(HeardRoster::Threads {
+                room: Some(thread.room()),
+                threads,
+                place: row.place,
+            })
+        }
+        Within::Room(room_id) => {
+            let room_row = view.get(&core_rows::store::RowKey::by_id(
+                core_scope::TABLE_ROOM,
+                room_id,
+            ))?;
+            let room = core_scope::room::RoomRoster::from_bytes(&room_row.body).ok()?;
+            let covering = crate::judge::covering_thread_rows(view, &row.place);
+            if !covering.is_empty() {
+                let mut threads = Vec::with_capacity(covering.len());
+                for (_, trow) in covering {
+                    let thread = core_scope::thread::PrivateThread::from_bytes(&trow.body).ok()?;
+                    if !row.place.is_inside(thread.place()) || thread.room() != room_id {
+                        return None;
+                    }
+                    threads.push(thread.thread());
+                }
+                return Some(HeardRoster::Threads {
+                    room: Some(room_id),
+                    threads,
+                    place: row.place,
+                });
+            }
+            row.place
+                .is_inside(room.place())
+                .then_some(HeardRoster::Room(room_id))
+        }
+    }
 }
 
 impl CoreFacts<'_> {

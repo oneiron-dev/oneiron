@@ -304,6 +304,10 @@ pub(crate) struct GateCalls<'g> {
     settled: bool,
     /// Write-side producer observations recorded via `CoreCalls::note_run_fact` during this run.
     run_facts: RefCell<Vec<core_pack_api::run_evidence::ProducerFact>>,
+    /// Need ROOM-N3 (Design 12:33 + 14:01): kept rows handed to this hearing entry's stretch,
+    /// propagated one hop to direct nested calls (`scope.read_roster`, `dispatch.wake`). `None`
+    /// for every non-hearing act.
+    pub(super) heard_rows: Option<std::sync::Arc<Vec<core_gate_read::types::HeardRow>>>,
     /// Marks the live execution span of a pack body for forwarded run-cut provenance.
     _cut_body_scope: super::run_cut::PackBodyScope,
 }
@@ -390,8 +394,19 @@ impl<'g> GateCalls<'g> {
             outer_program_owner: None,
             settled: false,
             run_facts: RefCell::new(Vec::new()),
+            heard_rows: None,
             _cut_body_scope: super::run_cut::PackBodyScope::enter(outer),
         })
+    }
+
+    /// Need ROOM-N3 (Design 12:33 + 14:01): hands the kept rows of a hearing entry's stretch to
+    /// its direct nested calls (`scope.read_roster`, `dispatch.wake`).
+    pub(crate) fn with_heard_rows(
+        &mut self,
+        heard_rows: Option<std::sync::Arc<Vec<core_gate_read::types::HeardRow>>>,
+    ) -> &mut Self {
+        self.heard_rows = heard_rows;
+        self
     }
 
     /// Need N4: the work whose open try the act is a step of; the acts its body starts are steps of the same try.

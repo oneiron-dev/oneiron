@@ -47,6 +47,8 @@ pub(crate) mod standing_access;
 mod test_runs;
 mod texts;
 #[cfg(test)]
+mod hear_kept_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_round3;

@@ -77,6 +77,7 @@ fn one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) -> Result<bool, Re
         called_by: None,
         parent_fields: &[],
         grant_basis: core_decls::grant::GrantBasis::None,
+        heard_rows: None,
     };
     let verdict = VerdictArgs { pack: pin.name.clone(), hash: pin.hash, passed: run.passed() };
     let input = ActInput { args: postcard::to_allocvec(&verdict).expect("a verdict encodes: plain data"), ..Default::default() }.encode();

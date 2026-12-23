@@ -4197,6 +4197,7 @@ fn room_has_lead(read: &ReadState, room: Id, place: Place, lead: Id) -> bool {
         parent_fields: &[],
         children_in_vault: &no_children,
         grant_basis: GrantBasis::None,
+        heard_rows: None,
     };
     let Ok(ans) = (verb.run)(&cx, &read.snapshot, &input, &facts) else {
         return false;

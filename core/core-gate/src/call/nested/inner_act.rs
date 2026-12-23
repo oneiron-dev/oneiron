@@ -90,6 +90,7 @@ impl<'g> GateCalls<'g> {
                 .flatten(),
             plain_carry_work: self.plain_carry_work,
             program_opening,
+            heard_rows: self.heard_rows.clone(),
             ..Default::default()
         };
         // The logical depth of a fill travels in the origin, also of a held fill, so a chain of
