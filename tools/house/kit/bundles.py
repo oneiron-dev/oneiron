@@ -13,10 +13,20 @@ under the first folder of the pinned names, whole or not at all:
 
     the pinned names   the brief and the attachments, read-only: the very bytes each pin names
     out/               what a build makes beside its RESULT
+    CLIMB-HANDOFF/     a build's handoff with its evidence, when it has one
     roots/NAME         a link to a writable root: a build's alone, approved for its role
     models             a link to the model store, which this launch itself cannot write
-    model-copies/      scratch: the models asked for, copied with their holes kept
+    model-copies/      scratch: the models asked for, copied with their holes kept, to be read
     WHERE.json         what the folder holds, from where, and for which ticket
+
+The home runs a worker under an account of its own and hands that account nothing: neither the
+owner nor the group of a file is ever changed. So the bits for others are all a worker has in a
+bundle: it enters and reads every folder, reads every file, and writes `out` and CLIMB-HANDOFF
+alone. What it leaves there must be open to others in turn: a return that meets a file it may not
+read is refused. The mirror's own mode says who gets as far as the bundle, and a root and the store
+keep theirs. The home's unit on Linux (hosts/job-unit) shows its worker less than that: its walls
+hide the mirror but for the entry and the pinned names, each bound read-only, whatever the rest
+allows.
 
 `collect` (phase `after`, or a later `tick`) runs when the job's report stands. `source` is the
 report, `revision` its result handle and `input` {}. The report is looked for on every page of
@@ -30,7 +40,8 @@ link and never from scratch:
 - a build: RESULT, the files of `out` and CLIMB-HANDOFF (a file, or a folder with its evidence).
   A handoff that proposes a GPU job is carried like any file: nothing here places an order.
 - ideas: IDEAS as handed in; WHERE lists the ranks with each first test and cost.
-- a review by astra: MUST-FIX, the findings that show their evidence and no other. Each NICE and
+- a review by astra: MUST-FIX, the findings that show their evidence and no other. With none to
+  show it says why, and says `none` only when the verdict and the findings both do. Each NICE and
   SKIP goes once into the room's one LATER. The whole review stays the order's own output.
 - a review by fable: REVIEW as handed in; WHERE says whether it holds its three sections.
 
@@ -78,6 +89,11 @@ MANIFEST = 'WHERE.json'
 OWN_NAMES = ('out', 'roots', 'models', 'model-copies', MANIFEST, HANDOFF)
 # What is left out by rule: it is listed, and it is no reason to look closer.
 BY_RULE = ('link-of-the-bundle', 'scratch', 'kept-by-its-order')
+# The modes of a bundle, whose worker is neither its owner nor in its group. A folder the worker
+# writes is sticky: no third account takes away what stands in it.
+READ_ONLY = 0o444
+ENTERED = 0o755
+WRITTEN = 0o1777
 
 PAGE = 16
 FILES_PAGE = 256
@@ -560,6 +576,7 @@ def copy_sparse(path, copy):
                 data = os.pread(source.fileno(), min(end - at, CHUNK), at)
                 require(data, 'changed')
                 at += os.pwrite(target.fileno(), data, at)
+        os.fchmod(target.fileno(), READ_ONLY)
         os.fsync(target.fileno())
         require(settled(before) == settled(os.fstat(source.fileno())), 'changed')
 
@@ -578,19 +595,21 @@ def sync_folder(path):
 
 
 def lay(folder, plan, contents):
-    """The whole bundle at a name of its own, durable before it takes the name its worker reads."""
+    """The whole bundle at a name of its own, durable before it takes the name its worker reads. It
+    is laid closed to every other account, and opened from the inside out once it is whole."""
+    written = [os.path.join(folder, name) for name in ('out', HANDOFF)]
     os.mkdir(folder, 0o700)
     for name, data in contents.items():
         path = os.path.join(folder, *name.split('/')[1:])
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         with open(path, 'xb') as file:
             file.write(data)
-            # The home runs a worker under an account of its own, which must read its inputs.
-            os.fchmod(file.fileno(), 0o444)
+            os.fchmod(file.fileno(), READ_ONLY)
             file.flush()
             os.fsync(file.fileno())
     if plan['kind'] == 'build':
-        os.mkdir(os.path.join(folder, 'out'), 0o700)
+        for path in written:
+            os.mkdir(path, 0o700)
     if plan['roots']:
         os.mkdir(os.path.join(folder, 'roots'), 0o700)
     for root in plan['roots']:
@@ -603,6 +622,8 @@ def lay(folder, plan, contents):
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         copy_sparse(os.path.join(plan['models'], *model['name'].split('/')), path)
     for path, _, _ in os.walk(folder, topdown=False):
+        # Set here and not where it is made: this run's umask takes the bits for others.
+        os.chmod(path, WRITTEN if path in written else ENTERED)
         sync_folder(path)
 
 
@@ -849,11 +870,24 @@ def left_behind(profile, ticket):
 # Every repeat is bounded where two could share a character: a helper's text sets no pace here.
 RANK = re.compile(r' {0,3}(?:#{1,6} *)?[*_]{0,3}(\d{1,4}) ?[.):]\s*(.*\S)')
 FIELD = re.compile(r'[\s*_+-]{0,40}(first[ _-]test|cost)[*_ ]{0,4}:[*_\s]*(.*\S)', re.IGNORECASE)
+# A class stands alone or with its count in brackets, and a mark parts it from the words behind it.
+# Or it bears the number of its finding, and then a space stands behind the mark: a line that begins
+# `Skip 2-byte` or `Nice 1.5` is no class.
 CLASS = re.compile(r'[\s#>*_+-]{0,40}(?:\d{1,4}[.)] {1,4})?[*_\[]{0,4}'
-                   r'(MUST[ _-]?FIX(?:ES)?|NICE(?:[ _-]TO[ _-]HAVE)?|NIT|SKIP)'
-                   r'[\]*_]{0,4}(?: {0,4}\(\d{1,4}\))? {0,4}(?:[:–—-]+[*_]{0,3}\s*(.*))?',
+                   r'(MUST[ _-]?FIX(?:ES)?|NICE(?:[ _-]TO[ _-]HAVE)?|NIT|SKIP)[\]*_]{0,4}'
+                   r'(?:(?: {0,4}\(\d{1,4}\))? {0,4}(?:[:–—-]+[*_]{0,3}\s*(.*))?'
+                   r'| {1,4}#?\d{1,4}[\]*_]{0,4}(?: {0,4}[:.)–—-]{1,3}[*_]{0,3}(?:\s+(.*))?)?)',
                    re.IGNORECASE)
 ITEM = re.compile(r'(\s*)(?:[-*+]|\d{1,4}[.)])\s+(.*\S)')
+# A heading by its level, and its words without their number.
+HEADING = re.compile(r'(#{1,6})\s+(?:\d{1,4}[.)]\s+)?(.*\S)')
+DEEPEST = 6
+FENCE = re.compile(r'\s*(?:`{3,}[^`]*|~{3,}.*)')
+# A class that says it is empty begins like this.
+EMPTY = re.compile(r'(?m)[\s*_(]{0,4}'
+                   r'(?:n/a|none|nothing|no (?:must[ -]fix(?:es)?|findings?|issues?))'
+                   r'(?: (?:findings?|issues?|found)){0,2}[*_)]{0,4}(?: ?[.,:;!–—]| -|$)',
+                   re.IGNORECASE)
 TITLE = re.compile(r'[*_ ]{0,4}[A-Za-z]{1,40}[*_ ]{0,4}:?[*_ ]{0,4}')
 # A finding shows its evidence: the file and line it is about, or a line that says how to see it.
 PLACED = re.compile(r'(?<=[\w@+-])[./][A-Za-z_][\w-]{0,200}:\d+')
@@ -874,21 +908,47 @@ def ranked(text):
     return ideas
 
 
+def proved(words):
+    """Whether a finding shows its evidence."""
+    return PLACED.search(words) is not None or EVIDENCE.search(words) is not None
+
+
 def findings(text):
     """(class, words) of every finding, and how many lines stand under no class. A class opens
-    one finding on its own line, or a section whose list holds one finding an item."""
-    found, loose = [], 0
-    current, margin, section = None, None, False
+    one finding on its own line, or a section whose list holds one finding an item. The section of
+    a class heading runs on to the next heading that is no deeper. Each deeper one in it names a
+    finding, and all that stands below that one, headings deeper still too, is part of it."""
+    found, loose, fenced = [], 0, False
+    # The class headings a line stands under, the outermost first, and the level of the heading
+    # that named the last finding.
+    classes, current, named, margin, section = [], None, DEEPEST, None, False
     for line in map(str.rstrip, text.splitlines()):
         head, item = CLASS.fullmatch(line), ITEM.fullmatch(line)
+        # In a fenced block of code a `#` opens a comment and no heading.
+        fenced ^= FENCE.fullmatch(line) is not None
+        heading = None if fenced else HEADING.fullmatch(line)
         if head is not None:
             current = next(name for name in ('MUST FIX', 'NICE', 'NIT', 'SKIP')
                            if head[1].upper().startswith(name.split(' ')[0]))
-            margin, section = None, not head[2]
-            if head[2]:
-                found.append((current, [head[2]]))
-        elif line.startswith('#'):
-            current = None
+            level = 0 if fenced else line.count('#', 0, head.start(1))
+            words = head[2] or head[3]
+            if level:
+                classes = [one for one in classes if one[0] < level] + [(level, current)]
+            named = level if level and words else DEEPEST
+            margin, section = None, not words
+            if words:
+                found.append((current, [words]))
+        elif heading is not None:
+            level = len(heading[1])
+            classes = [one for one in classes if one[0] < level]
+            current = classes[-1][1] if classes else None
+            if current is None:
+                continue
+            if level > named:
+                found[-1][1].append(heading[2])
+            else:
+                named, section = level, False
+                found.append((current, [heading[2]]))
         elif not line:
             continue
         elif current is None:
@@ -901,7 +961,16 @@ def findings(text):
             found.append((current, [line.strip()]))
         else:
             found[-1][1].append(line.strip())
-    return [(name, '\n'.join(words)) for name, words in found], loose
+    whole = []
+    for name, lines in found:
+        words = '\n'.join(lines)
+        empty = EMPTY.match(words)
+        if empty is None or proved(words):
+            whole.append((name, words))
+        elif any(map(str.isalnum, words[empty.end():])):
+            # The class is empty, and what it says beside that is no finding of it.
+            loose += len(lines)
+    return whole, loose
 
 
 def bullet(words):
@@ -953,13 +1022,21 @@ def ideas(back, data, text, _verdict, _bundle):
 def review(back, _data, text, verdict, _bundle):
     found, loose = findings(text)
     must = [words for name, words in found if name == 'MUST FIX']
-    shown = [words for words in must if PLACED.search(words) or EVIDENCE.search(words)]
+    shown = [words for words in must if proved(words)]
     clean = verdict.strip().lower().startswith('no must-fix')
-    # A review whose findings do not read is never passed off as one without any.
     back.checks['classed'] = bool(found) or clean
     back.checks['verdict_agrees'] = clean != bool(must)
-    none = 'none\n' if back.checks['classed'] else 'unread: this review classes no finding\n'
-    back.add('MUST-FIX', (''.join(map(bullet, shown)) or none).encode())
+    # A review whose findings do not read, or do not bear its verdict out, is never passed off as
+    # one without a must-fix.
+    if must:
+        instead = 'unproved: no must-fix of this review shows evidence, and WHERE lists each one\n'
+    elif clean:
+        instead = 'none\n'
+    elif found:
+        instead = 'unread: no finding is classed must-fix, and the verdict does not rule one out\n'
+    else:
+        instead = 'unread: this review classes no finding\n'
+    back.add('MUST-FIX', (''.join(map(bullet, shown)) or instead).encode())
     back.later = [bullet(f'{name}: {words}') for name, words in found if name != 'MUST FIX']
     back.omissions += [{'name': 'REVIEW', 'why': 'no-evidence', 'text': words}
                        for words in must if words not in shown]

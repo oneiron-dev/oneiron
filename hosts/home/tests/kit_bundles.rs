@@ -7,13 +7,15 @@
 use core_pack_api::base::fingerprint::file_hash;
 use pack_gpu_jobs::forms::{AttemptRow, JobTicket, ReportItem, ResultRecord};
 use proofs_host::kit::{Kit, Reply, artifact, cases, hex, line_service, list};
-use proofs_host::program::{Home, Seat, program, read, script, text, with, world};
+use proofs_host::program::{Home, Seat, program, read, said, script, text, with, world};
+use proofs_host::stage::Stage;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
+use std::process::Command;
 
 /// The program, but for the verbs of the GPU pack: those answer from the records, one report a page.
 const DOOR: &str = r#"#!/usr/bin/python3 -I
@@ -257,7 +259,11 @@ fn kit_piece() {
     let build = desk.job(
         "build",
         "RESULT",
-        &[("brief.md", "Read an empty slice."), ("cases.bin", "cases")],
+        &[
+            ("brief.md", "Read an empty slice."),
+            ("cases.bin", "cases"),
+            ("data/table.bin", "table"),
+        ],
     );
     let bundle: PathBuf = desk.kit.file("mirror/job-0");
     let swapped = with(
@@ -281,6 +287,31 @@ fn kit_piece() {
     assert_eq!(
         fs::read(bundle.join("model-copies/alpha.bin")).unwrap(),
         b"weights"
+    );
+    // The home runs its worker under another account and gives it neither owner nor group, so the last
+    // digit of a mode is all it has: it reads the whole bundle, and writes two folders of it.
+    let mut find = Command::new("find");
+    find.arg(&bundle).args(["-printf", "%m %P\n"]);
+    let modes = said(find.output().unwrap());
+    let mut modes: Vec<_> = modes.lines().collect();
+    modes.sort();
+    assert_eq!(
+        modes,
+        [
+            "1777 CLIMB-HANDOFF",
+            "1777 out",
+            "444 WHERE.json",
+            "444 brief.md",
+            "444 cases.bin",
+            "444 data/table.bin",
+            "444 model-copies/alpha.bin",
+            "755 ",
+            "755 data",
+            "755 model-copies",
+            "755 roots",
+            "777 models",
+            "777 roots/work"
+        ]
     );
     assert_eq!(desk.stage(&build, good).refs, staged.refs);
     desk.stage(&build, json!({})).because("refused", "changed");
@@ -339,6 +370,10 @@ fn kit_piece() {
     let ideas = "1. Keep the parse tree\n   First test: parse twice\n   Cost: 20 minutes\n";
     let listed = "## MUST FIX (2)\n- src/parser.rs:42 panics\n- The naming is odd.\n## NICE\n- Rename the helper.\n";
     let lined = "Must-fix: reject it.\nEvidence: parse(&[]) panics\nNice: Rename the helper.\nSkip: Keep the shim.\n";
+    let headed = "## MUST FIX\n### 1. Empty slice panics\n\
+        src/parser.rs:42 indexes before the length check\n\
+        ### MUST FIX 2: The offset wraps\nEvidence: offset 300 reads byte 44\n\
+        ## NICE\n- Rename the helper.\n";
     let view = "## Ideas\nFold.\n## Architecture\nOne.\n## Questions\nWho?\n";
     for (role, deliverable, words, name, kept) in [
         ("ideas", "IDEAS", ideas, "IDEAS", ideas),
@@ -355,6 +390,14 @@ fn kit_piece() {
             lined,
             "MUST-FIX",
             "- reject it.\n  Evidence: parse(&[]) panics\n",
+        ),
+        (
+            "review",
+            "REVIEW",
+            headed,
+            "MUST-FIX",
+            "- Empty slice panics\n  src/parser.rs:42 indexes before the length check\n\
+             - The offset wraps\n  Evidence: offset 300 reads byte 44\n",
         ),
         ("view", "REVIEW", view, "REVIEW", view),
     ] {
@@ -375,6 +418,31 @@ fn kit_piece() {
             "- NICE: Rename the helper.\n- SKIP: Keep the shim.\n".into()
         )
     );
+    // `none` is said by the verdict and the findings together, and by neither of them alone.
+    for [words, verdict, told] in cases(json!([
+        [
+            "Fix it.\n## NICE\n- Rename the helper.\n",
+            "must-fix: one",
+            "unread: no finding is classed must-fix, and the verdict does not rule one out\n"
+        ],
+        [
+            "## MUST FIX\n- The naming is odd.\n",
+            "no must-fix",
+            "unproved: no must-fix of this review shows evidence, and WHERE lists each one\n"
+        ],
+        [
+            "MUST FIX: none\nNICE: Rename the helper.\n",
+            "no must-fix",
+            "none\n"
+        ]
+    ])) {
+        let job = desk.job("review", "REVIEW", &[("brief.md", "Look at it.")]);
+        desk.worked(&job, text(&words), |kept| {
+            kept["result"]["verdict"] = verdict
+        });
+        desk.collect(&job).because("waiting", "intake-pending");
+        assert_eq!(desk.shelf(&job.item["report"])["MUST-FIX"].1, text(&told));
+    }
     let large = desk.job("view", "REVIEW", &[("brief.md", &"x".repeat(1_100))]);
     desk.stage(&large, json!({}))
         .because("refused", "over-limit");
@@ -408,5 +476,100 @@ fn kit_piece() {
         assert_eq!(desk.told(&job)["reason"], reason);
         desk.stage(&job, json!({}))
             .because("refused", "already-started");
+    }
+}
+
+/// No line of a review is lost. It stands under the first class met on the way up from it through ever
+/// shallower headings: its words are in a finding of that class, or it is counted as one under no class.
+#[test]
+fn every_line_of_a_review_keeps_its_class() {
+    let mut stage = Stage::of("kit");
+    let mut findings = |words: &str| -> (Vec<(String, String)>, usize) {
+        read(&stage.ask("bundles", "findings", json!([words])).unwrap())
+    };
+    for title in [
+        "## MUST FIX\n### 1. Panics",
+        "### MUST FIX 1: Panics",
+        "### MUST-FIX #1 - Panics",
+        "## Must fix 1. Panics",
+        "**MUST FIX 1:** Panics",
+    ] {
+        let found = vec![("MUST FIX".into(), "Panics\nat b.rs:7".into())];
+        assert_eq!(
+            findings(&format!("{title}\nat b.rs:7\n")),
+            (found, 0),
+            "{title}"
+        );
+    }
+    assert_eq!(
+        findings("Nice 2-step parser.\nSkip 12:30 runs.\n"),
+        (vec![], 2)
+    );
+    // What is deeper than a finding's own heading is part of it, and a comment in its code is no heading.
+    let fenced = findings("## MUST FIX\n### 1. a\n#### Fix\n```sh\n# b\n```\nc\n");
+    assert_eq!(
+        fenced,
+        (
+            vec![("MUST FIX".into(), "a\nFix\n```sh\n# b\n```\nc".into())],
+            0
+        )
+    );
+
+    let lines = [
+        "## MUST FIX",
+        "### MUST FIX 1: w",
+        "## NICE",
+        "Nit: w",
+        "# w",
+        "### 1. w",
+        "#### w",
+        "- w",
+        "w",
+    ];
+    let class = |line: &str| match line {
+        "## MUST FIX" | "### MUST FIX 1: w" => Some("MUST FIX"),
+        "## NICE" => Some("NICE"),
+        "Nit: w" => Some("NIT"),
+        _ => None,
+    };
+    // A line that is no heading stands below every heading there is.
+    let level = |line: &str| match line.matches('#').count() {
+        0 => 7,
+        level => level,
+    };
+    for number in 0..lines.len().pow(4) {
+        let shape = [0, 1, 2, 3].map(|at| lines[number / lines.len().pow(at) % lines.len()]);
+        let under = |at: usize| {
+            let mut depth = level(shape[at]);
+            for line in shape[..at].iter().rev() {
+                if level(line) < depth || depth == 7 {
+                    if class(line).is_some() {
+                        return class(line);
+                    }
+                    depth = level(line);
+                }
+            }
+            None
+        };
+        let words: Vec<_> = (0..4)
+            .map(|at| shape[at].replace('w', &format!("w{at}")))
+            .collect();
+        let words = words.join("\n");
+        let (found, loose) = findings(&words);
+        let mut unclassed = 0;
+        for at in 0..4 {
+            let kept = class(shape[at]).or_else(|| under(at));
+            unclassed += usize::from(kept.is_none() && level(shape[at]) == 7);
+            let holds = found
+                .iter()
+                .filter(|(_, words)| words.contains(&format!("w{at}")));
+            let holds: Vec<_> = holds.map(|(class, _)| class.as_str()).collect();
+            let kept: Vec<_> = kept
+                .filter(|_| shape[at].contains('w'))
+                .into_iter()
+                .collect();
+            assert_eq!(holds, kept, "{words}");
+        }
+        assert_eq!(loose, unclassed, "{words}");
     }
 }
