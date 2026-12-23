@@ -39,6 +39,8 @@ pub enum CeilingError {
 /// 3. Round up to whole Line units using `unit_divisor` (`>= 1`).
 ///
 /// Never uses floating point, never allows negative values, and rejects zero inputs or overflow.
+///
+/// Proved for every input, as are `checked_room` and `fits_room`: `tools/price_proof`. Its job judges an edit made here.
 pub fn checked_ceiling(
     duration_ms: u64,
     quantum_ms: u64,
@@ -49,11 +51,14 @@ pub fn checked_ceiling(
         return Err(CeilingError::ZeroInput);
     }
     let quanta = duration_ms.div_ceil(quantum_ms);
-    let sub_units = u128::from(quanta)
-        .checked_mul(u128::from(units_per_quantum))
-        .ok_or(CeilingError::Overflow)?;
-    let ceiling = sub_units.div_ceil(u128::from(unit_divisor));
-    let ceiling = u64::try_from(ceiling).map_err(|_| CeilingError::Overflow)?;
+    let Some(sub_units) = (quanta as u128).checked_mul(units_per_quantum as u128) else {
+        return Err(CeilingError::Overflow);
+    };
+    let ceiling = sub_units.div_ceil(unit_divisor as u128);
+    if ceiling > u64::MAX as u128 {
+        return Err(CeilingError::Overflow);
+    }
+    let ceiling = ceiling as u64;
     if ceiling == 0 {
         return Err(CeilingError::ZeroInput);
     }
@@ -63,9 +68,9 @@ pub fn checked_ceiling(
 /// Checked remaining room inside a scope: `cap - settled - live_exposure` (clamped at 0 when
 /// already over cap, rejecting overflow in `settled + live_exposure`).
 pub fn checked_room(cap: u64, settled: u64, live_exposure: u64) -> Result<u64, CeilingError> {
-    let used = settled
-        .checked_add(live_exposure)
-        .ok_or(CeilingError::Overflow)?;
+    let Some(used) = settled.checked_add(live_exposure) else {
+        return Err(CeilingError::Overflow);
+    };
     Ok(cap.saturating_sub(used))
 }
 
@@ -77,10 +82,12 @@ pub fn fits_room(
     settled: u64,
     live_exposure: u64,
 ) -> Result<bool, CeilingError> {
-    let total = settled
-        .checked_add(live_exposure)
-        .and_then(|used| used.checked_add(upper_bound))
-        .ok_or(CeilingError::Overflow)?;
+    let Some(used) = settled.checked_add(live_exposure) else {
+        return Err(CeilingError::Overflow);
+    };
+    let Some(total) = used.checked_add(upper_bound) else {
+        return Err(CeilingError::Overflow);
+    };
     Ok(total <= cap)
 }
 
