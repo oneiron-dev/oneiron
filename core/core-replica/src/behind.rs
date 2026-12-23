@@ -710,9 +710,7 @@ fn unit_for_peer(
     };
     // No version is ever kept beside a row without what was seen of that row: where this is not here, the row stands
     // alone, and one look-up has said so. Judging one row scans no table.
-    let one_of_many = || {
-        rule == MergeRule::BothStand && snapshot.get(&seen_key(key)).is_some()
-    };
+    let one_of_many = || rule == MergeRule::BothStand && snapshot.get(&seen_key(key)).is_some();
     if kept_out(snapshot, key, row) {
         return None;
     }
@@ -1242,6 +1240,53 @@ pub fn take_replacement_with(
     )
 }
 
+/// Dry-run `MarkChain` over every surviving `fresh` `Mark::Deleted` mark (excluding stale marks
+/// directly lifted by their own unsent `BothStand` target) to find every child/part/`erased_with`
+/// key on `snapshot` that Phase 2's `chain.take` will transitively delete, mapped to the
+/// triggering parent delete mark row.
+fn probe_cascaded_deletes(
+    snapshot: &dyn WholeView,
+    kinds: Option<&Register<KindDecl>>,
+    fresh: &BTreeMap<RowKey, Row>,
+    directly_lifted: &BTreeSet<RowKey>,
+    has_erased: bool,
+) -> Result<BTreeMap<RowKey, Row>, Refusal> {
+    let surviving_mem_deletes: Vec<(&RowKey, &Row)> = fresh
+        .iter()
+        .filter(|(k, r)| {
+            k.table == TABLE_MARK
+                && matches!(r.read::<Mark>(), Some(Mark::Deleted { .. }))
+                && !directly_lifted.contains(*k)
+        })
+        .collect();
+    let mut cascaded_deletes: BTreeMap<RowKey, Row> = BTreeMap::new();
+    if surviving_mem_deletes.is_empty() {
+        return Ok(cascaded_deletes);
+    }
+    let mut probe = MarkChain::with_kinds(snapshot, kinds);
+    if has_erased {
+        for (mk, mrow) in fresh.iter().filter(|(k, _)| k.table == TABLE_MARK) {
+            if matches!(mrow.read::<Mark>(), Some(Mark::Erased { .. })) {
+                probe.take(mk, mrow)?;
+            }
+        }
+    }
+    let mut prev_deleted: BTreeSet<RowKey> = BTreeSet::new();
+    for (mk, mrow) in surviving_mem_deletes {
+        let marked_key = crate::unit::marked_by(mk);
+        probe.take(mk, mrow)?;
+        for reached_key in probe.deleted.difference(&prev_deleted) {
+            if marked_key.as_ref() != Some(reached_key) {
+                cascaded_deletes
+                    .entry(reached_key.clone())
+                    .or_insert_with(|| mrow.clone());
+            }
+        }
+        prev_deleted.clone_from(&probe.deleted);
+    }
+    Ok(cascaded_deletes)
+}
+
 fn replacement_taken(
     snapshot: &dyn WholeView,
     peer: MachineId,
@@ -1346,6 +1391,31 @@ fn replacement_taken(
         })
         .collect();
 
+    struct PreparedBothStand {
+        key: RowKey,
+        row: Row,
+        sk: RowKey,
+        mem_mk: RowKey,
+        rep_mk: RowKey,
+        fresh_live: Option<Row>,
+        fresh_live_id: Option<VersionId>,
+        fresh_delete_mark: Option<Row>,
+        fresh_sk: Option<Row>,
+        fresh_beside_keys: Vec<RowKey>,
+        fresh_target_lin: Option<Row>,
+        fresh_target_holders: Option<Row>,
+        fresh_beside_lin: BTreeMap<VersionId, Row>,
+        fresh_beside_holders: BTreeMap<VersionId, Row>,
+        local_state: KeyState,
+        local_live_id: VersionId,
+        local_beside: Vec<(RowKey, VersionId, Row)>,
+        fresh_state: KeyState,
+        direct_joined: KeyState,
+    }
+
+    let mut prepared_both_stand: Vec<PreparedBothStand> =
+        Vec::with_capacity(both_stand_unsent.len());
+    let mut directly_lifted_mem_marks: BTreeSet<RowKey> = BTreeSet::new();
     for (key, row) in both_stand_unsent {
         let sk = seen_key(&key);
         let mem_mk = mark_key_of(&key);
@@ -1353,11 +1423,8 @@ fn replacement_taken(
         let prefix = crate::versions_beside::version_beside_prefix(&key);
         let fresh_target_kept_out = fresh
             .get(&key)
-            .is_some_and(|new| marked.keeps_out(&key, &new.stamp));
-        let fresh_live = fresh
-            .get(&key)
-            .filter(|_| !fresh_target_kept_out && !erased_here(&key))
-            .cloned();
+            .is_some_and(|new| marked.keeps_out(&key, &new.stamp) || erased_here(&key));
+        let fresh_live = fresh.get(&key).filter(|_| !fresh_target_kept_out).cloned();
         let fresh_delete_mark = fresh
             .get(&mem_mk)
             .filter(|r| matches!(r.read::<Mark>(), Some(Mark::Deleted { .. })))
@@ -1377,24 +1444,46 @@ fn replacement_taken(
         let local_state = read_local_state(snapshot, &key);
         let local_live_id = VersionId::of_row(&row);
         let local_beside = read_beside(snapshot, &key);
-        let local_beside_map: BTreeMap<VersionId, RowKey> = local_beside
-            .iter()
-            .map(|(vk, vid, _)| (*vid, vk.clone()))
-            .collect();
 
         let mut fresh_state = KeyState::default();
         let fresh_live_id = fresh_live.as_ref().map(VersionId::of_row);
+        let mut any_kept_out = fresh_target_kept_out;
         if let Some(ref new) = fresh_live {
             let nid = VersionId::of_row(new);
             fresh_state.record(nid.machine, nid.moment);
             fresh_state.versions.insert(nid, new.clone());
         }
+        let fresh_target_lin = fresh.get(&lineage_key(&key)).cloned();
+        let fresh_target_holders = fresh.get(&holders_key(&key)).cloned();
+        let mut fresh_beside_lin: BTreeMap<VersionId, Row> = BTreeMap::new();
+        let mut fresh_beside_holders: BTreeMap<VersionId, Row> = BTreeMap::new();
+        for fk in &fresh_beside_keys {
+            if let Some(fr) = fresh.get(fk)
+                && let Ok(vb) = fr.read_in_form::<VersionBeside>()
+                && vb.key == key
+            {
+                if marked.keeps_out(&key, &vb.row.stamp) || erased_here(&key) {
+                    any_kept_out = true;
+                } else {
+                    let vid = VersionId::of_row(&vb.row);
+                    fresh_state.record(vid.machine, vid.moment);
+                    fresh_state.versions.insert(vid, vb.row);
+                    if let Some(lin) = fresh.get(&lineage_key(fk)) {
+                        fresh_beside_lin.insert(vid, lin.clone());
+                    }
+                    if let Some(h) = fresh.get(&holders_key(fk)) {
+                        fresh_beside_holders.insert(vid, h.clone());
+                    }
+                }
+            }
+        }
         if let Some(ref srow) = fresh_sk
             && let Ok(vs) = srow.read_in_form::<VersionsSeen>()
-            && (!fresh_target_kept_out || !vs.deletes.is_empty())
         {
-            for (m, t) in vs.seen {
-                fresh_state.record(m, t);
+            if !any_kept_out {
+                for (m, t) in vs.seen {
+                    fresh_state.record(m, t);
+                }
             }
             for d in vs.deletes {
                 fresh_state.record(d.machine, d.moment);
@@ -1409,28 +1498,94 @@ fn replacement_taken(
             fresh_state.record(did.machine, did.moment);
             fresh_state.deletes.insert(did);
         }
-        let fresh_target_lin = fresh.get(&lineage_key(&key)).cloned();
-        let fresh_target_holders = fresh.get(&holders_key(&key)).cloned();
-        let mut fresh_beside_lin: BTreeMap<VersionId, Row> = BTreeMap::new();
-        let mut fresh_beside_holders: BTreeMap<VersionId, Row> = BTreeMap::new();
-        for fk in &fresh_beside_keys {
-            if let Some(fr) = fresh.get(fk)
-                && let Ok(vb) = fr.read_in_form::<VersionBeside>()
-                && vb.key == key
-            {
-                let vid = VersionId::of_row(&vb.row);
-                fresh_state.record(vid.machine, vid.moment);
-                fresh_state.versions.insert(vid, vb.row);
-                if let Some(lin) = fresh.get(&lineage_key(fk)) {
-                    fresh_beside_lin.insert(vid, lin.clone());
-                }
-                if let Some(h) = fresh.get(&holders_key(fk)) {
-                    fresh_beside_holders.insert(vid, h.clone());
-                }
-            }
+
+        let direct_joined = join_states(&local_state, &fresh_state, |p| carriage.admits(p));
+        if direct_joined.deletes.is_empty()
+            && fresh
+                .get(&mem_mk)
+                .is_some_and(|r| matches!(r.read::<Mark>(), Some(Mark::Deleted { .. })))
+        {
+            directly_lifted_mem_marks.insert(mem_mk.clone());
         }
 
-        let joined = join_states(&local_state, &fresh_state, |p| carriage.admits(p));
+        prepared_both_stand.push(PreparedBothStand {
+            key,
+            row,
+            sk,
+            mem_mk,
+            rep_mk,
+            fresh_live,
+            fresh_live_id,
+            fresh_delete_mark,
+            fresh_sk,
+            fresh_beside_keys,
+            fresh_target_lin,
+            fresh_target_holders,
+            fresh_beside_lin,
+            fresh_beside_holders,
+            local_state,
+            local_live_id,
+            local_beside,
+            fresh_state,
+            direct_joined,
+        });
+    }
+
+    let cascaded_deletes = if prepared_both_stand.is_empty() {
+        BTreeMap::new()
+    } else {
+        probe_cascaded_deletes(
+            snapshot,
+            kinds,
+            &fresh,
+            &directly_lifted_mem_marks,
+            !erased.is_empty(),
+        )?
+    };
+
+    for PreparedBothStand {
+        key,
+        row,
+        sk,
+        mem_mk,
+        rep_mk,
+        fresh_live,
+        fresh_live_id,
+        fresh_delete_mark,
+        fresh_sk,
+        fresh_beside_keys,
+        fresh_target_lin,
+        fresh_target_holders,
+        fresh_beside_lin,
+        fresh_beside_holders,
+        local_state,
+        local_live_id,
+        local_beside,
+        mut fresh_state,
+        direct_joined,
+    } in prepared_both_stand
+    {
+        let local_beside_map: BTreeMap<VersionId, RowKey> = local_beside
+            .iter()
+            .map(|(vk, vid, _)| (*vid, vk.clone()))
+            .collect();
+        let cascaded_delete_mark = cascaded_deletes.get(&key).cloned();
+        let joined = if let Some(ref mrow) = cascaded_delete_mark {
+            let did = VersionId::of_stamp(&mrow.stamp);
+            fresh_state.record(did.machine, did.moment);
+            fresh_state.deletes.insert(did);
+            let mut joined = join_states(&local_state, &fresh_state, |p| carriage.admits(p));
+            // Phase 2's `chain.take` will unconditionally delete `key` and write `Mark::Deleted`
+            // at `mark_key_of(&key)`, so `joined.deletes` must stay non-empty even if `local_state`
+            // already observed `(did.machine, did.moment)` on `key`.
+            if joined.deletes.is_empty() {
+                joined.record(did.machine, did.moment);
+                joined.deletes.insert(did);
+            }
+            joined
+        } else {
+            direct_joined
+        };
         let (winner, beside) = winner_and_beside(&joined);
 
         let target_lk = lineage_key(&key);
@@ -1566,7 +1721,9 @@ fn replacement_taken(
                 }
             }
             place_companions(win_id, &key, &mut batch, &mut carried);
-        } else {
+        } else if cascaded_delete_mark.is_none() {
+            // When `cascaded_delete_mark` is `Some`, Phase 2's `chain.take` removes `key` along
+            // with its lineage, holders, archive mark, and index entries directly.
             removed_with_holders.push(key.clone());
         }
 
@@ -1640,6 +1797,7 @@ fn replacement_taken(
                 winner.map(|(_, r)| r),
                 fresh_live.as_ref(),
                 fresh_delete_mark.as_ref(),
+                cascaded_delete_mark.as_ref(),
                 Some(&row),
             ]
             .into_iter()

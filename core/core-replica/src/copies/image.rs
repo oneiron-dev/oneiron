@@ -811,7 +811,7 @@ pub(crate) fn restore_opened(
                 .collect();
         let mut img_state = crate::versions_beside::KeyState::default();
         let mut imaged_live_id: Option<crate::versions_beside::VersionId> = None;
-        let mut imaged_target_kept_out = false;
+        let mut any_kept_out = false;
         if let Some(ir) = imaged.get(target) {
             if !kept_by_image.keeps_out(target, &ir.stamp) {
                 let vid = crate::versions_beside::VersionId::of_row(ir);
@@ -819,15 +819,33 @@ pub(crate) fn restore_opened(
                 img_state.record(vid.machine, vid.moment);
                 img_state.versions.insert(vid, ir.clone());
             } else {
-                imaged_target_kept_out = true;
+                any_kept_out = true;
+            }
+        }
+        let mut imaged_beside_map: BTreeMap<crate::versions_beside::VersionId, RowKey> =
+            BTreeMap::new();
+        for ik in &all_vb_keys {
+            if let Some(ir) = imaged.get(ik)
+                && let Ok(vb) = ir.read_in_form::<crate::versions_beside::VersionBeside>()
+                && vb.key == *target
+            {
+                if kept_by_image.keeps_out(target, &vb.row.stamp) {
+                    any_kept_out = true;
+                } else {
+                    let vid = crate::versions_beside::VersionId::of_row(&vb.row);
+                    imaged_beside_map.insert(vid, ik.clone());
+                    img_state.record(vid.machine, vid.moment);
+                    img_state.versions.insert(vid, vb.row);
+                }
             }
         }
         if let Some(sr) = imaged.get(&sk)
             && let Ok(vs) = sr.read_in_form::<crate::versions_beside::VersionsSeen>()
-            && (!imaged_target_kept_out || !vs.deletes.is_empty())
         {
-            for (m, t) in vs.seen {
-                img_state.record(m, t);
+            if !any_kept_out {
+                for (m, t) in vs.seen {
+                    img_state.record(m, t);
+                }
             }
             for d in vs.deletes {
                 img_state.record(d.machine, d.moment);
@@ -841,19 +859,6 @@ pub(crate) fn restore_opened(
             let did = crate::versions_beside::VersionId::of_stamp(&mrow.stamp);
             img_state.record(did.machine, did.moment);
             img_state.deletes.insert(did);
-        }
-        let mut imaged_beside_map: BTreeMap<crate::versions_beside::VersionId, RowKey> =
-            BTreeMap::new();
-        for ik in &all_vb_keys {
-            if let Some(ir) = imaged.get(ik)
-                && let Ok(vb) = ir.read_in_form::<crate::versions_beside::VersionBeside>()
-                && vb.key == *target
-            {
-                let vid = crate::versions_beside::VersionId::of_row(&vb.row);
-                imaged_beside_map.insert(vid, ik.clone());
-                img_state.record(vid.machine, vid.moment);
-                img_state.versions.insert(vid, vb.row);
-            }
         }
         if img_state.versions.is_empty()
             && img_state.deletes.is_empty()

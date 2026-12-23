@@ -165,6 +165,8 @@ pub(crate) struct MarkChain<'v> {
     lands: BTreeSet<RowKey>,
     /// Every row the marks reached here (taken out or sealed), the marked rows included.
     pub(crate) reached: BTreeSet<RowKey>,
+    /// Every row a `Mark::Deleted` took out here (excluding sealed-only rows).
+    pub(crate) deleted: BTreeSet<RowKey>,
     /// The rows an erase reached here: their bytes must never be kept, not even as a conflict.
     pub(crate) erased: BTreeSet<RowKey>,
     /// The rows whose keys are retired once the commit lands (an erase's reach).
@@ -185,6 +187,7 @@ impl<'v> MarkChain<'v> {
             given: BTreeSet::new(),
             lands: BTreeSet::new(),
             reached: BTreeSet::new(),
+            deleted: BTreeSet::new(),
             erased: BTreeSet::new(),
             retire: Vec::new(),
         }
@@ -227,6 +230,8 @@ impl<'v> MarkChain<'v> {
                 self.reached.insert(r.key.clone());
                 if erase {
                     self.erased.insert(r.key.clone());
+                } else {
+                    self.deleted.insert(r.key.clone());
                 }
             }
             self.reached.extend(a.sealed.iter().cloned());

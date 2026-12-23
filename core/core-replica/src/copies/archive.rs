@@ -1591,7 +1591,7 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
             .collect();
         let mut arr_state = crate::versions_beside::KeyState::default();
         let mut arch_live_id: Option<crate::versions_beside::VersionId> = None;
-        let mut arch_target_kept_out = false;
+        let mut any_kept_out = false;
         if let Some(ar) = retained_by_key.get(target) {
             if !kept_by_copy.keeps_out(target, &ar.stamp) {
                 let vid = crate::versions_beside::VersionId::of_row(ar);
@@ -1599,7 +1599,24 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
                 arr_state.record(vid.machine, vid.moment);
                 arr_state.versions.insert(vid, ar.clone());
             } else {
-                arch_target_kept_out = true;
+                any_kept_out = true;
+            }
+        }
+        let mut arch_beside_map: BTreeMap<crate::versions_beside::VersionId, RowKey> =
+            BTreeMap::new();
+        for vk in &arch_vb_keys {
+            if let Some(vr) = retained_by_key.get(vk)
+                && let Ok(vb) = vr.read_in_form::<crate::versions_beside::VersionBeside>()
+                && vb.key == *target
+            {
+                if kept_by_copy.keeps_out(target, &vb.row.stamp) {
+                    any_kept_out = true;
+                } else {
+                    let vid = crate::versions_beside::VersionId::of_row(&vb.row);
+                    arch_beside_map.insert(vid, vk.clone());
+                    arr_state.record(vid.machine, vid.moment);
+                    arr_state.versions.insert(vid, vb.row);
+                }
             }
         }
         let rep_mk = crate::unit::mark_key_in(crate::TABLE_DELETE_MARK, target);
@@ -1614,10 +1631,11 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
             .or_else(|| retained_by_key.get(&rep_mk));
         if let Some(sr) = retained_by_key.get(&sk)
             && let Ok(vs) = sr.read_in_form::<crate::versions_beside::VersionsSeen>()
-            && (!arch_target_kept_out || !vs.deletes.is_empty())
         {
-            for (m, t) in vs.seen {
-                arr_state.record(m, t);
+            if !any_kept_out {
+                for (m, t) in vs.seen {
+                    arr_state.record(m, t);
+                }
             }
             for d in vs.deletes {
                 arr_state.record(d.machine, d.moment);
@@ -1631,19 +1649,6 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
             let did = crate::versions_beside::VersionId::of_stamp(&mrow.stamp);
             arr_state.record(did.machine, did.moment);
             arr_state.deletes.insert(did);
-        }
-        let mut arch_beside_map: BTreeMap<crate::versions_beside::VersionId, RowKey> =
-            BTreeMap::new();
-        for vk in &arch_vb_keys {
-            if let Some(vr) = retained_by_key.get(vk)
-                && let Ok(vb) = vr.read_in_form::<crate::versions_beside::VersionBeside>()
-                && vb.key == *target
-            {
-                let vid = crate::versions_beside::VersionId::of_row(&vb.row);
-                arch_beside_map.insert(vid, vk.clone());
-                arr_state.record(vid.machine, vid.moment);
-                arr_state.versions.insert(vid, vb.row);
-            }
         }
 
         handled_both_stand.insert(target.clone());
