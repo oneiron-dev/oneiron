@@ -171,3 +171,158 @@ fn close_reopen_and_tick_give_the_same_status_once() {
     assert_eq!(journal(&mut vault).len(), 2);
     assert!(vault.stored_rows().len() >= rows);
 }
+
+/// A Python program declaring `"help"` in `imports` has no built-in JS `help(...)` function:
+/// `"help"` must go through `live_import` (recorded in the journal as a Gate refusal for unknown
+/// verb `"help"`) instead of hijacking into an un-journalled `pack.list_verbs` / `HelpFacts` reply.
+#[test]
+fn a_python_help_import_goes_through_live_import_and_does_not_call_list_verbs() {
+    let list_verbs = Name::new("pack.list_verbs");
+
+    // With `"help"` framed so `stage_guest` does not call `pack.list_verbs` for `placed_by_input`,
+    // zero `pack.list_verbs` calls occur during the entire run.
+    let script = Arc::new(Script::default());
+    let mut vault = vault_with(&script);
+    let args = Execute {
+        framed: vec![runner::HELP],
+        ..program("call help", &[runner::HELP])
+    };
+    let answer = answer_of(vault.owner_answer(verbs::EXECUTE, &args, home()));
+    assert_eq!((answer.state.clone(), answer.calls), (RunState::Finished, 1));
+    let lines: Vec<String> = text(&answer).lines().map(str::to_owned).collect();
+    assert_eq!(
+        lines,
+        ["call refused gate.no_such_verb", "input marker-input-kestrel"]
+    );
+    assert!(
+        script.handed.lock().expect("handed answers").is_empty(),
+        "Python help import must not receive HelpFacts bytes"
+    );
+    let entries = journal(&mut vault);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        (
+            entries[0].number,
+            entries[0].verb.as_str(),
+            &entries[0].answer
+        ),
+        (
+            0,
+            "help",
+            &Journalled::GateRefused {
+                word: "gate.no_such_verb".into(),
+            },
+        )
+    );
+    let all_receipts = receipts(&mut vault);
+    assert!(
+        all_receipts.iter().any(|receipt| receipt.verb == verbs::EXECUTE),
+        "expected stored receipt for codemode.execute"
+    );
+    let list_verbs_receipts = all_receipts
+        .into_iter()
+        .filter(|receipt| receipt.verb == list_verbs)
+        .count();
+    assert_eq!(
+        list_verbs_receipts, 0,
+        "Python help import must not call pack.list_verbs"
+    );
+
+    // With ordinary unframed `"help"`, `stage_guest` reads `pack.list_verbs` once for
+    // `placed_by_input`, while `run_guest` still routes `"help"` through `live_import`/journal.
+    let script = Arc::new(Script::default());
+    let mut vault = vault_with(&script);
+    let answer = answer_of(vault.owner_answer(
+        verbs::EXECUTE,
+        &program("call help", &[runner::HELP]),
+        home(),
+    ));
+    assert_eq!((answer.state.clone(), answer.calls), (RunState::Finished, 1));
+    assert!(
+        script.handed.lock().expect("handed answers").is_empty(),
+        "unframed Python help import must not receive HelpFacts bytes"
+    );
+    let entries = journal(&mut vault);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        (
+            entries[0].number,
+            entries[0].verb.as_str(),
+            &entries[0].answer
+        ),
+        (
+            0,
+            "help",
+            &Journalled::GateRefused {
+                word: "gate.no_such_verb".into(),
+            },
+        )
+    );
+    let list_verbs_receipts = receipts(&mut vault)
+        .into_iter()
+        .filter(|receipt| receipt.verb == list_verbs)
+        .count();
+    assert_eq!(
+        list_verbs_receipts, 1,
+        "run_guest must not make an extra pack.list_verbs call for Python help"
+    );
+}
+
+/// Resuming a Python run whose journal recorded a `"help"` import call must replay `"help"` via
+/// `cursor.replay_next` (stopping on the journalled `GateRefused` entry) instead of hijacking
+/// `"help"` and failing on the following import with `ReplayStop::Diverged`.
+#[test]
+fn resuming_a_python_run_with_help_in_its_journal_replays_without_diverging() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_with(&script);
+    script.stopping.store(true, Ordering::SeqCst);
+    let stopped = answer_of(vault.owner_answer(
+        verbs::EXECUTE,
+        &program("call help\nstop\nlist", &[runner::HELP, notes::LIST]),
+        home(),
+    ));
+    assert_eq!(
+        (stopped.state, stopped.calls),
+        (
+            RunState::Failed {
+                word: Name::new("test.stopped"),
+            },
+            1,
+        )
+    );
+    let before = journal(&mut vault);
+    assert_eq!(before.len(), 1);
+    assert_eq!(
+        (before[0].number, before[0].verb.as_str(), &before[0].answer),
+        (
+            0,
+            "help",
+            &Journalled::GateRefused {
+                word: "gate.no_such_verb".into(),
+            },
+        )
+    );
+
+    script.stopping.store(false, Ordering::SeqCst);
+    let replay = vault.owner_answer(verbs::RESUME, &run_named(stopped.run), home());
+    let refusal = proofs_host::refused(replay);
+    assert_ne!(
+        refusal.word,
+        words::DIVERGED,
+        "resuming must replay help via cursor.replay_next instead of diverging: {refusal:?}"
+    );
+    assert_eq!(
+        refusal.word,
+        words::PROGRAM_FAILED,
+        "replay stops at the journalled Gate refusal for help: {refusal:?}"
+    );
+    assert!(
+        refusal.why.contains("GateRefused"),
+        "expected ReplayStop::GateRefused at entry 0, got: {refusal:?}"
+    );
+    assert_eq!(journal(&mut vault), before, "stopped replay writes nothing");
+    assert!(
+        script.handed.lock().expect("handed answers").is_empty(),
+        "Python help import must never receive HelpFacts on execute or resume"
+    );
+}

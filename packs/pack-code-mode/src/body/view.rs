@@ -55,12 +55,12 @@ impl CodeModeBody {
         let run = || -> Result<Ran, Refusal> {
             let (program, screened) = {
                 let _span = core.guest_span(GuestPhase::Prepare);
-                let program = program_of(cx, view, core, &source, &code)?;
+                let mut program = program_of(cx, view, core, &source, &code)?;
+                program.record.take().into_iter().for_each(note);
                 // As at an opening: a program that would be refused does not wait for a review either.
                 let screened = prepare(language, &program.code, &imports, &input)?;
                 (program, screened)
             };
-            program.record.into_iter().for_each(note);
             // In the form the runner's path takes a run. No record holds this one: its id is this act's.
             let block = StoredRun {
                 run: cx.act,

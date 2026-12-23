@@ -24,7 +24,7 @@ use host_home as _;
 use host_node::fenced_js::QuickJs;
 use host_node::forms::Forms;
 use pack_code_mode::forms::{Question, ReadRole};
-use pack_code_mode::{keys, verbs};
+use pack_code_mode::{keys, verbs, words};
 use pack_lens::forms::{ReadDecl, ReadRole as LensRole};
 use pack_tasks::forms::{
     CreateArgs, Created, ListArgsFirst, ListQuery, Moved, NoteArgs, ReviseArgs, Revised, TaskRef,
@@ -215,11 +215,11 @@ fn revise(v: &mut Vault, args: &ReviseArgs) {
     v.owner::<_, Revised>(REVISE, args, project());
 }
 
-/// The program `LINE` as a record of the Owner's own hand, and the source that names it.
-fn saved(v: &mut Vault) -> (RowKey, Value) {
+/// A record of `text` of the Owner's own hand, and the source that names it.
+fn saved_text(v: &mut Vault, text: &str) -> (RowKey, Value) {
     let put = PutRecordInput {
         kind: Name::new("memory.record"),
-        text: LINE.into(),
+        text: text.into(),
         fields: Default::default(),
         source: Source::UserStated,
         level: level::PRIVATE,
@@ -236,6 +236,11 @@ fn saved(v: &mut Vault) -> (RowKey, Value) {
     let row: RowKey = decode(&key);
     let record = Id::from_stored(&row.key).unwrap();
     (row, json!({"Record": {"record": record}}))
+}
+
+/// The program `LINE` as a record of the Owner's own hand, and the source that names it.
+fn saved(v: &mut Vault) -> (RowKey, Value) {
+    saved_text(v, LINE)
 }
 
 fn question(verb: Name, args: Value) -> Value {
@@ -596,5 +601,34 @@ fn a_view_block_without_imports_still_answers_help_lazily() {
     assert!(
         output.contains("tasks"),
         "expected tasks help text: {output}"
+    );
+}
+
+/// A `codemode.view` block naming a saved record preserves that record's `ServedLink` even when
+/// `prepare` refuses the saved code (e.g., invalid JavaScript syntax).
+#[test]
+fn a_refused_saved_block_still_links_its_record() {
+    let mut v = vault();
+    let (record, source) = saved_text(&mut v, "function (");
+    let sources = json!([{
+        "Code": {
+            "handle": "broken-saved",
+            "code": "",
+            "source": source,
+            "imports": [],
+            "input": [],
+            "language": "javascript"
+        }
+    }]);
+    let answer = view(&mut v, None, sources).remove(0);
+    assert_eq!(
+        answer["state"]["Refused"]["word"],
+        json!(words::SCRIPT_REFUSED),
+        "invalid saved JS must be refused by prepare: {answer}"
+    );
+    let program = link(&answer, &record);
+    assert_eq!(
+        (&program["writer"], &program["source"]),
+        (&json!("Human"), &json!("UserStated"))
     );
 }

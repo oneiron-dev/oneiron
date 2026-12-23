@@ -206,7 +206,14 @@ pub fn word(answer: CallAnswer) -> Name {
 
 /// Every receipt the vault holds.
 pub fn receipts(vault: &mut Vault) -> Vec<Receipt> {
-    vault.rows_of::<Receipt>(&core_gate::kinds::TABLE_RECEIPT)
+    let rows = vault
+        .stored_rows()
+        .into_iter()
+        .filter(|(k, _)| k.table == core_gate::kinds::TABLE_RECEIPT)
+        .filter_map(|(_, row)| row.read_in_form::<Receipt>().ok())
+        .collect();
+    vault.reopen();
+    rows
 }
 
 pub fn text(answer: &RunAnswer) -> String {

@@ -615,31 +615,33 @@ impl CodeModeBody {
                 let stands = first.filter(|first| ran.failed_again_as(first));
                 return Ok(stands.unwrap_or(ran));
             };
-            let answer = if *import == runner::HELP {
-                if let Some(help) = &guest.help {
-                    help.clone()
-                } else {
-                    let list_verbs = Name::new("pack.list_verbs");
-                    let listed = {
-                        let _span = core.guest_span(GuestPhase::ListVerbs);
-                        attempt.call(core, &list_verbs, &ActInput::default().encode())
-                    };
-                    match ImportAnswer::from_inner_call(listed) {
-                        Ok(listed) => {
-                            let answer = help_answer(cx, core, &listed);
-                            guest.help = Some(answer.clone());
-                            answer
-                        }
-                        Err(held_id) => {
-                            drop_guest(core, instance);
-                            return Ok(Ran::stopped(
-                                RunState::EndedOnHeld {
-                                    held: Some(held_id.0),
-                                },
-                                calls,
-                            ));
+            let answer = if *import == runner::HELP && !matches!(guest.help, GuestHelp::Absent) {
+                match &guest.help {
+                    GuestHelp::Ready(help) => help.clone(),
+                    GuestHelp::Deferred => {
+                        let list_verbs = Name::new("pack.list_verbs");
+                        let listed = {
+                            let _span = core.guest_span(GuestPhase::ListVerbs);
+                            attempt.call(core, &list_verbs, &ActInput::default().encode())
+                        };
+                        match ImportAnswer::from_inner_call(listed) {
+                            Ok(listed) => {
+                                let answer = help_answer(cx, core, &listed);
+                                guest.help = GuestHelp::Ready(answer.clone());
+                                answer
+                            }
+                            Err(held_id) => {
+                                drop_guest(core, instance);
+                                return Ok(Ran::stopped(
+                                    RunState::EndedOnHeld {
+                                        held: Some(held_id.0),
+                                    },
+                                    calls,
+                                ));
+                            }
                         }
                     }
+                    GuestHelp::Absent => unreachable!("checked above"),
                 }
             } else if cursor.is_complete() {
                 let place = guest.placed_by_input.contains(import).then_some(cx.place);
@@ -849,12 +851,22 @@ fn prepare(
     }
 }
 
+/// How a guest's built-in `help(...)` import is answered.
+enum GuestHelp {
+    /// The program language has no built-in `help(...)` function (Python); `"help"` is a normal import.
+    Absent,
+    /// JavaScript/TypeScript `codemode.view` with no imports skipped eager `pack.list_verbs`; fetch lazily on demand.
+    Deferred,
+    /// JavaScript/TypeScript `help(...)` answer already built from `pack.list_verbs`.
+    Ready(ImportAnswer),
+}
+
 /// A guest ready to start, and which verbs read their place from their input (`PlaceFrom::Input`).
 struct ReadyGuest {
     start: RunnerStart,
     placed_by_input: BTreeSet<Name>,
-    /// What `help(...)` is answered with ([`help_answer`]); `None` where the program has no such function.
-    help: Option<ImportAnswer>,
+    /// How `help(...)` is answered ([`help_answer`]); [`GuestHelp::Absent`] where the program has no such function.
+    help: GuestHelp,
 }
 
 enum StagedGuest {
@@ -919,8 +931,7 @@ fn stage_guest(
         _ => None,
     };
     let mut imports = stored.imports.clone();
-    let mut help = None;
-    let (program, input, declarations_dts, placed_by_input) = match screened {
+    let (program, input, declarations_dts, placed_by_input, help) = match screened {
         Screened::Python(code) => (
             code.into_bytes(),
             forms::encode(&stored.guest_input),
@@ -928,6 +939,7 @@ fn stage_guest(
             listing
                 .map(caller_surface::placed_by_input)
                 .unwrap_or_default(),
+            GuestHelp::Absent,
         ),
         Screened::JavaScript(source) => {
             let only = attempt.only(&stored.imports);
@@ -945,7 +957,10 @@ fn stage_guest(
                 .unwrap_or_default();
             let declarations_dts = declarations_dts.map(|verbs| HELP_DTS.to_owned() + &verbs);
             imports.push(runner::HELP);
-            help = listed.as_ref().map(|listed| help_answer(cx, core, listed));
+            let help = match listed.as_ref() {
+                Some(listed) => GuestHelp::Ready(help_answer(cx, core, listed)),
+                None => GuestHelp::Deferred,
+            };
             // The program can shadow both the caller's namespaces and the fence's input.
             let runnable = format!("{HELP_JS}{prelude}\nawait (async () => {{\n{source}\n}})();\n");
             if runnable.len() > typed_prepare::MAX_PREPARED_BYTES {
@@ -959,6 +974,7 @@ fn stage_guest(
                 input.clone(),
                 declarations_dts,
                 placed_by_input,
+                help,
             )
         }
     };
