@@ -2441,6 +2441,7 @@ mod tests {
             vector_space: None,
             tables: vec![core_rows::memory::TABLE_RECORD],
             limit: 10,
+            inside: Vec::new(),
         };
         narrowed::plain_search(view, &query)
             .into_iter()

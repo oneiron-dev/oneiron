@@ -36,7 +36,7 @@ fn the_reader_sees_the_same(twins: &GateTwins, garden: Place, key: &RowKey) {
         (memory_verbs::READ_BY_KIND, encode(&KindSelection { kind: record, limit: 0 })),
         (memory_verbs::READ_BY_PLACE, encode(&TableSelection { table: TABLE_RECORD, limit: 0 })),
         (memory_verbs::READ_BY_TIME, encode(&TimeSelection { table: TABLE_RECORD, written: Window::ALWAYS, limit: 0 })),
-        (memory_verbs::SEARCH, encode(&SearchQuery { words: Some("seeds".into()), vector: None, tables: vec![TABLE_RECORD], limit: 0 })),
+        (memory_verbs::SEARCH, encode(&SearchQuery { words: Some("seeds".into()), vector: None, tables: vec![TABLE_RECORD], limit: 0, inside: Vec::new() })),
         (proofs_test_client::verbs::LIST, encode(&ListArgs { count: None })),
     ];
     for (verb, question) in reads {

@@ -419,7 +419,13 @@ impl Vault {
 
     /// The core's own plain search, as the Owner, at the home world.
     pub fn core_search(&mut self, words: &str) -> Vec<memory_verbs::SearchHit> {
-        let query = memory_verbs::SearchQuery { words: Some(words.into()), vector: None, tables: vec![core_pack_api::rows::memory::TABLE_RECORD], limit: 0 };
+        let query = memory_verbs::SearchQuery {
+            words: Some(words.into()),
+            vector: None,
+            tables: vec![core_pack_api::rows::memory::TABLE_RECORD],
+            limit: 0,
+            inside: Vec::new(),
+        };
         self.owner(memory_verbs::SEARCH, &query, home())
     }
 

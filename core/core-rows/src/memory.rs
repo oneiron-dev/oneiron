@@ -644,6 +644,10 @@ pub struct Query {
     /// Only rows of these kinds' tables; empty means every table.
     pub tables: Vec<Name>,
     pub limit: usize,
+    /// Only rows that stand inside one of these places ([`Place::is_inside`]); empty means wherever the reader reads. It
+    /// narrows what the reader is given and never widens it: a row outside adds nothing to any count, score or cut, as
+    /// if the vault did not hold it, and a place the reader may not read answers as one that holds nothing.
+    pub inside: Vec<Place>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -918,6 +922,24 @@ pub trait MemoryCalls {
     /// answers nothing.
     fn graph_walk(&self, _view: &dyn View, _seeds: &[Id], _steps: u32) -> Vec<(Id, f32)> {
         Vec::new()
+    }
+    /// [`MemoryCalls::graph_walk`] over the rows inside `inside` alone (empty: wherever the reader reads), as
+    /// [`Query::inside`] narrows a search: an edge is crossed only where its own row and the entity at its other end
+    /// stand inside one of the places, and a seed outside them starts nothing, so the weights are those of a vault that
+    /// holds no row outside. A Memory that does not narrow its walk answers nothing for places named, never more than
+    /// was asked.
+    fn graph_walk_inside(
+        &self,
+        view: &dyn View,
+        inside: &[Place],
+        seeds: &[Id],
+        steps: u32,
+    ) -> Vec<(Id, f32)> {
+        if inside.is_empty() {
+            self.graph_walk(view, seeds, steps)
+        } else {
+            Vec::new()
+        }
     }
     /// Need G37: the text document `document` at the version `at` (`None`: as it stands now), with the version read
     /// and the place of each character. `None`, one answer for all of these: the entity is not there, withheld or not

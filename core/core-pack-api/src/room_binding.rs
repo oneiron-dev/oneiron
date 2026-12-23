@@ -254,8 +254,9 @@ pub struct RoomBindInput {
 }
 
 /// Postcard does not apply `serde(default)` at EOF. Ask for one trailing field: its slice reader
-/// gives no size hint for a tuple with fewer bytes left than fields.
-pub(crate) fn read_tail<'de, D, T>(from: D) -> Result<T, D::Error>
+/// gives no size hint for a tuple with fewer bytes left than fields. For the last field of a form
+/// that grew, which its writer leaves out where it says nothing.
+pub fn read_tail<'de, D, T>(from: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de> + Default,

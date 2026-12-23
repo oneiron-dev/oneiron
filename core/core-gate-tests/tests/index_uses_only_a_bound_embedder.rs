@@ -157,6 +157,7 @@ impl Indexed {
             vector,
             tables: Vec::new(),
             limit: 16,
+            inside: Vec::new(),
         };
         let hits: Vec<SearchHit> = self.lab.read(OWNER, SEARCH, &query);
         hits.into_iter().map(|hit| hit.key).collect()

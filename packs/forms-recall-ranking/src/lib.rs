@@ -62,7 +62,7 @@ macro_rules! ends_in_a_tail {
         }
     };
     (@write $to:ident $field:ident $($after:ident)*) => {
-        if $field.is_some() $(|| $after.is_some())* {
+        if $crate::says_something($field) $(|| $crate::says_something($after))* {
             $to.serialize_field(stringify!($field), $field)?;
         } else {
             $to.skip_field(stringify!($field))?;
@@ -146,6 +146,11 @@ then {
     /// find. `None`: the plan `recall.effort.plans` names for the effort at the place, else the effort's own. One that
     /// does not hold together: `recall.plan_unfit`; a saved one the asker is not given: `recall.no_such_plan`.
     pub plan: Option<PlanAsked>,
+    /// Only rows inside one of these places. It narrows what the asker is given and never widens it: a row outside is
+    /// not served and adds nothing to a count or a score, as if the vault did not hold it, and a place the asker may
+    /// not read answers as one that holds nothing. Empty (the tail not sent): what `recall.inside_default` says, which
+    /// is wherever the asker reads until it is set to the place of the call.
+    pub inside: Vec<Place>,
 }
 }
 
@@ -951,34 +956,37 @@ fn legs_hold(legs: &[Leg]) -> Result<(), String> {
     }
 }
 
+/// Whether a field of a form's tail says something: it is not what [`read_tail`] reads where the form's bytes end before
+/// it.
+pub fn says_something<T: Default + PartialEq>(field: &T) -> bool {
+    *field != T::default()
+}
+
 /// Reads a field of a form's tail: nothing said where the form's bytes end before it. A field that is begun is read whole
 /// or refused, and one byte alone begins none: a tail is written up to a field that says something
 /// ([`ends_in_a_tail`]), and that takes more. In JSON it is a key like any other.
-pub fn read_tail<'de, D, T>(from: D) -> Result<Option<T>, D::Error>
+pub fn read_tail<'de, D, T>(from: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
+    T: Deserialize<'de> + Default,
 {
     if from.is_human_readable() {
-        return Option::deserialize(from);
+        return T::deserialize(from);
     }
     struct Tail<T>(std::marker::PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Tail<T> {
-        type Value = Option<T>;
+    impl<'de, T: Deserialize<'de> + Default> serde::de::Visitor<'de> for Tail<T> {
+        type Value = T;
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("a tail of the form, or the form's end")
         }
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(
-            self,
-            mut seq: A,
-        ) -> Result<Option<T>, A::Error> {
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<T, A::Error> {
             // postcard says of two elements that they stand there only while two bytes are left.
             if seq.size_hint().is_some() {
-                return Ok(seq.next_element::<Option<T>>()?.flatten());
+                return Ok(seq.next_element::<T>()?.unwrap_or_default());
             }
             match seq.next_element::<u8>() {
                 Ok(Some(_)) => Err(serde::de::Error::custom("a byte that begins no field")),
-                Ok(None) | Err(_) => Ok(None),
+                Ok(None) | Err(_) => Ok(T::default()),
             }
         }
     }

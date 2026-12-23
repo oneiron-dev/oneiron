@@ -27,6 +27,7 @@ use core_rows::memory::{
     ByClocks, ClaimId, EntityId, LayoutOn, MemoryCalls, NewClaim, NewEdge, NewEntity, NewRecord,
     Query, RecordId, Source, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass,
 };
+use core_rows::scope::Place;
 use core_rows::shipped::{ShippedBranch, ShippedRef, ShippedText};
 use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Row, RowKey, View};
 use core_rows::time::ReadKind;
@@ -1423,12 +1424,21 @@ impl MemoryCalls for ActMemory<'_> {
         narrowed::plain_search(view, query)
     }
     fn graph_walk(&self, view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
+        self.graph_walk_inside(view, &[], seeds, steps)
+    }
+    fn graph_walk_inside(
+        &self,
+        view: &dyn View,
+        inside: &[Place],
+        seeds: &[Id],
+        steps: u32,
+    ) -> Vec<(Id, f32)> {
         self.0.note_searched();
         let profile = self.0.steps();
         let _span = profile
             .as_ref()
             .and_then(|profile| profile.read_span_of(ReadKind::Walk));
-        narrowed::graph_walk(view, seeds, steps)
+        narrowed::graph_walk_inside(view, inside, seeds, steps)
     }
     fn search_each(&self, view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
         self.0.note_searched();
@@ -1471,6 +1481,9 @@ impl ActMemory<'_> {
             let Some(row) = narrowed::read_row(self.0, &hit.row) else {
                 return true;
             };
+            if !row.place.is_inside_one_of(&query.inside) {
+                return true;
+            }
             remaining -= 1;
             each(Found { hit, row }) && remaining > 0
         })

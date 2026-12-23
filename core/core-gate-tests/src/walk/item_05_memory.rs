@@ -65,7 +65,13 @@ fn by_kind(gate: &mut Gate, name: &str, kind: Name, place: Place) -> Vec<SeenRow
 
 fn search(gate: &mut Gate, name: &str, words: &str, place: Place) -> Vec<SearchHit> {
     let me = owner(gate);
-    let q = SearchQuery { words: Some(words.into()), vector: None, tables: vec![core_rows::memory::TABLE_RECORD], limit: 0 };
+    let q = SearchQuery {
+        words: Some(words.into()),
+        vector: None,
+        tables: vec![core_rows::memory::TABLE_RECORD],
+        limit: 0,
+        inside: Vec::new(),
+    };
     done_as(call(gate, me, name, "memory.search", &q, place, at(5_000)))
 }
 

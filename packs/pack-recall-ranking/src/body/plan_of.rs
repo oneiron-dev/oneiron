@@ -27,7 +27,7 @@ pub(super) enum ChosenBy {
 }
 
 /// What `recall.effort.plans` chose for the search of a loop.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(super) enum OfSetting {
     /// The version the search ran by.
     Ran(Id),

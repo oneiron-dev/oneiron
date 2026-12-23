@@ -71,9 +71,12 @@ pub(super) struct Ask<'a> {
     /// messages, to come back as their turns (`filter_kinds`).
     pub(super) kinds: AskedKinds,
     pub(super) filter_kinds: Vec<Name>,
-    /// Only rows inside one of these places; empty: wherever the asker reads, as every `recall.ask` does. An arm asked by
-    /// itself, and a whole search that is one leg, may name some.
+    /// Only rows inside one of these places; empty: wherever the asker reads. A whole search that is one leg has those its
+    /// leg and its ask both name.
     pub(super) inside: &'a [Place],
+    /// The places each read is told of before it counts or scores, so that a row outside them is as one the vault does not
+    /// hold: those of the ask, or of an arm asked by itself. What a leg names besides is a choice among what was found.
+    pub(super) counts_inside: &'a [Place],
     /// Only rows whose own fields hold each of these; empty, as in every `recall.ask`: whatever they hold. A whole search
     /// that is one leg may name some.
     pub(super) fields: &'a BTreeMap<String, String>,
@@ -552,6 +555,7 @@ impl<'a> Run<'a> {
         fold_into_turns(
             asked.core,
             asked.view,
+            asked.inside,
             &mut self.set,
             &asked.kinds,
             asked.fields,

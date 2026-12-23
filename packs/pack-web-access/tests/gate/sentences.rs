@@ -35,7 +35,7 @@ fn memory_rows(vault: &mut Vault) -> Vec<(core_pack_api::rows::store::RowKey, co
 }
 
 fn words_query(words: &str) -> memory_verbs::SearchQuery {
-    memory_verbs::SearchQuery { words: Some(words.into()), vector: None, tables: vec![TABLE_ENTITY], limit: 0 }
+    memory_verbs::SearchQuery { words: Some(words.into()), vector: None, tables: vec![TABLE_ENTITY], limit: 0, inside: Vec::new() }
 }
 
 /// Sentences 2, 7 and 8, PROVED ON ONE PATH ONLY: a page that reached the pack through a filler of `web.render`

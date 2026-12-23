@@ -132,6 +132,7 @@ fn memories(
         form: None,
         spread_stretches: None,
         plan: None,
+        inside: Vec::new(),
     };
     let InnerCall::Done(bytes) = core.call_verb(&outside::RECALL_ASK, &ActInput { place: Some(cx.place), args: encode(&asked), ..ActInput::default() }.encode()) else {
         return (None, Vec::new());

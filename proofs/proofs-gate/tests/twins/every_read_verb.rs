@@ -55,7 +55,7 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
         // The same three entities as `memory.read_document`, each read at its head as it stands.
         scene.document.clone().ok().into_iter().chain(scene.hidden_document).chain([EntityId::of(&[b"no document of the bench"])]).map(|entity| encode(&memory_verbs::DocumentAt { document: core_pack_api::document::DocumentId::head(entity), at: None })).collect()
     } else if *name == memory_verbs::SEARCH {
-        ["seeds", "cellar", "sealed"].map(|words| encode(&SearchQuery { words: Some(words.into()), vector: None, tables: vec![TABLE_RECORD], limit: 0 })).to_vec()
+        ["seeds", "cellar", "sealed"].map(|words| encode(&SearchQuery { words: Some(words.into()), vector: None, tables: vec![TABLE_RECORD], limit: 0, inside: Vec::new() })).to_vec()
     } else if *name == setting_verbs::READ {
         vec![encode(&proofs_test_client::keys::DEFAULT_COUNT)]
     } else if *name == setting_verbs::READ_ITEM {

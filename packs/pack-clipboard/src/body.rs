@@ -116,7 +116,14 @@ impl ClipboardBody {
 
     /// `clipboard.find`: the core's plain search, the hits that are clips inside the call's place, by score then newest.
     fn find(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: FindArgs) -> Result<Answer, Refusal> {
-        let query = Query { words: Some(args.words), vector: None, vector_space: None, tables: vec![TABLE_RECORD], limit: 0 };
+        let query = Query {
+            words: Some(args.words),
+            vector: None,
+            vector_space: None,
+            tables: vec![TABLE_RECORD],
+            limit: 0,
+            inside: Vec::new(),
+        };
         let mut found: Vec<ClipFound> = memory
             .plain_search(view, &query)
             .into_iter()

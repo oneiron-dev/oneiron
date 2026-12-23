@@ -127,6 +127,7 @@ impl Two {
             vector: None,
             tables: vec![TABLE_ENTITY],
             limit: 0,
+            inside: Vec::new(),
         };
         let here = self.laptop.call_at(OWNER, SEARCH, &query, self.place);
         let found = [done(here).0, self.on_the_mac(SEARCH, &query)].map(|hits| {

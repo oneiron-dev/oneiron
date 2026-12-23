@@ -368,7 +368,13 @@ fn reversible_work_row(g: &Gate, holder: PersonId, mode: core_checkin::Mode) -> 
 // ---------------------------------------------------------------------------------------------
 
 fn search(g: &mut Gate, call: &str, words: &str, t: u64) -> Vec<SearchHit> {
-    let q = SearchQuery { words: Some(words.into()), vector: None, tables: Vec::new(), limit: 0 };
+    let q = SearchQuery {
+        words: Some(words.into()),
+        vector: None,
+        tables: Vec::new(),
+        limit: 0,
+        inside: Vec::new(),
+    };
     out(g.call(owner_req(call, Name::new("memory.search"), frame(&q)), at(t)))
 }
 

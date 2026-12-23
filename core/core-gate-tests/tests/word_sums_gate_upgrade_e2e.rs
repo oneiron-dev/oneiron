@@ -68,6 +68,7 @@ fn a_compiled_packs_new_build_refiles_only_at_the_owners_accept_narrowing_then_w
             vector: None,
             tables: vec![TABLE_RECORD],
             limit: 0,
+            inside: Vec::new(),
         };
         for who in [OWNER, Some(&reader)] {
             let hits: Vec<SearchHit> = decode(&done(lab.call_at(who, SEARCH, &query, home)).0);

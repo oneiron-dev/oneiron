@@ -48,7 +48,13 @@ fn page(vault: &mut Vault, place: Place) -> OwedPage {
 }
 
 fn search(vault: &mut Vault, words: &str) -> Vec<memory_verbs::SearchHit> {
-    let query = memory_verbs::SearchQuery { words: Some(words.into()), vector: None, tables: vec![TABLE_RECORD], limit: 0 };
+    let query = memory_verbs::SearchQuery {
+        words: Some(words.into()),
+        vector: None,
+        tables: vec![TABLE_RECORD],
+        limit: 0,
+        inside: Vec::new(),
+    };
     vault.owner(memory_verbs::SEARCH, &query, home())
 }
 

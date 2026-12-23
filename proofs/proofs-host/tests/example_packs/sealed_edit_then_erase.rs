@@ -28,6 +28,13 @@ pub(super) fn owner<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: 
 
 fn found(vault: &mut Vault, word: &str) -> Vec<RowKey> {
     // A read acts at the call's place and names none in its input.
-    let hits: Vec<SearchHit> = vault.owner(SEARCH, &SearchQuery { words: Some(word.into()), vector: None, tables: Vec::new(), limit: 0 }, home());
+    let query = SearchQuery {
+        words: Some(word.into()),
+        vector: None,
+        tables: Vec::new(),
+        limit: 0,
+        inside: Vec::new(),
+    };
+    let hits: Vec<SearchHit> = vault.owner(SEARCH, &query, home());
     hits.into_iter().map(|hit| hit.key).collect()
 }

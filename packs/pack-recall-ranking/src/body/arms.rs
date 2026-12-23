@@ -7,9 +7,10 @@
 //! one the view does not give is dropped with no word and no count (`Run::read_again`).
 
 use super::ask::{
-    Gated, Hits, PER_SCAN_CAP_FACTOR, check_ceilings, check_places, first_of_window, holds_enough,
-    holds_fields, is_late, is_own, kinds_asked, kinds_read, millis_left, nearest_of_window,
-    passes_status_gate, read_until_enough, rows_of_window, turn_of, turn_to_fold_into, words_of,
+    Gated, Hits, PER_SCAN_CAP_FACTOR, PLACES_AT_MOST, check_ceilings, check_places,
+    first_of_window, holds_enough, holds_fields, is_late, is_own, kinds_asked, kinds_read,
+    millis_left, nearest_of_window, passes_status_gate, read_until_enough, rows_of_window, turn_of,
+    turn_to_fold_into, words_of,
 };
 use super::run_plan::{Ask, Run};
 use super::walk::{self, Walk};
@@ -180,6 +181,7 @@ pub(super) fn arm(
         filter_kinds: kinds_read(&args.kinds, &kinds),
         kinds,
         inside: &asked.inside,
+        counts_inside: &asked.inside,
         fields: &BTreeMap::new(),
         passed_over: BTreeSet::new(),
         embedded: &embedded,
@@ -222,6 +224,8 @@ struct Reading<'l> {
     leg: &'l Leg,
     /// The kinds it names for itself; `None`: the ask's.
     own_kinds: Option<&'l AskedKinds>,
+    /// The places it hands rows on from ([`places_of`]).
+    inside: Option<Vec<Place>>,
     /// How many rows it hands on at most, where it says so.
     said: Option<usize>,
     /// How many rows it is to find, and the most it reads.
@@ -236,26 +240,40 @@ fn else_the_asks<'x, T>(of_leg: &'x [T], of_ask: &'x [T]) -> &'x [T] {
     if of_leg.is_empty() { of_ask } else { of_leg }
 }
 
+/// The places a leg and its ask both name, each as far as the two share it; where one names none, the other's (none by
+/// either: everywhere). `None`: they share nothing, and no row is in both.
+fn places_of(of_leg: &[Place], of_ask: &[Place]) -> Result<Option<Vec<Place>>, Refusal> {
+    if of_leg.is_empty() || of_ask.is_empty() {
+        return Ok(Some(else_the_asks(of_leg, of_ask).to_vec()));
+    }
+    let with_the_asks = |place: &Place| {
+        let place = *place;
+        of_ask.iter().filter_map(move |asked| place.stricter(asked))
+    };
+    let shared = of_leg.iter().flat_map(with_the_asks);
+    let shared: Vec<Place> = shared.take(PLACES_AT_MOST + 1).collect();
+    check_places(&shared)?;
+    Ok((!shared.is_empty()).then_some(shared))
+}
+
 impl Reading<'_> {
     /// Whether the leg may hand a row on: it is no row of this pack's own, it is of a kind, inside a place and with the
     /// fields that the leg and its ask both name, and it would answer none of those the leg is asked from.
     fn admits(&self, asked: &Ask, key: &RowKey, row: &Row) -> bool {
         let kind = row.kind.as_str();
-        let inside = |places: &[Place]| {
-            places.is_empty() || places.iter().any(|place| row.place.is_inside(place))
-        };
+        let inside = self.inside.as_ref();
         !is_own(row)
             && asked.kinds.admits(kind)
             && self.own_kinds.is_none_or(|kinds| kinds.admits(kind))
-            && inside(&self.leg.inside)
-            && inside(asked.inside)
+            && inside.is_some_and(|places| row.place.is_inside_one_of(places))
             && holds_fields(key, row, &self.leg.fields)
             && holds_fields(key, row, asked.fields)
             && !self.answers_a_seed(asked, key, row)
     }
 
     /// Whether a row handed on would answer one of those the leg is asked from: it is one, or a message the ask folds
-    /// into one (`turn_to_fold_into`). The fold goes by the kinds and the fields of the ask, whatever the leg names.
+    /// into one (`turn_to_fold_into`). The fold goes by the kinds, the places and the fields of the ask, whatever the leg
+    /// names.
     fn answers_a_seed(&self, asked: &Ask, key: &RowKey, row: &Row) -> bool {
         if self.seeds.contains(key) {
             return true;
@@ -267,7 +285,8 @@ impl Reading<'_> {
         let turn = turn_of(key, row).filter(|turn| self.seeds.contains(turn));
         turn.is_some_and(|turn| {
             let (core, view, gated) = (asked.core, asked.view, &mut BTreeMap::new());
-            turn_to_fold_into(core, view, &turn, &asked.kinds, asked.fields, gated).is_some()
+            let (inside, kinds, fields) = (asked.inside, &asked.kinds, asked.fields);
+            turn_to_fold_into(core, view, inside, &turn, kinds, fields, gated).is_some()
         })
     }
 
@@ -275,19 +294,26 @@ impl Reading<'_> {
         self.own_kinds.unwrap_or(&asked.kinds)
     }
 
-    /// What the read of a table is told of the same.
-    fn filter(&self, asked: &Ask) -> Filter {
-        Filter {
+    /// What the read of a table is told of the same. A read keeps to one place, so there is one for each of several, and
+    /// no row outside them takes the room of one inside; none where no row is to be handed on.
+    fn filters(&self, asked: &Ask) -> Vec<Filter> {
+        let of_kinds = Filter {
             kinds: match self.own_kinds {
                 Some(kinds) => kinds_read(&self.leg.kinds, kinds),
                 None => asked.filter_kinds.clone(),
             },
-            // One place narrows the read itself; of several, `admits` keeps the rows.
-            inside: match (self.leg.inside.as_slice(), asked.inside) {
-                ([place], _) | (_, [place]) => Some(*place),
-                _ => None,
-            },
             ..Filter::default()
+        };
+        match self.inside.as_deref() {
+            None => Vec::new(),
+            Some([]) => vec![of_kinds],
+            Some(places) => {
+                let inside = |place: &Place| Filter {
+                    inside: Some(*place),
+                    ..of_kinds.clone()
+                };
+                places.iter().map(inside).collect()
+            }
         }
     }
 }
@@ -313,7 +339,7 @@ impl Run<'_> {
         own_kinds: Option<&AskedKinds>,
         best: &[RowKey],
     ) -> Result<Made, Refusal> {
-        let reading = self.reading(leg, own_kinds);
+        let reading = self.reading(leg, own_kinds)?;
         let found = match Own::of(&leg.read) {
             Some(Own::Words) => self.by_words(&reading),
             Some(Own::Vector) => self.by_vector(&reading),
@@ -336,7 +362,11 @@ impl Run<'_> {
         Ok(Made::Found(found))
     }
 
-    fn reading<'l>(&self, leg: &'l Leg, own_kinds: Option<&'l AskedKinds>) -> Reading<'l> {
+    fn reading<'l>(
+        &self,
+        leg: &'l Leg,
+        own_kinds: Option<&'l AskedKinds>,
+    ) -> Result<Reading<'l>, Refusal> {
         let said = leg.rows.map(|rows| rows as usize).filter(|rows| *rows != 0);
         let wanted = said.unwrap_or(self.read_wanted);
         let depth = self.asked.keys.list_depth;
@@ -358,14 +388,15 @@ impl Run<'_> {
             &[]
         };
         let seeds = else_the_asks(&leg.seeds, of_the_ask);
-        Reading {
+        Ok(Reading {
             leg,
             own_kinds,
+            inside: places_of(&leg.inside, self.asked.inside)?,
             said,
             wanted,
             limit,
             seeds: seeds.iter().cloned().collect(),
-        }
+        })
     }
 
     /// The words a leg asks by: its own, else the ask's. `None`: there are none.
@@ -417,14 +448,15 @@ impl Run<'_> {
         Some(window)
     }
 
-    /// The rows a leg starts from: its seeds, else the ask's, those of them the reader is given; where nobody names one,
-    /// the `best` found so far.
+    /// The rows a leg starts from: its seeds, else the ask's, those of them the reader is given inside the places asked;
+    /// where nobody names one, the `best` found so far.
     fn seeds_of(&mut self, leg: &Leg, best: &[RowKey]) -> Vec<RowKey> {
         let asked = self.asked;
         let named = else_the_asks(&leg.seeds, &asked.args.seeds);
         self.question_named |= !named.is_empty();
-        let deadline = asked.named_deadline;
-        walk::seeds(asked.core, asked.view, deadline, named, best.to_vec())
+        let (deadline, inside) = (asked.named_deadline, asked.counts_inside);
+        let best = best.to_vec();
+        walk::seeds(asked.core, asked.view, deadline, inside, named, best)
     }
 
     fn by_words(&mut self, reading: &Reading) -> Option<Listed> {
@@ -447,8 +479,17 @@ impl Run<'_> {
         Some(self.by_index(reading, Read::Vector, query))
     }
 
+    /// The index is told the ask's own places, so that no row outside them counts or scores; the places of a leg are a
+    /// choice among what it found.
     fn by_index(&mut self, reading: &Reading, read: Read, query: Query) -> Listed {
         let asked = self.asked;
+        if reading.inside.is_none() {
+            return Listed::default();
+        }
+        let query = Query {
+            inside: asked.counts_inside.to_vec(),
+            ..query
+        };
         let wants = |key: &RowKey, row: &Row| reading.admits(asked, key, row);
         let (rows, stopped) = read_until_enough(
             asked.core,
@@ -486,15 +527,18 @@ impl Run<'_> {
             });
         }
         let wants = |key: &RowKey, row: &Row| reading.admits(asked, key, row);
-        let rows = rows_of_window(
-            asked.core,
-            asked.view,
-            window,
-            &reading.filter(asked),
-            &wants,
-            &mut self.gated,
-            &mut self.why,
-        );
+        let mut rows = BTreeMap::new();
+        for within in reading.filters(asked) {
+            rows.append(&mut rows_of_window(
+                asked.core,
+                asked.view,
+                window,
+                &within,
+                &wants,
+                &mut self.gated,
+                &mut self.why,
+            ));
+        }
         let stopped = rows.len() > limit;
         let most = if self.by_budget {
             MAX_SEARCH_LIMIT
@@ -521,9 +565,14 @@ impl Run<'_> {
     fn by_walk(&mut self, reading: &Reading, best: &[RowKey]) -> Listed {
         let seeds = self.seeds_of(reading.leg, best);
         let asked = self.asked;
+        let filters = reading.filters(asked);
+        if filters.is_empty() {
+            return Listed::default();
+        }
         let walk = Walk {
             links: asked.links(reading.leg),
-            filter: reading.filter(asked),
+            inside: asked.counts_inside,
+            filters,
             wants: &|key: &RowKey, row: &Row| reading.admits(asked, key, row),
             limit: reading.limit,
             deadline: asked.named_deadline,
@@ -583,6 +632,9 @@ impl Run<'_> {
             ..AskArgs::default()
         };
         let kinds = kinds_asked(&args.kinds);
+        let Some(inside) = &reading.inside else {
+            return Ok(Listed::default());
+        };
         let search = Ask {
             cx: asked.cx,
             view: asked.view,
@@ -597,7 +649,8 @@ impl Run<'_> {
             longest: if tokens == 0 { 0 } else { asked.longest },
             filter_kinds: kinds_read(&args.kinds, &kinds),
             kinds,
-            inside: else_the_asks(&leg.inside, asked.inside),
+            inside,
+            counts_inside: asked.counts_inside,
             fields: &leg.fields,
             passed_over: reading.seeds.clone(),
             embedded: asked.embedded,
@@ -639,12 +692,15 @@ impl Run<'_> {
             vector_space: asked.args.vector_space.filter(|_| vector.is_some()),
             vector,
             kinds: else_the_asks(&leg.kinds, &asked.args.kinds).to_vec(),
-            inside: else_the_asks(&leg.inside, asked.inside).to_vec(),
+            inside: reading.inside.clone().unwrap_or_default(),
             seeds: else_the_asks(&leg.seeds, &asked.args.seeds).to_vec(),
             window: self.window_of(leg),
             rows: None,
             with: leg.with.clone(),
         };
+        if reading.inside.is_none() {
+            return Ok(Listed::default());
+        }
         let mut most = reading.limit.min(reading.said.unwrap_or(usize::MAX));
         let fold_cap = most.saturating_mul(PER_SCAN_CAP_FACTOR);
         let mut kept: Option<Listed> = None;

@@ -270,6 +270,7 @@ fn words(words: &str) -> SearchQuery {
         vector: None,
         tables: Vec::new(),
         limit: 0,
+        inside: Vec::new(),
     }
 }
 

@@ -2,9 +2,14 @@
 
 Ranked search: the rows of the vault that bear on a question, best first, and what was left out and why.
 
-- `recall.ask` takes a question (its words, and a vector if you have one), the place to search (name it in the
-  call's frame), and how hard to work: `light`, `medium`, `high`, `xhigh`, `max`, or `call` for a live call. It
-  answers the rows, each with its key, version, kind, place, the rows it was written from, its score and its words.
+- `recall.ask` takes a question (its words, and a vector if you have one), the places to search (`inside`), and how
+  hard to work: `light`, `medium`, `high`, `xhigh`, `max`, or `call` for a live call. It answers the rows, each with
+  its key, version, kind, place, the rows it was written from, its score and its words.
+- `inside` is a list of places. Name some, and only rows that stand in one of them, or further inside one, are served;
+  no other row moves a score or a count. It narrows what you may read and never widens it: a place you may not read
+  answers as an empty one. Name none, and the search goes through all you may read, wherever you ask from; where the
+  Owner set `recall.inside_default` to `frame_place` (it is `everything` at first), it stays inside the place your call
+  names in its frame, unless you name others. To continue, widen or drill stays inside the places of the ask.
 - A row longer than `recall.passage_tokens` (256 tokens unless the Owner set another number; 0 is whole rows), or than
   your whole budget, comes as a passage: the piece of its words that bears on the question. `served_as` then says for
   each row, in their order, whether its text is `Whole` or a `Passage`, and a `Passage` carries the reference that

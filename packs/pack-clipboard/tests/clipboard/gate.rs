@@ -102,7 +102,13 @@ fn a_clip_is_sealed_from_a_member_who_reads_the_clips_place_through_the_cores_re
     vault.done_or_confirmed(put, &memory_verbs::PUT_RECORD);
     let mia = vault.let_in("Mia", Some(home()));
     vault.give(Holder::person(mia.person), None, &[core_pack_api::decls::grant::powers::READ], Reach::At(home()));
-    let search = SearchQuery { words: Some("heron".into()), vector: None, tables: vec![TABLE_RECORD], limit: 0 };
+    let search = SearchQuery {
+        words: Some("heron".into()),
+        vector: None,
+        tables: vec![TABLE_RECORD],
+        limit: 0,
+        inside: Vec::new(),
+    };
     let by_kind = KindSelection { kind: pack_clipboard::kinds::CLIP, limit: 0 };
     let a_clip = record_key(RecordId(list(&mut vault)[0].clip));
     let all = ListArgs { before: None, limit: 100 };

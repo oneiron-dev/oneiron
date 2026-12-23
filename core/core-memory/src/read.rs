@@ -487,12 +487,15 @@ fn document_by_one_reader(
 /// The one plain search (DESIGN.md 3.5; ARCH-0004 `#one-search`). The index kernels narrow by
 /// the same rule as a read before any count, score or cut (every entry carries its row's own
 /// marks and its sources'; the index holds only rows that are shown), so they are handed the
-/// query's cut (0: no cut). Every hit is read back through the scoped read as a second guard.
+/// query's cut (0: no cut). Every hit is read back through the scoped read as a second guard, and
+/// so is its row's own place where the query names places.
 // TRIAL[memory-5]: since the second pass the index narrows exactly, derived rows included, and is handed the cut; the read back drops nothing in a store kept by Memory's moves.
 // OPEN[S1-Q2]: under answer B the indexes and this search leave the core, and the narrowing before the cut cannot stay here.
 pub fn plain_search(view: &dyn View, scope: &ScopeValue, query: &Query) -> Vec<Found> {
     let cut = Query { limit: if query.limit == 0 { usize::MAX } else { query.limit }, ..query.clone() };
-    narrow_hits(view, scope, index::search(view, scope, &cut), query.limit)
+    let mut found = narrow_hits(view, scope, index::search(view, scope, &cut), query.limit);
+    found.retain(|one| one.row.place.is_inside_one_of(&query.inside));
+    found
 }
 
 /// Reads hits back through the reader's scope, then cuts at `limit` (0: no cut). Past the act's deadline the best of

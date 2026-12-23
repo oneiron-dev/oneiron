@@ -183,7 +183,13 @@ fn an_arrived_note_is_sealed_a_member_of_the_inboxs_place_finds_nothing_of_it_an
     let note = TakeArgs { note: Some("the saffron lantern flickers".into()), category: Some("papercut".into()), bundle: None, encoding: None };
     let (output, _) = done(vault.owner_answer(verbs::TAKE, &note, inbox()), &verbs::TAKE);
     let taken: Taken = decode(&output);
-    let query = memory_verbs::SearchQuery { words: Some("saffron".into()), vector: None, tables: vec![core_pack_api::rows::memory::TABLE_RECORD], limit: 0 };
+    let query = memory_verbs::SearchQuery {
+        words: Some("saffron".into()),
+        vector: None,
+        tables: vec![core_pack_api::rows::memory::TABLE_RECORD],
+        limit: 0,
+        inside: Vec::new(),
+    };
 
     // A Member of the inbox's own place: the core's search, the pack's list and the pack's read of a kept row.
     let ines = vault.let_in("Ines", Some(inbox()));

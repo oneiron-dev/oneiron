@@ -22,7 +22,7 @@ mod stand_in_tests;
 
 use crate::time_score::MAX_SEARCH_LIMIT;
 use crate::declaration::{CAPTURE_RUNS, DEFAULT_ENTRY, FUSION_LIST_DEPTH, NO_SEARCH, ROWS_DEFAULT};
-use crate::declaration::PASSAGE_TOKENS;
+use crate::declaration::{FRAME_PLACE, PASSAGE_TOKENS};
 use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort};
 use crate::evidence_floors::{EvidenceFloors, NoMatchFloors};
 use crate::claim_decay::{AccessPolicy, AgingPolicies};
@@ -152,6 +152,8 @@ pub(crate) struct Keys {
     pub blend_weights: BlendWeights,
     pub aging: AgingPolicies,
     pub capture_runs: bool,
+    /// An ask that names no place looks inside the place of its act; else wherever its asker reads.
+    pub inside_frame_place: bool,
 }
 
 impl Keys {
@@ -186,6 +188,12 @@ impl Keys {
             blend_weights: weights_of(&map(&keys::BLEND_WEIGHTS)),
             aging: aging_of(&map(&keys::DECAY_ACCESS)),
             capture_runs: settings.get(&keys::CAPTURE_RUNS).and_then(Value::as_bool).unwrap_or(CAPTURE_RUNS),
+            // Any other word leaves today's value, everything.
+            inside_frame_place: match settings.get(&keys::INSIDE_DEFAULT) {
+                Some(Value::Name(name)) => name.as_str() == FRAME_PLACE,
+                Some(Value::Text(text)) => text == FRAME_PLACE,
+                _ => false,
+            },
         }
     }
 

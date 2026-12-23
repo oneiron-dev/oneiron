@@ -206,7 +206,15 @@ impl CompiledBody for Body {
             "gatecase.write" => wrote(Self::record(cx, view, core, read(input)?, 1)?),
             "gatecase.count" => {
                 let word: String = read(input)?;
-                let found = core.memory().plain_search(view, &Query { words: Some(word), vector: None, vector_space: None, tables: vec![TABLE_RECORD], limit: 0 }).len();
+                let query = Query {
+                    words: Some(word),
+                    vector: None,
+                    vector_space: None,
+                    tables: vec![TABLE_RECORD],
+                    limit: 0,
+                    inside: Vec::new(),
+                };
+                let found = core.memory().plain_search(view, &query).len();
                 let all = Filter { kinds: vec![NOTE], inside: Some(cx.place), written: Window { from: None, until: None } };
                 let counted = core.memory().read_rows(view, &TABLE_RECORD, &all, 0).len();
                 Ok(Answer { output: postcard::to_allocvec(&(found as u32, counted as u32)).expect("two counts encode"), ..Answer::default() })

@@ -44,7 +44,7 @@ pub const QUESTION_BYTES_AT_MOST: usize = 1 << 20;
 pub const VECTOR_DIMENSIONS_AT_MOST: usize = 1 << 16;
 pub const KINDS_AT_MOST: usize = 1 << 10;
 pub const SEEDS_AT_MOST: usize = 1 << 10;
-/// The places a leg of a plan names.
+/// The places an ask, or a leg of a plan, names.
 pub const PLACES_AT_MOST: usize = 1 << 10;
 /// How far a read is asked again, doubled, when the kinds asked for left too few rows: up to its first limit times
 /// this (the fold cap of the old word read: old `crates/oneiron/src/pipeline/execution/channels/text.rs` 568 to 571,
@@ -198,6 +198,7 @@ pub(super) fn ask_with_rows_past_budget(
     keys.floors()?;
     let kinds = kinds_asked(&args.kinds);
     let embedded = RefCell::default();
+    let inside = places_asked(&args.inside, cx, &keys);
     let asked = Ask {
         cx,
         view,
@@ -212,7 +213,8 @@ pub(super) fn ask_with_rows_past_budget(
         longest: keys.passage_tokens,
         filter_kinds: kinds_read(&args.kinds, &kinds),
         kinds,
-        inside: &[],
+        inside,
+        counts_inside: inside,
         fields: &BTreeMap::new(),
         passed_over: skip.map(|s| s.0).unwrap_or_default(),
         embedded: &embedded,
@@ -237,6 +239,15 @@ pub(super) fn ask_with_rows_past_budget(
     reply.plan_version = version.and_then(|version| Id::from_stored(&version.row.key));
     reply.plan = ran;
     Ok((reply, past_budget))
+}
+
+/// The places an ask is held to: those it `named`, else what `recall.inside_default` says, the place of its act or none,
+/// which is wherever its asker reads.
+pub(super) fn places_asked<'p>(named: &'p [Place], cx: &'p ActContext, keys: &Keys) -> &'p [Place] {
+    if named.is_empty() && keys.inside_frame_place {
+        return std::slice::from_ref(&cx.place);
+    }
+    named
 }
 
 /// The effort a word asks for.
@@ -339,6 +350,7 @@ pub(super) fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {
     if args.vector.as_ref().is_some_and(|v| v.len() > VECTOR_DIMENSIONS_AT_MOST) {
         return over("the vector's dimensions", VECTOR_DIMENSIONS_AT_MOST);
     }
+    check_places(&args.inside)?;
     check_named(&args.question, &args.kinds, &args.seeds)
 }
 
@@ -356,7 +368,7 @@ pub(super) fn check_named(question: &str, kinds: &[Name], seeds: &[RowKey]) -> R
     Ok(())
 }
 
-/// The ceiling on the places a leg names.
+/// The ceiling on the places an ask or a leg names.
 pub(super) fn check_places(places: &[Place]) -> Result<(), Refusal> {
     if places.len() > PLACES_AT_MOST {
         return over("the places named", PLACES_AT_MOST);
@@ -859,11 +871,13 @@ pub(super) fn cut_of_the_gate(gated: BTreeMap<RowKey, Gated>) -> Vec<Cut> {
 
 /// A message hit folds into its turn (old `crates/oneiron/src/pipeline/execution/channels/turn_fold.rs`, by
 /// `turn_fold`): the turn takes the message's place with the better score on each read; one reply never holds both. A
-/// message whose turn the reader is not given, or the kinds or the `fields` asked do not admit, stands as itself; when the
-/// kinds asked name turns and not messages, it comes back as its turn or not at all.
+/// message whose turn the reader is not given, or the kinds, the places (`inside`; none: everywhere) or the `fields` asked
+/// do not admit, stands as itself; when the kinds asked name turns and not messages, it comes back as its turn or not at
+/// all.
 pub(super) fn fold_into_turns(
     core: &dyn CoreCalls,
     view: &dyn View,
+    inside: &[Place],
     found: &mut BTreeMap<RowKey, Candidate>,
     asked: &AskedKinds,
     fields: &BTreeMap<String, String>,
@@ -879,7 +893,7 @@ pub(super) fn fold_into_turns(
             continue;
         }
         let turn = turn_of(&keys[index], message).and_then(|key| {
-            let turn = turn_to_fold_into(core, view, &key, asked, fields, gated)?;
+            let turn = turn_to_fold_into(core, view, inside, &key, asked, fields, gated)?;
             Some((key, turn))
         });
         let fold = match turn {
@@ -921,20 +935,23 @@ pub(super) fn fold_into_turns(
     }
 }
 
-/// The row of the turn at `key`, where a message of it folds into it: the reader is given the turn, and the kinds and
-/// the `fields` asked admit it. The one rule of the fold, which a leg asks too before it hands a message on
-/// (`Reading::answers_a_seed` of `arms`).
+/// The row of the turn at `key`, where a message of it folds into it: the reader is given the turn, and the kinds, the
+/// places (`inside`; none: everywhere) and the `fields` asked admit it. The one rule of the fold, which a leg asks too
+/// before it hands a message on (`Reading::answers_a_seed` of `arms`).
 pub(super) fn turn_to_fold_into(
     core: &dyn CoreCalls,
     view: &dyn View,
+    inside: &[Place],
     key: &RowKey,
     asked: &AskedKinds,
     fields: &BTreeMap<String, String>,
     gated: &mut BTreeMap<RowKey, Gated>,
 ) -> Option<Row> {
     let turn = core.memory().read_row(view, key)?;
-    let is_admitted =
-        turn.kind.as_str() == TURN && asked.admits(TURN) && holds_fields(key, &turn, fields);
+    let is_admitted = turn.kind.as_str() == TURN
+        && asked.admits(TURN)
+        && turn.place.is_inside_one_of(inside)
+        && holds_fields(key, &turn, fields);
     (is_admitted && passes_status_gate(key, &turn, gated)).then_some(turn)
 }
 

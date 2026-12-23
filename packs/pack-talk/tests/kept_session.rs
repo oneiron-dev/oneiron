@@ -114,6 +114,7 @@ impl Kept {
             vector: None,
             tables: Vec::new(),
             limit: 0,
+            inside: Vec::new(),
         };
         self.lab.done(Some(who.key), SEARCH, &query)
     }
@@ -439,6 +440,7 @@ fn cross_place_room_link_never_sets_conversations_roster() {
                     vector: None,
                     tables: Vec::new(),
                     limit: 0,
+                    inside: Vec::new(),
                 },
             ),
             &SEARCH,

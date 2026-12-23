@@ -114,7 +114,14 @@ fn in_use_by_words(act: &Act, words: &str) -> Vec<Version> {
     if words.trim().is_empty() {
         return in_use.into_values().collect();
     }
-    let query = Query { words: Some(words.to_owned()), vector: None, vector_space: None, tables: vec![TABLE_ENTITY], limit: 0 };
+    let query = Query {
+        words: Some(words.to_owned()),
+        vector: None,
+        vector_space: None,
+        tables: vec![TABLE_ENTITY],
+        limit: 0,
+        inside: Vec::new(),
+    };
     let mut hits: Vec<(f32, Id)> = act.memory().plain_search(act.view, &query).into_iter().filter_map(|hit| Some((hit.hit.score, Id::from_stored(&hit.hit.row.key)?))).filter(|(_, id)| in_use.contains_key(id)).collect();
     hits.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     hits.into_iter().filter_map(|(_, id)| in_use.remove(&id)).collect()

@@ -22,7 +22,7 @@ use core_rows::memory::Query;
 use core_rows::memory::{
     EdgeBody, EntityBody, EntityId, NewEdge, NewRecord, Source, TABLE_EDGE, edge_key, record_key,
 };
-use core_rows::scope::{Moment, Window};
+use core_rows::scope::{Moment, Place, Window};
 use core_rows::store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -746,6 +746,15 @@ pub struct SearchQuery {
     pub tables: Vec<Name>,
     /// 0: no cut.
     pub limit: u32,
+    /// Only rows inside one of these places; empty: wherever the caller reads. It narrows and never widens
+    /// ([`Query::inside`]): a place the caller may not read answers as one that holds nothing. It is the last field and
+    /// is written only where it names a place, so a question from before it is the same bytes and names none.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "core_pack_api::room_binding::read_tail"
+    )]
+    pub inside: Vec<Place>,
 }
 
 /// A row a search found; its `row` names no readers ([`served_to_the_caller`]).
@@ -1497,6 +1506,7 @@ pub fn search_by_meaning(
         vector_space,
         tables: a.tables,
         limit: limit(a.limit),
+        inside: a.inside,
     };
     let hits: Vec<SearchHit> = core_memory::plain_search(view, &cx.scope, &query)
         .into_iter()
@@ -2118,6 +2128,7 @@ mod tests {
             vector: None,
             tables: Vec::new(),
             limit: 5,
+            inside: Vec::new(),
         };
         let hits: Vec<SearchHit> =
             output(&b.call(&SEARCH, ana, project("garden"), &query).unwrap());
@@ -2165,6 +2176,33 @@ mod tests {
         let cut = bytes[..bytes.len() - 1].to_vec();
         let refused = b.call_raw(&PUT_RECORD, ana, world(), cut).unwrap_err();
         assert_eq!(refused.word, super::super::words::INPUT_UNREADABLE);
+    }
+
+    /// A question of four fields, as every caller wrote it before the places were there, reads as one that names none;
+    /// one that names none is still written as those bytes; and places that are named come through.
+    #[test]
+    fn a_search_that_names_no_place_is_the_bytes_it_was_before_there_were_places() {
+        let four: (Option<String>, Option<Vec<f32>>, Vec<Name>, u32) = (
+            Some("tomatoes".into()),
+            None,
+            vec![core_rows::memory::TABLE_RECORD],
+            5,
+        );
+        let everywhere = SearchQuery {
+            words: four.0.clone(),
+            vector: None,
+            tables: four.2.clone(),
+            limit: four.3,
+            inside: Vec::new(),
+        };
+        let read = |bytes: &[u8]| postcard::from_bytes::<SearchQuery>(bytes).unwrap();
+        assert_eq!(read(&encode(&four)), everywhere);
+        assert_eq!(encode(&everywhere), encode(&four));
+        let narrowed = SearchQuery {
+            inside: vec![project("garden"), project("kitchen")],
+            ..everywhere
+        };
+        assert_eq!(read(&encode(&narrowed)), narrowed);
     }
 
     #[test]

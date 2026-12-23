@@ -355,6 +355,7 @@ fn ten_thousand_long_turns_search_and_recall_answer_under_100_ms_with_no_shared_
             vector: None,
             tables: vec![TABLE_RECORD],
             limit: 10,
+            inside: Vec::new(),
         };
         let t = Instant::now();
         let hits: Vec<SearchHit> = vault.owner(SEARCH, &query, home);
@@ -440,6 +441,7 @@ fn note_created_via_notes_create_and_dotted_predicate_claim_are_found_and_served
             vector: None,
             tables: vec![TABLE_ENTITY],
             limit: 10,
+            inside: Vec::new(),
         },
         home,
     );
@@ -612,6 +614,7 @@ fn note_created_via_notes_create_and_dotted_predicate_claim_are_found_and_served
             vector: None,
             tables: vec![TABLE_CLAIM],
             limit: 10,
+            inside: Vec::new(),
         },
         home,
     );

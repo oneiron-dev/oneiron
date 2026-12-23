@@ -235,6 +235,9 @@ pub fn remove_entries(view: &dyn View, row: &RowKey) -> Batch {
 /// One plain search over the indexes. It narrows to what `scope` admits BEFORE any cut, count or
 /// score (step 2, 5.2 R4): a row the reader may not see adds nothing to any number.
 ///
+/// Places the query names ([`Query::inside`]) are held to in the same step: an entry of a row outside them is passed
+/// over before it is counted or scored, so every number is that of a vault that holds no row outside.
+///
 /// The score of a row is its BM25 score for the query's words over the corpus the reader may see,
 /// plus the cosine similarity of its vector to the query's vector when that is above zero. A row
 /// with neither is not a hit. Hits are ordered by score, then the newest first (the moment the row's word entries
@@ -273,6 +276,7 @@ fn search_by(view: &dyn View, narrowing: Narrowing<'_>, query: &Query) -> Vec<Hi
     if query.limit == 0 {
         return Vec::new();
     }
+    let narrowing = narrowing.inside(&query.inside);
     let tables: BTreeSet<Name> = query.tables.iter().cloned().collect();
     let mut scores: BTreeMap<RowKey, f64> = BTreeMap::new();
     let mut written: BTreeMap<RowKey, Moment> = BTreeMap::new();
@@ -309,31 +313,55 @@ pub fn graph_walk(view: &dyn View, scope: &ScopeValue, seeds: &[Id], steps: u32)
 }
 
 /// [`graph_walk`] for a body, by its reader's scope: it stands only on entities the reader is shown
-/// and crosses only edges whose own row the reader is shown (`crate::read_row`).
+/// and crosses only edges whose own row the reader is shown (`crate::read_row`), and of both only
+/// those that stand inside one of `inside`, where places are named.
 pub(crate) fn graph_walk_shown(
     view: &dyn View,
     scope: &ScopeValue,
+    inside: &[Place],
     seeds: &[Id],
     steps: u32,
 ) -> Vec<(Id, f32)> {
-    let given = |key: &RowKey| crate::read_row(view, scope, key).is_some();
-    graph::walk(view, Narrowing::Scope(scope), Some(&given), seeds, steps)
+    let row = |key: &RowKey| crate::read_row(view, scope, key);
+    let given = |key: &RowKey| row(key).is_some_and(|row| row.place.is_inside_one_of(inside));
+    let reader = Narrowing::Scope(scope);
+    graph::walk(view, reader.inside(inside), Some(&given), seeds, steps)
 }
 
 /// The walk for a body behind a view the Gate narrowed, under the rule of [`search_narrowed`]. As a hit of that
 /// search is read back through the view, so is each entity this walk stands on and each edge it crosses: a row the
-/// view does not give is never stood on or crossed, and weighs nothing.
-pub fn graph_walk_narrowed(view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
-    let given = |key: &RowKey| crate::narrowed::read_row(view, key).is_some();
-    graph::walk(view, Narrowing::View, Some(&given), seeds, steps)
+/// view does not give, or one outside the places `inside` names, is never stood on or crossed, and weighs nothing.
+pub fn graph_walk_narrowed(
+    view: &dyn View,
+    inside: &[Place],
+    seeds: &[Id],
+    steps: u32,
+) -> Vec<(Id, f32)> {
+    let row = |key: &RowKey| crate::narrowed::read_row(view, key);
+    let given = |key: &RowKey| row(key).is_some_and(|row| row.place.is_inside_one_of(inside));
+    let reader = Narrowing::View;
+    graph::walk(view, reader.inside(inside), Some(&given), seeds, steps)
 }
 
 /// How a search narrows to what its reader may see (third pass): by the reader's scope value, or
-/// by trusting a view the Gate narrowed by [`entry_admitted`].
+/// by trusting a view the Gate narrowed by [`entry_admitted`]; and to the places its caller names.
 #[derive(Clone, Copy)]
 pub(crate) enum Narrowing<'a> {
     Scope(&'a ScopeValue),
     View,
+    /// What the other gives, and of it only the rows inside one of these places.
+    Inside(&'a [Place], &'a Narrowing<'a>),
+}
+
+impl<'a> Narrowing<'a> {
+    /// This narrowing, held to `places` also; where none is named, this narrowing as it is.
+    fn inside(&'a self, places: &'a [Place]) -> Narrowing<'a> {
+        if places.is_empty() {
+            *self
+        } else {
+            Narrowing::Inside(places, self)
+        }
+    }
 }
 
 /// The judgement on values: an entry of the indexed row `of` may be scored, counted, walked or given
@@ -346,7 +374,8 @@ pub fn row_admitted_as_held(scope: &ScopeValue, of: &IndexedRow, held: &Held) ->
 }
 
 /// The fetch of the scan layer for [`row_admitted_as_held`]: one read of the lineage row for each
-/// entry of a scoped search; none behind a view the Gate narrowed.
+/// entry of a scoped search; none behind a view the Gate narrowed, nor for an entry of a row
+/// outside the places named.
 pub(crate) fn admitted_now(view: &dyn View, narrowing: Narrowing<'_>, of: &IndexedRow) -> bool {
     match narrowing {
         Narrowing::Scope(scope) => {
@@ -358,6 +387,9 @@ pub(crate) fn admitted_now(view: &dyn View, narrowing: Narrowing<'_>, of: &Index
                     || crate::kept_readers::roster_admits_row(view, scope, &of.row))
         }
         Narrowing::View => true,
+        Narrowing::Inside(places, reader) => {
+            of.place.is_inside_one_of(places) && admitted_now(view, *reader, of)
+        }
     }
 }
 

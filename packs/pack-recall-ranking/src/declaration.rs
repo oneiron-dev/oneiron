@@ -38,6 +38,10 @@ pub const DEFAULT_ENTRY: &str = "default";
 pub const CAPTURE_RUNS: bool = false;
 /// The value of `recall.reader_budget` that skips ranked search.
 pub const NO_SEARCH: &str = "none";
+/// The two values of `recall.inside_default`: an ask that names no place looks wherever its asker reads (the default), or
+/// inside the place of its act.
+pub const EVERYTHING: &str = "everything";
+pub const FRAME_PLACE: &str = "frame_place";
 
 /// The text for models that says what the pack is for. The core stores and hashes it and does not read it.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -155,6 +159,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         key(keys::BLEND_WEIGHTS, seed_weights()),
         key(keys::DECAY_ACCESS, access_today()),
         key(keys::CAPTURE_RUNS, Value::Bool(CAPTURE_RUNS)),
+        key(keys::INSIDE_DEFAULT, Value::Name(Name::new(EVERYTHING))),
     ]
 }
 

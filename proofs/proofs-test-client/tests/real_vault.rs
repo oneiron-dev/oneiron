@@ -144,7 +144,13 @@ impl Host {
 
     /// The core's own plain search, as the Owner.
     fn core_search(&mut self, words: &str) -> Vec<SearchHit> {
-        let query = SearchQuery { words: Some(words.into()), vector: None, tables: vec![core_pack_api::rows::memory::TABLE_RECORD], limit: 0 };
+        let query = SearchQuery {
+            words: Some(words.into()),
+            vector: None,
+            tables: vec![core_pack_api::rows::memory::TABLE_RECORD],
+            limit: 0,
+            inside: Vec::new(),
+        };
         done_as(self.call(None, &memory_verbs::SEARCH, &query, home()))
     }
 

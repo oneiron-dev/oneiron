@@ -457,7 +457,13 @@ fn b_is_given_the_same_bytes_whether_or_not_as_held_pages_exist() {
         }
         let kind = crate::core_body::part_a::memory::KindSelection { kind: PAGE, limit: 0 };
         given.push(done(as_member(gate, b, "B lists pages", &Name::new("memory.read_by_kind"), &kind, ms + 50)).0);
-        let query = crate::core_body::part_a::memory::SearchQuery { words: Some("harbour".into()), vector: None, tables: vec![core_rows::memory::TABLE_ENTITY], limit: 0 };
+        let query = crate::core_body::part_a::memory::SearchQuery {
+            words: Some("harbour".into()),
+            vector: None,
+            tables: vec![core_rows::memory::TABLE_ENTITY],
+            limit: 0,
+            inside: Vec::new(),
+        };
         given.push(done(as_member(gate, b, "B searches", &Name::new("memory.search"), &query, ms + 60)).0);
         // PERSONBAND-OWNER-READ: B's read of the Owner's access log, whole and of A's page, by B and by B's body.
         given.push(done(as_member(gate, b, "B reads the log", &Name::new("memory.owner_access"), &None::<core_rows::store::RowKey>, ms + 70)).0);

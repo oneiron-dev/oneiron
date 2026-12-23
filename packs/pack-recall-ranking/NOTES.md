@@ -171,13 +171,13 @@ said, and one the Setting holds at a vault, a project or a person, cuts as it di
 - A leg never answers its seeds. Where it names none the ask's count as its own, but for `.words`, `.vector` and the
   nearest rows of `.time`: those look from no row, and an effort's own plan finds a seed by them as it always did.
 - Nor does it hand on a message that would come back as a seed. The fold and a leg ask ONE rule for that
-  (`turn_to_fold_into`; `Reading::answers_a_seed`), the leg before its cut to `rows`: by the kinds and the fields of the
-  ASK, whatever the leg names, and by what the reader is given. Where the message comes back as itself it is a row like
-  any other. An arm of another pack is told the seeds and knows of no fold: what it names that would come back as one
-  takes no place of the rows asked, nor of the fold cap. HOW FAR THAT GOES: `.ranked` passes over its seeds by their
-  keys (`Ask::passed_over`), after its own fold. Where its leg names kinds or fields that the turn is out of, a message
-  of the turn stands as itself in that search and takes one of its rows; the leg does not hand it on, and so hands on
-  fewer.
+  (`turn_to_fold_into`; `Reading::answers_a_seed`), the leg before its cut to `rows`: by the kinds, the places and the
+  fields of the ASK, whatever the leg names, and by what the reader is given. Where the message comes back as itself it is
+  a row like any other. An arm of another pack is told the seeds and knows of no fold: what it names that would come back
+  as one takes no place of the rows asked, nor of the fold cap. HOW FAR THAT GOES: `.ranked` passes over its seeds by
+  their keys (`Ask::passed_over`), after its own fold. Where its leg names kinds, places or fields that the turn is out
+  of, a message of the turn stands as itself in that search and takes one of its rows; the leg does not hand it on, and so
+  hands on fewer.
 - `.time` answers rows of one moment as the vault learned them, `first` and nearest alike. HOW FAR THAT GOES: a write is
   told to the millisecond (`Stamp::when`), and a narrowed view gives no finer order, on purpose (NI-12). So the first
   after a seed of its own millisecond is answered, for the seed is left out; which of two others of one millisecond came
@@ -263,7 +263,7 @@ test left a reply with no row though the words had found the right turn.
 
 ## What the body does (the design's 3.8, as far as `MemoryCalls` reads today)
 1. Reads the frame (place from the input), the args (ceilings in code: 1 MiB of question, 65,536 dimensions, 1,024
-   kinds, 1,024 seeds, 2 MiB of handle), the keys in force (a value it cannot take leaves today's value, but for an
+   kinds, 1,024 seeds, 1,024 places, 2 MiB of handle), the keys in force (a value it cannot take leaves today's value, but for an
    entry of `recall.floor`, which refuses the ask: above).
 2. `recall.reader_budget` = `none`: `skipped`, no read, no run id. Effort and deadline resolved (`call` is light
    with `recall.deadline_ms.call`; zero refused; no upper bound, CHOICE[RANK-2]).
@@ -323,6 +323,17 @@ test left a reply with no row though the words had found the right turn.
    Then a message hit folds into its turn (`turn_fold`; NAMES[talk]: `talk.message` with its field `turn`,
    `talk.turn`): the turn takes its place with the better score on each read, when the reader is given the turn and
    the kinds asked admit it.
+   THE PLACES ASKED (`AskArgs::inside`; the row `recall-and-search-narrow-inside-places-on-the-callers-word`). Every read
+   above is told of them before it counts or scores (`Query::inside`, `Filter::inside`, `graph_walk_inside`), so a reply
+   is, row for row and score for score, that of a vault that holds only the rows inside them. A row outside is named
+   nowhere, `cut` included, and a message whose turn stands outside stands as itself. The asker's Grant is judged first
+   and stays the boundary: a place he may not read is as an empty one, and nothing says more of it. An ask that names no
+   place looks wherever its asker reads, or, with the Setting `recall.inside_default` at `frame_place`, inside the place of
+   its act (`places_asked`): the one thing that makes a reply hang on where the ask is made from. A step is held to the
+   places of its ask, a `Drill`'s sources too; an `Expand` opens the row it names wherever that stands, and a saved plan
+   is found wherever it is kept, for it is no row of the answer. The places of a plan's leg are a choice among what the
+   leg finds inside the ask's (`Ask::counts_inside`), and move no score of the index. An arm asked as a verb, by a caller
+   or by the program of a plan, looks inside the places it is told and does not read the Setting.
 5. The floors before the blend, by the old `reply_abstains` whole: a malformed question, or vector scores all under
    their space's and kind's floors with no word hit (or a uniformly mediocre list), abstain (`abstained`, no row). A row found only by the vector
    under its weak floor is withheld and counted in `withheld_by_floor`; one the walk came to as well stays by its links,
@@ -488,11 +499,11 @@ The reply form `recall.form.reply` (`Reply`, `Why`) is FROZEN, as before the CHA
 Why values; a caller built with those alone reads every reply (`tests::an_older_callers_copy_of_the_reply`). After them,
 as after the twelve fields of an ask, comes a TAIL: the fields added since, in the order their rows landed, written up to
 the last that says something (`forms_recall_ranking::ends_in_a_tail`) and each read as saying nothing where the bytes end
-before it (`forms_recall_ranking::read_tail`). An ask's: `spread_stretches`, then `plan`. A reply's: `served_as` (the row
-`recall-packs-passages-and-spreads-by-time`), said only where a text is a passage or the rows are spread, then `plan`,
-said only where the caller handed one in or a saved one was named, then `plan_version`, said only of a saved one. A caller
-of eleven fields reads such a reply by `postcard::from_bytes`, which leaves the rest. A tail is read only at the end of
-all, so a step's handle, which holds an ask before other fields, ends in the ask's tail itself.
+before it (`forms_recall_ranking::read_tail`). An ask's: `spread_stretches`, `plan`, then `inside`. A reply's: `served_as`
+(the row `recall-packs-passages-and-spreads-by-time`), said only where a text is a passage or the rows are spread, then
+`plan`, said only where the caller handed one in or a saved one was named, then `plan_version`, said only of a saved one. A
+caller of eleven fields reads such a reply by `postcard::from_bytes`, which leaves the rest. A tail is read only at the end
+of all, so a step's handle, which holds an ask before other fields, ends in the ask's tail itself.
 A served row (`Served`) has eleven fields: `occurred` and `learned` came at its end with the row
 `recall-reads-a-claims-occurred-clock`. A caller of nine fields misreads a reply that holds a row; no reply is stored.
 `Signal`, inside a served row, has a sixth value since the walk (`Walk`, added at the end): a caller without it cannot

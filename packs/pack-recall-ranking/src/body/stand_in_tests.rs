@@ -12,7 +12,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, Found, Hit, MemoryCalls, NewRecord, Query, RecordId, Seen, SourcesOf, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriteContext};
-use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, Stamp, View};
 use core_pack_api::{ActContext, BoundEnvelope, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall};
 use core_pack_api::{ActInput, ViewRead};
@@ -279,6 +279,48 @@ fn a_message_hit_folds_into_its_turn() {
     let not_given = |kinds| ask(&cx(), &NoRows, &Records::handing(BTreeMap::new(), vec![message.clone()]), &AskArgs { kinds, ..light("heron") }, None).expect("answered");
     assert_eq!(served(&not_given(Vec::new())), vec![message_key], "a turn the reader is not given: the message itself");
     assert!(not_given(vec![Name::new(TURN)]).rows.is_empty(), "asked for turns only: nothing");
+}
+
+/// A turn that stands outside the places asked is not served for its message, which stands as itself, and so is answered
+/// by a leg asked from that turn like any other row.
+#[test]
+fn a_message_whose_turn_stands_outside_the_places_asked_is_served_as_itself() {
+    let key = |name: &[u8]| RowKey::new(TABLE_ENTITY, id(name).to_stored().to_vec());
+    let room = Place {
+        project: Axis::One(id(b"a room")),
+        ..place()
+    };
+    let (turn, message) = (key(b"a turn"), key(b"a message"));
+    let names_its_turn = [("turn", core_pack_api::base::hex::encode(&turn.key))];
+    let mut said = entity(MESSAGE, "a heron by the river", &names_its_turn);
+    said.place = room;
+    let given = BTreeMap::from([(turn.clone(), entity(TURN, "the turn of the heron", &[]))]);
+    let core = Records::handing(given, vec![(message.clone(), said)]);
+    let served = |asked: AskArgs| -> Vec<RowKey> {
+        let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("answered");
+        reply.rows.into_iter().map(|row| row.key).collect()
+    };
+    let from_the_turn = json!([{ "read": "recall.arm.words", "seeds": [turn] }]);
+    let rounds = json!([round(from_the_turn, json!("Return"))]);
+    let plan = json!({ "Written": { "name": "mine", "rounds": rounds } });
+    for (inside, by_the_ask, by_the_leg) in [
+        (vec![], vec![turn], vec![]),
+        (vec![room], vec![message.clone()], vec![message]),
+    ] {
+        let asked = AskArgs {
+            inside,
+            rows: Some(20),
+            ..light("heron")
+        };
+        let from_the_turn = AskArgs {
+            plan: Some(serde_json::from_value(plan.clone()).expect("a plan reads")),
+            ..asked.clone()
+        };
+        assert_eq!(
+            (served(asked), served(from_the_turn)),
+            (by_the_ask, by_the_leg)
+        );
+    }
 }
 
 /// The cut to the reader's budget offers critical rows first: with room for one row, the critical one is kept

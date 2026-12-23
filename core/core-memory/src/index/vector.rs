@@ -230,7 +230,8 @@ pub const GRAPH_FROM: usize = 8_192;
 /// [`GRAPH_FROM`] nodes or more and the query asks for no more hits than a beam gives; otherwise
 /// it scans every vector of the space. Nobody chooses the path but this rule. Behind a view the Gate
 /// narrowed it scans: a node is given to no pack, so there is no graph to ask, and the look for one
-/// read every node of the space, which no deadline cut.
+/// read every node of the space, which no deadline cut. Held to places its caller names it scans too:
+/// a beam is spent on the nearest of the whole space, and can end before it meets one inside them.
 ///
 /// Past the act's deadline neither path reads a further vector ([`View::past_deadline`]): the scan
 /// gives the nearest of those it read, the beam the nearest it met.

@@ -441,6 +441,7 @@ impl Bed {
             vector: None,
             tables: Vec::new(),
             limit: 0,
+            inside: Vec::new(),
         };
         let hits: Vec<SearchHit> = self.vault.owner(SEARCH, &query, home());
         hits.into_iter().map(|hit| hit.key).collect()

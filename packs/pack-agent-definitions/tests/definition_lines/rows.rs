@@ -23,6 +23,7 @@ fn found(v: &mut Vault, words: &str) -> Vec<SearchHit> {
         vector: None,
         tables: vec![TABLE_ENTITY],
         limit: 0,
+        inside: Vec::new(),
     };
     v.owner(SEARCH, &query, home())
 }

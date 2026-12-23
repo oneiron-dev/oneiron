@@ -1746,6 +1746,7 @@ fn finds_page(desks: &mut Desks, name: &str, word: &str, place: Place) -> bool {
         vector: None,
         tables: vec![TABLE_ENTITY],
         limit: 0,
+        inside: Vec::new(),
     };
     let key = core_memory::entity_key(page(name));
     let [here, there] = desks.both(OWNER, SEARCH, &query, place).map(|(hits, _)| {

@@ -236,7 +236,8 @@ pub(super) fn contribution(p: Impact, idf: f64, mean: &[f64; 4]) -> f64 {
 /// ever read; behind a view the Gate narrowed, every document it gives).
 ///
 /// Behind a view the Gate narrowed the sum is the view's to keep ([`View::kept`]): it is summed again only when a
-/// table it was read from has changed, or for other readers.
+/// table it was read from has changed, or for other readers. A sum over the places a query names is that query's own
+/// and is not kept.
 // TRIAL[memory-25]: no shared count row; the corpus scans the word documents of the queried tables on a search by a scope value, and behind a narrowed view on the first search after a change to a table the sum read (cost in NOTES.md, fourth pass).
 fn corpus(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>) -> Corpus {
     let what = matches!(narrowing, Narrowing::View).then(|| {

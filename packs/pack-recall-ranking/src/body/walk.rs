@@ -1,22 +1,25 @@
 //! The walk of the graph index (medium effort and up): from the seeds to the rows about the entities linked to them.
 //! A link is one stored edge between two entities, and the core walks the links, over the rows the reader is given
-//! (`MemoryCalls::graph_walk`). Here are the two steps at its ends, which cost no link: from a seed row to its
-//! entity, and from an entity the walk reached to the rows about it.
+//! inside the places asked (`MemoryCalls::graph_walk_inside`). Here are the two steps at its ends, which cost no link:
+//! from a seed row to its entity, and from an entity the walk reached to the rows about it.
 
 use super::ask::{Gated, PER_SCAN_CAP_FACTOR, is_late, passes_status_gate};
 use crate::forms::{Read, Why};
 use core_pack_api::CoreCalls;
 use core_pack_api::base::Id;
 use core_pack_api::rows::memory::{Filter, Seen, TABLE_CLAIM, TABLE_ENTITY, claim_of_key};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The rows the walk starts from: the caller's `named` seeds that the reader is given, or the word read's `best`
-/// rows when the caller named none. Past the deadline no further seed is asked for.
+/// The rows the walk starts from: the caller's `named` seeds that the reader is given `inside` the places asked (none:
+/// everywhere), or the word read's `best` rows when the caller named none. Past the deadline no further seed is asked
+/// for.
 pub(super) fn seeds(
     core: &dyn CoreCalls,
     view: &dyn View,
     deadline: Option<u64>,
+    inside: &[Place],
     named: &[RowKey],
     best: Vec<RowKey>,
 ) -> Vec<RowKey> {
@@ -24,7 +27,10 @@ pub(super) fn seeds(
         return best;
     }
     let in_time = named.iter().take_while(|_| !is_late(core, deadline, 0));
-    let given = |seed: &&RowKey| core.memory().read_row(view, seed).is_some();
+    let given = |seed: &&RowKey| {
+        let row = core.memory().read_row(view, seed);
+        row.is_some_and(|row| row.place.is_inside_one_of(inside))
+    };
     in_time.filter(given).cloned().collect()
 }
 
@@ -37,11 +43,13 @@ fn entity_of(seed: &RowKey) -> Option<Id> {
     claim_of_key(seed).map(|(subject, _)| subject.0)
 }
 
-/// What one walk is asked for: how many links deep, the kinds wanted, the most rows it hands the blend, and the
-/// deadline the ask's caller named.
+/// What one walk is asked for: how many links deep, the places it keeps to (none: everywhere), the kinds wanted, the most
+/// rows it hands the blend, and the deadline the ask's caller named.
 pub(super) struct Walk<'a> {
     pub(super) links: u32,
-    pub(super) filter: Filter,
+    pub(super) inside: &'a [Place],
+    /// What the claims about an entity are read by, one read for each.
+    pub(super) filters: Vec<Filter>,
     pub(super) wants: &'a dyn Fn(&RowKey, &Row) -> bool,
     pub(super) limit: usize,
     pub(super) deadline: Option<u64>,
@@ -67,15 +75,29 @@ impl Walk<'_> {
         let read_at_most = self.limit.saturating_mul(PER_SCAN_CAP_FACTOR);
         let mut left = read_at_most;
         let mut found = Vec::new();
-        for (entity, weight) in memory.graph_walk(view, &entities, self.links) {
+        for (entity, weight) in memory.graph_walk_inside(view, self.inside, &entities, self.links) {
             if is_late(core, self.deadline, 0) {
                 break;
             }
             let key = RowKey::by_id(TABLE_ENTITY, entity);
             let own = memory.read_row(view, &key).map(|row| Seen { key, row });
             let about = entity.to_stored();
-            let claims =
-                memory.read_rows_after(view, &TABLE_CLAIM, &self.filter, &about, None, left);
+            let mut claims: Vec<Seen> = Vec::new();
+            for filter in &self.filters {
+                claims.extend(memory.read_rows_after(
+                    view,
+                    &TABLE_CLAIM,
+                    filter,
+                    &about,
+                    None,
+                    left,
+                ));
+            }
+            if self.filters.len() > 1 {
+                // A claim inside two of the places was read for both.
+                claims.sort_by(|a, b| a.key.cmp(&b.key));
+                claims.dedup_by(|a, b| a.key == b.key);
+            }
             left = left.saturating_sub(1 + claims.len());
             for seen in own.into_iter().chain(claims) {
                 if !started.contains(&seen.key)

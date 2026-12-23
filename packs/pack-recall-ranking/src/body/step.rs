@@ -3,7 +3,7 @@
 //! reader lost since is not served, and a forged handle reaches nothing a fresh ask would not.
 
 use super::ask::{Skip, ask_with_rows_past_budget, cut_of_the_gate, status_gate, times_of};
-use super::ask::{empty_of, passes_status_gate, words_of};
+use super::ask::{empty_of, passes_status_gate, places_asked, words_of};
 use super::plan_of::{ChosenBy, OfSetting, plan_handed_in};
 use super::plan_versions::find;
 use super::run_plan::ROWS_AT_FIRST;
@@ -17,6 +17,7 @@ use crate::words;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::base::{Id, hex};
 use core_pack_api::rows::memory::{TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
 use core_pack_api::{ActContext, CoreCalls};
@@ -44,9 +45,12 @@ struct Handle {
     /// `None`: the effort's own plan made it.
     #[serde(default, deserialize_with = "read_tail")]
     of_setting: Option<OfSetting>,
+    /// The last field of the ask's tail, which came after `of_setting`.
+    #[serde(default, deserialize_with = "read_tail")]
+    inside: Vec<Place>,
 }
 
-ends_in_a_tail!(Handle { ask, passed_over } then spread_stretches, plan, of_setting);
+ends_in_a_tail!(Handle { ask, passed_over } then spread_stretches, plan, of_setting, inside);
 
 /// An ask where more bytes follow it: a tail is read only at the end of all.
 #[derive(Deserialize)]
@@ -68,6 +72,8 @@ struct AskWithoutItsTail {
     spread_stretches: Option<u32>,
     #[serde(skip)]
     plan: Option<PlanAsked>,
+    #[serde(skip)]
+    inside: Vec<Place>,
 }
 
 impl Handle {
@@ -78,13 +84,14 @@ impl Handle {
         of_setting: Option<OfSetting>,
     ) -> Handle {
         let (spread_stretches, plan) = (ask.spread_stretches.take(), ask.plan.take());
-        Handle { ask, passed_over, spread_stretches, plan, of_setting }
+        let inside = std::mem::take(&mut ask.inside);
+        Handle { ask, passed_over, spread_stretches, plan, of_setting, inside }
     }
 
     /// The ask, whole again, the rows passed over, and who chose its plan where its caller named none.
     fn opened(self) -> (AskArgs, BTreeSet<RowKey>, ChosenBy) {
-        let Handle { ask, passed_over, spread_stretches, plan, of_setting } = self;
-        let ask = AskArgs { spread_stretches, plan, ..ask };
+        let Handle { ask, passed_over, spread_stretches, plan, of_setting, inside } = self;
+        let ask = AskArgs { spread_stretches, plan, inside, ..ask };
         (ask, passed_over, ChosenBy::Search(of_setting))
     }
 }
@@ -102,7 +109,7 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
         Step::Search(asked) => (asked.clone(), BTreeSet::new(), ChosenBy::Setting),
         Step::Continue => handle()?.opened(),
         Step::Widen => return widen(cx, view, core, handle()?),
-        Step::Drill { row } => return drill(view, core, row, handle()?),
+        Step::Drill { row } => return drill(cx, view, core, row, handle()?),
         Step::Expand { reference } => {
             if let Some(row) = row_of(reference) {
                 // The reference names the row by itself; a handle, where one is given, goes on with the loop.
@@ -248,8 +255,11 @@ fn unranked(view: &dyn View, core: &dyn CoreCalls, key: &RowKey, row: &Row) -> S
 
 /// The rows a row was written from, as the reader is shown them: each source the view gives, read through it. A
 /// source claim the status gate keeps out is not served: it goes to `cut` with its reason, or, when its body does not
-/// decode, is counted and named nowhere.
-fn drill(view: &dyn View, core: &dyn CoreCalls, row: &core_pack_api::rows::store::RowKey, h: Handle) -> Result<Reply, Refusal> {
+/// decode, is counted and named nowhere. A source outside the places the ask is held to ([`places_asked`]) is not served
+/// and named nowhere either.
+fn drill(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, row: &RowKey, h: Handle) -> Result<Reply, Refusal> {
+    let keys = Keys::read(&cx.settings);
+    let inside = places_asked(&h.inside, cx, &keys);
     let memory = core.memory();
     let sources = memory.sources_of(view, row).unwrap_or_default();
     let mut gated = std::collections::BTreeMap::new();
@@ -258,6 +268,9 @@ fn drill(view: &dyn View, core: &dyn CoreCalls, row: &core_pack_api::rows::store
         .iter()
         .filter_map(|key| {
             let source = memory.read_row(view, key)?;
+            if !source.place.is_inside_one_of(inside) {
+                return None;
+            }
             if let Some(gate) = status_gate(key, &source) {
                 gated.insert(key.clone(), gate);
                 return None;

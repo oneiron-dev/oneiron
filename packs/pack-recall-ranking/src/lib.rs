@@ -127,6 +127,9 @@ pub mod keys {
     /// How many rows a reply serves when neither its caller nor its plan names a number. 0: no cut of rows, as many as the
     /// reader's budget holds.
     pub const ROWS_DEFAULT: Name = Name::new("recall.rows.default");
+    /// Where an ask that names no place of its own (`AskArgs::inside`) looks: `everything`, wherever its asker reads, or
+    /// `frame_place`, inside the place its call names. It narrows and never widens what the asker reads.
+    pub const INSIDE_DEFAULT: Name = Name::new("recall.inside_default");
     /// The reader's budget in tokens by reader (`default` for any other); `none` skips ranked search, 0 cuts nothing.
     pub const READER_BUDGET: Name = Name::new("recall.reader_budget");
     /// The longest a row's words are served whole, in tokens: a longer row is served as the passage of them that bears on

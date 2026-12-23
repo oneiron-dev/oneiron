@@ -51,7 +51,13 @@ fn a_members_grant_is_in_force_on_a_paired_machine_once_the_copies_rest() {
     let mut second = vault.pair_a_second_machine();
     let ben = vault.let_in("Ben", Some(a_world()));
     vault.exchange_with(&mut second);
-    let search = SearchQuery { words: Some("seeds".into()), vector: None, tables: vec![TABLE_RECORD], limit: 0 };
+    let search = SearchQuery {
+        words: Some("seeds".into()),
+        vector: None,
+        tables: vec![TABLE_RECORD],
+        limit: 0,
+        inside: Vec::new(),
+    };
     let (_, receipt) = done(second.call_as(&ben.key, Name::new("memory.search"), &search, a_world()), &Name::new("memory.search"));
     assert_eq!(receipt.actor, Holder::person(ben.person), "the call on the second machine is the member's");
     assert!(!receipt.under.is_empty(), "and it runs under their Grant");

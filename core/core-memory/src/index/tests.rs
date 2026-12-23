@@ -21,6 +21,8 @@ mod removal_after_fill;
 /// Each read of the index cut at every look it takes at the clock.
 mod deadline;
 mod vector_relink;
+/// The places a search names: what it finds, and every number, is of the rows inside them alone.
+mod inside;
 mod todays_limit_held_entries;
 
 const P: Purpose = Purpose::new("test.memory.index");
@@ -443,6 +445,7 @@ fn bm25_ranks_the_row_with_more_of_the_query_first_and_the_tables_narrow() {
         vector_space: None,
         tables: tables.to_vec(),
         limit,
+        inside: Vec::new(),
     };
     let rows = |hits: Vec<Hit>| hits.into_iter().map(|h| h.row).collect::<Vec<_>>();
     assert_eq!(rows(search(&view, &sees_all(), &q("mill", &[NOTE], 10))), std::slice::from_ref(&r1));
@@ -518,7 +521,14 @@ fn a_derived_entry_whose_source_the_reader_may_not_see_adds_nothing_to_any_hit_c
         (&from_100, derived(seen(room("a"), 50, 0))),
         (&from_100, derived(seen(room("z"), 120, 0))),
     ];
-    let query = Query { words: Some("river mill north".to_string()), vector: Letters.embed("river mill"), vector_space: None, tables: Vec::new(), limit: 10 };
+    let query = Query {
+        words: Some("river mill north".to_string()),
+        vector: Letters.embed("river mill"),
+        vector_space: None,
+        tables: Vec::new(),
+        limit: 10,
+        inside: Vec::new(),
+    };
     let build = |extra: Option<&IndexDoc>| {
         let (store, mut w) = Store::open_in_memory();
         for x in visible.iter().chain(extra) {

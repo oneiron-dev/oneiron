@@ -103,6 +103,7 @@ fn a_tight_deadline_ends_a_read_of_the_core_on_its_way_and_the_act_gives_what_it
         vector: None,
         tables: Vec::new(),
         limit: 0,
+        inside: Vec::new(),
     };
     cut_at_every_look(|deadline_ms| {
         let (output, partial) = act(&mut vault, SEARCH, &query, deadline_ms);

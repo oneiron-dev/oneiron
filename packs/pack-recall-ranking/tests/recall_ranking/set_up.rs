@@ -133,6 +133,19 @@ pub fn claim_that_holds(
     origin: &str,
     holds: Window,
 ) -> RowKey {
+    claim_at(vault, home(), subject, predicate, value, origin, holds)
+}
+
+/// [`claim_that_holds`] stated at `place`.
+pub fn claim_at(
+    vault: &mut Vault,
+    place: Place,
+    subject: Id,
+    predicate: &'static str,
+    value: &str,
+    origin: &str,
+    holds: Window,
+) -> RowKey {
     use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
     use core_pack_api::rows::memory::{EntityId, Stake};
     let new = StateClaimInput {
@@ -147,8 +160,13 @@ pub fn claim_that_holds(
         written_from: Vec::new(),
         origin: origin.as_bytes().to_vec(),
     };
-    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&new).expect("plain data"), ..ActInput::default() };
-    decode(&done(vault.call(None, STATE_CLAIM, frame, home()), &STATE_CLAIM).0)
+    let args = postcard::to_allocvec(&new).expect("plain data");
+    let frame = ActInput {
+        place: Some(place),
+        args,
+        ..ActInput::default()
+    };
+    decode(&done(vault.call(None, STATE_CLAIM, frame, place), &STATE_CLAIM).0)
 }
 
 /// The claim at `old` replaced by a new one with the core's own verb: the new claim's key.

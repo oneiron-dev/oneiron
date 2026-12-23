@@ -38,6 +38,7 @@ fn private_tag_match() {
             vector: None,
             tables: Vec::new(),
             limit: 0,
+            inside: Vec::new(),
         };
         let found: Vec<SearchHit> = n.call(Some(bea), SEARCH, &query);
         assert_eq!(found.len(), hits, "{word}");

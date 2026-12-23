@@ -195,7 +195,7 @@ impl Run<'_> {
                 .map(Some)
                 .collect()
         };
-        if places.is_empty() {
+        if places.is_empty() && asked.inside.is_empty() {
             places.push(None);
         }
         let anchor = NowAnchor::of(both_clocks, asked.cx.at.0 / 1000, rows);
@@ -210,6 +210,7 @@ impl Run<'_> {
         fold_into_turns(
             asked.core,
             asked.view,
+            asked.inside,
             &mut near,
             &asked.kinds,
             asked.fields,

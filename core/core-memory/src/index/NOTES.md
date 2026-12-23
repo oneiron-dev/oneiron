@@ -40,6 +40,12 @@ ranking is a pack"), 4.1, 4.3 items 4 and 5; S1-Q2 answer A; step 2, 3.7, 3.8, 4
   same on every run. Heaviest first, ties by id. A body's walk (`graph_walk_narrowed`, `graph_walk_shown`) also asks for the
   rows: it crosses an edge only where its reader is given the edge's own row and the entity at its other end, and a seed the
   reader is not given starts nothing. `graph_walk` (Replica's) goes by the entries alone.
+- **The places a caller names** (`Query::inside`, and `inside` of a body's walk; row
+  `recall-and-search-narrow-inside-places-on-the-callers-word`). Held to beside the reader's own narrowing
+  (`Narrowing::Inside`) and in the same step, by the place each entry carries of its row: an entry outside is never counted,
+  scored or crossed, so every number is that of a vault that holds no row outside. The packed index passes over the facets of
+  such places whole. It narrows and never widens: a place the reader may not read gives nothing and says nothing. A narrowed
+  search keeps no sum of its corpus and scans its vectors.
 - **`search`.** Narrows first, then scores, then cuts (C71). Every number is over admitted entries only: each term's document
   frequency (its admitted postings), the document count and mean length of the corpus (see TRIAL[memory-index-2]), each
   vector's similarity (its own vector alone). Score = BM25 + cosine similarity where above zero. Order by score, then row key;

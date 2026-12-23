@@ -583,6 +583,7 @@ mod sealed_source_support {
                     vector_space: None,
                     tables: Vec::new(),
                     limit: 64,
+                    inside: Vec::new(),
                 };
                 core.memory().search_each(view, &query, &mut |found| {
                     search_hits.insert(found.hit.row);

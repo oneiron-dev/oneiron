@@ -74,7 +74,8 @@ pub fn walk_words(
 /// How the documents of one facet are counted.
 #[derive(Clone, Copy, PartialEq)]
 enum Count {
-    /// Not at all: of a table the query does not name, or in a place its reader sees nothing of.
+    /// Not at all: of a table the query does not name, outside the places it names, or in a place its reader sees
+    /// nothing of.
     Not,
     /// By the facet's sums: its reader sees it whole.
     Whole,
@@ -131,6 +132,7 @@ impl Search<'_> {
         for (number, facet, sum) in self.index.numbered() {
             let count = match () {
                 () if !query.tables.is_empty() && !query.tables.contains(&facet.ground.0) => Count::Not,
+                () if !facet.ground.1.is_inside_one_of(&query.inside) => Count::Not,
                 () if !possible(&facet.ground.1) => Count::Not,
                 () if self.usable(facet) && whole(facet) => Count::Whole,
                 () => Count::Each,

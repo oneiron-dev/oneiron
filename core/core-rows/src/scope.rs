@@ -76,6 +76,12 @@ impl Place {
             && self.project.inside(&outer.project)
     }
 
+    /// True when `self` is inside one of `places`, or when none is named: a list of places narrows a read to what stands
+    /// inside them, and an empty list narrows nothing.
+    pub fn is_inside_one_of(&self, places: &[Place]) -> bool {
+        places.is_empty() || places.iter().any(|place| self.is_inside(place))
+    }
+
     pub fn relation(&self, other: &Place) -> Relation {
         match (self.is_inside(other), other.is_inside(self)) {
             (true, true) => Relation::Same,
