@@ -1281,14 +1281,18 @@ fn admit_ancestor_layer(
         return Err(run_narrowed());
     }
     let require_non_proposal = judged.verb.is_write() && !judged.power.is_proposal_grant();
-    let (check_power, check_reach) = match &f.origin {
+    let (asked, check_power, check_reach) = match &f.origin {
         Origin::Nested {
             fills: Some(fill), ..
         } => {
             let way = judged.power.on_the_way.as_ref().unwrap_or(&fill.on_the_way);
-            (&way.power, &way.reach)
+            (&way.asked, &way.power, &way.reach)
         }
-        _ => (&judged.power.power, &judged.power.reach),
+        _ => (
+            &judged.power.asked,
+            &judged.power.power,
+            &judged.power.reach,
+        ),
     };
     for hc in &c.holders {
         check_frozen_and_live(
@@ -1301,6 +1305,7 @@ fn admit_ancestor_layer(
             &judged.power,
             &judged.money,
             require_non_proposal,
+            asked.contains(&hc.holder),
         )?;
     }
     check_ancestor_non_persons(
@@ -1344,6 +1349,7 @@ fn check_ancestor_non_persons(
             power,
             money,
             require_non_proposal,
+            true,
         )?;
     }
     if let Origin::Nested {
@@ -1366,6 +1372,7 @@ fn check_ancestor_non_persons(
                 power,
                 money,
                 require_non_proposal,
+                true,
             )?;
         }
     }
@@ -1421,6 +1428,7 @@ fn check_extra_layer_holders(
             power,
             money,
             require_non_proposal,
+            false,
         )?;
     }
     Ok(())
@@ -1437,10 +1445,21 @@ fn check_frozen_and_live(
     power: &judge::Power,
     money: &judge::Money,
     require_non_proposal: bool,
+    is_asked_holder: bool,
 ) -> Result<(), Refusal> {
     let live_table = core_grant::RoleTable::read(&power.role_table);
     let act_desc = judge::act_power_descriptor_for_power(read, check_power);
     let pause_live = pause_value_at(read, &power.chain);
+    let direct_owner_eligible = if is_asked_holder {
+        matches!(
+            power.act_power_route,
+            Some(judge::ActPowerJudgedRoute::Direct {
+                direct_owner_eligible: true,
+            })
+        )
+    } else {
+        true
+    };
     for cell in cells {
         if (require_non_proposal && cell.is_proposal)
             || !cell.covers(check_power, check_reach, &c.project_ancestors)
@@ -1449,12 +1468,6 @@ fn check_frozen_and_live(
             continue;
         }
         let gid = core_grant::GrantId(cell.base_grant);
-        let direct_owner_eligible = matches!(
-            power.act_power_route,
-            Some(judge::ActPowerJudgedRoute::Direct {
-                direct_owner_eligible: true,
-            })
-        );
         if !ceiling::live_grant_covers(
             read,
             gid,
@@ -1823,5 +1836,1109 @@ fn reach_overlaps_place(
                     .is_some()
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Gate;
+    use crate::call::held::read_held;
+    use crate::call::invitee::accept_on_own_proof;
+    use crate::call::{FromOuter, HandedValue};
+    use crate::core_body::part_b::checkin::{ANSWER, AnswerArgs};
+    use crate::core_body::part_b::grant::{
+        GIVE, GIVE_ROLE, Give, MAKE_OWNER, RoleArgs, TAKE_BACK, TakeBack,
+    };
+    use crate::core_body::part_b::machine::NAME_AGENT;
+    use crate::core_body::part_b::people::{ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited};
+    use crate::open::{OpenArgs, Start, StoreAt, vault_place};
+    use crate::tick::TickBudget;
+    use crate::types::{CallAnswer, CarriedBy, Fill, OnTheWay, Ports, Times};
+    use core_checkin::{GoBasis, ProofKind as CheckinProofKind, Reply};
+    use core_decls::grant::{GrantBasis, GrantKind, act_power_name, roles};
+    use core_grant::Allowed;
+    use core_grant::judge::is_owner_grant;
+    use core_machine::MachineId;
+    use core_machine::acts::AgentNamed;
+    use core_pack_api::{
+        ActContext, ActInput, ActPowerDecl, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
+        EffectDecl, HookOutcome, HookPoint, PlaceFrom, RolePreset, SettingsInForce, Undo, VerbDecl,
+        Version, Words,
+    };
+    use core_people::{
+        PersonId, PersonKind, Presented, ProofKind as PeopleProofKind, Proved, Strength,
+    };
+    use core_rows::store::View;
+    use core_scope::Roster;
+    use core_secret::{KeyHandle, Keystore};
+    use serde::Serialize;
+
+    const P: Purpose = Purpose::new("test.gate.run_cut.owner_act_power");
+    const PACK: Name = Name::new("runcutact");
+    const VERB_SHIPPED: Name = Name::new("runcutact.shipped");
+    const VERB_RUNNER: Name = Name::new("runcutact.runner");
+    const EFFECT_ROWS: Name = Name::new("runcutact.rows");
+
+    fn tid(label: &str) -> Id {
+        Id::of(P, &[label.as_bytes()])
+    }
+
+    fn at(ms: u64) -> Times {
+        Times {
+            recording: Moment(ms),
+            authority: Moment(ms),
+        }
+    }
+
+    struct RunCutActBody {
+        pin: Pin,
+    }
+
+    impl CompiledBody for RunCutActBody {
+        fn pin(&self) -> Pin {
+            self.pin.clone()
+        }
+
+        fn call(
+            &self,
+            _name: &Name,
+            _cx: &ActContext,
+            _view: &dyn View,
+            _input: &[u8],
+            _core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            Ok(Answer::default())
+        }
+
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn pack_decl() -> Declaration {
+        let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
+        d.body = BodyForm::Compiled;
+        d.effects = vec![EffectDecl {
+            name: EFFECT_ROWS,
+            guarded: false,
+        }];
+        d.verbs = vec![VerbDecl::write(
+            VERB_SHIPPED,
+            Name::new("runcutact.none"),
+            Name::new("runcutact.none"),
+            core_checkin::classes::REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[EFFECT_ROWS],
+        )];
+        d.act_powers = vec![ActPowerDecl::open(VERB_SHIPPED)];
+        d.words = Words {
+            role_presets: vec![RolePreset {
+                role: roles::MEMBER,
+                powers: [
+                    VERB_SHIPPED,
+                    act_power_name(VERB_SHIPPED.as_str()).expect("shipped act power"),
+                ]
+                .into_iter()
+                .collect(),
+            }],
+            ..Words::default()
+        };
+        d
+    }
+
+    fn call_owner<T: Serialize>(
+        gate: &mut Gate,
+        owner: KeyHandle,
+        seq: &mut u64,
+        verb: Name,
+        args: &T,
+        place: Place,
+    ) -> CallAnswer {
+        *seq += 10;
+        let t = at(*seq);
+        let call = CallId::of(&[verb.as_str().as_bytes(), &seq.to_le_bytes()]);
+        let msg = gate.challenge_for(call, t).message();
+        let presented = Presented::Key {
+            key: gate.keystore.public(&owner).expect("pub"),
+            signature: gate
+                .keystore
+                .sign(&owner, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                .expect("sig"),
+        };
+        let from_input = gate
+            .tables
+            .verbs
+            .get(&verb)
+            .is_some_and(|e| e.decl.place == PlaceFrom::Input);
+        let input = ActInput {
+            place: from_input.then_some(place),
+            args: postcard::to_allocvec(args).expect("args"),
+            ..ActInput::default()
+        }
+        .encode();
+        let req = CallReq {
+            call,
+            verb,
+            input,
+            presented,
+            for_whom: None,
+            place,
+        };
+        gate.call(req, t)
+    }
+
+    fn call_owner_settled<T: Serialize>(
+        gate: &mut Gate,
+        owner: KeyHandle,
+        seq: &mut u64,
+        verb: Name,
+        args: &T,
+        place: Place,
+    ) -> Vec<u8> {
+        match call_owner(gate, owner, seq, verb, args, place) {
+            CallAnswer::Done { output, .. } => output,
+            CallAnswer::Held { held, .. } => {
+                let (act, _) = read_held(&gate.store.snapshot(), &held).expect("held act");
+                let ans = call_owner(
+                    gate,
+                    owner,
+                    seq,
+                    ANSWER,
+                    &AnswerArgs {
+                        ask: act.ask,
+                        reply: Reply::ApproveOnce,
+                        proof: CheckinProofKind::HolderKey,
+                        effect: act.effect,
+                    },
+                    act.place,
+                );
+                assert!(
+                    matches!(ans, CallAnswer::Done { .. }),
+                    "answer failed: {ans:?}"
+                );
+                *seq += 10;
+                let report = gate.tick(at(*seq), TickBudget::default());
+                assert!(
+                    report.refused.is_empty(),
+                    "tick refused: {:?}",
+                    report.refused
+                );
+                Vec::new()
+            }
+            other => panic!("unexpected call answer: {other:?}"),
+        }
+    }
+
+    struct Fixture {
+        _folder: tempfile::TempDir,
+        gate: Gate,
+        decl: Declaration,
+        owner_key: KeyHandle,
+        owner_person: PersonId,
+        seq: u64,
+    }
+
+    impl Fixture {
+        fn open() -> Self {
+            let decl = pack_decl();
+            let body: Arc<dyn CompiledBody + Send + Sync> =
+                Arc::new(RunCutActBody { pin: decl.pin() });
+            let folder = tempfile::tempdir().expect("tempdir");
+            let mut gate = Gate::open(OpenArgs {
+                store: StoreAt::Folder(folder.path().join("vault")),
+                keystore: Keystore::open(&folder.path().join("keys")).expect("keystore"),
+                compiled: vec![decl.clone()],
+                bodies: vec![body],
+                ports: Ports::default(),
+                start: Start::OwnersKey,
+                first_person: "Owner".into(),
+                times: at(1_000),
+            })
+            .expect("gate opens");
+            let owner_key = gate.signing_key.expect("owner key");
+            let mut seq = 2_000u64;
+
+            seq += 10;
+            let t = at(seq);
+            let install_call = CallId::of(&[b"install"]);
+            let msg = gate.challenge_for(install_call, t).message();
+            let install_req = CallReq {
+                call: install_call,
+                verb: core_pack::verbs::INSTALL,
+                input: ActInput {
+                    place: None,
+                    args: decl.encode(),
+                    ..ActInput::default()
+                }
+                .encode(),
+                presented: Presented::Key {
+                    key: gate.keystore.public(&owner_key).expect("pub"),
+                    signature: gate
+                        .keystore
+                        .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                        .expect("sig"),
+                },
+                for_whom: None,
+                place: vault_place(),
+            };
+            assert!(matches!(gate.call(install_req, t), CallAnswer::Done { .. }));
+            seq += 10;
+            let _ = gate.tick(at(seq), TickBudget::default());
+            let owner_person = gate.folded.owners()[0];
+            Self {
+                _folder: folder,
+                gate,
+                decl,
+                owner_key,
+                owner_person,
+                seq,
+            }
+        }
+
+        fn admit(&mut self, kind: PersonKind, label: &str) -> PersonId {
+            let out = call_owner_settled(
+                &mut self.gate,
+                self.owner_key,
+                &mut self.seq,
+                INVITE,
+                &InviteArgs {
+                    kind,
+                    label: label.into(),
+                    lasts: 60_000,
+                    by_link: false,
+                    asks_account: false,
+                },
+                vault_place(),
+            );
+            let invited: Invited = postcard::from_bytes(&out).expect("invited");
+            call_owner_settled(
+                &mut self.gate,
+                self.owner_key,
+                &mut self.seq,
+                ACCEPT,
+                &InvitationArgs {
+                    invitation: invited.invitation,
+                },
+                vault_place(),
+            );
+            if kind == PersonKind::Agent {
+                let machine = MachineId(self.gate.machine());
+                call_owner_settled(
+                    &mut self.gate,
+                    self.owner_key,
+                    &mut self.seq,
+                    NAME_AGENT,
+                    &AgentNamed {
+                        agent: invited.person,
+                        machine,
+                        moved_from: None,
+                    },
+                    vault_place(),
+                );
+            }
+            invited.person
+        }
+
+        fn admit_human_with_key(&mut self, label: &str) -> PersonId {
+            let out = call_owner_settled(
+                &mut self.gate,
+                self.owner_key,
+                &mut self.seq,
+                INVITE,
+                &InviteArgs {
+                    kind: PersonKind::Human,
+                    label: label.into(),
+                    lasts: 60_000,
+                    by_link: true,
+                    asks_account: false,
+                },
+                vault_place(),
+            );
+            let handed: HandedValue = postcard::from_bytes(&out).expect("handed invite");
+            let invited: Invited = postcard::from_bytes(&handed.answer).expect("invited");
+            let secret: [u8; 32] = handed.value.as_slice().try_into().expect("invite secret");
+            let mut keys = Keystore::in_memory();
+            let key = keys.generate();
+            self.seq += 10;
+            let ans = accept_on_own_proof(
+                &mut self.gate,
+                &keys,
+                &key,
+                invited.invitation,
+                secret,
+                label,
+                vault_place(),
+                at(self.seq),
+            )
+            .expect("accept_on_own_proof");
+            assert!(
+                matches!(ans, CallAnswer::Done { .. }),
+                "join failed: {ans:?}"
+            );
+            invited.person
+        }
+
+        fn give_member(&mut self, person: PersonId) -> core_grant::GrantId {
+            let holder = Holder::person(person);
+            call_owner_settled(
+                &mut self.gate,
+                self.owner_key,
+                &mut self.seq,
+                GIVE_ROLE,
+                &RoleArgs {
+                    holder,
+                    role: roles::MEMBER,
+                    reach: Reach::Vault,
+                },
+                vault_place(),
+            );
+            self.gate
+                .folded
+                .grant
+                .standing_of(&holder)
+                .into_iter()
+                .find(|g| g.role == Some(roles::MEMBER))
+                .expect("member grant")
+                .id
+        }
+
+        fn give_explicit(&mut self, person: PersonId, power: Name) -> core_grant::GrantId {
+            let holder = Holder::person(person);
+            call_owner_settled(
+                &mut self.gate,
+                self.owner_key,
+                &mut self.seq,
+                GIVE,
+                &Give::new(
+                    holder,
+                    None,
+                    [power.clone()].into_iter().collect(),
+                    Reach::Vault,
+                    GrantKind::Ordinary,
+                ),
+                vault_place(),
+            );
+            self.gate
+                .folded
+                .grant
+                .standing_of(&holder)
+                .into_iter()
+                .find(|g| g.role.is_none() && g.powers.contains(&power))
+                .expect("explicit grant")
+                .id
+        }
+
+        fn read_state(&mut self) -> ReadState {
+            self.seq += 10;
+            self.gate.read_state(at(self.seq))
+        }
+    }
+
+    fn make_power(
+        read: &ReadState,
+        power_name: Name,
+        asked: Vec<Holder>,
+        place: Place,
+        allowed: Allowed,
+        basis: GrantBasis,
+        route: judge::ActPowerJudgedRoute,
+    ) -> judge::Power {
+        let chain = judge::parent_chain_of(read, &place).expect("chain");
+        let role_table = judge::role_table_in_force(read, &chain).expect("role_table");
+        let agent_reach = judge::agent_reach_of(read, &asked);
+        judge::Power::from_act_power(
+            power_name,
+            asked,
+            place,
+            Reach::At(place),
+            chain,
+            role_table,
+            allowed,
+            agent_reach,
+            false,
+            basis,
+            route,
+            Vec::new(),
+        )
+    }
+
+    fn make_flight(
+        read: &ReadState,
+        verb: &Name,
+        origin: Origin,
+        actor: ProvedActor,
+        place: Place,
+    ) -> Flight {
+        let row = read.verbs.get(verb).expect("verb row").clone();
+        Flight {
+            call: CallId::of(&[verb.as_str().as_bytes()]),
+            row,
+            origin,
+            actor,
+            request: tid("request"),
+            input: ActInput::default().encode(),
+            place,
+            for_whom: None,
+            resumed: None,
+            hold: None,
+            clear: Vec::new(),
+            waited: None,
+            notes: Vec::new(),
+            from_outer: FromOuter::default(),
+            heard: None,
+            hooks_floor: None,
+        }
+    }
+
+    fn make_judged(
+        read: &ReadState,
+        verb: &Name,
+        actor: ProvedActor,
+        for_whom: Holder,
+        place: Place,
+        power: judge::Power,
+    ) -> Judged {
+        let row = read.verbs.get(verb).expect("verb row");
+        Judged {
+            call: CallId::of(&[verb.as_str().as_bytes()]),
+            verb: row.entry.decl.clone(),
+            owner: row.owner.clone(),
+            actor,
+            for_whom,
+            input: InputRead {
+                place,
+                audience: Vec::new(),
+                money: None,
+                args: Vec::new(),
+                recipients: Vec::new(),
+            },
+            power,
+            settings: SettingsInForce::new(),
+            readers: Vec::new(),
+            audience: judge::Audience {
+                destination: Roster {
+                    of: tid("dest"),
+                    members: Vec::new(),
+                },
+                contacts: Vec::new(),
+                readers: Vec::new(),
+                route: None,
+            },
+            wait: judge::Waits::Go(GoBasis::NeverAsk {
+                bypassed_by: Vec::new(),
+            }),
+            money: judge::Money::None,
+            times: read.times,
+            seq: read.snapshot.seq(),
+        }
+    }
+
+    fn make_active_cut(
+        read: &ReadState,
+        decl: &Declaration,
+        ceilings: Vec<LaunchCeiling>,
+        starter: Holder,
+        agent: PersonId,
+        place: Place,
+    ) -> ActiveCut {
+        active_cut(
+            read,
+            RunCutRecord {
+                binding: tid("binding"),
+                work: tid("run-work"),
+                opening_act: tid("opening-act"),
+                run_id: tid("run-id"),
+                parent: None,
+                agent: agent.0,
+                starter,
+                pack: PACK,
+                pin: decl.pin(),
+                work_kind: VERB_RUNNER,
+                session: None,
+                launch_place: place,
+                cut: RunCut::default(),
+                powers: None,
+                seat: None,
+                spawn: None,
+                inputs: InputsOnly::default(),
+                ceilings,
+                opening_request: tid("opening-req"),
+                opening_seq: read.snapshot.seq(),
+                opened_at: read.times.recording,
+                case_sources: None,
+                ancestor_actors: BTreeSet::new(),
+            },
+        )
+    }
+
+    fn forwarded_origin(decl: &Declaration, holder: Holder) -> Origin {
+        Origin::Nested {
+            outer: CallId::of(&[b"outer-forwarded"]),
+            chain: vec![holder],
+            fills: None,
+            in_fill: 0,
+            audience: Vec::new(),
+            bound: Vec::new(),
+            read: Vec::new(),
+            carried: Some(CarriedBy {
+                session: CarrySessionId(tid("session")),
+                bridge: PACK,
+                pin: decl.pin(),
+                step: CallId::of(&[b"step"]),
+                work: tid("carry-work"),
+            }),
+        }
+    }
+
+    fn carried_actor(holder: Holder) -> ProvedActor {
+        ProvedActor::Carried {
+            outer: CallId::of(&[b"outer"]),
+            first: holder,
+            chain: vec![holder],
+            owner_grade: false,
+            sign_in_alone: false,
+        }
+    }
+
+    #[test]
+    fn owner_launched_run_admits_agent_act_power_on_non_direct_routes() {
+        let mut fx = Fixture::open();
+        let owner_holder = Holder::person(fx.owner_person);
+        let agent = fx.admit(PersonKind::Agent, "Agent");
+        let agent_holder = Holder::person(agent);
+        let member_grant = fx.give_member(agent);
+        let shipped_power = act_power_name(VERB_SHIPPED.as_str()).expect("shipped power");
+        let explicit_grant = fx.give_explicit(agent, shipped_power.clone());
+        let place = Place::whole_world(tid("world"));
+
+        let read = fx.read_state();
+        let ceiling =
+            LaunchCeiling::freeze(&read, owner_holder, agent_holder, None).expect("freeze");
+        // Owner's only frozen cell is their structural Owner grant.
+        let owner_cells = &ceiling
+            .holders
+            .iter()
+            .find(|hc| hc.holder == owner_holder)
+            .expect("owner in ceiling")
+            .cells;
+        assert_eq!(owner_cells.len(), 1);
+        assert!(owner_cells[0].is_owner);
+
+        let active = make_active_cut(
+            &read,
+            &fx.decl,
+            vec![ceiling.clone()],
+            owner_holder,
+            agent,
+            place,
+        );
+
+        let cases = [
+            (
+                "Forwarded",
+                forwarded_origin(&fx.decl, agent_holder),
+                member_grant,
+                GrantBasis::Role {
+                    role: roles::MEMBER,
+                    membership_grant: member_grant,
+                    giver: None,
+                    from_default: true,
+                },
+                judge::ActPowerJudgedRoute::Forwarded,
+            ),
+            (
+                "NestedNonForwarded(for_self=true)",
+                Origin::Nested {
+                    outer: CallId::of(&[b"outer-nested-self"]),
+                    chain: vec![agent_holder],
+                    fills: None,
+                    in_fill: 0,
+                    audience: Vec::new(),
+                    bound: Vec::new(),
+                    read: Vec::new(),
+                    carried: None,
+                },
+                member_grant,
+                GrantBasis::Role {
+                    role: roles::MEMBER,
+                    membership_grant: member_grant,
+                    giver: None,
+                    from_default: true,
+                },
+                judge::ActPowerJudgedRoute::NestedNonForwarded { for_self: true },
+            ),
+            (
+                "NestedNonForwarded(for_self=false)",
+                Origin::Nested {
+                    outer: CallId::of(&[b"outer-nested-other"]),
+                    chain: vec![agent_holder],
+                    fills: None,
+                    in_fill: 0,
+                    audience: Vec::new(),
+                    bound: Vec::new(),
+                    read: Vec::new(),
+                    carried: None,
+                },
+                member_grant,
+                GrantBasis::Role {
+                    role: roles::MEMBER,
+                    membership_grant: member_grant,
+                    giver: None,
+                    from_default: true,
+                },
+                judge::ActPowerJudgedRoute::NestedNonForwarded { for_self: false },
+            ),
+            (
+                "CarriedOrForAnother(Origin::Work)",
+                Origin::Work {
+                    pack: PACK,
+                    work: tid("descendant-work"),
+                },
+                explicit_grant,
+                GrantBasis::Explicit {
+                    grant: explicit_grant,
+                    giver: Some(fx.owner_person),
+                },
+                judge::ActPowerJudgedRoute::CarriedOrForAnother,
+            ),
+        ];
+
+        for (label, origin, cited_grant, basis, route) in cases {
+            let allowed = Allowed {
+                under: vec![core_grant::Under {
+                    holder: agent_holder,
+                    basis: core_grant::Basis::Grant(cited_grant),
+                }],
+                line_maxima: BTreeMap::new(),
+            };
+            let power = make_power(
+                &read,
+                shipped_power.clone(),
+                vec![agent_holder],
+                place,
+                allowed.clone(),
+                basis,
+                route,
+            );
+            let actor = carried_actor(agent_holder);
+            let flight = make_flight(&read, &VERB_SHIPPED, origin, actor.clone(), place);
+            let judged = make_judged(&read, &VERB_SHIPPED, actor, agent_holder, place, power);
+
+            admit_ceiling_layer(&read, &ceiling, &flight, &judged, &allowed)
+                .unwrap_or_else(|e| panic!("admit_ceiling_layer refused {label}: {e:?}"));
+            admit_cut_after_power(&read, &active, &flight, &judged)
+                .unwrap_or_else(|e| panic!("admit_cut_after_power refused {label}: {e:?}"));
+            admit_cut_pre_commit(&read, &active, &flight, &judged, &allowed, &Batch::new())
+                .unwrap_or_else(|e| panic!("admit_cut_pre_commit refused {label}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn descendant_run_admits_via_ancestor_owner_until_owner_grant_revoked() {
+        let mut fx = Fixture::open();
+        let agent_a = fx.admit(PersonKind::Agent, "AgentA");
+        let agent_a_holder = Holder::person(agent_a);
+        let _grant_a = fx.give_member(agent_a);
+
+        let agent_b = fx.admit(PersonKind::Agent, "AgentB");
+        let agent_b_holder = Holder::person(agent_b);
+        let grant_b = fx.give_member(agent_b);
+
+        // Admit a second Owner with a device key as the run's launching Owner so their structural
+        // Owner grant can be taken back later while the vault's original Owner (holding the
+        // recovery root) remains standing.
+        let launching_owner = fx.admit_human_with_key("LaunchingOwner");
+        let launching_owner_holder = Holder::person(launching_owner);
+        call_owner_settled(
+            &mut fx.gate,
+            fx.owner_key,
+            &mut fx.seq,
+            MAKE_OWNER,
+            &launching_owner_holder,
+            vault_place(),
+        );
+
+        let shipped_power = act_power_name(VERB_SHIPPED.as_str()).expect("shipped power");
+        let place = Place::whole_world(tid("descendant-world"));
+
+        let read_live = fx.read_state();
+        let ancestor_ceiling =
+            LaunchCeiling::freeze(&read_live, launching_owner_holder, agent_a_holder, None)
+                .expect("freeze ancestor");
+        let owner_cells = &ancestor_ceiling
+            .holders
+            .iter()
+            .find(|hc| hc.holder == launching_owner_holder)
+            .expect("launching owner in ancestor ceiling")
+            .cells;
+        assert_eq!(owner_cells.len(), 1);
+        assert!(owner_cells[0].is_owner);
+
+        let child_ceiling = LaunchCeiling::freeze(&read_live, agent_a_holder, agent_b_holder, None)
+            .expect("freeze child");
+        let active = make_active_cut(
+            &read_live,
+            &fx.decl,
+            vec![ancestor_ceiling.clone(), child_ceiling],
+            agent_a_holder,
+            agent_b,
+            place,
+        );
+
+        let decl = fx.decl.clone();
+        let build_call = |read: &ReadState| {
+            let allowed = Allowed {
+                under: vec![core_grant::Under {
+                    holder: agent_b_holder,
+                    basis: core_grant::Basis::Grant(grant_b),
+                }],
+                line_maxima: BTreeMap::new(),
+            };
+            let power = make_power(
+                read,
+                shipped_power.clone(),
+                vec![agent_b_holder],
+                place,
+                allowed.clone(),
+                GrantBasis::Role {
+                    role: roles::MEMBER,
+                    membership_grant: grant_b,
+                    giver: None,
+                    from_default: true,
+                },
+                judge::ActPowerJudgedRoute::Forwarded,
+            );
+            let actor = carried_actor(agent_b_holder);
+            let flight = make_flight(
+                read,
+                &VERB_SHIPPED,
+                forwarded_origin(&decl, agent_b_holder),
+                actor.clone(),
+                place,
+            );
+            let judged = make_judged(read, &VERB_SHIPPED, actor, agent_b_holder, place, power);
+            (flight, judged, allowed)
+        };
+
+        // While Owner still stands as Owner, ancestor ceiling layer admits Agent B's act-power call.
+        let (flight_live, judged_live, allowed_live) = build_call(&read_live);
+        assert!(
+            !layer_holds_all_persons(&ancestor_ceiling, &flight_live.origin, &judged_live.power),
+            "ancestor layer must route through admit_ancestor_layer"
+        );
+        admit_ceiling_layer(
+            &read_live,
+            &ancestor_ceiling,
+            &flight_live,
+            &judged_live,
+            &allowed_live,
+        )
+        .expect("admit_ancestor_layer must admit while Owner still stands");
+        admit_cut_after_power(&read_live, &active, &flight_live, &judged_live)
+            .expect("admit_cut_after_power must admit while Owner still stands");
+        admit_cut_pre_commit(
+            &read_live,
+            &active,
+            &flight_live,
+            &judged_live,
+            &allowed_live,
+            &Batch::new(),
+        )
+        .expect("admit_cut_pre_commit must admit while Owner still stands");
+
+        // Revoke the launching Owner's structural Owner grant after launch.
+        let owner_grant_id = fx
+            .gate
+            .folded
+            .grant
+            .standing_of(&launching_owner_holder)
+            .into_iter()
+            .find(|g| is_owner_grant(g))
+            .expect("launching owner grant")
+            .id;
+        call_owner_settled(
+            &mut fx.gate,
+            fx.owner_key,
+            &mut fx.seq,
+            TAKE_BACK,
+            &TakeBack {
+                grant: owner_grant_id,
+            },
+            vault_place(),
+        );
+        assert!(!fx.gate.folded.owners().contains(&launching_owner));
+
+        let read_revoked = fx.read_state();
+        assert!(
+            !read_revoked
+                .folded
+                .grant
+                .standing_of(&agent_a_holder)
+                .is_empty()
+                && !read_revoked
+                    .folded
+                    .grant
+                    .standing_of(&agent_b_holder)
+                    .is_empty(),
+            "agents' grants must remain standing so refusal is strictly due to revoked Owner"
+        );
+        let (flight_rev, judged_rev, allowed_rev) = build_call(&read_revoked);
+
+        let err_layer = admit_ceiling_layer(
+            &read_revoked,
+            &ancestor_ceiling,
+            &flight_rev,
+            &judged_rev,
+            &allowed_rev,
+        )
+        .expect_err("revoked Owner must be refused by admit_ancestor_layer");
+        assert_eq!(err_layer.word, RUN_NARROWED);
+
+        let err_after = admit_cut_after_power(&read_revoked, &active, &flight_rev, &judged_rev)
+            .expect_err("revoked Owner must be refused by admit_cut_after_power");
+        assert_eq!(err_after.word, RUN_NARROWED);
+
+        let err_pre = admit_cut_pre_commit(
+            &read_revoked,
+            &active,
+            &flight_rev,
+            &judged_rev,
+            &allowed_rev,
+            &Batch::new(),
+        )
+        .expect_err("revoked Owner must be refused by admit_cut_pre_commit");
+        assert_eq!(err_pre.word, RUN_NARROWED);
+    }
+
+    #[test]
+    fn non_owner_grade_owner_in_asked_still_refused_in_ancestor_layer() {
+        let mut fx = Fixture::open();
+        let owner_holder = Holder::person(fx.owner_person);
+        let agent_a = fx.admit(PersonKind::Agent, "AgentA");
+        let agent_a_holder = Holder::person(agent_a);
+        let _grant_a = fx.give_member(agent_a);
+
+        let agent_b = fx.admit(PersonKind::Agent, "AgentB");
+        let agent_b_holder = Holder::person(agent_b);
+        let grant_b = fx.give_member(agent_b);
+
+        let owner_grant_id = fx
+            .gate
+            .folded
+            .grant
+            .standing_of(&owner_holder)
+            .into_iter()
+            .find(|g| is_owner_grant(g))
+            .expect("owner grant")
+            .id;
+
+        let shipped_power = act_power_name(VERB_SHIPPED.as_str()).expect("shipped power");
+        let place = Place::whole_world(tid("owner-grade-world"));
+
+        let read = fx.read_state();
+        let ancestor_ceiling = LaunchCeiling::freeze(&read, owner_holder, agent_a_holder, None)
+            .expect("freeze ancestor");
+        let active = make_active_cut(
+            &read,
+            &fx.decl,
+            vec![ancestor_ceiling.clone()],
+            owner_holder,
+            agent_a,
+            place,
+        );
+
+        let make_non_owner_grade_call =
+            |origin: Origin, route: judge::ActPowerJudgedRoute, owner_grade: bool| {
+                let allowed = Allowed {
+                    under: vec![
+                        core_grant::Under {
+                            holder: owner_holder,
+                            basis: core_grant::Basis::Owner(owner_grant_id),
+                        },
+                        core_grant::Under {
+                            holder: agent_b_holder,
+                            basis: core_grant::Basis::Grant(grant_b),
+                        },
+                    ],
+                    line_maxima: BTreeMap::new(),
+                };
+                // `asked` includes both `owner_holder` (in `ancestor_ceiling`) and `agent_b_holder`
+                // (NOT in `ancestor_ceiling`), forcing `admit_ancestor_layer` with
+                // `is_asked_holder == true` for `owner_holder`.
+                let power = make_power(
+                    &read,
+                    shipped_power.clone(),
+                    vec![owner_holder, agent_b_holder],
+                    place,
+                    allowed.clone(),
+                    GrantBasis::Owner {
+                        grant: owner_grant_id,
+                    },
+                    route,
+                );
+                let actor = ProvedActor::Person(Proved {
+                    person: fx.owner_person,
+                    kind: PeopleProofKind::SignIn,
+                    strength: Strength::HostWord,
+                    owner_grade,
+                });
+                let flight = make_flight(&read, &VERB_SHIPPED, origin, actor.clone(), place);
+                let judged = make_judged(&read, &VERB_SHIPPED, actor, owner_holder, place, power);
+                (flight, judged, allowed)
+            };
+
+        // 1. Direct non-Owner-grade Owner in `asked` -> refused `RUN_NARROWED` across all entry points.
+        let (flight_low, judged_low, allowed_low) = make_non_owner_grade_call(
+            Origin::Host,
+            judge::ActPowerJudgedRoute::Direct {
+                direct_owner_eligible: false,
+            },
+            false,
+        );
+        assert!(
+            !layer_holds_all_persons(&ancestor_ceiling, &flight_low.origin, &judged_low.power),
+            "must exercise admit_ancestor_layer"
+        );
+        let err_layer = admit_ceiling_layer(
+            &read,
+            &ancestor_ceiling,
+            &flight_low,
+            &judged_low,
+            &allowed_low,
+        )
+        .expect_err("non-Owner-grade Owner in asked must be refused in admit_ancestor_layer");
+        assert_eq!(err_layer.word, RUN_NARROWED);
+
+        let err_after = admit_cut_after_power(&read, &active, &flight_low, &judged_low)
+            .expect_err("non-Owner-grade Owner in asked must be refused in admit_cut_after_power");
+        assert_eq!(err_after.word, RUN_NARROWED);
+
+        let err_pre = admit_cut_pre_commit(
+            &read,
+            &active,
+            &flight_low,
+            &judged_low,
+            &allowed_low,
+            &Batch::new(),
+        )
+        .expect_err("non-Owner-grade Owner in asked must be refused in admit_cut_pre_commit");
+        assert_eq!(err_pre.word, RUN_NARROWED);
+
+        // 2. Non-Direct route (Forwarded) with Owner in `asked` -> also refused `RUN_NARROWED`.
+        let (flight_fwd, judged_fwd, allowed_fwd) = make_non_owner_grade_call(
+            forwarded_origin(&fx.decl, owner_holder),
+            judge::ActPowerJudgedRoute::Forwarded,
+            false,
+        );
+        let err_fwd = admit_ceiling_layer(
+            &read,
+            &ancestor_ceiling,
+            &flight_fwd,
+            &judged_fwd,
+            &allowed_fwd,
+        )
+        .expect_err("Forwarded route with Owner in asked must not use G_owner in ancestor layer");
+        assert_eq!(err_fwd.word, RUN_NARROWED);
+
+        // 3. Nested fill with Owner in `on_the_way.asked` and non-Owner-grade route -> refused.
+        let fill_origin = Origin::Nested {
+            outer: CallId::of(&[b"outer-fill"]),
+            chain: vec![owner_holder, agent_b_holder],
+            fills: Some(Fill {
+                line: PortCall::new(Name::new("runcutact.port"), Name::new("op")),
+                by_pack: PACK,
+                by_verb: VERB_SHIPPED,
+                depth: 1,
+                on_the_way: OnTheWay {
+                    asked: vec![owner_holder, agent_b_holder],
+                    power: shipped_power.clone(),
+                    reach: Reach::At(place),
+                },
+            }),
+            in_fill: 1,
+            audience: Vec::new(),
+            bound: Vec::new(),
+            read: Vec::new(),
+            carried: None,
+        };
+        let pack_holder = core_decls::grant::pack_holder(&PACK);
+        let allowed_fill = Allowed {
+            under: vec![
+                core_grant::Under {
+                    holder: pack_holder,
+                    basis: core_grant::Basis::Itself,
+                },
+                core_grant::Under {
+                    holder: owner_holder,
+                    basis: core_grant::Basis::Owner(owner_grant_id),
+                },
+                core_grant::Under {
+                    holder: agent_b_holder,
+                    basis: core_grant::Basis::Grant(grant_b),
+                },
+            ],
+            line_maxima: BTreeMap::new(),
+        };
+        let mut power_fill = make_power(
+            &read,
+            shipped_power.clone(),
+            vec![pack_holder],
+            place,
+            allowed_fill.clone(),
+            GrantBasis::Owner {
+                grant: owner_grant_id,
+            },
+            judge::ActPowerJudgedRoute::Direct {
+                direct_owner_eligible: false,
+            },
+        );
+        power_fill.on_the_way = Some(OnTheWay {
+            asked: vec![owner_holder, agent_b_holder],
+            power: shipped_power.clone(),
+            reach: Reach::At(place),
+        });
+        let fill_actor = carried_actor(owner_holder);
+        let flight_fill = make_flight(&read, &VERB_SHIPPED, fill_origin, fill_actor.clone(), place);
+        let judged_fill = make_judged(
+            &read,
+            &VERB_SHIPPED,
+            fill_actor,
+            owner_holder,
+            place,
+            power_fill,
+        );
+        let err_fill = admit_ceiling_layer(
+            &read,
+            &ancestor_ceiling,
+            &flight_fill,
+            &judged_fill,
+            &allowed_fill,
+        )
+        .expect_err("non-Owner-grade Owner in fill on_the_way.asked must be refused");
+        assert_eq!(err_fill.word, RUN_NARROWED);
+
+        // 4. Control: Owner-grade Direct route admits under the exact same ancestor ceiling.
+        let (flight_ok, judged_ok, allowed_ok) = make_non_owner_grade_call(
+            Origin::Host,
+            judge::ActPowerJudgedRoute::Direct {
+                direct_owner_eligible: true,
+            },
+            true,
+        );
+        admit_ceiling_layer(
+            &read,
+            &ancestor_ceiling,
+            &flight_ok,
+            &judged_ok,
+            &allowed_ok,
+        )
+        .expect("Owner-grade Direct call in asked must still be admitted in ancestor layer");
     }
 }
