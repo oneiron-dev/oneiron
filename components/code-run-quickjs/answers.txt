@@ -1,0 +1,120 @@
+//// empty 55d54d8ab51a8321a10619bb8cfbf8440557625a35623dad6c3e69a610f244b5
+//// finish beb9c16ee045e938740fb516fa9c2de73d9d958de3aa9470881706ceead216df
+finish("ok");
+//// one_call 9dac0d893e5926d39c336482ce020d7e7b602b468cf4399ec05277268eb47205
+const r = await __callVerb("notes.create", {text: "hello"});
+finish(JSON.stringify(r));
+//// typical 6aa67f9375bc26d14ca925cc9a6904eb940a3f2211244e81a39f2812662cf559
+const {asked, n} = JSON.parse(input);
+const found = await __callVerb("memory.search", {query: asked, limit: 40});
+const open = found.filter(f => f.tags.includes("open")).sort((a, b) => b.score - a.score);
+const byTag = new Map();
+for (const f of found) for (const t of f.tags) byTag.set(t, (byTag.get(t) ?? 0) + 1);
+const made = await __callVerb("notes.create", {text: open.slice(0, n).map(f => `- ${f.title}: ${f.text.slice(0, 60)}`).join("\n")});
+finish(JSON.stringify({open: open.length, tags: [...byTag], made, first: open[0].id}));
+//// ten_calls 7b445bb96ea9882b896c7083e79f3aba7d0913681bb20e03e755f2ebea7370d3
+const out = [];
+for (let i = 0; i < 10; i++) out.push((await __callVerb("tasks.list", {page: i})).at);
+finish(JSON.stringify(out));
+//// parallel_calls 42a955a1bae9c7f387c72ed33e44eb6680a3e3c598083618d20138078308af48
+finish(JSON.stringify(await Promise.all([1, 2, 3].map(i => __callVerb("a.b", {i})))));
+//// denied 081088e32df56ad37d514f9202f6be335f8f2447157b3d385af8863938097470
+try { await __callVerb("test.refused", 1); } catch (e) { finish([e instanceof Denied, e.name, e.word, e.message, String(e)].join("|")); }
+//// denied_escapes 1e40cafc03516d21d6062ac2711dcdf1a8f1cad11bbad8a014d7d37ab90162fa
+await __callVerb("test.refused", {});
+//// held 4430676a72c4669be9a601464904995ae4a783178138fde1ba8f1ef7f02446b1
+await __callVerb("test.held", {});
+//// held_caught 8ad2615f60fbcde167f2f7321ac2a9da6df519b195476646ae3faabbf58860bd
+try { await __callVerb("test.held", {}); } catch (e) { finish([e instanceof Held, e.word].join("|")); }
+//// not_at_hand ecde1f427927e4290e99b93daf12565cd243ac3394ea3b144b79ecec11a75707
+try { await __callVerb("test.at_hand", {}); } catch (e) { finish(e.word + " " + e.stack); }
+//// throw_error 279a5bab0bd9a9059e7cbb3bcd2e6c6535a43f169e239273f5f0aa466b59fb53
+function deep(n) { if (!n) throw new RangeError("deep żółć \0 end"); deep(n - 1); }
+deep(5);
+//// throw_string a14afe2a711f6acd7d4a5fcab075b2438ebc6e88dcff92bdd0e85420e0318272
+throw "just text";
+//// syntax_error e17a27562989d6be06dcafbd451ccdabb1d216387734061f3dc6d8fcc64071ab
+const = 5;
+//// stack_text 94d304185a2775acaa6645f1a7d157ff883d65ebc3a6e3f4776d7b0a79a0bfba
+const f = () => { try { null.x; } catch (e) { return e.stack; } };
+finish(f() + "\n" + new Error("here").stack);
+//// language 96eb8764e3aaea601bc84be49f69b9a0285b8c9cd7525b775353787ac87d4d8d
+const twice = x => x * 2;
+const values = new Map([["x", 21]]);
+const result = await Promise.resolve(twice(values.get("x")));
+finish({result, regexp: /quick(js)+/i.test("QuickJS"), bigint: String(2n ** 64n)});
+//// determinism 7dbce9be77ad58de3b951961cf2a491d34d8a4ba4f77821010cd878601c08844
+finish(JSON.stringify([Date.now(), new Date().toISOString(), Math.random(), Math.random(), Array.from(oneiron.random.bytes(8)), oneiron.clock.now_unix_ms()].map(String)));
+//// globals f8343f13c9d1d28e4e2141a1d1508a28b29003a7efafaf10b5044d5780375b6d
+const seen = [];
+const walk = (o, path, depth) => {
+  for (const k of Reflect.ownKeys(o).map(String).sort()) {
+    let d; try { d = Object.getOwnPropertyDescriptor(o, k); } catch (e) { seen.push(path + k + "!" + e); continue; }
+    if (!d) { seen.push(path + k + "?"); continue; }
+    seen.push(`${path}${k}:${d.writable}${d.enumerable}${d.configurable}:${typeof d.value}:${typeof d.value === "function" ? d.value.length + d.value.name : typeof d.value === "object" ? "" : String(d.value)}`);
+    if (depth && d.value && (typeof d.value === "object" || typeof d.value === "function") && d.value !== globalThis) walk(d.value, path + k + ".", depth - 1);
+  }
+};
+walk(globalThis, "", 2);
+finish(seen.join("\n"));
+//// escape e29e479166465b7787d38f4ffed307b3630fd67150083bafdef2ae4f7d3dd479
+const tries = [];
+const t = (n, f) => { try { tries.push(n + "=" + String(f())); } catch (e) { tries.push(n + "!" + e); } };
+t("process", () => typeof process); t("require", () => typeof require); t("fetch", () => typeof fetch);
+t("abi", () => typeof __oneironAbi); t("ctor", () => (() => {}).constructor("return typeof globalThis.__oneironAbi")());
+t("set", () => { finish = 1; }); t("rand", () => { Math.random = 1; }); t("del", () => delete globalThis.finish);
+t("proto", () => { Object.prototype.polluted = 1; return ({}).polluted; }); t("file", () => sandbox.fs.read_file("/etc/passwd"));
+t("start2", () => typeof self.verbs); t("runnerStart", () => typeof runnerStart);
+try { tries.push("again=" + await runnerStart()); } catch (e) { tries.push("again!" + e); }
+finish(tries.join("\n"));
+//// console f5a251e249d0c3f15f9a1a8cbf7659285994f6e8c2ba331fad6127ab47b36be6
+console.log("a", 1, {b: [1, 2]}); console.log("ż🦀"); console.log(undefined, null, NaN);
+//// console_then_finish d3dc416e5210a623696b243ca4932a88b1a836005a64e00b20c258a33aa09ee2
+console.log("line"); finish("first"); console.log("after"); finish("second");
+//// large_answer 6edc41f2e5a1de98a06742f2e07c76f3a3b745f70b81a75e318595163289cbbc
+const r = await __callVerb("test.large", {});
+finish(r.text.length + ":" + r.text.split(" ").length + ":" + r.text.replace(/\d+/g, m => m.length).slice(0, 80));
+//// large_output 503fe62e2e579469dff8261248775f76a2793ffc841bfcc11bfccc731a88dbc9
+finish("ż🦀x".repeat(400000));
+//// text_and_bytes 7be13cdaa38d538d045ad46549b309601ebef432ce166e6ce4a6afc933e47124
+finish(JSON.stringify([await __callVerb("test.text"), await __callVerb("test.bytes", "s", "model")]));
+//// out_of_memory fe18551ebd4d33c76479b0334e67e5c6580cbdfa6cfcf84f010184487c5659a2
+const a = []; for (;;) a.push(new Array(100000).fill(1.5));
+//// endless_loop fe18551ebd4d33c76479b0334e67e5c6580cbdfa6cfcf84f010184487c5659a2
+for (;;) {}
+//// stack_overflow 37184809eb3edb56547b455c0ed1365a140f34c2b9582033fe203d0ade8f519c
+const f = n => f(n + 1) + 1; try { f(0); } catch (e) { finish(e.name + ":" + e.message); }
+//// compute fe18551ebd4d33c76479b0334e67e5c6580cbdfa6cfcf84f010184487c5659a2
+let h = 2166136261; for (let i = 0; i < 300000; i++) { h ^= i & 255; h = Math.imul(h, 16777619); }
+const s = []; for (let i = 0; i < 2000; i++) s.push((i * 7919) % 2003); s.sort((a, b) => a - b);
+finish(JSON.stringify({h: h >>> 0, s: s.slice(-3), f: [0.1 + 0.2, 1e21, 5e-324, (123.456).toFixed(2), Math.sin(1), Math.pow(2, 0.5), Math.exp(1)]}));
+//// json_bigwork f03bf05565b2849a34c110428f8fc9c50044ada3d216d26b173f043476b06bbc
+const rows = Array.from({length: 2000}, (_, i) => ({i, name: "row " + i, v: i / 7, nested: {a: [i, i + 1]}}));
+const text = JSON.stringify(rows); const back = JSON.parse(text);
+finish(text.length + ":" + back.reduce((a, r) => a + r.nested.a[1], 0) + ":" + text.slice(-60));
+//// classes_iterators 24fe50d55ef4265d08a8c0c681da35341b691f99cd6839638ddeb77c115f50c4
+class A { #x = 1; static s = 2; get x() { return this.#x; } *[Symbol.iterator]() { yield* [1, 2, this.#x]; } }
+class B extends A { constructor() { super(); this.y = super.x + 1; } }
+const g = async function* () { for (const v of new B()) yield v * 2; };
+const got = []; for await (const v of g()) got.push(v);
+finish(JSON.stringify({got, y: new B().y, s: B.s, w: new WeakRef({a: 1}).deref(), sym: Symbol.for("q").toString(), lab: `${[1, 2]}`}));
+//// unicode_regex 6e5ebfe5637670c70e50a0a5747db1100c7d624eb455bbd6c1b029bd8d47cf04
+finish(JSON.stringify(["Straße ÇA".toLowerCase().normalize("NFD").length, "ａｂｃ".normalize("NFKC"), [..."👩‍👩‍👧 x".matchAll(/\p{Emoji}/gu)].length, "aBc".replace(/(?<l>[a-z])/g, "<$<l>>"), "İ".toLowerCase(), "ß".toUpperCase(), /\p{Script=Cyrillic}+/u.exec("abc где")[0]]));
+//// dates_and_typed 8e3045c7ebe5767ac2f8b44b8cabc2a1b6872aa9ffb76c85bd907c8713392d4a
+const d = new Date(Date.UTC(2026, 11, 23, 6, 25)); const b = new Uint8Array(16); new DataView(b.buffer).setFloat64(0, Math.PI);
+finish(JSON.stringify([d.toISOString(), d.toString(), d.getTimezoneOffset(), Date.parse("2026-12-23T06:25:00+09:00"), Array.from(b), new Float32Array([1.1])[0], structuredCloneMissing()]));
+function structuredCloneMissing() { return typeof structuredClone + typeof setTimeout + typeof Atomics + typeof WebAssembly; }
+//// never_settles b1e94479b9d706e507ee7c67dfa4d605953e57134b4717eb1ff18fcb67f40c4c
+await new Promise(() => {});
+//// bad_verb 27c689b9637174f2e25995ce35d889a6ca50e38a1275ea183d1a6ffdf3d97674
+const r = []; for (const v of ["NO", "", "a..b", "x".repeat(300)]) try { r.push(await __callVerb(v, 1)); } catch (e) { r.push(String(e)); }
+finish(r.join("\n"));
+//// order_of_keys_and_gc 0f61d6603c5a6f46c5eaa95c71dbcc51b43bc5cab7d04a3669571e33c632d28f
+let keep = []; for (let i = 0; i < 30000; i++) { const o = {i, s: "s" + i}; o.self = o; if (i % 1000 === 0) keep.push(o); }
+finish(JSON.stringify(keep.map(o => o.s)) + Object.keys({b: 1, 2: 1, a: 1, 1: 1}));
+//// sdk_helpers d115626ed65caab36dbfb6164807e333cf02bcf174d87328fbc474c3783eeaa4
+const r = []; for (const f of [() => oneiron.random.bytes(3).length, () => writeOutput("/mnt/outputs/a", [1]), () => typeof readAll, () => typeof diff, () => typeof store, () => slice("r1", {}), () => self.report_blocked("a", "b"), () => tools.x.y({}), () => self.speak({text: "x"})])
+  try { r.push(String(await f())); } catch (e) { r.push("!" + e); }
+finish(r.join("\n"));
+//// function_source 742e25337eebde85d336e4028536766839368703f827703a6bd23108f8407e52
+finish([finish.toString(), __callVerb.toString().slice(0, 200), String(class Z { a() {} }), (function () { return arguments.length; })(1, 2)].join("\n"));

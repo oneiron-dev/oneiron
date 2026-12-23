@@ -25,4 +25,8 @@ Needs wasi-sdk 27 (`WASI_SDK_PATH`), wit-bindgen 0.46.0, wasm-tools 1.239.0, Pyt
 
 The one download is the QuickJS archive, pinned by its SHA-256 (`--source <archive>` for none). The same sources give the
 same bytes. Copy the four files into `artifacts/` and put the component's SHA-256 (in `manifest.json`) into
-`fenced_js.rs`.
+`hosts/node/src/fenced_js/engine.rs`. The host's own build (`hosts/node/build.rs`) compiles it to native code for the
+machine it builds for.
+
+`answers.txt` holds 37 programs and the SHA-256 of everything each one said to the host. They were taken from the module
+as it was before it was built booted; `hosts/node/tests/code_run_answers.rs` runs them.

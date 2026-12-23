@@ -3,6 +3,7 @@
 //! Wasmtime future suspends on a verb import, and now and then for a look at the
 //! run's deadline; dropping it drops the suspended stack and Store together.
 
+mod engine;
 mod model_view;
 
 pub use model_view::Project;
@@ -15,14 +16,13 @@ use core_base::register::Name;
 use core_pack_api::ImportAnswer;
 use core_pack_api::runner::{HELP, IMPORT_HELD, TrapText, run_expired};
 use model_view::{Call, View};
-use rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256;
 use serde_json::{Value, json};
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
 use wasmtime::component::{Component, HasSelf, Linker};
-use wasmtime::{Config, Engine, Store, StoreContextMut, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{Engine, Store, StoreContextMut, StoreLimits, StoreLimitsBuilder};
 
 wasmtime::component::bindgen!({
     path: "../../components/code-run-quickjs/artifacts/code-run.wit",
@@ -30,9 +30,8 @@ wasmtime::component::bindgen!({
     exports: { default: async },
 });
 
-const COMPONENT: &[u8] =
-    include_bytes!("../../../components/code-run-quickjs/artifacts/quickjs-first-party.wasm");
-const SHA256: &str = "196d4bd23cd1c6e3bb0fb626cd290437e00298274f4ab5c7c9780d5bad6be9ee";
+/// The component of `components/code-run-quickjs`, pinned and compiled by this crate's `build.rs`.
+const NATIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/code-run.cwasm"));
 /// The fuel a program burns between two looks at the run's deadline: some milliseconds of work.
 const LOOK_EVERY: u64 = 10_000_000;
 const MESSAGE: usize = 1 << 20;
@@ -42,13 +41,19 @@ const OUTPUT: usize = 24 << 20;
 /// The component heads the text of an uncaught error with a line of its own: this, then a position.
 const SAID: &str = "oneiron-guest-error/1 ";
 
+/// The one load of native code in the engine. An engine set otherwise than the build's refuses it.
+fn native(engine: &Engine) -> wasmtime::Result<Component> {
+    // SAFETY: these bytes are this crate's own build's, a part of the program: no input reaches them.
+    unsafe { Component::deserialize(engine, NATIVE) }
+}
+
 /// The fence of [`QuickJs::fence`].
 struct Projecting {
     forms: Arc<Forms>,
     project: Arc<Project>,
 }
 
-/// A component admitted only after the pin, typed links and real JS probe agree.
+/// A component admitted only after its typed links and a real JS probe agree.
 pub struct QuickJs(GuestPre<Step>);
 
 impl QuickJs {
@@ -58,23 +63,10 @@ impl QuickJs {
         Arc::new(Projecting { forms, project })
     }
 
-    /// The expected digest belongs to the host, never to the supplied bytes.
-    pub fn from_component(bytes: &[u8]) -> wasmtime::Result<Self> {
-        // Use the host's existing ring SHA-256 provider, without opening a connection.
-        let suite = TLS13_AES_128_GCM_SHA256.tls13().expect("TLS 1.3 suite");
-        let digest = suite.common.hash_provider.hash(bytes);
-        wasmtime::ensure!(
-            core_base::hex::encode(digest.as_ref()) == SHA256,
-            "wrong QuickJS pin"
-        );
-
-        let mut config = Config::new();
-        config
-            .consume_fuel(true)
-            .wasm_component_model(true)
-            .cranelift_opt_level(wasmtime::OptLevel::None);
-        let engine = Engine::new(&config)?;
-        let component = Component::from_binary(&engine, bytes)?;
+    /// The component this host was built with, once its links and a real program agree.
+    pub fn admitted() -> wasmtime::Result<Self> {
+        let engine = Engine::new(&engine::config())?;
+        let component = native(&engine)?;
         let mut linker = Linker::new(&engine);
         Guest::add_to_linker::<_, HasSelf<_>>(&mut linker, |step| step)?;
         // The generated imports only see &mut Step. Link verb-call with the
@@ -193,10 +185,10 @@ impl InProgramFence for Projecting {
         _fuel: &mut u64,
     ) -> Result<Box<dyn InProgramGuest>, Name> {
         let request = request(code, input).map_err(|_| GUEST_TRAPPED)?;
-        // Only a JS start pays compilation, never a Python step or host startup.
+        // Only a JS start loads and proves it, never a Python step or host startup.
         static READY: OnceLock<Option<QuickJs>> = OnceLock::new();
         let fence = READY
-            .get_or_init(|| QuickJs::from_component(COMPONENT).ok())
+            .get_or_init(|| QuickJs::admitted().ok())
             .as_ref()
             .ok_or(crate::child::FENCE_NOT_PROVED)?;
         let (forms, project) = (self.forms.clone(), self.project.clone());
@@ -533,7 +525,7 @@ mod tests {
     /// component without the snapshot, or one built with another loader or other verbs, fails here.
     #[test]
     fn a_run_starts_from_the_booted_interpreter() {
-        let js = QuickJs::from_component(COMPONENT).unwrap();
+        let js = QuickJs::admitted().unwrap();
         let given = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
         for _ in 0..2 {
             let mut fuel = given;
@@ -550,5 +542,12 @@ mod tests {
             let used = given - fuel;
             assert!(used < 1_000_000, "the run used {used} fuel");
         }
+    }
+
+    #[test]
+    fn native_code_built_for_another_engine_is_refused() {
+        let mut other = engine::config();
+        let other = Engine::new(other.consume_fuel(false)).unwrap();
+        assert!(native(&other).is_err());
     }
 }
