@@ -442,23 +442,6 @@ impl Folded {
         &self,
         query: &core_grant::ActPowerQuery<'_>,
     ) -> core_grant::ActPowerJudgement {
-        self.act_power_at_inner(query, true)
-    }
-
-    /// Historical evaluation for old signed-act forms where no retroactive shipped role defaults
-    /// may authorize an older act.
-    pub(crate) fn act_power_at_without_role_defaults(
-        &self,
-        query: &core_grant::ActPowerQuery<'_>,
-    ) -> core_grant::ActPowerJudgement {
-        self.act_power_at_inner(query, false)
-    }
-
-    fn act_power_at_inner(
-        &self,
-        query: &core_grant::ActPowerQuery<'_>,
-        allow_role_defaults: bool,
-    ) -> core_grant::ActPowerJudgement {
         let historical_legacy = match &query.context {
             core_grant::ActPowerContext::Live { .. } => None,
             core_grant::ActPowerContext::Historical { act, .. } => {
@@ -470,7 +453,7 @@ impl Folded {
             &self.people,
             self.role_table(),
             query,
-            allow_role_defaults,
+            true,
             historical_legacy.as_ref(),
         )
     }

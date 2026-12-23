@@ -2378,15 +2378,18 @@ fn undo_of(
     }
 }
 
-/// The role of the Grant `holder`'s yes stands on, if a role Grant.
+/// The role of the Grant `holder`'s yes stands on, if a standing role Grant.
 fn role_under(read: &ReadState, allowed: &Allowed, holder: &Holder) -> Option<Name> {
-    let grant = allowed
-        .under
-        .iter()
-        .find(|u| u.holder == *holder)?
-        .basis
-        .grant()?;
-    read.folded.grant.grant(&grant)?.0.role.clone()
+    allowed.under.iter().find_map(|u| {
+        if u.holder != *holder {
+            return None;
+        }
+        let id = u.basis.grant()?;
+        let (grant, state) = read.folded.grant.grant(&id)?;
+        (state == core_grant::GrantState::Standing)
+            .then(|| grant.role.clone())
+            .flatten()
+    })
 }
 
 /// The actor is an Owner AND proved as one. "The Gate takes the caller's proof only at owner grade" (Check-in's
@@ -2721,7 +2724,9 @@ pub fn wait_facts_reaching(
                         &power.chain,
                         read.times.authority,
                     ) {
-                        Verdict::Yes(a) => role_under(read, &a, &holder),
+                        Verdict::Yes(a) => not_paused(read, &a, &power.chain)
+                            .ok()
+                            .and_then(|()| role_under(read, &a, &holder)),
                         Verdict::No(_) => None,
                     }
                 } else {
@@ -2789,11 +2794,70 @@ pub fn wait_facts_reaching(
     }
 }
 
+/// Checks `core_grant::access::paused` on `grant` only when `after` is set and `grant` belongs to
+/// an app or agent (avoiding `last_use` store lookups for holders that never pause).
+fn grant_not_paused(
+    read: &ReadState,
+    grant: &core_grant::Grant,
+    after: &Value,
+) -> Result<(), Refusal> {
+    if after.as_int().is_none()
+        || !core_grant::access::is_app_or_agent(&grant.holder, &read.folded.people)
+    {
+        return Ok(());
+    }
+    // One clock for the pause: the last use is written on the recording clock (the commit, the give, the resume).
+    core_grant::access::paused(
+        grant,
+        core_grant::access::last_use_of(&read.snapshot, &grant.id),
+        after,
+        &read.folded.people,
+        read.times.recording,
+    )
+}
+
+/// True when `grant` or any Delegate parent along its chain (up to depth 8) belongs to an app or
+/// agent and can therefore pause.
+fn grant_chain_may_pause(read: &ReadState, grant: &core_grant::Grant) -> bool {
+    let mut cur = grant;
+    let mut depth = 0u8;
+    loop {
+        if core_grant::access::is_app_or_agent(&cur.holder, &read.folded.people) {
+            return true;
+        }
+        if !cur.kind.is_delegate() || depth >= 8 {
+            return false;
+        }
+        let Some(parent_id) = cur.parent else {
+            return false;
+        };
+        let Some((parent, _)) = read.folded.grant.grant(&parent_id) else {
+            return false;
+        };
+        cur = parent;
+        depth += 1;
+    }
+}
+
+/// True when any Grant cited by `allowed` (or any Delegate parent in its chain) belongs to an app
+/// or agent and could therefore pause.
+fn allowed_may_pause(read: &ReadState, allowed: &Allowed) -> bool {
+    allowed.under.iter().any(|u| {
+        u.basis
+            .grant()
+            .and_then(|id| read.folded.grant.grant(&id))
+            .is_some_and(|(grant, _)| grant_chain_may_pause(read, grant))
+    })
+}
+
 /// The pause of an unused app's or agent's Grant (the owner's ruling on handing someone access, S19): a Grant the call
 /// stands under that went unused longer than `grant.agent_access_pauses_after_unused_ms` refuses the call with
 /// `grant.paused` (Grant's `access::paused`, from the Grant's last-use row) until the Owner resumes it. A person's
 /// Grant never pauses; nothing here lets through what the judgement refused.
 fn not_paused(read: &ReadState, allowed: &Allowed, chain: &ParentChain) -> Result<(), Refusal> {
+    if !allowed_may_pause(read, allowed) {
+        return Ok(());
+    }
     not_paused_after(read, allowed, &pause_after(read, chain)?)
 }
 
@@ -2809,21 +2873,214 @@ pub fn pause_after(read: &ReadState, chain: &ParentChain) -> Result<Value, Refus
     })
 }
 
+/// Checks `core_grant::access::paused` on `grant` and (if `grant` is a `Delegate`) every parent
+/// along its Delegate parent chain (up to depth 8).
+fn grant_chain_not_paused(
+    read: &ReadState,
+    grant: &core_grant::Grant,
+    after: &Value,
+) -> Result<(), Refusal> {
+    if after.as_int().is_none() {
+        return Ok(());
+    }
+    let mut cur = grant;
+    let mut depth = 0u8;
+    loop {
+        grant_not_paused(read, cur, after)?;
+        if !cur.kind.is_delegate() || depth >= 8 {
+            break;
+        }
+        let Some(parent_id) = cur.parent else {
+            break;
+        };
+        let Some((parent, _)) = read.folded.grant.grant(&parent_id) else {
+            break;
+        };
+        cur = parent;
+        depth += 1;
+    }
+    Ok(())
+}
+
 /// [`not_paused`] with the pause's value in force already read.
 fn not_paused_after(read: &ReadState, allowed: &Allowed, after: &Value) -> Result<(), Refusal> {
+    if after.as_int().is_none() {
+        return Ok(());
+    }
     for id in allowed.under.iter().filter_map(|u| u.basis.grant()) {
         if let Some((grant, _)) = read.folded.grant.grant(&id) {
-            // One clock for the pause: the last use is written on the recording clock (the commit, the give, the resume).
-            core_grant::access::paused(
-                grant,
-                core_grant::access::last_use_of(&read.snapshot, &id),
-                after,
-                &read.folded.people,
-                read.times.recording,
-            )?;
+            grant_chain_not_paused(read, grant, after)?;
         }
     }
     Ok(())
+}
+
+/// True when every Grant (and any Delegate parent chain) cited by `allowed` is not paused.
+pub fn allowed_not_paused(read: &ReadState, allowed: &Allowed, after: &Value) -> bool {
+    not_paused_after(read, allowed, after).is_ok()
+}
+
+/// True when `g`'s live Delegate parent chain (up to depth 8, matching `GrantPart::stands_with_parents`)
+/// stands at `(reach, chain)`: every parent stands (`GrantState::Standing`), its holder is in `People`,
+/// it is non-proposal, unexpired, reaches `(reach, chain)`, is not paused (`core_grant::access::paused`),
+/// and satisfies `parent_ok`. Non-delegate Grants trivially pass.
+pub(super) fn delegate_parents_stand_live(
+    read: &ReadState,
+    g: &core_grant::Grant,
+    reach: &Reach,
+    chain: &ParentChain,
+    after: &Value,
+    parent_ok: impl Fn(&core_grant::Grant) -> bool,
+) -> bool {
+    let grant_part = &read.folded.grant;
+    let people = &read.folded.people;
+    let now = read.times.authority;
+    let mut cur = g;
+    let mut depth = 0u8;
+    while cur.kind.is_delegate() {
+        if depth >= 8 {
+            return false;
+        }
+        let Some(parent_id) = cur.parent else {
+            return false;
+        };
+        let Some((parent, state)) = grant_part.grant(&parent_id) else {
+            return false;
+        };
+        if state != core_grant::GrantState::Standing
+            || parent.holder.as_person().is_some_and(|p| !people.is_in(&p))
+            || parent.kind.is_proposal()
+            || parent.kind.ends().is_some_and(|e| now >= e)
+            || !parent.reach.reaches(reach, chain)
+            || grant_not_paused(read, parent, after).is_err()
+            || !parent_ok(parent)
+        {
+            return false;
+        }
+        cur = parent;
+        depth += 1;
+    }
+    true
+}
+
+/// True when `g` is an effectively standing non-Owner, non-proposal role Grant at `(reach, chain)`:
+/// - `g` carries a non-Owner role still present in the effective role table;
+/// - `g` stands in `GrantPart`, its holder is in `People`, it is non-proposal, unexpired, reaches
+///   `(reach, chain)`, is not paused (`core_grant::access::paused`), and is not narrowed out of
+///   `(reach, chain)` for Check-in answering or `desc`;
+/// - if `g` is a `Delegate` Grant, its full parent chain (depth < 8) stands at every hop (parent
+///   standing, holder in `People`, non-proposal, unexpired, reaches `(reach, chain)`, not paused,
+///   and not narrowed out of `(reach, chain)` on `ASSIGN_ROLE`, `ANSWER`, `desc`'s powers, or the
+///   delegated role's powers).
+fn role_grant_effectively_stands(
+    read: &ReadState,
+    g: &core_grant::Grant,
+    reach: &Reach,
+    chain: &ParentChain,
+    after: &Value,
+    desc: Option<&core_grant::ActPowerDescriptor>,
+) -> bool {
+    let Some(role) = g.role.as_ref().filter(|r| **r != core_grant::roles::OWNER) else {
+        return false;
+    };
+    let grant_part = &read.folded.grant;
+    let people = &read.folded.people;
+    let now = read.times.authority;
+
+    let role_table_owned;
+    let table = match grant_part.effective_role_table() {
+        Some(t) => Some(t),
+        None => match read
+            .folded
+            .role_table()
+            .ok()
+            .filter(|t| t.roles().next().is_some())
+        {
+            Some(t) => Some(t),
+            None => {
+                role_table_owned = role_table_in_force(read, chain)
+                    .ok()
+                    .and_then(|v| core_grant::RoleTable::read(&v).ok());
+                role_table_owned.as_ref()
+            }
+        },
+    };
+    let Some(role_powers) = table.and_then(|t| t.powers_of(role)) else {
+        return false;
+    };
+
+    if !grant_part
+        .grant(&g.id)
+        .is_some_and(|(_, state)| state == core_grant::GrantState::Standing)
+        || g.holder.as_person().is_some_and(|p| !people.is_in(&p))
+        || g.kind.is_proposal()
+        || g.kind.ends().is_some_and(|e| now >= e)
+        || !g.reach.reaches(reach, chain)
+        || grant_not_paused(read, g, after).is_err()
+    {
+        return false;
+    }
+
+    let narrowed_for = |grant: &core_grant::Grant, is_parent: bool| {
+        grant.narrowings.iter().any(|n| {
+            if !n.at.reaches(reach, chain) {
+                return false;
+            }
+            if n.removes.contains(&powers::ANSWER) {
+                return true;
+            }
+            if let Some(d) = desc
+                && (n.removes.contains(d.branch_power()) || n.removes.contains(d.ordinary_power()))
+            {
+                return true;
+            }
+            if is_parent
+                && (n.removes.contains(&powers::ASSIGN_ROLE)
+                    || n.removes.iter().any(|p| role_powers.contains(p)))
+            {
+                return true;
+            }
+            false
+        })
+    };
+
+    if narrowed_for(g, false) {
+        return false;
+    }
+
+    delegate_parents_stand_live(read, g, reach, chain, after, |parent| {
+        if let Some(pr) = &parent.role
+            && *pr != core_grant::roles::OWNER
+            && parent.powers.is_empty()
+            && table.is_none_or(|t| t.powers_of(pr).is_none())
+        {
+            return false;
+        }
+        !narrowed_for(parent, true)
+    })
+}
+
+/// Like [`role_under`], but requires the cited role Grant to satisfy [`role_grant_effectively_stands`].
+fn role_under_standing(
+    read: &ReadState,
+    allowed: &Allowed,
+    holder: &Holder,
+    reach: &Reach,
+    chain: &ParentChain,
+    after: &Value,
+    desc: Option<&core_grant::ActPowerDescriptor>,
+) -> Option<Name> {
+    allowed.under.iter().find_map(|u| {
+        if u.holder != *holder {
+            return None;
+        }
+        let id = u.basis.grant()?;
+        let (grant, state) = read.folded.grant.grant(&id)?;
+        (state == core_grant::GrantState::Standing
+            && role_grant_effectively_stands(read, grant, reach, chain, after, desc))
+        .then(|| grant.role.clone())
+        .flatten()
+    })
 }
 
 fn int_in_force(read: &ReadState, key: &Name, chain: &ParentChain) -> Result<Option<i64>, Refusal> {
@@ -3085,22 +3342,48 @@ pub fn eval_act_power_candidate(
                 .sources
                 .iter()
                 .find_map(|s| match s {
-                    core_grant::ActPowerSource::Role { role, .. } => Some(role.clone()),
+                    core_grant::ActPowerSource::Role {
+                        role,
+                        membership_grant,
+                        ..
+                    } if read
+                        .folded
+                        .grant
+                        .grant(membership_grant)
+                        .is_some_and(|(g, state)| {
+                            state == core_grant::GrantState::Standing
+                                && role_grant_effectively_stands(
+                                    read,
+                                    g,
+                                    reach,
+                                    chain,
+                                    &after,
+                                    Some(desc),
+                                )
+                        }) =>
+                    {
+                        Some(role.clone())
+                    }
                     _ => None,
                 })
-                .or_else(|| role_under(read, &allowed.under, &holder))
+                .or_else(|| {
+                    role_under_standing(
+                        read,
+                        &allowed.under,
+                        &holder,
+                        reach,
+                        chain,
+                        &after,
+                        Some(desc),
+                    )
+                })
                 .or_else(|| {
                     read.folded
                         .grant
                         .standing_of(&holder)
                         .into_iter()
                         .find(|g| {
-                            !g.kind.is_proposal()
-                                && g.kind.ends().is_none_or(|e| read.times.authority < e)
-                                && g.reach.reaches(reach, chain)
-                                && g.role
-                                    .as_ref()
-                                    .is_some_and(|r| *r != core_grant::roles::OWNER)
+                            role_grant_effectively_stands(read, g, reach, chain, &after, Some(desc))
                         })
                         .and_then(|g| g.role.clone())
                 });
@@ -3225,6 +3508,8 @@ fn ladder_for(
     if let Some(sp) = &spawn_parent {
         named.insert(PersonId(sp.parent));
     }
+    let non_act_pause =
+        (!is_act_power).then(|| pause_after(read, &power.chain).unwrap_or(Value::Absent));
     let mut candidates = BTreeMap::new();
     for p in named {
         let holder = Holder::person(p);
@@ -3256,12 +3541,15 @@ fn ladder_for(
                 &power.chain,
                 now,
             );
+            let after = non_act_pause.as_ref().unwrap_or(&Value::Absent);
+            let active =
+                matches!(&verdict, Verdict::Yes(a) if not_paused_after(read, a, after).is_ok());
             let role = match &verdict {
-                Verdict::Yes(a) => role_under(read, a, &holder),
-                Verdict::No(_) => None,
+                Verdict::Yes(a) if active => role_under(read, a, &holder),
+                _ => None,
             };
-            let holds_power =
-                proposal_grant::candidate_holds_power(grant, facts.act.reads_only, &verdict);
+            let holds_power = active
+                && proposal_grant::candidate_holds_power(grant, facts.act.reads_only, &verdict);
             (holds_power, role)
         };
         let actor = core_checkin::Actor {
@@ -5617,6 +5905,637 @@ mod tests {
             does_it_wait(&read, &r_facts, &r_j.power, None),
             Ok(Waits::Go(GoBasis::Read))
         ));
+    }
+
+    #[test]
+    fn eval_act_power_candidate_fallback_role_enforces_delegate_parent_standing_and_pause() {
+        use core_decls::grant::{EndChoice, GrantKind, act_power_name, roles};
+        use core_decls::setting::{Loss, SettingPlace};
+        use core_grant::fold::Narrow;
+        use core_grant::rows::{GrantRow, KIND_GRANT, TABLE_GRANT, part_from_rows};
+        use core_grant::{ActPowerDescriptor, Giver, Grant, GrantState};
+
+        let mut core = core_declaration();
+        core.keys.extend(core_grant::access::setting_keys());
+        core.kinds.extend(core_grant::kinds());
+        let tables = put_together(&core, &[notes(), mail()]).expect("build tables");
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("set kinds");
+        let stamp = Stamp {
+            who: id("ann"),
+            when: Moment(10),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch| {
+            write
+                .apply(Change::from_batch(b, &stamp))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys));
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS,
+                SettingPlace::Vault,
+                Value::Int(50),
+            )
+            .expect("set pause_after"),
+        );
+
+        let mut rows = BTreeMap::new();
+        for d in tables.verbs.iter() {
+            rows.insert(
+                d.name.clone(),
+                VerbRow {
+                    entry: d.what.clone(),
+                    owner: d.owner.clone(),
+                    body: VerbBody::NotHere,
+                },
+            );
+        }
+        let tables = Arc::new(tables);
+        let verbs = Arc::new(VerbTable::from_rows(rows));
+
+        let verb = n("notes.send");
+        let branch_power = act_power_name(verb.as_str()).expect("act power name");
+        let desc = ActPowerDescriptor::new(
+            n("notes"),
+            Some([7u8; 32]),
+            verb.clone(),
+            verb,
+            branch_power.clone(),
+            None,
+            BTreeSet::new(),
+            true,
+            Some(Loss::SecretLeaving),
+        )
+        .expect("descriptor");
+
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..world("a")
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..world("a")
+        };
+        let chain_a = ParentChain::alone(proj_a);
+        let chain_b = ParentChain::alone(proj_b);
+        let vault_place = core_vault::log::log_place();
+
+        let make_read = |people: &PeoplePart,
+                         grants: &GrantPart,
+                         snapshot: core_store::Snapshot,
+                         authority: u64,
+                         recording: u64| {
+            let mut folded = Folded::empty();
+            folded.people = people.clone().into();
+            folded.grant = grants.clone().into();
+            folded.refresh_role_table(&snapshot, &tables.keys);
+            folded.store_seq = snapshot.seq();
+            ReadState {
+                snapshot,
+                folded,
+                tables: tables.clone(),
+                verbs: verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: Times {
+                    recording: Moment(recording),
+                    authority: Moment(authority),
+                },
+            }
+        };
+
+        let part_of_grants = |grants: &[Grant]| -> GrantPart {
+            let (gs, mut gw) = Store::open_in_memory();
+            gw.set_kinds(&tables.kinds).expect("set kinds");
+            let mut batch = Batch::new();
+            for g in grants {
+                batch = batch.put(Draft::of(
+                    RowKey::by_id(TABLE_GRANT, g.id.0),
+                    KIND_GRANT,
+                    vault_place,
+                    &GrantRow::vault(g.clone(), GrantState::Standing),
+                ));
+            }
+            gw.apply(Change::from_batch(batch, &stamp))
+                .expect("apply grants");
+            part_from_rows(&gs.snapshot()).0
+        };
+
+        // 1. Real folded delegate role chain (Owner -> parent -> child) + explicit act-power Grant
+        //    (`role: None`) on child: verify baseline, TakeBack, parent person removal, and parent
+        //    narrowing at `proj_a` (while sibling `proj_b` still stands).
+        let mut p = People::new(
+            &["ann", "parent", "child"],
+            &["agent_child", "agent_parent"],
+        );
+        let parent_p = p.person("parent");
+        let child_p = p.person("child");
+        let agent_child_p = p.person("agent_child");
+        let agent_parent_p = p.person("agent_parent");
+
+        p.give(
+            Holder::person(child_p),
+            &[branch_power.clone()],
+            Reach::Vault,
+        );
+        let g_parent_act = p
+            .fold(
+                "ann",
+                act_kinds::GIVE,
+                payload(&Give {
+                    holder: Holder::person(parent_p),
+                    role: Some(roles::STEWARD),
+                    powers: [powers::ASSIGN_ROLE, powers::GIVE].into_iter().collect(),
+                    reach: Reach::Vault,
+                    kind: GrantKind::Ordinary,
+                    line_maxima: BTreeMap::new(),
+                    widens: None,
+                }),
+            )
+            .expect("owner gives parent steward+assign_role");
+        let g_parent = GrantId::of(&[&g_parent_act.0.to_stored()]);
+        p.fold(
+            "parent",
+            act_kinds::GIVE,
+            payload(&Give {
+                holder: Holder::person(child_p),
+                role: Some(roles::STEWARD),
+                powers: BTreeSet::new(),
+                reach: Reach::Vault,
+                kind: GrantKind::Delegate {
+                    ends: Moment(1_000),
+                },
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            }),
+        )
+        .expect("parent delegates steward to child");
+
+        // Baseline: child holds explicit act power and effective delegated `steward` role.
+        let read_base = make_read(&p.people, &p.grants, store.snapshot(), 100, 100);
+        assert_eq!(
+            eval_act_power_candidate(
+                &read_base,
+                &desc,
+                child_p,
+                &Reach::At(proj_a),
+                &chain_a,
+                false
+            ),
+            (true, Some(roles::STEWARD)),
+            "active delegate role grant must resolve role"
+        );
+
+        // (a) Parent person removed (`people.put_out`): Grant row stays Standing, yet role drops to None.
+        let mut people_removed = p.people.clone();
+        people_removed.put_out(&parent_p);
+        let read_removed = make_read(&people_removed, &p.grants, store.snapshot(), 100, 100);
+        assert_eq!(
+            eval_act_power_candidate(
+                &read_removed,
+                &desc,
+                child_p,
+                &Reach::At(proj_a),
+                &chain_a,
+                false,
+            ),
+            (true, None),
+            "removed delegate parent person must not assign revoked role"
+        );
+
+        // (b) Parent Grant taken back (`TakeBack`): role drops to None.
+        let mut p_taken = People::new(&["ann", "parent", "child"], &[]);
+        p_taken.grants = p.grants.clone();
+        p_taken.history = p.history.clone();
+        p_taken.seq = p.seq;
+        p_taken.take_back("ann", g_parent);
+        let read_taken = make_read(&p_taken.people, &p_taken.grants, store.snapshot(), 100, 100);
+        assert_eq!(
+            eval_act_power_candidate(
+                &read_taken,
+                &desc,
+                p_taken.person("child"),
+                &Reach::At(proj_a),
+                &chain_a,
+                false,
+            ),
+            (true, None),
+            "taken-back delegate parent must not assign revoked role"
+        );
+
+        // (c) Parent Grant narrowed at `proj_a` (removing `ASSIGN_ROLE`, `ANSWER`, `WORK`, or `branch_power`):
+        //     revoked at `proj_a`, still stands at un-narrowed sibling `proj_b`.
+        for removed_power in [
+            powers::ASSIGN_ROLE,
+            powers::ANSWER,
+            powers::WORK,
+            branch_power.clone(),
+        ] {
+            let mut p_narrow = People::new(&["ann", "parent", "child"], &[]);
+            p_narrow.grants = p.grants.clone();
+            p_narrow.history = p.history.clone();
+            p_narrow.seq = p.seq;
+            let narrow = Narrow {
+                grant: g_parent,
+                at: Reach::At(proj_a),
+                removes: [removed_power.clone()].into_iter().collect(),
+                lower_maxima: BTreeMap::new(),
+            };
+            p_narrow
+                .fold("ann", act_kinds::NARROW, payload(&narrow))
+                .expect("narrow parent grant");
+            let read_narrow = make_read(
+                &p_narrow.people,
+                &p_narrow.grants,
+                store.snapshot(),
+                100,
+                100,
+            );
+            assert_eq!(
+                eval_act_power_candidate(
+                    &read_narrow,
+                    &desc,
+                    p_narrow.person("child"),
+                    &Reach::At(proj_a),
+                    &chain_a,
+                    false,
+                ),
+                (true, None),
+                "parent narrowed on {removed_power} at proj_a must drop role at proj_a"
+            );
+            assert_eq!(
+                eval_act_power_candidate(
+                    &read_narrow,
+                    &desc,
+                    p_narrow.person("child"),
+                    &Reach::At(proj_b),
+                    &chain_b,
+                    false,
+                ),
+                (true, Some(roles::STEWARD)),
+                "parent narrowed on {removed_power} at proj_a must keep role at sibling proj_b"
+            );
+        }
+
+        // (d) Parent Grant expired (`500 <= authority_now(600) < child_ends(1000)`) and parent reach
+        //     mismatch (`parent.reach == proj_b`, evaluated at `proj_a`): role drops to None.
+        let ann = p.person("ann");
+        let g_exp_syn = Grant::new(
+            GrantId(id("syn-child-exp")),
+            Holder::person(child_p),
+            None,
+            [branch_power.clone()].into_iter().collect(),
+            Reach::Vault,
+            Giver::Person(ann),
+            None,
+            GrantKind::Ordinary,
+        );
+        let g_parent_exp = Grant::new(
+            GrantId(id("syn-parent-exp")),
+            Holder::person(parent_p),
+            Some(roles::STEWARD),
+            [powers::ASSIGN_ROLE, powers::GIVE].into_iter().collect(),
+            Reach::Vault,
+            Giver::Person(ann),
+            None,
+            GrantKind::OrdinaryEnding {
+                end: EndChoice::At(Moment(500)),
+            },
+        );
+        let g_child_del_exp = Grant::new(
+            GrantId(id("syn-child-del-exp")),
+            Holder::person(child_p),
+            Some(roles::STEWARD),
+            BTreeSet::new(),
+            Reach::Vault,
+            Giver::Person(parent_p),
+            Some(g_parent_exp.id),
+            GrantKind::Delegate {
+                ends: Moment(1_000),
+            },
+        );
+        let part_exp = part_of_grants(&[g_exp_syn.clone(), g_parent_exp, g_child_del_exp]);
+        let read_before_exp = make_read(&p.people, &part_exp, store.snapshot(), 100, 100);
+        assert_eq!(
+            eval_act_power_candidate(
+                &read_before_exp,
+                &desc,
+                child_p,
+                &Reach::At(proj_a),
+                &chain_a,
+                false
+            ),
+            (true, Some(roles::STEWARD)),
+            "unexpired delegate parent must assign role"
+        );
+        let read_after_exp = make_read(&p.people, &part_exp, store.snapshot(), 600, 600);
+        assert_eq!(
+            eval_act_power_candidate(
+                &read_after_exp,
+                &desc,
+                child_p,
+                &Reach::At(proj_a),
+                &chain_a,
+                false
+            ),
+            (true, None),
+            "expired delegate parent must not assign revoked role even when child has not expired"
+        );
+
+        let g_parent_reach = Grant::new(
+            GrantId(id("syn-parent-reach")),
+            Holder::person(parent_p),
+            Some(roles::STEWARD),
+            [powers::ASSIGN_ROLE, powers::GIVE].into_iter().collect(),
+            Reach::At(proj_b),
+            Giver::Person(ann),
+            None,
+            GrantKind::Ordinary,
+        );
+        let g_child_del_reach = Grant::new(
+            GrantId(id("syn-child-del-reach")),
+            Holder::person(child_p),
+            Some(roles::STEWARD),
+            BTreeSet::new(),
+            Reach::Vault,
+            Giver::Person(parent_p),
+            Some(g_parent_reach.id),
+            GrantKind::Delegate {
+                ends: Moment(1_000),
+            },
+        );
+        let part_reach = part_of_grants(&[g_exp_syn, g_parent_reach, g_child_del_reach]);
+        let read_reach = make_read(&p.people, &part_reach, store.snapshot(), 100, 100);
+        assert_eq!(
+            eval_act_power_candidate(
+                &read_reach,
+                &desc,
+                child_p,
+                &Reach::At(proj_a),
+                &chain_a,
+                false
+            ),
+            (true, None),
+            "delegate parent limited to proj_b must not assign role at proj_a"
+        );
+
+        // (e) Paused agent role Grant (while agent's explicit act-power Grant is fresh/unpaused):
+        //     must NOT assign the paused role.
+        let g_agent_exp = p.give(
+            Holder::person(agent_child_p),
+            &[branch_power.clone()],
+            Reach::Vault,
+        );
+        let g_agent_role_act = p
+            .fold(
+                "ann",
+                act_kinds::GIVE,
+                payload(&Give {
+                    holder: Holder::person(agent_child_p),
+                    role: Some(roles::STEWARD),
+                    powers: BTreeSet::new(),
+                    reach: Reach::Vault,
+                    kind: GrantKind::Ordinary,
+                    line_maxima: BTreeMap::new(),
+                    widens: None,
+                }),
+            )
+            .expect("owner gives agent steward");
+        let g_agent_role = GrantId::of(&[&g_agent_role_act.0.to_stored()]);
+        apply(
+            Batch::new()
+                .put(core_grant::access::last_use_row(
+                    g_agent_role,
+                    Moment(10),
+                    &vault_place,
+                ))
+                .put(core_grant::access::last_use_row(
+                    g_agent_exp,
+                    Moment(90),
+                    &vault_place,
+                )),
+        );
+        let read_paused_child = make_read(&p.people, &p.grants, store.snapshot(), 100, 100);
+        assert_eq!(
+            eval_act_power_candidate(
+                &read_paused_child,
+                &desc,
+                agent_child_p,
+                &Reach::At(proj_a),
+                &chain_a,
+                false,
+            ),
+            (true, None),
+            "paused agent role grant must not assign role even when explicit act-power grant is fresh"
+        );
+        let read_unpaused_child = make_read(&p.people, &p.grants, store.snapshot(), 55, 55);
+        assert_eq!(
+            eval_act_power_candidate(
+                &read_unpaused_child,
+                &desc,
+                agent_child_p,
+                &Reach::At(proj_a),
+                &chain_a,
+                false,
+            ),
+            (true, Some(roles::STEWARD)),
+            "unpaused agent role grant must assign role"
+        );
+
+        // (f) Paused delegate parent (agent parent's Grant is paused, human child's delegated role
+        //     Grant is unpaused): must NOT assign the role from a paused parent.
+        let mut p_ap = People::new(&["ann", "child2"], &["agent_parent"]);
+        let child2_p = p_ap.person("child2");
+        let ap_p = p_ap.person("agent_parent");
+        p_ap.give(
+            Holder::person(child2_p),
+            &[branch_power.clone()],
+            Reach::Vault,
+        );
+        let g_ap_act = p_ap
+            .fold(
+                "ann",
+                act_kinds::GIVE,
+                payload(&Give {
+                    holder: Holder::person(ap_p),
+                    role: Some(roles::STEWARD),
+                    powers: [powers::ASSIGN_ROLE, powers::GIVE].into_iter().collect(),
+                    reach: Reach::Vault,
+                    kind: GrantKind::Ordinary,
+                    line_maxima: BTreeMap::new(),
+                    widens: None,
+                }),
+            )
+            .expect("owner gives agent_parent steward+assign_role");
+        let g_ap = GrantId::of(&[&g_ap_act.0.to_stored()]);
+        let g_ap_child_act = p_ap
+            .fold(
+                "agent_parent",
+                act_kinds::GIVE,
+                payload(&Give {
+                    holder: Holder::person(child2_p),
+                    role: Some(roles::STEWARD),
+                    powers: BTreeSet::new(),
+                    reach: Reach::Vault,
+                    kind: GrantKind::Delegate {
+                        ends: Moment(1_000),
+                    },
+                    line_maxima: BTreeMap::new(),
+                    widens: None,
+                }),
+            )
+            .expect("agent_parent delegates steward to child2");
+        let g_ap_child = GrantId::of(&[&g_ap_child_act.0.to_stored()]);
+        apply(Batch::new().put(core_grant::access::last_use_row(
+            g_ap,
+            Moment(10),
+            &vault_place,
+        )));
+        let _ = agent_parent_p;
+        let read_ap_paused = make_read(&p_ap.people, &p_ap.grants, store.snapshot(), 100, 100);
+        assert_eq!(
+            eval_act_power_candidate(
+                &read_ap_paused,
+                &desc,
+                child2_p,
+                &Reach::At(proj_a),
+                &chain_a,
+                false,
+            ),
+            (true, None),
+            "paused delegate parent grant must drop child's delegated role"
+        );
+        let child2_allowed = Allowed {
+            under: vec![core_grant::Under {
+                holder: Holder::person(child2_p),
+                basis: core_grant::Basis::Grant(g_ap_child),
+            }],
+            line_maxima: BTreeMap::new(),
+        };
+        assert_eq!(
+            not_paused(&read_ap_paused, &child2_allowed, &chain_a)
+                .unwrap_err()
+                .word,
+            core_grant::words::PAUSED,
+            "not_paused must still walk delegate chains to catch a paused agent parent"
+        );
+        let ann_owner_grant = p_ap
+            .grants
+            .standing_of(&Holder::person(p_ap.person("ann")))
+            .into_iter()
+            .find(|g| g.role == Some(roles::OWNER))
+            .expect("ann owner grant")
+            .id;
+        let ann_allowed = Allowed {
+            under: vec![core_grant::Under {
+                holder: Holder::person(p_ap.person("ann")),
+                basis: core_grant::Basis::Owner(ann_owner_grant),
+            }],
+            line_maxima: BTreeMap::new(),
+        };
+        reads::take();
+        not_paused(&read_ap_paused, &ann_allowed, &chain_a).expect("human owner never pauses");
+        assert_eq!(
+            reads::take()[reads::PAUSE],
+            0,
+            "not_paused skips reading pause_after when no cited grant or delegate parent can pause"
+        );
+        let read_ap_fresh = make_read(&p_ap.people, &p_ap.grants, store.snapshot(), 55, 55);
+        assert_eq!(
+            eval_act_power_candidate(
+                &read_ap_fresh,
+                &desc,
+                child2_p,
+                &Reach::At(proj_a),
+                &chain_a,
+                false,
+            ),
+            (true, Some(roles::STEWARD)),
+            "unpaused delegate parent grant must allow child's delegated role"
+        );
+        not_paused(&read_ap_fresh, &child2_allowed, &chain_a)
+            .expect("unpaused agent parent keeps child delegate active");
+
+        // (g) Delegate chain depth limit (8 hops allowed, 9 hops rejected).
+        let mut people_depth = p.people.clone();
+        let root_gid = GrantId(id("depth-root-steward"));
+        let mut depth_grants = vec![Grant::new(
+            root_gid,
+            Holder::person(parent_p),
+            Some(roles::STEWARD),
+            [powers::ASSIGN_ROLE].into_iter().collect(),
+            Reach::Vault,
+            Giver::Person(ann),
+            None,
+            GrantKind::Ordinary,
+        )];
+        let mut prev_gid = root_gid;
+        let mut prev_person = parent_p;
+        let mut hop_people = Vec::new();
+        for hop in 1u8..=9 {
+            let hp = PersonId::of(&[b"role-hop-person", &[hop]]);
+            people_depth.admit(hp, PersonKind::Human);
+            depth_grants.push(Grant::new(
+                GrantId(Id::of(P, &[b"role-hop-exp", &[hop]])),
+                Holder::person(hp),
+                None,
+                [branch_power.clone()].into_iter().collect(),
+                Reach::Vault,
+                Giver::Person(ann),
+                None,
+                GrantKind::Ordinary,
+            ));
+            let gid = GrantId(Id::of(P, &[b"role-hop-grant", &[hop]]));
+            depth_grants.push(Grant::new(
+                gid,
+                Holder::person(hp),
+                Some(roles::STEWARD),
+                BTreeSet::new(),
+                Reach::Vault,
+                Giver::Person(prev_person),
+                Some(prev_gid),
+                GrantKind::Delegate {
+                    ends: Moment(1_000),
+                },
+            ));
+            hop_people.push(hp);
+            prev_gid = gid;
+            prev_person = hp;
+        }
+        let part_depth = part_of_grants(&depth_grants);
+        let read_depth = make_read(&people_depth, &part_depth, store.snapshot(), 100, 100);
+        assert_eq!(
+            eval_act_power_candidate(
+                &read_depth,
+                &desc,
+                hop_people[7],
+                &Reach::At(proj_a),
+                &chain_a,
+                false,
+            ),
+            (true, Some(roles::STEWARD)),
+            "8 delegate hops allowed"
+        );
+        assert_eq!(
+            eval_act_power_candidate(
+                &read_depth,
+                &desc,
+                hop_people[8],
+                &Reach::At(proj_a),
+                &chain_a,
+                false,
+            ),
+            (true, None),
+            "9 delegate hops exceed depth 8 limit"
+        );
     }
 }
 

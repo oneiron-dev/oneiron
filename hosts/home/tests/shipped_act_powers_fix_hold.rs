@@ -2,25 +2,29 @@
 //! `the-shipped-power-runs-or-asks-fix-hold`.
 
 use core_gate::CallAnswer;
+use core_gate::core_body::part_a::scope::{ADD_TO_ROOM, History, RoomAdd};
 use core_gate::core_body::part_b::checkin::{ANSWER, AnswerArgs, OPEN_ASKS, OpenAskSeen};
-use core_gate::core_body::part_b::grant::{GIVE, Give};
+use core_gate::core_body::part_b::grant::{GIVE, Give, RESUME};
+use core_gate::core_body::part_b::people::{LET_BACK_IN, LetBackInArgs};
 use core_gate::opening::{OpeningRequest, OpeningTarget, REQUEST_OPENING};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
 use core_pack_api::decls::grant::{
     EndChoice, GrantKind, GuestPower, Holder, PactParty, PactShare, PactTerms, act_power_name,
     powers, roles,
 };
 use core_pack_api::decls::schedule::DAY_MS;
-use core_pack_api::decls::setting::Loss;
+use core_pack_api::decls::setting::{Loss, Value as SettingValue};
 use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{
     ActContext, ActInput, ActPowerDecl, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
     EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, PowerRequirement, PowerSelect, Undo,
     VerbDecl, Version,
 };
+use core_pack_api::{READ_ROSTER, ScopeRoster, ScopeRosterQuery};
 use pack_commitments::forms::{
     Birth, BirthKind, Content, MakeArgs, Party, PartyKind, Promise, Schedule, Stated, Strength,
 };
@@ -1233,5 +1237,734 @@ fn finding_7_persona_exchange_invalid_calls_refused_without_checkin_ask() {
     assert!(
         v.open_asks().is_empty(),
         "oversize persona.exchange.add_all must create zero Check-in asks"
+    );
+}
+
+#[test]
+fn hold_2_finding_1_shipped_role_default_approves_scope_proposal_through_fold() {
+    let mut v = Vault::open(Build::default());
+    let world = tid("hold2-f1-world");
+    let place = Place::whole_world(world);
+    let room = v.make_room(place, &[]);
+
+    let kael = v.let_in("Kael", None);
+    let milo = v.let_in("Milo", None);
+    let exiled = v.let_in("Exiled", None);
+    v.remove_person(exiled.person);
+
+    // Non-Owner `scope_admin` holds ONLY `roles::ADMIN` (no explicit `scope.power.*` Grant and no
+    // `RolePowerChange`): holds shipped-open `scope.power.add_to_room` strictly by shipped role
+    // default, and does NOT hold shut Owner-only `people.power.let_back_in`.
+    let scope_admin = v.let_in("ScopeAdmin", None);
+    v.grant(
+        Holder::person(scope_admin.person),
+        Some(roles::ADMIN),
+        &[],
+        Reach::Vault,
+    );
+
+    // Non-Owner `scope_member` holds ONLY `roles::MEMBER`: NOT a shipped role default for
+    // `scope.power.add_to_room`.
+    let scope_member = v.let_in("ScopeMember", None);
+    v.grant(
+        Holder::person(scope_member.person),
+        Some(roles::MEMBER),
+        &[],
+        Reach::Vault,
+    );
+
+    // Non-Owner `proposer` (NOT a member of `room`) holds ONLY `GrantKind::Proposal` for
+    // `scope.power.add_to_room` and `people.power.let_back_in`.
+    let scope_add_power = act_power_name(ADD_TO_ROOM.as_str()).unwrap();
+    let let_back_in_power = act_power_name(LET_BACK_IN.as_str()).unwrap();
+    let proposer = v.let_in_agent("ScopeProposer", None);
+    v.name_agent(proposer.person);
+    v.give_of_kind(
+        Holder::person(proposer.person),
+        None,
+        &[scope_add_power, let_back_in_power],
+        Reach::Vault,
+        GrantKind::Proposal {
+            end: EndChoice::Never,
+        },
+    );
+
+    let scope_frame = |add: &RoomAdd| ActInput {
+        place: Some(place),
+        args: postcard::to_allocvec(add).expect("encode room add"),
+        ..ActInput::default()
+    };
+
+    // 1. Shipped-open `scope.add_to_room` proposal held -> `scope_member` NOT on ladder & refused,
+    //    while `scope_admin` (shipped role default ONLY) IS on ladder, settles `Reply::ApproveOnce`,
+    //    and the resumed `ACT_ROOM_LINE` folds cleanly through `fold_scope` and survives `reopen()`.
+    let add_kael = RoomAdd {
+        room,
+        who: kael.person.0,
+        history: History::FromNow,
+        role: None,
+    };
+    let add_kael_call = "hold2-f1-add-kael";
+    let hold_add = v.call_named_signed(
+        add_kael_call,
+        &proposer.key,
+        ADD_TO_ROOM,
+        scope_frame(&add_kael),
+        place,
+    );
+    let CallAnswer::Held { held: held_add, .. } = hold_add else {
+        panic!("expected CallAnswer::Held for scope.add_to_room, got {hold_add:?}");
+    };
+    let snap = v.host().gate().store.snapshot();
+    let (hrow_add, _) = core_gate::call::read_held(&snap, &held_add).expect("held add row");
+
+    let admin_ask = open_asks_for(&mut v, &scope_admin.key)
+        .into_iter()
+        .find(|a| a.ask == hrow_add.ask)
+        .expect("shipped-default admin must appear on ladder for scope.power.add_to_room");
+
+    assert!(
+        open_asks_for(&mut v, &scope_member.key)
+            .iter()
+            .all(|a| a.ask != admin_ask.ask),
+        "non-holder scope_member must NOT appear on ladder for scope.power.add_to_room"
+    );
+    let member_try = v.call_signed(
+        &scope_member.key,
+        ANSWER,
+        &AnswerArgs {
+            ask: admin_ask.ask,
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::ConfirmByHand,
+            effect: admin_ask.effect,
+        },
+        log_place(),
+    );
+    assert!(
+        matches!(member_try, CallAnswer::Refused { .. }),
+        "non-holder scope_member must be refused ApproveOnce: {member_try:?}"
+    );
+
+    done(
+        v.call_signed(
+            &scope_admin.key,
+            ANSWER,
+            &AnswerArgs {
+                ask: admin_ask.ask,
+                reply: Reply::ApproveOnce,
+                proof: ProofKind::ConfirmByHand,
+                effect: admin_ask.effect,
+            },
+            log_place(),
+        ),
+        &ANSWER,
+    );
+
+    let (_, refusals) = v.ticks_and_refusals(4);
+    assert!(
+        refusals.is_empty(),
+        "tick after shipped-default admin ApproveOnce must have no refusals: {refusals:?}"
+    );
+    let (_, add_rec) = done(
+        v.call_named_signed(
+            add_kael_call,
+            &proposer.key,
+            ADD_TO_ROOM,
+            scope_frame(&add_kael),
+            place,
+        ),
+        &ADD_TO_ROOM,
+    );
+    assert_eq!(
+        add_rec.acts.len(),
+        1,
+        "resumed scope.add_to_room approved by shipped-default admin must sign and fold ACT_ROOM_LINE"
+    );
+    let roster_before: Option<ScopeRoster> = v.owner(
+        READ_ROSTER,
+        &ScopeRosterQuery {
+            of: room,
+            within: Window::ALWAYS,
+            labels: false,
+        },
+        place,
+    );
+    assert!(
+        roster_before
+            .expect("room roster visible to owner")
+            .members
+            .iter()
+            .any(|m| m.who == kael.person.0),
+        "Kael must be in room roster after shipped-default admin ApproveOnce"
+    );
+
+    // Reopen from disk to prove full authority-log replay also accepts the shipped-default once-yes.
+    v.reopen();
+    let roster_after: Option<ScopeRoster> = v.owner(
+        READ_ROSTER,
+        &ScopeRosterQuery {
+            of: room,
+            within: Window::ALWAYS,
+            labels: false,
+        },
+        place,
+    );
+    assert!(
+        roster_after
+            .expect("room roster visible to owner after reopen")
+            .members
+            .iter()
+            .any(|m| m.who == kael.person.0),
+        "Kael must remain in room roster after reopen/refold"
+    );
+
+    // 2. Turning `scope.power.add_to_room` OFF for `admin` via `RolePowerChange::take` removes
+    //    `scope_admin` from the ladder and refuses `ApproveOnce`.
+    v.set_role_power(&ADD_TO_ROOM, roles::ADMIN, Reach::Vault, false);
+    let add_milo = RoomAdd {
+        room,
+        who: milo.person.0,
+        history: History::FromNow,
+        role: None,
+    };
+    let hold_milo = v.call(
+        Some(proposer.key),
+        ADD_TO_ROOM,
+        scope_frame(&add_milo),
+        place,
+    );
+    let ask_milo = held_ask_of(&mut v, hold_milo);
+    assert!(
+        open_asks_for(&mut v, &scope_admin.key)
+            .iter()
+            .all(|a| a.ask != ask_milo.ask),
+        "admin with turned-off scope.power.add_to_room must NOT appear on ladder"
+    );
+    let admin_try_off = v.call_signed(
+        &scope_admin.key,
+        ANSWER,
+        &AnswerArgs {
+            ask: ask_milo.ask,
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::ConfirmByHand,
+            effect: ask_milo.effect,
+        },
+        log_place(),
+    );
+    assert!(
+        matches!(admin_try_off, CallAnswer::Refused { .. }),
+        "admin with turned-off scope.power.add_to_room must be refused ApproveOnce: {admin_try_off:?}"
+    );
+
+    // 3. Shut / Owner-only core opening (`people.let_back_in`) has empty shipped `role_defaults`:
+    //    `scope_admin` must NOT appear on the ladder and CANNOT `ApproveOnce` by default.
+    let hold_lbi = v.call_as(
+        &proposer.key,
+        LET_BACK_IN,
+        &LetBackInArgs {
+            person: exiled.person,
+            role: roles::MEMBER,
+        },
+        log_place(),
+    );
+    let ask_lbi = held_ask_of(&mut v, hold_lbi);
+    assert!(
+        open_asks_for(&mut v, &scope_admin.key)
+            .iter()
+            .all(|a| a.ask != ask_lbi.ask),
+        "shut Owner-only people.let_back_in must NOT place default admin on ladder"
+    );
+    let admin_try_shut = v.call_signed(
+        &scope_admin.key,
+        ANSWER,
+        &AnswerArgs {
+            ask: ask_lbi.ask,
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::ConfirmByHand,
+            effect: ask_lbi.effect,
+        },
+        log_place(),
+    );
+    assert!(
+        matches!(admin_try_shut, CallAnswer::Refused { .. }),
+        "shut Owner-only people.let_back_in must refuse default admin ApproveOnce: {admin_try_shut:?}"
+    );
+}
+
+#[test]
+fn hold_2_finding_2_revoked_delegate_or_paused_role_cannot_approve_under_explicit_act_power() {
+    let mut v = Vault::open(Build::default());
+    // Allow `checkin.answer` (class `reversible_work`) to reach `settle_handover::ordinary`
+    // directly even when a candidate's role is None; `scope.add_to_room` is class `member_add`,
+    // whose Check-in `may_answer` depends strictly on `actor.role` (`admin` = NeverAsk, `None` = AlwaysAsk).
+    v.never_ask_for_reversible_work();
+
+    let world = tid("hold2-f2-world");
+    let place = Place::whole_world(world);
+    let room = v.make_room(place, &[]);
+    let scope_add_power = act_power_name(ADD_TO_ROOM.as_str()).unwrap();
+
+    // Switch `scope.power.add_to_room` OFF on `admin` so `eval_act_power_candidate` authorizes
+    // candidates strictly via their EXPLICIT `scope.power.add_to_room` Grant (`role: None`) and
+    // must resolve `actor.role` via the fallback role scan.
+    v.set_role_power(&ADD_TO_ROOM, roles::ADMIN, Reach::Vault, false);
+
+    let proposer = v.let_in_agent("Hold2F2Proposer", None);
+    v.name_agent(proposer.person);
+    let proposer_grant = v.give_of_kind(
+        Holder::person(proposer.person),
+        None,
+        &[scope_add_power.clone()],
+        Reach::Vault,
+        GrantKind::Proposal {
+            end: EndChoice::Never,
+        },
+    );
+
+    let hold_room_add = |v: &mut Vault, target_label: &str| {
+        let who = v.let_in(target_label, None);
+        let add = RoomAdd {
+            room,
+            who: who.person.0,
+            history: History::FromNow,
+            role: None,
+        };
+        let frame = ActInput {
+            place: Some(place),
+            args: postcard::to_allocvec(&add).expect("encode room add"),
+            ..ActInput::default()
+        };
+        let call_name = format!("hold2-f2-{target_label}");
+        let ans = v.call_named_signed(&call_name, &proposer.key, ADD_TO_ROOM, frame.clone(), place);
+        (who.person, call_name, frame, ans)
+    };
+
+    let in_room = |v: &mut Vault, who: Id| -> bool {
+        let roster: Option<ScopeRoster> = v.owner(
+            READ_ROSTER,
+            &ScopeRosterQuery {
+                of: room,
+                within: Window::ALWAYS,
+                labels: false,
+            },
+            place,
+        );
+        roster
+            .expect("room roster visible to owner")
+            .members
+            .iter()
+            .any(|m| m.who == who)
+    };
+
+    // Helper: create (parent, child) where `child` holds an EXPLICIT act-power Grant (`role: None`,
+    // `[scope.power.add_to_room, ANSWER, READ]`) from Owner plus a DELEGATED `roles::ADMIN` Grant
+    // from `parent`.
+    let make_delegated_pair =
+        |v: &mut Vault, tag: &str, parent_kind: GrantKind, child_ends: Moment| {
+            let parent = v.let_in(&format!("Parent-{tag}"), None);
+            let child = v.let_in(&format!("Child-{tag}"), None);
+            let parent_grant = v.give_of_kind(
+                Holder::person(parent.person),
+                Some(roles::ADMIN),
+                &[],
+                Reach::Vault,
+                parent_kind,
+            );
+            v.grant(
+                Holder::person(child.person),
+                None,
+                &[scope_add_power.clone(), powers::ANSWER, powers::READ],
+                Reach::Vault,
+            );
+            let give_role = Give::new(
+                Holder::person(child.person),
+                Some(roles::ADMIN),
+                BTreeSet::new(),
+                Reach::Vault,
+                GrantKind::Delegate { ends: child_ends },
+            );
+            let ans = v.call_signed(&parent.key, GIVE, &give_role, log_place());
+            v.done_or_confirmed(ans, &GIVE);
+            (parent, parent_grant, child)
+        };
+
+    // --- (a) Parent person removed from vault (`v.remove_person`) ---
+    let ends_a = Moment(v.now() + 10 * DAY_MS);
+    let (parent_a, _pg_a, child_a) =
+        make_delegated_pair(&mut v, "remove", GrantKind::Ordinary, ends_a);
+
+    // Positive baseline: while `parent_a` stands, `child_a` resolves `admin` via the fallback
+    // scan, appears on Rung 0, and cleanly approves `scope.add_to_room`.
+    let (target_base, base_call, base_frame, hold_base) = hold_room_add(&mut v, "TargetBase");
+    let CallAnswer::Held {
+        held: held_base, ..
+    } = hold_base
+    else {
+        panic!("expected held_base: {hold_base:?}");
+    };
+    let snap = v.host().gate().store.snapshot();
+    let (hrow_base, _) = core_gate::call::read_held(&snap, &held_base).expect("held base");
+    let child_a_ask = open_asks_for(&mut v, &child_a.key)
+        .into_iter()
+        .find(|a| a.ask == hrow_base.ask)
+        .expect("child_a must appear on ladder while delegate parent stands");
+    done(
+        v.call_signed(
+            &child_a.key,
+            ANSWER,
+            &AnswerArgs {
+                ask: child_a_ask.ask,
+                reply: Reply::ApproveOnce,
+                proof: ProofKind::ConfirmByHand,
+                effect: child_a_ask.effect,
+            },
+            log_place(),
+        ),
+        &ANSWER,
+    );
+    let (_, ref_base) = v.ticks_and_refusals(4);
+    assert!(
+        ref_base.is_empty(),
+        "baseline approval tick must have no refusals: {ref_base:?}"
+    );
+    done(
+        v.call_named_signed(&base_call, &proposer.key, ADD_TO_ROOM, base_frame, place),
+        &ADD_TO_ROOM,
+    );
+    assert!(
+        in_room(&mut v, target_base.0),
+        "baseline target must join room"
+    );
+
+    // Open an ask while `parent_a` STILL stands (placing `child_a` on Rung 0), then remove
+    // `parent_a` (leaving `parent_a`'s Grant row Standing): live `settle_handover::ordinary` MUST
+    // refuse `child_a`'s `ApproveOnce` with `checkin.answerer_would_ask`, AND a new ask opened
+    // after removal MUST omit `child_a` from the ladder (`checkin.not_on_rung`).
+    let (target_rm_live, _, _, hold_rm_live) = hold_room_add(&mut v, "TargetRmLive");
+    let CallAnswer::Held {
+        held: held_rm_live, ..
+    } = hold_rm_live
+    else {
+        panic!("expected held_rm_live: {hold_rm_live:?}");
+    };
+    let snap = v.host().gate().store.snapshot();
+    let (hrow_rm_live, _) = core_gate::call::read_held(&snap, &held_rm_live).expect("held rm live");
+    let ask_rm_live = open_asks_for(&mut v, &child_a.key)
+        .into_iter()
+        .find(|a| a.ask == hrow_rm_live.ask)
+        .expect("child_a placed on Rung 0 before parent removal");
+
+    v.remove_person(parent_a.person);
+    let child_a_live_ref = refused(v.call_signed(
+        &child_a.key,
+        ANSWER,
+        &AnswerArgs {
+            ask: ask_rm_live.ask,
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::ConfirmByHand,
+            effect: ask_rm_live.effect,
+        },
+        log_place(),
+    ));
+    assert_eq!(
+        child_a_live_ref.word,
+        Name::new("checkin.answerer_would_ask")
+    );
+
+    let (target_rm, _, _, hold_rm) = hold_room_add(&mut v, "TargetAfterRm");
+    let ask_rm = held_ask_of(&mut v, hold_rm);
+    assert!(
+        open_asks_for(&mut v, &child_a.key)
+            .iter()
+            .all(|a| a.ask != ask_rm.ask),
+        "child_a must NOT appear on ladder after delegate parent removal"
+    );
+    let child_a_ref = refused(v.call_signed(
+        &child_a.key,
+        ANSWER,
+        &AnswerArgs {
+            ask: ask_rm.ask,
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::ConfirmByHand,
+            effect: ask_rm.effect,
+        },
+        log_place(),
+    ));
+    assert_eq!(child_a_ref.word, Name::new("checkin.not_on_rung"));
+    v.ticks(4);
+    assert!(
+        !in_room(&mut v, target_rm_live.0) && !in_room(&mut v, target_rm.0),
+        "targets must NOT join after refused approvals"
+    );
+
+    // --- (b) Parent Grant taken back (`v.take_back`) ---
+    let ends_b = Moment(v.now() + 10 * DAY_MS);
+    let (_parent_b, pg_b, child_b) =
+        make_delegated_pair(&mut v, "takeback", GrantKind::Ordinary, ends_b);
+    let (_target_tb_live, _, _, hold_tb_live) = hold_room_add(&mut v, "TargetTbLive");
+    let CallAnswer::Held {
+        held: held_tb_live, ..
+    } = hold_tb_live
+    else {
+        panic!("expected held_tb_live: {hold_tb_live:?}");
+    };
+    let snap = v.host().gate().store.snapshot();
+    let (hrow_tb_live, _) = core_gate::call::read_held(&snap, &held_tb_live).expect("held tb live");
+    let ask_tb_live = open_asks_for(&mut v, &child_b.key)
+        .into_iter()
+        .find(|a| a.ask == hrow_tb_live.ask)
+        .expect("child_b placed on Rung 0 before parent take-back");
+
+    v.take_back(pg_b);
+    let child_b_live_ref = refused(v.call_signed(
+        &child_b.key,
+        ANSWER,
+        &AnswerArgs {
+            ask: ask_tb_live.ask,
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::ConfirmByHand,
+            effect: ask_tb_live.effect,
+        },
+        log_place(),
+    ));
+    assert_eq!(
+        child_b_live_ref.word,
+        Name::new("checkin.answerer_would_ask")
+    );
+
+    let (target_tb, _, _, hold_tb) = hold_room_add(&mut v, "TargetTakeBack");
+    let ask_tb = held_ask_of(&mut v, hold_tb);
+    assert!(
+        open_asks_for(&mut v, &child_b.key)
+            .iter()
+            .all(|a| a.ask != ask_tb.ask),
+        "child_b must NOT appear on ladder after parent take-back"
+    );
+    let child_b_ref = refused(v.call_signed(
+        &child_b.key,
+        ANSWER,
+        &AnswerArgs {
+            ask: ask_tb.ask,
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::ConfirmByHand,
+            effect: ask_tb.effect,
+        },
+        log_place(),
+    ));
+    assert_eq!(child_b_ref.word, Name::new("checkin.not_on_rung"));
+    assert!(!in_room(&mut v, target_tb.0));
+
+    // --- (c) Parent Grant expired ---
+    let exp_at = Moment(v.now() + 60_000);
+    let (_parent_c, _pg_c, child_c) = make_delegated_pair(
+        &mut v,
+        "expiry",
+        GrantKind::OrdinaryEnding {
+            end: EndChoice::At(exp_at),
+        },
+        exp_at,
+    );
+    let (_target_exp_live, _, _, hold_exp_live) = hold_room_add(&mut v, "TargetExpLive");
+    let CallAnswer::Held {
+        held: held_exp_live,
+        ..
+    } = hold_exp_live
+    else {
+        panic!("expected held_exp_live: {hold_exp_live:?}");
+    };
+    let snap = v.host().gate().store.snapshot();
+    let (hrow_exp_live, _) =
+        core_gate::call::read_held(&snap, &held_exp_live).expect("held exp live");
+    let ask_exp_live = open_asks_for(&mut v, &child_c.key)
+        .into_iter()
+        .find(|a| a.ask == hrow_exp_live.ask)
+        .expect("child_c placed on Rung 0 before parent expiry");
+
+    v.tick_after(70_000);
+    let child_c_live_ref = refused(v.call_signed(
+        &child_c.key,
+        ANSWER,
+        &AnswerArgs {
+            ask: ask_exp_live.ask,
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::ConfirmByHand,
+            effect: ask_exp_live.effect,
+        },
+        log_place(),
+    ));
+    assert_eq!(
+        child_c_live_ref.word,
+        Name::new("checkin.answerer_would_ask")
+    );
+
+    let (target_exp, _, _, hold_exp) = hold_room_add(&mut v, "TargetExpired");
+    let ask_exp = held_ask_of(&mut v, hold_exp);
+    assert!(
+        open_asks_for(&mut v, &child_c.key)
+            .iter()
+            .all(|a| a.ask != ask_exp.ask),
+        "child_c must NOT appear on ladder after parent grant expiry"
+    );
+    let child_c_ref = refused(v.call_signed(
+        &child_c.key,
+        ANSWER,
+        &AnswerArgs {
+            ask: ask_exp.ask,
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::ConfirmByHand,
+            effect: ask_exp.effect,
+        },
+        log_place(),
+    ));
+    assert_eq!(child_c_ref.word, Name::new("checkin.not_on_rung"));
+    assert!(!in_room(&mut v, target_exp.0));
+
+    // --- (d) Paused role Grant (`grant.agent_access_pauses_after_unused_ms`) ---
+    v.put_setting(
+        AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS,
+        SettingValue::Int(20_000),
+    );
+    done(
+        v.owner_answer(RESUME, &proposer_grant, log_place()),
+        &RESUME,
+    );
+    let paused_agent = v.let_in_agent("PausedAdminAgent", None);
+    v.name_agent(paused_agent.person);
+    // Scope the role grant to `place` (the room's world) so `OPEN_ASKS` / `ANSWER` at `log_place()`
+    // deterministically stand on the fresh `agent_exp_grant` (`Reach::Vault`) instead of racing
+    // with the paused `agent_role_grant` in `GrantId` order before reaching `settle_handover`.
+    let agent_role_grant = v.grant(
+        Holder::person(paused_agent.person),
+        Some(roles::ADMIN),
+        &[],
+        Reach::At(place),
+    );
+    let agent_exp_grant = v.grant(
+        Holder::person(paused_agent.person),
+        None,
+        &[scope_add_power, powers::ANSWER, powers::READ],
+        Reach::Vault,
+    );
+
+    // Open `ask_paused_live` while `agent_role_grant` is still fresh (placing `paused_agent` on Rung 0).
+    let (_target_paused_live, _, _, hold_paused_live) = hold_room_add(&mut v, "TargetPausedLive");
+    let CallAnswer::Held {
+        held: held_paused_live,
+        ..
+    } = hold_paused_live
+    else {
+        panic!("expected held_paused_live: {hold_paused_live:?}");
+    };
+    let snap = v.host().gate().store.snapshot();
+    let (hrow_paused_live, _) =
+        core_gate::call::read_held(&snap, &held_paused_live).expect("held paused live");
+    let ask_paused_live = open_asks_for(&mut v, &paused_agent.key)
+        .into_iter()
+        .find(|a| a.ask == hrow_paused_live.ask)
+        .expect("paused_agent placed on Rung 0 before role grant pauses");
+
+    // Advance past pause_after so `agent_role_grant` is PAUSED, while resuming `proposer_grant`
+    // and `agent_exp_grant` so the agent STILL holds live explicit `scope.power.add_to_room` +
+    // `ANSWER` + `READ` (`role: None`), with ONLY `agent_role_grant` paused.
+    v.tick_after(25_000);
+    done(
+        v.owner_answer(RESUME, &proposer_grant, log_place()),
+        &RESUME,
+    );
+    done(
+        v.owner_answer(RESUME, &agent_exp_grant, log_place()),
+        &RESUME,
+    );
+
+    let agent_paused_live_ref = refused(v.call_signed(
+        &paused_agent.key,
+        ANSWER,
+        &AnswerArgs {
+            ask: ask_paused_live.ask,
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::HolderKey,
+            effect: ask_paused_live.effect,
+        },
+        log_place(),
+    ));
+    assert_eq!(
+        agent_paused_live_ref.word,
+        Name::new("checkin.answerer_would_ask")
+    );
+
+    let (target_paused, _, _, hold_paused) = hold_room_add(&mut v, "TargetPaused");
+    let ask_paused = held_ask_of(&mut v, hold_paused);
+    assert!(
+        open_asks_for(&mut v, &paused_agent.key)
+            .iter()
+            .all(|a| a.ask != ask_paused.ask),
+        "agent with paused admin role grant must NOT appear on ladder"
+    );
+    let agent_paused_ref = refused(v.call_signed(
+        &paused_agent.key,
+        ANSWER,
+        &AnswerArgs {
+            ask: ask_paused.ask,
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::HolderKey,
+            effect: ask_paused.effect,
+        },
+        log_place(),
+    ));
+    assert_eq!(agent_paused_ref.word, Name::new("checkin.not_on_rung"));
+    assert!(!in_room(&mut v, target_paused.0));
+
+    // Once Owner resumes `agent_role_grant` (`grant.resume`), the agent regains `admin`,
+    // appears on Rung 0 for a new ask, and settles `ApproveOnce` cleanly.
+    done(
+        v.owner_answer(RESUME, &agent_role_grant, log_place()),
+        &RESUME,
+    );
+    let (target_resumed, resumed_call, resumed_frame, hold_resumed) =
+        hold_room_add(&mut v, "TargetResumed");
+    let CallAnswer::Held {
+        held: held_resumed, ..
+    } = hold_resumed
+    else {
+        panic!("expected held_resumed: {hold_resumed:?}");
+    };
+    let snap = v.host().gate().store.snapshot();
+    let (hrow_resumed, _) = core_gate::call::read_held(&snap, &held_resumed).expect("held resumed");
+    let agent_resumed_ask = open_asks_for(&mut v, &paused_agent.key)
+        .into_iter()
+        .find(|a| a.ask == hrow_resumed.ask)
+        .expect("resumed agent must appear on ladder once admin role grant is resumed");
+    done(
+        v.call_signed(
+            &paused_agent.key,
+            ANSWER,
+            &AnswerArgs {
+                ask: agent_resumed_ask.ask,
+                reply: Reply::ApproveOnce,
+                proof: ProofKind::HolderKey,
+                effect: agent_resumed_ask.effect,
+            },
+            log_place(),
+        ),
+        &ANSWER,
+    );
+    let (_, ref_resumed) = v.ticks_and_refusals(4);
+    assert!(
+        ref_resumed.is_empty(),
+        "resumed agent approval tick must have no refusals: {ref_resumed:?}"
+    );
+    done(
+        v.call_named_signed(
+            &resumed_call,
+            &proposer.key,
+            ADD_TO_ROOM,
+            resumed_frame,
+            place,
+        ),
+        &ADD_TO_ROOM,
+    );
+    assert!(
+        in_room(&mut v, target_resumed.0),
+        "target approved by resumed agent must join room"
     );
 }

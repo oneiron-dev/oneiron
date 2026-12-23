@@ -173,6 +173,9 @@ fn ordinary(
                 })
             })
     };
+    let non_act_pause = held_act_power
+        .is_none()
+        .then(|| judge::pause_after(read, &chain).unwrap_or(core_decls::setting::Value::Absent));
     let (holds_power, role) = if is_owner {
         (true, None)
     } else if held_act_power.is_some() {
@@ -183,6 +186,9 @@ fn ordinary(
             None => (false, None),
         }
     } else {
+        let after = non_act_pause
+            .as_ref()
+            .unwrap_or(&core_decls::setting::Value::Absent);
         let verdict = core_grant::judge(
             &core_decls::grant::Holder::person(by),
             power,
@@ -194,10 +200,15 @@ fn ordinary(
             times.authority,
         );
         match &verdict {
-            core_grant::Verdict::Yes(allowed) if non_proposal(allowed) => {
+            core_grant::Verdict::Yes(allowed)
+                if non_proposal(allowed) && judge::allowed_not_paused(read, allowed, after) =>
+            {
                 let role = allowed.under.iter().find_map(|u| {
                     let id = u.basis.grant()?;
-                    f.grant.grant(&id).and_then(|(g, _)| g.role.clone())
+                    f.grant
+                        .grant(&id)
+                        .filter(|(_, state)| *state == core_grant::GrantState::Standing)
+                        .and_then(|(g, _)| g.role.clone())
                 });
                 (true, role)
             }
@@ -250,7 +261,14 @@ fn ordinary(
                 &chain,
                 times.authority,
             );
-            if matches!(&verdict, core_grant::Verdict::Yes(allowed) if non_proposal(allowed)) {
+            let after = non_act_pause
+                .as_ref()
+                .unwrap_or(&core_decls::setting::Value::Absent);
+            if matches!(
+                &verdict,
+                core_grant::Verdict::Yes(allowed)
+                    if non_proposal(allowed) && judge::allowed_not_paused(read, allowed, after)
+            ) {
                 live_holders.insert(holder);
             }
         }

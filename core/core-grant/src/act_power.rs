@@ -1551,11 +1551,39 @@ impl<'a> JudgeCtx<'a> {
 
     fn check_paused(&self, g: &Grant) -> Result<(), Refusal> {
         match self.pause_ctx {
-            Some((rec_now, pause_after, last_use_of)) => {
+            Some((rec_now, pause_after, last_use_of))
+                if pause_after.as_int().is_some()
+                    && crate::access::is_app_or_agent(&g.holder, self.people) =>
+            {
                 crate::access::paused(g, last_use_of(&g.id), pause_after, self.people, rec_now)
             }
-            None => Ok(()),
+            _ => Ok(()),
         }
+    }
+
+    fn check_delegate_parents_paused(&self, ver: &Grant) -> Result<(), Refusal> {
+        if !ver.kind.is_delegate()
+            || !matches!(self.pause_ctx, Some((_, pause_after, _)) if pause_after.as_int().is_some())
+        {
+            return Ok(());
+        }
+        let mut cur = ver.parent;
+        let mut depth = 0u8;
+        while let Some(parent_id) = cur {
+            if depth >= 8 {
+                break;
+            }
+            let Some(pver) = version_of(self.part, &parent_id, self.at_parents) else {
+                break;
+            };
+            self.check_paused(&pver)?;
+            if !pver.kind.is_delegate() {
+                break;
+            }
+            cur = pver.parent;
+            depth += 1;
+        }
+        Ok(())
     }
 
     fn enforce_machine_reach(
@@ -1602,7 +1630,10 @@ impl<'a> JudgeCtx<'a> {
             let Some(ver) = version_of(self.part, &g.id, self.at_parents) else {
                 continue;
             };
-            if let Err(r) = self.check_paused(&ver) {
+            if let Err(r) = self
+                .check_paused(&ver)
+                .and_then(|()| self.check_delegate_parents_paused(&ver))
+            {
                 first_err.get_or_insert(r);
                 continue;
             }
@@ -1663,7 +1694,10 @@ impl<'a> JudgeCtx<'a> {
         {
             return false;
         }
-        if pver.kind.is_proposal() || !self.grant_reaches_unexpired(&pver, branch_power) {
+        if pver.kind.is_proposal()
+            || !self.grant_reaches_unexpired(&pver, branch_power)
+            || self.check_paused(&pver).is_err()
+        {
             return false;
         }
         let parent_gives = crate::judge::is_owner_grant(&pver)
@@ -4657,6 +4691,104 @@ mod tests {
         assert!(
             !check_at(&part_depth, &people_depth, hop_holders[8], 100),
             "9 delegate hops exceed depth 8 limit"
+        );
+    }
+
+    #[test]
+    fn delegate_parent_paused_revokes_act_power() {
+        let mut env = Env::new(&["owner", "child"], &["parent_agent"]);
+        let verb = Name::new("fed.offer.make");
+        let power = act_power_name(verb.as_str()).unwrap();
+        let desc = ActPowerDescriptor::new(
+            Name::new("fed"),
+            Some([7u8; 32]),
+            verb.clone(),
+            verb,
+            power.clone(),
+            None,
+            BTreeSet::new(),
+            true,
+            Some(Loss::SecretLeaving),
+        )
+        .unwrap();
+
+        let parent_grant = GrantId(Id::of(P, &[b"paused-parent-grant"]));
+        let child_grant = GrantId(Id::of(P, &[b"paused-child-grant"]));
+        env.part.insert(
+            Grant {
+                id: parent_grant,
+                holder: env.holder("parent_agent"),
+                role: None,
+                powers: [power.clone(), powers::GIVE].into_iter().collect(),
+                reach: Reach::Vault,
+                giver: Giver::Person(env.person("owner")),
+                parent: None,
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                narrowings: Vec::new(),
+            },
+            GrantState::Standing,
+            None,
+        );
+        env.part.insert(
+            Grant {
+                id: child_grant,
+                holder: env.holder("child"),
+                role: None,
+                powers: [power].into_iter().collect(),
+                reach: Reach::Vault,
+                giver: Giver::Person(env.person("parent_agent")),
+                parent: Some(parent_grant),
+                kind: GrantKind::Delegate {
+                    ends: Moment(1_000),
+                },
+                line_maxima: BTreeMap::new(),
+                narrowings: Vec::new(),
+            },
+            GrantState::Standing,
+            None,
+        );
+
+        let table = RoleTable::read(&default_role_table());
+        let chain = ParentChain::default();
+        let pause_after = Value::Int(50);
+
+        let judge_at = |rec_now: u64| {
+            judge_act_power(
+                &env.part,
+                &env.people,
+                table.as_ref(),
+                &ActPowerQuery {
+                    descriptor: &desc,
+                    holder: env.holder("child"),
+                    reach: &Reach::Vault,
+                    chain: &chain,
+                    route: ActPowerRoute::Direct {
+                        direct_owner_eligible: false,
+                        machine_reach: AgentReach::Acts,
+                        run_grants: None,
+                    },
+                    context: ActPowerContext::Live {
+                        authority_now: Moment(100),
+                        recording_now: Moment(rec_now),
+                        pause_after: &pause_after,
+                        last_use_of: &|gid| (*gid == parent_grant).then_some(Moment(10)),
+                    },
+                    role_presets: None,
+                },
+                true,
+                None,
+            )
+            .is_allowed()
+        };
+
+        assert!(
+            judge_at(50),
+            "unpaused agent parent keeps child delegate active"
+        );
+        assert!(
+            !judge_at(60),
+            "paused agent parent must immediately revoke child delegate act power"
         );
     }
 }

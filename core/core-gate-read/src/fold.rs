@@ -1156,9 +1156,7 @@ pub(super) fn owner_at(f: &Folded, act: &SignedAct, person: PersonId) -> bool {
             .standing_of(&Holder::person(person))
             .iter()
             .any(|g| {
-                g.role == Some(core_grant::roles::OWNER)
-                    && g.reach == Reach::Vault
-                    && core_grant::stands_for(&f.grant, &g.id, &at)
+                core_grant::judge::is_owner_grant(g) && core_grant::stands_for(&f.grant, &g.id, &at)
             })
 }
 
@@ -1526,10 +1524,6 @@ pub(crate) fn signer_act_power_opened_at(
     core_decls::grant::GrantBasis::None
 }
 
-/// Historical non-proposal act-power check for a named `person` (such as the signer of an
-/// ancestor `checkin.once_yes`) evaluated at `act`'s parents and stamp. Never counts a
-/// proposal-only Grant (`allowed.proposal_only`), and never uses shipped role defaults on
-/// old-form acts.
 /// True when `act`'s signer holds a live `GrantKind::Proposal` grant for `verb`'s act power at
 /// `reach` among `act`'s ancestors (never grants autonomous execution; only enables an authorized
 /// non-proposal holder's ordinary `ApproveOnce` to count).
@@ -1574,9 +1568,11 @@ pub(super) fn signer_act_power_proposal_at(
     false
 }
 
-/// Non-proposal act-power check for a named `person` evaluated at `act`'s parents and stamp,
-/// including shipped role defaults (used when folding ordinary `checkin.once_yes` approvals signed
-/// by a legitimate non-Owner holder of the verb's act power).
+/// Historical non-proposal act-power check for a named `person` (such as the signer of an
+/// ordinary `checkin.once_yes` approval) evaluated at `act`'s parents and stamp through
+/// `Folded::act_power_at`. Includes shipped role defaults where the active descriptor declares
+/// them (shut / Owner-only descriptors have empty `role_defaults`), and never counts a
+/// proposal-only Grant (`allowed.proposal_only`).
 pub(super) fn person_holds_act_power_non_proposal_at(
     f: &Folded,
     view: &dyn View,
@@ -1610,45 +1606,6 @@ pub(super) fn person_holds_act_power_non_proposal_at(
         };
         return matches!(
             f.act_power_at(&query),
-            core_grant::ActPowerJudgement::Allowed(allowed) if !allowed.proposal_only
-        );
-    }
-    false
-}
-
-pub(super) fn person_act_power_opened_non_proposal_at(
-    f: &Folded,
-    view: &dyn View,
-    cx: &FoldContext<'_>,
-    act: &SignedAct,
-    person: PersonId,
-    verb: &Name,
-    reach: &Reach,
-) -> bool {
-    if !f.people.is_in(&person) {
-        return false;
-    }
-    let chain = project_chain_at(view, f, Some(*reach));
-    if let Some(desc) = f.act_power_descriptor(cx.tables, verb) {
-        let id = act.id();
-        let at = act_at(f, id, act);
-        let query = core_grant::ActPowerQuery {
-            descriptor: &desc,
-            holder: Holder::person(person),
-            reach,
-            chain: &chain,
-            route: core_grant::ActPowerRoute::Historical {
-                direct_owner_eligible: false,
-                signer_excluded: false,
-            },
-            context: core_grant::ActPowerContext::Historical {
-                act_moment: act.body.at,
-                act: &at,
-            },
-            role_presets: None,
-        };
-        return matches!(
-            f.act_power_at_without_role_defaults(&query),
             core_grant::ActPowerJudgement::Allowed(allowed) if !allowed.proposal_only
         );
     }
@@ -2548,17 +2505,58 @@ fn scope_standing(
         .grant
         .standing_of(&Holder::person(person))
         .iter()
-        .any(|g| {
-            g.role == Some(core_decls::grant::roles::ADMIN)
-                && g.reach == Reach::Vault
-                && core_grant::stands_for(&f.grant, &g.id, &at)
-        });
+        .any(|g| historical_vault_admin_grant_stands(f, g, act, &at));
     let standing = if admin {
         VaultStanding::Admin
     } else {
         VaultStanding::Other
     };
     (standing, None)
+}
+
+/// True when `g` is a standing non-proposal vault-wide `ADMIN` Grant at `act`'s parents and stamp,
+/// including full Delegate parent chain standing (parent standing, `stands_for`, unexpired, vault
+/// reach, non-proposal, and parent holder still in `People`).
+fn historical_vault_admin_grant_stands(
+    f: &Folded,
+    g: &core_grant::Grant,
+    act: &SignedAct,
+    at: &core_grant::ActAt<'_>,
+) -> bool {
+    if g.role != Some(core_decls::grant::roles::ADMIN)
+        || g.reach != Reach::Vault
+        || g.kind.is_proposal()
+        || g.kind.ends().is_some_and(|e| act.body.at >= e)
+        || !core_grant::stands_for(&f.grant, &g.id, at)
+    {
+        return false;
+    }
+    let mut cur = g;
+    let mut depth = 0u8;
+    while cur.kind.is_delegate() {
+        if depth >= 8 {
+            return false;
+        }
+        let Some(parent_id) = cur.parent else {
+            return false;
+        };
+        let Some((parent, state)) = f.grant.grant(&parent_id) else {
+            return false;
+        };
+        if state != core_grant::GrantState::Standing
+            || core_grant::HolderPerson::as_person(&parent.holder)
+                .is_some_and(|p| !f.people.is_in(&p))
+            || parent.kind.is_proposal()
+            || parent.kind.ends().is_some_and(|e| act.body.at >= e)
+            || parent.reach != Reach::Vault
+            || !core_grant::stands_for(&f.grant, &parent.id, at)
+        {
+            return false;
+        }
+        cur = parent;
+        depth += 1;
+    }
+    true
 }
 
 /// Verified verb-local Owner-access opening for a single signed Scope operation at its target

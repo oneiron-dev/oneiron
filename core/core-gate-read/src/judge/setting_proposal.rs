@@ -13,9 +13,9 @@
 //! holder acceptance commits the edit under a current holder's own authority.
 
 use super::{
-    Judged, Power, ProvedActor, WaitFacts, agent_reach_of, holders_of, mark_of_key,
-    not_paused_after, owner_grants_naming_for_reach, pack_holder, parent_chain_of, pause_after,
-    proposal_grant, role_table_in_force, role_under, scope_of, who_may_change_key,
+    Judged, Power, ProvedActor, WaitFacts, agent_reach_of, delegate_parents_stand_live, holders_of,
+    mark_of_key, not_paused_after, owner_grants_naming_for_reach, pack_holder, parent_chain_of,
+    pause_after, proposal_grant, role_table_in_force, role_under, scope_of, who_may_change_key,
 };
 use crate::types::ReadState;
 use crate::view::Reader;
@@ -670,6 +670,7 @@ fn in_scope_at_place(
                 read.times.recording,
             )
             .is_ok()
+            && delegate_parents_stand_live(read, g, &at, chain, pause_val, |_| true)
     });
     if has_grant_at_place {
         return true;
@@ -810,6 +811,7 @@ pub(super) fn ladder_for_proposal(
             .remove(&core_checkin::GuardedEffect::SecurityControlOff.name());
     }
 
+    let pause_val = pause_after(read, &power.chain).unwrap_or(Value::Absent);
     let mut eligible_delegated = Vec::new();
     let mut candidates = BTreeMap::new();
     for p in delegated.iter().chain(all_owners.iter()).copied() {
@@ -825,8 +827,10 @@ pub(super) fn ladder_for_proposal(
             now,
         );
         let role = match &verdict {
-            Verdict::Yes(a) => role_under(read, a, &holder),
-            Verdict::No(_) => None,
+            Verdict::Yes(a) if not_paused_after(read, a, &pause_val).is_ok() => {
+                role_under(read, a, &holder)
+            }
+            _ => None,
         };
         let is_own = is_owner(p, grant, people);
         let actor = core_checkin::Actor {
@@ -1042,8 +1046,10 @@ pub fn answerer_role(read: &ReadState, person: PersonId, place: &Place) -> Optio
         read.times.authority,
     );
     match verdict {
-        Verdict::Yes(a) => role_under(read, &a, &holder),
-        Verdict::No(_) => None,
+        Verdict::Yes(a) if super::not_paused(read, &a, &chain).is_ok() => {
+            role_under(read, &a, &holder)
+        }
+        _ => None,
     }
 }
 

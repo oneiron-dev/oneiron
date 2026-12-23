@@ -503,7 +503,7 @@ fn opening_once_yes_entry_authorized(
             let owner_authorizes = entry.approver_is_owner
                 && entry.approver_step_up
                 && owner_at(authority, act, entry.approver);
-            let approver_holds_act_power = super::person_act_power_opened_non_proposal_at(
+            let approver_holds_act_power = super::person_holds_act_power_non_proposal_at(
                 authority,
                 view,
                 cx,

@@ -417,6 +417,18 @@ impl Vault {
         self.tell(CallId::of(&[name.as_bytes()]), key, verb, frame.encode(), place)
     }
 
+    /// Like [`Vault::call_named`], signing any acts the Gate asks of `key`'s device ("sign this first").
+    pub fn call_named_signed(
+        &mut self,
+        name: &str,
+        key: &KeyHandle,
+        verb: Name,
+        frame: ActInput,
+        place: Place,
+    ) -> CallAnswer {
+        self.tell_signed(CallId::of(&[name.as_bytes()]), key, verb, frame, place)
+    }
+
     /// The keys on the device, for a test that holds the vault's Gate itself, without a host.
     pub fn device_keys(&self) -> DeviceKeys {
         DeviceKeys(self.device.clone())
