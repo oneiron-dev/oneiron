@@ -8,6 +8,12 @@ pub mod keys {
     /// carries [`crate::pack::warnings::CODE_NOT_TESTED_YET`], and its tests still run at their tick with the verdict
     /// recorded. On: the code waits as a candidate until a passing verdict or a lifted hold. An unreadable value reads on.
     pub const HOLD_CODE_UNTIL_ITS_TESTS_PASS: Name = Name::new("pack.hold_code_until_its_tests_pass");
+    /// Whether every changed declaration of a compiled pack waits for the Owner's `pack.accept_upgrade`,
+    /// even when it asks nothing beyond the version in force (`Widening::is_empty()`). A boolean, the
+    /// Owner's (risky); off by default. Off: a newer compiled pack declaration that asks nothing beyond
+    /// the version in force lands automatically at open, keeping its Grant (PK-6) and owing its test run.
+    /// On: every change waits for `pack.accept_upgrade`. An unreadable value reads on.
+    pub const ASK_ON_EVERY_UPGRADE: Name = Name::new("pack.ask_on_every_upgrade");
 }
 
 /// The plain warning words of Pack's answers: the act went through, and the answer says what to know.

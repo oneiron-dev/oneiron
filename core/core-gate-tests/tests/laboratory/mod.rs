@@ -749,6 +749,46 @@ impl Lab {
         peer
     }
 
+    /// A second machine of the Owner's in its own folder, paired with a full copy and carrying
+    /// `self.packs`, so it can be closed and reopened with another build (`reopen_with`).
+    pub fn pair_in_folder(&mut self) -> Lab {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keystore::open(&dir.path().join("keys")).unwrap();
+        let mut peer = OpenArgs::new(StoreAt::Folder(dir.path().join("vault")), keys, self.next())
+            .compiled(self.packs.iter().map(|p| p.0.clone()).collect())
+            .bodies(self.packs.iter().map(|p| p.1.clone()).collect())
+            .ports((self.ports)())
+            .start(Start::Joining)
+            .open()
+            .unwrap();
+        let link = ShowLinkArgs {
+            reach: Reach::Vault,
+            answer: Some(LinkAnswer {
+                owner: self.owner,
+                class: MachineClass::Yours,
+            }),
+            temporary: None,
+        };
+        let pin: ChallengeBoundPin = self.read(OWNER, SHOW_LINK, &link);
+        let t = self.next();
+        let reply = peer
+            .answer_pairing_as(&pin, DeviceClass::Computer, t)
+            .unwrap();
+        self.owner(REDEEM, &reply);
+        let (machine, level) = (MachineId(peer.machine()), ResidenceLevel::FullCopy);
+        self.owner(SET_RESIDENCE, &ResidenceArgs { machine, level });
+        self.exchange(&mut peer);
+        Lab {
+            gate: peer,
+            owner: self.owner,
+            clock: self.clock,
+            start: Rooting::Unrooted,
+            packs: self.packs.clone(),
+            ports: self.ports.clone(),
+            dir,
+        }
+    }
+
     /// The Owner's archive of this vault, brought into the empty copy of a new machine.
     pub fn restored(&mut self) -> Gate {
         let files = self.read(OWNER, EXPORT, &());

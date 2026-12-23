@@ -51,6 +51,7 @@ pub fn is_structural_table(table: &Name) -> bool {
             | "setting.fit"
             | "pack.catalogue"
             | "pack.version_hash"
+            | "pack.auto_landed"
             | "machine.machine"
             | "project.in_force"
             | "project.root"

@@ -196,6 +196,31 @@ fn filtered(gate: &Gate, snapshot: &Snapshot, units: Vec<Unit>, only: Option<&Ro
 }
 
 /// [`filtered`], with the number of units left out because the large bytes they use cannot be read here now.
+/// Keeps outgoing `CatalogueUnit`s PK-7 proved in a rooted vault: when a pack's catalogue row on
+/// this machine moved via local non-widening auto-land (so its current pin has no Owner `ACT_INSTALL`
+/// in `gate.folded.pins`), send the saved Owner-proved catalogue row instead so peers on older or
+/// newer builds converge cleanly without breaking PK-7.
+fn proved_catalogue_unit(gate: &Gate, snapshot: &Snapshot, unit: Unit) -> Option<Unit> {
+    let Unit::Catalogue(c) = unit else {
+        return Some(unit);
+    };
+    if !gate.folded.rooted {
+        return Some(Unit::Catalogue(c));
+    }
+    let Some(pack) = core_pack::read_body(&c.row.body).map(|r| r.name().clone()) else {
+        return Some(Unit::Catalogue(c));
+    };
+    let Some(pins) = gate.folded.pins.get(&pack) else {
+        return Some(Unit::Catalogue(c));
+    };
+    if core_pack::proved_by_installs(&c.key, &c.row, pins) {
+        return Some(Unit::Catalogue(c));
+    }
+    let kept = crate::open::read_proved_catalogue(snapshot, &pack)?;
+    core_pack::proved_by_installs(&c.key, &kept, pins)
+        .then(|| Unit::Catalogue(core_replica::CatalogueUnit::new(c.key, kept)))
+}
+
 fn filtered_counted(gate: &Gate, snapshot: &Snapshot, units: Vec<Unit>, only: Option<&RowKey>) -> (Vec<Unit>, usize) {
     let asked = |u: &Unit| only.is_none_or(|key| matches!(u, Unit::Row(c) if c.key == *key));
     let rooted = gate.folded.rooted;
@@ -209,7 +234,11 @@ fn filtered_counted(gate: &Gate, snapshot: &Snapshot, units: Vec<Unit>, only: Op
         left_out += usize::from(!read);
         read
     };
-    let units: Vec<Unit> = units.into_iter().filter(|u| sent(u)).collect();
+    let units: Vec<Unit> = units
+        .into_iter()
+        .filter_map(|u| proved_catalogue_unit(gate, snapshot, u))
+        .filter(|u| sent(u))
+        .collect();
     (core_replica::name_uses(units, &uses), left_out)
 }
 

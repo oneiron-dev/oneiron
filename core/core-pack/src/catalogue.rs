@@ -31,6 +31,9 @@ pub const WORK_TEST_RUN: Name = Name::new("pack.test_run");
 /// upgrade or reinstall deletes or changes it: it outlives the catalogue row. Every door that brings a hash in reads it.
 pub const TABLE_VERSION_HASH: Name = Name::new("pack.version_hash");
 pub const KIND_VERSION_HASH: Name = Name::new("pack.version_hash");
+/// Records which compiled packs landed automatically at open on this machine, from which version to which.
+pub const TABLE_AUTO_LANDED: Name = Name::new("pack.auto_landed");
+pub const KIND_AUTO_LANDED: Name = Name::new("pack.auto_landed");
 /// The kind of the owner's signed act that installs or upgrades a pack and names its hash (PK-7).
 pub const ACT_INSTALL: Name = Name::new("pack.install");
 
@@ -501,6 +504,106 @@ fn port_calls(d: &Declaration) -> BTreeSet<(Name, Name, Name)> {
     d.verbs.iter().flat_map(|v| v.ports.iter().map(|c| (v.name.clone(), c.port.clone(), c.operation.clone()))).collect()
 }
 
+/// One non-widening compiled pack upgrade that landed automatically at open on this machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoLanded {
+    pub pack: Name,
+    pub from: Version,
+    pub to: Version,
+}
+
+/// Key of one [`TABLE_AUTO_LANDED`] record for `pack` moving from `from` to `to`.
+pub fn auto_landed_key(pack: &Name, from: Version, to: Version) -> RowKey {
+    RowKey::new(TABLE_AUTO_LANDED, format!("{pack}@{from}->{to}").as_bytes())
+}
+
+/// Every auto-landed upgrade recorded on this machine, sorted by `(pack, from, to)`.
+/// Malformed or misfiled rows are skipped.
+pub fn read_auto_landed(view: &dyn View) -> Vec<AutoLanded> {
+    let mut entries = Vec::new();
+    for (key, row) in view.scan(&TABLE_AUTO_LANDED, b"") {
+        let Some(entry) = row.read::<AutoLanded>() else {
+            continue;
+        };
+        if auto_landed_key(&entry.pack, entry.from, entry.to).key == key {
+            entries.push(entry);
+        }
+    }
+    entries.sort_by(|a, b| (&a.pack, a.from, a.to).cmp(&(&b.pack, b.from, b.to)));
+    entries
+}
+
+/// True when `new` loosens (or changes incompatibly) the [`core_rows::store::ReaderRule`] of any
+/// kind that `old` declared.
+pub fn kind_readers_widened(old: &Declaration, new: &Declaration) -> bool {
+    use core_rows::store::ReaderRule;
+    let same_or_narrower = |was: ReaderRule, now: ReaderRule| -> bool {
+        was == now
+            || matches!(
+                (was, now),
+                (
+                    ReaderRule::Undeclared | ReaderRule::AnyoneInThePlace,
+                    ReaderRule::Holders
+                        | ReaderRule::SubjectAndOwner
+                        | ReaderRule::ReadersOfSources
+                )
+            )
+    };
+    old.kinds.iter().any(|was| {
+        new.kinds
+            .iter()
+            .find(|now| now.name == was.name)
+            .is_some_and(|now| !same_or_narrower(was.readers, now.readers))
+    })
+}
+
+/// True when `new` alters, drops, renames the kind of, or clears `owner_only` on any shipped text
+/// `old` kept for the Owners.
+pub fn owner_only_texts_changed(old: &Declaration, new: &Declaration) -> bool {
+    use crate::files::text::{OwnerBring, judge_non_owner_bring, shipped_files};
+    let brought = shipped_files(new);
+    shipped_files(old)
+        .iter()
+        .any(|kept| judge_non_owner_bring(kept, &brought) != OwnerBring::Allowed)
+}
+
+/// True when `new` widens execution or forwarding surface beyond [`Widening`]: changing `body` form,
+/// adding a verb to `runs_caller_program`, adding a bridge `carries` entry, removing a verb from
+/// `direct_only` while keeping the verb, or subscribing to a newly heard kind.
+fn surface_widened(old: &Declaration, new: &Declaration) -> bool {
+    if old.body != new.body {
+        return true;
+    }
+    if new
+        .runs_caller_program
+        .iter()
+        .any(|verb| !old.runs_caller_program.contains(verb))
+    {
+        return true;
+    }
+    if new.carries.iter().any(|carry| !old.carries.contains(carry)) {
+        return true;
+    }
+    if old.direct_only.iter().any(|verb| {
+        new.verbs.iter().any(|decl| decl.name == *verb) && !new.direct_only.contains(verb)
+    }) {
+        return true;
+    }
+    new.hears.iter().any(|kind| !old.hears.contains(kind))
+}
+
+/// Whether `new` may land automatically over `old` when `pack.ask_on_every_upgrade` is off:
+/// same pack, strictly newer version, empty [`Widening`], no kind reader rule loosened,
+/// no Owner-only shipped text altered, and no execution/bridge surface widened.
+pub fn can_auto_land(old: &Declaration, new: &Declaration) -> bool {
+    new.name == old.name
+        && new.version > old.version
+        && widening(old, new).is_empty()
+        && !kind_readers_widened(old, new)
+        && !owner_only_texts_changed(old, new)
+        && !surface_widened(old, new)
+}
+
 // ---------------------------------------------------------------------------------------------
 // The moves: each reads the row, passes the table, and answers with a Batch
 // ---------------------------------------------------------------------------------------------
@@ -969,6 +1072,104 @@ pub fn accept_declared(view: &dyn View, new: &Declaration, place: Place) -> Resu
     Ok((wider, owing_test_run(write(Some(&found), &mut row, place, true), new)))
 }
 
+/// Moves an active pack's pin automatically to a strictly newer, non-widening compiled declaration
+/// (ARCH-0053, PK-6): no Grant is given, the Grant that came with the old pin counts under the new
+/// one, any candidate beside the pin is dropped (keeping bytes for live rows, PK-1), the test run
+/// of new code is owed (`WORK_TEST_RUN`) with its verdict recorded on the active row, and the
+/// transition is recorded in [`TABLE_AUTO_LANDED`] so the Owner can read it afterwards.
+pub fn auto_land_upgrade(
+    view: &dyn View,
+    new: &Declaration,
+    place: Place,
+) -> Result<(AutoLanded, Batch), Refusal> {
+    if is_reserved(&new.name) {
+        return Err(Refusal::new(
+            words::RESERVED_NAME,
+            format!(
+                "{} is the core's own name or a notion's; no pack may auto-land it",
+                new.name
+            ),
+        ));
+    }
+    validate(new)?;
+    let (found, mut row) = need_row(view, &new.name)?;
+    if row.state != S::Active {
+        return Err(Refusal::new(
+            words::UPGRADE_WAITS,
+            format!(
+                "the pack {} is not active; only an active pack auto-lands",
+                new.name
+            ),
+        ));
+    }
+    if row.apart.is_some() {
+        return Err(Refusal::new(
+            words::UPGRADE_WAITS,
+            format!(
+                "the pack {} has pins standing apart; an explicit pick is required",
+                new.name
+            ),
+        ));
+    }
+    let old = row.declaration(&row.choice.pin.hash)?;
+    if old.pin() != row.choice.pin {
+        return Err(Refusal::new(
+            words::NOT_PROVED,
+            format!(
+                "the declaration held for {} does not match its pin in force",
+                new.name
+            ),
+        ));
+    }
+    if new.version <= old.version {
+        return Err(Refusal::new(
+            words::VERSION_NOT_NEWER,
+            format!(
+                "the pack {} {} is not newer than the version in force, {}",
+                new.name, new.version, old.version
+            ),
+        ));
+    }
+    if !can_auto_land(&old, new) {
+        return Err(Refusal::new(
+            words::UPGRADE_WAITS,
+            format!(
+                "the upgrade of {} {} asks beyond {} and waits for pack.accept_upgrade",
+                new.name, new.version, old.version
+            ),
+        ));
+    }
+    PACK_LIFE.go(row.state, M::AcceptUpgrade, S::Active)?;
+    one_hash_per_version(view, Some(&row), new, row.upgrade.as_ref().map(|u| &u.pin))?;
+    if let Some(up) = row.upgrade.clone() {
+        let live = live_held(view, &row)?;
+        row.upgrade = None;
+        release_upgrade_bytes(&mut row, &up, &live);
+    }
+    row.held.insert(new.content_hash(), new.encode());
+    let was = row.choice.pin.hash;
+    row.gives.remove(&was);
+    row.came_with
+        .values_mut()
+        .filter(|h| **h == was)
+        .for_each(|h| *h = new.content_hash());
+    row.choice = row.choice.then(new.pin());
+    row.verdict = None;
+    let record = AutoLanded {
+        pack: new.name.clone(),
+        from: old.version,
+        to: new.version,
+    };
+    let record_key = auto_landed_key(&record.pack, record.from, record.to);
+    let record_expected = view
+        .get(&record_key)
+        .map_or(Expected::Absent, |r| Expected::Version(r.version()));
+    let batch = owing_test_run(write(Some(&found), &mut row, place, true), new)
+        .expect(record_key.clone(), record_expected)
+        .put(Draft::of(record_key, KIND_AUTO_LANDED, place, &record));
+    Ok((record, batch))
+}
+
 /// The candidate beside the pin is dropped; the pin stays. Liveness is read in `view`.
 pub fn drop_upgrade(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
     drop_upgrade_judged(view, pack, |row| live_held(view, row), place)
@@ -1139,6 +1340,8 @@ pub fn proved_by_installs(key: &RowKey, row: &Row, pins: &BTreeSet<[u8; 32]>) ->
     named(&c.choice.pin) && check_proof(&c, &InstallAct { pin: c.choice.pin.clone() }).is_ok() && c.upgrade.as_ref().map_or(true, |u| named(&u.pin))
 }
 
+#[cfg(test)]
+mod auto_land_tests;
 #[cfg(test)]
 mod given_tests;
 #[cfg(test)]

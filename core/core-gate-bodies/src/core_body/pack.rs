@@ -28,7 +28,9 @@ use core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS;
 use core_decls::setting::{CompareRule, PlaceKind, SetBy, SlotStanding, Value, ValueType};
 use core_grant::{HolderPerson, Reach, judge::OwnerAccessIn};
 use core_pack::verbs as pv;
-use core_pack::{BodyHere, CarriedGive, CatalogueRow, Here, PackState, Verdict, Widening};
+use core_pack::{
+    AutoLanded, BodyHere, CarriedGive, CatalogueRow, Here, PackState, Verdict, Widening,
+};
 use core_pack_api::{ActContext, Declaration, Pin, PlaceFrom, VerbDecl};
 use core_rows::store::{Batch, RowKey, View, Want};
 use core_scope::ParentChain;
@@ -328,6 +330,10 @@ pub struct CatalogueEntry {
     /// Setting classes the declaration in force asks for (`TrustAsked::setting_classes`),
     /// sorted lexicographically; `None` when no declaration in force can be read.
     pub setting_classes_asked: Option<Vec<Name>>,
+    /// Non-widening compiled pack upgrades of this pack that landed automatically at open on this
+    /// machine (`from -> to`), sorted by version.
+    #[serde(default)]
+    pub auto_landed: Vec<AutoLanded>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -411,6 +417,7 @@ impl NotHereListed {
 /// its verbs run here (PK-4); without them, `here` is not known.
 pub(crate) fn listing(view: &dyn View, bodies: Option<&[BodyHere]>) -> CatalogueListing {
     let (rows, unreadable) = core_pack::read_catalogue(view);
+    let auto_landed_all = core_pack::read_auto_landed(view);
     let packs = rows
         .into_iter()
         .map(|row| {
@@ -419,6 +426,20 @@ pub(crate) fn listing(view: &dyn View, bodies: Option<&[BodyHere]>) -> Catalogue
                 .as_ref()
                 .and_then(|pin| row.declaration(&pin.hash).ok())
                 .map(|decl| decl.trust_asked.setting_classes.into_iter().collect());
+            let in_force_versions: BTreeSet<_> = row
+                .was_in_force()
+                .into_iter()
+                .filter_map(|hash| row.declaration(&hash).ok().map(|d| d.version))
+                .collect();
+            let auto_landed = auto_landed_all
+                .iter()
+                .filter(|entry| {
+                    entry.pack == *row.name()
+                        && in_force_versions.contains(&entry.to)
+                        && row.choice.saw.iter().any(|p| p.version == entry.from)
+                })
+                .cloned()
+                .collect();
             CatalogueEntry {
                 name: row.name().clone(),
                 holder_id: crate::judge::pack_holder(row.name()).id,
@@ -428,6 +449,7 @@ pub(crate) fn listing(view: &dyn View, bodies: Option<&[BodyHere]>) -> Catalogue
                 verdict: row.verdict,
                 here: bodies.map(|b| core_pack::here(&row, b).into()),
                 setting_classes_asked,
+                auto_landed,
             }
         })
         .collect();

@@ -4,6 +4,8 @@
 mod laboratory;
 use core_base::register::Name;
 use core_decls::grant::powers;
+use core_decls::pack::keys::ASK_ON_EVERY_UPGRADE;
+use core_decls::setting::Value;
 use core_gate::core_body::part_a::memory::{SEARCH, SearchHit, SearchQuery};
 use core_memory::index::term_id;
 use core_pack::verbs::ACCEPT_UPGRADE;
@@ -73,6 +75,7 @@ fn a_compiled_packs_new_build_refiles_only_at_the_owners_accept_narrowing_then_w
         }
     };
     check(&mut lab, false);
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
     let steps = [
         (1, ReaderRule::Holders, true),
         (2, ReaderRule::Undeclared, false),

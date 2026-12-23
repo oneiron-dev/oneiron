@@ -325,11 +325,8 @@ pub fn lead_grant_on(v: &mut Vault, lead: LetIn, maxima: BTreeMap<Id, u64>) -> I
 pub fn upgraded(v: &mut Vault, build: Build, packs: &[Declaration]) {
     v.build = build;
     v.reopen();
-    let accept = core_pack::verbs::ACCEPT_UPGRADE;
     for pack in packs {
-        let told = frame(pack.encode());
-        let answer = v.owner_frame(accept.clone(), told, core_vault::log::log_place());
-        v.done_or_confirmed(answer, &accept);
+        v.accept_upgrade(pack);
     }
 }
 

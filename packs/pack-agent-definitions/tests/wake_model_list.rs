@@ -485,10 +485,12 @@ fn old_rows_are_read_after_the_upgrade() {
 fn older() -> Declaration {
     let version = Version::new(0, 0, 1);
     assert!(version < VERSION);
-    Declaration {
+    let mut d = Declaration {
         version,
         ..declaration()
-    }
+    };
+    d.grant_asked.powers.remove(&verbs::TAKE_FETCHED);
+    d
 }
 
 fn a_digest_covers_the_labels_and_an_old_one_is_unchanged() {

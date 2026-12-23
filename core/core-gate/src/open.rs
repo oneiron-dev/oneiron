@@ -310,10 +310,21 @@ pub const VERB_MACHINE_KEYS_STATED: Name = Name::new("gate.machine_keys_stated")
 pub const VERB_AFTER_RESTART: Name = Name::new("gate.after_restart");
 /// The verb a receipt of the jobs armed on a machine that became the home names.
 pub const VERB_HOME_JOBS_ARMED: Name = Name::new("gate.home_jobs_armed");
+/// The verb a receipt of non-widening compiled pack upgrades landed automatically at open names.
+pub const VERB_PACK_AUTO_LANDED: Name = Name::new("gate.pack_auto_landed");
 
 /// The names the receipts of `open` carry as their verb: none is a verb of the table of verbs.
 pub fn receipt_words() -> Vec<Name> {
-    vec![VERB_FIRST_COMMIT, VERB_ROOTING, VERB_OPEN, VERB_PAIRING_ANSWERED, VERB_MACHINE_KEYS_STATED, VERB_AFTER_RESTART, VERB_HOME_JOBS_ARMED]
+    vec![
+        VERB_FIRST_COMMIT,
+        VERB_ROOTING,
+        VERB_OPEN,
+        VERB_PAIRING_ANSWERED,
+        VERB_MACHINE_KEYS_STATED,
+        VERB_AFTER_RESTART,
+        VERB_HOME_JOBS_ARMED,
+        VERB_PACK_AUTO_LANDED,
+    ]
 }
 
 /// The purpose of the fingerprint that turns a piece sealed under a new file key into fresh bytes.
@@ -418,6 +429,23 @@ fn local_key() -> RowKey {
 
 fn machine_key_row() -> RowKey {
     RowKey::new(crate::kinds::TABLE_LOCAL, b"machine_key")
+}
+
+/// Local-only key in `gate.local` holding the last Owner-proved `pack.catalogue` row of `pack`
+/// before a local non-widening auto-land overwrote it, so outgoing sync continues to send only
+/// PK-7-proved catalogue units to peers.
+fn proved_catalogue_key(pack: &Name) -> RowKey {
+    let mut key = b"proved_catalogue/".to_vec();
+    key.extend_from_slice(pack.as_str().as_bytes());
+    RowKey::new(crate::kinds::TABLE_LOCAL, key)
+}
+
+/// Reads the saved Owner-proved `pack.catalogue` row of `pack` kept on this machine, if any.
+pub(crate) fn read_proved_catalogue(
+    view: &dyn View,
+    pack: &Name,
+) -> Option<core_rows::store::Row> {
+    view.get(&proved_catalogue_key(pack))?.read()
 }
 
 /// The public half of the signing key this machine made before its first commit (card T26): the one key that
@@ -589,6 +617,7 @@ impl Gate {
         if !empty {
             // Card T27: a deposit whose put never committed (the process ended between the two) is dropped here.
             crate::tick::deposits::sweep(&mut gate)?;
+            auto_land_packs(&mut gate, &core, times)?;
             upkeep(&mut gate, times)?;
             // A Grant taken back ends the open tries under it BEFORE the recovery marks them.
             let _ = crate::tick::recheck_grants(&mut gate, times);
@@ -785,6 +814,183 @@ fn signing_key_here(keystore: &Keystore, folded: &Folded, machine: Id) -> Option
     };
     let root = folded.vault.root().and_then(|r| held(r.key));
     root.or_else(|| folded.machine.record(&core_machine::MachineId(machine)).and_then(|r| held(r.key)))
+}
+
+/// True when Pack's Setting `pack.ask_on_every_upgrade` is on (or unreadable / default lost: fail
+/// closed). Reads through an overlay containing this build's new defaults and folded settings so a
+/// vault upgraded from before the key existed reads its default (`false`) unless the Owner set it on.
+fn ask_on_every_upgrade(gate: &Gate, view: &dyn View) -> bool {
+    let keys = &gate.tables.keys;
+    let mut over = overlay::Overlay::new(view);
+    if let Ok(new_keys) = core_setting::keys_new_in_build(view, keys) {
+        let _ = over.take_in(new_keys);
+    }
+    let _ = over.take_in(core_setting::projection_at_open(
+        view,
+        &gate.folded.setting,
+        keys,
+        gate.folded.rooted,
+    ));
+    let value = core_setting::value_in_force(
+        &over,
+        keys,
+        &core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
+        &core_setting::ReadAt::vault(),
+    )
+    .map(|v| v.value)
+    .unwrap_or(core_decls::setting::Value::Bool(true));
+    value != core_decls::setting::Value::Bool(false)
+}
+
+/// Outcome of inspecting one catalogue row for automatic non-widening landing at open.
+enum AutoLandStep {
+    Skip,
+    Deferred,
+    Landed(Batch),
+}
+
+/// Returns the linked declaration eligible to auto-land over `row`, or `None`.
+fn auto_land_candidate<'a>(
+    gate: &'a Gate,
+    row: &core_pack::CatalogueRow,
+) -> Option<&'a core_pack_api::Declaration> {
+    if row.state != core_pack::PackState::Active
+        || row.apart.is_some()
+        || core_pack::is_reserved(row.name())
+    {
+        return None;
+    }
+    let pin = row.pin_in_force()?;
+    let linked = gate.compiled.iter().find(|d| d.name == *row.name())?;
+    if linked.version <= pin.version {
+        return None;
+    }
+    if linked.body.carries_code() && !gate.bodies.iter().any(|b| b.pin() == linked.pin()) {
+        return None;
+    }
+    let old = row.declaration(&pin.hash).ok()?;
+    (old.pin() == pin && core_pack::can_auto_land(&old, linked)).then_some(linked)
+}
+
+/// Builds the local-only save of the last Owner-proved `pack.catalogue` row so outgoing sync stays
+/// PK-7 proved after a local auto-land.
+fn save_proved_catalogue_batch(
+    gate: &Gate,
+    view: &dyn View,
+    over: &overlay::Overlay<'_>,
+    pack: &Name,
+) -> Batch {
+    if !gate.folded.rooted {
+        return Batch::new();
+    }
+    let row_key = core_pack::row_key(pack);
+    let Some(found_row) = view.get(&row_key) else {
+        return Batch::new();
+    };
+    let proved = gate
+        .folded
+        .pins
+        .get(pack)
+        .is_some_and(|pins| core_pack::proved_by_installs(&row_key, &found_row, pins));
+    if !proved {
+        return Batch::new();
+    }
+    let key = proved_catalogue_key(pack);
+    let expected = over
+        .get(&key)
+        .map_or(Expected::Absent, |r| Expected::Version(r.version()));
+    Batch::new()
+        .expect(key.clone(), expected)
+        .put(Draft::of(key, crate::kinds::KIND_LOCAL, vault_place(), &found_row))
+}
+
+/// Evaluates one catalogue row for auto-landing against `over`.
+fn auto_land_one(
+    gate: &Gate,
+    view: &dyn View,
+    over: &mut overlay::Overlay<'_>,
+    row: &core_pack::CatalogueRow,
+) -> AutoLandStep {
+    let Some(linked) = auto_land_candidate(gate, row) else {
+        return AutoLandStep::Skip;
+    };
+    let asked_by = |pack: &Name| {
+        core_pack::read_row(over, pack)
+            .ok()
+            .flatten()
+            .and_then(|(_, r)| r.declaration(&r.pin_in_force()?.hash).ok())
+            .map(|d| d.grant_asked.powers)
+            .unwrap_or_default()
+    };
+    if core_pack::check_install(&gate.tables, linked).is_err()
+        || core_pack::hooks_that_waited_ask_the_power(&gate.tables, linked, &asked_by).is_err()
+    {
+        return AutoLandStep::Deferred;
+    }
+    let Ok((_, pack_batch)) = core_pack::auto_land_upgrade(over, linked, vault_place()) else {
+        return AutoLandStep::Skip;
+    };
+    let saved = save_proved_catalogue_batch(gate, view, over, &linked.name);
+    AutoLandStep::Landed(over.take_in(pack_batch.and(saved)))
+}
+
+/// Auto-lands any installed, active compiled pack whose declaration linked into this build is
+/// strictly newer and asks nothing beyond the version in force (`core_pack::can_auto_land`), unless
+/// `pack.ask_on_every_upgrade` is on. Rebuilds tables immediately so `upkeep` and subsequent calls
+/// see the new pin in force with no Owner act and no extra reopen.
+fn auto_land_packs(
+    gate: &mut Gate,
+    core: &core_pack_api::Declaration,
+    times: Times,
+) -> Result<(), Refusal> {
+    let initial = gate.store.snapshot();
+    match read_local(&initial) {
+        None => return Ok(()),
+        Some(l) if l.made_with == MadeWith::Joining && !gate.folded.rooted => return Ok(()),
+        Some(_) => {}
+    }
+    if ask_on_every_upgrade(gate, &initial) {
+        return Ok(());
+    }
+    for pass in 0..gate.compiled.len().max(1) {
+        let view = gate.store.snapshot();
+        let (rows, _) = core_pack::read_catalogue(&view);
+        let mut over = overlay::Overlay::new(&view);
+        let mut batch = Batch::new();
+        let (mut landed_any, mut skipped_check) = (false, false);
+        for row in &rows {
+            match auto_land_one(gate, &view, &mut over, row) {
+                AutoLandStep::Skip => {}
+                AutoLandStep::Deferred => skipped_check = true,
+                AutoLandStep::Landed(part) => {
+                    batch = batch.and(part);
+                    landed_any = true;
+                }
+            }
+        }
+        if !landed_any {
+            break;
+        }
+        let call = CallId::of(&[
+            b"pack auto land",
+            &gate.boot.to_stored(),
+            &(pass as u64).to_le_bytes(),
+        ]);
+        let plan = plan_of(
+            call,
+            VERB_PACK_AUTO_LANDED,
+            Holder::machine(gate.machine),
+            Origin::Host,
+            ReceiptEnd::Applied,
+            batch,
+        );
+        commit::commit_at(gate, plan, times)?;
+        rebuild_with(gate, core)?;
+        if !skipped_check {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// What Setting asks of every later open (the default rows of keys new in this build, and its rows as the fold gives

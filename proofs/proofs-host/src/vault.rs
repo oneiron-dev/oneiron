@@ -753,7 +753,16 @@ impl Vault {
     }
 
     /// The Owner takes up another version of an installed pack; the build that is open holds its body.
+    /// When a non-widening compiled pack upgrade already landed automatically at open at this exact
+    /// pin, nothing remains to accept.
     pub fn accept_upgrade(&mut self, declaration: &Declaration) {
+        let already = core_pack::read_row(&self.host().gate().store.snapshot(), &declaration.name)
+            .ok()
+            .flatten()
+            .is_some_and(|(_, row)| row.pin_in_force() == Some(declaration.pin()));
+        if already {
+            return;
+        }
         const ACCEPT: Name = Name::new("pack.accept_upgrade");
         let taken = self.owner_frame(ACCEPT, ActInput { args: declaration.encode(), ..ActInput::default() }, core_vault::log::log_place());
         self.done_or_confirmed(taken, &ACCEPT);

@@ -162,6 +162,10 @@ fn openings_of_the_core() {
         v.build.compiled.push(lamp.clone());
         v.reopen();
         v.install(&lamp);
+        v.put_setting(
+            core_pack_api::decls::pack::keys::ASK_ON_EVERY_UPGRADE,
+            core_pack_api::decls::setting::Value::Bool(true),
+        );
         let note = PutRecordInput {
             kind: TABLE_RECORD,
             text: "gone".into(),

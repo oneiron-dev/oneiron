@@ -67,10 +67,14 @@ pub use body::{
 };
 pub use build::{HookEntry, RoleCheck, SuppliedRules, Tables, VerbEntry, check_install, hooks_that_waited_ask_the_power, check_operation, check_role_rows, open_tables, open_tables_with, put_together, put_together_with};
 pub use catalogue::{
-    ACT_INSTALL, BodyHere, CarriedGive, CatalogueRow, Here, InstallAct, KIND_CATALOGUE, PACK_LIFE, PackMove, PackState, PinChoice, PinsMeet,
-    KIND_VERSION_HASH, TABLE_CATALOGUE, TABLE_VERSION_HASH, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, Widening, accept_declared, accept_upgrade, accept_upgrade_given, agent_tapped_in, carry_give, check_proof, drop_upgrade,
-    drop_upgrade_given, first_commit, forget, grant_came_with, grant_counts, here, install, install_given, kept_kinds, lift_hold, live_held, live_held_for, meet, pick, pins_owed_a_test_run, proved_by_installs, read_body,
-    read_catalogue, read_row, record_verdict, remove, remove_given, replace, replace_given, row_key, row_written, rows_remain, signed_give_came_with, switch_off,
+    ACT_INSTALL, AutoLanded, BodyHere, CarriedGive, CatalogueRow, Here, InstallAct, KIND_AUTO_LANDED, KIND_CATALOGUE,
+    KIND_VERSION_HASH, PACK_LIFE, PackMove, PackState, PinChoice, PinsMeet, TABLE_AUTO_LANDED, TABLE_CATALOGUE,
+    TABLE_VERSION_HASH, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, Widening, accept_declared,
+    accept_upgrade, accept_upgrade_given, agent_tapped_in, auto_land_upgrade, auto_landed_key, can_auto_land, carry_give,
+    check_proof, drop_upgrade, drop_upgrade_given, first_commit, forget, grant_came_with, grant_counts, here, install,
+    install_given, kept_kinds, kind_readers_widened, lift_hold, live_held, live_held_for, meet, owner_only_texts_changed,
+    pick, pins_owed_a_test_run, proved_by_installs, read_auto_landed, read_body, read_catalogue, read_row, record_verdict,
+    remove, remove_given, replace, replace_given, row_key, row_written, rows_remain, signed_give_came_with, switch_off,
     switch_on, upgrade, upgrade_given, widening,
 };
 pub use declaration::{
@@ -241,6 +245,7 @@ pub fn kinds() -> Vec<KindDecl> {
     vec![
         KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_CATALOGUE, TABLE_CATALOGUE, Shape::Table) },
         KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_VERSION_HASH, TABLE_VERSION_HASH, Shape::Table) },
+        KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_AUTO_LANDED, TABLE_AUTO_LANDED, Shape::Table) },
     ]
 }
 
@@ -270,7 +275,22 @@ pub mod verbs {
 /// [`accept_upgrade_given`].
 pub fn setting_keys() -> Vec<core_decls::setting::KeyDecl> {
     use core_decls::setting::{CompareRule, KeyDecl, Value};
-    vec![KeyDecl::new(core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter).risky()]
+    vec![
+        KeyDecl::new(
+            core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS,
+            Value::Bool(false),
+            Value::Bool(true),
+            CompareRule::TrueIsStricter,
+        )
+        .risky(),
+        KeyDecl::new(
+            core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
+            Value::Bool(false),
+            Value::Bool(true),
+            CompareRule::TrueIsStricter,
+        )
+        .risky(),
+    ]
 }
 
 /// Pack's part of the core's own declaration: its kinds, its effect, its verbs, its words, its Setting. The
