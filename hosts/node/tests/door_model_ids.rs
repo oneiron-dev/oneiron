@@ -163,9 +163,9 @@ fn through_door(door: &Path, proved: Vec<Value>) -> (Value, Value, Value) {
     assert_eq!(model["row"]["body"]["subject"], "en1");
     assert_eq!(model["row"]["body"]["value"], "en1");
     assert_eq!(model["row"]["place"], "sp1");
-    // Unlike the deduplicated write, every plain read gets its own receipt.
-    // Check each against the committed one after serving.
-    assert_ne!(shown["receipt"]["id"], plain["receipt"]["id"]);
+    // Unlike the write, neither plain read left a receipt, so each was handed the call's first.
+    // What each was handed is checked after serving.
+    assert_eq!(shown["receipt"]["id"], plain["receipt"]["id"]);
     assert_eq!(shown["output_raw"], plain["output_raw"]);
     assert_eq!(shown["output"], plain["output"]);
 
@@ -245,9 +245,14 @@ fn canonical_before_judgment_and_only_the_marked_view_gets_a_second_rendering() 
     let (key, plain, shown) = client.join().unwrap();
     let snapshot = host.gate().store_snapshot();
     for result in [&plain, &shown] {
-        let id = serde_json::from_value(result["receipt"]["id"].clone()).unwrap();
-        let committed = core_gate::commit::read_receipt(&snapshot, &id).unwrap();
-        assert_eq!(result["receipt"], json!(committed));
+        let handed: core_gate::Receipt = serde_json::from_value(result["receipt"].clone()).unwrap();
+        assert_eq!(result["receipt"], json!(handed), "every id in full");
+        assert_eq!(
+            (handed.call, &handed.verb, handed.place),
+            (CallId::of(&[b"see"]), &READ, place())
+        );
+        let kept = core_gate::commit::read_receipt(&snapshot, &handed.id);
+        assert_eq!(kept, None, "a plain read leaves no receipt");
     }
     let raw = core_base::hex::decode_vec_any_case(plain["output_raw"].as_str().unwrap()).unwrap();
     assert_eq!(forms.output(&READ, &raw).unwrap(), plain["output"]);

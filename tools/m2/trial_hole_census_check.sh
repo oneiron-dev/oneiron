@@ -8,7 +8,8 @@
 # (its time of change), as orphan_start_mark.sh does. It writes the loop's hooks.jsonl as the company's loop does (start
 # and end rows with session, turn, began) and ONE upgrade's run.log (census, UPGRADED, final checks), then, in order:
 #   stretch 1: loop turn A (ja-ocr-turn-...) starts and is killed (no end, its mark aged); loop turn B's start closes it
-#     (ENDED WITHOUT AN END: a product hole) and ends; then ONE read by the seat's key outside every turn (notes.list)
+#     (ENDED WITHOUT AN END: a product hole) and ends; then ONE read by the seat's key outside every turn (notes.list):
+#     a plain read leaves no receipt, so the census is given the door's own log (--log), which holds it
 #   the upgrade: its check's window holds a start of no session and no words (hook-start-cbf29ce484222325-..., aged) and a
 #     start named upgrade-check-... with no room whose end is lost (its mark stays in sessions-open)
 #   stretch 2: loop turn C's start ends the aged mark of no words with no turn (a start-mark-ended note); inside C a
@@ -16,7 +17,8 @@
 # It passes when the census prints stretch 1 VOID by 1 read (its turns A and B and A's product hole listed, in no total),
 # stretch 2 counted (the check's window voids none): turns 2, product holes 0, apparatus holes 2 (the note of the
 # no-words mark and the upgrade-check mark), to look at 1 (the nameless start after the first named turn), and its last
-# line 'trial census: 2 stretches (1 VOID): 2 turns, 0 product holes, 2 apparatus holes, 1 to look at ...'.
+# line 'trial census: 2 stretches (1 VOID): 2 turns, 0 product holes, 2 apparatus holes, 1 to look at ...'; and when the
+# same census with no log says that it counts no plain read (it cannot see the one in stretch 1).
 # With no M1_PROGRAM it builds this tree's program first (cargo).
 #   [M1_PROGRAM=<oneiron>] bash tools/m2/trial_hole_census_check.sh [--keep]
 # The census's lines, then the last line: "trial hole census: ... green" or "trial hole census: red, <first unexpected
@@ -151,10 +153,15 @@ rc=$?
 [ "$rc" = 0 ] || red "$(sed -n 's/^RED //p' "$T/holes.out" | head -1)$(tail -n 5 "$T/holes.err" | cut -c1-300)"
 made=$(tail -1 "$T/holes.out")
 got() { python3 -I -c 'import json, sys; print(json.loads(sys.argv[1])[sys.argv[2]])' "$made" "$1"; }
-python3 -I "$m2/trial_hole_census.py" --program "$PA" --door "$DOOR_A" --seat "$(rec $CO person)" --place "$(rec $CO place)" \
-  --room "$(rec $CO room)" --keys "$FA/lead-$CO" --hooks "$T/hooks.jsonl" --upgrades "$T/upgrades" --from "$(got from)" --to "$(got to)" \
-  > "$T/census.out" 2> "$T/census.err" || red "the census gave exit $?: $(first "$T/census.err" "$T/census.out")"
+census() {
+  python3 -I "$m2/trial_hole_census.py" --program "$PA" --door "$DOOR_A" --seat "$(rec $CO person)" --place "$(rec $CO place)" \
+    --room "$(rec $CO room)" --keys "$FA/lead-$CO" --hooks "$T/hooks.jsonl" --upgrades "$T/upgrades" --from "$(got from)" --to "$(got to)" "$@"
+}
+census > "$T/bare.out" 2> "$T/census.err" || red "the census with no log gave exit $?: $(first "$T/census.err" "$T/bare.out")"
+grep -q '^reads: by the receipts alone (no --log and no --unit given): a plain read .* is NOT COUNTED here$' "$T/bare.out" || red "the census with no log does not say that it counts no plain read: $(grep -m1 '^reads: ' "$T/bare.out")"
+census --log "$T/a.run.log" > "$T/census.out" 2> "$T/census.err" || red "the census gave exit $?: $(first "$T/census.err" "$T/census.out")"
 cat "$T/census.out"
+grep -q "^reads: [0-9]* by a person's key in the door's own log from " "$T/census.out" || red "the census does not count the reads of the door's own log: $(grep -m1 '^reads: ' "$T/census.out")"
 s1=$(grep -m1 '^stretch ' "$T/census.out"); s2=$(grep '^stretch ' "$T/census.out" | sed -n 2p)
 [ "$(grep -c '^stretch ' "$T/census.out")" = 2 ] || red "the census printed $(grep -c '^stretch ' "$T/census.out") stretches, not 2"
 case "$s1" in *": VOID (0 acts, 1 reads by the seat's key outside its sessions, first "*": notes.list x1)"*) ;; *) red "stretch 1 is not VOID by the one read outside: ${s1:0:300}" ;; esac

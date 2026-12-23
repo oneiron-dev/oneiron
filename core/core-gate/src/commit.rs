@@ -9,7 +9,8 @@
 //! signed acts (folded as ONE run with `fold::fold_run`, each act on the state the ones before it
 //! leave), the plan's batch, what a changed Setting key's hook owes, the key of the call (GA-3),
 //! and the receipt (GA-1). It is applied with ONE `apply_proved`; only after it landed does the
-//! live folded state move.
+//! live folded state move. A plain read that changes no row leaves nothing: no commit, no receipt and no
+//! signature (DESIGN.md part 5; row plain-reads-leave-no-signed-receipt).
 //!
 //! A signed act made on this machine that the fold does not count refuses the whole plan with the
 //! rule's own word (nothing lands, not even a receipt); an act that ARRIVED (a plan whose end is
@@ -25,7 +26,8 @@
 //! - [`commit_made_with_at`]`(gate, plan, times, request, said)`: the same as `commit_at` or, with a request,
 //!   `commit_call_at`, and the receipt says what made the act's words (need N4).
 //! - [`commit_plain_read_at`]`(gate, plan, times, said)`: `commit_made_with_at` with no request, for a plain
-//!   read `call` judged: its commit may wait for the disk (`read_wait`).
+//!   read `call` judged: it leaves nothing, or, when a row stands beside its receipt, its commit may wait for the
+//!   disk (`read_wait`).
 //! - [`commit_acts_at`]`(gate, plan, times)`: the same as `commit_at`, and the fold's outcome of
 //!   each of `plan.acts` is given back (`receive`);
 //! - [`verdict_word`]`(step)`: the word a fold step's verdict row carries when the act did not count.
@@ -391,8 +393,10 @@ pub(crate) fn commit_measured_at(
     land_with_outcomes(gate, plan, times, request, said, false, Some(measure)).map(|(done, _)| done)
 }
 
-/// [`commit_made_with_at`] with no request, for a plain read `call` judged (`call::plain_read`): its commit waits for
-/// the disk when its final ops hold its receipt's own rows alone (`read_wait`), and lands at once otherwise.
+/// [`commit_made_with_at`] with no request, for a plain read `call` judged (`call::plain_read`). Nothing is stored,
+/// signed or committed when its commit would hold its receipt alone: the receipt goes back to the caller and nowhere
+/// else. With a hook's note beside its receipt its commit waits for the disk (`read_wait`), and with any other row it
+/// lands at once.
 #[allow(dead_code)]
 pub(crate) fn commit_plain_read_at(
     gate: &mut Gate,
@@ -510,7 +514,7 @@ fn land_with_outcomes(
     times: Times,
     request: Option<Id>,
     said: Said,
-    may_wait: bool,
+    plain: bool,
     measure_ctx: Option<run_measure::CallContext>,
 ) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
     // The Gate's own steps read every row, of any kind (store's notes: `snapshot()` stays raw).
@@ -783,6 +787,17 @@ fn land_with_outcomes(
         cost: said.cost,
         partial: said.partial,
     };
+    // A plain read leaves no receipt (DESIGN.md part 5; row plain-reads-leave-no-signed-receipt): when this commit
+    // would hold the receipt alone, no row is stored, nothing is signed and no commit is made. A row beside the
+    // receipt, and the record of a read of this call that left the vault, keep it: no change and no leaving is
+    // without its receipt (GA-1). That record is looked for by its key, so one whose body does not read back counts.
+    let of_call = plan.header.call.0.to_stored();
+    let leaves_nothing = plain
+        && ops.is_empty()
+        && before
+            .scan(&crate::kinds::TABLE_READ_LEFT, &of_call)
+            .is_empty();
+    let with_receipt = with_receipt && !leaves_nothing;
     let ops_before_receipt = ops.len();
     let mut has_signature = false;
     if with_receipt {
@@ -834,16 +849,23 @@ fn land_with_outcomes(
     );
     ops.extend(run_measure_ops);
     ops.extend(text_witness_ops);
-    let change = Change { expects, ops };
     // The step profile: the write path carries the handle of the host's call this commit is for.
     let steps = gate.steps_of(&plan.header.call);
-    gate.writer.handle.carry_steps(steps);
-    // A plain read's commit may wait for the disk, checked on these final ops (`read_wait`).
-    match gate
-        .writer
-        .apply(change, may_wait.then_some((&receipt.id, &plan.header.call)))
-    {
+    let landed = if leaves_nothing {
+        debug_assert!(ops.is_empty(), "a row beside a receipt that is not kept");
+        gate.writer
+            .apply_nothing(&expects, before.seq(), steps.as_ref())
+    } else {
+        gate.writer.handle.carry_steps(steps);
+        // A plain read's commit may wait for the disk, checked on these final ops (`read_wait`).
+        let read = plain.then_some((&receipt.id, &plan.header.call));
+        gate.writer.apply(Change { expects, ops }, read)
+    };
+    match landed {
         Ok(committed) => {
+            if leaves_nothing {
+                gate.reads_answered.keep(plan.header.call, times.authority);
+            }
             // h. Only now does the live folded state move.
             if let Some(next) = folded {
                 gate.folded = next;

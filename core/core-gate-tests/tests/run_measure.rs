@@ -2,7 +2,7 @@
 //! (CONTRACT.md §§B and E): Gate-local receipt measurements, keyed O(1) joins,
 //! pure stand-in producers without any pack dependency, opening denial binding,
 //! disjoint real `HoldRow` settlements by `(hold_id, take)`, Run try transitions,
-//! plain-read batching & non-interference, replay & same-call distinct receipts,
+//! a plain read that leaves nothing & non-interference, replay & same-call distinct receipts,
 //! immediate invalidation & sweep on erase/redaction/source-loss, and two-machine
 //! fail-closed locality.
 
@@ -10,6 +10,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_checkin::{ProofKind, Reply, classes};
 use core_decls::grant::{GrantKind, Holder, Reach, owner_open_key};
+use core_decls::schedule::DAY_MS;
 use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_gate::call::HandedValue;
 use core_gate::call::invitee::accept_on_own_proof;
@@ -1422,6 +1423,24 @@ impl TestVault {
         self.dev_call_with_id(dev, call, verb, args, place)
     }
 
+    /// A read that keeps its receipt, and so its measure: an agent's a day after its Grant was given, which stamps
+    /// the Grant's last_use row anew. A plain read leaves neither (row `plain-reads-leave-no-signed-receipt`).
+    fn kept_read<T: Serialize>(
+        &mut self,
+        verb: Name,
+        args: &T,
+        place: Place,
+    ) -> (Vec<u8>, Receipt) {
+        let agent = self.invite_agent(&format!("Reader of {verb}"));
+        let asked = [core_decls::grant::powers::READ, verb.clone()];
+        self.grant(Holder::person(agent.id), &asked, Reach::Vault);
+        self.clock += DAY_MS;
+        match self.dev_call(&agent, verb.clone(), args, place) {
+            CallAnswer::Done { output, receipt } => (output, receipt),
+            other => panic!("agent {verb} expected Done, got {other:?}"),
+        }
+    }
+
     fn put_record(&mut self, place: Place, text: &str, origin_tag: &str) -> (RowKey, Receipt) {
         let (raw, rec) = self.owner_done(
             memory::PUT_RECORD,
@@ -1503,7 +1522,7 @@ fn test_1_stand_in_producers_task_start_finish_anti_spoof_place_isolation_and_cl
     let pl_b = world("place-b");
 
     // 1. Closed read seam check: CoreCalls::run_evidence and bind_run_source remain closed defaults.
-    let (raw_seams, rec_seams) = tv.owner_done(VERB_EVIL_PROBE_SEAMS, &(), pl_a);
+    let (raw_seams, rec_seams) = tv.kept_read(VERB_EVIL_PROBE_SEAMS, &(), pl_a);
     let (w1, w2): (String, String) = postcard::from_bytes(&raw_seams).unwrap();
     assert_eq!(w1, "pack.no_receipt_read");
     assert_eq!(w2, "pack.no_receipt_read");
@@ -1553,7 +1572,7 @@ fn test_1_stand_in_producers_task_start_finish_anti_spoof_place_isolation_and_cl
     );
 
     // 4. Evil read-only verb tries to emit notes with zero owning writes -> ignored WITHOUT veto!
-    let (evil_r_out, rec_evil_r) = tv.owner_done(VERB_EVIL_READ_NOTE, &task_id, pl_a);
+    let (evil_r_out, rec_evil_r) = tv.kept_read(VERB_EVIL_READ_NOTE, &task_id, pl_a);
     assert_eq!(evil_r_out, b"read-ok");
     let m_evil_r = tv.measure(&rec_evil_r.id).expect("evil read measured");
     assert!(
@@ -2160,12 +2179,12 @@ fn test_3_real_core_run_try_transitions_waits_lease_complete_and_same_work_diffe
 }
 
 // -------------------------------------------------------------------------------------------------
-// Test 4: Ordinary agent plain read, batching, non-interference, replay, same-call distinct receipts
+// Test 4: A plain read leaves nothing; a kept read is measured, non-interference, replay, same-call distinct receipts
 // -------------------------------------------------------------------------------------------------
 
 #[test]
-fn test_4_plain_read_batching_non_interference_replay_and_same_call_distinct_receipts() {
-    let dir = tempfile::tempdir().expect("tempdir for real disk read-wait batching");
+fn test_4_plain_read_leaves_nothing_non_interference_replay_and_same_call_distinct_receipts() {
+    let dir = tempfile::tempdir().expect("tempdir for a real disk");
     let mut tv = TestVault::open(Start::OwnersKey, StoreAt::Folder(dir.path().to_path_buf()));
     let pl = world("read-world");
     let (rec_key, _) = tv.put_record(pl, "ORDINARY_RECORD_CONTENT", "rec-1");
@@ -2179,85 +2198,50 @@ fn test_4_plain_read_batching_non_interference_replay_and_same_call_distinct_rec
         ],
         Reach::Vault,
     );
-    // Warm-up read stamps the agent Grant's last_use row once; subsequent plain reads write only
-    // their own receipt + signature + local RunMeasure/reverse-deps and retain read-wait batching.
-    let warmup = tv.dev_call(&agent, VERB_TASK_READ, &rec_key, pl);
-    assert!(matches!(warmup, CallAnswer::Done { .. }), "{warmup:?}");
-    tv.gate.drain_waiting().unwrap();
 
-    let lines_before = tv
+    // 1. A read inside an act keeps its receipt though it changes no row: measured, zero receipt lines!
+    let (_, outer_rec) = tv.owner_done(
+        VERB_OUTER_CALL,
+        &OuterCallArgs {
+            read_record: rec_key.clone(),
+            task_args: PutTaskArgs {
+                task: tid("task-beside-a-read"),
+                attempt: None,
+                result: None,
+                use_entity: false,
+                record_to_read: None,
+                secret_prose: "BESIDE_A_READ".into(),
+            },
+        },
+        pl,
+    );
+    let m_read = tv
         .gate
         .store
         .snapshot()
-        .scan(&TABLE_RECEIPT_LINE, &[])
-        .len();
-    let lines_here_before = tv
-        .gate
-        .store
-        .snapshot()
-        .scan(&TABLE_RECEIPT_LINE_HERE, &[])
-        .len();
-
-    // 1. Ordinary agent plain read: measured, plain-read batching retained, zero extra receipt lines!
-    let read_call = tv.next_call("agent-plain-read");
-    let ans = tv.dev_call_with_id(&agent, read_call, VERB_TASK_READ, &rec_key, pl);
-    let (_, read_rec) = match ans {
-        CallAnswer::Done { output, receipt } => (output, receipt),
-        other => panic!("expected Done, got {other:?}"),
-    };
-
-    // Plain-read batching retained (disk WAL commit waits until drain_waiting)!
-    assert!(
-        tv.gate.durable_seq() < tv.gate.seq(),
-        "plain read must retain read-wait batching (durable_seq {} < seq {})",
-        tv.gate.durable_seq(),
-        tv.gate.seq()
-    );
-    assert!(
-        tv.gate.reads_due_in().is_some(),
-        "reads_due_in must report pending plain-read flush"
-    );
-    tv.gate.drain_waiting().unwrap();
-    assert_eq!(tv.gate.durable_seq(), tv.gate.seq());
-
-    // Measure exists with Read kind and exact actor/signature!
-    let m_read = tv.measure(&read_rec.id).expect("plain read measured");
-    assert_eq!(m_read.call, read_call);
-    assert_eq!(m_read.proof.actor, Holder::person(agent.id));
+        .scan(&TABLE_RUN_MEASURE, &[])
+        .into_iter()
+        .filter_map(|(_, row)| row.read::<RunMeasure>())
+        .find(|m| m.verb == VERB_TASK_READ && m.proof.outer == Some(outer_rec.call))
+        .expect("inner read measured");
     assert!(m_read.proof.signed);
     assert_eq!(
         m_read.call_measure.as_ref().unwrap().call_kind,
         CallKind::Read
     );
-    assert!(m_read.call_measure.as_ref().unwrap().is_read);
-    assert!(
-        tv.gate
-            .store
-            .snapshot()
-            .get(&RowKey::by_id(TABLE_RECEIPT_SIGNATURE, read_rec.id.0))
-            .is_some(),
-        "receipt signature row preserved"
-    );
 
-    // Non-interference: NO world-visible receipt line written by the measurement!
-    assert_eq!(
-        tv.gate
+    // Non-interference: NO receipt line written by the measurement!
+    for table in [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE] {
+        let lines = tv
+            .gate
             .store
             .snapshot()
-            .scan(&TABLE_RECEIPT_LINE, &[])
-            .len(),
-        lines_before,
-        "measurement must not add world-visible TABLE_RECEIPT_LINE rows"
-    );
-    assert_eq!(
-        tv.gate
-            .store
-            .snapshot()
-            .scan(&TABLE_RECEIPT_LINE_HERE, &[])
-            .len(),
-        lines_here_before,
-        "measurement must not add TABLE_RECEIPT_LINE_HERE rows"
-    );
+            .scan(&table, &m_read.receipt.0.to_stored());
+        assert!(
+            lines.is_empty(),
+            "measurement must not add {table} rows: {lines:?}"
+        );
+    }
 
     // Non-interference with record_filter: read stays Did::Read (NOT Did::Act)!
     let (raw_all, _) = tv.owner_done(
@@ -2270,7 +2254,7 @@ fn test_4_plain_read_batching_non_interference_replay_and_same_call_distinct_rec
             order: ReceiptsOrder::Newest,
             size: Some(50),
             acts_only: Some(false),
-            actor: Some(Holder::person(agent.id)),
+            actor: Some(m_read.proof.actor),
             non_applied: Some(false),
         },
         vault_place(),
@@ -2279,7 +2263,7 @@ fn test_4_plain_read_batching_non_interference_replay_and_same_call_distinct_rec
     let seen = page_all
         .receipts
         .iter()
-        .find(|i| i.receipt == read_rec.id)
+        .find(|i| i.receipt == m_read.receipt)
         .expect("read receipt in vault.receipts");
     assert_eq!(
         seen.did,
@@ -2297,15 +2281,60 @@ fn test_4_plain_read_batching_non_interference_replay_and_same_call_distinct_rec
             order: ReceiptsOrder::Newest,
             size: Some(50),
             acts_only: Some(true),
-            actor: Some(Holder::person(agent.id)),
+            actor: Some(m_read.proof.actor),
             non_applied: Some(false),
         },
         vault_place(),
     );
     let page_acts: ReceiptsCountedPage = postcard::from_bytes(&raw_acts).unwrap();
     assert!(
-        !page_acts.receipts.iter().any(|i| i.receipt == read_rec.id),
-        "acts_only must exclude ordinary plain read"
+        !page_acts
+            .receipts
+            .iter()
+            .any(|i| i.receipt == m_read.receipt),
+        "acts_only must exclude an ordinary read"
+    );
+
+    // A read a day after the agent Grant's last use stamps its last_use row anew, and keeps its receipt beside
+    // that row: the measure exists with Read kind and exact actor/signature!
+    tv.clock += DAY_MS;
+    let first_call = tv.next_call("agent-first-read");
+    let first_rec = match tv.dev_call_with_id(&agent, first_call, VERB_TASK_READ, &rec_key, pl) {
+        CallAnswer::Done { receipt, .. } => receipt,
+        other => panic!("expected Done, got {other:?}"),
+    };
+    let m_first = tv.measure(&first_rec.id).expect("kept read measured");
+    assert_eq!(m_first.call, first_call);
+    assert_eq!(m_first.proof.actor, Holder::person(agent.id));
+    assert!(m_first.proof.signed);
+    assert_eq!(
+        m_first.call_measure.as_ref().unwrap().call_kind,
+        CallKind::Read
+    );
+    assert!(m_first.call_measure.as_ref().unwrap().is_read);
+    assert!(
+        tv.gate
+            .store
+            .snapshot()
+            .get(&RowKey::by_id(TABLE_RECEIPT_SIGNATURE, first_rec.id.0))
+            .is_some(),
+        "receipt signature row preserved"
+    );
+
+    // The next is an ordinary agent plain read: no commit, so no receipt, no signature and no measurement!
+    let seq_before = tv.gate.seq();
+    let plain_rec = match tv.dev_call(&agent, VERB_TASK_READ, &rec_key, pl) {
+        CallAnswer::Done { receipt, .. } => receipt,
+        other => panic!("expected Done, got {other:?}"),
+    };
+    assert_eq!(tv.gate.seq(), seq_before, "a plain read makes no commit");
+    assert!(
+        tv.gate.reads_due_in().is_none(),
+        "a plain read leaves nothing to flush"
+    );
+    assert!(
+        tv.measure(&plain_rec.id).is_none(),
+        "a plain read leaves no receipt to measure"
     );
 
     // 2. Repeat returning a kept answer produces NO second measurement!
@@ -2819,9 +2848,9 @@ fn test_7_nested_deps_and_immediate_invalidation_and_sweep_on_erase_redaction_an
     assert!(rep.refused.is_empty(), "{:?}", rep.refused);
     assert!(tv.measure(&rec_outer.id).is_none());
 
-    // 3. REDACTION: plain read of a record -> redact -> WORK_REDACTION_SWEEP owed + immediate invalidation + sweep!
+    // 3. REDACTION: measured read of a record -> redact -> WORK_REDACTION_SWEEP owed + immediate invalidation + sweep!
     let (rec_redact_key, _) = tv.put_record(pl, "SECRET_WORD_TO_REDACT", "redact-src");
-    let (_, rec_read_before_redact) = tv.owner_done(VERB_TASK_READ, &rec_redact_key, pl);
+    let (_, rec_read_before_redact) = tv.kept_read(VERB_TASK_READ, &rec_redact_key, pl);
     assert!(tv.measure(&rec_read_before_redact.id).is_some());
 
     tv.owner_confirmed(
@@ -2960,10 +2989,10 @@ fn test_8_two_machine_sync_locality_fail_closed_arrivals_arrived_erase_and_zero_
     let peer_mid: MachineId = postcard::from_bytes(&raw_mid).unwrap();
     a.set_peer_full_copy(peer_mid);
 
-    // Machine A creates a record and reads it (creating local RunMeasure rows on A).
+    // Machine A creates a record and an agent reads it there (creating local RunMeasure rows on A).
     let pl = world("sync-world");
     let (rec_key, rec_put_a) = a.put_record(pl, "TOP_SECRET_SYNCED_RECORD", "sync-rec");
-    let (_, rec_read_a) = a.owner_done(VERB_TASK_READ, &rec_key, pl);
+    let (_, rec_read_a) = a.kept_read(VERB_TASK_READ, &rec_key, pl);
     assert!(a.measure(&rec_put_a.id).is_some());
     assert!(a.measure(&rec_read_a.id).is_some());
 
@@ -3017,6 +3046,8 @@ fn test_8_two_machine_sync_locality_fail_closed_arrivals_arrived_erase_and_zero_
     let t_sync2 = a.next_time();
     assert!(exchange_until_quiet(&mut a.gate, &mut b, t_sync2, 8).quiet);
 
+    // A day after the Grant was given: the read stamps its last use anew, so its receipt is kept and measured.
+    a.clock += DAY_MS;
     let t_read_b = a.next_time();
     let call_b = CallId::of(&[b"read-on-b"]);
     let presented_b = agent.proof(&b, call_b, t_read_b);

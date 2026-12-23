@@ -1,15 +1,17 @@
-//! The door's side of a plain read's commit that waits for the disk (row read-receipts-reach-disk-as-one-group).
-//! `call` judges the read (`call::plain_read`); the door checks it again on the final ops of its commit, which may
-//! hold only the receipt's own rows, its signature and at most one measurement row of its call, and applies it with
-//! [`core_store::WriteHandle::apply_or_wait`]. A commit that waits gives no `ProofOfCommit`, so it does not move
-//! [`Writer::last_proof`]. The Gate's calls here write the commits that wait, as a host must before anything leaves
-//! the machine, at `stop`, and at the age bound of its loop.
+//! The door's side of a plain read (`call::plain_read` judges it). One that would leave its receipt alone makes no
+//! commit at all ([`Writer::apply_nothing`]; row plain-reads-leave-no-signed-receipt). One a hook left a note on has a
+//! commit, which waits for the disk (row read-receipts-reach-disk-as-one-group): the door checks it again on its final
+//! ops, which may hold only the receipt's own rows, its signature and at most one measurement row of its call, and
+//! applies it with [`core_store::WriteHandle::apply_or_wait`]. A commit that waits gives no `ProofOfCommit`, so it does
+//! not move [`Writer::last_proof`]. The Gate's calls here write the commits that wait, as a host must before anything
+//! leaves the machine, at `stop`, and at the age bound of its loop.
 
 use super::{TABLE_RECEIPT_PLACE_OPENING, TABLE_RECEIPT_SIGNATURE, Writer, receipt_key};
 use crate::Gate;
 use crate::types::{CallId, ReceiptId};
 use core_base::register::Refusal;
-use core_rows::store::{Change, Committed, Op, RowKey};
+use core_rows::store::{Change, Committed, Expectation, Op, RowKey};
+use core_rows::time::{Step, StepHandle};
 use core_store::Landed;
 use std::time::Duration;
 
@@ -42,6 +44,24 @@ fn is_its_row(key: &RowKey, receipt: &ReceiptId) -> bool {
 }
 
 impl Writer {
+    /// In place of the commit of a plain read that leaves nothing: what the Store would refuse that commit for is
+    /// asked (a pin that no longer holds, a store that takes no more writes), and the answer is `at`, the commit the
+    /// read was judged on. Nothing is written, signed or published, and the last proof stays. The commit's steps in
+    /// the profile begin and end back to back, so the call's chain stays whole.
+    pub(super) fn apply_nothing(
+        &self,
+        expects: &[Expectation],
+        at: u64,
+        steps: Option<&StepHandle>,
+    ) -> Result<Committed, Refusal> {
+        Step::StoreBuild.begins(steps);
+        self.handle.check_expects(expects)?;
+        for step in [Step::JournalAppend, Step::JournalSync, Step::Publish] {
+            step.begins(steps);
+        }
+        Ok(Committed { seq: at })
+    }
+
     /// Applies the change of one commit. With `read`, the receipt and the call of a plain read `call` judged, it
     /// waits for the disk when its final ops are its receipt's own ([`only_its_receipt`]); else it is applied and
     /// proved as every change is. Only a commit on the disk becomes the last proof.

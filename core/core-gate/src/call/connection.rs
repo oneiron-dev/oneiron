@@ -15,10 +15,12 @@ use core_base::fingerprint::Id;
 use core_base::register::Refusal;
 use core_decls::grant::Holder;
 use core_people::Presented;
+use core_rows::scope::Moment;
 use core_rows::store::View;
 use core_rows::time::Step;
 use core_secret::PublicKey;
 use core_vault::VaultId;
+use std::collections::VecDeque;
 
 /// A caller key proved once by a fresh challenge handshake against one open Gate.
 ///
@@ -132,8 +134,47 @@ pub(super) fn dispatch_host_call(
     seen
 }
 
-/// True when this machine has already recorded any receipt for `call` (covers plain reads,
-/// which keep no `gate.call` row alongside writes and held acts).
+/// The most plain reads [`ReadsAnswered`] keeps.
+const READS_ANSWERED_MOST: usize = 4096;
+
+/// The plain reads an open Gate answered, which leave nothing in the store (row plain-reads-leave-no-signed-receipt).
+/// The proof of a call and a handshake sign the same challenge, so the proof of a read, seen on its way, must bind no
+/// connection ([`Gate::bind_key`]). Memory of this open Gate only, and bounded: of the reads let go from the list, and
+/// of those answered before this open, one moment stands, and a handshake asked no later than it is refused.
+#[derive(Debug, Default)]
+pub(crate) struct ReadsAnswered {
+    kept: VecDeque<(CallId, Moment)>,
+    let_go: Moment,
+}
+
+impl ReadsAnswered {
+    /// Of a Gate opened at `opened`: every read before this open was asked no later.
+    pub(crate) fn since(opened: Moment) -> ReadsAnswered {
+        ReadsAnswered {
+            kept: VecDeque::new(),
+            let_go: opened,
+        }
+    }
+
+    /// The plain read `call` was answered at `answered`, with nothing stored.
+    pub(crate) fn keep(&mut self, call: CallId, answered: Moment) {
+        if self.kept.len() == READS_ANSWERED_MOST
+            && let Some((_, oldest)) = self.kept.pop_front()
+        {
+            self.let_go = self.let_go.max(oldest);
+        }
+        self.kept.push_back((call, answered));
+    }
+
+    /// True when a plain read was asked under `call`, or may have been: it was asked at `asked`, no later than a read
+    /// that is no longer in the list.
+    fn may_have(&self, call: &CallId, asked: Moment) -> bool {
+        asked <= self.let_go || self.kept.iter().any(|(kept, _)| kept == call)
+    }
+}
+
+/// True when this machine has already recorded any receipt for `call` (covers acts that keep no
+/// `gate.call` row: a refused act, a read that put a row). A plain read leaves none ([`ReadsAnswered`]).
 fn has_receipt_for_call(view: &dyn View, machine: &Id, call: &CallId) -> bool {
     (1u8..=9u8).any(|tag| {
         let id = ReceiptId::of(&[
@@ -210,10 +251,11 @@ impl Gate {
         }
         if commit::find_call(&snapshot, &call).is_some()
             || has_receipt_for_call(&snapshot, &self.machine, &call)
+            || self.reads_answered.may_have(&call, asked.authority)
         {
             return Err(Refusal::new(
                 crate::words::CALL_ID_REUSED,
-                "the handshake call id was already used",
+                "the handshake call id was already used, or asked too long ago to say it was not",
             ));
         }
         let actor = resolve_key_actor(&self.folded, key)?;
@@ -605,5 +647,73 @@ mod tests {
         let req = bound_req("no verb", Name::new("no.such.verb"), &());
         refused(gate.call_bound(&bound, req, at(1_130)));
         assert_eq!(shown(), [0; 0], "a refusal commits nothing");
+    }
+
+    /// A plain read leaves no receipt that would tell its call id was used: after the vault was closed and opened
+    /// again, its proof still binds no connection, since it was asked before the open. One asked after it binds.
+    #[test]
+    fn a_plain_reads_proof_binds_no_connection_after_the_vault_is_opened_again() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let open = |times: Times| {
+            Gate::open(OpenArgs {
+                store: StoreAt::Folder(dir.path().join("vault")),
+                keystore: Keystore::open(&dir.path().join("keys")).expect("a keystore"),
+                compiled: Vec::new(),
+                bodies: Vec::new(),
+                ports: Ports::default(),
+                start: Start::OwnersKey,
+                first_person: "Ann".into(),
+                times,
+            })
+            .expect("the vault opens")
+        };
+        let mut gate = open(at(1_000));
+        let name = "a read before the stop";
+        done(owner_call(
+            &mut gate,
+            name,
+            vault_verbs::READ,
+            &(),
+            at(1_200),
+        ));
+        let call = CallId::of(&[name.as_bytes()]);
+        let seen_on_its_way = gate
+            .present_signing_key(call, at(1_200))
+            .expect("owner signs");
+        drop(gate);
+
+        let gate = open(at(2_000));
+        let err = gate
+            .bind_key(call, &seen_on_its_way, at(1_200))
+            .expect_err("the proof of a read binds no connection");
+        assert_eq!(err.word, crate::words::CALL_ID_REUSED);
+        let handshake = CallId::of(&[b"a handshake after the open"]);
+        let presented = gate
+            .present_signing_key(handshake, at(2_100))
+            .expect("owner signs");
+        gate.bind_key(handshake, &presented, at(2_100))
+            .expect("a handshake asked after the open binds");
+    }
+
+    /// The list of the reads answered is bounded and fails closed: with the oldest let go, a handshake asked no later
+    /// than it is refused, whatever its call id, and one asked later is told by its call id alone.
+    #[test]
+    fn a_read_let_go_from_the_list_refuses_the_handshakes_asked_no_later() {
+        let read = |n: usize| CallId::of(&[&n.to_le_bytes()]);
+        let fresh = CallId::of(&[b"fresh"]);
+        let mut answered = ReadsAnswered::since(Moment(50));
+        for n in 0..READS_ANSWERED_MOST {
+            answered.keep(read(n), Moment(100));
+        }
+        assert!(answered.may_have(&read(0), Moment(200)));
+        assert!(answered.may_have(&fresh, Moment(50)), "before the open");
+        assert!(!answered.may_have(&fresh, Moment(100)), "all are listed");
+
+        answered.keep(read(READS_ANSWERED_MOST), Moment(300));
+        assert_eq!(answered.kept.len(), READS_ANSWERED_MOST);
+        assert!(answered.may_have(&read(0), Moment(100)), "the one let go");
+        assert!(answered.may_have(&fresh, Moment(100)), "it may be that one");
+        assert!(!answered.may_have(&fresh, Moment(101)));
+        assert!(answered.may_have(&read(1), Moment(101)), "still listed");
     }
 }

@@ -39,8 +39,10 @@ the exit is 3. Exit 0 measured, 2 usage, 1 a source that does not read.
 door (its Owners' socket; at --place when given) lists every receipt of the stretch in time order, page by page: the
 time, act or read, the verb, the actor and the call of each. One line a call through a door (a person's call; a call
 that left several receipts is one, an act when any wrote) outside every window, `<time> <act|read> <verb> actor <id>
-call <id>`; the machine's and the packs' own work and a body's inner acts are counted and not listed. A receipt names
-no connection, so the last line is `outside: A acts, R reads, ? connections` and the exit is 0 (acts and reads measured).
+call <id>`; the machine's and the packs' own work and a body's inner acts are counted and not listed. A PLAIN READ LEAVES
+NO RECEIPT (row plain-reads-leave-no-signed-receipt), so a read is listed only when its receipt stands: it was refused or
+held, or a row was written beside it. Every read is in the door's own log (--log, --unit). A receipt names no connection
+either, so the last line is `outside: A acts, ? reads, ? connections` and the exit is 0 (the acts are measured).
 """
 import datetime
 import json
@@ -114,6 +116,24 @@ def log_lines(source, name, start, end):
         sys.stderr.write(f"door_calls_outside_turns: the log of the unit {name} does not read: {got.stderr.strip()[:200]}\n")
         sys.exit(1)
     return got.stdout.splitlines()
+
+
+def own_log_calls(lines, start, end):
+    """The calls of the door's own log from <start> to <end>, each `(time, verb, (connection, actor), act|read|-)`: the
+    actor is the one at the end of the call's line, else the one of its connection's open line."""
+    opened, calls = {}, []
+    for m in map(DOOR_OPEN.search, lines):
+        if m:
+            opened.setdefault(m.group(2), []).append((float(m.group(1)) / 1000, f"{m.group(4)} {m.group(5)}" if m.group(4) else "no actor named"))
+    for m in map(DOOR_CALL.search, lines):
+        if not m or m.group(3) not in ("call", "calls") or m.group(4) == "-":
+            continue
+        t = float(m.group(1)) / 1000
+        if start <= t <= end:
+            number = m.group(2)
+            actor = f"{m.group(6)} {m.group(7)}" if m.group(6) else max((o for o in opened.get(number, []) if o[0] <= t), default=(0, "no open line read"))[1]
+            calls.append((t, m.group(4), (number, actor), m.group(5)))
+    return calls
 
 
 def journal_records(data):
@@ -198,7 +218,8 @@ def receipts_of(door, start, end, place):
 def by_receipts(door, start, end, windows, place):
     """The source --receipts: the receipts of the stretch sorted against the turns. One line a call through a door (a
     person's call, no body's inner act) outside every window; the machine's and the packs' own work and the inner acts
-    are counted in the kept facts. A call that left several receipts is one call: an act when any of them wrote."""
+    are counted in the kept facts. A call that left several receipts is one call: an act when any of them wrote. A plain
+    read leaves no receipt: the reads are not measured here, and one whose receipt stands is listed."""
     receipts, pages = receipts_of(door, start, end, place)
     calls, own_work, inner = {}, 0, 0
     for r in receipts:
@@ -222,8 +243,8 @@ def by_receipts(door, start, end, windows, place):
         print(f"{shown(t)} {kind} {c['verb']} actor {c['actor']['id']} call {c['call']}{ended}")
         acts, reads = acts + (kind == "act"), reads + (kind == "read")
     print(f"receipts: {len(receipts)} from {shown(start)} to {shown(end)} ({pages} page(s) of the Owner's {RECEIPTS}): {len(calls)} calls through a door, {inside} of them inside the turns ({len(windows)} windows); {own_work} the machine's or a pack's own work and {inner} inner acts of a body, not listed")
-    print("joint: a receipt names no connection (not the MCP server, not the harness's session): the connections are not measured by this source")
-    print(f"outside: {acts} acts, {reads} reads, ? connections")
+    print(f"joint: a plain read leaves no receipt (the {reads} read(s) listed were refused, held or have a row beside them), and a receipt names no connection (not the MCP server, not the harness's session): the reads and the connections are not measured by this source; the door's own log tells both (--log, --unit)")
+    print(f"outside: {acts} acts, ? reads, ? connections")
     return 0
 
 
@@ -243,19 +264,9 @@ def main(argv):
     door_logged = [t for t in (float(m.group(1)) / 1000 for m in map(DOOR.search, lines) if m) if start <= t <= end]
     logged = door_logged or [float(m.group(1)) / 1000 for m in map(TURN.search, lines) if m]
     in_stretch = [t for t in logged if start <= t <= end]
-    calls, opened = [], {}
+    calls = []
     if door_logged:
-        for m in map(DOOR_OPEN.search, lines):
-            if m:
-                opened.setdefault(m.group(2), []).append((float(m.group(1)) / 1000, f"{m.group(4)} {m.group(5)}" if m.group(4) else "no actor named"))
-        for m in map(DOOR_CALL.search, lines):
-            if not m or m.group(3) not in ("call", "calls") or m.group(4) == "-":
-                continue
-            t = float(m.group(1)) / 1000
-            if start <= t <= end:
-                number = m.group(2)
-                actor = f"{m.group(6)} {m.group(7)}" if m.group(6) else max((o for o in opened.get(number, []) if o[0] <= t), default=(0, "no open line read"))[1]
-                calls.append((t, m.group(4), (number, actor), m.group(5)))
+        calls = own_log_calls(lines, start, end)
     else:
         for m in map(LINE.search, lines):
             if not m or m.group(2) not in ("call", "calls"):
@@ -305,7 +316,7 @@ def main(argv):
     if records is None:
         print(f"journal: {rest}")
     else:
-        print(f"journal: {records} records kept, each sealed (its time, verb and actor are read inside the Gate alone){rest}; every act and every read leaves one (its receipt), listed by time to the Owner by {RECEIPTS} (the source --receipts)")
+        print(f"journal: {records} records kept, each sealed (its time, verb and actor are read inside the Gate alone){rest}; every act leaves one (its receipt), listed by time to the Owner by {RECEIPTS} (the source --receipts), and a plain read leaves none")
     if door_logged:
         print(f"joint: the door names its connection on each call and the actor it proved, but a client opens one a request (an MCP server too, and a foreign run with the company's own key proves the same person): a server is told by its tool list alone, so a call a further server makes after its tool list is not told from the turn's own, and two servers starting within {LOOKUP_SECS:g} s are told as one")
     else:

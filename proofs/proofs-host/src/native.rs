@@ -14,7 +14,7 @@
 //! world, and the tools give a company a project.
 
 use crate::output_of;
-use crate::program::{Home, Seat, counters, output, program, script, wait_for, with};
+use crate::program::{Home, Seat, counters, now_ms, output, program, script, wait_for, with};
 use core_gate::core_body::part_b::vault::{ReceiptsOrder, ReceiptsPage, ReceiptsRecordAsk};
 use core_pack_api::base::hex;
 use core_pack_api::rows::scope::Moment;
@@ -310,19 +310,15 @@ impl House {
         }
     }
 
-    /// How often `person` was answered by `verb`.
-    pub fn count(&self, verb: &str, person: &Value) -> usize {
-        self.receipts()
-            .iter()
-            .filter(|r| r["verb"] == verb && &r["actor"]["id"] == person)
-            .count()
-    }
-
-    /// Waits until the carrier reads the wake once more: a clock runs and has looked.
+    /// Waits until the carrier is answered the wake once more: a clock runs and has looked.
     pub fn next_look(&self) {
-        let before = self.count("talk.wake.read", &self.carrier.id);
+        let from = now_ms();
         wait_for("a look of the clock", || {
-            (self.count("talk.wake.read", &self.carrier.id) > before).then_some(())
+            let calls = self.vault.calls();
+            let mut later = calls.iter().filter(|call| call.at > from);
+            later
+                .any(|call| call.verb == "talk.wake.read" && call.is_by(&self.carrier.id))
+                .then_some(())
         });
     }
 

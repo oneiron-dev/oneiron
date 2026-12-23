@@ -1,8 +1,8 @@
-//! A plain read's commit may wait for the disk (row read-receipts-reach-disk-as-one-group): its receipt is in the
-//! vault state at once and reaches the journal in one frame with the next record that must be durable. Judged here,
-//! at the Gate, and checked again by the door on the commit's final ops (`commit::commit_plain_read_at`). A logged
-//! read, a Grant's last use and a hook's rows put more than the receipt: they wait for the disk as every other commit
-//! does.
+//! A plain read leaves nothing in the vault (DESIGN.md part 5; row plain-reads-leave-no-signed-receipt): no receipt,
+//! no signature, no commit; its caller is handed its receipt. Judged here, at the Gate, and checked again by the door
+//! on the commit's final ops (`commit::commit_plain_read_at`). A read that puts a row leaves its receipt beside it: a
+//! hook's note alone lets its commit wait for the disk (row read-receipts-reach-disk-as-one-group); a logged read, a
+//! Grant's last use and a hook's work are on the disk before the answer, as every other commit is.
 
 use super::{Flight, Judged, hands};
 use crate::Gate;
@@ -33,7 +33,7 @@ pub(super) fn is_plain_read(
 }
 
 /// The commit of an act its body ran for: a read that did not go on from a hold has no key of a call, and a plain
-/// read's (`plain`, [`is_plain_read`]) may wait for the disk.
+/// read (`plain`, [`is_plain_read`]) leaves nothing, unless a row stands beside its receipt.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn commit_act(
     gate: &mut Gate,

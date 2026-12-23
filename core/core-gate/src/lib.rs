@@ -243,6 +243,9 @@ pub struct Gate {
     /// The commit after which `came_in` holds every turn row that came in: the store's commit at this open, raised
     /// when the list lets its oldest go.
     pub(crate) came_in_from: u64,
+    /// The plain reads this open Gate answered, which leave nothing in the store (row
+    /// plain-reads-leave-no-signed-receipt): [`Gate::bind_key`] alone reads it. Memory of this open Gate only.
+    pub(crate) reads_answered: call::connection::ReadsAnswered,
     /// The host's call now running and the step profile's handle the host armed for it ([`Gate::call`]; row
     /// step-profile-of-notes-find-and-create): only that call's own body and commit read it, never an inner act's.
     /// Memory of this open Gate only; `None` whenever the host hands no observer.
@@ -342,6 +345,7 @@ impl Gate {
             door_waiting: None,
             came_in: Default::default(),
             came_in_from,
+            reads_answered: Default::default(),
             steps_now: None,
             pending_hold_cut: None,
             pending_session_evidence: None,

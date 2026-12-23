@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+mod plain_reads_leave_nothing;
 mod read_group;
 
 const P: Purpose = Purpose::new("test.gate.call");
@@ -331,13 +332,25 @@ fn merged_core(decls: &[VerbDecl]) -> Declaration {
 
 /// The vault of start C, as `open` would leave it after the first commit (no root).
 fn bench() -> Gate {
+    bench_on(Store::open_in_memory(), None)
+}
+
+/// [`bench`] on the store given, with the pack `more` and its body besides.
+fn bench_on(
+    (store, mut w): (Store, WriteHandle),
+    more: Option<(Declaration, Arc<dyn CompiledBody + Send + Sync>)>,
+) -> Gate {
     let core_verbs = crate::core_body::all();
     let decls: Vec<VerbDecl> = core_verbs.iter().map(|v| v.decl.clone()).collect();
     let core = merged_core(&decls);
-    let compiled = vec![notes(), other()];
+    let mut compiled = vec![notes(), other()];
+    let mut bodies: Vec<Arc<dyn CompiledBody + Send + Sync>> = vec![Arc::new(NotesBody)];
+    if let Some((decl, body)) = more {
+        compiled.push(decl);
+        bodies.push(body);
+    }
     let tables = crate::tables::put_together(&core, &compiled)
         .expect("the core and the test packs put together");
-    let (store, mut w) = Store::open_in_memory();
     w.set_kinds(&tables.kinds)
         .expect("the kinds are handed to the Store");
     let copy = CopyState {
@@ -380,10 +393,10 @@ fn bench() -> Gate {
         face: None,
     };
     apply(&mut w, Batch::new().put(person_draft(&bob_row, world())));
-    install_active(&store, &mut w, &notes());
-    install_active(&store, &mut w, &other());
+    for decl in &compiled {
+        install_active(&store, &mut w, decl);
+    }
 
-    let bodies: Vec<Arc<dyn CompiledBody + Send + Sync>> = vec![Arc::new(NotesBody)];
     let verbs = build_verb_table(&tables, &core_verbs, &bodies, &store.snapshot())
         .expect("the table of verbs");
     let snapshot = store.snapshot();

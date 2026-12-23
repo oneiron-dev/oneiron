@@ -9,7 +9,7 @@ use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMov
 use crate::constraints::{self, Relaxed};
 use crate::shared::{SharedList, SharedMap, TableMap};
 use crate::{BlobHash, Change, Expected, FeedEntry, Marker, Op, PURPOSE_MARKER, Row, RowKey, words};
-use core_rows::store::RowIndex;
+use core_rows::store::{Expectation, RowIndex};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
@@ -190,7 +190,16 @@ impl State {
     /// `relaxed` is the Gate's word on the constraints of the store: a relaxed stale change skips
     /// the expectations, a relaxed token lets a clear take the marker whatever its token.
     pub fn build(&self, change: &Change, staged: &dyn Fn(&BlobHash) -> bool, relaxed: Relaxed) -> Result<Built, Refusal> {
-        let expects = if relaxed.stale_change { &[][..] } else { &change.expects[..] };
+        self.expects_hold(&change.expects, relaxed)?;
+        // The copy shares every map with this moment; a map is copied only when a step changes it.
+        State::steps(self.clone(), change, staged, relaxed.token_used_twice)
+    }
+
+    /// Refused with the first of `expects` that does not hold at this moment; a relaxed stale change skips them all.
+    pub fn expects_hold(&self, expects: &[Expectation], relaxed: Relaxed) -> Result<(), Refusal> {
+        if relaxed.stale_change {
+            return Ok(());
+        }
         for e in expects {
             let holds = match (&e.is, self.rows.get(&e.key)) {
                 (Expected::Absent, None) => true,
@@ -203,8 +212,7 @@ impl State {
                 return Err(constraints::refused(words::STALE, constraints::KEY_REFUSE_A_STALE_CHANGE, why));
             }
         }
-        // The copy shares every map with this moment; a map is copied only when a step changes it.
-        State::steps(self.clone(), change, staged, relaxed.token_used_twice)
+        Ok(())
     }
 
     /// Applies the steps of a change, in order, to `next` (which becomes the next moment).

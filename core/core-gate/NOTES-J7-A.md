@@ -58,8 +58,9 @@ Whole walk now: **55 of 62** (5.11 passes). Added beside the sentences, not coun
   so an erased note's words stayed in two `gate.call` rows (`packs/notes/NOTES.md`, notes-23). Chosen from DESIGN.md part 5
   ("Every act leaves a receipt unless it is a kind the core itself lists as leaving none (a plain read; ...)") and GA-3 (an
   act that was APPLIED): a read applies nothing, so it keeps no key of a call and no answer. Built: no `gate.call` row for a
-  read; a repeat under the same id reads again. NOT built: a read still leaves a receipt (the list of kinds that leave none
-  is not in any declaration); a read that was held keeps its open key and ends it with no answer. A trial point for the owner:
+  read; a repeat under the same id reads again. A plain read leaves no receipt either since row
+  plain-reads-leave-no-signed-receipt (`call::plain_read`, `commit::commit_plain_read_at`: the kind is judged by the Gate, not
+  declared); a read that was held keeps its open key and ends it with no answer. A trial point for the owner:
   a repeated read answers what is seen NOW, not what was first shown.
 - **The Owner's own confirm is K for an agent Owner** (Check-in's exact call 1): `checkin.answer` hands `Strength::HostWord`
   (verbs-b-22), so an agent Owner's `HolderKey` confirm is refused; only `ConfirmByHand` works, and the tests use a human

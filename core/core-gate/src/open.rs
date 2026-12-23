@@ -559,6 +559,8 @@ impl Gate {
         // A number of this process (Run's journal tells this boot's tries from an earlier one's).
         gate.boot = Id::of(PURPOSE_BOOT, &[&extra.fresh.draw(b"boot")]);
         gate.fresh = extra.fresh.clone();
+        // A plain read an earlier open answered left nothing: no handshake asked before this open is taken.
+        gate.reads_answered = crate::call::connection::ReadsAnswered::since(times.authority);
         // The form the Store writes in is this machine's choice from the first record of this open on.
         commit::compress_store(&mut gate, machine);
 

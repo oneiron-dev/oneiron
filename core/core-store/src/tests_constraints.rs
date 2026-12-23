@@ -51,3 +51,45 @@ fn each_refusal_of_a_constraint_names_the_risky_setting_that_lets_it_through() {
     assert_eq!(twice.word, words::MARKER_NOT_YOURS);
     assert!(twice.to_string().contains(KEY_REFUSE_A_TOKEN_USED_TWICE.as_str()), "{twice}");
 }
+
+/// Row plain-reads-leave-no-signed-receipt: the expectations of a change that writes nothing are asked alone, and
+/// refused as a change is: for one that does not hold, unless the Gate relaxed that, and by a store that stopped.
+/// Nothing is published either way.
+#[test]
+fn expectations_asked_alone_are_refused_as_a_change_is_and_publish_nothing() {
+    for d in disks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, mut w) = d.open(dir.path(), &Arc::new(FileKey::generate()));
+        commit(&mut w, put("a", "1"));
+        let before = store.now().image();
+        let holds = Batch::new().expect(key("a"), Expected::Present).expects;
+        w.check_expects(&holds).unwrap();
+        assert_eq!(
+            w.check_expects(&stale().expects).unwrap_err().word,
+            words::STALE,
+            "{}",
+            d.name
+        );
+        w.relax(Relaxed {
+            stale_change: true,
+            ..Relaxed::default()
+        });
+        w.check_expects(&stale().expects).unwrap();
+        assert_eq!(
+            store.now().image(),
+            before,
+            "{}: nothing is published",
+            d.name
+        );
+
+        assert!(w.stop_after_step(1));
+        w.apply(Change::from_batch(put("b", "2"), &stamp()))
+            .unwrap_err();
+        assert_eq!(
+            w.check_expects(&holds).unwrap_err().word,
+            words::STOPPED,
+            "{}",
+            d.name
+        );
+    }
+}

@@ -5,6 +5,9 @@
 //! read into `Did::Act`, keeps receipt signatures unchanged, preserves plain-read batching
 //! (`commit::read_wait`), and never vetoes or alters an actor's outcome.
 //!
+//! A measure is of a stored receipt: a plain read that leaves none (row
+//! `plain-reads-leave-no-signed-receipt`) is not measured.
+//!
 //! Only typed facts, exact producer/holder/version and permission witnesses, internal source
 //! dependencies, and keyed joins are kept — never raw text, notes, claims, arguments, or payloads.
 

@@ -15,8 +15,10 @@
 # it. A door that logged nothing in the stretch measured nothing: the counts are "?" and the exit is 3.
 # --receipts (row owner-lists-receipts-by-time): no door log; the Owner's call of vault.receipts at the door lists the
 # vault's receipts of the stretch, sorted here against the turns file: one line a call through a door outside every window
-# (time, act or read, verb, actor) and the last line "outside: A acts, R reads, ? connections" (a receipt names no
-# connection), exit 0 when acts and reads are measured.
+# (time, act or read, verb, actor) and the last line "outside: A acts, ? reads, ? connections", exit 0 when the acts are
+# measured. A plain read leaves no receipt (row plain-reads-leave-no-signed-receipt) and a receipt names no connection:
+# both are told by the door's own log (--log, --unit); a read is listed here only when its receipt stands (refused, held,
+# or with a row beside it).
 # --self-test: its OWN vault on this machine (tools/m1/lib.sh), its host run WITHOUT ONEIRON_TURN_TRACE (the door's own
 # log is the source), the pack notes installed. Inside one window: the turn's MCP server makes two calls (its tool list and one notes_find) and a second MCP
 # server makes one (its tool list, as each of the nine foreign runs did); after the window one act (notes.create) and one
@@ -25,7 +27,9 @@
 # 2 reads, 1 connections", each listed call names its connection at the door and its person, and the host wrote no
 # host.line (no trace). The second case: the same host started again WITHOUT ONEIRON_TURN_TRACE; inside a new window one
 # act and one read by `oneiron call`, after it one act (notes.create) and one read (notes.find); with --receipts the script
-# lists exactly those two, no call made inside the window, and its last line is "outside: 1 acts, 1 reads, ? connections".
+# lists exactly that act (the plain read left no receipt), no call made inside the window, and its last line is "outside: 1
+# acts, ? reads, ? connections"; with --log over the same stretch and window it lists both, "outside: 1 acts, 1 reads, 0
+# connections".
 # With no M1_PROGRAM the program of this tree is built. --keep leaves the vault's folder.
 # One line last: "door_calls_outside_turns: green (...)" or "... red (<what failed>)". Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
@@ -108,7 +112,7 @@ PY
   n1=$(records)
   ask "notes.find outside the window" "$T/o.read" oa call notes.find --place "$PLACE" "$find" || return 1
   n2=$(records)
-  echo "kept: the journal grew by $((n1 - n0)) record(s) across the one act and by $((n2 - n1)) across the one read (its receipt)"
+  echo "kept: the journal grew by $((n1 - n0)) record(s) across the one act and by $((n2 - n1)) across the one read (a plain read leaves none)"
   sleep 1; to=$(date +%s.%N)
   bash "$0" "$T/a.data" "$T/a.keys/door" "$from" "$to" "$T/turns" --log "$T/a.run.log" > "$T/s.out" 2> "$T/s.err"
   local rc=$? listed
@@ -151,13 +155,20 @@ by_receipts() {
   cat "$T/r.out"
   [ "$rc" = 0 ] || { WHY="--receipts gave exit $rc: $(first "$T/r.err" "$T/r.out")"; return 1; }
   listed=$(grep -E '^[0-9]{4}-' "$T/r.out")
-  [ "$(printf '%s\n' "$listed" | grep -c .)" = 2 ] || { WHY="--receipts listed $(printf '%s\n' "$listed" | grep -c .) calls, not 2: $(printf '%s' "$listed" | tr '\n' ';' | cut -c1-300)"; return 1; }
+  [ "$(printf '%s\n' "$listed" | grep -c .)" = 1 ] || { WHY="--receipts listed $(printf '%s\n' "$listed" | grep -c .) calls, not 1: $(printf '%s' "$listed" | tr '\n' ';' | cut -c1-300)"; return 1; }
   printf '%s\n' "$listed" | grep -qE ' act notes\.create actor ' || { WHY="--receipts: the act outside the window is not listed"; return 1; }
-  printf '%s\n' "$listed" | grep -qE ' read notes\.find actor ' || { WHY="--receipts: the read outside the window is not listed"; return 1; }
-  [ "$(tail -1 "$T/r.out")" = "outside: 1 acts, 1 reads, ? connections" ] || { WHY="--receipts: the last line is '$(tail -1 "$T/r.out")'"; return 1; }
-  passed "without the trace, --receipts listed the act and the read outside the window and no call inside it; $(tail -1 "$T/r.out")"
+  [ "$(tail -1 "$T/r.out")" = "outside: 1 acts, ? reads, ? connections" ] || { WHY="--receipts: the last line is '$(tail -1 "$T/r.out")'"; return 1; }
+  # the same stretch and window by the door's own log: the read outside the window is told there, beside the act
+  bash "$0" "$T/a.data" "$T/a.keys/door" "$from" "$to" "$T/turns2" --log "$T/a.run.log" > "$T/l.out" 2> "$T/l.err" \
+    || { WHY="--log over the stretch of --receipts gave exit $?: $(first "$T/l.err" "$T/l.out")"; return 1; }
+  cat "$T/l.out"
+  listed=$(grep -E '^[0-9]{4}-' "$T/l.out")
+  printf '%s\n' "$listed" | grep -qE ' act notes_create connection not recorded$' || { WHY="--log over the stretch of --receipts: the act outside the window is not listed"; return 1; }
+  printf '%s\n' "$listed" | grep -qE ' read notes_find connection not recorded$' || { WHY="--log over the stretch of --receipts: the read outside the window is not listed"; return 1; }
+  [ "$(tail -1 "$T/l.out")" = "outside: 1 acts, 1 reads, 0 connections" ] || { WHY="--log over the stretch of --receipts: the last line is '$(tail -1 "$T/l.out")'"; return 1; }
+  passed "without the trace, --receipts listed the act outside the window (the plain read left no receipt) and no call inside it; $(tail -1 "$T/r.out"); the door's own log of the same stretch listed the read too; $(tail -1 "$T/l.out")"
 }
 
 WHY=""
-if self_test && by_receipts; then echo "door_calls_outside_turns: green (its own vault, its host without the trace, from the door's own log: the act and the read outside the window and the second server's call inside it listed, each with its connection at the door, no call of the turn's own server; $(tail -1 "$T/s.out"); without the trace, by its receipts: the act and the read outside the window listed, no call inside it; $(tail -1 "$T/r.out"))"; exit 0
+if self_test && by_receipts; then echo "door_calls_outside_turns: green (its own vault, its host without the trace, from the door's own log: the act and the read outside the window and the second server's call inside it listed, each with its connection at the door, no call of the turn's own server; $(tail -1 "$T/s.out"); without the trace, by its receipts: the act outside the window listed, no call inside it; $(tail -1 "$T/r.out"), and the read by the door's own log; $(tail -1 "$T/l.out"))"; exit 0
 else echo "door_calls_outside_turns: red (${WHY:-no answer})"; exit 1; fi

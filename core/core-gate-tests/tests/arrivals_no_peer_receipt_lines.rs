@@ -6,7 +6,7 @@
 mod laboratory;
 use core_base::register::Name;
 use core_gate::commit::ReceiptLine;
-use core_gate::core_body::part_a::memory::{KindSelection, READ_BY_KIND};
+use core_gate::core_body::part_a::memory::READ_BY_KIND;
 use core_gate::kinds::{
     KIND_RECEIPT_LINE_HERE, TABLE_HEARD, TABLE_RECEIPT, TABLE_RECEIPT_LINE,
     TABLE_RECEIPT_LINE_HERE, WORK_PEER_RECEIPT_LINES,
@@ -141,7 +141,8 @@ impl Pair {
 }
 
 /// Each of the two machines takes in what the other wrote. The lines of its arrivals name every row that came in but
-/// those of the other's receipts, and a read, which leaves its receipt and nothing else, comes in without a line.
+/// those of the other's receipts, and a refused read, which leaves its receipt and nothing else, comes in without a
+/// line.
 #[test]
 fn an_arrival_names_every_row_that_came_in_but_those_of_a_receipt() {
     let mut pair = Pair::new();
@@ -172,11 +173,7 @@ fn an_arrival_names_every_row_that_came_in_but_those_of_a_receipt() {
         (receipts, lines(gate, &TABLE_RECEIPT_LINE_HERE).len())
     };
     let (receipts, stood) = counts(&pair.peer);
-    let one = KindSelection {
-        kind: KIND_RECORD,
-        limit: 1,
-    };
-    done(pair.lab.call(OWNER, READ_BY_KIND, &one));
+    refused(pair.lab.call(OWNER, READ_BY_KIND, &()));
     pair.lab.exchange(&mut pair.peer);
     assert_eq!(counts(&pair.peer), (receipts + 1, stood));
 }

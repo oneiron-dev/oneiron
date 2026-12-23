@@ -3,6 +3,7 @@
 
 mod laboratory;
 use core_decls::grant::powers;
+use core_gate::core_body::part_b::machine::{NameArgs, SET_NAME};
 use core_gate::core_body::part_b::vault::*;
 use core_gate::core_body::part_b::words::INPUT_UNREADABLE;
 use core_rows::scope::Moment;
@@ -65,11 +66,15 @@ fn owner_key_receipts() {
         INPUT_UNREADABLE
     );
 
-    // one Grant that gives the reading and the opening is named twice on the receipt, which a page by Grant shows once
-    let (_, opening) = opening_of(&RECEIPTS);
+    // one Grant that gives an act and its opening is named twice on the receipt, which a page by Grant shows once
+    let (_, opening) = opening_of(&SET_NAME);
     let tavi = lab.let_in("Tavi", &[]);
-    let both = lab.give(tavi.holder(), &[powers::READ, opening]);
-    let (_, receipt) = done(lab.call(&tavi, RECEIPTS, &record));
+    let both = lab.give(tavi.holder(), &[SET_NAME, opening]);
+    let desk = NameArgs {
+        machine: lab.machine(),
+        name: "Desk".into(),
+    };
+    let (_, receipt) = done(lab.call(&tavi, SET_NAME, &desk));
     assert_eq!(receipt.under, [both.0, both.0]);
     let to = Moment(lab.clock);
     let by_grant = ReceiptsRecordAsk {

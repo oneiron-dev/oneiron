@@ -4,7 +4,7 @@
 
 use host_node::clock::{ClockError, read_profile};
 use proofs_host::native::{Clock, House, protected};
-use proofs_host::program::{now_ms, program, text, wait_for, with};
+use proofs_host::program::{Called, now_ms, program, text, wait_for, with};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::thread::sleep;
@@ -424,28 +424,28 @@ impl Wakes {
         }
     }
 
-    /// Every read of a definition so far: all are the lead's, none the carrier's.
-    fn definition_reads(&self) -> Vec<Value> {
-        let mut reads = self.h.receipts();
-        reads.retain(|r| r["verb"] == "agentdef.get");
-        let lead = &self.h.p.lead.id;
-        assert!(reads.iter().all(|r| r["actor"]["id"] == *lead));
+    /// Every read of a definition so far: all are the lead's, none the carrier's. A plain read
+    /// leaves no receipt in the vault: the door's log says it.
+    fn definition_reads(&self) -> Vec<Called> {
+        let mut reads = self.h.vault.calls();
+        reads.retain(|call| call.verb == "agentdef.get");
+        assert!(reads.iter().all(|read| read.is_by(&self.h.p.lead.id)));
         reads
     }
 
-    /// One line carries both: nobody's act stands between the read and its take. The machine's own
-    /// tick is no line at the door and may.
+    /// One line carries both, the read first: the door says the calls of a line at one moment, and
+    /// answers no other line between them.
     fn assert_each_take_follows_the_leads_read(&self) {
-        let at = |receipt: &Value| receipt["at"].as_u64().unwrap();
-        let reads: Vec<u64> = self.definition_reads().iter().map(at).collect();
-        let receipts = self.h.receipts();
+        let calls = self.h.vault.calls();
         let mut wins = 0;
-        for take in receipts.iter().filter(|r| r["verb"] == "talk.wake.take") {
-            assert_eq!(take["actor"]["id"], self.h.carrier.id);
-            let read = reads.iter().rfind(|read| **read <= at(take)).unwrap();
-            let mut others = receipts.iter().filter(|r| r["verb"] != "gate.tick");
-            let between = others.find(|r| *read < at(r) && at(r) < at(take));
-            assert_eq!(between, None, "before {take}");
+        for (n, take) in calls.iter().enumerate() {
+            if take.verb != "talk.wake.take" {
+                continue;
+            }
+            assert!(take.is_by(&self.h.carrier.id), "{take:?}");
+            let mut line = calls[..n].iter().filter(|call| call.at == take.at);
+            let read = line.any(|c| c.verb == "agentdef.get" && c.is_by(&self.h.p.lead.id));
+            assert!(read, "no read before {take:?}");
             wins += 1;
         }
         assert_eq!(wins, self.taken);

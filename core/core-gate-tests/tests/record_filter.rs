@@ -43,8 +43,12 @@ fn record_filters_real_gate_acts_actor_vs_for_whom_non_applied_and_upkeep() {
     let owner = Holder::person(lab.owner);
     let note = lab.keep(OWNER, KIND_RECORD, "a note", world("home"));
     lab.tick();
-    done(lab.call(OWNER, READ, &()));
-    done(lab.call_for(&bob, owner, READ, &()));
+    // A read that is done leaves no receipt, one that is refused does: Bob's for the Owner, of a page of none.
+    let no_page = ReceiptsFilterAsk {
+        size: Some(0),
+        ..ask(lab.clock)
+    };
+    refused(lab.call_for(&bob, owner, RECEIPTS, &no_page));
     refused(lab.call(&bob, PUT_OUT, &()));
     held(lab.call_at(OWNER, memory::ERASE, &note, world("home")));
     lab.keep(OWNER, KIND_RECORD, "another", world("home"));
@@ -101,7 +105,7 @@ fn record_filters_real_gate_acts_actor_vs_for_whom_non_applied_and_upkeep() {
     };
     let (bobs, left_out) = read(of(bob.holder(), Some(grant.0)));
     assert_eq!((bobs.len(), left_out), (1, 0));
-    assert_eq!(bobs[0].verb, READ);
+    assert_eq!(bobs[0].verb, RECEIPTS);
     let (owners, _) = read(of(owner, None));
     assert!(
         owners

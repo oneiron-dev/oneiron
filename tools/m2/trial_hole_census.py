@@ -8,12 +8,19 @@ trial-holes-by-stretch-apparatus-apart; the Orchestrator's sections of 9 Dec 12:
         [--vault <name in the run logs, ja-ocr-trial>] [--loop <session prefix, ja-ocr-turn->]
         [--first-named <time>] [--ruled '<from> <to> <what was ruled, and whose section>'] ...
         [--grades <the table's sqlite file: its step 7 rows of M2's grades, table m2_grades; read only>]
+        [--log <a file of the door's own log> | --unit <the user unit whose log holds it>]
 
 READ ONLY, AS THE OWNER: its calls go to the Owner's door alone (`vault.receipts`, the listing of row
 owner-lists-receipts-by-time; `notes.list` of the seat's start-mark-ended notes at its place; `talk.read.room` of its room),
 NEVER through the seat's door or with its key, and it writes nothing in the vault; the rest it reads from files: the marks
 in the key folder's sessions-open (their first line, the session; nothing else), the loop's hooks.jsonl (the turns: start and
 end rows) and the run.log of each upgrade. It prints no content of a row, no key and no host's name: times, ids, sessions.
+
+WHERE THE READS ARE: a plain read leaves no receipt (row plain-reads-leave-no-signed-receipt), so the receipts hold every
+act and only the reads whose receipt stands (refused, held, or with a row beside it). The door's own log holds every call
+(tools/m2/door_calls_outside_turns.py reads it: --log a file, --unit a user unit's log): from its first line on the reads are
+the log's, before it the receipts'; the acts are the receipts' always. With neither, the line 'reads:' says that a plain
+read since that row is not counted, so a stretch that counts may hold one by the seat's key outside its sessions.
 
 STRETCHES: between two upgrades of the vault (each run.log line '<time> <vault> UPGRADED ...'), cut further at each
 --ruled stretch. In each: THE VOID RULE (13:18, q186): every act or read by the seat's key outside the seat's own sessions
@@ -77,6 +84,10 @@ READ_BEFORE = ("the count read by the letter before it (9 Dec 15:34): 5 stretche
                "1 apparatus hole; he had not read the count under (a)")
 STEP7_VERBS = ("people.read", "talk.read.room", "notes.list")
 STEP7_SEARCH = 60.0
+# the reader of the door's own log, beside this file (`python3 -I` puts no folder of a script on the path)
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import door_calls_outside_turns as door_log  # noqa: E402
 
 
 def usage(why):
@@ -104,7 +115,7 @@ def hm(secs):
 
 
 def args_of(argv):
-    a = {"ruled": [], "vault": "ja-ocr-trial", "loop": "ja-ocr-turn-", "first-named": None, "grades": None}
+    a = {"ruled": [], "vault": "ja-ocr-trial", "loop": "ja-ocr-turn-", "first-named": None, "grades": None, "log": None, "unit": None}
     i = 0
     while i < len(argv):
         k = argv[i]
@@ -119,6 +130,8 @@ def args_of(argv):
     for need in ("program", "door", "seat", "place", "room", "keys", "hooks", "upgrades", "from", "to"):
         if need not in a:
             usage(f"--{need} is not given")
+    if a["log"] and a["unit"]:
+        usage("the door's own log is --log or --unit, not both")
     return a
 
 
@@ -149,6 +162,22 @@ def receipts(owner, place, start, end):
         after = page.get("next")
         if not after:
             return out
+
+
+def logged_reads(a, start, end):
+    """The reads the door's own log holds from <start> to <end>, as receipts name them, and the time of its first line in
+    the stretch: ([], None) when no log is given or it has no line there."""
+    source = "--log" if a["log"] else "--unit" if a["unit"] else None
+    if source is None:
+        return [], None
+    lines = door_log.log_lines(source, a["log"] or a["unit"], start, end)
+    said = [t for t in (float(m.group(1)) / 1000 for m in map(door_log.DOOR.search, lines) if m) if start <= t <= end]
+    out = []
+    for t, verb, (_, actor), did in door_log.own_log_calls(lines, start, end):
+        kind, _, who = actor.partition(" ")
+        if did == "read" and kind == "person":
+            out.append({"at": t * 1000, "actor": {"kind": "Person", "id": who}, "verb": verb, "did": "read"})
+    return out, min(said, default=None)
 
 
 def room_turns(owner, place, room):
@@ -327,7 +356,7 @@ def main(argv):
     def stretch_of(t):
         return next((s for s in stretches if s["from"] <= t < s["to"]), stretches[-1] if t >= end and stretches else None)
 
-    # the void rule, from the Owner's receipts
+    # the void rule: the acts from the Owner's receipts, the reads from the door's own log where it reaches
     calls = {}
     for r in receipts(owner, a["place"], start, end):
         if r.get("outer") or (r.get("actor") or {}).get("kind") != "Person":
@@ -335,7 +364,9 @@ def main(argv):
         c = calls.setdefault(r["call"], dict(r))
         if r.get("did") == "act":
             c["did"] = "act"
-    for c in calls.values():
+    logged, since = logged_reads(a, start, end)
+    calls = [c for c in calls.values() if since is None or c.get("did") == "act" or c["at"] / 1000 < since] + logged
+    for c in calls:
         t = c["at"] / 1000
         s = stretch_of(t)
         if s is None:
@@ -419,6 +450,12 @@ def main(argv):
     total_a = dict(total)
     void_n = void_a_n = 0
     print(f"first named turn: {shown(first) if first else 'none'} ({first_said})")
+    if since is not None:
+        print(f"reads: {len(logged)} by a person's key in the door's own log from {shown(since)} on; before it, and every act, by the receipts")
+    else:
+        print("reads: by the receipts alone"
+              + (" (the log given has no line of the door's in this time)" if a["log"] or a["unit"] else " (no --log and no --unit given)")
+              + ": a plain read since row plain-reads-leave-no-signed-receipt leaves none and is NOT COUNTED here")
     for u in ups:
         print(f"upgrade {u['run']}: at {hm(u['at'])}; apparatus: the census {hm(u['census'][0] + MARGIN)} to {hm(u['census'][1] - MARGIN)}, the check's window {hm(u['check'][0] + MARGIN)} to {hm(u['check'][1] - MARGIN)}")
     print(f"both counts: by the letter (the rule before the amendment) and under {AMEND}, {AMEND_WORDS}; {READ_BEFORE}")

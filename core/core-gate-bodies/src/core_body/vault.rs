@@ -352,8 +352,9 @@ fn read_vault(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFac
 /// machine of the vault; this machine's receipts of arrivals are no call and are not listed) and gives NO content
 /// of any row and no key, so no holder's term is skipped. The Owner's only: anyone else is given an empty page before
 /// a receipt is read, the same bytes as a stretch with no receipt (as `memory.owner_access` gives others an empty
-/// list), so no one else learns that a call was made. Like every read it leaves its own
-/// receipt. The Gate seeks the page on the whole snapshot without marking heads as served.
+/// list), so no one else learns that a call was made. A plain read leaves no receipt (core-gate,
+/// `call/plain_read.rs`), this one neither: a read listed here was refused, held or nested, or has a row beside
+/// it. The Gate seeks the page on the whole snapshot without marking heads as served.
 /// A view without that index still scans the heads it shows and sorts them here.
 ///
 /// The ask is read in its fullest form, [`ReceiptsFilterAsk`]: `order` lists the newest first (a

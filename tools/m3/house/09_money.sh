@@ -478,16 +478,26 @@ def balance(place, held):
     return seen["line"], receipt
 
 
-def wake_receipt(place):
+def carrier_receipt(place, verb, **more):
     key, room, lead, grant = (audit_ck, audit_room, audit_lead, audit_grant) if place == audit_place else (
         peer_ck, peer_room, peer_lead, peer_grant)
-    rc, data, receipt = run_call(seat_a, key, "talk.wake.read", place,
-                                 {"room": room, "lead": lead, "page": 64})
+    rc, data, receipt = run_call(seat_a, key, verb, place,
+                                 dict({"room": room, "lead": lead, "page": 64}, **more))
     if (rc or data.get("answer") != "done" or not data["output"]["line"].startswith("due now:")
+            or data["output"]["taken"]
             or receipt["place"] != json.loads(place) or receipt["end"] != "Applied"
             or grant not in receipt["under"]):
         sys.exit(1)
     return receipt
+
+
+def wake_receipt(place):
+    return carrier_receipt(place, "talk.wake.read")
+
+
+# A take is a write and keeps its receipt, this one too that takes nothing: no wake names its entry.
+def take_receipt(place):
+    return carrier_receipt(place, "talk.wake.take", expect_entry="house09-no-such-entry")
 
 
 # Use the owner's local wake setup as the metered write. The carrier only
@@ -566,6 +576,7 @@ else:
 
 # 5. Match real receipts to both places. vault.receipts is vault-wide
 # even with --place. Filter it by the carrier's one place-bound Grant.
+# A wake's read is a plain read: its answer holds its receipt and the vault keeps none.
 receipts_ask = {
     "from": 0,
     "to": 9999999999999999,
@@ -589,12 +600,14 @@ def under(place, grant):
 
 audit_before = under(audit_place, audit_grant)
 peer_before = under(peer_place, peer_grant)
-a = wake_receipt(audit_place)
-b = wake_receipt(peer_place)
+a = take_receipt(audit_place)
+b = take_receipt(peer_place)
+reads = {wake_receipt(audit_place)["id"], wake_receipt(peer_place)["id"]}
 audit_after = under(audit_place, audit_grant)
 peer_after = under(peer_place, peer_grant)
 if (audit_after != audit_before | {a["id"]} or peer_after != peer_before | {b["id"]}
-        or a["id"] in audit_before or b["id"] in peer_before or audit_after & peer_after):
+        or a["id"] in audit_before or b["id"] in peer_before or audit_after & peer_after
+        or reads & (audit_after | peer_after)):
     sys.exit(1)
 expect_denied(seat_a, peer_ck, "vault.receipts", peer_place, receipts_ask, "grant.missing_power")
 

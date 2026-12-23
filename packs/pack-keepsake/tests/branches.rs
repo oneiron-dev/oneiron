@@ -686,7 +686,7 @@ fn the_gates_own_refusal_of_the_slot_comes_back_as_it_is() {
 }
 
 #[test]
-fn a_talk_leaves_its_receipt_and_a_reopened_vault_draws_afresh() {
+fn a_talk_leaves_nothing_and_a_reopened_vault_draws_afresh() {
     let (mut vault, slot) = open();
     let member = vault.let_in("Wren", Some(home()));
     let id = keep(&mut vault, vec![member.person.0], home());
@@ -706,7 +706,7 @@ fn a_talk_leaves_its_receipt_and_a_reopened_vault_draws_afresh() {
         .iter()
         .filter(|&(key, row)| before.get(key) != Some(row));
     let added: Vec<&str> = added.map(|(key, _)| key.table.as_str()).collect();
-    assert_eq!(added, ["gate.receipt", "gate.receipt_signature"]);
+    assert!(added.is_empty(), "a plain read leaves no row: {added:?}");
     assert_eq!(after.len(), before.len() + added.len());
     for text in [PREFIX, SUFFIX] {
         assert_eq!(naming(&after, text.as_bytes()), []);

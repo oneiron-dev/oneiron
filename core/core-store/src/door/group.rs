@@ -19,6 +19,7 @@ use crate::engine::{CommitStep, hold};
 use crate::state::{Grouped, Record, State};
 use crate::{Committed, words};
 use core_base::register::Refusal;
+use core_rows::store::Expectation;
 use core_rows::time::{Step, StepHandle};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -218,6 +219,14 @@ impl WriteHandle {
         } else {
             Landed::Proved(self.proof_of(committed, bodies))
         })
+    }
+
+    /// What a change that writes nothing is refused for, as [`WriteHandle::apply`] refuses it: a store that takes no
+    /// more writes ([`words::STOPPED`]) and an expectation that does not hold ([`words::STALE`]). Nothing is written,
+    /// counted or published: the Gate asks it for a plain read that leaves no row, whose pins are still judged.
+    pub fn check_expects(&self, expects: &[Expectation]) -> Result<(), Refusal> {
+        self.inner.engine.seam().alive()?;
+        hold(&self.inner.state).expects_hold(expects, self.relaxed)
     }
 
     /// Writes the commits that wait as one record ([`Store::drain_waiting`]).

@@ -5225,7 +5225,7 @@ fn write(
     // was applied; DESIGN.md 5 lists "a plain read" among the kinds that leave none): no row of
     // `gate.call` keeps what it showed, and a repeat reads again. A read resumed from "held" ends its
     // open key with no answer.
-    // TRIAL[gate-j7a-1]: a kept read answer held an erased note's words (notes-23); built: a read keeps no answer and, unless it was held, writes no `gate.call` row; it still leaves a receipt (the core does not yet list the kinds that leave none).
+    // TRIAL[gate-j7a-1]: a kept read answer held an erased note's words (notes-23); built: a read keeps no answer and, unless it was held, writes no `gate.call` row; a plain read leaves no receipt either (`plain_read`).
     let output = match opening_resume_meta {
         Some((grant, _)) => postcard::to_allocvec(
             &crate::core_body::part_b::opening_request::OpeningOutcome::TargetDone {
@@ -5267,7 +5267,7 @@ fn write(
     // Need G3: the used parts lie in the Store's staging, sealed beside the rows, and the commit pins each to its
     // row as it lies: no part is read back or joined to another. A commit that does not land binds none; the act's
     // end removes them (`go_on`), and a stop before that leaves files no row uses, which the Store's next open removes.
-    // A read that did not go on from a hold has no key of a call; a plain read's commit may wait for the disk.
+    // A read that did not go on from a hold has no key of a call; a plain read leaves nothing (`plain_read`).
     let plain = plain_read::is_plain_read(f, judged, &plan, &after, !used.is_empty());
     let said = commit::Said {
         made_with,

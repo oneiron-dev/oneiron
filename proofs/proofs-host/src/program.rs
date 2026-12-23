@@ -31,6 +31,25 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// How long a test waits for something the program does by itself.
 pub const PATIENCE: Duration = Duration::from_secs(120);
 
+/// What the program says on its standard error since it last started, the door's own log among it: a file of the home.
+const SAID: &str = "host.log";
+
+/// One call that the door answered with a receipt, as the door's own log has it.
+#[derive(Debug)]
+pub struct Called {
+    /// When its line was answered, in milliseconds since 1970: one moment for all the calls of a line.
+    pub at: u64,
+    /// Who called: `person <id>`, `machine <id>` or `pack <id>`.
+    pub by: String,
+    pub verb: String,
+}
+
+impl Called {
+    pub fn is_by(&self, person: &Value) -> bool {
+        self.by == format!("person {}", text(person))
+    }
+}
+
 static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
 
 /// The tests of this process are of the program at `path`: for a crate whose tests are of a program of its own.
@@ -442,6 +461,7 @@ impl Home {
 
     /// Serves the vault at both doors.
     pub fn open(&mut self) {
+        let said = std::fs::File::create(self.file(SAID)).expect("a file for what it says");
         let mut host = self
             .program()
             .arg("run")
@@ -451,7 +471,7 @@ impl Home {
             .arg(&self.seats)
             .args(&self.flags)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(said)
             .spawn()
             .expect("the program starts");
         wait_for("the doors", || {
@@ -482,6 +502,39 @@ impl Home {
         self.stop();
         self.open();
         self.status = self.ask("status", json!({}))["result"].take();
+    }
+
+    /// The calls answered with a receipt since the program started, oldest first. They are read from the door's own
+    /// log (`host_node::door`): a plain read leaves nothing in the vault, so nothing else says that it was made.
+    pub fn calls(&self) -> Vec<Called> {
+        let said = std::fs::read(self.file(SAID)).expect("what the program says");
+        let said = String::from_utf8_lossy(&said);
+        let mut actors = BTreeMap::new();
+        let mut calls = Vec::new();
+        // A line is whole once its end is written.
+        for line in said
+            .split_inclusive('\n')
+            .filter_map(|line| line.strip_suffix('\n'))
+        {
+            let words: Vec<&str> = line.split(' ').collect();
+            match words.as_slice() {
+                ["door.open:", _, connection, _, actor @ ..] => {
+                    actors.insert(*connection, actor.join(" "));
+                }
+                ["door.call:", _, _, _, _, "-", ..] => {}
+                ["door.call:", at, connection, _, verb, _, named @ ..] => calls.push(Called {
+                    at: at.parse().expect("a moment"),
+                    // The line names who called when that is not who opened the connection.
+                    by: match named {
+                        [] => actors.get(connection).cloned().unwrap_or_default(),
+                        named => named.join(" "),
+                    },
+                    verb: verb.to_string(),
+                }),
+                _ => {}
+            }
+        }
+        calls
     }
 
     /// One question at the Owner's door, its answer as it is.
