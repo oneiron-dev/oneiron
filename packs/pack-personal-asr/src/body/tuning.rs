@@ -60,14 +60,19 @@ fn train_ms(clips: &[(RowKey, Place, ClipRow)], labels: &BTreeMap<Id, LabelRow>)
     clips.iter().filter(|(_, _, c)| c.split == Split::Train && by_person(&c.clip)).map(|(_, _, c)| c.length_ms).sum()
 }
 
-/// The guard of a run, the verb's and the due job's alike: no run of the person open, and their training clips
-/// holding `asr.tune.min_minutes` labelled minutes or more (none at all is never enough). Else no order is placed.
-fn run_guard(runs: &[RunRow], have_ms: u64, min_minutes: u64) -> Result<(), Refusal> {
+/// The guard of a run, the verb's and the due job's alike: no run of the person open, and training clips with some
+/// speech of theirs that they corrected or confirmed (with none at all there is nothing to train on). Else no order
+/// is placed. How much of it makes a run DUE (`asr.tune.min_minutes`) is the job's to ask, never of a person's own
+/// call.
+fn run_guard(runs: &[RunRow], have_ms: u64) -> Result<(), Refusal> {
     if runs.iter().any(|r| matches!(r.end, RunEnd::Waits { .. } | RunEnd::Runs)) {
         return Err(Refusal::new(words::RUN_WAITS, "a run of this person is open: no other is placed until it ends"));
     }
-    if have_ms == 0 || have_ms < min_minutes.saturating_mul(60_000) {
-        return Err(Refusal::new(words::TOO_FEW_MINUTES, "the training clips hold fewer labelled minutes than asr.tune.min_minutes"));
+    if have_ms == 0 {
+        return Err(Refusal::new(
+            words::TOO_FEW_MINUTES,
+            "the training clips hold no speech the person corrected or confirmed: there is nothing to train on",
+        ));
     }
     Ok(())
 }
@@ -123,7 +128,7 @@ impl AsrBody {
         let workload = workload_of(&self.text(cx, &keys::TUNE_WORKLOAD)).ok_or_else(|| Refusal::new(words::NO_WORKLOAD, "asr.tune.workload names no pinned trainer workload"))?;
         let (clips, labels) = self.clips_and_labels(view, person, cx);
         let have = train_ms(&clips, &labels);
-        run_guard(&rows_anywhere(view, &kinds::RUN, person, "run"), have, self.setting(cx, &keys::TUNE_MIN_MINUTES).as_int().unwrap_or(0).max(0) as u64)?;
+        run_guard(&rows_anywhere(view, &kinds::RUN, person, "run"), have)?;
         let rank = self.setting(cx, &keys::TUNE_RANK).as_int().and_then(|r| u32::try_from(r).ok());
         let run = match self.place_run(cx, core, person, base, workload, have, rank)? {
             Ok(run) => run,
@@ -158,7 +163,10 @@ impl AsrBody {
             let min_minutes = self.person_setting(core, &keys::TUNE_MIN_MINUTES, person).as_int().unwrap_or(0).max(0) as u64;
             let runs: Vec<RunRow> = rows_anywhere(view, &kinds::RUN, person, "run");
             let last = runs.iter().map(|r| r.train_ms).max().unwrap_or(0);
-            if run_guard(&runs, have, min_minutes).is_err() || have <= last {
+            if run_guard(&runs, have).is_err()
+                || have < min_minutes.saturating_mul(60_000)
+                || have <= last
+            {
                 continue;
             }
             let base = self.person_setting(core, &keys::BASE, person).as_text().unwrap_or_default().to_string();

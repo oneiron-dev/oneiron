@@ -203,9 +203,10 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
 - Every write about a server changes its rows at the place the server was registered at, whatever containing place
   the act was called at; `tools.disable` and `tools.remove` put every tool row again, so a write journalled before the
   switch is fenced (its bound version changed) and does not leave.
-- A tool server's listing is read page by page (`nextCursor`), a repeated cursor refuses it (FIX 8196), at most 4,096
-  pages (a ceiling in code); its frames carry the endpoint's query. An endpoint that is not `https` or names a port is
-  refused: a request names its host alone (TOOLS-N4).
+- A tool server's listing is read page by page (`nextCursor`) to its end, a repeated cursor refuses it (FIX 8196), and
+  so do more pages than `list_pages` of `tools.mcp.bounds` once the Owner set it, on both transports; its frames carry
+  the endpoint's query. An endpoint that is not `https` or names a port is refused: a request names its host alone
+  (TOOLS-N4).
 - The pack's own job (`tools.refresh.due`) stages what it finds and drafts no slate: `slate.diff` called from a pack's
   own job is held for an ask of its own. A person's `tools.refresh` drafts what waits. The job is armed at each move
   of a person about the server (a registration, a refresh, an admission), so a cadence set later takes hold at the

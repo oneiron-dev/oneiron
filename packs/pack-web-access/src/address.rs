@@ -86,7 +86,7 @@ pub fn redact_text(raw: &str) -> String {
 }
 
 /// A page's links: joined to the base, normalized, web addresses only, sorted by bytes and once each. No count
-/// refuses a page: the ceiling on its bytes bounds how many it can hold.
+/// refuses a page.
 pub fn link_list<I: IntoIterator<Item = S>, S: AsRef<str>>(links: I, base: &Url) -> Vec<String> {
     let mut out = BTreeSet::new();
     for raw in links {

@@ -6,6 +6,7 @@ use crate::plan::{Bounds, NoPlan};
 use crate::tools::Tool;
 use crate::{PACK, entries, keys, words};
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
@@ -18,12 +19,16 @@ impl GoogleBody {
         GoogleBody(crate::declaration())
     }
 
-    /// The value in force of a key the pack declares: the act's, else the declared default. A value below zero
-    /// reads as zero.
+    /// The value in force of a key the pack declares: the act's, else the declared default. A key that is not set is
+    /// no bound; a value below zero reads as zero.
     fn bound(&self, cx: &ActContext, key: &Name) -> u64 {
         let declared = || self.0.keys.iter().find(|k| &k.name == key).map(|k| k.default.clone());
         let value = cx.settings.get(key).cloned().or_else(declared).expect("a key the body reads is a key the pack declares");
-        value.as_int().map_or(0, |n| n.max(0) as u64)
+        if value == Value::Absent {
+            u64::MAX
+        } else {
+            value.as_int().map_or(0, |n| n.max(0) as u64)
+        }
     }
 
     fn bounds(&self, cx: &ActContext) -> Bounds {

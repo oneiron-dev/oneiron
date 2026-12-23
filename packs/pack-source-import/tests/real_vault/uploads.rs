@@ -1,11 +1,14 @@
 //! A file handed in: what a run takes and what it keeps, what a discard destroys, and that no other machine gives
 //! it back after an erase of what it became.
 
-use crate::fixtures::{attach, documents_of, folder, home, installed, run, upload, zip_of};
+use crate::fixtures::{
+    attach, document, documents_of, folder, home, installed, run, upload, zip_of,
+};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
 use pack_source_import::forms::{Adapter, Format, LeftOutWhy, Ran, Run};
-use pack_source_import::{PACK, kinds, verbs};
+use pack_source_import::{PACK, keys, kinds, verbs};
 use proofs_host::{Vault, done};
 
 fn uploads(vault: &mut Vault) -> usize {
@@ -96,4 +99,62 @@ fn a_kept_slack_export_whose_conversations_name_their_readers_is_written_from_no
     nothing_holds(&mut vault, &[b"reeds"]);
     assert!(!bytes_holding(&mut vault, b"kittiwake tally").is_empty(), "the direct message's bytes are still there");
     assert_eq!(uploads(&mut vault), 1, "the kept export stands");
+}
+
+/// With nothing set a text file lands whole under its whole heading, however long either is. A bound the Owner sets
+/// binds: a file past `note_bytes` is left out with its reason, and a heading past `title_bytes` is cut there.
+#[test]
+fn a_text_file_and_its_title_land_whole_until_the_owner_sets_a_bound() {
+    let heading = ["The godwits of the east marsh"; 20].join(", ");
+    let text = format!(
+        "# {heading}\n\n{}",
+        "The sandpiper count was forty.\n".repeat(40_000)
+    );
+    assert!(
+        text.len() > 1_048_576 && heading.len() > 256,
+        "past the old bounds"
+    );
+    let short = format!("# {heading}\n\nA short page.\n");
+    let files = zip_of(
+        &[
+            ("ledger.md", text.as_bytes()),
+            ("page.md", short.as_bytes()),
+        ],
+        &[],
+    );
+    let mut vault = installed();
+    let landed = |vault: &mut Vault| {
+        let source = folder(vault, false);
+        let ran = run(vault, source, &files, None);
+        let named = documents_of(vault, ran.batch);
+        let seen: Vec<_> = named
+            .into_iter()
+            .map(|id| document(vault, id))
+            .map(|seen| (seen.text, seen.title))
+            .collect();
+        (
+            seen,
+            ran.left_out.iter().map(|left| left.why).collect::<Vec<_>>(),
+        )
+    };
+    let (mut whole, left_out) = landed(&mut vault);
+    whole.sort_by_key(|(text, _)| std::cmp::Reverse(text.len()));
+    assert!(
+        whole == [(text, heading.clone()), (short.clone(), heading.clone())] && left_out.is_empty(),
+        "each lands whole: {left_out:?}"
+    );
+    let bounds = [("note_bytes", 1_048_576), ("title_bytes", 256)]
+        .map(|(name, most)| (name.to_owned(), Value::Int(most)));
+    done(
+        vault.set(None, keys::PARSE_BOUNDS, Value::Map(bounds.into())),
+        &keys::PARSE_BOUNDS,
+    );
+    let (bound, left_out) = landed(&mut vault);
+    assert_eq!(
+        (bound, left_out),
+        (
+            vec![(short, heading[..256].trim().to_owned())],
+            vec![LeftOutWhy::PastBound]
+        )
+    );
 }

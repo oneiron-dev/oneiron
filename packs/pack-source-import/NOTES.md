@@ -222,8 +222,8 @@ through the Gate), run 2.0 s; the first build after the core's landings 98 s, on
   kept on the source's row, and an item such a source hands with NO reader is left out
   (`LeftOutWhy::ReadersNotKept`) as an item with readers is. An item of the port names neither the place nor the
   rows it was built from: the need SI-PORT-PROVENANCE; nothing is built round it.
-- `import.tools.land` (Bool, default off, normal): a tool call found in a history lands as a row
-  (`import.found_call`) only under it. Off, the call is counted in the run's answer and no row of it is written.
+- `import.tools.land` (Bool, default on, normal): a tool call found in a history lands as a row
+  (`import.found_call`) while it is on. Off, the call is counted in the run's answer and no row of it is written.
 - ERASING A SOURCE ERASES WHAT IT BROUGHT (since the fifth mend run). A landed document is WRITTEN FROM its
   source's row (`import.source`, a row of the pack's own table at the same place): it is read where that row is
   read, and the source's erase takes it with its landed hash and its found calls (`erased_with`). The source's
@@ -274,8 +274,7 @@ What changed, by the rule each mend carries:
   (`Ran::not_landed`), and each tool call found in a history (a send, a run of a command) is one inert row under
   its document (`import.found_call`: the turn, the tool's name as the source states it, no argument; read with
   `Read::Found`). It goes with the document's erase; nothing hears it and no job is armed for it. The arguments
-  and results of tool calls are still not landed (`CHOICE[tools-not-landed]`; the brief's key `import.tools.land`
-  is not built).
+  and results of tool calls are still not landed (`CHOICE[tools-not-landed]`), whatever `import.tools.land` says.
 - A link whose NAME leaves the archive is a link: the archive is unsafe.
 - Every request of the port names the attached source (`source` at the end of the three request forms).
 - A FILLER'S `read` IS A READ ENTRY. The Gate keeps a write's answer: a filler whose `read` is a write leaves the
@@ -396,11 +395,15 @@ so a resumed session's log lands the copied lines again inside its own document.
 ## Ceilings in code (each refuses with `import.over_ceiling` and says which) and bounds that are keys
 - One upload: 1 GiB. A path in an archive: 64 folders deep, 1,024 bytes. The files read from one archive, inflated,
   in sum: 4 GiB. The items of one export, and of one filler's list: 1,048,576. The pages of a filler's list in one
-  run: 4,096. The rows of one table of Memory's in one OKF bundle: 100,000. An item a filler hands over past `note_bytes` (a document) or `record_bytes` (turns) is left out.
-- Keys with the old numbers: `import.parse.bounds` (`note_bytes` 1,048,576: a text file and a page; `record_bytes`
-  134,217,728: a record of a history, a JSON file of a Slack export; `hook_log_bytes` 67,108,864; `title_bytes` 256),
-  `import.archive.entries_ask` 262,144 (checked before the archive's list of entries is read), `import.rescan.every`
-  (every 300,000 ms: the old folder worker's 300 seconds; a trigger value, where the brief names `import.rescan.every_s`).
+  run: 4,096. The rows of one table of Memory's in one OKF bundle: 100,000. An item a filler hands over past a `note_bytes` (a document) or `record_bytes` (turns)
+  that is set is left out.
+- Keys that hold no number until the Owner sets one: `import.parse.bounds` (`note_bytes`: a text file and a page;
+  `record_bytes`: a record of a history, a JSON file of a Slack export; `hook_log_bytes`; `title_bytes`) and
+  `import.archive.entries_ask` (checked before the archive's list of entries is read; the count is always held to
+  what the archive's own bytes can hold). The old numbers (1,048,576, 134,217,728, 67,108,864, 256) bind only while
+  the row of `import.parse.bounds` cannot be read. The 4 GiB an archive inflates to in sum hold inside one entry too.
+- `import.rescan.every` keeps the old number (every 300,000 ms: the old folder worker's 300 seconds; a trigger value,
+  where the brief names `import.rescan.every_s`).
 - An archive is checked by `archive_precheck` before a byte of it is inflated; a link, a device, a pipe or a socket
   makes it unsafe as a whole (the brief; the old check skipped and listed them, which the ported module still does:
   the body refuses on its list). An entry whose path leaves the archive is skipped and counted as left out.
@@ -513,6 +516,6 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
   Member's `import.run` and `import.read` alone; `import.upload.discard` is a delete of items.
 - Changed in the second mend run (each at the END of its form): `Run` gains `lose_unlanded: bool`; `Ran` gains
   `upload_erased_with: u32` and `upload_lost: bool`; a new refusal `import.upload_cannot_be_kept`; a new Setting
-  `import.tools.land` (Bool, default off, normal); `import.run` declares the loss "data with no copy"; a source is
+  `import.tools.land` (Bool, normal; its default was off then and is on now); `import.run` declares the loss "data with no copy"; a source is
   run by its importer or an Owner (`import.not_the_importers`); an item with no reader from a filler that says it
   names its readers is left out.

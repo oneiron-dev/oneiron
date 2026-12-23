@@ -1,6 +1,10 @@
 //! The declaration, and the adapters on their own values: bytes in, items out.
 
-use crate::body::adapters::{Bounds, Gathered, PATH_DEPTH_CEILING, StoredTurn, cut, entries_read, gather, given_turns, left_out_archive, turns_text};
+use crate::archive_precheck::{ArchiveRefusal, EntryReader};
+use crate::body::adapters::{
+    Bounds, DECODED_BYTES_CEILING, Gathered, PATH_DEPTH_CEILING, StoredTurn, checked, cut,
+    entries_read, entry_of, gather, given_turns, left_out_archive, turns_text,
+};
 use crate::body::item_id;
 use crate::forms::{Format, LeftOutWhy, Turn};
 use crate::{declaration, purposes, receipts, words};
@@ -42,10 +46,34 @@ fn the_declaration_has_one_pin_and_no_word_is_both_a_receipts_and_a_refusals() {
     assert!(d.verbs.iter().all(|verb| verb.power == verb.name));
     assert_eq!(d.words.role_presets.iter().map(|preset| (preset.role.clone(), preset.powers.clone())).collect::<Vec<_>>(), [(core_pack_api::decls::grant::roles::MEMBER, vec![crate::verbs::RUN, crate::verbs::READ])]);
     assert!(d.jobs.iter().all(|job| d.grant_asked.powers.contains(&job.name) && d.verbs.iter().any(|verb| verb.name == job.name)));
-    // Every bound the old parsers held is a key's default, today's number.
-    let bounds = d.keys.iter().find(|key| key.name == crate::keys::PARSE_BOUNDS).and_then(|key| key.default.as_map().cloned()).expect("the bounds");
-    assert_eq!(bounds.get("record_bytes").and_then(|v| v.as_int()), Some(crate::history::MAX_RECORD_BYTES as i64), "the decoders' record bound is the key's default");
-    assert_eq!(d.keys.iter().find(|key| key.name == crate::keys::ARCHIVE_ENTRIES_ASK).and_then(|key| key.default.as_int()), Some(crate::archive_precheck::DEFAULT_ARCHIVE_MAX_ENTRIES as i64));
+    // No bound the old parsers held is set by default; while the row cannot be read the old number binds.
+    let key = |name| {
+        d.keys
+            .iter()
+            .find(|key| key.name == name)
+            .expect("a key of the pack")
+    };
+    let bounds = key(crate::keys::PARSE_BOUNDS);
+    assert!(
+        bounds
+            .default
+            .as_map()
+            .is_some_and(|bounds| bounds.is_empty()),
+        "the map names no bound: {:?}",
+        bounds.default
+    );
+    assert_eq!(
+        bounds
+            .strictest
+            .as_map()
+            .and_then(|v| v.get("record_bytes")?.as_int()),
+        Some(crate::history::MAX_RECORD_BYTES as i64),
+        "the decoders' old record bound is the unreadable row's"
+    );
+    assert_eq!(
+        key(crate::keys::ARCHIVE_ENTRIES_ASK).default,
+        core_pack_api::decls::setting::Value::Absent
+    );
 }
 
 #[test]
@@ -68,6 +96,33 @@ fn a_path_that_nests_past_the_ceiling_and_an_archive_past_the_entries_key_are_re
     assert!(refusal.why.contains(crate::keys::ARCHIVE_ENTRIES_ASK.as_str()), "the refusal names the key that would let it through");
     assert_eq!(gather(Format::TextFolder, b"not an archive at all", None, &BOUNDS).expect_err("no zip").word, words::NOT_AN_ARCHIVE);
     assert_eq!(gather(Format::Pdf, b"%PDF-1.7", None, &BOUNDS).expect_err("no reader").word, words::PDF_NOT_CARRIED);
+}
+
+/// With no bound set, one entry of an archive is still held to what the ceiling leaves of the whole archive's sum: it
+/// ends the read as many small entries past the ceiling do. A bound that is set and is the smaller one leaves the
+/// entry out and the read goes on.
+#[test]
+fn one_entry_past_what_the_archives_ceiling_leaves_ends_the_read_with_no_bound_set() {
+    let zip = zip_of(&[("a.md".to_owned(), b"eight by".to_vec())]);
+    let read = |bound, mut decoded| {
+        let mut archive = checked(&zip, u64::MAX).expect("checked");
+        entry_of(&mut archive, 0, EntryReader::Text, bound, &mut decoded)
+            .map(|read| (read, decoded))
+    };
+    assert_eq!(
+        read(usize::MAX, DECODED_BYTES_CEILING - 7)
+            .expect_err("one byte past the ceiling")
+            .word,
+        words::OVER_CEILING
+    );
+    assert_eq!(
+        read(usize::MAX, DECODED_BYTES_CEILING - 8).expect("at the ceiling"),
+        (Ok(b"eight by".to_vec()), DECODED_BYTES_CEILING)
+    );
+    assert!(matches!(
+        read(7, 0).expect("the bound's own"),
+        (Err(ArchiveRefusal::PastBound { bound: 7, .. }), 0)
+    ));
 }
 
 #[test]

@@ -19,7 +19,7 @@ const LENIENT_BASE64: GeneralPurpose =
 pub const ADDRESS_FIELD_BYTES: usize = 64 * 1024;
 
 /// How far one message is read. The spine reads these from the Setting `mail.parse.bounds`; [`ParseBounds::DEFAULT`]
-/// holds the numbers it declares.
+/// is what holds while nobody has set it: the nesting alone is bounded, since the reader recurses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParseBounds {
     /// The deepest part nesting read.
@@ -31,7 +31,11 @@ pub struct ParseBounds {
 }
 
 impl ParseBounds {
-    pub const DEFAULT: ParseBounds = ParseBounds { depth: 32, parts: 1_024, fields: 1_024 };
+    pub const DEFAULT: ParseBounds = ParseBounds {
+        depth: 32,
+        parts: usize::MAX,
+        fields: usize::MAX,
+    };
 }
 
 /// One line of a byte text: where it starts, where its words end (before its `\r\n` or `\n`), where the next starts.
@@ -727,6 +731,24 @@ mod tests {
         assert_eq!(message_ids("<a@example.org> <b@example.com>\r\n <c@example.net>"), vec!["a@example.org", "b@example.com", "c@example.net"]);
         assert_eq!(message_ids("bare@example.org"), vec!["bare@example.org"]);
         assert!(message_ids("<>").is_empty());
+    }
+
+    /// With no bound set every part and every field of a message is read, and the nesting still stops.
+    #[test]
+    fn every_part_and_field_is_read_by_default_and_the_nesting_stops() {
+        let fields: String = (0..1_100).map(|n| format!("X-Field-{n}: v\r\n")).collect();
+        let parts: String = (0..1_100)
+            .map(|n| format!("--b\r\n\r\npart {n}\r\n"))
+            .collect();
+        let raw =
+            format!("{fields}Content-Type: multipart/mixed; boundary=b\r\n\r\n{parts}--b--\r\n");
+        let message = MimeMessage::parse(raw.as_bytes(), &ParseBounds::DEFAULT);
+        assert_eq!(message.root.children.len(), 1_100);
+        assert_eq!(message.header("X-Field-1099").as_deref(), Some("v"));
+        assert_eq!(
+            depth_of(&MimeMessage::parse(&nested(40), &ParseBounds::DEFAULT).root),
+            32
+        );
     }
 
     proptest! {

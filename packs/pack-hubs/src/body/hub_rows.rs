@@ -1,7 +1,11 @@
 //! The hub and its followed refs: `hubs.put`, `hubs.remove`, `hubs.ref.set`, `hubs.list`. Old rules: the text
 //! checks of a hub's fields and of a ref (`ref_policy`), the URL rule of a hub over HTTP (`hub_index`).
 
-use super::{HubsBody, bound, in_reach, done, draft, encode, exactly, hub_key, http_index, invalid, no_such_hub, own_row, own_rows, packages_prefix, ref_key, refs_prefix, stored, transport_not_built, updates_prefix, writer};
+use super::{
+    HubsBody, cap, done, draft, encode, exactly, http_index, hub_key, in_reach, invalid,
+    no_such_hub, own_row, own_rows, packages_prefix, ref_key, refs_prefix, stored,
+    transport_not_built, updates_prefix, writer,
+};
 use crate::forms::{Discover, HubArgs, HubDone, HubKind, HubListed, HubPut, HubSeen, HubSyncPolicy, HubTrust, ListRequest, Listing, RefRow, RefSet};
 use crate::hub_index::{checked_git_endpoint, checked_hub_url, checked_local_endpoint};
 use crate::{keys, kinds, ports, words};
@@ -138,7 +142,7 @@ impl HubsBody {
         if sends_words && args.query.is_none() {
             return Err(invalid("search words must be non-empty: hubs.discover lists a hub with no words"));
         }
-        let max_bytes = bound(cx, &keys::INDEX_MAX_BYTES, crate::declaration::defaults::INDEX_MAX_BYTES);
+        let max_bytes = cap(cx, &keys::INDEX_MAX_BYTES);
         let listing: Listing = match (hub.filler.clone(), hub.kind) {
             (Some(filler), _) => {
                 // The request is made from the hub's row: the fill is bound to it at the version read.

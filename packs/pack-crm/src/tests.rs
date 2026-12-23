@@ -139,23 +139,72 @@ fn a_review_stands_on_only_while_the_words_and_the_subject_are_what_was_read() {
     assert!(!copy_unchanged("A first note.", &subject, "A first note.", &None));
 }
 
-/// The looks at a send that has not ended: the old held send's waits (30 seconds, doubling, 15 minutes at most)
-/// and its count (192), then none.
+/// The looks at a send that has not ended: the old held send's waits (30 seconds, doubling, 15 minutes at most). With
+/// no number set they go on and no count fails the send; a number the Owner sets ends them.
 #[test]
 fn the_looks_at_a_send_that_has_not_ended_wait_longer_each_time_up_to_a_cap_and_end_after_a_bound() {
     use crate::body::for_tests::look_again_after;
-    use crate::declaration::defaults::{LOOK_AGAIN_CAP_SECS, LOOK_AGAIN_FIRST_SECS, LOOK_AGAIN_MOST};
-    assert_eq!([0, 1, 2, 3, 4, 5, 6].map(look_again_after), [Some(30), Some(60), Some(120), Some(240), Some(480), Some(900), Some(900)]);
-    assert_eq!((look_again_after(0), look_again_after(LOOK_AGAIN_MOST - 1), look_again_after(LOOK_AGAIN_MOST), look_again_after(u32::MAX)), (Some(LOOK_AGAIN_FIRST_SECS), Some(LOOK_AGAIN_CAP_SECS), None, None));
-    // After the last look a send whose row has not ended FAILS; it never stays `Sending` for good.
+    use crate::declaration::defaults::{LOOK_AGAIN_CAP_SECS, LOOK_AGAIN_FIRST_SECS};
+    assert_eq!(
+        [0, 1, 2, 3, 4, 5, 6].map(|looks| look_again_after(looks, None)),
+        [
+            Some(30),
+            Some(60),
+            Some(120),
+            Some(240),
+            Some(480),
+            Some(900),
+            Some(900)
+        ]
+    );
+    assert_eq!(
+        look_again_after(u32::MAX, None),
+        Some(LOOK_AGAIN_CAP_SECS),
+        "with none set no look is the last"
+    );
+    let most = Some(192);
+    assert_eq!(
+        (
+            look_again_after(0, most),
+            look_again_after(191, most),
+            look_again_after(192, most),
+            look_again_after(u32::MAX, most)
+        ),
+        (
+            Some(LOOK_AGAIN_FIRST_SECS),
+            Some(LOOK_AGAIN_CAP_SECS),
+            None,
+            None
+        )
+    );
+    // After the last look a set number allows, a send whose row has not ended FAILS.
     use crate::body::for_tests::{Look, after_look};
     use crate::forms::EntryState;
     use crate::forms::leans::OutgoingState;
-    assert_eq!(after_look(OutgoingState::Drafted, LOOK_AGAIN_MOST - 1), Look::Again(LOOK_AGAIN_CAP_SECS));
-    assert_eq!(after_look(OutgoingState::Drafted, LOOK_AGAIN_MOST), Look::Ends(EntryState::Failed));
-    assert_eq!(after_look(OutgoingState::Sending, LOOK_AGAIN_MOST), Look::Ends(EntryState::Failed));
-    assert_eq!(after_look(OutgoingState::Sent, LOOK_AGAIN_MOST), Look::Ends(EntryState::Sent));
-    assert_eq!(after_look(OutgoingState::NotConfirmed, 0), Look::Ends(EntryState::NotConfirmed));
+    assert_eq!(
+        after_look(OutgoingState::Sending, u32::MAX, None),
+        Look::Again(LOOK_AGAIN_CAP_SECS)
+    );
+    assert_eq!(
+        after_look(OutgoingState::Drafted, 191, most),
+        Look::Again(LOOK_AGAIN_CAP_SECS)
+    );
+    assert_eq!(
+        after_look(OutgoingState::Drafted, 192, most),
+        Look::Ends(EntryState::Failed)
+    );
+    assert_eq!(
+        after_look(OutgoingState::Sending, 192, most),
+        Look::Ends(EntryState::Failed)
+    );
+    assert_eq!(
+        after_look(OutgoingState::Sent, 192, most),
+        Look::Ends(EntryState::Sent)
+    );
+    assert_eq!(
+        after_look(OutgoingState::NotConfirmed, 0, most),
+        Look::Ends(EntryState::NotConfirmed)
+    );
 }
 
 /// The way out of a one-to-one mail is written in the language of the receiver's LATEST observed place (the first

@@ -113,8 +113,8 @@ pub mod keys {
     /// (one unit, no symbol) and no byte of it is read. 0: no ceiling. Refuses nothing. Offered at the vault alone:
     /// the ingest is a job that hears at the vault and reads the values of its one act.
     pub const FILE_DOCUMENT_BYTES: Name = Name::new("code.file.document_bytes");
-    /// Today's value (old `MAX_FILE_BYTES`): 64 MiB.
-    pub const FILE_DOCUMENT_BYTES_DEFAULT: i64 = 64 << 20;
+    /// No ceiling until the Owner sets one (old `MAX_FILE_BYTES`: 64 MiB).
+    pub const FILE_DOCUMENT_BYTES_DEFAULT: i64 = 0;
     // NEED[G37]: the brief's key `code.index.at` (which version of a file the index reads: the tested tree or each
     // edit) is declared when a file is a document; until then no code would read it, and the ingest reads the tree
     // green names.

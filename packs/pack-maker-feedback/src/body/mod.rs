@@ -66,10 +66,14 @@ impl FeedbackBody {
         matches!(self.setting(cx, key), Value::Bool(true))
     }
 
-    /// A whole-number Setting; a value that is no number, or below zero, reads as the key's default.
-    fn number(&self, cx: &ActContext, key: &Name) -> u64 {
-        let declared = || self.declaration.keys.iter().find(|k| &k.name == key).and_then(|k| k.default.as_int());
-        self.setting(cx, key).as_int().filter(|n| *n >= 0).or_else(declared).and_then(|n| u64::try_from(n).ok()).unwrap_or(0)
+    /// A count that limits: none (`u32::MAX`) while nobody has set it; a value that is no count lets nothing through.
+    fn cap(&self, cx: &ActContext, key: &Name) -> u32 {
+        match self.setting(cx, key) {
+            Value::Absent => u32::MAX,
+            set => set
+                .as_int()
+                .map_or(0, |n| u32::try_from(n.max(0)).unwrap_or(u32::MAX)),
+        }
     }
 }
 

@@ -105,7 +105,8 @@ pub mod keys {
     pub const SOURCE_LEVEL: Name = Name::new("tools.source.level");
     /// NORMAL. Seconds between two listings of a server by the pack's own job; 0: listed again only when asked.
     pub const REFRESH_EVERY_S: Name = Name::new("tools.refresh.every_s");
-    /// NORMAL. The bounds of the parsers, by name ([`crate::bounds::ParseBounds`]).
+    /// NORMAL. The bounds of the parsers, by name ([`crate::bounds::ParseBounds`]): three nesting depths until the
+    /// Owner names a size or a count.
     pub const PARSE_BOUNDS: Name = Name::new("tools.parse.bounds");
 }
 

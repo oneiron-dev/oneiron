@@ -361,6 +361,32 @@ fn a_cloned_voice_is_made_looked_for_page_by_page_and_deleted_as_planned() {
     }
 }
 
+/// With no bound of pages set a look is planned page after page; a cursor the list already gave ends the plan, as it
+/// ends the body's own look.
+#[test]
+fn a_look_with_no_bound_set_is_planned_page_after_page_until_the_list_goes_round() {
+    let wire = Wire::SpeechHosted;
+    let look = CloneLook {
+        act: id("the make"),
+        provider: Name::new("provider"),
+        route: route("cartesia.speech", "api.cartesia.ai"),
+    };
+    let entry = wire.clone_entry("clone_look");
+    let (plan, values) = window(entry, names::CLONE_LOOK, &[encode(&look)]);
+    let nothing_set = call_of_a_person(Place::whole_world(id("world")), 100, Default::default());
+    let next = |read: &[FarAnswer]| {
+        body(wire).window_request(&nothing_set, &without(&plan, &[]), &values, read)
+    };
+    let page = |voice: usize| {
+        let voice = json!({ "id": format!("voice-{voice}"), "description": "other" });
+        far(200, &json!({ "data": [voice], "has_more": true }))
+    };
+    let mut read: Vec<FarAnswer> = (0..12).map(page).collect();
+    assert!(next(&read).is_some(), "a page after the twelfth");
+    read.push(page(3));
+    assert_eq!(next(&read), None);
+}
+
 /// A request that differs in one field is not the planned one; and what the body would refuse is not planned.
 #[test]
 fn a_changed_request_does_not_match_and_a_call_that_is_not_served_plans_none() {

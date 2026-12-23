@@ -34,18 +34,22 @@ pub enum Lifecycle {
 /// The bounds of a step's fields, in bytes: the values of the three `crm.step.*_max_bytes` Settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StepBounds {
-    /// A step's channel. 512 today: the bound on a membership's channel, which every enrolment at the step
-    /// copies, so a longer token could never enrol anyone.
+    /// A step's channel, which every enrolment at the step copies.
     pub channel_max_bytes: usize,
-    /// A step's copy arm label (`model`, `human`). 64 today.
+    /// A step's copy arm label (`model`, `human`).
     pub arm_max_bytes: usize,
-    /// An email step's subject. 600 today (FIX 11641): a provider's subject room inside RFC 5322's line limit.
+    /// An email step's subject.
     pub subject_max_bytes: usize,
 }
 
 impl Default for StepBounds {
+    /// No bound: what holds while none of the three is set.
     fn default() -> Self {
-        StepBounds { channel_max_bytes: 512, arm_max_bytes: 64, subject_max_bytes: 600 }
+        StepBounds {
+            channel_max_bytes: usize::MAX,
+            arm_max_bytes: usize::MAX,
+            subject_max_bytes: usize::MAX,
+        }
     }
 }
 
@@ -275,6 +279,13 @@ mod tests {
         StepDraft { step_ref: id(n), channel: channel.into(), sender_ref: id(100), basis_evidence: id(101), outbound, arm: None }
     }
 
+    /// The old code's numbers, as an Owner may set them.
+    const SET: StepBounds = StepBounds {
+        channel_max_bytes: 512,
+        arm_max_bytes: 64,
+        subject_max_bytes: 600,
+    };
+
     fn program(steps: Vec<StepDraft>, entry: Option<Id>) -> ProgramDraft {
         ProgramDraft { name: "Spring".into(), steps, audience_entry_step: entry }
     }
@@ -296,7 +307,7 @@ mod tests {
 
     #[test]
     fn a_step_channel_and_arm_keep_their_bounds() {
-        let b = StepBounds::default();
+        let b = SET;
         assert_eq!(check_step_draft(&step(1, ""), b), Err(StepRefusal::ChannelOutOfBounds));
         assert_eq!(check_step_draft(&step(1, &"x".repeat(512)), b), Ok(()));
         assert_eq!(check_step_draft(&step(1, &"x".repeat(513)), b), Err(StepRefusal::ChannelOutOfBounds));
@@ -312,7 +323,7 @@ mod tests {
 
     #[test]
     fn the_subject_rides_email_only_fix_11641() {
-        let b = StepBounds::default();
+        let b = SET;
         assert_eq!(check_outbound_subject("email", None, b), Err(StepRefusal::SubjectMissingOnEmail));
         assert_eq!(check_outbound_subject("slack", Some("x"), b), Err(StepRefusal::SubjectOffEmail));
         assert_eq!(check_outbound_subject("slack", None, b), Ok(()));
@@ -353,7 +364,7 @@ mod tests {
         fn an_arm_is_taken_exactly_when_not_blank_and_within_its_bound(arm in "[ -~]{0,80}") {
             let mut s = step(1, "slack");
             s.arm = Some(arm.clone());
-            let taken = check_step_draft(&s, StepBounds::default()).is_ok();
+            let taken = check_step_draft(&s, SET).is_ok();
             prop_assert_eq!(taken, !arm.trim().is_empty() && arm.len() <= 64);
         }
     }

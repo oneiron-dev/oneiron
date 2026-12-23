@@ -19,7 +19,8 @@ The Engine runs a builder's program in its worktree and keeps the run.
   document or the full pinned commit for a tracked regular Git blob. The local `program.files` port has only
   `program.files.read` (`/program/files`), bound to the proved person and place. No binding, no read.
   `program.form.file_result` returns untrusted UTF-8 `content` and its length in `bytes` to that caller, unkept.
-  The vault Setting `program.file_bytes` (default 65,536) limits each object; larger reads fail whole. No writes.
+  The vault Setting `program.file_bytes` limits each object once the Owner sets it, and larger reads then fail whole;
+  while it is not set an object of any size is read. No writes.
 - `program.hand_in` (a builder hands in from inside): the row's work id, the folder of the repository on the machine,
   the branch and its head commit. The row holds them and reads `handed-in`. A hand-in again replaces the last one.
 - `program.land` (the landing): the target branch, the remote, and a file of the machine's own patterns for the scan

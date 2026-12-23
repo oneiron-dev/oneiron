@@ -118,7 +118,8 @@ pub mod keys {
     pub const RETAIN_AUDIO: Name = Name::new("asr.retain_audio");
     /// The base model's name, as the runtime knows it. Empty by default: the vault names its base.
     pub const BASE: Name = Name::new("asr.base");
-    /// Labelled minutes a person's training split must hold before a run is due (30).
+    /// Labelled minutes a person's training split must hold before the job orders a run for them (30). Their own call
+    /// (`asr.tune`) is never held to it.
     pub const TUNE_MIN_MINUTES: Name = Name::new("asr.tune.min_minutes");
     /// The adapter's rank handed to the trainer; absent: the trainer's own default.
     pub const TUNE_RANK: Name = Name::new("asr.tune.rank");
@@ -174,8 +175,8 @@ pub mod words {
     /// A run's order is open: it waits (for a GPU of the vault), and its blockers are in the answer; a run asked
     /// while one of the person's is open is refused with it, and no order is placed.
     pub const RUN_WAITS: Name = Name::new("asr.run_waits");
-    /// A run is asked while the person's training clips hold fewer labelled minutes than `asr.tune.min_minutes`
-    /// (none at all is never enough): no order is placed.
+    /// A run is asked while the person's training clips hold no speech they corrected or confirmed: there is nothing
+    /// to train on, and no order is placed.
     pub const TOO_FEW_MINUTES: Name = Name::new("asr.too_few_minutes");
     /// No local teacher: the clips wait unlabelled (`asr.teacher.outside` would let an outside one label).
     pub const NO_LOCAL_TEACHER: Name = Name::new("asr.no_local_teacher");

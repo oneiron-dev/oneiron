@@ -3,7 +3,7 @@
 mod account_source;
 
 use crate::forms::names as form;
-use crate::parse::{MboxBounds, ParseBounds, SendBounds};
+use crate::parse::ParseBounds;
 use crate::{JOB_FETCH, PACK, effects, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
@@ -149,6 +149,14 @@ pub mod defaults {
     /// old pull request 7973 counts it (a whole message read is 60, its labels alone 5). The one table: the
     /// default of `mail.pace.request_units`, and what the pace counts for an entry a set value does not name.
     pub const REQUEST_UNITS: [(&str, usize); 5] = [("profile", 1), ("list", 5), ("message", 60), ("history", 2), ("labels", 5)];
+    /// What the three maps of bounds read as when their stored row cannot be read: the old code's numbers. By default
+    /// a map names no bound but the nesting's, and what a map in force does not name is no bound.
+    pub const PARSE_UNREADABLE: [(&str, usize); 3] =
+        [("depth", 32), ("parts", 1_024), ("fields", 1_024)];
+    pub const SEND_UNREADABLE: [(&str, usize); 3] =
+        [("subject", 900), ("body", 64 * 1024), ("references", 50)];
+    pub const IMPORT_UNREADABLE: [(&str, usize); 2] =
+        [("message", 64 * 1024 * 1024), ("line", 1024 * 1024)];
 }
 
 /// The Setting keys, each with its default and its mark. What is copied, how far back, how often and at what pace
@@ -161,8 +169,14 @@ fn declared_keys() -> Vec<KeyDecl> {
     let keep = Value::Text("all".into());
     let skip = Value::List(vec![Value::Text("SPAM".into()), Value::Text("TRASH".into())]);
     let map = |entries: &[(&str, usize)]| Value::Map(entries.iter().map(|(name, n)| (name.to_string(), Value::Int(*n as i64))).collect::<BTreeMap<_, _>>());
-    let (parse, send, import) = (ParseBounds::DEFAULT, SendBounds::DEFAULT, MboxBounds::DEFAULT);
-    let bounds = |name: Name, entries: &[(&str, usize)]| KeyDecl::new(name, map(entries), map(entries), CompareRule::NotComparable);
+    let bounds = |name: Name, entries: &[(&str, usize)], unreadable: &[(&str, usize)]| {
+        KeyDecl::new(
+            name,
+            map(entries),
+            map(unreadable),
+            CompareRule::NotComparable,
+        )
+    };
     let off = |name: Name| KeyDecl::new(name, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter);
     vec![
         KeyDecl::new(keys::FETCH_EVERY, every.clone(), every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![JOB_FETCH], waits_cleared: Vec::new() }),
@@ -180,10 +194,14 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::PACE_UNITS_A_DAY, UNITS_A_DAY, CompareRule::NotComparable),
         int(keys::PACE_REST_AFTER_RATE_LIMIT_MS, REST_AFTER_RATE_LIMIT_MS, CompareRule::NotComparable),
         int(keys::LIST_DEFAULT_COUNT, LIST_COUNT, CompareRule::NotComparable).at(&own),
-        bounds(keys::PACE_REQUEST_UNITS, &REQUEST_UNITS),
-        bounds(keys::PARSE_BOUNDS, &[("depth", parse.depth), ("parts", parse.parts), ("fields", parse.fields)]),
-        bounds(keys::SEND_BOUNDS, &[("subject", send.subject), ("body", send.body), ("references", send.references)]),
-        bounds(keys::IMPORT_BOUNDS, &[("message", import.message), ("line", import.line)]),
+        bounds(keys::PACE_REQUEST_UNITS, &REQUEST_UNITS, &REQUEST_UNITS),
+        bounds(
+            keys::PARSE_BOUNDS,
+            &[("depth", ParseBounds::DEFAULT.depth)],
+            &PARSE_UNREADABLE,
+        ),
+        bounds(keys::SEND_BOUNDS, &[], &SEND_UNREADABLE),
+        bounds(keys::IMPORT_BOUNDS, &[], &IMPORT_UNREADABLE),
         // The old key's order: fewer is stricter, down to a reply to one (old `mail_pack/setting_keys.rs`).
         KeyDecl::new(keys::REPLY_MAX_RECIPIENTS, Value::Int(REPLY_MAX_RECIPIENTS), Value::Int(1), CompareRule::SmallerIsStricter),
         off(keys::EXPORT_MEMBERS_MAILBOXES).risky(),

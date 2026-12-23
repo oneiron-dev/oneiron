@@ -1,11 +1,28 @@
 //! The sentences of the gate (the brief, section 6) this version proves, one test each, named as the sentence.
 
 use super::*;
+use core_pack_api::decls::setting::Value as SettingValue;
 use core_pack_api::rows::memory::{ClaimBody, TABLE_ENTITY};
 use pack_booking::forms::{BookingRef, BookingShown, BookingState, PressOutcome};
-use pack_booking::{kinds, receipts};
+use pack_booking::{keys, kinds, receipts, words};
 use pack_calendar::forms::{EventRef, EventSeen};
-use proofs_host::{done};
+use proofs_host::{done, refused};
+
+/// With nothing set an event type offers every length its owner lists, past the 1,024 the code once stopped at; a
+/// number the Owner sets binds.
+#[test]
+fn an_event_type_offers_every_length_its_owner_lists_until_he_sets_a_number() {
+    let mut vault = vault();
+    let mut many = terms("any-length");
+    many.allowed_durations_min = (1..=1_025).collect();
+    event_type(&mut vault, &many);
+
+    vault.put_setting(keys::EVENT_TYPE_MAX_LENGTHS, SettingValue::Int(1_024));
+    many.key = "one-too-many".to_owned();
+    let refusal =
+        refused(vault.owner_answer(verbs::EVENT_TYPE_PUT, &EventTypePut { terms: many }, home()));
+    assert_eq!(refusal.word, words::INVALID_EVENT_TYPE);
+}
 
 /// Sentence 2, as far as it is proved. The two presses are calls of a HOLDER OF THE VERB'S POWER (the Owner in
 /// person) through two pages, one after the other, and the press again is a NEW call that re-presents the hold

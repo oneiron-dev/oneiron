@@ -73,12 +73,18 @@ fn name(n: Name) -> Value {
 fn declared_keys() -> Vec<KeyDecl> {
     // CHOICE[BCACHE-2]: sharing stops at one vault. `buildcache.share` (RISKY) is not declared while no code shares
     // wider (a key no code reads is a promise not kept): it comes back with the pack `vault-federation`.
-    // Under the default a result is used only by the one whose act stored it (the row's stamp): that a fence was
-    // proved and which run tree asks are a caller's words until the core proves them (need BCACHE-N4). `any` serves
-    // a result to every reader who is shown it. It refuses no work: the step is run instead.
-    let reuse_default = name(values::REUSE_NAMED_COMMIT_AND_PROVED_FENCE);
-    let reuse = KeyDecl::new(keys::REUSE, reuse_default.clone(), reuse_default, CompareRule::NotComparable)
-        .at(&[PlaceKind::Vault, PlaceKind::Project]);
+    // With nothing set a result serves every reader who is shown it (`any`): the storer's word is trusted, for that a
+    // fence was proved and which run tree asks are a caller's words until the core proves them (need BCACHE-N4). Under
+    // `named_commit_and_proved_fence` a result is used only by the one whose act stored it (the row's stamp). It
+    // refuses no work: the step is run instead.
+    let own = name(values::REUSE_NAMED_COMMIT_AND_PROVED_FENCE);
+    let reuse = KeyDecl::new(
+        keys::REUSE,
+        name(values::REUSE_ANY),
+        own,
+        CompareRule::NotComparable,
+    )
+    .at(&[PlaceKind::Vault, PlaceKind::Project]);
     // `buildcache.disk.share` (brief section 2) is NOT declared: a machine's local copies are the Store's to drop and
     // the Store reads no key of a pack; a key no code reads is a promise not kept (the guide, part 3). Need BCACHE-N3.
     vec![reuse]

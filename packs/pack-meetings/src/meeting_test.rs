@@ -12,7 +12,7 @@
 //! - an event `calendar.read` says is `proposed` (an import not yet approved: its time and its attendees are the
 //!   review's projection, not the vault's belief) is no meeting and gets no brief: nothing is armed, stored or said;
 //! - the brief: an external attendee arms it alone; else only the opt-in, or the key `meetings.brief.external_only`
-//!   off (then every event that can be a meeting, as the old policy had it).
+//!   off, as it is by default (then every event that can be a meeting, as the old policy had it).
 
 use crate::calendar_forms::{EventSeen, StatusSaid, TimeKindSaid};
 use crate::forms::MeetingReason;

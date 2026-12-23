@@ -67,9 +67,9 @@ pub mod keys {
     pub const PATTERNS: Name = Name::new("egress.patterns");
     /// RISKY. The classes of verb the hook stands before; an empty list is the guard switched off.
     pub const REACH: Name = Name::new("egress.reach");
-    /// The longest name a rule or a pattern may have, in bytes (old `POLICY_PATTERN_ID_MAX_LEN`, 64).
+    /// The longest name a rule or a pattern may have, in bytes. Not set: any length.
     pub const NAME_MAX_BYTES: Name = Name::new("egress.name_max_bytes");
-    /// The longest expression a pattern may have, in bytes (old `POLICY_PATTERN_MAX_LEN`, 512).
+    /// The longest expression a pattern may have, in bytes. Not set: any length that compiles.
     pub const PATTERN_MAX_BYTES: Name = Name::new("egress.pattern_max_bytes");
 }
 

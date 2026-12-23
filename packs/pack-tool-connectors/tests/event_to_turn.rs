@@ -294,11 +294,10 @@ fn piece() {
     }
     let direct = b.vault.owner_answer(events::DUE, &(), home());
     assert_eq!(refused(direct).word, words::NO_SUCH_ENTRY);
-    b.bind("ok");
-    assert!(
-        b.polls_after(10_000).is_empty(),
-        "the Owner has set no interval"
-    );
+    b.bind("another");
+    assert!(b.polls_after(290_000).is_empty());
+    let polls = b.polls_after(20_000);
+    assert_eq!(polls.len(), 1, "every five minutes with no interval set");
     b.every(2_000);
     b.bind("ok");
 

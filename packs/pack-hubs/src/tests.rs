@@ -293,8 +293,8 @@ mod index_over_http {
 }
 
 /// Old rule (the old package reader's fix 10100, "No source-file count refuses a package"): the package one file
-/// past the old cap of 4096 is kept under the default bounds, as the old test of that fix pins; the bounds on
-/// bytes are what stop a package. An Owner's lower `hubs.package.max_files` still refuses.
+/// past the old cap of 4096 is kept with no bound set, as the old test of that fix pins. A number the Owner sets with
+/// `hubs.package.max_files` still refuses.
 #[test]
 fn a_package_one_file_past_the_old_cap_of_4096_files_is_kept_under_the_default_bounds() {
     use crate::body::package::checked_package;

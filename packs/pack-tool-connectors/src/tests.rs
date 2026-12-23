@@ -35,7 +35,8 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
 }
 
 /// The three keys that guard outside text steering an agent, a secret leaving and data with no copy are RISKY, each
-/// with its strictest value as its default; the parsers' bounds are normal and hold today's nine numbers.
+/// with its strictest value as its default; the parsers' bounds are normal, name the three nesting depths alone, and
+/// hold the old code's nine numbers where their row does not read.
 #[test]
 fn the_three_guards_are_risky_keys_at_their_strictest_and_the_parsers_bounds_are_todays_numbers() {
     use core_pack_api::decls::setting::{SetBy, Value};
@@ -47,9 +48,20 @@ fn the_three_guards_are_risky_keys_at_their_strictest_and_the_parsers_bounds_are
     }
     let bounds = key(&keys::PARSE_BOUNDS);
     assert!(bounds.set_by == SetBy::Normal);
-    let map = bounds.default.as_map().expect("a map");
+    let numbers = |entries: &[(&str, i64)]| {
+        let entry = |(name, n): &(&str, i64)| (name.to_string(), Value::Int(*n));
+        Value::Map(entries.iter().map(entry).collect())
+    };
+    let depths = [
+        ("schema_depth", 128),
+        ("ref_depth", 8),
+        ("typescript_depth", 32),
+    ];
+    assert_eq!(bounds.default, numbers(&depths));
     let expected = [("document_bytes", 16_777_216), ("schema_bytes", 65_536), ("manifest_bytes", 4_194_304), ("reply_bytes", 16_777_216), ("schema_depth", 128), ("ref_depth", 8), ("nodes", 20_000), ("typescript_bytes", 16_384), ("typescript_depth", 32)];
-    assert_eq!(map.iter().map(|(name, value)| (name.as_str(), value.as_int().expect("an Int"))).collect::<Vec<_>>(), { let mut e = expected.to_vec(); e.sort(); e });
+    assert_eq!(bounds.strictest, numbers(&expected));
+    let of_a_listing = key(&Name::new("tools.mcp.bounds"));
+    assert_eq!(of_a_listing.default, numbers(&[]));
 }
 
 /// A tool's row and a server's receipt are keyed under the server's stored id, then a part that begins with `/`:
@@ -126,6 +138,33 @@ fn every_page_of_a_tool_servers_listing_is_read_and_a_repeated_cursor_refuses_it
     assert_eq!(asked, [serde_json::json!({}), serde_json::json!({"cursor": "c1"}), serde_json::json!({"cursor": "c2"})]);
     let repeating = list_pages(usize::MAX, |_, _| Ok((vec![tool("a")], Some("same".into()))));
     assert!(matches!(repeating, Err(crate::body::Stop::Refused(refusal)) if refusal.word == words::LISTING_REFUSED));
+}
+
+/// With no bound set a listing is read to its last page, however many the server has.
+#[test]
+fn a_listing_of_thousands_of_pages_is_read_to_its_last_page() {
+    use crate::body::listing::{Listed, list_pages};
+    use crate::forms::{DataClass, ToolClass};
+    let pages = list_pages(usize::MAX, |number, _| {
+        let tool = Listed {
+            name: format!("t{number}"),
+            description: String::new(),
+            input_schema: serde_json::json!({}),
+            output_schema: None,
+            header_parameters: Vec::new(),
+            class: ToolClass::Read,
+            data_ceiling: DataClass::Public,
+            price_micros: None,
+            http: None,
+            stays_inside: false,
+        };
+        Ok((vec![tool], (number < 5_000).then(|| format!("c{number}"))))
+    });
+    let Ok(listed) = pages else {
+        panic!("every page is read")
+    };
+    assert_eq!(listed.len(), 5_000);
+    assert_eq!(listed[4_999].name, "t5000");
 }
 
 /// A server that pages for ever is refused at the first page whose tools bring the listing past `manifest_bytes`,

@@ -10,6 +10,7 @@
 mod discovery;
 mod openapi;
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
@@ -17,6 +18,7 @@ use url::Url;
 
 use crate::bounds::ParseBounds;
 use crate::http_operation::HttpOperation;
+use crate::tool_schema::value_count;
 use crate::typescript::renders_within_bound;
 
 /// The name of the argument that holds the request body.
@@ -67,6 +69,36 @@ pub fn translate(document: &[u8], endpoint: &str, bounds: &ParseBounds) -> Resul
     }
     Err("the API document is neither OpenAPI 3.0 or 3.1 (an `openapi` key) nor Discovery (a `discoveryVersion` key)"
         .to_owned())
+}
+
+/// What the references of one document may still build, all its schemas together: a reference is built again at
+/// each use, so a page of them would fill the memory (`ParseBounds::expansion`).
+struct Growth<'a> {
+    bounds: &'a ParseBounds,
+    left: Cell<usize>,
+}
+
+impl<'a> Growth<'a> {
+    fn of(document: &Value, bounds: &'a ParseBounds) -> Self {
+        Self {
+            bounds,
+            left: Cell::new(bounds.expansion(value_count(document))),
+        }
+    }
+
+    /// The most nodes the next schema may build: the Owner's `nodes`, which stands alone, and while he has set none
+    /// what is left.
+    fn most(&self) -> usize {
+        if self.bounds.nodes == usize::MAX {
+            self.left.get()
+        } else {
+            self.bounds.nodes
+        }
+    }
+
+    fn spend(&self, nodes: usize) {
+        self.left.set(self.left.get().saturating_sub(nodes));
+    }
 }
 
 /// A tool name the document keeps: letters, digits, `_`, `.` and `-`, at most 128.

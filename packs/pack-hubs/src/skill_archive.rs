@@ -4,15 +4,14 @@
 //! the discovery spec requires, an absolute path, a `..` that leaves the folder, or a link that leaves it
 //! refuses; a link inside it reads as a copy of the file it names. A device or a pipe refuses.
 //! Also ported here: `crates/oneiron/src/skill_hub/package_work.rs` (the 1,000-file steps under the host's
-//! deadline become the ceiling `max_files`, a value handed in) and `encoded_file_bytes` of the old package codec.
+//! deadline become the bound `max_files`, a value handed in) and `encoded_file_bytes` of the old package codec.
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
 
-use crate::declaration::defaults;
 use crate::package_tree::check_tree_paths;
 
-/// The bounds of one package, the values of the `hubs.package.*` Settings.
+/// The bounds of one package, the values of the `hubs.package.*` Settings: `usize::MAX` for one that is not set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackageBounds {
     /// `hubs.package.max_bytes`: the archive as fetched, and the files it holds, together.
@@ -28,12 +27,12 @@ pub struct PackageBounds {
 }
 
 impl PackageBounds {
-    /// The defaults of the Settings.
+    /// No Setting is set: no bound.
     pub const DEFAULT: Self = Self {
-        max_bytes: defaults::PACKAGE_MAX_BYTES as usize,
-        file_max_bytes: defaults::PACKAGE_FILE_MAX_BYTES as usize,
-        expanded_max_bytes: defaults::PACKAGE_EXPANDED_MAX_BYTES as usize,
-        max_files: defaults::PACKAGE_MAX_FILES as usize,
+        max_bytes: usize::MAX,
+        file_max_bytes: usize::MAX,
+        expanded_max_bytes: usize::MAX,
+        max_files: usize::MAX,
     };
 }
 
@@ -83,7 +82,7 @@ pub fn read_skill_archive(bytes: &[u8], bounds: &PackageBounds) -> Result<Vec<Pa
 }
 
 /// A tar read block by block as its gzip yields it, never held whole: only the files it keeps are. Every block
-/// read counts against the expanded bound, so a gzip of endless empty headers ends there.
+/// read counts against the expanded bound where one is set; else the gzip's own end ends it.
 fn tar_gz(bytes: &[u8], bounds: &PackageBounds) -> Result<Vec<PackageFile>, &'static str> {
     let mut tar = flate2::read::GzDecoder::new(bytes);
     let mut files = Files::new(bounds);
@@ -181,7 +180,7 @@ fn zip(bytes: &[u8], bounds: &PackageBounds) -> Result<Vec<PackageFile>, &'stati
         let mut content = Vec::new();
         entry
             .by_ref()
-            .take(bounds.file_max_bytes as u64 + 1)
+            .take((bounds.file_max_bytes as u64).saturating_add(1))
             .read_to_end(&mut content)
             .map_err(|_| UNREADABLE_ZIP)?;
         if link {

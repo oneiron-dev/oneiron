@@ -26,6 +26,47 @@ fn a_plans_spent_window_is_a_rest_of_that_offer_until_its_reset_and_leads_to_no_
     assert_eq!(requests_at(&mut vault, "filler-a"), 1, "the plan's offer was not asked while its window is spent");
 }
 
+fn limited_for_forty_days(_: u64, at: core_pack_api::rows::scope::Moment) -> SlotAnswer {
+    let failure = pack_model_routing::forms::Failure::of(FailureClass::RateLimited);
+    SlotAnswer::Failed(pack_model_routing::forms::Failure {
+        resets_at: vec![at.0 / 1000 + 40 * 86_400],
+        ..failure
+    })
+}
+
+// The longest rest is the number the Owner set and no other: a rate limit that names a reset 40 days on rests its
+// offer that long once he allows 60.
+#[test]
+fn a_rate_limit_rests_its_offer_until_its_reset_as_far_as_the_owner_set_the_longest_rest() {
+    const DAY_MS: u64 = 24 * HOUR_MS;
+    let mut vault = vault_with(&[
+        offered("filler-a", limited_for_forty_days),
+        offered("filler-b", serves),
+    ]);
+    vault.put_setting(keys::COOLDOWN_LONGEST_SECS, Value::Int(60 * 86_400));
+    let asked_at = vault.now();
+    let answered: CallAnswered = vault.owner(verbs::GENERATE, &chat(), home());
+    assert_eq!(
+        answered.served.passed_over,
+        vec![passed(
+            "filler-a",
+            Unable::Failed(FailureClass::RateLimited)
+        )]
+    );
+    let rests: Vec<Cooldown> = rows_in_form(&mut vault, &kinds::COOLDOWN);
+    let [rest] = rests.as_slice() else {
+        panic!("one offer rests: {rests:?}")
+    };
+    assert_eq!(
+        (rest.offer.clone(), rest.why),
+        (offer_of("filler-a"), CooldownWhy::RateWindow)
+    );
+    assert!(
+        rest.until.0 > asked_at + 39 * DAY_MS,
+        "it rests until the reset its provider named: {rest:?}"
+    );
+}
+
 // The old account park: a prepaid provider's spent credit rests every offer of that provider until an Owner clears
 // it, and one clear puts them all back.
 #[test]

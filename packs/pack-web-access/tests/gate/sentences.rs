@@ -4,9 +4,10 @@
 
 use crate::harness::*;
 use core_gate::core_body::part_a::memory as memory_verbs;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use pack_web_access::forms::{CrawlArgs, KeepArgs, Kept, Walked};
-use pack_web_access::{verbs, words};
+use pack_web_access::{keys, verbs, words};
 
 /// The version rows of one kept page: Memory's document edits of its Entity, with the source each was stored with.
 fn versions_of(vault: &mut Vault, page: core_pack_api::base::fingerprint::Id) -> Vec<core_memory::Source> {
@@ -93,4 +94,51 @@ fn two_addresses_of_a_walk_that_land_on_one_final_address_land_one_page() {
     let walked: Walked = vault.owner(verbs::CRAWL, &CrawlArgs { seed: format!("{site}/"), tries: 10, other_sites: false }, home());
     assert_eq!((walked.landed.len(), walked.failed.len(), walked.not_tried), (2, 0, 0), "the start and one landing: {walked:?}");
     assert_eq!(vault.tables_holding(b"the one page two addresses land on").iter().filter(|t| t.starts_with("memory.document")).count(), 1, "one version row of the landing");
+}
+
+/// With nothing set the caller of a walk decides whether it leaves the seed's site: asked to, it follows a link to
+/// another site, and not asked to it stays. The Owner's switch off keeps every walk where it started.
+#[test]
+fn a_walk_that_asks_for_other_sites_follows_them_until_the_owner_turns_that_off() {
+    let (mut vault, pages) = vault_with_renderer();
+    page(
+        &pages,
+        "https://site.example.com/",
+        "Start",
+        "the start of the walk",
+        &["https://other.example.org/"],
+    );
+    page(
+        &pages,
+        "https://other.example.org/",
+        "Beside",
+        "a page of another site",
+        &[],
+    );
+    let walk = |vault: &mut Vault, other_sites| -> usize {
+        let walked: Walked = vault.owner(
+            verbs::CRAWL,
+            &CrawlArgs {
+                seed: "https://site.example.com/".into(),
+                tries: 10,
+                other_sites,
+            },
+            home(),
+        );
+        walked.landed.len()
+    };
+    assert_eq!(
+        (walk(&mut vault, false), walk(&mut vault, true)),
+        (1, 2),
+        "the caller decides"
+    );
+    done(
+        vault.set(None, keys::CRAWL_OTHER_SITES, Value::Bool(false)),
+        &keys::CRAWL_OTHER_SITES,
+    );
+    assert_eq!(
+        walk(&mut vault, true),
+        1,
+        "no walk leaves once the Owner turned it off"
+    );
 }

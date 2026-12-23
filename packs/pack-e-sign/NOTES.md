@@ -148,8 +148,10 @@ hash of the last one, who drafted, the frozen hashes), `esign.event_ref`, `esign
   (Found by the second mend run as a twin of the fence and the fork: before, the discard deleted the sent request
   and its image.) A discard that was cut short, its records gone, still reads the row alone and ends.
 - Undo: an edit of a draft's fields or recipients names none; the send and the discard are one-way.
-- `esign.window`: reminder steps past the window are trimmed to it and refuse no draft; a deadline the caller
-  chose is cut to the window at the draft and at an extend.
+- `esign.window` is not set: a request that names no deadline has no end (`expires_at` is the last moment there is),
+  a deadline the caller chose stands at the draft and at an extend, and nothing expires by itself. Once the Owner
+  sets it, a deadline the caller chose is cut to the window at the draft and at an extend, and reminder steps past
+  the window are trimmed to it and refuse no draft.
 - A call that may be held names the rows its request is made from (`ActInput::binds`); see the next part.
 
 ### The calls that may be held, and the rows each names

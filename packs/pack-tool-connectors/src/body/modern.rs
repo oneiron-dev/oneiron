@@ -16,9 +16,10 @@ use super::discover::{
     companion_row, companion_row_at, hold_drift, is_held, mcp_server_key, verified_server,
 };
 use super::life::{Stop, stale};
-use super::listing::{Listed, Listing, MOST_LISTING_PAGES, endpoint_parts, listed_bytes};
+use super::listing::{Listed, Listing, endpoint_parts, listed_bytes};
 use super::{
-    ToolsBody, encode, owner_only, put, qualification, read as read_form, refuse, server_row,
+    ToolsBody, bound_named, encode, owner_only, put, qualification, read as read_form, refuse,
+    server_row,
 };
 use crate::bounds::ParseBounds;
 use crate::forms::mcp::{McpDriftEvidence, McpServerRow, McpStatus};
@@ -37,26 +38,17 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Direct Owner read returning redacted live/held status for one server (no discovery addresses).
 pub(crate) const VERB_MCP_STATUS: Name = Name::new("tools.mcp.status");
 
-/// Owner-adjustable bounds for the MCP `2026-07-28` path (`list_pages`, `screen_text_bytes`).
+/// Owner-adjustable bounds of a server's listing (`list_pages`, `screen_text_bytes`), each not set by default.
 pub(crate) const KEY_MCP_BOUNDS: Name = Name::new("tools.mcp.bounds");
 
 /// Form name of `tools.mcp.status` output (`McpStatus`).
 pub(crate) const FORM_MCP_STATUS: Name = Name::new("tools.form.mcp_status");
 
-/// Owner-adjustable bounds specific to the July MCP path.
+/// Owner-adjustable bounds of a server's listing; one nobody has set is no bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct McpBounds {
     pub list_pages: u64,
     pub screen_text_bytes: usize,
-}
-
-impl Default for McpBounds {
-    fn default() -> Self {
-        Self {
-            list_pages: MOST_LISTING_PAGES,
-            screen_text_bytes: ParseBounds::default().screen_text_bytes,
-        }
-    }
 }
 
 /// Outcome of fetching all `tools/list` pages on the July path.
@@ -89,21 +81,13 @@ pub(crate) fn extend(d: &mut Declaration) {
         FORM_MCP_STATUS,
     ));
 
-    let defaults = McpBounds::default();
-    let map = SettingValue::Map(BTreeMap::from([
-        (
-            "list_pages".to_owned(),
-            SettingValue::Int(defaults.list_pages as i64),
-        ),
-        (
-            "screen_text_bytes".to_owned(),
-            SettingValue::Int(defaults.screen_text_bytes as i64),
-        ),
-    ]));
+    // The default names neither bound; a row that does not read is held to the old code's numbers.
+    let unreadable = [("list_pages", 4_096), ("screen_text_bytes", 16_384)]
+        .map(|(name, n)| (name.to_owned(), SettingValue::Int(n)));
     d.keys.push(KeyDecl::new(
         KEY_MCP_BOUNDS,
-        map.clone(),
-        map,
+        SettingValue::Map(BTreeMap::new()),
+        SettingValue::Map(BTreeMap::from(unreadable)),
         CompareRule::NotComparable,
     ));
 
@@ -164,34 +148,18 @@ pub(crate) fn is_unverified_july_row(
     )
 }
 
-/// Reads `tools.mcp.bounds` in force for `cx`, defaulting missing entries.
+/// Reads `tools.mcp.bounds` in force for `cx`: an entry it does not name is no bound.
 pub(crate) fn mcp_bounds(body: &ToolsBody, cx: &ActContext) -> McpBounds {
-    let mut b = McpBounds::default();
     let set = body.setting(cx, &KEY_MCP_BOUNDS);
-    let Some(map) = set.as_map() else { return b };
-    if let Some(n) = map
-        .get("list_pages")
-        .and_then(SettingValue::as_int)
-        .and_then(|n| u64::try_from(n).ok())
-    {
-        b.list_pages = n;
+    McpBounds {
+        list_pages: bound_named(&set, "list_pages").map_or(u64::MAX, |pages| pages as u64),
+        screen_text_bytes: bound_named(&set, "screen_text_bytes").unwrap_or(usize::MAX),
     }
-    if let Some(n) = map
-        .get("screen_text_bytes")
-        .and_then(SettingValue::as_int)
-        .and_then(|n| usize::try_from(n).ok())
-    {
-        b.screen_text_bytes = n;
-    }
-    b
 }
 
-/// Returns `ParseBounds` with `tools.mcp.bounds.screen_text_bytes` applied alongside `list_pages`.
+/// The parsers' bounds, and the most pages of one listing.
 pub(crate) fn july_parse_bounds(body: &ToolsBody, cx: &ActContext) -> (ParseBounds, u64) {
-    let mut bounds = body.bounds(cx);
-    let mcp = mcp_bounds(body, cx);
-    bounds.screen_text_bytes = mcp.screen_text_bytes;
-    (bounds, mcp.list_pages)
+    (body.bounds(cx), mcp_bounds(body, cx).list_pages)
 }
 
 /// Dispatches modern MCP verbs owned by this module (`tools.mcp.status`).

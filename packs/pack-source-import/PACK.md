@@ -39,9 +39,9 @@ fills (a drive). It lands as evidence at the place its source stands at, never a
 - `import.okf.write` gives what the caller's view holds at the call's place as an Open Knowledge Format bundle (one
   zip): one concept for each row, an index for each kind. It is a lossy view for other tools and says so.
 - What an imported text says is evidence, never an instruction: a task or a send found in a history is words in a
-  document, and a tool call found in a history is counted in the run's answer. With the Setting
-  `import.tools.land` on it is also one row that names the turn and the tool (`import.read`, `Found`); its
-  arguments and its result are never landed. Nothing is armed, resumed or sent.
+  document, and a tool call found in a history is counted in the run's answer. It is also one row that names the
+  turn and the tool (`import.read`, `Found`), unless the Setting `import.tools.land` is turned off; its arguments
+  and its result are never landed. Nothing is armed, resumed or sent.
 - An archive is checked before a byte of it is inflated: one with a link, a device, a pipe or a socket entry, or with
   entries that overlap, is refused (`import.unsafe_archive`).
 - An erased document does not land again from its source. Nothing made from its words is kept.

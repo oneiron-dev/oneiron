@@ -689,8 +689,9 @@ CORE'S ERASE of the model's row leaves it today, holding the model's id, until n
 - The join of an attempt to the settlement that paid it: proposed, not ruled, not built. An attempt's answer names
   its own act (`AttemptAnswered::attempt`, `ServedBy::attempt`), so the join has an end to hold.
 - The first and the longest rest (600 s, 8 days) are the design's table; the old engine shipped its values in a file
-  of policy defaults that was not read in this run. Its ceiling on both (one second to 31 days) is kept in code. Its
-  third value, the longest a call waits for a resting chain (at most one hour), has no key here: a body cannot wait.
+  of policy defaults that was not read in this run. Its ceiling on both (31 days) is gone: a rest is at least one
+  second and as long as the Owner sets. Its third value, the longest a call waits for a resting chain (at most one
+  hour), has no key here: a body cannot wait.
 - Lists read from a Setting or a row are cut at the bounds of `forms::bounds` without a refusal; a name or a call
   over a bound is refused with `model.over_bound`, which names the number.
 

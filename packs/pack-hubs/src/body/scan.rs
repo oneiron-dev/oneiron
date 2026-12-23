@@ -4,7 +4,10 @@
 //! only, and a lookup that failed keeps an unknown, partial signal, never a clean one (`advisory`).
 
 use super::package::{bounds, checked_package, files_of, package_shown};
-use super::{HubsBody, bound, done, draft, encode, invalid, key_of_this_act, own_rows, signal_prefix, stored, under_hash};
+use super::{
+    HubsBody, bound, cap, done, draft, encode, invalid, key_of_this_act, own_rows, signal_prefix,
+    stored, under_hash,
+};
 use crate::advisory::{ADVISORY_PROVIDER, DependencyCoordinate, advisory_outcome, advisory_request_bodies, dependency_inventory, read_advisory_answer};
 use crate::declaration::defaults;
 use crate::forms::{PackageArgs, PackageFile, PackageOfRef, ScanRequest, Scanned, Signal, SignalRow};
@@ -128,7 +131,16 @@ impl HubsBody {
 
     /// The advisory lookup under the bounds in force for this act.
     fn advisories(&self, cx: &ActContext, core: &dyn CoreCalls, coordinates: &[DependencyCoordinate]) -> Result<Result<Vec<Vec<String>>, &'static str>, Refusal> {
-        advisory_lookups(core, coordinates, bound(cx, &keys::SCAN_ADVISORY_BATCH, defaults::SCAN_ADVISORY_BATCH), bound(cx, &keys::SCAN_ADVISORY_ANSWER_MAX_BYTES, defaults::SCAN_ADVISORY_ANSWER_MAX_BYTES))
+        advisory_lookups(
+            core,
+            coordinates,
+            bound(
+                cx,
+                &keys::SCAN_ADVISORY_BATCH,
+                defaults::SCAN_ADVISORY_BATCH,
+            ),
+            cap(cx, &keys::SCAN_ADVISORY_ANSWER_MAX_BYTES),
+        )
     }
 
     /// `hubs.signals`: what scanners said of a hash.

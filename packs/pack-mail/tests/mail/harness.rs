@@ -191,12 +191,31 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
                     None => Answer::new(200, json!({ "resultSizeEstimate": 0 }).to_string()),
                 };
             }
-            // The listing: Trash and spam are left out by Gmail's default. A search (`-in:drafts (words)`) keeps the
-            // messages that hold every word of its group.
+            // The listing: Trash and spam are left out by Gmail's default, and shown to a search that names them. A
+            // search (`-in:drafts (words)`) keeps the messages in every place and with every word its group names.
             let q = asked(&seen.path, "q").unwrap_or_default().to_lowercase();
-            let words: Vec<&str> = q.split_once('(').and_then(|(_, rest)| rest.rsplit_once(')')).map(|(group, _)| group.split_whitespace().collect()).unwrap_or_default();
+            let group: Vec<&str> = q
+                .split_once('(')
+                .and_then(|(_, rest)| rest.rsplit_once(')'))
+                .map(|(group, _)| group.split_whitespace().collect())
+                .unwrap_or_default();
+            let (places, words): (Vec<&str>, Vec<&str>) =
+                group.into_iter().partition(|word| word.starts_with("in:"));
             let holds_words = |m: &Kept| words.iter().all(|word| String::from_utf8_lossy(&m.raw).to_lowercase().contains(word));
-            let listed: Vec<&Kept> = far.messages.iter().filter(|m| !m.labels.iter().any(|l| l == "TRASH" || l == "SPAM") && holds_words(m)).collect();
+            let shown = |m: &Kept| match &places[..] {
+                [] => !m.labels.iter().any(|l| l == "TRASH" || l == "SPAM"),
+                places => places.iter().all(|place| {
+                    *place == "in:anywhere"
+                        || m.labels
+                            .iter()
+                            .any(|label| label.eq_ignore_ascii_case(&place[3..]))
+                }),
+            };
+            let listed: Vec<&Kept> = far
+                .messages
+                .iter()
+                .filter(|m| shown(m) && holds_words(m))
+                .collect();
             let size: usize = asked(&seen.path, "maxResults").and_then(|n| n.parse().ok()).unwrap_or(100);
             let from: usize = asked(&seen.path, "pageToken").and_then(|n| n.parse().ok()).unwrap_or(0);
             let page: Vec<Value> = listed.iter().skip(from).take(size).map(|m| json!({ "id": m.id, "threadId": m.thread })).collect();

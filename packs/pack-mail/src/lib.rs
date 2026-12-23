@@ -138,7 +138,7 @@ pub mod keys {
     pub const COPY_KEEP: Name = Name::new("mail.copy.keep");
     /// How many days back a copy of the recent part reaches.
     pub const COPY_RECENT_DAYS: Name = Name::new("mail.copy.recent_days");
-    /// The service's labels whose mail is not copied (Trash and spam).
+    /// The service's labels whose mail the copy leaves out (Trash and spam). A search that asks for it lands it.
     pub const COPY_SKIP_LABELS: Name = Name::new("mail.copy.skip_labels");
     /// How many messages one fetch step lists and reads.
     pub const COPY_PAGE_SIZE: Name = Name::new("mail.copy.page_size");
@@ -157,11 +157,13 @@ pub mod keys {
     pub const PACE_REST_AFTER_RATE_LIMIT_MS: Name = Name::new("mail.pace.rest_after_rate_limit_ms");
     /// How many threads or messages a read gives when the caller names no number.
     pub const LIST_DEFAULT_COUNT: Name = Name::new("mail.list.default_count");
-    /// The bounds of the parser: nesting depth, parts of one message, header fields of one part.
+    /// The bounds of the parser, a map: `depth` (the nesting, 32), and `parts` of one message and `fields` of one part,
+    /// which are not set. An entry the map does not name is no bound.
     pub const PARSE_BOUNDS: Name = Name::new("mail.parse.bounds");
-    /// The bounds of one send: the bytes of its subject and of its body, the references it carries.
+    /// The bounds of one send, a map: the bytes of its `subject` and of its `body`, the `references` it carries. None is
+    /// set: a send is as long as it was written.
     pub const SEND_BOUNDS: Name = Name::new("mail.send.bounds");
-    /// The bounds of an archive's import: the bytes of one message and of one line.
+    /// The bounds of an archive's import, a map: the bytes of one `message` and of one `line`. None is set.
     pub const IMPORT_BOUNDS: Name = Name::new("mail.import.bounds");
     /// The most recipients a reply names by itself; past it the reply is refused, never cut.
     pub const REPLY_MAX_RECIPIENTS: Name = Name::new("mail.reply.max_recipients");

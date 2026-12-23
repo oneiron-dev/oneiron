@@ -14,8 +14,8 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use super::{
-    BODY_ARGUMENT, InputSchema, TranslatedTool, Translation, check_origin, check_path_template, is_tool_name,
-    schema_size,
+    BODY_ARGUMENT, Growth, InputSchema, TranslatedTool, Translation, check_origin,
+    check_path_template, is_tool_name, schema_size,
 };
 use crate::bounds::ParseBounds;
 use crate::http_operation::{HttpMethod, HttpOperation};
@@ -59,6 +59,8 @@ pub(super) fn translate(document: &Value, endpoint: &Url, bounds: &ParseBounds) 
         ..Translation::default()
     };
     let mut names = BTreeSet::new();
+    // Apart, so that outputs that multiply, which are dropped, leave every input what it may build.
+    let (inputs, outputs) = (Growth::of(document, bounds), Growth::of(document, bounds));
     for (path, item) in paths {
         let item = deref(item, document, bounds.document_depth)?;
         let item = item.as_object().ok_or_else(|| format!("path {path} is not an object"))?;
@@ -81,6 +83,8 @@ pub(super) fn translate(document: &Value, endpoint: &Url, bounds: &ParseBounds) 
                 method,
                 path_parameters: item.get("parameters"),
                 operation,
+                inputs: &inputs,
+                outputs: &outputs,
             }
             .translate()?;
             if !names.insert(tool.name.clone()) {
@@ -104,6 +108,8 @@ struct Operation<'a> {
     method: HttpMethod,
     path_parameters: Option<&'a Value>,
     operation: &'a Value,
+    inputs: &'a Growth<'a>,
+    outputs: &'a Growth<'a>,
 }
 
 impl Operation<'_> {
@@ -200,8 +206,17 @@ impl Operation<'_> {
         })
     }
 
-    fn schemas(&self) -> Schemas<'_> {
-        Schemas { document: self.document, max_depth: self.bounds.document_depth, max_nodes: self.bounds.nodes, nodes: 0 }
+    /// What `read` makes of one schema of this operation, within what `growth` still allows.
+    fn build<T>(&self, growth: &Growth<'_>, read: impl FnOnce(&mut Schemas<'_>) -> T) -> T {
+        let mut schemas = Schemas {
+            document: self.document,
+            max_depth: self.bounds.document_depth,
+            max_nodes: growth.most(),
+            nodes: 0,
+        };
+        let read = read(&mut schemas);
+        growth.spend(schemas.nodes);
+        read
     }
 
     /// The path item's parameters with the operation's own, the operation's winning where both name one place.
@@ -212,7 +227,8 @@ impl Operation<'_> {
         for list in lists.into_iter().flatten() {
             let list = list.as_array().ok_or_else(|| "its parameters are not a list".to_owned())?;
             for parameter in list {
-                let parameter = Parameter::read(parameter, &mut self.schemas())?;
+                let parameter =
+                    self.build(self.inputs, |schemas| Parameter::read(parameter, schemas))?;
                 let key = (parameter.location.clone(), parameter.name.to_ascii_lowercase());
                 let place = by_place.get(&key).map_or(order, |(place, _)| *place);
                 order += 1;
@@ -232,7 +248,11 @@ impl Operation<'_> {
         let schema = json_content(content)
             .ok_or_else(|| "its request body is not application/json".to_owned())?
             .get("schema")
-            .map(|schema| self.schemas().normalize(schema, &mut Vec::new(), 0))
+            .map(|schema| {
+                self.build(self.inputs, |schemas| {
+                    schemas.normalize(schema, &mut Vec::new(), 0)
+                })
+            })
             .transpose()?
             .unwrap_or_else(|| json!({}));
         Ok((schema, required))
@@ -248,7 +268,11 @@ impl Operation<'_> {
         let response = deref(responses.get(codes.first()?.as_str())?, self.document, self.bounds.document_depth).ok()?;
         let content = response.get("content")?.as_object()?;
         let schema = json_content(content)?.get("schema")?;
-        let schema = self.schemas().normalize(schema, &mut Vec::new(), 0).ok()?;
+        let schema = self
+            .build(self.outputs, |schemas| {
+                schemas.normalize(schema, &mut Vec::new(), 0)
+            })
+            .ok()?;
         let object = schema.get("type") == Some(&json!("object"))
             || schema.get("type").is_none() && schema.get("properties").is_some();
         (object && schema_size(&schema) <= self.bounds.schema_bytes).then_some(schema)
@@ -421,8 +445,8 @@ fn pointer_target<'a>(reference: &str, document: &'a Value, stack: &[String]) ->
 struct Schemas<'a> {
     document: &'a Value,
     max_depth: usize,
-    /// A ceiling the old code lacked: each `$ref` is inlined whole, so a few references used many times build a
-    /// schema many times the document's size. Past it the schema is refused, naming `nodes`.
+    /// A ceiling the old code lacked ([`Growth::most`]): each `$ref` is inlined whole, so a few references used many
+    /// times build a schema many times the document's size. Past it the schema is refused, naming `nodes`.
     max_nodes: usize,
     nodes: usize,
 }
@@ -777,5 +801,35 @@ mod tests {
         document["paths"]["/notes"]["post"]["requestBody"]["content"]["application/json"]["schema"] =
             json!({"$ref": "#/components/schemas/L6"});
         assert!(translated(&document).unwrap_err().contains("(nodes)"));
+    }
+
+    /// With nothing set a body of any size translates, both ways; a bound the Owner set refuses it and names itself.
+    #[test]
+    fn a_body_of_any_size_translates_until_the_owner_sets_a_bound() {
+        let fields: Map<String, Value> = (0..21_000)
+            .map(|n| (format!("f{n}"), json!({"type": "string"})))
+            .collect();
+        let long = json!({"type": "object", "properties": fields});
+        let mut document = notes_document();
+        document["components"]["schemas"]["Note"] = long.clone();
+        let translation = translated(&document).unwrap();
+        let create = tool(&translation, "createNote");
+        assert_eq!(create.input_schema["properties"]["body"], long);
+        assert_eq!(create.output_schema.as_ref(), Some(&long));
+        let refusal = |bounds: ParseBounds| translate(&document, &endpoint(), &bounds).unwrap_err();
+        assert!(
+            refusal(ParseBounds {
+                nodes: 20_000,
+                ..ParseBounds::default()
+            })
+            .contains("(nodes)")
+        );
+        assert!(
+            refusal(ParseBounds {
+                schema_bytes: 65_536,
+                ..ParseBounds::default()
+            })
+            .contains("(schema_bytes)")
+        );
     }
 }

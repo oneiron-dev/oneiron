@@ -2,9 +2,10 @@
 //! The RFC 5322 bytes of one send, rendered from one draft revision, the account's address, the act's id and the
 //! moment, all handed in. The body is UTF-8 in base64 (the body writer of the old
 //! `crates/oneiron/src/channel_identity_provider/mail_html.rs`, text part), so no line of the text reaches the header
-//! block or passes the line limit. A header value with a control character, an over-long subject or body, a header
-//! line past 998 bytes, an address that is not one bare addr-spec, a send with no To or with an address named twice
-//! is refused, never cut. The same draft renders to the same bytes every time: one draft, one envelope.
+//! block or passes the line limit; a subject too long for one line goes in encoded words. A header value with a
+//! control character, a subject or a body past a bound that is set, a header line past 998 bytes, an address that is
+//! not one bare addr-spec, a send with no To or with an address named twice is refused, never cut. The same draft
+//! renders to the same bytes every time: one draft, one envelope.
 
 use std::collections::HashSet;
 
@@ -23,7 +24,8 @@ use crate::forms::{AttachedFile, CalendarPart};
 pub const MESSAGE_ID: Purpose = Purpose::new("mail.message_id");
 /// The purpose of the id the boundary between a send's text and its HTML alternative is drawn from.
 pub const BODY_BOUNDARY: Purpose = Purpose::new("mail.body_boundary");
-/// How large one send may be. The spine may read these from Settings; [`SendBounds::DEFAULT`] holds the old numbers.
+/// How large one send may be. The spine reads these from the Setting `mail.send.bounds`; [`SendBounds::DEFAULT`] is
+/// what holds while nobody has set it: no bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SendBounds {
     /// The longest Subject, in bytes.
@@ -35,7 +37,11 @@ pub struct SendBounds {
 }
 
 impl SendBounds {
-    pub const DEFAULT: SendBounds = SendBounds { subject: 900, body: 64 * 1024, references: 50 };
+    pub const DEFAULT: SendBounds = SendBounds {
+        subject: usize::MAX,
+        body: usize::MAX,
+        references: usize::MAX,
+    };
 }
 /// The ceilings of the parts of one draft (its calendar part and its attachments). Constants: the bytes travel
 /// inline, in the draft revision's record and in the one send request.
@@ -169,10 +175,10 @@ fn push_header(out: &mut String, name: &str, value: &str) -> Result<(), &'static
     Ok(())
 }
 
-/// RFC 2047 `B` encoded words for non-ASCII header text, and for ASCII text that would read as an encoded word (it
-/// holds `=?`); other ASCII passes as it is. No word passes 75 bytes.
+/// RFC 2047 `B` encoded words for a subject that is not ASCII, that would read as an encoded word (it holds `=?`) or
+/// that is too long for the one line of its field; any other passes as it is. No word passes 75 bytes.
 fn encode_word(text: &str) -> String {
-    if text.is_ascii() && !text.contains("=?") {
+    if text.is_ascii() && !text.contains("=?") && text.len() <= LINE_BYTES - "Subject: ".len() {
         return text.to_owned();
     }
     encoded_words(text)
@@ -374,8 +380,20 @@ mod tests {
     fn references_end_with_the_answered_message_once_and_keep_the_newest() {
         let parents: Vec<String> = (0..60).map(|n| format!("r{n}@example.org")).chain(["p@example.org".to_owned(), "r59@example.org".to_owned()]).collect();
         let bob = to(&["bob@example.org"]);
-        let got = parse_message(&render(&draft(&bob, "m1@example.org", Some("<p@example.org>"), &parents), &SendBounds::DEFAULT).unwrap()).unwrap().references;
-        assert_eq!(got.len(), SendBounds::DEFAULT.references);
+        let bounds = SendBounds {
+            references: 50,
+            ..SendBounds::DEFAULT
+        };
+        let got = parse_message(
+            &render(
+                &draft(&bob, "m1@example.org", Some("<p@example.org>"), &parents),
+                &bounds,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .references;
+        assert_eq!(got.len(), bounds.references);
         assert_eq!(got.last().map(String::as_str), Some("p@example.org"));
         assert_eq!(got.first().map(String::as_str), Some("r11@example.org"));
     }
@@ -413,6 +431,49 @@ mod tests {
         assert!(render(&draft(&bob, "m1@example.org", Some("p@example.org"), &["two ids".to_owned()]), &SendBounds::DEFAULT).is_err());
         let long = format!("{}@example.org", "m".repeat(978));
         assert_eq!(render(&draft(&bob, &long, None, &[]), &SendBounds::DEFAULT), Err("a header line passes 998 bytes"));
+    }
+
+    /// With no bound set a send is as long as it was written: a subject past what one header line holds reads back
+    /// whole, and so does the body. A bound that is set refuses.
+    #[test]
+    fn a_subject_and_a_body_of_any_length_are_sent_whole_until_a_bound_is_set() {
+        let (bob, subject, text) = (
+            to(&["bob@example.org"]),
+            format!("{}counted", "herons ".repeat(200)),
+            "a line of the body\n".repeat(6_000),
+        );
+        let long = DraftToRender {
+            subject: &subject,
+            text: &text,
+            ..draft(&bob, "m1@example.org", None, &[])
+        };
+        let back = parse_message(&render(&long, &SendBounds::DEFAULT).unwrap()).unwrap();
+        assert!(
+            back.subject == subject && back.text == text,
+            "{} and {} bytes read back",
+            back.subject.len(),
+            back.text.len()
+        );
+        assert_eq!(
+            render(
+                &long,
+                &SendBounds {
+                    subject: 900,
+                    ..SendBounds::DEFAULT
+                }
+            ),
+            Err("a header is too long")
+        );
+        assert_eq!(
+            render(
+                &long,
+                &SendBounds {
+                    body: 64 * 1024,
+                    ..SendBounds::DEFAULT
+                }
+            ),
+            Err("the body is too long")
+        );
     }
 
     /// ASCII text that would read as an encoded word is written as one, so it reads back as the text it is.

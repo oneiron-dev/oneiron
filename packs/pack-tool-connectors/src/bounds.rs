@@ -1,6 +1,8 @@
 //! The bounds of the parsers, as one value the caller hands in. The spine reads them from the Setting
-//! `tools.parse.bounds` (its Map entries); `Default` holds today's numbers, which are the key's defaults. The
-//! fields the key does not name yet are marked; their numbers are the old code's constants.
+//! `tools.parse.bounds` (its Map entries), and `screen_text_bytes` from `tools.mcp.bounds`. `Default` is what holds
+//! while nobody has set one: no bound on a size or a count (`usize::MAX`), and the nesting depths, which keep a
+//! hostile document from the end of the stack. The fields no key names yet are marked; their numbers are the old
+//! code's constants.
 
 /// Every size, depth and count a parser of this pack stops at. Past one, the parser refuses and names the bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +38,8 @@ pub struct ParseBounds {
     pub ref_expansion_factor: usize,
     /// Not a key entry yet: the projection's expansion allowance however small the schema is.
     pub min_expansion: usize,
-    /// Not a key entry yet: the longest text the screen reads in one piece (a name, a description, a literal).
+    /// `screen_text_bytes` of `tools.mcp.bounds`: the longest text the screen reads in one piece (a name, a
+    /// description, a literal).
     pub screen_text_bytes: usize,
     /// Not a key entry yet: the deepest nesting the merged-schema resolver (the compare's) walks.
     pub merge_depth: usize,
@@ -51,22 +54,22 @@ pub struct ParseBounds {
 impl Default for ParseBounds {
     fn default() -> Self {
         Self {
-            document_bytes: 16 * 1024 * 1024,
-            schema_bytes: 65_536,
-            manifest_bytes: 4_194_304,
-            reply_bytes: 16 * 1024 * 1024,
+            document_bytes: usize::MAX,
+            schema_bytes: usize::MAX,
+            manifest_bytes: usize::MAX,
+            reply_bytes: usize::MAX,
             schema_depth: 128,
             ref_depth: 8,
-            nodes: 20_000,
+            nodes: usize::MAX,
             document_depth: 24,
             signature_nesting: 20,
             resource_depth: 16,
-            typescript_bytes: 16 * 1024,
+            typescript_bytes: usize::MAX,
             typescript_depth: 32,
             pattern_bytes: 1 << 20,
             ref_expansion_factor: 64,
             min_expansion: 8192,
-            screen_text_bytes: 16384,
+            screen_text_bytes: usize::MAX,
             merge_depth: 24,
             variants: 64,
             name_bytes: 256,
@@ -76,6 +79,15 @@ impl Default for ParseBounds {
 }
 
 impl ParseBounds {
+    /// The most nodes that following references may build out of `written` ones, where nobody has set a number.
+    /// Each use of a reference builds its target again, so a few lines that refer to each other would fill the
+    /// memory. It grows with what was written: a schema that only is long never meets it.
+    pub(crate) fn expansion(&self, written: usize) -> usize {
+        written
+            .saturating_mul(self.ref_expansion_factor)
+            .max(self.min_expansion)
+    }
+
     /// The bounds the Setting `tools.parse.bounds` names, by entry: ONE list, read by the declaration for the
     /// key's default and by the body for the value in force.
     pub fn entries(&mut self) -> [(&'static str, &mut usize); 9] {

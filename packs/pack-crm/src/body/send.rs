@@ -24,19 +24,18 @@
 //!   and a verdict of `compliance.judge` that asks each REFUSE the hand-over: nothing is drafted;
 //! - "sent" is written only when the sending pack's own row says so (`mail.draft.read`); an outcome nobody could
 //!   confirm is written as such and never sent again. An entry that was handed over is always armed to be looked
-//!   at again, and again (a bounded number of times, with growing waits) while the sending pack's row has not
-//!   ended: so the last step of a program is settled and a step with a wait of 0 is armed. After the last look a
-//!   send whose row has not ended FAILS (the old rule: a held send fails after its last re-drive), so no entry
-//!   stays `Sending` for good.
+//!   at again, and again (with growing waits) while the sending pack's row has not ended: so the last step of a
+//!   program is settled and a step with a wait of 0 is armed. The looks go on for as long as that takes; where the
+//!   Owner set how many there are (`crm.step.look_again_most`), a send whose row has not ended after the last FAILS.
 
 use super::rows::{self, entity_key};
 use super::{Call, campaign, done, member, refuse};
 use crate::copy_review_rule::{CopyReviewMode, copy_review_hold, copy_review_rule};
+use crate::declaration::defaults::{LOOK_AGAIN_CAP_SECS, LOOK_AGAIN_FIRST_SECS};
 use crate::declaration::leans;
 use crate::forms::leans::{AccountSeen, BasisValue, DraftArgs, DraftOutput, DraftViewHead, JudgeArgs, OutgoingRef, OutgoingState, PlaceObservation, PlaceValue, ReceiverFacts, SendArgs, SenderFacts, Verdicts};
 use crate::forms::{CampaignState, CampaignStored, EntryRow, EntryState, LastContact, StepSendArgs, StepSent, StepStored};
 use crate::member_fold::MemberState;
-use crate::declaration::defaults::{LOOK_AGAIN_CAP_SECS, LOOK_AGAIN_FIRST_SECS, LOOK_AGAIN_MOST};
 use crate::opt_out_line::{email_body_with_opt_out, one_to_one_opt_out};
 use crate::sticky_sender::{SenderBinding, bind_sticky_sender};
 use crate::{keys, kinds, purposes, verbs, words};
@@ -68,9 +67,14 @@ fn entry_of_key(person: EntityId, key: &RowKey) -> Option<Id> {
 }
 
 /// The wait before the look after `looks` looks that found the send not ended: `LOOK_AGAIN_FIRST_SECS`,
-/// doubling, at most `LOOK_AGAIN_CAP_SECS`; `None` after `LOOK_AGAIN_MOST` looks (the send has failed then).
-pub(crate) fn look_again_after(looks: u32) -> Option<u64> {
-    (looks < LOOK_AGAIN_MOST).then(|| LOOK_AGAIN_FIRST_SECS.saturating_mul(1u64 << looks.min(16)).min(LOOK_AGAIN_CAP_SECS))
+/// doubling, at most `LOOK_AGAIN_CAP_SECS`; `None` after `most` looks, where a number is set (the send has failed
+/// then).
+pub(crate) fn look_again_after(looks: u32, most: Option<u64>) -> Option<u64> {
+    most.is_none_or(|most| u64::from(looks) < most).then(|| {
+        LOOK_AGAIN_FIRST_SECS
+            .saturating_mul(1u64 << looks.min(16))
+            .min(LOOK_AGAIN_CAP_SECS)
+    })
 }
 
 /// What one look at the sending pack's row makes of an entry after `looks` earlier looks: where it ends, or the
@@ -81,17 +85,19 @@ pub(crate) enum Look {
     Again(u64),
 }
 
-/// The entry's end from the sending pack's row; a row that has not ended is looked at again, and after the last
-/// look the send FAILS (old `crates/oneiron-server/src/campaign_enrollment.rs` lines 44 to 49, FIX 11514: "Re-arms
-/// after which a Gate-held send fails instead"): never `Sending` for good.
-pub(crate) fn after_look(state: OutgoingState, looks: u32) -> Look {
+/// The entry's end from the sending pack's row; a row that has not ended is looked at again. After the last of
+/// `most` looks, where a number is set, the send FAILS (old `crates/oneiron-server/src/campaign_enrollment.rs` lines
+/// 44 to 49, FIX 11514: "Re-arms after which a Gate-held send fails instead").
+pub(crate) fn after_look(state: OutgoingState, looks: u32, most: Option<u64>) -> Look {
     match state {
         OutgoingState::Sent => Look::Ends(EntryState::Sent),
         OutgoingState::Failed | OutgoingState::Discarded => Look::Ends(EntryState::Failed),
         // Nobody could confirm it: it may have left. It is never sent again.
         OutgoingState::NotConfirmed => Look::Ends(EntryState::NotConfirmed),
         // The send waits for its person, or its outcome is not heard yet: nothing is known yet.
-        OutgoingState::Drafted | OutgoingState::Sending => look_again_after(looks).map_or(Look::Ends(EntryState::Failed), Look::Again),
+        OutgoingState::Drafted | OutgoingState::Sending => {
+            look_again_after(looks, most).map_or(Look::Ends(EntryState::Failed), Look::Again)
+        }
     }
 }
 
@@ -304,7 +310,12 @@ pub(crate) fn settle_heard(call: &Call, heard: &[(Id, OutgoingState)]) -> Result
     }
     for (key, row) in call.view.scan(&kinds::TABLE_ENTRY, &[]) {
         let Ok(entry) = row.read_in_form::<EntryRow>() else { continue };
-        let ended = entry.outgoing.filter(|_| entry.state == EntryState::Sending).and_then(|outgoing| heard.iter().find(|(id, _)| *id == outgoing)).map(|(_, state)| *state).filter(|state| matches!(after_look(*state, 0), Look::Ends(_)));
+        let ended = entry
+            .outgoing
+            .filter(|_| entry.state == EntryState::Sending)
+            .and_then(|outgoing| heard.iter().find(|(id, _)| *id == outgoing))
+            .map(|(_, state)| *state)
+            .filter(|state| matches!(after_look(*state, 0, None), Look::Ends(_)));
         if let Some(state) = ended {
             let settled = settle_from(call, RowKey::new(kinds::TABLE_ENTRY, key), row.place, entry, state)?;
             answer.batch = std::mem::take(&mut answer.batch).and(settled.batch);
@@ -326,7 +337,7 @@ fn settle(call: &Call, key: RowKey, place: Place, entry: EntryRow) -> Result<Ans
 
 /// The entry settled from the sending pack's row's state, or looked at again later while that row has not ended.
 fn settle_from(call: &Call, key: RowKey, place: Place, entry: EntryRow, outgoing: OutgoingState) -> Result<Answer, Refusal> {
-    let state = match after_look(outgoing, entry.looks) {
+    let state = match after_look(outgoing, entry.looks, call.cap(&keys::STEP_LOOK_AGAIN_MOST)) {
         Look::Ends(state) => state,
         Look::Again(wait) => {
             let waiting = EntryRow { looks: entry.looks.saturating_add(1), ..entry };

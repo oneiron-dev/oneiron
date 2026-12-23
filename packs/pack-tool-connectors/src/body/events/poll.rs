@@ -16,7 +16,6 @@ use crate::screening::ScreenPhrases;
 use crate::{PACK, VERSION, ports, reply_wire, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::setting::{SetBy, Value as SettingValue};
 use core_pack_api::rows::conversation::{TABLE_TURN, TurnBody};
 use core_pack_api::rows::memory::{EntityBody, Filter, Newest, Seen, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Moment, Place, Window};
@@ -115,24 +114,11 @@ fn content_digest(event_name: &str, timestamp: &str, canonical_data: &str) -> Id
     )
 }
 
-/// Verified Owner-set positive cadence from `tools.events.every_ms` (`packs/pack-talk/src/body/carrier.rs:887-899`).
-pub(super) fn verified_every_ms(
-    body: &ToolsBody,
-    cx: &ActContext,
-    core: &dyn CoreCalls,
-) -> Option<u64> {
-    let effective = body.setting(cx, &EVERY_MS);
-    let SettingValue::Int(ms) = effective else {
-        return None;
-    };
-    let ms = u64::try_from(ms).ok().filter(|n| *n > 0)?;
-    let owners = core.owners().ok()?;
-    let origin = core.setting_origin(&EVERY_MS).ok()?;
-    if origin.value != effective || origin.mark != SetBy::Risky || origin.acts.len() != 1 {
-        return None;
-    }
-    let signer = origin.acts[0].who.person_id()?;
-    owners.contains(&signer).then_some(ms)
+/// How often a bound event type is polled: the Setting `tools.events.every_ms` in force. At 0, or at a value that is no
+/// count, nothing is polled.
+pub(super) fn period_ms(body: &ToolsBody, cx: &ActContext) -> Option<u64> {
+    let ms = body.setting(cx, &EVERY_MS).as_int()?;
+    u64::try_from(ms).ok().filter(|ms| *ms > 0)
 }
 
 /// Computes the next poll due moment in milliseconds using `event_page::due_ms`, preserving any
@@ -508,8 +494,8 @@ fn authorize_poll(
         return disarm();
     }
 
-    // Live Owner-verified Setting `tools.events.every_ms` (0 or unverified stops).
-    let Some(every_ms) = verified_every_ms(body, cx, core) else {
+    // The Setting `tools.events.every_ms` as it is now (0 stops).
+    let Some(every_ms) = period_ms(body, cx) else {
         return disarm();
     };
 

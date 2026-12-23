@@ -247,6 +247,34 @@ fn an_entry_that_does_not_read_is_refused_and_the_refusal_names_its_key() {
     assert_eq!(read[0].when_not_judged, WhenNotJudged::Deliver);
 }
 
+/// With nothing set an entry's name and its expression are as long as the Owner wrote them; a number he sets binds, and
+/// the refusal names its key.
+#[test]
+fn an_entrys_name_and_expression_are_of_any_length_until_the_owner_sets_a_bound() {
+    let (name, expression) = ("n".repeat(65), "x".repeat(513));
+    let mut settings = defaults();
+    settings.insert(
+        keys::PATTERNS,
+        Value::List(vec![entry(&[
+            ("name", &name),
+            ("expression", &expression),
+            ("action", "stop"),
+        ])]),
+    );
+    let (_, _, patterns) = in_force(&settings, &verbs::JUDGE).expect("no bound is set");
+    assert_eq!(
+        (patterns[0].name.as_str(), patterns[0].expression.as_str()),
+        (name.as_str(), expression.as_str())
+    );
+    for (key, bound) in [(keys::NAME_MAX_BYTES, 64), (keys::PATTERN_MAX_BYTES, 512)] {
+        let mut bounded = settings.clone();
+        bounded.insert(key.clone(), Value::Int(bound));
+        let refusal = in_force(&bounded, &verbs::JUDGE).unwrap_err();
+        assert_eq!(refusal.word, words::RULE_UNREADABLE);
+        assert!(refusal.why.contains(key.as_str()), "{refusal:?}");
+    }
+}
+
 #[test]
 fn the_hook_answers_every_action_but_a_warning_with_a_skip_that_names_the_entry_and_its_key_and_a_warning_with_a_note() {
     let d = declaration();

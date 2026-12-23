@@ -44,6 +44,24 @@ fn a_forced_renewal_of_the_login_leaves_no_token_in_any_row() {
     }
 }
 
+/// The copy leaves Trash out. A person who asks the service for it by name gets it: the search lands what it finds.
+#[test]
+fn a_search_that_names_the_trash_lands_what_the_copy_left_out() {
+    let mut vault = with_the_mailbox_imported();
+    assert!(
+        vault.find("jackpot").is_empty(),
+        "the copy does not bring the trash"
+    );
+    let search = pack_mail::forms::SearchArgs {
+        account: Vault::account(),
+        query: "in:trash jackpot".into(),
+        count: None,
+    };
+    let found: pack_mail::forms::SearchOutput = vault.owner(verbs::MESSAGE_SEARCH, &search, home());
+    assert_eq!((found.found, found.landed), (1, 1));
+    assert_eq!(vault.find("jackpot").len(), 1);
+}
+
 #[test]
 fn a_second_reader_does_not_see_hidden_mail() {
     let mut vault = with_the_mailbox_imported();

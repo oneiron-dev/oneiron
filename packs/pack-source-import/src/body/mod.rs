@@ -15,6 +15,7 @@ use crate::forms::{
 use crate::{keys, kinds, port, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{MemoryCalls, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, KindDecl, RowKey, View};
@@ -397,41 +398,33 @@ impl Act<'_> {
         self.view.get(&document_key(document)).is_some()
     }
 
-    /// One bound of `import.parse.bounds`: the value in force, else the key's default; never below zero.
+    /// One bound of `import.parse.bounds`: the value in force. One the map does not name is not set, and is no bound;
+    /// one that is no count lets nothing through.
     pub fn bound(&self, name: &str) -> usize {
-        let default = || {
-            self.decl
-                .keys
-                .iter()
-                .find(|key| key.name == keys::PARSE_BOUNDS)
-                .and_then(|key| key.default.as_map()?.get(name)?.as_int())
+        let set = match self.cx.settings.get(&keys::PARSE_BOUNDS) {
+            None => None,
+            Some(Value::Map(bounds)) => bounds.get(name),
+            Some(_) => return 0,
         };
-        let set = self
-            .cx
-            .settings
-            .get(&keys::PARSE_BOUNDS)
-            .and_then(|value| value.as_map()?.get(name)?.as_int());
-        usize::try_from(set.or_else(default).unwrap_or(0).max(0)).unwrap_or(usize::MAX)
+        set.map_or(usize::MAX, |value| {
+            let count = value.as_int().and_then(|n| usize::try_from(n).ok());
+            count.unwrap_or(0)
+        })
     }
 
-    /// `import.archive.entries_ask`: the most entries an archive may declare.
+    /// `import.archive.entries_ask`: the most entries an archive may declare. No cap while nobody has set one; one
+    /// that is no count lets nothing through.
     pub fn archive_entries(&self) -> u64 {
-        let default = || {
-            self.decl
-                .keys
-                .iter()
-                .find(|key| key.name == keys::ARCHIVE_ENTRIES_ASK)
-                .and_then(|key| key.default.as_int())
-        };
-        let set = self
-            .cx
-            .settings
-            .get(&keys::ARCHIVE_ENTRIES_ASK)
-            .and_then(|value| value.as_int());
-        u64::try_from(set.or_else(default).unwrap_or(0).max(0)).unwrap_or(0)
+        match self.cx.settings.get(&keys::ARCHIVE_ENTRIES_ASK) {
+            None | Some(Value::Absent) => u64::MAX,
+            Some(set) => set
+                .as_int()
+                .and_then(|n| u64::try_from(n).ok())
+                .unwrap_or(0),
+        }
     }
 
-    /// `import.tools.land`: whether a tool call found in a history lands as a row. Off unless it is set.
+    /// `import.tools.land`: whether a tool call found in a history lands as a row. On until it is turned off.
     pub fn tools_land(&self) -> bool {
         self.cx
             .settings

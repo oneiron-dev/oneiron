@@ -8,13 +8,16 @@ refused). No module reads a clock, a file or a socket: a moment is an argument (
 
 ## The bounds: one value, `bounds::ParseBounds`
 
-Every parser takes `&ParseBounds`. `Default` holds today's numbers. The spine fills it from the Setting
-`tools.parse.bounds`: its seven entries are `document_bytes`, `schema_bytes`, `manifest_bytes`, `reply_bytes`,
-`schema_depth`, `ref_depth`, `nodes`. The old code had more bounds than the key names; they are fields too, marked
-"not a key entry yet", with the old numbers: `document_depth` 24 (OpenAPI refs and nesting), `signature_nesting` 20
-(Discovery), `resource_depth` 16 (Discovery), `typescript_bytes` 16384, `typescript_depth` 32, `pattern_bytes` 1 MiB
-(a reserved place's regex), `ref_expansion_factor` 64 and `min_expansion` 8192 (the resolver's projection),
-`screen_text_bytes` 16384, `merge_depth` 24, `variants` 64, `name_bytes` 256, `metadata_bytes` 64 KiB.
+Every parser takes `&ParseBounds`. The spine fills it from the Setting `tools.parse.bounds` (its nine entries are
+`document_bytes`, `schema_bytes`, `manifest_bytes`, `reply_bytes`, `schema_depth`, `ref_depth`, `nodes`,
+`typescript_bytes`, `typescript_depth`) and `screen_text_bytes` of `tools.mcp.bounds`. The old code held each size and
+count to a number; here `Default` holds none of them (`usize::MAX`) and the Owner may set any, while the nesting depths
+keep the old numbers: `schema_depth` 128, `ref_depth` 8, `typescript_depth` 32. The old code had more bounds than the
+keys name; they are fields too, marked "not a key entry yet", with the old numbers: `document_depth` 24 (OpenAPI refs
+and nesting), `signature_nesting` 20 (Discovery), `resource_depth` 16 (Discovery), `pattern_bytes` 1 MiB (a reserved
+place's regex), `ref_expansion_factor` 64 and `min_expansion` 8192 (what references may build out of what was written:
+the resolver's projection, the merged schema and both translators), `merge_depth` 24, `variants` 64, `name_bytes` 256,
+`metadata_bytes` 64 KiB.
 
 ## One line per module
 
@@ -32,9 +35,10 @@ Every parser takes `&ParseBounds`. `Default` holds today's numbers. The spine fi
   output_schema, read_only, destructive, idempotent, http: HttpOperation }`; `BODY_ARGUMENT`. Kept: the format read
   from the document, every origin, server-variable, path-template, dot-segment, header, security-scheme, reference
   and duplicate-name refusal, the reserved-place pattern rule (fix #7981 P1-1), the input's `format`/`pattern`
-  removal, the Discovery depth fitting. Added: a node ceiling (`nodes`) on OpenAPI's reference inlining, which had
-  none (a few references used many times built a schema far past the document's size); Discovery's
-  `parameterOrder` is one pass with a set (the old code scanned the list per name). Not kept: document order (below).
+  removal, the Discovery depth fitting. Added: a node ceiling on OpenAPI's reference inlining, which had none (a few
+  references used many times built a schema far past the document's size): the Owner's `nodes`, or while he has set
+  none what the document may grow to (`ParseBounds::expansion`); Discovery's `parameterOrder` is one pass with a set
+  (the old code scanned the list per name). Not kept: document order (below).
 - `tool_schema` (PORT of `P/tool_schema.rs` 1-522): `ResolvedToolSchema::parse(raw: &Value, bounds: &ParseBounds)
   -> Result<ResolvedToolSchema, String>`, `.canonical() -> &Value`, `.text() -> Result<Vec<SchemaText>, String>`;
   `SchemaText { role: TextRole, location, text }`. Kept whole, with the `jsonschema` syntax check (crate 0.33 without

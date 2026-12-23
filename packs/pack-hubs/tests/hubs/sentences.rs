@@ -5,9 +5,10 @@ use crate::harness::*;
 use crate::{keeper, market};
 use core_gate::types::CallAnswer;
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::Value;
 use pack_hubs::forms::*;
-use pack_hubs::{kinds, verbs, words};
-use proofs_host::{decode, done};
+use pack_hubs::{keys, kinds, verbs, words};
+use proofs_host::{decode, done, refused};
 
 /// Sentence 1, the pack's own index over HTTP: NOT PASSED (G19). The transport is built on the ported rules, and
 /// its first request names the host of the hub's row; no row of a pack's declared requests can name a host an
@@ -69,6 +70,55 @@ fn bytes_whose_hash_is_not_the_pin_are_dropped_with_pin_mismatch_and_no_package_
     assert_eq!(took.taken, Some(Taken { version: keeper::version_of(&hash), state: keeper::KEPT }));
     let calls = vault.kept.lock().expect("the record").clone();
     assert_eq!(calls.iter().map(|fetched| (fetched.content_hash.clone(), fetched.hub_ref.clone())).collect::<Vec<_>>(), vec![(hash, format!("{HUB_NAME}:{REF}"))]);
+}
+
+/// Nothing set, a hub's listing and its package are as large as the hub serves them. A number the Owner sets binds,
+/// and the refusal names its key.
+#[test]
+fn a_listing_and_a_package_have_no_bound_until_the_owner_sets_one() {
+    let mut vault = Vault::installed();
+    vault.build.network.largest_answer = usize::MAX;
+    vault.reopen();
+    let (hub, _) = vault.hub_following_the_skill();
+    // Past the 2 MiB an index once had: 600 more refs, each some 4 KB in its ref and again in its name.
+    for n in 0..600 {
+        vault.shelve(
+            &format!("skills/{n}-{}", "x".repeat(4_000)),
+            "rev-1",
+            Vec::new(),
+        );
+    }
+    let (discover, follow) = (
+        Discover { hub, query: None },
+        RefArgs {
+            hub,
+            ref_string: REF.into(),
+        },
+    );
+    let listing: Listing = vault.owner(verbs::DISCOVER, &discover, home());
+    assert_eq!(listing.entries.len(), 601);
+    vault.fetch(hub, REF);
+    for (key, bound) in [
+        (keys::INDEX_MAX_BYTES, 2 * 1024 * 1024),
+        (keys::PACKAGE_FILE_MAX_BYTES, 8),
+    ] {
+        done(
+            vault.set(None, key, Value::Int(bound)),
+            &Name::new("setting.set"),
+        );
+    }
+    let listing = refused(vault.owner_answer(verbs::DISCOVER, &discover, home()));
+    assert!(
+        listing.word == words::HUB_ANSWER_UNREADABLE
+            && listing.why.contains(keys::INDEX_MAX_BYTES.as_str()),
+        "{listing:?}"
+    );
+    let package = refused(vault.owner_answer(verbs::FETCH, &follow, home()));
+    assert!(
+        package.word == words::PACKAGE_INVALID
+            && package.why.contains(keys::PACKAGE_FILE_MAX_BYTES.as_str()),
+        "{package:?}"
+    );
 }
 
 /// Sentence 6, and the second reader every pack owes: a person with no Grant at the vault reads no hub, origin or

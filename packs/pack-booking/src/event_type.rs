@@ -17,13 +17,10 @@ pub const DEFAULT_INTRO_DURATION_MIN: u16 = 30;
 pub const DEFAULT_MIN_NOTICE_SECS: u64 = 24 * 3_600;
 /// The default notice of a new high-value event type.
 pub const HIGH_VALUE_MIN_NOTICE_SECS: u64 = 48 * 3_600;
-/// Today's value of the Setting `booking.event_type.max_lengths`: the lengths a visitor may choose among.
-pub const DEFAULT_MAX_LENGTHS: usize = 8;
 
 /// Ceilings in code that keep one solve's work bounded whatever the row holds (no policy: set far above use).
 pub const HOSTS_CEILING: usize = 256;
 pub const WALL_WINDOWS_CEILING: usize = 4_096;
-pub const ALLOWED_LENGTHS_CEILING: usize = 1_024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -106,7 +103,8 @@ pub struct EventType {
 }
 
 impl EventType {
-    /// The first rule the row breaks, in the old order; `max_lengths` is the Setting `booking.event_type.max_lengths`.
+    /// The first rule the row breaks, in the old order; `max_lengths` is the Setting `booking.event_type.max_lengths`
+    /// (`usize::MAX`: none is set).
     #[must_use]
     pub fn defect(&self, max_lengths: usize) -> Option<&'static str> {
         // A key of any length: only a blank one is refused.
@@ -194,7 +192,7 @@ pub fn allowed_durations_defect(allowed: &[u16], default: u16, max_lengths: usiz
     if allowed.is_empty() {
         return None;
     }
-    if allowed.len() > max_lengths.min(ALLOWED_LENGTHS_CEILING)
+    if allowed.len() > max_lengths
         || allowed.contains(&0)
         || allowed.windows(2).any(|pair| pair[0] >= pair[1])
         || allowed.binary_search(&default).is_err()
@@ -277,10 +275,10 @@ pub(crate) mod tests {
         for (break_rule, expected) in cases {
             let mut row = valid();
             break_rule(&mut row);
-            let defect = row.defect(DEFAULT_MAX_LENGTHS).expect(expected);
+            let defect = row.defect(usize::MAX).expect(expected);
             assert!(defect.contains(expected), "{defect} for {expected}");
         }
-        assert_eq!(valid().defect(DEFAULT_MAX_LENGTHS), None);
+        assert_eq!(valid().defect(usize::MAX), None);
     }
 
     #[test]

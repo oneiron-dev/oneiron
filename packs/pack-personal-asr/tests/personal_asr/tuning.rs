@@ -9,8 +9,8 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Place;
 use pack_personal_asr::forms::{AdapterRef, AdapterSeen, AdaptersListed, ClipCorrectArgs, ClipCorrected, ClipKept, InForce, RunRef, RunSeen, TuneAsked};
 use pack_personal_asr::rows::{RunEnd, Split};
-use pack_personal_asr::{keys, verbs};
-use proofs_host::{Build, Vault, done};
+use pack_personal_asr::{keys, kinds, verbs, words};
+use proofs_host::{Build, Vault, done, refused};
 
 /// The vault of `super::installed` with `gpu-jobs` installed as well.
 fn with_gpu_jobs() -> Vault {
@@ -84,7 +84,7 @@ fn a_corrected_clip(vault: &mut Vault, at: Place, split: Split, tag: &str) -> Id
 }
 
 /// What a run of the Owner's needs at the vault's place: a training clip and a held-out clip, both corrected by
-/// him, and his own `asr.tune.min_minutes` at 0 (a made-up clip is seconds long; none at all is still not enough).
+/// him, and his own `asr.tune.min_minutes` at 0, so that the due job may order one too (a made-up clip is seconds long).
 fn a_held_out_clip(vault: &mut Vault) -> Id {
     super::set_own(vault, None, keys::TUNE_MIN_MINUTES, Value::Int(0));
     let _ = a_corrected_clip(vault, place(), Split::Train, "train");
@@ -195,4 +195,39 @@ fn s2_another_member_who_binds_their_role_to_this_packs_offer_is_never_served_by
     assert_eq!((offer.as_str(), named), ("offer-other", None), "no adapter of the member's: handed on, never the Owner's");
     let theirs: AdaptersListed = proofs_host::decode(&done(vault.call_as(&member.key, verbs::ADAPTERS_LIST, &(), place()), &verbs::ADAPTERS_LIST).0);
     assert!(theirs.adapters.is_empty(), "the member reads none of the Owner's adapters or numbers");
+}
+
+/// `asr.tune.min_minutes` says when a run is DUE, to the hourly job alone. With nothing set a person's own call gets
+/// the run it asks for, of seconds of corrected speech; with none at all it is refused, since there is nothing to
+/// train on. The job orders none under the bar, and one at it (the Owner's row says that such an order never asks).
+#[test]
+fn a_persons_own_call_is_not_judged_by_the_minutes_that_make_a_run_due() {
+    let mut vault = serving();
+    let nothing = refused(vault.owner_answer(verbs::TUNE, &(), place()));
+    assert_eq!(nothing.word, words::TOO_FEW_MINUTES, "{nothing:?}");
+    for (split, tag) in [(Split::Train, "train"), (Split::HeldOut, "held-out")] {
+        let _ = a_corrected_clip(&mut vault, place(), split, tag);
+    }
+    let _ = a_run_that_returns(&mut vault, runtime::ADAPTER_ONE);
+    let _ = a_corrected_clip(&mut vault, place(), Split::Train, "later");
+    vault.never_ask_for_reversible_work();
+    let runs_an_hour_later = |vault: &mut Vault| {
+        vault.tick_after(3_600_000);
+        vault.ticks(4);
+        let rows = vault.stored_rows().into_iter();
+        let runs = rows.filter(|(_, row)| row.kind == kinds::RUN).count();
+        vault.reopen();
+        runs
+    };
+    assert_eq!(
+        runs_an_hour_later(&mut vault),
+        1,
+        "his own run alone: the job's bar is not reached"
+    );
+    super::set_own(&mut vault, None, keys::TUNE_MIN_MINUTES, Value::Int(0));
+    assert_eq!(
+        runs_an_hour_later(&mut vault),
+        2,
+        "at the bar the job orders one"
+    );
 }

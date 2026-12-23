@@ -8,7 +8,9 @@ use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Loss, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, ChangeHook, CompareRule, KeyDecl, Loss, Value, ValueType,
+};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
@@ -20,19 +22,10 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 /// The text for models that says what the pack is for.
 const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
-/// The defaults of the keys: today's numbers, from the old fetcher, the old archive reader and the old scanners.
+/// The defaults of the keys that hold one: today's numbers, from the old scanners. The sizes of a package, of an index
+/// and of an advisory answer have none: nothing is refused for its size until the Owner sets a bound.
 pub mod defaults {
-    pub const PACKAGE_MAX_BYTES: i64 = 32 * 1024 * 1024;
-    pub const PACKAGE_FILE_MAX_BYTES: i64 = 16 * 1024 * 1024;
-    pub const PACKAGE_EXPANDED_MAX_BYTES: i64 = 40 * 1024 * 1024;
-    /// The old reader refuses no package for its count of files (its fix 10100: "No source-file count refuses a
-    /// package"; its test keeps the package one file past the earlier cap of 4096). The bytes bound a package:
-    /// a file takes at least its two four-byte lengths in an encoded package, so the default is the count the
-    /// expanded bound already allows, 5,242,880. An Owner's lower value refuses as before.
-    pub const PACKAGE_MAX_FILES: i64 = PACKAGE_EXPANDED_MAX_BYTES / 8;
-    pub const INDEX_MAX_BYTES: i64 = 2 * 1024 * 1024;
     pub const SCAN_ADVISORY_BATCH: i64 = 256;
-    pub const SCAN_ADVISORY_ANSWER_MAX_BYTES: i64 = 1024 * 1024;
     pub const SIGNAL_FUTURE_SKEW_SECONDS: i64 = 300;
     /// Today no clock looks for updates. A cadence key that is not set arms nothing only once the core has it
     /// (need G193): until then a period of a hundred years stands in, first due at the end of the year 9999, so
@@ -153,18 +146,28 @@ fn declared_verbs() -> Vec<VerbDecl> {
 /// Every key is NORMAL and sits at the vault: none stands before one of the four losses (the brief's ruling a).
 fn declared_keys() -> Vec<KeyDecl> {
     let cap = |name, default: i64| KeyDecl::new(name, Value::Int(default), Value::Int(1), CompareRule::SmallerIsStricter);
+    // A cap nobody has set is no cap; one that is set binds.
+    let not_set = |name| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            Value::Int(1),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+    };
     let never = Trigger::Every { period_ms: defaults::UPDATE_EVERY_MS, first: Some(Moment(defaults::UPDATE_FIRST_DUE_MS)) }.to_value();
     vec![
         KeyDecl::new(keys::UPDATE_EVERY, never.clone(), never, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![verbs::JOB_UPDATE], waits_cleared: Vec::new() }),
-        cap(keys::PACKAGE_MAX_BYTES, defaults::PACKAGE_MAX_BYTES),
-        cap(keys::PACKAGE_FILE_MAX_BYTES, defaults::PACKAGE_FILE_MAX_BYTES),
-        cap(keys::PACKAGE_EXPANDED_MAX_BYTES, defaults::PACKAGE_EXPANDED_MAX_BYTES),
-        cap(keys::PACKAGE_MAX_FILES, defaults::PACKAGE_MAX_FILES),
-        cap(keys::INDEX_MAX_BYTES, defaults::INDEX_MAX_BYTES),
+        not_set(keys::PACKAGE_MAX_BYTES),
+        not_set(keys::PACKAGE_FILE_MAX_BYTES),
+        not_set(keys::PACKAGE_EXPANDED_MAX_BYTES),
+        not_set(keys::PACKAGE_MAX_FILES),
+        not_set(keys::INDEX_MAX_BYTES),
         // Scan before a take; a signal is shown and holds nothing. Off: no scan and no lookup outside.
         KeyDecl::new(keys::SCAN_ON_TAKE, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable),
         cap(keys::SCAN_ADVISORY_BATCH, defaults::SCAN_ADVISORY_BATCH),
-        cap(keys::SCAN_ADVISORY_ANSWER_MAX_BYTES, defaults::SCAN_ADVISORY_ANSWER_MAX_BYTES),
+        not_set(keys::SCAN_ADVISORY_ANSWER_MAX_BYTES),
         KeyDecl::new(keys::SIGNAL_FUTURE_SKEW_SECONDS, Value::Int(defaults::SIGNAL_FUTURE_SKEW_SECONDS), Value::Int(0), CompareRule::SmallerIsStricter),
     ]
 }

@@ -4,11 +4,12 @@ use crate::google::{self, CELL, SHEET};
 use crate::offerer::{self, CallArgs, CallReply, PlanUnder, verbs};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::Declaration;
+use core_pack_api::decls::setting::Value as SettingValue;
 use core_pack_api::rows::scope::Place;
 use pack_google_workspace::forms::{ModuleDescribe, ModuleDescribed, ModulePlanned, ModuleReadBack, ModuleReadBackAnswer, ToolClass};
 use pack_google_workspace::wire::{self};
-use pack_google_workspace::{body, declaration, words};
-use proofs_host::{Build, Service, Vault};
+use pack_google_workspace::{body, declaration, keys, words};
+use proofs_host::{Build, Service, Vault, done, refused};
 use serde_json::{Value, json};
 
 const TEST: Purpose = Purpose::new("google.gate_test");
@@ -75,6 +76,41 @@ fn writes() -> Vec<CallArgs> {
         call("documents.batchUpdate", json!({ "documentId": "made-up-doc-0001", "requests": [{ "deleteContentRange": { "range": { "startIndex": 1, "endIndex": 5 } } }] })),
         call("presentations.batchUpdate", json!({ "presentationId": "made-up-deck-0001", "requests": [{ "deleteObject": { "objectId": "slide_made_up_1" } }] })),
     ]
+}
+
+/// Nothing set, a batch holds as many requests and a read as many ranges as the caller asks. A number the Owner sets
+/// binds: the call above it is refused before anything is sent, and the refusal names the key.
+#[test]
+fn a_batch_and_a_read_are_as_large_as_their_caller_asks_until_the_owner_sets_a_bound() {
+    let service = google::start();
+    let mut vault = vault_reaching(&service);
+    let batch = call(
+        "spreadsheets.batchUpdate",
+        json!({ "spreadsheetId": SHEET, "requests": vec![json!({ "deleteSheet": { "sheetId": 7001 } }); 501] }),
+    );
+    let ranges = call(
+        "values.batchGet",
+        json!({ "spreadsheetId": SHEET, "ranges": vec!["Sheet1!A1:B2"; 101] }),
+    );
+    for (asked, key, above) in [
+        (
+            under(ToolClass::Destructive, batch),
+            keys::BATCH_REQUESTS,
+            500,
+        ),
+        (under(ToolClass::Read, ranges), keys::SHEETS_RANGES, 100),
+    ] {
+        let planned: ModulePlanned = vault.owner(verbs::PLAN_UNDER, &asked, home());
+        assert!(
+            !planned.requests.is_empty(),
+            "with nothing set the call has its plan"
+        );
+        done(vault.set(None, key.clone(), SettingValue::Int(above)), &key);
+        let refusal = refused(vault.owner_answer(verbs::PLAN_UNDER, &asked, home()));
+        assert_eq!(refusal.word, words::ABOVE_SETTING, "{refusal:?}");
+        assert!(refusal.why.contains(key.as_str()), "{refusal:?}");
+    }
+    assert!(service.seen().is_empty(), "nothing left the vault");
 }
 
 /// Sentences 2 and 4 of the gate, the pack's side: the plan of a write is one batch and one read back, and the read

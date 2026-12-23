@@ -166,7 +166,8 @@ takeover and the pictures: proved by the scan. What it does not take:
 6. The seat as a claim of a run on one machine with its idle end, and the start and stop of the guest
    (`sandbox-runner`, not built; G4's claim): `browser.open` and `browser.close` write the seat's rows only. The four
    keys at the machine (`browser.seat.idle_end_s`, `browser.seat.awaits_person_end_s`, `browser.driver.waits`,
-   `browser.guest.sizes`) are read by the driver's process at its start, not by this crate.
+   `browser.guest.sizes`) are read by the driver's process at its start, not by this crate. The two ends and every
+   size are not set by default: the driver ends no seat by a clock and bounds no guest until the Owner sets a number.
 7. "The box is signed in to an origin" is known to the client only by a person's word at the release of a takeover
    (and by no fill, which types nothing yet): the driver's own knowledge of a session is not asked. A Setting at an
    origin (the brief: `browser.signed_in.unlisted_effect` at the vault and at an origin): the vault's value only. G65 (a body says the class and the Gate judges again) and G8 (an origin as an outside party) as the

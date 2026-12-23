@@ -89,6 +89,19 @@ impl Call<'_> {
         self.cx.settings.get(key).and_then(read).or_else(|| self.declaration.keys.iter().find(|decl| &decl.name == key).and_then(|decl| read(&decl.default))).unwrap_or(0)
     }
 
+    /// A cap in force; `None` while none is set. A value that is no count lets nothing through.
+    pub fn cap(&self, key: &Name) -> Option<u64> {
+        match self.cx.settings.get(key) {
+            None | Some(core_pack_api::decls::setting::Value::Absent) => None,
+            Some(value) => Some(
+                value
+                    .as_int()
+                    .and_then(|n| u64::try_from(n).ok())
+                    .unwrap_or(0),
+            ),
+        }
+    }
+
     /// A switch's value in force; `strictest` where it does not read.
     pub fn switch(&self, key: &Name, strictest: bool) -> bool {
         self.cx.settings.get(key).and_then(|value| value.as_bool()).unwrap_or(strictest)

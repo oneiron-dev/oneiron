@@ -14,9 +14,10 @@
 //! is no tool, since its value could name any resource under the API.
 //!
 //! Discovery schemas refer to each other by id, often in cycles, and nest far deeper than one signature can show.
-//! A reference is inlined as deep as the tool's schema still fits the admission resolver's bound and its TypeScript
-//! the bound it renders within; past that depth, and at a cycle, the referenced schema keeps its own words (its
-//! type, description, enum) without its fields. A tool is so typed as far as its signature can be read.
+//! A reference is inlined as deep as the tool's schema still fits the bounds the Owner set (`nodes`, `schema_bytes`,
+//! and `typescript_bytes` for its rendering), and while he has set none as deep as the schema it names may grow
+//! (`ParseBounds::expansion`); past that depth, and at a cycle, the referenced schema keeps its own words (its type,
+//! description, enum) without its fields. A tool is so typed as far as its signature can be read.
 //!
 //! A method that only moves media (an upload with no JSON request, a download with no JSON response) is no tool:
 //! code mode carries no binary body. Any other method is a tool for its JSON form; its media forms are never sent.
@@ -27,11 +28,12 @@ use serde_json::{Map, Number, Value};
 use url::Url;
 
 use super::{
-    BODY_ARGUMENT, InputSchema, TranslatedTool, Translation, check_origin, check_path_template, fits_bounds,
-    is_tool_name, schema_size,
+    BODY_ARGUMENT, Growth, InputSchema, TranslatedTool, Translation, check_origin,
+    check_path_template, fits_bounds, is_tool_name, schema_size,
 };
 use crate::bounds::ParseBounds;
 use crate::http_operation::{HttpMethod, HttpOperation, compile_reserved_pattern};
+use crate::tool_schema::value_count;
 
 /// The Discovery format this module reads.
 const DISCOVERY_VERSION: &str = "v1";
@@ -59,6 +61,7 @@ pub(super) fn translate(document: &Value, endpoint: &Url, bounds: &ParseBounds) 
         prefix: service_prefix(document.get("servicePath").and_then(Value::as_str).unwrap_or_default()),
         schemas,
         bounds,
+        growth: Growth::of(document, bounds),
     };
     let mut methods = Vec::new();
     collect_methods(document, 0, bounds.resource_depth, &mut methods)?;
@@ -115,6 +118,7 @@ struct Service<'a> {
     prefix: String,
     schemas: &'a Map<String, Value>,
     bounds: &'a ParseBounds,
+    growth: Growth<'a>,
 }
 
 impl Service<'_> {
@@ -269,12 +273,23 @@ impl Service<'_> {
         }))
     }
 
-    fn expansion(&self, depth: usize) -> Expansion<'_> {
+    /// An expansion of `schema` at most `depth` references deep. While the Owner has set no `nodes`, one signature
+    /// builds what its own schema may grow to, within what the document's still may.
+    fn expansion(&self, schema: &Value, depth: usize) -> Expansion<'_> {
+        let max_nodes = if self.bounds.nodes == usize::MAX {
+            // Its own words always stand, however little the document's references have left.
+            self.growth
+                .most()
+                .min(self.bounds.expansion(value_count(schema)))
+                .max(1)
+        } else {
+            self.bounds.nodes
+        };
         Expansion {
             schemas: self.schemas,
             depth,
             max_nesting: self.bounds.signature_nesting,
-            max_nodes: self.bounds.nodes,
+            max_nodes,
             nodes: 0,
             cut: false,
         }
@@ -283,8 +298,9 @@ impl Service<'_> {
     /// One parameter as a schema: a scalar, or a list of scalars when it repeats (a query parameter given once
     /// per value).
     fn parameter_schema(&self, parameter: &Value) -> Result<Value, String> {
-        let mut expansion = self.expansion(self.bounds.ref_depth);
+        let mut expansion = self.expansion(parameter, self.bounds.ref_depth);
         let mut schema = expansion.schema(parameter, &mut Vec::new(), 1)?;
+        self.growth.spend(expansion.nodes);
         if parameter.get("repeated") == Some(&Value::Bool(true)) {
             let mut list = Map::new();
             list.insert("type".to_owned(), Value::String("array".to_owned()));
@@ -297,14 +313,16 @@ impl Service<'_> {
         Ok(schema)
     }
 
-    /// What `build` makes of the schema `reference` names, inlined as deep as the result still fits both bounds.
+    /// What `build` makes of the schema `reference` names, inlined as deep as the result still fits its bounds.
     /// At depth 0 the reference keeps only its own words. `None` when not even that fits.
     fn fitted(&self, reference: &str, build: impl Fn(Value) -> Result<Value, String>) -> Result<Option<Value>, String> {
         let mut fitted = None;
+        let mut built = 0;
+        let named = self.schemas.get(reference).unwrap_or(&Value::Null);
         for depth in 0..=self.bounds.ref_depth {
-            let mut expansion = self.expansion(depth);
+            let mut expansion = self.expansion(named, depth);
             let schema = expansion.reference(reference, &Map::new(), &mut Vec::new(), 1)?;
-            if expansion.nodes > self.bounds.nodes {
+            if expansion.nodes > expansion.max_nodes {
                 break;
             }
             let schema = build(schema)?;
@@ -312,11 +330,13 @@ impl Service<'_> {
                 break;
             }
             fitted = Some(schema);
+            built = expansion.nodes;
             if !expansion.cut {
                 // Nothing was left out for depth: a deeper one is the same.
                 break;
             }
         }
+        self.growth.spend(built);
         Ok(fitted)
     }
 }
@@ -358,7 +378,8 @@ struct Expansion<'a> {
     /// `ParseBounds::signature_nesting`: the deepest nesting a translated schema reaches (the admission resolver
     /// refuses past 24 levels, and the input object adds one).
     max_nesting: usize,
-    /// `ParseBounds::nodes`: a depth that cannot fit is abandoned before it is built whole.
+    /// `ParseBounds::nodes`, or what the schema may grow to ([`Service::expansion`]): a depth that cannot fit is
+    /// abandoned before it is built whole.
     max_nodes: usize,
     /// Nodes built so far, against `max_nodes`.
     nodes: usize,
@@ -681,6 +702,72 @@ mod tests {
         let list = tool(&translation, "notes.list").output_schema.clone().unwrap();
         assert_eq!(list["properties"]["notes"]["items"]["properties"]["parent"]["type"], json!("object"));
         assert!(tool(&translation, "notes.comments.delete").output_schema.is_none());
+    }
+
+    #[test]
+    fn a_signature_is_as_long_as_its_schema_until_the_owner_sets_a_bound() {
+        let reply = |document: &Value, bounds: &ParseBounds| {
+            let translation = translate(document, &endpoint(), bounds).unwrap();
+            tool(&translation, "notes.get")
+                .output_schema
+                .clone()
+                .unwrap()
+        };
+        let mut document = notes_document();
+        let fields = document["schemas"]["Note"]["properties"]
+            .as_object_mut()
+            .unwrap();
+        for n in 0..2_000 {
+            fields.insert(
+                format!("field_{n}"),
+                json!({"type": "string", "description": "What this field says."}),
+            );
+        }
+        let written = fields.len();
+        let free = ParseBounds::default();
+        assert_eq!(
+            reply(&document, &free)["properties"]
+                .as_object()
+                .unwrap()
+                .len(),
+            written
+        );
+        // A bound the Owner sets leaves the signature the schema's own words.
+        for set in [
+            ParseBounds {
+                typescript_bytes: 16_384,
+                ..free
+            },
+            ParseBounds {
+                schema_bytes: 65_536,
+                ..free
+            },
+            ParseBounds {
+                nodes: 1_000,
+                ..free
+            },
+        ] {
+            assert_eq!(reply(&document, &set), json!({"type": "object"}), "{set:?}");
+        }
+
+        // References that multiply (each schema names the next one ten times) are followed only as deep as the
+        // schema may grow.
+        let mut document = notes_document();
+        for n in 0..7 {
+            let field = if n == 0 {
+                json!({"type": "string"})
+            } else {
+                json!({"$ref": format!("L{}", n - 1)})
+            };
+            let fields: Map<String, Value> =
+                (0..10).map(|f| (format!("f{f}"), field.clone())).collect();
+            document["schemas"][format!("L{n}")] = json!({"type": "object", "properties": fields});
+        }
+        document["resources"]["notes"]["methods"]["get"]["response"] = json!({"$ref": "L6"});
+        let reply = reply(&document, &free);
+        let third = &reply["properties"]["f0"]["properties"]["f0"];
+        assert_eq!(third["properties"]["f0"], json!({"type": "object"}));
+        assert!(schema_size(&reply) < 1 << 20);
     }
 
     #[test]

@@ -1065,6 +1065,28 @@ mod tests {
         }
     }
 
+    /// With no largest answer (`usize::MAX`, as the program hands it in when its Owner names none) an answer past a
+    /// mebibyte comes back whole, however its end is told: by its length, by its last chunk or by the close.
+    #[test]
+    fn with_no_largest_answer_an_answer_past_a_mebibyte_comes_back_whole_however_its_end_is_told() {
+        let body = "herons by the weir ".repeat(1 << 16);
+        let sized = format!(
+            "HTTP/1.1 200 -\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let in_chunks = chunked(&format!("{:x}\r\n{body}\r\n0\r\n\r\n", body.len()));
+        for written in [sized, in_chunks, format!("HTTP/1.1 200 -\r\n\r\n{body}")] {
+            let (answer, _) = exchanged("POST", written.into_bytes(), usize::MAX);
+            let (status, read) = answer.unwrap();
+            assert!(
+                status == 200 && read == body.as_bytes(),
+                "{} of {} bytes",
+                read.len(),
+                body.len()
+            );
+        }
+    }
+
     fn chunked(coded: &str) -> String {
         format!("HTTP/1.1 200 -\r\nTransfer-Encoding: chunked\r\n\r\n{coded}")
     }

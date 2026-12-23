@@ -162,7 +162,6 @@ pub fn agreed_choices<K: Ord>(
 mod tests {
     use super::*;
     use crate::civil_time::test_zones::TestZones;
-    use crate::event_type::DEFAULT_MAX_LENGTHS;
     use crate::event_type::tests::{event_type, every_day, host};
 
     fn slot(start_utc: u64, rank: f32) -> RankedSlot {
@@ -177,7 +176,12 @@ mod tests {
     fn a_preset_flag_it_cannot_honour_is_refused_not_ignored() {
         let row = event_type(vec![host("host-a", "UTC", every_day(540, 660))]);
         let good = manifest(r#""generous_flex":false,"email_otp_enabled":false,"group_intersection":true"#);
-        assert_eq!(read_companion_preset(&good, &row, DEFAULT_MAX_LENGTHS).unwrap().max_choices, DEFAULT_PROPOSAL_MAX_CHOICES);
+        assert_eq!(
+            read_companion_preset(&good, &row, usize::MAX)
+                .unwrap()
+                .max_choices,
+            DEFAULT_PROPOSAL_MAX_CHOICES
+        );
         for (body, expected) in [
             (r#""generous_flex":false,"email_otp_enabled":false,"group_intersection":false"#, "intersection"),
             (r#""generous_flex":false,"email_otp_enabled":true,"group_intersection":true"#, "OTP"),
@@ -185,7 +189,9 @@ mod tests {
             (r#""generous_flex":false,"email_otp_enabled":false,"group_intersection":true,"max_choices":0"#, "max_choices"),
             (r#""generous_flex":false,"email_otp_enabled":false,"group_intersection":true,"extra":1"#, "parse"),
         ] {
-            let refusal = read_companion_preset(&manifest(body), &row, DEFAULT_MAX_LENGTHS).unwrap_err().to_string();
+            let refusal = read_companion_preset(&manifest(body), &row, usize::MAX)
+                .unwrap_err()
+                .to_string();
             assert!(refusal.contains(expected), "{refusal} for {expected}");
         }
     }

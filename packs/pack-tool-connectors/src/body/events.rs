@@ -33,6 +33,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 const EVENTS: &str = "io.modelcontextprotocol/events";
+/// How often a bound event type is polled while nobody has set another period: five minutes.
+const POLL_EVERY_MS: i64 = 300_000;
 
 /// Extends the tools pack declaration with the Events cadence Setting, own poll job,
 /// `talk.turn.post` grant request (never `talk.wake.read`), and companion row kinds under
@@ -50,7 +52,7 @@ pub(crate) fn extend(d: &mut Declaration) {
     d.keys.push(
         KeyDecl::new(
             EVERY_MS,
-            SettingValue::Int(0),
+            SettingValue::Int(POLL_EVERY_MS),
             SettingValue::Int(0),
             CompareRule::NotComparable,
         )
@@ -888,7 +890,7 @@ fn bind(
                 batch,
                 ..Answer::default()
             };
-            let armed = poll::verified_every_ms(body, cx, core)
+            let armed = poll::period_ms(body, cx)
                 .and_then(|every_ms| poll::next_due(cx.at.0, every_ms, cp.server_floor_until_ms));
             Ok(match armed {
                 Some(due) => answer.arming(DUE, key, Moment(due)),

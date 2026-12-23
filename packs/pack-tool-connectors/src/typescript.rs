@@ -19,8 +19,8 @@ use std::collections::BTreeSet;
 use crate::bounds::ParseBounds;
 
 /// The TypeScript type of a tool's `args`, from its resolved input schema;
-/// `object` when the rendering is longer than `bounds.typescript_bytes`, so one
-/// huge schema cannot flood the caller's context.
+/// `object` when the rendering is longer than the `bounds.typescript_bytes`
+/// the Owner set, whole while he has set none.
 #[must_use]
 pub fn input_typescript(schema: &Value, bounds: &ParseBounds) -> String {
     bounded(schema, "object", bounds)
@@ -28,7 +28,7 @@ pub fn input_typescript(schema: &Value, bounds: &ParseBounds) -> String {
 
 /// The TypeScript type of a delivered reply's `structured_content`, from the
 /// tool's resolved output schema; `unknown` when the rendering is longer than
-/// `bounds.typescript_bytes`.
+/// the `bounds.typescript_bytes` the Owner set.
 #[must_use]
 pub fn output_typescript(schema: &Value, bounds: &ParseBounds) -> String {
     bounded(schema, "unknown", bounds)
@@ -359,7 +359,7 @@ mod tests {
         assert_eq!(output(&json!(true)), "unknown");
     }
 
-    /// One huge schema renders its fallback, never a flood; the bound is the caller's.
+    /// One huge schema renders whole until a bound is set, and its fallback past the one set.
     #[test]
     fn a_rendering_past_the_bound_is_its_fallback() {
         let properties: serde_json::Map<String, Value> = (0..600)
@@ -369,9 +369,17 @@ mod tests {
             .collect();
         let huge = json!({"type": "object", "properties": properties});
         assert!(serde_json::to_vec(&huge).map(|v| v.len()).unwrap_or(0) < 65_536);
-        assert_eq!(input(&huge), "object");
-        assert_eq!(output(&huge), "unknown");
-        assert!(!renders_within_bound(&huge, &ParseBounds::default()));
+        let whole = input(&huge);
+        assert!((0..600).all(|n| whole.contains(&format!("field_{n}?: string;"))));
+        assert_eq!(output(&huge), whole);
+        assert!(renders_within_bound(&huge, &ParseBounds::default()));
+        let set = ParseBounds {
+            typescript_bytes: 16 * 1024,
+            ..ParseBounds::default()
+        };
+        assert_eq!(input_typescript(&huge, &set), "object");
+        assert_eq!(output_typescript(&huge, &set), "unknown");
+        assert!(!renders_within_bound(&huge, &set));
         let wide = ParseBounds { typescript_bytes: 1 << 20, ..ParseBounds::default() };
         assert!(renders_within_bound(&huge, &wide));
         // Nesting past the depth bound renders `unknown`.

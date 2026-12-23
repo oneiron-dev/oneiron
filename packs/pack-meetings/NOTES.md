@@ -196,9 +196,9 @@ his earlier ones (property test); the question is due only for a
 meeting, not cancelled, with no outcome claim; the brief's ranking (section, newest first, id), the ceiling spent
 top-down with a partial cut, blank when nothing survives; the brief's moment is none before the epoch; the re-ask on
 the next local day at the hour, the offset read at both ends (`plan_check_in_re_ask`, line for line); an all-day,
-floating, cancelled, backward or proposed event is no meeting; `external_only` off gives every such event a brief, a
-solo one included, as the old policy had it (`calendar/prep/wake.rs` 73 to 89: "an internal-only or solo EVENT arms
-only on an explicit opt-in ... or vault-wide by clearing external_only").
+floating, cancelled, backward or proposed event is no meeting; `external_only` off (the default) gives every event that
+can be a meeting a brief, a solo one included, as the old policy had it (`calendar/prep/wake.rs` 73 to 89: "an
+internal-only or solo EVENT arms only on an explicit opt-in ... or vault-wide by clearing external_only").
 
 Rules NOT kept, each with its reason:
 - (Kept again since calendar's `attendee_outside`, MEET-N4 answered: an attendee outside the vault makes a meeting by

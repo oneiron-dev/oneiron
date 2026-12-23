@@ -5,8 +5,8 @@
 //! listing; the cursor is committed in the batch of the changes it covers; a message that landed once (its state
 //! row is the fence) does not land again, erased or not; a message missing from a listing is not deleted, only the
 //! change feed's "deleted" labels a copy; a landed message is rows and nothing else, so it starts no act; mail
-//! under a skipped label (Trash, spam) is not copied, and neither is a draft; a message the vault holds whose labels
-//! change is asked for again and its copy's state follows; a lost anchor starts the listing again and then settles,
+//! under a skipped label (Trash, spam) is not copied by the job, and no draft is; a message the vault holds whose
+//! labels change is asked for again and its copy's state follows; a lost anchor starts the listing again, then settles,
 //! by the service's own answer for each, the copies that listing did not name; every request is counted against
 //! the pace before it is made.
 
@@ -106,11 +106,12 @@ pub(super) fn run(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn 
 }
 
 /// `mail.message.search`: asks the account's service for what a query finds and lands the messages the vault does
-/// not hold yet, at the account's place, at the copy's pace and behind the same fences as the job. A message under
-/// a skipped label is not landed. While the account rests the search is refused and the service is asked nothing;
-/// a search the service answers "too many requests" stores the account's rest. A search the minute's units stop,
-/// before its listing or in the middle of its landing, answers with the rest as well: it never reads as "the
-/// service found nothing".
+/// not hold yet, at the account's place, at the copy's pace and behind the same fences as the job. The service leaves
+/// Trash and spam out of a search that does not name them, so what a search finds there was asked for: it lands, though
+/// the copy skips that label. While the account rests the search is refused and the service is asked nothing; a search
+/// the service answers "too many requests" stores the account's rest. A search the minute's units stop, before its
+/// listing or in the middle of its landing, answers with the rest as well: it never reads as "the service found
+/// nothing".
 pub(super) fn search(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SearchArgs) -> Result<Answer, Refusal> {
     let (stored, account) = super::account_row(cx, view, args.account)?;
     if !account.connected {
@@ -118,7 +119,10 @@ pub(super) fn search(body: &MailBody, cx: &ActContext, view: &dyn View, core: &d
     }
     let limit = args.count.unwrap_or(u32::try_from(body.number(cx, &keys::COPY_PAGE_SIZE)).unwrap_or(u32::MAX));
     let request = gmail::search(&args.query, limit, None).ok_or_else(|| Refusal::new(words::BAD_QUERY, "the query's parentheses do not balance"))?;
-    let mut landing = Landing::new(body, cx, view, core, args.account, stored.place);
+    let mut landing = Landing {
+        asked_for: true,
+        ..Landing::new(body, cx, view, core, args.account, stored.place)
+    };
     let at = cursor_key(args.account);
     let kept = view.get(&at);
     let mut cursor: CursorRow = kept.as_ref().and_then(|row| row.read()).unwrap_or_default();
@@ -313,6 +317,8 @@ pub(super) struct Landing<'a> {
     gone: BTreeSet<RowKey>,
     /// Set while a listing follows a lost anchor: the moment the anchor was lost.
     relist_since: Option<Moment>,
+    /// Set for a person's search: what it finds lands, whatever label the copy skips.
+    asked_for: bool,
     /// The records the vault held already of the messages an archive gave ([`Landing::keep_handed_in`]).
     handed_in: BTreeSet<Id>,
     pub out: FetchOutput,
@@ -331,6 +337,7 @@ impl<'a> Landing<'a> {
             written: BTreeMap::new(),
             gone: BTreeSet::new(),
             relist_since: None,
+            asked_for: false,
             handed_in: BTreeSet::new(),
             out: FetchOutput::default(),
         }
@@ -480,7 +487,9 @@ impl<'a> Landing<'a> {
         let Some(fetched) = gmail::read_message(&read_outside(self.core, ports::GET, request, self.account, account)?)? else { return Ok(true) };
         pace.cursor.day_bytes += fetched.raw.len() as u64;
         // A draft is not a message yet (the old importer's rule): when it is sent the change feed names it again.
-        if self.skips(&fetched.labels) || fetched.labels.iter().any(|label| label == gmail::DRAFT) {
+        if (!self.asked_for && self.skips(&fetched.labels))
+            || fetched.labels.iter().any(|label| label == gmail::DRAFT)
+        {
             self.out.skipped += 1;
             return Ok(true);
         }

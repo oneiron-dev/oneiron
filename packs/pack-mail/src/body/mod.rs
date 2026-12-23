@@ -73,26 +73,51 @@ impl MailBody {
     }
 }
 
-/// The bounds the parsers are handed, read from the pack's keys: an entry that is missing or no number reads as
-/// today's value.
+/// The maps of the pack's keys, read entry by entry.
 impl MailBody {
+    /// An entry that holds a number of its own (a cost, the nesting depth): one that is missing or no number reads as
+    /// `default`.
     pub(super) fn bound(&self, cx: &ActContext, key: &Name, entry: &str, default: usize) -> usize {
         self.setting(cx, key).as_map().and_then(|map| map.get(entry)).and_then(Value::as_int).and_then(|n| usize::try_from(n).ok()).unwrap_or(default)
     }
 
+    /// An entry that caps a size or a count: one that is not named caps nothing, and one that is no count lets
+    /// nothing through.
+    fn cap(&self, cx: &ActContext, key: &Name, entry: &str) -> usize {
+        self.setting(cx, key).as_map().map_or(0, |map| {
+            map.get(entry).map_or(usize::MAX, |value| {
+                value
+                    .as_int()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(0)
+            })
+        })
+    }
+
     fn parse_bounds(&self, cx: &ActContext) -> ParseBounds {
-        let (key, d) = (&keys::PARSE_BOUNDS, ParseBounds::DEFAULT);
-        ParseBounds { depth: self.bound(cx, key, "depth", d.depth), parts: self.bound(cx, key, "parts", d.parts), fields: self.bound(cx, key, "fields", d.fields) }
+        let key = &keys::PARSE_BOUNDS;
+        ParseBounds {
+            depth: self.bound(cx, key, "depth", ParseBounds::DEFAULT.depth),
+            parts: self.cap(cx, key, "parts"),
+            fields: self.cap(cx, key, "fields"),
+        }
     }
 
     fn send_bounds(&self, cx: &ActContext) -> SendBounds {
-        let (key, d) = (&keys::SEND_BOUNDS, SendBounds::DEFAULT);
-        SendBounds { subject: self.bound(cx, key, "subject", d.subject), body: self.bound(cx, key, "body", d.body), references: self.bound(cx, key, "references", d.references) }
+        let key = &keys::SEND_BOUNDS;
+        SendBounds {
+            subject: self.cap(cx, key, "subject"),
+            body: self.cap(cx, key, "body"),
+            references: self.cap(cx, key, "references"),
+        }
     }
 
     fn import_bounds(&self, cx: &ActContext) -> MboxBounds {
-        let (key, d) = (&keys::IMPORT_BOUNDS, MboxBounds::DEFAULT);
-        MboxBounds { message: self.bound(cx, key, "message", d.message), line: self.bound(cx, key, "line", d.line) }
+        let key = &keys::IMPORT_BOUNDS;
+        MboxBounds {
+            message: self.cap(cx, key, "message"),
+            line: self.cap(cx, key, "line"),
+        }
     }
 }
 

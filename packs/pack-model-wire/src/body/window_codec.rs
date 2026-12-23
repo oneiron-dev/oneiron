@@ -549,14 +549,19 @@ impl WireBody {
         prior: &[FarAnswer],
     ) -> Option<WindowDispatch> {
         let (vendor, host) = self.admit_window_cloner(&look.route)?;
-        let max_pages = self.number(cx, &keys::CLONE_LOOK_PAGES_MAX);
+        let max_pages = self.cap(cx, &keys::CLONE_LOOK_PAGES_MAX);
         if u64::try_from(prior.len()).ok()? >= max_pages {
             return None;
         }
         let marker = speech_hosted::act_marker(&look.act);
         let mut after: Option<String> = None;
+        let mut given = BTreeSet::new();
         for far in prior {
-            after = Some(next_look_cursor(vendor, &marker, far)?);
+            let next = next_look_cursor(vendor, &marker, far)?;
+            if !given.insert(next.clone()) {
+                return None;
+            }
+            after = Some(next);
         }
         let built = speech_hosted::look_request(vendor, after.as_deref()).ok()?;
         let built = Self::under_base(&look.route, built);

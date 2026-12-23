@@ -2,7 +2,7 @@
 
 use super::{BookingBody, Call, INVITATION_OPEN, PAGE_EVENT_TYPES_CEILING, done, entity_key, offered_while_money_is_closed, page_state_key, read_row, refused, row, token_digest, unreadable};
 use crate::forms::{EventTypePut, EventTypeStored, PagePut, PageRef, PageStateRow, PageStored, PageTerms, Pinned, Published};
-use crate::{keys, kinds, purposes, words};
+use crate::{kinds, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{EntityId, NewEntity, Source, WriteContext, WriterClass};
@@ -42,7 +42,7 @@ impl BookingBody {
         if terms.key.trim().is_empty() {
             return Err(Refusal::new(words::INVALID_EVENT_TYPE, "booking.event_type key must not be blank"));
         }
-        let max_lengths = usize::try_from(self.int(call.cx, &keys::EVENT_TYPE_MAX_LENGTHS)).unwrap_or(usize::MAX);
+        let max_lengths = self.max_lengths(call.cx);
         terms.validate(max_lengths).map_err(refused)?;
         let document = serde_json::to_string(&terms).map_err(|_| unreadable("the terms of an event type"))?;
         let written = call.writer()?;
@@ -104,7 +104,7 @@ impl BookingBody {
         let terms = self.page_terms(call, args.page).ok_or_else(page_gone)?;
         // A page kept by an earlier version with a mail account named is not published while the invitation is closed.
         offered_while_the_invitation_is_closed(&terms)?;
-        let max_lengths = usize::try_from(self.int(call.cx, &keys::EVENT_TYPE_MAX_LENGTHS)).unwrap_or(usize::MAX);
+        let max_lengths = self.max_lengths(call.cx);
         let mut pinned = Vec::with_capacity(terms.event_types.len() + 1);
         for id in std::iter::once(&args.page).chain(&terms.event_types) {
             let version = call.view.get(&entity_key(*id)).ok_or_else(page_gone)?.version();

@@ -26,7 +26,8 @@ pub const DECODED_BYTES_CEILING: u64 = 1 << 32;
 /// A ceiling on the items one export may hold.
 pub const ITEMS_CEILING: usize = 1 << 20;
 
-/// The bounds in force for one run (`import.parse.bounds`, `import.archive.entries_ask`).
+/// The bounds in force for one run (`import.parse.bounds`, `import.archive.entries_ask`): the largest number there is
+/// where nobody has set one.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bounds {
     pub note_bytes: usize,
@@ -156,8 +157,32 @@ fn text_of(bytes: &[u8], max: usize) -> Result<&str, Refusal> {
     std::str::from_utf8(bytes).or_else(|_| refuse(words::EXPORT_UNREADABLE, "the file is not UTF-8 text"))
 }
 
+/// One entry read under the bound in force, and never past what the ceiling on the sum (`decoded` so far) leaves: with
+/// no bound set, one entry that inflates without end stops there, as many entries do.
+pub(crate) fn entry_of(
+    archive: &mut CheckedArchive<Cursor<&[u8]>>,
+    at: usize,
+    reader: EntryReader,
+    bound: usize,
+    decoded: &mut u64,
+) -> Result<Result<Vec<u8>, ArchiveRefusal>, Refusal> {
+    let (bound, left) = (bound as u64, DECODED_BYTES_CEILING.saturating_sub(*decoded));
+    let read = archive.read_entry(at, reader, bound.min(left));
+    if left < bound && matches!(read, Err(ArchiveRefusal::PastBound { .. })) {
+        return refuse(
+            words::OVER_CEILING,
+            format!(
+                "the files read from one archive have at most {DECODED_BYTES_CEILING} bytes in all"
+            ),
+        );
+    }
+    *decoded += read.as_ref().map_or(0, |read| read.len() as u64);
+    Ok(read)
+}
+
 /// A folder of text files as a zip archive: one document for each `.txt`, `.md` or `.markdown` file, keyed by its
-/// path. A file past `note_bytes`, one that is not UTF-8 and one of another kind are left out, each with its reason.
+/// path. A file past `note_bytes` where that is set, one that is not UTF-8 and one of another kind are left out, each
+/// with its reason.
 fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
     let mut archive = checked(bytes, bounds.archive_entries)?;
     let mut gathered = Gathered { complete: true, ..Gathered::default() };
@@ -183,7 +208,13 @@ fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
             gathered.left_out.push((own_id, this, LeftOutWhy::NotRead));
             continue;
         }
-        let read = match archive.read_entry(at, EntryReader::Text, bounds.note_bytes as u64) {
+        let read = match entry_of(
+            &mut archive,
+            at,
+            EntryReader::Text,
+            bounds.note_bytes,
+            &mut decoded,
+        )? {
             Ok(read) => read,
             Err(ArchiveRefusal::PastBound { .. }) => {
                 gathered.left_out.push((own_id, this, LeftOutWhy::PastBound));
@@ -194,10 +225,6 @@ fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
                 continue;
             }
         };
-        decoded = decoded.saturating_add(read.len() as u64);
-        if decoded > DECODED_BYTES_CEILING {
-            return refuse(words::OVER_CEILING, format!("the files read from one archive have at most {DECODED_BYTES_CEILING} bytes in all"));
-        }
         match String::from_utf8(read) {
             Err(_) => gathered.left_out.push((own_id, this, LeftOutWhy::Unreadable)),
             Ok(text) if text.trim().is_empty() => gathered.left_out.push((own_id, this, LeftOutWhy::Empty)),
@@ -345,11 +372,14 @@ fn slack_export(bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gat
             continue;
         }
         let name = path.to_string_lossy().replace('\\', "/");
-        let read = archive.read_entry(at, EntryReader::Json, bounds.record_bytes as u64).ok();
-        decoded = decoded.saturating_add(read.as_ref().map_or(0, |read| read.len() as u64));
-        if decoded > DECODED_BYTES_CEILING {
-            return refuse(words::OVER_CEILING, format!("the files read from one archive have at most {DECODED_BYTES_CEILING} bytes in all"));
-        }
+        let read = entry_of(
+            &mut archive,
+            at,
+            EntryReader::Json,
+            bounds.record_bytes,
+            &mut decoded,
+        )?
+        .ok();
         let Some(text) = read.and_then(|read| String::from_utf8(read).ok()) else {
             // A list of the export (a file at its top) names its members or its conversations: read without it,
             // they would look removed, and a standing source would retract them. A day's file that does not read

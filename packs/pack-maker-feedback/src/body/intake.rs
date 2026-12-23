@@ -54,8 +54,13 @@ pub(super) fn take(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: 
     let stored = view.get(&key).filter(|row| row.kind == kinds::FLOOD && row.place == cx.place);
     let kept: FloodRow = stored.as_ref().and_then(|row| row.read_in_form().ok()).unwrap_or_default();
     let mut window = FloodWindow { started_at: kept.started_at, all: kept.all, by_sender: kept.by_sender.into_iter().collect() };
-    let count = |key: &core_pack_api::base::register::Name| u32::try_from(body.number(cx, key)).unwrap_or(u32::MAX);
-    if let Err(shed) = window.admit_bucket(bucket_of(cx), cx.at.0 / 1000, count(&keys::INBOX_FLOOD_PER_SENDER), count(&keys::INBOX_FLOOD_ALL)) {
+    // Counted whether or not a count is set, so that one the Owner sets binds within the hour he sets it.
+    if let Err(shed) = window.admit_bucket(
+        bucket_of(cx),
+        cx.at.0 / 1000,
+        body.cap(cx, &keys::INBOX_FLOOD_PER_SENDER),
+        body.cap(cx, &keys::INBOX_FLOOD_ALL),
+    ) {
         return Err(Refusal::new(words::INBOX_FLOOD, format!("the inbox took its hour's notes: try again in {} seconds (the Settings feedback.inbox.flood.per_sender and feedback.inbox.flood.all hold the numbers)", shed.retry_after_seconds)));
     }
     let mut by_sender: Vec<_> = window.by_sender.into_iter().collect();

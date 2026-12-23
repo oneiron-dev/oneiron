@@ -29,9 +29,8 @@ a refusal is `Err(&'static str)` with the old file's words. No clock, random num
 - `skill_archive` <- `crates/oneiron/src/skill_hub/skill_archive.rs` (304, whole) with `package_work.rs` (33) and
   `encoded_file_bytes` of the old package codec | `PackageBounds::DEFAULT`; `read_skill_archive(&[u8], &PackageBounds) ->
   Result<Vec<PackageFile>>`; `encoded_file_bytes(usize, usize) -> usize` | changed: FIX 10100 read every file in 1,000-file steps
-  under the host's deadline and refused no count; a body has no deadline, so the count has the ceiling `max_files`
-  (`hubs.package.max_files`), and tar headers and padding count against the expanded bound (before, only the deadline ended a
-  gzip of endless empty headers). A link finds its target in an index (the old scanned the files once per link). The paths' check the old fetcher
+  under the host's deadline and refused no count; a body has no deadline, and the count has the bound `max_files` once the
+  Owner sets `hubs.package.max_files`; tar headers and padding count against the expanded bound where it is set. A link finds its target in an index (the old scanned the files once per link). The paths' check the old fetcher
   made right after an archive (`package_tree`) is made by the reader.
 - `hub_index` <- `crates/oneiron/src/skill_hub/http_fetch.rs` (435; lines 18-75, 99-195, 252-265, 286-435) |
   `read_bounded_answer(u16, &[u8], usize) -> Result<&[u8]>`; `checked_hub_url(&str) -> Result<url::Url>`;

@@ -108,7 +108,8 @@ pub mod keys {
     pub const BRIEF_LEAD_SECS: Name = Name::new("meetings.brief.lead_secs");
     /// The most words a brief has; the render cuts to it.
     pub const BRIEF_MAX_WORDS: Name = Name::new("meetings.brief.max_words");
-    /// On: only a meeting by the test gets a brief; off: every event with an attendee.
+    /// On: only a meeting by the test gets a brief; off, the default: every event that can be a meeting, whoever
+    /// comes to it.
     pub const BRIEF_EXTERNAL_ONLY: Name = Name::new("meetings.brief.external_only");
     /// Seconds after the end before the question is asked.
     pub const OUTCOME_GRACE_SECS: Name = Name::new("meetings.outcome.grace_secs");

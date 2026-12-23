@@ -64,9 +64,9 @@ of a planned request to the described shapes on both its read verb and its plan 
   of the fit rule, beside the stand-in (`doors::the_stand_ins_fit_takes_every_planned_request_and_nothing_outside_what_its_tool_described`).
 - No plan holds `DELETE /drive/v3/files/*` or `POST /drive/v3/files/*/permissions`: sentence 7's door and
   `tests::no_tool_plans_a_delete_of_a_file_or_a_share_and_the_table_lists_both`.
-- A batch above `google.batch.requests` is refused before it leaves, naming the key (the same for
-  `google.sheets.ranges` and `google.drive.page_size`):
-  `doors::a_call_above_a_key_of_the_pack_is_refused_before_it_is_sent_and_names_the_key`.
+- Nothing set, a batch holds as many requests and a Sheets call as many ranges as the caller asks. Above a number the
+  Owner set with `google.batch.requests` it is refused before it leaves, naming the key (the same for
+  `google.sheets.ranges`): `doors::a_batch_and_a_read_are_as_large_as_their_caller_asks_until_the_owner_sets_a_bound`.
 - A read back answers only on proof, and its texts name places, never content:
   `doors::a_write_is_planned_as_one_batch_and_one_read_back_whose_answer_comes_only_on_proof` and the property
   `tests::a_read_back_as_written_is_taken_and_one_changed_cell_proves_nothing_at_its_place`.
@@ -145,7 +145,7 @@ with it).
   for everything else: a title, an absence, a revision that moved, a cell that reads otherwise (another hand can
   make each of them). A Docs batch with no pin: cannot tell. A fourth receipt word says not there.
 - A SETTING IS NOT IN A SCHEMA: the old schemas named 500, 100 and 1000 as maxima; the listing must not change with a
-  Setting (a changed schema is a new tool hash), so `plan` refuses above the key and names it.
+  Setting (a changed schema is a new tool hash), so `plan` refuses above a key that is set and names it.
 - THE QUERY TRAVELS AS PAIRS: the port's `PlannedRequest::query`; the host spells it. No header is planned: the old
   transports sent none of their own to these four APIs (the one header of the old folder is the Microsoft workbook
   session's), so `header_parameters` is empty for every tool.

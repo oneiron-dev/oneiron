@@ -54,22 +54,27 @@ impl ToolsBody {
         self.setting(cx, key).as_bool().expect("the key is a Bool")
     }
 
-    /// The parsers' bounds: today's numbers, each replaced by the entry of `tools.parse.bounds` that names it.
+    /// The parsers' bounds: those `tools.parse.bounds` and `tools.mcp.bounds` name, and for the rest what holds
+    /// while nobody has set one.
     pub(crate) fn bounds(&self, cx: &ActContext) -> ParseBounds {
         let mut b = ParseBounds::default();
         let set = self.setting(cx, &keys::PARSE_BOUNDS);
-        let Some(map) = set.as_map() else { return b };
         for (name, field) in b.entries() {
-            if let Some(n) = map
-                .get(name)
-                .and_then(Value::as_int)
-                .and_then(|n| usize::try_from(n).ok())
-            {
-                *field = n;
-            }
+            *field = bound_named(&set, name).unwrap_or(*field);
         }
+        b.screen_text_bytes = modern::mcp_bounds(self, cx).screen_text_bytes;
         b
     }
+}
+
+/// One entry of a Setting that is a map of bounds: none while the map does not name it. A value that is no count
+/// lets nothing through.
+pub(crate) fn bound_named(set: &Value, name: &str) -> Option<usize> {
+    let entry = match set.as_map() {
+        Some(map) => map.get(name)?.as_int(),
+        None => None,
+    };
+    Some(entry.and_then(|n| usize::try_from(n).ok()).unwrap_or(0))
 }
 
 impl Default for ToolsBody {

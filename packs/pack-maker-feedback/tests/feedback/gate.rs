@@ -253,3 +253,37 @@ fn a_sealed_digest_whose_send_stayed_not_known_is_sent_by_the_owners_own_retry()
     assert_eq!(seen.delivery, Some(DeliveryState::Sent));
     assert_eq!(vault.filed(0)["body"].as_str(), Some(TEXT), "the retry carried the sealed digest's text");
 }
+
+/// With nothing set an inbox takes every note, however many one sender hands in within the hour. A count the Owner
+/// sets binds at once, with the hour's notes counted: a note past it is refused, the refusal names the key, and it
+/// lands nowhere.
+#[test]
+fn an_inbox_takes_every_note_of_the_hour_until_the_owner_sets_a_count() {
+    let inbox = elsewhere;
+    let mut vault = Vault::installed();
+    done(
+        vault.set(None, keys::INBOX_OPEN, Value::Bool(true)),
+        &keys::INBOX_OPEN,
+    );
+    let note = |n: i64| TakeArgs {
+        note: Some(format!("the saffron lantern flickers, {n}")),
+        category: None,
+        bundle: None,
+        encoding: None,
+    };
+    for n in 0..21 {
+        let _: Taken = vault.owner(verbs::TAKE, &note(n), inbox());
+    }
+    for key in [keys::INBOX_FLOOD_PER_SENDER, keys::INBOX_FLOOD_ALL] {
+        done(vault.set(None, key.clone(), Value::Int(21)), &key);
+        let shed = refused(vault.owner_answer(verbs::TAKE, &note(21), inbox()));
+        assert!(
+            shed.word == words::INBOX_FLOOD && shed.why.contains(key.as_str()),
+            "{shed:?}"
+        );
+        done(vault.set(None, key.clone(), Value::Int(22)), &key);
+    }
+    let _: Taken = vault.owner(verbs::TAKE, &note(21), inbox());
+    let arrived: Vec<ArrivedSeen> = vault.owner(verbs::ARRIVED_LIST, &ListArgs::default(), inbox());
+    assert_eq!(arrived.len(), 22, "every note but the two that were shed");
+}

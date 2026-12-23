@@ -8,7 +8,9 @@ use core_pack_api::decls::checkin::classes::{
 };
 use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, CompareRule, KeyDecl, Loss, PlaceKind, Value, ValueType,
+};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
@@ -33,7 +35,8 @@ pub mod defaults {
     /// `browser.engine.first`: `light` or `full` (the old `BrowserEngine::agent_default` and its other value).
     pub const ENGINE_LIGHT: &str = "light";
     pub const ENGINE_FULL: &str = "full";
-    /// The old seats' timer (`crates/oneiron-server/src/server/desktop_seats.rs` in the old repository).
+    /// The old seats' timer (`crates/oneiron-server/src/server/desktop_seats.rs` in the old repository). Nobody has
+    /// set either by default, and then no seat ends by a clock: these bind while the key's row cannot be read.
     pub const SEAT_IDLE_END_S: i64 = 1_800;
     pub const SEAT_AWAITS_PERSON_END_S: i64 = 86_400;
     /// The old `NO_PROGRESS_STEPS`.
@@ -51,7 +54,8 @@ pub mod defaults {
         ("launch_s", 30),
         ("click_check_px", 16),
     ];
-    /// The old guest's sizes (`crates/oneiron-server/src/config/browser.rs` in the old repository, its defaults).
+    /// The old guest's sizes (`crates/oneiron-server/src/config/browser.rs` in the old repository, its defaults). The
+    /// map names none by default, and a size it does not name is not bounded: these bind while its row cannot be read.
     pub const GUEST_SIZES: [(&str, i64); 4] = [
         ("memory_mib", 2_048),
         ("cpu_millis", 2_000),
@@ -453,6 +457,16 @@ fn declared_keys() -> Vec<KeyDecl> {
         .collect(),
     );
     let machine = [PlaceKind::Machine];
+    // A bound nobody has set is no bound; one that is set binds.
+    let not_set = |name: Name, unreadable: i64| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            Value::Int(unreadable),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+    };
     let mut declared = vec![
         // The three risky keys (ruling (a): the design's three guards with no switch).
         KeyDecl::new(
@@ -490,8 +504,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         ),
         int(keys::NO_PROGRESS_STEPS, NO_PROGRESS_STEPS),
         // Read by the driver's process at its start, on the machine that has the guest.
-        int(keys::SEAT_IDLE_END_S, SEAT_IDLE_END_S).at(&machine),
-        int(keys::SEAT_AWAITS_PERSON_END_S, SEAT_AWAITS_PERSON_END_S).at(&machine),
+        not_set(keys::SEAT_IDLE_END_S, SEAT_IDLE_END_S).at(&machine),
+        not_set(keys::SEAT_AWAITS_PERSON_END_S, SEAT_AWAITS_PERSON_END_S).at(&machine),
         KeyDecl::new(
             keys::DRIVER_WAITS,
             waits.clone(),
@@ -501,7 +515,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         .at(&machine),
         KeyDecl::new(
             keys::GUEST_SIZES,
-            map(&GUEST_SIZES),
+            Value::Map(BTreeMap::new()),
             map(&GUEST_SIZES),
             CompareRule::NotComparable,
         )

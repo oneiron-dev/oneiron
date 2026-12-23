@@ -212,7 +212,7 @@ pub mod keys {
     pub const DEPOSIT_RETRY_SECS: Name = Name::new("booking.deposit.retry_secs");
     /// The slots one page of `booking.slots` answers (today's fixed prefix of 128).
     pub const PUBLIC_SLOTS_PAGE_SIZE: Name = Name::new("booking.public.slots_page_size");
-    /// The most lengths an event type offers (old `MAX_ALLOWED_DURATIONS`, 8).
+    /// The most lengths an event type offers (old `MAX_ALLOWED_DURATIONS`). Not set: as many as its owner lists.
     pub const EVENT_TYPE_MAX_LENGTHS: Name = Name::new("booking.event_type.max_lengths");
     /// How far around a taken slot other slots are looked for (86,400 seconds).
     pub const CONFIRM_ALTERNATIVES_PAD_SECS: Name = Name::new("booking.confirm.alternatives_pad_secs");

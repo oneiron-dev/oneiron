@@ -24,8 +24,9 @@ pub mod defaults {
     pub const BRIEF_LEAD_SECS: i64 = 45 * 60;
     /// `DEFAULT_PREP_MAX_WORDS` (`calendar/prep/pack.rs`): 250 words.
     pub const BRIEF_MAX_WORDS: i64 = 250;
-    /// `PrepPolicy::default().external_only`: on.
-    pub const BRIEF_EXTERNAL_ONLY: bool = true;
+    /// Off: every event that can be a meeting gets a brief. (Old `PrepPolicy::default().external_only` was on, and
+    /// no Owner's word chose the narrower line.)
+    pub const BRIEF_EXTERNAL_ONLY: bool = false;
     /// The manifest row `owner.calendar_outcome_grace_seconds`: 1,800 seconds.
     pub const OUTCOME_GRACE_SECS: i64 = 1_800;
     /// `CHECK_IN_CATCH_UP_SECS` (`calendar/inbox_card.rs`): 86,400 seconds.

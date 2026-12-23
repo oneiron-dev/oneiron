@@ -112,10 +112,14 @@ pub mod keys {
     pub const PERSON_HOLDS_KEEPS_SCREEN: Name = Name::new("browser.person_holds.keeps_screen");
     pub const STEP_PICTURE: Name = Name::new("browser.step.picture");
     pub const ENGINE_FIRST: Name = Name::new("browser.engine.first");
+    /// The seconds after which the driver ends a seat nobody uses, and one that waits for its person. Not set by
+    /// default: no seat ends by a clock.
     pub const SEAT_IDLE_END_S: Name = Name::new("browser.seat.idle_end_s");
     pub const SEAT_AWAITS_PERSON_END_S: Name = Name::new("browser.seat.awaits_person_end_s");
     pub const NO_PROGRESS_STEPS: Name = Name::new("browser.no_progress.steps");
     pub const DRIVER_WAITS: Name = Name::new("browser.driver.waits");
+    /// What a guest may take (`memory_mib`, `cpu_millis`, `pids`, `tmpfs_mib`). The map names none by default, and a
+    /// size it does not name is not bounded.
     pub const GUEST_SIZES: Name = Name::new("browser.guest.sizes");
 }
 

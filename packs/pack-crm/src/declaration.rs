@@ -5,7 +5,9 @@ use crate::{PACK, effects, keys, kinds, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, ChangeHook, CompareRule, KeyDecl, Value, ValueType,
+};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
@@ -19,20 +21,15 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 pub mod defaults {
     /// `presets/setting_keys.rs`: a "later" pauses a member for 60 days.
     pub const REPLY_SNOOZE_SECS: i64 = 5_184_000;
-    /// `enrollment/program.rs` lines 225 to 234: the bounds of a step's channel name, arm label and mail subject.
-    pub const STEP_CHANNEL_MAX_BYTES: i64 = 512;
-    pub const STEP_ARM_MAX_BYTES: i64 = 64;
-    pub const STEP_SUBJECT_MAX_BYTES: i64 = 600;
     /// `judgments.rs`: the rows of one page of a read over claims.
     pub const MEMBERS_PAGE_SIZE: i64 = 256;
     /// The brief's `crm.enrol.every_secs`: the backstop cadence of the enrolment job, 30 seconds.
     pub const ENROL_EVERY_MS: u64 = 30_000;
-    /// How the job looks again at an entry whose send has not ended at the sending pack: the waits and the count
-    /// of the old held send (`crates/oneiron-server/src/campaign_enrollment.rs` lines 40 to 49): 30 seconds,
-    /// doubling to 15 minutes, 192 looks. After the last look a send whose row has not ended fails.
+    /// How the job looks again at an entry whose send has not ended at the sending pack: the waits of the old held
+    /// send (`crates/oneiron-server/src/campaign_enrollment.rs` lines 40 to 49), 30 seconds, doubling to 15 minutes.
+    /// How many looks there are is the Setting `crm.step.look_again_most`.
     pub const LOOK_AGAIN_FIRST_SECS: u64 = 30;
     pub const LOOK_AGAIN_CAP_SECS: u64 = 900;
-    pub const LOOK_AGAIN_MOST: u32 = 192;
 }
 
 /// The names of the packs' verbs and kinds this pack calls or hears, as their own pages publish them.
@@ -185,11 +182,22 @@ fn declared_verbs() -> Vec<VerbDecl> {
 fn declared_keys() -> Vec<KeyDecl> {
     use defaults::*;
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
+    // A cap nobody has set is no cap; one that is set binds.
+    let not_set = |name: Name, strictest: i64| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            Value::Int(strictest),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+    };
     vec![
         int(keys::REPLY_SNOOZE_SECS, REPLY_SNOOZE_SECS),
-        int(keys::STEP_CHANNEL_MAX_BYTES, STEP_CHANNEL_MAX_BYTES),
-        int(keys::STEP_ARM_MAX_BYTES, STEP_ARM_MAX_BYTES),
-        int(keys::STEP_SUBJECT_MAX_BYTES, STEP_SUBJECT_MAX_BYTES),
+        not_set(keys::STEP_CHANNEL_MAX_BYTES, 0),
+        not_set(keys::STEP_ARM_MAX_BYTES, 0),
+        not_set(keys::STEP_SUBJECT_MAX_BYTES, 0),
+        not_set(keys::STEP_LOOK_AGAIN_MOST, 1),
         int(keys::MEMBERS_PAGE_SIZE, MEMBERS_PAGE_SIZE),
         {
             let every = Trigger::Every { period_ms: ENROL_EVERY_MS, first: None }.to_value();

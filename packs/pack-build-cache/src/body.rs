@@ -284,10 +284,10 @@ impl BuildCacheBody {
 /// The Gate's one word for large bytes a shown row names and this machine cannot hand out.
 const NO_SUCH_LARGE_BYTES: Name = Name::new("gate.no_such_large_bytes");
 
-/// The result for a key. A caller is served the result its own act stored (the row's stamp, which the Gate wrote);
-/// with `buildcache.reuse` at `any`, every result it is shown. That a fence was proved and which run tree asks are
-/// a caller's words and open nothing (need BCACHE-N4). A key with unequal results is `differs`: none of them is
-/// used by another caller. No bytes are opened but the stretches asked for.
+/// The result for a key. A caller is served the result its own act stored (the row's stamp, which the Gate wrote)
+/// and, with `buildcache.reuse` at `any` as it starts, every result it is shown. That a fence was proved and which run
+/// tree asks are a caller's words and open nothing (need BCACHE-N4). A key with unequal results is `differs`: none of
+/// them is used by another caller. No bytes are opened but the stretches asked for.
 fn lookup(cx: &ActContext, view: &dyn View, args: LookupArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     let mut seen = Vec::new();
     for (at, stored) in records_of(core.memory(), view, &cx.place, &listed(view, &cx.place, &args.key)) {

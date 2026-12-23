@@ -15,7 +15,6 @@ use core_pack_api::rows::store::{Batch, Draft, RowKey};
 use core_pack_api::{ActInput, Answer};
 use harness::*;
 use pack_grant_slate::{forms::Mode, verbs as slate_verbs};
-use pack_tool_connectors::bounds::ParseBounds;
 use pack_tool_connectors::forms::*;
 use pack_tool_connectors::{body, declaration, keys, kinds, verbs, words};
 use proofs_host::openings::{Openings, Proved, overlaid, plain};
@@ -274,7 +273,10 @@ fn opening_signal_tools() {
         &[OPENED.as_slice(), &ORDINARY].concat(),
         Reach::Vault,
     );
-    let long = "x".repeat(ParseBounds::default().screen_text_bytes + 16);
+    // The screen reads no longer text than this, so that a tool is left whose text it did not read to its end.
+    let most = Value::Map([("screen_text_bytes".to_owned(), Value::Int(16_384))].into());
+    set_key(&mut v, Name::new("tools.mcp.bounds"), most);
+    let long = "x".repeat(16_400);
     let unread = "bad_schema";
     let there = register(
         &mut v,

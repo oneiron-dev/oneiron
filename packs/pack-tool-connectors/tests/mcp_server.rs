@@ -7,6 +7,7 @@ mod harness;
 mod mcp_service;
 
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::{Batch, Expected, RowKey};
 use harness::*;
 use mcp_service::*;
@@ -151,6 +152,23 @@ fn legacy_2025_06_18_wire_bytes_headers_and_return_path_are_byte_identical() {
     ] {
         assert_eq!(seen[2].header(name), Some(value));
     }
+}
+
+/// The Owner's `list_pages` binds a server of the older pin too: the page past it is not asked for.
+#[test]
+fn a_listing_of_the_older_pin_is_refused_past_the_pages_its_owner_allows() {
+    let service = Service::start(vec![Route::new("POST", "/api", |seen| {
+        let page = json!({"tools": [], "nextCursor": "p2"});
+        json_answer(&result(&rpc(seen), page))
+    })]);
+    let mut vault = open(&service);
+    let args = registration(&mut vault, "2025-06-18", &PURPOSES);
+    let one_page = Value::Map([("list_pages".to_owned(), Value::Int(1))].into());
+    set_key(&mut vault, Name::new("tools.mcp.bounds"), one_page);
+    let refusal = refused(vault.owner_answer(verbs::REGISTER, &args, home()));
+    assert_eq!(refusal.word, words::LISTING_REFUSED);
+    assert!(refusal.why.contains("tools.mcp.bounds"), "{refusal}");
+    assert_eq!(service.seen().len(), 1);
 }
 
 /// A failure the server words itself is told as an unreadable reply, without its words, and is no drift of its pin.

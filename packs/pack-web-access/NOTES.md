@@ -77,9 +77,11 @@ the copy, so the versions are the ones in this workspace's lock or cache): `url`
 
 ## Rules kept, by old file
 - `rungs.rs` `next_hop` (FIX 4734): no `Location` is not followed; the floor judges a hop whatever login or scheme it
-  carries; a login or another scheme ends the ladder; the pinned origin; at most `web.fetch.redirect_hops`; a loop.
+  carries; a login or another scheme ends the ladder; the pinned origin; a loop; at most `web.fetch.redirect_hops`
+  where that is set (not set by default: the old 10 is no longer a limit).
 - `egress.rs`: an IPv4-mapped or NAT64 address is judged as the IPv4 it carries (property).
-- `render.rs`: the byte ceiling (at it read, over it not); the charset decoy in a quoted parameter; a BOM over the
+- `render.rs`: the byte ceiling where `web.fetch.max_bytes` is set (at it read, over it not; not set by default, the
+  old 8 MiB is no longer a limit); the charset decoy in a quoted parameter; a BOM over the
   header; closed decoding; extraction with links read before the parse; the canonical link.
 - `ladder.rs`: one renderer at a time in order; on a typed failure, a missing renderer or too little trimmed text the
   next; the floor, another site and an unsafe hop end the ladder; a walk's page (its seed too) needs a witnessed

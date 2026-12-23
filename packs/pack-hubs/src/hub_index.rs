@@ -15,8 +15,6 @@ use sha2::{Digest, Sha256};
 use crate::package_tree::check_tree_paths;
 use crate::ref_policy::{HubPin, check_content_hash_hex};
 
-/// The default of `hubs.index.max_bytes`.
-pub const DEFAULT_INDEX_MAX_BYTES: usize = crate::declaration::defaults::INDEX_MAX_BYTES as usize;
 /// The discovery schema this reader knows; an index naming another is refused.
 pub const WELL_KNOWN_SCHEMA: &str = "https://schemas.agentskills.io/discovery/0.2.0/schema.json";
 const INVALID_INDEX: &str = "invalid hub index";
@@ -388,7 +386,9 @@ mod tests {
     #[test]
     fn a_native_index_is_read_and_its_files_planned_same_origin() {
         let body = native(&entry("skills/a", r#"[{"path":"SKILL.md","url":"a/SKILL.md"}]"#));
-        let HubListing::Native(index) = read_hub_index(body.as_bytes(), DEFAULT_INDEX_MAX_BYTES).unwrap() else { panic!("native") };
+        let HubListing::Native(index) = read_hub_index(body.as_bytes(), usize::MAX).unwrap() else {
+            panic!("native")
+        };
         let (expected, files) = native_files_to_fetch(&index, &endpoint(), "skills/a", HASH).unwrap();
         assert_eq!(files[0].1.as_str(), "https://hub.example.org/index/a/SKILL.md");
         assert_eq!(expected.version.as_deref(), Some("1"));
@@ -408,10 +408,13 @@ mod tests {
             native(&entry("a", r#"[{"path":"SKILL.md","url":"x","extra":1}]"#)),
             r#"{"schema":2,"packages":[]}"#.to_owned(),
         ] {
-            assert!(read_hub_index(body.as_bytes(), DEFAULT_INDEX_MAX_BYTES).is_err(), "{body}");
+            assert!(
+                read_hub_index(body.as_bytes(), usize::MAX).is_err(),
+                "{body}"
+            );
         }
         let body = native(&entry("a", r#"[{"path":"SKILL.md","url":"x"}]"#)).replace(HASH, &HASH.to_uppercase());
-        assert!(read_hub_index(body.as_bytes(), DEFAULT_INDEX_MAX_BYTES).is_err());
+        assert!(read_hub_index(body.as_bytes(), usize::MAX).is_err());
         let body = native(&entry("a", r#"[{"path":"SKILL.md","url":"x"}]"#));
         assert!(read_hub_index(body.as_bytes(), body.len() - 1).is_err());
     }
@@ -419,18 +422,30 @@ mod tests {
     #[test]
     fn a_discovery_index_checks_names_schema_and_urls() {
         let body = format!(r#"{{"$schema":"{WELL_KNOWN_SCHEMA}","skills":[{{"name":"pdf-tools","description":"d","type":"archive","url":"/a.tar.gz","digest":"sha256:00","more":1}}]}}"#);
-        let HubListing::WellKnown(index) = read_hub_index(body.as_bytes(), DEFAULT_INDEX_MAX_BYTES).unwrap() else { panic!("well-known") };
+        let HubListing::WellKnown(index) = read_hub_index(body.as_bytes(), usize::MAX).unwrap()
+        else {
+            panic!("well-known")
+        };
         let (expected, fetch) = well_known_to_fetch(&index, &endpoint(), "pdf-tools").unwrap();
         assert_eq!(expected.version, None);
         assert!(matches!(fetch, WellKnownFetch::Archive { ref url, .. } if url.as_str() == "https://hub.example.org/a.tar.gz"));
         for name in ["Pdf", "-a", "a-", "a--b", ""] {
             let body = format!(r#"{{"skills":[{{"name":"{name}","description":"d"}}]}}"#);
-            assert!(read_hub_index(body.as_bytes(), DEFAULT_INDEX_MAX_BYTES).is_err(), "{name}");
+            assert!(
+                read_hub_index(body.as_bytes(), usize::MAX).is_err(),
+                "{name}"
+            );
         }
         let body = r#"{"$schema":"https://example.org/other","skills":[]}"#;
-        assert_eq!(read_hub_index(body.as_bytes(), DEFAULT_INDEX_MAX_BYTES), Err("unsupported discovery index"));
+        assert_eq!(
+            read_hub_index(body.as_bytes(), usize::MAX),
+            Err("unsupported discovery index")
+        );
         let files = r#"{"skills":[{"name":"a","description":"d","files":["SKILL.md","ref/x.md"]}]}"#;
-        let HubListing::WellKnown(index) = read_hub_index(files.as_bytes(), DEFAULT_INDEX_MAX_BYTES).unwrap() else { panic!("well-known") };
+        let HubListing::WellKnown(index) = read_hub_index(files.as_bytes(), usize::MAX).unwrap()
+        else {
+            panic!("well-known")
+        };
         let (_, WellKnownFetch::Files(files)) = well_known_to_fetch(&index, &endpoint(), "a").unwrap() else { panic!("files") };
         assert_eq!(files[1].1.as_str(), "https://hub.example.org/index/a/ref/x.md");
     }

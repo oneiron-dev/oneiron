@@ -18,6 +18,7 @@ use crate::span::{Span, normalize, overlaps};
 use crate::{PACK, calendar, declaration, jobs, keys, kinds, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value as SettingValue;
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY, WriteContext};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
@@ -129,6 +130,18 @@ impl BookingBody {
         cx.settings.get(key).and_then(|v| v.as_int()).and_then(fits).or_else(|| decl.default.as_int().and_then(fits)).unwrap_or(0)
     }
 
+    /// The most lengths an event type may offer: no limit while the key is not set. A value that is no count admits
+    /// none.
+    pub(crate) fn max_lengths(&self, cx: &ActContext) -> usize {
+        match cx.settings.get(&keys::EVENT_TYPE_MAX_LENGTHS) {
+            None | Some(SettingValue::Absent) => usize::MAX,
+            Some(set) => set
+                .as_int()
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0),
+        }
+    }
+
     /// A switch in force.
     pub(crate) fn switch(&self, cx: &ActContext, key: &Name) -> bool {
         let decl = self.declaration.keys.iter().find(|k| &k.name == key).expect("a key this pack declares");
@@ -189,8 +202,7 @@ impl BookingBody {
             duration_min: ask.duration_min,
         };
         let now = call.now();
-        // Lossless: a Setting above the ceilings of the event type refuses nothing more than the ceilings do.
-        let max_lengths = usize::try_from(self.int(call.cx, &keys::EVENT_TYPE_MAX_LENGTHS)).unwrap_or(usize::MAX);
+        let max_lengths = self.max_lengths(call.cx);
         let Some(plan) = plan_solve(ask.terms, &request, now, None, MeetingCaps::Bind, max_lengths, &UtcWall).map_err(refused)? else {
             return Ok(SolveResult { slots: Vec::new(), flex_used: false, host_bindings: Vec::new(), full_days: Vec::new() });
         };

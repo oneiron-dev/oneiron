@@ -136,7 +136,7 @@ fn unanswered(run: &Run<'_>, code: Option<i32>, now_ms: u64) -> End {
         .map_or(End::Unknown, |reset_ms| End::Refused { reset_ms })
 }
 
-/// The longest rest a provider may name, its monthly window (`REST_CEILING_SECS` of pack-model-routing).
+/// The longest rest a provider may name, its monthly window.
 const LONGEST_REST_MS: u64 = 31 * 86_400 * 1000;
 
 /// A capacity refusal in the print's report, in pack-model-routing's words for one: a rate limit or a spent quota, and

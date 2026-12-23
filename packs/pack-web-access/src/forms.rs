@@ -160,7 +160,7 @@ pub struct RenderRequest {
     /// The origin (`scheme://host:port`) every navigation must stay inside; `None`: a single page, its redirects
     /// free of an origin.
     pub pinned_origin: Option<String>,
-    /// The most bytes of one page the renderer reads (`web.fetch.max_bytes`).
+    /// The most bytes of one page the renderer reads (`web.fetch.max_bytes`); `u64::MAX` while that is not set.
     pub max_bytes: u64,
 }
 

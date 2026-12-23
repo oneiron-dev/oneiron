@@ -166,7 +166,16 @@ pub(crate) fn program_put(call: &Call, new: ProgramPut) -> Result<Answer, Refusa
     program_edits_open(lifecycle(campaign.state)).map_err(step_invalid)?;
     let before = program(call, new.campaign);
     require_current_version(before.as_ref().map_or(0, |program| program.version), new.seen_version).map_err(step_invalid)?;
-    let bounds = StepBounds { channel_max_bytes: call.count(&keys::STEP_CHANNEL_MAX_BYTES) as usize, arm_max_bytes: call.count(&keys::STEP_ARM_MAX_BYTES) as usize, subject_max_bytes: call.count(&keys::STEP_SUBJECT_MAX_BYTES) as usize };
+    let most = |key| {
+        call.cap(key).map_or(usize::MAX, |bytes| {
+            usize::try_from(bytes).unwrap_or(usize::MAX)
+        })
+    };
+    let bounds = StepBounds {
+        channel_max_bytes: most(&keys::STEP_CHANNEL_MAX_BYTES),
+        arm_max_bytes: most(&keys::STEP_ARM_MAX_BYTES),
+        subject_max_bytes: most(&keys::STEP_SUBJECT_MAX_BYTES),
+    };
     let steps = new.steps.iter().map(|step| StepDraft { step_ref: step.step_ref, channel: step.channel.clone(), sender_ref: step.sender, basis_evidence: step.basis_evidence, outbound: Some(StepOutbound { verb: crate::declaration::leans::MAIL_MESSAGE_SEND.as_str().to_owned(), subject: step.subject.clone() }), arm: step.arm.clone() }).collect();
     check_program_draft(&ProgramDraft { name: new.name.clone(), steps, audience_entry_step: None }, bounds).map_err(step_invalid)?;
     for step in &new.steps {

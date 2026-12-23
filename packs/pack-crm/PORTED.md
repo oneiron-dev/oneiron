@@ -20,8 +20,8 @@ Lines of Rust: 1,543 of code (doc comments included), 797 of tests (all in the m
   `program_edits_open(Lifecycle) -> Result<(), StepRefusal>`,
   `intake_open(Lifecycle, Lifecycle, Option<SavedQueryIntake>) -> bool`, `audience_taken_by(Id, Id, Id, Id) -> bool`,
   `require_current_version(u64, u64) -> Result<(), StepRefusal>`, `next_version(u64) -> Result<u64, StepRefusal>`;
-  `StepBounds::default()` = 512, 64, 600 bytes (`crm.step.channel_max_bytes`, `crm.step.arm_max_bytes`,
-  `crm.step.subject_max_bytes`) | not kept: the duplicate-step scan was quadratic, now a set (same order of refusals);
+  `StepBounds::default()` = no bound (`crm.step.channel_max_bytes`, `crm.step.arm_max_bytes`,
+  `crm.step.subject_max_bytes`, which start not set; the old numbers were 512, 64 and 600) | not kept: the duplicate-step scan was quadratic, now a set (same order of refusals);
   the name and version words now say "campaign or program" (one rule for both); FIX 2774 (a step's verb checked
   against its channel connector's manifest, `K/enrollment/step_connector.rs`) needs the sending pack's names: spine;
   the frozen `payload`, `call_seq` and `idempotency_supported` of a step's outbound are the dropped envelope.

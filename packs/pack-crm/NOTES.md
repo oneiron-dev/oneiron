@@ -193,11 +193,11 @@ Expect findings there.
   `crm.enrol`, reads each heard `mail.outgoing` row as it stands through its own view (matching on the row's
   state, never on how it was told) and settles every entry in mail's hands whose row is `Sent`, `Failed`,
   `Discarded` or `NotConfirmed`. The looks stay as the fallback the old rule had: an entry in mail's hands is armed
-  to be looked at after 30 seconds, then after waits that double up to 15 minutes, 192 times at most (the numbers
-  of the old held send, as constants of the declaration, not keys: the brief carries no key for them). After the
-  last look a send whose row has not ended FAILS, with the receipt word `crm.send_not_ended_at_the_last_look`
-  (old `crates/oneiron-server/src/campaign_enrollment.rs` lines 44 to 49, FIX 11514); no entry stays `Sending`
-  for good. The hearing reads the entries by a scan of the pack's own table `crm.entry` once a stretch.
+  to be looked at after 30 seconds, then after waits that double up to 15 minutes (the waits of the old held send, as
+  constants of the declaration), for as long as the send has not ended. How many looks there are is the Setting
+  `crm.step.look_again_most`, which starts not set (the old count was 192): where the Owner sets a number, a send
+  whose row has not ended after the last look FAILS, with the receipt word `crm.send_not_ended_at_the_last_look`
+  (old `crates/oneiron-server/src/campaign_enrollment.rs` lines 44 to 49, FIX 11514). The hearing reads the entries by a scan of the pack's own table `crm.entry` once a stretch.
 - A send REFUSED at mail's call (`InnerCall::Refused`) refuses the person's `crm.step.send` at once with
   `crm.sender_refused`, naming mail's word and why; the entry is not written (it stays due or waiting for a person,
   and a person who holds mail's send may send it). "The entry says so" is NOT DONE: written `Failed`, the entry
@@ -206,8 +206,8 @@ Expect findings there.
   moment mail sent: the pack reads only the first fields of mail's row, and `settled_at` is not among them yet.
   CRM-N7 stays open until a next run reads it.
 - A send mail's person declined, or one mail dropped, is not asked again by this pack: a discarded row settles the
-  entry `Failed` at once; a row left `Drafted` fails the send at the last look. A row mail sends after that last
-  look leaves the entry `Failed` (the old held send failed the same way).
+  entry `Failed` at once; a row left `Drafted` fails the send at the last look, where the Owner set one. A row mail sends
+  after that last look leaves the entry `Failed` (the old held send failed the same way).
 - A firing that was refused (the campaign not launched, the member not due, the copy not reviewed) is not armed
   again by itself: a pause and a resume of the campaign arm every still-due entry again, and a person's
   `crm.step.send` sends one. The judge's verdict and the sender are checked at a person's send, not at the firing.
@@ -302,6 +302,6 @@ After the merge of the core's tree (the hearing of another pack's rows) and of m
 - CRM-N3 by route A: the pack hears `mail.outgoing` and settles an entry when mail's row ends (above). Seen red
   with `mail.outgoing` not heard. The refusal at the call: told at once, the entry not written (NOT DONE as asked).
 - The reading's three MED lines, each seen red before its mend: after the last look the send FAILS (`after_look`,
-  the old FIX 11514); the way out's language is the receiver's latest observation, the weight plays no part (old
+  the old FIX 11514; since then only where the Owner set how many there are); the way out's language is the receiver's latest observation, the weight plays no part (old
   `K/compliance/opt_out_language.rs` lines 82 to 95 and `select_jurisdiction`); `crm.program.review` names no undo
   (`Undo::Unstated`: a put of the same words keeps a review).

@@ -38,7 +38,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::Value;
 
-use super::text::{MAX_RECORD_BYTES, str_field};
+use super::text::str_field;
 use super::{
     HistoryConversation, HistoryMember, HistoryMemberAddress, HistoryMessage, HistoryRole,
     HistorySharing, HistorySkips, HistoryThreadKind, UNKNOWN_SPEAKER,
@@ -237,7 +237,7 @@ fn document(path: &str, text: &str, record_bytes: usize) -> IngestResult<Value> 
 /// `"owner"`, a PERSON id in hex nor `null`, and for an object with another
 /// field, or a `name` that is not a string.
 pub fn parse_member_map(text: &str) -> IngestResult<SlackMemberMap> {
-    let Value::Object(entries) = document("the member map", text, MAX_RECORD_BYTES)? else {
+    let Value::Object(entries) = document("the member map", text, usize::MAX)? else {
         return Err(IngestError::InvalidDocument {
             source_id: SOURCE_ID,
             message: "the member map is not a JSON object".to_owned(),

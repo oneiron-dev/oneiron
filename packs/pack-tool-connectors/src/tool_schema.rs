@@ -265,11 +265,7 @@ impl ResolvedToolSchema {
         }
         // Without refs the root projection visits each node once; refs may
         // expand it to a multiple of the schema's own size, never past that.
-        let mut remaining = result
-            .nodes
-            .len()
-            .saturating_mul(bounds.ref_expansion_factor)
-            .max(bounds.min_expansion);
+        let mut remaining = bounds.expansion(result.nodes.len());
         result.canonical = result.project(&result.root, &mut stack, &mut remaining)?;
         Ok(result)
     }
@@ -490,7 +486,7 @@ impl ResolvedToolSchema {
 }
 /// The number of JSON values in `raw`, itself included, counted without
 /// recursion.
-fn value_count(raw: &Value) -> usize {
+pub(crate) fn value_count(raw: &Value) -> usize {
     let mut count = 0;
     let mut pending = vec![raw];
     while let Some(value) = pending.pop() {

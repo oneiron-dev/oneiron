@@ -12,7 +12,9 @@ use core_pack_api::decls::checkin::classes::{
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE};
 use core_pack_api::decls::grant::{owner_open_key, powers};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Sync, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, ChangeHook, CompareRule, KeyDecl, PlaceKind, Sync, Value, ValueType,
+};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{
@@ -39,8 +41,6 @@ pub mod defaults {
     pub const DEPOSIT_RETRY_SECS: i64 = 300;
     /// The old public view's fixed prefix (`booking/public_lens.rs`): 128 slots.
     pub const PUBLIC_SLOTS_PAGE_SIZE: i64 = 128;
-    /// `MAX_ALLOWED_DURATIONS` (old `booking/config.rs`): 8.
-    pub const EVENT_TYPE_MAX_LENGTHS: i64 = 8;
     /// The pad around a taken slot (old `booking/lifecycle/occurrence.rs`): one day.
     pub const CONFIRM_ALTERNATIVES_PAD_SECS: i64 = 86_400;
 }
@@ -420,6 +420,17 @@ fn declared_keys() -> Vec<KeyDecl> {
         )
         .at(&[PlaceKind::Vault])
     };
+    // A cap nobody has set is no cap; one that is set binds.
+    let not_set = |name| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+        .at(&[PlaceKind::Vault])
+    };
     let opening = |verb: Name| {
         KeyDecl::new(
             owner_open_key(verb.as_str()).expect("a booking verb has a pack and a name"),
@@ -486,10 +497,7 @@ fn declared_keys() -> Vec<KeyDecl> {
             keys::PUBLIC_SLOTS_PAGE_SIZE,
             defaults::PUBLIC_SLOTS_PAGE_SIZE,
         ),
-        int(
-            keys::EVENT_TYPE_MAX_LENGTHS,
-            defaults::EVENT_TYPE_MAX_LENGTHS,
-        ),
+        not_set(keys::EVENT_TYPE_MAX_LENGTHS),
         int(
             keys::CONFIRM_ALTERNATIVES_PAD_SECS,
             defaults::CONFIRM_ALTERNATIVES_PAD_SECS,

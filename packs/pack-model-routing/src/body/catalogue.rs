@@ -188,8 +188,8 @@ impl Act<'_> {
 
     pub(super) fn limit_bounds(&self) -> LimitBounds {
         let count = |key: &Name| self.body.count(self.cx, key);
-        // The old engine took a rest of one second to 31 days for these two values and no other.
-        let rest = |key: &Name| count(key).clamp(1, crate::declaration::defaults::REST_CEILING_SECS);
+        // A rest lasts at least one second; its longest is what the Owner sets, and no number stands above it.
+        let rest = |key: &Name| count(key).max(1);
         LimitBounds { first_secs: rest(&keys::COOLDOWN_FIRST_SECS), growth: count(&keys::COOLDOWN_GROWTH), longest_secs: rest(&keys::COOLDOWN_LONGEST_SECS) }
     }
 

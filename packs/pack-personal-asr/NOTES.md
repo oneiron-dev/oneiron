@@ -57,9 +57,10 @@ a second reader who must not see does not see (`gate::s2_...`: a member at the s
   shown: the settle job's view is the vault's, so the hotwords of the person's own view (`asr.vocabulary.read`)
   cannot be read there without showing it rows the person is not shown. Not changed in this run.
 - MENDED, a run is due by the minutes the PERSON corrected or confirmed: `train_ms` counts training clips whose
-  label is the person's. `asr.tune` and the due job share one guard: no run of the person open, and those minutes
-  at `asr.tune.min_minutes` or more (none at all is never enough). The due job also asks for more of them than the
-  last run had; the verb does not (a person may ask again after a failed run).
+  label is the person's. `asr.tune` and the due job share one guard: no run of the person open, and some of those
+  minutes (none at all is never enough). The due job alone also asks for `asr.tune.min_minutes` of them, and for more
+  than the last run had; the verb asks for neither (a person's own call gets the run it asks for, again after a
+  failed one too).
 - MENDED, a clip's length is read from its own bytes (a RIFF/WAVE header: the `fmt ` chunk's bytes a second, the
   `data` chunk's size, held whole), never from the caller: a clip of another kind of sound is refused `asr.bad_clip`
   until a reader of its header is written. Bounds: `CLIP_BYTES_MAX` 8 MiB, `CLIP_MS_MAX` two minutes.

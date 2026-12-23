@@ -219,7 +219,7 @@ impl Default for EsignNoticeSwitches {
     }
 }
 
-/// The window, the reminder steps and the link's cap of one request, in seconds from the send.
+/// The window ([`NO_END`]: none), the reminder steps and the link's cap of one request, in seconds from the send.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EsignLifecycleRules {
     pub expiry_after_seconds: u64,
@@ -515,8 +515,13 @@ pub fn validate_value(field: &EsignField, value: &FieldValue) -> Checked<()> {
     }
 }
 
+/// The end of a request, or of a recipient's turn, that has none: no caller named one and no window is set. It is
+/// also the window of the rules such a request is drafted under.
+pub const NO_END: u64 = u64::MAX;
+
 /// `body` under `rules`, as a request is drafted with its rules: a zero deadline of the request or of a recipient
-/// is set from the window counted from `now`, and the rules are kept on the draft.
+/// is set from the window counted from `now` ([`NO_END`] where the rules set no window), and the rules are kept on
+/// the draft.
 pub fn with_lifecycle(
     body: &EsignDocument,
     now: u64,
@@ -524,11 +529,11 @@ pub fn with_lifecycle(
 ) -> Checked<EsignDocument> {
     rules.validate()?;
     let mut body = body.clone();
-    let expires = if body.expires_at == 0 || body.recipients.iter().any(|r| r.expires_at == 0) {
-        now.checked_add(rules.expiry_after_seconds)
-            .ok_or(Refused("expiry overflow"))?
-    } else {
-        0
+    let unset = body.expires_at == 0 || body.recipients.iter().any(|r| r.expires_at == 0);
+    let expires = match rules.expiry_after_seconds {
+        _ if !unset => 0,
+        NO_END => NO_END,
+        window => now.checked_add(window).ok_or(Refused("expiry overflow"))?,
     };
     if body.expires_at == 0 {
         body.expires_at = expires;

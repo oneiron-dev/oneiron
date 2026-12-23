@@ -4,7 +4,7 @@ use crate::{HOST, METHOD, body::out, forms::names, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::secret::{RequestClass, RequestShape};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::{
     ActContext, Answer, CoreCalls, Declaration, FarAnswer, FormWalker, PortCall, PortDecl,
@@ -38,13 +38,15 @@ pub(crate) fn declare(d: &mut Declaration) {
         path: PATH.into(),
         class: RequestClass::Read,
     });
+    // A cap nobody has set is no cap; one that is set binds.
     d.keys.push(
         KeyDecl::new(
             BYTES,
-            Value::Int(65_536),
+            Value::Absent,
             Value::Int(0),
             CompareRule::SmallerIsStricter,
         )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
         .at(&[PlaceKind::Vault]),
     );
 }
@@ -104,10 +106,11 @@ pub(crate) fn read(
             "no admitted UTF-8 file within program.file_bytes",
         )
     };
-    let Some(Value::Int(limit)) = cx.settings.get(&BYTES) else {
-        return Err(refused());
+    let limit = match cx.settings.get(&BYTES) {
+        Some(Value::Absent) => u64::MAX,
+        Some(Value::Int(limit)) => u64::try_from(*limit).map_err(|_| refused())?,
+        _ => return Err(refused()),
     };
-    let limit = u64::try_from(*limit).map_err(|_| refused())?;
     if !file.valid() {
         return Err(refused());
     }

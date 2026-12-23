@@ -78,7 +78,8 @@ pub struct DraftToRender<'a> {
     pub at: Moment,
 }
 
-/// A parsed message from RFC 5322 bytes, within the default bounds. `None`: the bytes are not mail (no header field).
+/// A parsed message from RFC 5322 bytes, with no bound but the nesting's. `None`: the bytes are not mail (no header
+/// field).
 pub fn parse_message(raw: &[u8]) -> Option<ParsedMessage> {
     parse_message_within(raw, &ParseBounds::DEFAULT)
 }

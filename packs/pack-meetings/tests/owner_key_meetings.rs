@@ -14,6 +14,7 @@ use arrange::*;
 use core_gate::core_body::part_a::memory::{KindSelection, READ_BY_KIND, SeenRow};
 use core_grant::{Holder, Reach};
 use core_pack_api::decls::grant::{owner_open_key, powers, roles};
+use core_pack_api::decls::setting::Value;
 use pack_meetings::forms::{Evidence, MeetingReason, OutcomeEvidence};
 use pack_meetings::{calendar, words};
 use proofs_host::openings::{Openings, plain};
@@ -84,6 +85,8 @@ fn owner_key_meetings() {
         .people_only(words::NOT_A_PERSON)
         .hold();
     let (mut v, person) = (proved.vault, proved.person);
+    // Briefs for meetings alone: which events are watched then says which are meetings.
+    v.put_setting(pack_meetings::keys::BRIEF_EXTERNAL_ONLY, Value::Bool(true));
     let keys = [verbs::OUTCOME_ANSWER, verbs::OPT_IN_SET]
         .map(|verb| setting_key_power(&owner_open_key(verb.as_str()).unwrap()).unwrap());
     let opening = v.grant(Holder::person(person.person), None, &keys, Reach::Vault);

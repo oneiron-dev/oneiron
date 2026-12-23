@@ -15,5 +15,6 @@ the vault's custody, and the pack `tools` names its handle on the module's serve
    `tools.call.destructive` for a batch that erases or overwrites more than it names. A call under another verb is refused and told the
    right one.
 
-Three Settings bound a call, each with Google's own number as its default: `google.batch.requests` (500),
-`google.sheets.ranges` (100), `google.drive.page_size` (1000).
+Three Settings bound a call. `google.batch.requests` and `google.sheets.ranges` are not set: a batch holds as many
+requests and a Sheets call as many ranges as its caller asks, and Google refuses what is past its own bound (500
+requests in one batch). `google.drive.page_size` holds Google's largest page, 1000.

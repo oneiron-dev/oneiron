@@ -50,7 +50,7 @@ pub const HOOK_TRANSCRIPT_SOURCE_ID: &str = "hook-transcript";
 /// # Errors
 ///
 /// [`IngestError`] when the document is not the export's layout or one conversation is past `record_bytes`
-/// (`import.parse.bounds.record_bytes`, default [`MAX_RECORD_BYTES`]).
+/// (`import.parse.bounds.record_bytes`; [`usize::MAX`] where nobody has set one).
 pub fn decode_chatgpt_export(text: &str, record_bytes: usize) -> IngestResult<Vec<HistoryConversation>> {
     chatgpt::decode(text, record_bytes)
 }

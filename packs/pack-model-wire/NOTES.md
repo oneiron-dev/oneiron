@@ -51,10 +51,11 @@ codec modules of two other builders were three branches; this run merged them an
     provider's own state; a status of no success is `provider_refused`.
   - `clone_look` (read): the account's OWN voices (ElevenLabs `GET /v1/voices`, one list; Cartesia
     `GET /voices?is_owner=true&limit=100`, then `starting_after=<the last id>` while the page says `has_more`, up to
-    the Setting `wire_speech_hosted.clone_look_pages_max`, 10 pages), the voice found by the make's act id in its
-    description: `Made` with its id and state (ElevenLabs: verified there, or awaiting its verification). No match on
-    the pages read, a page past the bound, or an answer that does not read, is `CannotTell`: neither vendor documents
-    a list as proof that a voice is not there, so this entry never answers `NotThere`.
+    the Setting `wire_speech_hosted.clone_look_pages_max`, no bound while it is not set), the voice found by the
+    make's act id in its description: `Made` with its id and state (ElevenLabs: verified there, or awaiting its
+    verification). No match on the pages read, a page past the bound, a cursor the list already gave, or an answer
+    that does not read, is `CannotTell`: neither vendor documents a list as proof that a voice is not there, so this
+    entry never answers `NotThere`.
   - `clone_delete` (write, `checkin.class.delete_items`, undo one-way, declares `Loss::DataWithNoCopy`): ONE
     `DELETE` of the voice. `deleted` is true only when the provider answered success inside the act. `deleted: false`
     means NOT KNOWN YET, never "the provider did not delete": a delete journalled to leave at the commit (MW-1), or an
@@ -495,7 +496,7 @@ class `checkin.class.delete_items`; two new error words of every wire, `<pack>.r
 make writes `made by act <hex of the act id>` as the voice's description at the provider. Every other name unchanged.
 CHANGED by the mend run of the cloner (model-wire-6): the cloner's refusal word is `<pack>.clone_route_refused` (was
 `<pack>.route_refused`); `wire_speech_hosted.clone_delete` declares `Loss::DataWithNoCopy`; a new key
-`wire_speech_hosted.clone_look_pages_max` (int, vault, normal, default 10); the look's Cartesia read is
+`wire_speech_hosted.clone_look_pages_max` (int, vault, normal, not set by default); the look's Cartesia read is
 `GET /voices?is_owner=true&limit=100[&starting_after=<id>]` with `cartesia-version`, the delete names it too.
 CHANGED by the seventh run: `CloneDelete` takes the offerer's `act: Id` at its end; the told forms `CloneTold` and
 `ToldOf` are spelled and called; two entries only the core calls, `wire_speech_hosted.clone_make_end` and

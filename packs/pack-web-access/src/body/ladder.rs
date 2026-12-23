@@ -2,9 +2,11 @@
 //! (`fetch_page`), `web_fetch/ladder.rs` and `web_fetch/rungs.rs` (`NativeReadabilityRenderer::get`, `read_page`).
 //!
 //! Kept: the renderers are tried one after another in the order of `web.render.order`, never two at once; the next
-//! runs only on a typed failure, a renderer that is not installed, or text under `web.fetch.min_text_bytes`; the
-//! first success stops; a failure that ends the ladder (the floor, another site, an unsafe hop) stops it with its
-//! word. The plain read follows each redirect itself, one request through `web.exit.page` a hop; the Gate and the
+//! runs only on a typed failure, a renderer that is not installed, a page with no text at all, or text under
+//! `web.fetch.min_text_bytes` where that is set; the first success stops; a failure that ends the ladder (the floor,
+//! another site, an unsafe hop) stops it with its word. With no least text set no page is refused for being short: one
+//! with no text at all is the answer when no later renderer gives more.
+//! The plain read follows each redirect itself, one request through `web.exit.page` a hop; the Gate and the
 //! host judge each by the same floor, on the host it names and on every address that host leads to. A refusal of the
 //! host ends the ladder too (old `ladder_end`, FIX 6101): only a transport failure lets the next renderer try. A
 //! filler whose act is held is waited on, and one that is done with no answer at hand ends the ladder: neither is a
@@ -154,15 +156,21 @@ pub fn read_page(core: &dyn CoreCalls, rules: &Rules, address: &str, walking: bo
     // The floor and the pin are judged before any renderer is asked.
     hop_rules.admit(&target).map_err(|refused| Failed::from(refused).refusal())?;
     let mut trace = Vec::new();
+    let mut empty = None;
     for entry in &rules.order {
         if walking && entry == "outside" {
             continue;
         }
         let tried = if entry == RENDERER_PLAIN.as_str() { plain_read(core, rules, &hop_rules, &target) } else { filled_read(core, rules, &hop_rules, entry, &target, walking) };
+        let renderer = Name::parse(entry).unwrap_or(RENDERER_PLAIN);
         match tried {
+            // An empty page is nothing to stop at while a later renderer may draw it.
+            Tried::Page(page) if rules.min_text_bytes == 0 && page.text.trim().is_empty() => {
+                trace.push(format!("{entry}: no text"));
+                empty.get_or_insert(ReadPage { page, renderer });
+            }
             // The old minimum is of the trimmed text.
             Tried::Page(page) if page.text.trim().len() >= rules.min_text_bytes => {
-                let renderer = Name::parse(entry).unwrap_or(RENDERER_PLAIN);
                 return Ok(ReadPage { page, renderer });
             }
             Tried::Page(page) => trace.push(format!("{entry}: {} bytes of text, under web.fetch.min_text_bytes", page.text.len())),
@@ -172,7 +180,17 @@ pub fn read_page(core: &dyn CoreCalls, rules: &Rules, address: &str, walking: bo
             Tried::Missing => trace.push(format!("{entry}: not installed")),
         }
     }
-    Err(Refusal::new(words::NO_RENDERER_SUCCEEDED, format!("no renderer read {}: {}", redact(target.as_str()), trace.join("; "))).into())
+    empty.ok_or_else(|| {
+        Refusal::new(
+            words::NO_RENDERER_SUCCEEDED,
+            format!(
+                "no renderer read {}: {}",
+                redact(target.as_str()),
+                trace.join("; ")
+            ),
+        )
+        .into()
+    })
 }
 
 /// The request of one hop: a GET, the host (with its port when it is not the scheme's own), path and query; no

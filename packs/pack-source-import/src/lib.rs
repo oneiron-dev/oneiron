@@ -77,15 +77,16 @@ pub mod verbs {
 /// Its Setting keys.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// The bounds of the parsers (a map: `note_bytes`, `record_bytes`, `hook_log_bytes`, `title_bytes`); an item past
-    /// one is left out with its reason.
+    /// The bounds of the parsers (a map: `note_bytes`, `record_bytes`, `hook_log_bytes`, `title_bytes`). The map names
+    /// none by default, and one it does not name is no bound; an item past one that is set is left out with its reason.
     pub const PARSE_BOUNDS: Name = Name::new("import.parse.bounds");
     /// The cadence of the rescan job.
     pub const RESCAN_EVERY: Name = Name::new("import.rescan.every");
-    /// The most entries an archive may declare before the import refuses and names this key.
+    /// The most entries an archive may declare before the import refuses and names this key. Not set by default: an
+    /// archive may hold any number.
     pub const ARCHIVE_ENTRIES_ASK: Name = Name::new("import.archive.entries_ask");
-    /// Whether a tool call found in an imported history lands as an inert row (`import.found_call`). Off, the
-    /// default, the calls are counted in the run's answer and no row of them is written.
+    /// Whether a tool call found in an imported history lands as an inert row (`import.found_call`), as it does by
+    /// default. Off, the calls are counted in the run's answer and no row of them is written.
     pub const TOOLS_LAND: Name = Name::new("import.tools.land");
     /// How far what one attached source brings is trusted, `standard` until it is set: one value at the row of each
     /// source ([`super::kinds::SOURCE`]), and none that covers two.

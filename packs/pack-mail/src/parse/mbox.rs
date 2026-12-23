@@ -2,8 +2,8 @@
 //! An mbox stream's messages, one at a time, over a reader handed in. A message starts at a separator line shaped
 //! `From <who> <weekday> <month> <day> <time> [<zone>] <year>`, the first line or one after a blank line. A body line
 //! escaped as `>From ` (any number of `>`) loses one `>` (mboxrd); length-delimited mbox variants are not read. The
-//! reader keeps its byte offset, so a read goes on from where the last one stopped, and holds at most one bounded line
-//! at a time. The zipped archive an export comes in is not read here.
+//! reader keeps its byte offset, so a read goes on from where the last one stopped, and holds one line at a time. The
+//! zipped archive an export comes in is not read here.
 
 use std::io::{self, BufRead};
 
@@ -17,7 +17,11 @@ pub struct MboxBounds {
 }
 
 impl MboxBounds {
-    pub const DEFAULT: MboxBounds = MboxBounds { message: 64 * 1024 * 1024, line: 1024 * 1024 };
+    /// No bound: what holds while nobody has set `mail.import.bounds`.
+    pub const DEFAULT: MboxBounds = MboxBounds {
+        message: usize::MAX,
+        line: usize::MAX,
+    };
 }
 
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -172,9 +176,8 @@ impl<R: BufRead> MboxReader<R> {
     }
 }
 
-/// The messages of one stretch of an mbox stream held in memory: for each, the offset in the stretch where its
-/// separator line starts, and the message with its `>From ` lines restored. A message over the default bounds
-/// carries its mark ([`MboxMessage::oversized`]) and no bytes: the caller tells it from an empty message.
+/// The messages of one stretch of an mbox stream held in memory, each whole: the offset in the stretch where its
+/// separator line starts, and the message with its `>From ` lines restored.
 pub fn mbox_messages(stretch: &[u8]) -> Vec<(u64, MboxMessage)> {
     let mut reader = MboxReader::new(stretch, 0, MboxBounds::DEFAULT);
     let mut out = Vec::new();

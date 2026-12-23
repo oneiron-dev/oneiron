@@ -1,7 +1,7 @@
 //! The body: the verb `egress.judge` and the hook `egress.before_send`. Both read the rules in force from the act's
 //! Settings and hand them to the pure verdict ([`crate::verdict::judge`]).
 
-use crate::declaration::{NAME_MAX_BYTES, PATTERN_MAX_BYTES, declaration};
+use crate::declaration::declaration;
 use crate::forms::{Action, HelpReadArgs, HelpRow, JudgeArgs, Verdict};
 use crate::rules::{self, Bounds, Pattern, Rule};
 use crate::verdict::{self, Judgement, TEXT_CEILING_BYTES};
@@ -31,10 +31,14 @@ fn no_such_entry(what: impl std::fmt::Display) -> Refusal {
     Refusal::new(words::NO_SUCH_ENTRY, format!("the {PACK} pack has no entry for {what}"))
 }
 
-fn int_or(settings: &SettingsInForce, key: &Name, default: i64) -> usize {
+/// The cap `key` holds in this act: none while nobody has set it. A value that is no count lets no entry through.
+fn cap(settings: &SettingsInForce, key: &Name) -> usize {
     match settings.get(key) {
-        Some(Value::Int(n)) => usize::try_from(*n).unwrap_or(0),
-        _ => usize::try_from(default).unwrap_or(0),
+        None | Some(Value::Absent) => usize::MAX,
+        Some(value) => value
+            .as_int()
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0),
     }
 }
 
@@ -49,8 +53,8 @@ pub fn in_force(settings: &SettingsInForce, entry: &Name) -> Result<(bool, Vec<R
     }
     let on = !matches!(on, Value::Bool(false));
     let bounds = Bounds {
-        name_max_bytes: int_or(settings, &keys::NAME_MAX_BYTES, NAME_MAX_BYTES),
-        pattern_max_bytes: int_or(settings, &keys::PATTERN_MAX_BYTES, PATTERN_MAX_BYTES),
+        name_max_bytes: cap(settings, &keys::NAME_MAX_BYTES),
+        pattern_max_bytes: cap(settings, &keys::PATTERN_MAX_BYTES),
     };
     if !on {
         return Ok((false, Vec::new(), Vec::new()));

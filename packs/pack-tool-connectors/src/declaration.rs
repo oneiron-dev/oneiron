@@ -336,6 +336,19 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
+/// What `tools.parse.bounds` is read as when its row does not read: the old code's numbers.
+const PARSE_BOUNDS_UNREADABLE: [(&str, i64); 9] = [
+    ("document_bytes", 16_777_216),
+    ("schema_bytes", 65_536),
+    ("manifest_bytes", 4_194_304),
+    ("reply_bytes", 16_777_216),
+    ("schema_depth", 128),
+    ("ref_depth", 8),
+    ("nodes", 20_000),
+    ("typescript_bytes", 16_384),
+    ("typescript_depth", 32),
+];
+
 /// The Setting keys. The three that guard outside text steering an agent, a secret leaving and data with no copy
 /// are RISKY; the source level, cadence and parsers' bounds are NORMAL.
 fn declared_keys() -> Vec<KeyDecl> {
@@ -348,13 +361,16 @@ fn declared_keys() -> Vec<KeyDecl> {
         )
         .risky()
     };
+    // The default names the nesting depths alone: a size or a count it does not name has no bound.
     let mut b = ParseBounds::default();
-    let bounds = Value::Map(
+    let depths = Value::Map(
         b.entries()
             .into_iter()
+            .filter(|(_, n)| **n != usize::MAX)
             .map(|(name, n)| (name.to_string(), Value::Int(*n as i64)))
             .collect::<BTreeMap<_, _>>(),
     );
+    let unreadable = PARSE_BOUNDS_UNREADABLE.map(|(name, n)| (name.to_string(), Value::Int(n)));
     vec![
         KeyDecl::new(
             keys::CALL_UNQUALIFIED,
@@ -392,8 +408,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         ),
         KeyDecl::new(
             keys::PARSE_BOUNDS,
-            bounds.clone(),
-            bounds,
+            depths,
+            Value::Map(BTreeMap::from(unreadable)),
             CompareRule::NotComparable,
         ),
         source_level::key(),

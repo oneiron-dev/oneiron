@@ -93,7 +93,8 @@ pub mod verbs {
     pub const STATIC_SCAN: Name = Name::new("hubs.static_scan");
 }
 
-/// Its Setting keys: every bound the old code held as a constant, with that number as the default.
+/// Its Setting keys: every bound the old code held as a constant. The sizes of a package, of an index and of an
+/// advisory answer are not set: each is as large as the hub or the service sends it until the Owner sets a bound.
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// When updates are looked for without being asked: the cadence of the job `hubs.update`.

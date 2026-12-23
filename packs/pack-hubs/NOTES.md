@@ -26,8 +26,8 @@ Two lines were mended; the others are stopped by the core, by the port's forms, 
 minutes, each named here.
 - THE COUNT OF FILES (old `skill_hub/package_work.rs`, `skill_hub/skill_archive.rs`, the fix 10100: "No source-file
   count refuses a package"; the old test `hub_package_rejects_file_count_above_limit` keeps a package of 4097
-  files). The default of `hubs.package.max_files` was 4096 and refused that package; it is 5,242,880 now, the
-  count the expanded bound of 40 MiB already allows at 8 bytes a file. Test (red before: 4097 files refused):
+  files). The default of `hubs.package.max_files` was 4096 and refused that package; the key is not set now, nor is
+  any other size of a package. Test (red before: 4097 files refused):
   `a_package_one_file_past_the_old_cap_of_4096_files_is_kept_under_the_default_bounds`.
 - A PATH ON THE HOST IS KEPT IN ITS PLAIN FORM (old `skill_hub/git_fetch.rs`, `normalize_endpoint` and
   `normalize_local_endpoint`: both keep `std::fs::canonicalize` of the path). A pack opens no file, so the
@@ -101,7 +101,7 @@ Each mend has a test that was red before it, named here; the hand-in of the run 
   name `package_key`; a search names `hub_key`. Test:
   `a_held_fetch_names_the_hubs_row_and_the_refs_row_and_a_pin_moved_before_the_yes_sends_nothing`.
 - ALSO: no undo is named that does not undo (`hubs.fetch`, `hubs.drop`, `hubs.update.settle`: not stated); a Member
-  holds the brief's three reads; the raw bytes of a package stay under `hubs.package.max_bytes` for every transport;
+  holds the brief's three reads; a set `hubs.package.max_bytes` holds the raw bytes of a package for every transport;
   a ref of a local folder hub follows a pinned commit only; a paged advisory result is a failed lookup, and so is
   a lookup the Gate refuses after its first request left; a hub's removal and its erase take the packages fetched
   from it and never taken; the default cadence fires at no tick.
@@ -162,8 +162,8 @@ Rules of the old files that this build does NOT keep, each with its reason (the 
 - `doors/update_settlement.rs`, the package fetched again at the answer must be the one proposed
   (`check_refetched_package` is ported and NOT called): the proposal's package is kept by its hash at the look, and
   the take reads that key, so the bytes taken are the bytes proposed.
-- The time limits of a fetch and of a lookup (the broker's), the step of 1,000 files under a deadline (a count's
-  ceiling instead: `hubs.package.max_files`), the switch `RESCAN_RECORD_CHANGES` (its on behaviour is the code).
+- The time limits of a fetch and of a lookup (the broker's), the step of 1,000 files under a deadline (a count the
+  Owner may set instead: `hubs.package.max_files`), the switch `RESCAN_RECORD_CHANGES` (its on behaviour is the code).
 
 ## What stays after an erase, and why
 
@@ -213,9 +213,9 @@ Rules of the old files that this build does NOT keep, each with its reason (the 
   origins and signals as records of Memory's with a maker (a larger change; G85); late and superseded scans kept
   as closed evidence; a signal stamped too far in the future (clamped, as the old code did; the brief says not
   kept). The count of files (the second mend): the old reader refuses no package for its count (its fix 10100;
-  its test keeps the package one file past the earlier cap of 4096), so the default of `hubs.package.max_files`
-  is the count the expanded bound already allows, 5,242,880 (40 MiB over the 8 bytes a file takes at least in an
-  encoded package); the brief's key stays and an Owner's lower value refuses. OPEN FOR A RULING: the old reader
+  its test keeps the package one file past the earlier cap of 4096), so `hubs.package.max_files` is not set, nor are
+  `hubs.package.max_bytes`, `.file_max_bytes`, `.expanded_max_bytes`, `hubs.index.max_bytes` and
+  `hubs.scan.advisory_answer_max_bytes`; a number the Owner sets refuses. OPEN FOR A RULING: the old reader
   read a link inside the folder as a copy; the brief says "no symlink". This build keeps the old code's link rule.
 - A take at a place NARROWER than the package's (a project, for a package kept at its world) answers
   `hubs.no_such_package`: a row at a wider place is not in a call's reach (the stop SKILL-L5).

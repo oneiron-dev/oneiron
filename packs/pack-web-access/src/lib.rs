@@ -109,13 +109,16 @@ pub mod keys {
     /// The renderers in the order they are tried: `plain` is the pack's own read; any other entry is a pack that
     /// fills `web.render`.
     pub const RENDER_ORDER: Name = Name::new("web.render.order");
-    /// Whether a walk may leave the origin of its seed (scheme, host and port).
+    /// Whether a walk that asks to leave the origin of its seed (scheme, host and port) may: the caller decides while
+    /// this is on, as it is by default; off, no walk leaves.
     pub const CRAWL_OTHER_SITES: Name = Name::new("web.crawl.other_sites");
-    /// The largest body of one page, in bytes.
+    /// The largest body of one page, in bytes. Not set by default: a page has no largest size.
     pub const FETCH_MAX_BYTES: Name = Name::new("web.fetch.max_bytes");
-    /// The redirects followed for one page.
+    /// The redirects followed for one page. Not set by default: they are followed to the page, and a redirect back to
+    /// an address already reached is refused whatever this holds.
     pub const FETCH_REDIRECT_HOPS: Name = Name::new("web.fetch.redirect_hops");
-    /// The least text, in bytes, a renderer must give before the ladder stops at it.
+    /// The least text, in bytes, a renderer must give before the ladder stops at it. Not set by default: a page is no
+    /// failure for being short.
     pub const FETCH_MIN_TEXT_BYTES: Name = Name::new("web.fetch.min_text_bytes");
 }
 
@@ -164,7 +167,8 @@ pub mod words {
     pub const NOT_A_WEB_ADDRESS: Name = Name::new("web.not_a_web_address");
     /// The address carries a login (`user:password@`).
     pub const LOGIN_IN_ADDRESS: Name = Name::new("web.login_in_address");
-    /// A redirect leads outside the walk's origin; `web.crawl.other_sites` lets it through.
+    /// A redirect leads outside the walk's origin, and the walk may not leave it (it did not ask to, or
+    /// `web.crawl.other_sites` is off).
     pub const OTHER_SITE: Name = Name::new("web.other_site");
     /// More redirects than `web.fetch.redirect_hops`, or a redirect back to an address already reached.
     pub const TOO_MANY_REDIRECTS: Name = Name::new("web.too_many_redirects");

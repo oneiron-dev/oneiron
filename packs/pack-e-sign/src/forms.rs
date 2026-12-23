@@ -93,7 +93,8 @@ pub struct FieldsArgs {
     pub fields: Vec<EsignField>,
 }
 
-/// `esign.recipients.set`: the recipients of a draft, whole. A window of 0 is the vault's (`esign.window`).
+/// `esign.recipients.set`: the recipients of a draft, whole. A window of 0 is the vault's (`esign.window`), and has
+/// no end while the vault sets none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecipientsArgs {
     pub request: Id,

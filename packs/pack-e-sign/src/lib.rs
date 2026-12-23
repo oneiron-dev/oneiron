@@ -122,7 +122,8 @@ pub mod keys {
     pub const SEAL_PROFILE: Name = Name::new("esign.seal.profile");
     /// The wait before the seal work is tried again, in milliseconds.
     pub const SEAL_RETRY_MS: Name = Name::new("esign.seal.retry_ms");
-    /// The window of a request that names none, in days: a signature after it is refused.
+    /// The longest window of a request, in days: a request that names none takes it, a longer one is cut to it, and
+    /// a signature after it is refused. Not set: a request ends when its sender says so, or never.
     pub const WINDOW: Name = Name::new("esign.window");
     /// The reminder steps a request is drafted under, in days: the first after, then every, none after.
     pub const REMIND_STEPS: Name = Name::new("esign.remind.steps");

@@ -16,8 +16,6 @@ pub const VERSION: Version = Version::new(0, 2, 0);
 /// The text for models (`PACK.md`).
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
-/// The old engine's free-room line for the low-disk clean-up: 5 GiB (old `CLIPBOARD_LOW_DISK_FREE_BYTES`).
-pub const LOW_DISK_FREE_BYTES: i64 = 5 * 1024 * 1024 * 1024;
 /// The old watcher's clean-up timer: every 60 seconds (old `CLEANUP_INTERVAL`).
 pub const CLEANUP_EVERY_MS: u64 = 60_000;
 /// The old watcher's look at the pasteboard: every 500 ms (old `POLL_INTERVAL`).
@@ -105,7 +103,14 @@ fn declared_keys() -> Vec<KeyDecl> {
             .absent(AbsentEnd::Strictest, ValueType::Int)
             .risky(),
         KeyDecl::new(keys::CLEANUP_LOW_DISK, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable),
-        KeyDecl::new(keys::CLEANUP_LOW_DISK_FREE_BYTES, Value::Int(LOW_DISK_FREE_BYTES), Value::Int(LOW_DISK_FREE_BYTES), CompareRule::NotComparable),
+        // Not set: nothing is cleaned for want of room. 0, what an unreadable row reads as, cleans nothing either.
+        KeyDecl::new(
+            keys::CLEANUP_LOW_DISK_FREE_BYTES,
+            Value::Absent,
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int),
         KeyDecl::new(keys::CLEANUP_EVERY, every.clone(), every, CompareRule::NotComparable)
             .on_change(ChangeHook { jobs_armed_again: vec![JOB_CLEANUP], waits_cleared: Vec::new() }),
         KeyDecl::new(keys::WATCH_POLL_MS, Value::Int(WATCH_POLL_MS), Value::Int(WATCH_POLL_MS), CompareRule::NotComparable).at(&[Vault, Machine]),

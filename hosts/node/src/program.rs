@@ -17,7 +17,8 @@
 //!   The network table is written from the request tables of the linked packs ([`network_of`]): each host they
 //!   declare, resolved at port 443, over TLS. Each `--reach <name>=<address>` adds a server of the Owner's own under
 //!   that name at that address (`host:port`), in the clear. `--deadline-secs <n>` and `--largest-answer <bytes>` are
-//!   the two bounds of every request that leaves. Each destination is printed as a line `reaches ...`.
+//!   the two bounds of every request that leaves; with no `--largest-answer` an answer may be of any size. Each
+//!   destination is printed as a line `reaches ...`.
 //! - `<program> run --unit <data> <keys> [--seats <path>]`: serve an existing rooted vault
 //!   only. Never make a vault, keys or a recovery kit on a service start.
 //! - `<program> pair answer`: the offer `machine.show_link` gave on a machine of the vault, read from the standard
@@ -142,8 +143,9 @@ impl Linked {
 /// minutes.
 pub const DEADLINE: Duration = Duration::from_secs(600);
 
-/// The most bytes of one answer that are read, when `--largest-answer` does not say.
-pub const LARGEST_ANSWER: usize = 1 << 20;
+/// The most bytes of one answer that are read, when `--largest-answer` does not say: no bound. One the Owner names
+/// with that flag binds.
+pub const LARGEST_ANSWER: usize = usize::MAX;
 
 /// The network table of a program that links `compiled`: every host their request tables name (a marker, which
 /// starts with `@`, is no host) is resolved at port 443 when a request leaves, and reached over TLS alone; each of

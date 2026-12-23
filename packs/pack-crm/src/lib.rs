@@ -121,9 +121,13 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     pub const REPLY_SNOOZE_SECS: Name = Name::new("crm.reply.snooze_secs");
     pub const COPY_REVIEW: Name = Name::new("crm.copy_review");
+    /// The bounds of a step's channel name, arm label and mail subject, in bytes. Not set: no bound.
     pub const STEP_CHANNEL_MAX_BYTES: Name = Name::new("crm.step.channel_max_bytes");
     pub const STEP_ARM_MAX_BYTES: Name = Name::new("crm.step.arm_max_bytes");
     pub const STEP_SUBJECT_MAX_BYTES: Name = Name::new("crm.step.subject_max_bytes");
+    /// The most looks at a send that has not ended; after the last of them it fails. Not set: the looks go on, and no
+    /// send fails for their count.
+    pub const STEP_LOOK_AGAIN_MOST: Name = Name::new("crm.step.look_again_most");
     pub const MEMBERS_PAGE_SIZE: Name = Name::new("crm.members.page_size");
     /// The cadence of the enrolment's backstop job.
     pub const ENROL_EVERY: Name = Name::new("crm.enrol.every");
@@ -160,7 +164,7 @@ pub mod words {
     pub const SENT: Name = Name::new("crm.sent");
     /// The firing of a due entry sent nothing: the entry waits for a person who holds the send's power.
     pub const AWAITS_SENDER: Name = Name::new("crm.awaits_a_persons_send");
-    /// The sending pack's row had not ended at the last look: the send failed (the old held send's last re-drive).
+    /// The sending pack's row had not ended at the last look `crm.step.look_again_most` allows: the send failed.
     pub const NOT_ENDED_AFTER_LAST_LOOK: Name = Name::new("crm.send_not_ended_at_the_last_look");
     pub const RECEIPT_WORDS: &[Name] = &[ENROLLED, PAUSED, EXITED, SUPPRESSED, ADVANCED, PROPOSED, SENT, AWAITS_SENDER, NOT_ENDED_AFTER_LAST_LOOK];
 

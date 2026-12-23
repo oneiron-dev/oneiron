@@ -95,10 +95,14 @@ pub fn declaration() -> Declaration {
     let verbs_place = [PlaceKind::Vault, PlaceKind::Project];
     // The chain's ceiling refuses work only when the Owner sets one: its default sets none, so it declares no
     // work-refusal (a default that refuses nothing has no carrier to name), and an unreadable row reads as its
-    // default, no ceiling, like its sibling `code.file.document_bytes`.
+    // default, no ceiling. A file's ceiling starts at none too; an unreadable row of it reads as the old 64 MiB.
     d.keys = vec![
         key(keys::SNAPSHOT_FILES, keys::SNAPSHOT_FILES_DEFAULT, 1).at(&verbs_place),
-        key(keys::FILE_DOCUMENT_BYTES, keys::FILE_DOCUMENT_BYTES_DEFAULT, keys::FILE_DOCUMENT_BYTES_DEFAULT),
+        key(
+            keys::FILE_DOCUMENT_BYTES,
+            keys::FILE_DOCUMENT_BYTES_DEFAULT,
+            64 << 20,
+        ),
         key(keys::CHAIN_COMMITS, keys::CHAIN_COMMITS_DEFAULT, keys::CHAIN_COMMITS_DEFAULT).at(&verbs_place),
     ];
     d.hears = vec![kinds::POINTER];

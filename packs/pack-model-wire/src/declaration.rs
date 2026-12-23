@@ -8,7 +8,9 @@ use core_pack_api::decls::checkin::classes::{
     DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK,
 };
 use core_pack_api::decls::secret::RequestClass;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, CompareRule, KeyDecl, Loss, PlaceKind, Value, ValueType,
+};
 use core_pack_api::rows::store::{KindDecl, Shape, Travel};
 use core_pack_api::{
     BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, Undo,
@@ -223,18 +225,10 @@ fn cloner_entries(wire: Wire) -> Vec<VerbDecl> {
 pub mod defaults {
     pub const CHAT_REFUSAL_MESSAGE_MAX_BYTES: i64 = 2048;
     pub const MESSAGES_MAX_OUTPUT_TOKENS: i64 = 4096;
-    pub const SYSTEM_ONE_RESPONSE_MAX_BYTES: i64 = 65_536;
     pub const SYSTEM_ONE_IMAGE_EDGE_MAX: i64 = 1568;
     pub const RERANK_BATCH_DOCUMENTS: i64 = 50;
-    /// A look reads at most this many pages of 100 own voices (Cartesia's largest page): a number of this run's.
-    pub const CLONE_LOOK_PAGES_MAX: i64 = 10;
-    pub const COMFYUI_POLLS_MAX: i64 = 60;
     pub const COMFYUI_POLL_EVERY_SECS: i64 = 1;
-    pub const COMFYUI_IMAGE_MAX_BYTES: i64 = 33_554_432;
     pub const IRODORI_TEXT_MAX_BYTES: i64 = 8192;
-    pub const IRODORI_VOICE_MAX_BYTES: i64 = 4096;
-    pub const IRODORI_PENDING_MAX: i64 = 16;
-    pub const VOXCPM2_FRAME_MAX_BYTES: i64 = 65_536;
     pub const SONIOX_KEEP_ALIVE_SECS: i64 = 5;
     pub const SONIOX_CONNECT_WAIT_MAX_SECS: i64 = 30;
 }
@@ -250,6 +244,17 @@ fn declared_keys(wire: Wire) -> Vec<KeyDecl> {
             Value::Int(value),
             CompareRule::NotComparable,
         )
+        .at(&[PlaceKind::Vault])
+    };
+    // A cap nobody has set is no cap; one that is set binds.
+    let not_set = |name: Name| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
         .at(&[PlaceKind::Vault])
     };
     let mut declared = match wire {
@@ -290,24 +295,21 @@ fn declared_keys(wire: Wire) -> Vec<KeyDecl> {
                 .at(&[PlaceKind::Vault, PlaceKind::Project]),
         ],
         Wire::SystemOne => vec![
-            int(
-                keys::SYSTEM_ONE_RESPONSE_MAX_BYTES,
-                SYSTEM_ONE_RESPONSE_MAX_BYTES,
-            ),
+            not_set(keys::SYSTEM_ONE_RESPONSE_MAX_BYTES),
             int(keys::SYSTEM_ONE_IMAGE_EDGE_MAX, SYSTEM_ONE_IMAGE_EDGE_MAX),
         ],
         Wire::Rerank => vec![int(keys::RERANK_BATCH_DOCUMENTS, RERANK_BATCH_DOCUMENTS)],
         Wire::ImageComfyui => vec![
-            int(keys::COMFYUI_POLLS_MAX, COMFYUI_POLLS_MAX),
+            not_set(keys::COMFYUI_POLLS_MAX),
             int(keys::COMFYUI_POLL_EVERY_SECS, COMFYUI_POLL_EVERY_SECS),
-            int(keys::COMFYUI_IMAGE_MAX_BYTES, COMFYUI_IMAGE_MAX_BYTES),
+            not_set(keys::COMFYUI_IMAGE_MAX_BYTES),
         ],
         Wire::SpeechIrodori => vec![
             int(keys::IRODORI_TEXT_MAX_BYTES, IRODORI_TEXT_MAX_BYTES),
-            int(keys::IRODORI_VOICE_MAX_BYTES, IRODORI_VOICE_MAX_BYTES),
-            int(keys::IRODORI_PENDING_MAX, IRODORI_PENDING_MAX),
+            not_set(keys::IRODORI_VOICE_MAX_BYTES),
+            not_set(keys::IRODORI_PENDING_MAX),
         ],
-        Wire::SpeechVoxcpm2 => vec![int(keys::VOXCPM2_FRAME_MAX_BYTES, VOXCPM2_FRAME_MAX_BYTES)],
+        Wire::SpeechVoxcpm2 => vec![not_set(keys::VOXCPM2_FRAME_MAX_BYTES)],
         Wire::SpeechSoniox => vec![
             int(keys::SONIOX_KEEP_ALIVE_SECS, SONIOX_KEEP_ALIVE_SECS),
             int(
@@ -315,7 +317,7 @@ fn declared_keys(wire: Wire) -> Vec<KeyDecl> {
                 SONIOX_CONNECT_WAIT_MAX_SECS,
             ),
         ],
-        Wire::SpeechHosted => vec![int(keys::CLONE_LOOK_PAGES_MAX, CLONE_LOOK_PAGES_MAX)],
+        Wire::SpeechHosted => vec![not_set(keys::CLONE_LOOK_PAGES_MAX)],
         Wire::Gemini
         | Wire::Embed
         | Wire::ImageOpenai

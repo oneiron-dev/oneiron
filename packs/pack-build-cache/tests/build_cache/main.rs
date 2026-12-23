@@ -191,6 +191,41 @@ fn a_result_stored_on_one_machine_hits_on_a_second_machine_of_the_vault_with_its
     assert_eq!((seen.result, seen.bytes.as_deref()), (stored.result, Some(OUTPUT_BYTES)));
 }
 
+/// With nothing set a result serves every reader who is shown it; once the Owner keeps results to their storers, another
+/// caller runs the step itself.
+#[test]
+fn another_caller_gets_a_hit_with_nothing_set_and_a_miss_once_the_owner_keeps_results_to_their_storers()
+ {
+    let mut vault = installed();
+    let stored: StoreOutput = owner(
+        &mut vault,
+        verbs::STORE,
+        &store_args(step(b"int main;"), OUTPUT_BYTES, "run-1", "tree-1", true),
+        project(),
+    );
+    let member = vault.let_in("a member", Some(project()));
+    let asked = |vault: &mut Vault| -> LookupOutput {
+        decode(
+            &done(
+                vault.call(
+                    Some(member.key),
+                    verbs::LOOKUP,
+                    frame(&asking(stored.key, "tree-2"), project()),
+                    project(),
+                ),
+                &verbs::LOOKUP,
+            )
+            .0,
+        )
+    };
+    assert_eq!(hit(asked(&mut vault)).result, stored.result);
+    vault.put_setting(
+        keys::REUSE,
+        Value::Name(values::REUSE_NAMED_COMMIT_AND_PROVED_FENCE),
+    );
+    assert_eq!(asked(&mut vault), LookupOutput::Missed);
+}
+
 /// The invariant of the dropped reservation (old `build_cache/leg.rs`, FIX 9638 and FIX 9941): two callers of one key
 /// both run and do not corrupt each other. Equal outputs of two runs are two rows that do not differ, each run keeps
 /// a row of its own, and the same run handing in the same outputs again writes nothing: its answer says so, so the

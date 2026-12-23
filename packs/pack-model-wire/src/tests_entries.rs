@@ -131,6 +131,49 @@ fn a_look_past_its_bound_of_pages_cannot_tell() {
     assert_eq!((seen, core.sent.borrow().len()), (CloneSeen::CannotTell, 2));
 }
 
+/// With no bound set a look reads page after page, past the ten of the old default; the Owner's own number stops it,
+/// and so does a list that names a page it already gave.
+#[test]
+fn a_look_reads_every_page_until_the_owner_sets_a_bound_or_the_list_goes_round() {
+    let wire = Wire::SpeechHosted;
+    let look = CloneLook {
+        act: id("the make"),
+        provider: Name::new("cartesia"),
+        route: cartesia_route(),
+    };
+    let page = |voice: usize| {
+        far(
+            200,
+            json!({ "data": [{ "id": format!("voice-{voice}"), "description": "someone else's" }], "has_more": true }),
+        )
+    };
+    let ours = || {
+        far(
+            200,
+            json!({ "data": [{ "id": "voice-ours", "description": act_marker(&id("the make")) }], "has_more": false }),
+        )
+    };
+    let on_the_twelfth = || (0..11).map(page).chain([ours()]).collect();
+    let seen = |pages: Vec<PortAnswer>, set: &[(Name, i64)]| {
+        let core = Scripted::answering(pages);
+        let seen: CloneSeen = call(wire, wire.name("clone_look"), &look, set, &core);
+        (seen, core.sent.borrow().len())
+    };
+    let made = CloneSeen::Made {
+        provider_voice_id: "voice-ours".into(),
+        state: TargetState::Verified,
+    };
+    assert_eq!(seen(on_the_twelfth(), &[]), (made, 12));
+    assert_eq!(
+        seen(on_the_twelfth(), &[(keys::CLONE_LOOK_PAGES_MAX, 10)]),
+        (CloneSeen::CannotTell, 10)
+    );
+    assert_eq!(
+        seen(vec![page(0), page(1), page(0)], &[]),
+        (CloneSeen::CannotTell, 3)
+    );
+}
+
 /// A rerank call of two documents, one to a batch, whose first batch the provider scores and whose second is
 /// answered `second`.
 fn rerank_with_second_batch(second: PortAnswer) -> (core_pack_api::Answer, usize) {

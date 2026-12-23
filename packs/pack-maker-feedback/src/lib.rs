@@ -122,16 +122,17 @@ pub mod ports {
     pub const POST: Name = Name::new("feedback.delivery.post");
 }
 
-/// Its Setting keys. Every number the old code held as a constant is one of these, with that number as its default.
+/// Its Setting keys. Every number the old code held as a constant is one of these; none is set by default.
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// Off: a send to a maker goes over an encrypted connection only. RISKY.
     pub const SEND_PLAIN_HTTP: Name = Name::new("feedback.send.plain_http");
     /// Whether this vault takes in feedback from outside.
     pub const INBOX_OPEN: Name = Name::new("feedback.inbox.open");
-    /// Notes taken from one sender in one hour. The sender is the act's proved caller.
+    /// The most notes taken from one sender in one hour; not set by default, and then there is no most. The sender is
+    /// the act's proved caller.
     pub const INBOX_FLOOD_PER_SENDER: Name = Name::new("feedback.inbox.flood.per_sender");
-    /// Notes taken from everyone in one hour.
+    /// The most notes taken from everyone in one hour; not set by default.
     pub const INBOX_FLOOD_ALL: Name = Name::new("feedback.inbox.flood.all");
 }
 
@@ -194,7 +195,7 @@ pub mod words {
     pub const RETRY_NOT_PROVED: Name = Name::new("feedback.retry_not_proved");
     /// The inbox is shut: the Setting `feedback.inbox.open` lets a note in.
     pub const INBOX_SHUT: Name = Name::new("feedback.inbox_shut");
-    /// The inbox took its hour's notes: the Settings `feedback.inbox.flood.per_sender` and `.all` hold the numbers.
+    /// The inbox took its hour's notes, by a count the Owner set (`feedback.inbox.flood.per_sender` or `.all`).
     pub const INBOX_FLOOD: Name = Name::new("feedback.inbox_flood");
     /// The report's words changed since the bundle was kept: a new preview keeps them as they stand.
     pub const NOTE_CHANGED: Name = Name::new("feedback.note_changed");

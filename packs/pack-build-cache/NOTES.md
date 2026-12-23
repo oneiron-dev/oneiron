@@ -70,8 +70,9 @@ record itself takes it with its lineage, its large bytes and its row of ids, wit
 
 ## Who is served (changed in this run)
 What a caller says is not proof. The run tree a lookup names and the storer's word that its fence was proved open
-nothing (need BCACHE-N4). A result is served to the one whose act stored it: the stamp the Gate wrote on the record.
-With `buildcache.reuse` at `any` it is served to every reader who is shown it. Results under one key whose outputs
+nothing (need BCACHE-N4). A result is served to every reader who is shown it (`buildcache.reuse` starts at `any`, which
+trusts the storer); at `named_commit_and_proved_fence` only to the one whose act stored it: the stamp the Gate wrote on
+the record. Results under one key whose outputs
 differ are `differs` for everyone but a storer whose own results agree. Every run keeps a record of its own: a store
 is never answered another run's result, so its undo never removes one; the same run handing in the same outputs again
 writes nothing and says so (`StoreOutput::written`); that repeat is the caller's own record by its stamp, and the
@@ -88,18 +89,18 @@ differ". A record's writer is the act's proved writer with its true class where 
 | 4 | a reader who may not see one input gets no hit | NOT PASSED: waits for the pack code-history (a `code.commit` row to name, and its read verb). Built: the record is written from its commits, so the view withholds it | none |
 | 5 | erase one input: every result built from it is gone, with its bytes | NOT PASSED: waits for the pack code-history. Built: Memory's lineage from the commit; the erase of a record itself is proved | `an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row` |
 | 6 | share at `vault`: no read from another vault; marked bytes served to no one | first half NOT PASSED: waits for the pack vault-federation (nothing shares wider than one vault, and no key promises it); second half NOT PASSED: BCACHE-N2 | none (`the_declaration_is_stable_and_declares_no_key_that_no_code_reads` holds the key out) |
-| 7 | unequal outputs under one key: both kept, `differs`, neither reused; a result with no named commit used only by its run tree | first half PASSED (another person is answered `differs` under the default and with `buildcache.reuse` at `any`, and is served again once its storer removed one of the two; a second storer removes its own and is refused the other's: `a_remove_takes_the_callers_own_result_and_its_row_of_ids_in_one_commit_and_refuses_another_storers`); second half NOT PASSED: BCACHE-N4. Proved today: it is used only by the one whose act stored it, and a run tree named by another caller opens nothing | `two_results_under_one_key_whose_outputs_differ_are_both_kept_the_key_differs_and_neither_is_used_by_another_caller`, `a_result_is_served_to_the_one_whose_act_stored_it_and_a_run_tree_named_by_another_caller_opens_nothing` |
+| 7 | unequal outputs under one key: both kept, `differs`, neither reused; a result with no named commit used only by its run tree | first half PASSED (another person is answered `differs` at either value of `buildcache.reuse`, and is served again once its storer removed one of the two; a second storer removes its own and is refused the other's: `a_remove_takes_the_callers_own_result_and_its_row_of_ids_in_one_commit_and_refuses_another_storers`); second half NOT PASSED: BCACHE-N4. Proved today: at `named_commit_and_proved_fence` it is used only by the one whose act stored it, and a run tree named by another caller opens nothing | `two_results_under_one_key_whose_outputs_differ_are_both_kept_the_key_differs_and_neither_is_used_by_another_caller`, `a_result_is_served_to_the_one_whose_act_stored_it_and_a_run_tree_named_by_another_caller_opens_nothing` |
 | 8 | no loss reached; after remove the step again makes the same result | PASSED on what the pack does: stored again by the SAME run and by a NEW run, the same paths, hashes and bytes, a hit each time; the remove's road (`memory.delete_own`) declares `Loss::DataWithNoCopy`, and what it takes here is made again by the step | `every_row_is_derived_and_after_remove_running_the_step_again_makes_the_same_result` |
 
 The four every pack owes: installed and used with no step by hand (sentence 1's test), close/reopen/tick (sentence 3's),
-a second reader (`a_second_reader_who_must_not_see_does_not_see`: with `buildcache.reuse` at `any` a member at the
+a second reader (`a_second_reader_who_must_not_see_does_not_see`: a member at the
 project is served, a member of another place misses there and is refused at the project), an erase with the body switched off
 (`an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row`: no row of the pack stays, and a store after it lands).
 
 Further door tests: `a_remove_takes_the_callers_own_result_and_its_row_of_ids_in_one_commit_and_refuses_another_storers`;
 `a_result_is_found_through_the_rows_of_ids_under_its_key_which_hold_no_content`;
 `a_record_of_the_kind_that_stands_under_no_key_asked_fails_no_lookup_and_no_store`;
-`with_reuse_at_any_another_caller_gets_a_hit_and_under_the_default_a_miss` (the one Setting the
+`another_caller_gets_a_hit_with_nothing_set_and_a_miss_once_the_owner_keeps_results_to_their_storers` (the one Setting the
 body reads, by a second person); `a_lookup_gives_no_bytes_it_was_not_asked_for_and_a_stretch_of_the_log_when_asked`
 (also: the lookup's earlier form is still read, a refusal of the core keeps its own word);
 `two_runs_of_one_key_with_equal_outputs_do_not_differ_and_a_repeat_of_one_run_writes_nothing` (the invariant of the
@@ -159,7 +160,7 @@ write's answer holds ids and counts only; a refusal names a record's id, never a
   that names a commit is refused today (`buildcache.step_invalid`).
 - Sentence 6, first half: sharing wider than one vault comes with the pack vault-federation. `buildcache.share` is NOT
   declared while no code reads it; it comes back, RISKY, with the code that shares. Second half: BCACHE-N2.
-- Sentence 7, second half, and reuse under the default by another caller: BCACHE-N4 (the run tree and the fence's
+- Sentence 7, second half, and reuse at `named_commit_and_proved_fence` by another caller: BCACHE-N4 (the run tree and the fence's
   proof are a caller's words today).
 - Sentence 1, the run's id in the receipt: BCACHE-N1.
 - `buildcache.disk.share` of the brief: not declared (BCACHE-N3).

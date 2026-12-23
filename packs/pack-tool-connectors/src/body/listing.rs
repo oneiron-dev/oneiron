@@ -55,21 +55,19 @@ pub(crate) fn listed_bytes(tool: &Listed) -> usize {
         + tool.http.as_ref().map_or(0, String::len)
 }
 
-/// The most pages of one tool server's `tools/list`. A ceiling in code: it keeps one act finite; the listing's
-/// size is bounded by `manifest_bytes`.
-pub(crate) const MOST_LISTING_PAGES: u64 = 4096;
-
 /// Every `tools/list` page, in the server's order (old `connector_admission_host.rs`, FIX 8196): `page` sends the
 /// request numbered by its first argument with its params and answers that page's tools and next cursor. A cursor
-/// the server already gave, which would page forever, refuses the listing; so does a page past the ceiling, and the
-/// first page whose tools bring the listing past `most_bytes` (`manifest_bytes`): no page more is asked.
+/// the server already gave, which would page forever, refuses the listing; so does the first page whose tools bring
+/// the listing past `most_bytes` (`manifest_bytes`): no page more is asked.
 pub(crate) fn list_pages(
     most_bytes: usize,
     mut page: impl FnMut(u64, Value) -> Result<(Vec<Listed>, Option<String>), Stop>,
 ) -> Result<Vec<Listed>, Stop> {
     let (mut tools, mut cursor, mut seen, mut bytes) =
         (Vec::new(), None::<String>, BTreeSet::new(), 0usize);
-    for number in 1..=MOST_LISTING_PAGES {
+    let mut number = 0u64;
+    loop {
+        number += 1;
         let params = cursor
             .take()
             .map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
@@ -94,11 +92,6 @@ pub(crate) fn list_pages(
             None => return Ok(tools),
         }
     }
-    Err(refuse(
-        words::LISTING_REFUSED,
-        format!("the server's tools/list goes on past {MOST_LISTING_PAGES} pages"),
-    )
-    .into())
 }
 
 pub(crate) struct Listing {
@@ -455,7 +448,15 @@ impl ToolsBody {
             }
             Transport::Requests { endpoint } => {
                 let revision = pinned.unwrap_or(asked_revision);
+                let most_pages = super::modern::mcp_bounds(self, cx).list_pages;
                 let tools = list_pages(bounds.manifest_bytes, |number, params| {
+                    if number > most_pages {
+                        return Err(refused(format!(
+                            "the server's tools/list goes on past {most_pages} pages (list_pages of the Setting {})",
+                            super::modern::KEY_MCP_BOUNDS
+                        ))
+                        .into());
+                    }
                     let frame = with_login(
                         json_rpc_frame(
                             endpoint,
@@ -538,7 +539,7 @@ impl ToolsBody {
                 ));
             }
         }
-        let bounds = screen_bounds(self, cx, july);
+        let bounds = self.bounds(cx);
         // The whole listing is bounded like the old declaration of one server (`manifest_bytes`).
         let size: usize = listing.tools.iter().map(listed_bytes).sum();
         if size > bounds.manifest_bytes {
@@ -722,14 +723,6 @@ impl ToolsBody {
                 }
             })
             .collect())
-    }
-}
-
-fn screen_bounds(body: &ToolsBody, cx: &ActContext, july: bool) -> ParseBounds {
-    if july {
-        super::modern::july_parse_bounds(body, cx).0
-    } else {
-        body.bounds(cx)
     }
 }
 

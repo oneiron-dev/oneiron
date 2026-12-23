@@ -24,4 +24,5 @@ A person's mail accounts, copied into the vault so that mail can be found, read,
 - `mail.search.organisation` searches every mailbox you may read, in every place. It is off until the Owner switches
   `mail.search.organisation_wide` on, and each use is logged.
 
-Trash and spam are not copied. A message erased here stays erased when the account is copied again.
+Trash and spam are not copied by themselves; a `mail.message.search` that names them (`in:trash`, `in:spam`) copies
+what it finds. A message erased here stays erased when the account is copied again.

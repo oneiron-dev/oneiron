@@ -5,8 +5,8 @@ platform gives the same outputs. `buildcache.key` gives the key of a step (the S
 `buildcache.store` keeps what a step made (its outputs as files, its exit, its log, the run that made it and the
 fence it ran behind); `buildcache.lookup` answers the result for a key, a miss, or `differs`; `buildcache.remove`
 takes one result away. The pack runs nothing: the caller runs the step and hands in what came out.
-A lookup serves the result the caller's own act stored; with the Setting `buildcache.reuse` at `any` it serves every
-result the caller is shown. It hands out no bytes but the stretches asked for (one output's, the log's). `differs`
+A lookup serves every result the caller is shown; with the Setting `buildcache.reuse` at
+`named_commit_and_proved_fence` it serves only the one the caller's own act stored. It hands out no bytes but the stretches asked for (one output's, the log's). `differs`
 names the ids of the results under the key. `buildcache.remove` takes the caller's OWN result alone, by the core's
 `memory.delete_own`, with its large bytes and its row of ids in one commit; another storer's result is refused
 (`gate.not_own_row`), and the Owner deletes it with the core's `memory.delete`. A remove is one-way. A result that

@@ -1,9 +1,7 @@
 //! The compiled body of the e-sign pack: the request's rows, the ceremony of a person of the vault and the seal
 //! work through the port. The state of a request is read from its events, every time: the request's own row holds
 //! ids, states and moments for a list and for those who hear it, and decides nothing.
-use crate::declaration::{
-    REMIND_STEPS_DAYS, SEAL_RETRY_MS, WINDOW_DAYS, declaration, owner_open_reseal_key,
-};
+use crate::declaration::{REMIND_STEPS_DAYS, SEAL_RETRY_MS, declaration, owner_open_reseal_key};
 use crate::event_chain::{check_event_chain, common_part, fold_event_rows, forked, next_event_row};
 use crate::forms::*;
 use crate::request_fold::EsignState;
@@ -17,6 +15,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::powers::{DELETE, DELETE_OWN};
 use core_pack_api::decls::grant::{HolderKind, OwnerAccess, owner_open_setting_basis};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{
     NewRecord, RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key,
 };
@@ -686,7 +685,8 @@ impl Loaded {
 
     /// The answer of a write, with the expiry armed for the next window to end while the request waits on its
     /// signers: the first among the recipients who still act, or the request's own. One deadline a request: arming
-    /// again moves it. A request that no longer waits is disarmed. An act that wrote no event arms nothing.
+    /// again moves it. A request that no longer waits, and one whose windows have no end ([`NO_END`]), is disarmed.
+    /// An act that wrote no event arms nothing.
     fn done_armed(self, batch: Batch) -> Result<Answer, Refusal> {
         let state = &self.state;
         let windows = state
@@ -697,13 +697,13 @@ impl Loaded {
             .filter_map(|known| state.recipients.get(&known.id))
             .filter(|progress| progress.signing != SigningStatus::Completed)
             .map(|progress| progress.expires_at);
-        let due = Moment(
-            windows
-                .chain([state.document.expires_at])
-                .min()
-                .unwrap_or(0)
-                .saturating_mul(1_000),
-        );
+        // In milliseconds; none for a window that ends past every moment.
+        let due = windows
+            .chain([state.document.expires_at])
+            .min()
+            .unwrap_or(0)
+            .checked_mul(1_000)
+            .map(Moment);
         let (key, waits, wrote) = (
             self.request_key(),
             state.status == DocumentStatus::Pending && !state.seal_owed(),
@@ -711,12 +711,10 @@ impl Loaded {
         );
         let answer = self.done(batch)?;
         // A step that wrote no event moved no window and ended nothing: the deadline armed before it stands.
-        Ok(if !wrote {
-            answer
-        } else if waits {
-            answer.arming(verbs::EXPIRE, key, due)
-        } else {
-            answer.disarming(verbs::EXPIRE, key)
+        Ok(match due.filter(|_| waits) {
+            _ if !wrote => answer,
+            Some(due) => answer.arming(verbs::EXPIRE, key, due),
+            None => answer.disarming(verbs::EXPIRE, key),
         })
     }
 
@@ -879,19 +877,21 @@ impl EsignBody {
         }
     }
 
-    /// The Setting `esign.window` in force for this act, in seconds.
+    /// The Setting `esign.window` in force for this act, in seconds; [`NO_END`] while nobody has set one.
     fn window_seconds(&self, cx: &ActContext) -> u64 {
-        let days = cx
-            .settings
-            .get(&keys::WINDOW)
-            .and_then(|value| value.as_int())
-            .unwrap_or(WINDOW_DAYS);
-        u64::try_from(days).unwrap_or(0).saturating_mul(86_400)
+        match cx.settings.get(&keys::WINDOW) {
+            None | Some(Value::Absent) => NO_END,
+            Some(days) => days
+                .as_int()
+                .and_then(|days| u64::try_from(days).ok())
+                .unwrap_or(0)
+                .saturating_mul(86_400),
+        }
     }
 
     /// The draft with its rules stamped and every window of 0 set from them; rules that do not hold together are
-    /// refused with the Settings that make them. A deadline the caller chose never passes the window: the
-    /// request's, and each recipient's, is cut to the window counted from now.
+    /// refused with the Settings that make them. A deadline the caller chose never passes a window that is set:
+    /// the request's, and each recipient's, is cut to the window counted from now. Under none it stands.
     fn stamped(
         &self,
         cx: &ActContext,
@@ -1344,8 +1344,8 @@ impl EsignBody {
         ))
     }
 
-    /// `esign.extend`: the window moves, and the expiry is armed for its new end. The new end never passes the
-    /// Setting `esign.window` in force now, counted from now: a later one is cut to it.
+    /// `esign.extend`: the window moves, and the expiry is armed for its new end. Where the Setting `esign.window`
+    /// is set, the new end never passes it, counted from now: a later one is cut to it.
     fn extend(
         &self,
         cx: &ActContext,

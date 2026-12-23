@@ -1,8 +1,9 @@
 //! The owner's rules and patterns as the Setting values he writes, read and checked. A port of the checks of old
 //! `crates/oneiron-policy-vocabulary/src/policy_model/pattern.rs` (`compile_pattern_rules`): a name that is not blank,
-//! not longer than the key's bound, of ASCII letters, digits, `_`, `-` and `.`, unique; an expression not blank, not
-//! longer than the key's bound, that compiles; a role the pack knows or the entry is refused (it "fails closed rather
-//! than silently falling back"). Every entry is read: a set is never shortened for how many it carries (FIX 8774).
+//! not longer than the bound the Owner set, of ASCII letters, digits, `_`, `-` and `.`, unique; an expression not
+//! blank, not longer than the bound he set, that compiles; a role the pack knows or the entry is refused (it "fails
+//! closed rather than silently falling back"). Every entry is read: a set is never shortened for how many it carries
+//! (FIX 8774).
 //!
 //! One entry of `egress.rules` is a `Map` of texts:
 //! `name`, `rule` (the rule in plain words), `action` (`warn`, `write_again`, `route_to_help`, `stop`, `hold`),
@@ -54,7 +55,8 @@ pub struct Pattern {
     pub role: Role,
 }
 
-/// The bounds the reader holds entries to: the values of `egress.name_max_bytes` and `egress.pattern_max_bytes`.
+/// The bounds the reader holds entries to: the values of `egress.name_max_bytes` and `egress.pattern_max_bytes`,
+/// `usize::MAX` where the Owner has set none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
     pub name_max_bytes: usize,

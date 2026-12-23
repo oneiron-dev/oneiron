@@ -133,7 +133,9 @@ sent; the send reads the issue again at every call, as the old route gave no pay
 - The flood count was taken before anything of a request was read; here a note the body then refuses (no
   words) writes nothing, so it is not counted: a refusal writes no row.
 - The old inbox's bound of 128 KiB on a body is not carried: the brief names the flood keys as the only limit
-  on what comes in. The bounds on a frame are the core's.
+  on what comes in. The bounds on a frame are the core's. The old counts (20 notes an hour from one sender, 2,000 in
+  all) are not set by default: every caller that reaches the inbox today holds a Grant, and a note past a count was
+  refused and kept nowhere. Whoever lets a caller in with no Grant (G16) says then what a stranger may hand in.
 - The sender of the flood count is the act's proved caller, by a fingerprint of its id, never a word of the
   input (the first build read a sender's address from the input: a caller could name a new one each time). The
   old bucket of a network address (an IPv6 sender by its /64) stays as a ported pure rule

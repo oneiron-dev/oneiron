@@ -1,10 +1,11 @@
 // PORTED FROM crates/oneiron-server/src/api/feedback_inbox/flood.rs @ fc850abbb26 (lines 1-104) and the note rules
 // of crates/oneiron-server/src/api/feedback_inbox.rs (lines 50-80, 209-231)
 //! What arrives from outside, before it lands: a plain note has words, its category is read only from the closed
-//! list (any other is ignored), and the flood keys are the only refusal (ARCH-0056 `#open-inbox`). Notes are
-//! counted per sender and for the inbox as a whole in hour-long windows; past either count a note is shed until
-//! the window turns. A shed note is not counted, so the window never holds more senders than it admits. The
-//! window is a value the caller keeps (a row or the host); the moment is an argument.
+//! list (any other is ignored), and the flood keys are the only refusal (ARCH-0056 `#open-inbox`), where the Owner
+//! has set one: neither is set by default. Notes are counted per sender and for the inbox as a whole in hour-long
+//! windows; past a count that is set a note is shed until the window turns. A shed note is not counted, so the
+//! window never holds more senders than it admits. The window is a value the caller keeps (a row or the host); the
+//! moment is an argument.
 
 use std::collections::HashMap;
 
@@ -12,10 +13,6 @@ use crate::bundle_codec::FeedbackCategory;
 
 /// The length of a flood window, in seconds.
 pub const FLOOD_WINDOW_SECONDS: u64 = 3_600;
-/// Default of `feedback.inbox.flood.per_sender`.
-pub const DEFAULT_FLOOD_PER_SENDER: u32 = 20;
-/// Default of `feedback.inbox.flood.all`.
-pub const DEFAULT_FLOOD_ALL: u32 = 2_000;
 
 /// A plain note as it lands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +73,7 @@ pub struct Shed {
 
 impl FloodWindow {
     /// Counts one note from `sender` (its [`sender_bucket`]) at `now` (seconds), or sheds it. A window an hour old
-    /// or more starts again at `now`.
+    /// or more starts again at `now`. A count nobody has set is `u32::MAX`.
     pub fn admit(&mut self, sender: Option<SenderAddress>, now: u64, per_sender: u32, all: u32) -> Result<(), Shed> {
         self.admit_bucket(sender_bucket(sender), now, per_sender, all)
     }

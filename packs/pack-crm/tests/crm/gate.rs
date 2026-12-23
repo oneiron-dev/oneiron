@@ -5,8 +5,9 @@
 
 use crate::mail::{home, refused};
 use crate::set_up::*;
+use core_pack_api::decls::setting::Value;
 use pack_crm::forms::*;
-use pack_crm::{verbs, words};
+use pack_crm::{keys, verbs, words};
 
 /// Sentence 7, its first clause. A second reader with no power at the campaign's place sees no member, stage or
 /// step: a member of another world with the pack's own preset there, and a person at the campaign's place who
@@ -148,6 +149,74 @@ fn an_entry_in_mails_hands_is_settled_sent_when_mails_outgoing_row_is_heard_ende
     let settled = crm.entries();
     assert!(ran.contains(&verbs::ENROL) && !ran.contains(&verbs::STEP_DUE), "the hearing, not a look: {ran:?}");
     assert_eq!(settled.iter().map(|entry| (entry.state, entry.looks)).collect::<Vec<_>>(), vec![(EntryState::Sent, 0)], "settled from mail's row with no look spent");
+}
+
+/// A send nobody heard the end of (its answer was lost, and the look-up finds nothing): with nothing set its entry stays
+/// in mail's hands and is looked at again; a number of looks the Owner sets ends them, and the send fails.
+#[test]
+fn the_looks_at_a_send_nobody_heard_the_end_of_go_on_until_the_owner_sets_how_many() {
+    let mut crm = Crm::opened();
+    crm.vault.build.network.deadline = std::time::Duration::from_secs(1);
+    crm.vault.reopen();
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    let (campaign, step) = crm.campaign(None, 0, true);
+    crm.launch(campaign);
+    crm.enroll(campaign, person);
+    crm.vault.ticks(6);
+    let handed: StepSent = done_as(crm.send(campaign, person, step, CONTACT));
+    assert_eq!(handed.state, EntryState::Sending);
+    crm.vault
+        .service
+        .set_for_next(proofs_host::Mode::NeverAnswer);
+    crm.vault.ticks_and_refusals(1);
+    let look_after = |crm: &mut Crm, secs: u64| {
+        crm.vault.machine.later(secs * 1_000);
+        crm.vault.ticks_and_refusals(3);
+        crm.entries()
+            .iter()
+            .map(|entry| (entry.state, entry.looks))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(look_after(&mut crm, 30), [(EntryState::Sending, 1)]);
+    assert_eq!(look_after(&mut crm, 30), [(EntryState::Sending, 2)]);
+    crm.vault
+        .put_setting(keys::STEP_LOOK_AGAIN_MOST, Value::Int(2));
+    assert_eq!(look_after(&mut crm, 60), [(EntryState::Failed, 2)]);
+}
+
+/// With nothing set a step keeps a subject and an arm as long as they were written; a bound the Owner sets refuses a
+/// longer one.
+#[test]
+fn a_steps_subject_and_arm_are_as_long_as_they_were_written_until_the_owner_sets_a_bound() {
+    let mut crm = Crm::opened();
+    let (campaign, _) = crm.campaign(None, 0, false);
+    let long = StepPut {
+        subject: Some("s".repeat(601)),
+        arm: Some("a".repeat(65)),
+        ..crm.step("step two", 0)
+    };
+    let program = |seen_version| ProgramPut {
+        campaign,
+        seen_version,
+        name: "longer notes".into(),
+        query: None,
+        steps: vec![long.clone()],
+    };
+    let put: ProgramAnswer = crm.owner(verbs::PROGRAM_PUT, &program(1));
+    crm.vault
+        .put_setting(keys::STEP_SUBJECT_MAX_BYTES, Value::Int(600));
+    assert_eq!(
+        refused(crm.answer(verbs::PROGRAM_PUT, &program(put.version))).word,
+        words::STEP_INVALID
+    );
+    crm.vault
+        .put_setting(keys::STEP_SUBJECT_MAX_BYTES, Value::Int(601));
+    crm.vault
+        .put_setting(keys::STEP_ARM_MAX_BYTES, Value::Int(64));
+    assert_eq!(
+        refused(crm.answer(verbs::PROGRAM_PUT, &program(put.version))).word,
+        words::STEP_INVALID
+    );
 }
 
 /// The owner's own word moves a stage only where the ladder's rule allows it and only past the ladder's proposal

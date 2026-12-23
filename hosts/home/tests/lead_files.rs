@@ -121,6 +121,11 @@ fn lead_files() {
         desk.read("docs", "section/page", None).unwrap(),
         "a private menu"
     );
+    // With no cap set a page of any length comes whole.
+    let long = "a private menu".repeat(5_000);
+    fs::write(&page, &long).unwrap();
+    assert!(desk.read("docs", "section/page", None).unwrap() == long);
+    fs::write(&page, "a private menu").unwrap();
     let edition = desk.read("tree", "edition.txt", Some(&pin));
     assert_eq!(
         edition.unwrap(),

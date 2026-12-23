@@ -537,13 +537,135 @@ mod plain_read_on_a_bench {
     /// not read: each is a failure of the plain read, after one request, and no other renderer is installed.
     #[test]
     fn a_redirect_without_location_a_404_a_429_and_a_body_over_the_ceiling_are_no_page() {
+        let ceiling = (keys::FETCH_MAX_BYTES, Value::Int(8 * 1024 * 1024));
         let over = "a".repeat(8 * 1024 * 1024 + 1);
         for (answer, says) in [(FarAnswer { status: 301, body: Vec::new(), ..Default::default() }, "NoLocation"), (FarAnswer { status: 404, body: Vec::new(), ..Default::default() }, "404"), (FarAnswer { status: 429, body: Vec::new(), ..Default::default() }, "429"), (ok(&over), "web.fetch.max_bytes")] {
-            let (page, sent) = fetch("https://pages.example.com/heron", vec![answer]);
+            let heron = FetchArgs {
+                address: "https://pages.example.com/heron".into(),
+            };
+            let (page, sent) = call::<_, Page>(
+                &verbs::FETCH,
+                &heron,
+                std::slice::from_ref(&ceiling),
+                vec![answer],
+            );
             let refusal = page.expect_err("no page");
             assert_eq!(refusal.word, words::NO_RENDERER_SUCCEEDED);
             assert!(refusal.why.contains(says), "{says}: {}", refusal.why);
             assert_eq!(sent.len(), 1);
+        }
+    }
+
+    /// With nothing set a page is read however many redirects lead to it, and a redirect back to an address already
+    /// reached is refused all the same. A number the Owner sets ends the chain past it.
+    #[test]
+    fn redirects_are_followed_to_the_page_until_the_owner_sets_how_many_and_a_loop_never_is() {
+        let to = |path: &str| FarAnswer {
+            status: 302,
+            headers: vec![("location".into(), path.into())],
+            ..Default::default()
+        };
+        let first = FetchArgs {
+            address: "https://pages.example.com/0".into(),
+        };
+        let chain = || {
+            (1..=40)
+                .map(|n| to(&format!("/{n}")))
+                .chain([ok(ARTICLE)])
+                .collect::<Vec<_>>()
+        };
+        let read = |changed: &[(Name, Value)], answers| {
+            call::<_, Page>(&verbs::FETCH, &first, changed, answers)
+        };
+        let (page, sent) = read(&[], chain());
+        assert_eq!(
+            (page.expect("read").title.as_str(), sent.len()),
+            ("Herons", 41),
+            "the page at the end of forty redirects"
+        );
+        let looped = vec![to("/1"), to("/0"), ok(ARTICLE)];
+        for (changed, answers, requests) in [
+            (vec![], looped, 2),
+            (
+                vec![(keys::FETCH_REDIRECT_HOPS, Value::Int(10))],
+                chain(),
+                11,
+            ),
+        ] {
+            let (page, sent) = read(&changed, answers);
+            let refusal = page.expect_err("no page");
+            assert!(
+                refusal.word == words::NO_RENDERER_SUCCEEDED && refusal.why.contains("TooMany"),
+                "{refusal:?}"
+            );
+            assert_eq!(sent.len(), requests, "{changed:?}");
+        }
+    }
+
+    /// With nothing set a page of a few words is a page. One a renderer hands back with no text does not stop the
+    /// ladder, and is the answer when no renderer gives more. A least text the Owner sets makes the next renderer try,
+    /// and with none left the page is refused.
+    #[test]
+    fn a_page_is_a_page_however_short_until_the_owner_sets_a_least_text() {
+        let short =
+            "<html><head><title>Notice</title></head><body><p>Closed today</p></body></html>";
+        let empty =
+            "<html><head><title>Notice</title></head><body><div id=\"app\"></div></body></html>";
+        fn blank() -> PortAnswer {
+            let page = Rendered {
+                text: String::new(),
+                title: "Notice".into(),
+                address: "https://pages.example.com/notice".into(),
+                final_address: None,
+                links: Vec::new(),
+            };
+            PortAnswer::Answered(postcard::to_allocvec(&RenderAnswer::Rendered(page)).unwrap())
+        }
+        let least = (keys::FETCH_MIN_TEXT_BYTES, Value::Int(256));
+        let served: Option<fn() -> PortAnswer> = Some(served);
+        let blank: Option<fn() -> PortAnswer> = Some(blank);
+        let plain_first = ["plain", "renderer"];
+        let cases = [
+            (short, None, plain_first, served, Some("plain")),
+            (short, None, ["renderer", "plain"], blank, Some("plain")),
+            (empty, None, plain_first, blank, Some("renderer")),
+            (short, Some(&least), plain_first, served, Some("renderer")),
+            (short, Some(&least), plain_first, None, None),
+        ];
+        for (html, set, order, render, read_by) in cases {
+            let order = order.map(|entry| Value::Text(entry.into())).to_vec();
+            let order = (keys::RENDER_ORDER, Value::List(order));
+            let changed: Vec<_> = [order].into_iter().chain(set.cloned()).collect();
+            let exit = Exit {
+                answers: RefCell::new(vec![ok(html)]),
+                render,
+                ..Exit::default()
+            };
+            let (answer, _) = call_on(
+                exit,
+                &verbs::FETCH,
+                &FetchArgs {
+                    address: "https://pages.example.com/notice".into(),
+                },
+                &changed,
+            );
+            let page: Result<Page, Name> = answer
+                .map(|done| postcard::from_bytes(&done.output).expect("a page"))
+                .map_err(|refusal| refusal.word);
+            let by = page
+                .as_ref()
+                .map(|page| page.renderer.as_str().to_string())
+                .map_err(Name::clone);
+            assert_eq!(
+                by,
+                read_by
+                    .map(String::from)
+                    .ok_or(words::NO_RENDERER_SUCCEEDED),
+                "{set:?}: {html}"
+            );
+            if (html, read_by) == (short, Some("plain")) {
+                assert_eq!(page.expect("read").text.trim(), "Closed today");
+            }
         }
     }
 

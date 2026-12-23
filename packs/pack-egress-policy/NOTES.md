@@ -89,8 +89,8 @@ classification: an ordinary hold or block is never turned into an allow while th
 move by an added entry, property `no_entry_added_beside_the_others_loosens_the_verdict`: its one exemption is a first decide hit on a judged text,
 which spares the scorer as old `owner_pattern_only_pass` does; on a send nothing is a hit and the property holds with no
 exemption); FIX 8774, a set never refused for how many it carries (property
-`every_entry_is_read_however_many`); the name's checks (not blank, at most 64 bytes, ASCII letters, digits, `_`, `-`,
-`.`, unique) and the expression's (not blank, at most 512 bytes, compiles), now the keys `egress.name_max_bytes` and
+`every_entry_is_read_however_many`); the name's checks (not blank, ASCII letters, digits, `_`, `-`, `.`, unique) and the
+expression's (not blank, compiles), each no longer than the Owner sets with `egress.name_max_bytes` and
 `egress.pattern_max_bytes`; an unknown role or action fails closed (`egress.rule_unreadable` naming the key); off,
 nothing runs; on with no rule, nothing runs. The scorer's fixes (7803, 1202, 1203, 10034) wait for G9. "Rule order"
 is the order of the value in force: a list key's meet is a set in canonical order, so the same rows give the same order.
@@ -104,9 +104,9 @@ aho-corasick, regex-automata, regex).
 
 The bounds of a name (64 bytes) and of an expression (512 bytes) were constants in the old code
 (`POLICY_PATTERN_ID_MAX_LEN`, `POLICY_PATTERN_MAX_LEN` in `pattern.rs`). They are the NORMAL keys
-`egress.name_max_bytes` and `egress.pattern_max_bytes` with today's values, as the guide's part 3 says of a bound the
-old code held as a constant; this is not a fault (the lead's ruling on the second reading). Set below a standing
-rule's length, every judgement is refused `egress.rule_unreadable`: it fails closed.
+`egress.name_max_bytes` and `egress.pattern_max_bytes`, and neither is set: a rule is as long as the Owner wrote it.
+Set below a standing rule's length, every judgement is refused `egress.rule_unreadable`: it fails closed. What an
+expression may compile to is the `regex` crate's own bound (10 MiB), which keeps a hostile one from the memory.
 
 Lines kept on purpose, each from the second reading of the first build:
 - THE ORDER OF `decide` HITS CHANGED. Old `pattern.rs` (the evaluation over the compiled rules) lets the FIRST written

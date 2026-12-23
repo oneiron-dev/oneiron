@@ -241,7 +241,18 @@ fn draft<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Resu
     Draft::in_form(key, kind, place, value).map_err(|_| invalid("a row does not write in its stored form".to_string()))
 }
 
-/// The value in force of one of the pack's bounds: a count or a size, never below zero.
+/// The cap a key of the pack holds: none while nobody has set it. A value that is no size lets nothing through.
+fn cap(cx: &ActContext, key: &Name) -> usize {
+    match cx.settings.get(key) {
+        None | Some(Value::Absent) => usize::MAX,
+        Some(value) => value
+            .as_int()
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0),
+    }
+}
+
+/// The value in force of a key of the pack that holds a number: a count, never below zero.
 fn bound(cx: &ActContext, key: &Name, default: i64) -> usize {
     let value = match cx.settings.get(key) {
         Some(Value::Int(n)) => *n,

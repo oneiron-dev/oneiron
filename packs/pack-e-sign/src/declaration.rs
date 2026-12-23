@@ -6,7 +6,9 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::{owner_open_key, roles};
 use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, CompareRule, KeyDecl, Loss, PlaceKind, Value, ValueType,
+};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
     BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation,
@@ -32,8 +34,6 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The wait before the seal work is tried again: the old seal queue's first retry, 15 seconds.
 pub const SEAL_RETRY_MS: i64 = 15_000;
 
-/// The window of a request in days: the old lifetime of a request, three months.
-pub const WINDOW_DAYS: i64 = 90;
 /// The old reminder steps in days: the first after 5, then every 2, none after 30.
 pub const REMIND_STEPS_DAYS: [i64; 3] = [5, 2, 30];
 
@@ -328,13 +328,15 @@ fn declared_keys() -> Vec<KeyDecl> {
             Value::Int(SEAL_RETRY_MS),
             CompareRule::NotComparable,
         ),
-        // The rules a request is drafted under, kept in the request from then on. A smaller window is stricter.
+        // The rules a request is drafted under, kept in the request from then on. No window until the Owner sets
+        // one: a request ends when its sender says so. A smaller window is stricter.
         KeyDecl::new(
             keys::WINDOW,
-            Value::Int(WINDOW_DAYS),
+            Value::Absent,
             Value::Int(1),
             CompareRule::SmallerIsStricter,
-        ),
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int),
         KeyDecl::new(
             keys::REMIND_STEPS,
             steps.clone(),

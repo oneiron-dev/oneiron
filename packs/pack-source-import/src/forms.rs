@@ -160,7 +160,7 @@ pub struct Counts {
 pub enum LeftOutWhy {
     /// Its bytes do not read as text (or as its format).
     Unreadable,
-    /// It is past a bound of `import.parse.bounds`.
+    /// It is past a bound the Owner set in `import.parse.bounds`.
     PastBound,
     /// The archive check skipped it (a path that leaves the archive, a folder entry is not counted).
     SkippedByArchiveCheck,
@@ -216,8 +216,8 @@ pub struct Ran {
 /// What a history's decoder saw and did not land (`CHOICE[tools-not-landed]`): the arguments of tool calls (a
 /// send, a run of a command), their results, and everything else it counts (prompts of the system, attachments,
 /// bookkeeping lines, lines that do not read). Counts alone. THAT a tool was called, in which turn, is a row of
-/// its own (`Read::Found`) when `import.tools.land` is on: inert, with the tool's name and no argument. Off (the
-/// default), it is counted here and no row of it is written.
+/// its own (`Read::Found`) while `import.tools.land` is on, as it is by default: inert, with the tool's name and no
+/// argument. Off, it is counted here and no row of it is written.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotLanded {
     pub tool_calls: u32,

@@ -72,7 +72,7 @@ pub mod keys {
     pub const CLEANUP_AGE_DAYS: Name = Name::new("clipboard.cleanup.age_days");
     /// The low-disk arm of the clean-up on or off. The arm does nothing until a job is handed the free room (G159).
     pub const CLEANUP_LOW_DISK: Name = Name::new("clipboard.cleanup.low_disk");
-    /// The free room under which the low-disk arm acts (5 GiB, the old engine's number).
+    /// The free room under which the low-disk arm acts; absent: nothing is cleaned for want of room.
     pub const CLEANUP_LOW_DISK_FREE_BYTES: Name = Name::new("clipboard.cleanup.low_disk_free_bytes");
     /// The clean-up job's cadence (a trigger value; every 60 seconds by default).
     pub const CLEANUP_EVERY: Name = Name::new("clipboard.cleanup.every");

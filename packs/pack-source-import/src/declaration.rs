@@ -8,7 +8,9 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::{owner_open_key, roles};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Loss, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, ChangeHook, CompareRule, KeyDecl, Loss, Value, ValueType,
+};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{
@@ -23,17 +25,15 @@ pub const VERSION: Version = Version::new(0, 3, 0);
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
-/// The defaults of `import.parse.bounds`, each the old code's number (the old notes import, the history decoders'
-/// record bound, the hook transcript's log bound, a title's length).
-pub const PARSE_BOUNDS_DEFAULT: [(&str, i64); 4] = [
+/// What `import.parse.bounds` holds while its row cannot be read, each the old code's number (the old notes import,
+/// the history decoders' record bound, the hook transcript's log bound, a title's length). By default the map names
+/// none of them: a bound nobody has set is no bound.
+pub const PARSE_BOUNDS_UNREADABLE: [(&str, i64); 4] = [
     ("note_bytes", 1_048_576),
     ("record_bytes", 134_217_728),
     ("hook_log_bytes", 67_108_864),
     ("title_bytes", 256),
 ];
-
-/// The default of `import.archive.entries_ask`, the old archive check's cap on declared entries.
-pub const ARCHIVE_ENTRIES_DEFAULT: i64 = 262_144;
 
 /// The default cadence of the rescan job: the old folder worker's 300 seconds.
 pub const RESCAN_EVERY_MS: u64 = 300_000;
@@ -239,8 +239,8 @@ fn owner_open_decl(verb: &Name) -> KeyDecl {
 }
 
 fn declared_keys() -> Vec<KeyDecl> {
-    let bounds = Value::Map(
-        PARSE_BOUNDS_DEFAULT
+    let unreadable = Value::Map(
+        PARSE_BOUNDS_UNREADABLE
             .iter()
             .map(|(name, n)| (name.to_string(), Value::Int(*n)))
             .collect::<BTreeMap<_, _>>(),
@@ -263,19 +263,21 @@ fn declared_keys() -> Vec<KeyDecl> {
         }),
         KeyDecl::new(
             keys::PARSE_BOUNDS,
-            bounds.clone(),
-            bounds,
+            Value::Map(BTreeMap::new()),
+            unreadable,
             CompareRule::NotComparable,
         ),
+        // A cap nobody has set is no cap; one that is set binds.
         KeyDecl::new(
             keys::ARCHIVE_ENTRIES_ASK,
-            Value::Int(ARCHIVE_ENTRIES_DEFAULT),
-            Value::Int(ARCHIVE_ENTRIES_DEFAULT),
-            CompareRule::NotComparable,
-        ),
+            Value::Absent,
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int),
         KeyDecl::new(
             keys::TOOLS_LAND,
-            Value::Bool(false),
+            Value::Bool(true),
             Value::Bool(false),
             CompareRule::NotComparable,
         ),

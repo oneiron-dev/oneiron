@@ -34,6 +34,7 @@ use core_pack_api::{
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeSet;
 
 // NAMES[core-gate]: the word a send ends with when nobody can tell whether it reached the far side.
 const SEND_NOT_CONFIRMED: &str = "gate.send_not_confirmed";
@@ -222,6 +223,17 @@ impl WireBody {
             .or(declared)
             .and_then(|n| u64::try_from(n).ok())
             .unwrap_or(0)
+    }
+
+    /// A cap in force: none while nobody has set it, and a value that is no count lets nothing through.
+    fn cap(&self, cx: &ActContext, key: &Name) -> u64 {
+        match cx.settings.get(key) {
+            None | Some(Value::Absent) => u64::MAX,
+            Some(value) => value
+                .as_int()
+                .and_then(|n| u64::try_from(n).ok())
+                .unwrap_or(0),
+        }
     }
 
     /// The fixed-endpoint window codec can rebuild only ordinary requests. Never
@@ -817,10 +829,10 @@ impl WireBody {
         }))
     }
 
-    /// `agentvoice.cloner.look`: the account's own voices, page after page up to the Setting
-    /// `wire_speech_hosted.clone_look_pages_max`, the voice found by the make's act id. A voice on no page read, a
-    /// page that does not read, or a list longer than the bound is CannotTell: neither vendor documents a list as
-    /// proof that a voice is not there.
+    /// `agentvoice.cloner.look`: the account's own voices, page after page until the list ends or the Setting
+    /// `wire_speech_hosted.clone_look_pages_max` stops it, the voice found by the make's act id. A voice on no page
+    /// read, a page that does not read, a cursor the list already gave, or a list longer than the bound is
+    /// CannotTell: neither vendor documents a list as proof that a voice is not there.
     fn clone_look(
         &self,
         cx: &ActContext,
@@ -830,7 +842,8 @@ impl WireBody {
         let (vendor, host) = self.cloner_route(&look.route)?;
         let marker = speech_hosted::act_marker(&look.act);
         let mut after: Option<String> = None;
-        for _ in 0..self.number(cx, &keys::CLONE_LOOK_PAGES_MAX) {
+        let mut given = BTreeSet::new();
+        for _ in 0..self.cap(cx, &keys::CLONE_LOOK_PAGES_MAX) {
             let built = speech_hosted::look_request(vendor, after.as_deref())
                 .map_err(|failure| self.refusal(words::NOT_CARRIED, failure.detail))?;
             let far = match self.request_out(
@@ -854,8 +867,8 @@ impl WireBody {
                         state: voice.state,
                     }));
                 }
-                (None, Some(next)) => after = Some(next),
-                (None, None) => break,
+                (None, Some(next)) if given.insert(next.clone()) => after = Some(next),
+                (None, _) => break,
             }
         }
         Ok(answered(&CloneSeen::CannotTell))

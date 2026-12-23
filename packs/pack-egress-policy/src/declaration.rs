@@ -4,7 +4,7 @@ use crate::forms::names as form;
 use crate::{EFFECT_HELP_ROWS, PACK, SENDS_JUDGED, hooks, keys, kinds, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words, run_before};
 
@@ -13,10 +13,6 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 
 /// The text for models. The core stores and hashes it and does not read it.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
-
-/// Today's bounds of a rule's name and a pattern's expression (old `POLICY_PATTERN_ID_MAX_LEN`, `POLICY_PATTERN_MAX_LEN`).
-pub const NAME_MAX_BYTES: i64 = 64;
-pub const PATTERN_MAX_BYTES: i64 = 512;
 
 /// The value an unreadable row of `egress.rules` or `egress.patterns` reads as: an entry no reader takes for a rule,
 /// so the judgement is refused (`egress.rule_unreadable`) and nothing leaves on a rule set that could not be read.
@@ -49,6 +45,16 @@ pub fn declaration() -> Declaration {
 fn declared_keys() -> Vec<KeyDecl> {
     let here = [PlaceKind::Vault, PlaceKind::Project];
     let reach = Value::List(vec![Value::Name(classes::LEGAL_SEND), Value::Name(classes::OUTBOUND_SEND)]);
+    // A cap nobody has set is no cap; one that is set binds.
+    let not_set = |name: Name| {
+        KeyDecl::new(
+            name,
+            Value::Absent,
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+    };
     vec![
         // RISKY (the lead's ruling on the brief's ruling (a)): the switch and the content of a guard the Owner put
         // before content leaves; the agent whose send a rule holds must not be the one who removes it.
@@ -56,8 +62,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::RULES, Value::List(Vec::new()), unreadable_list(), CompareRule::SupersetIsStricter).at(&here).risky(),
         KeyDecl::new(keys::PATTERNS, Value::List(Vec::new()), unreadable_list(), CompareRule::SupersetIsStricter).at(&here).risky(),
         KeyDecl::new(keys::REACH, reach.clone(), reach, CompareRule::SupersetIsStricter).at(&here).risky(),
-        KeyDecl::new(keys::NAME_MAX_BYTES, Value::Int(NAME_MAX_BYTES), Value::Int(NAME_MAX_BYTES), CompareRule::NotComparable),
-        KeyDecl::new(keys::PATTERN_MAX_BYTES, Value::Int(PATTERN_MAX_BYTES), Value::Int(PATTERN_MAX_BYTES), CompareRule::NotComparable),
+        not_set(keys::NAME_MAX_BYTES),
+        not_set(keys::PATTERN_MAX_BYTES),
     ]
 }
 

@@ -193,7 +193,8 @@ fn a_draft_takes_the_vaults_window_and_its_recipients_and_fields_change_until_it
     let mut vault = vault();
     let (signer_a, signer_b) = (vault.let_in("signer-a", Some(home())), vault.let_in("signer-b", Some(home())));
     const DAY: u64 = 86_400;
-    // A request that names no window is drafted under the vault's: 90 days, and the rules are kept in it.
+    // A request that names no window is drafted under the vault's: no end while nobody has set one, and the rules
+    // are kept in it.
     let mut unwindowed = document(&vault, false, &[("signer-a", &signer_a)], 3_600);
     unwindowed.expires_at = 0;
     unwindowed.recipients[0].expires_at = 0;
@@ -202,15 +203,31 @@ fn a_draft_takes_the_vaults_window_and_its_recipients_and_fields_change_until_it
         shown(vault, drafted.request)
     };
     let first = draft(&mut vault, &unwindowed);
-    let drafted_at = first.events[0].at;
-    assert_eq!((first.document.expires_at, first.document.recipients[0].expires_at), (drafted_at + 90 * DAY, drafted_at + 90 * DAY));
+    assert_eq!(
+        (
+            first.document.expires_at,
+            first.document.recipients[0].expires_at
+        ),
+        (NO_END, NO_END)
+    );
     let rules = first.document.lifecycle.clone().expect("the rules are kept in the request");
-    assert_eq!((rules.expiry_after_seconds, rules.first_reminder_after_seconds, rules.repeat_reminder_every_seconds, rules.reminder_cap_seconds), (90 * DAY, 5 * DAY, 2 * DAY, 30 * DAY));
+    assert_eq!(
+        (
+            rules.expiry_after_seconds,
+            rules.first_reminder_after_seconds,
+            rules.repeat_reminder_every_seconds,
+            rules.reminder_cap_seconds
+        ),
+        (NO_END, 5 * DAY, 2 * DAY, 30 * DAY)
+    );
     // The Owner's Setting moves the window of the next draft, and not of the first.
     done(vault.set(None, keys::WINDOW, Value::Int(45)), &Name::new("setting.set"));
     let second = draft(&mut vault, &unwindowed);
     assert_eq!(second.document.expires_at, second.events[0].at + 45 * DAY);
-    assert_eq!(shown(&mut vault, first.state.request).document.expires_at, drafted_at + 90 * DAY);
+    assert_eq!(
+        shown(&mut vault, first.state.request).document.expires_at,
+        NO_END
+    );
     // A window shorter than the reminder steps refuses no draft: the steps are trimmed to it.
     done(vault.set(None, keys::WINDOW, Value::Int(10)), &Name::new("setting.set"));
     let short = draft(&mut vault, &unwindowed).document.lifecycle.expect("the rules are kept in the request");
@@ -250,6 +267,44 @@ fn a_draft_takes_the_vaults_window_and_its_recipients_and_fields_change_until_it
     vault.done_or_confirmed(discard, &verbs::DRAFT_DISCARD);
     assert_eq!(refused(vault.owner_answer(verbs::READ, &RequestRef { request: second.state.request }, home())).word, words::NO_SUCH_REQUEST);
     assert_eq!(refused(vault.owner_answer(verbs::DRAFT_DISCARD, &RequestRef { request }, home())).word, words::REQUEST_ENDED);
+}
+
+/// Nobody set a window: nothing ends a request but the deadline its sender names, however far, and a request that
+/// names none takes a signature whenever it comes.
+#[test]
+fn with_no_window_set_a_senders_own_deadline_stands_and_a_request_that_names_none_takes_a_late_signature()
+ {
+    let mut vault = vault();
+    let signer = vault.let_in("signer-a", Some(home()));
+    const DAY: u64 = 86_400;
+    let mut open = document(&vault, false, &[("signer-a", &signer)], 3_600);
+    (open.expires_at, open.recipients[0].expires_at) = (0, 0);
+    let mut dated = open.clone();
+    let named = vault.now() / 1_000 + 400 * DAY;
+    (dated.expires_at, dated.recipients[0].expires_at) = (named, named);
+    let (open, dated) = (
+        send_document(&mut vault, open),
+        send_document(&mut vault, dated),
+    );
+    let ends = |vault: &mut Vault| {
+        let shown = shown(vault, dated);
+        (shown.document.expires_at, shown.recipients[0].1.expires_at)
+    };
+    assert_eq!(ends(&mut vault), (named, named));
+    vault.tick_after(200 * DAY * 1_000);
+    let _: RequestState = vault.owner(
+        verbs::EXTEND,
+        &ExtendArgs {
+            request: dated,
+            expires_at: named + 400 * DAY,
+        },
+        home(),
+    );
+    assert_eq!(ends(&mut vault), (named + 400 * DAY, named + 400 * DAY));
+    assert_eq!(
+        signs(&mut vault, &signer, open, "signer-a").state.status,
+        Status::AwaitingSeal
+    );
 }
 
 #[test]

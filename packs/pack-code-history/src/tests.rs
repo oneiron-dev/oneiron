@@ -42,7 +42,7 @@ fn no_verb_moves_money_calls_a_port_or_sends_and_no_key_is_risky() {
 #[test]
 fn the_stretch_read_as_text_is_the_whole_file_or_nothing_by_the_lengths_alone() {
     use crate::body::reads::text_stretch;
-    let ceiling = keys::FILE_DOCUMENT_BYTES_DEFAULT as u64;
+    let ceiling = 64 << 20;
     assert_eq!(text_stretch(ceiling, 10, 10), Some(10));
     assert_eq!(text_stretch(ceiling, ceiling, ceiling), Some(ceiling));
     assert_eq!(text_stretch(ceiling, ceiling + 1, ceiling + 1), None, "past the ceiling");
@@ -58,7 +58,11 @@ fn the_keys_hold_todays_numbers_each_is_offered_where_its_reader_reads_it_and_th
     use core_pack_api::decls::setting::Value;
     let decl = declaration();
     let default = |name: &Name| decl.keys.iter().find(|key| &key.name == name).map(|key| key.default.clone());
-    assert_eq!(default(&keys::FILE_DOCUMENT_BYTES), Some(Value::Int(64 << 20)));
+    assert_eq!(
+        default(&keys::FILE_DOCUMENT_BYTES),
+        Some(Value::Int(0)),
+        "no ceiling"
+    );
     assert!(words::ERROR_WORDS.contains(&words::CHAIN_TOO_LONG));
     // The old rule "a walk is never refused past a step count": the chain's ceiling is 0, none, until the Owner sets
     // one. Its default refuses nothing, so no key says that its default refuses work, and an unreadable row (the

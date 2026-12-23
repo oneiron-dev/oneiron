@@ -24,7 +24,8 @@ evidence kept. The sealed copy is made by another pack, behind the port `esign.s
   Two events that name the same event before them (two machines apart) are a fork: the request answers
   `esign.chain_forked` until it is settled.
 - `esign.extend` moves a pending request's window while every window is still open, no further than the Setting
-  `esign.window`; `esign.void` ends a request with no seal; `esign.reseal` (the Owner's own direct act) adds a new
-  sealed version beside the older one.
+  `esign.window` where the Owner has set one (a request that names no deadline has no end until then);
+  `esign.void` ends a request with no seal; `esign.reseal` (the Owner's own direct act) adds a new sealed version
+  beside the older one.
 - An agent's sign act is refused with `esign.needs_a_human` unless the Setting `esign.agent_may_sign` is open AND
   the request marks that recipient as open to an automated act.

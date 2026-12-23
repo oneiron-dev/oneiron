@@ -1,6 +1,6 @@
 // PORTED FROM crates/oneiron/src/blob_artifact/esign/rules.rs @ fc850abbb26
 // (with the forms of crates/oneiron-verb-wire/src/blob_artifact/esign/rules.rs)
-//! The rules that come with the pack, by version: the default window and reminder steps, and the rows of law. A
+//! The rules that come with the pack, by version: a window and reminder steps, and the rows of law. A
 //! change to them is judged here: a provable tightening, a refresh of citations, or a change that widens or cannot
 //! be ordered. Who may make which change is the Gate's and the Settings'; this module only orders the change.
 use crate::request_forms::EsignLifecycleRules;

@@ -5,7 +5,9 @@ use crate::{EFFECT_ACCOUNT_ROWS, EFFECT_PAGE_REQUEST, EFFECT_PAGE_ROWS, EFFECT_S
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, CompareRule, KeyDecl, Loss, PlaceKind, Value, ValueType,
+};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{
@@ -128,11 +130,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
 /// `web_acquisition/mod.rs`, `web_fetch/rungs.rs`, `crates/oneiron-verb-wire/src/web_connector/mod.rs`,
 /// `crates/oneiron-server/src/web_connector/providers/`).
 pub mod defaults {
-    /// Old `DEFAULT_MAX_RESPONSE_BYTES`: 8 MiB.
-    pub const MAX_BYTES: i64 = 8 * 1024 * 1024;
-    /// Old rung 1's redirect limit.
-    pub const REDIRECT_HOPS: i64 = 10;
-    /// Old `DEFAULT_MIN_EXTRACTED_CONTENT_BYTES`.
+    /// Old `DEFAULT_MIN_EXTRACTED_CONTENT_BYTES`: the least text a renderer must give while the row of
+    /// `web.fetch.min_text_bytes` cannot be read. Nobody has set it by default, and then there is no least.
     pub const MIN_TEXT_BYTES: i64 = 256;
     /// Old `DEFAULT_MAX_RESULTS`.
     pub const SEARCH_RESULTS: i64 = 5;
@@ -157,6 +156,11 @@ pub mod defaults {
 fn declared_keys() -> Vec<KeyDecl> {
     use defaults::*;
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
+    // A bound nobody has set is no bound; one that is set binds.
+    let not_set = |name: Name, strictest: i64, rule: CompareRule| {
+        KeyDecl::new(name, Value::Absent, Value::Int(strictest), rule)
+            .absent(AbsentEnd::Loosest, ValueType::Int)
+    };
     let list = |entries: &[&str]| Value::List(entries.iter().map(|e| Value::Text((*e).into())).collect());
     let order = list(&[RENDERER_PLAIN.as_str(), "rendered", "outside"]);
     let provider = Value::Text(SEARCH_PROVIDER.into());
@@ -167,10 +171,20 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::PRICE, PRICE_MILLIONTHS),
         int(keys::SEARCH_RESULTS, SEARCH_RESULTS).at(&[PlaceKind::Vault, PlaceKind::Person]),
         KeyDecl::new(keys::RENDER_ORDER, order.clone(), order, CompareRule::NotComparable),
-        KeyDecl::new(keys::CRAWL_OTHER_SITES, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).risky(),
-        int(keys::FETCH_MAX_BYTES, MAX_BYTES),
-        int(keys::FETCH_REDIRECT_HOPS, REDIRECT_HOPS),
-        int(keys::FETCH_MIN_TEXT_BYTES, MIN_TEXT_BYTES),
+        KeyDecl::new(
+            keys::CRAWL_OTHER_SITES,
+            Value::Bool(true),
+            Value::Bool(false),
+            CompareRule::FalseIsStricter,
+        )
+        .risky(),
+        not_set(keys::FETCH_MAX_BYTES, 0, CompareRule::SmallerIsStricter),
+        not_set(keys::FETCH_REDIRECT_HOPS, 0, CompareRule::SmallerIsStricter),
+        not_set(
+            keys::FETCH_MIN_TEXT_BYTES,
+            MIN_TEXT_BYTES,
+            CompareRule::LargerIsStricter,
+        ),
     ]
 }
 

@@ -6,8 +6,11 @@
 //! and hash, not source bytes).
 
 use super::hub_rows::hub_shown;
-use super::{HubsBody, bound, done, draft, encode, exactly, invalid, key_of_this_act, no_such_package, origin_prefix, own_row, own_rows, package_key, ref_key, stored, transport_not_built, under_hash};
-use crate::declaration::defaults;
+use super::{
+    HubsBody, cap, done, draft, encode, exactly, invalid, key_of_this_act, no_such_package,
+    origin_prefix, own_row, own_rows, package_key, ref_key, stored, transport_not_built,
+    under_hash,
+};
 use crate::forms::{FetchRequest, FetchedPackage, HubKind, HubPin, OriginKept, OriginRow, PackageArgs, PackageDone, PackageFile, PackageOfRef, PackageRow, RefArgs, RefRow};
 use crate::package_tree::tree_hash;
 use crate::ref_policy::{check_content_hash_hex, check_hub_text};
@@ -18,13 +21,13 @@ use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, ByteRange, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, HeldAct, PortAnswer, PortCall};
 
-/// The bounds of a package in force for this act.
+/// The bounds of a package in force for this act: each one the Owner has set, and no other.
 pub(super) fn bounds(cx: &ActContext) -> PackageBounds {
     PackageBounds {
-        max_bytes: bound(cx, &keys::PACKAGE_MAX_BYTES, defaults::PACKAGE_MAX_BYTES),
-        file_max_bytes: bound(cx, &keys::PACKAGE_FILE_MAX_BYTES, defaults::PACKAGE_FILE_MAX_BYTES),
-        expanded_max_bytes: bound(cx, &keys::PACKAGE_EXPANDED_MAX_BYTES, defaults::PACKAGE_EXPANDED_MAX_BYTES),
-        max_files: bound(cx, &keys::PACKAGE_MAX_FILES, defaults::PACKAGE_MAX_FILES),
+        max_bytes: cap(cx, &keys::PACKAGE_MAX_BYTES),
+        file_max_bytes: cap(cx, &keys::PACKAGE_FILE_MAX_BYTES),
+        expanded_max_bytes: cap(cx, &keys::PACKAGE_EXPANDED_MAX_BYTES),
+        max_files: cap(cx, &keys::PACKAGE_MAX_FILES),
     }
 }
 
@@ -127,7 +130,13 @@ impl HubsBody {
                     PortAnswer::DoneNotAtHand(_) | PortAnswer::Journalled(_) => return Err(Refusal::new(words::HUB_ANSWER_UNREADABLE, "the transport's answer is not at hand: fetch again")),
                 }
             }
-            (None, HubKind::HttpIndex) => super::http_index::fetch(core, &hub, &followed, &bounds, bound(cx, &keys::INDEX_MAX_BYTES, defaults::INDEX_MAX_BYTES))?,
+            (None, HubKind::HttpIndex) => super::http_index::fetch(
+                core,
+                &hub,
+                &followed,
+                &bounds,
+                cap(cx, &keys::INDEX_MAX_BYTES),
+            )?,
             (None, HubKind::Git | HubKind::LocalDir) => return Err(transport_not_built()),
         };
         // What a transport says of the package is text from outside: each part a hub text, under its bound.

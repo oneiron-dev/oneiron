@@ -12,6 +12,11 @@ fn a_claim_a_member_states_through_memorys_generic_door_changes_no_head_arm_or_a
     use core_pack_api::rows::memory::{EntityId, Source, Stake};
     use core_pack_api::rows::scope::{Window, level};
     let mut vault = stand_in_vault(); // the real pack has no verb that states a confirmed status by hand (`calendar.example_confirmed`)
+    // Briefs for meetings alone: a watch of the event below would then be the forged opt-in's work.
+    vault.put_setting(
+        pack_meetings::keys::BRIEF_EXTERNAL_ONLY,
+        core_pack_api::decls::setting::Value::Bool(true),
+    );
     let owner = owner_hex(&mut vault);
     let lone = put_event(&mut vault, "uid-forged-opt-in", 2 * HOUR, &[owner.as_str()]);
     let event = meeting(&mut vault, "uid-forged-answer", MINUTE, &["ada@example.com"]);

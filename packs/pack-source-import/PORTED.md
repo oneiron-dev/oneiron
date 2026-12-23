@@ -19,7 +19,7 @@ Outside crates (each one the old code read with, at the version in the lock): `s
   `decode_claude_code_log(&str, &HistoryFile, usize) -> Vec<HistoryConversation>`,
   `decode_codex_rollout(&str, &HistoryFile, usize) -> Vec<HistoryConversation>`,
   `decode_hook_transcript(&str, &HistoryFile, usize) -> IngestResult<Vec<HistoryConversation>>` (the `usize` is
-  `record_bytes`, the value of `import.parse.bounds.record_bytes`; `MAX_RECORD_BYTES` is its default),
+  `record_bytes`, the value of `import.parse.bounds.record_bytes`; not set by default, and then no record is too large),
   `earliest_first(&mut [HistoryConversation])`, `HistorySkips::add`, the forms `HistoryFile`, `HistoryRole`,
   `HistoryMessage`, `HistoryThreadKind`, `HistoryConversation`, `HistorySharing`, `HistorySharingCounts`,
   `HistoryMember`, `HistoryMemberAddress`, `HistorySkips`, `MAX_RECORD_BYTES`, `DELEGATING_AGENT`, `UNKNOWN_SPEAKER` |
@@ -28,8 +28,8 @@ Outside crates (each one the old code read with, at the version in the lock): `s
   not the old `EntityId` (the core's id type is the spine's to name); the module list of the landing, ledger, review,
   members, speakers, sharing, hosted and hook-transcript job files (not pure).
 - `history::text` | `I/history/text.rs:1-205` | crate-private readers: `json_record`, `export_conversations`,
-  `str_field`, `time_ms`, `time_field`, `join_texts` | all kept; the record bound (128 MiB in the old file) is the
-  argument `record_bytes`, the old number its default `MAX_RECORD_BYTES`.
+  `str_field`, `time_ms`, `time_field`, `join_texts` | all kept; the record bound (128 MiB in the old file,
+  `MAX_RECORD_BYTES`) is the argument `record_bytes`; the old number binds only while the Setting's row is unreadable.
 - `history::tree` | `I/history/tree.rs:1-79` (COPY) | crate-private `threads(&[TreeNode]) -> Vec<Vec<usize>>` | all kept.
 - `history::chatgpt` | `I/history/chatgpt.rs:1-213` | through `decode_chatgpt_export` | not kept: a tie of sibling
   order between nodes that have no place in their parent's `children` (and between several roots) falls to the key's
@@ -45,7 +45,7 @@ Outside crates (each one the old code read with, at the version in the lock): `s
   file of the export read up to `record_bytes`),
   `parse_member_map(&str) -> IngestResult<SlackMemberMap>`, `proposed_map(&[HistoryMember]) -> SlackMemberMap`,
   `said_by(&str) -> String`, `SlackWorkspace::{map_members, member_counts, member_addresses, member_map_document,
-  mapped_members}` | the owner's member map is read up to the default `MAX_RECORD_BYTES` (it is the owner's
+  mapped_members}` | the owner's member map is read whatever its size (it is the owner's
   document, not the source's) | not kept: a PERSON in the member map is 32 hex characters read to 16 bytes (either case, as the
   old `EntityId::from_hex`); the old id type's refusal of its reserved ids (all zero, all `ff`, a type byte then
   fifteen `ff`) is the spine's when it makes the bytes a row's id.
@@ -60,8 +60,8 @@ Outside crates (each one the old code read with, at the version in the lock): `s
 - `normalized::transcripts` | `I/transcripts.rs:1-439` (COPY) | `JsonlTranscriptSource`, `MeetingTranscriptSource` as
   `IngestSource` | all kept.
 - `normalized::exports` | `I/exports.rs:1-634` | `ExportSource { source_id, layout: ExportLayout }` as an
-  `IngestSource` (a hook transcript inside an export layout is read at the default `MAX_RECORD_BYTES`: the
-  source's trait takes no Setting) | not kept: an id the old code made by hashing a revision or a message that has none
+  `IngestSource` (a hook transcript inside an export layout is read whatever its size: the source's trait takes no
+  Setting) | not kept: an id the old code made by hashing a revision or a message that has none
   (`serde_json::to_vec` of the value) is a hash of the value with its keys in sorted order, where the old build wrote
   them in source order (the `preserve_order` reason above): such an id differs from the old engine's.
 - `normalized::ag_ui` | `I/ag_ui.rs:19-259` | `AgUiSource::decode(&str) -> IngestResult<Vec<AgUiDecodedEvent>>`,

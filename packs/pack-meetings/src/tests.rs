@@ -63,7 +63,11 @@ fn every_key_is_normal_and_holds_todays_number() {
     assert_eq!(int(keys::OUTCOME_RE_ASK_LOCAL_HOUR), Some(9), "CHECK_IN_RE_ASK_LOCAL_HOUR");
     assert_eq!(int(keys::OUTCOME_RESTED_KEEP_SECS), Some(86_400), "the rest after the re-ask has a key of its own");
     let switch = d.keys.iter().find(|k| k.name == keys::BRIEF_EXTERNAL_ONLY).and_then(|k| k.default.as_bool());
-    assert_eq!(switch, Some(true), "the registered switch is on");
+    assert_eq!(
+        switch,
+        Some(false),
+        "every event that can be a meeting gets a brief"
+    );
     // Ruling (a) applies only to the pack's own keys.
     let owner_open: std::collections::BTreeSet<_> = d
         .verbs

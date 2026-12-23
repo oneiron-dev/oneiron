@@ -16,11 +16,13 @@ hash.
   read of a tool that takes a header argument is made.
 - A destructive tool shows what it would do first; it runs on a call that says `explicit`.
 - A server is called only after its probes passed or the Owner attested it.
-- A `2026-07-28` MCP tool server is registered directly by the Owner after live `server/discover` confirms the pin,
-  bounded by `tools.mcp.bounds` (`list_pages`, `screen_text_bytes`). Each `tools.call.read` sends one stateless POST
-  without pre-call discovery, refusing version errors and mid-call server asks without storing or releasing anything.
-  Protocol drift detected during registration or refresh commits a disabled hold; `tools.mcp.status` shows redacted
-  live or held status to the Owner.
+- A server's listing is read to its last page and each text of it whole, until the Owner names a most of either in
+  `tools.mcp.bounds` (`list_pages`, `screen_text_bytes`).
+- A bound event type (`tools.events.bind`) is polled every five minutes: `tools.events.every_ms`, where 0 polls nothing.
+- A `2026-07-28` MCP tool server is registered directly by the Owner after live `server/discover` confirms the pin.
+  Each `tools.call.read` sends one stateless POST without pre-call discovery, refusing version errors and mid-call
+  server asks without storing or releasing anything. Protocol drift detected during registration or refresh commits a
+  disabled hold; `tools.mcp.status` shows redacted live or held status to the Owner.
 - The July local writer (`tools.ask.call`) sends one stateless read POST and intercepts `InputRequiredResult`
   before tool content, resolving and screening every form schema and foreign field with the Owner patterns and core
   secret scan, quarantining the batch as inert foreign data in a private server-child row, and returning only an

@@ -1,13 +1,12 @@
 //! The declaration of the maker-feedback pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::inbox_intake::{DEFAULT_FLOOD_ALL, DEFAULT_FLOOD_PER_SENDER};
 use crate::{PACK, effects, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Loss, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{
@@ -261,7 +260,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
 
 /// The Setting keys, each with its default and its mark. The plain connection stands before a secret leaving
 /// and is RISKY (the brief's ruling (a)); the inbox's three are normal. The flood keys are the only limit of the
-/// pack's on what comes in: it holds no bound of bytes of its own (a frame's bounds are the core's).
+/// pack's on what comes in, and none is set by default: it holds no bound of bytes of its own (a frame's bounds are
+/// the core's).
 fn declared_keys() -> Vec<KeyDecl> {
     let off = |name: Name| {
         KeyDecl::new(
@@ -271,13 +271,15 @@ fn declared_keys() -> Vec<KeyDecl> {
             CompareRule::FalseIsStricter,
         )
     };
-    let int = |name: Name, value: i64| {
+    // A count nobody has set is no limit; one that is set binds.
+    let not_set = |name: Name| {
         KeyDecl::new(
             name,
-            Value::Int(value),
+            Value::Absent,
             Value::Int(0),
             CompareRule::SmallerIsStricter,
         )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
     };
     let owner_open = |verb: Name| {
         off(owner_open_key(verb.as_str()).expect("verb has an owner_open key")).risky()
@@ -286,11 +288,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         // Intent 8613: the Owner may relax the encrypted connection; off and unreadable keep it required.
         off(keys::SEND_PLAIN_HTTP).risky(),
         off(keys::INBOX_OPEN),
-        int(
-            keys::INBOX_FLOOD_PER_SENDER,
-            i64::from(DEFAULT_FLOOD_PER_SENDER),
-        ),
-        int(keys::INBOX_FLOOD_ALL, i64::from(DEFAULT_FLOOD_ALL)),
+        not_set(keys::INBOX_FLOOD_PER_SENDER),
+        not_set(keys::INBOX_FLOOD_ALL),
         owner_open(verbs::BUNDLE_DROP),
         owner_open(verbs::RETRY),
     ]

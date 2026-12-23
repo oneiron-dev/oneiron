@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 
 use crate::bounds::ParseBounds;
+use crate::tool_schema::value_count;
 
 /// Why a schema does not resolve; one reason for every refusal, as the old code gave.
 pub const UNRESOLVED: &str = "invalid resolved connector manifest";
@@ -20,12 +21,21 @@ fn invalid() -> String {
 }
 
 /// `node` resolved against `root` (the whole schema its `$ref`s point into). Bounds: `merge_depth`, `variants`,
-/// `schema_bytes` (each resolved node's JSON).
+/// `schema_bytes` (each resolved node's JSON), and what the references of `root` may build in all
+/// (`ParseBounds::expansion`).
 pub fn resolve_schema(node: &Value, root: &Value, bounds: &ParseBounds) -> Result<Value, String> {
-    resolve(node, root, &mut Vec::new(), 0, bounds)
+    let mut left = bounds.expansion(value_count(root));
+    resolve(node, root, &mut Vec::new(), 0, bounds, &mut left)
 }
 
-fn resolve(node: &Value, root: &Value, stack: &mut Vec<String>, depth: usize, bounds: &ParseBounds) -> Result<Value, String> {
+fn resolve(
+    node: &Value,
+    root: &Value,
+    stack: &mut Vec<String>,
+    depth: usize,
+    bounds: &ParseBounds,
+    left: &mut usize,
+) -> Result<Value, String> {
     if depth > bounds.merge_depth {
         return Err(invalid());
     }
@@ -42,10 +52,11 @@ fn resolve(node: &Value, root: &Value, stack: &mut Vec<String>, depth: usize, bo
         }
         let target = root.pointer(&reference[1..]).ok_or_else(invalid)?;
         stack.push(reference.to_owned());
-        let result = resolve(target, root, stack, depth + 1, bounds);
+        let result = resolve(target, root, stack, depth + 1, bounds, left);
         stack.pop();
         return result;
     }
+    *left = left.checked_sub(1).ok_or_else(invalid)?;
     let variants = |value: &Value| value.as_array().filter(|a| !a.is_empty() && a.len() <= bounds.variants).cloned();
     let mut result = Map::new();
     let mut all_of = None;
@@ -56,18 +67,24 @@ fn resolve(node: &Value, root: &Value, stack: &mut Vec<String>, depth: usize, bo
                 let entries = value.as_object().ok_or_else(invalid)?;
                 let mut out = Map::new();
                 for (name, child) in entries {
-                    out.insert(name.clone(), resolve(child, root, stack, depth + 1, bounds)?);
+                    out.insert(
+                        name.clone(),
+                        resolve(child, root, stack, depth + 1, bounds, left)?,
+                    );
                 }
                 result.insert(key.clone(), Value::Object(out));
             }
             "items" | "additionalProperties" | "not" | "if" | "then" | "else" | "contains" | "propertyNames" => {
-                result.insert(key.clone(), resolve(value, root, stack, depth + 1, bounds)?);
+                result.insert(
+                    key.clone(),
+                    resolve(value, root, stack, depth + 1, bounds, left)?,
+                );
             }
             "allOf" => {
                 let list = variants(value).ok_or_else(invalid)?;
                 let mut out = Vec::with_capacity(list.len());
                 for variant in &list {
-                    out.push(resolve(variant, root, stack, depth + 1, bounds)?);
+                    out.push(resolve(variant, root, stack, depth + 1, bounds, left)?);
                 }
                 all_of = Some(out);
             }
@@ -76,7 +93,7 @@ fn resolve(node: &Value, root: &Value, stack: &mut Vec<String>, depth: usize, bo
                 let list = variants(value).ok_or_else(invalid)?;
                 let mut out = Vec::with_capacity(list.len());
                 for variant in &list {
-                    out.push(resolve(variant, root, stack, depth + 1, bounds)?);
+                    out.push(resolve(variant, root, stack, depth + 1, bounds, left)?);
                 }
                 result.insert(key.clone(), Value::Array(out));
             }
@@ -460,5 +477,34 @@ mod tests {
         assert!(resolve_schema(&many, &many, &wide).is_ok());
         let small = ParseBounds { schema_bytes: 10, ..ParseBounds::default() };
         assert!(resolve_schema(&json!({"type":"string","description":"long enough"}), &json!({}), &small).is_err());
+    }
+
+    /// With no size set, a long schema resolves whole, and a few lines whose references multiply are refused before
+    /// they fill the memory: ten uses of a schema of ten uses, a hundred thousand nodes at the fifth level.
+    #[test]
+    fn a_long_schema_resolves_whole_and_references_that_multiply_are_refused_with_no_size_set() {
+        let fields: Map<String, Value> = (0..5_000)
+            .map(|n| (format!("f{n}"), json!({"type":"string"})))
+            .collect();
+        let long = json!({"type":"object","properties":fields});
+        assert!(serde_json::to_vec(&long).is_ok_and(|bytes| bytes.len() > 65_536));
+        assert_eq!(resolved(long.clone()), Ok(long));
+        let multiplying = |levels: usize| {
+            let mut defs = Map::from_iter([("d0".to_owned(), json!({"type":"string"}))]);
+            for level in 1..=levels {
+                let below = json!({"$ref": format!("#/$defs/d{}", level - 1)});
+                let uses: Map<String, Value> =
+                    (0..10).map(|n| (format!("f{n}"), below.clone())).collect();
+                defs.insert(
+                    format!("d{level}"),
+                    json!({"type":"object","properties":uses}),
+                );
+            }
+            resolved(
+                json!({"$defs":defs,"properties":{"all":{"$ref":format!("#/$defs/d{levels}")}}}),
+            )
+        };
+        assert!(multiplying(3).is_ok());
+        assert_eq!(multiplying(5), Err(UNRESOLVED.to_owned()));
     }
 }

@@ -66,13 +66,14 @@ pub mod ports {
     pub const FORM_READ_BACK_ANSWER: Name = Name::new("tools.form.module_read_back_answer");
 }
 
-/// The Setting keys, each at the vault. Each is Google's own bound, a default with its reason: the Owner may
-/// change it, and a call above it is refused before anything is sent, with the key's name.
+/// The Setting keys, each at the vault. A call above the number a key holds is refused before anything is sent, with
+/// the key's name. The first two are not set: a call is as large as its caller asks, and Google refuses what is past
+/// its own bound.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// Requests in one batch of changes. Google's bound is 500.
+    /// Requests in one batch of changes. Not set: no cap here (Google's bound is 500).
     pub const BATCH_REQUESTS: Name = Name::new("google.batch.requests");
-    /// Ranges in one Sheets call. 100, the old connector's bound.
+    /// Ranges in one Sheets call. Not set: no cap here.
     pub const SHEETS_RANGES: Name = Name::new("google.sheets.ranges");
     /// Changes in one page of Drive's change list. Google's largest page is 1000.
     pub const DRIVE_PAGE_SIZE: Name = Name::new("google.drive.page_size");

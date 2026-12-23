@@ -287,8 +287,8 @@ mod tests {
     use super::*;
     use crate::civil_time::test_zones::TestZones;
     use crate::constraint::{CONSTRAINT_SCHEMA_VERSION, ConstraintWeekday, LocalMinuteWindow};
+    use crate::event_type::WeeklyWallWindow;
     use crate::event_type::tests::{event_type, every_day, host};
-    use crate::event_type::{DEFAULT_MAX_LENGTHS, WeeklyWallWindow};
 
     const DAY: u64 = 86_400;
     /// 2026-03-02, a Monday, 00:00 UTC.
@@ -306,7 +306,16 @@ mod tests {
 
     /// Plans, reads nothing but what is handed in, and solves.
     fn solve(row: &EventType, request: &SolveRequest, now: u64, busy: &[(String, Vec<Span>)], starts: &[u64], holds: &[Span]) -> SolveResult {
-        let Some(plan) = plan_solve(row, request, now, None, MeetingCaps::Bind, DEFAULT_MAX_LENGTHS, &TestZones).unwrap() else {
+        let Some(plan) = plan_solve(
+            row,
+            request,
+            now,
+            None,
+            MeetingCaps::Bind,
+            usize::MAX,
+            &TestZones,
+        )
+        .unwrap() else {
             return SolveResult::empty();
         };
         let counts = match plan.count_read_span {

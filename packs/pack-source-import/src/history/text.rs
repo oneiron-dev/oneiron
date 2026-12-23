@@ -12,9 +12,10 @@ use serde_json::value::RawValue;
 
 use crate::ingest_error::{IngestError, IngestResult};
 
-/// The largest record a reader parses by default (`import.parse.bounds.record_bytes`): one conversation of an
-/// export, one line of a session log. A parsed record takes several times its bytes, so one record is the most a
-/// reader holds as a tree at a time. Every decoder takes the Setting's value as `record_bytes`.
+/// The largest record the old readers parsed (one conversation of an export, one line of a session log), and what
+/// `import.parse.bounds.record_bytes` holds while its row cannot be read. By default nobody has set one, and a record
+/// is read whatever its size. Every decoder takes the value in force as `record_bytes`. A parsed record takes
+/// several times its bytes; one record is the most a reader holds as a tree at a time.
 pub const MAX_RECORD_BYTES: usize = 128 << 20;
 
 /// One line of a session log as a JSON object, or `None` when it is not one.

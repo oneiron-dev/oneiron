@@ -31,6 +31,14 @@ impl WebBody {
         self.setting(cx, key).as_int().map_or(0, |n| n.max(0) as u64)
     }
 
+    /// A cap: none while nobody has set it; one that is set binds, and a value that is no count lets nothing through.
+    fn cap(&self, cx: &ActContext, key: &Name) -> u64 {
+        match self.setting(cx, key) {
+            Value::Absent => u64::MAX,
+            _ => self.int(cx, key),
+        }
+    }
+
     fn texts(&self, cx: &ActContext, key: &Name) -> Vec<String> {
         match self.setting(cx, key) {
             Value::List(items) => items.into_iter().filter_map(|v| if let Value::Text(t) = v { Some(t) } else { None }).collect(),
@@ -43,8 +51,9 @@ impl WebBody {
         ladder::Rules {
             floor: self.texts(cx, &keys::DESTINATIONS_FLOOR),
             order: self.texts(cx, &keys::RENDER_ORDER),
-            max_bytes: self.int(cx, &keys::FETCH_MAX_BYTES),
-            hops: self.int(cx, &keys::FETCH_REDIRECT_HOPS) as usize,
+            max_bytes: self.cap(cx, &keys::FETCH_MAX_BYTES),
+            hops: usize::try_from(self.cap(cx, &keys::FETCH_REDIRECT_HOPS)).unwrap_or(usize::MAX),
+            // No least while nobody has set it.
             min_text_bytes: self.int(cx, &keys::FETCH_MIN_TEXT_BYTES) as usize,
         }
     }
