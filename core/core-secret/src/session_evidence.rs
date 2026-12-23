@@ -111,7 +111,7 @@ pub fn span_id(
                 &outer_len,
                 outer,
             ],
-            &mut getrandom::SysRng,
+            &mut crate::envelope::hedge::os_source(),
         )
         .ok_or_else(no_random_bytes)?;
     keystore.save_changes()?;
@@ -135,7 +135,7 @@ pub fn seal_span(
         ));
     }
     let wrap = keystore
-        .make_wrapping_key_from(&mut getrandom::SysRng)
+        .make_wrapping_key_from(&mut crate::envelope::hedge::os_source())
         .map_err(|why| match why {
             crate::keystore::NoWrappingKey::DrawGaveNoBytes => no_random_bytes(),
             crate::keystore::NoWrappingKey::HandleOccupied => Refusal::new(
@@ -157,7 +157,7 @@ pub fn seal_span(
         PURPOSE_SESSION_SPAN_SEAL,
         &binding,
         &plain,
-        &mut getrandom::SysRng,
+        &mut crate::envelope::hedge::os_source(),
     ) else {
         keystore.retire(&wrap);
         return Err(no_random_bytes());
@@ -227,7 +227,7 @@ pub fn seal_upload_piece(
     piece: &[u8],
 ) -> Result<(WrapKeyHandle, Envelope), Refusal> {
     let wrap = keystore
-        .make_wrapping_key_from(&mut getrandom::SysRng)
+        .make_wrapping_key_from(&mut crate::envelope::hedge::os_source())
         .map_err(|why| match why {
             crate::keystore::NoWrappingKey::DrawGaveNoBytes => no_random_bytes(),
             crate::keystore::NoWrappingKey::HandleOccupied => Refusal::new(
@@ -240,7 +240,7 @@ pub fn seal_upload_piece(
         PURPOSE_SESSION_UPLOAD_SEAL,
         binding,
         piece,
-        &mut getrandom::SysRng,
+        &mut crate::envelope::hedge::os_source(),
     ) else {
         keystore.retire(&wrap);
         return Err(no_random_bytes());

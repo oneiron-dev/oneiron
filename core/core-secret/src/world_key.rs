@@ -106,7 +106,15 @@ impl WorldKeyBinding {
 /// Refused with `secret.world_key_unopened` when the binding names another key. The policy is resolved first: where
 /// the seal waits ([`Sealing::Waits`]), the key was not hashed against the binding and not split.
 pub fn seal_world_key(policy: &PolicyRead, to: &ReceivingKey, binding: &WorldKeyBinding, key: &WorldKey, pad: &WorldKeyPad) -> Result<Sealing, Refusal> {
-    seal_world_key_with(policy, CapsuleContext::between_machines(Protects::Payload), to, binding, key, pad, &mut getrandom::SysRng)
+    seal_world_key_with(
+        policy,
+        CapsuleContext::between_machines(Protects::Payload),
+        to,
+        binding,
+        key,
+        pad,
+        &mut crate::envelope::hedge::os_source(),
+    )
 }
 
 /// [`seal_world_key`] to the receiving machine's signed key records (the encryption switch, design part 3): `records`
@@ -118,7 +126,15 @@ pub fn seal_world_key(policy: &PolicyRead, to: &ReceivingKey, binding: &WorldKey
 /// reach a private key: records are ids and public bytes.
 pub fn seal_world_key_to_records(policy: &PolicyRead, records: &CapsuleContext, to: &ReceivingKey, binding: &WorldKeyBinding, key: &WorldKey, pad: &WorldKeyPad) -> Result<Sealing, Refusal> {
     let between = CapsuleContext { key_records: records.key_records, expected_slot: records.expected_slot, ..CapsuleContext::between_machines(Protects::Payload) };
-    seal_world_key_with(policy, between, to, binding, key, pad, &mut getrandom::SysRng)
+    seal_world_key_with(
+        policy,
+        between,
+        to,
+        binding,
+        key,
+        pad,
+        &mut crate::envelope::hedge::os_source(),
+    )
 }
 
 /// [`seal_world_key`] with every random byte of the seal from the draw handed in (the host's).

@@ -489,7 +489,13 @@ pub fn put(keystore: &mut Keystore, value: SecretValue, ask: PutAsk) -> Result<K
 /// keystore before any row names the key.
 fn put_as(keystore: &mut Keystore, id: SecretId, value: SecretValue, ask: PutAsk) -> Result<Kept, Refusal> {
     let state = KEPT_VALUE_LIFE.go(ValueState::Absent, ValueMove::Put, ValueState::Kept)?;
-    let pending = deposit::deposit_for(keystore, &value, Some(id), false, &mut getrandom::SysRng)?;
+    let pending = deposit::deposit_for(
+        keystore,
+        &value,
+        Some(id),
+        false,
+        &mut crate::envelope::hedge::os_source(),
+    )?;
     deposit::kept_from(&deposit::resolve_deposit(keystore, pending)?, id, state, ask)
 }
 

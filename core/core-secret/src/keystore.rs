@@ -417,7 +417,7 @@ impl Keystore {
 
     /// Writes the whole keystore to its folder, atomically. Nothing to do in memory.
     pub fn save(&mut self) -> Result<(), Refusal> {
-        self.save_from(&mut getrandom::SysRng)
+        self.save_from(&mut crate::envelope::hedge::os_source())
     }
 
     /// [`Keystore::save`] with every random byte of the file's seal from the draw handed in (the host's). Refused,
@@ -1188,7 +1188,7 @@ impl Keystore {
     }
 
     pub(crate) fn save_changes(&mut self) -> Result<(), Refusal> {
-        self.save_changes_from(&mut getrandom::SysRng)
+        self.save_changes_from(&mut crate::envelope::hedge::os_source())
     }
 
     /// [`Keystore::save_changes`] with every random byte of the file's seal from `rng`.
@@ -1652,7 +1652,14 @@ impl FileKey {
         out: &mut dyn std::io::Write,
         produce: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
-        crate::envelope::stream::seal(&self.key, piece, len, out, produce, &mut getrandom::SysRng)
+        crate::envelope::stream::seal(
+            &self.key,
+            piece,
+            len,
+            out,
+            produce,
+            &mut crate::envelope::hedge::os_source(),
+        )
     }
 
     /// Opens one sealed piece. `None` when the bytes were changed, belong to another piece or

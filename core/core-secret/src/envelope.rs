@@ -44,6 +44,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
 use std::fmt;
 
+pub(crate) mod hedge;
 pub(crate) mod stream;
 
 /// The version byte of the envelope format. Format 2 is the leaf's envelope in parts under one seal
@@ -272,18 +273,97 @@ impl rand_core::TryRng for DrawRng<'_, '_> {
 
 impl TryCryptoRng for DrawRng<'_, '_> {}
 
-/// Seals `plain` in parts of at most `part_len` bytes, each under the key `key_of` gives. Every random byte comes
-/// from `rng`, in one order: the seal id first, then what the leaf's seal of each part draws.
-fn seal_parts<'k>(params: &leaf_crypto::SealParams<'_>, key_of: &dyn Fn() -> leaf_crypto::SealKey<'k>, purpose: Purpose, binding: &[u8], plain: &[u8], part_len: usize, rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Envelope, leaf_crypto::Error> {
-    let chunks: Vec<&[u8]> = if plain.is_empty() { vec![plain] } else { plain.chunks(part_len).collect() };
+/// Seals `plain` in parts of at most `part_len` bytes, each under the key `key_of` gives.
+/// Every part hedges a fresh 32-byte draw from `rng` with the machine's kept secret, the seal's
+/// bound fields, and the part's plaintext through [`hedge::HedgedRng`].
+fn seal_parts<'k>(
+    params: &leaf_crypto::SealParams<'_>,
+    key_of: &dyn Fn() -> leaf_crypto::SealKey<'k>,
+    purpose: Purpose,
+    binding: &[u8],
+    plain: &[u8],
+    part_len: usize,
+    rng: &mut (impl TryCryptoRng + ?Sized),
+) -> Result<Envelope, leaf_crypto::Error> {
+    seal_parts_with_secret(
+        params,
+        key_of,
+        purpose,
+        binding,
+        plain,
+        part_len,
+        hedge::machine_secret()?,
+        rng,
+    )
+}
+
+/// [`seal_parts`] with an explicit kept machine secret (for deterministic replay proofs).
+fn seal_parts_with_secret<'k>(
+    params: &leaf_crypto::SealParams<'_>,
+    key_of: &dyn Fn() -> leaf_crypto::SealKey<'k>,
+    purpose: Purpose,
+    binding: &[u8],
+    plain: &[u8],
+    part_len: usize,
+    machine_secret: &[u8; 32],
+    source: &mut (impl TryCryptoRng + ?Sized),
+) -> Result<Envelope, leaf_crypto::Error> {
+    let key_ctx = hedge::KeyContext::of(&key_of());
+    seal_parts_with_context(
+        params,
+        &key_ctx,
+        key_of,
+        purpose,
+        binding,
+        plain,
+        part_len,
+        machine_secret,
+        source,
+    )
+}
+
+/// Inner implementation of [`seal_parts`] taking an already-computed [`hedge::KeyContext`].
+#[allow(clippy::too_many_arguments)]
+fn seal_parts_with_context<'k>(
+    params: &leaf_crypto::SealParams<'_>,
+    key_ctx: &hedge::KeyContext,
+    key_of: &dyn Fn() -> leaf_crypto::SealKey<'k>,
+    purpose: Purpose,
+    binding: &[u8],
+    plain: &[u8],
+    part_len: usize,
+    machine_secret: &[u8; 32],
+    source: &mut (impl TryCryptoRng + ?Sized),
+) -> Result<Envelope, leaf_crypto::Error> {
+    let chunks: Vec<&[u8]> = if plain.is_empty() {
+        vec![plain]
+    } else {
+        plain.chunks(part_len).collect()
+    };
     let mut seal_id = [0u8; SEAL_ID_LEN];
-    rng.try_fill_bytes(&mut seal_id).map_err(|_| leaf_crypto::Error::Rng)?;
-    let mut bytes = vec![ENVELOPE_FORMAT];
-    bytes.extend_from_slice(&seal_id);
+    let mut bytes = Vec::new();
     for (i, chunk) in chunks.iter().enumerate() {
+        let ctx = hedge::PartContext {
+            params,
+            key: key_ctx,
+            purpose,
+            binding,
+            plain_len: plain.len(),
+            part_index: i,
+            part_count: chunks.len(),
+            seal_id: if i == 0 { &[] } else { &seal_id[..] },
+            chunk,
+        };
+        let mut rng = hedge::HedgedRng::for_part_with_secret(source, machine_secret, &ctx)?;
+        if i == 0 {
+            rand_core::TryRng::try_fill_bytes(&mut rng, &mut seal_id)?;
+            bytes.push(ENVELOPE_FORMAT);
+            bytes.extend_from_slice(&seal_id);
+        }
         let aad = associated_data(&seal_id, purpose, binding, i, chunks.len());
-        let part = leaf_crypto::seal_with_aad(params, key_of(), chunk, &aad, rng)?.to_bytes();
-        bytes.extend_from_slice(&u32::try_from(part.len()).expect("a part is shorter than 4 GiB").to_le_bytes());
+        let part = hedge::seal_part(params, key_of(), chunk, &aad, &mut rng)?.to_bytes();
+        let part_len = u32::try_from(part.len()).expect("a part is shorter than 4 GiB");
+        bytes.extend_from_slice(&part_len.to_le_bytes());
         bytes.extend_from_slice(&part);
     }
     Ok(Envelope { bytes })
@@ -347,13 +427,25 @@ fn with_open_policy<R>(leaf_purpose: leaf_crypto::Purpose, wrap: leaf_crypto::Wr
 
 /// Seals `plain` under `key` for `purpose` and `binding`.
 pub(crate) fn seal_with(key: &[u8; 32], purpose: Purpose, binding: &[u8], plain: &[u8]) -> Envelope {
-    seal_with_from(key, purpose, binding, plain, &mut getrandom::SysRng).expect("sealing in memory under a whole key does not fail")
+    seal_with_from(key, purpose, binding, plain, &mut hedge::os_source())
+        .expect("sealing in memory under a whole key does not fail")
 }
 
 /// [`seal_with`] with every random byte from `rng`. It fails only when `rng` gives no bytes.
 pub(crate) fn seal_with_from(key: &[u8; 32], purpose: Purpose, binding: &[u8], plain: &[u8], rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Envelope, leaf_crypto::Error> {
     let kek = leaf_crypto::Kek::from_bytes_ref(key);
-    seal_parts(&under_a_key(), &|| leaf_crypto::SealKey::SymmetricKek(&kek), purpose, binding, plain, leaf_crypto::MAX_PLAINTEXT_LEN, rng)
+    let key_ctx = hedge::KeyContext::symmetric(key);
+    seal_parts_with_context(
+        &under_a_key(),
+        &key_ctx,
+        &|| leaf_crypto::SealKey::SymmetricKek(&kek),
+        purpose,
+        binding,
+        plain,
+        leaf_crypto::MAX_PLAINTEXT_LEN,
+        hedge::machine_secret()?,
+        rng,
+    )
 }
 
 /// Opens envelope bytes sealed under `key` for `purpose` and `binding`. `None` when the bytes were
@@ -465,7 +557,16 @@ pub fn seal_for_machine_from(policy: &PolicyRead, to: &ReceivingKey, purpose: Pu
 /// capsule WITH its registration ([`Registered`]), which says what `context.protects` states and
 /// what the seal itself knows. The caller stores both in one commit.
 pub fn seal_for(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Result<Sealing, Refusal> {
-    seal_registered_from(policy, context, to, purpose, binding, plain, true, &mut getrandom::SysRng)
+    seal_registered_from(
+        policy,
+        context,
+        to,
+        purpose,
+        binding,
+        plain,
+        true,
+        &mut hedge::os_source(),
+    )
 }
 
 /// A capsule registered as a wrap of a key holds that key: the commitment handed in is the one of the bytes

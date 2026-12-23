@@ -60,7 +60,13 @@ pub struct PendingDeposit {
 /// rotates): the value sealed under a new wrapping key and remembered for masking, the keystore
 /// saved, all before any act names it. The bytes are wiped when `value` drops here.
 pub fn deposit(keystore: &mut Keystore, value: SecretValue, rotates: Option<SecretId>) -> Result<PendingHandle, Refusal> {
-    deposit_for(keystore, &value, rotates, true, &mut getrandom::SysRng)
+    deposit_for(
+        keystore,
+        &value,
+        rotates,
+        true,
+        &mut crate::envelope::hedge::os_source(),
+    )
 }
 
 /// [`deposit`] with every random byte from the draw handed in (the host's): the new wrapping key and its handle,
@@ -107,7 +113,13 @@ pub fn seal_value_for_custody_to_records(policy: &PolicyRead, records: &crate::C
 pub fn deposit_travelled_by_records(keystore: &mut Keystore, policy: &PolicyRead, context: &crate::OpenContext<'_>, sealed: &Envelope, binding: &[u8], rotates: Option<SecretId>) -> Result<PendingHandle, Refusal> {
     let between = crate::OpenContext { by_role: crate::CapsuleClass::BetweenYourMachines, declared: None, ..*context };
     let value = SecretValue::new(keystore.open_sealed_to_key_records(policy, &between, PURPOSE_TRAVELLING_VALUE, binding, sealed)?);
-    deposit_for(keystore, &value, rotates, true, &mut getrandom::SysRng)
+    deposit_for(
+        keystore,
+        &value,
+        rotates,
+        true,
+        &mut crate::envelope::hedge::os_source(),
+    )
 }
 
 /// [`seal_value_for_custody`] with every random byte of the seal from the draw handed in (the host's).
@@ -123,7 +135,13 @@ pub fn seal_value_for_custody_from(policy: &PolicyRead, to: &ReceivingKey, value
 /// the read of the vault's crypto policy made for this open.
 pub fn deposit_travelled(keystore: &mut Keystore, policy: &PolicyRead, sealed: &Envelope, binding: &[u8], rotates: Option<SecretId>) -> Result<PendingHandle, Refusal> {
     let value = SecretValue::new(keystore.open_sealed_for_this_machine(policy, PURPOSE_TRAVELLING_VALUE, binding, sealed)?);
-    deposit_for(keystore, &value, rotates, true, &mut getrandom::SysRng)
+    deposit_for(
+        keystore,
+        &value,
+        rotates,
+        true,
+        &mut crate::envelope::hedge::os_source(),
+    )
 }
 
 /// [`deposit_travelled`] with every random byte of the deposit from the draw handed in ([`deposit_from`]).

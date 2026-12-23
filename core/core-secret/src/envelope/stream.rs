@@ -1,11 +1,19 @@
-//! File pieces use the same framing and associated data as `seal_parts`.
+//! File pieces use the same framing, associated data, and hedged randomness as `seal_parts`.
+//!
+//! Streaming-start boundary: `first_draw` is drawn from the entropy source at stream start (failing
+//! closed before `produce` runs) and `key_ctx` commits the sealing key once. Part 0 commits
+//! `seal_id` and its AEAD salt/nonce once chunk 0 (up to `MAX_PLAINTEXT_LEN` bytes) finishes,
+//! mixing `(first_draw, machine_secret, header/purpose, key, piece, total_len, parts, chunk_0)`.
+//! Every subsequent part `i >= 1` draws a fresh 32-byte draw and mixes it with the same
+//! stream-start fields, `seal_id`, `part_index = i`, and `chunk_i`.
 
 #[cfg(test)]
 mod tests;
 
+use super::hedge::{self, KeyContext, PartContext};
 use super::{ENVELOPE_FORMAT, SEAL_ID_LEN, associated_data, under_a_key};
 use crate::keystore::PURPOSE_FILE_PIECE;
-use leaf_crypto::{Envelope, Kek, MAX_PLAINTEXT_LEN, SealKey, TAG_LEN};
+use leaf_crypto::{Kek, MAX_PLAINTEXT_LEN, SealKey, TAG_LEN};
 use rand_core::TryCryptoRng;
 use std::io::{self, Write};
 use zeroize::Zeroizing;
@@ -16,19 +24,23 @@ pub(crate) fn seal(
     len: usize,
     out: &mut dyn Write,
     produce: impl FnOnce(&mut dyn Write) -> io::Result<()>,
-    rng: &mut impl TryCryptoRng,
+    source: &mut (impl TryCryptoRng + ?Sized),
 ) -> io::Result<()> {
-    let mut id = [0; SEAL_ID_LEN];
-    rng.try_fill_bytes(&mut id)
-        .map_err(|_| io::Error::other("no seal id"))?;
-    out.write_all(&[ENVELOPE_FORMAT])?;
-    out.write_all(&id)?;
+    let machine_secret =
+        hedge::machine_secret().map_err(|_| io::Error::other("no machine secret"))?;
+    let first_draw = hedge::draw_raw(source).map_err(|_| io::Error::other("no seal draw"))?;
+    let kek = Kek::from_bytes_ref(key);
+    let key_ctx = KeyContext::symmetric(key);
     let mut writer = Parts {
         out,
-        rng,
-        key: Kek::from_bytes_ref(key),
-        id,
+        source,
+        machine_secret,
+        first_draw: Some(first_draw),
+        key: kek,
+        key_ctx,
+        id: [0; SEAL_ID_LEN],
         binding: piece.to_le_bytes(),
+        plain_len: len,
         part: 0,
         parts: len.div_ceil(MAX_PLAINTEXT_LEN).max(1),
         remaining: len,
@@ -42,20 +54,48 @@ pub(crate) fn seal(
     writer.finish_part()
 }
 
-struct Parts<'a, R> {
+struct Parts<'a, R: ?Sized> {
     out: &'a mut dyn Write,
-    rng: &'a mut R,
+    source: &'a mut R,
+    machine_secret: &'static [u8; 32],
+    first_draw: Option<Zeroizing<[u8; 32]>>,
     key: Kek,
+    key_ctx: KeyContext,
     id: [u8; SEAL_ID_LEN],
     binding: [u8; 8],
+    plain_len: usize,
     part: usize,
     parts: usize,
     remaining: usize,
     buf: Zeroizing<Vec<u8>>,
 }
 
-impl<R: TryCryptoRng> Parts<'_, R> {
+impl<R: TryCryptoRng + ?Sized> Parts<'_, R> {
     fn finish_part(&mut self) -> io::Result<()> {
+        let params = under_a_key();
+        let draw = match self.first_draw.take() {
+            Some(first) => first,
+            None => hedge::draw_raw(self.source).map_err(|_| io::Error::other("no part draw"))?,
+        };
+        let ctx = PartContext {
+            params: &params,
+            key: &self.key_ctx,
+            purpose: PURPOSE_FILE_PIECE,
+            binding: &self.binding,
+            plain_len: self.plain_len,
+            part_index: self.part,
+            part_count: self.parts,
+            seal_id: if self.part == 0 { &[] } else { &self.id[..] },
+            chunk: &self.buf,
+        };
+        let mut rng = hedge::HedgedRng::for_part_from_draw(*draw, self.machine_secret, &ctx);
+        drop(draw);
+        if self.part == 0 {
+            rand_core::TryRng::try_fill_bytes(&mut rng, &mut self.id)
+                .map_err(|_| io::Error::other("no seal id"))?;
+            self.out.write_all(&[ENVELOPE_FORMAT])?;
+            self.out.write_all(&self.id)?;
+        }
         let aad = associated_data(
             &self.id,
             PURPOSE_FILE_PIECE,
@@ -63,12 +103,12 @@ impl<R: TryCryptoRng> Parts<'_, R> {
             self.part,
             self.parts,
         );
-        let sealed = Envelope::seal_with_aad_in_place(
-            &under_a_key(),
+        let sealed = hedge::seal_part_in_place(
+            &params,
             SealKey::SymmetricKek(&self.key),
             std::mem::take(&mut *self.buf),
             &aad,
-            self.rng,
+            &mut rng,
         )
         .map_err(|_| io::Error::other("could not seal file part"))?;
         let len = u32::try_from(sealed.len()).expect("a part fits a u32");
@@ -80,7 +120,7 @@ impl<R: TryCryptoRng> Parts<'_, R> {
     }
 }
 
-impl<R: TryCryptoRng> Write for Parts<'_, R> {
+impl<R: TryCryptoRng + ?Sized> Write for Parts<'_, R> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if bytes.len() > self.remaining {
             return Err(io::Error::other("file piece exceeds its declared length"));
