@@ -61,7 +61,7 @@ fn written(
 /// A copy of a store's folder, kept in memory: the journal engine reads and writes it as it does the folder, with
 /// no flush to wait for (each prefix opens, commits and opens again).
 #[derive(Clone, Default)]
-struct KeptFolder(Arc<Mutex<BTreeMap<String, Vec<u8>>>>);
+pub(crate) struct KeptFolder(Arc<Mutex<BTreeMap<String, Vec<u8>>>>);
 
 impl KeptFolder {
     /// The files of the folder on disk, the journal in it replaced by `journal`.
@@ -79,7 +79,7 @@ impl KeptFolder {
         files.insert(JOURNAL_FILE.to_string(), journal.to_vec());
         KeptFolder(Arc::new(Mutex::new(files)))
     }
-    fn open(&self, fk: &Arc<FileKey>) -> Result<(Store, WriteHandle), Refusal> {
+    pub(crate) fn open(&self, fk: &Arc<FileKey>) -> Result<(Store, WriteHandle), Refusal> {
         (JOURNAL.open_on)(Arc::new(self.clone()), fk.clone(), BUILD)
     }
     fn files(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Vec<u8>>> {

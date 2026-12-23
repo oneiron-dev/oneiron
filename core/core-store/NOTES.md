@@ -632,15 +632,23 @@ times its plain size for a moment.
 - **`rows.rs`, `word_rows.rs`**: Memory writes one row for the words of a row, its list. The store keeps it packed (a term is a
   number of one dictionary, a frequency four bytes) and MAKES the postings and the word document when a view reads them, byte
   for byte as they were stored before. No reader can tell. A posting written as a row of its own is taken in the same way.
+- **One posting or one word document written or deleted by itself** takes the list apart: the list is kept without the words, and
+  the rows beside it say them from then on, live, after a replay and from an image. Memory writes none. A write to one of the
+  three word tables marks all three as changed (`State::mark_changed`), so a sum a reader keeps of what follows from a list
+  ends with that list.
 - **The inverted index** is segments that never change over stretches of documents; the newest 256 documents are read one by
   one. It is made at open in milliseconds and is in no image.
 - **`state/image/read.rs`** reads the v1 image from a stream, a value at a time, with the strictness of the canonical reader
   (`reference.rs` holds the two to one judgement on every changed byte). `FileKey::open_stream` opens a sealed piece part by
   part. The image's hash is known at its last byte: an image that is not the one named gives no store.
 - **Format `core-store journal 7`.** A folder of version 6 opens and is stamped 7; the tick after it writes a new image. A
-  build of version 6 refuses the folder from then on: copy the folder first where a way back is wanted.
+  build of version 6 refuses the folder from then on: copy the folder first where a way back is wanted. That image is due
+  whatever the log holds, an empty one too. Until it is written each open reads the old image, the old records and this build's
+  own after them, and makes the same vault of them.
 - **What an old image held and is let go**: the feed lines of postings and word documents. Their kinds stay on one machine, so
   no peer is told of them; the list's own line stands.
 - **Accepted**: `raw_rows` makes every posting, so an export of every row still costs what it did; a reader that needs none asks
   `rows_kept`. The dictionary only grows while a store is open. Where the postings of one row came apart into several documents
-  and the first is withheld from a reader, a search may name that row twice; no store Memory wrote has one.
+  and the first is withheld from a reader, a search may name that row twice; no store Memory wrote has one. In a folder of
+  version 6 that waits for its image, a list taken apart whose rows are again what Memory wrote is packed again by the next
+  open: the same rows and counts, but the list says the words.

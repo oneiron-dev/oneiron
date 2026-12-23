@@ -6,7 +6,7 @@ use crate::verbs::VerbTable;
 use crate::view::{BodyOf, NarrowedView, Reader};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_memory::{Lineage, SourceMark, index as ix, narrowed};
+use core_memory::{DeleteCause, Lineage, SourceMark, index as ix, narrowed};
 use core_pack::Tables;
 use core_pack_api::{BodyForm, Declaration, Version};
 use core_rows::memory::{
@@ -16,6 +16,7 @@ use core_rows::memory::{
 use core_rows::replica::CopyState;
 use core_rows::scope::{Moment, Place, ScopeValue, Sight, Window};
 use core_rows::store::{Batch, Change, Draft, KindDecl, ReaderRule, RowKey, Shape, Stamp, View};
+use core_rows::words::Corpus;
 use core_store::{Store, WriteHandle};
 use std::sync::Arc;
 
@@ -183,4 +184,79 @@ fn a_lineage_naming_a_missing_kept_source_needs_the_roster() {
     let draft = Draft::of(key, KIND_LINEAGE, place(), &lineage);
     v.apply(50, Batch::new().put(draft));
     assert_eq!(check(&v.view(Window::ALWAYS), 2, 1), baseline);
+}
+
+/// A pack's search by words and a vector together, which reads the index rows through its view, and the corpus that view
+/// keeps of them for its next one.
+fn found_by_scan(v: &Vault) -> (Vec<Hit>, Corpus) {
+    let query = Query {
+        words: Some("alder".into()),
+        vector: Some(vec![1.0]),
+        tables: vec![TABLE_RECORD],
+        limit: 20,
+        ..Query::default()
+    };
+    let view = v.view(Window::ALWAYS);
+    let mut hits = Vec::new();
+    view.memory().search_each(&view, &query, &mut |found| {
+        hits.push(found.hit);
+        true
+    });
+    let corpus = view.kept(b"memory.index.words.corpus\0memory.record");
+    let corpus = corpus.expect("the search kept its corpus");
+    (hits, postcard::from_bytes(&corpus).unwrap())
+}
+
+/// The words of two records as they come and go, `each` called before the first commit and after every one.
+fn history(each: &mut dyn FnMut(&Vault)) {
+    let writer = Writer {
+        id: id("author"),
+        class: WriterClass::Human,
+    };
+    let at = Moment(50);
+    let cx = WriteContext { writer, at };
+    let mut v = Vault::new();
+    each(&v);
+    let first = v.put(NOTE, 30, "alder tree");
+    each(&v);
+    let second = v.put(OTHER, 10, "alder alder and more words");
+    each(&v);
+    let batch = core_memory::archive(&v.store.snapshot(), &cx, &second);
+    v.apply(50, batch.unwrap());
+    each(&v);
+    let batch = core_memory::restore(&v.store.snapshot(), &second);
+    v.apply(60, batch.unwrap());
+    each(&v);
+    // What the restore owes the index (`memory.index.owed`), as a tick pays it: a commit of index rows alone.
+    let owed = v.store.markers(&ix::WORK_INDEX_OWED).pop().unwrap();
+    let row = ix::decode_row_key(&owed.key).unwrap();
+    let batch = core_memory::index_arrived(&v.store.snapshot(), &row, &v.tables.kinds);
+    v.apply(70, batch);
+    each(&v);
+    let batch = core_memory::delete(&v.store.snapshot(), &cx, &first, DeleteCause::Asked);
+    v.apply(80, batch.unwrap());
+    each(&v);
+}
+
+/// Memory writes the words of a row as one list, and a view keeps the corpus it summed from the rows that follow from
+/// lists: it ends with every list put or deleted. A vault searched after every commit answers, to the bit, as one of
+/// the same history that was never searched before.
+#[test]
+fn a_kept_corpus_ends_with_every_change_of_a_list() {
+    let mut kept = Vec::new();
+    history(&mut |v| kept.push(found_by_scan(v)));
+    let counts = |(hits, corpus): &(Vec<Hit>, Corpus)| (hits.len(), corpus.documents);
+    let counts: Vec<_> = kept.iter().map(counts).collect();
+    assert_eq!(
+        counts,
+        [(0, 0), (1, 1), (2, 2), (1, 1), (1, 1), (2, 2), (1, 1)]
+    );
+    for (n, kept) in kept.iter().enumerate() {
+        let mut commits = 0..;
+        history(&mut |v| {
+            if commits.next() == Some(n) {
+                assert_eq!(*kept, found_by_scan(v), "after {n} commits");
+            }
+        });
+    }
 }

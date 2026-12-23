@@ -247,13 +247,23 @@ impl Doc {
         key
     }
 
+    /// The whole list with the words in it, as Memory writes it.
     fn list_row(&self, dictionary: &Dictionary) -> Option<Row> {
+        self.list.as_ref()?;
+        let frequency = (0..self.terms.len()).map(|at| self.frequency_at(at)).collect();
+        self.list_holding(dictionary, Some(Counted { length: self.length, frequency }))
+    }
+
+    /// The whole list with `counted` in the place of the words; `None` where the postings and the word document stand
+    /// as rows of their own.
+    fn list_holding(&self, dictionary: &Dictionary, counted: Option<Counted>) -> Option<Row> {
         let rest = self.list.as_ref()?;
         let known = dictionary.read();
         let terms: Vec<Id> = self.terms.iter().map(|term| known.ids[*term as usize]).collect();
         drop(known);
-        let counted = Counted { length: self.length, frequency: (0..terms.len()).map(|at| self.frequency_at(at)).collect() };
-        Some(self.row(TABLE_LIST, bytes_of(&(&self.of, terms, Some(total(self.length)), &rest.edges, rest.text, Some(counted)))))
+        let sum = Some(total(self.length));
+        let body = bytes_of(&(&self.of, terms, sum, &rest.edges, rest.text, counted));
+        Some(self.row(TABLE_LIST, body))
     }
 
     fn bytes(&self) -> usize {
@@ -552,7 +562,14 @@ impl Words {
     pub fn put(&mut self, rows: &mut TableMap<Kept>, kinds: Option<&Kinds>, key: &RowKey, row: &Row, seq: u64) -> Taken {
         if key.table == TABLE_LIST {
             let Some(doc) = self.list_read(key, row, seq) else {
-                self.remove_list(&key.key);
+                // Words packed in the list this one replaces go with it. Those of a vault of before were packed too
+                // when this build wrote over them, but its log, read again before an image is written, meets them
+                // while they still stand in rows of their own.
+                let packed_by_then = whole::<ListBody>(&row.body).is_some()
+                    && self.docs_of(&key.key).iter().any(|n| self.packs(rows, *n).is_some());
+                if packed_by_then || self.list_of(&key.key).is_some() {
+                    self.remove_words(rows, &key.key);
+                }
                 return Taken::Keep;
             };
             self.remove_words(rows, &key.key);
@@ -571,7 +588,9 @@ impl Words {
             }
             return Taken::Keep;
         }
-        // A posting: into the document of its row, its commit, its header; a new one where there is none.
+        // A posting: into the document of its row, its commit, its header; a new one where there is none. The row's
+        // whole list does not say it, so that comes apart first, also when the term is new to the row.
+        self.unfold(rows, posting_parts(&key.key).map(|(_, row)| row));
         if rows.remove(key).is_some() {
             self.unusable -= 1;
         }
@@ -602,8 +621,8 @@ impl Words {
                 self.forget_document(rows, key);
             } else if self.get(key).is_some() {
                 self.unfold(rows, row_of_document_key(&key.key));
-                rows.remove(key);
                 self.forget_document(rows, key);
+                rows.remove(key);
             }
         } else if kept.is_some() {
             self.unusable -= 1;
@@ -640,12 +659,6 @@ impl Words {
         }
     }
 
-    fn remove_list(&mut self, row: &[u8]) {
-        if let Some((number, _)) = self.list_of(row) {
-            self.kill(number);
-        }
-    }
-
     /// Takes one posting out; the last one takes its document with it.
     fn remove_posting(&mut self, rows: &mut TableMap<Kept>, kinds: Option<&Kinds>, key: &[u8]) {
         let Some((term, row)) = posting_parts(key) else { return };
@@ -662,11 +675,13 @@ impl Words {
     }
 
     /// The whole list of `row` comes apart: its list and its word document are kept as rows from here on, its postings
-    /// stand alone. Only a write of one of the rows it stands for asks it; Memory writes the list alone.
+    /// stand alone. The list is kept without the words (`counted: None`): the rows beside it say them now, and with them
+    /// it would be packed whole again from the next image, what was taken out since with it. Only a write of one of the
+    /// rows it stands for asks it; Memory writes the list alone.
     fn unfold(&mut self, rows: &mut TableMap<Kept>, row: Option<&[u8]>) {
         let Some((number, doc)) = row.and_then(|row| self.list_of(row)) else { return };
         let doc = doc.clone();
-        let list = doc.list_row(&self.dictionary).expect("a whole list");
+        let list = doc.list_holding(&self.dictionary, None).expect("a whole list");
         rows.insert(RowKey::new(TABLE_LIST, encoded(&doc.of.0)), Kept { row: list, seq: doc.seq });
         let key = RowKey::new(TABLE_DOCUMENT, doc.document_key());
         rows.insert(key.clone(), Kept { row: doc.word_document(), seq: doc.seq });
@@ -681,7 +696,9 @@ impl Words {
             ..(*doc).clone()
         };
         self.add_to(none(None, Some(Box::new(key)), false), facet.clone());
-        self.add_to(none(None, None, true), facet);
+        if !doc.terms.is_empty() {
+            self.add_to(none(None, None, true), facet);
+        }
     }
 
     /// The count of a word document kept as a row goes, or the mark that it read as none.
@@ -1099,3 +1116,6 @@ impl WordIndex for Words {
 
 mod image;
 pub(crate) use image::Written;
+
+#[cfg(test)]
+mod tests;

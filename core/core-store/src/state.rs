@@ -11,6 +11,7 @@ use crate::rows::Rows;
 use crate::shared::{SharedList, SharedMap};
 use crate::{BlobHash, Change, Expected, FeedEntry, Marker, Op, PURPOSE_MARKER, Row, RowKey, words};
 use core_rows::store::{Expectation, RowIndex};
+use core_rows::words::{TABLE_DOCUMENT, TABLE_LIST, TABLE_POSTING};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
@@ -71,7 +72,7 @@ pub(crate) struct State {
     /// replica-28, fourth pass).
     pub blob_rows: SharedMap<RowKey, BTreeSet<BlobHash>>,
     /// For each table, the mark of the last change that put or deleted a row of it since this state was opened
-    /// or read from an image ([`crate::kept::change_mark`]). In memory only.
+    /// or read from an image ([`crate::kept::change_mark`], [`State::mark_changed`]). In memory only.
     pub changed: SharedMap<Name, u64>,
     /// What readers keep beside the rows ([`crate::kept`]). In memory only; a new table of kinds starts it empty.
     pub kept: Arc<crate::kept::Kept>,
@@ -218,14 +219,14 @@ impl State {
                     });
                     next.refile(key, Some(row));
                     next.rows.put(next.kinds.as_deref(), key, row.clone(), seq);
-                    next.changed.insert(key.table.clone(), mark);
+                    next.mark_changed(&key.table, mark);
                 }
                 Op::Delete { key } => {
                     next.refile(key, None);
                     let old = next.rows.get(key).map(std::borrow::Cow::into_owned);
                     if let Some(old) = old {
                         next.rows.remove(next.kinds.as_deref(), key);
-                        next.changed.insert(key.table.clone(), mark);
+                        next.mark_changed(&key.table, mark);
                         next.feed.push(FeedItem {
                             entry: FeedEntry { seq, key: key.clone(), kind: old.kind, deleted: true },
                             place: old.place,
@@ -382,6 +383,20 @@ impl State {
                 dropped.insert(*hash);
             }
             None => {}
+        }
+    }
+
+    /// Marks the table of a row just put or deleted. The three tables of the words are marked as one: the postings
+    /// and the word document of a row are read from its list, and one of them written by itself takes that list
+    /// apart ([`crate::word_rows`]), so a write to any of the three may change what the others read.
+    fn mark_changed(&mut self, table: &Name, mark: u64) {
+        let of_words = [TABLE_LIST, TABLE_DOCUMENT, TABLE_POSTING];
+        if !of_words.contains(table) {
+            self.changed.insert(table.clone(), mark);
+            return;
+        }
+        for table in of_words {
+            self.changed.insert(table, mark);
         }
     }
 

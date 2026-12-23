@@ -154,11 +154,12 @@ impl Words {
     }
 
     /// The whole list the postings of document `number` make with the list and the word document kept as rows beside
-    /// them, and the keys of those two.
-    fn packs(&self, rows: &TableMap<Kept>, number: u32) -> Option<(Doc, RowKey, RowKey)> {
+    /// them, and the keys of those two. `None` also where the row has a posting or a word document more than these,
+    /// written by itself since: no list says it, and packed it would be lost.
+    pub(super) fn packs(&self, rows: &TableMap<Kept>, number: u32) -> Option<(Doc, RowKey, RowKey)> {
         let doc = self.doc(number)?;
         let key = RowKey::new(TABLE_LIST, encoded(&doc.of.0));
-        let list = rows.get(&key)?;
+        let list = rows.get(&key).filter(|_| self.docs_of(&key.key).len() == 2)?;
         let same = |kept: &Kept| kept.seq == doc.seq && kept.row.place == doc.of.1 && kept.row.stamp == doc.stamp && kept.row.readers == doc.readers;
         let (of, terms, sum, edges, text) = whole::<OldList>(&list.row.body)?;
         let fits = same(list) && list.row.kind == TABLE_LIST && of == doc.of && sum == Some(super::total(doc.length)) && terms.len() == doc.terms.len();

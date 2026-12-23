@@ -77,7 +77,7 @@ pub struct WriteHandle {
     /// bytes as the image itself, so the bytes a compaction writes for each byte of log stay flat however large
     /// the vault grows. The log's bytes are counted as kept too.
     image_bytes: u64,
-    /// The next compaction of the tick waits for no length of the log ([`Opened::image_due`]).
+    /// The tick's next compaction waits for no length of the log, an empty one included ([`Opened::image_due`]).
     image_due: bool,
     /// The keystore's witness key, once the Gate handed it in at open (store-15, fourth pass):
     /// every proof of a commit then carries a tag only this handle can make.
@@ -193,7 +193,7 @@ impl Snapshot {
 
     /// The mark of the last change of a row of `table` on the way to this moment; 0: none since the store was
     /// opened. Two moments of one store that give the same mark hold the same rows of the table.
-    fn changed(&self, table: &Name) -> u64 {
+    pub(crate) fn changed(&self, table: &Name) -> u64 {
         self.changed.get(table).copied().unwrap_or(0)
     }
 
@@ -1254,13 +1254,19 @@ impl WriteHandle {
     /// the whole image again every `floor` bytes of log, so an old vault wrote more for each act the larger it
     /// grew; with the image as the limit, the bytes written whole stay within those of the log written since.
     /// An erase still compacts at once with [`WriteHandle::compact_when_larger`] and a limit of 0.
+    ///
+    /// The first image after a vault of before was opened is due whatever the log holds: such a vault closed right
+    /// after a compaction has an empty log, and each open would read its old image again until some commit came.
     pub fn compact_past_image(&mut self, floor: u64) -> Result<Option<Compacted>, Refusal> {
+        if self.image_due {
+            return self.compact().map(Some);
+        }
         self.compact_when_larger(self.log_kept(floor))
     }
 
-    /// How many bytes of log the tick's compaction leaves standing.
+    /// How many bytes of log the tick's compaction leaves standing while no image is due.
     fn log_kept(&self, floor: u64) -> u64 {
-        if self.image_due { 0 } else { floor.max(self.image_bytes) }
+        floor.max(self.image_bytes)
     }
 
     /// [`WriteHandle::compact_past_image`] with the image written beside the writer's thread (q178): the moment is
@@ -1280,7 +1286,7 @@ impl WriteHandle {
         }
         let _call = WritingCall(self.inner.clone());
         let log_bytes_before = self.inner.engine.log_bytes();
-        if log_bytes_before <= self.log_kept(floor) {
+        if !self.image_due && log_bytes_before <= self.log_kept(floor) {
             return Ok(None);
         }
         self.inner.engine.seam().alive()?;

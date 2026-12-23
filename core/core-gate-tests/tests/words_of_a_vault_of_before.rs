@@ -6,7 +6,7 @@ use core_base::register::Name;
 use core_memory::SourceMark;
 use core_memory::index::{
     Hit, INDEX_TABLES, IndexDoc, Posting, Query, RowEntries, TABLE_DOCUMENT, TABLE_POSTING, TABLE_ROW, WordDocument, document_key, encode_row_key,
-    entries_for, posting_key, remove_entries, search, search_narrowed,
+    entries_for, posting_key, remove_entries, search, search_narrowed, term_id,
 };
 use core_rows::scope::{Axis, Moment, Place, Window};
 use core_rows::words::Counted;
@@ -205,5 +205,120 @@ proptest! {
             let view = bench.store.snapshot();
             prop_assert!(INDEX_TABLES.iter().all(|table| view.scan(table, &[]).is_empty()));
         }
+    }
+}
+
+/// What Memory writes for a row that holds `text`.
+fn indexed(vault: &Bench, row: u8, at: u64, text: &str) -> Batch {
+    let mut doc = IndexDoc::new(note(row), room(row % 2), Moment(at), 0);
+    doc.text = Some(text.to_string());
+    entries_for(&vault.store.snapshot(), &doc, &ALL)
+}
+
+/// A vault of version 6 opened by this build and closed before an image was written: what it is lies in the old image,
+/// the old records and this build's own after them. Each open reads the same vault from those, and the first tick then
+/// writes the image.
+#[test]
+fn a_vault_of_before_opens_the_same_again_until_its_image_is_written() {
+    let (dir_now, dir_before) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let file_key = Arc::new(FileKey::generate());
+    let mut now = Bench::open(dir_now.path(), &file_key);
+    let mut before = Bench::open(dir_before.path(), &file_key);
+    let texts = ["tea walks the river", "sencha by the river", "京都のお茶", "a naïve e-mail"];
+    for ((row, at), text) in (0..).zip(1..).zip(texts) {
+        let batch = indexed(&now, row, at, text);
+        let old = as_before(&before.store.snapshot(), &note(row), batch.clone());
+        now.apply(at, batch);
+        before.apply(at, old);
+        if row == 1 {
+            before.handle.compact().unwrap();
+        }
+    }
+    drop(before);
+    let stamp = dir_before.path().join("oneiron.format");
+    let of_before = "core-store journal 6\nbuild test\n";
+    std::fs::write(&stamp, of_before).unwrap();
+
+    let same = |before: &Bench, now: &Bench, when: &str| {
+        assert_eq!(all(&before.store), all(&now.store), "{when}");
+        assert_eq!(found(&before.store), found(&now.store), "{when}");
+    };
+    let mut before = Bench::open(dir_before.path(), &file_key);
+    assert_ne!(std::fs::read_to_string(&stamp).unwrap(), of_before, "stamped as this build's");
+    same(&before, &now, "opened by this build");
+    drop(before);
+    before = Bench::open(dir_before.path(), &file_key);
+    same(&before, &now, "closed at once and opened again");
+    for vault in [&mut before, &mut now] {
+        let new = indexed(vault, 4, 5, "walking to the river");
+        vault.apply(5, new);
+        let new = indexed(vault, 5, 6, "sencha, tea, sencha");
+        vault.apply(6, new);
+        let erased = remove_entries(&vault.store.snapshot(), &note(0));
+        vault.apply(7, erased);
+    }
+    same(&before, &now, "written on");
+    drop(before);
+    before = Bench::open(dir_before.path(), &file_key);
+    same(&before, &now, "written on, closed and opened again");
+    let image = before.handle.compact_past_image(u64::MAX).unwrap();
+    assert!(image.is_some(), "its image is due however short its log is");
+    drop(before);
+    before = Bench::open(dir_before.path(), &file_key);
+    same(&before, &now, "opened from that image");
+    assert!(before.handle.compact_past_image(0).unwrap().is_none(), "and none is due now");
+}
+
+/// One posting or one word document of a row, written or deleted by itself (Memory writes the list alone): the vault
+/// reads and finds the same when its journal is read again and from the image written next, and an erase by the row
+/// key alone leaves no index row of it.
+#[test]
+fn a_row_whose_list_came_apart_opens_the_same_and_is_erased_whole() {
+    let encoded = encode_row_key(&note(0));
+    let listed = |vault: &Bench| {
+        let list = vault.store.snapshot().get(&RowKey::new(TABLE_ROW, encoded.clone()));
+        list.and_then(|row| row.read::<RowEntries>()).expect("the list of the row")
+    };
+    for write in ["posting gone", "document gone", "posting", "posting of a new term", "document"] {
+        let (dir, file_key) = (tempfile::tempdir().unwrap(), Arc::new(FileKey::generate()));
+        let mut vault = Bench::open(dir.path(), &file_key);
+        for (row, at, text) in [(0, 1, "tea walks the river"), (1, 2, "sencha by the river")] {
+            let batch = indexed(&vault, row, at, text);
+            vault.apply(at, batch);
+        }
+        let RowEntries { of, terms, .. } = listed(&vault);
+        let (length, place) = ([9, 0, 0, 0], of.place);
+        let posting = |term: &Id| posting_key(term, &encoded);
+        let put = |term: &Id| {
+            let body = Posting { of: of.clone(), frequency: [3, 0, 0, 0], length };
+            Batch::new().put(Draft::of(posting(term), TABLE_POSTING, place, &body))
+        };
+        let document = document_key(&of, &encoded);
+        let words = WordDocument { of: of.clone(), length };
+        let batch = match write {
+            "posting gone" => Batch::new().delete(posting(&terms[0])),
+            "document gone" => Batch::new().delete(document),
+            "posting" => put(&terms[0]),
+            "posting of a new term" => put(&term_id("sencha")),
+            _ => Batch::new().put(Draft::of(document, TABLE_DOCUMENT, place, &words)),
+        };
+        vault.apply(3, batch);
+        let live = (all(&vault.store), found(&vault.store));
+        for when in ["from its journal", "from its image"] {
+            if when == "from its image" {
+                vault.handle.compact().unwrap();
+            }
+            drop(vault);
+            vault = Bench::open(dir.path(), &file_key);
+            assert_eq!((all(&vault.store), found(&vault.store)), live, "{write}, {when}");
+        }
+        assert!(listed(&vault).counted.is_none(), "{write}: the rows beside it say the words");
+        for row in 0..2 {
+            let erased = remove_entries(&vault.store.snapshot(), &note(row));
+            vault.apply(4, erased);
+        }
+        let view = vault.store.snapshot();
+        let left = INDEX_TABLES.iter().filter(|table| !view.scan(table, &[]).is_empty()).count();
+        assert_eq!((left, view.word_index().unwrap().numbered().len()), (0, 0), "{write}");
     }
 }
