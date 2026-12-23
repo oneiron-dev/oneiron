@@ -128,7 +128,7 @@ fn every_word_a_refusal_in_the_bodies_names_is_among_the_declared_error_words() 
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.3.0 b7a77ec0dd5ebd2ee4f3854f914b3f764e6111bad0bb964ec276c33abacce025",
+        "0.4.0 dfbb3017dc209b13fb79a75ab9c1a829e23e9c7d1fd697cca4846d2216c3da09",
     );
 }
 

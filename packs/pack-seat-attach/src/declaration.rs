@@ -13,7 +13,7 @@ use core_pack_api::{
     VerbDecl, Version, Words, act_power_name,
 };
 
-pub const VERSION: Version = Version::new(0, 3, 0);
+pub const VERSION: Version = Version::new(0, 4, 0);
 
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 

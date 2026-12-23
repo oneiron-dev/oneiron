@@ -13,7 +13,7 @@ use core_pack_api::{
 };
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// The unit the price of a voice is quoted in: the payer line's own unit (a provider's price, from the input).
 pub const UNIT_PRICE: Name = Name::new("agentvoice.unit.price_minor");

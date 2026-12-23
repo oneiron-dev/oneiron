@@ -256,7 +256,7 @@ fn the_findings_written_for_a_review_are_its_ids_only_rows_and_a_triage_shown_fe
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.3.0 0ded3f95584a60e7da954e67823140e1061632b5442a337334dce4602e771577",
+        "0.4.0 13e50999ab118a1926450576088177cfe89b5970d461587068028e78b6a1255c",
     );
 }
 

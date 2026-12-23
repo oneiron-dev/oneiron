@@ -254,7 +254,7 @@ fn a_heard_cancel_goes_over_silence_or_an_older_unknown_only() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.3.0 1bbb888d04ed43f4838b8cd624e7b05936c90dc62632dae6a589be196c4de224",
+        "0.4.0 f5356fe787124956a549c7f213f4be24efd3c347025ef34e3fd4c4e37d1e3ead",
     );
 }
 

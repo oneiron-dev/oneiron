@@ -79,7 +79,7 @@ fn only_the_forcing_push_declares_the_protected_ref_guarded_effect() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.3.0 28b54f64e90147b48784d3fbf57be72686a10729bb635a67daa7940029d25eb6",
+        "0.4.0 44433cda76006911503fe76e514fb96fd98238d751ac1a63a84d9c1a34f8393b",
     );
 }
 

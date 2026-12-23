@@ -502,7 +502,7 @@ mod seat;
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.4.0 25189ec979fadb8ec05eba4888778279ba3d76a4202ac7fbb4b10522a89ec8b3",
+        "0.5.0 6bf2af5e04292f6fa4a6563da7e60ce88559a41297aae2f99ebf220a6a899760",
     );
 }
 

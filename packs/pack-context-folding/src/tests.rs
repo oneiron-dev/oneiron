@@ -43,7 +43,7 @@ mod body_rules {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.5.0 256acbf10c4010064882cd86e59129d4bdbcaa226411af4ef69c907ce33085b9",
+        "0.6.0 c402cb6fe4017a60b623cf64584901384a112d472751a9fb0cd14d302e780d5d",
     );
 }
 

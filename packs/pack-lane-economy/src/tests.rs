@@ -137,7 +137,7 @@ fn a_claim_row_with_no_binding_reads_back_as_written() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.2.0 8095d7e0cda2cdc3d529229a9d07f1f33720d8af8875aca1d0fdd9bf98610a82",
+        "0.3.0 bd092a0b149bbafd59d27915d39c374f135751226523caab512856580639b681",
     );
 }
 

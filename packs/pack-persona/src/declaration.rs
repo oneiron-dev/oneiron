@@ -18,7 +18,7 @@ use core_pack_api::{
 use core_pack_api::Citation;
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 4, 0);
+pub const VERSION: Version = Version::new(0, 5, 0);
 
 /// How many claims a card starts with (old `persona_snapshot/compile.rs`, `DEFAULT_CLAIM_CAP`).
 pub const SNAPSHOT_CLAIMS: i64 = 12;
