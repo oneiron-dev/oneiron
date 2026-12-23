@@ -517,6 +517,7 @@ mod kill_guard {
     struct TrackedEntry {
         start: ProcStartTime,
         pgid: i32,
+        direct_child: bool,
     }
 
     /// Proof that a process observation came from an explicit verified discovery path rather than
@@ -595,6 +596,7 @@ mod kill_guard {
                         TrackedEntry {
                             start: info.start,
                             pgid: info.pgid,
+                            direct_child: false,
                         },
                     );
                     if !info.zombie && self.boundary.is_pgid_allowed(info.pgid) {
@@ -611,14 +613,19 @@ mod kill_guard {
         pub(crate) fn observe_verified(
             &mut self,
             info: ObservedProc,
-            _proof: VerifiedDiscovery,
+            proof: VerifiedDiscovery,
         ) -> bool {
-            if !self.boundary.is_pid_allowed(info.pid) || info.start < self.boundary.run_start {
+            let direct_child = proof == VerifiedDiscovery::DirectChildOfSelf;
+            if !self.boundary.is_pid_allowed(info.pid)
+                || info.start < self.boundary.run_start
+                || (direct_child && info.ppid != self.boundary.self_pid)
+            {
                 return false;
             }
             match self.tracked.get_mut(&info.pid) {
                 Some(existing) if existing.start == info.start => {
                     existing.pgid = info.pgid;
+                    existing.direct_child |= direct_child;
                     if !info.zombie && self.boundary.is_pgid_allowed(info.pgid) {
                         self.pgids.insert(info.pgid);
                     }
@@ -630,6 +637,7 @@ mod kill_guard {
                         TrackedEntry {
                             start: info.start,
                             pgid: info.pgid,
+                            direct_child,
                         },
                     );
                     if !info.zombie && self.boundary.is_pgid_allowed(info.pgid) {
@@ -641,8 +649,9 @@ mod kill_guard {
         }
 
         /// Re-checks every currently tracked PID against `query_proc`:
-        /// - If the process is gone (`None`), has a different `start` time (PID reuse), or has
-        ///   `start < run_start`, drops it from `self.tracked` and records it in `dropped_pids`.
+        /// - If the process is gone (`None`), has a different `start` time (PID reuse), has
+        ///   `start < run_start`, or was tracked as a direct child whose `ppid` is no longer
+        ///   `self_pid`, drops it from `self.tracked` and records it in `dropped_pids`.
         /// - Updates `pgid` for verified entries and prunes `self.pgids` to ONLY those PGIDs that
         ///   currently have at least one verified live (`!zombie`) tracked member.
         pub(crate) fn prune_and_verify_tracked(
@@ -657,7 +666,9 @@ mod kill_guard {
             for (&pid, entry) in &mut self.tracked {
                 match query_proc(pid) {
                     Some(info)
-                        if info.start == entry.start && info.start >= self.boundary.run_start =>
+                        if info.start == entry.start
+                            && info.start >= self.boundary.run_start
+                            && (!entry.direct_child || info.ppid == self.boundary.self_pid) =>
                     {
                         entry.pgid = info.pgid;
                         if !info.zombie {
@@ -688,10 +699,17 @@ mod kill_guard {
             self.tracked.contains_key(&pid)
         }
 
-        pub(crate) fn matches_tracked(&self, pid: i32, start: ProcStartTime) -> bool {
-            self.tracked
-                .get(&pid)
-                .is_some_and(|entry| entry.start == start)
+        /// Drops a PID immediately after reaping it so a rapid OS PID reuse (even within the same
+        /// Linux clock tick) can never inherit the reaped process's tracked entry.
+        pub(crate) fn forget_reaped_pid(&mut self, pid: i32) -> bool {
+            self.tracked.remove(&pid).is_some()
+        }
+
+        pub(crate) fn matches_tracked(&self, info: ObservedProc) -> bool {
+            self.tracked.get(&info.pid).is_some_and(|entry| {
+                entry.start == info.start
+                    && (!entry.direct_child || info.ppid == self.boundary.self_pid)
+            })
         }
 
         pub(crate) fn tracked_pids(&self) -> Vec<i32> {
@@ -724,7 +742,10 @@ mod kill_guard {
                     dead_or_reused.push(pid);
                     continue;
                 };
-                if live.start != entry.start || live.start < self.boundary.run_start {
+                if live.start != entry.start
+                    || live.start < self.boundary.run_start
+                    || (entry.direct_child && live.ppid != self.boundary.self_pid)
+                {
                     dead_or_reused.push(pid);
                     reused_pids.insert(pid);
                     continue;
@@ -764,9 +785,9 @@ mod kill_guard {
                             drop_pgids.push(pgid);
                             continue;
                         }
-                        let has_verified_live_member = members.iter().any(|m| {
-                            !m.zombie && m.pgid == pgid && self.matches_tracked(m.pid, m.start)
-                        });
+                        let has_verified_live_member = members
+                            .iter()
+                            .any(|m| !m.zombie && m.pgid == pgid && self.matches_tracked(*m));
                         if !has_verified_live_member {
                             drop_pgids.push(pgid);
                             continue;
@@ -1138,7 +1159,7 @@ fn expand_verified_pgid(
         if info.pid != member_pid || info.pgid != pgid || info.start < boundary.run_start {
             continue;
         }
-        if !info.zombie && state.matches_tracked(info.pid, info.start) {
+        if !info.zombie && state.matches_tracked(info) {
             has_verified_live_member = true;
         }
         queried.push(info);
@@ -1471,9 +1492,7 @@ fn expand_linux_snapshot(snapshot: &[ObservedProc], state: &mut DescendantState)
     }
     let mut pgids: BTreeSet<i32> = snapshot
         .iter()
-        .filter(|p| {
-            !p.zombie && boundary.is_pgid_allowed(p.pgid) && state.matches_tracked(p.pid, p.start)
-        })
+        .filter(|p| !p.zombie && boundary.is_pgid_allowed(p.pgid) && state.matches_tracked(**p))
         .map(|p| p.pgid)
         .collect();
     loop {
@@ -1543,15 +1562,14 @@ fn linux_walk_descendants(roots: &[i32], state: &mut DescendantState) -> Option<
 }
 
 #[cfg(not(target_os = "macos"))]
-fn linux_reap_any_children() {
-    loop {
+fn linux_reap_any_children(watch: &GuestWatch) {
+    watch.reap_children_with(|| {
         #[allow(unsafe_code)]
         // SAFETY: `waitpid(-1, NULL, WNOHANG)` is a non-blocking reap of exited subreaper children.
-        let rc = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
-        if rc <= 0 {
-            break;
+        unsafe {
+            libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG)
         }
-    }
+    });
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -2604,7 +2622,7 @@ fn child_exited_unreaped(pid: u32) -> bool {
     }
     #[allow(unsafe_code)]
     // SAFETY: `siginfo_t` is a plain C struct; `waitid(WNOWAIT | WNOHANG)` probes without reaping.
-    let (ret, si_pid) = unsafe {
+    let (ret, si_pid, err) = unsafe {
         let mut info: libc::siginfo_t = std::mem::zeroed();
         let ret = libc::waitid(
             libc::P_PID,
@@ -2612,14 +2630,20 @@ fn child_exited_unreaped(pid: u32) -> bool {
             &raw mut info,
             libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
         );
+        let err = (ret != 0)
+            .then(|| std::io::Error::last_os_error().raw_os_error())
+            .flatten();
         #[cfg(target_os = "macos")]
         let si_pid = info.si_pid;
         #[cfg(not(target_os = "macos"))]
         let si_pid = info.si_pid();
-        (ret, si_pid)
+        (ret, si_pid, err)
     };
     if ret == 0 {
         return si_pid != 0;
+    }
+    if err == Some(libc::ECHILD) {
+        return true;
     }
     is_pid_gone_or_zombie(pid)
 }
@@ -2728,9 +2752,80 @@ impl GuestWatch {
         )
     }
 
+    #[cfg(test)]
+    fn for_test(boundary: KillBoundary) -> Self {
+        Self {
+            child_pid: AtomicU32::new(0),
+            state: AtomicU8::new(GUEST_RUNNING),
+            descendants: Mutex::new(DescendantState::new(boundary)),
+            _usr2_wr: None,
+            #[cfg(target_os = "macos")]
+            my_euid: 0,
+            #[cfg(target_os = "macos")]
+            same_sandbox_isolated: false,
+            #[cfg(target_os = "macos")]
+            run_token: None,
+            #[cfg(target_os = "macos")]
+            run_token_env: None,
+        }
+    }
+
     #[cfg(target_os = "macos")]
     fn run_token(&self) -> Option<&str> {
         self.run_token.as_deref()
+    }
+
+    /// Captures the newly spawned direct child's live identity BEFORE `child.wait_with_output()`
+    /// can reap it, then arms `child_pid` so watchdogs and teardown only signal it via verified
+    /// identity.
+    fn arm_child(&self, pid: u32) {
+        if let Ok(pid_i32) = i32::try_from(pid)
+            && pid_i32 > 1
+        {
+            #[cfg(target_os = "macos")]
+            let observed = query_proc_macos(pid_i32);
+            #[cfg(not(target_os = "macos"))]
+            let observed = query_proc_linux(pid_i32);
+
+            if let Some(info) = observed {
+                let mut state = self
+                    .descendants
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let _ = state.observe_verified(info, VerifiedDiscovery::DirectChildOfSelf);
+            }
+        }
+        self.child_pid.store(pid, Ordering::SeqCst);
+    }
+
+    /// Atomically clears `child_pid` when `pid` is reaped (whether by `child.wait_with_output()`
+    /// or by Linux subreaper `waitpid(-1)`) and drops `pid` from tracked descendants immediately.
+    fn note_reaped_pid(&self, pid: i32) {
+        if let Ok(pid_u32) = u32::try_from(pid)
+            && pid_u32 > 1
+        {
+            let _ = self
+                .child_pid
+                .compare_exchange(pid_u32, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
+        if pid > 1 {
+            let mut state = self
+                .descendants
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let _ = state.forget_reaped_pid(pid);
+        }
+    }
+
+    #[cfg(any(not(target_os = "macos"), test))]
+    fn reap_children_with(&self, mut wait_next: impl FnMut() -> libc::pid_t) {
+        loop {
+            let rc = wait_next();
+            if rc <= 0 {
+                break;
+            }
+            self.note_reaped_pid(rc as i32);
+        }
     }
 
     fn mark_parent_gone(&self) -> bool {
@@ -2859,7 +2954,7 @@ impl GuestWatch {
         let deadline = Instant::now() + TEARDOWN_SWEEP_DEADLINE;
         loop {
             #[cfg(not(target_os = "macos"))]
-            linux_reap_any_children();
+            linux_reap_any_children(self);
             let targets = self.scan_and_plan_targets();
             if targets.is_empty() {
                 return;
@@ -2914,32 +3009,27 @@ fn guest_group_target() -> Option<libc::pid_t> {
 
 const TEARDOWN_SWEEP_DEADLINE: Duration = Duration::from_millis(350);
 
-/// Tears down EVERY tracked external descendant PGID and descendant PID first, then signals our
-/// own guest process group (`PGID_2`) with `SIGKILL` and exits immediately. Never returns.
+/// Tears down EVERY tracked external descendant PGID and descendant PID first (including the
+/// direct child strictly via verified process identity), then signals our own guest process group
+/// (`PGID_2`) with `SIGKILL` and exits immediately. Never returns.
 fn kill_guest_group_and_exit(watch: &GuestWatch) -> ! {
     let deadline = Instant::now() + TEARDOWN_SWEEP_DEADLINE;
     loop {
-        #[cfg(not(target_os = "macos"))]
-        linux_reap_any_children();
         let targets = watch.scan_and_plan_targets();
         if targets.is_empty() {
+            #[cfg(not(target_os = "macos"))]
+            linux_reap_any_children(watch);
             break;
         }
         for target in targets {
             send_safe_target(target, libc::SIGKILL);
         }
+        #[cfg(not(target_os = "macos"))]
+        linux_reap_any_children(watch);
         if Instant::now() >= deadline {
             break;
         }
         std::thread::sleep(Duration::from_millis(5));
-    }
-    let pid = watch.child_pid.load(Ordering::SeqCst);
-    if pid > 1 {
-        #[allow(unsafe_code)]
-        // SAFETY: `pid` is our live unreaped child while `> 1`.
-        unsafe {
-            let _ = libc::kill(pid as libc::pid_t, libc::SIGKILL);
-        }
     }
     if let Some(target) = guest_group_target() {
         #[allow(unsafe_code)]
@@ -2976,14 +3066,6 @@ fn graceful_teardown_on_parent_gone(watch: &GuestWatch) -> ! {
         // namespace where this process is PID 1.
         unsafe {
             let _ = libc::kill(target, libc::SIGTERM);
-        }
-    }
-    let pid = watch.child_pid.load(Ordering::SeqCst);
-    if pid > 1 {
-        #[allow(unsafe_code)]
-        // SAFETY: `pid` is our live unreaped child while `> 1`.
-        unsafe {
-            let _ = libc::kill(pid as libc::pid_t, libc::SIGTERM);
         }
     }
     const GRACE: Duration = Duration::from_millis(400);
@@ -3286,14 +3368,18 @@ fn spawn_watched(
     }
     let mut child = command.spawn()?;
     let pid = child.id();
-    watch.child_pid.store(pid, Ordering::SeqCst);
+    watch.arm_child(pid);
     let _ = watch.scan_descendants();
     if watch.stopping() {
         kill_guest_group_and_exit(watch);
     }
     drop(child.stdin.take());
     let output = child.wait_with_output();
-    watch.child_pid.store(0, Ordering::SeqCst);
+    if let Ok(pid_i32) = i32::try_from(pid) {
+        watch.note_reaped_pid(pid_i32);
+    } else {
+        watch.child_pid.store(0, Ordering::SeqCst);
+    }
     if watch.stopping() {
         kill_guest_group_and_exit(watch);
     }
@@ -4393,6 +4479,138 @@ mod tests {
                 "forbidden {forbidden} in {raw_args:?}"
             );
         }
+    }
+
+    #[test]
+    fn linux_reap_clears_matching_child_pid_and_drops_reaped_descendants() {
+        let t0 = ProcStartTime { sec: 0, usec: 100 };
+        let t1 = ProcStartTime { sec: 0, usec: 120 };
+        let boundary = KillBoundary {
+            self_pid: 200,
+            self_pgid: 200,
+            host_pid: Some(100),
+            host_pgid: Some(100),
+            run_start: t0,
+        };
+        let watch = GuestWatch::for_test(boundary);
+        let direct_child = ObservedProc {
+            pid: 410,
+            ppid: 200,
+            pgid: 200,
+            start: t1,
+            zombie: false,
+        };
+        let descendant = ObservedProc {
+            pid: 420,
+            ppid: 410,
+            pgid: 420,
+            start: t1,
+            zombie: false,
+        };
+        {
+            let mut state = watch.descendants.lock().unwrap();
+            assert!(state.observe_verified(direct_child, VerifiedDiscovery::DirectChildOfSelf));
+            assert!(state.observe_verified(descendant, VerifiedDiscovery::ChildOfVerifiedParent));
+        }
+        watch.child_pid.store(410, Ordering::SeqCst);
+
+        // Reaping an unrelated descendant clears it from `descendants` without disarming `child_pid`.
+        let mut first_batch = [420 as libc::pid_t, 0].into_iter();
+        watch.reap_children_with(|| first_batch.next().unwrap_or(0));
+        assert_eq!(watch.child_pid.load(Ordering::SeqCst), 410);
+        {
+            let state = watch.descendants.lock().unwrap();
+            assert!(state.contains_pid(410));
+            assert!(!state.contains_pid(420));
+        }
+
+        // Reaping the direct child immediately zeroes `watch.child_pid` and drops its tracked entry.
+        let mut second_batch = [410 as libc::pid_t, 0].into_iter();
+        watch.reap_children_with(|| second_batch.next().unwrap_or(0));
+        assert_eq!(watch.child_pid.load(Ordering::SeqCst), 0);
+        {
+            let state = watch.descendants.lock().unwrap();
+            assert!(!state.contains_pid(410));
+        }
+    }
+
+    #[test]
+    fn reaped_and_reused_direct_child_pid_is_never_targeted_before_child_pid_clears() {
+        let t0 = ProcStartTime { sec: 0, usec: 100 };
+        let t1 = ProcStartTime { sec: 0, usec: 120 };
+        let t2 = ProcStartTime { sec: 0, usec: 125 };
+        let boundary = KillBoundary {
+            self_pid: 200,
+            self_pgid: 200,
+            host_pid: Some(100),
+            host_pgid: Some(100),
+            run_start: t0,
+        };
+        let direct_child = ObservedProc {
+            pid: 410,
+            ppid: 200,
+            pgid: 200,
+            start: t1,
+            zombie: false,
+        };
+
+        // Simulate `child.wait_with_output()` reaping `410` and an unrelated process reusing PID 410
+        // BEFORE `watch.child_pid` is zeroed — both at a later tick (`t2`) and even within the
+        // same Linux 10ms clock tick (`t1`).
+        for reused_start in [t2, t1] {
+            let mut state = DescendantState::new(boundary);
+            assert!(state.observe_verified(direct_child, VerifiedDiscovery::DirectChildOfSelf));
+
+            let stranger = ObservedProc {
+                pid: 410,
+                ppid: 1,
+                pgid: 999,
+                start: reused_start,
+                zombie: false,
+            };
+            let table: BTreeMap<i32, ObservedProc> = [(410, stranger)].into_iter().collect();
+
+            let _ = walk_descendants_with(
+                &[200, 410],
+                &mut state,
+                |pid| table.get(&pid).copied(),
+                |ppid| {
+                    Some(
+                        table
+                            .values()
+                            .filter(|p| p.ppid == ppid)
+                            .map(|p| p.pid)
+                            .collect(),
+                    )
+                },
+                |pgid| {
+                    Some(
+                        table
+                            .values()
+                            .filter(|p| p.pgid == pgid)
+                            .map(|p| p.pid)
+                            .collect(),
+                    )
+                },
+            );
+            assert!(
+                !state.contains_pid(410),
+                "reused PID 410 (start={reused_start:?}) must be dropped"
+            );
+
+            let targets = state.plan_targets(
+                |pid| table.get(&pid).copied(),
+                |pgid| Some(table.values().copied().filter(|p| p.pgid == pgid).collect()),
+            );
+            assert!(
+                targets.is_empty(),
+                "reused direct-child PID must never produce kill targets, got {targets:?}"
+            );
+        }
+
+        // `waitid(P_PID, non_child, ...)` returns ECHILD; `child_exited_unreaped` must treat a
+        // live non-child PID (such as a reused PID after `spawn_watched` reaped our child) as exited.
+        assert!(child_exited_unreaped(std::process::id()));
     }
 
     proptest! {
