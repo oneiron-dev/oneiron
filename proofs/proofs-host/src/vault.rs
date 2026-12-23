@@ -280,11 +280,6 @@ impl Vault {
     /// The next moment (10 ms on) and the next call's id: every act of a test is later than the one before.
     fn step(&mut self) -> CallId {
         self.machine.later(10);
-        self.next_call()
-    }
-
-    /// The next call's id alone, for a telling that moves the clock itself.
-    fn next_call(&mut self) -> CallId {
         self.calls += 1;
         CallId::of(&[b"proofs host call", &[self.number], &self.calls.to_le_bytes()])
     }
@@ -301,7 +296,7 @@ impl Vault {
             let owner = self.host().gate().first_person().expect("a hosted vault has its first person");
             return self.call_signed_in(owner, verb, frame, place);
         }
-        let call = self.next_call();
+        let call = self.step();
         self.dispatch_call(who, call, verb, frame, place)
     }
 
