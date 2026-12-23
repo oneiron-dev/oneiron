@@ -1,17 +1,30 @@
 //! The clock of leads, `oneiron host clock`, on a [`Home`]: the Owner's Settings that arm it, the profile it is
 //! started with, the program run beside a test, and a receiver outside it that keeps what it accepted.
 
-use super::{Team, id, private};
-use crate::program::{Home, Seat, now_ms, program, read, script, text, wait_for};
+use super::Team;
+#[cfg(target_os = "linux")]
+use super::{id, private};
+use crate::program::{Home, Seat, now_ms, text, wait_for};
+#[cfg(target_os = "linux")]
+use crate::program::{program, read, script};
+#[cfg(target_os = "linux")]
 use core_pack_api::base::fingerprint::Id;
+#[cfg(target_os = "linux")]
 use host_node::clock::handoff::{Acceptance, Outcome, Reply, Request, Status};
 use serde_json::{Value, json};
+#[cfg(target_os = "linux")]
 use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
 use std::io::{BufRead, BufReader, Write};
+#[cfg(target_os = "linux")]
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
+#[cfg(target_os = "linux")]
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "linux")]
 use std::thread::JoinHandle;
 
 impl Home {
@@ -52,6 +65,7 @@ impl Home {
     }
 
     /// The profile of the clock for this team, its harness a script of the shell that is run in the folder `new`.
+    #[cfg(target_os = "linux")]
     pub fn profile(&self, team: &Team, harness: &str, receivers: &[&Peer]) -> PathBuf {
         for seat in [&team.lead, &team.carrier] {
             let folder = seat.folder.to_str().expect("a plain path");
@@ -106,6 +120,7 @@ impl Home {
 }
 
 /// A program's home where the clock carries for one team, and a receiver for each kind of request.
+#[cfg(target_os = "linux")]
 pub struct Carrying {
     pub peers: Vec<Peer>,
     pub team: Team,
@@ -113,6 +128,7 @@ pub struct Carrying {
     profile: PathBuf,
 }
 
+#[cfg(target_os = "linux")]
 impl Carrying {
     pub fn to(kinds: &[&str], harness: &str) -> Carrying {
         let home = Home::with(&["notes", "talk", "tasks", "gpu"]);
@@ -222,11 +238,14 @@ impl Drop for Clock {
     }
 }
 
+#[cfg(target_os = "linux")]
 type Kept = Arc<Mutex<BTreeMap<Id, Reply>>>;
+#[cfg(target_os = "linux")]
 type Heard = Arc<Mutex<Vec<Request>>>;
 
 /// A receiver outside the clock: a person of the vault at a socket of their own, who accepts each item once and
 /// answers a look-up from what they kept.
+#[cfg(target_os = "linux")]
 pub struct Peer {
     pub seat: Value,
     pub socket: PathBuf,
@@ -235,6 +254,7 @@ pub struct Peer {
     worker: Option<JoinHandle<()>>,
 }
 
+#[cfg(target_os = "linux")]
 impl Peer {
     /// A person in the team's room who may post there, listening for items of this kind.
     pub fn listen(home: &Home, room: &Value, kind: &str) -> Peer {
@@ -331,6 +351,7 @@ impl Peer {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for Peer {
     /// What failed in the receiver's thread fails its test here, unless the test is failing already.
     fn drop(&mut self) {
@@ -344,7 +365,7 @@ impl Drop for Peer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use core_pack_api::rows::scope::Place;

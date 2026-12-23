@@ -802,6 +802,7 @@ impl Company {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn private(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))

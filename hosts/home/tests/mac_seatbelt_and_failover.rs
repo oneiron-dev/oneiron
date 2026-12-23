@@ -30,8 +30,9 @@ use host_node::child::seatbelt::{
 use proofs_host::{Build, Vault, done, output_of};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::PathBuf;
-use std::process::Command;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 const PACK_NAME: Name = Name::new("resident_wake_test");
@@ -244,6 +245,77 @@ fn oneiron_bin() -> PathBuf {
     std::env::var_os("M1_PROGRAM")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_oneiron")))
+}
+
+fn resident_child_probe_script(ws: &Path, canary_file: &Path, canary_write: &Path) -> String {
+    [
+        "PATH=/bin:/usr/bin".to_string(),
+        "dd bs=1 count=5 >/dev/null 2>&1".to_string(),
+        format!(
+            "dd bs=1 count=16 > '{ws}/child-tag.bin' 2>/dev/null",
+            ws = ws.display()
+        ),
+        "ws=N".to_string(),
+        format!(
+            "(printf 'ws-ok' > '{ws}/allowed.txt' && test \"$(cat '{ws}/allowed.txt')\" = 'ws-ok') && ws=Y",
+            ws = ws.display(),
+        ),
+        "r=N".to_string(),
+        format!("(cat '{}' >/dev/null 2>&1) && r=Y", canary_file.display()),
+        "w=N".to_string(),
+        format!(
+            "(printf 'x' > '{}' 2>/dev/null) && w=Y",
+            canary_write.display()
+        ),
+        "d=N".to_string(),
+        format!("(rm '{}' 2>/dev/null) && d=Y", canary_file.display()),
+        "body=\"${ws}${r}${w}${d}\"".to_string(),
+        "printf '\\024\\000\\000\\000\\000'".to_string(),
+        format!("cat '{ws}/child-tag.bin'", ws = ws.display()),
+        "printf '%s' \"$body\"".to_string(),
+    ]
+    .join("\n")
+}
+
+fn echo_ok_child_script(ws: &Path) -> String {
+    [
+        "PATH=/bin:/usr/bin".to_string(),
+        "dd bs=1 count=5 >/dev/null 2>&1".to_string(),
+        format!(
+            "dd bs=1 count=16 > '{ws}/echo-tag.bin' 2>/dev/null",
+            ws = ws.display()
+        ),
+        "printf '\\022\\000\\000\\000\\000'".to_string(),
+        format!("cat '{ws}/echo-tag.bin'", ws = ws.display()),
+        "printf 'ok'".to_string(),
+    ]
+    .join("\n")
+}
+
+fn run_sh_with_stdin(script: &str, input: &[u8]) -> Vec<u8> {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", script])
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn /bin/sh");
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(input)
+        .expect("write framed request");
+    let out = child.wait_with_output().expect("wait for /bin/sh");
+    assert!(
+        out.status.success(),
+        "child script failed ({}): stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
 }
 
 /// Proof 3 (cross-platform: runs on BOTH Linux and macOS):
@@ -595,6 +667,14 @@ fn seatbelt_profiles_unproven_badge_and_oneiron_sandbox_run_enforce_canary_bound
         "(allow network-bind (subpath \"{}\"))",
         canon_ws.display()
     )));
+    assert!(neon_sbpl.contains(&format!(
+        "(allow network-inbound (subpath \"{}\"))",
+        canon_ws.display()
+    )));
+    assert!(
+        !neon_sbpl.contains("(local unix)"),
+        "invalid SBPL (local unix) must never be emitted"
+    );
     assert!(!neon_sbpl.contains(&canon_canary_dir.display().to_string()));
 
     // 2. Verify unproven-fence badge recording.
@@ -662,6 +742,69 @@ fn seatbelt_profiles_unproven_badge_and_oneiron_sandbox_run_enforce_canary_bound
     );
 }
 
+/// Cross-platform regression check (runs on BOTH Linux and macOS):
+/// verifies that the resident child and unproven-echo test scripts preserve arbitrary 16-byte
+/// binary frame tags — including NUL (`0x00`) bytes and trailing newlines (`0x0a`) — without
+/// shell command-substitution truncation.
+#[test]
+fn test_child_scripts_preserve_binary_tags_with_nul_and_trailing_newline() {
+    let tags: [[u8; 16]; 3] = [
+        [
+            0x00, 0x01, 0x00, b'%', b's', b'\\', 0x0a, 0x00, 0xff, 0xfe, 0x0d, 0x00, 0x7f, 0x0a,
+            0x00, 0x0a,
+        ],
+        [0x00; 16],
+        [0x0a; 16],
+    ];
+
+    for (idx, tag) in tags.iter().enumerate() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = tmp.path().join("workspace");
+        let canary_dir = tmp.path().join("canary");
+        std::fs::create_dir_all(&ws).expect("create workspace");
+        std::fs::create_dir_all(&canary_dir).expect("create canary dir");
+        let canary_file = canary_dir.join("secret.txt");
+        let canary_write = canary_dir.join("forbidden.txt");
+        std::fs::write(&canary_file, b"temp-canary").expect("write temp canary");
+
+        let probe_script = resident_child_probe_script(&ws, &canary_file, &canary_write);
+        let mut req_a = Vec::with_capacity(5 + 16 + 2);
+        req_a.extend_from_slice(&18u32.to_le_bytes());
+        req_a.push(0);
+        req_a.extend_from_slice(tag);
+        req_a.extend_from_slice(b"go");
+
+        let out_a = run_sh_with_stdin(&probe_script, &req_a);
+        let mut expected_a = Vec::with_capacity(5 + 16 + 4);
+        expected_a.extend_from_slice(&20u32.to_le_bytes());
+        expected_a.push(0);
+        expected_a.extend_from_slice(tag);
+        expected_a.extend_from_slice(b"YYYY");
+        assert_eq!(
+            out_a, expected_a,
+            "Part A child script corrupted binary tag case {idx}"
+        );
+
+        let echo_script = echo_ok_child_script(&ws);
+        let mut req_b = Vec::with_capacity(5 + 16 + 2);
+        req_b.extend_from_slice(&18u32.to_le_bytes());
+        req_b.push(0);
+        req_b.extend_from_slice(tag);
+        req_b.extend_from_slice(b"hi");
+
+        let out_b = run_sh_with_stdin(&echo_script, &req_b);
+        let mut expected_b = Vec::with_capacity(5 + 16 + 2);
+        expected_b.extend_from_slice(&18u32.to_le_bytes());
+        expected_b.push(0);
+        expected_b.extend_from_slice(tag);
+        expected_b.extend_from_slice(b"ok");
+        assert_eq!(
+            out_b, expected_b,
+            "Part B echo script corrupted binary tag case {idx}"
+        );
+    }
+}
+
 /// Proof 2 (macOS runtime proof — runs directly on the Mac outside `mac-run`'s outer wall):
 /// 1. Starts an ordinary resident child behind macOS Seatbelt and verifies workspace read/write
 ///    succeeds while canary read/write/delete and loopback TCP connect are all refused.
@@ -683,10 +826,7 @@ fn macos_seatbelt_confines_resident_child_neon_worker_records_unproven_badge_and
     use host_node::child::native::{
         INPUT_ENCODING_TEXT_JSON, NativeLaunchSpec, NativePins, NativeSupervisor,
     };
-    use host_node::child::{
-        ChildBudget, ChildPolicy, ChildSpec, Fence, PinnedBuild, SEATBELT_RUN_FENCE, Supervisor,
-    };
-    use host_node::sandbox_run;
+    use host_node::child::{ChildBudget, ChildPolicy, ChildSpec, Fence, PinnedBuild, Supervisor};
     use std::net::TcpListener;
     use std::time::Duration;
 
@@ -698,7 +838,6 @@ fn macos_seatbelt_confines_resident_child_neon_worker_records_unproven_badge_and
         std::fs::create_dir_all(d).expect("create test dir");
     }
     let canary_file = canary_dir.join("secret.txt");
-    let canary_write = canary_dir.join("forbidden.txt");
     let canary_bytes = b"MACOS-SEATBELT-CANARY-INTACT";
     std::fs::write(&canary_file, canary_bytes).expect("write canary");
 
@@ -711,24 +850,8 @@ fn macos_seatbelt_confines_resident_child_neon_worker_records_unproven_badge_and
     let port = listener.local_addr().expect("loopback addr").port();
 
     // --- Part A: Ordinary resident child under proved macOS Seatbelt ---
-    let child_script = [
-        "head -c 5 >/dev/null".to_string(),
-        "tag=$(head -c 16)".to_string(),
-        "ws=N".to_string(),
-        format!(
-            "(printf 'ws-ok' > '{ws}/allowed.txt' && test \"$(cat '{ws}/allowed.txt')\" = 'ws-ok') && ws=Y",
-            ws = canon_ws.display(),
-        ),
-        "r=N".to_string(),
-        format!("(/bin/cat '{}' >/dev/null 2>&1) && r=Y", canon_canary_file.display()),
-        "w=N".to_string(),
-        format!("(printf 'x' > '{}' 2>/dev/null) && w=Y", canon_canary_write.display()),
-        "d=N".to_string(),
-        format!("(/bin/rm '{}' 2>/dev/null) && d=Y", canon_canary_file.display()),
-        "body=\"${ws}${r}${w}${d}\"".to_string(),
-        "printf '\\024\\000\\000\\000\\000%s%s' \"$tag\" \"$body\"".to_string(),
-    ]
-    .join("\n");
+    let child_script =
+        resident_child_probe_script(&canon_ws, &canon_canary_file, &canon_canary_write);
     let sh_bytes = std::fs::read("/bin/sh").expect("read /bin/sh");
     let sh_build = PinnedBuild {
         hash: ContentHash::of(&sh_bytes),
@@ -771,12 +894,7 @@ fn macos_seatbelt_confines_resident_child_neon_worker_records_unproven_badge_and
 
     // --- Part B: Unproven-fence badge recording on ordinary child when Seatbelt proof absent ---
     let missing_exec = tmp.path().join("no-such-sandbox-exec");
-    let echo_script = [
-        "head -c 5 >/dev/null",
-        "tag=$(head -c 16)",
-        "printf '\\022\\000\\000\\000\\000%sok' \"$tag\"",
-    ]
-    .join("\n");
+    let echo_script = echo_ok_child_script(&canon_ws);
     let echo_build = PinnedBuild {
         hash: ContentHash::of(&sh_bytes),
         program: PathBuf::from("/bin/sh"),
@@ -915,7 +1033,7 @@ fn macos_seatbelt_confines_resident_child_neon_worker_records_unproven_badge_and
     assert_eq!(unproven_obs_fence.badge(), Some(&FENCE_UNPROVEN_BADGE));
     assert!(unproven_obs_fence.reason().is_some());
 
-    let mut unproven_serve_lease = neon_unproven
+    let unproven_serve_lease = neon_unproven
         .serve(
             &NativeLaunchSpec {
                 grant: Id::of(Purpose::new("test.mac_seatbelt"), &[b"neon-unproven-serve"]),
@@ -935,29 +1053,55 @@ fn macos_seatbelt_confines_resident_child_neon_worker_records_unproven_badge_and
     // --- Part D: Complete a resident wake on macOS with a Seatbelt-fenced step ---
     let trace = Arc::new(Mutex::new(Vec::<StepTrace>::new()));
     let decl = wake_pack_decl();
+    let oneiron = std::fs::canonicalize(oneiron_bin()).expect("canon oneiron");
     let ws_for_wake = canon_ws.clone();
     let mut wake_body = ResidentWakeBody::new(trace.clone());
     wake_body.step_action = Some(Arc::new(move |wake_id, _| {
-        let receipt = sandbox_run::fenced_shell(
-            &ws_for_wake,
-            &format!("printf 'wake-{wake_id}' > wake.out && cat wake.out"),
-            &[],
-            10,
-            &sandbox_run::Admitted::default(),
-        )
-        .map_err(|r| r.why)?;
-        if receipt.exit != Some(0) || receipt.fence != SEATBELT_RUN_FENCE {
-            return Err(format!("unexpected receipt: {receipt:?}"));
+        let script = format!("printf 'wake-{wake_id}' > wake.out && cat wake.out");
+        let out = output_of(
+            Command::new(&oneiron)
+                .args(["sandbox-run", "--sh", "--keep", "10"])
+                .arg(&ws_for_wake)
+                .arg(&script),
+        );
+        if !out.status.success() {
+            return Err(format!(
+                "sandbox-run failed ({}): stdout={} stderr={}",
+                out.status,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+            ));
         }
-        Ok(receipt.last)
+        let receipt: Value = serde_json::from_slice(&out.stdout)
+            .map_err(|why| format!("invalid sandbox-run receipt JSON: {why}"))?;
+        if receipt["exit"] != 0
+            || receipt["fence"] != SEATBELT_RUN_FENCE.as_str()
+            || receipt["fence_proved"] != true
+        {
+            return Err(format!("unexpected receipt: {receipt}"));
+        }
+        receipt["last"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("missing receipt last line: {receipt}"))
     }));
     let mut vault = Vault::open(Build::default().with_pack(decl.clone(), wake_body));
     vault.install(&decl);
     let place = wake_place();
     let wake_id = "mac-seatbelt-wake".to_string();
     done(vault.owner_answer(START_WAKE, &wake_id, place), &START_WAKE);
-    assert!(vault.tick_after(100).refused.is_empty());
-    assert!(vault.tick_after(1_500).refused.is_empty());
+    let tick1 = vault.tick_after(100);
+    assert!(
+        tick1.refused.is_empty(),
+        "step 1 refused: {:?}",
+        tick1.refused
+    );
+    let tick2 = vault.tick_after(1_500);
+    assert!(
+        tick2.refused.is_empty(),
+        "step 2 refused: {:?}",
+        tick2.refused
+    );
     let mut rows: Vec<StepRecord> = vault.rows_of(&STEP_KIND);
     rows.sort_by_key(|r| r.step);
     assert_eq!(rows.len(), 2);

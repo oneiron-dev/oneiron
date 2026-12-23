@@ -298,9 +298,8 @@ pub fn sbpl_quote(path: &Path) -> io::Result<String> {
 ///    only (never write).
 /// 4. `writable` directories (workspace / run_dir / scratch) receive read/write/exec.
 /// 5. Network stays completely denied when `sockets == false`; when `sockets == true`, local
-///    `AF_UNIX` bind/outbound is permitted ONLY under `writable` / `socket_files` (with
-///    `network-inbound (local unix)` for accepting on its own bound socket), followed by explicit
-///    IPv4/IPv6 denies.
+///    `AF_UNIX` bind/inbound/outbound is permitted ONLY under `writable` (and outbound connect
+///    to carried `socket_files`), followed by explicit IPv4/IPv6 denies.
 pub fn render_profile(policy: &SeatbeltPolicy) -> io::Result<String> {
     let exe_q = sbpl_quote(&policy.executable)?;
     let mut readable: Vec<PathBuf> = policy.readable.clone();
@@ -451,6 +450,7 @@ pub fn render_profile(policy: &SeatbeltPolicy) -> io::Result<String> {
     if policy.sockets {
         for q in &writable_q {
             let _ = writeln!(sb, "(allow network-bind (subpath {q}))");
+            let _ = writeln!(sb, "(allow network-inbound (subpath {q}))");
             let _ = writeln!(sb, "(allow network-outbound (subpath {q}))");
         }
         for q in &socket_files_q {
@@ -458,7 +458,6 @@ pub fn render_profile(policy: &SeatbeltPolicy) -> io::Result<String> {
             let _ = writeln!(sb, "(allow file-write-data (literal {q}))");
             let _ = writeln!(sb, "(allow network-outbound (literal {q}))");
         }
-        sb.push_str("(allow network-inbound (local unix))\n");
         sb.push_str("(deny network-bind (local ip))\n");
         sb.push_str("(deny network-inbound (local ip))\n");
         sb.push_str("(deny network-outbound (remote ip))\n");
@@ -527,14 +526,62 @@ mod tests {
             profile.contains("(allow network-bind (subpath \"/private/tmp/nf-a1b2c3d4e5f6\"))")
         );
         assert!(
+            profile.contains("(allow network-inbound (subpath \"/private/tmp/nf-a1b2c3d4e5f6\"))")
+        );
+        assert!(
             profile.contains("(allow network-outbound (subpath \"/private/tmp/nf-a1b2c3d4e5f6\"))")
         );
-        assert!(profile.contains("(allow network-inbound (local unix))"));
+        assert!(
+            !profile.contains("(local unix)"),
+            "invalid SBPL (local unix) must never be emitted"
+        );
         assert!(profile.contains("(deny network-bind (local ip))"));
         assert!(profile.contains("(deny network-inbound (local ip))"));
         assert!(profile.contains("(deny network-outbound (remote ip))"));
         assert!(!profile.contains("(allow file-read* (subpath \"/private/tmp\"))"));
         assert!(!profile.contains("(allow file-write* (subpath \"/private/tmp\"))"));
+    }
+
+    #[test]
+    fn sockets_enabled_profile_scopes_network_inbound_to_each_writable_dir_and_denies_ip() {
+        let policy = SeatbeltPolicy::for_child(
+            PathBuf::from("/private/tmp/sealed-carry/build"),
+            vec![PathBuf::from("/usr"), PathBuf::from("/bin")],
+            vec![
+                PathBuf::from("/private/tmp/run-case/workspace"),
+                PathBuf::from("/private/tmp/run-case/scratch"),
+            ],
+            Vec::new(),
+            vec![PathBuf::from("/private/tmp/doors/seat.sock")],
+            true,
+            true,
+        );
+        let profile = render_profile(&policy).expect("sockets profile renders");
+        for dir in [
+            "/private/tmp/run-case/workspace",
+            "/private/tmp/run-case/scratch",
+        ] {
+            assert!(profile.contains(&format!("(allow network-bind (subpath \"{dir}\"))")));
+            assert!(profile.contains(&format!("(allow network-inbound (subpath \"{dir}\"))")));
+            assert!(profile.contains(&format!("(allow network-outbound (subpath \"{dir}\"))")));
+        }
+        assert!(
+            profile.contains("(allow network-outbound (literal \"/private/tmp/doors/seat.sock\"))")
+        );
+        assert!(
+            !profile.contains("(allow network-bind (literal \"/private/tmp/doors/seat.sock\"))")
+        );
+        assert!(
+            !profile.contains("(allow network-inbound (literal \"/private/tmp/doors/seat.sock\"))")
+        );
+        assert!(
+            !profile.contains("(local unix)"),
+            "invalid SBPL (local unix) must never be emitted"
+        );
+        assert!(profile.contains("(deny network*)"));
+        assert!(profile.contains("(deny network-bind (local ip))"));
+        assert!(profile.contains("(deny network-inbound (local ip))"));
+        assert!(profile.contains("(deny network-outbound (remote ip))"));
     }
 
     #[test]
@@ -630,6 +677,14 @@ mod tests {
             prop_assert!(!profile.contains(&canary_q));
             prop_assert!(!profile.contains("(allow file-read* (subpath \"/private/tmp/case\"))"));
             prop_assert!(!profile.contains("(allow file-write* (subpath \"/private/tmp/case\"))"));
+            prop_assert!(!profile.contains("(local unix)"));
+            if sockets {
+                let expected_inbound = format!("(allow network-inbound (subpath {ws_q}))");
+                prop_assert!(profile.contains(&expected_inbound));
+                prop_assert!(profile.contains("(deny network-bind (local ip))"));
+                prop_assert!(profile.contains("(deny network-inbound (local ip))"));
+                prop_assert!(profile.contains("(deny network-outbound (remote ip))"));
+            }
         }
     }
 }
