@@ -14,7 +14,7 @@
 mod laboratory;
 
 use core_base::register::Name;
-use core_decls::grant::{EndChoice, GrantKind, Reach};
+use core_decls::grant::{EndChoice, GrantKind, Reach, roles};
 use core_decls::setting::{
     CompareRule, KeyDecl, PlaceKind, SetBy, Slot, SlotRevision, SlotStanding, SlotValue, Value,
     ValueInForce,
@@ -705,4 +705,528 @@ fn multi_write_negative_never_counts_beyond_reach() {
             *expected_second
         );
     }
+}
+
+#[test]
+fn nested_parent_grant_direct_and_role_set_clear_count_at_child_across_sync_and_refold() {
+    let pack = projset_pack();
+    let mut lab = Lab::with_packs(vec![pack.clone()]);
+    let mut peer = lab.pair_in_full_with_packs(&[pack]);
+    lab.exchange(&mut peer);
+
+    let (proj_p, place_p) = lab.start_project("Parent P", None);
+    let (proj_c, place_c) = lab.start_project_under("Child C", proj_p, None);
+    let (_proj_s, place_s) = lab.start_project_under("Sibling S", proj_p, None);
+    let (_proj_u, place_u) = lab.start_project("Unrelated U", None);
+    let slot_c = SettingPlace::Project(proj_c.0);
+
+    let chain_c = core_project::parent_chain(&lab.rows(), proj_c).expect("child parent chain");
+    assert!(
+        chain_c.nearest_first().contains(&place_p),
+        "child project chain must include parent project P"
+    );
+
+    // Non-Owner holder with direct standing `setting.set` Grant at parent project P.
+    let bob = lab.let_in("Bob", &[]);
+    lab.give_at(bob.holder(), &[setting::SET], place_p);
+
+    // Non-Owner holder with role-based standing `setting.set` Grant at parent project P.
+    lab.add_role_powers(roles::STEWARD, &[setting::SET]);
+    let cara = lab.let_in("Cara", &[]);
+    lab.give_role_at(cara.holder(), roles::STEWARD, place_p);
+
+    for (label, actor, val_set, val_refold) in [
+        ("direct", &bob, "child-direct", "refold-direct"),
+        ("role", &cara, "child-role", "refold-role"),
+    ] {
+        // 1. Set normal Sync::Vault key at child project C.
+        let set_args = SlotValue {
+            key: NORMAL_KEY,
+            place: slot_c,
+            value: Value::Text(val_set.into()),
+        };
+        let set_change: Change =
+            decode(&done(lab.call_at(actor, setting::SET, &set_args, place_c)).0);
+        assert!(
+            set_change.signed,
+            "{label}: Vault-synced key at child produces signed act"
+        );
+
+        let local_rev = slot_rev(&lab.gate, NORMAL_KEY, slot_c);
+        assert_eq!(
+            local_rev.value,
+            Some(Value::Text(val_set.into())),
+            "{label}"
+        );
+        assert_eq!(local_rev.standing, SlotStanding::Settled, "{label}");
+
+        // Value is in force at C and NOT at P, sibling S, unrelated U, or Vault.
+        let read_c = read_in_force(&mut lab, place_c, NORMAL_KEY);
+        assert_eq!(read_c.value, Value::Text(val_set.into()), "{label}");
+        assert_eq!(read_c.source, Source::Row(slot_c), "{label}");
+        assert_eq!(read_c.standing, SlotStanding::Settled, "{label}");
+        for (other_label, other_place) in [
+            ("parent P", place_p),
+            ("sibling S", place_s),
+            ("unrelated U", place_u),
+            ("Vault", vault_place()),
+        ] {
+            let read_other = read_in_force(&mut lab, other_place, NORMAL_KEY);
+            assert_eq!(
+                read_other.value,
+                Value::Text("default".into()),
+                "{label}: {other_label} must stay at default"
+            );
+            assert_eq!(read_other.source, Source::Default, "{label}: {other_label}");
+        }
+
+        // Sync to second machine: folds identically as Settled with identical scoping.
+        lab.exchange(&mut peer);
+        let peer_rev = slot_rev(&peer, NORMAL_KEY, slot_c);
+        assert_eq!(peer_rev.value, Some(Value::Text(val_set.into())), "{label}");
+        assert_eq!(peer_rev.standing, SlotStanding::Settled, "{label}");
+        assert_eq!(peer_rev.heads, local_rev.heads, "{label}");
+
+        let peer_read_c = read_in_force_on(&mut lab, &mut peer, place_c, NORMAL_KEY);
+        assert_eq!(peer_read_c.value, Value::Text(val_set.into()), "{label}");
+        assert_eq!(peer_read_c.source, Source::Row(slot_c), "{label}");
+        assert_eq!(peer_read_c.standing, SlotStanding::Settled, "{label}");
+        for (other_label, other_place) in [
+            ("parent P", place_p),
+            ("sibling S", place_s),
+            ("unrelated U", place_u),
+            ("Vault", vault_place()),
+        ] {
+            let peer_other = read_in_force_on(&mut lab, &mut peer, other_place, NORMAL_KEY);
+            assert_eq!(
+                peer_other.value,
+                Value::Text("default".into()),
+                "{label}: peer {other_label} must stay at default"
+            );
+            assert_eq!(
+                peer_other.source,
+                Source::Default,
+                "{label}: peer {other_label}"
+            );
+        }
+
+        // 2. Clear normal key at child project C.
+        let clear_args = Slot {
+            key: NORMAL_KEY,
+            place: slot_c,
+        };
+        let clear_change: Change =
+            decode(&done(lab.call_at(actor, setting::CLEAR, &clear_args, place_c)).0);
+        assert!(
+            clear_change.signed,
+            "{label}: clear of Vault-synced key at child is signed"
+        );
+
+        let local_cleared = slot_rev(&lab.gate, NORMAL_KEY, slot_c);
+        assert_eq!(local_cleared.value, None, "{label}");
+        assert_eq!(local_cleared.standing, SlotStanding::Settled, "{label}");
+        let read_c_cleared = read_in_force(&mut lab, place_c, NORMAL_KEY);
+        assert_eq!(
+            read_c_cleared.value,
+            Value::Text("default".into()),
+            "{label}"
+        );
+        assert_eq!(read_c_cleared.source, Source::Default, "{label}");
+
+        lab.exchange(&mut peer);
+        let peer_cleared = slot_rev(&peer, NORMAL_KEY, slot_c);
+        assert_eq!(peer_cleared.value, None, "{label}");
+        assert_eq!(peer_cleared.standing, SlotStanding::Settled, "{label}");
+        assert_eq!(peer_cleared.heads, local_cleared.heads, "{label}");
+        let peer_read_cleared = read_in_force_on(&mut lab, &mut peer, place_c, NORMAL_KEY);
+        assert_eq!(
+            peer_read_cleared.value,
+            Value::Text("default".into()),
+            "{label}"
+        );
+        assert_eq!(peer_read_cleared.source, Source::Default, "{label}");
+
+        // 3. Re-set, sync, and reopen (full refold from signed log) preserves Settled value.
+        let set_refold = SlotValue {
+            key: NORMAL_KEY,
+            place: slot_c,
+            value: Value::Text(val_refold.into()),
+        };
+        done(lab.call_at(actor, setting::SET, &set_refold, place_c));
+        lab.exchange(&mut peer);
+        lab = lab.reopen();
+
+        let refolded = slot_rev(&lab.gate, NORMAL_KEY, slot_c);
+        assert_eq!(
+            refolded.value,
+            Some(Value::Text(val_refold.into())),
+            "{label}: refold value"
+        );
+        assert_eq!(
+            refolded.standing,
+            SlotStanding::Settled,
+            "{label}: refold standing"
+        );
+        let peer_refolded = slot_rev(&peer, NORMAL_KEY, slot_c);
+        assert_eq!(
+            peer_refolded.value,
+            Some(Value::Text(val_refold.into())),
+            "{label}: peer refold value"
+        );
+        assert_eq!(peer_refolded.standing, SlotStanding::Settled, "{label}");
+        assert_eq!(peer_refolded.heads, refolded.heads, "{label}");
+
+        let read_after_reopen = read_in_force(&mut lab, place_c, NORMAL_KEY);
+        assert_eq!(
+            read_after_reopen.value,
+            Value::Text(val_refold.into()),
+            "{label}"
+        );
+        assert_eq!(read_after_reopen.source, Source::Row(slot_c), "{label}");
+        for (other_label, other_place) in [
+            ("parent P", place_p),
+            ("sibling S", place_s),
+            ("unrelated U", place_u),
+            ("Vault", vault_place()),
+        ] {
+            let read_other = read_in_force(&mut lab, other_place, NORMAL_KEY);
+            assert_eq!(
+                read_other.value,
+                Value::Text("default".into()),
+                "{label}: post-refold {other_label} must stay at default"
+            );
+            assert_eq!(read_other.source, Source::Default, "{label}: {other_label}");
+        }
+    }
+}
+
+#[test]
+fn nested_parent_grant_direct_and_role_negative_boundaries() {
+    let pack = projset_pack();
+    let mut lab = Lab::with_packs(vec![pack.clone()]);
+    let mut peer = lab.pair_in_full_with_packs(&[pack]);
+    lab.exchange(&mut peer);
+
+    let (proj_p, place_p) = lab.start_project("Parent P", None);
+    let (proj_c, place_c) = lab.start_project_under("Child C", proj_p, None);
+    let (proj_u, place_u) = lab.start_project("Unrelated U", None);
+    let slot_c = SettingPlace::Project(proj_c.0);
+    let slot_u = SettingPlace::Project(proj_u.0);
+
+    let bob = lab.let_in("Bob", &[]);
+    lab.give_at(bob.holder(), &[setting::SET], place_p);
+
+    lab.add_role_powers(roles::STEWARD, &[setting::SET]);
+    let cara = lab.let_in("Cara", &[]);
+    lab.give_role_at(cara.holder(), roles::STEWARD, place_p);
+
+    for (label, actor) in [("direct", &bob), ("role", &cara)] {
+        // 1. Normal key at unrelated project U (not under P): Gate refuses, direct act folds as Proposal.
+        let set_u = SlotValue {
+            key: NORMAL_KEY,
+            place: slot_u,
+            value: Value::Text(format!("rogue-u-{label}")),
+        };
+        let clear_u = Slot {
+            key: NORMAL_KEY,
+            place: slot_u,
+        };
+        assert_eq!(
+            refused(lab.call_at(actor, setting::SET, &set_u, place_u)).word,
+            core_grant::words::MISSING_POWER,
+            "{label}: set at unrelated U must refuse"
+        );
+        assert_eq!(
+            refused(lab.call_at(actor, setting::CLEAR, &clear_u, place_u)).word,
+            core_grant::words::MISSING_POWER,
+            "{label}: clear at unrelated U must refuse"
+        );
+        assert_eq!(
+            refused(lab.call_at(actor, setting::SET, &set_u, place_p)).word,
+            OUTSIDE_THE_PLACE,
+            "{label}: set for U called at P must refuse"
+        );
+        assert_eq!(
+            refused(lab.call_at(actor, setting::SET, &set_u, place_c)).word,
+            OUTSIDE_THE_PLACE,
+            "{label}: set for U called at C must refuse"
+        );
+        let direct_u = lab.sign(
+            actor,
+            ACT_SET,
+            SettingActPayload {
+                writes: vec![SlotWrite::set(
+                    NORMAL_KEY,
+                    slot_u,
+                    &Value::Text(format!("direct-u-{label}")),
+                    Vec::new(),
+                )],
+            }
+            .encode(),
+            None,
+        );
+        assert_eq!(lab.receive(direct_u), Verdict::Counted, "{label}");
+        let rev_u = slot_rev(&lab.gate, NORMAL_KEY, slot_u);
+        assert_eq!(rev_u.value, None, "{label}: U must not count as full");
+        assert_eq!(rev_u.standing, SlotStanding::Pending, "{label}");
+        assert_eq!(
+            read_in_force(&mut lab, place_u, NORMAL_KEY).value,
+            Value::Text("default".into()),
+            "{label}"
+        );
+
+        // 2. Normal key at Vault: Gate refuses, direct act folds as Proposal.
+        let set_vault = SlotValue {
+            key: NORMAL_KEY,
+            place: SettingPlace::Vault,
+            value: Value::Text(format!("rogue-vault-{label}")),
+        };
+        let clear_vault = Slot {
+            key: NORMAL_KEY,
+            place: SettingPlace::Vault,
+        };
+        assert_eq!(
+            refused(lab.call(actor, setting::SET, &set_vault)).word,
+            core_grant::words::MISSING_POWER,
+            "{label}: set at Vault must refuse"
+        );
+        assert_eq!(
+            refused(lab.call(actor, setting::CLEAR, &clear_vault)).word,
+            core_grant::words::MISSING_POWER,
+            "{label}: clear at Vault must refuse"
+        );
+        assert_eq!(
+            refused(lab.call_at(actor, setting::SET, &set_vault, place_p)).word,
+            OUTSIDE_THE_PLACE,
+            "{label}: set for Vault called at P must refuse"
+        );
+        let direct_vault = lab.sign(
+            actor,
+            ACT_SET,
+            SettingActPayload {
+                writes: vec![SlotWrite::set(
+                    NORMAL_KEY,
+                    SettingPlace::Vault,
+                    &Value::Text(format!("direct-vault-{label}")),
+                    Vec::new(),
+                )],
+            }
+            .encode(),
+            None,
+        );
+        assert_eq!(lab.receive(direct_vault), Verdict::Counted, "{label}");
+        let rev_vault = slot_rev(&lab.gate, NORMAL_KEY, SettingPlace::Vault);
+        assert_eq!(
+            rev_vault.value, None,
+            "{label}: Vault must not count as full"
+        );
+        assert_eq!(rev_vault.standing, SlotStanding::Pending, "{label}");
+        assert_eq!(
+            read_in_force(&mut lab, vault_place(), NORMAL_KEY).value,
+            Value::Text("default".into()),
+            "{label}"
+        );
+
+        // 3. Risky key at child project C: Gate refuses, direct act folds as Proposal.
+        let set_risky_c = SlotValue {
+            key: RISKY_KEY,
+            place: slot_c,
+            value: Value::Bool(false),
+        };
+        assert_eq!(
+            refused(lab.call_at(actor, setting::SET, &set_risky_c, place_c)).word,
+            core_setting::words::RISKY_NEEDS_OWNER,
+            "{label}: Risky key at child C must refuse"
+        );
+        let direct_risky_c = lab.sign(
+            actor,
+            ACT_SET,
+            SettingActPayload {
+                writes: vec![SlotWrite::set(
+                    RISKY_KEY,
+                    slot_c,
+                    &Value::Bool(false),
+                    Vec::new(),
+                )],
+            }
+            .encode(),
+            None,
+        );
+        assert_eq!(lab.receive(direct_risky_c), Verdict::Counted, "{label}");
+        let rev_risky_c = slot_rev(&lab.gate, RISKY_KEY, slot_c);
+        assert_eq!(
+            rev_risky_c.value, None,
+            "{label}: Risky key at child C must not count as full"
+        );
+        assert_eq!(rev_risky_c.standing, SlotStanding::Pending, "{label}");
+        assert_eq!(
+            read_in_force(&mut lab, place_c, RISKY_KEY).value,
+            Value::Bool(true),
+            "{label}"
+        );
+
+        // 4. Multi-write touching child C + unrelated project U: neither write counts as full.
+        let multi_set = lab.sign(
+            actor,
+            ACT_SET,
+            SettingActPayload {
+                writes: vec![
+                    SlotWrite::set(
+                        NORMAL_KEY,
+                        slot_c,
+                        &Value::Text(format!("multi-set-c-{label}")),
+                        Vec::new(),
+                    ),
+                    SlotWrite::set(
+                        NORMAL_KEY,
+                        slot_u,
+                        &Value::Text(format!("multi-set-u-{label}")),
+                        Vec::new(),
+                    ),
+                ],
+            }
+            .encode(),
+            None,
+        );
+        assert_eq!(
+            lab.receive(multi_set),
+            Verdict::CountsForNothing(core_setting::words::ACT_UNREADABLE),
+            "{label}: multi-write ACT_SET (child C + unrelated U) must not count"
+        );
+        assert_eq!(
+            slot_rev(&lab.gate, NORMAL_KEY, slot_c).value,
+            None,
+            "{label}"
+        );
+        assert_eq!(
+            slot_rev(&lab.gate, NORMAL_KEY, slot_u).value,
+            None,
+            "{label}"
+        );
+        assert_eq!(
+            read_in_force(&mut lab, place_c, NORMAL_KEY).value,
+            Value::Text("default".into()),
+            "{label}"
+        );
+        assert_eq!(
+            read_in_force(&mut lab, place_u, NORMAL_KEY).value,
+            Value::Text("default".into()),
+            "{label}"
+        );
+
+        let multi_batch = lab.sign(
+            actor,
+            ACT_BATCH,
+            SettingActPayload {
+                writes: vec![
+                    SlotWrite::set(
+                        NORMAL_KEY,
+                        slot_c,
+                        &Value::Text(format!("multi-batch-c-{label}")),
+                        Vec::new(),
+                    ),
+                    SlotWrite::set(
+                        NORMAL_KEY,
+                        slot_u,
+                        &Value::Text(format!("multi-batch-u-{label}")),
+                        Vec::new(),
+                    ),
+                ],
+            }
+            .encode(),
+            None,
+        );
+        assert_eq!(
+            lab.receive(multi_batch),
+            Verdict::Counted,
+            "{label}: multi-write ACT_BATCH enters fold"
+        );
+        let rev_c_batch = slot_rev(&lab.gate, NORMAL_KEY, slot_c);
+        assert_eq!(
+            rev_c_batch.value, None,
+            "{label}: child C write in multi-write ACT_BATCH must not count as full"
+        );
+        assert_eq!(rev_c_batch.standing, SlotStanding::Pending, "{label}");
+        let rev_u_batch = slot_rev(&lab.gate, NORMAL_KEY, slot_u);
+        assert_eq!(
+            rev_u_batch.value, None,
+            "{label}: unrelated U write in multi-write ACT_BATCH must not count as full"
+        );
+        assert_eq!(rev_u_batch.standing, SlotStanding::Pending, "{label}");
+        assert_eq!(
+            read_in_force(&mut lab, place_c, NORMAL_KEY).value,
+            Value::Text("default".into()),
+            "{label}"
+        );
+        assert_eq!(
+            read_in_force(&mut lab, place_u, NORMAL_KEY).value,
+            Value::Text("default".into()),
+            "{label}"
+        );
+    }
+
+    // Sync to second machine and refold: every negative boundary stays Proposal / default everywhere.
+    lab.exchange(&mut peer);
+    for (key, slot) in [
+        (NORMAL_KEY, slot_c),
+        (NORMAL_KEY, slot_u),
+        (NORMAL_KEY, SettingPlace::Vault),
+        (RISKY_KEY, slot_c),
+    ] {
+        let peer_rev = slot_rev(&peer, key.clone(), slot);
+        assert_eq!(peer_rev.value, None, "peer slot {key} @ {slot:?}");
+        assert_eq!(
+            peer_rev.standing,
+            SlotStanding::Pending,
+            "peer slot {key} @ {slot:?}"
+        );
+    }
+    assert_eq!(
+        read_in_force_on(&mut lab, &mut peer, place_c, NORMAL_KEY).value,
+        Value::Text("default".into())
+    );
+    assert_eq!(
+        read_in_force_on(&mut lab, &mut peer, place_u, NORMAL_KEY).value,
+        Value::Text("default".into())
+    );
+    assert_eq!(
+        read_in_force_on(&mut lab, &mut peer, vault_place(), NORMAL_KEY).value,
+        Value::Text("default".into())
+    );
+    assert_eq!(
+        read_in_force_on(&mut lab, &mut peer, place_c, RISKY_KEY).value,
+        Value::Bool(true)
+    );
+
+    let mut lab = lab.reopen();
+    for (key, slot) in [
+        (NORMAL_KEY, slot_c),
+        (NORMAL_KEY, slot_u),
+        (NORMAL_KEY, SettingPlace::Vault),
+        (RISKY_KEY, slot_c),
+    ] {
+        let refolded = slot_rev(&lab.gate, key.clone(), slot);
+        assert_eq!(refolded.value, None, "refold slot {key} @ {slot:?}");
+        assert_eq!(
+            refolded.standing,
+            SlotStanding::Pending,
+            "refold slot {key} @ {slot:?}"
+        );
+    }
+    assert_eq!(
+        read_in_force(&mut lab, place_c, NORMAL_KEY).value,
+        Value::Text("default".into())
+    );
+    assert_eq!(
+        read_in_force(&mut lab, place_u, NORMAL_KEY).value,
+        Value::Text("default".into())
+    );
+    assert_eq!(
+        read_in_force(&mut lab, vault_place(), NORMAL_KEY).value,
+        Value::Text("default".into())
+    );
+    assert_eq!(
+        read_in_force(&mut lab, place_c, RISKY_KEY).value,
+        Value::Bool(true)
+    );
 }

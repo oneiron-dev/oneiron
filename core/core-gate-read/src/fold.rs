@@ -1841,6 +1841,7 @@ fn setting_write_reach(
 
 fn setting_grant_live(
     f: &Folded,
+    view: &dyn View,
     cx: &FoldContext<'_>,
     id: ActId,
     act: &SignedAct,
@@ -1851,6 +1852,7 @@ fn setting_grant_live(
     let holder = Holder::person(person);
     let at = act_at(f, id, act);
     let covers = |reach: &Reach| {
+        let chain = project_chain_at(view, f, Some(*reach));
         let verdict = core_grant::judge_act(
             &holder,
             &core_setting::ACT_SET,
@@ -1858,7 +1860,7 @@ fn setting_grant_live(
             &f.grant,
             f.role_table(),
             &f.people,
-            &ParentChain::default(),
+            &chain,
             act.body.at,
             &at,
         );
@@ -2043,7 +2045,7 @@ fn fold_setting(
     let power_live = signer_is_owner
         || setting_once.is_some()
         || signer_person(f, act).is_some_and(|person| {
-            setting_grant_live(f, cx, id, act, payload.as_ref(), &ancestors, person)
+            setting_grant_live(f, view, cx, id, act, payload.as_ref(), &ancestors, person)
         });
     let proofs = ActProofs {
         decider,
@@ -5744,6 +5746,7 @@ mod tests {
             let ancestors = ancestors_of_act(&m.folded.values.ancestry, &act);
             setting_grant_live(
                 &m.folded,
+                &read.snapshot,
                 &cx,
                 act.id(),
                 &act,

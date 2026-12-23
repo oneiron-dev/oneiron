@@ -1,6 +1,6 @@
 //! Calls beside the usual ones: for another person, at a narrower place, on a second machine; and the accept of a link.
 
-use super::{Device, Lab, at, decode, done, encode, frame_on, granted};
+use super::{Device, Lab, OWNER, at, decode, done, encode, frame_on, granted};
 use core_base::register::Name;
 use core_checkin::{ProofKind, Reply};
 use core_decls::grant::{GrantId, GrantKind, Holder, Reach};
@@ -44,6 +44,51 @@ impl Lab {
         let give = Give::new(holder, None, powers, Reach::At(place), GrantKind::Ordinary);
         let receipt = self.owner(GIVE, &give);
         granted(&receipt)
+    }
+
+    /// The Owner's Grant of `role` at `place` alone.
+    pub fn give_role_at(&mut self, holder: Holder, role: Name, place: Place) -> GrantId {
+        let give = Give::new(
+            holder,
+            Some(role),
+            Default::default(),
+            Reach::At(place),
+            GrantKind::Ordinary,
+        );
+        let receipt = self.owner(GIVE, &give);
+        granted(&receipt)
+    }
+
+    /// The Owner adds `powers` to `role` in `grant.role_scope` at the vault slot.
+    pub fn add_role_powers(&mut self, role: Name, powers: &[Name]) {
+        use core_decls::setting::{SlotValue, Value};
+        use core_gate::core_body::part_a::setting;
+        use core_setting::{ReadAt, SettingPlace};
+        let in_force = core_setting::value_in_force(
+            &self.rows(),
+            &self.gate.tables.keys,
+            &core_grant::KEY_ROLE_TABLE,
+            &ReadAt::vault(),
+        )
+        .expect("role table reads")
+        .value;
+        let Value::Map(mut roles) = in_force else {
+            panic!("role table is a map");
+        };
+        let Some(Value::List(list)) = roles.get_mut(role.as_str()) else {
+            panic!("role {role} missing from role table");
+        };
+        for power in powers {
+            if !list.iter().any(|v| v == &Value::Name(power.clone())) {
+                list.push(Value::Name(power.clone()));
+            }
+        }
+        let args = SlotValue {
+            key: core_grant::KEY_ROLE_TABLE,
+            place: SettingPlace::Vault,
+            value: Value::Map(roles),
+        };
+        done(self.call(OWNER, setting::SET, &args));
     }
 
     /// The accept of an invitation by link, with a new device's own proof.
