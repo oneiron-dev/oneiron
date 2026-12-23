@@ -169,6 +169,22 @@ pub(crate) fn a_folder() -> tempfile::TempDir {
     tempfile::tempdir_in(short).expect("a temporary folder")
 }
 
+/// Copies a folder's files and folders, each as private as it was; a door's socket is left out.
+fn copied(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (kind, at) = (entry.file_type()?, to.join(entry.file_name()));
+        if kind.is_dir() {
+            copied(&entry.path(), &at)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), at)?;
+        }
+    }
+    Ok(())
+}
+
 impl Machine {
     pub fn new() -> Machine {
         Machine { dir: a_folder(), clock: Arc::new(SetClock(AtomicU64::new(1_000))) }
@@ -233,6 +249,23 @@ impl Machine {
     /// the erase".
     pub fn stored_rows(&self) -> Vec<(RowKey, Row)> {
         self.closed_store().snapshot().raw_rows().map(|(key, row)| (key.clone(), row.clone())).collect()
+    }
+
+    /// Every row that is on the disk while a host serves the vault, for a test whose act keeps the door from answering:
+    /// read from a copy of the two folders. `None`: the copy was made in the middle of a write; the next one may read.
+    pub fn rows_so_far(&self) -> Option<Vec<(RowKey, Row)>> {
+        let copy = Machine::beside(self);
+        copied(&self.data(), &copy.data()).ok()?;
+        copied(&self.keys(), &copy.keys()).ok()?;
+        let _no_started_process_runs = NO_STARTED_PROCESS_RUNS
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut keystore = Keystore::open(&copy.keys()).ok()?;
+        let (_, key) = keystore.file_key_for_folder(&copy.data()).ok()?;
+        let (store, _) = Store::open(&copy.data(), Arc::new(key), FORMAT_STAMP).ok()?;
+        let rows = store.snapshot();
+        let rows = rows.raw_rows();
+        Some(rows.map(|(key, row)| (key.clone(), row.clone())).collect())
     }
 
     /// True when a row of the closed vault holds `value`, in its body or in its key: for "no row holds the login".

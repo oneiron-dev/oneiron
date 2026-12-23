@@ -43,6 +43,25 @@ pub enum CallAnswer {
     Held,
 }
 
+impl CallAnswer {
+    /// This answer as a reader of the run is shown it: how the call was answered, never with what. A row that holds an
+    /// answer's bytes is shown as one that withheld them, and a kept answer as its handle and length, unopened. The
+    /// match is full, so a new form of an answer does not compile until it is said here how it is shown.
+    pub fn shown(self) -> CallAnswer {
+        match self {
+            CallAnswer::Inline(_) => CallAnswer::AnswerWithheld,
+            told @ (CallAnswer::Kept { .. }
+            | CallAnswer::VerbRefused { .. }
+            | CallAnswer::GateRefused { .. }
+            | CallAnswer::Failed { .. }
+            | CallAnswer::Erased
+            | CallAnswer::NotAtHand { .. }
+            | CallAnswer::AnswerWithheld
+            | CallAnswer::Held) => told,
+        }
+    }
+}
+
 /// One settled call of a run (`codemode.call`): its number, its verb, its moments and its answer; nothing the args
 /// decide.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

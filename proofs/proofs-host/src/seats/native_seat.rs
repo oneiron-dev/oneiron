@@ -19,7 +19,6 @@ use crate::output_of;
 use crate::program::{
     Home, Seat, now_ms, program, read, said, tagged, text, wait_for, with, world,
 };
-use core_pack_api::ContentHash;
 use core_pack_api::base::hex;
 use core_pack_api::decls::schedule::Trigger;
 use host_node::door;
@@ -351,8 +350,7 @@ fn go_on(home: &Home) -> Value {
     json!([home.place, word["note"]])
 }
 
-/// A resident of the home's world, made from a definition that is bound to these powers, with a key of its own; what its
-/// admission gave it is taken back, so it holds no Grant yet. The seat, and what a clock is told of it.
+/// A resident of the home's world, made from a definition that is bound to these powers ([`Home::resident`]).
 fn resident(home: &Home, powers: &str) -> (Seat, Value) {
     let powers: BTreeSet<&str> = powers.split_whitespace().collect();
     let fields = json!({
@@ -362,22 +360,7 @@ fn resident(home: &Home, powers: &str) -> (Seat, Value) {
         "seat": "loop", "dials": [],
         "bound": {"verbs": powers, "places": [], "propose_only": false},
     });
-    let definition = json!({"definition": null, "after": null, "fields": fields});
-    let made = home.owner("agentdef.save", definition)["made"].take();
-    let admitted = home.owner("agentdef.admit", made.clone());
-    let agent = &admitted["agent"];
-    let shown = home.owner("grant.show", Value::Null);
-    for given in shown["grants"].as_array().expect("the Grants") {
-        if &given[0]["holder"]["id"] == agent && given[1] == "Standing" {
-            home.take_back(text(&given[0]["id"]));
-        }
-    }
-    let known = json!({
-        "vault": home.status["vault"], "place": home.place, "person": agent,
-        "definition": made["definition"], "version": made["version"],
-        "digest": hex::encode(&read::<ContentHash>(&admitted["digest"]).0),
-    });
-    (home.keyed("lead-cedar", agent), known)
+    home.resident("lead-cedar", fields)
 }
 
 /// `serves` on the home's vault behind its two doors, with its local scope, led to each name of `reach`.

@@ -14,9 +14,11 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::leave::{Group, Input, Plan, Reason, Report, Selection};
-use core_pack_api::rows::memory::MemoryCalls;
+use core_pack_api::rows::memory::{
+    Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, WriteContext,
+};
 use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
-use core_pack_api::rows::store::{BlobHash, ByteRange, Row, RowKey, Stamp, View};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, Stamp, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, BoundEnvelope, CompiledBody, CoreCalls, InnerCall, PortAnswer,
     PortCall, SettingsInForce,
@@ -165,7 +167,36 @@ impl CoreCalls for BodyAlone<'_> {
     }
 
     fn memory(&self) -> &dyn MemoryCalls {
-        unreachable!("a body alone keeps no memory")
+        self
+    }
+}
+
+/// Its memory gives each row as the view holds it. It writes none and searches for none.
+impl MemoryCalls for BodyAlone<'_> {
+    fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
+        view.get(key)
+    }
+
+    fn read_rows(&self, _: &dyn View, _: &Name, _: &Filter, _: usize) -> Vec<Seen> {
+        unreachable!("a body alone searches no memory")
+    }
+
+    fn plain_search(&self, _: &dyn View, _: &Query) -> Vec<Found> {
+        unreachable!("a body alone searches no memory")
+    }
+
+    fn put_record(
+        &self,
+        _: &dyn View,
+        _: &KindDecl,
+        _: &WriteContext,
+        _: NewRecord,
+    ) -> Result<(RecordId, Batch), Refusal> {
+        unreachable!("a body alone writes no memory")
+    }
+
+    fn archive(&self, _: &dyn View, _: &WriteContext, _: &RowKey) -> Result<Batch, Refusal> {
+        unreachable!("a body alone writes no memory")
     }
 }
 

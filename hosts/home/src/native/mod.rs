@@ -19,6 +19,7 @@ mod lead_start;
 mod opening;
 mod pick;
 pub mod ports;
+mod program;
 mod reply;
 mod resident;
 mod speech;

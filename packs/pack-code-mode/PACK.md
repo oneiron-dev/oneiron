@@ -6,6 +6,7 @@ one act through the Gate, judged then, with its own receipt; its answer goes bac
 `codemode.call` row of the run. `codemode.status` says where a run is, `codemode.result.read` reads a stretch of a
 finished run's output, `codemode.resume` runs a run's stored program again from its journal (a call that differs
 from the journal stops the run with `codemode.diverged`), and `codemode.cancel` ends a run that has not ended.
+`codemode.calls.read` reads a stretch of a run's settled calls: each by number, verb and how it was answered.
 
 `model_ids: true` on an execute asks for the ids a model is shown. An answer that a JavaScript or TypeScript program
 awaits from a verb's function then holds the short ids, wherever the host has that view of the answer, and a later

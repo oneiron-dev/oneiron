@@ -225,7 +225,7 @@ impl Seats {
         Told::Answered(Box::new(answer), native)
     }
 
-    fn read<T: DeserializeOwned>(
+    pub(crate) fn read<T: DeserializeOwned>(
         &self,
         place: Place,
         verb: &Name,
@@ -570,7 +570,8 @@ impl Journal {
     }
 }
 
-/// The builder's code mode: each program is one step of the journal and makes the one import it names.
+/// The seat's code mode: each program is one step of the journal. One of a harness act makes the one import it names; a
+/// resident's own ([`Hands::run`]) calls whatever it was handed.
 pub(crate) struct Hands<'a> {
     pub seats: &'a Seats,
     pub journal: &'a mut Journal,
@@ -596,6 +597,32 @@ impl CallerPort for Hands<'_> {
         } else {
             "tool".to_string()
         };
+        self.made(&operation, import, place, &args)
+    }
+
+    fn now(&self) -> Moment {
+        Moment(unix_ms())
+    }
+}
+
+impl Hands<'_> {
+    /// Runs a resident's own program: one effect under the word `program`, be it handed many verbs, one or none.
+    pub(crate) fn run(&mut self, place: Place, program: &Execute) -> Result<Vec<u8>, Refusal> {
+        if !self.permission.is_live() || !(self.proved)() {
+            return Err(refused("the turn's permission ended before the program"));
+        }
+        let args = pack_code_mode::forms::encode(program);
+        self.made("program", &EXECUTE, place, &args)
+    }
+
+    /// Makes one call of code mode as the journal's next step: its intent before it, and what became of it after.
+    fn made(
+        &mut self,
+        operation: &str,
+        tool: &Name,
+        place: Place,
+        args: &[u8],
+    ) -> Result<Vec<u8>, Refusal> {
         let call = format!(
             "native/{}/{}",
             self.journal.about.session,
@@ -603,9 +630,9 @@ impl CallerPort for Hands<'_> {
         );
         let step = self
             .journal
-            .begin(&operation, Some(import), &args, &call)
+            .begin(operation, Some(tool), args, &call)
             .ok_or_else(|| refused("the step is not this turn's to make"))?;
-        let Told::Answered(answer, _) = self.seats.call(place, &EXECUTE, &args, &call) else {
+        let Told::Answered(answer, _) = self.seats.call(place, &EXECUTE, args, &call) else {
             // Its step stays open: whoever comes next finds an effect nobody can tell of, and repeats nothing.
             return Err(refused("no answer came for the step"));
         };
@@ -628,10 +655,6 @@ impl CallerPort for Hands<'_> {
             return Err(refused("what became of the step was not kept"));
         }
         told
-    }
-
-    fn now(&self) -> Moment {
-        Moment(unix_ms())
     }
 }
 

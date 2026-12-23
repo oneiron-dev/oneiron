@@ -253,6 +253,14 @@ pub static UNITS: &[FormUnits] = &[
     ("checkin.own_held_acts_seen", &[("since", UNIX_MS)]),
     ("checkin.settlement", &[("at", UNIX_MS)]),
     (
+        "codemode.form.calls_slice",
+        &[
+            ("entries.answer.Kept.len", BYTES),
+            ("entries.finished_at_ms", UNIX_MS),
+            ("entries.started_at_ms", UNIX_MS),
+        ],
+    ),
+    (
         "codemode.form.result_read",
         &[("from", BYTES), ("len", BYTES)],
     ),

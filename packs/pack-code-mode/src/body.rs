@@ -9,8 +9,8 @@ use crate::call_journal::{CallAnswer, JournalCursor, JournalEntry, ReplayStop, c
 use crate::caller_surface::{HELP_DTS, HELP_JS};
 use crate::forms::TypeDiagnostics;
 use crate::forms::{
-    self, CodeSource, ExecuteInput, GuestInput, ResultRead, ResultSlice, RunAnswer, RunEnd,
-    RunNamed, RunState, RunStatus,
+    self, CallsRead, CallsSlice, CodeSource, ExecuteInput, GuestInput, ResultRead, ResultSlice,
+    RunAnswer, RunEnd, RunNamed, RunState, RunStatus,
 };
 use crate::reach_evidence::{GuestTier, Lane, SourceTrust, lane_for};
 use crate::typed_prepare::{self, ProgramLanguage};
@@ -808,6 +808,33 @@ impl CodeModeBody {
             ..Answer::default()
         })
     }
+
+    /// `codemode.calls.read`: a stretch of the calls a run has settled, through the reader's view: each entry as its
+    /// row holds it, its answer as [`CallAnswer::shown`] shows it. It opens no kept answer and writes nothing.
+    fn calls_read(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        args: CallsRead,
+    ) -> Result<Answer, Refusal> {
+        shown_run(cx, view, core, args.run)?;
+        let mut entries = journal_of(cx, view, args.run)?;
+        let total = entries.len() as u64;
+        let from = args.from.min(total);
+        let end = args.from.saturating_add(args.count).min(total);
+        let entries = entries
+            .drain(from as usize..end as usize)
+            .map(|entry| JournalEntry {
+                answer: entry.answer.shown(),
+                ..entry
+            })
+            .collect();
+        Ok(Answer {
+            output: forms::encode(&CallsSlice { total, entries }),
+            ..Answer::default()
+        })
+    }
 }
 
 /// While `codemode.outside_code.review` is on, a program not of the Owner's own hand waits on a review, at its
@@ -1535,6 +1562,8 @@ impl CompiledBody for CodeModeBody {
             self.status(cx, view, core, self.args_of(name, cx, input)?)
         } else if name == &verbs::RESULT_READ {
             self.result_read(cx, view, core, self.args_of(name, cx, input)?)
+        } else if name == &verbs::CALLS_READ {
+            self.calls_read(cx, view, core, self.args_of(name, cx, input)?)
         } else if name == &verbs::VIEW {
             self.view(cx, view, core, self.args_of(name, cx, input)?)
         } else {

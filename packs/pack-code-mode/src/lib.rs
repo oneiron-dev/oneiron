@@ -53,6 +53,8 @@ pub mod verbs {
     pub const STATUS: Name = Name::new("codemode.status");
     /// A stretch of a finished run's output: input `ResultRead`, output `ResultSlice`.
     pub const RESULT_READ: Name = Name::new("codemode.result.read");
+    /// A stretch of a run's settled calls, each with how it was answered: input `CallsRead`, output `CallsSlice`.
+    pub const CALLS_READ: Name = Name::new("codemode.calls.read");
     /// Read sources and evaluate blocks for the caller, keeping nothing: input `ViewArgs`, output `Viewed`.
     pub const VIEW: Name = Name::new("codemode.view");
 }
@@ -115,8 +117,8 @@ pub mod purposes {
 
 /// Every form the declaration names, with its Rust type: the door reads the verbs' arguments as JSON through them.
 pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    use forms::{CallsRead, CallsSlice, ViewArgs, Viewed};
     use forms::{ExecuteInput, ResultRead, ResultSlice, RunAnswer, RunNamed, RunStatus, names};
-    use forms::{ViewArgs, Viewed};
     w.form::<ExecuteInput>(names::EXECUTE);
     w.form::<RunNamed>(names::RUN_NAMED);
     w.form::<RunAnswer>(names::RUN_ANSWER);
@@ -125,6 +127,8 @@ pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<RunStatus>(names::RUN_STATUS);
     w.form::<ResultRead>(names::RESULT_READ);
     w.form::<ResultSlice>(names::RESULT_SLICE);
+    w.form::<CallsRead>(names::CALLS_READ);
+    w.form::<CallsSlice>(names::CALLS_SLICE);
     w.form::<ViewArgs>(names::VIEW);
     w.form::<Viewed>(names::VIEWED);
 }

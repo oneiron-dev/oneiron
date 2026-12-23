@@ -8,12 +8,13 @@ use core_pack_api::base::hex;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, Reach, powers};
 use core_pack_api::decls::people::PersonId;
+use core_pack_api::decls::setting::Value as Setting;
 use core_pack_api::rows::scope::{Place, Relation};
 use core_pack_api::{AdmitOfActArgs, ContentHash, GrantAsked};
 use host_node::door::{self, OwnKey};
 use pack_agent_definitions::forms::{
-    DefinitionSeen, DefinitionWithEntries, GetArgs, MadeAs, MadeFromArgs, MadeSeen, SeatOf,
-    SeatOfArgs, VersionRef,
+    DefinitionSeen, DefinitionWithEntries, DialValue, GetArgs, MadeAs, MadeFromArgs, MadeSeen,
+    SeatOf, SeatOfArgs, VersionRef,
 };
 use pack_agent_definitions::{
     DEFAULT_SEAT, admitted_agent_id, agent_name, powers as adef_powers, verbs, version_key,
@@ -43,6 +44,89 @@ pub struct Proved {
     pub models: Vec<String>,
     /// The powers its definition names and its standing Grants at the place give it, both.
     pub powers: BTreeSet<Name>,
+    /// The verbs its definition names, whether a Grant gives them or not.
+    pub named: BTreeSet<Name>,
+    pub line: Line,
+}
+
+/// What one reply of a resident is, as its definition turns three dials. Each has two words, and the first of them is
+/// what a definition says that leaves the dial alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub act: Act,
+    pub reply: Reply,
+    pub language: Language,
+}
+
+/// `loop.act`: whether a reply is a program, or picks one action of the harness's menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Program,
+    OneActionAStep,
+}
+
+/// `loop.act.reply`: whether the program is the whole reply, or what stands in its one fence pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reply {
+    Bare,
+    OneFencedBlock,
+}
+
+/// `loop.act.language`: what the program is written in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Language {
+    TypeScript,
+    JavaScript,
+}
+
+impl Line {
+    pub(crate) fn of(dials: &[DialValue]) -> Result<Line, String> {
+        Ok(Line {
+            act: turned(
+                dials,
+                Name::new("loop.act"),
+                [
+                    ("program", Act::Program),
+                    ("one_action_a_step", Act::OneActionAStep),
+                ],
+            )?,
+            reply: turned(
+                dials,
+                Name::new("loop.act.reply"),
+                [
+                    ("bare", Reply::Bare),
+                    ("one_fenced_block", Reply::OneFencedBlock),
+                ],
+            )?,
+            language: turned(
+                dials,
+                Name::new("loop.act.language"),
+                [
+                    ("typescript", Language::TypeScript),
+                    ("javascript", Language::JavaScript),
+                ],
+            )?,
+        })
+    }
+}
+
+/// What the dial `key` is turned to, of its two words.
+fn turned<T: Copy>(dials: &[DialValue], key: Name, words: [(&str, T); 2]) -> Result<T, String> {
+    let mut turned = dials.iter().filter(|dial| dial.key == key);
+    let Some(dial) = turned.next() else {
+        return Ok(words[0].1);
+    };
+    if turned.next().is_some() {
+        return Err(format!("definition turns the dial {key} twice"));
+    }
+    let Setting::Text(said) = &dial.value else {
+        return Err(format!("definition turns the dial {key} to no text"));
+    };
+    let meant = words.iter().find(|(word, _)| word == said);
+    meant.map(|(_, means)| *means).ok_or_else(|| {
+        let [(one, _), (other, _)] = words;
+        format!("definition turns the dial {key} to neither {one} nor {other}")
+    })
 }
 
 pub fn prove(door: &Path, key: &OwnKey, reference: &Reference) -> Result<Proved, String> {
@@ -127,12 +211,15 @@ pub fn prove(door: &Path, key: &OwnKey, reference: &Reference) -> Result<Proved,
     let mut powers = check_live_grants(&shown, reference, &used_grants)?;
 
     let (fields, _) = seen.fields.into_parts();
+    let line = Line::of(&fields.dials)?;
     powers.retain(|power| fields.bound.verbs.contains(power));
     Ok(Proved {
         person: me,
         instructions: fields.instructions,
         models: fields.models,
         powers,
+        named: fields.bound.verbs.into_iter().collect(),
+        line,
     })
 }
 

@@ -1,6 +1,7 @@
 //! The pack's input and output forms (postcard, fields in the order written) and its stored forms. Another pack
 //! calls `codemode.execute`, `codemode.resume` and `codemode.status` with these; `NOTES.md` copies them.
 
+use crate::call_journal::JournalEntry;
 use crate::typed_prepare::ProgramLanguage;
 use core_pack_api::ServedLink;
 use core_pack_api::base::Id;
@@ -24,6 +25,8 @@ pub mod names {
     pub const RUN_STATUS: Name = Name::new("codemode.form.run_status");
     pub const RESULT_READ: Name = Name::new("codemode.form.result_read");
     pub const RESULT_SLICE: Name = Name::new("codemode.form.result_slice");
+    pub const CALLS_READ: Name = Name::new("codemode.form.calls_read");
+    pub const CALLS_SLICE: Name = Name::new("codemode.form.calls_slice");
     pub const VIEW: Name = Name::new("codemode.form.view");
     pub const VIEWED: Name = Name::new("codemode.form.viewed");
 }
@@ -229,6 +232,27 @@ pub struct ResultRead {
 pub struct ResultSlice {
     pub total: u64,
     pub bytes: Vec<u8>,
+}
+
+/// `codemode.calls.read`: a stretch of a run's settled calls, whatever became of the run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallsRead {
+    /// The run whose calls are read.
+    pub run: Id,
+    /// The number of the first call asked for: a run numbers its calls from 0.
+    pub from: u64,
+    /// How many calls are asked for, from that one on.
+    pub count: u64,
+}
+
+/// The answer of `codemode.calls.read`: how many calls the run has settled, and those of the stretch asked (cut at the
+/// journal's end). It says how each call was answered and never with what: no args, no answer's bytes, no digest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallsSlice {
+    /// How many calls the run's whole journal holds.
+    pub total: u64,
+    /// The calls of the stretch, in the order of their numbers.
+    pub entries: Vec<JournalEntry>,
 }
 
 /// `codemode.view`: the sources to read for the caller, each answered by itself.

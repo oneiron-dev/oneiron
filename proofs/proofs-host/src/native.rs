@@ -14,7 +14,9 @@
 //! world, and the tools give a company a project.
 
 use crate::output_of;
-use crate::program::{Home, Seat, counters, now_ms, output, program, script, wait_for, with};
+use crate::program::{
+    Home, Seat, counters, definition, now_ms, output, program, script, wait_for, with,
+};
 use core_gate::core_body::part_b::vault::{ReceiptsOrder, ReceiptsPage, ReceiptsRecordAsk};
 use core_pack_api::base::hex;
 use core_pack_api::rows::scope::Moment;
@@ -90,7 +92,8 @@ pub struct House {
 
 /// Runs the test `test` of the module `module` in a process of its own with this environment, whose HOME is a house's:
 /// the clock and the turn read HOME from their process. In that process it gives the house; in the one that started
-/// it, `None` once the test passed there.
+/// it, `None` once the test passed there, and each line of that process that begins with `told: ` (a time it measured)
+/// is printed again. The house's host has the step profile on where this environment has (`door::STEP_PROFILE_VAR`).
 pub fn in_a_house(module: &str, test: &str, env: &[(&str, &str)]) -> Option<House> {
     const HERE: &str = "PROOFS_HOUSE";
     if std::env::var_os(HERE).is_some() {
@@ -115,6 +118,9 @@ pub fn in_a_house(module: &str, test: &str, env: &[(&str, &str)]) -> Option<Hous
         "{said}{}",
         String::from_utf8_lossy(&ran.stderr)
     );
+    for told in said.lines().filter(|line| line.starts_with("told: ")) {
+        println!("{told}");
+    }
     None
 }
 
@@ -148,7 +154,9 @@ impl House {
     }
 
     fn with_home(home: Option<PathBuf>) -> House {
-        let vault = Home::with(&["notes", "talk"]);
+        let profile = std::env::var(door::STEP_PROFILE_VAR);
+        let profile = profile.iter().map(|on| (door::STEP_PROFILE_VAR, &on[..]));
+        let vault = Home::with_env(&["notes", "talk"], &profile.collect::<Vec<_>>());
         vault.never_ask();
         for kind in ["plan", "decision"] {
             let of = json!({"kind": kind, "name": kind, "extraction": "allowed", "level": "vault", "retention": "durable", "archive_after_days": null});
@@ -197,6 +205,43 @@ impl House {
         let servers = json!({"mcpServers": {"oneiron": server}}).to_string();
         fs::write(folder.join(".mcp.json"), &servers).expect("the kit's servers");
         fs::write(folder.join(".oneiron/kit.txt"), servers).expect("the kit");
+    }
+
+    /// A resident leads P from now on: made from a definition with these dials, it holds these powers at P's place and
+    /// no role. The profile by which a native clock wakes it ([`delivered`]).
+    pub fn led_by_a_resident(&mut self, dials: Value, powers: &[&str]) -> PathBuf {
+        self.vault.install("agentdef");
+        let folder = self.file("native");
+        fs::create_dir(&folder).expect("the operator's folder");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).expect("it is private");
+        // A clock takes P's lead by a key folder of this name, and the first lead's lies in the house itself.
+        let definition = definition(powers, dials);
+        let (lead, known) = self.vault.resident("native/lead-P", definition);
+        self.vault.give(lead.holder(), powers);
+        self.vault.enters(&self.p.room, &lead);
+        record("P", &lead, &self.p.room, &self.p.place);
+        self.p.lead = lead;
+
+        let kept = |name: &str, words: Value| {
+            let file = folder.join(name);
+            protected(&file, &words.to_string());
+            file
+        };
+        let of = self.profile();
+        let who = ["vault", "place", "room", "lead", "carrier"];
+        let who: Value = who
+            .map(|name| (name.to_string(), of[name].clone()))
+            .into_iter()
+            .collect();
+        let ticket = kept(
+            "ticket",
+            with(&who, json!({"role": "native", "entries": ["run"]})),
+        );
+        let resident = kept("resident", known);
+        let entry = json!({"name": "run", "when": "every wake", "args": ["--model", "model-run"]});
+        let native =
+            json!({"entries": [entry], "native": {"ticket": ticket, "resident": resident}});
+        kept("profile", with(&of, native))
     }
 
     /// A path in the house: `lead-P`, `carrier-P` and `lead-Q` are key folders, each with its record `.made`.
@@ -399,6 +444,40 @@ impl House {
             String::from_utf8(out.stderr).expect("text"),
         )
     }
+}
+
+/// Runs a native clock on `profile` in this process until it delivered one wake, which `turn` is given: what came of it.
+/// Such a clock reads HOME from its process, so the test begins with [`in_a_house`].
+#[cfg(target_os = "linux")]
+pub fn delivered<T>(
+    profile: &Path,
+    turn: impl FnOnce(host_node::clock::native::Delivery) -> (host_node::clock::native::Outcome, T),
+) -> T {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    let stop = Arc::new(AtomicBool::new(false));
+    // A clock with nothing to deliver looks for ever: it is ended, as every wait of a test is.
+    let (woken, no_wake) = channel::<()>();
+    let ends = stop.clone();
+    std::thread::spawn(move || {
+        if no_wake.recv_timeout(crate::program::PATIENCE) == Err(RecvTimeoutError::Timeout) {
+            ends.store(true, Ordering::Release);
+        }
+    });
+    let (mut turn, mut came) = (Some((turn, woken)), None);
+    let mut host = |wake| {
+        let (turn, woken) = turn.take().expect("one wake");
+        drop(woken);
+        let (outcome, what) = turn(wake);
+        came = Some(what);
+        stop.store(true, Ordering::Release);
+        outcome
+    };
+    let host = host_node::clock::native::NativeHost::with_stop(&mut host, stop.clone());
+    let profile = profile.to_str().expect("a plain path");
+    let code = host_node::clock::main_with_native(&[profile], Some(host));
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    came.expect("a wake is delivered")
 }
 
 /// A door with nothing behind it but the test's own answers. It gives a connection a reply a line, and keeps what it

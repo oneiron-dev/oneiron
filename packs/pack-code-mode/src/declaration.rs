@@ -72,6 +72,7 @@ pub fn declaration() -> Declaration {
                 verbs::CANCEL,
                 verbs::STATUS,
                 verbs::RESULT_READ,
+                verbs::CALLS_READ,
                 verbs::VIEW,
                 act_power_name(verbs::STATUS.as_str()).expect("codemode.power.status"),
                 act_power_name(verbs::EXECUTE.as_str()).expect("codemode.power.execute"),
@@ -111,6 +112,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::CANCEL, form::RUN_NAMED, form::RUN_STATUS, REVERSIBLE_WORK, Undo::OneWay, &fx),
         VerbDecl::read(verbs::STATUS, form::RUN_NAMED, form::RUN_STATUS),
         VerbDecl::read(verbs::RESULT_READ, form::RESULT_READ, form::RESULT_SLICE),
+        VerbDecl::read(verbs::CALLS_READ, form::CALLS_READ, form::CALLS_SLICE),
         VerbDecl::read(verbs::VIEW, form::VIEW, form::VIEWED)
             .calling(runner::PORT, runner::START)
             .calling(runner::PORT, runner::RESUME)

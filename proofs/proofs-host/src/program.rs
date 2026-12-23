@@ -15,6 +15,7 @@
 use crate::{Machine, output_of};
 use core_checkin::{Author, Mode, Subject, Whom, classes, mode_row_id};
 use core_grant::Reach;
+use core_pack_api::ContentHash;
 use core_pack_api::base::hex;
 use host_node::door::{self, OwnKey};
 use serde_json::{Value, json};
@@ -42,6 +43,8 @@ pub struct Called {
     /// Who called: `person <id>`, `machine <id>` or `pack <id>`.
     pub by: String,
     pub verb: String,
+    /// It was a line of its own, and not one of a line of several, as a clock's look at its wake is.
+    pub alone: bool,
 }
 
 impl Called {
@@ -551,6 +554,13 @@ impl Home {
         );
     }
 
+    /// The serving host is lost: nothing of it is put away. [`Home::open`] serves the vault again.
+    pub fn lose(&mut self) {
+        let mut host = self.host.take().expect("the host runs");
+        host.kill().expect("the host is killed");
+        host.wait().expect("the host ends");
+    }
+
     /// The program ends by itself and well, behind a `stop` the test told it in a way of its own.
     pub fn ended(&mut self) {
         let host = self.host.as_mut().expect("the host runs");
@@ -585,7 +595,7 @@ impl Home {
                     actors.insert(*connection, actor.join(" "));
                 }
                 ["door.call:", _, _, _, _, "-", ..] => {}
-                ["door.call:", at, connection, _, verb, _, named @ ..] => calls.push(Called {
+                ["door.call:", at, connection, method, verb, _, named @ ..] => calls.push(Called {
                     at: at.parse().expect("a moment"),
                     // The line names who called when that is not who opened the connection.
                     by: match named {
@@ -593,6 +603,7 @@ impl Home {
                         named => named.join(" "),
                     },
                     verb: verb.to_string(),
+                    alone: *method == "call",
                 }),
                 _ => {}
             }
@@ -725,6 +736,23 @@ impl Home {
         seat
     }
 
+    /// A resident of the home's world, made from a definition with these fields, with a key of its own; what its
+    /// admission gave it is taken back, so it holds no Grant yet. The seat, and what a native clock is told of it.
+    pub fn resident(&self, folder: &str, fields: Value) -> (Seat, Value) {
+        let definition = json!({"definition": null, "after": null, "fields": fields});
+        let made = self.owner("agentdef.save", definition)["made"].take();
+        let admitted = self.owner("agentdef.admit", made.clone());
+        let agent = &admitted["agent"];
+        let seat = self.keyed(folder, agent);
+        self.revoke(&seat);
+        let known = json!({
+            "vault": self.status["vault"], "place": self.place, "person": agent,
+            "definition": made["definition"], "version": made["version"],
+            "digest": hex::encode(&read::<ContentHash>(&admitted["digest"]).0),
+        });
+        (seat, known)
+    }
+
     /// The seat is a member of the home's world.
     pub fn member(&self, seat: &Seat) {
         self.member_at(seat, &self.place);
@@ -748,6 +776,16 @@ impl Home {
 
     pub fn take_back(&self, grant: &str) {
         self.owner("grant.take_back", json!({ "grant": grant }));
+    }
+
+    /// Every Grant of the seat's taken back.
+    pub fn revoke(&self, seat: &Seat) {
+        let shown = self.owner("grant.show", Value::Null);
+        for given in shown["grants"].as_array().expect("the Grants") {
+            if given[0]["holder"]["id"] == seat.id {
+                self.take_back(text(&given[0]["id"]));
+            }
+        }
     }
 
     /// A room of the home's world with these seats in it, who read all of it.
@@ -979,6 +1017,16 @@ pub fn kit_env(servers: &Path, name: &str, value: &str) {
 /// The arguments of `notes.create`.
 pub fn note(kind: &str, title: &str, words: &str, tags: &[&str]) -> Value {
     json!({"kind": kind, "title": title, "tags": tags, "about": [], "text": words, "overrides": {}, "source": "UserStated", "written_from": [], "origin": null})
+}
+
+/// The fields of a definition whose agent sits on the native seat, bound to these powers, with these dials.
+pub fn definition(powers: &[&str], dials: Value) -> Value {
+    json!({
+        "name": "Cedar", "description": "a resident", "instructions": "Act only here.",
+        "skills": [], "connectors": [], "models": ["fam/alpha-1"], "voice": null,
+        "persona_hole": null, "seat": "loop", "dials": dials,
+        "bound": {"verbs": powers, "places": [], "propose_only": false},
+    })
 }
 
 /// The arguments of `tasks.create` for a task of this one line.

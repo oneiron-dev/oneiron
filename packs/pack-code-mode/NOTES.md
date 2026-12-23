@@ -1,5 +1,14 @@
 # pack-code-mode: notes of the first build (core wave, run 1) and its mend runs (runs 2 to 5)
 
+- ROW a-native-reply-runs-as-one-program. `codemode.calls.read` (a read; `CallsRead` to `CallsSlice`) gives a stretch of
+  a run's settled calls to whoever is shown the run: the number, the verb, the moments and how each was answered. The
+  call rows are this pack's own, so no read of Memory's gives them. How long the stretch is, its caller says.
+  - `CallAnswer::shown` says for each form of an answer how it is shown: one that holds the bytes as withheld, a kept
+    one as its handle and length, unopened, every other as it is stored. Its match is full: a new form does not compile
+    until it is said there.
+  - TODAY'S LIMIT: the handle of a kept answer is the hash of its bytes, and a reader could try a guess on it. No code
+    here keeps an answer so today; who first does gives it another handle, or has `shown` leave it out.
+
 - ROW limits-not-set-in-compute-packs. `codemode.run_deadline_ms` is not set by default: a run ends by itself, and the
   fences have no time of their own for a step (`hosts/node`). `codemode.outside_code.review` is off by default: what
   the notes below say of the key holds while the Owner has it on. The text of a failed program's error is kept whole.

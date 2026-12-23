@@ -279,17 +279,6 @@ impl Kit {
         self.give_at(place, seat.holder(), &powers, json!("Ordinary"))
     }
 
-    /// Every Grant of the seat's taken back.
-    pub fn revoke(&self, seat: &Seat) {
-        let grants = self.owner("grant.show", Value::Null);
-        for pair in list(&grants["grants"])
-            .iter()
-            .filter(|pair| pair[0]["holder"]["id"] == seat.id)
-        {
-            self.take_back(text(&pair[0]["id"]));
-        }
-    }
-
     /// The turns of a room as the Owner reads them.
     pub fn said_in(&self, room: &Value) -> Vec<Value> {
         list(&self.turns(room, 64)["turns"]).into()
