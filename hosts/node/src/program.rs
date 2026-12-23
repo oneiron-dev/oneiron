@@ -695,6 +695,7 @@ impl Program {
             Ok(host) => host,
             Err(refusal) => return open_error(refusal),
         };
+        eprintln!("host.crypto: {}", host.mldsa87_provider_status().summary());
         if mode == OpenMode::MakeOnEmpty {
             hand_kit(&mut host, &[]);
         }

@@ -1637,6 +1637,11 @@ impl Host {
         &self.gate
     }
 
+    /// Startup / live status of the ML-DSA-87 provider serving on this host.
+    pub fn mldsa87_provider_status(&self) -> &core_secret::signing::MlDsa87ProviderStatus {
+        self.gate.mldsa87_provider_status()
+    }
+
     /// The forms the door reads arguments and outputs through.
     pub fn forms(&self) -> &forms::Forms {
         &self.forms

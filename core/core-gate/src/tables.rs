@@ -262,6 +262,23 @@ pub(crate) fn compression_in_force(
     }
 }
 
+/// [`core_machine::KEY_MLDSA87_PROVIDER`] in force at `machine`: that machine's row, else the
+/// default (`FastPq`); unreadable or unknown values resolve to `RustCrypto` (`ml-dsa` 0.1.2).
+pub(crate) fn mldsa87_provider_in_force(
+    view: &dyn View,
+    keys: &KeyTable,
+    machine: core_base::fingerprint::Id,
+) -> core_secret::signing::MlDsa87ProviderId {
+    let at = core_setting::ReadAt {
+        machine: Some(machine),
+        ..core_setting::ReadAt::vault()
+    };
+    match core_setting::value_in_force(view, keys, &core_machine::KEY_MLDSA87_PROVIDER, &at) {
+        Ok(in_force) => core_machine::mldsa87_provider_of_value(&in_force.value),
+        Err(_) => core_secret::signing::MlDsa87ProviderId::DEFAULT,
+    }
+}
+
 /// A try's lease. It refuses no work: a lease that runs out lets another worker take the try over.
 fn try_lease_key() -> KeyDecl {
     let default = Value::Int(TRY_LEASE_DEFAULT_MS);

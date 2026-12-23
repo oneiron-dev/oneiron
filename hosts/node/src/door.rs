@@ -571,6 +571,7 @@ impl Host {
         }
         let mut profile_seq = None;
         self.sync_step_profile(&mut profile_seq);
+        let mut last_mldsa87_status = self.gate.mldsa87_provider_status().clone();
         let budget = TickBudget::default();
         let trace = std::env::var_os(TURN_TRACE_VAR).is_some();
         if trace {
@@ -611,6 +612,11 @@ impl Host {
             self.sync_ws_listener(&mut ws_manager, &mut ws_seq);
             self.notify_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
             self.sync_step_profile(&mut profile_seq);
+            let current_mldsa87 = self.gate.mldsa87_provider_status();
+            if current_mldsa87 != &last_mldsa87_status {
+                last_mldsa87_status = current_mldsa87.clone();
+                eprintln!("host.crypto: {}", last_mldsa87_status.summary());
+            }
             quiet.after_turn(self.gate.seq());
             if trace {
                 let [came_in, ticked, went_out] = turn.took.map(|took| took.as_millis());

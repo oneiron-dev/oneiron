@@ -688,6 +688,8 @@ impl Gate {
         gate.reads_answered = crate::call::connection::ReadsAnswered::since(times.authority);
         // The form the Store writes in is this machine's choice from the first record of this open on.
         commit::compress_store(&mut gate, machine);
+        // Select and self-test the ML-DSA-87 provider configured for this machine before signing any record.
+        commit::sync_mldsa87_provider(&mut gate, machine);
 
         // 4. The first commit, the same in all three starts.
         if empty {
@@ -955,6 +957,7 @@ fn read_back(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     gate.machine = machine;
     // The Store's constraints of a write, as the Settings in force say (its writer opened with every one on).
     commit::relax_store(gate);
+    commit::sync_mldsa87_provider(gate, machine);
     Ok(())
 }
 

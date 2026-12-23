@@ -11,6 +11,7 @@ use sha2::block_api::compress512;
 use slh_dsa::Sha2_256s;
 
 use super::{ED25519_STACK_WIPE, MLDSA87_STACK_WIPE, SLHDSA_STACK_WIPE, SigningKey};
+use crate::catalogue::mldsa87::MlDsa87ProviderId;
 use crate::stack_probe;
 
 /// The SHA-512 initial hash value (FIPS 180-4, 5.3.5).
@@ -142,41 +143,111 @@ fn mldsa87_record_signing_leaves_no_signing_secret_below_its_caller() {
     h.update(&[8, 7]);
     h.finalize_xof().read(&mut squeezed);
     let k = squeezed[96..].to_vec();
-    let key = SigningKey::mldsa87_from_seed(&xi);
     let mut rnd = [0u8; 32];
     LadderRng.try_fill_bytes(&mut rnd).expect("ladder");
     let span = MLDSA87_STACK_WIPE + 64 * 1024;
 
-    let bare = stack_probe::run(span, &mut || {
-        key.sign_message_inner(b"record transcript", &mut LadderRng)
+    // First provider (`ml-dsa` 0.1.2): control proves the probe sees secrets left by the bare
+    // signer, and `sign_message` wipes them cleanly. `rho''` is FIPS 204 Algorithm 7's 64-byte
+    // private signing seed `H(K || rnd || mu)` from which the secret mask `y` is expanded.
+    let first = SigningKey::mldsa87_from_seed_with(MlDsa87ProviderId::RustCrypto, &xi);
+    let mut tr = [0u8; 64];
+    let mut h_tr = Shake256::default();
+    h_tr.update(&first.verifying_key().to_bytes());
+    h_tr.finalize_xof().read(&mut tr);
+    let mut mu = [0u8; 64];
+    let mut h_mu = Shake256::default();
+    h_mu.update(&tr);
+    h_mu.update(&[0, 0]);
+    h_mu.update(b"record transcript");
+    h_mu.finalize_xof().read(&mut mu);
+    let mut rhopp = [0u8; 64];
+    let mut h_rhopp = Shake256::default();
+    h_rhopp.update(&k);
+    h_rhopp.update(&rnd);
+    h_rhopp.update(&mu);
+    h_rhopp.finalize_xof().read(&mut rhopp);
+    let secrets = [("K", k), ("rnd", rnd.to_vec()), ("rho''", rhopp.to_vec())];
+    let bare_first = stack_probe::run(span, &mut || {
+        first
+            .sign_message_inner(b"record transcript", &mut LadderRng)
             .expect("sign");
     });
-    let wiped = stack_probe::run(span, &mut || {
-        key.sign_message(b"record transcript", &mut LadderRng)
+    let wiped_first = stack_probe::run(span, &mut || {
+        first
+            .sign_message(b"record transcript", &mut LadderRng)
             .expect("sign");
     });
-    let secrets = [("K", k), ("rnd", rnd.to_vec())];
     eprintln!(
-        "ml-dsa-87: signing reached {} bytes below its caller; the wipe covers {}",
-        bare.depth(),
+        "ml-dsa-87 (ml-dsa): signing reached {} bytes below its caller; the wipe covers {}",
+        bare_first.depth(),
         MLDSA87_STACK_WIPE
     );
     for (name, bytes) in &secrets {
         eprintln!(
-            "ml-dsa-87: {name}: bare {:?}, wiped {:?}",
-            bare.depth_of(bytes),
-            wiped.depth_of(bytes)
+            "ml-dsa-87 (ml-dsa): {name}: bare {:?}, wiped {:?}",
+            bare_first.depth_of(bytes),
+            wiped_first.depth_of(bytes)
         );
     }
-    assert!(bare.depth() <= MLDSA87_STACK_WIPE);
+    assert!(bare_first.depth() <= MLDSA87_STACK_WIPE);
     assert!(
         secrets
             .iter()
-            .any(|(_, bytes)| bare.depth_of(bytes).is_some()),
-        "the probe must see what the bare signer leaves"
+            .any(|(_, bytes)| bare_first.depth_of(bytes).is_some()),
+        "the probe must see what the bare first-provider signer leaves"
     );
     for (name, bytes) in &secrets {
-        assert_eq!(wiped.depth_of(bytes), None, "{name} left on the stack");
+        assert_eq!(
+            wiped_first.depth_of(bytes),
+            None,
+            "ml-dsa: {name} left on the stack"
+        );
+    }
+
+    // Second provider (`fastpq`): note 3 clears its own C/assembly stack work areas on every call,
+    // so the probe sees no secret `K` even on the bare call, and `sign_message` leaves neither `K`
+    // nor `rnd` on the stack.
+    let second = SigningKey::mldsa87_from_seed_with(MlDsa87ProviderId::FastPq, &xi);
+    let bare_second = stack_probe::run(span, &mut || {
+        second
+            .sign_message_inner(b"record transcript", &mut LadderRng)
+            .expect("sign");
+    });
+    let wiped_second = stack_probe::run(span, &mut || {
+        second
+            .sign_message(b"record transcript", &mut LadderRng)
+            .expect("sign");
+    });
+    eprintln!(
+        "ml-dsa-87 (fastpq): signing reached {} bytes below its caller; the wipe covers {}",
+        bare_second.depth(),
+        MLDSA87_STACK_WIPE
+    );
+    for (name, bytes) in &secrets {
+        eprintln!(
+            "ml-dsa-87 (fastpq): {name}: bare {:?}, wiped {:?}",
+            bare_second.depth_of(bytes),
+            wiped_second.depth_of(bytes)
+        );
+    }
+    assert!(bare_second.depth() <= MLDSA87_STACK_WIPE);
+    assert_eq!(
+        bare_second.depth_of(&secrets[0].1),
+        None,
+        "fastpq clears its own C/asm stack work area so K is not left behind"
+    );
+    assert_eq!(
+        bare_second.depth_of(&secrets[2].1),
+        None,
+        "fastpq clears its own C/asm stack work area so rho'' is not left behind"
+    );
+    for (name, bytes) in &secrets {
+        assert_eq!(
+            wiped_second.depth_of(bytes),
+            None,
+            "fastpq: {name} left on the stack"
+        );
     }
 }
 
@@ -201,17 +272,37 @@ fn post_quantum_key_generation_leaves_no_secret_below_its_caller() {
     let (sk_seed, sk_prf, pk_seed) = (ladder(5), ladder(105), ladder(205));
     let slh_secrets = [("sk.seed", sk_seed.to_vec()), ("sk.prf", sk_prf.to_vec())];
 
-    let cases: [(&str, usize, &dyn Fn(), &dyn Fn(), &[(&str, Vec<u8>)]); 2] = [
+    let cases: [(&str, usize, bool, &dyn Fn(), &dyn Fn(), &[(&str, Vec<u8>)]); 3] = [
         (
-            "ml-dsa-87",
+            "ml-dsa-87 (ml-dsa)",
             MLDSA87_STACK_WIPE,
-            &|| drop(SigningKey::mldsa87_from_seed_inner(&xi)),
-            &|| drop(SigningKey::mldsa87_from_seed(&xi)),
+            true,
+            &|| drop(SigningKey::mldsa87_from_seed_rustcrypto_inner(&xi)),
+            &|| {
+                drop(SigningKey::mldsa87_from_seed_with(
+                    MlDsa87ProviderId::RustCrypto,
+                    &xi,
+                ))
+            },
+            &mldsa_secrets,
+        ),
+        (
+            "ml-dsa-87 (fastpq)",
+            MLDSA87_STACK_WIPE,
+            false,
+            &|| drop(SigningKey::mldsa87_from_seed_fastpq_inner(&xi)),
+            &|| {
+                drop(SigningKey::mldsa87_from_seed_with(
+                    MlDsa87ProviderId::FastPq,
+                    &xi,
+                ))
+            },
             &mldsa_secrets,
         ),
         (
             "slh-dsa",
             SLHDSA_STACK_WIPE,
+            true,
             &|| {
                 drop(SigningKey::slhdsa_sha2_256s_from_seeds_inner(
                     &sk_seed, &sk_prf, &pk_seed,
@@ -225,7 +316,7 @@ fn post_quantum_key_generation_leaves_no_secret_below_its_caller() {
             &slh_secrets,
         ),
     ];
-    for (name, wipe, bare_step, door, secrets) in cases {
+    for (name, wipe, expect_bare_secret, bare_step, door, secrets) in cases {
         let span = wipe + 64 * 1024;
         let bare = stack_probe::run(span, &mut || bare_step());
         let wiped = stack_probe::run(span, &mut || door());
@@ -244,13 +335,22 @@ fn post_quantum_key_generation_leaves_no_secret_below_its_caller() {
                 None,
                 "{name}: {secret} left on the stack"
             );
+            if !expect_bare_secret {
+                assert_eq!(
+                    bare.depth_of(bytes),
+                    None,
+                    "{name}: fastpq clears its own stack so {secret} should not remain"
+                );
+            }
         }
         assert!(bare.depth() <= wipe, "{name}");
-        assert!(
-            secrets
-                .iter()
-                .any(|(_, bytes)| bare.depth_of(bytes).is_some()),
-            "{name}: the probe must see what the bare generator leaves"
-        );
+        if expect_bare_secret {
+            assert!(
+                secrets
+                    .iter()
+                    .any(|(_, bytes)| bare.depth_of(bytes).is_some()),
+                "{name}: the probe must see what the bare generator leaves"
+            );
+        }
     }
 }

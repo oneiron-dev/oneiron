@@ -105,3 +105,98 @@ fn a_dual_record_with_one_signature_stripped_is_refused() {
         Err(Error::SignatureInvalid("sig-ed25519-v1"))
     );
 }
+
+/// Cross-provider record compatibility: a dual `Ed25519 + ML-DSA-87` (`0x0205`) receipt signed
+/// under the first provider (`ml-dsa` 0.1.2) verifies under the second provider (`fastpq`), and
+/// a receipt signed under the second provider verifies under the first.
+#[test]
+fn dual_mldsa87_record_signed_by_either_provider_verifies_under_the_other() {
+    use leaf_crypto::{MlDsa87ProviderId, activate_mldsa87_provider};
+
+    struct RestoreDefault;
+    impl Drop for RestoreDefault {
+        fn drop(&mut self) {
+            let _ = activate_mldsa87_provider(MlDsa87ProviderId::DEFAULT);
+        }
+    }
+    let _restore = RestoreDefault;
+
+    let suite = SuiteId::SIG_DUAL_ED25519_MLDSA87_V1;
+    let mldsa_id = b"mldsa-1";
+    let ed_seed = [0x12u8; 32];
+    let mldsa_seed = [0x34u8; 32];
+    let receipt_policy = VerifyPolicy {
+        suite,
+        purpose: SigPurpose::Receipt,
+        signer: SIGNER,
+        min_epoch: 1,
+    };
+
+    // 1. Sign under the first provider (`ml-dsa` 0.1.2).
+    let status_first = activate_mldsa87_provider(MlDsa87ProviderId::RustCrypto);
+    assert_eq!(status_first.serving, MlDsa87ProviderId::RustCrypto);
+    let ed = SigningKey::ed25519_from_seed(&ed_seed);
+    let mldsa_first = SigningKey::mldsa87_from_seed(&mldsa_seed);
+    let pk_first = mldsa_first.verifying_key().to_bytes();
+    let rec_from_first = sign(
+        suite,
+        SigPurpose::Receipt,
+        2,
+        SIGNER,
+        SUBJECT,
+        &[(ED_ID, &ed), (mldsa_id, &mldsa_first)],
+        &mut getrandom::SysRng,
+    )
+    .expect("sign first")
+    .to_bytes();
+
+    // 2. Switch to the second provider (`fastpq`): verify the first provider's record and sign a new one.
+    let status_second = activate_mldsa87_provider(MlDsa87ProviderId::FastPq);
+    assert_eq!(status_second.serving, MlDsa87ProviderId::FastPq);
+    let mldsa_second = SigningKey::mldsa87_from_seed(&mldsa_seed);
+    let pk_second = mldsa_second.verifying_key().to_bytes();
+    assert_eq!(
+        pk_first, pk_second,
+        "same public key bytes from both providers"
+    );
+    let ed_vk = ed.verifying_key();
+    let mldsa_vk = VerifyingKey::from_bytes(SuiteId::SIG_MLDSA87_V1, &pk_first).expect("vk");
+    let verifying = [(ED_ID, &ed_vk), (mldsa_id.as_slice(), &mldsa_vk)];
+    SignatureRecord::parse(&rec_from_first)
+        .expect("parse first")
+        .verify(SUBJECT, &receipt_policy, &verifying)
+        .expect("second provider verifies first provider record");
+
+    let rec_from_second = sign(
+        suite,
+        SigPurpose::Receipt,
+        2,
+        SIGNER,
+        SUBJECT,
+        &[(ED_ID, &ed), (mldsa_id, &mldsa_second)],
+        &mut getrandom::SysRng,
+    )
+    .expect("sign second")
+    .to_bytes();
+
+    // 3. Switch back to the first provider (`ml-dsa` 0.1.2): verify the second provider's record.
+    activate_mldsa87_provider(MlDsa87ProviderId::RustCrypto);
+    SignatureRecord::parse(&rec_from_second)
+        .expect("parse second")
+        .verify(SUBJECT, &receipt_policy, &verifying)
+        .expect("first provider verifies second provider record");
+
+    // Tampering with the ML-DSA-87 signature is rejected by both providers.
+    let mut tampered = rec_from_second.clone();
+    *tampered.last_mut().expect("non-empty") ^= 1;
+    let parsed_tampered = SignatureRecord::parse(&tampered).expect("parses");
+    assert_eq!(
+        parsed_tampered.verify(SUBJECT, &receipt_policy, &verifying),
+        Err(Error::SignatureInvalid("sig-mldsa87-v1"))
+    );
+    activate_mldsa87_provider(MlDsa87ProviderId::FastPq);
+    assert_eq!(
+        parsed_tampered.verify(SUBJECT, &receipt_policy, &verifying),
+        Err(Error::SignatureInvalid("sig-mldsa87-v1"))
+    );
+}

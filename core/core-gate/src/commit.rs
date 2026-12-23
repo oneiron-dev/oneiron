@@ -930,6 +930,7 @@ fn land_with_outcomes(
             if changed_under(&done, &SETTING) {
                 relax_store(gate);
                 compress_store(gate, gate.machine);
+                sync_mldsa87_provider(gate, gate.machine);
             }
             Ok((done, outcomes))
         }
@@ -984,6 +985,15 @@ pub(crate) fn compress_store(gate: &mut Gate, machine: Id) {
     let view = gate.store.snapshot();
     let on = crate::tables::compression_in_force(&view, &gate.tables.keys, machine);
     gate.writer.handle.keep_compressed(on);
+}
+
+/// Syncs the active ML-DSA-87 provider from `machine.crypto.mldsa87_provider` at `machine`:
+/// called at `open` and after every commit that changed a Setting row. Runs startup/switch KAT
+/// and records the serving provider, target name, and any fallback reason on `gate`.
+pub(crate) fn sync_mldsa87_provider(gate: &mut Gate, machine: Id) {
+    let view = gate.store.snapshot();
+    let requested = crate::tables::mldsa87_provider_in_force(&view, &gate.tables.keys, machine);
+    gate.mldsa87_status = core_secret::signing::activate_mldsa87_provider(requested);
 }
 
 /// A Grant the folded state knows and holds as ended refuses the write (`gate.power_ended`). A

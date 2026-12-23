@@ -319,3 +319,274 @@ fn mldsa87_acvp_siggen_and_sigver() {
         assert_eq!(verified, expected, "{n}");
     }
 }
+
+/// Byte equality across both ML-DSA-87 catalogue providers (`ml-dsa` 0.1.2 and `fastpq`):
+/// keys from 32-byte seeds, deterministic and hedged signatures with fixed randomness, all
+/// seven NIST ACVP vectors (C-39), and cross-verification in both directions.
+#[test]
+fn mldsa87_two_providers_byte_equality_acvp_and_cross_verify() {
+    use leaf_crypto::{
+        MLDSA87_PUBLIC_KEY_LEN, MLDSA87_SECRET_KEY_LEN, MlDsa87ProviderId, SigningKey,
+        mldsa87_provider, mldsa87_providers,
+    };
+
+    let entries = mldsa87_providers();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].id, MlDsa87ProviderId::RustCrypto);
+    assert_eq!(entries[1].id, MlDsa87ProviderId::FastPq);
+    assert_eq!(MlDsa87ProviderId::DEFAULT, MlDsa87ProviderId::FastPq);
+
+    let first = mldsa87_provider(MlDsa87ProviderId::RustCrypto);
+    let second = mldsa87_provider(MlDsa87ProviderId::FastPq);
+    first.self_test().expect("first provider KAT");
+    second.self_test().expect("second provider KAT");
+
+    // Seed keygen byte equality (including the LAMPS vector) and fixed-randomness signing.
+    let v = vectors();
+    let lamps_seed = arr32(&hex_field(&v, "mldsa87_keygen_lamps", "seed"));
+    let lamps_pk = hex_field(&v, "mldsa87_keygen_lamps", "pk");
+    for (i, seed) in [lamps_seed, [0x42u8; 32], [0xa5u8; 32]].into_iter().enumerate() {
+        let (pk1, sk1) = first.keygen_from_seed(&seed).expect("first keygen");
+        let (pk2, sk2) = second.keygen_from_seed(&seed).expect("second keygen");
+        assert_eq!(pk1, pk2, "pk mismatch on seed {i}");
+        assert_eq!(*sk1, *sk2, "sk mismatch on seed {i}");
+        if i == 0 {
+            assert_eq!(pk2.as_slice(), lamps_pk.as_slice(), "lamps pk");
+        }
+        let sk_first = SigningKey::mldsa87_from_seed_with(MlDsa87ProviderId::RustCrypto, &seed);
+        let sk_second = SigningKey::mldsa87_from_seed_with(MlDsa87ProviderId::FastPq, &seed);
+        assert_eq!(sk_first.verifying_key().to_bytes(), pk1);
+        assert_eq!(sk_second.verifying_key().to_bytes(), pk2);
+
+        for (msg, ctx, rnd) in [
+            (b"".as_slice(), b"".as_slice(), [0u8; 32]),
+            (b"hello engine receipt".as_slice(), b"".as_slice(), [0x5au8; 32]),
+            (b"context-bound message".as_slice(), b"engine-ctx".as_slice(), [0x11u8; 32]),
+        ] {
+            let sig1 = first.sign_with_sk(&sk1, msg, ctx, &rnd).expect("first sign");
+            let sig2 = second.sign_with_sk(&sk2, msg, ctx, &rnd).expect("second sign");
+            assert_eq!(sig1, sig2, "signature bytes must match across providers");
+            assert!(first.verify(&pk2, msg, ctx, &sig2), "first verifies second");
+            assert!(second.verify(&pk1, msg, ctx, &sig1), "second verifies first");
+            let mut bad = sig2;
+            bad[100] ^= 0x80;
+            assert!(!first.verify(&pk1, msg, ctx, &bad));
+            assert!(!second.verify(&pk2, msg, ctx, &bad));
+        }
+    }
+
+    // All 7 NIST ACVP vectors (C-39) on the second provider (`fastpq`), matching `ml-dsa` 0.1.2.
+    for mode in ["deterministic", "hedged"] {
+        for case in ["empty_context", "context"] {
+            let n = &format!("mldsa87_acvp_siggen_{mode}_{case}");
+            let sk: [u8; MLDSA87_SECRET_KEY_LEN] = hex_field(&v, n, "sk").try_into().expect("sk");
+            let (msg, ctx) = (hex_field(&v, n, "message"), hex_field(&v, n, "context"));
+            let rnd = match mode {
+                "deterministic" => [0u8; 32],
+                _ => arr32(&hex_field(&v, n, "rnd")),
+            };
+            let sig1 = first.sign_with_sk(&sk, &msg, &ctx, &rnd).expect("first");
+            let sig2 = second.sign_with_sk(&sk, &msg, &ctx, &rnd).expect("second");
+            let expected = hex_field(&v, n, "signature");
+            assert_eq!(sig1.as_slice(), expected.as_slice(), "{n} first");
+            assert_eq!(sig2.as_slice(), expected.as_slice(), "{n} second");
+        }
+    }
+    for case in ["empty_context", "context", "refused"] {
+        let n = &format!("mldsa87_acvp_sigver_{case}");
+        let pk: [u8; MLDSA87_PUBLIC_KEY_LEN] = hex_field(&v, n, "pk").try_into().expect("pk");
+        let sig = hex_field(&v, n, "signature");
+        let (msg, ctx) = (hex_field(&v, n, "message"), hex_field(&v, n, "context"));
+        let expected = v[n.as_str()]["testPassed"].as_str().expect("verdict") == "True";
+        assert_eq!(first.verify(&pk, &msg, &ctx, &sig), expected, "{n} first");
+        assert_eq!(second.verify(&pk, &msg, &ctx, &sig), expected, "{n} second");
+    }
+}
+
+/// Forces every one of the four compiled targets (`portable`, `avx2`, `zen`, `apple`) that this
+/// machine's processor supports and asserts byte-for-byte equality with `ml-dsa` 0.1.2 on seed
+/// keygen, encoded and prepared signing/verification, and ACVP vectors. Also verifies the five
+/// excluded targets (`avx512`, `avx512y`, `neon`, `sha3`, `v2`) are not compiled in, fall back to
+/// portable C on direct calls, and are refused for prepared keys.
+#[test]
+fn mldsa87_per_target_force_and_excluded_targets() {
+    use leaf_crypto::{
+        FASTPQ_EXCLUDED_TARGETS, FastPqTarget, MLDSA87_PUBLIC_KEY_LEN, MLDSA87_SECRET_KEY_LEN,
+        MlDsa87ProviderId, fastpq_check_excluded_target, fastpq_keygen_for_target,
+        fastpq_prepared_roundtrip_for_target, fastpq_raw_target_compiled,
+        fastpq_raw_target_supported, fastpq_sign_for_target, fastpq_verify_for_target,
+        mldsa87_provider,
+    };
+
+    let first = mldsa87_provider(MlDsa87ProviderId::RustCrypto);
+    let seed = [0x37u8; 32];
+    let msg = b"per-target force check message";
+    let ctx = b"target-ctx";
+    let rnd = [0x9cu8; 32];
+    let (ref_pk, ref_sk) = first.keygen_from_seed(&seed).expect("first keygen");
+    let ref_sig = first.sign_with_sk(&ref_sk, msg, ctx, &rnd).expect("first sign");
+    let ref_sig_empty = first.sign_with_sk(&ref_sk, msg, &[], &rnd).expect("first sign empty");
+
+    let v = vectors();
+    let acvp_sk: [u8; MLDSA87_SECRET_KEY_LEN] =
+        hex_field(&v, "mldsa87_acvp_siggen_hedged_context", "sk")
+            .try_into()
+            .expect("sk");
+    let acvp_msg = hex_field(&v, "mldsa87_acvp_siggen_hedged_context", "message");
+    let acvp_ctx = hex_field(&v, "mldsa87_acvp_siggen_hedged_context", "context");
+    let acvp_rnd = arr32(&hex_field(&v, "mldsa87_acvp_siggen_hedged_context", "rnd"));
+    let acvp_sig = hex_field(&v, "mldsa87_acvp_siggen_hedged_context", "signature");
+    let ver_pk: [u8; MLDSA87_PUBLIC_KEY_LEN] =
+        hex_field(&v, "mldsa87_acvp_sigver_context", "pk").try_into().expect("pk");
+    let ver_sig = hex_field(&v, "mldsa87_acvp_sigver_context", "signature");
+    let ver_msg = hex_field(&v, "mldsa87_acvp_sigver_context", "message");
+    let ver_ctx = hex_field(&v, "mldsa87_acvp_sigver_context", "context");
+
+    let mut tested = Vec::new();
+    for target in FastPqTarget::ALL {
+        if !target.is_supported_here() {
+            continue;
+        }
+        assert!(target.is_compiled(), "supported target {} must be compiled", target.name());
+        tested.push(target);
+
+        let (pk, sk) = fastpq_keygen_for_target(target, &seed).expect("target keygen");
+        assert_eq!(pk, ref_pk, "{}: pk mismatch", target.name());
+        assert_eq!(*sk, *ref_sk, "{}: sk mismatch", target.name());
+
+        let sig = fastpq_sign_for_target(target, &sk, msg, ctx, &rnd).expect("target sign");
+        assert_eq!(sig, ref_sig, "{}: sig mismatch", target.name());
+        assert!(fastpq_verify_for_target(target, &pk, msg, ctx, &sig), "{}: verify", target.name());
+
+        let (prep_pk, prep_sig, prep_ok) =
+            fastpq_prepared_roundtrip_for_target(target, &seed, msg, ctx, &rnd)
+                .expect("target prepared roundtrip");
+        assert_eq!(prep_pk, ref_pk, "{}: prepared pk mismatch", target.name());
+        assert_eq!(prep_sig, ref_sig, "{}: prepared sig mismatch", target.name());
+        assert!(prep_ok, "{}: prepared verify failed", target.name());
+
+        let got_acvp = fastpq_sign_for_target(target, &acvp_sk, &acvp_msg, &acvp_ctx, &acvp_rnd)
+            .expect("target acvp sign");
+        assert_eq!(got_acvp.as_slice(), acvp_sig.as_slice(), "{}: acvp sig", target.name());
+        assert!(
+            fastpq_verify_for_target(target, &ver_pk, &ver_msg, &ver_ctx, &ver_sig),
+            "{}: acvp verify",
+            target.name()
+        );
+    }
+    eprintln!(
+        "mldsa87 per-target force verified: detected={}, tested={:?}",
+        FastPqTarget::detected().name(),
+        tested.iter().map(|t| t.name()).collect::<Vec<_>>()
+    );
+    assert!(tested.contains(&FastPqTarget::Portable), "portable must always run");
+    assert!(tested.contains(&FastPqTarget::detected()), "detected target must run");
+
+    for (name, id) in FASTPQ_EXCLUDED_TARGETS {
+        assert!(
+            !fastpq_raw_target_compiled(id),
+            "excluded target {name} ({id}) must not be compiled"
+        );
+        assert!(
+            !fastpq_raw_target_supported(id),
+            "excluded target {name} ({id}) must not be supported"
+        );
+        let (pk, sig, stamped_portable, forged_refused) =
+            fastpq_check_excluded_target(id, &seed, msg, &rnd).expect("excluded target check");
+        assert_eq!(pk, ref_pk, "excluded target {name}: portable fallback pk mismatch");
+        assert_eq!(sig, ref_sig_empty, "excluded target {name}: portable fallback sig mismatch");
+        assert!(stamped_portable, "excluded target {name}: prepared keys must stamp portable");
+        assert!(forged_refused, "excluded target {name}: forged prepared keys must be refused");
+    }
+}
+
+/// Startup KAT names the serving target (`zen`, `avx2`, `apple`, or `portable`); a simulated KAT
+/// failure falls back to the first provider (`ml-dsa` 0.1.2) and tells the failure by name.
+#[test]
+fn mldsa87_startup_kat_names_target_and_falls_back_on_failure() {
+    use leaf_crypto::{
+        FastPqTarget, MLDSA87_FIRST_PROVIDER_TARGET, MlDsa87ProviderId, activate_mldsa87_provider,
+        activate_mldsa87_provider_with_kat, active_mldsa87_provider, mldsa87_startup_status,
+    };
+
+    struct RestoreDefault;
+    impl Drop for RestoreDefault {
+        fn drop(&mut self) {
+            let _ = activate_mldsa87_provider(MlDsa87ProviderId::DEFAULT);
+        }
+    }
+    let _restore = RestoreDefault;
+
+    let startup = mldsa87_startup_status();
+    assert_eq!(startup.requested, MlDsa87ProviderId::FastPq);
+    assert_eq!(startup.serving, MlDsa87ProviderId::FastPq);
+    assert_eq!(startup.target, FastPqTarget::detected().name());
+    assert!(["zen", "avx2", "apple", "portable"].contains(&startup.target));
+    assert_eq!(startup.fallback_reason, None);
+    assert!(startup.summary().contains(startup.target));
+
+    let failed = activate_mldsa87_provider_with_kat(MlDsa87ProviderId::FastPq, |id| {
+        assert_eq!(id, MlDsa87ProviderId::FastPq);
+        Err("simulated kat vector mismatch".to_string())
+    });
+    assert_eq!(failed.requested, MlDsa87ProviderId::FastPq);
+    assert_eq!(failed.serving, MlDsa87ProviderId::RustCrypto);
+    assert_eq!(failed.target, MLDSA87_FIRST_PROVIDER_TARGET);
+    assert_eq!(active_mldsa87_provider(), MlDsa87ProviderId::RustCrypto);
+    let reason = failed.fallback_reason.as_deref().expect("fallback reason named");
+    assert!(reason.contains("fastpq"), "{reason}");
+    assert!(reason.contains(FastPqTarget::detected().name()), "{reason}");
+    assert!(reason.contains("simulated kat vector mismatch"), "{reason}");
+    assert!(failed.summary().contains("fallback="));
+
+    let restored = activate_mldsa87_provider(MlDsa87ProviderId::FastPq);
+    assert_eq!(restored.serving, MlDsa87ProviderId::FastPq);
+    assert_eq!(restored.target, FastPqTarget::detected().name());
+    assert_eq!(active_mldsa87_provider(), MlDsa87ProviderId::FastPq);
+}
+
+/// Malformed keys, signatures, contexts, and wrong-length buffers pass through the second
+/// provider's verify cleanly and are rejected without faults.
+#[test]
+fn mldsa87_second_provider_rejects_malformed_and_wrong_length_inputs() {
+    use leaf_crypto::{
+        MLDSA87_PUBLIC_KEY_LEN, MLDSA87_SIGNATURE_LEN, MlDsa87ProviderId, SuiteId, VerifyingKey,
+        mldsa87_provider,
+    };
+
+    let second = mldsa87_provider(MlDsa87ProviderId::FastPq);
+    let (pk, sk) = second.keygen_from_seed(&[0x77u8; 32]).expect("keygen");
+    let msg = b"malformed verify test message";
+    let sig = second.sign_with_sk(&sk, msg, &[], &[0u8; 32]).expect("sign");
+    assert!(second.verify(&pk, msg, &[], &sig));
+
+    for bad_pk_len in [0, 1, 32, MLDSA87_PUBLIC_KEY_LEN - 1, MLDSA87_PUBLIC_KEY_LEN + 1, 4096] {
+        let bytes = vec![0x55u8; bad_pk_len];
+        assert!(VerifyingKey::from_bytes(SuiteId::SIG_MLDSA87_V1, &bytes).is_err());
+    }
+    for bad_sig_len in [0, 1, 64, MLDSA87_SIGNATURE_LEN - 1, MLDSA87_SIGNATURE_LEN + 1, 8192] {
+        let bytes = vec![0x33u8; bad_sig_len];
+        assert!(!second.verify(&pk, msg, &[], &bytes));
+    }
+    // Context longer than FIPS 204 max (255 bytes).
+    assert!(!second.verify(&pk, msg, &[0x41u8; 256], &sig));
+    // All-zero and all-0xff keys and signatures.
+    assert!(!second.verify(&[0u8; MLDSA87_PUBLIC_KEY_LEN], msg, &[], &sig));
+    assert!(!second.verify(&[0xffu8; MLDSA87_PUBLIC_KEY_LEN], msg, &[], &sig));
+    assert!(!second.verify(&pk, msg, &[], &[0u8; MLDSA87_SIGNATURE_LEN]));
+    assert!(!second.verify(&pk, msg, &[], &[0xffu8; MLDSA87_SIGNATURE_LEN]));
+
+    // Flipped bytes across c_tilde, z, and hint encodings (including invalid hint bounds/order).
+    for offset in [0, 31, 63, 64, 500, 2000, 4543, 4544, 4618, 4619, 4626] {
+        let mut flipped = sig;
+        flipped[offset] ^= 0xff;
+        assert!(!second.verify(&pk, msg, &[], &flipped), "flipped offset {offset}");
+    }
+    let mut bad_hints = sig;
+    bad_hints[MLDSA87_SIGNATURE_LEN - 1] = 250; // omega+k count > omega (75)
+    assert!(!second.verify(&pk, msg, &[], &bad_hints));
+    let mut flipped_pk = pk;
+    flipped_pk[0] ^= 1;
+    assert!(!second.verify(&flipped_pk, msg, &[], &sig));
+    assert!(!second.verify(&pk, b"", &[], &sig));
+}

@@ -124,3 +124,48 @@ fn a_format_2_signature_draws_from_the_hosts_draw_and_a_failing_draw_signs_nothi
     assert_eq!(ks.sign_for_use_from(&key, SignatureUse::Receipt, PURPOSE, MESSAGE, &mut failing), None);
     assert!(ks.sign_for_use_from(&key, SignatureUse::FrequentAct, PURPOSE, MESSAGE, &mut failing).is_some(), "format 1 draws nothing");
 }
+
+/// Cross-provider receipt compatibility through `core-secret`: a receipt signed before switching
+/// (first provider `ml-dsa` 0.1.2) verifies after (second provider `fastpq`), and a receipt signed
+/// under the second provider verifies under the first, with byte-identical pinned `SignerKeys`.
+#[test]
+fn receipt_signed_by_either_mldsa87_provider_verifies_under_the_other() {
+    struct RestoreDefault;
+    impl Drop for RestoreDefault {
+        fn drop(&mut self) {
+            let _ = activate_mldsa87_provider(MlDsa87ProviderId::DEFAULT);
+        }
+    }
+    let _restore = RestoreDefault;
+
+    let mut ks = Keystore::in_memory();
+    let key = ks.generate();
+
+    activate_mldsa87_provider(MlDsa87ProviderId::RustCrypto);
+    let keys_first = ks.signer_keys(&key).expect("kept here");
+    let sig_first = ks
+        .sign_for_use(&key, SignatureUse::Receipt, PURPOSE, MESSAGE)
+        .expect("sign under first provider");
+
+    activate_mldsa87_provider(MlDsa87ProviderId::FastPq);
+    let keys_second = ks.signer_keys(&key).expect("kept here");
+    assert_eq!(
+        keys_first, keys_second,
+        "pinned SignerKeys are byte-identical across providers"
+    );
+    assert_eq!(
+        verify_verdict(&keys_second, PURPOSE, MESSAGE, &sig_first),
+        SignatureVerdict::Dual(DualSuite::Ed25519MlDsa87),
+        "second provider verifies first provider receipt"
+    );
+    let sig_second = ks
+        .sign_for_use(&key, SignatureUse::Receipt, PURPOSE, MESSAGE)
+        .expect("sign under second provider");
+
+    activate_mldsa87_provider(MlDsa87ProviderId::RustCrypto);
+    assert_eq!(
+        verify_verdict(&keys_first, PURPOSE, MESSAGE, &sig_second),
+        SignatureVerdict::Dual(DualSuite::Ed25519MlDsa87),
+        "first provider verifies second provider receipt"
+    );
+}

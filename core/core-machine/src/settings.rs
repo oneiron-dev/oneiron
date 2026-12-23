@@ -60,6 +60,25 @@ pub const STEP_PROFILE_OFF: &str = "off";
 /// Every verb is recorded.
 pub const STEP_PROFILE_ALL: &str = "all";
 
+/// Which compiled-in ML-DSA-87 provider serves on this machine: `"fastpq"` (the second provider,
+/// default) or `"ml-dsa"` (the first provider, `ml-dsa` 0.1.2). Install-local and risky: only the
+/// Owner (or a Grant naming it) may switch crypto providers, and an unreadable or unknown value
+/// falls back safely to the first provider (`"ml-dsa"`).
+pub const KEY_MLDSA87_PROVIDER: Name = Name::new("machine.crypto.mldsa87_provider");
+/// The second ML-DSA-87 provider (vendored four-target fastpq): the default.
+pub const MLDSA87_PROVIDER_FASTPQ: &str = "fastpq";
+/// The first ML-DSA-87 provider (`ml-dsa` 0.1.2): fallback and strictest setting value.
+pub const MLDSA87_PROVIDER_ML_DSA: &str = "ml-dsa";
+
+/// Resolves [`KEY_MLDSA87_PROVIDER`] to a compiled-in provider; an unknown value or wrong type
+/// falls back to the first provider (`ml-dsa` 0.1.2).
+pub fn mldsa87_provider_of_value(value: &Value) -> core_secret::signing::MlDsa87ProviderId {
+    value
+        .as_text()
+        .and_then(core_secret::signing::MlDsa87ProviderId::parse)
+        .unwrap_or(core_secret::signing::MlDsa87ProviderId::RustCrypto)
+}
+
 /// What [`KEY_STEP_PROFILE`] asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepProfile {
@@ -283,6 +302,18 @@ pub fn setting_keys() -> Vec<KeyDecl> {
         )
         .at(&[PlaceKind::Machine])
         .sync(Sync::Install),
+        // Risky: switches which compiled-in ML-DSA-87 provider serves on this machine. Defaults to
+        // the second provider (`fastpq`); an unreadable or conflicted row reads as the first
+        // provider (`ml-dsa`).
+        KeyDecl::new(
+            KEY_MLDSA87_PROVIDER,
+            Value::Text(MLDSA87_PROVIDER_FASTPQ.into()),
+            Value::Text(MLDSA87_PROVIDER_ML_DSA.into()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Machine])
+        .sync(Sync::Install)
+        .risky(),
     ]
 }
 

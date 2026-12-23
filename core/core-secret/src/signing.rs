@@ -15,6 +15,10 @@
 use crate::{PublicKey, Signature, PURPOSE_PUBLIC_KEY};
 use core_base::fingerprint::{Id, Purpose};
 use leaf_crypto::SuiteId;
+pub use leaf_crypto::{
+    MlDsa87ProviderId, MlDsa87ProviderStatus, activate_mldsa87_provider, active_mldsa87_provider,
+    mldsa87_startup_status,
+};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 

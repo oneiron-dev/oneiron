@@ -749,3 +749,81 @@ fn the_step_profile_is_off_by_default_and_says_all_or_names_verbs() {
     let named = ["memory.search".to_string(), "recall.ask".to_string()];
     assert_eq!(of("memory.search, recall.ask"), StepProfile::Verbs(named.into()));
 }
+
+#[test]
+fn mldsa87_provider_is_a_risky_machine_setting_defaulting_to_fastpq() {
+    use core_decls::setting::{CompareRule, PlaceKind, SetBy, Sync};
+    use core_secret::signing::MlDsa87ProviderId;
+
+    let decl = setting_keys()
+        .into_iter()
+        .find(|k| k.name == KEY_MLDSA87_PROVIDER)
+        .expect("machine.crypto.mldsa87_provider is declared");
+    assert_eq!(decl.places, vec![PlaceKind::Machine]);
+    assert_eq!(decl.sync, Sync::Install);
+    assert_eq!(decl.set_by, SetBy::Risky);
+    assert_eq!(decl.rule, CompareRule::NotComparable);
+    assert_eq!(decl.default, Value::Text(MLDSA87_PROVIDER_FASTPQ.into()));
+    assert_eq!(decl.strictest, Value::Text(MLDSA87_PROVIDER_ML_DSA.into()));
+
+    assert_eq!(
+        mldsa87_provider_of_value(&decl.default),
+        MlDsa87ProviderId::FastPq
+    );
+    assert_eq!(
+        mldsa87_provider_of_value(&decl.strictest),
+        MlDsa87ProviderId::RustCrypto
+    );
+    assert_eq!(
+        mldsa87_provider_of_value(&Value::Text("unknown".into())),
+        MlDsa87ProviderId::RustCrypto
+    );
+    assert_eq!(
+        mldsa87_provider_of_value(&Value::Int(1)),
+        MlDsa87ProviderId::RustCrypto
+    );
+
+    let mut w = World::start_a();
+    let keys = KeyTable::build(
+        setting_keys()
+            .into_iter()
+            .map(|k| (Name::new("machine"), k)),
+    )
+    .unwrap();
+    apply(&mut w.wh, core_setting::first_commit(&keys)).unwrap();
+    let at = ReadAt {
+        machine: Some(w.home.0),
+        ..ReadAt::vault()
+    };
+    assert_eq!(
+        value_in_force(&w.store.snapshot(), &keys, &KEY_MLDSA87_PROVIDER, &at)
+            .unwrap()
+            .value,
+        Value::Text(MLDSA87_PROVIDER_FASTPQ.into())
+    );
+    let set = core_setting::set(
+        &w.store.snapshot(),
+        &keys,
+        &KEY_MLDSA87_PROVIDER,
+        SettingPlace::Machine(w.home.0),
+        Value::Text(MLDSA87_PROVIDER_ML_DSA.into()),
+    )
+    .unwrap();
+    apply(&mut w.wh, set).unwrap();
+    assert_eq!(
+        value_in_force(&w.store.snapshot(), &keys, &KEY_MLDSA87_PROVIDER, &at)
+            .unwrap()
+            .value,
+        Value::Text(MLDSA87_PROVIDER_ML_DSA.into())
+    );
+    assert!(
+        core_setting::set(
+            &w.store.snapshot(),
+            &keys,
+            &KEY_MLDSA87_PROVIDER,
+            SettingPlace::Vault,
+            Value::Text(MLDSA87_PROVIDER_ML_DSA.into()),
+        )
+        .is_err()
+    );
+}

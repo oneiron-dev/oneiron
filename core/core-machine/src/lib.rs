@@ -242,11 +242,12 @@ pub use signature::{check_statement, sign_statement};
 pub use settings::{
     CARD_TOOL_WAIT_DEFAULT_MS, CODE_GUEST_BUDGET_DEFAULT, DEFAULT_WS_LISTEN, HomeCandidate,
     KEY_CARD_TOOL_WAIT_MS, KEY_CODE_GUEST_BUDGET, KEY_DOOR_STOP_WAIT_MS, KEY_HOME_PICK,
-    KEY_REMOVE_LAST_FULL_COPY, KEY_RESIDENCE, KEY_START_SHOWN_CHARS, KEY_STEP_PROFILE,
-    KEY_WS_LISTEN,
+    KEY_MLDSA87_PROVIDER, KEY_REMOVE_LAST_FULL_COPY, KEY_RESIDENCE, KEY_START_SHOWN_CHARS,
+    KEY_STEP_PROFILE, KEY_WS_LISTEN, MLDSA87_PROVIDER_FASTPQ, MLDSA87_PROVIDER_ML_DSA,
     RESIDENCE_LEVELS, ResidenceLevel, ResidenceLevelRow, START_SHOWN_DEFAULT_CHARS,
     STEP_PROFILE_ALL, STEP_PROFILE_OFF, StepProfile, home_candidate,
-    home_keeps_everything, residence_draft, residence_from_setting, residence_within_grant,
+    home_keeps_everything, mldsa87_provider_of_value, residence_draft, residence_from_setting,
+    residence_within_grant,
 };
 
 use core_base::fingerprint::{Id, Purpose};

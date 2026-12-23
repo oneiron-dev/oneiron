@@ -269,6 +269,8 @@ pub struct Gate {
     /// Bound home index embedder, `NoAnswer` deferral and pre-prune stale-witness state: memory of
     /// this open Gate only, dropped when the Gate drops.
     pub(crate) index_embedder: IndexEmbedderState,
+    /// Last ML-DSA-87 provider startup/switch status applied from `machine.crypto.mldsa87_provider`.
+    pub(crate) mldsa87_status: core_secret::signing::MlDsa87ProviderStatus,
 }
 
 impl Gate {
@@ -362,7 +364,14 @@ impl Gate {
             pending_session_evidence: None,
             session_commit_wraps: std::collections::BTreeMap::new(),
             index_embedder: IndexEmbedderState::default(),
+            mldsa87_status: core_secret::signing::mldsa87_startup_status().clone(),
         }
+    }
+
+    /// Startup / live status of the ML-DSA-87 provider serving on this machine (names the serving
+    /// target and any KAT fallback failure).
+    pub fn mldsa87_provider_status(&self) -> &core_secret::signing::MlDsa87ProviderStatus {
+        &self.mldsa87_status
     }
 
     /// The step profile's handle of the host's call `call`, while that call runs; `None` for any other act.

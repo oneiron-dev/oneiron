@@ -1,0 +1,20 @@
+/* The family wide has the NTTs and rows for cores with two or more vector multipliers. Its products with the challenge
+ * are those of neon. */
+#define fastpq_dsa_windows2_wide fastpq_dsa_windows2_neon
+#define fastpq_dsa_windows4_wide fastpq_dsa_windows4_neon
+#define fastpq_dsa_prepare_t0_wide fastpq_dsa_prepare_t0_neon
+#define fastpq_dsa_aim44_wide fastpq_dsa_aim44_neon
+#define fastpq_dsa_hint_c44_wide fastpq_dsa_hint_c44_neon
+#define fastpq_dsa_r0_44_wide fastpq_dsa_r0_44_neon
+#define fastpq_dsa_z_44_wide fastpq_dsa_z_44_neon
+#define fastpq_dsa_hint44_wide fastpq_dsa_hint44_neon
+#define fastpq_dsa_aim65_wide fastpq_dsa_aim65_neon
+#define fastpq_dsa_hint_c65_wide fastpq_dsa_hint_c65_neon
+#define fastpq_dsa_r0_65_wide fastpq_dsa_r0_65_neon
+#define fastpq_dsa_z_65_wide fastpq_dsa_z_65_neon
+#define fastpq_dsa_hint65_wide fastpq_dsa_hint65_neon
+#define fastpq_dsa_aim87_wide fastpq_dsa_aim87_neon
+#define fastpq_dsa_hint_c87_wide fastpq_dsa_hint_c87_neon
+#define fastpq_dsa_r0_87_wide fastpq_dsa_r0_87_neon
+#define fastpq_dsa_z_87_wide fastpq_dsa_z_87_neon
+#define fastpq_dsa_hint87_wide fastpq_dsa_hint87_neon

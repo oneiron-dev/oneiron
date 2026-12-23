@@ -24,7 +24,18 @@ use crate::stack_wipe::WipeBelowOnDrop;
 use crate::suite::SuiteId;
 
 mod known_answers;
+pub(crate) mod mldsa87;
 mod providers;
+
+pub use self::mldsa87::{
+    FASTPQ_EXCLUDED_TARGETS, FastPqTarget, MLDSA87_FIRST_PROVIDER_TARGET, MLDSA87_PUBLIC_KEY_LEN,
+    MLDSA87_SECRET_KEY_LEN, MLDSA87_SIGNATURE_LEN, MlDsa87ProviderEntry, MlDsa87ProviderId,
+    MlDsa87ProviderStatus, activate_mldsa87_provider, activate_mldsa87_provider_with_kat,
+    active_mldsa87_provider, fastpq_check_excluded_target, fastpq_keygen_for_target,
+    fastpq_prepared_roundtrip_for_target, fastpq_raw_target_compiled, fastpq_raw_target_supported,
+    fastpq_sign_for_target, fastpq_verify_for_target, mldsa87_provider, mldsa87_providers,
+    mldsa87_startup_status,
+};
 
 use self::providers::StackWipe;
 pub(crate) use self::providers::{

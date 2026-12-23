@@ -2,6 +2,7 @@
 //! of its seeds below its caller.
 
 use super::{MLDSA87_STACK_WIPE, SLHDSA_STACK_WIPE, SigningKey};
+use crate::catalogue::mldsa87::MlDsa87ProviderId;
 use crate::stack_probe;
 
 /// 32 bytes counting up from `start`, as the other stack tests make their seeds.
@@ -29,8 +30,9 @@ fn a_key_made_from_a_kept_seed_leaves_no_seed_below_its_caller() {
         .map(|i| (format!("kept seed word {i}"), word(&kept[8 * i..8 * i + 8])))
         .chain((0..4).map(|i| (format!("derived seed word {i}"), word(&derived[8 * i..8 * i + 8]))))
         .collect();
-    let cases: [(&str, usize, &dyn Fn(), &dyn Fn()); 2] = [
-        ("ml-dsa-87", MLDSA87_STACK_WIPE, &|| drop(SigningKey::mldsa87_from_kept_seed_inner(label, &kept)), &|| drop(SigningKey::mldsa87_from_kept_seed(label, &kept))),
+    let cases: [(&str, usize, &dyn Fn(), &dyn Fn()); 3] = [
+        ("ml-dsa-87 (ml-dsa)", MLDSA87_STACK_WIPE, &|| drop(SigningKey::mldsa87_from_kept_seed_rustcrypto_inner(label, &kept)), &|| drop(SigningKey::mldsa87_from_kept_seed_with(MlDsa87ProviderId::RustCrypto, label, &kept))),
+        ("ml-dsa-87 (fastpq)", MLDSA87_STACK_WIPE, &|| drop(SigningKey::mldsa87_from_kept_seed_fastpq_inner(label, &kept)), &|| drop(SigningKey::mldsa87_from_kept_seed_with(MlDsa87ProviderId::FastPq, label, &kept))),
         ("slh-dsa", SLHDSA_STACK_WIPE, &|| drop(SigningKey::slhdsa_sha2_256s_from_kept_seed_inner(label, public_label, &kept)), &|| drop(SigningKey::slhdsa_sha2_256s_from_kept_seed(label, public_label, &kept))),
     ];
     for (name, wipe, bare_step, door) in cases {
