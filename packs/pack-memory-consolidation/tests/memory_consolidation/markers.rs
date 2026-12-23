@@ -102,6 +102,9 @@ fn two_live_replacements() -> (Vault, EntityId, Id, Id, Id) {
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(fixture::declaration(), fixture::Body(fixture::declaration())));
     vault.install(&declaration());
     vault.install(&fixture::declaration());
+    // Held, a replacement waits for its accept. With the Setting not set, the first one replaces the claim at once and
+    // the second is refused.
+    vault.put_setting(core_memory::KEY_HOLD_OUTSIDE_CLAIMS, Value::Bool(true));
     let ana = entity(&mut vault, "ana", home());
     let first: Id = vault.owner(fixture::STATE, &ana.0, home());
     let one: Id = vault.owner(fixture::REPLACE, &(ana.0, first, "mate".to_string()), home());

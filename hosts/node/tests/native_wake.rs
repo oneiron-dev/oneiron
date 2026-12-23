@@ -135,6 +135,16 @@ fn does_not_arm(profile: &Path) {
     assert_eq!(code, ExitCode::from(2));
 }
 
+/// How the `n`-th attempt that took a wake ended. One whose second ran out before its take took none and is told
+/// again.
+fn taken_end(h: &House, n: usize) -> Value {
+    wait_for("the end of an attempt that took a wake", || {
+        let mut ends = h.events("end");
+        ends.retain(|e| e["outcome"] != "no-take");
+        ends.into_iter().nth(n - 1)
+    })
+}
+
 /// The entry the wake names is delivered, or the first one with a notice why; the permission ends with the callback,
 /// and at once when the Owner pauses.
 #[test]
@@ -211,7 +221,7 @@ fn native_wake() {
             ["Wake entry run: fast", "Wake entry plan: careful"]
         );
         assert!(got.permission.revoked() && !got.permission.is_live());
-        let end = h.end(n + 1);
+        let end = taken_end(&h, n + 1);
         let (outcome, turn) = if n == 0 {
             ("complete", json!(kept))
         } else {
