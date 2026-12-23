@@ -47,7 +47,6 @@ fn every_core_verb_gets_its_body() {
     assert!(verbs.runs_here(&CORE));
     let install = verbs.get(&core_pack::verbs::INSTALL).expect("pack.install");
     assert_eq!(install.owner, CORE);
-    assert_eq!(verbs.by_power(&core_pack::verbs::INSTALL).count(), 1);
 }
 
 #[test]

@@ -492,12 +492,12 @@ fn the_stamp_is_read_from_the_clock_port_inside_the_commit() {
 #[test]
 fn the_stores_other_writes_go_through_the_one_handle() {
     let mut g = gate();
-    g.ports.clock = Some(Arc::new(FixedClock(900)));
     let hash = stage_blob(&mut g, b"large bytes").expect("staged");
     let mut with_blob = plan("c60", ReceiptEnd::Applied, Batch::new().put(note("file", "uses the blob")));
     with_blob.arrived = vec![Op::UseBlob { hash }];
     let req = request("c60", b"input");
-    let done = commit_call(&mut g, with_blob, request_digest(&req, &person("ada"))).expect("lands");
+    let digest = request_digest(&req, &person("ada"));
+    let done = commit_call_at(&mut g, with_blob, times(900), digest).expect("lands");
     assert_eq!(g.store.blob_uses(&hash), 1);
     assert_eq!(done.receipt.changed.len(), 2, "the row and the key of the call; a blob's use is no key");
     assert_eq!(prune_feed(&mut g, Moment(901), 0).expect("pruned"), done.committed.seq, "no reader holds the feed");
@@ -642,7 +642,7 @@ fn t21_a_caller_is_handed_a_receipt_that_names_no_row_outside_its_reach_at_the_f
     assert!(done.receipt.changed.contains(&there), "the Gate's own receipt of the commit names every row");
 
     let ada = Reader::Value(ScopeValue { reader: person("ada").id, at: Moment(10), sights: vec![Sight { place: place(), window: Window::ALWAYS, floor: 0 }] });
-    let first = receipt_for_caller(&g, &done, &ada);
+    let first = receipt_as_seen(&g.store.snapshot(), &done.receipt.id, &ada).expect("it is stored");
     assert!(first.changed.contains(&here), "the row inside the caller's reach is named: {:?}", first.changed);
     assert!(!first.changed.contains(&there), "the first answer does not name the row outside it");
     assert!(first.changed.iter().all(|key| g.store.snapshot().get(key).is_some_and(|row| row.place == place())), "every line handed over sits inside the reach");

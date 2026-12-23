@@ -732,13 +732,6 @@ impl BroughtIn {
     pub fn files_to_stage(&self) -> &[(BlobHash, Vec<u8>)] {
         if self.report.own { &self.attached } else { &[] }
     }
-    /// [`BroughtIn::into_change`] with one use of each file of [`BroughtIn::files_to_stage`]
-    /// (`Op::UseBlob`), which a batch cannot say: the Gate stages the files, then applies this.
-    pub fn into_change_with_files(&self, stamp: &Stamp) -> Change {
-        let mut change = self.into_change(stamp);
-        change.ops.extend(self.files_to_stage().iter().map(|(hash, _)| Op::UseBlob { hash: *hash }));
-        change
-    }
 }
 
 /// The change of a batch whose landed rows keep their first stamps.

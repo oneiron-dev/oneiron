@@ -181,8 +181,6 @@ fn the_tables_have_no_faults_and_the_names_are_declared_once() {
     let mut purposes: Vec<(&str, Purpose)> = purposes().into_iter().map(|p| ("replica", p)).collect();
     purposes.push(("replica", core_vault::checkpoint::PURPOSE_CHECKPOINT_IMAGE));
     assert!(core_base::fingerprint::check_purposes_distinct(&purposes).is_ok());
-    assert_eq!(KindOfCopy::SealedCopyForLegalOrder.way_back_in(), WayBackIn::None);
-    assert_eq!(KindOfCopy::VaultArchive.way_back_in(), WayBackIn::Import);
 }
 
 #[test]
@@ -369,7 +367,7 @@ fn a_restore_over_a_live_vault_takes_content_keeps_live_and_never_brings_back_an
     assert_eq!(restored.report.erased_since.get(&KIND_CONTACT), Some(&1), "an erased row never comes back");
     let changed = {
         let mut i = image.clone();
-        i.sealed_mut()[0] ^= 1;
+        i.sealed[0] ^= 1;
         i
     };
     assert_eq!(restore_over_live(&after, &changed, &key, &facts).unwrap_err().word, words::IMAGE_UNREADABLE);

@@ -45,17 +45,6 @@ impl MachinePart {
         let receives = self.receiving_key_or_refusal(b)?;
         Ok(NextHome { machine: *b, key: record.key, receives: receives.clone(), owner: answer.owner, class: answer.class, answered_by: answer.act })
     }
-
-    /// The judgement at the send (on the old home) and at the adopt (on B), each against its own
-    /// part as it is then: B is still in, and its profile is the one the image was sealed for. A
-    /// changed profile is not a dead end: the old home reads [`MachinePart::next_home`] again and
-    /// seals again.
-    pub fn next_home_unchanged(&self, sealed_for: &NextHome) -> Result<(), Refusal> {
-        if self.next_home(&sealed_for.machine)? == *sealed_for {
-            return Ok(());
-        }
-        Err(Refusal::new(words::PROFILE_CHANGED, "the next home's profile is not the one this hand-over was sealed for: seal it again for the profile as it is now"))
-    }
 }
 
 #[cfg(test)]
@@ -81,19 +70,15 @@ mod tests {
         let sealed_for = w.part.next_home(&b).unwrap();
         assert_eq!((sealed_for.machine, sealed_for.key, &sealed_for.receives), (b, w.public(&b_key), &receives));
         assert_eq!((sealed_for.owner, sealed_for.class), (w.owner, MachineClass::Yours));
-        // At the send: unchanged.
-        w.part.next_home_unchanged(&sealed_for).unwrap();
         // The Owner changes what B is for: the image was sealed for another profile.
         let owner_key = w.owner_key.clone();
         let changed = w.sign_next(&owner_key, World::profile(b, w.owner, MachineClass::Work, 2));
         w.fold(&changed, PLAIN).unwrap();
-        assert_eq!(word(w.part.next_home_unchanged(&sealed_for)), words::PROFILE_CHANGED);
-        // Sealed again for the profile as it is now, it holds; then B is removed before the adopt.
-        let again = w.part.next_home(&b).unwrap();
-        w.part.next_home_unchanged(&again).unwrap();
+        assert_ne!(w.part.next_home(&b).unwrap(), sealed_for);
+        // Then B is removed before the adopt.
         let end = w.sign_next(&owner_key, ActDraft::of(KIND_REMOVED, &Removal { machine: b, reason: RemovalReason::ByOwner }));
         w.fold(&end, PLAIN).unwrap();
-        assert_eq!(word(w.part.next_home_unchanged(&again)), words::REMOVED);
+        assert_eq!(word(w.part.next_home(&b)), words::REMOVED);
         // A machine with no answer of an Owner's is not handed the home.
         let (c, _, _) = w.pair(2, Reach::Vault, None, None);
         assert_eq!(word(w.part.next_home(&c)), words::NO_CLASS);
@@ -108,8 +93,8 @@ mod tests {
         let receives = core_secret::Keystore::in_memory().receiving_key().unwrap();
         let stated = w.sign_next(&b_key, receiving_key_draft(b, receives));
         w.fold(&stated, PLAIN).unwrap();
-        let sealed_for = w.part.next_home(&b).unwrap();
+        w.part.next_home(&b).unwrap();
         w.part.hold_end(b, stated.id());
-        assert_eq!(word(w.part.next_home_unchanged(&sealed_for)), words::REMOVED);
+        assert_eq!(word(w.part.next_home(&b)), words::REMOVED);
     }
 }

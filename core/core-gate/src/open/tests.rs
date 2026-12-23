@@ -587,25 +587,25 @@ fn the_owners_first_key(gate: &mut Gate) -> (Keystore, KeyHandle) {
     let first = first_person(gate);
     let vault = gate.folded.vault.vault();
     let mut device = Keystore::in_memory();
-    let (dh, rh) = (device.generate(), device.generate());
+    let (dh, rh, kit) = (device.generate(), device.generate(), device.generate());
     let (dk, rk) = (device.public(&dh).expect("made"), device.public(&rh).expect("made"));
     use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
+    use core_people::keys::{binding_draft, enrol_key, set_recovery_root_keys};
     let poss = |h: &KeyHandle, k, class| device.sign(h, PURPOSE_KEY_POSSESSION, &possession_message(vault, first, k, class)).expect("signs");
-    let f = core_people::start::first_owner_key_hosted(
-        &gate.folded.people,
-        first,
-        dk,
-        poss(&dh, dk, KeyClass::Device),
-        rk,
-        poss(&rh, rk, KeyClass::RecoveryRoot),
-    )
-    .expect("People drafts the first owner key");
+    let people = &gate.folded.people;
+    let of_device = poss(&dh, dk, KeyClass::Device);
+    let of_root = poss(&rh, rk, KeyClass::RecoveryRoot);
+    let enrol = enrol_key(people, first, dk, KeyClass::Device, Some(of_device))
+        .expect("People drafts the enrolment");
+    let root = set_recovery_root_keys(people, first, rk, device.public(&kit), Some(of_root))
+        .expect("People drafts the recovery root");
+    let bind = binding_draft(first, dk);
     let acts = sign_chain(
         gate,
         vec![
-            (None, f.enrol.kind, f.enrol.payload),
-            (Some((&device, dh)), f.bind.kind, f.bind.payload),
-            (Some((&device, dh)), f.recovery_root.kind, f.recovery_root.payload),
+            (None, enrol.kind, enrol.payload),
+            (Some((&device, dh)), bind.kind, bind.payload),
+            (Some((&device, dh)), root.kind, root.payload),
         ],
         at(2_000),
     );
@@ -614,7 +614,7 @@ fn the_owners_first_key(gate: &mut Gate) -> (Keystore, KeyHandle) {
 }
 
 /// Start B, sentence 3: the Owner enrols his first key (our host enrols it; the key binds itself
-/// and sets the recovery root, in one commit: People's `first_owner_key_hosted`). After it, our
+/// and sets the recovery root, in one commit). After it, our
 /// host's word no longer counts for owning: Grant refuses its give `grant.owner_key_required`,
 /// and the same give signed by the Owner's new key counts.
 #[test]

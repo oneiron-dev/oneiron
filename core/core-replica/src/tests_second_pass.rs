@@ -13,7 +13,7 @@ use crate::holding::{Carriage, Holding, carry_erase, confirm_here, confirmations
 use crate::life::{BehindMove, BehindState};
 use crate::merge::{DeleteMark, MergeRule, mark_delete};
 use crate::notion;
-use crate::receive::{relink, set_aside_rows};
+use crate::receive::relink;
 use crate::tests::*;
 use crate::unit::{CarriedRow, Unit, mark_key_in};
 use crate::{RESIDENCE_LEVELS, TABLE_CONFLICT, TABLE_DELETE_MARK};

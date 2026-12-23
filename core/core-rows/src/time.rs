@@ -298,15 +298,9 @@ impl StepHandle {
         }
     }
 
-    /// A raw read of a snapshot copy: inside the body's span its own span is added to `memory_reads` and it is
-    /// counted (a miss too); outside it, nothing is read of the clock.
-    pub fn time_read<T>(&self, read: impl FnOnce() -> T) -> T {
-        let _span = self.read_span();
-        read()
-    }
-
-    /// The span of one raw read, from now until the span is dropped ([`ReadSpan`]); `None`, and no reading, outside
-    /// the body's span.
+    /// The span of one raw read of a snapshot copy, from now until the span is dropped ([`ReadSpan`]): inside the
+    /// body's span it is added to `memory_reads` and the read is counted (a miss too); `None`, and no reading of the
+    /// clock, outside the body's span.
     pub fn read_span(&self) -> Option<ReadSpan<'_>> {
         let marks = &*self.0;
         let open = marks.in_body.load(Ordering::Relaxed);
@@ -441,13 +435,13 @@ mod tests {
         let handle = observer.line_read();
         handle.begin(Step::Parse);
         handle.begin(Step::Admission);
-        handle.time_read(|| ());
+        drop(handle.read_span());
         handle.begin(Step::PackBody);
         for _ in 0..inside {
-            handle.time_read(|| ());
+            drop(handle.read_span());
         }
         handle.begin(Step::CommitPrepare);
-        handle.time_read(|| ());
+        drop(handle.read_span());
         for step in [
             Step::StoreBuild,
             Step::JournalAppend,
@@ -514,7 +508,7 @@ mod tests {
         handle.begin(Step::StoreBuild);
         handle.begin(Step::Queue);
         handle.begin(Step::MemoryReads);
-        handle.time_read(|| ());
+        drop(handle.read_span());
         assert_eq!(
             readings.load(Ordering::Relaxed),
             2,

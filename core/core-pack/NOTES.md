@@ -1,5 +1,7 @@
 # core-pack: notes of the builder (notion 18, Pack, the contract)
 
+cut-tests-only | ORDER | light | Row `cut-core-items-only-tests-call`, 23 Dec 2026: no product code called these, only tests, so they are gone with what only they used: `stranded_by`, `read_set`. A line below that names one tells how it was; the code stands in the history at 461504815.
+
 Need G2, a heard change reaches a body, with the mends of need G1 (the second core wave, Tue 1 Dec 2026). Three numbers now (`RUNS=3 JOBS=5 tools/crate_seconds.sh core-pack`, on the builders' host, other builders on the machine): `cargo check -p core-pack` after a warm one-line edit **0.22 s** | `cargo test -p core-pack` **1.43 s** | **5,469** lines of Rust. Added: `Tables::hears` (the kinds each pack hears, for the Gate's tick); `validate`'s check of the job that hears and of the class of an entry only the core calls (`pack.hearing_entry`); `build::check_filled_inside` (an entry that fills an operation that leaves is refused); `put_together_with` and `open_tables_with` (the supplied rules of the core's notions reach `KeyTable::build_with`); a key at a row names a kind its own pack declares.
 - cw2-g2-c | CONTRACT-GAP | light | A verb of `checkin.class.standing_grant_work` must be `Callers::CoreOnly`, and a writing entry that hears must name that class. An entry that hears an OUTCOME may still name another class, so no pack had to change; the Gate's own test pack declares its outcome entry with the class.
 

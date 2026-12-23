@@ -270,7 +270,7 @@ fn memory_19_after_an_erase_s_ops_and_scrub_the_journal_holds_the_erased_bytes_i
     let scrubbed = w.scrub().unwrap();
     assert!(scrubbed.compacted.is_some());
     assert_eq!(scrubbed.left, vec![Carrier::FreedFileBlocks]);
-    assert!(scrubbed.left.iter().all(|c| !c.scrub_removes_it()));
+    assert!(scrubbed.left.iter().all(|c| c.removed_by() == Removal::RetireTheFileKey));
     let (plain, unopened) = journal_pieces(dir.path(), &fk);
     assert_eq!(unopened, 0, "every sealed piece of the folder was opened");
     assert!(!plain.iter().any(|p| holds(p, ERASED)), "no piece holds the erased bytes after the scrub");

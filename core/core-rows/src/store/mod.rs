@@ -51,8 +51,6 @@ pub mod words {
     pub const BLOB_MISSING: Name = Name::new("store.blob_missing");
     /// A change drops a use of large bytes that no row uses.
     pub const BLOB_NOT_IN_USE: Name = Name::new("store.blob_not_in_use");
-    /// A stretch to save names a turn that is not in the overlay.
-    pub const NOT_IN_OVERLAY: Name = Name::new("store.not_in_overlay");
     /// A use of large bytes names a row that is not there (fourth pass).
     pub const BLOB_ROW_MISSING: Name = Name::new("store.blob_row_missing");
     /// The bytes of a blob are read from a raw snapshot only: a blob is content (fourth pass).
@@ -62,38 +60,11 @@ pub mod words {
 /// The refusals of a materialized folder (need G38; the Store's `folder.rs`).
 pub mod folder_words {
     use core_base::register::Name;
-    /// A relative path is empty, absolute, or names `.`, `..`, an empty part, a backslash or a NUL.
-    pub const PATH_ESCAPES: Name = Name::new("store.folder_path_escapes");
-    /// The lease named is not the one the folder was laid for (another row, machine or try), or
-    /// the folder is to be laid for a machine that is not this one.
-    pub const NOT_YOUR_LEASE: Name = Name::new("store.folder_not_your_lease");
-    /// No live folder holds this lease (never laid, or ended).
-    pub const NO_FOLDER: Name = Name::new("store.folder_none");
-    /// A folder is already laid for this lease.
-    pub const ALREADY_LAID: Name = Name::new("store.folder_already_laid");
-    /// The lease's row does not stand, or an entry's bytes are not a blob its row uses now: not an
-    /// admitted source.
-    pub const NOT_ADMITTED: Name = Name::new("store.folder_source_not_admitted");
-    /// Two entries name one path, or one entry's path is a folder of another's.
-    pub const PATHS_CLASH: Name = Name::new("store.folder_paths_clash");
-    /// The store keeps no files (the engine in memory opened with none): it lays no folder.
+    /// The store keeps no files (the engine in memory): it has no folder.
     pub const NO_DISK: Name = Name::new("store.folder_needs_disk");
-    /// A file is over the Store's bound for one file of a folder at the moment of the act: a
-    /// holder's file is not read, so not staged (remove or shorten it, then save again); a source is not laid.
-    pub const FILE_TOO_LARGE: Name = Name::new("store.folder_file_too_large");
-    /// The host has not said that every process of the lease's holder is stopped: the Store
-    /// reads nothing in a folder a holder may write.
-    pub const HOLDER_NOT_STOPPED: Name = Name::new("store.folder_holder_not_stopped");
-    /// An erase revoked the lease (a row it was laid from, or its own row, was erased while it
-    /// was live): it is neither mounted nor resumed until its end, even when a row of that key
-    /// is put back later; it is saved and ended.
-    pub const REVOKED_BY_ERASE: Name = Name::new("store.folder_revoked_by_erase");
-    /// An erase is not done in every folder yet: a lease live at the erase stands (stop its
-    /// holder and end it), or bytes of an ended folder or of a save are not removed.
+    /// An erase is not done in every folder yet: a folder no manifest names is on the disk, or
+    /// staged bytes of the erased row are not removed.
     pub const ERASE_OWED: Name = Name::new("store.folder_erase_owed");
-    /// A change applied as an erase binds bytes that a row it erases uses: an erase moves no
-    /// erased byte to another row (the same move in an ordinary change stands).
-    pub const ERASE_BINDS_ERASED_BYTES: Name = Name::new("store.erase_binds_erased_bytes");
 }
 
 /// Every word of [`mod@words`], for the build's check that no word is declared twice.
@@ -114,21 +85,10 @@ pub fn words() -> Vec<Name> {
         CURSOR_AHEAD,
         BLOB_MISSING,
         BLOB_NOT_IN_USE,
-        NOT_IN_OVERLAY,
         BLOB_ROW_MISSING,
         RAW_VIEW_ONLY,
-        folder_words::PATH_ESCAPES,
-        folder_words::NOT_YOUR_LEASE,
-        folder_words::NO_FOLDER,
-        folder_words::ALREADY_LAID,
-        folder_words::NOT_ADMITTED,
-        folder_words::PATHS_CLASH,
         folder_words::NO_DISK,
-        folder_words::FILE_TOO_LARGE,
-        folder_words::HOLDER_NOT_STOPPED,
-        folder_words::REVOKED_BY_ERASE,
         folder_words::ERASE_OWED,
-        folder_words::ERASE_BINDS_ERASED_BYTES,
     ]
 }
 
@@ -206,7 +166,7 @@ impl Row {
     }
     /// The version of this row: an id of all its bytes. Used in an [`Expectation`]. The readers are a fifth part
     /// when set and no part when absent: a row of a build before them keeps its version.
-    // TRIAL[seam-T16]: an id of positional bytes made for the purpose; brief 06 keeps a row as `to_stored` and its version is then `version_of_stored`.
+    // TRIAL[seam-T16]: an id of positional bytes made for the purpose; brief 06 keeps a row as `to_stored` and its version is then the pin of those bytes (`form::pin_of_stored`).
     pub fn version(&self) -> Id {
         let place = postcard::to_allocvec(&self.place).expect("a place encodes");
         let stamp = postcard::to_allocvec(&self.stamp).expect("a stamp encodes");
@@ -230,10 +190,6 @@ impl Row {
     /// Reads a row back from its stored bytes.
     pub fn from_stored(stored: &[u8]) -> Result<Row, crate::form::FormError> {
         crate::form::decode(stored)
-    }
-    /// The version of a row from its stored bytes: the pin of exactly those bytes.
-    pub fn version_of_stored(stored: &[u8]) -> Id {
-        crate::form::pin_of_stored(PURPOSE_ROW_VERSION, stored)
     }
     /// Reads a body written with [`Draft::in_form`]. A body that does not read is an error, not an absent row.
     pub fn read_in_form<T: Serialize + serde::de::DeserializeOwned>(&self) -> Result<T, crate::form::FormError> {
@@ -713,12 +669,13 @@ mod tests {
         assert_eq!(hex::encode(&stored), GOLDEN_ROW_V1, "the stored form of a row changed: that is a new version, beside this one");
         let frozen = hex::decode_vec(GOLDEN_ROW_V1).unwrap();
         assert_eq!(Row::from_stored(&frozen), Ok(row.clone()));
-        assert_eq!(Row::version_of_stored(&frozen).to_hex(), GOLDEN_ROW_VERSION);
+        let version_of = |stored: &[u8]| crate::form::pin_of_stored(PURPOSE_ROW_VERSION, stored);
+        assert_eq!(version_of(&frozen).to_hex(), GOLDEN_ROW_VERSION);
         assert_eq!(row.read_in_form::<NoteBody>(), Ok(NoteBody { title: "tea".into(), words: 3 }));
         // A changed value is another version.
         let mut later = row.clone();
         later.stamp.when = Moment(1_764_547_200_001);
-        assert_ne!(Row::version_of_stored(&later.to_stored()), Row::version_of_stored(&frozen));
+        assert_ne!(version_of(&later.to_stored()), version_of(&frozen));
     }
 
     #[test]

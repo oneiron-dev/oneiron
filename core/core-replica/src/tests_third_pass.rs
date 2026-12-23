@@ -282,8 +282,9 @@ fn an_archive_carries_the_files_handed_in_and_brings_them_back_and_each_secret_w
     assert_eq!(brought.files_to_stage(), &[(BlobHash::of(&good), good.clone())]);
     assert_eq!(brought.custody.get(&secret).map(|r| r.bindings.clone()), Some(kept.record.bindings.clone()));
     assert_eq!(brought.secrets.len(), 1);
-    let change = brought.into_change_with_files(&target.stamp(10));
-    assert_eq!(change.ops.iter().filter(|o| matches!(o, Op::UseBlob { .. })).count(), 1);
+    let mut change = brought.into_change(&target.stamp(10));
+    let uses = brought.files_to_stage().iter().map(|(hash, _)| Op::UseBlob { hash: *hash });
+    change.ops.extend(uses);
     for (_, bytes) in brought.files_to_stage() {
         target.handle.stage_blob(bytes).expect("staged");
     }
@@ -298,6 +299,6 @@ fn an_archive_carries_the_files_handed_in_and_brings_them_back_and_each_secret_w
     let cx = BringIn { kinds: &here, owner_keys: &nobody, now: Moment(10), by: id("owner") };
     let theirs = bring_in(&other.view(), &archive, &cx).expect("retained");
     assert!(!theirs.report.own && theirs.files_to_stage().is_empty());
-    let change = theirs.into_change_with_files(&other.stamp(10));
+    let change = theirs.into_change(&other.stamp(10));
     other.handle.apply(change).expect("retained rows land");
 }

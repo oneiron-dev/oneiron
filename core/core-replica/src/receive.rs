@@ -1170,11 +1170,3 @@ pub fn drop_set_aside(view: &dyn View, set_aside_key: &RowKey) -> Result<Batch, 
     ARRIVAL_LIFE.go(AS::SetAside, AM::Drop, AS::Refused)?;
     Ok(Batch::new().expect(set_aside_key.clone(), Expected::Version(row.version())).delete(set_aside_key.clone()))
 }
-
-/// Every unit set aside on this machine, in key order.
-pub fn set_aside_rows(view: &dyn View) -> Vec<(RowKey, SetAsideBody)> {
-    view.scan(&TABLE_SET_ASIDE, b"")
-        .into_iter()
-        .filter_map(|(k, r)| Some((RowKey::new(TABLE_SET_ASIDE, k), r.read_in_form::<SetAsideBody>().ok()?)))
-        .collect()
-}

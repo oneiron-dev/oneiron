@@ -82,3 +82,20 @@ fn st_1_lmdb_s_map_is_under_the_store_s_own_lock_whatever_lock_the_files_hand_in
     let (store, _w) = Store::open_lmdb_on(files(), fk, BUILD).unwrap();
     assert_eq!((value(&store.snapshot(), "a").as_deref(), value(&store.snapshot(), "b").as_deref()), (Some("1"), Some("1")));
 }
+
+/// The store's folders and the files it writes are the owner's alone, whatever the process's umask
+/// lets others read.
+#[cfg(unix)]
+#[test]
+fn the_stores_folders_and_files_are_the_owners_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("vault");
+    let (_store, mut w) = JOURNAL.open(&folder, &Arc::new(FileKey::generate()));
+    let large = w.stage_blob(b"large bytes").unwrap();
+    let blobs = folder.join(crate::files::BLOB_FOLDER);
+    for at in [folder.clone(), folder.join(JOURNAL_FILE), blobs.join(large.to_hex()), blobs] {
+        let mode = std::fs::metadata(&at).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{} is open to others: {mode:o}", at.display());
+    }
+}

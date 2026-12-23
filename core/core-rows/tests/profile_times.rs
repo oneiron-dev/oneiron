@@ -24,7 +24,7 @@ proptest! {
         for step in Step::ALL {
             call.begin(step);
             if matches!(step, Step::Admission | Step::PackBody | Step::CommitPrepare) {
-                call.time_read(|| ());
+                drop(call.read_span());
             }
         }
         prop_assert_eq!(call.profile_times(), None);

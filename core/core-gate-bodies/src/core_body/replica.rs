@@ -94,14 +94,6 @@ pub struct SayFollowsArgs {
     pub opened: BTreeSet<core_rows::store::RowKey>,
 }
 
-/// `replica.hand_over_home` by card T26 (its declared input form `replica.hand_over_args`): the owner names only the
-/// next home; the Gate runs the compare between this home, frozen, and that machine, and hands its record to
-/// [`hand_over_on_compare_outside_body`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HandOverTo {
-    pub to: MachineId,
-}
-
 /// The input of the hand-over before card T26: the machine the owner picks as the new home, and that machine's signed
 /// mark of what its copy holds, which the home judges against its own rows.
 // TRIAL[join-t26-gate]: kept, with `hand_over_outside_body`, while the Gate's `hand_over_step` (`core-gate/src/core_body/part_b/replica.rs`) calls them; both go when the step hands `HandOverOnCompare`.

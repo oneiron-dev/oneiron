@@ -349,13 +349,6 @@ pub fn guards_off_in(
     guards_off(&|key| in_force.get(key).cloned())
 }
 
-/// The quorum a value of `checkin.quorum_holders` asks for, for [`ProofWanted::quorum`]: `None`
-/// below two (one answer is no quorum), else the number of distinct live holders.
-pub fn quorum_of(value: &Value) -> Option<u32> {
-    let n = value.as_int()?;
-    (n >= 2).then(|| u32::try_from(n).unwrap_or(u32::MAX))
-}
-
 /// The wait of an agent-only rung from `checkin.agent_rung_wait_ms`: `None` when absent (no wait
 /// runs out, so silence never skips the agent before it can answer), else the configured wait in
 /// milliseconds (an unreadable or negative value fails closed to `u64::MAX`, never climbing).

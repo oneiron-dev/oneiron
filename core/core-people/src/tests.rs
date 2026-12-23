@@ -226,18 +226,34 @@ fn start_b() -> (Vault, KeyHandle) {
     (v, hh)
 }
 
-/// On a start-B vault, the owner's first key: our host enrols, the key binds itself and sets the
-/// recovery root, in one commit. Returns the device key and the recovery root.
-fn first_owner_key_on_host(v: &mut Vault, host: &KeyHandle) -> (KeyHandle, KeyHandle) {
+/// The three acts of the owner's first key on our host: the enrolment our host signs, then the
+/// binding and the recovery root the new key signs. With them the device key and the recovery root.
+fn first_owner_key_acts(v: &mut Vault) -> (KeyHandle, KeyHandle, [ActDraft; 3]) {
     let (dh, dk) = v.w.key();
     let (rh, rk) = v.w.key();
     let poss = v.w.possession(&dh, v.first, KeyClass::Device);
     let rposs = v.w.possession(&rh, v.first, KeyClass::RecoveryRoot);
-    let f = first_owner_key_hosted_with_kit(&v.part, v.first, dk, poss, (rk, v.w.kit(rk)), rposs).unwrap();
+    let enrol = enrol_key(&v.part, v.first, dk, KeyClass::Device, Some(poss)).unwrap();
+    let kit = v.w.kit(rk);
+    let root = set_recovery_root_keys(&v.part, v.first, rk, Some(kit), Some(rposs)).unwrap();
+    (dh, rh, [enrol, binding_draft(v.first, dk), root])
+}
+
+/// "Switch back to web sign-in", as an owner key signs it: it speaks for every owner key `part`
+/// holds.
+fn switch_back(part: &PeoplePart) -> ActDraft {
+    let saw = part.roster.iter().filter(|(_, r)| r.owner_grade).map(|(k, _)| *k).collect();
+    ActDraft::of(KIND_SIGN_IN_SWITCH, &SignInSwitch { saw })
+}
+
+/// On a start-B vault, the owner's first key: our host enrols, the key binds itself and sets the
+/// recovery root, in one commit. Returns the device key and the recovery root.
+fn first_owner_key_on_host(v: &mut Vault, host: &KeyHandle) -> (KeyHandle, KeyHandle) {
+    let (dh, rh, [enrol, bind, root]) = first_owner_key_acts(v);
     let h = v.as_owner();
-    v.fold(host, f.enrol, &h).unwrap();
-    v.fold(&dh, f.bind, &h).unwrap();
-    v.fold(&dh, f.recovery_root, &h).unwrap();
+    v.fold(host, enrol, &h).unwrap();
+    v.fold(&dh, bind, &h).unwrap();
+    v.fold(&dh, root, &h).unwrap();
     check_commit(&v.part, &v.rooting, &[v.first]).unwrap();
     (dh, rh)
 }
@@ -368,7 +384,7 @@ fn pe_7_once_an_owner_key_was_held_a_sign_in_alone_no_longer_vouches() {
     let h = v.as_owner();
     assert_eq!(word(v.enrol(&hh, v.first, KeyClass::Device, &h)), words::HOST_ALONE);
     // The switch back is made with an owner key, never by our host.
-    let switch = switch_back_to_sign_in(&v.part);
+    let switch = switch_back(&v.part);
     assert_eq!(word(v.fold(&hh, switch.clone(), &h)), words::NOT_AN_OWNER_KEY);
     v.fold(&dh, switch, &h).unwrap();
     assert!(prove(&v.part, &v.rooting, &ch, &v.w.sign_in(&hh, v.first, &ch)).unwrap().owner_grade);

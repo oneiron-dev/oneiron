@@ -361,23 +361,6 @@ impl Answer {
         });
         self
     }
-    /// [`Answer::enqueuing`] of work about the row `about` ([`Answer::work_about`], need MQ-N2). The `key` must be
-    /// the row's id, or carry nothing of the row's content: Run keeps the work's id, a hash of the key, after the
-    /// erase, so a key built from content could be found again by hashing guesses.
-    pub fn enqueuing_about(
-        mut self,
-        kind: Name,
-        key: &[u8],
-        bytes: Vec<u8>,
-        about: RowKey,
-    ) -> Answer {
-        self.work_about.push(WorkAbout {
-            kind: kind.clone(),
-            key: key.to_vec(),
-            about,
-        });
-        self.enqueuing(kind, key, bytes)
-    }
     /// The same answer, as the entry of a kind of work gives it: with the next move ([`NextMove`]).
     pub fn then(mut self, next: NextMove) -> Answer {
         self.next = next;
@@ -395,11 +378,6 @@ impl Answer {
             model.to_string(),
             answered.filter(|other| *other != model).map(str::to_string),
         ));
-        self
-    }
-    /// The same answer, which hands on the kit it compiled ([`Answer::handed_kit`]).
-    pub fn handing_kit(mut self, kit: Id) -> Answer {
-        self.handed_kit = Some(kit);
         self
     }
     /// The same answer, which also disarms `job` for the row at `about` ([`ArmMove::Disarm`]).

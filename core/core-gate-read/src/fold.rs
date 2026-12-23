@@ -14,7 +14,6 @@
 //! - [`refold`]: the whole log folded again, for a recount;
 //! - [`check_ways_remain`]: step 2's choice 19 (VA-3), for the commit of a change made on this
 //!   machine; never run on an act that arrived;
-//! - [`removed_machine_grants`]: the standing Grants of machines that were removed;
 //! - `Folded::from_log`, `Folded::from_rows`, `Folded::at_open` in `folded.rs`.
 //!
 //! The steps of one `Vec<FoldStep>` are chained: each was folded on the view and the state the
@@ -309,16 +308,6 @@ pub fn check_ways_remain(before: &Folded, after: &Folded) -> Result<(), Refusal>
         return Ok(());
     }
     core_people::start::check_commit(&after.people, &after.rooting(), after.owners())
-}
-
-/// The standing Grants whose holder is a machine that was removed. Grant's part changes only by
-/// Grant's own acts, so the fold cannot end them: the removing Owner signs their take-backs in the
-/// removal's commit (`core_machine::pairing::removal_drafts`); for a machine that gave itself up,
-/// `tick` must have an Owner sign them, and until then a judgement asks
-/// `core_machine::pairing::holder_stands` (TRIAL[machine-15]).
-#[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
-pub(crate) fn removed_machine_grants(f: &Folded) -> Vec<GrantId> {
-    core_machine::grants_ended_by_removal(&f.machine, &f.grant)
 }
 
 // ---------------------------------------------------------------------------------------------

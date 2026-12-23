@@ -162,6 +162,7 @@ pub enum OverlayMove {
     CloseStopOrCrash,
 }
 
+// OPEN[A2-04]: read as "memory only": nothing of the overlay is ever written to a disk of the engine; another answer would add a sealed spill file.
 pub static OVERLAY_LIFE: Life<OverlayState, OverlayMove> = Life {
     of: "Store, step 3 1.3: the off-record overlay",
     rows: &[

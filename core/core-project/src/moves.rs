@@ -2,7 +2,7 @@
 //!
 //! A move that puts a revision also rewrites this machine's state in force in the same batch
 //! ([`refresh`]), so a commit never leaves the two apart. Signing happens before a move: a draft
-//! gives the body ([`draft_change`], [`draft_resolution`], [`draft_seal`], [`birth_of`]), the
+//! gives the body ([`draft_change`], [`draft_seal`], [`birth_of`]), the
 //! signer's device signs it ([`SignedRevision::sign`]), and the move checks and records it.
 
 use crate::fold::{Handed, InForce, counts_after, in_force, may, moves_between, signer_of};
@@ -15,12 +15,14 @@ use crate::read::{
 use crate::revision::{
     CardId, GoalRecord, Revision, RevisionId, RevisionKind, SignedRevision, Slice, folded_digest, home_room_of, place_of,
 };
-use crate::{KIND_CARD, KIND_IN_FORCE, KIND_PROJECT, KIND_REVISION, KIND_ROOT, ProjectId, Seats, TABLE_CARD, TABLE_REVISION, normalized, powers, project_kind, words};
+use crate::{
+    KIND_CARD, KIND_IN_FORCE, KIND_PROJECT, KIND_REVISION, KIND_ROOT, ProjectId, Seats, TABLE_CARD,
+    normalized, powers, project_kind, words,
+};
 use core_base::fingerprint::Id;
 use core_decls::grant::Holder;
 use core_grant::{Reach, RoleTable};
 use core_rows::memory::{EntityBody, EntityId, TABLE_ENTITY, WriteContext, Writer, WriterClass};
-use core_memory::DeleteCause;
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_base::register::Refusal;
 use core_rows::scope::{Moment, Place};
@@ -386,25 +388,6 @@ pub fn revise(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Resu
     Ok(put_revision(signed).and(refreshed_with_children(view, signed, handed)?.1))
 }
 
-/// The body of a resolution of the fork in force: the state now in force (the meet), following the
-/// fork's anchor and naming every branch. The board edits it to the state it chooses, then signs.
-pub fn draft_resolution(view: &dyn View, project: ProjectId, at: Moment) -> Result<Revision, Refusal> {
-    let f = read_in_force(view, project).ok_or_else(unknown_project)?;
-    let fork = f.fork.clone().ok_or_else(|| Refusal::new(words::NOT_FORKED, "the project is not forked"))?;
-    let anchor = fork.anchor.ok_or_else(|| Refusal::new(words::SEAL_NEEDED, "two births or two seals tie: an Owner's seal settles them"))?;
-    Ok(Revision {
-        project,
-        kind: RevisionKind::Resolution { seen: fork.branches.iter().copied().collect() },
-        follows: Some(anchor),
-        seats: f.seats,
-        goal: f.goal,
-        home_room: f.home_room,
-        place: f.place,
-        slice: f.slice,
-        at,
-    })
-}
-
 /// Resolve: the board's signed resolution and the chosen state, in one batch; refused unless it
 /// names the fork's anchor and every branch, and unless it becomes the revision in force
 /// (ARCH-0067 `#project-history-built`, "Board resolution").
@@ -631,51 +614,6 @@ fn refresh_as(view: &dyn View, project: ProjectId, extra: &[SignedRevision], han
         None if current.is_some() => (None, Batch::new().expect(key.clone(), expect).delete(key)),
         None => (None, Batch::new()),
     }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Tearing down, and what may never be deleted
-// ---------------------------------------------------------------------------------------------
-
-/// How a project's row is torn down: by Memory's delete or Memory's erase (table 1.5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TearDown {
-    Delete,
-    Erase,
-}
-
-/// Tear down the project's row. PJ-7: the chain of signed revisions is captured first: the batch
-/// expects every revision row exactly as held, and never touches one; then Memory's delete or erase
-/// of the entity, and this machine's state in force goes. Who may delete or erase is the Gate's.
-// TRIAL[project-12]: an erase of a project leaves its signed history, which holds names and the goal's text; whether the history is erased with it is not said.
-pub fn tear_down(view: &dyn View, project: ProjectId, how: TearDown, cx: &WriteContext) -> Result<Batch, Refusal> {
-    let f = read_in_force(view, project).ok_or_else(unknown_project)?;
-    let to = match how {
-        TearDown::Delete => ProjectState::Deleted,
-        TearDown::Erase => ProjectState::Erased,
-    };
-    PROJECT_LIFE.go(f.state, ProjectMove::TearDown, to)?;
-    let mut batch = Batch::new();
-    for (key, row) in view.scan(&TABLE_REVISION, &project.0.to_stored()) {
-        batch = batch.expect(RowKey::new(TABLE_REVISION, key), Expected::Version(row.version()));
-    }
-    let entity = RowKey::by_id(TABLE_ENTITY, project.0);
-    let removal = match how {
-        TearDown::Delete => core_memory::delete(view, cx, &entity, DeleteCause::Asked)?,
-        TearDown::Erase => core_memory::erase_begin(view, cx, &entity)?.1,
-    };
-    let key = in_force_key(project);
-    let current = view.get(&key).ok_or_else(unknown_project)?;
-    Ok(batch.and(removal).expect(key.clone(), Expected::Version(current.version())).delete(key))
-}
-
-/// Refuses a delete from another machine of a project's revision (PJ-7; RP-3). Replica asks it at
-/// `receive` for every delete mark before it applies one.
-pub fn admit_peer_delete(key: &RowKey) -> Result<(), Refusal> {
-    if key.table == TABLE_REVISION {
-        return Err(Refusal::new(words::HISTORY_IS_KEPT, "a project's signed history is never deleted by another machine"));
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------

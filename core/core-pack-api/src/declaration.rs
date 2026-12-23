@@ -1305,11 +1305,6 @@ impl Declaration {
     pub fn unresolved(&self, tables: &dyn NameTables) -> Vec<NameUsed> {
         self.names_used().into_iter().filter(|u| !self.declares(u.table, &u.name) && !tables.holds(u.table, &u.name)).collect()
     }
-
-    /// The effects its verbs reach, each once.
-    pub fn effects_reached(&self) -> BTreeSet<Name> {
-        self.verbs.iter().flat_map(|v| v.effects.iter().cloned()).collect()
-    }
 }
 
 /// A fixed order of the four losses, for the canonical form (Setting's `Loss` has no `Ord`).

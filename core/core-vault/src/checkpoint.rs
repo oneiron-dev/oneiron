@@ -1,5 +1,5 @@
-// PORTED FROM crates/oneiron/src/authority/checkpoint_image/mod.rs @ fc850abbb26 (the head comment as specification; the quorum policy as data: test a_checkpoint_is_taken_only_as_pinned_and_with_the_pinned_quorum)
-//! The container of a checkpoint (step 2, 3.3) and the checks a joining machine runs (step 2,
+// PORTED FROM crates/oneiron/src/authority/checkpoint_image/mod.rs @ fc850abbb26 (the head comment as specification; the quorum policy as data: test a_checkpoints_quorum_is_met_by_distinct_eligible_roots_alone)
+//! The container of a checkpoint (step 2, 3.3) and the first check a joining machine runs (step 2,
 //! 4.5, "A machine that joins later").
 //!
 //! A checkpoint is a sealed image of the folded state. Vault holds its container: which acts it
@@ -142,8 +142,8 @@ pub fn seal(vault: VaultId, heads: Vec<ActId>, covered: BTreeSet<ActId>, quorum:
 /// the exact checkpoint", identity hub `#checkpoints`): it covers every act of `acts`, its heads are the acts that no
 /// other of them names as a parent, and its image is the acts themselves in id order. It is made from that history
 /// alone, so a machine that holds the same history makes the same checkpoint, and a history with one act more,
-/// one act less or another act makes another. Roots attest it with [`attest`]; [`check_checkpoint`] takes it only
-/// as pinned.
+/// one act less or another act makes another. Roots attest it with [`attest`]; a pairing pins it by its id
+/// ([`PairingPin`]).
 pub fn of_history(vault: VaultId, acts: &[SignedAct], quorum: QuorumPolicy) -> SealedCheckpoint {
     let by_id: std::collections::BTreeMap<ActId, &SignedAct> = acts.iter().map(|act| (act.id(), act)).collect();
     let named: BTreeSet<ActId> = by_id.values().flat_map(|act| act.body.parents.iter().copied()).collect();
@@ -182,38 +182,6 @@ pub fn check_first_act(first: &SignedAct, pin: &PairingPin) -> Result<(), Refusa
     }
     if vault_id_of(first) != pin.vault {
         return Err(Refusal::new(words::FIRST_ACT_NOT_PINNED, "the first act does not fingerprint to the vault id given at pairing"));
-    }
-    Ok(())
-}
-
-/// The joining machine's check of a checkpoint: it is of the pinned vault and is the pinned
-/// checkpoint; its covered set and image match the header; and the pinned policy is met. "A
-/// received checkpoint cannot choose its own trusted signer set": the pin's policy is used, and
-/// a header that names another is refused.
-pub fn check_checkpoint(sealed: &SealedCheckpoint, pin: &PairingPin) -> Result<(), Refusal> {
-    let h = &sealed.header;
-    if h.vault != pin.vault {
-        return Err(Refusal::new(words::WRONG_VAULT, "the checkpoint is of another vault"));
-    }
-    if pin.checkpoint.is_some_and(|c| c != h.id()) {
-        return Err(Refusal::new(words::CHECKPOINT_NOT_PINNED, "this is not the checkpoint given at pairing"));
-    }
-    if h.quorum != pin.quorum {
-        return Err(Refusal::new(words::CHECKPOINT_NOT_PINNED, "the checkpoint names a quorum other than the one given at pairing"));
-    }
-    let ascending = sealed.covered.windows(2).all(|w| w[0] < w[1]);
-    if !ascending
-        || covered_print(&sealed.covered) != h.covered
-        || sealed.covered.len() as u64 != h.count
-        || !h.heads.iter().all(|x| sealed.covered.binary_search(x).is_ok())
-    {
-        return Err(Refusal::new(words::CHECKPOINT_CONTENT, "the covered set does not match the header"));
-    }
-    if Id::of(PURPOSE_CHECKPOINT_IMAGE, &[&sealed.image]) != h.content {
-        return Err(Refusal::new(words::CHECKPOINT_CONTENT, "the image does not match the header"));
-    }
-    if !pin.quorum.is_met(h, &sealed.attestations) {
-        return Err(Refusal::new(words::CHECKPOINT_QUORUM, "too few eligible roots signed the checkpoint"));
     }
     Ok(())
 }

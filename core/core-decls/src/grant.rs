@@ -323,10 +323,6 @@ impl Give {
     pub fn new(holder: Holder, role: Option<Name>, powers: BTreeSet<Name>, reach: Reach, kind: GrantKind) -> Give {
         Give { holder, role, powers, reach, kind, line_maxima: BTreeMap::new(), widens: None }
     }
-    /// The same give with these maxima on lines.
-    pub fn with_line_maxima(self, line_maxima: BTreeMap<Id, u64>) -> Give {
-        Give { line_maxima, ..self }
-    }
     /// The same give as the widening of a standing Grant of the same holder.
     pub fn widening(self, grant: GrantId) -> Give {
         Give { widens: Some(grant), ..self }

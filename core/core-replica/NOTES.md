@@ -1,5 +1,7 @@
 # core-replica: notes of the builders
 
+cut-tests-only | ORDER | light | Row `cut-core-items-only-tests-call`, 23 Dec 2026: no product code called these, only tests, so they are gone with what only they used: `into_change_with_files`, `sealed_mut`, `way_back_in`, `set_aside_rows`. A line below that names one tells how it was; the code stands in the history at 461504815.
+
 Notion 15, Replica. First pass (wave 2): two builders side by side who never saw each other's code, the live part (this
 file's parts below "Second pass") and the copies part (`src/copies/NOTES.md`). Second pass (wave 4, one builder, copy
 `build/w4/replica-2/core`): the halves joined; the part "Second pass" covers the whole crate. Third pass (wave 6, one

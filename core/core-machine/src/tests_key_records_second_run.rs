@@ -10,7 +10,7 @@ use core_decls::grant::Holder;
 use core_grant::fold::{Give, act_kinds as grant_kinds};
 use core_grant::{GrantKind, Reach};
 use core_people::{ActDraft, PersonKind};
-use core_secret::{AlgorithmId, Keystore};
+use core_secret::{AlgorithmId, KeyRecordsToOpen, Keystore, NamedRecord};
 use core_vault::{Ancestry, SignedAct};
 use std::collections::BTreeSet;
 
@@ -37,10 +37,11 @@ fn a_capsules_reference_finds_the_one_record_of_its_recipient() {
     assert!(refused.is_empty());
     let mut reference = [0u8; 16];
     reference.copy_from_slice(&record.id().0.as_bytes()[..16]);
-    let found = part.key_record_by_reference(&escrow(), reference).unwrap();
+    let found = part.key_records_of(&escrow());
+    assert_eq!(found.len(), 1);
+    let found = &found[0];
     assert_eq!((found.id, found.authorised_by, found.reference()), (record.id(), a.id().min(b.id()), reference));
-    assert_eq!(part.key_records_of(&escrow()).len(), 1);
-    let other = Recipient { role: RecipientRole::OutsideIntake, id: escrow().id };
-    assert_eq!(part.key_record_by_reference(&other, reference), None, "another recipient's capsule does not find it");
-    assert_eq!(part.key_record_by_reference(&escrow(), [0; 16]), None);
+    // The open's own door finds it: staged, so it opens nothing yet; other bytes name no record.
+    assert_eq!(part.record_named(escrow().id, reference), NamedRecord::OpensNothing);
+    assert_eq!(part.record_named(escrow().id, [0; 16]), NamedRecord::NotTheRecipients);
 }

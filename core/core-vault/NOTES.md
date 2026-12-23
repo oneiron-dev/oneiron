@@ -1,5 +1,7 @@
 # core-vault: notes (notion 6, Vault)
 
+cut-tests-only | ORDER | light | Row `cut-core-items-only-tests-call`, 23 Dec 2026: no product code called these, only tests, so they are gone with what only they used: `check_checkpoint`, `kept_time_ends`, `covers_a_prefix`, `root_way_remains`, `start_c`. A line below that names one tells how it was; the code stands in the history at 461504815.
+
 Check after a one-line edit: 0.25 s | tests: 0.67 s | lines of Rust: 3,755
 (`tools/crate_seconds.sh core-vault` on the builders' host, 5 jobs, 1 Dec 2026, the second core wave; the whole workspace checks again in 2.72 s.)
 
@@ -71,7 +73,7 @@ b07-13 | TYPE-GAP | light | `TRIAL[vault-7]` waits on seam-T5: `Location::Vault`
 ## Old fixes of brief 07, as properties
 
 Held by a test of this crate (each test names its id in its doc comment):
-- VA1: `a_checkpoint_is_taken_only_as_pinned_and_with_the_pinned_quorum`.
+- VA1: `a_checkpoints_quorum_is_met_by_distinct_eligible_roots_alone` (the quorum; `check_checkpoint`, which took a checkpoint as pinned, is gone).
 - VA2: `va2_a_join_of_branches_changes_nothing_but_its_signers_number` (FIX 7908: a join grants and withdraws nothing).
 - VA3: `a_replay_of_an_act_in_the_log_changes_nothing` (a replay writes nothing, so the row's first-seen stamp stays).
 - VA4: `va4_a_deleted_vault_serves_nothing_and_an_unreadable_end_fails_closed`.

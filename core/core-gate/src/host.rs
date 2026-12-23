@@ -141,15 +141,6 @@ impl Ports {
         }
     }
 
-    /// What a step measured from `started` (an earlier answer of [`Ports::steady_micros`]) to now took.
-    pub fn measured_since(&self, started: Option<u64>) -> core_rows::time::Measured {
-        use core_rows::time::{Measured, NotMeasured};
-        match (started, self.steady_micros()) {
-            (Some(started), Some(now)) => Measured::Micros(now.saturating_sub(started)),
-            _ => Measured::NotMeasured(NotMeasured::NotSupportedHere),
-        }
-    }
-
     /// The steady clock's reading now, when the host filled one.
     pub fn steady_micros(&self) -> Option<u64> {
         self.steady.as_ref().map(|clock| clock.micros())
@@ -170,7 +161,6 @@ impl Ports {
 mod tests {
     use super::*;
     use core_base::fingerprint::{Id, Purpose};
-    use core_rows::time::{Measured, NotMeasured};
     use core_secret::SecretId;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -205,10 +195,6 @@ mod tests {
             .expect_err("no recipient, no reveal");
         assert_eq!(refused.word, core_secret::words::NO_RECIPIENT);
         assert_eq!(ports.steady_micros(), None);
-        assert_eq!(
-            ports.measured_since(None),
-            Measured::NotMeasured(NotMeasured::NotSupportedHere)
-        );
     }
 
     /// A door: what the host fills is what the Gate hands on. The recipient the host gave takes the bytes, and a
@@ -224,7 +210,7 @@ mod tests {
         ports
             .with_reveal_recipient(|r| r.take_revealed_bytes(secret, 1, b"bytes"))
             .expect("the host's recipient takes the bytes");
-        let started = ports.steady_micros();
-        assert_eq!(ports.measured_since(started), Measured::Micros(250));
+        assert_eq!(ports.steady_micros(), Some(1_000));
+        assert_eq!(ports.steady_micros(), Some(1_250));
     }
 }

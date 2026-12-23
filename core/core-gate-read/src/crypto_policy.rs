@@ -5,8 +5,7 @@
 //! - [`policy_read`] makes Secret's read ([`PolicyRead`]) from Setting's read of `vault.crypto_policy` on one
 //!   snapshot. Nothing keeps it between two seals: a body asks for it at the seal, on the view it runs on.
 //! - A capsule's registration is a row of the kind `secret.capsule_registration`, found by the capsule's id
-//!   ([`store_registration`], in the one batch that stores or sends the capsule; [`retire_registration`], in the batch
-//!   that ends it).
+//!   ([`registration_key`]) and written in the one batch that stores or sends the capsule ([`store_registration`]).
 //! - [`not_under_read`] answers the question "which live rows are not under read" from those rows alone. It opens
 //!   nothing, needs no key and can NOT reach a capsule's bytes: a registration holds none.
 
@@ -200,17 +199,6 @@ pub fn registration_key(capsule: Id) -> RowKey {
 pub fn store_registration(batch: Batch, place: Place, registration: &Registration) -> Batch {
     let row = Draft::in_form(registration_key(registration.capsule), KIND_CAPSULE_REGISTRATION, place, registration).expect("a registration is plain data: ids, numbers and names");
     batch.put(row)
-}
-
-/// Retires the registration with its capsule: the batch that ends the capsule deletes the registration's row.
-pub fn retire_registration(batch: Batch, capsule: Id) -> Batch {
-    batch.delete(registration_key(capsule))
-}
-
-/// The registration stored for the capsule `capsule`; none when the capsule was made before the inventory or its
-/// registration was retired. For Secret's `in_inventory`, which checks it against the capsule and never obeys it.
-pub fn registration_of(view: &dyn View, capsule: Id) -> Option<Registration> {
-    view.get(&registration_key(capsule))?.read_in_form().ok()
 }
 
 /// The vault's inventory as stored: the registration of every live capsule, and the keys of the rows of the table

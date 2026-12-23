@@ -13,7 +13,10 @@ use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_rows::scope::{Axis, Moment, Place};
 use core_secret::{CommitProof, CommitWitness, FileKey, Keystore};
 use core_rows::store::{BlobHash, Change, Expectation, Expected, FeedEntry, KindDecl, Marker, Op, Row, RowKey, Shape, Stamp, View, words};
-use core_store::{Carrier, Compacted, FeedItem, Snapshot, SnapshotMode, Store, WriteHandle};
+use core_store::{
+    Carrier, CommitStep, Compacted, CompactionStep, FeedItem, Removal, Snapshot, SnapshotMode,
+    Store, WriteHandle,
+};
 use proptest_state_machine::StateMachineTest;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -112,9 +115,9 @@ impl DiskEngine {
 
     fn open(self, folder: &Path, key: Arc<FileKey>, build: &str) -> Result<(Store, WriteHandle), Refusal> {
         match self {
-            DiskEngine::Journal => Store::open_on(Arc::new(StepFiles::new(Some(folder))), key, build),
+            DiskEngine::Journal => Store::open_on(Arc::new(StepFiles::new(folder)), key, build),
             #[cfg(feature = "lmdb")]
-            DiskEngine::Lmdb => Store::open_lmdb_on(Arc::new(StepFiles::new(Some(folder))), key, build),
+            DiskEngine::Lmdb => Store::open_lmdb_on(Arc::new(StepFiles::new(folder)), key, build),
             #[cfg(not(feature = "lmdb"))]
             DiskEngine::Lmdb => unreachable!("`chosen` gives LMDB only with the feature `lmdb`"),
         }
@@ -501,7 +504,7 @@ impl Pilot {
                 if done.blob_files_removed != want {
                     return Err(format!("scrub removed {:?}, the model {:?}", done.blob_files_removed, want));
                 }
-                if let Some(c) = done.left.iter().find(|c| c.scrub_removes_it()) {
+                if let Some(c) = done.left.iter().find(|c| c.removed_by() != Removal::RetireTheFileKey) {
                     return Err(format!("scrub left {c:?}, which it removes"));
                 }
                 count(|t| {
@@ -751,7 +754,7 @@ impl Pilot {
             }
             (Err(not_after), Err(not_before)) => Err(format!(
                 "ST-2: after a crash after step {step} ({}) the Store holds neither the model before the change ({not_before}) nor after it ({not_after})",
-                WriteHandle::commit_step_name(step).unwrap_or("?")
+                CommitStep::ALL[step - 1].name()
             )),
         }
     }
@@ -910,7 +913,7 @@ impl Pilot {
         self.reopen(false)?;
         self.model = self.model.at_open();
         let log_after = self.log_bytes();
-        let name = WriteHandle::compaction_step_name(step).unwrap_or("?");
+        let name = CompactionStep::ALL[step - 1].name();
         if log_before == 0 {
             if log_after != 0 {
                 return Err(format!("a compaction of an empty log cut at step {step} ({name}) left a log of {log_after} bytes"));
@@ -1091,7 +1094,11 @@ impl Pilot {
                 }
             }
         }
-        let unknown: BTreeMap<RowKey, Row> = raw.unknown_rows().map(|(k, r)| (k.clone(), r.clone())).collect();
+        let unknown: BTreeMap<RowKey, Row> = raw
+            .raw_rows()
+            .filter(|(_, r)| !raw.is_known(&r.kind))
+            .map(|(k, r)| (k.clone(), r.clone()))
+            .collect();
         let want_unknown: BTreeMap<RowKey, Row> = m.rows.iter().filter(|(_, r)| !m.knows(&r.kind)).map(|(k, r)| (k.clone(), r.clone())).collect();
         if unknown != want_unknown {
             return Err(format!("ST-7: the rows of unknown kinds differ: {}", rows_differ(&unknown, &want_unknown)));

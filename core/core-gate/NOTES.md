@@ -1,5 +1,7 @@
 # core-gate: notes of the cut in three (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
+cut-tests-only | ORDER | light | Row `cut-core-items-only-tests-call`, 23 Dec 2026: no product code called these, only tests, so they are gone with what only they used: `deposit_named_by`, `commit_call`, `receipt_for_caller`, `act_state`, `measured_since`. A line below that names one tells how it was; the code stands in the history at 461504815.
+
 ## The core wave of Sat 5 Dec 2026: the switch's join, second run (builder c-switch-join-2; where this section and the one below differ, this one holds)
 
 - cw-sj2-1 | CONTRACT-GAP | heavy | THE HAND-OVER'S ROUTE IS BUILT (closes cw-sj-2, cw-sj-9): `replica.hand_over_home` runs through `call` on card T26's compare (`core_body/part_b/replica.rs` `hand_over_on_compare_step`; input `HandOverOnCompareArgs`). The image is sealed for the next home's ACTIVE receiving key under the policy read for the act; a seal that waits parks the act; the registration and the draft `machine.key_records_named` land with Replica's record; after that commit the offer's word (`offer_leaves`) lands in a commit of its own, and only then the image goes to the host (`After::OfferLeaves`). The compare has three entries of the Gate: `Gate::home_point`, `Gate::compare_with_home`, `Gate::countersign_compare`.

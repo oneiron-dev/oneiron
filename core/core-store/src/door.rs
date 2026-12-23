@@ -86,7 +86,7 @@ pub struct WriteHandle {
     open_stagings: BTreeMap<BlobHash, Holds>,
     /// The live materialized folders of this store, by lease id, as their manifests on disk say (need G38).
     pub(crate) folders: BTreeMap<Id, crate::folder::Laid>,
-    /// The erased bytes and staged bytes the folders track (need G38), boxed: most handles lay none.
+    /// What the folders of this store still owe (need G38), boxed: most stores hold none.
     pub(crate) folder_bytes: Box<crate::folder::FolderBytes>,
     /// The image written beside the writer's thread, while one is (q178): one at a time.
     beside: Option<std::thread::JoinHandle<Result<Compacted, Refusal>>>,
@@ -294,12 +294,6 @@ impl Snapshot {
     pub fn raw_rows(&self) -> impl Iterator<Item = (&RowKey, &Row)> {
         self.note_whole();
         self.rows.iter()
-    }
-
-    /// The rows of kinds this machine does not know, kept untouched (ST-7).
-    pub fn unknown_rows(&self) -> impl Iterator<Item = (&RowKey, &Row)> {
-        self.note_whole();
-        self.rows.iter().filter(|(_, r)| !self.is_known(&r.kind))
     }
 
     /// The markers of work owed for `work` at this moment, in key order.
@@ -611,13 +605,7 @@ impl Store {
     /// Opens a store that lives only as long as the process. Gives the store and its one write
     /// handle.
     pub fn open_in_memory() -> (Store, WriteHandle) {
-        Store::over(Box::new(MemoryEngine::new(None)), State::default(), 1)
-    }
-
-    /// The store in memory, telling `files` of each step of a commit or a compaction (it keeps
-    /// no file there): a proof stops it after any step as it stops a store on disk.
-    pub fn open_in_memory_on(files: Arc<dyn StoreFiles>) -> (Store, WriteHandle) {
-        Store::over(Box::new(MemoryEngine::new(Some(files))), State::default(), 1)
+        Store::over(Box::new(MemoryEngine::new()), State::default(), 1)
     }
 
     /// Opens the store kept in `folder` on this machine, or makes it in an empty folder. Gives
@@ -719,7 +707,7 @@ impl Store {
         Ok((store, w))
     }
 
-    fn now(&self) -> State {
+    pub(crate) fn now(&self) -> State {
         hold(&self.inner.state).clone()
     }
 
@@ -876,29 +864,6 @@ impl WriteHandle {
         self.apply_change(change, false, None, false).map(|(committed, _, _)| committed)
     }
 
-    /// Applies a change whose deletes are ERASES (the Gate's erase, need G38), as [`Self::apply`]
-    /// does, after one more check: no use of bytes in the change (to any row) names bytes a row it
-    /// deletes uses now, or that a folder was laid with from it. Refused with
-    /// [`folder_words::ERASE_BINDS_ERASED_BYTES`] before anything is written. An ordinary change
-    /// that deletes a row and binds its bytes to another (a move) stands under [`Self::apply`].
-    /// It can NOT tell a copy of those bytes made outside the Store (edited, under other bytes).
-    pub fn apply_erase(&mut self, change: Change) -> Result<Committed, Refusal> {
-        let erased: BTreeSet<BlobHash> = {
-            let state = hold(&self.inner.state);
-            let deleted: BTreeSet<&RowKey> = change.ops.iter().filter_map(|op| if let Op::Delete { key } = op { Some(key) } else { None }).collect();
-            let laid = self.laid_hashes_of(&deleted);
-            deleted.iter().flat_map(|key| state.blob_rows.get(*key).into_iter().flatten().copied()).chain(laid).collect()
-        };
-        let binds = change.ops.iter().filter_map(|op| if let Op::UseBlob { hash } | Op::UseBlobFor { hash, .. } = op { Some(hash) } else { None });
-        if let Some(hash) = binds.into_iter().find(|hash| erased.contains(*hash)) {
-            return Err(Refusal::new(
-                core_rows::store::folder_words::ERASE_BINDS_ERASED_BYTES,
-                format!("the erase binds the bytes {} of a row it erases; an erase moves no erased byte", &hash.to_hex()[..12]),
-            ));
-        }
-        self.apply(change)
-    }
-
     // CHOICE[T20]: the held writer is this handle under `&mut`: the judgement reads the newest moment and the change
     // lands before any other write can, because every write of the store goes through the one handle.
     /// The held writer (card T20: the power is live at the moment of the write). Reads the newest
@@ -914,15 +879,6 @@ impl WriteHandle {
         let _call = WritingCall(self.inner.clone());
         let change = self.judge_at_the_newest_moment(judge)?;
         self.apply_change(change, false, None, false).map(|(committed, _, _)| committed)
-    }
-
-    /// The held writer of [`WriteHandle::apply_judged`], answering with the [`ProofOfCommit`] of
-    /// [`WriteHandle::apply_proved`] (cards T20 and T27): a move of custody prepares before this
-    /// call and finishes after it, against the proof, with the writer free.
-    pub fn apply_judged_proved(&mut self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<ProofOfCommit, Refusal> {
-        let _call = WritingCall(self.inner.clone());
-        let change = self.judge_at_the_newest_moment(judge)?;
-        self.prove_change(change, None)
     }
 
     /// The judged door is one call from here: its caller holds the call's guard, so a judgement
@@ -1025,8 +981,7 @@ impl WriteHandle {
         inner.engine.seam().alive()?;
         STORE_LIFE.go(StoreState::Open, StoreMove::ApplyAChange, StoreState::Open)?;
         let current = hold(&inner.state).clone();
-        // Bytes that an unpaid erase debt names bind only under an act's own staging (need G38): a
-        // save of a folder made while the debt is owed brings nothing back.
+        // Bytes that an unpaid erase debt names bind only under an act's own staging (need G38).
         let staged = |h: &BlobHash| {
             inner.engine.has_blob(h) && (self.open_stagings.contains_key(h) || !self.folder_bytes.erased_owed.owes(h))
         };
@@ -1050,8 +1005,7 @@ impl WriteHandle {
         let any_token = self.relaxed.token_used_twice;
         let commit = crate::state::Grouped { seq, ops: change.ops, any_token };
         let waits = self.commit_change(commit, built.next, steps, may_wait)?;
-        // A binding commit gives back the hold of `stage_blob` alone: a hold until taken back stays, and so does
-        // the hold of a folder's save, which its lease's next save or end gives back.
+        // A binding commit gives back the hold of `stage_blob` alone: a hold until taken back stays.
         for hash in &bound {
             if let Some(holds) = self.open_stagings.get_mut(hash) {
                 holds.until_bound = false;
@@ -1060,14 +1014,14 @@ impl WriteHandle {
                 }
             }
         }
-        for hash in built.freed.iter().filter(|hash| !self.held_staged(hash)) {
+        for hash in built.freed.iter().filter(|hash| !self.open_stagings.contains_key(*hash)) {
             // A file that cannot be removed now is removed by the sweep of the next open.
             let _ = inner.engine.remove_blob(hash);
         }
         // A delete revokes every lease that names the row (need G38). The commit stands; the erase stays
-        // owed, in `folder_copies_of`, until the Gate ended each such lease and a tick removed what is left.
+        // owed, in `folder_copies_of`, while the folder of such a lease is on the disk.
         if !deleted.is_empty() && self.folders_may_carry() {
-            let _ = self.reach_folders();
+            self.reach_folders();
         }
         inner.engine.seam().reached(CommitStep::BlobsFreed)?;
         Ok((Committed { seq }, bodies, waits))
@@ -1342,25 +1296,15 @@ impl WriteHandle {
         Ok(hash)
     }
 
-    /// True while a hold of an act's or of a folder's save keeps the staged file of `hash`.
-    pub(crate) fn held_staged(&self, hash: &BlobHash) -> bool {
-        self.open_stagings.contains_key(hash) || self.folder_bytes.stagings.values().any(|held| held.contains(hash))
-    }
-
     /// True while an act holds the staged file of `hash` ([`Self::stage_blob`] and its kin).
     pub(crate) fn act_holds(&self, hash: &BlobHash) -> bool {
         self.open_stagings.contains_key(hash)
     }
 
-    /// Writes the file of `bytes` for a folder's save; the hold is the lease's (`folder.rs`). Need G38.
-    pub(crate) fn stage_for_folder(&mut self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
-        self.write_staged(bytes)
-    }
-
-    /// Removes the staged file of `hash` when no hold keeps it and no row uses it: what is left
-    /// to do once a folder's save gave its hold back. Need G38.
+    /// Removes the staged file of `hash` when no act holds it and no row uses it: what an erase
+    /// still owes of the bytes it erased. Need G38.
     pub(crate) fn release_folder_staging(&mut self, hash: &BlobHash) -> Result<(), Refusal> {
-        if self.held_staged(hash) || hold(&self.inner.state).blob_uses.contains_key(hash) || !self.inner.engine.has_blob(hash) {
+        if self.act_holds(hash) || hold(&self.inner.state).blob_uses.contains_key(hash) || !self.inner.engine.has_blob(hash) {
             return Ok(());
         }
         self.inner.engine.remove_blob(hash)
@@ -1383,7 +1327,7 @@ impl WriteHandle {
             self.open_stagings.remove(hash);
         }
         self.inner.engine.seam().alive()?;
-        if still_held || self.held_staged(hash) || hold(&self.inner.state).blob_uses.contains_key(hash) {
+        if still_held || hold(&self.inner.state).blob_uses.contains_key(hash) {
             return Ok(());
         }
         self.inner.engine.remove_blob(hash)
@@ -1494,51 +1438,22 @@ pub struct Compacted {
     pub image_bytes: u64,
 }
 
-#[cfg(test)]
-impl Store {
-    /// The whole moment as the bytes of an image: two stores with equal bytes hold the same
-    /// rows, markers, feed, cursors, prune floor, table of kinds and blob uses.
-    pub(crate) fn image_of_state(&self) -> Vec<u8> {
-        self.now().image()
-    }
-}
-
 /// The named steps of ST-2 ([`crate::StoreStep`]): where a proof's files stop a commit or a compaction.
 impl WriteHandle {
     /// The number of steps of one commit.
     pub const COMMIT_STEPS: usize = CommitStep::ALL.len();
 
-    /// The name of step `n` (1 to [`WriteHandle::COMMIT_STEPS`]).
-    pub fn commit_step_name(n: usize) -> Option<&'static str> {
-        CommitStep::ALL.get(n.checked_sub(1)?).map(|s| s.name())
-    }
-
     /// The number of steps of one compaction.
     pub const COMPACTION_STEPS: usize = CompactionStep::ALL.len();
 
-    /// The name of step `n` of a compaction (1 to [`WriteHandle::COMPACTION_STEPS`]).
-    pub fn compaction_step_name(n: usize) -> Option<&'static str> {
-        CompactionStep::ALL.get(n.checked_sub(1)?).map(|s| s.name())
-    }
-
-    /// The files handed in at open (`None` for a store in memory opened with none).
+    /// The files handed in at open (`None` for a store in memory).
     pub fn files(&self) -> Option<&Arc<dyn StoreFiles>> {
         self.inner.engine.seam().files()
-    }
-
-    /// Refused once the store stopped or reads only (the check of every call that writes).
-    pub(crate) fn inner_alive(&self) -> Result<(), Refusal> {
-        self.inner.engine.seam().alive()
     }
 
     /// The moment readers see.
     pub(crate) fn state(&self) -> &Mutex<State> {
         &self.inner.state
-    }
-
-    /// The plain bytes of a blob this store keeps, checked against their hash.
-    pub(crate) fn inner_blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
-        self.inner.engine.read_blob(hash)
     }
 }
 

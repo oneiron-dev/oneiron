@@ -25,7 +25,7 @@
 //! the first Owner), [`grants_of_holder`], [`take_back_drafts`], [`pack_give`],
 //! [`pack_give_draft`], [`rows::rewrite_rows_with_deletes`], [`powers()`], [`GrantPart::stood_at`],
 //! [`GrantPart::standing_acts`], [`judge_at`], [`judge_on_machine`] with [`AgentReach`],
-//! [`pass::pass_of_ask`] and the pass moves of an ask, [`fold::PassMakeForAsk`].
+//! [`pass::pass_of_ask`], [`fold::PassMakeForAsk`].
 
 pub mod access;
 pub mod act_power;
@@ -35,7 +35,6 @@ pub mod judge;
 mod known;
 pub mod replay;
 pub mod rule;
-pub mod share;
 pub mod pass;
 pub mod pact;
 pub mod role_table;

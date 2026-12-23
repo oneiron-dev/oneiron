@@ -3081,7 +3081,7 @@ pub fn payer_caller<'a>(
 }
 
 /// The refusal of a hold on another payer's line: it names the payer to ask; nothing is held.
-// TRIAL[join-payer-rung]: the read side is built ([`payer_to_ask_for`], [`does_it_wait_paying`], [`money_after_the_payers_yes`]); the Gate's call door still calls [`does_it_wait`] and [`money`], so there an act on another payer's line ends refused with the payer named, and no ask is opened.
+// TRIAL[join-payer-rung]: the read side asks the payer ([`payer_to_ask_for`], [`does_it_wait_paying`]) and does not yet read that yes as the permission of the one hold; the Gate's call door hands [`does_it_wait_paying`] no payer and calls [`money`], so there an act on another payer's line ends refused with the payer named, and no ask is opened.
 pub fn payer_must_be_asked(payer: &Id, line: &LineId) -> Refusal {
     Refusal::new(
         core_line::words::PAYER_MUST_BE_ASKED,
@@ -3122,28 +3122,6 @@ pub fn payer_to_ask_for(
 ) -> Result<Option<PersonId>, Refusal> {
     let permission = payer_permission(read, actor.holder().id, power);
     Ok(money_and_payer(read, verb, input, actor, power, &permission)?.1)
-}
-
-/// [`money`] for an act resumed after `payer` settled its ask with a go for this exact effect: that yes is the
-/// payer's permission for the line of this one hold, and for no other line and no other payer.
-pub fn money_after_the_payers_yes(
-    read: &ReadState,
-    verb: &VerbDecl,
-    input: &InputRead,
-    actor: &ProvedActor,
-    power: &Power,
-    payer: PersonId,
-) -> Result<Money, Refusal> {
-    let mut permission = payer_permission(read, actor.holder().id, power);
-    let asked = money_and_payer(read, verb, input, actor, power, &permission)?;
-    let (Money::Hold { line, .. }, Some(to_ask)) = &asked else {
-        return Ok(asked.0);
-    };
-    if *to_ask != payer {
-        return Err(payer_must_be_asked(&to_ask.0, &line.line));
-    }
-    permission.insert(line.line, payer.0);
-    Ok(money_and_payer(read, verb, input, actor, power, &permission)?.0)
 }
 
 /// What Line says of the money of an act, and the payer to ask first when the hold is on another payer's line.

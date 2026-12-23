@@ -85,7 +85,7 @@ fn a_plain_row_deleted_and_put_again_with_another_content_passes_and_the_later_r
     a.write(20, passed.expect("passed"));
     exchange(&a, &mut b);
     assert_eq!(b.view().get(&note), a.view().get(&note), "the later row stands on the second machine");
-    assert!(crate::receive::set_aside_rows(&b.view()).is_empty(), "and nothing is set aside");
+    assert!(crate::tests::set_aside_rows(&b.view()).is_empty(), "and nothing is set aside");
     exchange(&b, &mut a);
     assert_eq!(a.view().get(&note).map(|r| r.read::<String>()), Some(Some("the note, written again".to_string())), "and on its writer");
 }

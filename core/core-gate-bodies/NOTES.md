@@ -1,5 +1,7 @@
 # core-gate-bodies: notes of the cut (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
+cut-tests-only | ORDER | light | Row `cut-core-items-only-tests-call`, 23 Dec 2026: no product code called these, only tests, so they are gone with what only they used: `standing_id`, `upgrade_accepted`, `HandOverTo`. A line below that names one tells how it was; the code stands in the history at 461504815.
+
 The joins of Memory and of a Setting at a row (the second core wave, Wed 2 Dec 2026). Three numbers now (`RUNS=3 JOBS=5 tools/crate_seconds.sh core-gate-bodies`, on the builders' host, other builders on the machine): `cargo check -p core-gate-bodies` after a warm one-line edit **0.67 s** | `cargo test -p core-gate-bodies` **1.82 s** | **7,720** lines of Rust. Built here: the delete and the erase take what the kinds in force declare and judge every row they reach; the output of `memory.erase` lists the large bytes the reached rows use; `setting.read_at_row`, `setting.set_at_row`, `setting.clear_at_row`, which fetch the row as the caller is shown it and write a stored row of this machine, never a signed act; whether a slot is the act's own is Setting's one function.
 - cw2-g5b-1 | SILENT | medium | A value at a pack's row is kept on the machine it was set on, at the vault's place too: a key that takes a value at a row is `sync: install` at every place it admits.
 - cw2-g5b-2 | CONTRACT-GAP | light | A pack's own act cannot set or clear a Setting at a row (`TRIAL[verbs-a-9]`: a pack's holder carries no pack name for Setting); a person sets it.

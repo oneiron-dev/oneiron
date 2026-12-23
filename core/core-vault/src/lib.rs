@@ -363,15 +363,11 @@ pub mod words {
     pub const NOT_THE_ANCHOR: Name = Name::new("vault.not_the_anchor");
     pub const APPOINTMENT_NOT_HERE: Name = Name::new("vault.appointment_not_here");
     pub const JOIN_MALFORMED: Name = Name::new("vault.join_malformed");
-    pub const CHECKPOINT_NOT_PINNED: Name = Name::new("vault.checkpoint_not_pinned");
-    pub const CHECKPOINT_CONTENT: Name = Name::new("vault.checkpoint_content");
-    pub const CHECKPOINT_QUORUM: Name = Name::new("vault.checkpoint_quorum");
     pub const NO_END_ASKED: Name = Name::new("vault.no_end_asked");
     pub const WAIT_NOT_OVER: Name = Name::new("vault.wait_not_over");
     pub const ROOT_STAYS: Name = Name::new("vault.root_stays");
     pub const END_UNREADABLE: Name = Name::new("vault.end_unreadable");
     pub const DELETED: Name = Name::new("vault.deleted");
-    pub const NO_ROOT_WAY: Name = Name::new("vault.no_root_way");
     pub const SIGNER_ALREADY_PINNED: Name = Name::new("vault.signer_already_pinned");
     /// A key that is not the root pins its keys only BEFORE the act that binds it, which builds on the pin: never after.
     pub const PIN_NOT_AT_ENROLMENT: Name = Name::new("vault.pin_not_at_enrolment");
@@ -391,8 +387,8 @@ pub fn words() -> Vec<Name> {
         BAD_SIGNATURE, PARENTS_NOT_CANONICAL, VAULT_MISSING, WRONG_VAULT, FIRST_ACT_MALFORMED, SECOND_FIRST_ACT,
         FIRST_ACT_NOT_PINNED, NOT_ROOTED, NO_PARENTS, SEQUENCE_REUSED, SEQUENCE_GAP, SEQUENCE_OFF_CHAIN, ALREADY_IN_LOG,
         KEY_NOT_HERE, PAYLOAD_UNREADABLE, NOT_VAULT_KIND, NOT_THE_ROOT, NOT_ON_ROOT_CHAIN, NOT_THE_ANCHOR,
-        APPOINTMENT_NOT_HERE, JOIN_MALFORMED, CHECKPOINT_NOT_PINNED, CHECKPOINT_CONTENT, CHECKPOINT_QUORUM,
-        NO_END_ASKED, WAIT_NOT_OVER, ROOT_STAYS, END_UNREADABLE, DELETED, NO_ROOT_WAY, NOT_AN_END, SIGNER_ALREADY_PINNED,
+        APPOINTMENT_NOT_HERE, JOIN_MALFORMED,
+        NO_END_ASKED, WAIT_NOT_OVER, ROOT_STAYS, END_UNREADABLE, DELETED, NOT_AN_END, SIGNER_ALREADY_PINNED,
         ROOT_HAND_OVER_UNPROVEN, PIN_NOT_AT_ENROLMENT, PIN_FIRST,
     ]
 }

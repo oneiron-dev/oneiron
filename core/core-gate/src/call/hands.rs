@@ -376,7 +376,7 @@ pub(crate) fn refuse_body_drafts_naming_readers(
 /// input, which would be frozen in `gate.held`, outside custody (verbs-b-14). A put's and a
 /// rotation's input carries only the handle of a deposit ([`deposit_at_the_door`]), and still they
 /// are not held:
-// TRIAL[join-T27-open-acts]: the sweep of deposits (`tick::deposits`) names no held act yet, so the deposit of a held put would be dropped at the next tick and the put could never resume. Once the sweep counts [`deposit_named_by`] of every held act as open, `Step::Put` and `Step::Rotate` leave this list and a put waits for an ask as any act.
+// TRIAL[join-T27-open-acts]: the sweep of deposits (`tick::deposits`) names no held act yet, so the deposit of a held put would be dropped at the next tick and the put could never resume. Once the sweep counts the deposit each held act's input names as open, `Step::Put` and `Step::Rotate` leave this list and a put waits for an ask as any act.
 pub(crate) fn carries_a_value(route: &HandRoute) -> bool {
     matches!(route.step, Step::Put | Step::Rotate | Step::AcceptInvite)
 }
@@ -426,32 +426,6 @@ pub(super) fn deposit_at_the_door(
     };
     *input = frame.encode();
     Ok(())
-}
-
-/// The deposit a put's or a rotation's input names, as [`deposit_at_the_door`] framed it: what the
-/// sweep of deposits must count as open while the act is held or waits.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "for the sweep of deposits (TRIAL[join-T27-open-acts])"
-    )
-)]
-pub(crate) fn deposit_named_by(
-    verb: &Name,
-    input: &[u8],
-) -> Option<core_secret::custody::PendingHandle> {
-    if *verb == secret::PUT {
-        part_b::args::<secret::PutDepositedArgs>(verb, input)
-            .ok()
-            .map(|a| a.pending)
-    } else if *verb == secret::ROTATE {
-        part_b::args::<secret::RotateDepositedArgs>(verb, input)
-            .ok()
-            .map(|a| a.pending)
-    } else {
-        None
-    }
 }
 
 /// The strength of the proof the Gate took from the caller: People's, for a person; a machine, a

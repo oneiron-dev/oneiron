@@ -23,7 +23,10 @@ fn t2_a_lowering_reaches_the_same_acts_across_a_widening_and_a_line_added_by_a_p
     let mut v = Log::new(&["alice", "bob"]);
     let bob = v.holder("bob");
     let (line, added) = (Id::of(P, &[b"a line"]), Id::of(P, &[b"a line added later"]));
-    let g = Give::new(bob, None, set(&[powers::INVITE]), Reach::Vault, GrantKind::Ordinary).with_line_maxima([(line, 100)].into());
+    let g = Give {
+        line_maxima: [(line, 100)].into(),
+        ..Give::new(bob, None, set(&[powers::INVITE]), Reach::Vault, GrantKind::Ordinary)
+    };
     let give = v.sign("alice", act_kinds::GIVE, payload(&g), vec![v.root]);
     v.fold(&give).expect("the give folds");
     let grant = grant_of(&give);
@@ -39,7 +42,7 @@ fn t2_a_lowering_reaches_the_same_acts_across_a_widening_and_a_line_added_by_a_p
         (yes.line_maxima.clone(), yes.line_givers_at(&v.part, &at))
     };
     assert_eq!((cap(&v, &use_, &[]).0[&line], cap(&v, &after, &[]).0[&line]), (100, 10));
-    let wider = g.clone().with_line_maxima([(line, 100)].into()).widening(grant);
+    let wider = g.clone().widening(grant);
     let widen = v.sign("alice", act_kinds::GIVE, payload(&wider), vec![narrow.id()]);
     v.fold(&widen).expect("the widening folds");
     assert_eq!((cap(&v, &use_, &[]).0[&line], cap(&v, &after, &[]).0[&line]), (100, 10), "the same caps once a widening neither had seen is folded");

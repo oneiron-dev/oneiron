@@ -250,6 +250,6 @@ fn an_id_made_from_the_rows_own_content_is_refused() {
     let new = NewContact { place: whole(), label: "the desk of the bank".into(), address: "address-of-the-bank".into(), source: Source::UserStated, level: 0, origin: b"alder|address-of-the-bank".to_vec() };
     let (c, b) = add_contact(&v.view(), &kind(KIND_CONTACT), &kind(KIND_CLAIM), &human(14), new).unwrap();
     v.apply(&human(14), b);
-    let address = core_memory::contact::address_claim(&v.view(), c, b"alder|address-of-the-bank").unwrap();
-    assert_eq!(address.value, "address-of-the-bank");
+    let reached = core_memory::contact::contacts_for_address(&v.view(), "address-of-the-bank");
+    assert_eq!(reached, vec![c]);
 }

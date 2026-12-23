@@ -80,7 +80,7 @@ impl Disk {
 }
 
 fn open_journal(dir: &Path, fk: Arc<FileKey>, stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
-    Store::open_on(Arc::new(StepFiles::new(Some(dir))), fk, stamp)
+    Store::open_on(Arc::new(StepFiles::new(dir)), fk, stamp)
 }
 
 pub(crate) const JOURNAL: Disk = Disk {
@@ -93,7 +93,7 @@ pub(crate) const JOURNAL: Disk = Disk {
 
 #[cfg(feature = "lmdb")]
 fn open_lmdb(dir: &Path, fk: Arc<FileKey>, stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
-    Store::open_lmdb_on(Arc::new(StepFiles::new(Some(dir))), fk, stamp)
+    Store::open_lmdb_on(Arc::new(StepFiles::new(dir)), fk, stamp)
 }
 
 #[cfg(feature = "lmdb")]
@@ -218,6 +218,10 @@ fn the_four_lives_have_no_faults_and_name_every_invariant() {
     }
     assert_eq!(INVARIANTS.len(), 8);
     assert!(OVERLAY_LIFE.is_end(OverlayState::Gone));
+    // A move the table does not have is refused.
+    let write = OverlayMove::WriteOffTheRecord;
+    let err = OVERLAY_LIFE.go(OverlayState::Gone, write, OverlayState::Live).unwrap_err();
+    assert_eq!(err.word, WORD_NO_SUCH_MOVE);
 }
 
 #[test]
@@ -255,7 +259,7 @@ fn st_2_a_change_lands_whole_or_not_at_all_at_every_crash_point() {
     assert_eq!(WriteHandle::COMMIT_STEPS, 7);
     for (d, n) in disks().into_iter().flat_map(|d| (1..=WriteHandle::COMMIT_STEPS).map(move |n| (d, n))) {
         let open = |dir: &Path, fk: &Arc<FileKey>| d.open(dir, fk);
-        let step = WriteHandle::commit_step_name(n).unwrap();
+        let step = CommitStep::ALL[n - 1].name();
         let dir = tempfile::tempdir().unwrap();
         let old_bytes;
         {
@@ -388,76 +392,6 @@ fn st_5_a_snapshot_is_one_moment() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// ST-6
-// ---------------------------------------------------------------------------------------------
-
-fn turn(text: &str) -> Row {
-    Row::new(K, place(), stamp(), postcard::to_allocvec(&text.to_string()).unwrap())
-}
-
-/// Old-fix properties ST9, ST10 of brief 06 (the table in `NOTES.md`).
-#[test]
-fn st_6_off_record_entries_reach_no_journal_no_feed_and_no_marker() {
-    for d in disks() {
-        let fk = Arc::new(FileKey::generate());
-        let dir = tempfile::tempdir().unwrap();
-        let (store, mut w) = d.open(dir.path(), &fk);
-        commit(&mut w, put("a", "1"));
-        let length = w.log_bytes();
-        let mut overlay = Overlay::go_off_the_record(store.snapshot()).unwrap();
-        assert_eq!(overlay.state(), OverlayState::Live);
-        overlay.write(key("t1"), turn("SECRET-TALK-ONE")).unwrap();
-        overlay.write(key("t2"), turn("SECRET-TALK-TWO")).unwrap();
-        // The overlay reads over its moment of the store.
-        assert_eq!(value(&overlay, "a").as_deref(), Some("1"));
-        assert_eq!(value(&overlay, "t1").as_deref(), Some("SECRET-TALK-ONE"));
-        assert_eq!(overlay.scan(&T, b"").len(), 3);
-        // Nothing reached the store: no journal record, no feed entry, no marker, no row.
-        assert_eq!(w.log_bytes(), length);
-        assert!(store.feed_since(1).is_empty());
-        assert!(store.markers(&WORK).is_empty());
-        assert!(store.snapshot().get(&key("t1")).is_none());
-        // Closed: what was not saved is gone, and no disk ever held it.
-        overlay.close().unwrap();
-        assert_eq!(w.log_bytes(), length);
-        assert!(!any_file_holds(dir.path(), b"SECRET-TALK"), "{}", d.name);
-        // A move the table does not have is refused.
-        let err = OVERLAY_LIFE.go(OverlayState::Gone, OverlayMove::WriteOffTheRecord, OverlayState::Live).unwrap_err();
-        assert_eq!(err.word, WORD_NO_SUCH_MOVE);
-    }
-}
-
-/// Old-fix property ST11 of brief 06 (the table in `NOTES.md`).
-#[test]
-fn st_6_a_saved_stretch_leaves_the_overlay_only_after_its_commit() {
-    let (store, mut w) = Store::open_in_memory();
-    commit(&mut w, put("a", "1"));
-    let mut overlay = Overlay::go_off_the_record(store.snapshot()).unwrap();
-    overlay.write(key("t1"), turn("kept")).unwrap();
-    overlay.write(key("t2"), turn("not kept")).unwrap();
-    assert_eq!(overlay.save_stretch(&[key("nothing")]).unwrap_err().word, words::NOT_IN_OVERLAY);
-    let saved = overlay.save_stretch(&[key("t1")]).unwrap();
-    // A commit that does not land drops nothing from the overlay.
-    let stale = saved.batch.clone().expect(key("a"), Expected::Absent);
-    assert_eq!(w.apply(Change::from_batch(stale, &stamp())).unwrap_err().word, words::STALE);
-    assert_eq!(overlay.confirm_saved(&saved, &store.snapshot()).unwrap(), 0);
-    assert!(overlay.entries().any(|(k, _)| k == &key("t1")));
-    // The commit, then the confirm.
-    w.apply(Change::from_batch(saved.batch.clone(), &stamp())).unwrap();
-    assert_eq!(overlay.confirm_saved(&saved, &store.snapshot()).unwrap(), 1);
-    assert_eq!(overlay.entries().map(|(k, _)| k.clone()).collect::<Vec<_>>(), vec![key("t2")]);
-    assert_eq!(store.feed_since(1).iter().map(|e| e.key.clone()).collect::<Vec<_>>(), vec![key("t1")]);
-    overlay.rebase(store.snapshot());
-    assert_eq!(value(&overlay, "t1").as_deref(), Some("kept"));
-    // A turn written again after it was saved stays in the overlay.
-    let again = overlay.save_stretch(&[key("t2")]).unwrap();
-    overlay.write(key("t2"), turn("changed")).unwrap();
-    w.apply(Change::from_batch(again.batch.clone(), &stamp())).unwrap();
-    assert_eq!(overlay.confirm_saved(&again, &store.snapshot()).unwrap(), 0);
-    assert_eq!(value(&overlay, "t2").as_deref(), Some("changed"));
-}
-
-// ---------------------------------------------------------------------------------------------
 // ST-7
 // ---------------------------------------------------------------------------------------------
 
@@ -481,7 +415,7 @@ fn st_7_a_row_of_an_unknown_kind_is_kept_untouched_and_shown_to_nobody() {
             assert_eq!(shown.scan(&T, b"").len(), 1);
             let raw = store.snapshot();
             assert_eq!(raw.get(&key("u")).unwrap().body, odd, "Replica and export still carry the bytes");
-            assert_eq!(raw.unknown_rows().count(), 1);
+            assert_eq!(raw.raw_rows().filter(|(_, r)| !raw.is_known(&r.kind)).count(), 1);
             assert_eq!(raw.raw_rows().count(), 2);
             // The feed tells the row of the unknown kind too (card T8); its kind has no declaration here.
             let page = store.read_feed(b"hook", 10).unwrap();

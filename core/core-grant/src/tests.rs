@@ -1,6 +1,6 @@
 use super::*;
 use crate::fold::*;
-use crate::pass::{bind_pass, end_pass, make_pass, spend_pass, take_back_pass};
+use crate::pass::{bind_pass, end_pass, make_pass, spend_pass};
 use core_base::fingerprint::{Id, Purpose};
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_base::register::{Refusal, RegisterBuilder};
@@ -585,7 +585,8 @@ fn op_2_a_spent_taken_back_or_ended_pass_never_lives_again() {
     write.apply(Change::from_batch(spend_pass(&store.snapshot(), pass.id, id("act 1"), id("machine a")).unwrap(), &stamp)).unwrap();
     let view = store.snapshot();
     assert_eq!(make_pass(&view, &pass, &vault_place).unwrap_err().word, words::PASS_EXISTS, "a replayed make");
-    assert_eq!(take_back_pass(&view, pass.id).unwrap_err().word, words::PASS_NOT_LIVE);
+    let spent = rows::part_from_rows(&view).0.pass(&pass.id).cloned().expect("the row reads");
+    assert_eq!(spent.take_back().unwrap_err().word, words::PASS_NOT_LIVE);
     assert_eq!(end_pass(&view, pass.id, PassEndReason::RanOut, Moment(5_000)).unwrap_err().word, words::PASS_NOT_LIVE);
     // A part that still holds the pass live never writes it back over the spent row.
     let (mut stale, _) = rows::part_from_rows(&view);
@@ -614,7 +615,9 @@ fn op_4_a_bound_pass_is_spent_only_by_its_act() {
     write.apply(Change::from_batch(bind_pass(&store.snapshot(), pass.id, id("act 1"), id("machine a")).unwrap(), &stamp)).unwrap();
     let view = store.snapshot();
     assert_eq!(spend_pass(&view, pass.id, id("act 2"), id("machine a")).unwrap_err().word, words::PASS_BOUND_ELSEWHERE);
-    assert_eq!(take_back_pass(&view, pass.id).unwrap_err().word, words::PASS_BOUND, "the effect may already have left");
+    let bound = rows::part_from_rows(&view).0.pass(&pass.id).cloned().expect("the row reads");
+    let refused = bound.take_back().unwrap_err();
+    assert_eq!(refused.word, words::PASS_BOUND, "the effect may already have left");
     assert_eq!(end_pass(&view, pass.id, PassEndReason::RanOut, Moment(5_000)).unwrap_err().word, words::PASS_BOUND);
     assert_eq!(bind_pass(&view, pass.id, id("act 2"), id("machine a")).unwrap_err().word, words::PASS_BOUND);
     write.apply(Change::from_batch(spend_pass(&view, pass.id, id("act 1"), id("machine a")).unwrap(), &stamp)).unwrap();

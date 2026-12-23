@@ -3,7 +3,9 @@
 use crate::behind::{Level, PeerWants, caught_up, eviction, exchanged, fresh_state_for, holding_digest, move_copy, peer_copy, take_replacement, units_for_peer, StoredBehind};
 use crate::holding::{Carriage, HolderAnswer, Holding, LastCopy, carry_erase, confirm_here, carry_progress, next_memory_confirmation, record_holding, who_else_holds};
 use crate::merge::{DeleteMark, MergeRule, mark_delete, rule_for};
-use crate::receive::{Handed, Outcome, Then, drop_set_aside, receive, relink, retry_held, set_aside_rows};
+use crate::receive::{
+    Handed, Outcome, SetAsideBody, Then, drop_set_aside, receive, relink, retry_held,
+};
 use crate::unit::{CarriedRow, CatalogueUnit, MarkUnit, Unit, decode, encode, mark_key_in};
 use crate::*;
 use core_base::fingerprint::{Id, Purpose};
@@ -32,6 +34,13 @@ pub(crate) fn mid(s: &str) -> MachineId {
 }
 pub(crate) fn world(s: &str) -> Place {
     Place::whole_world(id(s))
+}
+/// Every unit set aside on this machine, in key order.
+pub(crate) fn set_aside_rows(view: &dyn View) -> Vec<(RowKey, SetAsideBody)> {
+    let read = |(k, r): (Vec<u8>, Row)| {
+        Some((RowKey::new(TABLE_SET_ASIDE, k), r.read_in_form::<SetAsideBody>().ok()?))
+    };
+    view.scan(&TABLE_SET_ASIDE, b"").into_iter().filter_map(read).collect()
 }
 
 /// A pack's plain table that travels.

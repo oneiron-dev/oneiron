@@ -8,13 +8,14 @@
 //!   same write) and sets the first recovery root ([`root_self_hosted`]).
 //! - Start B, our host: our host's key signs the admission; the first person holds no key and
 //!   proves by sign-in ([`root_hosted`]). The first owner key later takes the host's enrolment,
-//!   the person's own binding and the recovery root, in one commit ([`first_owner_key_hosted`]).
+//!   the person's own binding and the recovery root, in one commit ([`enrol_key`],
+//!   [`crate::keys::binding_draft`], [`set_recovery_root_keys`]).
 //! - Start C, no root: the first commit alone; the part is made from rows
 //!   ([`crate::person::part_from_rows`]) and the one owner proves as this host proves its owner.
 // CHOICE[C49]: three starts, one with no root yet; the rooting is one commit, signed acts for the rows it holds.
 
 use crate::acts::{ActDraft, KeyClass, Rooting};
-use crate::keys::{binding_draft, enrol_key, set_recovery_root_keys, set_recovery_root_unheld_anchor_for_tests};
+use crate::keys::{enrol_key, set_recovery_root_keys, set_recovery_root_unheld_anchor_for_tests};
 use crate::person::rooting_admissions;
 use crate::{PeoplePart, PersonId, words};
 use core_base::register::Refusal;
@@ -60,51 +61,6 @@ pub fn root_hosted(rows: &PeoplePart) -> Result<Vec<ActDraft>, Refusal> {
         return Err(Refusal::new(words::PERSON_UNKNOWN, "the first commit wrote no first person"));
     }
     Ok(rooting_admissions(rows))
-}
-
-/// The owner's first key on our host: three acts for one commit (step 3 1.4, "the owner's first
-/// key"; ARCH-0043 `#owner-enrol`; ARCH-0096 4.3).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FirstOwnerKey {
-    /// Signed by our host's key, while the account still vouches; the new device's possession
-    /// is inside.
-    pub enrol: ActDraft,
-    /// Signed by the new key itself: the person's own human binding (PE-6).
-    pub bind: ActDraft,
-    /// Signed by the new key: the recovery root, in the same commit (PE-8).
-    pub recovery_root: ActDraft,
-}
-
-/// The first owner key on our host, its recovery root naming both of its public keys (card T24).
-pub fn first_owner_key_hosted_with_kit(
-    part: &PeoplePart,
-    person: PersonId,
-    key: PublicKey,
-    possession: Signature,
-    recovery_root: (PublicKey, PublicKey),
-    root_possession: Signature,
-) -> Result<FirstOwnerKey, Refusal> {
-    let enrol = enrol_key(part, person, key, KeyClass::Device, Some(possession))?;
-    let bind = binding_draft(person, key);
-    let recovery_root = set_recovery_root_keys(part, person, recovery_root.0, Some(recovery_root.1), Some(root_possession))?;
-    Ok(FirstOwnerKey { enrol, bind, recovery_root })
-}
-
-/// The one-key form of the first owner key on our host: its root has NO kit
-/// ([`set_recovery_root_unheld_anchor_for_tests`]).
-// TRIAL[join-T24-anchor]: only tests of the Gate and of Grant call this form; they move to `first_owner_key_hosted_with_kit`, then it refuses.
-pub fn first_owner_key_hosted(
-    part: &PeoplePart,
-    person: PersonId,
-    key: PublicKey,
-    possession: Signature,
-    recovery_root: PublicKey,
-    root_possession: Signature,
-) -> Result<FirstOwnerKey, Refusal> {
-    let enrol = enrol_key(part, person, key, KeyClass::Device, Some(possession))?;
-    let bind = binding_draft(person, key);
-    let recovery_root = set_recovery_root_unheld_anchor_for_tests(part, person, recovery_root, Some(root_possession))?;
-    Ok(FirstOwnerKey { enrol, bind, recovery_root })
 }
 
 /// The second half of every refusal of the lock-out guard: it has no switch, and the way to end a

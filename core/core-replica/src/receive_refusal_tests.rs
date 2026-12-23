@@ -2,8 +2,8 @@
 //! that is decided here. And what a set-aside record says when the same row is set aside again for
 //! another reason.
 
-use crate::receive::{Outcome, set_aside_rows};
-use crate::tests::{Copy, Vault, mid, note_unit, thread_units};
+use crate::receive::Outcome;
+use crate::tests::{Copy, Vault, mid, note_unit, set_aside_rows, thread_units};
 use crate::unit::{CarriedRow, Unit};
 use crate::{MergeRule, words};
 use core_base::register::Name;

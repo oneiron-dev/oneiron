@@ -5,12 +5,12 @@
 //!
 //! - Start A: the owner's own key signs the first act; the vault's id is its fingerprint.
 //! - Start B: our host's key signs it; the Owner holds no key yet.
-//! - Start C: no root yet. No signed act and no row of Vault's: [`VaultPart::made`]. "When the
+//! - Start C: no root yet. No signed act and no row of Vault's ([`crate::VaultPart::made`]). "When the
 //!   vault is rooted, the rooting install signs one batch act for the rows it holds" [doc,
 //!   ARCH-0086 section 1.6]: the rooting is start A or start B over the rows it holds.
 
 use crate::log::{Arrival, append_many};
-use crate::part::{FirstAct, KIND_FIRST_ACT, PinnedFirstAct, PostQuantumPins, RootedBy, VaultPart};
+use crate::part::{FirstAct, KIND_FIRST_ACT, PinnedFirstAct, PostQuantumPins, RootedBy};
 use crate::{ActBody, ActId, SignedAct, VaultId, vault_id_of, words};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Moment;
@@ -55,14 +55,9 @@ pub fn start_b(ks: &Keystore, host_key: &KeyHandle, nonce: [u8; 32], at: Moment)
     Ok(Chain::after(sign_first(ks, host_key, nonce, RootedBy::OurHost, at)?))
 }
 
-/// Start C: made, not rooted. Vault writes nothing in the first commit.
-// CHOICE[C49]: three starts, one with no root yet; the rooting is one commit (`Chain::rooting_batch`).
-pub fn start_c() -> VaultPart {
-    VaultPart::made()
-}
-
 /// One signer's chain of acts in the rooting commit: the first act, then each act after the one
 /// before (its number the next one, its parent the act before), all naming the new vault.
+// CHOICE[C49]: three starts, one with no root yet; the rooting is one commit (`Chain::rooting_batch`).
 #[derive(Clone, Debug)]
 pub struct Chain {
     vault: VaultId,

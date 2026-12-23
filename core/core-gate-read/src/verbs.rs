@@ -6,8 +6,7 @@
 //! SEAM (keep the names and signatures): [`VerbRow`], [`VerbBody`], [`VerbTable::get`].
 //!
 //! For the builders of `open`, `call`, `tick` and `receive`: [`build_verb_table`];
-//! [`VerbTable::iter`], [`VerbTable::of_pack`], [`VerbTable::by_power`], [`VerbTable::here_of`],
-//! [`VerbTable::runs_here`]; and `tables::jobs_for_schedule`, which reads `runs_here`.
+//! [`VerbTable::iter`], [`VerbTable::of_pack`], [`VerbTable::here_of`], [`VerbTable::runs_here`]; and `tables::jobs_for_schedule`, which reads `runs_here`.
 
 use crate::types::{CoreVerb, CoreVerbFn};
 use core_pack_api::CompiledBody;
@@ -66,11 +65,6 @@ impl VerbTable {
     /// The verbs one pack (or `core`) declared, by name.
     pub fn of_pack<'a>(&'a self, pack: &'a Name) -> impl Iterator<Item = &'a VerbRow> + 'a {
         self.rows.values().filter(move |r| &r.owner == pack)
-    }
-    /// The verbs a caller's Grant reaches by naming this power (a power is a verb's name unless the
-    /// declaration says another: ARCH-0082 `#powers-title`).
-    pub fn by_power<'a>(&'a self, power: &'a Name) -> impl Iterator<Item = &'a VerbRow> + 'a {
-        self.rows.values().filter(move |r| &r.entry.decl.power == power)
     }
     /// What the pack is on this machine; `None` when the vault has not installed it.
     pub fn here_of(&self, pack: &Name) -> Option<Here> {

@@ -104,22 +104,6 @@ impl Pass {
         Ok(Pass { id, holder, power, reach, effect, machine, ends, fork, state, bound_to: None })
     }
 
-    /// The pass of an answered ask ("the row none | make" for "approve once"): its id is
-    /// [`pass_of_ask`].
-    #[allow(clippy::too_many_arguments)]
-    pub fn make_for_ask(
-        ask: Id,
-        holder: Holder,
-        power: Name,
-        reach: Reach,
-        effect: Id,
-        machine: Id,
-        ends: Option<Moment>,
-        fork: Option<Id>,
-    ) -> Result<Pass, Refusal> {
-        Pass::make(pass_of_ask(ask), holder, power, reach, effect, machine, ends, fork)
-    }
-
     /// True when this pass carries the go of `ask`.
     pub fn carries(&self, ask: Id) -> bool {
         self.id == pass_of_ask(ask)
@@ -247,36 +231,8 @@ pub fn spend_pass(view: &dyn View, id: PassId, act: Id, machine: Id) -> Result<B
     Ok(rewrite(key, &row, &pass.spend(act, machine)?))
 }
 
-pub fn take_back_pass(view: &dyn View, id: PassId) -> Result<Batch, Refusal> {
-    let (key, row, pass) = read_pass(view, id)?;
-    Ok(rewrite(key, &row, &pass.take_back()?))
-}
-
 pub fn end_pass(view: &dyn View, id: PassId, reason: PassEndReason, now: Moment) -> Result<Batch, Refusal> {
     let (key, row, pass) = read_pass(view, id)?;
     Ok(rewrite(key, &row, &pass.end(reason, now)?))
 }
 
-// --- The pass of an ask: the bind, the spend and the end take the ask's id (second pass, item 7) --
-
-/// The pass row of an ask's go, if one was made.
-pub fn pass_row_of_ask(view: &dyn View, ask: Id) -> Option<Pass> {
-    view.get(&RowKey::by_id(rows::TABLE_PASS, pass_of_ask(ask).0)).and_then(|row| rows::read_body(&row))
-}
-
-/// Binds the pass of `ask` to one act, in the commit that journals the intent (OP-4). The Gate
-/// binds this pass and nothing on the ask: the ask's go is bound when its pass is.
-pub fn bind_pass_for_ask(view: &dyn View, ask: Id, act: Id, machine: Id) -> Result<Batch, Refusal> {
-    bind_pass(view, pass_of_ask(ask), act, machine)
-}
-
-/// Spends the pass of `ask` once (OP-1), in the commit of the effect or of its outcome.
-pub fn spend_pass_for_ask(view: &dyn View, ask: Id, act: Id, machine: Id) -> Result<Batch, Refusal> {
-    spend_pass(view, pass_of_ask(ask), act, machine)
-}
-
-/// Ends the live pass of an ask that was withdrawn, replaced or let go (CK-12). A bound pass is not
-/// ended: the effect may have left (`grant.pass_bound`), and Check-in's withdraw refuses it too.
-pub fn end_pass_for_ask(view: &dyn View, ask: Id, now: Moment) -> Result<Batch, Refusal> {
-    end_pass(view, pass_of_ask(ask), PassEndReason::AskClosed { ask }, now)
-}

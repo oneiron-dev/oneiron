@@ -57,13 +57,6 @@ pub enum RowRelation {
     Other,
 }
 
-impl RowRelation {
-    /// "'Free' does not mean anyone may tighten anything" (ARCH-0086 1.5): only these three.
-    pub fn tightens_freely(self) -> bool {
-        !matches!(self, RowRelation::Other)
-    }
-}
-
 /// Whose row `slot` is for `actor`. A project's or the vault's row has no subject: it is nobody's own.
 pub fn relation(actor: &Actor, slot: &SlotRef, kin: &Kin) -> RowRelation {
     match (actor, slot) {

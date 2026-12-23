@@ -1,5 +1,7 @@
 # core-people: notes of the builder
 
+cut-tests-only | ORDER | light | Row `cut-core-items-only-tests-call`, 23 Dec 2026: no product code called these, only tests, so they are gone with what only they used: `too_late`, `AcceptInviteArgs`, `reset_passkeys`, `switch_back_to_sign_in`, `invitation_spent`, `erasure_reach`, `first_owner_key_hosted`, `first_owner_key_hosted_with_kit`. A line below that names one tells how it was; the code stands in the history at 461504815.
+
 The fan-out, 2 Dec 2026: check 0.40 s | tests 0.82 s | 7,372 lines of Rust (`RUNS=3 JOBS=5 tools/crate_seconds.sh`, on the builders' host, other builders on the machine, Wed 2 Dec 2026). `PersonId`, `PersonKind` and `InvitationId` are defined in `core-decls` (`people`), where a pack's body names them in the input of `people.invite`; this crate names them again at the same paths and gained the dependency on `core-decls`. No rule changed.
 
 check 0.51 s | tests 3.67 s | 7,382 lines of Rust

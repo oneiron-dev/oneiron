@@ -1,5 +1,7 @@
 # core-rows: notes of builder b02 (wave 0)
 
+cut-tests-only | ORDER | light | Row `cut-core-items-only-tests-call`, 23 Dec 2026: no product code called these, only tests, so they are gone with what only they used: `level_band`, `named_persons`, `version_of_stored`, `time_read`. A line below that names one tells how it was; the code stands in the history at 461504815.
+
 Three numbers (the builders' host, 8 jobs, load average 3 to 5, median of 3, measured by hand with a script of mine because
 `tools/crate_seconds.sh` is not there yet: `measure_crate_seconds.py` in my job folder):
 

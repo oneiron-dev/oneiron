@@ -211,12 +211,6 @@ pub fn setting_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// The value of [`KEY_HOME_PICK`] each machine should hold, from the part: true at the pick that
-/// is in, false (the default, so no row) everywhere else.
-pub fn home_pick_value(part: &MachinePart, machine: &MachineId) -> Value {
-    Value::Bool(part.home() == Some(*machine))
-}
-
 /// The slot of a machine's residence level in Setting.
 pub fn residence_slot(machine: &MachineId) -> SlotId {
     SlotId { key: KEY_RESIDENCE, place: SettingPlace::Machine(machine.0) }

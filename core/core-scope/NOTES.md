@@ -1,5 +1,7 @@
 # core-scope: notes of the builder (notion 3, Scope)
 
+cut-tests-only | ORDER | light | Row `cut-core-items-only-tests-call`, 23 Dec 2026: no product code called these, only tests, so they are gone with what only they used: `relation_along`, `with_notice`, `restamp`, `is_nobody`, `of_axis`. A line below that names one tells how it was; the code stands in the history at 461504815.
+
 `cargo check -p core-scope` after a warm one-line edit: 1.00 s | `cargo test -p core-scope`: 1.36 s | lines of Rust: 4,955
 
 (`tools/crate_seconds.sh core-scope` at the last code commit of the fan-out's fourth Memory run, on the builders' host at 5 jobs, beside other builders, load average over 50. At the end of the second core wave's run on a plain table's reader rule: 0.22 s, 1.03 s, 4,925 lines. Before it: 0.23 s, 1.18 s, 4,830 lines.)
@@ -73,14 +75,14 @@ Held by a test of this crate:
 - SC6: `sc_6_the_scope_of_an_audience_admits_a_row_exactly_when_the_audience_rule_lets_it_be_shown`.
 - SC7, SC8: `sc_7_the_met_scope_admits_exactly_what_every_reader_admits`.
 - SC10, SC12, SC13, SC14: `ni_1_what_a_reader_may_not_read_does_not_reach_it_and_does_not_change_what_it_gets`.
-- SC15: `sc_22_a_row_is_born_where_its_act_sits_and_a_later_write_does_not_move_it_or_lower_its_band` (where a row was written is another type than what a read is bounded by).
+- SC15: `sc_22_a_row_is_born_where_its_act_sits_or_at_its_kinds_default_and_else_not_at_all` (where a row was written is another type than what a read is bounded by).
 - SC16: `sc_16_someone_more_present_narrows_what_a_turn_may_draw_on_and_never_widens_it`, `a_row_travels_only_where_its_world_and_band_allow_and_again_before_a_fallback`.
 - SC17: `sc_17_a_kept_result_is_served_only_while_its_row_and_every_recorded_source_are_still_readable`.
 - SC18, Scope's own writes: `the_fold_holds_one_roster_for_each_thread_and_refuses_a_second_bound_to_the_same_thread` (the mover is judged at the roster before anything changes; a refused act leaves every roster as it was). The other half fell to the Gate: a write of another notion's rows is authorised at every place it touches in the Gate's commit (`core-gate`), in one transaction of the Store.
-- SC19, Scope's half: `ni_1_what_a_reader_may_not_read_does_not_reach_it_and_does_not_change_what_it_gets` (one admission for every row asked, wherever it was taken from). The overlay itself fell to another crate: `core-store` holds the one overlay there is (`overlay.rs`, an off-record stretch over one moment of the store), and who may open one is the Gate's.
+- SC19, Scope's half: `ni_1_what_a_reader_may_not_read_does_not_reach_it_and_does_not_change_what_it_gets` (one admission for every row asked, wherever it was taken from). The overlay itself is no crate's now: `core-store` held the one there was (`overlay.rs`, an off-record stretch over one moment of the store) until 23 Dec 2026, when it was cut because nothing opened one.
 - SC20, SC24: `all_a_set_and_nobody_are_three_keys_and_a_set_is_sorted_once`, `the_meet_of_two_relationship_keys_holds_exactly_what_both_hold`.
 - SC21, SC23: `t6_a_place_compares_along_the_chain_of_its_own_project_and_of_no_other`, `t6_an_ancestor_reached_by_two_paths_stands_once_and_the_order_is_the_same_on_every_machine`.
-- SC22: `sc_22_a_row_is_born_where_its_act_sits_and_a_later_write_does_not_move_it_or_lower_its_band`.
+- SC22: `sc_22_a_row_is_born_where_its_act_sits_or_at_its_kinds_default_and_else_not_at_all`.
 - SC25, SC27: the tests named `sc_25_` and `sc_27_` in `addressed.rs`.
 - SC26: `a_row_of_unproved_sources_reaches_nobody_and_the_owner_is_no_exception`.
 - SC28: `the_release_of_a_threads_five_facts_gives_no_sight_of_its_rows`, for the one named exception Scope gives (a private thread's five facts, shown to the vault's Owner and Admins). The old fix itself was about a mechanism that no longer exists: a read exception that lifted one named restriction (a row held for legal non-use). The new design has no such restriction and no exception by name; when a notion brings one, Scope's part is one line in `reader::readable`.
@@ -269,7 +271,7 @@ Properties of the brief, and the test of this run that holds each:
 - SC26 and the second reader's finding: `a_row_of_unproved_sources_reaches_nobody_and_the_owner_is_no_exception`.
 - SC17: `sc_17_a_kept_result_is_served_only_while_its_row_and_every_recorded_source_are_still_readable`.
 - SC2 (the governing ledger; moves obey live role and state rules; a repeated add moves no window), card T1: `t1_a_line_of_a_roster_is_a_signed_act_and_the_acts_fold_to_the_same_log_on_every_machine`.
-- SC22, SC15 (where a row was written is another type than what a read is bounded by): `sc_22_a_row_is_born_where_its_act_sits_and_a_later_write_does_not_move_it_or_lower_its_band`.
+- SC22, SC15 (where a row was written is another type than what a read is bounded by): `sc_22_a_row_is_born_where_its_act_sits_or_at_its_kinds_default_and_else_not_at_all`.
 - SC24, SC20 (a key of nobody), a14: `the_meet_of_two_relationship_keys_holds_exactly_what_both_hold`, `all_a_set_and_nobody_are_three_keys_and_a_set_is_sorted_once`.
 - b4: `two_spellings_of_one_mailbox_are_one_address_and_what_is_no_mailbox_is_refused`.
 - SP-4 with GR-3's second half: `sp_4_a_move_made_without_knowing_of_the_movers_own_removal_counts_for_nothing_nor_what_hangs_on_it`, and the changed condition in `sp_4_a_remove_that_meets_an_add_made_without_knowing_of_it_wins_both_ways_round`.

@@ -60,13 +60,12 @@ fn silence_of(v: &Vault, ask: AskId) -> SilenceEnd {
 
 #[test]
 fn the_quorum_and_an_agent_rungs_wait_are_settings() {
-    assert_eq!((quorum_of(&Value::Int(0)), quorum_of(&Value::Int(1)), quorum_of(&Value::Int(3))), (None, None, Some(3)));
     let decls = setting_keys();
     for key in [keys::AGENT_RUNG_WAIT_MS, keys::QUORUM_HOLDERS] {
         assert!(decls.iter().any(|d| d.name == key), "{key} is declared");
     }
     let quorum = decls.iter().find(|d| d.name == keys::QUORUM_HOLDERS).expect("declared");
-    assert_eq!(quorum_of(&quorum.default), None, "by default no quorum is wanted");
+    assert_eq!(quorum.default, Value::Int(0), "by default no quorum is wanted");
     let agent_wait = decls.iter().find(|d| d.name == keys::AGENT_RUNG_WAIT_MS).expect("declared");
     assert_eq!(
         (&agent_wait.default, agent_wait.absent),

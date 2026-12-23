@@ -388,12 +388,6 @@ fn give_own_data(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
     grant_act(cx, view, facts, act_kinds::OWN_DATA_GIVE, core_grant::fold::payload(&g), &reach)
 }
 
-/// The Grant a test or a host finds again by holder (the newest standing one).
-#[cfg(test)]
-pub(crate) fn standing_id(facts_grant: &core_grant::GrantPart, holder: &Holder) -> Option<core_grant::GrantId> {
-    facts_grant.standing_of(holder).last().map(|g| g.id)
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::testing::*;
@@ -440,7 +434,8 @@ mod tests {
     fn a_take_back_of_the_last_owners_grant_is_refused_by_grants_rule() {
         let bed = Bed::with_owner("ann");
         let ann = Holder::person(person("ann"));
-        let grant = standing_id(&bed.folded.grant, &ann).expect("ann's Owner Grant");
+        let standing = bed.folded.grant.standing_of(&ann);
+        let grant = standing.last().map(|g| g.id).expect("ann's Owner Grant");
         let r = bed.run(&verb("grant.take_back"), person("ann"), "tb", &TakeBack { grant });
         assert_eq!(word(r), core_grant::words::LAST_OWNER);
     }

@@ -333,28 +333,11 @@ pub struct PresentedInvitee {
 /// its caller with [`prove_invitee`], and its own body declares it under this name.
 pub const ACCEPT_INVITE: core_base::register::Name = core_base::register::Name::new("people.accept_invite");
 
-/// The form of an accept with a key alone, kept for its callers until they send [`AcceptArgs`],
-/// the one form for both proofs.
-///
-/// `people.accept_invite`: what the invitee presents beside their key's proof (`Presented::Key`, a
-/// signature over `core_people::invitee::invitee_message` under `PURPOSE_INVITEE_PROOF`), and in a
-/// rooted vault the accept their own device signed (the land step; `None` in the prepare step and
-/// with no root).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AcceptInviteArgs {
-    pub invitation: InvitationId,
-    /// The link's secret.
-    pub secret: [u8; 32],
-    pub class: KeyClass,
-    pub signed: Option<core_vault::SignedAct>,
-}
-
 /// `people.accept_invite`: the ONE input form for both proofs of an invitee (card T23).
 ///
-/// `with` stands FIRST so that neither form's bytes read as the other: its tag (0 or 1) meets
-/// the length byte of [`AcceptInviteArgs`]' invitation (33) and refuses, both ways. A decode site
-/// left on the old form therefore refuses a new accept, and never reads a land step as a prepare
-/// step with the signed accept dropped.
+/// `with` stands FIRST so that the bytes of the form before this one (the invitation, the secret,
+/// the class, the signed accept) refuse here: that form's first byte is the length of the
+/// invitation's id (33), which is no tag of `with` (0 or 1).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcceptArgs {
     pub with: AcceptWith,

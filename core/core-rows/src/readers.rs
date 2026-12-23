@@ -131,20 +131,6 @@ impl Readers {
     pub fn terms(&self) -> &[Term] {
         &self.terms
     }
-    /// The persons of the named term, when there is one.
-    pub fn named_persons(&self) -> Option<&[Id]> {
-        self.terms.iter().find_map(|t| match t {
-            Term::Named(ids) => Some(ids.as_slice()),
-            _ => None,
-        })
-    }
-    /// The band of the level term, when there is one.
-    pub fn level_band(&self) -> Option<u8> {
-        self.terms.iter().find_map(|t| match t {
-            Term::Level(band) => Some(*band),
-            _ => None,
-        })
-    }
     /// The rosters a reader must be on.
     pub fn rosters(&self) -> impl Iterator<Item = Id> + '_ {
         self.terms.iter().filter_map(|t| match t {

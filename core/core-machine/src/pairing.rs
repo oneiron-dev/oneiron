@@ -17,7 +17,9 @@
 //! Pairing gives a Grant and nothing else ([`PAIRING_GIVES`]); what it never gives is listed as
 //! data ([`PAIRING_DOES_NOT_GIVE`], MA-4).
 
-use crate::acts::{KIND_PAIRED, KIND_PROFILE, KIND_REMOVED, KIND_RESTORED_COPY_JOINED, Paired, ProfileAnswer, Removal, RemovalReason, RestoredCopyJoined};
+use crate::acts::{
+    KIND_PAIRED, KIND_PROFILE, KIND_REMOVED, Paired, ProfileAnswer, Removal, RemovalReason,
+};
 use crate::rows::{KIND_LINK, TABLE_LINK};
 use crate::{DeviceClass, MachineClass, MachineId, MachinePart, powers, words};
 use core_base::fingerprint::{Id, Purpose};
@@ -295,17 +297,6 @@ pub fn pairing_give(machine: MachineId, reach: Reach, temporary: Option<Temporar
     }
 }
 
-/// MA-4 as a check the Gate runs on a give that rides a pairing commit: it holds no more than
-/// [`PAIRING_GIVES`], no role and no line maximum.
-pub fn check_pairing_give(give: &Give) -> Result<(), Refusal> {
-    let only = give.holder.kind == HolderKind::Machine
-        && give.role.is_none()
-        && give.line_maxima.is_empty()
-        && give.widens.is_none()
-        && give.powers.iter().all(|p| PAIRING_GIVES.contains(p));
-    if only { Ok(()) } else { Err(Refusal::new(words::PAIRING_GIVES_ONLY, "pairing gives only the power to hold what the Grant's reach admits")) }
-}
-
 /// The drafts that end a machine's standing in one commit: the removal, and a take-back of every
 /// standing Grant the machine holds, all signed by the Owner who removes it (grant-1: Grant cannot
 /// tell a removed machine from a paired one). Until the take-backs count, [`holder_stands`] says no.
@@ -347,11 +338,4 @@ pub fn first_machine_draft_on(keystore: &Keystore, key: &KeyHandle, vault: Vault
     let public = keystore.public(key)?;
     let possession = keystore.sign(key, PURPOSE_PAIRING_POSSESSION, &first_machine_message(Some(vault), &public))?;
     Some(ActDraft::of(crate::acts::KIND_FIRST_MACHINE, &crate::acts::FirstMachine { key: public, possession, owner, class, device }))
-}
-
-/// The draft of `machine.restored_copy_joined`: a restored install proves its new key.
-pub fn restored_copy_draft(keystore: &Keystore, key: &KeyHandle, vault: VaultId, image_of: Option<MachineId>) -> Option<ActDraft> {
-    let public = keystore.public(key)?;
-    let possession = keystore.sign(key, PURPOSE_PAIRING_POSSESSION, &restored_copy_message(Some(vault), &public, &image_of))?;
-    Some(ActDraft::of(KIND_RESTORED_COPY_JOINED, &RestoredCopyJoined { key: public, possession, image_of }))
 }

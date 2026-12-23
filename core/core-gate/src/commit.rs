@@ -20,8 +20,8 @@
 //! For the builders of `open`, `call`, `tick` and `receive` (all `pub(crate)` unless said):
 //! - [`commit`]`(gate, plan)`: the stamp's moment from the clock port; `gate.no_clock` without one.
 //! - [`commit_at`]`(gate, plan, times)`: the same, with the two clocks handed in.
-//! - [`commit_call`]`(gate, plan, request)`, [`commit_call_at`]`(gate, plan, times, request)`: the
-//!   same, and the key of the call is written from `request` ([`request_digest`]).
+//! - [`commit_call_at`]`(gate, plan, times, request)`: the same, and the key of the call is written from
+//!   `request` ([`request_digest`]).
 //! - [`commit_made_with_at`]`(gate, plan, times, request, said)`: the same as `commit_at` or, with a request,
 //!   `commit_call_at`, and the receipt says what made the act's words (need N4).
 //! - [`commit_plain_read_at`]`(gate, plan, times, said)`: `commit_made_with_at` with no request, for a plain
@@ -38,9 +38,9 @@
 //!   the lines the view gives ([`ReceiptLine`]); a receipt of an arrival is a row of the local kind
 //!   `gate.receipt_of_arrival` (card T21). A head read straight from its table names no changed row.
 //! - [`receipt_as_seen`]`(view, id, reader)`: the receipt as ONE reader may see it, the head and only the lines
-//!   the reader's scope admits; [`receipt_for_caller`]`(gate, done, reader)` is the same for a commit that just
-//!   landed. What `call` hands its caller, at the first answer and at a repeat, is one of these two (card T21).
-//!   `CommitDone.receipt` itself names every changed key: it is the Gate's own (what to fold or build again).
+//!   the reader's scope admits. What `call` hands its caller, at the first answer and at a repeat, is this
+//!   (card T21). `CommitDone.receipt` itself names every changed key: it is the Gate's own (what to fold or build
+//!   again).
 //! - [`changed_under`]`(done, prefix)`: whether the commit changed a row of a table under `prefix`.
 //! - [`relax_store`]`(gate)`: the Store's two constraints of a write, from the Settings in force (`open` calls it;
 //!   the door calls it itself after a commit that changed a row of Setting's).
@@ -306,7 +306,7 @@ impl Writer {
 
 /// Applies a plan, the stamp's moment read from the clock port here, inside the write (DESIGN.md
 /// 3.10, "a row's stamp from the recording clock read inside the write"). Writes no key of the
-/// call: the plan of `call` goes through [`commit_call`].
+/// call: the plan of `call` goes through [`commit_call_at`].
 pub(crate) fn commit(gate: &mut Gate, plan: CommitPlan) -> Result<CommitDone, Refusal> {
     let times = read_clock(gate)?;
     land(gate, plan, times, None)
@@ -320,19 +320,9 @@ pub fn commit_at(gate: &mut Gate, plan: CommitPlan, times: Times) -> Result<Comm
 }
 }
 
-/// [`commit`], and the key of the call is written for `request` ([`request_digest`] of the request
+/// [`commit_at`], and the key of the call is written for `request` ([`request_digest`] of the request
 /// as the host sent it): GA-3.
 // TRIAL[gate-g5-10]: CommitPlan holds no input, so the request's digest that GA-3 keeps is handed in beside the plan.
-pub(crate) fn commit_call(
-    gate: &mut Gate,
-    plan: CommitPlan,
-    request: Id,
-) -> Result<CommitDone, Refusal> {
-    let times = read_clock(gate)?;
-    land(gate, plan, times, Some(request))
-}
-
-/// [`commit_at`], and the key of the call is written for `request`.
 pub(crate) fn commit_call_at(
     gate: &mut Gate,
     plan: CommitPlan,
@@ -875,21 +865,6 @@ fn land_with_outcomes(
         }
         Err(refusal) => Err(refusal),
     }
-}
-
-/// The receipt of a commit that just landed, as the act's caller may see it (card T21): [`receipt_as_seen`] over
-/// the store as the commit left it. `done.receipt` names every key the commit changed and is the Gate's own; what
-/// leaves the Gate for a caller is this. A commit that stored no receipt (a joining copy's first) gives its head
-/// with no line.
-pub(crate) fn receipt_for_caller(
-    gate: &Gate,
-    done: &CommitDone,
-    reader: &crate::view::Reader,
-) -> Receipt {
-    receipt_as_seen(&gate.store.snapshot(), &done.receipt.id, reader).unwrap_or_else(|| Receipt {
-        changed: Vec::new(),
-        ..done.receipt.clone()
-    })
 }
 
 /// True when the commit changed a row of a table under `prefix`: the one question the Gate's own steps ask of a

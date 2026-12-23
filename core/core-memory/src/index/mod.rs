@@ -321,13 +321,6 @@ pub fn row_admitted_as_held(scope: &ScopeValue, of: &IndexedRow, held: &Held) ->
     of.admitted(scope) && !matches!(held, Held::Unreadable)
 }
 
-/// [`entry_admitted`] with the lineage of the indexed row as it stands now: what a view that
-/// narrows a body's reads asks before it gives an index row, after it fetched the lineage of
-/// `entry_of(key, row)`'s row.
-pub fn entry_admitted_as_held(scope: &ScopeValue, key: &RowKey, row: &core_rows::store::Row, held: &Held) -> bool {
-    key.table != TABLE_COUNT && entry_of(key, row).is_some_and(|of| row_admitted_as_held(scope, &of, held))
-}
-
 /// The fetch of the scan layer for [`row_admitted_as_held`]: one read of the lineage row for each
 /// entry of a scoped search; none behind a view the Gate narrowed.
 pub(crate) fn admitted_now(view: &dyn View, narrowing: Narrowing<'_>, of: &IndexedRow) -> bool {

@@ -500,11 +500,6 @@ impl PeoplePart {
         self.accounts.get(person)
     }
 
-    /// Whether an invitee's accept has spent this invitation.
-    pub fn invitation_spent(&self, invitation: &InvitationId) -> bool {
-        self.accepted.contains(invitation)
-    }
-
     /// Records the start and the end of standing of every key whose standing this act changed,
     /// against the part as it stood before the act.
     fn note_standing(&mut self, before: &PeoplePart, act: ActId) {

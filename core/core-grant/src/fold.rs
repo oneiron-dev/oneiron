@@ -110,10 +110,6 @@ impl FirstGrants {
         let build_table = default_grants_digest(&defaults);
         FirstGrants { first_person, defaults, build_table }
     }
-    /// True when the digest is the digest of these default lines: the defaults are the build's.
-    pub fn proves_its_defaults(&self) -> bool {
-        self.build_table == default_grants_digest(&self.defaults)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

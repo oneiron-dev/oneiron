@@ -61,11 +61,6 @@ impl Carrier {
             Carrier::FreedFileBlocks => Removal::RetireTheFileKey,
         }
     }
-
-    /// True when [`crate::WriteHandle::scrub`] removes it.
-    pub fn scrub_removes_it(&self) -> bool {
-        matches!(self.removed_by(), Removal::Compaction | Removal::RemoveUnusedBlobFiles | Removal::CopyCompaction)
-    }
 }
 
 /// What [`crate::WriteHandle::scrub`] did, and what it could not do.

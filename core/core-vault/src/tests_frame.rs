@@ -389,10 +389,10 @@ fn va_7_a_root_is_appointed_only_by_the_owners_kit_on_a_vault_he_roots_and_never
 // The checkpoint
 // ---------------------------------------------------------------------------------------------
 
-/// Old fix VA1: a checkpoint is taken only when every part is there, it is the pinned one, and its attestations meet
-/// the pinned quorum of distinct roots (one root twice is one).
+/// Old fix VA1: a checkpoint's quorum is met only by signatures of distinct roots its policy names (one root twice is
+/// one, a key it does not name is none).
 #[test]
-fn a_checkpoint_is_taken_only_as_pinned_and_with_the_pinned_quorum() {
+fn a_checkpoints_quorum_is_met_by_distinct_eligible_roots_alone() {
     let mut ks = Keystore::in_memory();
     let roots: Vec<(KeyHandle, PublicKey)> = (0..3).map(|_| key(&mut ks)).collect();
     assert_eq!(QuorumPolicy::owner_roots([roots[0].1]).required, 1);
@@ -404,37 +404,21 @@ fn a_checkpoint_is_taken_only_as_pinned_and_with_the_pinned_quorum() {
     let (_, acts) = branches();
     let covered: BTreeSet<ActId> = acts.iter().map(|a| a.id()).collect();
     let vault = acts[1].body.vault.unwrap();
-    let mut sealed = checkpoint::seal(vault, vec![acts[5].id()], covered, policy.clone(), b"the folded state".to_vec());
-    let mut pin = PairingPin { vault, checkpoint: Some(sealed.header.id()), quorum: policy.clone() };
-    sealed.attestations.push(checkpoint::attest(&ks, &roots[0].0, &sealed.header).unwrap());
-    assert_eq!(checkpoint::check_checkpoint(&sealed, &pin).unwrap_err().word, words::CHECKPOINT_QUORUM);
+    let image = b"the folded state".to_vec();
+    let header = checkpoint::seal(vault, vec![acts[5].id()], covered, policy.clone(), image).header;
+    let (stranger, _) = key(&mut ks);
+    let by = |key: &KeyHandle| checkpoint::attest(&ks, key, &header).unwrap();
+    let one = by(&roots[0].0);
+    assert!(!policy.is_met(&header, std::slice::from_ref(&one)));
     // The same root twice is one root.
-    sealed.attestations.push(checkpoint::attest(&ks, &roots[0].0, &sealed.header).unwrap());
-    assert_eq!(checkpoint::check_checkpoint(&sealed, &pin).unwrap_err().word, words::CHECKPOINT_QUORUM);
-    sealed.attestations.push(checkpoint::attest(&ks, &roots[2].0, &sealed.header).unwrap());
-    assert!(checkpoint::check_checkpoint(&sealed, &pin).is_ok());
-
-    let mut tampered = sealed.clone();
-    tampered.image.push(0);
-    assert_eq!(checkpoint::check_checkpoint(&tampered, &pin).unwrap_err().word, words::CHECKPOINT_CONTENT);
-    let mut short = sealed.clone();
-    short.covered.pop();
-    assert_eq!(checkpoint::check_checkpoint(&short, &pin).unwrap_err().word, words::CHECKPOINT_CONTENT);
-    // A checkpoint cannot choose its own signers: one that names another policy is refused.
-    let (stranger, sp) = key(&mut ks);
-    let own_choice = checkpoint::seal(vault, vec![acts[5].id()], acts.iter().map(|a| a.id()).collect(), QuorumPolicy::our_host(sp), b"x".to_vec());
-    let mut own_choice = own_choice;
-    own_choice.attestations.push(checkpoint::attest(&ks, &stranger, &own_choice.header).unwrap());
-    pin.checkpoint = None;
-    assert_eq!(checkpoint::check_checkpoint(&own_choice, &pin).unwrap_err().word, words::CHECKPOINT_NOT_PINNED);
-    pin.checkpoint = Some(own_choice.header.id());
-    pin.vault = VaultId::of(&[b"another"]);
-    assert_eq!(checkpoint::check_checkpoint(&sealed, &pin).unwrap_err().word, words::WRONG_VAULT);
+    assert!(!policy.is_met(&header, &[one.clone(), by(&roots[0].0)]));
+    assert!(!policy.is_met(&header, &[one.clone(), by(&stranger)]));
+    assert!(policy.is_met(&header, &[one, by(&roots[2].0)]));
 }
 
 /// The checkpoint a pairing pins (identity hub `#checkpoints`, finding F33): made from the history alone, so the same
-/// history read in any order makes the same checkpoint, which the pin's check takes once its quorum attests it; a
-/// history with one act fewer makes another, which the same pin refuses.
+/// history read in any order makes the same checkpoint, whose quorum its root's signature meets; a history with one
+/// act fewer makes another, which has another id and which that signature does not cover.
 #[test]
 fn the_checkpoint_of_a_history_is_made_again_from_that_history_and_from_no_other() {
     let mut ks = Keystore::in_memory();
@@ -442,18 +426,17 @@ fn the_checkpoint_of_a_history_is_made_again_from_that_history_and_from_no_other
     let policy = QuorumPolicy::owner_roots([public]);
     let (_, acts) = branches();
     let vault = acts[1].body.vault.unwrap();
-    let mut held = checkpoint::of_history(vault, &acts, policy.clone());
-    let pin = PairingPin { vault, checkpoint: Some(held.header.id()), quorum: policy.clone() };
+    let held = checkpoint::of_history(vault, &acts, policy.clone());
     let mut reversed = acts.clone();
     reversed.reverse();
     assert_eq!(checkpoint::of_history(vault, &reversed, policy.clone()), held, "the same history, read in another order");
     assert_eq!(held.covered.len(), acts.len());
     assert!(!held.header.heads.is_empty() && held.header.heads.iter().all(|head| acts.iter().all(|act| !act.body.parents.contains(head))));
-    held.attestations.push(checkpoint::attest(&ks, &root, &held.header).unwrap());
-    assert!(checkpoint::check_checkpoint(&held, &pin).is_ok());
-    let mut fewer = checkpoint::of_history(vault, &acts[..acts.len() - 1], policy.clone());
-    fewer.attestations.push(checkpoint::attest(&ks, &root, &fewer.header).unwrap());
-    assert_eq!(checkpoint::check_checkpoint(&fewer, &pin).unwrap_err().word, words::CHECKPOINT_NOT_PINNED);
+    let signed = [checkpoint::attest(&ks, &root, &held.header).unwrap()];
+    assert!(policy.is_met(&held.header, &signed));
+    let fewer = checkpoint::of_history(vault, &acts[..acts.len() - 1], policy.clone());
+    assert_ne!(fewer.header.id(), held.header.id());
+    assert!(!policy.is_met(&fewer.header, &signed));
 }
 
 // ---------------------------------------------------------------------------------------------

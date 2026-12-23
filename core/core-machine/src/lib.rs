@@ -25,8 +25,7 @@
 //! ([`RESIDENCE_LEVELS`]) and the record's level read from Setting's part
 //! ([`MachinePart::follow_setting`]); the owner's answer given after the pairing ([`answers`]); a
 //! removal, a machine that gives itself up and a temporary machine whose job has ended
-//! ([`removal`]); the one machine of a vault with no root ([`MachinePart::one_machine`],
-//! [`this_one_machine`]).
+//! ([`removal`]); the one machine of a vault with no root ([`MachinePart::one_machine`]).
 //!
 //! What Machine does not do: it does not judge whether a machine may become the home machine (that
 //! is Replica's, at the hand-over, from the pick given here and a proved full copy); it does not
@@ -835,15 +834,6 @@ impl MachinePart {
         self.proved_ends.get(machine).into_iter().flatten()
     }
 
-    /// RP-14 as card T2 amends it: "a write of a removed machine that its remover had not seen is
-    /// not taken in". `ends_that_saw` is Replica's fact, as a value: the proved ends of the machine's
-    /// standing whose signer had the write when it signed (the point of the machine's rows that
-    /// remover held). The write is taken in when every end held here is among them. A machine with
-    /// no end held: every write is taken in.
-    pub fn takes_write_of(&self, machine: &MachineId, ends_that_saw: &BTreeSet<ActId>) -> bool {
-        self.ends_held(machine).all(|end| ends_that_saw.contains(end))
-    }
-
     /// The machine that made the vault: the one its rooting commit names, in or removed. It is the
     /// home "at first, until the Owner picks another" (card T26); [`MachinePart::home`] still
     /// gives only the pick.
@@ -874,11 +864,6 @@ impl MachinePart {
         self.is_in(machine) && self.named.contains_key(&(*agent, *machine))
     }
 
-    /// The machines named for an agent that are in, in id order.
-    pub fn named_for(&self, agent: &PersonId) -> Vec<MachineId> {
-        self.named.keys().filter(|(a, m)| a == agent && self.is_in(m)).map(|(_, m)| *m).collect()
-    }
-
     /// Every machine the part holds, in or removed, in id order.
     pub fn all_machines(&self) -> Vec<MachineId> {
         self.machines.keys().copied().collect()
@@ -899,13 +884,6 @@ impl MachinePart {
         let named_by_key = std::mem::take(&mut self.one_named_by_key);
         self.one.take().filter(|_| named_by_key)
     }
-}
-
-/// "Is this machine the vault's one machine": true only on the part of a vault with no root
-/// ([`MachinePart::one_machine_of_key`]) and for the machine its signing key names. Line and Run
-/// ask it where a vault with no root has no profile to read.
-pub fn this_one_machine(part: &MachinePart, machine: &MachineId) -> bool {
-    part.one == Some(*machine)
 }
 
 /// The powers Machine declares. A verb names the power it needs (grant-5).
@@ -963,8 +941,6 @@ pub mod words {
     pub const SIGNER_NOT_JOINED: Name = Name::new("machine.signer_not_joined");
     /// Two copies of one image cannot join each other (RP-15).
     pub const SAME_IMAGE: Name = Name::new("machine.same_image");
-    /// A pairing gives only `PAIRING_GIVES` (MA-4).
-    pub const PAIRING_GIVES_ONLY: Name = Name::new("machine.pairing_gives_only");
     /// The machine asked to show a link is not in.
     pub const THIS_MACHINE_NOT_IN: Name = Name::new("machine.this_machine_not_in");
     /// The pairing act that arrived on a joining machine is not the one it answered.
@@ -988,8 +964,6 @@ pub mod words {
     pub const NO_RECEIVING_KEY: Name = Name::new("machine.no_receiving_key");
     /// A device class is computer or phone.
     pub const DEVICE_CLASS_UNKNOWN: Name = Name::new("machine.device_class_unknown");
-    /// The next home's profile is not the one the hand-over was sealed for (card T26).
-    pub const PROFILE_CHANGED: Name = Name::new("machine.profile_changed");
     /// A key record's act is not signed by the trust path of its recipient's kind.
     pub const KEY_SIGNER_NOT_ON_TRUST_PATH: Name = Name::new("machine.key_signer_not_on_trust_path");
     pub const KEY_RECORD_OTHER_VAULT: Name = Name::new("machine.key_record_other_vault");
@@ -1022,9 +996,9 @@ pub mod words {
         NOT_THE_ROOT, CUSTODIAL_CLASS, KNOWN_KEY, REMOVED, UNKNOWN_MACHINE, LINK_USED, LINK_NOT_HERE,
         BAD_POSSESSION, CARRIED_OVER_ANSWER, REVISION_NOT_HIGHER, NOT_HELD, OWNER_NOT_IN, NO_CLASS,
         GRANT_NOT_WHOLE_VAULT, HOLDS_NOTHING, RESIDENCE_UNKNOWN, NOT_AN_AGENT, NOT_NAMED_THERE, LACKS_POWER,
-        SIGNER_NOT_JOINED, SAME_IMAGE, PAIRING_GIVES_ONLY, THIS_MACHINE_NOT_IN, PIN_MISMATCH, ALREADY_ANSWERED,
+        SIGNER_NOT_JOINED, SAME_IMAGE, THIS_MACHINE_NOT_IN, PIN_MISMATCH, ALREADY_ANSWERED,
         NOT_TEMPORARY, NOT_ITS_JOB, NOT_THE_ONE_MACHINE, HOME_KEEPS_EVERYTHING,
-        BAD_SIGNATURE, LAST_FULL_COPY, NO_RECEIVING_KEY, PROFILE_CHANGED, DEVICE_CLASS_UNKNOWN,
+        BAD_SIGNATURE, LAST_FULL_COPY, NO_RECEIVING_KEY, DEVICE_CLASS_UNKNOWN,
         KEY_SIGNER_NOT_ON_TRUST_PATH, KEY_RECORD_OTHER_VAULT, KEY_RECORD_OTHER_RECIPIENT, KEY_RECORD_OTHER_PURPOSE,
         KEY_RECORD_OTHER_ALGORITHM, KEY_GENERATION_CONFLICT, KEY_GENERATION_NOT_HIGHER, UNKNOWN_KEY_RECORD,
         KEY_RECORD_NOT_STAGED, KEY_RECORD_NAMED_BY_LIVE_CAPSULE, KEY_GENERATION_NOT_NEXT, RECEIVING_KEY_REPLACED,

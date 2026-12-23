@@ -5,7 +5,6 @@
 
 use super::words;
 use crate::kinds::{KIND_INTENT, KIND_READ_LEFT, TABLE_INTENT, TABLE_READ_LEFT, WORK_INTENT_OPEN};
-use crate::life::ActState;
 use crate::types::CallId;
 use core_checkin::AskId;
 use core_base::fingerprint::{Id, Purpose};
@@ -117,18 +116,6 @@ pub enum IntentState {
     Failed,
     Unknown,
     Closed,
-}
-
-impl IntentState {
-    pub fn act_state(self) -> ActState {
-        match self {
-            IntentState::IntentWritten => ActState::IntentWritten,
-            IntentState::Sent => ActState::Sent,
-            IntentState::Failed => ActState::Failed,
-            IntentState::Unknown => ActState::Unknown,
-            IntentState::Closed => ActState::Closed,
-        }
-    }
 }
 
 /// How an intent ended: Pack's type, so that the record and the pack's entry hear one value (card T12).

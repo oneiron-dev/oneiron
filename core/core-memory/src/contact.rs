@@ -7,11 +7,9 @@
 use crate::index::Upkeep;
 use crate::life::{ApprovalState, BeliefState, PresenceState};
 use crate::marks::presence;
+use crate::moves::NewClaim;
 use crate::moves::put_entity_in;
-use crate::moves::{NewClaim, claim_row};
-use crate::shapes::{
-    ClaimBody, Source, Stake, TABLE_CLAIM, WriteContext, claim_id, claim_key, entity_id, entity_key,
-};
+use crate::shapes::{ClaimBody, Source, Stake, TABLE_CLAIM, WriteContext, entity_id, entity_key};
 use crate::stored::Body;
 use crate::{EntityBody, EntityId, read_entity};
 use core_base::register::{Name, Refusal};
@@ -128,20 +126,4 @@ pub fn contacts_for_address(view: &dyn View, address: &str) -> Vec<EntityId> {
         .collect();
     out.dedup();
     out
-}
-
-/// The first address claim of a contact, by the contact's origin as handed to [`add_contact`]
-/// (for a test or a host that keeps the origin). `None` when the origin is not this contact's.
-pub fn address_claim(view: &dyn View, contact: EntityId, origin: &[u8]) -> Option<ClaimBody> {
-    if contact_id(origin) != contact {
-        return None;
-    }
-    claim_row(
-        view,
-        &claim_key(
-            contact,
-            claim_id(contact, &PREDICATE_ADDRESS, &first_address_origin(contact)),
-        ),
-    )
-    .map(|(_, b)| b)
 }

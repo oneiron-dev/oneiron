@@ -119,7 +119,10 @@ impl Home {
         let powers = [REPORT, READ, ASK, pool::REPORT, CLAIM, TOLD, SETTLED];
         let maxima = BTreeMap::from([(home.line, 1_000_000)]);
         let give = Give::new(me, None, powers.into(), Reach::Vault, GrantKind::Ordinary);
-        let give = give.with_line_maxima(maxima);
+        let give = Give {
+            line_maxima: maxima,
+            ..give
+        };
         let given = home.vault.owner_answer(GIVE, &give, log_place());
         home.vault.done_or_confirmed(given, &GIVE);
         let booker = Holder::person(home.booker.person);

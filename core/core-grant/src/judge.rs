@@ -612,8 +612,8 @@ impl WorkBinding {
     /// stands now; the earlier bindings are kept. A rebinding to the Grant it runs under writes
     /// nothing new.
     ///
-    /// This takes no clock and no People state: [`WorkBinding::rebind_at`] also refuses a successor
-    /// that ran out by `now` or whose holder is out of the vault, and is the one the Gate calls.
+    /// This takes no clock and no People state: it cannot tell a successor that ran out by the
+    /// machine's own clock, or whose holder is out of the vault.
     pub fn rebind(&self, by: &Holder, successor: GrantId, part: &GrantPart) -> Result<WorkBinding, Refusal> {
         if *by != self.holder {
             return Err(Refusal::new(words::NOT_THE_WORKS_HOLDER, "only the holder of deferred work rebinds it"));
@@ -626,20 +626,6 @@ impl WorkBinding {
             next.grants.push(successor);
         }
         Ok(next)
-    }
-}
-
-impl WorkBinding {
-    /// [`WorkBinding::rebind`] with the live facts (GR16): the successor also has not run out by the
-    /// machine's own clock `now`, and its holder is in the vault.
-    pub fn rebind_at(&self, by: &Holder, successor: GrantId, part: &GrantPart, people: &PeoplePart, now: Moment) -> Result<WorkBinding, Refusal> {
-        if by.as_person().is_some_and(|p| !people.is_in(&p)) {
-            return Err(Refusal::new(words::NOT_STANDING, "the work's holder is not in the vault"));
-        }
-        if part.grant(&successor).is_some_and(|(g, _)| g.kind.ends().is_some_and(|ends| now >= ends)) {
-            return Err(Refusal::new(words::NOT_STANDING, "the work is rebound only to a Grant that has not run out"));
-        }
-        self.rebind(by, successor, part)
     }
 }
 

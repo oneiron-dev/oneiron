@@ -182,7 +182,6 @@ fn rn_6_an_end_is_carried_by_the_signature_of_the_machine_that_ran_it() {
     carry(&a, &mut b, work, 0);
     let none = MachinePart::default();
     let claim = EndClaim::of(&a.tr(t1), EndHow::Done);
-    assert_eq!(EndClaim::from_signed_bytes(&claim.signed_bytes()), Some(claim.clone()));
     let by_b = EndVerdict { act: id("forged"), signer: mb(), claim: claim.clone() };
     let at = a.tr(t1).reference();
     assert_eq!(word(end_signed(&a.view(), &a.here(1), at, &holder, &by_b, &none)), words::END_NOT_SIGNED);

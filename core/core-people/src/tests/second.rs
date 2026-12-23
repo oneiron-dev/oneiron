@@ -94,7 +94,7 @@ fn an_invitee_with_the_links_secret_and_a_new_key_is_in_after_one_act() {
     assert_eq!((proved.person, proved.strength, proved.owner_grade), (person, Strength::Key, false));
     assert_eq!(read_person(&v.store.snapshot(), &person).unwrap().standing, Standing::In);
     assert_eq!(read_invitation(&v.store.snapshot(), &id).unwrap().0.state, invitation::InvitationState::Accepted);
-    assert!(v.part.invitation_spent(&id));
+    assert!(v.part.accepted.contains(&id));
     assert_eq!(v.part.key_standing_acts(&nk), (Some(act.id()), None));
     // What the Gate asks Grant about: the invitee is the person; the power is the inviter's.
     assert_eq!(person_about(&before, &act), Some(person));
@@ -383,7 +383,7 @@ fn case(kind: &Name, s: Signer) -> Case {
             ActingKey => hosted_member_with_key(&mut v, &hh).1,
             _ => panic!("no case for {k} by {s:?}"),
         };
-        let draft = switch_back_to_sign_in(&v.part);
+        let draft = switch_back(&v.part);
         return Case { h: v.as_owner(), v, by, draft };
     }
     if k == KIND_INVITEE_ACCEPTED {

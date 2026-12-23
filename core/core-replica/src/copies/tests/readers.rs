@@ -16,7 +16,7 @@ fn held_note(key: &str) -> Draft {
 /// The sealed rows of an image, opened (the piece every image is sealed under is 0).
 fn plain_of(image: &SavedImage, key: &FileKey) -> Vec<u8> {
     let mut image = image.clone();
-    key.open(0, image.sealed_mut()).expect("the image opens")
+    key.open(0, &mut image.sealed).expect("the image opens")
 }
 
 #[test]

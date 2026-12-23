@@ -302,7 +302,7 @@ pub(crate) struct Seam {
     stopped: AtomicBool,
     /// Opened as a reader beside the writer that holds the lock: every write is refused.
     reads_only: AtomicBool,
-    /// The files handed in at open; `None` for the engine in memory opened with none.
+    /// The files handed in at open; `None` for the engine in memory.
     files: Option<Arc<dyn StoreFiles>>,
 }
 
@@ -376,9 +376,8 @@ pub(crate) struct MemoryEngine {
 }
 
 impl MemoryEngine {
-    /// `files` is told of each step and keeps no file (a proof's value, or none).
-    pub fn new(files: Option<Arc<dyn StoreFiles>>) -> MemoryEngine {
-        MemoryEngine { blobs: Mutex::new(BTreeMap::new()), log_bytes: AtomicU64::new(0), seam: Seam::new(files) }
+    pub fn new() -> MemoryEngine {
+        MemoryEngine { blobs: Mutex::new(BTreeMap::new()), log_bytes: AtomicU64::new(0), seam: Seam::new(None) }
     }
 }
 

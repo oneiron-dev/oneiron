@@ -882,30 +882,6 @@ fn install_act(
     })
 }
 
-/// The commit that accepts an upgrade (Pack's `accept_upgrade`: its test passed and, where it widens,
-/// its ask is settled): the new pin in force and, in the same commit, the first due row of every job
-/// the new declaration adds (card T17). The pack's Grant is not widened here: what the new version
-/// wants more went by its ask. Its caller is the verb `pack.accept_upgrade` ([`accept_upgrade`]); the Gate builds
-/// its tables again after this commit, before any other act, so every dispatch, receipt word, kind and key after it
-/// reads the new declaration (need CODEH-N4). A refusal writes nothing: the old pin stays whole in force.
-pub fn upgrade_accepted(
-    view: &dyn View,
-    facts: &CoreFacts<'_>,
-    pack: &Name,
-    ask_settled: bool,
-    place: core_rows::scope::Place,
-) -> Result<Batch, Refusal> {
-    let batch =
-        core_pack::accept_upgrade_given(view, pack, ask_settled, hold_code(view, facts)?, place)?;
-    match comes_into_force(view, pack, &batch)? {
-        Some((decl, ..)) => {
-            check_install(view, facts, &decl)?;
-            Ok(batch.and(first_due_rows(view, facts, &decl)?))
-        }
-        None => Ok(batch),
-    }
-}
-
 fn catalogue_move(
     verb: &Name,
     cx: &ActContext,
@@ -1683,8 +1659,10 @@ mod tests {
         )
         .unwrap();
         assert!(b.view().get(&due).is_none(), "a tested upgrade still waits");
-        let accepted = upgrade_accepted(&b.view(), &b.facts(), &Name::new("notes"), true, world())
-            .expect("the upgrade is accepted");
+        let accepted = b
+            .call_raw(&pv::ACCEPT_UPGRADE, owner, world(), v2.encode())
+            .expect("the upgrade is accepted")
+            .batch;
         assert_eq!(
             row_after(&accepted, &Name::new("notes")).and_then(|r| r.pin_in_force()),
             Some(v2.pin())

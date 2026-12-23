@@ -39,7 +39,7 @@
 //!   of known kinds (ST-7); a reader never keeps a row that left its sight: a put under another
 //!   kind is told as a delete under the old kind first, and a table that makes a kind known or
 //!   unknown puts every reader in a gap (the mend of the pilot's finding PF-1, store-20);
-//! - the off-record [`Overlay`] (ST-6); large bytes beside the rows ([`BlobHash`]);
+//! - large bytes beside the rows ([`BlobHash`]);
 //! - step 3's table 1.3 as four [`Life`](core_base::register::Life) statics and [`INVARIANTS`];
 //! - fourth pass: the witness of a commit in its proof ([`WriteHandle::take_witness_key`]); a
 //!   blob's use that names its row ([`Op::UseBlobFor`]), the list of blobs in use and a read of
@@ -67,7 +67,6 @@ mod kept;
 #[cfg(feature = "lmdb")]
 mod lmdb;
 mod life;
-mod overlay;
 mod shared;
 mod state;
 mod step_files;
@@ -93,26 +92,18 @@ mod tests_sixth_pass;
 #[cfg(test)]
 mod tests_reader_open;
 #[cfg(test)]
-mod tests_overlay_readers;
-#[cfg(test)]
 mod tests_step_profile;
-// The folder tests use Unix-only std calls and rustix, which this crate names on Unix alone.
+// The folder tests use Unix-only std calls.
 #[cfg(all(test, unix))]
 mod tests_folder;
-#[cfg(all(test, unix))]
-mod tests_folder_crash_points;
-#[cfg(all(test, unix))]
-mod tests_folder_order;
-#[cfg(all(test, unix))]
-mod tests_folder_erase;
 #[cfg(test)]
 mod tests_index;
 
 pub use carriers::{Carrier, Removal, Scrubbed};
 pub use constraints::{KEY_REFUSE_A_SECOND_OPEN, KEY_REFUSE_A_STALE_CHANGE, KEY_REFUSE_A_TOKEN_USED_TWICE, Relaxed, setting_keys};
 pub use engine::{CommitStep, CompactionStep, StoreStep};
-pub use files::{FOLDER_FILE_MOST, FolderFiles, LockTaken, StoreFiles};
-pub use folder::{FolderDelta, FolderEnded, FolderEntry, FolderLease};
+pub use files::{FolderFiles, LockTaken, StoreFiles};
+pub use folder::FolderLease;
 pub use kept::KeptValue;
 pub use door::{DEFAULT_READ_WAIT, Landed};
 pub use door::{Compacted, FeedPage, OpenedAs, ProofOfCommit, Snapshot, SnapshotMode, Store, WriteHandle, journal_bytes_by_kind, rows_read, trace_images, write_times};
@@ -120,7 +111,6 @@ pub use life::{
     CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMove, FeedPlace, INVARIANTS, OVERLAY_LIFE,
     OverlayMove, OverlayState, STORE_LIFE, StoreMove, StoreState,
 };
-pub use overlay::{Overlay, SavedStretch};
 pub use state::{Cursor, FeedItem};
 pub use step_files::{StepFiles, StopAfter};
 

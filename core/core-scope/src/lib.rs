@@ -225,8 +225,6 @@ pub mod words {
     pub const ADDRESS_NOT_MAIL: Name = Name::new("scope.address.not_mail");
     /// Neither the producing act nor the kind's declaration says where a new row sits.
     pub const PLACEMENT_UNPROVED: Name = Name::new("scope.placement.unproved");
-    /// A later write of a row would move it or lower its band without the act that does so.
-    pub const PLACEMENT_CHANGED_IN_PASSING: Name = Name::new("scope.placement.changed_in_passing");
 }
 
 /// Every word of [`words`].
@@ -261,7 +259,6 @@ pub fn words() -> Vec<Name> {
         PLACE_HAS_A_ROOM,
         ADDRESS_NOT_MAIL,
         PLACEMENT_UNPROVED,
-        PLACEMENT_CHANGED_IN_PASSING,
     ]
 }
 

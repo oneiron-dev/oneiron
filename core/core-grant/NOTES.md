@@ -1,5 +1,7 @@
 | GR22 | `t2_a_take_back_and_a_use_of_one_moment...`, `t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orders`, `t2_a_widening_made_without_knowing_of_a_narrowing_does_not_undo_it_in_either_order`, `gr_6_...` |
 
+cut-tests-only | ORDER | light | Row `cut-core-items-only-tests-call`, 23 Dec 2026: no product code called these, only tests, so they are gone with what only they used: `proves_its_defaults`, `rebind_at`, `bind_pass_for_ask`, `end_pass_for_ask`, `make_for_ask`, `pass_row_of_ask`, `spend_pass_for_ask`, `take_back_pass`, `resolve_share`, `share_give`. A line below that names one tells how it was; the code stands in the history at 461504815.
+
 The fan-out, 2 Dec 2026: check 0.36 s | tests 0.79 s | 6,864 lines of Rust (`RUNS=3 JOBS=5 tools/crate_seconds.sh`, on the builders' host, other builders on the machine, Wed 2 Dec 2026). `GrantId`, `Reach`, `GrantKind` and `Give` are defined in `core-decls` (`grant`), where a pack's body names them in the input of `grant.give`; this crate names them again at the same paths. Whether a reach reaches a place stays here, as the trait `ReachRule` (import it to call `reaches`). No rule changed.
 
 Check after a warm one-line edit: 0.53 s. Tests (`cargo test -p core-grant`): 2.01 s. Lines of Rust: 6,931. From `tools/crate_seconds.sh core-grant`, 5 jobs, on the builders' host beside other builds, Tue 1 Dec 2026 (the second core wave, the fourth mend of card T23).
@@ -114,7 +116,7 @@ Run 3: every id whose property Grant holds is named in the name or the doc comme
 | GR13 | `op_1_` to `op_4_` |
 | GR14 | every judgement takes one `now` and the folded state handed in (by signature; no test of its own) |
 | GR15 | `gr15_deferred_work_runs_only_under_its_exact_admitted_grant_and_a_child_under_its_parents` |
-| GR16 | `gr16_only_the_waking_holder_rebinds...`, `gr16_work_is_rebound_only_to_a_grant_that_has_not_run_out_by_the_machines_clock` |
+| GR16 | `gr16_only_the_waking_holder_rebinds...` |
 | GR17 | `a_missing_power..._an_owner_holds_every_power`, `gr_5_...` |
 | GR18 | `gr_5_the_last_owner_can_never_be_removed`, `gr18_two_owners_who_remove_each_other_at_one_moment_leave_one_owner_in_both_orders` |
 | GR19 | `gr_9_a_support_grant_is_an_owners...`, `our_host_stands_for_nobody...` |

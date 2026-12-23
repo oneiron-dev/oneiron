@@ -58,11 +58,6 @@ pub fn is_lower_hex(text: &str, len: Option<usize>) -> bool {
     is_hex_with(text, len, nibble)
 }
 
-/// [`is_lower_hex`] that also accepts `A-F`.
-pub fn is_hex_any_case(text: &str, len: Option<usize>) -> bool {
-    is_hex_with(text, len, nibble_any_case)
-}
-
 /// The value of one lowercase hex digit (`0-9`, `a-f`); anything else is `None`.
 pub fn nibble(digit: u8) -> Option<u8> {
     match digit {
@@ -184,7 +179,6 @@ mod tests {
         assert_eq!(decode_any_case::<1>("é"), None);
         assert_eq!(decode_vec("00é"), None);
         assert!(!is_lower_hex("é", Some(2)));
-        assert!(!is_hex_any_case("é", None));
     }
 
     #[test]
@@ -201,8 +195,6 @@ mod tests {
         assert!(!is_lower_hex("00ff", Some(5)));
         assert!(!is_lower_hex("00FF", Some(4)));
         assert!(!is_lower_hex("00fg", Some(4)));
-        assert!(is_hex_any_case("00FF", Some(4)));
-        assert!(!is_hex_any_case("00FF", Some(2)));
     }
 
     #[test]
@@ -212,7 +204,6 @@ mod tests {
         assert!(is_lower_hex("0123456789abcdef", None));
         assert!(!is_lower_hex("abC", None));
         assert!(!is_lower_hex("ab ", None));
-        assert!(is_hex_any_case("abC", None));
     }
 
     #[test]
@@ -220,8 +211,6 @@ mod tests {
         assert!(!is_lower_hex("", None));
         assert!(is_lower_hex("", Some(0)));
         assert!(!is_lower_hex("", Some(2)));
-        assert!(!is_hex_any_case("", None));
-        assert!(is_hex_any_case("", Some(0)));
     }
 
     #[test]

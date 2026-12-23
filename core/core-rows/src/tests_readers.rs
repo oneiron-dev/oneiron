@@ -50,11 +50,10 @@ fn servedfloor_absent_and_the_empty_named_set_differ_in_every_form() {
     let open = golden();
     let owner_alone = golden().with_readers(Some(Readers::named([])));
     assert!(owner_alone.readers.as_ref().unwrap().owner_alone());
-    // The stored (named) form, and its pin.
+    // The stored (named) form.
     assert_ne!(open.to_stored(), owner_alone.to_stored());
     assert_eq!(Row::from_stored(&owner_alone.to_stored()), Ok(owner_alone.clone()), "the empty set reads back as the empty set");
     assert_eq!(Row::from_stored(&open.to_stored()).unwrap().readers, None, "absent reads back as absent");
-    assert_ne!(Row::version_of_stored(&open.to_stored()), Row::version_of_stored(&owner_alone.to_stored()));
     // The version.
     assert_ne!(open.version(), owner_alone.version());
     // The positional bytes a digest hashes.
@@ -72,7 +71,6 @@ fn servedfloor_two_rows_that_differ_only_in_readers_have_two_versions() {
     let r = golden().with_readers(Some(Readers::roster(id("ann"))));
     assert_ne!(a.version(), b.version());
     assert_ne!(a.version(), r.version(), "a person and a roster of the same id are two readers");
-    assert_ne!(Row::version_of_stored(&a.to_stored()), Row::version_of_stored(&b.to_stored()));
     assert_eq!(Row::from_stored(&a.to_stored()), Ok(a.clone()));
 }
 
@@ -86,7 +84,7 @@ fn servedfloor_a_later_term_reads_as_the_owner_alone_and_keeps_its_bytes() {
     let read: Readers = postcard::from_bytes(&bytes).expect("a term of a later build reads");
     assert_eq!(read.terms()[1], Term::Later { number: 9, bytes: vec![7, 7, 7] });
     assert!(read.owner_alone(), "a term this build does not know admits the Owner alone");
-    assert_eq!(read.named_persons(), Some(&[ann][..]));
+    assert_eq!(read.terms()[0], Term::Named(vec![ann]));
     assert_eq!(read.to_bytes(), bytes, "written again, byte for byte");
     // In the stored form of a row too, and the meet keeps it.
     let row = golden().with_readers(Some(read.clone()));
@@ -133,12 +131,18 @@ proptest! {
         prop_assert_eq!(a.meet(&b).meet(&c), a.meet(&b.meet(&c)));
         prop_assert_eq!(a.meet(&a), a.clone());
         // The meet is never wider: its band is the stricter, and every named person of the meet is named by each side that names persons.
-        if let (Some(x), Some(y)) = (a.level_band(), b.level_band()) {
-            prop_assert_eq!(a.meet(&b).level_band(), Some(x.max(y)));
+        let band = |r: &Readers| {
+            r.terms().iter().find_map(|t| if let Term::Level(b) = t { Some(*b) } else { None })
+        };
+        let persons = |r: &Readers| {
+            r.terms().iter().find_map(|t| if let Term::Named(p) = t { Some(p.clone()) } else { None })
+        };
+        if let (Some(x), Some(y)) = (band(&a), band(&b)) {
+            prop_assert_eq!(band(&a.meet(&b)), Some(x.max(y)));
         }
-        if let Some(met) = a.meet(&b).named_persons() {
+        if let Some(met) = persons(&a.meet(&b)) {
             for side in [&a, &b] {
-                if let Some(named) = side.named_persons() {
+                if let Some(named) = persons(side) {
                     prop_assert!(met.iter().all(|p| named.contains(p)));
                 }
             }

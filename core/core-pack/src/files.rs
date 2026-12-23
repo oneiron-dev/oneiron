@@ -6,12 +6,12 @@
 //! fetches the bytes by hash and checks the reader's Grant; Pack says which file, at which pin, and whether the bytes
 //! are the ones pinned, and the version of the catalogue row it was read from for the reader's read set (PK15).
 
-use crate::catalogue::{CatalogueRow, PackState, row_key};
+use crate::catalogue::{CatalogueRow, PackState};
 use crate::declaration::{ContentHash, FileDecl, Pin};
 use crate::words;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_rows::store::{Expected, Row, RowKey};
+use core_rows::store::Row;
 
 /// A file of a pack at the pin in force: the pin it was read at, the declared file, and the version of the catalogue
 /// row it was read from.
@@ -21,14 +21,6 @@ pub struct PackFile {
     pub file: FileDecl,
     /// The catalogue row's version as the reader observed it (PK15): the entry of the read set.
     pub observed: Id,
-}
-
-impl PackFile {
-    /// The entry an act that read this file puts in its read set: its batch commits only while the catalogue row is
-    /// the one it was read from, so a hook's or a body's output never rests on a file of a pin no longer in force.
-    pub fn read_set(&self) -> (RowKey, Expected) {
-        (row_key(&self.pin.name), Expected::Version(self.observed))
-    }
 }
 
 /// The file `path` of the pack `pack`, as the pin in force declares it, judged on the catalogue row the Gate read

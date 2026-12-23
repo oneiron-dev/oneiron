@@ -215,22 +215,23 @@ fn st_2_a_compaction_cut_at_any_step_opens_to_exactly_the_state_before_or_after_
     assert_eq!(WriteHandle::COMPACTION_STEPS, 7);
     for d in disks() {
         for n in 1..=WriteHandle::COMPACTION_STEPS {
-            let step = WriteHandle::compaction_step_name(n).unwrap();
+            let step = CompactionStep::ALL[n - 1].name();
             let what = format!("{} step {n} ({step})", d.name);
             let dir = tempfile::tempdir().unwrap();
             let (blob, image, log_before) = {
                 let (store, mut w) = d.open(dir.path(), &fk);
                 let blob = fill(&mut w);
-                let image = store.image_of_state();
+                let image = store.now().image();
                 let log_before = w.log_bytes();
                 assert!(w.stop_after_compaction_step(n));
                 assert_eq!(w.compact().unwrap_err().word, words::STOPPED, "{what}");
-                assert_eq!(store.image_of_state(), image, "{what}: readers see the same moment");
+                assert_eq!(store.now().image(), image, "{what}: readers see the same moment");
                 assert_eq!(w.apply(Change::from_batch(put("x", "x"), &stamp())).unwrap_err().word, words::STOPPED);
                 (blob, image, log_before)
             };
             let (store, mut w) = d.open(dir.path(), &fk);
-            assert_eq!(store.image_of_state(), image, "{what}: exactly the state before, which is the state after");
+            let opened = store.now().image();
+            assert_eq!(opened, image, "{what}: exactly the state before, which is the state after");
             let after = w.log_bytes() == 0;
             assert!(after || w.log_bytes() == log_before, "{what}: the old log whole, or the new one");
             assert_eq!(after, n >= 6, "{what}: the fresh log in place is the switch");
@@ -243,10 +244,10 @@ fn st_2_a_compaction_cut_at_any_step_opens_to_exactly_the_state_before_or_after_
             commit(&mut w, put("e", "5"));
             w.compact().unwrap();
             assert_eq!(w.log_bytes(), 0);
-            let image = store.image_of_state();
+            let image = store.now().image();
             drop((store, w));
             let (store, _w) = d.open(dir.path(), &fk);
-            assert_eq!(store.image_of_state(), image, "{what}");
+            assert_eq!(store.now().image(), image, "{what}");
             assert_eq!(value(&store.snapshot(), "e").as_deref(), Some("5"), "{what}");
         }
     }
@@ -257,11 +258,11 @@ fn a_compaction_keeps_the_moment_and_an_open_replays_only_the_log_after_it() {
     // In memory: the moment is kept and the counted log starts again.
     let (store, mut w) = Store::open_in_memory();
     let blob = fill(&mut w);
-    let image = store.image_of_state();
+    let image = store.now().image();
     let done = w.compact().unwrap();
     assert_eq!((done.seq, w.log_bytes()), (store.snapshot().seq(), 0));
     assert!(done.log_bytes_before > 0 && done.image_bytes > 0);
-    assert_eq!(store.image_of_state(), image);
+    assert_eq!(store.now().image(), image);
     check_filled(&store, &blob, "memory");
 
     let fk = Arc::new(FileKey::generate());
@@ -274,10 +275,10 @@ fn a_compaction_keeps_the_moment_and_an_open_replays_only_the_log_after_it() {
             commit(&mut w, put("after", "the image"));
             w.compact().unwrap();
             commit(&mut w, put("after", "two images"));
-            (store.image_of_state(), store.snapshot().seq())
+            (store.now().image(), store.snapshot().seq())
         };
         let (store, mut w) = d.open(dir.path(), &fk);
-        assert_eq!(store.image_of_state(), image, "{}", d.name);
+        assert_eq!(store.now().image(), image, "{}", d.name);
         assert!(w.log_bytes() > 0, "{}: the commit after the image is in the log", d.name);
         assert_eq!(commit(&mut w, put("next", "n")).seq, seq + 1, "{}: commit numbers go on", d.name);
         assert_eq!(value(&store.snapshot(), "after").as_deref(), Some("two images"));

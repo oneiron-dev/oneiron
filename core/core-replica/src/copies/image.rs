@@ -61,7 +61,7 @@ pub struct SavedImage {
     pub attestations: Vec<Attestation>,
     /// The fingerprint of the sealed bytes, as a checkpoint header names its image.
     pub content: Id,
-    sealed: Vec<u8>,
+    pub(super) sealed: Vec<u8>,
 }
 
 impl SavedImage {
@@ -73,11 +73,6 @@ impl SavedImage {
     }
     pub fn sealed_len(&self) -> usize {
         self.sealed.len()
-    }
-    /// The sealed bytes changed: for a test of a damaged image.
-    #[cfg(test)]
-    pub(crate) fn sealed_mut(&mut self) -> &mut Vec<u8> {
-        &mut self.sealed
     }
 }
 

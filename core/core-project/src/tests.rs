@@ -9,13 +9,13 @@ use crate::revision::*;
 use crate::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_grant::{GrantPart, RoleTable};
-use core_rows::memory::{EntityId, WriteContext, Writer, WriterClass};
+use core_rows::memory::{EntityId, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_base::register::{Name, Refusal, RegisterBuilder};
 use core_rows::scope::{Axis, Moment, Place};
 use core_scope::ParentChain;
 use core_secret::{KeyHandle, Keystore};
-use core_rows::store::{Batch, Change, Draft, Stamp};
+use core_rows::store::{Batch, Change, Draft, RowKey, Stamp};
 use core_store::{Snapshot, Store, WriteHandle};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -334,8 +334,18 @@ fn pj_4_the_boards_revision_outranks_the_leads_and_a_tie_widens_nothing() {
     assert_eq!(revise(&m.view(), &by_bob, &v.handed()).unwrap_err().word, words::FORKED, "a forked project takes no change");
 
     // The board resolves: it names the anchor and every branch, and its state is in force.
-    let mut body = draft_resolution(&m.view(), x, Moment(11)).expect("a resolution's draft");
-    body.seats.members = people_of(&["dan", "mia"]);
+    let fork = f.fork.clone().expect("a fork");
+    let body = Revision {
+        project: x,
+        kind: RevisionKind::Resolution { seen: fork.branches.iter().copied().collect() },
+        follows: fork.anchor,
+        seats: Seats { members: people_of(&["dan", "mia"]), ..f.seats },
+        goal: f.goal,
+        home_room: f.home_room,
+        place: f.place,
+        slice: f.slice,
+        at: Moment(11),
+    };
     let resolution = v.sign(body.clone(), "bob");
     let mut partial = body.clone();
     partial.kind = RevisionKind::Resolution { seen: [by_bob.id()].into_iter().collect() };
@@ -455,11 +465,13 @@ fn pj_7_a_projects_signed_history_outlives_its_row() {
     m.apply(revise(&m.view(), &r, &v.handed()).expect("the board adds"));
     let held = history(&m.view(), x).len();
     let cx = WriteContext { writer: Writer { id: person("ann").0, class: WriterClass::Human }, at: Moment(20) };
-    m.apply(tear_down(&m.view(), x, TearDown::Delete, &cx).expect("torn down"));
+    // Torn down: Memory's delete of the project's row, with this machine's state in force.
+    let row = RowKey::by_id(TABLE_ENTITY, x.0);
+    let gone = core_memory::delete(&m.view(), &cx, &row, core_memory::DeleteCause::Asked);
+    m.apply(gone.expect("torn down").delete(in_force_key(x)));
     assert!(core_rows::memory::read_entity(&m.view(), &EntityId(x.0)).is_none(), "the row is gone");
     assert_eq!(history(&m.view(), x).len(), held, "the signed history is kept");
     assert_eq!(read_seats(&m.view(), &x), None);
-    assert_eq!(admit_peer_delete(&revision_key(x, r.id())).unwrap_err().word, words::HISTORY_IS_KEPT);
     // A revision that arrives later is kept with the history and gives the torn-down project nothing.
     let late = v.sign(Revision { follows: Some(r.id()), seats: Seats { members: people_of(&["dan", "eve", "mia"]), ..r.body.seats.clone() }, ..r.body.clone() }, "bob");
     m.apply(receive(&m.view(), &late, &v.handed()).expect("it arrives"));

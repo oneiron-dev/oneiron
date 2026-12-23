@@ -74,13 +74,6 @@ impl GuardedEffect {
         GuardedEffect::ALL.into_iter().find(|g| &g.name() == name)
     }
 
-    /// "The core declares the rows of its own verbs; the two that belong to a pack's verbs
-    /// (signing; the protected ref) arrive with that pack" (DESIGN.md 3.7). The names are the
-    /// core's either way, so a pack cannot name the effect otherwise.
-    pub fn arrives_with_a_pack(self) -> bool {
-        matches!(self, GuardedEffect::SignAsVault | GuardedEffect::ProtectedRefMoveOrDelete)
-    }
-
     /// The risky Setting that switches this guard (card T10): `true`, the default, asks; the Owner
     /// may switch it off, and only he (or a Grant of his that names the key) moves it. An agent's
     /// widening of a world has none: it asks the people it affects, for whom no Owner's switch speaks.

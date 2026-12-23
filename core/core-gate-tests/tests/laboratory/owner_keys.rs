@@ -11,7 +11,7 @@ use core_people::acts::{
     KeyClass, PURPOSE_KEY_POSSESSION, PURPOSE_KIT_SECOND, kit_add_second, kit_message,
     possession_message,
 };
-use core_people::keys::{enrol_key, set_recovery_root_keys};
+use core_people::keys::{binding_draft, enrol_key, set_recovery_root_keys};
 use core_secret::Signature;
 
 impl Device {
@@ -42,17 +42,16 @@ impl Lab {
     pub fn first_owner_key(&mut self) -> Device {
         let [device, root, anchor] = [(); 3].map(|_| Device::new(self.owner));
         let (gate, who) = (&self.gate, self.owner);
-        let drafts = core_people::start::first_owner_key_hosted_with_kit(
-            &gate.folded.people,
-            who,
-            device.public(),
-            device.possession(gate, who, KeyClass::Device),
-            (root.public(), anchor.public()),
-            root.possession(gate, who, KeyClass::RecoveryRoot),
-        )
-        .unwrap();
-        self.this_machine_signs(drafts.enrol.kind, drafts.enrol.payload);
-        for draft in [drafts.bind, drafts.recovery_root] {
+        let people = &gate.folded.people;
+        let of_device = device.possession(gate, who, KeyClass::Device);
+        let (key, class) = (device.public(), KeyClass::Device);
+        let enrol = enrol_key(people, who, key, class, Some(of_device)).unwrap();
+        let bind = binding_draft(who, key);
+        let of_root = root.possession(gate, who, KeyClass::RecoveryRoot);
+        let (key, second) = (root.public(), Some(anchor.public()));
+        let kit = set_recovery_root_keys(people, who, key, second, Some(of_root)).unwrap();
+        self.this_machine_signs(enrol.kind, enrol.payload);
+        for draft in [bind, kit] {
             let act = self.sign(&device, draft.kind, draft.payload, None);
             self.receive(act);
         }

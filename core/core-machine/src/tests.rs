@@ -303,12 +303,9 @@ fn ma_4_pairing_alone_never_makes_a_machine_run_work() {
     let kinds: Vec<Name> = redeemed.acts.iter().map(|d| d.kind.clone()).collect();
     assert_eq!(kinds, vec![KIND_PAIRED, grant_kinds::GIVE]);
     let give: Give = postcard::from_bytes(&redeemed.acts[1].payload).unwrap();
-    check_pairing_give(&give).unwrap();
     assert_eq!(give.holder, Holder::machine(redeemed.machine.0));
-    assert!(give.role.is_none() && give.line_maxima.is_empty());
+    assert!(give.role.is_none() && give.line_maxima.is_empty() && give.widens.is_none());
     assert_eq!(give.powers, PAIRING_GIVES.iter().cloned().collect::<BTreeSet<_>>());
-    let wider = Give { powers: [powers::HOLD, Name::new("memory.write")].into_iter().collect(), ..give.clone() };
-    assert_eq!(word(check_pairing_give(&wider)), words::PAIRING_GIVES_ONLY);
     for not in [NotGivenByPairing::RunWork, NotGivenByPairing::HomeMachine, NotGivenByPairing::NamedForAgent, NotGivenByPairing::SpendOnALine] {
         assert!(PAIRING_DOES_NOT_GIVE.contains(&not));
     }
@@ -485,7 +482,9 @@ fn the_two_keys_are_settings_at_a_machine() {
     let met = value_in_force(&w.store.snapshot(), &ordered, &KEY_RESIDENCE, &at(laptop)).unwrap().value;
     assert_eq!(met, Value::Int(6), "an ordinary ordered key reads the machine's own row");
     // The home pick's value is written from Machine's part.
-    let home_pick = core_setting::set(&w.store.snapshot(), &keys, &KEY_HOME_PICK, SettingPlace::Machine(w.home.0), home_pick_value(&w.part, &w.home)).unwrap();
+    let (at_home, picked) = (SettingPlace::Machine(w.home.0), w.part.home() == Some(w.home));
+    let (snapshot, pick) = (w.store.snapshot(), Value::Bool(picked));
+    let home_pick = core_setting::set(&snapshot, &keys, &KEY_HOME_PICK, at_home, pick).unwrap();
     apply(&mut w.wh, home_pick).unwrap();
     assert_eq!(read(w.home, &KEY_HOME_PICK, &w), Value::Bool(false), "no pick yet");
 }
@@ -503,7 +502,6 @@ fn the_home_pick_needs_a_class_and_the_later_of_two_picks_stands() {
     assert_eq!(w.part.home(), Some(w.home));
     let c = home_candidate(&w.part, &w.grants, Moment(1)).unwrap();
     assert!(c.trusted && c.grant_reaches_vault && c.picked_by == Some(a.id()));
-    assert_eq!(home_pick_value(&w.part, &w.home), Value::Bool(true));
     // Answer the laptop, then two picks made apart: the later in the fold's order stands.
     let answer = w.sign_next(&w.owner_key.clone(), World::profile(laptop, w.owner, MachineClass::Yours, 1));
     w.fold(&answer, PLAIN).unwrap();
@@ -552,7 +550,7 @@ fn gr_8_an_agents_grant_counts_on_a_machine_only_where_that_machine_is_named_for
     w.fold(&a, PLAIN).unwrap();
     assert_eq!(reach(&w, &agent, laptop), AgentReach::Proposes);
     assert_eq!(reach(&w, &agent, w.home), AgentReach::Acts);
-    assert_eq!(w.part.named_for(&agent), vec![w.home]);
+    assert!(w.part.is_named(&agent, &w.home) && !w.part.is_named(&agent, &laptop));
     // A naming counts only while the machine is in.
     let a = w.sign_next(&w.owner_key.clone(), name(agent, laptop, None));
     w.fold(&a, PLAIN).unwrap();
@@ -567,7 +565,12 @@ fn a_restored_copy_joins_through_a_joined_machine_and_never_through_a_copy_of_it
     let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, Some(LinkAnswer { owner: w.owner, class: MachineClass::Yours }), None);
     let copy_one = w.ks.generate();
     let copy_two = w.ks.generate();
-    let join = |w: &World, key: &KeyHandle| restored_copy_draft(&w.ks, key, w.vault, Some(w.home)).unwrap();
+    let join = |w: &World, key: &KeyHandle| {
+        let (public, image_of) = (w.public(key), Some(w.home));
+        let message = restored_copy_message(Some(w.vault), &public, &image_of);
+        let possession = w.ks.sign(key, PURPOSE_PAIRING_POSSESSION, &message).unwrap();
+        ActDraft::of(KIND_RESTORED_COPY_JOINED, &RestoredCopyJoined { key: public, possession, image_of })
+    };
     let joined = Extra { power: Power::Lacks, joined: true };
     // A copy that has not joined vouches for no other (RP-15).
     let d = join(&w, &copy_one);

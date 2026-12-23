@@ -46,10 +46,6 @@ impl EndClaim {
         out.extend(core_rows::form::encode(self).expect("an EndClaim of ids, numbers and names has canonical bytes"));
         out
     }
-    /// The claim back from its signed bytes.
-    pub fn from_signed_bytes(bytes: &[u8]) -> Option<EndClaim> {
-        core_rows::form::decode(bytes.strip_prefix(SIGNED_PREFIX)?).ok()
-    }
 }
 
 /// The Gate's verdict on a signed end: it read the act or receipt `act`, decoded its claim from

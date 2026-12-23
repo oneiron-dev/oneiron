@@ -62,11 +62,6 @@ impl Clamp {
             Tier::B => &self.tier_b,
         }
     }
-
-    /// True when what is given goes with the notice that others are present.
-    pub fn with_notice(&self) -> bool {
-        self.presence == Presence::OwnerWithOthers
-    }
 }
 
 #[cfg(test)]
@@ -107,17 +102,18 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_with_others_gives_tier_b_under_a_notice_and_keeps_tier_a_absent() {
+    fn the_owner_with_others_gives_tier_b_and_keeps_tier_a_absent() {
         let world = Place::whole_world(id("w0"));
         let owner = reader_scope(id("owner"), Moment(50), Proved::Owner { worlds: &[id("w0")] });
         let agent = value("agent", &[crate::Sight { place: world, window: crate::Window::ALWAYS, floor: level::RESTRICTED }]);
         let guest = ScopeValue::nothing(id("guest"), Moment(50));
         let reads = |c: &Clamp, tier| c.scope(tier).admits(&world, Moment(5), level::PRIVATE);
         let alone = Clamp::of(&agent, Some(&owner), &[]);
-        assert_eq!((alone.presence, reads(&alone, Tier::A), reads(&alone, Tier::B), alone.with_notice()), (Presence::OwnerAlone, true, true, false));
+        let seen = |c: &Clamp| (c.presence, reads(c, Tier::A), reads(c, Tier::B));
+        assert_eq!(seen(&alone), (Presence::OwnerAlone, true, true));
         let with_guest = Clamp::of(&agent, Some(&owner), std::slice::from_ref(&guest));
-        assert_eq!((with_guest.presence, reads(&with_guest, Tier::A), reads(&with_guest, Tier::B), with_guest.with_notice()), (Presence::OwnerWithOthers, false, true, true));
+        assert_eq!(seen(&with_guest), (Presence::OwnerWithOthers, false, true));
         let no_owner = Clamp::of(&agent, None, &[guest]);
-        assert_eq!((no_owner.presence, reads(&no_owner, Tier::A), reads(&no_owner, Tier::B), no_owner.with_notice()), (Presence::NoOwner, false, false, false));
+        assert_eq!(seen(&no_owner), (Presence::NoOwner, false, false));
     }
 }

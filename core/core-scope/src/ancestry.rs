@@ -3,11 +3,11 @@
 //! A `Place` names one project or the whole, so by itself a sub-project's place is apart from its
 //! parent's. Projects form a graph, and a [`ParentChain`] is the answer to "what is this project
 //! under": the project itself at distance 0 and every ancestor. Here is the ONE comparison along
-//! it, [`relation_along`], with its two halves [`inside_along`] and [`meet_along`]; Project's
-//! slices and Setting's walk call these and write no walk of their own.
+//! it, in its two halves [`inside_along`] and [`meet_along`]; Project's slices and Setting's walk
+//! call these and write no walk of their own.
 // CHOICE[T6]: one comparison along the ancestry, in Scope. A place is read along a chain only when it sits in the chain's own project; a child of two parents is inside each of them, and a value set along the chain is the strictest over all of them (`stricter::strictest_along`).
 
-use crate::{Axis, ParentChain, Place, Relation};
+use crate::{Axis, ParentChain, Place};
 use core_base::fingerprint::Id;
 use std::collections::BTreeMap;
 
@@ -45,16 +45,6 @@ pub fn inside_along(place: &Place, outer: &Place, chain: &ParentChain) -> bool {
     place.is_inside(outer) || (chain.is_of(place) && chain.is_ancestor(&outer.project) && Place { project: outer.project, ..*place }.is_inside(outer))
 }
 
-/// The one comparison of two places along a chain of parents.
-pub fn relation_along(a: &Place, b: &Place, chain: &ParentChain) -> Relation {
-    match (inside_along(a, b, chain), inside_along(b, a, chain)) {
-        (true, true) => Relation::Same,
-        (true, false) => Relation::Inside,
-        (false, true) => Relation::Contains,
-        (false, false) => Relation::Apart,
-    }
-}
-
 /// The stricter of two places along a chain: the plain meet, or, when one sits in the chain's own
 /// project and the other at an ancestor, the meet of the other three keys at the narrower project.
 pub fn meet_along(a: &Place, b: &Place, chain: &ParentChain) -> Option<Place> {
@@ -85,14 +75,16 @@ mod tests {
     fn t6_a_place_compares_along_the_chain_of_its_own_project_and_of_no_other() {
         // A diamond: sub under left and right, both under root.
         let chain = ParentChain { ancestors: vec![(0, at("sub")), (1, at("left")), (1, at("right")), (2, at("root"))] };
-        assert_eq!(relation_along(&at("sub"), &at("root"), &chain), Relation::Inside);
-        assert_eq!(relation_along(&at("root"), &at("sub"), &chain), Relation::Contains);
-        assert_eq!(relation_along(&at("sub"), &at("sub"), &chain), Relation::Same);
+        assert!(inside_along(&at("sub"), &at("root"), &chain));
+        assert!(!inside_along(&at("root"), &at("sub"), &chain));
+        assert!(inside_along(&at("sub"), &at("sub"), &chain));
         // A child of two parents is inside each of them.
         assert!(inside_along(&at("sub"), &at("left"), &chain) && inside_along(&at("sub"), &at("right"), &chain));
         // The chain proves nothing between two ancestors, and nothing for a project that is not its own.
-        assert_eq!(relation_along(&at("left"), &at("root"), &chain), Relation::Apart);
-        assert_eq!(relation_along(&at("stranger"), &at("root"), &chain), Relation::Apart);
+        for apart in [at("left"), at("stranger")] {
+            assert!(!inside_along(&apart, &at("root"), &chain));
+            assert!(!inside_along(&at("root"), &apart, &chain));
+        }
         assert_eq!(meet_along(&at("stranger"), &at("root"), &chain), None);
         // The other three keys stay within the parent's bounds (SC21).
         let (sub_f, left_f, left_g) = (facet(at("sub"), "f"), facet(at("left"), "f"), facet(at("left"), "g"));
@@ -103,7 +95,7 @@ mod tests {
         assert_eq!(meet_along(&left_f, &at("sub"), &chain), Some(sub_f));
         assert_eq!(meet_along(&sub_f, &left_g, &chain), None);
         // No chain, no descent: a failed read of the chain is handed in as an empty one and proves nothing (SC23).
-        assert_eq!(relation_along(&at("sub"), &at("root"), &ParentChain::default()), Relation::Apart);
+        assert!(!inside_along(&at("sub"), &at("root"), &ParentChain::default()));
     }
 
     #[test]

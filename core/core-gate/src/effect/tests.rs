@@ -170,11 +170,24 @@ fn gate_with(script: Option<&Arc<Script>>, joined: bool) -> Gate {
     if let Some(s) = script {
         ports.outside.insert(SMTP, Arc::new(ScriptedPort(s.clone())));
     }
+    // The vault's Owner, by Grant's own first commit.
+    let mut folded = Folded::empty();
+    folded.people.admit(owner(), core_people::PersonKind::Human);
+    let (granted, _) = core_grant::rows::first_commit(
+        owner(),
+        Vec::new(),
+        [0; 32],
+        &place(),
+        id("receipt"),
+        &folded.people,
+    )
+    .expect("the first Grants are made");
+    folded.grant = granted;
     let mut g = Gate::from_parts(
         store,
         handle,
         Keystore::in_memory(),
-        Folded::empty(),
+        folded,
         Arc::new(tables()),
         Arc::new(VerbTable::default()),
         id("machine"),
@@ -193,7 +206,6 @@ fn gate_with(script: Option<&Arc<Script>>, joined: bool) -> Gate {
     };
     g.folded.machine.admit(record);
     g.folded.machine.set_home(MachineId(g.machine));
-    g.folded = g.folded.clone().with_owners(vec![owner()]);
     g
 }
 

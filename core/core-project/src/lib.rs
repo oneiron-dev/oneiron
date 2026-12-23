@@ -179,8 +179,6 @@ pub mod words {
     pub const SEAL_NEEDED: Name = Name::new("project.seal_needed");
     pub const SEAL_MUST_SEE_EVERY_SEAL: Name = Name::new("project.seal_must_see_every_seal");
     pub const DID_NOT_INSTALL: Name = Name::new("project.did_not_install");
-    /// PJ-7.
-    pub const HISTORY_IS_KEPT: Name = Name::new("project.history_is_kept");
     pub const ROW_UNREADABLE: Name = Name::new("project.row_unreadable");
 
     pub const ALL: &[Name] = &[
@@ -189,7 +187,7 @@ pub mod words {
         SEAL_OWNER_ONLY, CYCLE, UNKNOWN_PROJECT, NO_PARENT, ROOT_HAS_NO_PARENT, SLICE_WIDER, NOT_IN_VAULT, CARD_MISSING,
         CARD_CLOSED, NOT_SHOWN_TO, AGENT_NEVER_CONFIRMS, PROPOSER_NOT_ASKED, BIRTH_NOT_CARD, FORKED, NOT_FORKED,
         NOT_ON_HEAD, NO_CHANGE, RESOLUTION_MUST_SEE_EVERY_BRANCH, SEAL_NEEDED, SEAL_MUST_SEE_EVERY_SEAL, DID_NOT_INSTALL,
-        HISTORY_IS_KEPT, ROW_UNREADABLE,
+        ROW_UNREADABLE,
     ];
 }
 

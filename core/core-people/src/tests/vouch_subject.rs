@@ -85,20 +85,18 @@ fn t23_a_vouch_for_another_person_invitation_account_or_vault_proves_no_invitee(
 /// The door: a decode site left on the other form refuses, and never reads a land step as a
 /// prepare step with the signed accept dropped (the reader of a verb's input ignores bytes left over).
 #[test]
-fn t23_the_bytes_of_each_form_of_the_accepts_arguments_refuse_as_the_other() {
+fn t23_the_bytes_of_the_old_form_of_the_accepts_arguments_refuse() {
     let (mut v, hh, id) = hosted_with_account_invitation();
     let (draft, proved) = account_accept(&v, id);
     v.w.actor = Some(proved.person);
     let act = v.w.sign(&hh, draft, 20);
     for signed in [None, Some(act)] {
-        let old = postcard::to_allocvec(&AcceptInviteArgs { invitation: id, secret: SECRET, class: KeyClass::Device, signed: signed.clone() }).unwrap();
-        assert!(postcard::from_bytes::<AcceptInviteArgs>(&old).is_ok());
+        let old = postcard::to_allocvec(&(id, SECRET, KeyClass::Device, signed.clone())).unwrap();
         assert!(postcard::from_bytes::<AcceptArgs>(&old).is_err(), "the old form read as the new one");
         for with in [AcceptWith::Key { class: KeyClass::Device, signed: signed.clone() }, AcceptWith::Account { subject: subject("member") }] {
             let args = AcceptArgs { with, invitation: id, secret: SECRET };
             let new = postcard::to_allocvec(&args).unwrap();
             assert_eq!(postcard::from_bytes::<AcceptArgs>(&new).unwrap(), args);
-            assert!(postcard::from_bytes::<AcceptInviteArgs>(&new).is_err(), "the new form read as the old one");
         }
     }
 }

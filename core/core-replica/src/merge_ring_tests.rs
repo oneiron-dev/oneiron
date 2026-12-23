@@ -8,8 +8,7 @@
 
 use crate::copies::travelling_version;
 use crate::merge::MergeRule;
-use crate::receive::set_aside_rows;
-use crate::tests::{Copy, RECEIPT, Vault, mid, permutations, row_by, world};
+use crate::tests::{Copy, RECEIPT, Vault, mid, permutations, row_by, set_aside_rows, world};
 use crate::unit::{CarriedRow, Unit};
 use core_rows::store::{Row, RowKey, View};
 

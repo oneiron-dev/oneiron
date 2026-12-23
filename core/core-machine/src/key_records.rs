@@ -18,9 +18,9 @@
 //!
 //! What a sender reads: [`MachinePart::active_key_record`], the active record and never "the newest".
 //! What a reader asks, for the 16 bytes a capsule's part carries:
-//! [`MachinePart::key_record_by_reference`], then [`KeyRecord::answers`] and [`KeyRecord::opens`]
-//! with the inventory's answer at the reader's own head: a retired record still opens a capsule
-//! that was sealed apart from its retirement, until that capsule is wrapped again.
+//! `core_secret::KeyRecordsToOpen::record_named`, which answers by [`KeyRecord::opens`] with the
+//! inventory's answer at the reader's own head: a retired record still opens a capsule that was
+//! sealed apart from its retirement, until that capsule is wrapped again.
 //! What Machine does not do here: it checks no key bytes against an algorithm's sizes and knows no
 //! algorithm (the catalogue is the leaf's, behind Secret); it holds no private key (key handles are
 //! Secret's); it keeps no inventory of capsules (the fact "a live capsule names this record" is
@@ -445,19 +445,9 @@ impl MachinePart {
         self.key_records.slots.get(&slot)?.records().find(|r| r.state == KeyRecordState::Active)
     }
 
-    /// The record of this recipient that a capsule's part names by its 16 bytes
-    /// ([`KeyRecord::reference`]), in whatever state: what an open resolves a capsule's reference
-    /// to, before [`KeyRecord::answers`] and [`KeyRecord::opens`]. Nothing when no record of the
-    /// recipient has these bytes, and nothing when two have: a reference that does not name ONE
-    /// record names none. It says nothing about whether the recipient is still in.
-    pub fn key_record_by_reference(&self, recipient: &Recipient, reference: [u8; 16]) -> Option<KeyRecord> {
-        let (_, id, _) = self.one_record_with_reference(|slot| slot.recipient == *recipient, reference)?;
-        self.key_record(id)
-    }
-
     /// The ONE published record, among the slots `of` takes, whose reference ([`KeyRecord::reference`]) is these 16
-    /// bytes: nothing when no record has them and nothing when two have. The one walk by reference, for
-    /// [`Self::key_record_by_reference`] (one recipient) and for the open (every kind of recipient with one id).
+    /// bytes: nothing when no record has them and nothing when two have. The one walk by reference, for the open
+    /// (every kind of recipient with one id).
     fn one_record_with_reference(&self, of: impl Fn(&Slot) -> bool, reference: [u8; 16]) -> Option<(&Slot, &KeyRecordId, &KeyStated)> {
         let mut named = self.key_records.slots.iter().filter(|(slot, _)| of(slot)).flat_map(|(slot, facts)| facts.published.iter().map(move |(id, (stated, _))| (slot, id, stated))).filter(|(_, id, _)| core_secret::key_record_reference(&id.0) == reference);
         named.next().filter(|_| named.next().is_none())
@@ -522,7 +512,7 @@ impl core_secret::ActiveKeyRecords for MachinePart {
 
 /// Machine's folded key records as an OPEN asks them (Secret's seam for a capsule in the list form): the ONE record
 /// of the recipient, of any kind of recipient that has this id, whose reference a capsule's part carries
-/// (the walk of [`MachinePart::key_record_by_reference`], over every kind), answered with what it states while it opens at this
+/// (the walk of `one_record_with_reference`, over every kind), answered with what it states while it opens at this
 /// machine's own head ([`KeyRecord::opens`] with [`MachinePart::live_capsules_now`]). No record or two with the
 /// bytes: not the recipient's. A staged record, a retired one that no live capsule names, and one whose key travels
 /// as a digest: it opens nothing. It gives ids and public bytes and can NOT reach a private half.

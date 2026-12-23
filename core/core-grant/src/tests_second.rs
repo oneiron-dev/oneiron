@@ -4,11 +4,12 @@
 
 use super::*;
 use crate::fold::*;
-use crate::pass::{bind_pass_for_ask, end_pass_for_ask, make_pass, pass_row_of_ask, spend_pass_for_ask};
+use crate::pass::{bind_pass, end_pass, make_pass, spend_pass};
 use core_base::fingerprint::{Id, Purpose};
 use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
+use core_people::keys::{binding_draft, enrol_key, set_recovery_root_keys};
 use core_people::person::{first_person, part_from_rows as people_from_rows};
-use core_people::start::{first_owner_key_hosted, root_hosted};
+use core_people::start::root_hosted;
 use core_people::{ActDraft, PeoplePart, PersonId, PersonKind, Rooting};
 use core_base::register::Refusal;
 use core_rows::scope::{Moment, Place};
@@ -197,7 +198,7 @@ impl HostedVault {
         self.sign_draft(by, ActDraft::of(act_kinds::GIVE, &g))
     }
     /// The owner's first key on our host: our host enrols it, the key binds itself and sets the
-    /// recovery root (People's `first_owner_key_hosted`).
+    /// recovery root.
     fn first_owner_key(&mut self) -> KeyHandle {
         let device = self.ks.generate();
         let recovery = self.ks.generate();
@@ -205,9 +206,15 @@ impl HostedVault {
         let vault = Some(VaultId::of(&[VAULT]));
         let poss = self.ks.sign(&device, PURPOSE_KEY_POSSESSION, &possession_message(vault, self.first, dk, KeyClass::Device)).expect("signs");
         let rposs = self.ks.sign(&recovery, PURPOSE_KEY_POSSESSION, &possession_message(vault, self.first, rk, KeyClass::RecoveryRoot)).expect("signs");
-        let f = first_owner_key_hosted(&self.people, self.first, dk, poss, rk, rposs).expect("the first owner key's acts");
+        let kit = self.ks.generate();
+        let kit = self.ks.public(&kit);
+        let enrol = enrol_key(&self.people, self.first, dk, KeyClass::Device, Some(poss))
+            .expect("the enrolment");
+        let root = set_recovery_root_keys(&self.people, self.first, rk, kit, Some(rposs))
+            .expect("the recovery root");
+        let bind = binding_draft(self.first, dk);
         let host = self.host;
-        for (by, d) in [(host, f.enrol), (device, f.bind), (device, f.recovery_root)] {
+        for (by, d) in [(host, enrol), (device, bind), (device, root)] {
             let act = self.sign_draft(&by, d);
             let h = self.people_handed();
             core_people::fold_act(&mut self.people, &act, &h).expect("the owner key's act folds");
@@ -294,18 +301,32 @@ fn gr_3_a_use_made_without_knowing_of_a_take_back_does_not_count_once_the_two_me
 
 // --- Item 7: the pass of an ask: "used once" is one fact (OP-1, OP-2, OP-4) -----------------------
 
+/// The live pass that carries the go of `ask`: its id is the ask's ([`pass_of_ask`]).
+fn pass_for(ask: Id, holder: Holder, power: Name, effect: Id) -> Pass {
+    let machine = id("machine a");
+    Pass::make(pass_of_ask(ask), holder, power, Reach::Vault, effect, machine, None, None).unwrap()
+}
+
+/// The pass of `ask` as its row holds it.
+fn row_of_pass(store: &Store, ask: Id) -> Pass {
+    rows::part_from_rows(&store.snapshot()).0.pass_of_ask(ask).cloned().expect("the pass has a row")
+}
+
 #[test]
 fn op_2_a_closed_ask_ends_its_live_pass_and_an_ended_pass_never_lives_again() {
     let (store, mut write) = Store::open_in_memory();
     let (ask, other, a) = (id("ask 2"), id("ask 3"), id("machine a"));
     let bob = Holder::person(PersonId::of(&[b"bob"]));
-    let pass = Pass::make_for_ask(ask, bob, powers::WORK, Reach::Vault, id("effect"), a, None, None).unwrap();
+    let pass = pass_for(ask, bob, powers::WORK, id("effect"));
     assert_eq!(pass.end(PassEndReason::AskClosed { ask: other }, Moment(5)).unwrap_err().word, words::PASS_OF_ANOTHER_ASK);
     apply(&mut write, make_pass(&store.snapshot(), &pass, &vault_place()).unwrap());
-    apply(&mut write, end_pass_for_ask(&store.snapshot(), ask, Moment(5)).unwrap());
-    assert_eq!(pass_row_of_ask(&store.snapshot(), ask).unwrap().state, PassState::Ended);
-    assert_eq!(spend_pass_for_ask(&store.snapshot(), ask, id("act"), a).unwrap_err().word, words::PASS_NOT_LIVE);
-    assert_eq!(bind_pass_for_ask(&store.snapshot(), ask, id("act"), a).unwrap_err().word, words::PASS_NOT_LIVE);
+    let closed = PassEndReason::AskClosed { ask };
+    apply(&mut write, end_pass(&store.snapshot(), pass.id, closed, Moment(5)).unwrap());
+    assert_eq!(row_of_pass(&store, ask).state, PassState::Ended);
+    let view = store.snapshot();
+    let spent = spend_pass(&view, pass.id, id("act"), a).unwrap_err();
+    let bound = bind_pass(&view, pass.id, id("act"), a).unwrap_err();
+    assert_eq!((spent.word, bound.word), (words::PASS_NOT_LIVE, words::PASS_NOT_LIVE));
 }
 
 #[test]
@@ -378,16 +399,8 @@ mod tests_moment;
 mod tests_rule;
 
 #[cfg(test)]
-#[path = "tests_work.rs"]
-mod tests_work;
-
-#[cfg(test)]
 #[path = "tests_replay.rs"]
 mod tests_replay;
-
-#[cfg(test)]
-#[path = "tests_share.rs"]
-mod tests_share;
 
 #[cfg(test)]
 #[path = "tests_access.rs"]

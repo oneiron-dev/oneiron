@@ -1,5 +1,7 @@
 # core-gate-read: notes of the cut (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
+cut-tests-only | ORDER | light | Row `cut-core-items-only-tests-call`, 23 Dec 2026: no product code called these, only tests, so they are gone with what only they used: `registration_of`, `retire_registration`, `removed_machine_grants`, `with_owners`, `money_after_the_payers_yes`, `by_power`. A line below that names one tells how it was; the code stands in the history at 461504815.
+
 The joins of Memory and of a Setting at a row (the second core wave, Wed 2 Dec 2026). Three numbers now (`RUNS=3 JOBS=5 tools/crate_seconds.sh core-gate-read`, on the builders' host, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.35 s** | `cargo test -p core-gate-read` **1.48 s** | **6,586** lines of Rust. Built here: `memory_door::ActMemory`, the door to Memory a pack's body is handed, every move over the view the Gate made for the act; a plain row of a kind that declares its readers is given only where every reader of the act may read it (`TRIAL[gate-g3-26]` is gone); `judge::setting_at_row`, the contract's read of a value at a row.
 - cw2-g5r-1 | TYPE-GAP | medium | The door is the Gate's own and not Memory's `ScopedMemory`: an act is narrowed for several readers and an Owner's value is made per row, so no one sealed scope says what the act is shown.
 - cw2-g5r-2 | TYPE-GAP | medium | `SubjectAndOwner` is given to nobody and refused at install: a kind does not declare where its rows are placed, and Memory reads the subject from the row's key.
@@ -37,7 +39,6 @@ What this crate is: the Gate's read side, cut out of the trial's `core-gate` wit
 
 Where a meter would hang (not built): a judgement at `judge::judge_call` and its steps (`prove_actor` to `money`); a fold at `fold::fold_one` and `fold::fold_run`; a read at `view::NarrowedView` (the rows it served); a decode at `judge::args`; the table of verbs at `verbs::build_verb_table`.
 
-bgc-r1 | CONTRACT-GAP | medium | `Folded::with_owners` is a public test builder (CHOICE[bgc-2]): the fixture of `core-gate`'s effect tests set `folded.values.owners` by hand; `values` stays private, no other use of it exists above this crate.
 bgc-r2 | TYPE-GAP | medium | `Judged`, `Power`, `Audience`, `WaitFacts`, `ProvedActor`, `Waits`, `Money` are `pub` with the `pub` fields the trial gave them (only the types were `pub(crate)`); Astra's step 5 asked for read accessors on `Judged`; `core-gate` builds a `Judged` itself (`call.rs`, from the steps) and reads its fields on 42 lines, so accessors would not have closed the fields and were not written.
 bgc-r3 | CROSS-NOTION | medium | `types.rs` still holds `CommitPlan`, `CommitDone`, `ActHeader`, `Receipt`, `ReceiptEnd`, which only `core-gate` uses; the cut did not force them out, so they stayed (Astra keeps "receipt values" here).
 bgc-r4 | TABLE-GAP | light | `judge::words::INPUT_UNREADABLE` (`gate.verb_input_unreadable`) is defined here and declared by the bodies' list (`core_body::part_b::words::ALL`), not by `judge::words::words()`: the order of the core's words is unchanged.

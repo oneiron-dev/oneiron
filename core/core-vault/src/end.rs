@@ -142,11 +142,3 @@ pub fn return_deleted(view: &dyn View) -> Result<Batch, Refusal> {
     END_LIFE.go(from, EndMove::Return, EndState::Rooted)?;
     Ok(Batch::new().delete(end_key()))
 }
-
-/// The kept time of a deleted vault ends: nothing more to return.
-pub fn kept_time_ends(view: &dyn View) -> Result<Batch, Refusal> {
-    let (from, e) = state(view)?;
-    let mut e = e.ok_or_else(|| Refusal::new(words::NO_END_ASKED, "no end of the vault was asked"))?;
-    e.state = END_LIFE.go(from, EndMove::KeptTimeEnds, EndState::Gone)?;
-    Ok(write(view, &e))
-}

@@ -376,7 +376,6 @@ fn the_row_is_the_actors_own_its_childs_its_own_layer_or_another_ones() {
     let pack = Actor::Pack(Name::new("mail"));
     assert_eq!(relation(&pack, &SlotRef::Default { key: CAP }, &kin), RowRelation::OwnLayer);
     assert_eq!(relation(&pack, &SlotRef::Default { key: WAIT }, &kin), RowRelation::Other);
-    assert!(RowRelation::Child.tightens_freely() && !RowRelation::Other.tightens_freely());
 }
 
 // --- the signed slot (SG-1) -------------------------------------------------------------------

@@ -26,7 +26,9 @@ use super::*;
 use crate::core_body::part_b::machine::{ACTIVATE_KEY_RECORD, PUBLISH_KEY_RECORD, RETIRE_KEY_RECORD};
 use crate::types::{CallAnswer, CallReq};
 use crate::walk::crypto_policy::next_revision;
-use core_gate_read::crypto_policy::{Inventory, not_under_read, retire_registration, store_registration};
+use core_gate_read::crypto_policy::{
+    Inventory, not_under_read, registration_key, store_registration,
+};
 use core_machine::{KeyMaterial, KeyRecordId, KeyRecordRef, KeyRecordState, KeyStated, Recipient, RecipientRole, words};
 use core_secret::policy::{Policy, Span};
 use core_secret::{ActiveKeyRecords, AlgorithmId, CapsuleContext, Protects};
@@ -179,7 +181,9 @@ fn the_drills_steps_0_to_2_through_the_real_entry_points() {
     assert_eq!(state_of(&gate, &named.record), Some(KeyRecordState::Active), "the fold refuses a retirement that saw the naming");
     // The capsule ends: its registration is retired from the capsule alone, and its release is said in the log.
     let release = core_machine::key_records_released_draft(capsule);
-    owner_signs(&mut gate, b"that capsule ends", release, retire_registration(Batch::new(), core_secret::capsule_id(&sealed_now)), 1_605).expect("the capsule's end lands");
+    let ends = Batch::new().delete(registration_key(core_secret::capsule_id(&sealed_now)));
+    owner_signs(&mut gate, b"that capsule ends", release, ends, 1_605)
+        .expect("the capsule's end lands");
     assert!(Inventory::read(&gate.store.snapshot()).live.iter().all(|way| way.capsule != capsule), "retired from the capsule alone");
     let retired = owner_calls(&mut gate, b"retire the record after the release", RETIRE_KEY_RECORD, &named, 1_607);
     assert!(matches!(retired, CallAnswer::Done { .. }), "{retired:?}");
@@ -217,7 +221,14 @@ fn the_drills_steps_0_to_2_through_the_real_entry_points() {
     assert_eq!(for_e.map(|_| ()).map_err(|refusal| refusal.word), Err(core_secret::words::SEAL_WAITS_FOR_POLICY));
     assert_eq!(epochs_registered(&gate), vec![1, 1, 2]);
     // The capsule of the baseline ends: its registration is retired with it, and the inventory holds the two others.
-    let plan = plan_of(CallId::of(&[b"the baseline capsule ends"]), core_setting::ACT_SET, Holder::person(first_person(&gate)), Origin::Host, ReceiptEnd::Applied, retire_registration(Batch::new(), registered.capsule));
+    let plan = plan_of(
+        CallId::of(&[b"the baseline capsule ends"]),
+        core_setting::ACT_SET,
+        Holder::person(first_person(&gate)),
+        Origin::Host,
+        ReceiptEnd::Applied,
+        Batch::new().delete(registration_key(registered.capsule)),
+    );
     commit::commit_at(&mut gate, plan, at(1_800)).expect("lands");
     assert_eq!(epochs_registered(&gate), vec![1, 2]);
 }

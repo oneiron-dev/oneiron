@@ -1,5 +1,7 @@
 # core-machine: notes of the builder (notion 11, Machine)
 
+cut-tests-only | ORDER | light | Row `cut-core-items-only-tests-call`, 23 Dec 2026: no product code called these, only tests, so they are gone with what only they used: `next_home_unchanged`, `key_record_by_reference`, `named_for`, `takes_write_of`, `this_one_machine`, `check_pairing_give`, `restored_copy_draft`, `home_pick_value`. A line below that names one tells how it was; the code stands in the history at 461504815.
+
 Three numbers now (the second core wave, the key records' second run; `RUNS=1 JOBS=5 tools/crate_seconds.sh core-machine` on the builders' host, other builders on the machine): `cargo check -p core-machine` after a warm one-line edit **0.36 s** (the workspace's 2.21 s) | `cargo test -p core-machine` **1.86 s** (87 tests; they run in 0.9 s) | **6,877** lines of Rust (6,386 before). Where these and the numbers below differ, these hold.
 
 ## The core wave of Sat 5 Dec 2026: the join's second run (builder c-switch-join-2; where this section and the sections below differ, this one holds)

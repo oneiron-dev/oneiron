@@ -85,29 +85,6 @@ pub enum KindOfCopy {
     SealedCopyForLegalOrder,
 }
 
-/// The way a kind of copy comes back in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WayBackIn {
-    Sync,
-    /// Over a live vault, or into an empty place.
-    Restore,
-    /// The owner's own, verified; or someone else's, retained.
-    Import,
-    /// A sealed copy for a legal order never comes back in.
-    None,
-}
-
-impl KindOfCopy {
-    pub fn way_back_in(self) -> WayBackIn {
-        match self {
-            KindOfCopy::LivePeer => WayBackIn::Sync,
-            KindOfCopy::SavedImage => WayBackIn::Restore,
-            KindOfCopy::VaultArchive => WayBackIn::Import,
-            KindOfCopy::SealedCopyForLegalOrder => WayBackIn::None,
-        }
-    }
-}
-
 // A view that can also list every row it holds (the image, the archive, the full-copy mark and the legal copy need
 // every row): the Store's values name it, the Store's raw snapshot implements it.
 pub use core_rows::store::WholeView;

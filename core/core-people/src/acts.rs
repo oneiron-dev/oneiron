@@ -568,14 +568,6 @@ pub struct HoldRecord {
     pub ended_by: Option<ActId>,
 }
 
-impl HoldRecord {
-    /// True for a request that came too late: the hold had landed. It changed nothing, and its
-    /// writer is shown this answer.
-    pub fn too_late(&self, request: &ActId) -> bool {
-        self.state == WayBackState::Landed && self.requests.contains(request)
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // The draft of an act
 // ---------------------------------------------------------------------------------------------
@@ -1271,8 +1263,8 @@ fn way_back_held(p: &mut PeoplePart, act: &SignedAct, w: WayBackHeld, h: &Handed
 
 /// A request to cancel (card T24, VA-5): by any key of the person, or by their kit (the box's key
 /// alone was refused before this rule). It is kept on the hold and changes no standing, whenever
-/// it arrives: the settling machine answers it with the hold's one end, or it was too late
-/// ([`HoldRecord::too_late`]).
+/// it arrives: the settling machine answers it with the hold's one end, or it came too late: the
+/// hold had landed.
 fn way_back_cancel_requested(p: &mut PeoplePart, act: &SignedAct, a: CancelRequest) -> Result<(), Refusal> {
     let Some(person) = p.holds.get(&a.hold).map(|hold| hold.person) else {
         return refuse(words::HOLD_NOT_WAITING, "no such wait");
@@ -1315,7 +1307,7 @@ fn way_back_ended(p: &mut PeoplePart, act: &SignedAct, e: WayBackEnd, h: &Handed
                 return refuse(words::WAIT_NOT_OVER, "the wait has not ended");
             }
             // VA-5: a request the end had seen cancels; a landing after it is refused. A request
-            // the end had not seen is too late ([`HoldRecord::too_late`]).
+            // the end had not seen is too late.
             if let Some(a) = ancestry {
                 if hold.requests.iter().any(|r| crate::had_seen(r, &act.body.parents, a)) {
                     return refuse(words::HOLD_NOT_WAITING, "the end had seen a request to cancel: it cancels, it does not land");

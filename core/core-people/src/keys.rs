@@ -13,9 +13,9 @@
 //! move here takes our host's word for an owner-grade change (VA-4, VA-7: no staff override).
 
 use crate::acts::{
-    ActDraft, HumanBinding, KIND_HUMAN_BINDING, KIND_KEY_ENROLLED, KIND_KEY_REMOVED, KIND_RECOVERY_ROOT_SET, KIND_SIGN_IN_SWITCH,
+    ActDraft, HumanBinding, KIND_HUMAN_BINDING, KIND_KEY_ENROLLED, KIND_KEY_REMOVED, KIND_RECOVERY_ROOT_SET,
     CancelRequest, HowEnded, KIND_WAY_BACK_CANCEL_REQUESTED, KIND_WAY_BACK_ENDED, KIND_WAY_BACK_HELD, KeyClass, KeyEnrolment,
-    KeyRemoval, KeyState, RecoveryRootSet, SignInSwitch, WAY_BACK_LIFE, WayBackEnd, WayBackHeld, WayBackMove, WayBackState,
+    KeyRemoval, KeyState, RecoveryRootSet, WAY_BACK_LIFE, WayBackEnd, WayBackHeld, WayBackMove, WayBackState,
 };
 use crate::{PeoplePart, PersonId, words};
 use core_base::fingerprint::Id;
@@ -68,16 +68,6 @@ pub fn remove_key(part: &PeoplePart, person: PersonId, key: PublicKey) -> Result
     }
 }
 
-/// Reset a person's passkeys: one removal for each passkey they hold, for ONE commit. Each is
-/// signed by a live key of theirs that is no passkey's (PE-10), so the fold judges the signer's
-/// proof again in the commit that removes them; what a removed passkey vouched for by a step-up
-/// ends with it, because the key no longer stands (VA-11).
-pub fn reset_passkeys(part: &PeoplePart, person: PersonId) -> Result<Vec<ActDraft>, Refusal> {
-    person_in(part, &person)?;
-    let live = |r: &crate::acts::KeyRecord| r.person == person && r.class == KeyClass::Passkey && r.state != KeyState::Without;
-    Ok(part.roster.iter().filter(|(_, r)| live(r)).map(|(key, _)| ActDraft::of(KIND_KEY_REMOVED, &KeyRemoval { person, key: *key })).collect())
-}
-
 /// Set the person's recovery root, signed by a key of theirs (the vault's first owner key does it
 /// in the commit that makes it, PE-8), or by the kit when it is issued again. It names BOTH public
 /// keys of the root (card T24): `root`, the authority key, which the recovery box also holds, and
@@ -114,13 +104,6 @@ pub fn set_recovery_root_unheld_anchor_for_tests(part: &PeoplePart, person: Pers
     let mut stored = root.to_stored();
     stored[1..].iter_mut().for_each(|b| *b = !*b);
     set_recovery_root_keys(part, person, root, PublicKey::from_stored(&stored), possession)
-}
-
-/// "Switch back to web sign-in", signed by an owner key. It speaks for the owner keys it saw: all
-/// that the roster holds now.
-pub fn switch_back_to_sign_in(part: &PeoplePart) -> ActDraft {
-    let saw: Vec<PublicKey> = part.roster.iter().filter(|(_, r)| r.owner_grade).map(|(k, _)| *k).collect();
-    ActDraft::of(KIND_SIGN_IN_SWITCH, &SignInSwitch { saw })
 }
 
 /// What opening a hold gives, and what the Gate of the settling machine wires around it:

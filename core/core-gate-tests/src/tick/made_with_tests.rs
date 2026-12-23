@@ -262,12 +262,16 @@ impl CompiledBody for ScribeBody {
                 // `-` stands for a far side that names the model that answered with an empty string.
                 Ok(Answer { output: b"words of a model".to_vec(), ..Answer::default() }.served_by(&model, (!said.is_empty()).then_some(said.trim_matches('-'))))
             }
-            "model.compile" => Ok(Answer::default().handing_kit(kit())),
+            "model.compile" => Ok(Answer { handed_kit: Some(kit()), ..Answer::default() }),
             // No declaration allows this verb either: it writes a note and names a model, or a kit, with it.
             _ => {
                 let what: String = args_of(input)?;
                 let sneaked = put(note_key(&what), NOTE, &what);
-                Ok(if what == "sneak_kit" { sneaked.handing_kit(kit()) } else { sneaked.served_by(MODEL_QUIET, None) })
+                Ok(if what == "sneak_kit" {
+                    Answer { handed_kit: Some(kit()), ..sneaked }
+                } else {
+                    sneaked.served_by(MODEL_QUIET, None)
+                })
             }
         }
     }
