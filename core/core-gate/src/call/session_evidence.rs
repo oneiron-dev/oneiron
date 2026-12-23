@@ -29,7 +29,7 @@ use core_rows::conversation::{
     session_key,
 };
 use core_rows::scope::Place;
-use core_rows::store::{Batch, BlobHash, Draft, Expected, RowKey, View, Want};
+use core_rows::store::{Batch, BlobHash, ByteRange, Draft, Expected, RowKey, View, Want};
 use core_secret::WrapKeyHandle;
 use core_secret::envelope::Envelope;
 use core_secret::session_evidence::{
@@ -57,11 +57,16 @@ const PURPOSE_TALK_IMPORT: Purpose = Purpose::new("talk.import");
 pub(crate) struct CommitWraps {
     pub(crate) retire_on_commit: Vec<WrapKeyHandle>,
     pub(crate) retire_on_rollback: Vec<WrapKeyHandle>,
+    pub(crate) cleanup_on_refusal: Batch,
+    pub(crate) retire_after_refusal_cleanup: Vec<WrapKeyHandle>,
 }
 
 impl CommitWraps {
     fn is_empty(&self) -> bool {
-        self.retire_on_commit.is_empty() && self.retire_on_rollback.is_empty()
+        self.retire_on_commit.is_empty()
+            && self.retire_on_rollback.is_empty()
+            && self.cleanup_on_refusal.is_empty()
+            && self.retire_after_refusal_cleanup.is_empty()
     }
 }
 
@@ -190,6 +195,43 @@ struct TalkReadSessionArgs {
     offset: Option<u64>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+struct StoredPartPin {
+    _session: Id,
+    _turn: RowKey,
+    _message: RowKey,
+    _part: u64,
+    _kind: String,
+    _source: core_rows::memory::Source,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+enum StoredPayloadKind {
+    Bytes,
+    String,
+    Json,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct StoredPayload {
+    binding: Id,
+    _length: u64,
+    hash: BlobHash,
+    kind: StoredPayloadKind,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct StoredImportedMessage {
+    message_json: Vec<u8>,
+    _pins: Vec<StoredPartPin>,
+    payloads: Vec<StoredPayload>,
+}
+
+struct CachedStoredMessage {
+    json: Json,
+    payloads: BTreeMap<Id, (BlobHash, StoredPayloadKind)>,
+}
+
 // ---- Stored Gate-local rows -------------------------------------------------------------------
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -205,6 +247,8 @@ enum SpanKind {
     Raw,
     Decoded,
     OuterDecoded,
+    JsonStringDecoded,
+    JsonStringOuterDecoded,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +272,8 @@ struct FieldSpan {
 struct BlobBindingRow {
     place: Place,
     spans: Vec<BlobSpan>,
+    #[serde(default)]
+    blob_hash: Option<BlobHash>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -314,9 +360,16 @@ fn raw_binding_id(sk: &RowKey, raw_hash: BlobHash, spans: &[TalkSealedSpan]) -> 
 
 // ---- Public Gate hooks ------------------------------------------------------------------------
 
-/// Prevents `import.session` carrying clear Secret matches or piecewise upload bytes from being
-/// stored in a `gate.held` row before custody sealing runs.
-pub(super) fn forbid_hold_with_secret(judged: &Judged) -> Result<(), Refusal> {
+/// Prevents `import.session` carrying clear Secret matches or piecewise upload bytes — and any
+/// nested act running beneath such an `import.session` — from being held in `gate.held` or parked
+/// in `gate.waiting` with unmasked raw bytes or orphaned custody spans.
+pub(super) fn forbid_hold_with_secret(gate: &Gate, judged: &Judged) -> Result<(), Refusal> {
+    if gate.pending_session_evidence.is_some() {
+        return Err(Refusal::new(
+            super::words::VALUE_NEVER_HELD,
+            "a nested act under a secret-bearing or piecewise import.session is never held",
+        ));
+    }
     if judged.owner.as_str() != PACK_IMPORT || judged.verb.name.as_str() != VERB_IMPORT_SESSION {
         return Ok(());
     }
@@ -339,11 +392,20 @@ pub(super) fn on_commit(gate: &mut Gate, call: &CallId) {
     }
 }
 
-/// Retires newly minted wrapping keys when an act fails, rolls back, or goes stale.
-pub(super) fn on_rollback(gate: &mut Gate, call: &CallId) {
+/// Retires newly minted wrapping keys when an act fails, rolls back, or goes stale, returning any
+/// refusal cleanup batch (for staged piecewise upload deletion) and wrapping keys to retire once
+/// that refusal commit lands.
+pub(super) fn on_rollback(gate: &mut Gate, call: &CallId) -> (Batch, Vec<WrapKeyHandle>) {
     if let Some(wraps) = gate.session_commit_wraps.remove(call) {
         let _ = retire_keys(&mut gate.keystore, &wraps.retire_on_rollback);
+        return (wraps.cleanup_on_refusal, wraps.retire_after_refusal_cleanup);
     }
+    (Batch::new(), Vec::new())
+}
+
+/// Retires upload wrapping keys after their refusal cleanup batch has committed.
+pub(super) fn retire_after_cleanup(gate: &mut Gate, wraps: &[WrapKeyHandle]) {
+    let _ = retire_keys(&mut gate.keystore, wraps);
 }
 
 /// Cleans up `gate.session_binding` rows whenever `memory.erase` deletes a `memory.session` row.
@@ -442,18 +504,43 @@ pub(super) fn reconstruct_reply(
         let Ok(bound) = row.read_in_form::<BlobBindingRow>() else {
             return output;
         };
+        let next_offset = match doc.get("next") {
+            Some(Json::Num(next_s)) => next_s.parse::<usize>().ok(),
+            _ => None,
+        };
         let Some(bytes_val) = doc.get_mut("bytes") else {
             return output;
         };
+        let range_offset = args.offset.unwrap_or(0);
+        let has_json_escaped = bound.spans.iter().any(|bs| {
+            matches!(
+                bs.kind,
+                SpanKind::JsonStringDecoded | SpanKind::JsonStringOuterDecoded
+            )
+        });
+        if has_json_escaped && let Some(blob_hash) = bound.blob_hash {
+            let Some(slice) = reconstruct_json_blob_slice(
+                gate,
+                &bound,
+                blob_hash,
+                range_offset,
+                next_offset,
+                &open_authorized,
+            ) else {
+                return output;
+            };
+            *bytes_val = bytes_to_json(&slice.0);
+            return encode_session_read(&doc).unwrap_or(output);
+        }
         let Some(mut bytes) = json_to_bytes(bytes_val) else {
             return output;
         };
-        let range_offset = args.offset.unwrap_or(0);
         let mut changed = false;
         for bs in &bound.spans {
             let Some(opened) = open_authorized(bound.place, bs.reference) else {
                 continue;
             };
+            let escaped_buf: Option<Wiped>;
             let replacement: &[u8] = match bs.kind {
                 SpanKind::Raw => opened.raw.as_slice(),
                 SpanKind::Decoded => opened.decoded.as_slice(),
@@ -462,6 +549,25 @@ pub(super) fn reconstruct_reply(
                     .as_deref()
                     .map(Vec::as_slice)
                     .unwrap_or(opened.decoded.as_slice()),
+                SpanKind::JsonStringDecoded => {
+                    let Some(esc) = json_escape_inner(&opened.decoded) else {
+                        continue;
+                    };
+                    escaped_buf = Some(Wiped(esc));
+                    escaped_buf.as_ref().expect("set").0.as_slice()
+                }
+                SpanKind::JsonStringOuterDecoded => {
+                    let src = opened
+                        .outer_decoded
+                        .as_deref()
+                        .map(Vec::as_slice)
+                        .unwrap_or(opened.decoded.as_slice());
+                    let Some(esc) = json_escape_inner(src) else {
+                        continue;
+                    };
+                    escaped_buf = Some(Wiped(esc));
+                    escaped_buf.as_ref().expect("set").0.as_slice()
+                }
             };
             splice_range(&mut bytes, range_offset, bs.offset, replacement);
             changed = true;
@@ -480,6 +586,16 @@ pub(super) fn reconstruct_reply(
 
     if let Some(Json::Arr(messages)) = doc.get_mut("messages") {
         for msg in messages.iter_mut() {
+            if adjust_bound_descriptors(
+                msg,
+                args.session,
+                &snap,
+                &open_authorized,
+                &mut opened_refs,
+                &mut any_custody,
+            ) {
+                changed = true;
+            }
             let Some(msg_rev) = msg.get("message").and_then(json_as_id) else {
                 continue;
             };
@@ -552,6 +668,84 @@ pub(super) fn reconstruct_reply(
     encode_session_read(&doc).unwrap_or(output)
 }
 
+fn reconstruct_json_blob_slice(
+    gate: &Gate,
+    bound: &BlobBindingRow,
+    blob_hash: BlobHash,
+    range_offset: u64,
+    next_offset: Option<usize>,
+    open_authorized: &impl Fn(Place, Id) -> Option<core_secret::session_evidence::OpenedSpan>,
+) -> Option<Wiped> {
+    let mut edits: Vec<(usize, usize, Wiped)> = Vec::new();
+    for bs in &bound.spans {
+        let Some(opened) = open_authorized(bound.place, bs.reference) else {
+            continue;
+        };
+        let replacement = match bs.kind {
+            SpanKind::Raw => Wiped(opened.raw.to_vec()),
+            SpanKind::Decoded => Wiped(opened.decoded.to_vec()),
+            SpanKind::OuterDecoded => Wiped(
+                opened
+                    .outer_decoded
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_else(|| opened.decoded.to_vec()),
+            ),
+            SpanKind::JsonStringDecoded => Wiped(json_escape_inner(&opened.decoded)?),
+            SpanKind::JsonStringOuterDecoded => {
+                let src = opened
+                    .outer_decoded
+                    .as_deref()
+                    .map(Vec::as_slice)
+                    .unwrap_or(opened.decoded.as_slice());
+                Wiped(json_escape_inner(src)?)
+            }
+        };
+        let start = usize::try_from(bs.offset).ok()?;
+        let len = usize::try_from(bs.length).ok()?;
+        let end = start.checked_add(len)?;
+        edits.push((start, end, replacement));
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let total_masked_len = gate.store.blob_len(&blob_hash).ok().flatten()?;
+    let full_bytes = gate
+        .store
+        .blob_range(
+            &blob_hash,
+            ByteRange {
+                from: 0,
+                len: total_masked_len,
+            },
+        )
+        .ok()
+        .flatten()?;
+    let mut full = Wiped(full_bytes);
+    // Apply from highest offset downward so earlier offsets stay invariant.
+    edits.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut prev_start = full.0.len();
+    let mut changed = false;
+    for (start, end, rep) in edits {
+        if end <= prev_start {
+            full.0.splice(start..end, rep.0.iter().copied());
+            prev_start = start;
+            changed = true;
+        }
+    }
+    if !changed {
+        return None;
+    }
+    let slice_start = usize::try_from(range_offset).ok()?;
+    let slice_end = next_offset
+        .map(|n| n.min(full.0.len()))
+        .unwrap_or(full.0.len());
+    if slice_start > slice_end || slice_end > full.0.len() {
+        return None;
+    }
+    Some(Wiped(full.0[slice_start..slice_end].to_vec()))
+}
+
 fn apply_field_spans(
     target: &mut Json,
     bound: &FieldBindingRow,
@@ -576,8 +770,8 @@ fn apply_field_spans(
             opened_refs.insert(fs.reference);
             let replacement: &[u8] = match fs.kind {
                 SpanKind::Raw => opened.raw.as_slice(),
-                SpanKind::Decoded => opened.decoded.as_slice(),
-                SpanKind::OuterDecoded => opened
+                SpanKind::Decoded | SpanKind::JsonStringDecoded => opened.decoded.as_slice(),
+                SpanKind::OuterDecoded | SpanKind::JsonStringOuterDecoded => opened
                     .outer_decoded
                     .as_deref()
                     .map(Vec::as_slice)
@@ -604,6 +798,91 @@ fn apply_field_spans(
     changed
 }
 
+fn adjust_bound_descriptors(
+    val: &mut Json,
+    session: Id,
+    snap: &dyn View,
+    open_authorized: &impl Fn(Place, Id) -> Option<core_secret::session_evidence::OpenedSpan>,
+    opened_refs: &mut BTreeSet<Id>,
+    any_custody: &mut bool,
+) -> bool {
+    if let Some(binding_id) = binding_descriptor_id(val) {
+        let Some(row) = snap.get(&binding_key(b"blob", session, binding_id)) else {
+            return false;
+        };
+        let Ok(bound) = row.read_in_form::<BlobBindingRow>() else {
+            return false;
+        };
+        *any_custody = true;
+        let mut delta: i64 = 0;
+        for bs in &bound.spans {
+            let Some(opened) = open_authorized(bound.place, bs.reference) else {
+                continue;
+            };
+            opened_refs.insert(bs.reference);
+            if matches!(
+                bs.kind,
+                SpanKind::JsonStringDecoded | SpanKind::JsonStringOuterDecoded
+            ) {
+                let src: &[u8] = match bs.kind {
+                    SpanKind::JsonStringOuterDecoded => opened
+                        .outer_decoded
+                        .as_deref()
+                        .map(Vec::as_slice)
+                        .unwrap_or(opened.decoded.as_slice()),
+                    _ => opened.decoded.as_slice(),
+                };
+                if let Some(escaped) = json_escape_inner(src) {
+                    let escaped = Wiped(escaped);
+                    delta += escaped.0.len() as i64 - bs.length as i64;
+                }
+            }
+        }
+        if delta != 0
+            && let Some(Json::Num(len_str)) = val.get_mut("length")
+            && let Ok(old_len) = len_str.parse::<u64>()
+            && let Some(new_len) = old_len.checked_add_signed(delta)
+        {
+            *len_str = new_len.to_string();
+            return true;
+        }
+        return false;
+    }
+    let mut changed = false;
+    match val {
+        Json::Arr(items) => {
+            for item in items {
+                if adjust_bound_descriptors(
+                    item,
+                    session,
+                    snap,
+                    open_authorized,
+                    opened_refs,
+                    any_custody,
+                ) {
+                    changed = true;
+                }
+            }
+        }
+        Json::Obj(entries) => {
+            for (_, v) in entries {
+                if adjust_bound_descriptors(
+                    v,
+                    session,
+                    snap,
+                    open_authorized,
+                    opened_refs,
+                    any_custody,
+                ) {
+                    changed = true;
+                }
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
 // ---- `import.session` ingress -----------------------------------------------------------------
 
 fn run_import_session(
@@ -622,6 +901,7 @@ fn run_import_session(
 
     let place = judged.input.place;
     let ingester = judged.actor.holder().id;
+    let was_piecewise = args.snapshot.is_some();
     let mut upload_cleanup = Batch::new();
     let mut retire_on_commit = Vec::new();
 
@@ -690,6 +970,8 @@ fn run_import_session(
                 CommitWraps {
                     retire_on_commit: Vec::new(),
                     retire_on_rollback: vec![wrap],
+                    cleanup_on_refusal: Batch::new(),
+                    retire_after_refusal_cleanup: Vec::new(),
                 },
             );
             return Ok(Ran::Answered(piece_ack_out(new_received, bound)));
@@ -800,8 +1082,9 @@ fn run_import_session(
     // Clear plaintext from memory before entering the pack body.
     drop(full_raw);
 
+    let forbid_wait = !located.is_empty() || was_piecewise;
     let prev_pending = gate.pending_session_evidence.take();
-    if !located.is_empty() {
+    if forbid_wait {
         gate.pending_session_evidence = Some(PendingSessionSpans {
             place,
             span_drafts,
@@ -815,11 +1098,28 @@ fn run_import_session(
     let finished_pending = gate.pending_session_evidence.take();
     gate.pending_session_evidence = prev_pending;
 
+    let schedule_refusal_cleanup =
+        |gate: &mut Gate, upload_cleanup: Batch, retire_on_commit: Vec<WrapKeyHandle>| {
+            if !upload_cleanup.is_empty() || !retire_on_commit.is_empty() {
+                gate.session_commit_wraps.insert(
+                    f.call,
+                    CommitWraps {
+                        retire_on_commit: Vec::new(),
+                        retire_on_rollback: Vec::new(),
+                        cleanup_on_refusal: upload_cleanup,
+                        retire_after_refusal_cleanup: retire_on_commit,
+                    },
+                );
+            }
+        };
+
     match ran {
         Ok(Ran::Answered(mut out)) => {
             let wraps = CommitWraps {
                 retire_on_commit,
                 retire_on_rollback: Vec::new(),
+                cleanup_on_refusal: Batch::new(),
+                retire_after_refusal_cleanup: Vec::new(),
             };
             if let Some(pending) = finished_pending
                 && !pending.committed_by_ingest
@@ -838,6 +1138,13 @@ fn run_import_session(
             {
                 let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
             }
+            if forbid_wait {
+                schedule_refusal_cleanup(gate, upload_cleanup, retire_on_commit);
+                return Err(Refusal::new(
+                    super::words::VALUE_NEVER_HELD,
+                    "import.session carries secret evidence or piecewise bytes and cannot wait on a held inner act",
+                ));
+            }
             Ok(Ran::WaitsOn(held, random, awaited))
         }
         Err(err) => {
@@ -845,6 +1152,9 @@ fn run_import_session(
                 && !pending.committed_by_ingest
             {
                 let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
+            }
+            if err.word == super::words::VALUE_NEVER_HELD {
+                schedule_refusal_cleanup(gate, upload_cleanup, retire_on_commit);
             }
             Err(err)
         }
@@ -955,9 +1265,10 @@ fn run_talk_session_ingest(
         })
         .unwrap_or_default();
 
+    let mut blob_hashes: BTreeMap<Id, BlobHash> = BTreeMap::new();
     let mut msg_bindings: BTreeMap<Id, Vec<FieldSpan>> = BTreeMap::new();
     let mut meta_fields: Vec<FieldSpan> = Vec::new();
-    let mut stored_msg_cache: BTreeMap<usize, Option<Json>> = BTreeMap::new();
+    let mut stored_msg_cache: BTreeMap<usize, Option<CachedStoredMessage>> = BTreeMap::new();
 
     for span in &ingest.spans {
         let outer_len = pending
@@ -990,13 +1301,19 @@ fn run_talk_session_ingest(
                 let mk = message_key(conv, TurnId(assoc.turn), MessageId(assoc.message));
                 let row = snap.get(&mk)?;
                 let body: MessageBody = row.read_in_form().ok()?;
-                let (msg_json, _) = postcard::take_from_bytes::<Vec<u8>>(&body.kept).ok()?;
-                Json::parse(&msg_json).ok()
+                let decoded: StoredImportedMessage = postcard::from_bytes(&body.kept).ok()?;
+                let json = Json::parse(&decoded.message_json).ok()?;
+                let payloads = decoded
+                    .payloads
+                    .into_iter()
+                    .map(|p| (p.binding, (p.hash, p.kind)))
+                    .collect();
+                Some(CachedStoredMessage { json, payloads })
             });
             let Some(stored_msg) = stored_msg.as_ref() else {
                 continue;
             };
-            match stored_msg.pointer(sub_ptr) {
+            match stored_msg.json.pointer(sub_ptr) {
                 Some(Json::Str(_)) => {
                     msg_bindings
                         .entry(assoc.message)
@@ -1022,14 +1339,35 @@ fn run_talk_session_ingest(
                         });
                 }
                 None => {
-                    // Large non-string JSON object/array ancestor was bound into a blob by Talk.
+                    // Large non-string JSON object/array ancestor was bound into a `PayloadKind::Json` blob by Talk.
                     if let Some((anc_ptr, field_binding, rel_ptr)) =
-                        find_bound_ancestor(stored_msg, sub_ptr)
+                        find_bound_ancestor(&stored_msg.json, sub_ptr)
+                        && let Some(&(blob_hash, StoredPayloadKind::Json)) =
+                            stored_msg.payloads.get(&field_binding)
                         && let Some(orig_anc) =
                             orig_messages.get(msg_idx).and_then(|m| m.pointer(anc_ptr))
                         && let Some(blob_offset) =
                             locate_in_serialized_json(orig_anc, rel_ptr, *offset, *length)
+                        && gate
+                            .store
+                            .blob_range(
+                                &blob_hash,
+                                ByteRange {
+                                    from: blob_offset,
+                                    len: *length,
+                                },
+                            )
+                            .ok()
+                            .flatten()
+                            .is_some_and(|slice| {
+                                slice.len() == *length as usize && slice.iter().all(|&b| b == b'*')
+                            })
                     {
+                        let json_kind = match kind {
+                            SpanKind::OuterDecoded => SpanKind::JsonStringOuterDecoded,
+                            _ => SpanKind::JsonStringDecoded,
+                        };
+                        blob_hashes.insert(field_binding, blob_hash);
                         blob_bindings
                             .entry(field_binding)
                             .or_default()
@@ -1037,7 +1375,7 @@ fn run_talk_session_ingest(
                                 offset: blob_offset,
                                 length: *length,
                                 reference: span.reference,
-                                kind,
+                                kind: json_kind,
                             });
                     }
                 }
@@ -1048,7 +1386,11 @@ fn run_talk_session_ingest(
 
     for (binding, spans) in blob_bindings {
         let key = binding_key(b"blob", ingested.session, binding);
-        let row = BlobBindingRow { place, spans };
+        let row = BlobBindingRow {
+            place,
+            spans,
+            blob_hash: blob_hashes.get(&binding).copied(),
+        };
         let draft = Draft::in_form(key, KIND_SESSION_BINDING, place, &row)
             .map_err(|_| invalid_input("failed to encode blob span binding"))?;
         bound = bound.put(draft);
@@ -1079,6 +1421,8 @@ fn run_talk_session_ingest(
             CommitWraps {
                 retire_on_commit: Vec::new(),
                 retire_on_rollback: rollback_wraps,
+                cleanup_on_refusal: Batch::new(),
+                retire_after_refusal_cleanup: Vec::new(),
             },
         );
     }
@@ -1141,16 +1485,27 @@ fn locate_in_serialized_json(
     let start = usize::try_from(offset).ok()?;
     let len = usize::try_from(length).ok()?;
     let end = start.checked_add(len)?;
-    let sentinel = "__ONEIRON_LOCATE_SPAN_SENTINEL_7F3A__";
+    let orig_serialized = cloned.to_canonical_json_string();
+    let mut sentinel = "__ONEIRON_LOCATE_SPAN_SENTINEL_7F3A__".to_owned();
+    let mut attempt = 0u32;
+    while orig_serialized.contains(&sentinel) {
+        attempt += 1;
+        sentinel = format!("__ONEIRON_LOCATE_SPAN_SENTINEL_7F3A_{attempt}__");
+    }
     let Some(Json::Str(s)) = cloned.pointer_mut(rel_ptr) else {
         return None;
     };
     if end > s.len() || !s.is_char_boundary(start) || !s.is_char_boundary(end) {
         return None;
     }
-    s.replace_range(start..end, sentinel);
-    let serialized = cloned.to_json_string();
-    serialized.find(sentinel).map(|pos| pos as u64)
+    s.replace_range(start..end, &sentinel);
+    let serialized = cloned.to_canonical_json_string();
+    let pos = serialized.find(&sentinel)?;
+    let masked = orig_serialized.as_bytes().get(pos..pos + len)?;
+    if !masked.iter().all(|&b| b == b'*') {
+        return None;
+    }
+    Some(pos as u64)
 }
 
 fn encode_session_read(doc: &Json) -> Option<Vec<u8>> {
@@ -1275,6 +1630,48 @@ impl Json {
         out
     }
 
+    /// Serializes with object keys sorted lexicographically, matching `serde_json::Value::to_string()`.
+    fn to_canonical_json_string(&self) -> String {
+        let mut out = String::new();
+        self.write_canonical_json(&mut out);
+        out
+    }
+
+    fn write_canonical_json(&self, out: &mut String) {
+        match self {
+            Json::Null => out.push_str("null"),
+            Json::Bool(true) => out.push_str("true"),
+            Json::Bool(false) => out.push_str("false"),
+            Json::Num(n) => out.push_str(n),
+            Json::Str(s) => write_json_str(s, out),
+            Json::Arr(items) => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    item.write_canonical_json(out);
+                }
+                out.push(']');
+            }
+            Json::Obj(entries) => {
+                out.push('{');
+                let mut sorted: Vec<(&str, &Json)> =
+                    entries.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                sorted.sort_by(|a, b| a.0.cmp(b.0));
+                for (i, (k, v)) in sorted.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write_json_str(k, out);
+                    out.push(':');
+                    v.write_canonical_json(out);
+                }
+                out.push('}');
+            }
+        }
+    }
+
     fn write_json(&self, out: &mut String) {
         match self {
             Json::Null => out.push_str("null"),
@@ -1315,8 +1712,7 @@ fn unescape_pointer_token(token: &str) -> String {
     token.replace("~1", "/").replace("~0", "~")
 }
 
-fn write_json_str(s: &str, out: &mut String) {
-    out.push('"');
+fn write_json_str_inner(s: &str, out: &mut String) {
     for ch in s.chars() {
         match ch {
             '"' => out.push_str("\\\""),
@@ -1333,6 +1729,18 @@ fn write_json_str(s: &str, out: &mut String) {
             c => out.push(c),
         }
     }
+}
+
+fn json_escape_inner(bytes: &[u8]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut out = String::with_capacity(text.len() + 8);
+    write_json_str_inner(text, &mut out);
+    Some(out.into_bytes())
+}
+
+fn write_json_str(s: &str, out: &mut String) {
+    out.push('"');
+    write_json_str_inner(s, out);
     out.push('"');
 }
 
@@ -1581,9 +1989,19 @@ mod tests {
 
     #[test]
     fn locates_span_inside_bound_json_object_ancestor() {
-        let orig = Json::parse(br#"{"a":"x","nested":{"k":"before ***** after"}}"#).unwrap();
+        let orig =
+            Json::parse(br#"{"z":"line1\n\"q\"","nested":{"k":"before ***** after"}}"#).unwrap();
         let pos = locate_in_serialized_json(&orig, "/nested/k", 7, 5).unwrap() as usize;
-        let ser = orig.to_json_string();
+        let ser = orig.to_canonical_json_string();
         assert_eq!(&ser[pos..pos + 5], "*****");
+    }
+
+    #[test]
+    fn json_escape_inner_produces_valid_json_string_for_newlines_quotes_backslashes_and_controls() {
+        let secret = "line1\n\"quoted\"\\path\t\r\u{0007}end";
+        let escaped = json_escape_inner(secret.as_bytes()).unwrap();
+        let wrapped = format!("\"{}\"", std::str::from_utf8(&escaped).unwrap());
+        let parsed = Json::parse(wrapped.as_bytes()).unwrap();
+        assert_eq!(parsed, Json::Str(secret.to_owned()));
     }
 }

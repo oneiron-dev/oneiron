@@ -2605,6 +2605,11 @@ fn to_the_hold(
             );
             return Err((r, Some(Box::new(judged)), Stage::Judging));
         }
+        if matches!(judged.wait, Waits::Ask { .. })
+            && let Err(r) = session_evidence::forbid_hold_with_secret(gate, &judged)
+        {
+            return Err((r, Some(Box::new(judged)), Stage::Judging));
+        }
         // TRUST-N7: a frame its own pack cannot read as the verb's input form is refused here,
         // ahead of `before_wait` and ahead of holding (on both normal `go_on` and paid `hold_before`).
         if matches!(judged.wait, Waits::Ask { .. })
@@ -2892,6 +2897,9 @@ fn to_the_end(
     if (f.resumed.is_some() || f.waited.as_ref().is_some_and(|w| w.inner == key.awaited()))
         && let Some(word) = gate.named_denial(key)
     {
+        if let Err(r) = session_evidence::forbid_hold_with_secret(gate, &judged) {
+            return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
+        }
         return held::policy_hold(gate, &f, &judged, word, times);
     }
     let active_quote = gate
@@ -2957,6 +2965,9 @@ fn to_the_end(
             && (!crate::meter::is_standing_go(&judged.wait, &f.origin, &f.actor, &read)
                 || judged.power.is_proposal_grant())
         {
+            if let Err(r) = session_evidence::forbid_hold_with_secret(gate, &judged) {
+                return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
+            }
             return held::hold_quote_act(
                 gate,
                 &read,
@@ -2973,7 +2984,7 @@ fn to_the_end(
         if !f.went_on_before()
             && let Waits::Ask { plan, ladder } = &judged.wait
         {
-            if let Err(r) = session_evidence::forbid_hold_with_secret(&judged) {
+            if let Err(r) = session_evidence::forbid_hold_with_secret(gate, &judged) {
                 return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
             }
             if let Some(cut) = &f.from_outer.launch_cut {
@@ -3035,6 +3046,9 @@ fn to_the_end(
             return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
         }
         Ok(Ran::WaitsOn(inner, random, awaited)) => {
+            if let Err(r) = session_evidence::forbid_hold_with_secret(gate, &judged) {
+                return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
+            }
             let active_cut = match run_cut::cut_for(&read, &f) {
                 Ok(active) => active,
                 Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
@@ -3058,12 +3072,18 @@ fn to_the_end(
         }
         // The encryption switch: a seal that must wait for the policy parks its act; it is never refused for good.
         Err(r) if waiting::parks_for_policy(&f, &judged, &r) => {
+            if let Err(r) = session_evidence::forbid_hold_with_secret(gate, &judged) {
+                return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
+            }
             return waiting::park_for_policy(gate, &f, &judged, times);
         }
         Err(r)
             if f.from_outer.program_opening.is_some()
                 && closed_write::opening_key(&r, &judged.verb.name).is_some() =>
         {
+            if let Err(r) = session_evidence::forbid_hold_with_secret(gate, &judged) {
+                return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
+            }
             if let Some(held) =
                 nested::opening::try_hold_closed_program_write(gate, &f, &judged, &r, times)
             {
@@ -5365,11 +5385,11 @@ fn write(
             }
         }
         Err(r) if r.word == crate::words::STALE => {
-            session_evidence::on_rollback(gate, &f.call);
+            let _ = session_evidence::on_rollback(gate, &f.call);
             stale(gate, f, &plan, r, times)
         }
         Err(r) => {
-            session_evidence::on_rollback(gate, &f.call);
+            let _ = session_evidence::on_rollback(gate, &f.call);
             refuse(gate, f, Some(judged), r, Stage::Write, times)
         }
     }
@@ -5456,8 +5476,18 @@ fn refuse(
     stage: Stage,
     times: Times,
 ) -> CallAnswer {
-    session_evidence::on_rollback(gate, &f.call);
-    refuse_with(gate, f, judged, refusal, stage, times, Batch::new())
+    let (cleanup, retire_after) = session_evidence::on_rollback(gate, &f.call);
+    let answer = refuse_with(gate, f, judged, refusal, stage, times, cleanup);
+    if matches!(
+        answer,
+        CallAnswer::Refused {
+            receipt: Some(_),
+            ..
+        }
+    ) {
+        session_evidence::retire_after_cleanup(gate, &retire_after);
+    }
+    answer
 }
 
 fn refuse_with(

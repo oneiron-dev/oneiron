@@ -158,10 +158,21 @@ struct SessionLedgerRow {
     messages: Vec<LedgerMessage>,
 }
 
-fn session_ledger_key(source: &str, native_session: &str) -> RowKey {
+pub(crate) fn session_ledger_key(place: Place, source: &str, native_session: &str) -> RowKey {
+    let place_bytes = postcard::to_allocvec(&place).expect("place encodes");
+    let place_len = (place_bytes.len() as u64).to_be_bytes();
+    let source_len = (source.len() as u64).to_be_bytes();
+    let native_len = (native_session.len() as u64).to_be_bytes();
     let id = Id::of(
         purposes::SESSION_KEY,
-        &[source.as_bytes(), b"\0", native_session.as_bytes()],
+        &[
+            &place_len,
+            &place_bytes,
+            &source_len,
+            source.as_bytes(),
+            &native_len,
+            native_session.as_bytes(),
+        ],
     );
     RowKey::by_id(kinds::SESSION_LEDGER, id)
 }
@@ -508,7 +519,7 @@ pub(crate) fn import_session(act: &Act<'_>, input: &[u8]) -> Result<Answer, Refu
         })
         .collect();
 
-    let ledger_key = session_ledger_key(&resolved.source, &resolved.native_session);
+    let ledger_key = session_ledger_key(act.place, &resolved.source, &resolved.native_session);
     let existing: Option<SessionLedgerRow> = act.own(&ledger_key);
     let raw_hash = ContentHash::of(&args.bytes);
     let spans_hash = hash_spans(&talk_spans);
@@ -639,7 +650,7 @@ pub(crate) fn ingest_from_run(
     };
     let resolved = resolve_identity(harness, &file, text, &messages);
     let metadata = extract_session_metadata(harness, text, &messages);
-    let ledger_key = session_ledger_key(&resolved.source, &resolved.native_session);
+    let ledger_key = session_ledger_key(act.place, &resolved.source, &resolved.native_session);
     let existing: Option<SessionLedgerRow> = act.own(&ledger_key);
     let raw_hash = ContentHash::of(bytes);
     let spans_hash = hash_spans(&[]);

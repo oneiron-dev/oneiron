@@ -494,6 +494,106 @@ fn history_file_preserves_helper_parent_and_antigravity_format_gathers() {
     assert!(gathered.items[0].text.contains("hello from antigravity"));
 }
 
+#[test]
+fn session_ledger_key_scopes_by_place_for_siblings_and_parent_child() {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::rows::scope::{Axis, Place};
+
+    let world = Id::of(Purpose::new("test.ledger_place"), &[b"world"]);
+    let proj_a = Id::of(Purpose::new("test.ledger_place"), &[b"proj-a"]);
+    let proj_b = Id::of(Purpose::new("test.ledger_place"), &[b"proj-b"]);
+
+    let parent = Place::whole_world(world);
+    let sibling_a = Place {
+        project: Axis::One(proj_a),
+        ..parent
+    };
+    let sibling_b = Place {
+        project: Axis::One(proj_b),
+        ..parent
+    };
+
+    let k_parent = crate::body::session::session_ledger_key(parent, "copilot", "copilot:events");
+    let k_a = crate::body::session::session_ledger_key(sibling_a, "copilot", "copilot:events");
+    let k_b = crate::body::session::session_ledger_key(sibling_b, "copilot", "copilot:events");
+
+    assert_ne!(
+        k_a, k_b,
+        "sibling places must not share a session ledger key"
+    );
+    assert_ne!(
+        k_parent, k_a,
+        "parent and child places must not share a session ledger key"
+    );
+    assert_eq!(
+        k_a,
+        crate::body::session::session_ledger_key(sibling_a, "copilot", "copilot:events")
+    );
+}
+
+#[test]
+fn replace_markers_uses_outer_decoded_length_for_any_nested_json_string_field() {
+    use crate::session::{IngressSpanInfo, replace_markers_and_collect_fields};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use serde_json::json;
+
+    let ref_nested = Id::of(Purpose::new("test.span"), &[b"nested"]);
+    let ref_direct = Id::of(Purpose::new("test.span"), &[b"direct"]);
+    let ingress = vec![
+        IngressSpanInfo {
+            reference: ref_nested,
+            offset: 0,
+            raw_length: 60,
+            decoded_length: 48,
+            outer_decoded_length: Some(53),
+            marker: "~os~test~0~".into(),
+        },
+        IngressSpanInfo {
+            reference: ref_direct,
+            offset: 100,
+            raw_length: 53,
+            decoded_length: 48,
+            outer_decoded_length: None,
+            marker: "~os~test~1~".into(),
+        },
+    ];
+    let mut messages = vec![json!({
+        "content": "{\"tok\":\"~os~test~0~\"}",
+        "parts": [
+            {"kind": "tool_result", "output": "{\"pem\":\"~os~test~0~\"}"},
+            {"kind": "text", "text": "plain ~os~test~1~ end"},
+            {"kind": "tool_call", "input": {"pem": "~os~test~0~"}, "arguments": "{\"pem\":\"~os~test~0~\"}"}
+        ]
+    })];
+    let mut metadata = json!({"nested_header": "{\"k\":\"~os~test~0~\"}"});
+
+    let collected = replace_markers_and_collect_fields(&mut messages, &mut metadata, &ingress);
+    assert_eq!(collected.len(), 2);
+
+    let nested_fields: std::collections::BTreeMap<String, u64> = collected[0]
+        .fields
+        .iter()
+        .map(|(ptr, _, len)| (ptr.clone(), *len))
+        .collect();
+    assert_eq!(nested_fields.get("/messages/0/content"), Some(&53));
+    assert_eq!(nested_fields.get("/messages/0/parts/0/output"), Some(&53));
+    assert_eq!(
+        nested_fields.get("/messages/0/parts/2/arguments"),
+        Some(&53)
+    );
+    assert_eq!(nested_fields.get("/metadata/nested_header"), Some(&53));
+    assert_eq!(
+        nested_fields.get("/messages/0/parts/2/input/pem"),
+        Some(&48),
+        "reparsed depth-1 field uses decoded_length"
+    );
+
+    assert_eq!(
+        collected[1].fields,
+        vec![("/messages/0/parts/1/text".to_owned(), 6, 48)]
+    );
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

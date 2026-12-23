@@ -8,24 +8,31 @@
 //!   between inner and outer commits, nested consumer span masking, large bound-field range reads,
 //!   isolated-pack refusal/fallback, and erase/undo fences.
 
+use core_gate::call::words::VALUE_NEVER_HELD;
 use core_gate::core_body::part_a::scope::{ADD_TO_ROOM, History, MAKE_ROOM, Nothing, RoomAdd};
 use core_gate::core_body::part_b::machine::NAME_AGENT;
+use core_gate::kinds::{
+    TABLE_HELD, TABLE_SESSION_BINDING, TABLE_SESSION_SPAN, TABLE_SESSION_UPLOAD, TABLE_WAITING,
+};
+use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::{EndChoice, GrantKind, Holder, Reach, powers as grant_powers};
 use core_pack_api::decls::setting::Value as SettingValue;
-use core_pack_api::rows::conversation::{ConversationId, SessionId, session_key};
+use core_pack_api::rows::conversation::{ConversationId, SessionId, TABLE_SESSION, session_key};
 use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::View;
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, GrantAsked,
-    HookOutcome, HookPoint, InnerCall, Pin, VerbDecl, Version,
+    HeldAct, HookOutcome, HookPoint, InnerCall, Pin, VerbDecl, Version,
 };
 use pack_source_import::forms::{
     Adapter, Attach, Format, Run, SessionAsked, SessionImported, UploadPut, Uploaded,
 };
 use pack_talk::session::{IngestSession, Ingested, ReadSessionArgs, SessionRead};
 use proofs_host::{
-    Build, Vault as ProofVault, decode, done as proof_done, refused as proof_refused,
+    Build, KeyHandle, Steered, Steps, Vault as ProofVault, decode, done as proof_done,
+    refused as proof_refused,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -1703,4 +1710,997 @@ fn adapters_helpers_raw_only_interruption_nested_mask_bound_range_and_erase_fenc
         iso_ran.counts.landed, 1,
         "isolated pack keeps legacy document-only import.run"
     );
+}
+
+fn synth_pem(tag: &str) -> String {
+    let dashes = "-".repeat(5);
+    let label = ["RSA ", "PRIVATE ", "KEY"].concat();
+    let body = format!("MIIEowIBAAKCAQEA{tag}").repeat(4);
+    format!("{dashes}BEGIN {label}{dashes}\n{body}\n{dashes}END {label}{dashes}")
+}
+
+fn read_all_vault_bytes(
+    v: &mut ProofVault,
+    key: Option<KeyHandle>,
+    place: Place,
+    session: Id,
+    binding: Id,
+    start_offset: u64,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut offset = start_offset;
+    loop {
+        let req = ReadSessionArgs {
+            session,
+            after: None,
+            binding: Some(binding),
+            offset: Some(offset),
+        };
+        let bytes = proof_done(
+            v.call(
+                key,
+                pack_talk::verbs::READ_SESSION,
+                plain_frame(&req),
+                place,
+            ),
+            &pack_talk::verbs::READ_SESSION,
+        )
+        .0;
+        let val = decode::<SessionRead>(&bytes).0;
+        let chunk: Vec<u8> = val["bytes"]
+            .as_array()
+            .expect("bytes array")
+            .iter()
+            .map(|b| b.as_u64().expect("u8") as u8)
+            .collect();
+        out.extend_from_slice(&chunk);
+        match val["next"].as_u64() {
+            Some(next) => {
+                assert_eq!(
+                    next,
+                    start_offset + out.len() as u64,
+                    "chunk next offset must stay contiguous"
+                );
+                offset = next;
+            }
+            None => break,
+        }
+    }
+    out
+}
+
+fn setup_session_vault(place: Place) -> (ProofVault, proofs_host::LetIn, proofs_host::LetIn) {
+    let probe = probe_decl();
+    let build = Build::default()
+        .with_pack(pack_talk::declaration(), pack_talk::body())
+        .with_pack(
+            pack_source_import::declaration(),
+            pack_source_import::body(),
+        )
+        .with_pack(probe.clone(), ProbeBody(probe.clone()));
+    let mut v = ProofVault::open(build);
+    v.install(&pack_talk::declaration());
+    v.install(&pack_source_import::declaration());
+    v.install(&probe);
+    v.never_ask_for_reversible_work();
+
+    let room = v.make_room(place, &[]);
+    let seat = v.let_in_agent("seat", Some(place));
+    v.name_agent(seat.person);
+    let reader = v.let_in("reader", Some(place));
+    v.add_to_room(place, room, seat.person);
+    v.add_to_room(place, room, reader.person);
+    (v, seat, reader)
+}
+
+#[test]
+fn nested_hold_during_secret_import_fails_closed_without_persisting_plaintext() {
+    let place = Place {
+        relationship: Axis::One(test_id("hold-study")),
+        ..Place::whole_world(test_id("hold-world"))
+    };
+    let build = Build::default()
+        .with_pack(pack_talk::declaration(), pack_talk::body())
+        .with_pack(
+            pack_source_import::declaration(),
+            pack_source_import::body(),
+        );
+    let mut v = ProofVault::open(build);
+    v.install(&pack_talk::declaration());
+    v.install(&pack_source_import::declaration());
+    v.never_ask_for_reversible_work();
+
+    let room = v.make_room(place, &[]);
+    // Agent holds standing `import.session`, but ONLY `GrantKind::Proposal` for `talk.session.ingest`
+    // so `import.session` runs (`Waits::Go`) while the nested `talk.session.ingest` would hold!
+    let proposer = v.let_in_agent("proposer", None);
+    v.name_agent(proposer.person);
+    v.add_to_room(place, room, proposer.person);
+    v.give(
+        Holder::person(proposer.person),
+        None,
+        &[
+            pack_source_import::verbs::SESSION,
+            pack_talk::powers::READ,
+            grant_powers::READ,
+        ],
+        Reach::At(place),
+    );
+    v.give_of_kind(
+        Holder::person(proposer.person),
+        None,
+        &[pack_talk::powers::SESSION_INGEST],
+        Reach::At(place),
+        GrantKind::Proposal {
+            end: EndChoice::Never,
+        },
+    );
+
+    let secret = synth_secret('H');
+    let raw = claude_session_v1(&secret);
+    let raw_bytes = raw.as_bytes().to_vec();
+
+    // 1. Single-call `import.session` carrying a real secret must fail closed when nested
+    //    `talk.session.ingest` would hold — never parked into `gate.waiting` or `gate.held`.
+    let ans = v.call(
+        Some(proposer.key),
+        pack_source_import::verbs::SESSION,
+        plain_frame(&session_asked(
+            "claude-code",
+            "held-secret-1",
+            None,
+            raw_bytes.clone(),
+        )),
+        place,
+    );
+    let refusal = proof_refused(ans);
+    assert_eq!(refusal.word, VALUE_NEVER_HELD);
+
+    assert!(v.open_asks().is_empty(), "no open Check-in ask may remain");
+    let rows = v.stored_rows();
+    assert!(
+        !rows.iter().any(|(k, _)| k.table == TABLE_WAITING),
+        "gate.waiting must stay empty on secret import nested hold"
+    );
+    assert!(
+        !rows.iter().any(|(k, _)| k.table == TABLE_HELD),
+        "gate.held must not retain an orphaned nested ingest ask"
+    );
+    assert!(
+        !rows.iter().any(|(k, _)| k.table == TABLE_SESSION),
+        "no masked unrecoverable memory.session row may be left behind"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|(k, _)| k.table == TABLE_SESSION_SPAN || k.table == TABLE_SESSION_BINDING),
+        "no orphaned custody span or binding rows may remain"
+    );
+    assert!(
+        v.tables_holding(secret.as_bytes()).is_empty(),
+        "zero clear-text secret bytes may exist in any stored table"
+    );
+    assert!(
+        v.large_bytes_holding(secret.as_bytes()).is_empty(),
+        "zero clear-text secret bytes may exist in any stored blob"
+    );
+    v.reopen();
+
+    // 2. Piecewise upload carrying a secret split across the chunk boundary: piece 1 stages an
+    //    encrypted chunk, piece 2 fails closed AND cleans up `gate.session_upload`.
+    let secret_pos = raw.find(&secret).expect("secret offset");
+    let split_at = secret_pos + 12;
+    let total = raw_bytes.len() as u64;
+    let mut part1 = session_asked(
+        "claude-code",
+        "held-secret-piecewise",
+        None,
+        raw_bytes[..split_at].to_vec(),
+    );
+    part1.snapshot = Some("snap-held-1".into());
+    part1.offset = Some(0);
+    part1.total = Some(total);
+    let ack: SessionImported = decode(
+        &proof_done(
+            v.call(
+                Some(proposer.key),
+                pack_source_import::verbs::SESSION,
+                plain_frame(&part1),
+                place,
+            ),
+            &pack_source_import::verbs::SESSION,
+        )
+        .0,
+    );
+    assert_eq!(ack.next, Some(split_at as u64));
+
+    let mut part2 = session_asked(
+        "claude-code",
+        "held-secret-piecewise",
+        None,
+        raw_bytes[split_at..].to_vec(),
+    );
+    part2.snapshot = Some("snap-held-1".into());
+    part2.offset = Some(split_at as u64);
+    part2.total = Some(total);
+    let p2_refusal = proof_refused(v.call(
+        Some(proposer.key),
+        pack_source_import::verbs::SESSION,
+        plain_frame(&part2),
+        place,
+    ));
+    assert_eq!(p2_refusal.word, VALUE_NEVER_HELD);
+
+    let rows_after_piece = v.stored_rows();
+    assert!(
+        !rows_after_piece
+            .iter()
+            .any(|(k, _)| k.table == TABLE_SESSION_UPLOAD),
+        "staged piecewise upload chunks must be cleaned up on nested hold refusal"
+    );
+    assert!(
+        !rows_after_piece
+            .iter()
+            .any(|(k, _)| k.table == TABLE_WAITING),
+        "gate.waiting must stay empty after piecewise nested hold refusal"
+    );
+    assert!(
+        !rows_after_piece
+            .iter()
+            .any(|(k, _)| k.table == TABLE_SESSION),
+        "no memory.session row may remain after piecewise nested hold refusal"
+    );
+    assert!(
+        v.tables_holding(secret.as_bytes()).is_empty(),
+        "zero clear-text secret bytes may remain in any stored table"
+    );
+    assert!(
+        v.large_bytes_holding(secret.as_bytes()).is_empty(),
+        "zero clear-text secret bytes may remain in any stored blob"
+    );
+    v.reopen();
+
+    // 3. Control proof: the same proposer with a non-secret session DOES trigger a real nested
+    //    hold into `gate.waiting` and lands once confirmed.
+    let plain_raw = claude_session_v1("safe-control-token").into_bytes();
+    let control = v.call(
+        Some(proposer.key),
+        pack_source_import::verbs::SESSION,
+        plain_frame(&session_asked(
+            "claude-code",
+            "held-control-clean",
+            None,
+            plain_raw,
+        )),
+        place,
+    );
+    assert!(
+        matches!(control, CallAnswer::Held { .. }),
+        "control non-secret call must exercise the real nested hold path"
+    );
+
+    // 4. Direct `Ran::WaitsOn` defense-in-depth inside `run_import_session`: even if the pack body
+    //    answers `Answer::waiting_on(..)` directly while secrets are present, Gate refuses fail-closed.
+    let steps = Steps::default();
+    let steered_build = Build::default()
+        .with_pack(pack_talk::declaration(), pack_talk::body())
+        .with_pack(
+            pack_source_import::declaration(),
+            Steered::new(pack_source_import::body(), steps.clone()),
+        );
+    let mut sv = ProofVault::open(steered_build);
+    sv.install(&pack_talk::declaration());
+    sv.install(&pack_source_import::declaration());
+    sv.never_ask_for_reversible_work();
+    let s_seat = sv.let_in_agent("steered-seat", Some(place));
+    sv.name_agent(s_seat.person);
+    let s_room = sv.make_room(place, &[s_seat.person]);
+    let _ = s_room;
+
+    let fake_held = HeldAct(test_id("direct-waits-on"));
+    steps.next(pack_source_import::verbs::SESSION, move |_| {
+        Ok(Answer::waiting_on(fake_held))
+    });
+    let steered_secret = synth_secret('W');
+    let steered_raw = claude_session_v1(&steered_secret).into_bytes();
+    let steered_refusal = proof_refused(sv.call(
+        Some(s_seat.key),
+        pack_source_import::verbs::SESSION,
+        plain_frame(&session_asked(
+            "claude-code",
+            "direct-waits",
+            None,
+            steered_raw,
+        )),
+        place,
+    ));
+    assert_eq!(steered_refusal.word, VALUE_NEVER_HELD);
+    assert!(
+        !sv.stored_rows()
+            .iter()
+            .any(|(k, _)| k.table == TABLE_WAITING),
+        "direct Ran::WaitsOn with secret must never write gate.waiting"
+    );
+    assert!(
+        sv.tables_holding(steered_secret.as_bytes()).is_empty(),
+        "zero clear-text secret bytes may remain after direct Ran::WaitsOn refusal"
+    );
+}
+
+#[test]
+fn session_ledger_is_scoped_by_place_across_siblings_and_parent_child() {
+    let world = test_id("place-scope-world");
+    let parent_place = Place::whole_world(world);
+    let sibling_a = Place {
+        relationship: Axis::One(test_id("rel-sibling-a")),
+        ..parent_place
+    };
+    let sibling_b = Place {
+        relationship: Axis::One(test_id("rel-sibling-b")),
+        ..parent_place
+    };
+    assert!(sibling_a.is_inside(&parent_place));
+    assert!(sibling_b.is_inside(&parent_place));
+    assert!(!sibling_a.is_inside(&sibling_b));
+
+    let build = Build::default()
+        .with_pack(pack_talk::declaration(), pack_talk::body())
+        .with_pack(
+            pack_source_import::declaration(),
+            pack_source_import::body(),
+        );
+    let mut v = ProofVault::open(build);
+    v.install(&pack_talk::declaration());
+    v.install(&pack_source_import::declaration());
+    v.never_ask_for_reversible_work();
+
+    let seat = v.let_in_agent("multi-place-seat", Some(parent_place));
+    v.name_agent(seat.person);
+    for place in [parent_place, sibling_a, sibling_b] {
+        v.make_room(place, &[seat.person]);
+    }
+
+    let copilot_v1 = [
+        json!({"type":"session.start","id":"e0","timestamp":"2026-10-01T10:00:00Z","data":{"sessionId":"shared-cop"}}),
+        json!({"type":"user.message","id":"e1","timestamp":"2026-10-01T10:00:01Z","data":{"content":"hello shared"}}),
+        json!({"type":"assistant.message","id":"e2","parentId":"e1","timestamp":"2026-10-01T10:00:02Z","data":{"content":"reply shared"}}),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    let copilot_v2 = format!(
+        "{copilot_v1}{}\n",
+        json!({"type":"user.message","id":"e3","parentId":"e2","timestamp":"2026-10-01T10:00:03Z","data":{"content":"follow-up at sibling b"}})
+    );
+
+    let ingest_at =
+        |v: &mut ProofVault, place: Place, native: &str, bytes: &[u8]| -> SessionImported {
+            decode(
+                &proof_done(
+                    v.call(
+                        Some(seat.key),
+                        pack_source_import::verbs::SESSION,
+                        plain_frame(&session_asked("copilot", native, None, bytes.to_vec())),
+                        place,
+                    ),
+                    &pack_source_import::verbs::SESSION,
+                )
+                .0,
+            )
+        };
+    let read_at = |v: &mut ProofVault, place: Place, sid: Id| -> Value {
+        decode::<SessionRead>(
+            &proof_done(
+                v.call(
+                    Some(seat.key),
+                    pack_talk::verbs::READ_SESSION,
+                    plain_frame(&ReadSessionArgs::start(sid)),
+                    place,
+                ),
+                &pack_talk::verbs::READ_SESSION,
+            )
+            .0,
+        )
+        .0
+    };
+
+    // (a) Two sibling places importing the identical `(source, native_session)`:
+    let a1 = ingest_at(&mut v, sibling_a, "events", copilot_v1.as_bytes());
+    let b1 = ingest_at(&mut v, sibling_b, "events", copilot_v1.as_bytes());
+    let sid_a = a1.session.expect("sibling A session");
+    let sid_b = b1.session.expect("sibling B session");
+    assert_eq!(a1.added, Some(2));
+    assert_eq!(b1.added, Some(2));
+    assert_ne!(
+        sid_a, sid_b,
+        "sibling places must have distinct session ids"
+    );
+
+    // Replaying at sibling A still matches sibling A's own ledger (not overwritten by sibling B).
+    let a_replay = ingest_at(&mut v, sibling_a, "events", copilot_v1.as_bytes());
+    assert_eq!(a_replay.session, Some(sid_a));
+    assert_eq!(a_replay.added, Some(0));
+
+    // Erasing sibling A establishes an erase fence at sibling A ONLY; sibling B stays intact and
+    // accepts appends.
+    let conv_a: Id =
+        serde_json::from_value(read_at(&mut v, sibling_a, sid_a)["conversation"].clone())
+            .expect("conv a");
+    v.erase(
+        &session_key(ConversationId(conv_a), SessionId(sid_a)),
+        sibling_a,
+    );
+    let a_after_erase = ingest_at(&mut v, sibling_a, "events", copilot_v2.as_bytes());
+    assert_eq!(a_after_erase.session, Some(sid_a));
+    assert_eq!(
+        a_after_erase.added,
+        Some(0),
+        "sibling A erase fence must block re-import at sibling A"
+    );
+    proof_refused(v.call(
+        Some(seat.key),
+        pack_talk::verbs::READ_SESSION,
+        plain_frame(&ReadSessionArgs::start(sid_a)),
+        sibling_a,
+    ));
+
+    let b_grown = ingest_at(&mut v, sibling_b, "events", copilot_v2.as_bytes());
+    assert_eq!(b_grown.session, Some(sid_b));
+    assert_eq!(
+        b_grown.added,
+        Some(1),
+        "sibling B must stay independent of sibling A's erase fence"
+    );
+    assert_eq!(
+        read_at(&mut v, sibling_b, sid_b)["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    // (b) Child place followed by its parent place (`sibling_b.is_inside(&parent_place)`):
+    //     Parent must NOT collide with child's ledger (`added: 0`) or overwrite child's ledger!
+    let p1 = ingest_at(&mut v, parent_place, "events", copilot_v1.as_bytes());
+    let sid_p = p1.session.expect("parent session");
+    assert_eq!(
+        p1.added,
+        Some(2),
+        "parent import must land independently without colliding with child ledger"
+    );
+    assert_ne!(
+        sid_p, sid_b,
+        "parent and child must have independent sessions"
+    );
+
+    // Child's own ledger must still be intact (not overwritten with parent's place).
+    let b_replay = ingest_at(&mut v, sibling_b, "events", copilot_v2.as_bytes());
+    assert_eq!(b_replay.session, Some(sid_b));
+    assert_eq!(b_replay.added, Some(0));
+
+    // Erasing a session at child BEFORE parent imports the same `(source, native_session)` must
+    // NOT apply the child's erase fence to the parent!
+    let fenced_log = [
+        json!({"type":"session.start","id":"f0","timestamp":"2026-10-01T11:00:00Z","data":{"sessionId":"fenced-cop"}}),
+        json!({"type":"user.message","id":"f1","timestamp":"2026-10-01T11:00:01Z","data":{"content":"child erased first"}}),
+        json!({"type":"assistant.message","id":"f2","parentId":"f1","timestamp":"2026-10-01T11:00:02Z","data":{"content":"child reply"}}),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    let child_fenced = ingest_at(&mut v, sibling_a, "events", fenced_log.as_bytes());
+    let child_fenced_sid = child_fenced.session.expect("child fenced session");
+    let child_fenced_conv: Id = serde_json::from_value(
+        read_at(&mut v, sibling_a, child_fenced_sid)["conversation"].clone(),
+    )
+    .expect("child fenced conv");
+    v.erase(
+        &session_key(
+            ConversationId(child_fenced_conv),
+            SessionId(child_fenced_sid),
+        ),
+        sibling_a,
+    );
+    assert_eq!(
+        ingest_at(&mut v, sibling_a, "events", fenced_log.as_bytes()).added,
+        Some(0),
+        "child erase fence must hold at child"
+    );
+    let parent_fenced = ingest_at(&mut v, parent_place, "events", fenced_log.as_bytes());
+    assert_eq!(
+        parent_fenced.added,
+        Some(2),
+        "child erase fence must never block parent place from landing its own session"
+    );
+    assert_ne!(parent_fenced.session, Some(child_fenced_sid));
+}
+
+#[test]
+fn nested_json_encoded_secrets_in_non_arguments_fields_reconstruct_verbatim() {
+    let place = Place {
+        relationship: Axis::One(test_id("nested-json-study")),
+        ..Place::whole_world(test_id("nested-json-world"))
+    };
+    let (mut v, seat, reader) = setup_session_vault(place);
+
+    let pem_output = synth_pem("OUT1");
+    let pem_text = synth_pem("TXT2");
+    let pem_codex = synth_pem("CDX3");
+    let token_raw_u = format!("sk-proj-\\u0041{}", "A".repeat(39));
+    let token_decoded = synth_secret('A');
+
+    // JSON-encoded strings stored inside non-"arguments" fields (`output`, `text`/`content`,
+    // and Codex `metadata` alongside a reparsed Codex `function_call` `arguments` -> `input`).
+    let output_json_str = format!(
+        "{{\"pem\":{},\"tok\":\"{token_raw_u}\"}}",
+        serde_json::to_string(&pem_output).unwrap()
+    );
+    let text_json_str = format!(
+        "{{\"wrapped_pem\":{}}}",
+        serde_json::to_string(&pem_text).unwrap()
+    );
+
+    let claude_raw = [
+        json!({
+            "type": "user",
+            "uuid": "nj-u1",
+            "timestamp": "2026-10-01T10:00:00Z",
+            "message": {
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "nj-t1",
+                    "content": output_json_str,
+                    "is_error": false
+                }]
+            }
+        }),
+        json!({
+            "type": "assistant",
+            "uuid": "nj-a1",
+            "parentUuid": "nj-u1",
+            "timestamp": "2026-10-01T10:00:01Z",
+            "message": {
+                "role": "assistant",
+                "content": [{
+                    "type": "text",
+                    "text": text_json_str
+                }]
+            }
+        }),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+
+    let landed: SessionImported = decode(
+        &proof_done(
+            v.call(
+                Some(seat.key),
+                pack_source_import::verbs::SESSION,
+                plain_frame(&session_asked(
+                    "claude-code",
+                    "nested-non-args",
+                    None,
+                    claude_raw.as_bytes().to_vec(),
+                )),
+                place,
+            ),
+            &pack_source_import::verbs::SESSION,
+        )
+        .0,
+    );
+    let sid = landed.session.expect("session id");
+    assert_eq!(landed.added, Some(2));
+
+    let read_page = |v: &mut ProofVault, key: Option<KeyHandle>| -> Value {
+        decode::<SessionRead>(
+            &proof_done(
+                v.call(
+                    key,
+                    pack_talk::verbs::READ_SESSION,
+                    plain_frame(&ReadSessionArgs::start(sid)),
+                    place,
+                ),
+                &pack_talk::verbs::READ_SESSION,
+            )
+            .0,
+        )
+        .0
+    };
+
+    let reader_page = read_page(&mut v, Some(reader.key));
+    let seat_page = read_page(&mut v, Some(seat.key));
+    let owner_page = read_page(&mut v, None);
+
+    // Non-privileged reader sees valid masked JSON strings with zero clear-text secret bytes.
+    let reader_output = reader_page["messages"][0]["parts"][0]["output"]
+        .as_str()
+        .expect("reader output string");
+    let reader_output_parsed: Value =
+        serde_json::from_str(reader_output).expect("masked output must stay valid JSON");
+    assert!(
+        reader_output_parsed["pem"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .all(|c| c == '*')
+    );
+    assert!(
+        reader_output_parsed["tok"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .all(|c| c == '*')
+    );
+    assert!(!reader_output.contains("BEGIN"));
+    assert!(!reader_output.contains("sk-proj-"));
+
+    let reader_text = reader_page["messages"][1]["parts"][0]["text"]
+        .as_str()
+        .expect("reader text string");
+    let reader_text_parsed: Value =
+        serde_json::from_str(reader_text).expect("masked text must stay valid JSON");
+    assert!(
+        reader_text_parsed["wrapped_pem"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .all(|c| c == '*')
+    );
+
+    // Ingester and Owner recover the EXACT original valid JSON strings byte-for-byte!
+    for page in [&seat_page, &owner_page] {
+        let got_output = page["messages"][0]["parts"][0]["output"]
+            .as_str()
+            .expect("output string");
+        assert!(
+            got_output == output_json_str,
+            "nested JSON in tool_result output must reconstruct verbatim"
+        );
+        let parsed_output: Value =
+            serde_json::from_str(got_output).expect("reconstructed output must be valid JSON");
+        assert!(parsed_output["pem"].as_str() == Some(pem_output.as_str()));
+        assert!(parsed_output["tok"].as_str() == Some(token_decoded.as_str()));
+
+        let got_text = page["messages"][1]["parts"][0]["text"]
+            .as_str()
+            .expect("text string");
+        let got_content = page["messages"][1]["content"]
+            .as_str()
+            .expect("content string");
+        assert!(
+            got_text == text_json_str,
+            "nested JSON in text part must reconstruct verbatim"
+        );
+        assert!(
+            got_content == text_json_str,
+            "nested JSON in message content must reconstruct verbatim"
+        );
+        let parsed_text: Value =
+            serde_json::from_str(got_text).expect("reconstructed text must be valid JSON");
+        assert!(parsed_text["wrapped_pem"].as_str() == Some(pem_text.as_str()));
+    }
+
+    // Also verify Codex: nested JSON in `session_meta` metadata uses OuterDecoded while reparsed
+    // `function_call` `arguments` -> `input.pem` still uses Decoded cleanly!
+    let meta_nested = format!(
+        "{{\"hdr_pem\":{}}}",
+        serde_json::to_string(&pem_codex).unwrap()
+    );
+    let call_args_json = format!("{{\"pem\":{}}}", serde_json::to_string(&pem_codex).unwrap());
+    let codex_raw = [
+        json!({"type":"session_meta","payload":{"id":"codex-nested-1","cwd":"/repo","note":meta_nested}}),
+        json!({"type":"response_item","payload":{"type":"function_call","call_id":"fc-1","name":"deploy","arguments":call_args_json}}),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    let codex_landed: SessionImported = decode(
+        &proof_done(
+            v.call(
+                Some(seat.key),
+                pack_source_import::verbs::SESSION,
+                plain_frame(&session_asked(
+                    "codex",
+                    "codex-nested-1",
+                    None,
+                    codex_raw.as_bytes().to_vec(),
+                )),
+                place,
+            ),
+            &pack_source_import::verbs::SESSION,
+        )
+        .0,
+    );
+    let codex_sid = codex_landed.session.expect("codex session");
+    let codex_owner = decode::<SessionRead>(
+        &proof_done(
+            v.call(
+                None,
+                pack_talk::verbs::READ_SESSION,
+                plain_frame(&ReadSessionArgs::start(codex_sid)),
+                place,
+            ),
+            &pack_talk::verbs::READ_SESSION,
+        )
+        .0,
+    )
+    .0;
+    let got_meta_note = codex_owner["metadata"]["session_meta"]["note"]
+        .as_str()
+        .expect("metadata note");
+    assert!(
+        got_meta_note == meta_nested,
+        "nested JSON in metadata must reconstruct verbatim"
+    );
+    let parsed_meta_note: Value = serde_json::from_str(got_meta_note)
+        .expect("reconstructed metadata note must be valid JSON");
+    assert!(parsed_meta_note["hdr_pem"].as_str() == Some(pem_codex.as_str()));
+    assert!(
+        codex_owner["messages"][0]["parts"][0]["input"]["pem"].as_str() == Some(pem_codex.as_str()),
+        "reparsed Codex function_call input.pem must still reconstruct as Decoded"
+    );
+}
+
+#[test]
+fn large_bound_json_payload_escapes_reconstructed_secrets_cleanly() {
+    let place = Place {
+        relationship: Axis::One(test_id("bound-json-study")),
+        ..Place::whole_world(test_id("bound-json-world"))
+    };
+    let (mut v, seat, reader) = setup_session_vault(place);
+
+    // Force large JSON objects/arrays (`> 256` bytes) into `PayloadKind::Json` bound blobs.
+    let set = v.set(
+        None,
+        pack_talk::keys::MESSAGE_SPLIT_AT,
+        SettingValue::Int(256),
+    );
+    v.done_or_confirmed(set, &Name::new("setting.set"));
+
+    let pem_obj = synth_pem("OBJ1");
+    let pem_nested = synth_pem("NST2");
+    let pem_arr = synth_pem("ARR3");
+    let quoted_pwd = ["Ab91", "\"cd", "\\ef", "82Gh"].concat();
+    let pad = "p".repeat(320);
+    let nested_json_val = format!(
+        "{{\"inner_pem\":{}}}",
+        serde_json::to_string(&pem_nested).unwrap()
+    );
+
+    let orig_input_obj = json!({
+        "pad": pad,
+        "pem": pem_obj,
+        "password": quoted_pwd,
+        "nested_json": nested_json_val,
+        "z_note": "line1\n\"quoted\"\\slash"
+    });
+    let orig_output_arr = json!([
+        {"type": "text", "text": format!("{pad} tail"), "password": quoted_pwd},
+        {"type": "text", "text": pem_arr}
+    ]);
+
+    let raw = [
+        json!({
+            "type": "assistant",
+            "uuid": "bj-a1",
+            "timestamp": "2026-10-01T10:00:00Z",
+            "message": {
+                "role": "assistant",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "bj-call-1",
+                    "name": "configure",
+                    "input": orig_input_obj
+                }]
+            }
+        }),
+        json!({
+            "type": "user",
+            "uuid": "bj-u1",
+            "parentUuid": "bj-a1",
+            "timestamp": "2026-10-01T10:00:01Z",
+            "message": {
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "bj-call-1",
+                    "content": orig_output_arr,
+                    "is_error": false
+                }]
+            }
+        }),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+
+    let landed: SessionImported = decode(
+        &proof_done(
+            v.call(
+                Some(seat.key),
+                pack_source_import::verbs::SESSION,
+                plain_frame(&session_asked(
+                    "claude-code",
+                    "big-bound-json",
+                    None,
+                    raw.as_bytes().to_vec(),
+                )),
+                place,
+            ),
+            &pack_source_import::verbs::SESSION,
+        )
+        .0,
+    );
+    let sid = landed.session.expect("session id");
+    assert_eq!(landed.added, Some(2));
+
+    let read_page = |v: &mut ProofVault, key: Option<KeyHandle>| -> Value {
+        decode::<SessionRead>(
+            &proof_done(
+                v.call(
+                    key,
+                    pack_talk::verbs::READ_SESSION,
+                    plain_frame(&ReadSessionArgs::start(sid)),
+                    place,
+                ),
+                &pack_talk::verbs::READ_SESSION,
+            )
+            .0,
+        )
+        .0
+    };
+
+    let reader_page = read_page(&mut v, Some(reader.key));
+    let seat_page = read_page(&mut v, Some(seat.key));
+    let owner_page = read_page(&mut v, None);
+
+    let obj_desc_reader = &reader_page["messages"][0]["parts"][0]["input"];
+    let arr_desc_reader = &reader_page["messages"][1]["parts"][0]["output"];
+    assert_eq!(obj_desc_reader["kind"].as_str(), Some("json"));
+    assert_eq!(arr_desc_reader["kind"].as_str(), Some("json"));
+    let obj_binding: Id = serde_json::from_value(obj_desc_reader["binding"].clone()).unwrap();
+    let arr_binding: Id = serde_json::from_value(arr_desc_reader["binding"].clone()).unwrap();
+
+    // (a) Non-privileged reader sees ONLY masked valid JSON with zero secret bytes.
+    let reader_obj_bytes =
+        read_all_vault_bytes(&mut v, Some(reader.key), place, sid, obj_binding, 0);
+    assert_eq!(
+        reader_obj_bytes.len() as u64,
+        obj_desc_reader["length"].as_u64().unwrap()
+    );
+    let reader_obj_val: Value =
+        serde_json::from_slice(&reader_obj_bytes).expect("masked object blob must be valid JSON");
+    assert!(
+        reader_obj_val["pem"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .all(|c| c == '*')
+    );
+    assert!(
+        reader_obj_val["password"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .all(|c| c == '*')
+    );
+    let reader_nested: Value =
+        serde_json::from_str(reader_obj_val["nested_json"].as_str().unwrap())
+            .expect("masked nested_json must remain valid JSON");
+    assert!(
+        reader_nested["inner_pem"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .all(|c| c == '*')
+    );
+    assert!(!String::from_utf8_lossy(&reader_obj_bytes).contains("BEGIN"));
+    assert!(!String::from_utf8_lossy(&reader_obj_bytes).contains("Ab91"));
+
+    let reader_arr_bytes =
+        read_all_vault_bytes(&mut v, Some(reader.key), place, sid, arr_binding, 0);
+    assert_eq!(
+        reader_arr_bytes.len() as u64,
+        arr_desc_reader["length"].as_u64().unwrap()
+    );
+    let reader_arr_val: Value =
+        serde_json::from_slice(&reader_arr_bytes).expect("masked array blob must be valid JSON");
+    assert!(
+        reader_arr_val[0]["password"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .all(|c| c == '*')
+    );
+    assert!(
+        reader_arr_val[1]["text"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .all(|c| c == '*')
+    );
+
+    // Nested consumer (even when called by Owner!) must also see masked valid JSON only.
+    let nested_req = ReadSessionArgs {
+        session: sid,
+        after: None,
+        binding: Some(obj_binding),
+        offset: Some(0),
+    };
+    let nested_first = decode::<SessionRead>(
+        &proof_done(
+            v.call(None, PROBE_READ, plain_frame(&nested_req), place),
+            &PROBE_READ,
+        )
+        .0,
+    )
+    .0;
+    let nested_bytes: Vec<u8> = nested_first["bytes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b.as_u64().unwrap() as u8)
+        .collect();
+    assert!(!String::from_utf8_lossy(&nested_bytes).contains("BEGIN"));
+    assert!(!String::from_utf8_lossy(&nested_bytes).contains("Ab91"));
+
+    // (b) Ingester and Owner recover valid, parseable JSON matching the EXACT original object &
+    //     array byte-for-byte, with descriptor lengths matching the full reconstructed byte stream.
+    let expected_obj_bytes = orig_input_obj.to_string().into_bytes();
+    let expected_arr_bytes = orig_output_arr.to_string().into_bytes();
+    for (key, page) in [(Some(seat.key), &seat_page), (None, &owner_page)] {
+        let obj_bytes = read_all_vault_bytes(&mut v, key, place, sid, obj_binding, 0);
+        assert_eq!(
+            obj_bytes.len() as u64,
+            page["messages"][0]["parts"][0]["input"]["length"]
+                .as_u64()
+                .unwrap(),
+            "descriptor length must match reconstructed PayloadKind::Json byte length"
+        );
+        assert!(
+            obj_bytes == expected_obj_bytes,
+            "reconstructed PayloadKind::Json object must match original byte-for-byte"
+        );
+        let parsed_obj: Value =
+            serde_json::from_slice(&obj_bytes).expect("reconstructed object must be valid JSON");
+        assert!(parsed_obj == orig_input_obj);
+        let parsed_nested: Value =
+            serde_json::from_str(parsed_obj["nested_json"].as_str().unwrap())
+                .expect("reconstructed nested_json inside bound Json blob must be valid JSON");
+        assert!(parsed_nested["inner_pem"].as_str() == Some(pem_nested.as_str()));
+
+        let arr_bytes = read_all_vault_bytes(&mut v, key, place, sid, arr_binding, 0);
+        assert_eq!(
+            arr_bytes.len() as u64,
+            page["messages"][1]["parts"][0]["output"]["length"]
+                .as_u64()
+                .unwrap(),
+            "descriptor length must match reconstructed PayloadKind::Json array length"
+        );
+        assert!(
+            arr_bytes == expected_arr_bytes,
+            "reconstructed PayloadKind::Json array must match original byte-for-byte"
+        );
+        let parsed_arr: Value =
+            serde_json::from_slice(&arr_bytes).expect("reconstructed array must be valid JSON");
+        assert!(parsed_arr == orig_output_arr);
+    }
+
+    // Zero clear-text secrets in any stored table or stored blob!
+    for secret_str in [&pem_obj, &pem_nested, &pem_arr, &quoted_pwd] {
+        assert!(v.tables_holding(secret_str.as_bytes()).is_empty());
+        assert!(v.large_bytes_holding(secret_str.as_bytes()).is_empty());
+    }
 }

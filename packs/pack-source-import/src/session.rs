@@ -474,9 +474,9 @@ pub fn replace_markers_and_collect_fields(
 
     for (i, msg) in messages.iter_mut().enumerate() {
         let base = format!("/messages/{i}");
-        walk_value(msg, &base, None, ingress, &mut collected);
+        walk_value(msg, &base, ingress, &mut collected);
     }
-    walk_value(metadata, "/metadata", None, ingress, &mut collected);
+    walk_value(metadata, "/metadata", ingress, &mut collected);
     collected
 }
 
@@ -490,34 +490,110 @@ fn escape_pointer_token(token: &str) -> String {
 fn walk_value(
     val: &mut Value,
     pointer: &str,
-    field_name: Option<&str>,
     ingress: &[IngressSpanInfo],
     collected: &mut [CollectedSpan],
 ) {
     match val {
         Value::String(s) => {
-            replace_in_string(s, pointer, field_name, ingress, collected);
+            replace_in_string(s, pointer, ingress, collected);
         }
         Value::Array(items) => {
             for (i, item) in items.iter_mut().enumerate() {
                 let child = format!("{pointer}/{i}");
-                walk_value(item, &child, None, ingress, collected);
+                walk_value(item, &child, ingress, collected);
             }
         }
         Value::Object(map) => {
             for (k, v) in map.iter_mut() {
                 let child = format!("{pointer}/{}", escape_pointer_token(k));
-                walk_value(v, &child, Some(k.as_str()), ingress, collected);
+                walk_value(v, &child, ingress, collected);
             }
         }
         _ => {}
     }
 }
 
+fn parse_hex4(bytes: &[u8]) -> Option<u16> {
+    if bytes.len() != 4 {
+        return None;
+    }
+    let mut val = 0u16;
+    for &b in bytes {
+        let digit = match b {
+            b'0'..=b'9' => (b - b'0') as u16,
+            b'a'..=b'f' => (b - b'a' + 10) as u16,
+            b'A'..=b'F' => (b - b'A' + 10) as u16,
+            _ => return None,
+        };
+        val = (val << 4) | digit;
+    }
+    Some(val)
+}
+
+fn scan_json_string_end(bytes: &[u8], open_quote: usize) -> Option<usize> {
+    let mut i = open_quote + 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            return Some(i);
+        }
+        if b < 0x20 {
+            return None;
+        }
+        if b == b'\\' {
+            if i + 1 >= bytes.len() {
+                return None;
+            }
+            match bytes[i + 1] {
+                b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => i += 2,
+                b'u' => {
+                    let u1 = parse_hex4(bytes.get(i + 2..i + 6)?)?;
+                    if (0xD800..=0xDBFF).contains(&u1) {
+                        if bytes.get(i + 6..i + 8) == Some(b"\\u")
+                            && let Some(u2) = bytes.get(i + 8..i + 12).and_then(parse_hex4)
+                            && (0xDC00..=0xDFFF).contains(&u2)
+                        {
+                            i += 12;
+                        } else {
+                            return None;
+                        }
+                    } else {
+                        i += 6;
+                    }
+                }
+                _ => return None,
+            }
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Returns `true` when `start..end` lies strictly inside an RFC 8259 JSON string literal within
+/// `s`, meaning `s` still carries a depth-0 JSON-encoded string (rather than a value already
+/// reparsed from JSON into a depth-1 field).
+fn marker_inside_json_string(s: &str, start: usize, end: usize) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'"'
+            && let Some(close) = scan_json_string_end(bytes, i)
+        {
+            if start > i && end <= close {
+                return true;
+            }
+            i = close + 1;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn replace_in_string(
     s: &mut String,
     pointer: &str,
-    field_name: Option<&str>,
     ingress: &[IngressSpanInfo],
     collected: &mut [CollectedSpan],
 ) {
@@ -530,7 +606,6 @@ fn replace_in_string(
     let mut out = String::with_capacity(s.len());
     let mut recorded: Vec<(usize, u64, u64)> = Vec::new();
     let mut pos = 0usize;
-    let is_json_encoded_field = field_name == Some("arguments");
     while pos < s.len() {
         let rest = &s[pos..];
         let next = ingress
@@ -544,17 +619,18 @@ fn replace_in_string(
         };
         out.push_str(&rest[..rel]);
         let span = &ingress[idx];
-        let rep_len = if is_json_encoded_field {
-            span.outer_decoded_length.unwrap_or(span.decoded_length)
-        } else {
-            span.decoded_length
+        let marker_start = pos + rel;
+        let marker_end = marker_start + span.marker.len();
+        let rep_len = match span.outer_decoded_length {
+            Some(outer_len) if marker_inside_json_string(s, marker_start, marker_end) => outer_len,
+            _ => span.decoded_length,
         };
         let mask_start = out.len() as u64;
         for _ in 0..rep_len {
             out.push('*');
         }
         recorded.push((idx, mask_start, rep_len));
-        pos += rel + span.marker.len();
+        pos = marker_end;
     }
     *s = out;
     for (idx, offset, length) in recorded {
