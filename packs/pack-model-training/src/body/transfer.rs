@@ -51,7 +51,7 @@ impl TrainBody {
 
 /// What a kept file's row holds of it: its pin, and the parts its bytes lie in. A row of before files were kept by kind
 /// and in parts holds the pin alone: its bytes are one part, under the pin's hash.
-fn pin_and_parts(row: &Row) -> Option<(FilePin, Vec<BlobHash>)> {
+pub(super) fn pin_and_parts(row: &Row) -> Option<(FilePin, Vec<BlobHash>)> {
     if let Ok(KeptFile(_, pin, parts)) = row.read_in_form() {
         return Some((pin, parts));
     }

@@ -6,13 +6,12 @@ what a line holds (`content`), the `order`, the `repeats`, and the `holdout`: ro
 a training part alone. `train.start` places a work order with the
 `gpu` pack on the owner's own machines; `train.start.outside` sends the training part to a service on the owner's
 key (a send: it asks). `train.take` checks every returned file against its hash and the trainer's report of
-fixed probes, and keeps the result as "kept, unproved": the pack's own replay of the probes is not built yet, so
-nothing binds from it. `train.result.file` reads a stretch (`from`, `len`) of one file of a taken result by its `name`,
+fixed probes, and keeps the result as "kept, unproved": nothing binds from it until `train.test` has replayed the probes
+and scored it. `train.result.file` reads a stretch (`from`, `len`) of one file of a taken result by its `name`,
 for the run's starter and the Owner, at the run's own place alone. With it comes what the run holds: the digest of the
 whole result, the pins of the training part and of the file, and `foreign_source`, true when words that are not the
-starter's own joined in the cut. A `len` of 0 asks for these alone. NOT BUILT YET (they refuse): `train.test` (scores
-the result on the held-out part), `train.bind` (an Owner's power: sets the seat's key to this exact result) and
-`train.unbind`. A yes to train is not a yes to serve.
+starter's own joined in the cut. A `len` of 0 asks for these alone. NOT BUILT YET (they refuse): `train.bind` (an
+Owner's power: sets the seat's key to this exact result) and `train.unbind`. A yes to train is not a yes to serve.
 
 ## Start by a skill
 
@@ -47,3 +46,30 @@ Owner at the run's own place alone: with no `input` the manifest (the program's 
 base's files, each by its name in the run's folder with its length and hash), and with one the `range` of its bytes.
 The unit then runs `argv` as it was pinned. It is shown these files alone, and starts only when each is still the one
 the run pinned.
+
+## Test a result
+
+`train.test` scores a taken result on the run's held-out part, in pairs with the version it would replace: the
+`incumbent`, a base kept by `train.base.keep`, or with none named the base the run started from. The run must have pinned
+probes (`evaluation`). Its rows are those of a decision, as the skill `train-decision` reads them: one JSON object a
+line, with `x` and with `y` 0 or 1. The call chooses:
+
+- `metric`: `Answers`, or `Error` for the squared error of the calibrated scores.
+- `margin`: `Noise` for a gain of more than twice its noise, or `Thousandths`. With none the Setting
+  `train.not_worse.margin` holds.
+- `answers`: the text a version writes for `no` and for `yes`, each with the id of its first token.
+- `probes`: the texts of the pinned probes, in the plan's order.
+- `campaign`: an id under which the outputs of several tests are found together.
+
+All of it is pinned with every held-out case before anything is scored: the run is `Testing` by the comparison's key. The
+host's evaluator then reads two pairs, both sides of a pair on the same texts: the checkpoint and its export on the
+probes, then the result and the incumbent on the cases. The run ends `Scored` (`better` when the result won and its
+export held on every probe), `Overlap`, or `TestFailed` with a word, which says nothing for the result:
+`train.pin_mismatch` and `train.insufficient_memory` are the evaluator's refusals to load a version.
+
+`train.read` answers every test of the run: what it pinned, the token ids and the differences of each probe, the cases
+gained and lost, each version's temperature (fitted on the training part), Brier score and calibration error, and the
+winner. A score is a fresh confirmation, or a measurement when an earlier test had scored some of its cases. The answer
+of each version to each case, and the evaluator's own frames, are records of Memory (`train.test.output`) that the test
+links, sealed as the parts of the set are. An erase of a case takes its answers and leaves the score. A run that was
+tested is the Owner's to discard, and all that its tests wrote goes with it.

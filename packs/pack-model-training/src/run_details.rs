@@ -5,7 +5,7 @@
 
 use super::{
     CheckpointPin, FileKind, FilePin, Measure, PartPin, PinnedPlan, ProbeOutcome, ProbePlan,
-    RunRow, RunSeen, RunState, RunsOn, Score, Seat,
+    RunRow, RunSeen, RunState, RunsOn, Score, Seat, TestSeen,
 };
 use crate::timeline::DataTimeline;
 use core_pack_api::SettingsInForce;
@@ -182,6 +182,7 @@ struct Tails {
     plan: Option<PinnedPlan>,
     /// The evidence of its take.
     evidence: Option<Evidence>,
+    tests: Vec<TestSeen>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -255,6 +256,7 @@ impl From<RunSeen> for Answered {
             mut row,
             score,
             files,
+            tests,
         } = seen;
         let mut receipt = row.receipt.take();
         let (plan, evidence) = receipt.as_mut().map_or((None, None), |receipt| {
@@ -270,6 +272,7 @@ impl From<RunSeen> for Answered {
                 files,
                 plan,
                 evidence,
+                tests,
             },
         }
     }
@@ -282,6 +285,7 @@ impl From<Answered> for RunSeen {
             files,
             plan,
             evidence,
+            tests,
         } = sent.tails;
         let receipt = receipt.map(|ReceiptSent(mut receipt)| {
             receipt.launch.plan = plan;
@@ -296,6 +300,7 @@ impl From<Answered> for RunSeen {
             },
             score: sent.score,
             files,
+            tests,
         }
     }
 }

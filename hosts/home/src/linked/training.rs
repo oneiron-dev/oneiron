@@ -34,7 +34,7 @@ pub(super) fn skills<W: FormWalker>(w: &mut W) {
     w.form::<RankAnswer>(names::RANK_ANSWER);
 }
 
-/// The forms of `train`: its verbs' and those of the port `train.compute` it offers.
+/// The forms of `train`: its verbs' and those of the two ports it offers, `train.compute` and `train.evaluator`.
 pub(super) fn train<W: FormWalker>(w: &mut W) {
     use pack_model_training::forms::*;
 
@@ -53,6 +53,8 @@ pub(super) fn train<W: FormWalker>(w: &mut W) {
     w.form::<StartInput<StartArgs>>(names::START_ARGS);
     w.form::<StartInput<StartOutsideArgs>>(names::START_OUTSIDE_ARGS);
     w.form::<BindArgs>(names::BIND_ARGS);
+    w.form::<TestArgs>(names::TEST_ARGS);
+    w.form::<PinTestArgs>(names::PIN_TEST_ARGS);
     w.form::<PinDispatchArgs>(names::PIN_DISPATCH_ARGS);
     w.form::<BaseFileIn>(names::BASE_FILE_IN);
     w.form::<FilePin>(names::FILE_PIN);
@@ -64,6 +66,8 @@ pub(super) fn train<W: FormWalker>(w: &mut W) {
     w.form::<ComputeFetch>(names::COMPUTE_FETCH);
     // A stretch of a returned file, as it is.
     w.bytes(names::COMPUTE_BYTES);
+    w.form::<EvaluatorAsk>(names::EVALUATOR_ASK);
+    w.form::<EvaluatorHeard>(names::EVALUATOR_HEARD);
 }
 
 /// The forms of `experiment`: its verbs' and those of the two ports it offers.

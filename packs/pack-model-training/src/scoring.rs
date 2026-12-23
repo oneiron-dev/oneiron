@@ -3,8 +3,8 @@
 //! naming that row's bytes; preference accuracy counts a positive margin as the chosen side ranked first (zero is a
 //! miss) with the mean margin beside it; a probability seat gets a temperature fitted on the TRAINING margins only,
 //! then Brier and ECE on the held-out margins, each pair counted in both orders. "Passed" is the plan's authored
-//! criterion, never the scorer's word. The spawn of the scorer and its score folder are dropped: the scorer is an
-//! order of `gpu-jobs` (`train.test`, not built yet).
+//! criterion, never the scorer's word. The spawn of the scorer and its score folder are dropped: the margins are the
+//! logits the evaluator answers to `train.test`.
 
 use crate::calibration;
 

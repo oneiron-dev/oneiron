@@ -9,6 +9,7 @@
 //! Every name the pack declares is a constant here. The forms are in [`forms`], the declaration in
 //! [`declaration()`], the body in [`body`].
 
+pub mod assessment;
 mod body;
 pub mod calibration;
 mod declaration;
@@ -43,6 +44,10 @@ pub mod kinds {
     pub const RESULT: Name = Name::new("train.result");
     /// The held-out score of a result and of the model it would replace.
     pub const SCORE: Name = Name::new("train.score");
+    /// One test of a result: what it pinned, and what it found.
+    pub const TEST: Name = Name::new("train.test");
+    /// What a version answered on one held-out case, and what the evaluator said of a test: records of Memory's.
+    pub const TEST_OUTPUT: Name = Name::new("train.test.output");
     /// A kept base's manifest, and each of its files with its large bytes, in a table of their own.
     pub const BASE: Name = Name::new("train.base");
     pub const BASE_FILE: Name = Name::new("train.base_file");
@@ -69,6 +74,8 @@ pub mod verbs {
     pub const DISCARD: Name = Name::new("train.discard");
     /// Reached from `train.start` and `train.start.outside` alone: commits a start's binding before its dispatch.
     pub const PIN_DISPATCH: Name = Name::new("train.pin_dispatch");
+    /// Reached from `train.test` alone: commits what a test is made of before anything is scored.
+    pub const PIN_TEST: Name = Name::new("train.pin_test");
     /// Reached from `train.discard` alone: commits the state `Discarding` before the discard's first delete.
     pub const MARK_DISCARDING: Name = Name::new("train.mark_discarding");
     /// The Owner ends a run that is dispatching or sent outside and cannot be settled: one-way, the copy at the
@@ -111,7 +118,8 @@ pub mod effects {
     pub const RUN_ROWS: Name = Name::new("train.run_rows");
 }
 
-/// The port it offers: an outside service trains for it (filled by a connector pack; none is designed).
+/// The ports it offers: an outside service trains for it (filled by a connector pack; none is designed), and the host's
+/// own supervised evaluator reads the versions of a test.
 pub mod ports {
     use core_pack_api::base::register::Name;
     pub const COMPUTE: Name = Name::new("train.compute");
@@ -121,6 +129,9 @@ pub mod ports {
     pub const COMPUTE_POLL: Name = Name::new("train.compute.poll");
     /// Read one stretch of one returned file.
     pub const COMPUTE_FETCH: Name = Name::new("train.compute.fetch");
+    /// Filled by the host (`hosts/home/src/training_serve.rs`): two versions by their bytes, one region for both.
+    pub const EVALUATOR: Name = Name::new("train.evaluator");
+    pub const EVALUATOR_RUN: Name = Name::new("train.evaluator.run");
 }
 
 /// The names of `gpu-jobs` this pack calls, byte for byte from its published names (fourth issue).
@@ -200,6 +211,12 @@ pub mod words {
     /// A version no start can use: it is not in use, its files hold none the command names, or they are not the
     /// files the run pinned.
     pub const SKILL_UNFIT: Name = Name::new("train.skill_unfit");
+    /// The evaluator holds other pins than it was sent for a version of a test: nothing was scored.
+    pub const PIN_MISMATCH: Name = Name::new("train.pin_mismatch");
+    /// The evaluator has no room for a version of a test: nothing was scored.
+    pub const INSUFFICIENT_MEMORY: Name = Name::new("train.insufficient_memory");
+    /// The evaluator did not answer for both versions of a test, whole and as it was asked: nothing was scored.
+    pub const NOT_EVALUATED: Name = Name::new("train.not_evaluated");
 
     pub const ERROR_WORDS: &[Name] = &[
         CUSTODY_FAILED,
@@ -219,6 +236,9 @@ pub mod words {
         DISPATCH_NOT_SETTLED,
         BASE_NOT_KEPT,
         SKILL_UNFIT,
+        PIN_MISMATCH,
+        INSUFFICIENT_MEMORY,
+        NOT_EVALUATED,
     ];
     pub const RECEIPT_WORDS: &[Name] = &[RETURNED, GIVEN_UP, GIVEN_UP_ORDER_MAY_STAND];
 }

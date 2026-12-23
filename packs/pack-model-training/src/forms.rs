@@ -15,10 +15,18 @@ mod run_details;
 pub mod skills;
 #[path = "start_plan.rs"]
 mod start_plan;
+#[path = "test_forms.rs"]
+mod test_forms;
 pub use run_details::{Attempt, AttemptEnd, Controls, Evidence, RunDetails, RunReceipt};
 pub use start_plan::{
     Base, Destination, Layout, PinnedPlan, PinnedVersion, Selected, SkillStart, StartInput,
     StartPlan,
+};
+pub use test_forms::{
+    AnswerPin, AnswerText, Answers, CasePin, EvaluatorAsk, EvaluatorHeard, EvaluatorModel,
+    EvidenceLink, LoadedHandle, Margin, Metric, OutputLink, Paired, PinTestArgs, PositionDelta,
+    ProbeDelta, Reading, Served, Standing, TestArgs, TestCriterion, TestFailure, TestOutcome,
+    TestPinned, TestPlan, TestRow, TestScored, TestSeen, VersionScore, Winner,
 };
 
 /// The names of the forms, as the declaration gives them.
@@ -39,6 +47,10 @@ pub mod names {
     pub const START_OUTSIDE_ARGS: Name = Name::new("train.form.start_outside_args");
     pub const BIND_ARGS: Name = Name::new("train.form.bind_args");
     pub const PIN_DISPATCH_ARGS: Name = Name::new("train.form.pin_dispatch_args");
+    pub const TEST_ARGS: Name = Name::new("train.form.test_args");
+    pub const PIN_TEST_ARGS: Name = Name::new("train.form.pin_test_args");
+    pub const EVALUATOR_ASK: Name = Name::new("train.form.evaluator_ask");
+    pub const EVALUATOR_HEARD: Name = Name::new("train.form.evaluator_heard");
     pub const COMPUTE_ASK: Name = Name::new("train.form.compute_ask");
     pub const COMPUTE_KEY: Name = Name::new("train.form.compute_key");
     pub const COMPUTE_STATE: Name = Name::new("train.form.compute_state");
@@ -123,7 +135,7 @@ pub enum RunsOn {
 
 /// The state of a run (the design's part 4). Every state past `Prepared` is written only from an answer that
 /// proves it: an order's id from `gpu.order.place`, a returned file set from the order's outputs or the service's
-/// poll, a score from the scorer's order, the seat's key read back for `Bound`.
+/// poll, a score from the evaluator's answers, the seat's key read back for `Bound`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunState {
     Prepared,
@@ -138,12 +150,15 @@ pub enum RunState {
         word: Name,
     },
     Taken,
+    /// A test is pinned and not over. `order`: the key of its comparison ([`TestRow`]).
     Testing {
         order: Id,
     },
+    /// By the last test. `better`: the result won, and its export holds on every probe.
     Scored {
         better: bool,
     },
+    /// Scored on cases that the run trained on as well: the score counts for nothing.
     Overlap,
     Binding,
     Bound,
@@ -171,8 +186,8 @@ pub enum RunState {
         workload: Option<Id>,
     },
     /// Every returned file matched its pin and is kept, the end was for this run and spec, and the trainer's probe
-    /// report holds; the pinned probes are NOT replayed by the pack's own check (it needs a serve of the bound
-    /// model: local-inference). Not `Returned`: nothing binds from it.
+    /// report holds; the pack has NOT replayed the pinned probes itself (`train.test` does). Not `Returned`: nothing
+    /// binds from it.
     KeptUnproved,
     /// A discard began: the state is committed before its first delete, and only a discard goes on from it, until
     /// both parts are gone and the run's row goes.
@@ -185,9 +200,13 @@ pub enum RunState {
         lead: Id,
         request: Id,
     },
+    /// The last test ended without a score, by this word: it says nothing for the result. Another may follow.
+    TestFailed {
+        word: Name,
+    },
 }
 
-/// `train.read`, `train.take`, `train.test`, `train.unbind`, `train.cancel`, `train.discard`: one run by its id.
+/// `train.read`, `train.take`, `train.unbind`, `train.cancel`, `train.discard`: one run by its id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunRef {
     pub run: Id,
@@ -478,7 +497,8 @@ pub struct RunRow {
     pub receipt: Option<RunReceipt>,
 }
 
-/// `train.read`'s answer: the run's row with its receipt, and what stands beside the run, its score and its files.
+/// `train.read`'s answer: the run's row with its receipt, and what stands beside the run, its score, its files and its
+/// tests.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "run_details::Answered", into = "run_details::Answered")]
 pub struct RunSeen {
@@ -487,6 +507,8 @@ pub struct RunSeen {
     pub score: Option<Score>,
     /// The files a take kept as the run's result, each by its pin, in path order.
     pub files: Vec<FilePin>,
+    /// Every test of the result, the earliest first. `score` is the last one's that has a score.
+    pub tests: Vec<TestSeen>,
 }
 
 /// `train.list`'s answer: the runs the caller is shown at the call's place.

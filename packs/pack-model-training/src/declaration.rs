@@ -1,7 +1,7 @@
 //! The declaration of the train pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{PACK, effects, gpu, keys, kinds, ports, skills, verbs, words};
+use crate::{PACK, assessment, effects, gpu, keys, kinds, ports, skills, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::decls::grant::owner_open_key;
@@ -42,7 +42,7 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     // NOT YET: the entry that hears `gpu.order_state` (the order's end wakes the take). An install refuses a heard
     // kind that nobody in the build declares, and `gpu-jobs` has not landed: `train.take` is called by hand until then.
-    d.ports_offered = vec![compute_port()];
+    d.ports_offered = vec![compute_port(), evaluator_port()];
     d.words = Words {
         purposes: [
             crate::pure::PURPOSE_SIDE,
@@ -50,6 +50,10 @@ pub fn declaration() -> Declaration {
             crate::pure::PURPOSE_SPEC,
             crate::pure::PURPOSE_RUN,
             crate::pure::PURPOSE_SOURCE,
+            assessment::PURPOSE_TEST,
+            assessment::PURPOSE_PLAN,
+            assessment::PURPOSE_OCCURRENCE,
+            assessment::PURPOSE_OUTPUT,
         ]
         .iter()
         .map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name"))
@@ -70,6 +74,7 @@ pub fn declaration() -> Declaration {
         powers: [
             verbs::TAKE,
             verbs::TEST,
+            verbs::PIN_TEST,
             verbs::PIN_DISPATCH,
             verbs::MARK_DISCARDING,
             gpu::ORDER_PLACE,
@@ -101,12 +106,16 @@ pub fn declaration() -> Declaration {
 /// Why a part of a set stays on the machine that cut it.
 pub const SET_STAYS: &str =
     "a part of a set holds people's words cut for one training on this machine";
+/// Why what a version of a test wrote stays there with it.
+pub const TEST_OUTPUT_STAYS: &str =
+    "what a version answered on a held-out case stays with the set the case was cut for";
 
 /// The kinds. A set part is a record of Memory's made from the rows it was cut from: an erase of one of them takes
 /// the part and its large bytes. A result (one row per returned file, with its large bytes) and a score hold no word
 /// of a person: they are rows beside the run in the pack's own table (`<run>/result/<file>`, `<run>/score`), and go
 /// with the run's row. Under the owner's ruling (TRAIN-Q1, 30 Nov) a model is not deleted for an erased row, so no
-/// erase of a source reaches them.
+/// erase of a source reaches them. A test's row (`<run>/test/<comparison>`) is such a row too. What a version answered
+/// in a test may say again what its case or its training said: it is a record made from them, and an erase takes it.
 fn declared_kinds() -> Vec<KindDecl> {
     // A part holds people's words cut for one training: the brief (section 2) does not say that it travels, so it
     // stays on the machine that cut it, its large bytes with it.
@@ -115,16 +124,23 @@ fn declared_kinds() -> Vec<KindDecl> {
         ..KindDecl::new(kinds::SET, TABLE_RECORD, Shape::Record)
     }
     .stays_on_one_machine(SET_STAYS);
+    let output = KindDecl {
+        erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK],
+        ..KindDecl::new(kinds::TEST_OUTPUT, TABLE_RECORD, Shape::Record)
+    }
+    .stays_on_one_machine(TEST_OUTPUT_STAYS);
     let run = KindDecl {
-        erased_with: vec![kinds::RESULT, kinds::SCORE],
+        erased_with: vec![kinds::RESULT, kinds::SCORE, kinds::TEST],
         ..KindDecl::new(kinds::RUN, kinds::TABLE_RUN, Shape::Table)
     };
     let base = |name: Name| KindDecl::new(name, kinds::TABLE_BASE, Shape::Table);
     vec![
         run,
         set,
+        output,
         KindDecl::new(kinds::RESULT, kinds::TABLE_RUN, Shape::Table),
         KindDecl::new(kinds::SCORE, kinds::TABLE_RUN, Shape::Table),
+        KindDecl::new(kinds::TEST, kinds::TABLE_RUN, Shape::Table),
         base(kinds::BASE),
         base(kinds::BASE_FILE),
     ]
@@ -151,6 +167,18 @@ fn compute_port() -> PortDecl {
             form::COMPUTE_FETCH,
             form::COMPUTE_BYTES,
         ))
+}
+
+/// The port the host fills with its supervised evaluator: a pack starts no worker and holds no pin of its runtime.
+fn evaluator_port() -> PortDecl {
+    let (ask, heard) = (form::EVALUATOR_ASK, form::EVALUATOR_HEARD);
+    let run = PortOperation::new(
+        ports::EVALUATOR_RUN,
+        Reach::Inside,
+        ask.clone(),
+        heard.clone(),
+    );
+    PortDecl::new(ports::EVALUATOR, ask, heard).with(run.host_filled())
 }
 
 /// The verbs. Every one acts at the call's place.
@@ -191,7 +219,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         work(verbs::TAKE, form::RUN_REF, Undo::OneWay)
             .calling(ports::COMPUTE, ports::COMPUTE_POLL)
             .calling(ports::COMPUTE, ports::COMPUTE_FETCH),
-        work(verbs::TEST, form::RUN_REF, Undo::OneWay),
+        work(verbs::TEST, form::TEST_ARGS, Undo::OneWay)
+            .calling(ports::EVALUATOR, ports::EVALUATOR_RUN),
+        // What a test is made of, committed before anything is scored: a later look cannot choose it again.
+        work(verbs::PIN_TEST, form::PIN_TEST_ARGS, Undo::OneWay),
         // Not built: both refuse every call, so neither promises the other as its undo until they are.
         work(verbs::BIND, form::BIND_ARGS, Undo::Unstated),
         work(verbs::UNBIND, form::RUN_REF, Undo::Unstated),

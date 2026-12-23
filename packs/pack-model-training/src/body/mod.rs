@@ -1,6 +1,7 @@
 //! The compiled body of the train pack. A body judges no power and writes nothing itself: it answers ids and states
 //! with a batch. Every state past `Prepared` is written from an answer that proves it.
 
+mod assess;
 mod base;
 mod gpu_order;
 mod inputs;
@@ -206,7 +207,7 @@ impl<'a> RunAccess<'a> {
     }
 }
 
-/// How a private inner continuation (`train.pin_dispatch` or `train.mark_discarding`) was
+/// How a private inner continuation (`train.pin_dispatch`, `train.pin_test` or `train.mark_discarding`) was
 /// authorized by its same-pack outer verb.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ContinuationAuth {
@@ -217,7 +218,7 @@ enum ContinuationAuth {
     ResumedHeld,
 }
 
-/// One checked start or discard authorizes just its own synchronous inner commit via `PENDING`.
+/// One checked start, test or discard authorizes just its own synchronous inner commit via `PENDING`.
 /// When Check-in holds the inner act, nothing is cached in process RAM: on resume, the Gate
 /// verifies the durable `gate.waiting` row against this exact act, actor, `for_whom`, place,
 /// verb, and arguments, and the inner verb re-evaluates live `RunAccess`.
@@ -1417,6 +1418,16 @@ impl TrainBody {
         }
         let parts = Self::check_discard_parts(view, core, &body, &access, false)?;
         let memory = core.memory();
+        // What a test wrote is sealed, as the parts are. A record an erase took is not given either: as for a part, its
+        // absence proves nothing to anyone but the Owner.
+        let records = assess::records_of(&assess::tests_beside(view, run));
+        let given = |key: &RowKey| memory.read_row(view, key).is_some();
+        if !records.iter().all(given) && !access.opened() {
+            return refuse(
+                words::PART_GONE,
+                "what a test of the run wrote is not given to this act: the Owner discards the run",
+            );
+        }
         if body.state != RunState::Discarding {
             let mark = RunOutcome {
                 run,
@@ -1444,12 +1455,14 @@ impl TrainBody {
                 InnerCall::Refused(refusal) => return Err(refusal),
             }
         }
-        // The rows beside the run (each result file with its large bytes, the score) go in the same batch as the run.
+        // The rows beside the run (each result file with its large bytes, the score, the tests) go in the same batch as
+        // the run, and what the tests wrote goes with them.
+        let written = self.forget(cx, view, core, records)?;
         let beside = beside_run(run, b"");
         let batch = view
             .scan(&kinds::TABLE_RUN, &beside.key)
             .into_iter()
-            .fold(Batch::new().delete(run_key(run)), |batch, (key, _)| {
+            .fold(written.delete(run_key(run)), |batch, (key, _)| {
                 batch.delete(RowKey::new(kinds::TABLE_RUN, key))
             });
         done(
@@ -1461,7 +1474,7 @@ impl TrainBody {
         )
     }
 
-    /// `train.read`: one run at the call's place, with its score and the files of its result.
+    /// `train.read`: one run at the call's place, with its score, the files of its result and its tests.
     fn read(
         &self,
         cx: &ActContext,
@@ -1479,6 +1492,7 @@ impl TrainBody {
             row,
             score,
             files,
+            tests: assess::tests_beside(view, run),
         };
         done(&seen, Batch::new())
     }
@@ -1534,6 +1548,10 @@ impl CompiledBody for TrainBody {
             self.mark_discarding(cx, view, core, run_ref(self)?)
         } else if name == &verbs::TAKE {
             self.take(cx, view, core, run_ref(self)?)
+        } else if name == &verbs::TEST {
+            self.test(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::PIN_TEST {
+            self.pin_test(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::CANCEL {
             self.cancel(cx, view, core, run_ref(self)?)
         } else if name == &verbs::BASE_KEEP_FILE {
@@ -1552,9 +1570,8 @@ impl CompiledBody for TrainBody {
             self.inputs(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::RESULT_FILE {
             self.result_file(cx, view, core, self.args(name, cx, input)?)
-        } else if [verbs::TEST, verbs::BIND, verbs::UNBIND].contains(name) {
-            // Not built in this run: `train.test` places the scorer's order (its workload's form is not published by
-            // `gpu-jobs`), and a bind's nested set needs the core's setting forms in the contract (TRAIN-N1).
+        } else if [verbs::BIND, verbs::UNBIND].contains(name) {
+            // Not built in this run: a bind's nested set needs the core's setting forms in the contract (TRAIN-N1).
             refuse(words::NO_SUCH_ENTRY, format!("{name} is not built yet"))
         } else {
             refuse(words::NO_SUCH_ENTRY, format!("no entry {name}"))

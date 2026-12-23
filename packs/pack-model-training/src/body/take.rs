@@ -1,7 +1,7 @@
 //! `train.take` and the entry that hears an order's end: every returned file is checked against its pin before it
 //! is kept (`returned.rs`). "Kept, unproved" is written only after every file matched; one mismatch is
-//! `train.custody_failed`. "Returned" waits for the pack's own replay of the pinned probes. Whatever a run that is over
-//! left, what the compute told of it goes into the run's receipt (`receipt.rs`).
+//! `train.custody_failed`. No take writes "Returned": the pack's own replay of the pinned probes is `train.test`'s.
+//! Whatever a run that is over left, what the compute told of it goes into the run's receipt (`receipt.rs`).
 
 use super::returned::{Left, bring_home};
 use super::{PART_BYTES, TrainBody, beside_run, decode, done, nested, receipt, refuse};
@@ -121,8 +121,8 @@ impl TrainBody {
                     let beside = [b"result/".as_slice(), file.1.name.as_bytes()].concat();
                     batch = file.put(batch, beside_run(run, &beside), kinds::RESULT, row.place);
                 }
-                // Not `Returned`: the pinned probes are not replayed by the pack's own check (it waits for a serve of
-                // the bound model, local-inference), so the custody is not proved and nothing binds from this run.
+                // Not `Returned`: the pack has not replayed the pinned probes itself (`train.test` does), so the custody
+                // is not proved and nothing binds from this run.
                 RunState::KeptUnproved
             }
             Left::GaveUp(why) => RunState::GivenUp { why },

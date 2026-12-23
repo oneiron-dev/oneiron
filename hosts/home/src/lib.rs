@@ -3,3 +3,4 @@
 //! share this crate's copy. A test that names a pack's `forms` and nothing else of this crate says `use host_home as _;`.
 
 pub mod linked;
+pub mod training_serve;

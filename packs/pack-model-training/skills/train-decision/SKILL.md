@@ -85,8 +85,8 @@ then to 0.125, then to 0.5625.
 - Rows of one source are not independent: keep one row a source, or average `d` within each source and count sources.
 - Keep the new weight only when the gain is more than twice its noise. Otherwise keep the old one and say that no
   difference was seen. The error can improve while the answers do not.
-- This evaluation is yours to run: `train.test` and `train.bind` are not built yet, and nothing here puts a weight in
-  use.
+- In the vault `train.test` runs this evaluation on a result that `train.take` kept, against its base or another kept
+  version. `train.bind` is not built yet, and nothing here puts a weight in use.
 
 ## Fork it
 

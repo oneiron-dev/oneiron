@@ -3,7 +3,8 @@
 //! the door over MCP for a harness ([`host_mcp`]), each call proved by the key in that folder.
 //! `oneiron session-messages <session>` prints a stored session as one Messages history, its secrets taken out
 //! ([`session_out`]). `oneiron --as <folder> train-stage <run> --local-scope <file>` lays out the files a training run
-//! pinned for the unit that trains it ([`training`]).
+//! pinned for the unit that trains it ([`training`]). Told of a local runtime, it also evaluates the results of such
+//! runs ([`training_serve`]).
 
 mod inference;
 mod resident_command;
@@ -12,7 +13,7 @@ pub mod start_judgment;
 mod start_rank;
 mod training;
 
-use host_home::linked;
+use host_home::{linked, training_serve};
 use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 use std::process::ExitCode;
@@ -44,7 +45,12 @@ fn main() -> ExitCode {
     if let Some(code) = host_mcp::command(&args, || linked::linked().forms) {
         return code;
     }
-    host_node::program::main_with_ports("oneiron", linked::linked, inference::configure_ports)
+    host_node::program::main_with_ports("oneiron", linked::linked, configure_ports)
+}
+
+fn configure_ports(ports: &mut core_gate::Ports) {
+    inference::configure_ports(ports);
+    training_serve::configure_ports(ports);
 }
 
 fn attach(vault: &str, wanted: &str) -> ExitCode {

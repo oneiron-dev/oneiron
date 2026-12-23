@@ -78,16 +78,18 @@ impl Exchange {
 /// The program of the played worker, compiled once in a test's process.
 fn program() -> &'static [u8] {
     static PROGRAM: OnceLock<Vec<u8>> = OnceLock::new();
-    PROGRAM.get_or_init(|| {
-        let folder = a_folder();
-        let program = folder.path().join("worker");
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let source = source.join("src/models/recorded_worker/program.rs");
-        let mut rustc = Command::new(Path::new(env!("CARGO")).with_file_name("rustc"));
-        rustc.arg("--edition=2024").arg(source);
-        said(output_of(rustc.arg("-o").arg(&program)));
-        std::fs::read(program).expect("the program is compiled")
-    })
+    PROGRAM.get_or_init(|| compiled("src/models/recorded_worker/program.rs"))
+}
+
+/// A worker's program, compiled by `rustc` alone from this source in the crate.
+pub(super) fn compiled(source: &str) -> Vec<u8> {
+    let folder = a_folder();
+    let program = folder.path().join("worker");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(source);
+    let mut rustc = Command::new(Path::new(env!("CARGO")).with_file_name("rustc"));
+    rustc.arg("--edition=2024").arg(source);
+    said(output_of(rustc.arg("-o").arg(&program)));
+    std::fs::read(program).expect("the program is compiled")
 }
 
 /// A worker that will say these exchanges, each to the host's next request. A second start says them from the first.

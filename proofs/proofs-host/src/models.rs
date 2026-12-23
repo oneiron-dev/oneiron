@@ -1,8 +1,10 @@
 //! A pack's body called by itself, on rows a test lays out and with scripted answers of its ports: for the packs of
 //! the model's place, whose rules are read from what a body asked of a port and from the plan of a window. No Gate
 //! judges such a call; what is stored, held or allowed is a test's on [`crate::Vault`]. [`recorded_worker`] is a
-//! model's worker played back for a host that starts one, and [`live_worker`] the released one itself.
+//! model's worker played back for a host that starts one, [`decision_worker`] one that computes its answers, and
+//! [`live_worker`] the released one itself.
 
+pub mod decision_worker;
 pub mod live_worker;
 pub mod recorded_worker;
 
