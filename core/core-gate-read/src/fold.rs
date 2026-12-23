@@ -1288,6 +1288,7 @@ fn fold_vault(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
         f.scope = Default::default();
         f.once_yes = Default::default();
         std::sync::Arc::make_mut(&mut f.values.setting_act_signers).clear();
+        std::sync::Arc::make_mut(&mut f.values.batch_pack_once_spent).clear();
         f.hold_machine_ends_again();
     }
     Ok(())
@@ -2560,18 +2561,19 @@ fn fold_replica(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
 /// named for each pack, so that a catalogue row that arrives is proved by the installer's signed word and not by the
 /// machine that sent it. Its signer acts as an Owner, or holds the power of a verb that drafts it, as the act knew
 /// the Grants; else it counts for nothing and Pack's part is unchanged.
+enum ConsumedPackOnce {
+    Single(Id),
+    Batch { once_id: Id, expected_pins: usize },
+}
+
 fn fold_pack(
     f: &mut Folded,
     view: &dyn View,
     cx: &FoldContext<'_>,
     act: &SignedAct,
 ) -> Result<(), Refusal> {
-    let core_pack::InstallAct { pin } = postcard::from_bytes(&act.body.payload).map_err(|_| {
-        Refusal::new(
-            core_pack::words::NOT_PROVED,
-            "the payload of an install act does not read",
-        )
-    })?;
+    let (core_pack::InstallAct { pin }, batch_witness) =
+        crate::opening::decode_pack_install_payload(&act.body.payload)?;
     let owner = signer_proves(f, act).is_some_and(|p| owner_grade_at(f, act, &p));
     let opened = signer_act_power_opened_at(
         f,
@@ -2582,10 +2584,35 @@ fn fold_pack(
         &Reach::Vault,
     )
     .is_granted();
-    let digest = crate::opening::OnceTarget::PackInstall { pin: pin.clone() }.digest();
     let consumed_once = if owner || opened {
         None
+    } else if let Some(witness) = batch_witness {
+        if crate::opening::is_canonical_batch_upgrade_pins(&witness.pins)
+            && witness.pins.contains(&pin)
+        {
+            let expected_pins = witness.pins.len();
+            let batch_digest =
+                crate::opening::OnceTarget::PackAcceptNonWideningUpgrades { pins: witness.pins }
+                    .digest();
+            once_yes::matching_batch_pack_once_yes(
+                &f.once_yes,
+                &f.values.batch_pack_once_spent,
+                f,
+                view,
+                cx,
+                act,
+                &pin.name,
+                batch_digest,
+            )
+            .map(|once_id| ConsumedPackOnce::Batch {
+                once_id,
+                expected_pins,
+            })
+        } else {
+            None
+        }
     } else {
+        let digest = crate::opening::OnceTarget::PackInstall { pin: pin.clone() }.digest();
         once_yes::matching_opening_once_yes(
             &f.once_yes,
             f,
@@ -2617,6 +2644,7 @@ fn fold_pack(
                 )
             })
         })
+        .map(ConsumedPackOnce::Single)
     };
     if !owner
         && !opened
@@ -2633,9 +2661,30 @@ fn fold_pack(
             ),
         ));
     }
-    f.pins.entry(pin.name).or_default().insert(pin.hash.0);
-    if let Some(once_id) = consumed_once {
-        f.once_yes.spend(once_id, act.id().0);
+    f.pins
+        .entry(pin.name.clone())
+        .or_default()
+        .insert(pin.hash.0);
+    match consumed_once {
+        Some(ConsumedPackOnce::Single(once_id)) => {
+            f.once_yes.spend(once_id, act.id().0);
+        }
+        Some(ConsumedPackOnce::Batch {
+            once_id,
+            expected_pins,
+        }) => {
+            let spent_count = {
+                let spent = std::sync::Arc::make_mut(&mut f.values.batch_pack_once_spent)
+                    .entry(once_id)
+                    .or_default();
+                spent.insert(pin.name, act.id().0);
+                spent.len()
+            };
+            if spent_count >= expected_pins {
+                f.once_yes.spend(once_id, act.id().0);
+            }
+        }
+        None => {}
     }
     Ok(())
 }
@@ -3441,6 +3490,10 @@ mod tests {
         assert_eq!(x.copies, y.copies);
         assert_eq!(x.scope, y.scope);
         assert_eq!(x.once_yes, y.once_yes, "the signed once-yes approvals");
+        assert_eq!(
+            x.values.batch_pack_once_spent, y.values.batch_pack_once_spent,
+            "the batch pack once-yes spend ledger"
+        );
         assert_eq!(x.values.ends, y.values.ends, "the proved ends held");
         assert_eq!(x.rooted, y.rooted);
         assert_eq!(x.order(), y.order());

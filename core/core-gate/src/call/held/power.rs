@@ -1245,6 +1245,7 @@ fn verify_direct_once_basis(
         )?;
         let once_ok = read.folded.once_yes.for_ask(&ask.id).is_some_and(|entry| {
             entry.spent_by.is_none()
+                && !read.folded.has_batch_pack_once_spent(&entry.act)
                 && !entry.yes.program
                 && (!meta.requires_owner() || (entry.approver_is_owner && entry.approver_step_up))
                 && settlement.by.contains(&entry.approver)

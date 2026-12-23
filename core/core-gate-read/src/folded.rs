@@ -231,6 +231,10 @@ pub(crate) struct Values {
     /// used so derived legacy opening Grant sources keep their actual originating signer.
     pub(crate) setting_act_signers:
         Arc<BTreeMap<Id, (core_grant::Giver, Option<core_grant::GrantId>)>>,
+    /// Per-pack consumption ledger for `pack.accept_non_widening_upgrades` once-yes approvals:
+    /// maps `once_yes_act_id -> (pack_name -> consuming_install_act_id)` so each named pin in an
+    /// approved batch authorizes at most one `ACT_INSTALL`.
+    pub(crate) batch_pack_once_spent: Arc<BTreeMap<Id, BTreeMap<Name, Id>>>,
 }
 
 impl Values {
@@ -249,6 +253,7 @@ impl Values {
             active_descriptors: Arc::new(Vec::new()),
             active_descriptors_by_verb: Arc::new(BTreeMap::new()),
             setting_act_signers: Arc::new(BTreeMap::new()),
+            batch_pack_once_spent: Arc::new(BTreeMap::new()),
         }
     }
 }
@@ -511,6 +516,15 @@ impl Folded {
         }
         self.active_act_power_descriptors(tables)
             .find(|d| d.verb() == lookup)
+    }
+
+    /// True when at least one pin of a batch `pack.accept_non_widening_upgrades` once-yes has
+    /// already been consumed in the fold.
+    pub fn has_batch_pack_once_spent(&self, once_act: &Id) -> bool {
+        self.values
+            .batch_pack_once_spent
+            .get(once_act)
+            .is_some_and(|spent| !spent.is_empty())
     }
 
     /// In-force pinned declarations currently folded on this state.

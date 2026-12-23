@@ -43,11 +43,11 @@ pub mod scope;
 pub mod setting;
 
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
+use core_base::register::{Name, Refusal};
 use core_decls::grant::HolderKind;
-use core_rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::{ActContext, EffectDecl, VerbDecl};
 use core_people::{PersonId, PersonKind};
-use core_base::register::{Name, Refusal};
+use core_rows::memory::{WriteContext, Writer, WriterClass};
 use core_rows::scope::Place;
 use core_rows::store::{Batch, KindDecl};
 use serde::Serialize;
@@ -57,22 +57,41 @@ use serde::de::DeserializeOwned;
 // Called by `tables.rs` and `verbs.rs` (G2) at the merge; until then only the tests call it.
 #[allow(dead_code)]
 pub(crate) fn verbs() -> Vec<CoreVerb> {
-    [memory::verbs(), scope::verbs(), setting::verbs(), pack::verbs(), project::verbs(), schedule::verbs()].concat()
+    [
+        memory::verbs(),
+        scope::verbs(),
+        setting::verbs(),
+        pack::verbs(),
+        project::verbs(),
+        schedule::verbs(),
+    ]
+    .concat()
 }
 
 /// The declarations part A adds to the core's own declaration: every verb of [`verbs`] but the
 /// seven that `core_pack::declaration_part()` declares already.
 #[allow(dead_code)]
 pub(crate) fn declarations() -> Vec<VerbDecl> {
-    let packs: Vec<Name> = core_pack::declaration_part().verbs.into_iter().map(|v| v.name).collect();
-    verbs().into_iter().map(|v| v.decl).filter(|d| !packs.contains(&d.name)).collect()
+    let packs: Vec<Name> = core_pack::declaration_part()
+        .verbs
+        .into_iter()
+        .map(|v| v.name)
+        .collect();
+    verbs()
+        .into_iter()
+        .map(|v| v.decl)
+        .filter(|d| !packs.contains(&d.name))
+        .collect()
 }
 
 /// The effects part A's verbs reach that are named by a notion of part A. None of them is guarded;
 /// the guarded ones are Check-in's.
 #[allow(dead_code)]
 pub fn effects() -> Vec<EffectDecl> {
-    let plain = |name| EffectDecl { name, guarded: false };
+    let plain = |name| EffectDecl {
+        name,
+        guarded: false,
+    };
     vec![
         plain(memory::EFFECT_CONTENT),
         plain(scope::EFFECT_ROSTER),
@@ -92,7 +111,10 @@ pub fn kinds() -> Vec<KindDecl> {
 /// The purposes of the ids part A's bodies make.
 #[allow(dead_code)]
 pub fn purposes() -> Vec<Name> {
-    vec![Name::new(scope::PURPOSE_ROOM.as_str()), Name::new(scope::PURPOSE_THREAD.as_str())]
+    vec![
+        Name::new(scope::PURPOSE_ROOM.as_str()),
+        Name::new(scope::PURPOSE_THREAD.as_str()),
+    ]
 }
 
 /// The words a refusal of a body of part A can end in (besides the lower notions' own).
@@ -124,8 +146,17 @@ pub mod words {
     pub const PACK_ACTOR_UNNAMED: Name = Name::new("gate.pack_actor_unnamed");
 
     pub const ALL: &[Name] = &[
-        INPUT_UNREADABLE, ACTOR_NOT_A_PERSON, ACTOR_NOT_IN, UNKNOWN_KIND, OUTSIDE_THE_PLACE, NO_SUCH_ROSTER, NOT_OWN_ROW,
-        SIGNER_NOT_ACTOR, PACK_ACTOR_UNNAMED, ROW_OF_A_PACKS_KIND, ADMISSION_NOT_OWN_ACT,
+        INPUT_UNREADABLE,
+        ACTOR_NOT_A_PERSON,
+        ACTOR_NOT_IN,
+        UNKNOWN_KIND,
+        OUTSIDE_THE_PLACE,
+        NO_SUCH_ROSTER,
+        NOT_OWN_ROW,
+        SIGNER_NOT_ACTOR,
+        PACK_ACTOR_UNNAMED,
+        ROW_OF_A_PACKS_KIND,
+        ADMISSION_NOT_OWN_ACT,
     ];
 }
 
@@ -141,24 +172,44 @@ pub fn words() -> Vec<Name> {
 
 /// The arguments inside the frame of an input, read as the verb's declaration says: a frame that
 /// lacks what the declaration reads, or carries what it does not, is refused (`pack.input_frame`).
-pub(crate) fn frame_args(decl: &VerbDecl, cx: &ActContext, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+pub(crate) fn frame_args(
+    decl: &VerbDecl,
+    cx: &ActContext,
+    input: &[u8],
+) -> Result<Vec<u8>, Refusal> {
     Ok(core_pack_api::read_input(decl, &cx.place, input)?.args)
 }
 
 /// The verb's own form, decoded with postcard from the frame's arguments.
-pub(crate) fn args<T: DeserializeOwned>(decl: &VerbDecl, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+pub(crate) fn args<T: DeserializeOwned>(
+    decl: &VerbDecl,
+    cx: &ActContext,
+    input: &[u8],
+) -> Result<T, Refusal> {
     let bytes = frame_args(decl, cx, input)?;
-    postcard::from_bytes(&bytes)
-        .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the input of {} is not of its form {}", decl.name, decl.input)))
+    postcard::from_bytes(&bytes).map_err(|_| {
+        Refusal::new(
+            words::INPUT_UNREADABLE,
+            format!(
+                "the input of {} is not of its form {}",
+                decl.name, decl.input
+            ),
+        )
+    })
 }
 
 pub(crate) fn encode<T: Serialize>(value: &T) -> Vec<u8> {
-    postcard::to_allocvec(value).expect("an output form holds ids, names, numbers, text and lists, which always encode")
+    postcard::to_allocvec(value)
+        .expect("an output form holds ids, names, numbers, text and lists, which always encode")
 }
 
 /// The answer of a write: its output and its batch.
 pub(crate) fn answer<T: Serialize>(output: &T, batch: Batch) -> CoreAnswer {
-    CoreAnswer { output: encode(output), batch, acts: Vec::new() }
+    CoreAnswer {
+        output: encode(output),
+        batch,
+        acts: Vec::new(),
+    }
 }
 
 /// The answer of a read: its output and an empty batch (the Gate refuses a read that wrote,
@@ -168,15 +219,23 @@ pub(crate) fn read_answer<T: Serialize>(output: &T) -> CoreAnswer {
 }
 
 /// The proved actor as a person of the vault, with People's kind for it.
-pub(crate) fn person_of(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<(PersonId, PersonKind), Refusal> {
-    let person = cx
-        .actor
-        .as_person()
-        .ok_or_else(|| Refusal::new(words::ACTOR_NOT_A_PERSON, "only a person of the vault makes this move"))?;
+pub(crate) fn person_of(
+    cx: &ActContext,
+    facts: &CoreFacts<'_>,
+) -> Result<(PersonId, PersonKind), Refusal> {
+    let person = cx.actor.as_person().ok_or_else(|| {
+        Refusal::new(
+            words::ACTOR_NOT_A_PERSON,
+            "only a person of the vault makes this move",
+        )
+    })?;
     let people = &facts.folded.people;
     match people.kind(&person) {
         Some(kind) if people.is_in(&person) => Ok((person, kind)),
-        _ => Err(Refusal::new(words::ACTOR_NOT_IN, "the proved person is not in the vault")),
+        _ => Err(Refusal::new(
+            words::ACTOR_NOT_IN,
+            "the proved person is not in the vault",
+        )),
     }
 }
 
@@ -191,12 +250,21 @@ pub(crate) fn writer_of(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<Writer
         },
         HolderKind::Machine | HolderKind::Pack => WriterClass::Outside,
     };
-    Ok(Writer { id: cx.actor.id, class })
+    Ok(Writer {
+        id: cx.actor.id,
+        class,
+    })
 }
 
 /// What the Gate hands every write of Memory: the writer and the act's moment on the recording clock.
-pub(crate) fn write_context(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<WriteContext, Refusal> {
-    Ok(WriteContext { writer: writer_of(cx, facts)?, at: cx.at })
+pub(crate) fn write_context(
+    cx: &ActContext,
+    facts: &CoreFacts<'_>,
+) -> Result<WriteContext, Refusal> {
+    Ok(WriteContext {
+        writer: writer_of(cx, facts)?,
+        at: cx.at,
+    })
 }
 
 /// A move on a row that is there: the row must sit inside the place the act was judged at, so the
@@ -206,17 +274,21 @@ pub(crate) fn inside_act_place(cx: &ActContext, row_place: &Place) -> Result<(),
     if row_place.is_inside(&cx.place) {
         Ok(())
     } else {
-        Err(Refusal::new(words::OUTSIDE_THE_PLACE, "the row named sits outside the place the act was judged at"))
+        Err(Refusal::new(
+            words::OUTSIDE_THE_PLACE,
+            "the row named sits outside the place the act was judged at",
+        ))
     }
 }
 
 /// The declaration of a kind of row in force in this vault.
 pub(crate) fn kind_decl<'f>(facts: &CoreFacts<'f>, kind: &Name) -> Result<&'f KindDecl, Refusal> {
-    facts
-        .tables
-        .kinds
-        .get(kind)
-        .ok_or_else(|| Refusal::new(words::UNKNOWN_KIND, format!("no kind {kind} is declared in this vault")))
+    facts.tables.kinds.get(kind).ok_or_else(|| {
+        Refusal::new(
+            words::UNKNOWN_KIND,
+            format!("no kind {kind} is declared in this vault"),
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -229,18 +301,18 @@ pub(crate) mod testing {
     //! declaration put together as `tables.rs` would, and a call that frames the input, runs the
     //! body and applies its batch as the commit door would (`Change::from_batch`).
 
-    use core_grant::HolderPerson;
-    use core_gate_read::folded::Folded;
     use crate::types::{CoreAnswer, CoreFacts, Times};
-    use core_checkin::GuardedEffect;
     use core_base::fingerprint::{Id, Purpose};
-    use core_decls::grant::Holder;
-    use core_pack_api::{ActContext, ActInput, Declaration, EffectDecl, PlaceFrom};
-    use core_pack::Tables;
-    use core_people::{PersonId, PersonKind};
     use core_base::register::{Name, Refusal};
-    use core_rows::scope::{Moment, Place};
+    use core_checkin::GuardedEffect;
+    use core_decls::grant::Holder;
     use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Sync, Value};
+    use core_gate_read::folded::Folded;
+    use core_grant::HolderPerson;
+    use core_pack::Tables;
+    use core_pack_api::{ActContext, ActInput, Declaration, EffectDecl, PlaceFrom};
+    use core_people::{PersonId, PersonKind};
+    use core_rows::scope::{Moment, Place};
     use core_rows::store::{Batch, Change, DocumentForm, KindDecl, Shape, Stamp};
     use core_store::{Snapshot, Store, WriteHandle};
     use serde::Serialize;
@@ -267,29 +339,56 @@ pub(crate) mod testing {
         let mut d = core_pack::declaration_part();
         d.verbs.extend(super::declarations());
         d.effects.extend(super::effects());
-        d.effects.extend(GuardedEffect::ALL.iter().map(|g| EffectDecl { name: g.name(), guarded: true }));
+        d.effects
+            .extend(GuardedEffect::ALL.iter().map(|g| EffectDecl {
+                name: g.name(),
+                guarded: true,
+            }));
         // The effect on Grant's rows that `pack.give_grant` reaches and the verb that undoes it:
         // part B declares both.
-        d.effects.push(EffectDecl { name: crate::core_body::part_b::effects::GRANTS, guarded: false });
-        d.verbs.extend(crate::core_body::part_b::grant::verbs().into_iter().map(|v| v.decl).filter(|v| v.name == crate::core_body::part_b::grant::TAKE_BACK));
+        d.effects.push(EffectDecl {
+            name: crate::core_body::part_b::effects::GRANTS,
+            guarded: false,
+        });
+        d.verbs.extend(
+            crate::core_body::part_b::grant::verbs()
+                .into_iter()
+                .map(|v| v.decl)
+                .filter(|v| v.name == crate::core_body::part_b::grant::TAKE_BACK),
+        );
         d.kinds.extend(core_memory::kinds());
         d.kinds.extend(super::kinds());
-        let mut note = KindDecl::new(KIND_NOTE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
+        let mut note = KindDecl::new(
+            KIND_NOTE,
+            core_rows::memory::TABLE_ENTITY,
+            Shape::Entity {
+                document: Some(DocumentForm::Text),
+            },
+        );
         note.indexed.words = true;
         d.kinds.push(note);
         d.words.error_words.extend(super::words());
         d.words.purposes.extend(super::purposes());
-        d.keys.push(KeyDecl::new(KEY_CAP, Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter).at(&[
-            PlaceKind::Vault,
-            PlaceKind::Project,
-            PlaceKind::Person,
-        ]));
+        d.keys.push(
+            KeyDecl::new(
+                KEY_CAP,
+                Value::Int(10),
+                Value::Int(0),
+                CompareRule::SmallerIsStricter,
+            )
+            .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]),
+        );
         // Machine's keys: a machine's level is set through `setting.set` too.
         d.keys.extend(core_machine::settings::setting_keys());
         d.keys.push(
-            KeyDecl::new(KEY_LOCAL, Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter)
-                .at(&[PlaceKind::Machine])
-                .sync(Sync::Install),
+            KeyDecl::new(
+                KEY_LOCAL,
+                Value::Bool(true),
+                Value::Bool(false),
+                CompareRule::FalseIsStricter,
+            )
+            .at(&[PlaceKind::Machine])
+            .sync(Sync::Install),
         );
         d
     }
@@ -306,7 +405,8 @@ pub(crate) mod testing {
         /// call, made by the Gate's own rule from the bench's folded state and rows ([`Bench::scope_the_gate_hands`]).
         pub(crate) scope: Option<core_rows::scope::ScopeValue>,
         /// The large bytes each row uses, as the Store would say (`blobs_of_row`): none, until a test names some.
-        pub(crate) large_bytes: std::collections::BTreeMap<core_rows::store::RowKey, Vec<core_rows::store::BlobHash>>,
+        pub(crate) large_bytes:
+            std::collections::BTreeMap<core_rows::store::RowKey, Vec<core_rows::store::BlobHash>>,
         large_bytes_of: Box<dyn Fn(&core_rows::store::RowKey) -> Vec<core_rows::store::BlobHash>>,
         n: u64,
     }
@@ -320,17 +420,34 @@ pub(crate) mod testing {
 
         /// The same vault under a declaration a test extends (a key more).
         pub(crate) fn of(declaration: &Declaration) -> Bench {
-            let tables = core_pack::put_together(declaration, &[]).expect("the core's declaration for the tests puts together");
+            let tables = core_pack::put_together(declaration, &[])
+                .expect("the core's declaration for the tests puts together");
             let (store, handle) = Store::open_in_memory();
-            let mut b =
-                Bench { store, handle, folded: Folded::empty(), tables, machine: id("machine"), copy: id("copy"), signer: None, scope: None, large_bytes: Default::default(), large_bytes_of: Box::new(|_| Vec::new()), n: 1 };
+            let mut b = Bench {
+                store,
+                handle,
+                folded: Folded::empty(),
+                tables,
+                machine: id("machine"),
+                copy: id("copy"),
+                signer: None,
+                scope: None,
+                large_bytes: Default::default(),
+                large_bytes_of: Box::new(|_| Vec::new()),
+                n: 1,
+            };
             let defaults = core_setting::first_commit(&b.tables.keys);
-            b.apply(id("core"), defaults).expect("the defaults land on an empty store");
+            b.apply(id("core"), defaults)
+                .expect("the defaults land on an empty store");
             b
         }
 
         /// The row at `key` uses large bytes of this hash from now on, as the Store would say.
-        pub(crate) fn uses_large_bytes(&mut self, key: &core_rows::store::RowKey, hash: core_rows::store::BlobHash) {
+        pub(crate) fn uses_large_bytes(
+            &mut self,
+            key: &core_rows::store::RowKey,
+            hash: core_rows::store::BlobHash,
+        ) {
             self.large_bytes.entry(key.clone()).or_default().push(hash);
             let held = self.large_bytes.clone();
             self.large_bytes_of = Box::new(move |key| held.get(key).cloned().unwrap_or_default());
@@ -346,8 +463,15 @@ pub(crate) mod testing {
         /// Makes `owner` the Owner of the vault in Grant's part (Grant's share of the first commit).
         pub(crate) fn owner(&mut self, owner: Holder) {
             let person = owner.as_person().expect("an Owner is a person");
-            let (part, _) = core_grant::rows::first_commit(person, Vec::new(), [0; 32], &world(), id("receipt"), &self.folded.people)
-                .expect("the first Grants are made");
+            let (part, _) = core_grant::rows::first_commit(
+                person,
+                Vec::new(),
+                [0; 32],
+                &world(),
+                id("receipt"),
+                &self.folded.people,
+            )
+            .expect("the first Grants are made");
             self.folded.grant = part.into();
         }
 
@@ -364,26 +488,59 @@ pub(crate) mod testing {
             if batch.is_empty() && batch.expects.is_empty() {
                 return Ok(());
             }
-            let stamp = Stamp { who, when: Moment(self.n), basis: id(&format!("act {}", self.n)), machine: self.machine };
-            self.handle.apply(Change::from_batch(batch, &stamp)).map(|_| ())
+            let stamp = Stamp {
+                who,
+                when: Moment(self.n),
+                basis: id(&format!("act {}", self.n)),
+                machine: self.machine,
+            };
+            self.handle
+                .apply(Change::from_batch(batch, &stamp))
+                .map(|_| ())
         }
 
         /// Calls a verb of part A with its arguments encoded with postcard.
-        pub(crate) fn call<A: Serialize>(&mut self, verb: &Name, actor: Holder, place: Place, args: &A) -> Result<CoreAnswer, Refusal> {
-            self.call_raw(verb, actor, place, postcard::to_allocvec(args).expect("test arguments encode"))
+        pub(crate) fn call<A: Serialize>(
+            &mut self,
+            verb: &Name,
+            actor: Holder,
+            place: Place,
+            args: &A,
+        ) -> Result<CoreAnswer, Refusal> {
+            self.call_raw(
+                verb,
+                actor,
+                place,
+                postcard::to_allocvec(args).expect("test arguments encode"),
+            )
         }
 
         /// The input framed as the verb's declaration reads it, and the context of a call now.
-        fn framed(&self, v: &crate::types::CoreVerb, actor: Holder, place: Place, args: Vec<u8>) -> (Vec<u8>, ActContext) {
-            let frame = ActInput { place: (v.decl.place == PlaceFrom::Input).then_some(place), args, ..ActInput::default() };
+        pub(crate) fn framed(
+            &self,
+            v: &crate::types::CoreVerb,
+            actor: Holder,
+            place: Place,
+            args: Vec<u8>,
+        ) -> (Vec<u8>, ActContext) {
+            let frame = ActInput {
+                place: (v.decl.place == PlaceFrom::Input).then_some(place),
+                args,
+                ..ActInput::default()
+            };
             let cx = ActContext {
                 actor,
                 for_whom: actor,
                 place,
-                settings: [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())].into_iter().collect(),
+                settings: [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())]
+                    .into_iter()
+                    .collect(),
                 at: Moment(self.n),
                 act: id(&format!("act {}", self.n)),
-                scope: self.scope.clone().unwrap_or_else(|| self.scope_the_gate_hands(&actor, &place)),
+                scope: self
+                    .scope
+                    .clone()
+                    .unwrap_or_else(|| self.scope_the_gate_hands(&actor, &place)),
             };
             (frame.encode(), cx)
         }
@@ -395,17 +552,28 @@ pub(crate) mod testing {
         /// act's place. A holder with none of these is shown nothing, as at the Gate, so a body test cannot pass on a
         /// scope no caller is handed.
         // TRIAL[join-bench-context]: the step from the readers to the context's value (`Judged::reader_value`) is private to the Gate's judgement, so its two public halves are called here (`scope_of`, `Reader::value_over`); with one holder and no audience the meet (`met_into_one`) changes nothing. It goes when the judgement gives that step as one public function.
-        pub(crate) fn scope_the_gate_hands(&self, actor: &Holder, place: &Place) -> core_rows::scope::ScopeValue {
+        pub(crate) fn scope_the_gate_hands(
+            &self,
+            actor: &Holder,
+            place: &Place,
+        ) -> core_rows::scope::ScopeValue {
             let read = crate::types::ReadState {
                 snapshot: self.store.snapshot(),
                 folded: self.folded.clone(),
                 tables: std::sync::Arc::new(self.tables.clone()),
                 verbs: std::sync::Arc::default(),
-                copy: core_rows::replica::CopyState { storage: self.copy, joined: true },
+                copy: core_rows::replica::CopyState {
+                    storage: self.copy,
+                    joined: true,
+                },
                 machine: self.machine,
-                times: Times { recording: Moment(self.n), authority: Moment(self.n) },
+                times: Times {
+                    recording: Moment(self.n),
+                    authority: Moment(self.n),
+                },
             };
-            crate::judge::scope_of(&read, actor, &core_grant::default_role_table()).value_over(&[place.world].into_iter().collect())
+            crate::judge::scope_of(&read, actor, &core_grant::default_role_table())
+                .value_over(&[place.world].into_iter().collect())
         }
 
         pub(crate) fn facts(&self) -> CoreFacts<'_> {
@@ -413,8 +581,14 @@ pub(crate) mod testing {
                 folded: &self.folded,
                 tables: &self.tables,
                 machine: self.machine,
-                copy: core_rows::replica::CopyState { storage: self.copy, joined: true },
-                times: Times { recording: Moment(self.n), authority: Moment(self.n) },
+                copy: core_rows::replica::CopyState {
+                    storage: self.copy,
+                    joined: true,
+                },
+                times: Times {
+                    recording: Moment(self.n),
+                    authority: Moment(self.n),
+                },
                 signer: self.signer,
                 large_bytes_of: &*self.large_bytes_of,
                 parent_fields: &[],
@@ -444,12 +618,32 @@ pub(crate) mod testing {
         }
 
         /// What a call of a verb of part A would reach beyond its declared effects, asked as the Gate's door asks.
-        pub(crate) fn reaches<A: Serialize>(&self, verb: &Name, actor: Holder, place: Place, args: &A) -> Vec<Name> {
-            self.reaches_raw(verb, actor, place, postcard::to_allocvec(args).expect("test arguments encode"))
+        pub(crate) fn reaches<A: Serialize>(
+            &self,
+            verb: &Name,
+            actor: Holder,
+            place: Place,
+            args: &A,
+        ) -> Vec<Name> {
+            self.reaches_raw(
+                verb,
+                actor,
+                place,
+                postcard::to_allocvec(args).expect("test arguments encode"),
+            )
         }
 
-        pub(crate) fn reaches_raw(&self, verb: &Name, actor: Holder, place: Place, args: Vec<u8>) -> Vec<Name> {
-            let v = super::verbs().into_iter().find(|v| &v.decl.name == verb).expect("the verb is one of part A");
+        pub(crate) fn reaches_raw(
+            &self,
+            verb: &Name,
+            actor: Holder,
+            place: Place,
+            args: Vec<u8>,
+        ) -> Vec<Name> {
+            let v = super::verbs()
+                .into_iter()
+                .find(|v| &v.decl.name == verb)
+                .expect("the verb is one of part A");
             let (frame, cx) = self.framed(&v, actor, place, args);
             let facts = CoreFacts {
                 grant_basis: self.grant_basis(&actor),
@@ -464,9 +658,18 @@ pub(crate) mod testing {
         /// Calls a verb of the core (part A's, or one of part B's that a test of part A needs, such as a give):
         /// frames the input as its declaration reads it, runs the body, and applies its batch. The answer comes
         /// back whole.
-        pub(crate) fn call_raw(&mut self, verb: &Name, actor: Holder, place: Place, args: Vec<u8>) -> Result<CoreAnswer, Refusal> {
+        pub(crate) fn call_raw(
+            &mut self,
+            verb: &Name,
+            actor: Holder,
+            place: Place,
+            args: Vec<u8>,
+        ) -> Result<CoreAnswer, Refusal> {
             self.n += 1;
-            let v = crate::core_body::all().into_iter().find(|v| &v.decl.name == verb).expect("the verb is one of the core's");
+            let v = crate::core_body::all()
+                .into_iter()
+                .find(|v| &v.decl.name == verb)
+                .expect("the verb is one of the core's");
             let (frame, cx) = self.framed(&v, actor, place, args);
             let facts = CoreFacts {
                 grant_basis: self.grant_basis(&actor),
@@ -474,8 +677,15 @@ pub(crate) mod testing {
             };
             let out = (v.run)(&cx, &self.store.snapshot(), &frame, &facts)?;
             if !v.decl.is_write() {
-                assert_eq!(out.batch, Batch::new(), "the read {verb} answers with an empty batch");
-                assert!(out.acts.is_empty(), "the read {verb} asks for no signed act");
+                assert_eq!(
+                    out.batch,
+                    Batch::new(),
+                    "the read {verb} answers with an empty batch"
+                );
+                assert!(
+                    out.acts.is_empty(),
+                    "the read {verb} asks for no signed act"
+                );
             }
             self.apply(actor.id, out.batch.clone())?;
             Ok(out)
@@ -490,21 +700,28 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::testing::core_declaration;
-    use core_checkin::{GuardedEffect, act_classes};
-    use core_pack_api::{Access};
-    use core_pack::validate;
     use core_base::register::Name;
+    use core_checkin::{GuardedEffect, act_classes};
     use core_decls::setting::Loss;
+    use core_pack::validate;
+    use core_pack_api::Access;
     use std::collections::BTreeSet;
 
     #[test]
     fn every_declaration_of_part_a_passes_the_checks_a_packs_would() {
         let core = core_declaration();
         validate(&core).expect("the core's declaration with part A's verbs validates");
-        let tables = core_pack::put_together(&core, &[]).expect("and puts together: every undo verb and effect it names is declared");
+        let tables = core_pack::put_together(&core, &[])
+            .expect("and puts together: every undo verb and effect it names is declared");
         for v in super::verbs() {
-            let entry = tables.verbs.get(&v.decl.name).expect("every verb of part A is in the table of verbs");
-            assert_eq!(entry.decl, v.decl, "the table holds the declaration the body is run under");
+            let entry = tables
+                .verbs
+                .get(&v.decl.name)
+                .expect("every verb of part A is in the table of verbs");
+            assert_eq!(
+                entry.decl, v.decl,
+                "the table holds the declaration the body is run under"
+            );
             assert_eq!(tables.verbs.owner_of(&v.decl.name), Some(&core_pack::CORE));
         }
     }
@@ -527,20 +744,41 @@ mod tests {
     #[test]
     fn erase_reaches_the_guarded_effect_and_the_loss_of_data_with_no_copy() {
         let tables = core_pack::put_together(&core_declaration(), &[]).expect("puts together");
-        let erase = tables.verbs.get(&super::memory::ERASE).expect("the erase is declared");
-        assert!(erase.decl.effects.iter().any(|e| GuardedEffect::of_name(e) == Some(GuardedEffect::Erase)));
+        let erase = tables
+            .verbs
+            .get(&super::memory::ERASE)
+            .expect("the erase is declared");
+        assert!(
+            erase
+                .decl
+                .effects
+                .iter()
+                .any(|e| GuardedEffect::of_name(e) == Some(GuardedEffect::Erase))
+        );
         assert!(erase.decl.losses.contains(&Loss::DataWithNoCopy));
-        assert!(erase.holds_on_silence, "an erase says it cannot be undone, so it holds on silence");
-        let effect = tables.effects.get(&core_checkin::effects::ERASE).expect("the guarded effect is declared");
+        assert!(
+            erase.holds_on_silence,
+            "an erase says it cannot be undone, so it holds on silence"
+        );
+        let effect = tables
+            .effects
+            .get(&core_checkin::effects::ERASE)
+            .expect("the guarded effect is declared");
         assert!(effect.guarded);
-        let Access::Write { class, .. } = &erase.decl.access else { panic!("an erase writes") };
+        let Access::Write { class, .. } = &erase.decl.access else {
+            panic!("an erase writes")
+        };
         assert_eq!(class, &core_checkin::classes::ERASE);
     }
 
     #[test]
     fn every_read_of_part_a_shows_only_to_the_caller_and_reaches_nothing() {
         for d in super::declarations().into_iter().filter(|d| !d.is_write()) {
-            assert!(d.effects.is_empty() && d.losses.is_empty() && d.money.is_none(), "{}", d.name);
+            assert!(
+                d.effects.is_empty() && d.losses.is_empty() && d.money.is_none(),
+                "{}",
+                d.name
+            );
             assert_eq!(d.shows_to, core_pack_api::ShownTo::Caller);
         }
     }

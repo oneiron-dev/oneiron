@@ -504,10 +504,119 @@ impl NotHereListed {
 /// The catalogue as an agent is told it. With the bodies this machine has, each pack says whether
 /// its verbs run here (PK-4); with the compiled declarations this build links, waiting upgrades
 /// expose their exact `(pack, pin)` and whether `core_pack::can_auto_land` admits them.
+/// State of this machine's saved Owner-proved `pack.catalogue` entry (`gate.local`
+/// `proved_catalogue/<pack>`).
+#[derive(Clone, Debug)]
+pub enum ProvedCatalogueRecord {
+    /// No `proved_catalogue/<pack>` row exists on this machine.
+    Absent,
+    /// A `proved_catalogue/<pack>` row exists and decoded into its stored `pack.catalogue` `Row`.
+    Present(core_rows::store::Row),
+    /// A `proved_catalogue/<pack>` row exists on disk, but its stored bytes do not decode.
+    Unreadable,
+}
+
+/// Resolved Owner-proved base declaration to compare a waiting upgrade against on a rooted vault.
+#[derive(Clone, Debug)]
+pub enum ProvedBase {
+    /// Unrooted vault, current catalogue row is already proved by signed `ACT_INSTALL` pins, or no
+    /// saved `proved_catalogue` entry exists.
+    None,
+    /// Current catalogue row is unproved (e.g. locally auto-landed) and the last Owner-proved
+    /// declaration was read cleanly from `proved_catalogue/<pack>`.
+    Decl(Declaration),
+    /// Current catalogue row is unproved and a saved `proved_catalogue/<pack>` entry exists, but
+    /// either the stored row or its held declaration is unreadable/corrupt (fail closed).
+    Unreadable,
+}
+
+/// Resolves the Owner-proved base declaration for `pack` on a rooted vault when its current
+/// catalogue row is not proved by signed `ACT_INSTALL` pins.
+pub fn resolve_proved_base(
+    view: &dyn View,
+    folded: &core_gate_read::folded::Folded,
+    pack: &Name,
+    saved_proved: &impl Fn(&Name) -> ProvedCatalogueRecord,
+) -> ProvedBase {
+    if !folded.rooted {
+        return ProvedBase::None;
+    }
+    let row_key = core_pack::row_key(pack);
+    let current_proved = view.get(&row_key).is_some_and(|current| {
+        folded
+            .pins
+            .get(pack)
+            .is_some_and(|pins| core_pack::proved_by_installs(&row_key, &current, pins))
+    });
+    if current_proved {
+        return ProvedBase::None;
+    }
+    match saved_proved(pack) {
+        ProvedCatalogueRecord::Absent => ProvedBase::None,
+        ProvedCatalogueRecord::Unreadable => ProvedBase::Unreadable,
+        ProvedCatalogueRecord::Present(saved) => {
+            match core_pack::read_body(&saved.body).and_then(|saved_body| {
+                saved_body
+                    .declaration(&saved_body.choice.pin.hash)
+                    .ok()
+                    .filter(|d| d.pin() == saved_body.choice.pin)
+            }) {
+                Some(decl) => ProvedBase::Decl(decl),
+                None => ProvedBase::Unreadable,
+            }
+        }
+    }
+}
+
+fn merge_dedup<T: PartialEq>(mut first: Vec<T>, second: Vec<T>) -> Vec<T> {
+    let mut out = Vec::with_capacity(first.len() + second.len());
+    for item in first.drain(..).chain(second) {
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// Merges two [`Widening`] diffs in deterministic, deduplicated order.
+pub fn merge_widening(mut first: Widening, second: Widening) -> Widening {
+    first.powers.extend(second.powers);
+    first.setting_classes.extend(second.setting_classes);
+    first.effects.extend(second.effects);
+    first.losses = merge_dedup(first.losses, second.losses);
+    first.presets.extend(second.presets);
+    first.requests = merge_dedup(first.requests, second.requests);
+    first.hooks.extend(second.hooks);
+    first.ports_filled.extend(second.ports_filled);
+    first.risky_asked.extend(second.risky_asked);
+    first.port_calls.extend(second.port_calls);
+    first.callers.extend(second.callers);
+    first.reach.extend(second.reach);
+    first.agents.extend(second.agents);
+    first
+}
+
+/// Merges two [`UpgradeAsks`] diffs in deterministic, deduplicated order.
+pub fn merge_upgrade_asks(first: UpgradeAsks, second: UpgradeAsks) -> UpgradeAsks {
+    UpgradeAsks {
+        widening: merge_widening(first.widening, second.widening),
+        kind_readers_widened: merge_dedup(first.kind_readers_widened, second.kind_readers_widened),
+        owner_only_texts_changed: merge_dedup(
+            first.owner_only_texts_changed,
+            second.owner_only_texts_changed,
+        ),
+        surface_widened: merge_dedup(first.surface_widened, second.surface_widened),
+    }
+}
+
 pub(crate) fn listing(
     view: &dyn View,
     bodies: Option<&[BodyHere]>,
     compiled: Option<&[Declaration]>,
+    proved: Option<(
+        &core_gate_read::folded::Folded,
+        &dyn Fn(&Name) -> ProvedCatalogueRecord,
+    )>,
 ) -> CatalogueListing {
     let (rows, unreadable) = core_pack::read_catalogue(view);
     let auto_landed_all = core_pack::read_auto_landed(view);
@@ -537,16 +646,34 @@ pub(crate) fn listing(
                                     && b.hash == linked.content_hash()
                             })
                         });
-                    let can_auto_land = row.state == PackState::Active
+                    let mut can_auto_land = row.state == PackState::Active
                         && row.apart.is_none()
                         && !core_pack::is_reserved(row.name())
                         && old.pin() == *pin
                         && body_ok
                         && core_pack::can_auto_land(old, linked);
+                    let mut asks = core_pack::upgrade_asks(old, linked);
+                    if let Some((folded, saved_proved)) = proved {
+                        match resolve_proved_base(view, folded, row.name(), &saved_proved) {
+                            ProvedBase::None => {}
+                            ProvedBase::Unreadable => {
+                                can_auto_land = false;
+                            }
+                            ProvedBase::Decl(base_decl) => {
+                                if !core_pack::can_auto_land(&base_decl, linked) {
+                                    can_auto_land = false;
+                                }
+                                asks = merge_upgrade_asks(
+                                    asks,
+                                    core_pack::upgrade_asks(&base_decl, linked),
+                                );
+                            }
+                        }
+                    }
                     Some(WaitingCompiledUpgrade {
                         pin: linked.pin(),
                         can_auto_land,
-                        asks: core_pack::upgrade_asks(old, linked),
+                        asks,
                     })
                 });
             let in_force_versions: BTreeSet<_> = row
@@ -1259,7 +1386,7 @@ fn accept_non_widening_upgrades(
         facts,
         &[],
         &[],
-        |_| None,
+        |_| ProvedCatalogueRecord::Absent,
         |_| Ok(facts.tables.clone()),
     )
 }
@@ -1282,51 +1409,32 @@ fn check_proved_catalogue_base(
     facts: &CoreFacts<'_>,
     named: &Pin,
     linked: &Declaration,
-    saved_proved: &impl Fn(&Name) -> Option<core_rows::store::Row>,
+    saved_proved: &impl Fn(&Name) -> ProvedCatalogueRecord,
 ) -> Result<(), SkippedUpgrade> {
-    if !facts.folded.rooted {
-        return Ok(());
-    }
-    let row_key = core_pack::row_key(&named.name);
-    let current_proved = view.get(&row_key).is_some_and(|current| {
-        facts
-            .folded
-            .pins
-            .get(&named.name)
-            .is_some_and(|pins| core_pack::proved_by_installs(&row_key, &current, pins))
-    });
-    if current_proved {
-        return Ok(());
-    }
-    let Some(saved) = saved_proved(&named.name) else {
-        return Ok(());
-    };
-    let Some(base_decl) = core_pack::read_body(&saved.body).and_then(|saved_body| {
-        saved_body
-            .declaration(&saved_body.choice.pin.hash)
-            .ok()
-            .filter(|d| d.pin() == saved_body.choice.pin)
-    }) else {
-        return Err(skipped_upgrade(
+    match resolve_proved_base(view, facts.folded, &named.name, saved_proved) {
+        ProvedBase::None => Ok(()),
+        ProvedBase::Unreadable => Err(skipped_upgrade(
             named.clone(),
             UpgradeSkipReason::RowUnreadable,
             "saved Owner-proved catalogue row is unreadable",
-        ));
-    };
-    if !core_pack::can_auto_land(&base_decl, linked) {
-        let asks = core_pack::upgrade_asks(&base_decl, linked);
-        let why = format!(
-            "widens beyond last Owner-proved declaration ({}): {}",
-            base_decl.version,
-            describe_upgrade_asks(&linked.name, linked.version, base_decl.version, &asks)
-        );
-        return Err(skipped_upgrade(
-            named.clone(),
-            UpgradeSkipReason::Widening { asks },
-            why,
-        ));
+        )),
+        ProvedBase::Decl(base_decl) => {
+            if !core_pack::can_auto_land(&base_decl, linked) {
+                let asks = core_pack::upgrade_asks(&base_decl, linked);
+                let why = format!(
+                    "widens beyond last Owner-proved declaration ({}): {}",
+                    base_decl.version,
+                    describe_upgrade_asks(&linked.name, linked.version, base_decl.version, &asks)
+                );
+                return Err(skipped_upgrade(
+                    named.clone(),
+                    UpgradeSkipReason::Widening { asks },
+                    why,
+                ));
+            }
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 fn classify_named_upgrade<'a>(
@@ -1336,7 +1444,7 @@ fn classify_named_upgrade<'a>(
     seen_packs: &mut BTreeSet<Name>,
     compiled: &'a [Declaration],
     bodies: &[Pin],
-    saved_proved: &impl Fn(&Name) -> Option<core_rows::store::Row>,
+    saved_proved: &impl Fn(&Name) -> ProvedCatalogueRecord,
 ) -> Result<&'a Declaration, SkippedUpgrade> {
     if !seen_packs.insert(named.name.clone()) {
         return Err(skipped_upgrade(
@@ -1497,11 +1605,26 @@ fn facts_with_tables<'a>(facts: &CoreFacts<'a>, tables: &'a core_pack::Tables) -
     }
 }
 
+fn batch_install_act(
+    facts: &CoreFacts<'_>,
+    pin: core_pack_api::Pin,
+    batch_once_pins: Option<&[core_pack_api::Pin]>,
+) -> Option<crate::types::ActDraft> {
+    if !facts.folded.rooted {
+        return None;
+    }
+    Some(crate::types::ActDraft {
+        kind: core_pack::ACT_INSTALL,
+        payload: core_gate_read::opening::encode_pack_install_payload(pin, batch_once_pins),
+    })
+}
+
 fn land_one_in_batch(
     cx: &ActContext,
     over: &mut core_gate_read::overlay::Overlay<'_>,
     pass_facts: &CoreFacts<'_>,
     linked: &Declaration,
+    batch_once_pins: Option<&[Pin]>,
 ) -> Result<(LandedUpgrade, Batch, Option<crate::types::ActDraft>), Refusal> {
     let (record, pack_batch) = core_pack::accept_non_widening(over, linked, cx.place)?;
     let due = first_due_rows(over, pass_facts, linked)?;
@@ -1513,7 +1636,11 @@ fn land_one_in_batch(
         to: record.to,
         pin: linked.pin(),
     };
-    Ok((landed, taken, install_act(pass_facts, Some(linked.pin()))))
+    Ok((
+        landed,
+        taken,
+        batch_install_act(pass_facts, linked.pin(), batch_once_pins),
+    ))
 }
 
 /// `pack.accept_non_widening_upgrades`: in ONE act, takes every named waiting compiled pack
@@ -1529,7 +1656,7 @@ pub fn accept_non_widening_upgrades_with(
     facts: &CoreFacts<'_>,
     compiled: &[Declaration],
     bodies: &[Pin],
-    saved_proved: impl Fn(&Name) -> Option<core_rows::store::Row>,
+    saved_proved: impl Fn(&Name) -> ProvedCatalogueRecord,
     rebuild_tables: impl Fn(&dyn View) -> Result<core_pack::Tables, Refusal>,
 ) -> Result<CoreAnswer, Refusal> {
     let args = decode_batch_args(cx, input)?;
@@ -1539,6 +1666,30 @@ pub fn accept_non_widening_upgrades_with(
             "changed declarations of packs wait for the Owner: only the Owner's own pack.accept_non_widening_upgrades takes them",
         ));
     }
+
+    let batch_once_pins = if facts.folded.rooted
+        && !matches!(
+            facts.grant_basis(),
+            core_decls::grant::GrantBasis::Owner { .. }
+        ) {
+        let pins = core_gate_read::opening::canonical_batch_upgrade_pins(&args.upgrades);
+        let batch_digest = core_gate_read::opening::OnceTarget::PackAcceptNonWideningUpgrades {
+            pins: pins.clone(),
+        }
+        .digest();
+        let has_once = !pins.is_empty()
+            && facts.folded.once_yes.all().any(|entry| {
+                entry.spent_by.is_none()
+                    && !facts.folded.has_batch_pack_once_spent(&entry.act)
+                    && !entry.yes.program
+                    && entry.yes.requester.0 == cx.actor.id
+                    && entry.yes.verb == pv::ACCEPT_NON_WIDENING_UPGRADES
+                    && entry.yes.target_digest == batch_digest
+            });
+        has_once.then_some(pins)
+    } else {
+        None
+    };
 
     let mut over = core_gate_read::overlay::Overlay::new(view);
     let mut seen_packs: BTreeSet<Name> = BTreeSet::new();
@@ -1564,7 +1715,8 @@ pub fn accept_non_widening_upgrades_with(
     let mut landed = Vec::new();
     let mut owned_tables: Option<core_pack::Tables> = None;
     let mut last_errors: Vec<(Pin, String)> = Vec::new();
-    for _pass in 0..pending.len().max(1) {
+    let max_passes = pending.len().max(1);
+    for _pass in 0..max_passes {
         if pending.is_empty() {
             break;
         }
@@ -1579,28 +1731,38 @@ pub fn accept_non_widening_upgrades_with(
                 next_pending.push((named, linked));
                 continue;
             }
-            match land_one_in_batch(cx, &mut over, &pass_facts, linked) {
-                Ok((entry, taken, act)) => {
-                    total_batch = total_batch.and(taken);
-                    total_acts.extend(act);
-                    landed.push(entry);
-                    landed_in_pass = true;
+            let mut tentative_over = over.clone();
+            match land_one_in_batch(
+                cx,
+                &mut tentative_over,
+                &pass_facts,
+                linked,
+                batch_once_pins.as_deref(),
+            ) {
+                Ok((entry, taken, act)) => match rebuild_tables(&tentative_over) {
+                    Ok(rebuilt) => {
+                        over = tentative_over;
+                        owned_tables = Some(rebuilt);
+                        total_batch = total_batch.and(taken);
+                        total_acts.extend(act);
+                        landed.push(entry);
+                        landed_in_pass = true;
+                    }
+                    Err(r) => {
+                        next_errors.push((named.clone(), r.why));
+                        next_pending.push((named, linked));
+                    }
+                },
+                Err(r) => {
+                    next_errors.push((named.clone(), r.why));
+                    next_pending.push((named, linked));
                 }
-                Err(r) => skipped.push(skipped_upgrade(
-                    named,
-                    UpgradeSkipReason::CheckFailed,
-                    r.why,
-                )),
             }
         }
         pending = next_pending;
         last_errors = next_errors;
         if !landed_in_pass || pending.is_empty() {
             break;
-        }
-        match rebuild_tables(&over) {
-            Ok(rebuilt) => owned_tables = Some(rebuilt),
-            Err(_) => break,
         }
     }
     for (named, why) in last_errors {
@@ -1704,18 +1866,27 @@ pub fn listing_here(
     verbs: &crate::verbs::VerbTable,
     bodies: &[BodyHere],
 ) -> CatalogueListing {
-    listing_here_inner(view, verbs, bodies, None)
+    listing_here_inner(view, verbs, bodies, None, None)
 }
 
-/// [`listing_here`] enriched with this build's linked compiled declarations so each waiting
-/// upgrade carries its exact `(pack, pin)` and `can_auto_land` / `asks` status.
+/// [`listing_here`] enriched with this build's linked compiled declarations and rooted-vault
+/// `proved_catalogue` lookup so each waiting upgrade carries its exact `(pack, pin)` and
+/// `can_auto_land` / `asks` status matching `check_proved_catalogue_base`.
 pub fn listing_here_with_compiled(
     view: &dyn View,
     verbs: &crate::verbs::VerbTable,
     bodies: &[BodyHere],
     compiled: &[Declaration],
+    folded: &core_gate_read::folded::Folded,
+    saved_proved: impl Fn(&Name) -> ProvedCatalogueRecord,
 ) -> CatalogueListing {
-    listing_here_inner(view, verbs, bodies, Some(compiled))
+    listing_here_inner(
+        view,
+        verbs,
+        bodies,
+        Some(compiled),
+        Some((folded, &saved_proved)),
+    )
 }
 
 fn listing_here_inner(
@@ -1723,8 +1894,12 @@ fn listing_here_inner(
     verbs: &crate::verbs::VerbTable,
     bodies: &[BodyHere],
     compiled: Option<&[Declaration]>,
+    proved: Option<(
+        &core_gate_read::folded::Folded,
+        &dyn Fn(&Name) -> ProvedCatalogueRecord,
+    )>,
 ) -> CatalogueListing {
-    let mut out = listing(view, Some(bodies), compiled);
+    let mut out = listing(view, Some(bodies), compiled, proved);
     for entry in &mut out.packs {
         if let Some(here) = verbs.here_of(&entry.name) {
             entry.here = Some(here.into());
@@ -1897,7 +2072,7 @@ fn list_catalogue(
     _facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let Nothing = args(&list_catalogue_decl(), cx, input)?;
-    Ok(read_answer(&listing(view, None, None)))
+    Ok(read_answer(&listing(view, None, None, None)))
 }
 
 // Outside the Gate step the body has the actor's signer, not the judged proof.
@@ -2317,6 +2492,201 @@ mod tests {
                 .unwrap(),
         );
         assert!(ans.landed.is_empty() && ans.skipped.is_empty());
+    }
+
+    #[test]
+    fn batch_accept_rebuilds_tables_per_pack_and_rejects_conflicting_pair_in_same_pass() {
+        use core_pack_api::{HookAt, HookDecl, OutcomeKind, VerbDecl, VerbPattern, VerbSelector};
+
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let core = super::super::testing::core_declaration();
+
+        let pack_a = Name::new("alpha");
+        let pack_b = Name::new("beta");
+        let beta_v1 = Name::new("beta.v1");
+        let beta_v2 = Name::new("beta.v2");
+
+        let make_verb = |name: Name| VerbDecl::read(name, pack_b.clone(), pack_b.clone());
+        let hook_on_beta = HookDecl {
+            name: Name::new("alpha.guard_beta"),
+            at: HookAt::Before(VerbSelector {
+                verbs: vec![VerbPattern::Under(Name::new("beta"))],
+                keys: Vec::new(),
+            }),
+            actors: Vec::new(),
+            priority: 0,
+            outcomes: vec![OutcomeKind::Skip],
+        };
+
+        let mut a_v1 = Declaration::new(pack_a.clone(), Version::new(1, 1, 0));
+        a_v1.body = BodyForm::Compiled;
+        a_v1.hooks.push(hook_on_beta);
+        let before_beta_v2 = core_pack::hooks::run_before(&beta_v2);
+        a_v1.grant_asked.powers.insert(beta_v1.clone());
+        a_v1.grant_asked.powers.insert(before_beta_v2.clone());
+
+        let mut b_v1 = Declaration::new(pack_b.clone(), Version::new(1, 1, 0));
+        b_v1.body = BodyForm::Compiled;
+        b_v1.verbs.push(make_verb(beta_v1.clone()));
+
+        b.call_raw(&pv::INSTALL, owner, world(), b_v1.encode())
+            .unwrap();
+        b.call_raw(&pv::INSTALL, owner, world(), a_v1.encode())
+            .unwrap();
+        b.tables = core_pack::put_together(&core, &[a_v1.clone(), b_v1.clone()]).unwrap();
+
+        // Both upgrades are individually non-widening:
+        // - beta v2 adds ordinary verb `beta.v2`
+        // - alpha v2 keeps its blocking hook under `beta` and drops `beta.v2` from grant_asked
+        let mut b_v2 = b_v1.clone();
+        b_v2.version = Version::new(1, 2, 0);
+        b_v2.verbs.push(make_verb(beta_v2.clone()));
+
+        let mut a_v2 = a_v1.clone();
+        a_v2.version = Version::new(1, 2, 0);
+        a_v2.grant_asked.powers.remove(&before_beta_v2);
+
+        assert!(core_pack::can_auto_land(&b_v1, &b_v2));
+        assert!(core_pack::can_auto_land(&a_v1, &a_v2));
+
+        let compiled = vec![b_v2.clone(), a_v2.clone()];
+        let bodies = vec![b_v2.pin(), a_v2.pin()];
+        let args = AcceptNonWideningUpgradesArgs {
+            upgrades: vec![b_v2.pin(), a_v2.pin()],
+        };
+        let v = crate::core_body::all()
+            .into_iter()
+            .find(|v| v.decl.name == pv::ACCEPT_NON_WIDENING_UPGRADES)
+            .unwrap();
+        let (frame, cx) = b.framed(&v, owner, world(), postcard::to_allocvec(&args).unwrap());
+        let facts = CoreFacts {
+            grant_basis: b.grant_basis(&owner),
+            ..b.facts()
+        };
+        let rebuild = |over: &dyn View| {
+            let (rows, _) = core_pack::read_catalogue(over);
+            let decls: Vec<Declaration> = rows
+                .into_iter()
+                .filter_map(|r| r.pin_in_force().and_then(|p| r.declaration(&p.hash).ok()))
+                .collect();
+            core_pack::put_together(&core, &decls)
+        };
+        let res = accept_non_widening_upgrades_with(
+            &cx,
+            &b.store.snapshot(),
+            &frame,
+            &facts,
+            &compiled,
+            &bodies,
+            |_| ProvedCatalogueRecord::Absent,
+            rebuild,
+        )
+        .unwrap();
+        let ans: AcceptNonWideningUpgradesAnswer = output(&res);
+        assert_eq!(ans.landed.len(), 1, "only beta v2 may land: {ans:?}");
+        assert_eq!(ans.landed[0].pack, pack_b);
+        assert_eq!(
+            ans.skipped.len(),
+            1,
+            "alpha v2 must be rejected against fresh tables"
+        );
+        assert_eq!(ans.skipped[0].pack, pack_a);
+        assert_eq!(ans.skipped[0].reason, UpgradeSkipReason::CheckFailed);
+        assert!(
+            ans.skipped[0].why.contains("beta.v2"),
+            "expected blocking-hook failure citing beta.v2, got: {}",
+            ans.skipped[0].why
+        );
+        b.apply(owner.id, res.batch).unwrap();
+        assert!(rebuild(&b.store.snapshot()).is_ok());
+    }
+
+    #[test]
+    fn batch_accept_rolls_back_candidate_when_rebuild_tables_fails() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let core = super::super::testing::core_declaration();
+
+        let a_v1 = asking("alpha", "alpha.item", BodyForm::None);
+        let b_v1 = asking("beta", "beta.item", BodyForm::None);
+        b.call_raw(&pv::INSTALL, owner, world(), a_v1.encode())
+            .unwrap();
+        b.call_raw(&pv::INSTALL, owner, world(), b_v1.encode())
+            .unwrap();
+        b.tables = core_pack::put_together(&core, &[a_v1.clone(), b_v1.clone()]).unwrap();
+
+        let mut a_v2 = a_v1.clone();
+        a_v2.version = Version::new(1, 1, 0);
+        let mut b_v2 = b_v1.clone();
+        b_v2.version = Version::new(1, 1, 0);
+
+        let compiled = vec![a_v2.clone(), b_v2.clone()];
+        let args = AcceptNonWideningUpgradesArgs {
+            upgrades: vec![a_v2.pin(), b_v2.pin()],
+        };
+        let v = crate::core_body::all()
+            .into_iter()
+            .find(|v| v.decl.name == pv::ACCEPT_NON_WIDENING_UPGRADES)
+            .unwrap();
+        let (frame, cx) = b.framed(&v, owner, world(), postcard::to_allocvec(&args).unwrap());
+        let facts = CoreFacts {
+            grant_basis: b.grant_basis(&owner),
+            ..b.facts()
+        };
+        let a_v2_pin = a_v2.pin();
+        let res = accept_non_widening_upgrades_with(
+            &cx,
+            &b.store.snapshot(),
+            &frame,
+            &facts,
+            &compiled,
+            &[],
+            |_| ProvedCatalogueRecord::Absent,
+            |over| {
+                let alpha_upgraded = core_pack::read_row(over, &Name::new("alpha"))
+                    .ok()
+                    .flatten()
+                    .and_then(|(_, r)| r.pin_in_force())
+                    == Some(a_v2_pin.clone());
+                if alpha_upgraded {
+                    return Err(Refusal::new(
+                        Name::new("test.broken_tables"),
+                        "simulated rebuild_tables failure for alpha",
+                    ));
+                }
+                let (rows, _) = core_pack::read_catalogue(over);
+                let decls: Vec<Declaration> = rows
+                    .into_iter()
+                    .filter_map(|r| r.pin_in_force().and_then(|p| r.declaration(&p.hash).ok()))
+                    .collect();
+                core_pack::put_together(&core, &decls)
+            },
+        )
+        .unwrap();
+        let ans: AcceptNonWideningUpgradesAnswer = output(&res);
+        assert_eq!(ans.landed.len(), 1);
+        assert_eq!(ans.landed[0].pack, Name::new("beta"));
+        assert_eq!(ans.skipped.len(), 1);
+        assert_eq!(ans.skipped[0].pack, Name::new("alpha"));
+        assert_eq!(ans.skipped[0].reason, UpgradeSkipReason::CheckFailed);
+        assert!(
+            ans.skipped[0]
+                .why
+                .contains("simulated rebuild_tables failure")
+        );
+
+        b.apply(owner.id, res.batch).unwrap();
+        let (_, alpha_row) = core_pack::read_row(&b.store.snapshot(), &Name::new("alpha"))
+            .unwrap()
+            .unwrap();
+        let (_, beta_row) = core_pack::read_row(&b.store.snapshot(), &Name::new("beta"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(alpha_row.pin_in_force(), Some(a_v1.pin()));
+        assert_eq!(beta_row.pin_in_force(), Some(b_v2.pin()));
     }
 }
 

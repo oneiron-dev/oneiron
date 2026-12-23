@@ -886,6 +886,11 @@ pub fn once_target_digest(
     {
         let decl = core_pack_api::Declaration::decode(args)?;
         OnceTarget::PackInstall { pin: decl.pin() }
+    } else if *verb == core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES {
+        let a: part_a::pack::AcceptNonWideningUpgradesArgs = decode_exact(args)?;
+        OnceTarget::PackAcceptNonWideningUpgrades {
+            pins: core_gate_read::opening::canonical_batch_upgrade_pins(&a.upgrades),
+        }
     } else if *verb == part_a::setting::SET {
         let a: part_a::setting::SlotValue = decode_exact(args)?;
         OnceTarget::SettingSet {

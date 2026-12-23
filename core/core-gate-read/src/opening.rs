@@ -1029,6 +1029,9 @@ pub enum OnceTarget {
     PackInstall {
         pin: core_pack_api::Pin,
     },
+    PackAcceptNonWideningUpgrades {
+        pins: Vec<core_pack_api::Pin>,
+    },
     SettingSet {
         key: Name,
         place: core_setting::SettingPlace,
@@ -1264,6 +1267,17 @@ impl OnceTarget {
                 fp.u64(u64::from(pin.version.patch));
                 fp.part(&pin.hash.0);
             }
+            Self::PackAcceptNonWideningUpgrades { pins } => {
+                fp.part(b"pack.accept_non_widening_upgrades.v1");
+                fp.u64(pins.len() as u64);
+                for pin in pins {
+                    fp.part(pin.name.as_str().as_bytes());
+                    fp.u64(u64::from(pin.version.major));
+                    fp.u64(u64::from(pin.version.minor));
+                    fp.u64(u64::from(pin.version.patch));
+                    fp.part(&pin.hash.0);
+                }
+            }
             Self::SettingSet { key, place, value } => {
                 fp.part(b"setting.set.v1");
                 fp.part(key.as_str().as_bytes());
@@ -1284,6 +1298,75 @@ impl OnceTarget {
         }
         fp.finish()
     }
+}
+
+/// Canonicalizes the named pins of a `pack.accept_non_widening_upgrades` call: keeps the first
+/// pin named for each distinct pack (matching `classify_named_upgrade`'s duplicate-skip rule) in
+/// canonical pack-name order.
+pub fn canonical_batch_upgrade_pins(upgrades: &[core_pack_api::Pin]) -> Vec<core_pack_api::Pin> {
+    let mut by_name = std::collections::BTreeMap::new();
+    for pin in upgrades {
+        by_name
+            .entry(pin.name.clone())
+            .or_insert_with(|| pin.clone());
+    }
+    by_name.into_values().collect()
+}
+
+/// True when `pins` is non-empty and strictly ordered by distinct pack name (the canonical form
+/// produced by [`canonical_batch_upgrade_pins`]).
+pub fn is_canonical_batch_upgrade_pins(pins: &[core_pack_api::Pin]) -> bool {
+    !pins.is_empty() && pins.windows(2).all(|w| w[0].name < w[1].name)
+}
+
+/// Trailing batch once-yes witness attached to `core_pack::ACT_INSTALL` acts emitted by a
+/// `pack.accept_non_widening_upgrades` call authorized through a signed `checkin.once_yes`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackBatchOnceWitness {
+    pub pins: Vec<core_pack_api::Pin>,
+}
+
+/// Encodes a `core_pack::ACT_INSTALL` payload, appending a canonical [`PackBatchOnceWitness`]
+/// only when authorized via a batch `pack.accept_non_widening_upgrades` once-yes.
+pub fn encode_pack_install_payload(
+    pin: core_pack_api::Pin,
+    batch_once_pins: Option<&[core_pack_api::Pin]>,
+) -> Vec<u8> {
+    let mut out =
+        postcard::to_allocvec(&core_pack::InstallAct { pin }).expect("InstallAct encodes");
+    if let Some(pins) = batch_once_pins.filter(|p| is_canonical_batch_upgrade_pins(p)) {
+        out.extend_from_slice(
+            &postcard::to_allocvec(&PackBatchOnceWitness {
+                pins: pins.to_vec(),
+            })
+            .expect("PackBatchOnceWitness encodes"),
+        );
+    }
+    out
+}
+
+/// Decodes a `core_pack::ACT_INSTALL` payload with optional trailing [`PackBatchOnceWitness`].
+/// Rejects malformed or trailing garbage bytes with `core_pack::words::NOT_PROVED`.
+pub fn decode_pack_install_payload(
+    payload: &[u8],
+) -> Result<(core_pack::InstallAct, Option<PackBatchOnceWitness>), Refusal> {
+    let unreadable = || {
+        Refusal::new(
+            core_pack::words::NOT_PROVED,
+            "the payload of an install act does not read",
+        )
+    };
+    let (act, rest) =
+        postcard::take_from_bytes::<core_pack::InstallAct>(payload).map_err(|_| unreadable())?;
+    if rest.is_empty() {
+        return Ok((act, None));
+    }
+    let (witness, tail) =
+        postcard::take_from_bytes::<PackBatchOnceWitness>(rest).map_err(|_| unreadable())?;
+    if !tail.is_empty() {
+        return Err(unreadable());
+    }
+    Ok((act, Some(witness)))
 }
 
 #[cfg(test)]
@@ -1511,6 +1594,72 @@ mod tests {
                 .choices
                 .iter()
                 .all(|c| !c.consequence.is_empty() && !c.consequence.contains("need to send"))
+        );
+    }
+
+    #[test]
+    fn batch_pack_once_target_canonicalizes_separates_domains_and_codecs_witness() {
+        let p_a1 = core_pack_api::Pin {
+            name: Name::new("alpha"),
+            version: core_pack_api::Version::new(1, 2, 0),
+            hash: core_pack_api::ContentHash([1u8; 32]),
+        };
+        let p_a_dup = core_pack_api::Pin {
+            name: Name::new("alpha"),
+            version: core_pack_api::Version::new(1, 9, 0),
+            hash: core_pack_api::ContentHash([9u8; 32]),
+        };
+        let p_b = core_pack_api::Pin {
+            name: Name::new("beta"),
+            version: core_pack_api::Version::new(1, 2, 0),
+            hash: core_pack_api::ContentHash([2u8; 32]),
+        };
+        let canon = canonical_batch_upgrade_pins(&[p_b.clone(), p_a1.clone(), p_a_dup]);
+        assert_eq!(canon, vec![p_a1.clone(), p_b.clone()]);
+        assert!(is_canonical_batch_upgrade_pins(&canon));
+        assert!(!is_canonical_batch_upgrade_pins(&[]));
+        assert!(!is_canonical_batch_upgrade_pins(&[
+            p_b.clone(),
+            p_a1.clone()
+        ]));
+
+        // Single-pin batch digest must be domain-separated from single `PackInstall`.
+        let single_install = OnceTarget::PackInstall { pin: p_a1.clone() }.digest();
+        let single_batch = OnceTarget::PackAcceptNonWideningUpgrades {
+            pins: vec![p_a1.clone()],
+        }
+        .digest();
+        let two_batch = OnceTarget::PackAcceptNonWideningUpgrades {
+            pins: canon.clone(),
+        }
+        .digest();
+        assert_ne!(single_install, single_batch);
+        assert_ne!(single_batch, two_batch);
+
+        // Plain payload stays byte-identical to `InstallAct` alone; batch payload round-trips; garbage fails.
+        let plain = encode_pack_install_payload(p_a1.clone(), None);
+        assert_eq!(
+            plain,
+            postcard::to_allocvec(&core_pack::InstallAct { pin: p_a1.clone() }).unwrap()
+        );
+        assert_eq!(
+            decode_pack_install_payload(&plain).unwrap(),
+            (core_pack::InstallAct { pin: p_a1.clone() }, None)
+        );
+
+        let with_witness = encode_pack_install_payload(p_a1.clone(), Some(&canon));
+        assert_eq!(
+            decode_pack_install_payload(&with_witness).unwrap(),
+            (
+                core_pack::InstallAct { pin: p_a1 },
+                Some(PackBatchOnceWitness { pins: canon }),
+            )
+        );
+        let mut trailing = with_witness;
+        trailing.push(0xAA);
+        assert_eq!(
+            decode_pack_install_payload(&trailing).unwrap_err().word,
+            core_pack::words::NOT_PROVED
         );
     }
 }

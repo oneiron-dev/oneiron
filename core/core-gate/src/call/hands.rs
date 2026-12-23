@@ -1302,6 +1302,8 @@ pub(super) fn run(
                     &gate.verbs,
                     &bodies,
                     &gate.compiled,
+                    &read.folded,
+                    |pack| crate::open::read_proved_catalogue_record(&read.snapshot, pack),
                 )),
                 Batch::new(),
                 &view,

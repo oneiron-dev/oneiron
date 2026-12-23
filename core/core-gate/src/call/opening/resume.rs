@@ -267,6 +267,7 @@ pub(crate) fn signed_program_once_yes_stands(
                 || (entry.yes.opening_key.as_ref() == Some(key)
                     && legacy_power.as_ref() == Some(&entry.yes.power));
             entry.spent_by.is_none()
+                && !read.folded.has_batch_pack_once_spent(&entry.act)
                 && entry.approver_is_owner
                 && entry.approver_step_up
                 && entry.approver == ask.asker

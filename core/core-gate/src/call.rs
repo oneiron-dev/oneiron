@@ -3917,13 +3917,39 @@ fn run_body_with_input(
                     &facts,
                     &gate.compiled,
                     &bodies,
-                    |pack| crate::open::read_proved_catalogue(&read.snapshot, pack),
+                    |pack| crate::open::read_proved_catalogue_record(&read.snapshot, pack),
                     |over| {
                         let core = crate::tables::core_decl()?;
-                        let mut tables =
-                            crate::tables::open_tables_from(&core, &gate.compiled, over)?.tables;
+                        let opened = crate::tables::open_tables_from(&core, &gate.compiled, over)?;
+                        if !opened.left_out.is_empty() {
+                            let baseline_left_out: std::collections::BTreeSet<Name> =
+                                crate::tables::open_tables_from(
+                                    &core,
+                                    &gate.compiled,
+                                    &read.snapshot,
+                                )
+                                .map(|b| b.left_out.into_iter().map(|(p, _)| p.name).collect())
+                                .unwrap_or_default();
+                            if let Some((pin, refusal)) = opened
+                                .left_out
+                                .into_iter()
+                                .find(|(p, _)| !baseline_left_out.contains(&p.name))
+                            {
+                                return Err(Refusal::new(
+                                    refusal.word,
+                                    format!("{} {}: {}", pin.name, pin.version, refusal.why),
+                                ));
+                            }
+                        }
+                        let mut tables = opened.tables;
                         tables.line_raise_allowed = gate.line_raise_allowed;
                         tables.texts.linked = gate.tables.texts.linked.clone();
+                        let _ = crate::verbs::build_verb_table(
+                            &tables,
+                            &crate::core_body::all(),
+                            &gate.bodies,
+                            over,
+                        )?;
                         Ok(tables)
                     },
                 )?

@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The purpose of the id of no one that stamps an overlay's rows.
 pub const PURPOSE_OVERLAY: Purpose = Purpose::new("gate.open_overlay");
 
+#[derive(Clone)]
 pub struct Overlay<'a> {
     base: &'a dyn View,
     rows: BTreeMap<RowKey, Option<Row>>,

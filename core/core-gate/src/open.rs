@@ -54,15 +54,15 @@ use crate::types::{ActHeader, CommitPlan, Origin, Ports, Receipt, ReceiptEnd, Ti
 use crate::verbs::build_verb_table;
 use crate::{CallId, Gate, PURPOSE_BOOT, commit};
 use core_base::fingerprint::{Id, Purpose};
+use core_base::register::{Name, Refusal};
 use core_decls::grant::Holder;
 use core_machine::MachineId;
 use core_machine::pairing::{ChallengeBoundPin, PairingAnswer};
-use core_people::PersonKind;
 use core_pack_api::Pin;
-use core_base::register::{Name, Refusal};
+use core_people::PersonKind;
 use core_rows::scope::Place;
-use core_secret::{FileKey, KeyHandle, Keystore};
 use core_rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_secret::{FileKey, KeyHandle, Keystore};
 use core_store::Store;
 use core_vault::VaultId;
 use serde::{Deserialize, Serialize};
@@ -164,7 +164,13 @@ pub struct OpenExtra {
 
 impl Default for OpenExtra {
     fn default() -> OpenExtra {
-        OpenExtra { fresh: Arc::new(SecretFresh), first_person_kind: PersonKind::Human, host_key: None, recovery_root: RecoveryRoot::MadeHere, line_raise_allowed: false }
+        OpenExtra {
+            fresh: Arc::new(SecretFresh),
+            first_person_kind: PersonKind::Human,
+            host_key: None,
+            recovery_root: RecoveryRoot::MadeHere,
+            line_raise_allowed: false,
+        }
     }
 }
 
@@ -176,7 +182,10 @@ pub struct OpenRequest {
 
 impl From<OpenArgs> for OpenRequest {
     fn from(args: OpenArgs) -> OpenRequest {
-        OpenRequest { args, extra: OpenExtra::default() }
+        OpenRequest {
+            args,
+            extra: OpenExtra::default(),
+        }
     }
 }
 
@@ -199,7 +208,10 @@ impl OpenArgs {
         self.compiled = compiled;
         self
     }
-    pub fn bodies(mut self, bodies: Vec<Arc<dyn core_pack_api::CompiledBody + Send + Sync>>) -> OpenArgs {
+    pub fn bodies(
+        mut self,
+        bodies: Vec<Arc<dyn core_pack_api::CompiledBody + Send + Sync>>,
+    ) -> OpenArgs {
         self.bodies = bodies;
         self
     }
@@ -340,7 +352,14 @@ pub const PURPOSE_FIRST_PERSON: Purpose = Purpose::new("gate.first_person");
 
 /// The purposes `open` makes ids under (joined into the core's purposes by `tables.rs`).
 pub fn purposes() -> Vec<Purpose> {
-    vec![PURPOSE_FRESH, PURPOSE_STORE_FOLDER, PURPOSE_STORAGE_ID, PURPOSE_DEFAULT_GRANTS, PURPOSE_FIRST_PERSON, overlay::PURPOSE_OVERLAY]
+    vec![
+        PURPOSE_FRESH,
+        PURPOSE_STORE_FOLDER,
+        PURPOSE_STORAGE_ID,
+        PURPOSE_DEFAULT_GRANTS,
+        PURPOSE_FIRST_PERSON,
+        overlay::PURPOSE_OVERLAY,
+    ]
 }
 
 /// This build's format stamp, checked by the Store against the folder's stamp (ST-4).
@@ -471,11 +490,23 @@ pub(crate) fn decode_proved_catalogue(
 }
 
 /// Reads the saved Owner-proved `pack.catalogue` row of `pack` kept on this machine, if any.
-pub(crate) fn read_proved_catalogue(
+pub(crate) fn read_proved_catalogue(view: &dyn View, pack: &Name) -> Option<core_rows::store::Row> {
+    decode_proved_catalogue(&view.get(&proved_catalogue_key(pack))?)
+}
+
+/// Reads the saved Owner-proved `pack.catalogue` entry of `pack`, distinguishing an absent entry
+/// from a corrupt/unreadable one so callers fail closed on corrupt local state.
+pub(crate) fn read_proved_catalogue_record(
     view: &dyn View,
     pack: &Name,
-) -> Option<core_rows::store::Row> {
-    decode_proved_catalogue(&view.get(&proved_catalogue_key(pack))?)
+) -> crate::core_body::part_a::pack::ProvedCatalogueRecord {
+    let Some(entry) = view.get(&proved_catalogue_key(pack)) else {
+        return crate::core_body::part_a::pack::ProvedCatalogueRecord::Absent;
+    };
+    match decode_proved_catalogue(&entry) {
+        Some(row) => crate::core_body::part_a::pack::ProvedCatalogueRecord::Present(row),
+        None => crate::core_body::part_a::pack::ProvedCatalogueRecord::Unreadable,
+    }
 }
 
 /// The public half of the signing key this machine made before its first commit (card T26): the one key that
@@ -503,7 +534,10 @@ pub(crate) fn copy_state_here(view: &dyn View) -> core_rows::replica::CopyState 
     let joining = read_local(view).is_none_or(|l| l.made_with == MadeWith::Joining);
     let no_row = core_replica::copies::copy_state_row(view).is_none();
     if no_row && joining && core_vault::log::identity(view).is_none() {
-        core_rows::replica::CopyState { joined: false, ..copy }
+        core_rows::replica::CopyState {
+            joined: false,
+            ..copy
+        }
     } else {
         copy
     }
@@ -513,15 +547,29 @@ pub(crate) fn copy_state_here(view: &dyn View) -> core_rows::replica::CopyState 
 /// key is made, at the first commit or at a rooting whose keystore does not hold the key the row names.
 pub(crate) fn machine_key_batch(view: &dyn View, key: &core_secret::PublicKey) -> Batch {
     let row = machine_key_row();
-    let is = view.get(&row).map_or(Expected::Absent, |r| Expected::Version(r.version()));
-    Batch::new().expect(row.clone(), is).put(Draft::of(row, crate::kinds::KIND_LOCAL, vault_place(), key))
+    let is = view
+        .get(&row)
+        .map_or(Expected::Absent, |r| Expected::Version(r.version()));
+    Batch::new().expect(row.clone(), is).put(Draft::of(
+        row,
+        crate::kinds::KIND_LOCAL,
+        vault_place(),
+        key,
+    ))
 }
 
 /// The local row written, expecting the row as `view` holds it.
 pub(crate) fn local_batch(view: &dyn View, row: &LocalRow) -> Batch {
     let key = local_key();
-    let is = view.get(&key).map_or(Expected::Absent, |r| Expected::Version(r.version()));
-    Batch::new().expect(key.clone(), is).put(Draft::of(key, crate::kinds::KIND_LOCAL, vault_place(), row))
+    let is = view
+        .get(&key)
+        .map_or(Expected::Absent, |r| Expected::Version(r.version()));
+    Batch::new().expect(key.clone(), is).put(Draft::of(
+        key,
+        crate::kinds::KIND_LOCAL,
+        vault_place(),
+        row,
+    ))
 }
 
 opened! {
@@ -570,7 +618,16 @@ impl Gate {
     /// The one open path of [`Gate::open_request`] and [`Gate::open_existing`].
     fn open_as(request: OpenRequest, opening: Opening) -> Result<Gate, Refusal> {
         let OpenRequest { args, extra } = request;
-        let OpenArgs { store: at, mut keystore, compiled, bodies, ports, start, first_person, times } = args;
+        let OpenArgs {
+            store: at,
+            mut keystore,
+            compiled,
+            bodies,
+            ports,
+            start,
+            first_person,
+            times,
+        } = args;
 
         // 1. The build. A core that declares a name twice, or a compiled pack that clashes with
         // it, ends `open` here (step 2, 4.5 "Before any vault: the build").
@@ -587,7 +644,10 @@ impl Gate {
         // Card T27: the Store's one writer takes the keystore's witness key before anything is committed, so
         // every proof of a commit carries its witness and Secret gives a lent or revealed value, and retires a
         // key, only against a commit this writer made. The key names this open of this store.
-        handle.take_witness_key(keystore.commit_witness_key(Id::of(PURPOSE_FRESH, &[&fresh_bytes(b"witnessed store")]))?);
+        handle.take_witness_key(
+            keystore
+                .commit_witness_key(Id::of(PURPOSE_FRESH, &[&fresh_bytes(b"witnessed store")]))?,
+        );
         let view = store.snapshot();
         let empty = view.seq() == 0;
         // The existing-only open judges this snapshot, under the writer lock the Store holds now.
@@ -664,7 +724,11 @@ impl Gate {
         // is rooted by this open: an open of start A or B ends rooted or with the rooting's refusal, never Ok
         // with no root. Starts C and `Joining` root nothing, on an empty store and on a later open.
         if matches!(start, Start::OwnersKey | Start::HostedFor { .. }) {
-            let start = if empty { Some(start) } else { rooting_left_undone(&gate) };
+            let start = if empty {
+                Some(start)
+            } else {
+                rooting_left_undone(&gate)
+            };
             if let Some(start) = start {
                 rooting::root(&mut gate, start, times, &extra)?;
             }
@@ -692,35 +756,78 @@ impl Gate {
     /// `answer_pin`), and ONE commit keeps the vault's id from the pin (Vault's `pin`: VA-12 lets
     /// the log in only after it) and the Gate's local row with this machine's id and the pin itself.
     /// The answer goes back to the machine that showed the link, which redeems it.
-    pub fn answer_pairing(&mut self, offer: &ChallengeBoundPin, times: Times) -> Result<PairingAnswer, Refusal> {
+    pub fn answer_pairing(
+        &mut self,
+        offer: &ChallengeBoundPin,
+        times: Times,
+    ) -> Result<PairingAnswer, Refusal> {
         self.answer_pairing_as(offer, core_machine::DeviceClass::Computer, times)
     }
 
     /// [`Gate::answer_pairing`] for a host that says what device it runs on (a phone is no full copy's home): the
     /// class is inside the statement this machine signs, so the machine that redeems the answer reads it proved.
-    pub fn answer_pairing_as(&mut self, offer: &ChallengeBoundPin, device: core_machine::DeviceClass, times: Times) -> Result<PairingAnswer, Refusal> {
+    pub fn answer_pairing_as(
+        &mut self,
+        offer: &ChallengeBoundPin,
+        device: core_machine::DeviceClass,
+        times: Times,
+    ) -> Result<PairingAnswer, Refusal> {
         let view = self.store.snapshot();
         let local = read_local(&view);
-        let joining = local.as_ref().is_none_or(|l| l.made_with == MadeWith::Joining);
-        if !joining || self.folded.rooted || core_people::person::part_from_rows(&view).first_person().is_some() {
-            return Err(Refusal::new(words::NOT_A_JOINING_COPY, "only a copy that joins later, before it holds a vault, answers a pairing"));
+        let joining = local
+            .as_ref()
+            .is_none_or(|l| l.made_with == MadeWith::Joining);
+        if !joining
+            || self.folded.rooted
+            || core_people::person::part_from_rows(&view)
+                .first_person()
+                .is_some()
+        {
+            return Err(Refusal::new(
+                words::NOT_A_JOINING_COPY,
+                "only a copy that joins later, before it holds a vault, answers a pairing",
+            ));
         }
         // A second answer (a link lost, shown again) keeps the key, so the machine keeps its id.
-        let kept = local.as_ref().and_then(|l| l.machine).and(self.signing_key).filter(|k| self.keystore.holds(k));
+        let kept = local
+            .as_ref()
+            .and_then(|l| l.machine)
+            .and(self.signing_key)
+            .filter(|k| self.keystore.holds(k));
         let key = kept.unwrap_or_else(|| self.keystore.generate());
         // TRIAL[secret-3]: a key from `generate` is on disk before a row names it.
         if !self.keystore.is_saved() {
             self.keystore.save()?;
         }
-        let public = self.keystore.public(&key).ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the key just made is not kept"))?;
+        let public = self.keystore.public(&key).ok_or_else(|| {
+            Refusal::new(crate::words::NO_KEY_HERE, "the key just made is not kept")
+        })?;
         let answer = core_machine::pairing::answer_pin_as(&self.keystore, &key, offer, device)
-            .ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the keystore did not sign the pairing's answer"))?;
+            .ok_or_else(|| {
+                Refusal::new(
+                    crate::words::NO_KEY_HERE,
+                    "the keystore did not sign the pairing's answer",
+                )
+            })?;
         let machine = MachineId::of_key(&public);
         let storage = self.copy.storage;
-        let row = LocalRow { storage, made_with: MadeWith::Joining, account: None, machine: Some(machine.0), pairing: Some(offer.clone()) };
+        let row = LocalRow {
+            storage,
+            made_with: MadeWith::Joining,
+            account: None,
+            machine: Some(machine.0),
+            pairing: Some(offer.clone()),
+        };
         let batch = core_vault::log::pin(&view, offer.pin.vault)?.and(local_batch(&view, &row));
         let call = CallId::of(&[b"pairing answered", &offer.link.0.to_stored()]);
-        let plan = plan_of(call, VERB_PAIRING_ANSWERED, Holder::machine(machine.0), Origin::FirstCommit, ReceiptEnd::Applied, batch);
+        let plan = plan_of(
+            call,
+            VERB_PAIRING_ANSWERED,
+            Holder::machine(machine.0),
+            Origin::FirstCommit,
+            ReceiptEnd::Applied,
+            batch,
+        );
         let before = self.machine;
         self.machine = machine.0;
         if let Err(refusal) = commit::commit_at(self, plan, times) {
@@ -822,7 +929,10 @@ pub(crate) fn fold_at_open(view: &dyn View, cx: &FoldContext<'_>) -> Result<Fold
 /// neither yet (it joins later) is named by its storage id.
 fn machine_here(view: &dyn View, copy: &core_rows::replica::CopyState) -> Id {
     let of_key = || read_machine_key(view).map(|key| core_machine::MachineId::of_key(&key).0);
-    read_local(view).and_then(|l| l.machine).or_else(of_key).unwrap_or(copy.storage)
+    read_local(view)
+        .and_then(|l| l.machine)
+        .or_else(of_key)
+        .unwrap_or(copy.storage)
 }
 
 /// The folded state and this copy's facts, read back from the store as it is.
@@ -830,7 +940,15 @@ fn read_back(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     let view = gate.store.snapshot();
     let copy = copy_state_here(&view);
     let machine = machine_here(&view, &copy);
-    let folded = fold_at_open(&view, &FoldContext { tables: &gate.tables, times, machine, copy: &copy })?;
+    let folded = fold_at_open(
+        &view,
+        &FoldContext {
+            tables: &gate.tables,
+            times,
+            machine,
+            copy: &copy,
+        },
+    )?;
     gate.signing_key = signing_key_here(&gate.keystore, &folded, machine);
     gate.folded = folded;
     gate.copy = copy;
@@ -848,7 +966,12 @@ fn signing_key_here(keystore: &Keystore, folded: &Folded, machine: Id) -> Option
         keystore.holds(&handle).then_some(handle)
     };
     let root = folded.vault.root().and_then(|r| held(r.key));
-    root.or_else(|| folded.machine.record(&core_machine::MachineId(machine)).and_then(|r| held(r.key)))
+    root.or_else(|| {
+        folded
+            .machine
+            .record(&core_machine::MachineId(machine))
+            .and_then(|r| held(r.key))
+    })
 }
 
 /// True when Pack's Setting `pack.ask_on_every_upgrade` is on (or unreadable / default lost: fail
@@ -908,23 +1031,18 @@ fn auto_land_candidate<'a>(
     if old.pin() != pin || !core_pack::can_auto_land(&old, linked) {
         return None;
     }
-    let row_key = core_pack::row_key(row.name());
-    let current_proved = gate.folded.rooted
-        && view.get(&row_key).is_some_and(|current| {
-            gate.folded
-                .pins
-                .get(row.name())
-                .is_some_and(|pins| core_pack::proved_by_installs(&row_key, &current, pins))
-        });
-    if gate.folded.rooted
-        && !current_proved
-        && let Some(saved) = read_proved_catalogue(view, row.name())
-    {
-        let saved_body = core_pack::read_body(&saved.body)?;
-        let base_decl = saved_body.declaration(&saved_body.choice.pin.hash).ok()?;
-        if base_decl.pin() != saved_body.choice.pin || !core_pack::can_auto_land(&base_decl, linked)
-        {
-            return None;
+    match crate::core_body::part_a::pack::resolve_proved_base(
+        view,
+        &gate.folded,
+        row.name(),
+        &|pack| read_proved_catalogue_record(view, pack),
+    ) {
+        crate::core_body::part_a::pack::ProvedBase::None => {}
+        crate::core_body::part_a::pack::ProvedBase::Unreadable => return None,
+        crate::core_body::part_a::pack::ProvedBase::Decl(base_decl) => {
+            if !core_pack::can_auto_land(&base_decl, linked) {
+                return None;
+            }
         }
     }
     Some(linked)
@@ -1073,20 +1191,11 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     // Setting's rows as the fold gives them under this build's keys, in the same commit as the defaults of the keys
     // new in it: a signed value of a key the build learned gets its row; a stored row no signed act backs stays
     // where its removal would loosen, and is removed with its entry in the list of changes where it would not.
-    let projection = core_setting::projection_at_open(
-        &view,
-        &gate.folded.setting,
-        keys,
-        gate.folded.rooted,
-    );
+    let projection =
+        core_setting::projection_at_open(&view, &gate.folded.setting, keys, gate.folded.rooted);
     // The values an older build kept for a key its pack has retired since: each becomes the edit of the pack's preset
     // at its place.
-    let moved = core_setting::moved_at_open(
-        &view,
-        &gate.folded.setting,
-        keys,
-        gate.folded.rooted,
-    );
+    let moved = core_setting::moved_at_open(&view, &gate.folded.setting, keys, gate.folded.rooted);
     let mut over = overlay::Overlay::new(&view);
     let mut batch = over.take_in(new_keys);
     batch = batch.and(over.take_in(projection));
@@ -1094,7 +1203,12 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     let jobs = jobs_for_schedule(&gate.tables, &gate.verbs);
     let in_force = in_force_at_vault(&over, keys, &jobs)?;
     let home = arms_as_home(gate);
-    let arming = core_schedule::Arming { now: times.recording, place: vault_place(), this_copy: gate.copy.storage, armed_by: None };
+    let arming = core_schedule::Arming {
+        now: times.recording,
+        place: vault_place(),
+        this_copy: gate.copy.storage,
+        armed_by: None,
+    };
     let armed = core_schedule::arm_jobs_in_force(&over, &jobs, &in_force, &arming, home)?;
     batch = batch.and(over.take_in(armed));
     // Memory's rows beside its erase marks, and the row that says they are all there: written once (a vault of
@@ -1116,7 +1230,14 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
         return Ok(());
     }
     let call = CallId::of(&[b"open", &gate.boot.to_stored()]);
-    let plan = plan_of(call, VERB_OPEN, Holder::machine(gate.machine), Origin::Host, ReceiptEnd::Applied, batch);
+    let plan = plan_of(
+        call,
+        VERB_OPEN,
+        Holder::machine(gate.machine),
+        Origin::Host,
+        ReceiptEnd::Applied,
+        batch,
+    );
     commit::commit_at(gate, plan, times)?;
     Ok(())
 }
@@ -1151,13 +1272,29 @@ pub(crate) fn arm_jobs_here(gate: &mut Gate, times: Times) -> Result<Option<Rece
     let jobs = jobs_for_schedule(&gate.tables, &gate.verbs);
     let in_force = in_force_at_vault(&view, &gate.tables.keys, &jobs)?;
     let home = arms_as_home(gate);
-    let arming = core_schedule::Arming { now: times.recording, place: vault_place(), this_copy: gate.copy.storage, armed_by: None };
+    let arming = core_schedule::Arming {
+        now: times.recording,
+        place: vault_place(),
+        this_copy: gate.copy.storage,
+        armed_by: None,
+    };
     let batch = core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, home)?;
     if batch.is_empty() {
         return Ok(None);
     }
-    let call = CallId::of(&[b"home jobs armed", &gate.machine.to_stored(), &view.seq().to_le_bytes()]);
-    let plan = plan_of(call, VERB_HOME_JOBS_ARMED, Holder::machine(gate.machine), Origin::Host, ReceiptEnd::Applied, batch);
+    let call = CallId::of(&[
+        b"home jobs armed",
+        &gate.machine.to_stored(),
+        &view.seq().to_le_bytes(),
+    ]);
+    let plan = plan_of(
+        call,
+        VERB_HOME_JOBS_ARMED,
+        Holder::machine(gate.machine),
+        Origin::Host,
+        ReceiptEnd::Applied,
+        batch,
+    );
     Ok(Some(commit::commit_at(gate, plan, times)?.receipt))
 }
 
@@ -1170,9 +1307,25 @@ fn after_restart(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     for _ in 0..first.len() {
         let view = gate.store.snapshot();
         let found = core_run::after_restart(&view, &run_here(gate, times), gate.boot);
-        let Some((try_id, batch)) = found.into_iter().find_map(|(t, r)| r.ok().map(|(_, b)| (t, b))) else { return Ok(()) };
-        let call = CallId::of(&[b"after restart", &try_id.0.to_stored(), &gate.boot.to_stored()]);
-        let plan = plan_of(call, VERB_AFTER_RESTART, Holder::machine(gate.machine), Origin::Host, ReceiptEnd::Applied, batch);
+        let Some((try_id, batch)) = found
+            .into_iter()
+            .find_map(|(t, r)| r.ok().map(|(_, b)| (t, b)))
+        else {
+            return Ok(());
+        };
+        let call = CallId::of(&[
+            b"after restart",
+            &try_id.0.to_stored(),
+            &gate.boot.to_stored(),
+        ]);
+        let plan = plan_of(
+            call,
+            VERB_AFTER_RESTART,
+            Holder::machine(gate.machine),
+            Origin::Host,
+            ReceiptEnd::Applied,
+            batch,
+        );
         commit::commit_at(gate, plan, times)?;
     }
     Ok(())
@@ -1180,7 +1333,11 @@ fn after_restart(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
 
 /// Where and when a move of Run's is made at `open`.
 pub(crate) fn run_here(gate: &Gate, times: Times) -> core_run::Here {
-    core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now: times.recording }
+    core_run::Here {
+        machine: MachineId(gate.machine),
+        copy: gate.copy,
+        now: times.recording,
+    }
 }
 
 /// The values in force at the vault of the keys the jobs name, for an arming at `open`. A key
@@ -1195,7 +1352,9 @@ fn in_force_at_vault(
         if let core_decls::schedule::When::Setting(k) = &job.what.when {
             named.push(k.clone());
         }
-        if let core_decls::schedule::Late::Lapse(core_decls::schedule::LapseAfter::Setting(k)) = &job.what.late {
+        if let core_decls::schedule::Late::Lapse(core_decls::schedule::LapseAfter::Setting(k)) =
+            &job.what.late
+        {
             named.push(k.clone());
         }
     }

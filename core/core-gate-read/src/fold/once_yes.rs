@@ -265,6 +265,38 @@ pub(super) fn matching_opening_once_yes(
         reach,
         target_digest,
         true,
+        |_| false,
+    )
+}
+
+/// Finds an unspent `pack.accept_non_widening_upgrades` once-yes whose canonical batch digest
+/// matches `batch_digest` and whose `pack_name` slot has not yet been consumed in `batch_spent`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn matching_batch_pack_once_yes(
+    once_state: &core_checkin::OnceYesPart,
+    batch_spent: &std::collections::BTreeMap<Id, std::collections::BTreeMap<Name, Id>>,
+    authority: &Folded,
+    view: &dyn View,
+    cx: &FoldContext<'_>,
+    act: &SignedAct,
+    pack_name: &Name,
+    batch_digest: Id,
+) -> Option<Id> {
+    matching_opening_once_yes_inner(
+        once_state,
+        authority,
+        view,
+        cx,
+        act,
+        &core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES,
+        &Reach::Vault,
+        batch_digest,
+        true,
+        |once_id| {
+            batch_spent
+                .get(once_id)
+                .is_some_and(|spent| spent.contains_key(pack_name))
+        },
     )
 }
 
@@ -279,6 +311,7 @@ fn matching_opening_once_yes_inner(
     reach: &Reach,
     target_digest: Id,
     allow_opening_key: bool,
+    already_spent_for_slot: impl Fn(&Id) -> bool,
 ) -> Option<Id> {
     if act.body.actor.is_some() || signer_machine(authority, act).is_some() {
         return None;
@@ -322,6 +355,7 @@ fn matching_opening_once_yes_inner(
     let act_id = act.id();
     once_state.find_unspent(|entry| {
         if entry.yes.program
+            || already_spent_for_slot(&entry.act)
             || entry.approver == proves.person
             || entry.yes.requester != proves.person
             || entry.yes.verb != *verb

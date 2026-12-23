@@ -434,6 +434,7 @@ fn owner_open_core_write_countable(
             | "grant.pact_disconnect"
             | "grant.pact_resign"
             | "pack.accept_upgrade"
+            | "pack.accept_non_widening_upgrades"
     ) {
         return false;
     }

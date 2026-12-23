@@ -2091,3 +2091,488 @@ fn batch_accept_refuses_to_smuggle_widening_past_last_owner_proved_declaration()
     );
     assert_eq!(lab.gate.changed_packs().len(), 1);
 }
+
+/// Defect 1 proof: `Reply::ApproveOnce` on a held `pack.accept_non_widening_upgrades` call
+/// succeeds for single-pack batches, multi-pack batches, and `GrantKind::Proposal` callers,
+/// converges identically on reopen and cross-machine replay, and enforces strict single-use
+/// exact-pin bounds (no replay of an installed pin, no 3rd unapproved pin, no cross-verb reuse).
+#[test]
+fn batch_accept_approve_once_single_multi_proposal_replay_and_no_reuse() {
+    use core_decls::grant::{EndChoice, GrantKind};
+    use core_gate::core_body::part_b::grant::GIVE;
+    use core_gate_read::opening::{canonical_batch_upgrade_pins, encode_pack_install_payload};
+    use core_vault::log::Verdict as LogVerdict;
+
+    const P1: Name = Name::new("beacon");
+    const P2: Name = Name::new("compass");
+    const P3: Name = Name::new("harbor");
+    const V1: Name = Name::new("beacon.ver");
+    const V2: Name = Name::new("compass.ver");
+    const V3: Name = Name::new("harbor.ver");
+
+    // --- 1. Single-pack ApproveOnce (non-Owner without `pack.power.accept_upgrade`) ---
+    {
+        let mut lab = Lab::with_packs(vec![lantern(1, &[])]);
+        let mina = lab.let_in("Mina", &[LIT]);
+        lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+
+        let v2 = lantern(2, &[]);
+        let mut lab = lab.reopen_with(vec![v2.clone()]);
+        let v2_pin = v2.0.pin();
+
+        let req = batch_accept_req(&mut lab, vec![v2_pin.clone()]);
+        let _held_id = held(lab.tell(&mina, &req)).0;
+        let asked = lab.asked_for_verb(OWNER, &ACCEPT_NON_WIDENING_UPGRADES);
+        done(lab.choose(OWNER, &asked, Reply::ApproveOnce));
+        let report = lab.tick();
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        let (ans, acts) = batch_accepted(lab.tell(&mina, &req));
+        assert_eq!((ans.landed.len(), ans.skipped.len(), acts), (1, 0, 1));
+        assert_eq!(lit(&mut lab, &mina), Some(2));
+        assert!(
+            lab.gate
+                .folded
+                .once_yes
+                .for_ask(&asked.ask)
+                .and_then(|e| e.spent_by)
+                .is_some(),
+            "single-pack batch once-yes must be marked spent after landing"
+        );
+
+        let mut lab = lab.reopen_with(vec![v2]);
+        assert!(lab.gate.changed_packs().is_empty());
+        assert_eq!(lit(&mut lab, &mina), Some(2));
+        assert!(
+            lab.gate
+                .folded
+                .once_yes
+                .for_ask(&asked.ask)
+                .and_then(|e| e.spent_by)
+                .is_some(),
+            "spent state must survive reopen/log replay"
+        );
+    }
+
+    // --- 2. Multi-pack [P1, P2] ApproveOnce + cross-machine replay + strict no-reuse / no-P3 ---
+    {
+        let v1_packs = vec![
+            named_pack("beacon", "beacon.ver", 1, &[]),
+            named_pack("compass", "compass.ver", 1, &[]),
+            named_pack("harbor", "harbor.ver", 1, &[]),
+        ];
+        let mut lab = Lab::with_packs(v1_packs);
+        let mina = lab.let_in("Mina", &[V1, V2, V3]);
+        lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+
+        let v2_packs = vec![
+            named_pack("beacon", "beacon.ver", 2, &[]),
+            named_pack("compass", "compass.ver", 2, &[]),
+            named_pack("harbor", "harbor.ver", 2, &[]),
+        ];
+        let mut lab = lab.reopen_with(v2_packs.clone());
+        let mut peer = lab.pair_in_full_with_packs(&v2_packs);
+        lab.exchange(&mut peer);
+
+        let p1 = v2_packs[0].0.pin();
+        let p2 = v2_packs[1].0.pin();
+        let p3 = v2_packs[2].0.pin();
+
+        // Mina requests [P1, P2] (leaving P3 unnamed) -> holds -> Owner approves ONCE.
+        let req = batch_accept_req(&mut lab, vec![p1.clone(), p2.clone()]);
+        let _held_id = held(lab.tell(&mina, &req)).0;
+        let asked = lab.asked_for_verb(OWNER, &ACCEPT_NON_WIDENING_UPGRADES);
+        done(lab.choose(OWNER, &asked, Reply::ApproveOnce));
+        let report = lab.tick();
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        let (ans, acts) = batch_accepted(lab.tell(&mina, &req));
+        assert_eq!((ans.landed.len(), ans.skipped.len(), acts), (2, 0, 2));
+        assert_eq!(read_u32(&mut lab, &mina, V1), Some(2));
+        assert_eq!(read_u32(&mut lab, &mina, V2), Some(2));
+        assert_eq!(read_u32(&mut lab, &mina, V3), None);
+        assert!(
+            lab.gate
+                .folded
+                .once_yes
+                .for_ask(&asked.ask)
+                .and_then(|e| e.spent_by)
+                .is_some(),
+            "multi-pack batch once-yes must be spent once all named pins land"
+        );
+
+        // Cross-machine replay on peer verifies both ACT_INSTALL acts and spent once-yes.
+        lab.exchange(&mut peer);
+        assert!(
+            peer.folded
+                .pins
+                .get(&P1)
+                .is_some_and(|s| s.contains(&p1.hash.0))
+        );
+        assert!(
+            peer.folded
+                .pins
+                .get(&P2)
+                .is_some_and(|s| s.contains(&p2.hash.0))
+        );
+        assert!(
+            !peer
+                .folded
+                .pins
+                .get(&P3)
+                .is_some_and(|s| s.contains(&p3.hash.0))
+        );
+        assert!(
+            peer.folded
+                .once_yes
+                .for_ask(&asked.ask)
+                .and_then(|e| e.spent_by)
+                .is_some(),
+            "peer replay must also see the batch once-yes spent"
+        );
+
+        // Security: forged replay of P1 or forged install of unapproved P3 cannot reuse ApproveOnce.
+        let canon_p1_p2 = canonical_batch_upgrade_pins(&[p1.clone(), p2.clone()]);
+        let canon_p1_p2_p3 = canonical_batch_upgrade_pins(&[p1.clone(), p2.clone(), p3.clone()]);
+        for forged_payload in [
+            encode_pack_install_payload(p1.clone(), Some(&canon_p1_p2)),
+            encode_pack_install_payload(p1.clone(), None),
+            encode_pack_install_payload(p3.clone(), Some(&canon_p1_p2)),
+            encode_pack_install_payload(p3.clone(), Some(&canon_p1_p2_p3)),
+            encode_pack_install_payload(p3.clone(), None),
+        ] {
+            let forged_act = lab.sign(&mina, core_pack::ACT_INSTALL, forged_payload, None);
+            assert_eq!(
+                lab.receive(forged_act),
+                LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED),
+                "forged or replayed ACT_INSTALL must never reuse a spent batch ApproveOnce"
+            );
+        }
+
+        // Security: a second call naming P3 (or unrelated pack.accept_upgrade) MUST hold again.
+        let second_batch = batch_accept_req(&mut lab, vec![p3.clone()]);
+        let _ = held(lab.tell(&mina, &second_batch));
+        let second_ask = lab.asks(OWNER)[0].ask;
+        lab.deny_ask(second_ask);
+        lab.clock += 86_400_001;
+        let single_accept = accept(&mut lab, &v2_packs[2]);
+        let _ = held(lab.tell(&mina, &single_accept));
+        let single_ask = lab.asks(OWNER)[0].ask;
+        lab.deny_ask(single_ask);
+        assert_eq!(read_u32(&mut lab, &mina, V3), None);
+
+        // Reopen replay preserves both landed packs and spent once-yes.
+        let mut lab = lab.reopen_with(v2_packs);
+        assert_eq!(read_u32(&mut lab, &mina, V1), Some(2));
+        assert_eq!(read_u32(&mut lab, &mina, V2), Some(2));
+        assert_eq!(read_u32(&mut lab, &mina, V3), None);
+        assert_eq!(lab.gate.changed_packs().len(), 1);
+        assert_eq!(lab.gate.changed_packs()[0].pack, P3);
+    }
+
+    // --- 3. Partial-batch anti-replay: approving [P1_ok, P2_widening] lands P1 once only ---
+    {
+        let v1_packs = vec![
+            named_pack("beacon", "beacon.ver", 1, &[]),
+            named_pack("compass", "compass.ver", 1, &[]),
+            named_pack("harbor", "harbor.ver", 1, &[]),
+        ];
+        let mut lab = Lab::with_packs(v1_packs);
+        let mina = lab.let_in("Mina", &[V1, V2, V3]);
+        lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+
+        let v2_packs = vec![
+            named_pack("beacon", "beacon.ver", 2, &[]),
+            named_pack("compass", "compass.ver", 2, &[powers::WORK]), // widening!
+            named_pack("harbor", "harbor.ver", 2, &[]),
+        ];
+        let mut lab = lab.reopen_with(v2_packs.clone());
+        let p1 = v2_packs[0].0.pin();
+        let p2 = v2_packs[1].0.pin();
+        let p3 = v2_packs[2].0.pin();
+
+        let req = batch_accept_req(&mut lab, vec![p1.clone(), p2.clone()]);
+        let _held_id = held(lab.tell(&mina, &req)).0;
+        let asked = lab.asked_for_verb(OWNER, &ACCEPT_NON_WIDENING_UPGRADES);
+        done(lab.choose(OWNER, &asked, Reply::ApproveOnce));
+        let report = lab.tick();
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        let (ans, acts) = batch_accepted(lab.tell(&mina, &req));
+        assert_eq!((ans.landed.len(), ans.skipped.len(), acts), (1, 1, 1));
+        assert_eq!(ans.landed[0].pack, P1);
+        assert!(matches!(
+            ans.skipped[0].reason,
+            UpgradeSkipReason::Widening { .. }
+        ));
+
+        // Even though P2 was skipped (so 1 of 2 slots consumed), replaying P1 or forging P3 fails!
+        let canon = canonical_batch_upgrade_pins(&[p1.clone(), p2]);
+        for forged_payload in [
+            encode_pack_install_payload(p1, Some(&canon)),
+            encode_pack_install_payload(p3, Some(&canon)),
+        ] {
+            let forged_act = lab.sign(&mina, core_pack::ACT_INSTALL, forged_payload, None);
+            assert_eq!(
+                lab.receive(forged_act),
+                LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED),
+                "replaying an already-consumed pin or forging an unapproved pin must fail"
+            );
+        }
+    }
+
+    // --- 4. GrantKind::Proposal agent + Reply::ApproveOnce on multi-pack [P1, P2] ---
+    {
+        let v1_packs = vec![
+            named_pack("beacon", "beacon.ver", 1, &[]),
+            named_pack("compass", "compass.ver", 1, &[]),
+        ];
+        let mut lab = Lab::with_packs(v1_packs);
+        let agent = lab.let_in_agent("Eve", &[V1, V2]);
+        let mut proposal = grant_of(agent.holder(), &[opening_of(&ACCEPT_UPGRADE).1]);
+        proposal.kind = GrantKind::Proposal {
+            end: EndChoice::Never,
+        };
+        lab.owner(GIVE, &proposal);
+        lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+
+        let v2_packs = vec![
+            named_pack("beacon", "beacon.ver", 2, &[]),
+            named_pack("compass", "compass.ver", 2, &[]),
+        ];
+        let mut lab = lab.reopen_with(v2_packs.clone());
+        let p1 = v2_packs[0].0.pin();
+        let p2 = v2_packs[1].0.pin();
+
+        let req = batch_accept_req(&mut lab, vec![p1, p2]);
+        let held_id = held(lab.tell(&agent, &req)).0;
+        done(lab.answer(OWNER, held_id, Reply::ApproveOnce));
+        let report = lab.tick();
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        let (ans, acts) = batch_accepted(lab.tell(&agent, &req));
+        assert_eq!((ans.landed.len(), ans.skipped.len(), acts), (2, 0, 2));
+        assert_eq!(read_u32(&mut lab, &agent, V1), Some(2));
+        assert_eq!(read_u32(&mut lab, &agent, V2), Some(2));
+
+        let mut lab = lab.reopen_with(v2_packs);
+        assert!(lab.gate.changed_packs().is_empty());
+        assert_eq!(read_u32(&mut lab, &agent, V1), Some(2));
+        assert_eq!(read_u32(&mut lab, &agent, V2), Some(2));
+    }
+}
+
+/// Defect 2 proof: mutually incompatible non-widening upgrades in one batch (`B_v2` adds ordinary
+/// verb `b.v2`; `A_v2` keeps a previously waiting blocking hook on `b.v2` and drops `b.v2` from
+/// `grant_asked.powers`) MUST land `B_v2`, skip `A_v2` with `UpgradeSkipReason::CheckFailed`
+/// citing the blocking hook check failure, and leave `rebuild_tables` and the persisted catalogue
+/// valid including after reopen.
+#[test]
+fn batch_accept_rejects_mutually_incompatible_non_widening_upgrades_keeping_catalogue_valid() {
+    use core_pack_api::{HookAt, HookDecl, OutcomeKind, VerbPattern, VerbSelector};
+
+    const PACK_A: Name = Name::new("hookguard");
+    const PACK_B: Name = Name::new("targetb");
+    const A_VER: Name = Name::new("hookguard.ver");
+    const B_V1: Name = Name::new("targetb.v1");
+    const B_V2: Name = Name::new("targetb.v2");
+
+    let blocking_hook = HookDecl {
+        name: Name::new("hookguard.watch_b"),
+        at: HookAt::Before(VerbSelector {
+            verbs: vec![VerbPattern::Under(PACK_B)],
+            keys: Vec::new(),
+        }),
+        actors: Vec::new(),
+        priority: 0,
+        outcomes: vec![OutcomeKind::Skip],
+    };
+    let before_b_v2 = core_pack::hooks::run_before(&B_V2);
+
+    let mut d_a1 = declared(PACK_A, &[A_VER]);
+    d_a1.version = Version::new(1, 1, 0);
+    d_a1.hooks.push(blocking_hook);
+    d_a1.grant_asked.powers.insert(B_V1);
+    d_a1.grant_asked.powers.insert(before_b_v2.clone());
+    let a_v1 = pack_of(d_a1.clone(), |_| Ok(says(&1u32)));
+
+    let mut d_b1 = declared(PACK_B, &[B_V1]);
+    d_b1.version = Version::new(1, 1, 0);
+    let b_v1 = pack_of(d_b1.clone(), |_| Ok(says(&1u32)));
+
+    let mut d_a2 = d_a1;
+    d_a2.version = Version::new(1, 2, 0);
+    d_a2.grant_asked.powers.remove(&before_b_v2);
+    let a_v2 = pack_of(d_a2, |_| Ok(says(&2u32)));
+
+    let mut d_b2 = declared(PACK_B, &[B_V1, B_V2]);
+    d_b2.version = Version::new(1, 2, 0);
+    let b_v2 = pack_of(d_b2, |_| Ok(says(&2u32)));
+
+    assert!(core_pack::can_auto_land(&a_v1.0, &a_v2.0));
+    assert!(core_pack::can_auto_land(&b_v1.0, &b_v2.0));
+
+    let mut lab = Lab::with_packs(vec![b_v1, a_v1.clone()]);
+    let mina = lab.let_in("Mina", &[A_VER, B_V1, B_V2]);
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+
+    let mut lab = lab.reopen_with(vec![b_v2.clone(), a_v2.clone()]);
+    let req = batch_accept_req(&mut lab, vec![b_v2.0.pin(), a_v2.0.pin()]);
+    let (ans, acts) = batch_accepted(lab.tell(OWNER, &req));
+    assert_eq!(acts, 1, "only B_v2 may commit an install act");
+    assert_eq!(ans.landed.len(), 1);
+    assert_eq!(ans.landed[0].pack, PACK_B);
+    assert_eq!(ans.skipped.len(), 1);
+    assert_eq!(ans.skipped[0].pack, PACK_A);
+    assert_eq!(ans.skipped[0].reason, UpgradeSkipReason::CheckFailed);
+    assert!(
+        ans.skipped[0].why.contains("targetb.v2") || ans.skipped[0].why.contains("hook"),
+        "expected CheckFailed citing blocking hook / targetb.v2, got: {}",
+        ans.skipped[0].why
+    );
+
+    // Persisted catalogue & tables stay completely valid including across reopen.
+    let (_, b_row) = read_row(&lab.gate.store.snapshot(), &PACK_B)
+        .unwrap()
+        .unwrap();
+    let (_, a_row) = read_row(&lab.gate.store.snapshot(), &PACK_A)
+        .unwrap()
+        .unwrap();
+    assert_eq!(b_row.pin_in_force(), Some(b_v2.0.pin()));
+    assert_eq!(a_row.pin_in_force(), Some(a_v1.0.pin()));
+    assert_eq!(read_u32(&mut lab, &mina, B_V2), Some(2));
+    assert_eq!(read_u32(&mut lab, &mina, A_VER), None);
+
+    let mut lab = lab.reopen_with(vec![b_v2.clone(), a_v2.clone()]);
+    assert_eq!(read_u32(&mut lab, &mina, B_V2), Some(2));
+    let waiting = lab.gate.changed_packs();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].pack, PACK_A);
+}
+
+/// Defect 3 proof: `pack.list_catalogue` (`WaitingCompiledUpgrade`) and `Gate::changed_packs()`
+/// both honour `proved_catalogue` on a rooted vault — reporting `can_auto_land == false` and
+/// non-empty `asks` against the Owner-proved base `v1` when `v3` is non-widening over auto-landed
+/// `v2` but widens over `v1`, and failing closed (`can_auto_land == false`) when `proved_catalogue`
+/// is unreadable/corrupt.
+#[test]
+fn list_catalogue_and_changed_packs_honour_proved_catalogue() {
+    use core_pack_api::Callers;
+    use core_rows::store::{Batch, Draft, Expected};
+
+    const GUARD: Name = Name::new("guard");
+    const KEEP: Name = Name::new("guard.keep");
+    const SENSITIVE: Name = Name::new("guard.sensitive");
+
+    let mut d1 = declared(GUARD, &[KEEP, SENSITIVE]);
+    d1.version = Version::new(1, 1, 0);
+    d1.verbs
+        .iter_mut()
+        .find(|v| v.name == SENSITIVE)
+        .unwrap()
+        .callers = Callers::CoreOnly;
+    d1.direct_only.push(SENSITIVE);
+    let v1 = pack_of(d1, |_| Ok(says(&1u32)));
+
+    let mut d2 = declared(GUARD, &[KEEP]);
+    d2.version = Version::new(1, 2, 0);
+    let v2 = pack_of(d2, |_| Ok(says(&2u32)));
+
+    let mut d3 = declared(GUARD, &[KEEP, SENSITIVE]);
+    d3.version = Version::new(1, 3, 0);
+    // `guard.sensitive` widens both `callers` (CoreOnly -> HoldersOfPower) and `direct_only` vs v1,
+    // while looking non-widening against v2 alone!
+    let v3 = pack_of(d3, |_| Ok(says(&3u32)));
+
+    assert!(core_pack::can_auto_land(&v1.0, &v2.0));
+    assert!(core_pack::can_auto_land(&v2.0, &v3.0));
+    assert!(!core_pack::can_auto_land(&v1.0, &v3.0));
+
+    // 1. Rooted vault auto-lands v1 -> v2 (saving v1 in proved_catalogue), turns on setting, opens v3.
+    let lab = Lab::with_packs(vec![v1]);
+    let mut lab = lab.reopen_with(vec![v2]);
+    assert!(lab.gate.changed_packs().is_empty());
+    assert!(read_proved_catalogue_row(&lab, &GUARD).is_some());
+
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    let mut lab = lab.reopen_with(vec![v3.clone()]);
+
+    // Gate::changed_packs() reports can_auto_land == false and non-empty asks against v1.
+    let changed = lab.gate.changed_packs();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].pack, GUARD);
+    assert!(
+        !changed[0].can_auto_land,
+        "Gate::changed_packs() must report can_auto_land == false against proved_catalogue v1"
+    );
+    assert!(
+        !changed[0].asks.is_empty() && changed[0].asks.callers.contains(&SENSITIVE),
+        "Gate::changed_packs() asks must include widening against v1, got: {:?}",
+        changed[0].asks
+    );
+
+    // pack.list_catalogue reports can_auto_land == false and non-empty asks matching v1 widening.
+    let listing: CatalogueListing = lab.read(OWNER, LIST_CATALOGUE, &Nothing);
+    let guard_entry = listing
+        .packs
+        .iter()
+        .find(|e| e.name == GUARD)
+        .expect("guard in catalogue");
+    let waiting = guard_entry
+        .waiting_compiled_upgrade
+        .as_ref()
+        .expect("waiting compiled upgrade");
+    assert_eq!(waiting.pin, v3.0.pin());
+    assert!(
+        !waiting.can_auto_land,
+        "pack.list_catalogue must report can_auto_land == false against proved_catalogue v1"
+    );
+    assert!(
+        !waiting.asks.is_empty()
+            && waiting.asks.widening.callers.contains(&SENSITIVE)
+            && !waiting.asks.surface_widened.is_empty(),
+        "pack.list_catalogue asks must include widening against v1, got: {:?}",
+        waiting.asks
+    );
+
+    // Matches pack.accept_non_widening_upgrades skipping v3 as Widening.
+    let req = batch_accept_req(&mut lab, vec![v3.0.pin()]);
+    let (ans, acts) = batch_accepted(lab.tell(OWNER, &req));
+    assert_eq!((ans.landed.len(), acts), (0, 0));
+    assert!(matches!(
+        ans.skipped[0].reason,
+        UpgradeSkipReason::Widening { .. }
+    ));
+
+    // 2. Corrupt/unreadable proved_catalogue entry fails closed (can_auto_land == false) in BOTH.
+    let lab = Lab::with_packs(vec![lantern(1, &[])]);
+    let mut lab = lab.reopen_with(vec![lantern(2, &[])]);
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    let v3_clean = lantern(3, &[]);
+    let mut lab = lab.reopen_with(vec![v3_clean.clone()]);
+    assert!(lab.gate.changed_packs()[0].can_auto_land);
+
+    let key = proved_catalogue_key(&LANTERN);
+    let existing = lab.rows().get(&key).expect("proved_catalogue row exists");
+    let corrupt_batch = Batch::new()
+        .expect(key.clone(), Expected::Version(existing.version()))
+        .put(Draft::new(
+            key,
+            existing.kind.clone(),
+            existing.place,
+            vec![0xDE, 0xAD, 0xBE, 0xEF],
+        ));
+    lab.plant(corrupt_batch);
+
+    assert!(
+        !lab.gate.changed_packs()[0].can_auto_land,
+        "corrupt proved_catalogue must fail closed in Gate::changed_packs()"
+    );
+    let corrupt_waiting = lantern_entry(&mut lab, OWNER)
+        .waiting_compiled_upgrade
+        .expect("waiting compiled upgrade");
+    assert!(
+        !corrupt_waiting.can_auto_land,
+        "corrupt proved_catalogue must fail closed in pack.list_catalogue"
+    );
+    let req = batch_accept_req(&mut lab, vec![v3_clean.0.pin()]);
+    let (ans, _) = batch_accepted(lab.tell(OWNER, &req));
+    assert_eq!(ans.landed.len(), 0);
+    assert_eq!(ans.skipped[0].reason, UpgradeSkipReason::RowUnreadable);
+}
