@@ -14,7 +14,7 @@ public import Anneal.MirWp.V2StepShield
 
 @[expose] public section
 
-/-! What the three proofs share: one step of Anneal's model for each kind of statement these functions compile to, the numbers
+/-! What the proofs share: one step of Anneal's model for each kind of statement these functions compile to, the numbers
 of Rust as natural numbers, and the arithmetic of the calls into the core library. Written by hand; no line depends on how a
 function is compiled. -/
 
@@ -414,6 +414,99 @@ theorem sub_call {m : MemoryState} {a b : Nat} (ha : a < 2 ^ 64) (hb : b < 2 ^ 6
     rw [num_int (w := .i64) ha, num_int (w := .i64) hb, hS]
     rfl
   change CoreCallOutcome.ofExcept (execCoreContractOpInfallible m (.numSaturatingSub .i64 false) _ _) = _
+  rw [hE]
+  rfl
+
+/-- A difference below zero is reported. -/
+theorem is_negative {a b : Nat} (h : a < b) :
+    ∃ sv, truncateScalarWithHostOverflow .i64 false (Int.ofNat a - Int.ofNat b) = .ok (sv, true) := by
+  have hNeg : decide (Int.ofNat a - Int.ofNat b < 0) = true := by
+    apply decide_eq_true
+    change (a : Int) - (b : Int) < 0
+    omega
+  refine ⟨⟨.i64, false, truncateBits .i64 (bvOfInt 128 (Int.ofNat a - Int.ofNat b))⟩, ?_⟩
+  unfold truncateScalarWithHostOverflow truncateScalar
+  dsimp only
+  rw [ite_false' (by rfl)]
+  dsimp only
+  unfold intHostOverflow
+  rw [ite_false' (by rfl), hNeg]
+  rfl
+
+theorem checked_sub_call {m : MemoryState} {a b : Nat} (ha : a < intWidthModulus .i64) (hb : b < intWidthModulus .i64) (h : b ≤ a) :
+    execCoreCallOpWithMemOutcome m (.numCheckedSub .i64 false) [(.int .i64 false, num .i64 a), (.int .i64 false, num .i64 b)]
+      (.option (.int .i64 false)) = .ok (.optionVal (some (num .i64 (a - b)))) m := by
+  have hE : execCoreContractOpInfallible m (.numCheckedSub .i64 false)
+      [(.int .i64 false, num .i64 a), (.int .i64 false, num .i64 b)] (.option (.int .i64 false)) =
+      .ok (.optionVal (some (num .i64 (a - b))), m) := by
+    change execCheckedArith .sub .i64 false ⟨.i64, false, BitVec.ofNat 128 a⟩ ⟨.i64, false, BitVec.ofNat 128 b⟩ m = _
+    unfold execCheckedArith
+    dsimp only
+    rw [num_int ha, num_int hb, show Int.ofNat a - Int.ofNat b = Int.ofNat (a - b) from (Int.ofNat_sub h).symm,
+      fits (w := .i64) (Nat.lt_of_le_of_lt (Nat.sub_le a b) ha)]
+    rfl
+  change CoreCallOutcome.ofExcept (execCoreContractOpInfallible m (.numCheckedSub .i64 false) _ _) = _
+  rw [hE]
+  rfl
+
+theorem checked_sub_call_none {m : MemoryState} {a b : Nat} (ha : a < intWidthModulus .i64) (hb : b < intWidthModulus .i64) (h : a < b) :
+    execCoreCallOpWithMemOutcome m (.numCheckedSub .i64 false) [(.int .i64 false, num .i64 a), (.int .i64 false, num .i64 b)]
+      (.option (.int .i64 false)) = .ok (.optionVal none) m := by
+  have hE : execCoreContractOpInfallible m (.numCheckedSub .i64 false)
+      [(.int .i64 false, num .i64 a), (.int .i64 false, num .i64 b)] (.option (.int .i64 false)) = .ok (.optionVal none, m) := by
+    change execCheckedArith .sub .i64 false ⟨.i64, false, BitVec.ofNat 128 a⟩ ⟨.i64, false, BitVec.ofNat 128 b⟩ m = _
+    unfold execCheckedArith
+    dsimp only
+    have ⟨sv, hO⟩ := is_negative h
+    rw [num_int ha, num_int hb, hO]
+    rfl
+  change CoreCallOutcome.ofExcept (execCoreContractOpInfallible m (.numCheckedSub .i64 false) _ _) = _
+  rw [hE]
+  rfl
+
+theorem min_call {m : MemoryState} {a b : Nat} (ha : a < intWidthModulus .i64) (hb : b < intWidthModulus .i64) :
+    execCoreCallOpWithMemOutcome m (.cmpMin .i64 false) [(.int .i64 false, num .i64 a), (.int .i64 false, num .i64 b)]
+      (.int .i64 false) = .ok (num .i64 (Nat.min a b)) m := by
+  have hE : execCoreContractOpInfallible m (.cmpMin .i64 false)
+      [(.int .i64 false, num .i64 a), (.int .i64 false, num .i64 b)] (.int .i64 false) = .ok (num .i64 (Nat.min a b), m) := by
+    change (if decide (decodeScalar ⟨.i64, false, BitVec.ofNat 128 a⟩ ≤ decodeScalar ⟨.i64, false, BitVec.ofNat 128 b⟩) then
+      Except.ok (Val.scalar ⟨.i64, false, BitVec.ofNat 128 a⟩, m) else Except.ok (Val.scalar ⟨.i64, false, BitVec.ofNat 128 b⟩, m)) = _
+    rw [num_int ha, num_int hb]
+    cases Nat.lt_or_ge b a with
+    | inl h =>
+      rw [show decide (Int.ofNat a ≤ Int.ofNat b) = false from decide_eq_false (fun hL => absurd (Int.ofNat_le.mp hL) (Nat.not_le_of_lt h)),
+        show Nat.min a b = b from Nat.min_eq_right (Nat.le_of_lt h)]
+      rfl
+    | inr h =>
+      rw [show decide (Int.ofNat a ≤ Int.ofNat b) = true from decide_eq_true (Int.ofNat_le.mpr h),
+        show Nat.min a b = a from Nat.min_eq_left h]
+      rfl
+  change CoreCallOutcome.ofExcept (execCoreContractOpInfallible m (.cmpMin .i64 false) _ _) = _
+  rw [hE]
+  rfl
+
+theorem widen_call {m : MemoryState} {n : Nat} (h : n < intWidthModulus .i64) (h' : n < intWidthModulus .i128) :
+    execCoreCallOpWithMemOutcome m (.intFromWiden .i64 false .i128 false) [(.int .i64 false, num .i64 n)]
+      (.int .i128 false) = .ok (num .i128 n) m := by
+  have hWf : (⟨.i64, false, BitVec.ofNat 128 n⟩ : ScalarVal).wf = true := by
+    unfold ScalarVal.wf
+    rw [trunc_ofNat h]
+    exact beq_self_eq_true _
+  have hC : evalIntToIntCast (num .i64 n) (.int .i128 false) = .ok (num .i128 n) := by
+    unfold evalIntToIntCast
+    rw [show intLikeBits (num .i64 n) = some n from congrArg some (num_bits h)]
+    dsimp only
+    rw [trunc_ofNat h']
+    rfl
+  have hE : execCoreCallOp m (.intFromWiden .i64 false .i128 false) [(.int .i64 false, num .i64 n)] (.int .i128 false) =
+      .ok (num .i128 n) := by
+    unfold execCoreCallOp
+    dsimp only [num] at hC ⊢
+    rw [hWf, ite_false' (by rfl), hC]
+  unfold execCoreCallOpWithMemOutcome
+  dsimp only [execAllocCoreCallOutcome]
+  unfold execCoreCallWithMemOutcome
+  dsimp only
   rw [hE]
   rfl
 

@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anneal fork <anneal-fork@localhost>
+Date: Wed, 23 Dec 2026 15:19:53 +0900
+Subject: [PATCH] [anneal] Say what this copy changes, and under which licence
+
+FORK.md lists every widening of the trusted capture, and each modified
+file names it below its header, as the Apache License asks.
+---
+ FORK.md                                       | 22 +++++++++++++++++++
+ .../tests/ops/closures_and_abi.rs             |  2 ++
+ .../tests/ops/sysroot_core_bodies.rs          |  2 ++
+ trusted/rustc-capture/src/extract/calls.rs    |  2 ++
+ trusted/rustc-capture/src/extract/closures.rs |  2 ++
+ trusted/rustc-capture/src/extract/types.rs    |  2 ++
+ trusted/rustc-capture/src/sysroot_mono.rs     |  2 ++
+ 7 files changed, 34 insertions(+)
+ create mode 100644 FORK.md
+
+diff --git a/FORK.md b/FORK.md
+new file mode 100644
+index 000000000..ea20a8b96
+--- /dev/null
++++ b/FORK.md
+@@ -0,0 +1,22 @@
++# What this copy of Anneal changes
++
++This is a modified copy of <https://github.com/google/anneal>. We take Anneal under the Apache License, Version 2.0 (`LICENSE-APACHE`), and
++our changes are under the same licence. Every file keeps its upstream header; each file we changed says so below its header, and the changes
++themselves are the commits between the upstream commit we sit on and the head of this branch (`git log origin/main..`).
++
++The changes are all in the capture, the part of Anneal that says what a Rust program means. That part is trusted: a proof is about what it
++captured. So each change is a widening of what has to be trusted, and is listed here.
++
++| Change | What is trusted because of it |
++|---|---|
++| A function passed by name to a higher-order function is called directly | That the call through `Fn`, `FnMut` or `FnOnce` of a function item only untuples the arguments |
++| A `Copy` argument is copied out of a closure call's argument tuple, not moved | That nothing reads the tuple after the call, which the capture checks |
++| `Option` and `Result` combinators, and `TryFrom` between integers, are captured from the body in the compiler's own library | The library's optimized MIR, as upstream already trusts it for the slice iterators |
++| `Ord::min` and `Ord::max` of a type of the crate are captured in the same way | The same |
++
++## Pulling upstream
++
++    git fetch origin main && git rebase origin/main
++
++Then build both programs, run the capture's own tests, and run every proof with its planted faults. A proof follows the captured code
++step by step, so a change in how upstream lowers a statement can break one that is still true.
+diff --git a/tests/rustc-capture/tests/ops/closures_and_abi.rs b/tests/rustc-capture/tests/ops/closures_and_abi.rs
+index c6f05a96b..9b64a73a5 100644
+--- a/tests/rustc-capture/tests/ops/closures_and_abi.rs
++++ b/tests/rustc-capture/tests/ops/closures_and_abi.rs
+@@ -5,6 +5,8 @@
+ // license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+ // This file may not be copied, modified, or distributed except according to
+ // those terms.
++//
++// Modified in this copy of Anneal: see FORK.md.
+ 
+ //! Static non-escaping closures, outgoing `extern "C"` stubs, and
+ //! entry/fallback ABI boundaries.
+diff --git a/tests/rustc-capture/tests/ops/sysroot_core_bodies.rs b/tests/rustc-capture/tests/ops/sysroot_core_bodies.rs
+index 4c279edc6..84dd18f60 100644
+--- a/tests/rustc-capture/tests/ops/sysroot_core_bodies.rs
++++ b/tests/rustc-capture/tests/ops/sysroot_core_bodies.rs
+@@ -5,6 +5,8 @@
+ // license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+ // This file may not be copied, modified, or distributed except according to
+ // those terms.
++//
++// Modified in this copy of Anneal: see FORK.md.
+ 
+ //! Monomorphic extraction of allowlisted sysroot `core` bodies: slice
+ //! iteration through `<[T]>::{iter, iter_mut}`,
+diff --git a/trusted/rustc-capture/src/extract/calls.rs b/trusted/rustc-capture/src/extract/calls.rs
+index 6dbc360a4..f842a3850 100644
+--- a/trusted/rustc-capture/src/extract/calls.rs
++++ b/trusted/rustc-capture/src/extract/calls.rs
+@@ -5,6 +5,8 @@
+ // license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+ // This file may not be copied, modified, or distributed except according to
+ // those terms.
++//
++// Modified in this copy of Anneal: see FORK.md.
+ 
+ mod box_clone;
+ mod callees;
+diff --git a/trusted/rustc-capture/src/extract/closures.rs b/trusted/rustc-capture/src/extract/closures.rs
+index 2f218466c..5ae1a3485 100644
+--- a/trusted/rustc-capture/src/extract/closures.rs
++++ b/trusted/rustc-capture/src/extract/closures.rs
+@@ -5,6 +5,8 @@
+ // license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+ // This file may not be copied, modified, or distributed except according to
+ // those terms.
++//
++// Modified in this copy of Anneal: see FORK.md.
+ 
+ //! Capture-time lowering of static, non-escaping closures to existing IR.
+ //!
+diff --git a/trusted/rustc-capture/src/extract/types.rs b/trusted/rustc-capture/src/extract/types.rs
+index 4cf0e92dc..7e601e23c 100644
+--- a/trusted/rustc-capture/src/extract/types.rs
++++ b/trusted/rustc-capture/src/extract/types.rs
+@@ -5,6 +5,8 @@
+ // license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+ // This file may not be copied, modified, or distributed except according to
+ // those terms.
++//
++// Modified in this copy of Anneal: see FORK.md.
+ 
+ use std::cell::Cell;
+ use std::collections::HashSet;
+diff --git a/trusted/rustc-capture/src/sysroot_mono.rs b/trusted/rustc-capture/src/sysroot_mono.rs
+index 596c1f6be..49a2cfdb6 100644
+--- a/trusted/rustc-capture/src/sysroot_mono.rs
++++ b/trusted/rustc-capture/src/sysroot_mono.rs
+@@ -5,6 +5,8 @@
+ // license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+ // This file may not be copied, modified, or distributed except according to
+ // those terms.
++//
++// Modified in this copy of Anneal: see FORK.md.
+ 
+ //! Monomorphic extraction of allowlisted sysroot `core` function bodies.
+ //!

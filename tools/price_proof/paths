@@ -1,0 +1,5 @@
+core/core-gate-read/src/quote.rs
+core/core-line/src/hold.rs
+core/core-line/src/rows.rs
+core/core-line/src/line.rs
+tools/price_proof

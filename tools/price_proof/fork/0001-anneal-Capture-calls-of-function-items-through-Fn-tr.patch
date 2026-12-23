@@ -1,0 +1,270 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anneal fork <anneal-fork@localhost>
+Date: Wed, 23 Dec 2026 15:02:44 +0900
+Subject: [PATCH] [anneal] Capture calls of function items through `Fn*` traits
+
+A crate-local function passed by name to a higher-order function
+(`apply(double, x)`) reached capture as `<fn(u32) -> u32 {double} as
+Fn<(u32,)>>::call` and was refused, although the same call through a
+closure is captured.
+
+`rustc` resolves such a call to `InstanceKind::FnPtrShim`, whose shim
+body calls the function with the argument tuple untupled. The function
+item is zero-sized, so capture now lowers the call to a direct call of
+the function, with the tuple untupled by the rule that closure calls
+already use (`untuple_fn_args`, split out of `closure_call`). Tuple
+constructors, trait methods, and functions of other crates stay
+refused.
+---
+ .../tests/ops/closures_and_abi.rs             |  35 ++++++
+ trusted/rustc-capture/src/extract/calls.rs    |  38 +++++-
+ trusted/rustc-capture/src/extract/closures.rs | 109 ++++++++++++++++--
+ 3 files changed, 174 insertions(+), 8 deletions(-)
+
+diff --git a/tests/rustc-capture/tests/ops/closures_and_abi.rs b/tests/rustc-capture/tests/ops/closures_and_abi.rs
+index ab4bcaab2..94c071429 100644
+--- a/tests/rustc-capture/tests/ops/closures_and_abi.rs
++++ b/tests/rustc-capture/tests/ops/closures_and_abi.rs
+@@ -1251,3 +1251,38 @@ pub fn selected<'a>(r: Ref<'a, [u8]>, mid: usize) -> Ref<'a, [u8]> {
+     );
+     esc_cap.assert_no_capture_artifacts();
+ }
++
++/// A function item passed to a higher-order function is called directly: it
++/// carries no data, and `rustc`'s shim for it only untuples the arguments.
++#[test]
++fn function_items_passed_to_higher_order_functions_are_called_directly() {
++    let cap = Capture::new(
++        b"fn apply<F: Fn(u32) -> u32>(f: F, x: u32) -> u32 { f(x) }\n\
++          fn double(x: u32) -> u32 { x.wrapping_add(x) }\n\
++          pub fn selected(x: u32) -> u32 { apply(double, x) }\n",
++    );
++    let out = cap.selected_command().output().unwrap();
++    assert!(out.status.success(), "capture failed:\n{}\n{}", stdout(&out), stderr(&out));
++    let manifest = cap.manifest();
++    let bodies = manifest["program"]["bodies"].as_array().unwrap();
++    let find = |part: &str| {
++        bodies.iter().position(|b| b["identity"].as_str().unwrap().contains(part)).unwrap()
++    };
++    let (apply, double) = (find("::apply::<"), find("::double"));
++    assert!(
++        bodies[apply]["blocks"].as_array().unwrap().iter().any(|block| {
++            block["terminator"]["kind"] == "call" && block["terminator"]["callee"] == double
++        }),
++        "{manifest}"
++    );
++
++    // Tuple constructors have no body of their own to call.
++    let cap = Capture::new(
++        b"pub struct Wrap(pub u32);\n\
++          fn apply<F: Fn(u32) -> Wrap>(f: F, x: u32) -> Wrap { f(x) }\n\
++          pub fn selected(x: u32) -> Wrap { apply(Wrap, x) }\n",
++    );
++    let out = cap.selected_command().output().unwrap();
++    assert_eq!(out.status.code(), Some(1), "{out:?}");
++    assert_eq!(status(&out)["status"], "unsupported", "{out:?}");
++}
+diff --git a/trusted/rustc-capture/src/extract/calls.rs b/trusted/rustc-capture/src/extract/calls.rs
+index 10a2859bc..6dbc360a4 100644
+--- a/trusted/rustc-capture/src/extract/calls.rs
++++ b/trusted/rustc-capture/src/extract/calls.rs
+@@ -29,7 +29,7 @@ use crate::ir;
+ use crate::sysroot_mono::resolve_sysroot_core_instance;
+ 
+ use super::atomic::check_core_call;
+-use super::closures::{ClosureTemps, closure_call};
++use super::closures::{ClosureTemps, closure_call, fn_item_call};
+ use super::drops::{
+     UnwindMode, check_drop_glue_tree, elaborate_drop, lower_validated_drop_terminator,
+     map_unwind_terminate_reason, model_needs_drop_ignoring_manually_drop, unwind_action,
+@@ -565,6 +565,42 @@ pub(super) fn terminator<'tcx>(
+                     unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
+                 });
+             }
++            // A `Fn*` trait call on a function item is a direct call of the
++            // function, likewise untupled.
++            if let Some(call) = fn_item_call(
++                tcx,
++                typing_env,
++                body,
++                term,
++                *destination,
++                callee_did,
++                generic_args,
++                args,
++                closure_temps,
++            )? {
++                let dst = local(destination)?;
++                let target = Some(target_bb.as_u32());
++                let unwind = unwind_action(*unwind, "call", call_unwind_mode)?;
++                let callee = call.callee.expect_local();
++                if is_uninstantiated_callable(tcx, call.callee) {
++                    return Ok(RawTerminator::LocalCall {
++                        callee,
++                        args: call.args,
++                        dst,
++                        target,
++                        unwind,
++                    });
++                }
++                let path = canonical_def_path(tcx, call.callee);
++                let instance = generic_call_instance(tcx, call.callee, call.generic_args, &path)?;
++                return Ok(RawTerminator::InstanceCall {
++                    slot: instance_slot(instances, instance),
++                    args: call.args,
++                    dst,
++                    target,
++                    unwind,
++                });
++            }
+             // Sysroot `core::mem::drop::<T>(x)` moves `x` into a fresh local
+             // and runs `T`'s drop glue (`bb0: drop(_1) -> bb1; bb1: return`),
+             // verified against `tcx.instance_mir`.
+diff --git a/trusted/rustc-capture/src/extract/closures.rs b/trusted/rustc-capture/src/extract/closures.rs
+index f0fcf0401..7061e68b9 100644
+--- a/trusted/rustc-capture/src/extract/closures.rs
++++ b/trusted/rustc-capture/src/extract/closures.rs
+@@ -563,9 +563,6 @@ pub(super) fn closure_call<'tcx>(
+         return Err(format!("call of closure `{path}` has {} arguments, expected 2", args.len()));
+     };
+     let tupled_ty = tupled.node.ty(body, tcx);
+-    let ty::Tuple(elems) = *tupled_ty.kind() else {
+-        return Err(format!("closure `{path}` argument is not a tuple: {tupled_ty:?}"));
+-    };
+     let adapter = match (closure_kind, trait_kind) {
+         (ty::ClosureKind::Fn, ty::ClosureKind::Fn)
+         | (ty::ClosureKind::FnMut, ty::ClosureKind::FnMut)
+@@ -630,7 +627,7 @@ pub(super) fn closure_call<'tcx>(
+              {expected_caller_env:?}"
+         ));
+     }
+-    let mut lowered = Vec::with_capacity(1 + elems.len());
++    let mut lowered = Vec::new();
+     let env_op = operand(tcx, typing_env, &env.node)?;
+     match adapter {
+         EnvAdapter::Direct => lowered.push(env_op),
+@@ -671,7 +668,38 @@ pub(super) fn closure_call<'tcx>(
+             lowered.push(ir::Operand::Move { local: env_ref });
+         }
+     }
+-    match &tupled.node {
++    lowered.extend(untuple_fn_args(
++        tcx,
++        typing_env,
++        body,
++        term,
++        destination,
++        &path,
++        &tupled.node,
++        temps,
++    )?);
++    Ok(Some(ClosureCall { callee: local, args: lowered }))
++}
++
++/// The operands that the argument tuple `tupled` of the `rust-call` ABI call
++/// `term` of `path` passes ([`closure_call`]).
++#[allow(clippy::too_many_arguments)]
++fn untuple_fn_args<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    typing_env: TypingEnv<'tcx>,
++    body: &mir::Body<'tcx>,
++    term: &mir::TerminatorKind<'tcx>,
++    destination: mir::Place<'tcx>,
++    path: &str,
++    tupled: &mir::Operand<'tcx>,
++    temps: &mut ClosureTemps<'tcx>,
++) -> Result<Vec<ir::Operand>> {
++    let tupled_ty = tupled.ty(body, tcx);
++    let ty::Tuple(elems) = *tupled_ty.kind() else {
++        return Err(format!("closure `{path}` argument is not a tuple: {tupled_ty:?}"));
++    };
++    let mut lowered = Vec::with_capacity(elems.len());
++    match tupled {
+         mir::Operand::Move(p) => {
+             check_fresh_tuple_temp(body, term, destination, *p, elems.is_empty())
+                 .map_err(|reason| format!("closure `{path}` argument tuple: {reason}"))?;
+@@ -684,7 +712,7 @@ pub(super) fn closure_call<'tcx>(
+         }
+         mir::Operand::Constant(_) if elems.is_empty() => {
+             if !matches!(
+-                operand(tcx, typing_env, &tupled.node)?,
++                operand(tcx, typing_env, tupled)?,
+                 ir::Operand::Constant { ty: ir::Ty::Unit, lit: ir::ConstLit::ZeroSized }
+             ) {
+                 return Err(format!("closure `{path}` argument constant is not `()`"));
+@@ -699,7 +727,74 @@ pub(super) fn closure_call<'tcx>(
+             return Err(format!("closure `{path}` called with a runtime-checks operand"));
+         }
+     }
+-    Ok(Some(ClosureCall { callee: local, args: lowered }))
++    Ok(lowered)
++}
++
++/// A `Fn*` trait call on a function item, lowered to a direct call of that
++/// function ([`fn_item_call`]).
++pub(super) struct FnItemCall<'tcx> {
++    pub(super) callee: DefId,
++    pub(super) generic_args: ty::GenericArgsRef<'tcx>,
++    pub(super) args: Vec<ir::Operand>,
++}
++
++/// Lower a call `<F as Fn*<Args>>::call*(f, args)` whose `Self` type `F` is
++/// the zero-sized type of a function item (`opt.is_none_or(Reason::is_hard)`)
++/// to a direct call of that function, or return `None` when the callee is not
++/// such a call.
++///
++/// `rustc` resolves these calls to `InstanceKind::FnPtrShim(_, F)`, whose
++/// shim body calls the function with the argument tuple untupled
++/// (`CallKind::Indirect(ty)`); `f` carries no data, so dropping it loses
++/// nothing. The tuple follows the same rule as in [`closure_call`]. Only
++/// crate-local free functions and associated functions are admitted: tuple
++/// constructors, trait methods, and functions of other crates stay refused.
++/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/shim.rs#L89-L98
++pub(super) fn fn_item_call<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    typing_env: TypingEnv<'tcx>,
++    body: &mir::Body<'tcx>,
++    term: &mir::TerminatorKind<'tcx>,
++    destination: mir::Place<'tcx>,
++    callee_did: DefId,
++    generic_args: ty::GenericArgsRef<'tcx>,
++    args: &[rustc_span::Spanned<mir::Operand<'tcx>>],
++    temps: &mut ClosureTemps<'tcx>,
++) -> Result<Option<FnItemCall<'tcx>>> {
++    let is_fn_trait_call = tcx
++        .trait_of_assoc(callee_did)
++        .is_some_and(|trait_did| tcx.fn_trait_kind_from_def_id(trait_did).is_some());
++    if !is_fn_trait_call {
++        return Ok(None);
++    }
++    let Some(self_ty) = generic_args.types().next() else {
++        return Ok(None);
++    };
++    let ty::FnDef(fn_def, fn_args) = *self_ty.kind() else {
++        return Ok(None);
++    };
++    let path = super::generics::canonical_def_path(tcx, fn_def);
++    if !fn_def.is_local()
++        || !matches!(tcx.def_kind(fn_def), DefKind::Fn | DefKind::AssocFn)
++        || tcx.trait_of_assoc(fn_def).is_some()
++    {
++        return Err(format!("calling function item `{path}` through a `Fn*` trait is unsupported"));
++    }
++    match ty::Instance::try_resolve(tcx, typing_env, callee_did, generic_args) {
++        Ok(Some(ty::Instance { def: ty::InstanceKind::FnPtrShim(_, shim_ty), .. }))
++            if erase(tcx, typing_env, shim_ty)? == erase(tcx, typing_env, self_ty)? => {}
++        other => {
++            return Err(format!(
++                "call of function item `{path}` does not resolve to its shim: {other:?}"
++            ));
++        }
++    }
++    let [_, tupled] = args else {
++        return Err(format!("call of `{path}` has {} arguments, expected 2", args.len()));
++    };
++    let args =
++        untuple_fn_args(tcx, typing_env, body, term, destination, &path, &tupled.node, temps)?;
++    Ok(Some(FnItemCall { callee: fn_def, generic_args: fn_args, args }))
+ }
+ 
+ pub(super) fn erase<'tcx>(

@@ -9,32 +9,20 @@ namespace Proof
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Spec
 
-theorem admitted : BodyStaticAdmittedV2 Captured.program Captured.body_0 = true := by
-  unfold BodyStaticAdmittedV2; decide
+theorem admitted_0 : BodyStaticAdmittedV2 Captured.program Captured.body_0 = true := by unfold BodyStaticAdmittedV2; decide
+theorem admitted_1 : BodyStaticAdmittedV2 Captured.program Captured.body_1 = true := by unfold BodyStaticAdmittedV2; decide
+theorem admitted_2 : BodyStaticAdmittedV2 Captured.program Captured.body_2 = true := by unfold BodyStaticAdmittedV2; decide
+theorem admitted_3 : BodyStaticAdmittedV2 Captured.program Captured.body_3 = true := by unfold BodyStaticAdmittedV2; decide
 
-theorem valid_call {b c s l : Nat} {cm : CallerMemory} (hb : b < intWidthModulus .i64) (hc : c < intWidthModulus .i64)
-    (hs : s < intWidthModulus .i64) (hl : l < intWidthModulus .i64) (hCM : validCallerMemory cm = true) :
-    ValidEntryArgsV2 Captured.body_0 (call b c s l cm) := by
-  refine ⟨hCM, ?_, rfl, rfl, rfl⟩
-  change checkArgsMatchV2 [num .i64 b, num .i64 c, num .i64 s, num .i64 l]
-    [.int .i64 false, .int .i64 false, .int .i64 false, .int .i64 false] = true
-  dsimp only [checkArgsMatchV2]
-  rw [num_ok hb, num_ok hc, num_ok hs, num_ok hl]
-  rfl
+theorem valid_call {b c s l : Nat} {cm : CallerMemory} (hb : b < intWidthModulus .i64) (hc : c < intWidthModulus .i64) (hs : s < intWidthModulus .i64) (hl : l < intWidthModulus .i64)
+    (hCM : validCallerMemory cm = true) : ValidEntryArgsV2 Captured.body_0 { args := [num .i64 b, num .i64 c, num .i64 s, num .i64 l], callerMem := cm } :=
+  ⟨hCM, args_ok (num_ok hb) (args_ok (num_ok hc) (args_ok (num_ok hs) (args_ok (num_ok hl) rfl))), rfl, rfl, rfl⟩
 
-theorem answered {b c s l : Nat} {cm : CallerMemory} (hb : b < intWidthModulus .i64) (hc : c < intWidthModulus .i64)
-    (hs : s < intWidthModulus .i64) (hl : l < intWidthModulus .i64) (hCM : validCallerMemory cm = true) :
-    ∃ k, execProgV2 ctx.entryProg k (call b c s l cm)
+theorem answered {b c s l : Nat} {cm : CallerMemory} (hb : b < intWidthModulus .i64) (hc : c < intWidthModulus .i64) (hs : s < intWidthModulus .i64) (hl : l < intWidthModulus .i64)
+    (hCM : validCallerMemory cm = true) :
+    ∃ k, execProgV2 (at_ 0 Captured.body_0).entryProg k { args := [num .i64 b, num .i64 c, num .i64 s, num .i64 l], callerMem := cm }
       (fun out => out = .returned ⟨answerVal errors (answer b c s l), cm⟩) := by
-  have finish : Ends ctx.entryProg (entry b c s l cm) (fun out => out = .returned ⟨answerVal errors (answer b c s l), cm⟩) →
-      ∃ k, execProgV2 ctx.entryProg k (call b c s l cm)
-        (fun out => out = .returned ⟨answerVal errors (answer b c s l), cm⟩) := by
-    intro ⟨k, hk⟩
-    refine ⟨k, ?_⟩
-    unfold execProgV2
-    rw [ctx.initStateV2_ok_frameV2 rfl admitted (valid_call hb hc hs hl hCM)]
-    exact hk
-  apply finish
+  refine ran rfl admitted_0 (valid_call hb hc hs hl hCM) rfl ?_
   unfold answer
   cases b1 : Nat.blt (s + l) (2 ^ 64) with
   | false =>
@@ -64,45 +52,81 @@ theorem answered {b c s l : Nat} {cm : CallerMemory} (hb : b < intWidthModulus .
         exact walk_false hCM hb hc hs hl h1 h2 le
 
 /-- Every call Rust can make is one of these. -/
-theorem every_call {q : Query} (hValid : ValidEntryArgsV2 Captured.body_0 q) :
-    ∃ a b c d cm, a < intWidthModulus .i64 ∧ b < intWidthModulus .i64 ∧ c < intWidthModulus .i64 ∧
-      d < intWidthModulus .i64 ∧ validCallerMemory cm = true ∧ q = call a b c d cm := by
-  have h := hValid.2.1
-  have hCM := hValid.1
-  cases q with
+theorem every_call {asked : Query} (hV : ValidEntryArgsV2 Captured.body_0 asked) :
+    ∃ b c s l cm, b < intWidthModulus .i64 ∧ c < intWidthModulus .i64 ∧ s < intWidthModulus .i64 ∧ l < intWidthModulus .i64 ∧
+      validCallerMemory cm = true ∧ asked = { args := [num .i64 b, num .i64 c, num .i64 s, num .i64 l], callerMem := cm } := by
+  have hCM := hV.1
+  cases asked with
   | mk args cm =>
-    have ⟨v0, r0, e0, h0, t0⟩ := checkArgsMatchV2_cons_iff.mp h
-    have ⟨v1, r1, e1, h1, t1⟩ := checkArgsMatchV2_cons_iff.mp t0
-    have ⟨v2, r2, e2, h2, t2⟩ := checkArgsMatchV2_cons_iff.mp t1
-    have ⟨v3, r3, e3, h3, t3⟩ := checkArgsMatchV2_cons_iff.mp t2
-    have e4 := checkArgsMatchV2_nil_iff.mp t3
-    have ⟨a, ha, ea⟩ := num_of h0
-    have ⟨b, hb, eb⟩ := num_of h1
-    have ⟨c, hc, ec⟩ := num_of h2
-    have ⟨d, hd, ed⟩ := num_of h3
-    refine ⟨a, b, c, d, cm, ha, hb, hc, hd, hCM, ?_⟩
-    subst ea eb ec ed e4 e3 e2 e1
-    dsimp only at e0
-    subst e0
-    rfl
+    have ⟨v0, r, e, h0, t⟩ := checkArgsMatchV2_cons_iff.mp hV.2.1
+    have ⟨v1, v2, v3, e', h1, h2, h3⟩ := three_args t
+    have ⟨b, hb, e0⟩ := num_in h0
+    have ⟨c, hc, e1⟩ := num_in h1
+    have ⟨s, hs, e2⟩ := num_in h2
+    have ⟨l, hl, e3⟩ := num_in h3
+    subst e0 e1 e2 e3 e'
+    dsimp only at e
+    subst e
+    exact ⟨b, c, s, l, cm, hb, hc, hs, hl, hCM, rfl⟩
+
+theorem and_then_sound {q : Query} (hV : ValidEntryArgsV2 Captured.body_1 q) : WellFormedV2 (at_ 1 Captured.body_1).entryProg q := by
+  have ⟨x, y, e, hx, hy⟩ := two_args hV.2.1
+  have hR := hV.2.2.1
+  rw [e] at hR
+  have ⟨aid, o, n, ey, hB⟩ := holder_of hy (refs_of_two hR).2
+  refine sound (ran (post := fun _ => True) rfl admitted_1 hV rfl ?_)
+  rw [e, ey]
+  cases option_of hx with
+  | inl h => subst h; exact and_then_none hV.1 hB
+  | inr h =>
+    have ⟨z, h1, h2⟩ := h
+    have ⟨m, hm, h3⟩ := num_in h2
+    subst h1 h3
+    cases Nat.lt_or_ge (m + n) (2 ^ 64) with
+    | inl h => exact and_then_fits hV.1 hB hB.fits hm h
+    | inr h => exact and_then_over hV.1 hB hB.fits hm (Nat.not_lt_of_le h)
+
+theorem closure_sound {q : Query} (hV : ValidEntryArgsV2 Captured.body_2 q) : WellFormedV2 (at_ 2 Captured.body_2).entryProg q := by
+  have ⟨x, y, e, hx, hy⟩ := two_args hV.2.1
+  have hR := hV.2.2.1
+  rw [e] at hR
+  have ⟨aid, o, n, ex, hB⟩ := holder_of hx (refs_of_two hR).1
+  have ⟨m, hm, ey⟩ := num_in hy
+  refine sound (ran (post := fun _ => True) rfl admitted_2 hV rfl ?_)
+  rw [e, ex, ey]
+  cases Nat.lt_or_ge (m + n) (2 ^ 64) with
+  | inl h => exact closure_fits hV.1 hB hB.fits hm h
+  | inr h => exact closure_over hV.1 hB hB.fits hm (Nat.not_lt_of_le h)
+
+theorem ok_or_sound {q : Query} (hV : ValidEntryArgsV2 Captured.body_3 q) : WellFormedV2 (at_ 3 Captured.body_3).entryProg q := by
+  have ⟨x, y, e, hx, hy⟩ := two_args hV.2.1
+  have ⟨i, k, eY⟩ := enum_of hy
+  subst eY
+  refine sound (ran (post := fun _ => True) rfl admitted_3 hV rfl ?_)
+  rw [e]
+  cases option_of hx with
+  | inl h => subst h; exact ok_or_none hV.1 hy
+  | inr h =>
+    have ⟨z, h1, h2⟩ := h
+    have ⟨n, hn, h3⟩ := num_in h2
+    subst h1 h3
+    exact ok_or_some hV.1 hy hn
 
 public theorem verify : Expected.claim := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, ⟨Captured.body_0, errors, rfl, rfl, rfl, ?_⟩⟩
   · intro id body found
-    cases id with
-    | succ id => cases found
-    | zero =>
-      injection found with same
-      subst same
-      refine ⟨rfl, admitted, ?_⟩
-      intro q hValid _
-      have ⟨a, b, c, d, cm, ha, hb, hc, hd, hCM, hq⟩ := every_call hValid
-      subst hq
-      have ⟨k, hRun⟩ := answered ha hb hc hd hCM
-      exact (wellFormed_and_spec_of_execV2_base _ _ _ _ hRun).1.1
-  · intro a b c d cm ha hb hc hd hCM
-    have ⟨k, hRun⟩ := answered ha hb hc hd hCM
-    have ⟨hPost, hEnds, out, hBeh, hOut⟩ := wellFormed_and_spec_of_execV2_base _ _ _ _ hRun
-    exact ⟨hPost, hEnds, hOut ▸ hBeh⟩
+    match id with
+    | 0 =>
+      cases found
+      refine ⟨rfl, admitted_0, fun asked hV _ => ?_⟩
+      have ⟨b, c, s, l, cm, hb, hc, hs, hl, hCM, e⟩ := every_call hV
+      subst e
+      exact sound (answered hb hc hs hl hCM)
+    | 1 => cases found; exact ⟨rfl, admitted_1, fun q hV _ => and_then_sound hV⟩
+    | 2 => cases found; exact ⟨rfl, admitted_2, fun q hV _ => closure_sound hV⟩
+    | 3 => cases found; exact ⟨rfl, admitted_3, fun q hV _ => ok_or_sound hV⟩
+    | n + 4 => cases found
+  · intro b c s l cm hb hc hs hl hCM
+    exact exactly (answered hb hc hs hl hCM)
 
 end Proof

@@ -51,14 +51,11 @@ pub fn checked_ceiling(
         return Err(CeilingError::ZeroInput);
     }
     let quanta = duration_ms.div_ceil(quantum_ms);
-    let Some(sub_units) = (quanta as u128).checked_mul(units_per_quantum as u128) else {
-        return Err(CeilingError::Overflow);
-    };
-    let ceiling = sub_units.div_ceil(unit_divisor as u128);
-    if ceiling > u64::MAX as u128 {
-        return Err(CeilingError::Overflow);
-    }
-    let ceiling = ceiling as u64;
+    let sub_units = u128::from(quanta)
+        .checked_mul(u128::from(units_per_quantum))
+        .ok_or(CeilingError::Overflow)?;
+    let ceiling = sub_units.div_ceil(u128::from(unit_divisor));
+    let ceiling = u64::try_from(ceiling).map_err(|_| CeilingError::Overflow)?;
     if ceiling == 0 {
         return Err(CeilingError::ZeroInput);
     }
@@ -68,9 +65,9 @@ pub fn checked_ceiling(
 /// Checked remaining room inside a scope: `cap - settled - live_exposure` (clamped at 0 when
 /// already over cap, rejecting overflow in `settled + live_exposure`).
 pub fn checked_room(cap: u64, settled: u64, live_exposure: u64) -> Result<u64, CeilingError> {
-    let Some(used) = settled.checked_add(live_exposure) else {
-        return Err(CeilingError::Overflow);
-    };
+    let used = settled
+        .checked_add(live_exposure)
+        .ok_or(CeilingError::Overflow)?;
     Ok(cap.saturating_sub(used))
 }
 
@@ -82,12 +79,10 @@ pub fn fits_room(
     settled: u64,
     live_exposure: u64,
 ) -> Result<bool, CeilingError> {
-    let Some(used) = settled.checked_add(live_exposure) else {
-        return Err(CeilingError::Overflow);
-    };
-    let Some(total) = used.checked_add(upper_bound) else {
-        return Err(CeilingError::Overflow);
-    };
+    let total = settled
+        .checked_add(live_exposure)
+        .and_then(|used| used.checked_add(upper_bound))
+        .ok_or(CeilingError::Overflow)?;
     Ok(total <= cap)
 }
 

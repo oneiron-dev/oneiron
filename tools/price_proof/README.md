@@ -1,14 +1,16 @@
-# tools/price_proof: the price the Gate computes is proved for every input
+# tools/price_proof: the price the Gate computes and the count of the money are proved for every input
 
-`checked_ceiling` (core/core-gate-read/src/quote.rs) is the price the Gate's check-in computes again before it takes a quote.
-This folder holds a proof, checked by the kernel of Lean 4, that for all 2^256 inputs it answers:
+Five functions decide what may leave and what it costs. This folder holds a proof of each, checked by the kernel of Lean 4, for every
+input it can be given. None of them panics, and each always ends. `<name>/Spec.lean` is the statement, one page: read it and
+nothing else to know what is claimed.
 
-- `ZeroInput` if the duration, the quantum, the rate or the divisor is 0;
-- `Overflow` if the exact price does not fit 64 bits;
-- else the exact price: the duration in whole quanta, rounded up, times the rate, in whole Line units, rounded up.
-
-It never panics and always ends. `price/Spec.lean` is this statement, one page: read it and nothing else to know what is claimed.
-`room/` and `fits/` hold the same for `checked_room` and `fits_room`.
+| Name | Function | It answers |
+|---|---|---|
+| `price` | `checked_ceiling`, core/core-gate-read/src/quote.rs | `ZeroInput` if an input is 0, `Overflow` if the exact price does not fit 64 bits, else the exact price: the duration in whole quanta, rounded up, times the rate, in whole Line units, rounded up |
+| `room` | `checked_room`, the same file | what the cap leaves after what is settled and held, 0 when they pass it; `Overflow` if the two do not fit 64 bits |
+| `fits` | `fits_room`, the same file | whether settled, held and the price together stay within the cap; `Overflow` if they do not fit 64 bits |
+| `take` | `LineCount::with_hold`, core/core-line/src/hold.rs | a new hold: `OverCap` if held plus spent plus the amount pass the cap, else the count with the amount in held. So **a hold never takes held plus spent past the cap** |
+| `close` | `LineCount::closed`, the same file | the end of a hold: the amount leaves held, and spent grows by the cost, never by more than the amount; by the whole amount when the cost is not known. So **it never raises held plus spent** |
 
 ## The one command
 
@@ -16,40 +18,60 @@ It never panics and always ends. `price/Spec.lean` is this statement, one page: 
 
 | Exit | Word | Meaning |
 |---|---|---|
-| 0 | PROVED | the three statements hold for quote.rs as it stands |
-| 3 | STEPS MOVED | they hold, but the function compiles to other steps than the ones written down (a new name for a part, a line moved). Run it with `--write-steps` and hand in the changed `Steps.lean` |
-| 1 | NOT PROVED | no proof fits this code. Read it as a changed price until someone shows that it is not |
+| 0 | PROVED | the five statements hold for the code as it stands |
+| 3 | STEPS MOVED | they hold, but a function compiles to other steps than the ones written down (a new name for a part, a line moved). Run it with `--write-steps` and hand in the changed `Steps.lean` |
+| 1 | NOT PROVED | no proof fits this code. Read it as a changed price or a changed count until someone shows that it is not |
 | 2 | NOT CHECKED | the check could not run. It is not a pass |
 
-`--faults` is the control: it plants five faults, each in a copy of its own, and every one must be refused.
+`--faults` is the control: it plants eleven faults, each in a copy of its own, and Lean must refuse every one. A fault that was not run, or
+that failed for another reason, counts as bad.
 
 It needs x86-64 Linux with glibc, `bwrap` (bubblewrap, with user namespaces), `git`, `curl`, `zstd`, `tar`, a C compiler for linking and
-Python 3.11; no Rust and no Lean, it brings its own. The first run fetches 0.9 GB and builds the verifier. Measured on a machine of 16
-threads that other work kept busy: 12 minutes for the first run (4 of them to set up), 2 to 4 minutes after that. The work folder keeps 3.9 GB. The three proofs run side by side and take 6 GB of memory at the peak; `--jobs 1`
-runs them one after another.
+Python 3.11; no Rust and no Lean, it brings its own. The first run fetches 0.9 GB, builds the verifier and compiles Anneal's own theory. Measured on a machine
+of 16 threads that other work kept busy: 5 minutes to set up, 5 to 9 for the five proofs, 11 to 16 for the faults. The work folder keeps 3.9 GB. Three proofs
+run side by side and take 6 GB of memory at the peak; `--jobs 1` runs them one after another.
 
 ## How it works
 
-`check.py` copies the three functions and their error byte for byte out of quote.rs into a crate that holds nothing else.
-[Anneal](https://github.com/google/anneal) (Google, alpha, pinned in `pins.sh`) takes the compiler's own intermediate code (MIR) of
-that copy into Lean and has the kernel check the proof against it. Anneal is a stranger's program: it runs in a box (`box.sh`) that
-sees no home, no key and, once it is set up, no network.
+`check.py` copies the functions and the types they use, byte for byte, into a crate that holds nothing else.
+[Anneal](https://github.com/google/anneal) (Google, alpha) takes the compiler's own intermediate code (MIR) of that copy into Lean and has the
+kernel check the proof against it. Anneal is a stranger's program: it runs in a box (`box.sh`) that sees no home, no key and, once
+it is set up, no network.
 
 | File | What it holds | Who writes it |
 |---|---|---|
-| `<name>/Spec.lean` | the statement | a person; it changes only when the price is meant to change |
+| `<name>/Spec.lean` | the statement | a person; it changes only when the answer is meant to change |
 | `<name>/Steps.lean` | one line for each statement the compiler made | `write_steps.py`, from Anneal's capture |
 | `<name>/Proof.lean` | why the steps cover every input | a person |
-| `Lemmas.lean`, `price/Rounding.lean` | the arithmetic they share | a person |
+| `Lemmas.lean`, `Calls.lean`, `Memory.lean`, `price/Rounding.lean` | the arithmetic, the calls into other functions and the memory they share | a person |
+| `paths` | the files an edit of which is judged anew | a person; `check.py` refuses to copy from a file that is not in it |
 
 `write_steps.py` is not trusted: Lean checks every line it writes, and it cannot touch a statement.
 
+## The fork
+
+The verifier is not Anneal as published but a fork of it: `fork/` holds five patches, and `pins.sh` names the commit of Anneal they stand on and
+the commit they make. `setup.sh` builds the fork from the two and stops when it comes out as another commit. Each receipt of
+Anneal names the program that captured the code by its hash; `verifier.json`, kept beside the receipts, ties that hash to both commits.
+
+Why a fork: Anneal refuses `ok_or`, `map_err`, `and_then` with a closure, and calls of a function by its name. The fork reads the bodies of
+those core functions out of the compiler's own library, as Anneal itself does for iterators over slices. The code here is written as one would write
+it, and the tool was made to take it.
+
+**What the fork adds to what must be trusted.** The capture is the part that says what the Rust *means*, and the kernel does not check it. The
+patches change the capture (about 290 lines) and nothing in Lean. The last patch adds `FORK.md`, which lists each change and what is trusted because of
+it. The planted faults are the guard: the job runs them whenever the verifier changes.
+
+To move to a newer Anneal: put the patches on it (`git am --keep-non-patch --committer-date-is-author-date`), write new ones (`git format-patch -N
+--zero-commit --no-signature`), change both commits in `pins.sh`, and run `check.py`, then `check.py --faults`. A patch whose work Anneal has taken over is dropped.
+Anneal is used under the Apache License, Version 2.0, and the patches are under the same licence.
+
 ## The job
 
-`job.sh run` stands apart from a row's checks and never holds a row back. When quote.rs or this folder has changed on the branch, it judges
-the newest commit and tells the lead what is not PROVED, then again every day until a commit is PROVED. `job.sh status` is red when the
-present code was never judged, so a job that stopped running shows. There is no switch to silence it. As a timer of the user's own systemd
-(`~/.config/systemd/user/`), then `systemctl --user enable --now price-proof.timer`:
+`job.sh run` stands apart from a row's checks and never holds a row back. When a file named in `paths` has changed on the branch, it judges
+the newest commit and tells the lead what is not PROVED, then again every day until a commit is PROVED. When the verifier has changed (a patch, a pin, the check),
+it runs the planted faults first. `job.sh status` is red when the present code was never judged, so a job that stopped running shows. There is no switch to
+silence it. As a timer of the user's own systemd (`~/.config/systemd/user/`), then `systemctl --user enable --now price-proof.timer`:
 
     # price-proof.service
     [Service]
@@ -67,11 +89,10 @@ The telling command gets the message as its last argument. The state folder hold
 
 ## What it does not say
 
-- It is about the MIR of the nightly compiler Anneal pins, at optimisation level 0, not about this workspace's compiler and not about the
-  shipped binary.
-- Anneal's model of Rust is alpha and has had no independent audit; its receipts name the assumptions. No function here takes a reference, so
-  the long ones, on memory, are not used.
-- It says what the three functions answer. Whether check-in hands them the right numbers is for the tests of check-in.
-
-The functions use `let ... else` and `as` where one would write `?` and `u128::from`: Anneal does not yet take a closure or `ok_or`. Once it
-does, the plainer form can come back, with new steps.
+- It is about the MIR of the nightly compiler Anneal pins, at optimisation level 0, and about the optimised library code of that compiler; not about
+  this workspace's compiler and not about the shipped binary.
+- Anneal's model of Rust is alpha and has had no independent audit; its receipts name the assumptions. `fits` and `take` hold a closure that borrows
+  a number, so the assumptions on memory are used there. The model has no rule on aliasing.
+- It says what the five functions answer. Whether check-in hands them the right numbers is for the tests of check-in.
+- `take` and `close` are the arithmetic of one hold. A cap that is lowered later, a charge recorded by hand and a hold that is imported may leave a line over its
+  cap, and are meant to. That two holds of one moment do not both land is the store's promise (it expects the version it has read), and is not proved here.

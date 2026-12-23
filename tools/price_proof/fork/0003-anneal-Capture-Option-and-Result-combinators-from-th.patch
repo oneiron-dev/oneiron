@@ -1,0 +1,342 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anneal fork <anneal-fork@localhost>
+Date: Wed, 23 Dec 2026 15:02:44 +0900
+Subject: [PATCH] [anneal] Capture `Option` and `Result` combinators from their
+ bodies
+
+Checked arithmetic is commonly written as `a.checked_add(b)
+.ok_or(Error::Overflow)?` or `u64::try_from(x).map_err(|_|
+Error::Overflow)?`. Capture refused both: the combinators are not in
+the `CoreCallOp` table, and a closure must not escape into a sysroot
+call.
+
+Admit the inherent `Option` and `Result` methods that branch on their
+receiver and call their closure at most once to the allowlist of
+sysroot functions whose own MIR capture extracts, together with the
+primitive integer `TryFrom::try_from`, whose error type
+`TryFromIntError` and its `IntErrorKind` get their real layouts. No
+contract is added: a call of the closure inside a combinator is a
+lowered static call like any other.
+
+A closure may now be passed to a sysroot function exactly when capture
+extracts that function's body. Methods that panic or borrow the
+payload, and every other sysroot function, stay refused. As for the
+slice iterators, the library's optimized MIR is trusted library code.
+---
+ .../tests/ops/closures_and_abi.rs             |   4 +-
+ .../tests/ops/sysroot_core_bodies.rs          | 103 +++++++++++++++++-
+ trusted/rustc-capture/src/extract/closures.rs |  14 ++-
+ trusted/rustc-capture/src/extract/types.rs    |  18 +++
+ trusted/rustc-capture/src/sysroot_mono.rs     |  84 +++++++++++++-
+ 5 files changed, 216 insertions(+), 7 deletions(-)
+
+diff --git a/tests/rustc-capture/tests/ops/closures_and_abi.rs b/tests/rustc-capture/tests/ops/closures_and_abi.rs
+index 0aac4a147..c6f05a96b 100644
+--- a/tests/rustc-capture/tests/ops/closures_and_abi.rs
++++ b/tests/rustc-capture/tests/ops/closures_and_abi.rs
+@@ -559,8 +559,8 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
+         ),
+         (
+             "escapes-into-external-call",
+-            &b"pub fn selected(y: u32) -> Option<u32> {\n\
+-                   Some(3u32).map(move |x| x.wrapping_add(y))\n\
++            &b"pub fn selected(y: u32) -> [u32; 2] {\n\
++                   core::array::from_fn(move |_| y)\n\
+                }\n"[..],
+             "closure value escapes into a call",
+         ),
+diff --git a/tests/rustc-capture/tests/ops/sysroot_core_bodies.rs b/tests/rustc-capture/tests/ops/sysroot_core_bodies.rs
+index ba9e28644..15aa7687d 100644
+--- a/tests/rustc-capture/tests/ops/sysroot_core_bodies.rs
++++ b/tests/rustc-capture/tests/ops/sysroot_core_bodies.rs
+@@ -10,7 +10,9 @@
+ //! iteration through `<[T]>::{iter, iter_mut}`,
+ //! `<&[T] as IntoIterator>::into_iter`, `core::slice::{Iter, IterMut}::new`,
+ //! and their `Iterator::next`, read from the distributed `Runtime(Optimized)`
+-//! MIR with the `IS_ZST` and `UbChecks` branches folded.
++//! MIR with the `IS_ZST` and `UbChecks` branches folded; and, in every
++//! profile that admits calls, the `Option` and `Result` combinators and the
++//! integer `TryFrom::try_from`.
+ 
+ use serde_json::Value;
+ 
+@@ -223,3 +225,102 @@ pub unsafe fn selected(p: *mut u8) -> *const u8 {
+     assert!(lean.contains("Trusted.MirAst.CastKind.transmute"), "{lean}");
+     compile_captured_lean_if_trusted_sources_present(&lean_path);
+ }
++
++/// Checked arithmetic as shipped code writes it: a combinator turns the
++/// library's answer into the crate's own error, with and without a closure.
++const COMBINATOR_SRC: &[u8] = br#"
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub enum Refusal { Overflow, TooWide }
++
++pub fn room(cap: u64, used: u64, live: u64) -> Result<u64, Refusal> {
++    let used = used.checked_add(live).ok_or(Refusal::Overflow)?;
++    Ok(cap.saturating_sub(used))
++}
++
++pub fn narrow(wide: u128) -> Result<u64, Refusal> {
++    let narrow = u64::try_from(wide).map_err(|_| Refusal::TooWide)?;
++    Ok(narrow)
++}
++
++pub fn fits(a: u64, b: u64, cap: u64) -> bool {
++    a.checked_add(b).is_some_and(|sum| sum <= cap)
++}
++"#;
++
++const COMBINATOR_SELECTS: [&str; 3] = ["--select=room", "--select=narrow", "--select=fits"];
++
++#[test]
++fn option_and_result_combinators_capture_their_sysroot_bodies() {
++    let cap = Capture::new(COMBINATOR_SRC);
++    let out = cap.command().arg("--panic=abort").args(COMBINATOR_SELECTS).output().unwrap();
++    assert!(out.status.success(), "capture failed:\n{}\n{}", stdout(&out), stderr(&out));
++    let manifest = cap.manifest();
++    assert_eq!(manifest["program"]["mir_profile_version"], 2, "{manifest}");
++    let identities: Vec<_> = manifest["program"]["bodies"]
++        .as_array()
++        .unwrap()
++        .iter()
++        .map(|body| body["identity"].as_str().unwrap())
++        .collect();
++    for part in [
++        "core::option::Option::<u64>::ok_or::<",
++        "core::option::Option::<u64>::is_some_and::<",
++        "core::result::Result::<u64, core::num::error::TryFromIntError>::map_err::<",
++        "TryFrom<u128> for u64>::try_from",
++    ] {
++        assert_eq!(identities.iter().filter(|id| id.contains(part)).count(), 1, "{identities:?}");
++    }
++    compile_captured_lean_if_trusted_sources_present(&cap.output.join("Captured.lean"));
++}
++
++/// A function item passed to a combinator is called directly.
++#[test]
++fn function_items_passed_to_combinators_are_called_directly() {
++    let cap = Capture::new(
++        br#"
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub enum Reason { Hard, Soft }
++
++impl Reason {
++    pub fn is_hard(self) -> bool { matches!(self, Reason::Hard) }
++}
++
++pub fn hard(reason: Option<Reason>) -> bool { reason.is_none_or(Reason::is_hard) }
++"#,
++    );
++    let out = cap.command().args(["--panic=abort", "--select=hard"]).output().unwrap();
++    assert!(out.status.success(), "capture failed:\n{}\n{}", stdout(&out), stderr(&out));
++    let manifest = cap.manifest();
++    let bodies = manifest["program"]["bodies"].as_array().unwrap();
++    let is_hard =
++        bodies.iter().position(|b| b["identity"] == "rust-path-v1::Reason::is_hard").unwrap();
++    let combinator = bodies
++        .iter()
++        .find(|b| b["identity"].as_str().unwrap().contains("::is_none_or::<"))
++        .unwrap();
++    assert!(
++        combinator["blocks"].as_array().unwrap().iter().any(|block| {
++            block["terminator"]["kind"] == "call" && block["terminator"]["callee"] == is_hard
++        }),
++        "{combinator}"
++    );
++    compile_captured_lean_if_trusted_sources_present(&cap.output.join("Captured.lean"));
++}
++
++/// Methods that panic, borrow the payload, or compare through a foreign
++/// impl keep their refusal.
++#[test]
++fn combinators_outside_the_allowlist_stay_refused() {
++    for src in [
++        &b"pub fn selected(x: Option<u8>) -> u8 { x.expect(\"some\") }"[..],
++        b"pub fn selected(x: &mut Option<u8>) -> u8 { *x.get_or_insert_with(|| 7) }",
++        b"pub fn selected(a: (u8, u8), b: (u8, u8)) -> (u8, u8) { a.min(b) }",
++        b"pub fn selected(x: Option<u8>) -> Option<char> { x.map(char::from) }",
++    ] {
++        let cap = Capture::new(src);
++        let out = cap.selected_command().arg("--panic=abort").output().unwrap();
++        let source = String::from_utf8_lossy(src);
++        assert_eq!(out.status.code(), Some(1), "{source}: {out:?}");
++        assert_eq!(status(&out)["status"], "unsupported", "{source}");
++    }
++}
+diff --git a/trusted/rustc-capture/src/extract/closures.rs b/trusted/rustc-capture/src/extract/closures.rs
+index 27885f8eb..2f218466c 100644
+--- a/trusted/rustc-capture/src/extract/closures.rs
++++ b/trusted/rustc-capture/src/extract/closures.rs
+@@ -984,7 +984,16 @@ fn is_admitted_generic_closure_call<'tcx>(
+     let ty::FnDef(callee_did, generic_args) = *const_op.const_.ty().kind() else {
+         return false;
+     };
+-    if crate::mir_shared::core_or_alloc_def_path(tcx, callee_did).is_some() {
++    // The only sysroot callees that may receive a closure are those whose own
++    // body capture extracts, so that every call of the closure is still a
++    // lowered static call.
++    let is_sysroot = crate::mir_shared::core_or_alloc_def_path(tcx, callee_did).is_some();
++    if is_sysroot
++        && !matches!(
++            crate::sysroot_mono::resolve_sysroot_core_instance(tcx, callee_did, generic_args),
++            Ok(Some(_))
++        )
++    {
+         return false;
+     }
+     for arg in args {
+@@ -1011,6 +1020,9 @@ fn is_admitted_generic_closure_call<'tcx>(
+             }
+         }
+     }
++    if is_sysroot {
++        return true;
++    }
+     let path = super::generics::canonical_def_path(tcx, callee_did);
+     let Ok(inst) = crate::mono::resolve_concrete_instance(tcx, callee_did, generic_args, &path)
+     else {
+diff --git a/trusted/rustc-capture/src/extract/types.rs b/trusted/rustc-capture/src/extract/types.rs
+index 96e50b3d6..4cf0e92dc 100644
+--- a/trusted/rustc-capture/src/extract/types.rs
++++ b/trusted/rustc-capture/src/extract/types.rs
+@@ -1068,6 +1068,24 @@ pub(super) fn ty_in<'tcx>(
+                 visiting,
+             )
+         }
++        // `core::num::TryFromIntError` (`pub struct TryFromIntError(pub(crate)
++        // IntErrorKind)`) is the error of a checked integer conversion, and
++        // `IntErrorKind` its fieldless reason.
++        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/num/error.rs#L7-L10
++        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/num/error.rs#L90-L129
++        ty::Adt(adt, args) if crate::sysroot_mono::is_core_try_from_int_error(tcx, adt.did()) => {
++            struct_ty_with_args(
++                tcx,
++                t,
++                adt,
++                args,
++                StructIdentity::Synthetic(std_adt_key(t)),
++                visiting,
++            )
++        }
++        ty::Adt(adt, _) if crate::sysroot_mono::is_core_int_error_kind(tcx, adt.did()) => {
++            fieldless_enum_ty(tcx, t, adt, std_adt_id(t)).map(|ety| ir::Ty::Enum(ety.as_sysroot()))
++        }
+         ty::Adt(adt, args)
+             if args.len() == 1
+                 && adt.is_struct()
+diff --git a/trusted/rustc-capture/src/sysroot_mono.rs b/trusted/rustc-capture/src/sysroot_mono.rs
+index e45f1a6ca..4090bc35d 100644
+--- a/trusted/rustc-capture/src/sysroot_mono.rs
++++ b/trusted/rustc-capture/src/sysroot_mono.rs
+@@ -10,9 +10,10 @@
+ //!
+ //! Most sysroot `core` calls lower to the closed `ir::CoreCallOp` table, whose
+ //! contracts restate each function's behavior. Stateful library code, such as
+-//! the slice iterators, is instead captured from its own MIR: a call to an
+-//! admitted function becomes a call of a captured body, exactly like a call of
+-//! a generic crate-local function.
++//! the slice iterators, and code that calls back into the local crate, such as
++//! `Option::map` with a closure, is instead captured from its own MIR: a call
++//! to an admitted function becomes a call of a captured body, exactly like a
++//! call of a generic crate-local function.
+ //!
+ //! # Which MIR
+ //!
+@@ -91,6 +92,69 @@ pub(crate) enum SysrootCoreFn {
+     /// IntoIterator>::into_iter`, which call `iter` and `iter_mut` (`for x in
+     /// slice`).
+     SliceRefIntoIter,
++    /// An `Option` or `Result` combinator that branches on its receiver and
++    /// at most calls its closure once ([`is_option_result_combinator`]), such
++    /// as `Option::ok_or` or `Result::map_err`.
++    OptionResultCombinator,
++    /// `<T as TryFrom<U>>::try_from` between primitive integers.
++    IntTryFrom,
++}
++
++/// Whether `def` is the authenticated sysroot struct
++/// `core::num::TryFromIntError`.
++pub(crate) fn is_core_try_from_int_error(tcx: TyCtxt<'_>, def: DefId) -> bool {
++    core_def_path(tcx, def).as_deref() == Some("core::num::error::TryFromIntError")
++}
++
++/// Whether `def` is the authenticated sysroot fieldless enum
++/// `core::num::IntErrorKind`.
++pub(crate) fn is_core_int_error_kind(tcx: TyCtxt<'_>, def: DefId) -> bool {
++    core_def_path(tcx, def).as_deref() == Some("core::num::error::IntErrorKind")
++}
++
++/// Whether `name` is an admitted combinator among the inherent methods of
++/// `Option` (`is_option`) or `Result`.
++///
++/// Each body matches on `self` and then moves, wraps, or drops the payload,
++/// calling its closure parameter at most once. None is `unsafe`, loops, or
++/// touches memory other than its own locals and the payload.
++/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs
++/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/result.rs
++fn is_option_result_combinator(is_option: bool, name: &str) -> bool {
++    if is_option {
++        matches!(
++            name,
++            "and_then"
++                | "filter"
++                | "is_none_or"
++                | "is_some_and"
++                | "map"
++                | "map_or"
++                | "map_or_else"
++                | "ok_or"
++                | "ok_or_else"
++                | "or"
++                | "or_else"
++                | "unwrap_or"
++                | "unwrap_or_else"
++        )
++    } else {
++        matches!(
++            name,
++            "and_then"
++                | "err"
++                | "is_err_and"
++                | "is_ok_and"
++                | "map"
++                | "map_err"
++                | "map_or"
++                | "map_or_else"
++                | "ok"
++                | "or_else"
++                | "unwrap_or"
++                | "unwrap_or_else"
++        )
++    }
+ }
+ 
+ /// The authenticated `core` slice iterator struct `def` names, if any:
+@@ -139,6 +203,13 @@ pub(crate) fn admitted_sysroot_core_fn<'tcx>(
+             {
+                 Some(SysrootCoreFn::SliceIterNew)
+             }
++            ty::Adt(adt, _) => {
++                let is_option = Some(adt.did()) == lang.option_type();
++                let is_result =
++                    core_def_path(tcx, adt.did()).as_deref() == Some("core::result::Result");
++                ((is_option || is_result) && is_option_result_combinator(is_option, name.as_str()))
++                    .then_some(SysrootCoreFn::OptionResultCombinator)
++            }
+             _ => None,
+         },
+         Some(trait_def) if Some(trait_def) == lang.iterator_trait() => match *self_ty.kind() {
+@@ -149,6 +220,13 @@ pub(crate) fn admitted_sysroot_core_fn<'tcx>(
+             }
+             _ => None,
+         },
++        Some(trait_def)
++            if core_def_path(tcx, trait_def).as_deref() == Some("core::convert::TryFrom")
++                && self_ty.is_integral()
++                && name.as_str() == "try_from" =>
++        {
++            Some(SysrootCoreFn::IntTryFrom)
++        }
+         Some(_)
+             if tcx.trait_item_of(def).is_some_and(|item| {
+                 tcx.is_lang_item(item, rustc_hir::LangItem::IntoIterIntoIter)

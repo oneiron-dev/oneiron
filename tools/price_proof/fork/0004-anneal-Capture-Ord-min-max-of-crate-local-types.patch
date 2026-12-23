@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anneal fork <anneal-fork@localhost>
+Date: Wed, 23 Dec 2026 15:02:44 +0900
+Subject: [PATCH] [anneal] Capture `Ord::{min, max}` of crate-local types
+
+`CoreCallOp` models `min` and `max` for integers only, so `a.min(b)` on
+an enum with a derived order was refused (#1017).
+
+For a crate-local `Self` type the provided methods compare through an
+impl that is also crate-local, by coherence, and capture extracts it.
+Admit the two provided methods to the sysroot allowlist for those
+types. A type of another crate, a tuple, and a reference stay refused.
+---
+ .../tests/ops/sysroot_core_bodies.rs          | 28 +++++++++++++++++--
+ trusted/rustc-capture/src/sysroot_mono.rs     | 28 +++++++++++++++++--
+ 2 files changed, 51 insertions(+), 5 deletions(-)
+
+diff --git a/tests/rustc-capture/tests/ops/sysroot_core_bodies.rs b/tests/rustc-capture/tests/ops/sysroot_core_bodies.rs
+index 15aa7687d..4c279edc6 100644
+--- a/tests/rustc-capture/tests/ops/sysroot_core_bodies.rs
++++ b/tests/rustc-capture/tests/ops/sysroot_core_bodies.rs
+@@ -11,8 +11,9 @@
+ //! `<&[T] as IntoIterator>::into_iter`, `core::slice::{Iter, IterMut}::new`,
+ //! and their `Iterator::next`, read from the distributed `Runtime(Optimized)`
+ //! MIR with the `IS_ZST` and `UbChecks` branches folded; and, in every
+-//! profile that admits calls, the `Option` and `Result` combinators and the
+-//! integer `TryFrom::try_from`.
++//! profile that admits calls, the `Option` and `Result` combinators,
++//! `Ord::{min, max}` of a crate-local type, and the integer
++//! `TryFrom::try_from`.
+ 
+ use serde_json::Value;
+ 
+@@ -273,6 +274,29 @@ fn option_and_result_combinators_capture_their_sysroot_bodies() {
+     compile_captured_lean_if_trusted_sources_present(&cap.output.join("Captured.lean"));
+ }
+ 
++/// `Ord::{min, max}` of a crate-local type compare through its own
++/// `PartialOrd`, so the provided methods are captured and not modeled.
++#[test]
++fn min_and_max_of_a_derived_ord_enum_capture_the_provided_methods() {
++    let cap = Capture::new(
++        br#"
++#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
++pub enum Ceiling { Public, Personal, Secret }
++
++pub fn meet(a: Ceiling, b: Ceiling) -> Ceiling { a.min(b) }
++pub fn join(a: Ceiling, b: Ceiling) -> Ceiling { core::cmp::Ord::max(a, b) }
++"#,
++    );
++    let out =
++        cap.command().args(["--panic=abort", "--select=meet", "--select=join"]).output().unwrap();
++    assert!(out.status.success(), "capture failed:\n{}\n{}", stdout(&out), stderr(&out));
++    let manifest = cap.manifest();
++    for name in ["min", "max"] {
++        body(&manifest, &format!("rust-path-v1::<Ceiling as core::cmp::Ord>::{name}"));
++    }
++    compile_captured_lean_if_trusted_sources_present(&cap.output.join("Captured.lean"));
++}
++
+ /// A function item passed to a combinator is called directly.
+ #[test]
+ fn function_items_passed_to_combinators_are_called_directly() {
+diff --git a/trusted/rustc-capture/src/sysroot_mono.rs b/trusted/rustc-capture/src/sysroot_mono.rs
+index 4090bc35d..596c1f6be 100644
+--- a/trusted/rustc-capture/src/sysroot_mono.rs
++++ b/trusted/rustc-capture/src/sysroot_mono.rs
+@@ -11,9 +11,9 @@
+ //! Most sysroot `core` calls lower to the closed `ir::CoreCallOp` table, whose
+ //! contracts restate each function's behavior. Stateful library code, such as
+ //! the slice iterators, and code that calls back into the local crate, such as
+-//! `Option::map` with a closure, is instead captured from its own MIR: a call
+-//! to an admitted function becomes a call of a captured body, exactly like a
+-//! call of a generic crate-local function.
++//! `Option::map` with a closure or `Ord::min` on a derived `Ord`, is instead
++//! captured from its own MIR: a call to an admitted function becomes a call of
++//! a captured body, exactly like a call of a generic crate-local function.
+ //!
+ //! # Which MIR
+ //!
+@@ -96,6 +96,10 @@ pub(crate) enum SysrootCoreFn {
+     /// at most calls its closure once ([`is_option_result_combinator`]), such
+     /// as `Option::ok_or` or `Result::map_err`.
+     OptionResultCombinator,
++    /// The provided methods `Ord::min` and `Ord::max`, for a `Self` type whose
++    /// `PartialOrd` impl is crate-local (such as a fieldless enum that derives
++    /// `Ord`). `ir::CoreCallOp` models them for integers.
++    OrdMinMax,
+     /// `<T as TryFrom<U>>::try_from` between primitive integers.
+     IntTryFrom,
+ }
+@@ -157,6 +161,13 @@ fn is_option_result_combinator(is_option: bool, name: &str) -> bool {
+     }
+ }
+ 
++/// Whether `self_ty` is a crate-local struct or enum. Trait coherence then
++/// puts its `PartialOrd` and `Ord` impls in the local crate too, so
++/// `Ord::{min, max}` compares through bodies that capture extracts.
++fn is_local_adt(self_ty: ty::Ty<'_>) -> bool {
++    matches!(*self_ty.kind(), ty::Adt(adt, _) if adt.did().is_local())
++}
++
+ /// The authenticated `core` slice iterator struct `def` names, if any:
+ /// `Some(false)` for `core::slice::Iter`, `Some(true)` for `IterMut`.
+ pub(crate) fn core_slice_iter_struct(tcx: TyCtxt<'_>, def: DefId) -> Option<bool> {
+@@ -189,6 +200,17 @@ pub(crate) fn admitted_sysroot_core_fn<'tcx>(
+     if tcx.def_kind(def) != DefKind::AssocFn {
+         return None;
+     }
++    if tcx.trait_of_assoc(def).is_some() {
++        // A provided trait method that no impl overrides.
++        return match core_def_path(tcx, def).as_deref() {
++            Some("core::cmp::Ord::min" | "core::cmp::Ord::max")
++                if is_local_adt(args.types().next()?) =>
++            {
++                Some(SysrootCoreFn::OrdMinMax)
++            }
++            _ => None,
++        };
++    }
+     let impl_def = tcx.impl_of_assoc(def)?;
+     let self_ty = tcx.type_of(impl_def).instantiate_identity().skip_norm_wip();
+     let name = tcx.item_name(def);

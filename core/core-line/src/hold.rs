@@ -10,7 +10,7 @@ use crate::issuer::{IssuerIs, IssuerRequest, ThisMachine, issuer_is, must_be_her
 use crate::line::{Cap, GrantMaximum};
 use crate::payer::{Caller, PayerRequest, PayerVerdict, judge_payer};
 use crate::rows::{
-    CountRow, HeldFor, HoldRow, LineRow, NotHappened, WorkRow, as_seen, count_key, count_draft, hold_draft, hold_key,
+    CountRow, HeldFor, HoldRow, LineCount, LineRow, NotHappened, WorkRow, as_seen, count_key, count_draft, hold_draft, hold_key,
     hold_row_of, line_key, load_count, load_hold, load_line, overflow, read_line_count, unreadable, work_draft, work_key,
 };
 use crate::{HoldId, HoldSummary, LineId, Unit, words};
@@ -207,7 +207,9 @@ fn hold_within(
     HOLD_LIFE.go(from, HoldMove::Hold, HoldStage::Held)?;
 
     let (count_seen, mut count) = load_count(view, &line.line, line.generation)?;
-    count.held = count.held.checked_add(request.amount).ok_or_else(overflow)?;
+    // The cap was judged on the whole line above. This row is one generation's, so the amount only joins it here.
+    let own = LineCount { held: count.held, spent: count.spent };
+    count.held = own.with_hold(request.amount, Cap::Uncapped).map_err(|_| overflow())?.held;
     count.out.insert(id);
     let row = HoldRow {
         hold: id,
@@ -238,15 +240,15 @@ fn hold_within(
 /// as neither spent nor free: it is in the sum until it is settled or given back. A line with no
 /// cap switched on is never refused for a cap.
 fn check_room(view: &dyn View, line: &LineRow, amount: u64, cap: Cap) -> Result<(), Refusal> {
-    let Cap::AtMost(cap) = cap else { return Ok(()) };
+    let Cap::AtMost(most) = cap else { return Ok(()) };
     let count = read_line_count(view, &line.line)?;
-    let after = count.held.checked_add(count.spent).and_then(|s| s.checked_add(amount));
-    match after {
-        Some(after) if after <= cap => Ok(()),
-        _ => Err(Refusal::new(
+    // Under a cap there is one refusal: what fits the cap also fits the count.
+    match count.with_hold(amount, cap) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(Refusal::new(
             words::OVER_CAP,
             format!(
-                "held {} plus spent {} plus {amount} would pass {cap}, the stricter of the caps in force; a hold must fit every one of them: the Setting {} at the line's item {} and at the vault",
+                "held {} plus spent {} plus {amount} would pass {most}, the stricter of the caps in force; a hold must fit every one of them: the Setting {} at the line's item {} and at the vault",
                 count.held,
                 count.spent,
                 crate::KEY_CAP,
@@ -254,6 +256,48 @@ fn check_room(view: &dyn View, line: &LineRow, amount: u64, cap: Cap) -> Result<
             ),
         )),
     }
+}
+
+/// Why a count stays as it is. The caller says it in words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CountRefused {
+    /// Held plus spent plus the amount would pass the cap.
+    OverCap,
+    /// The count would pass the largest number it can hold.
+    Overflow,
+    /// The count holds less than the amount to close.
+    NotHeld,
+}
+
+/// The arithmetic of the money, and nothing else. Proved for every input: `tools/price_proof` (`take`, `close`). Its job
+/// judges an edit made here.
+impl LineCount {
+    /// LN-2: the count with a hold of `amount` in it. Held plus spent never passes the cap by a hold.
+    pub(crate) fn with_hold(mut self, amount: u64, cap: Cap) -> Result<LineCount, CountRefused> {
+        if let Cap::AtMost(cap) = cap {
+            let after = self.held.checked_add(self.spent).and_then(|s| s.checked_add(amount));
+            match after {
+                Some(after) if after <= cap => {}
+                _ => return Err(CountRefused::OverCap),
+            }
+        }
+        self.held = self.held.checked_add(amount).ok_or(CountRefused::Overflow)?;
+        Ok(self)
+    }
+
+    /// LN-3: the count with a hold of `amount` closed at `cost`: the amount leaves held, the charge enters spent. Held
+    /// plus spent never rises by it.
+    pub(crate) fn closed(mut self, amount: u64, cost: Option<u64>) -> Result<LineCount, CountRefused> {
+        self.held = self.held.checked_sub(amount).ok_or(CountRefused::NotHeld)?;
+        self.spent = self.spent.checked_add(charged_for(amount, cost)).ok_or(CountRefused::Overflow)?;
+        Ok(self)
+    }
+}
+
+/// What a hold of `amount` is charged when its effect cost `cost`; with no cost known, the whole amount.
+pub(crate) fn charged_for(amount: u64, cost: Option<u64>) -> u64 {
+    // TRIAL[line-7]: the charge is capped at the hold; a cost above it is kept as `reported` evidence and the count does not show it.
+    cost.unwrap_or(amount).min(amount)
 }
 
 /// Settles a hold once its effect is confirmed (the table's second row): the issuer of its
@@ -272,8 +316,7 @@ pub fn settle_late(view: &dyn View, here: &ThisMachine, hold: &HoldId, cost: Opt
 
 fn charge(view: &dyn View, here: &ThisMachine, hold: &HoldId, cost: Option<u64>, from: HoldStage, by: HoldMove) -> Result<Batch, Refusal> {
     let (seen, mut row) = load_hold(view, hold)?;
-    // TRIAL[line-7]: the charge is capped at the hold; a cost above it is kept as `reported` evidence and the count does not show it.
-    let charged = cost.unwrap_or(row.amount).min(row.amount);
+    let charged = charged_for(row.amount, cost);
     match row.stage {
         HoldStage::Held => {}
         HoldStage::Spent if row.charged == charged => return Ok(Batch::new()),
@@ -284,7 +327,7 @@ fn charge(view: &dyn View, here: &ThisMachine, hold: &HoldId, cost: Option<u64>,
     row.stage = HoldStage::Spent;
     row.charged = charged;
     row.reported = cost;
-    close(view, here, &seen, row, charged)
+    close(view, here, &seen, row, cost)
 }
 
 /// Gives a hold back: the effect is known not to have happened (the table's third row). The take given back is
@@ -317,7 +360,7 @@ fn give_back_loaded(view: &dyn View, here: &ThisMachine, (seen, mut row): (core_
     HOLD_LIFE.go(HoldStage::Held, HoldMove::GiveBack, HoldStage::GivenBack)?;
     row.stage = HoldStage::GivenBack;
     row.given_back = Some(why);
-    close(view, here, &seen, row, 0)
+    close(view, here, &seen, row, Some(0))
 }
 
 /// What the table says of a hold whose effect is not known (the fourth row): nothing is written
@@ -350,19 +393,23 @@ pub fn write_off(view: &dyn View, here: &ThisMachine, hold: &HoldId, now: Moment
     }
     HOLD_LIFE.go(HoldStage::HeldOutcomeUnknown, HoldMove::WriteOff, HoldStage::WrittenOff)?;
     row.stage = HoldStage::WrittenOff;
-    close(view, here, &seen, row, 0)
+    close(view, here, &seen, row, Some(0))
 }
 
 /// Closes a held hold: the hold row as given, the count of its generation (the amount leaves
-/// held, the charge enters spent), and the work's row. Written by the generation's issuer.
-fn close(view: &dyn View, here: &ThisMachine, seen: &core_rows::store::Row, row: HoldRow, charged: u64) -> Result<Batch, Refusal> {
+/// held, the charge for `cost` enters spent), and the work's row. Written by the generation's issuer.
+fn close(view: &dyn View, here: &ThisMachine, seen: &core_rows::store::Row, row: HoldRow, cost: Option<u64>) -> Result<Batch, Refusal> {
     let (count_seen, mut count): (core_rows::store::Row, CountRow) = load_count(view, &row.line, row.generation)?;
     must_be_here(count.issuer, here)?;
     if !count.out.remove(&row.hold) {
         return Err(unreadable("the count does not list the hold; the count"));
     }
-    count.held = count.held.checked_sub(row.amount).ok_or_else(|| unreadable("the count of the hold's generation"))?;
-    count.spent = count.spent.checked_add(charged).ok_or_else(overflow)?;
+    let own = LineCount { held: count.held, spent: count.spent };
+    let after = own.closed(row.amount, cost).map_err(|why| match why {
+        CountRefused::NotHeld => unreadable("the count of the hold's generation"),
+        CountRefused::OverCap | CountRefused::Overflow => overflow(),
+    })?;
+    (count.held, count.spent) = (after.held, after.spent);
     let place = seen.place;
     let mut batch = Batch::new()
         .expect(hold_key(&row.hold), as_seen(Some(seen)))

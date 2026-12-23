@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anneal fork <anneal-fork@localhost>
+Date: Wed, 23 Dec 2026 15:02:44 +0900
+Subject: [PATCH] [anneal] Copy `Copy` arguments out of a closure call's
+ argument tuple
+
+Untupling a closure call moves each field of the argument tuple into a
+fresh local. When the tuple has a struct layout in the IR (its element
+is itself a struct), moving one field out of it makes the model first
+promote the local to memory, so that every later state of the proof
+carries an allocation that the program does not have.
+
+`check_fresh_tuple_temp` already requires that the tuple is a fresh
+temporary that nothing but the call reads. Whether a field of a `Copy`
+type stays initialized after the call is therefore unobservable, and
+capture now reads it with a copy.
+---
+ .../tests/ops/closures_and_abi.rs             | 30 +++++++++++++++++++
+ trusted/rustc-capture/src/extract/closures.rs | 11 ++++++-
+ 2 files changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/tests/rustc-capture/tests/ops/closures_and_abi.rs b/tests/rustc-capture/tests/ops/closures_and_abi.rs
+index 94c071429..0aac4a147 100644
+--- a/tests/rustc-capture/tests/ops/closures_and_abi.rs
++++ b/tests/rustc-capture/tests/ops/closures_and_abi.rs
+@@ -1286,3 +1286,33 @@ fn function_items_passed_to_higher_order_functions_are_called_directly() {
+     assert_eq!(out.status.code(), Some(1), "{out:?}");
+     assert_eq!(status(&out)["status"], "unsupported", "{out:?}");
+ }
++
++/// The argument tuple of a closure call is a fresh temporary that nothing
++/// else reads, so a `Copy` argument is copied out of it.
++#[test]
++fn copy_arguments_are_copied_out_of_the_argument_tuple() {
++    let cap = Capture::new(
++        b"#[derive(Clone, Copy)]\n\
++          pub struct Pair { pub a: u32, pub b: u32 }\n\
++          fn apply<F: Fn(Pair) -> u32>(f: F, p: Pair) -> u32 { f(p) }\n\
++          pub fn selected(p: Pair) -> u32 { apply(|p| p.a.wrapping_add(p.b), p) }\n",
++    );
++    let out = cap.selected_command().arg("--panic=abort").output().unwrap();
++    assert!(out.status.success(), "capture failed:\n{}\n{}", stdout(&out), stderr(&out));
++    let manifest = cap.manifest();
++    let apply = manifest["program"]["bodies"]
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|b| b["identity"].as_str().unwrap().contains("::apply::<"))
++        .unwrap();
++    let kinds: Vec<_> = apply["blocks"]
++        .as_array()
++        .unwrap()
++        .iter()
++        .flat_map(|block| block["statements"].as_array().unwrap())
++        .filter(|stmt| stmt["value"]["operand"]["place"]["projection"][0]["kind"] == "field")
++        .map(|stmt| stmt["value"]["operand"]["kind"].as_str().unwrap())
++        .collect();
++    assert_eq!(kinds, ["copy_place"], "{apply}");
++}
+diff --git a/trusted/rustc-capture/src/extract/closures.rs b/trusted/rustc-capture/src/extract/closures.rs
+index 7061e68b9..27885f8eb 100644
+--- a/trusted/rustc-capture/src/extract/closures.rs
++++ b/trusted/rustc-capture/src/extract/closures.rs
+@@ -705,7 +705,16 @@ fn untuple_fn_args<'tcx>(
+                 .map_err(|reason| format!("closure `{path}` argument tuple: {reason}"))?;
+             for (index, elem) in elems.iter().enumerate() {
+                 let field = tcx.mk_place_field(*p, FieldIdx::from_usize(index), elem);
+-                let value = ir::Operand::MovePlace { place: place(tcx, &field)? };
++                let place = place(tcx, &field)?;
++                // Nothing reads the tuple after the call
++                // (`check_fresh_tuple_temp`), so whether a `Copy` field is
++                // left initialized is unobservable, and the copy spares the
++                // model a tuple held in memory to deinitialize one field of.
++                let value = if tcx.type_is_copy_modulo_regions(typing_env, elem) {
++                    ir::Operand::CopyPlace { place }
++                } else {
++                    ir::Operand::MovePlace { place }
++                };
+                 let local = temps.push(super::types::ty(tcx, elem)?, value)?;
+                 lowered.push(ir::Operand::Move { local });
+             }
