@@ -1,10 +1,10 @@
 // PORTED FROM crates/oneiron-server/src/models/ladder/cache_warmth.rs @ fc850abbb26
-//! The warmth hint: an offer whose prompt cache is warm for this request is preferred within the role's list.
+//! The warmth hint: whether an offer's prompt cache is warm for this request.
 //!
 //! PORT of old `crates/oneiron-server/src/models/ladder/cache_warmth.rs`. Kept: the prefixes a request can have
-//! cached, the lifetime of an observation, the preference within the role's list (never outside it). Replaced: the
-//! map with timestamps (observations are handed in) and the vendor list at its line 32 (the windows 300 s, 3600 s
-//! and 20 blocks are fields of the `model.provider` row: [`crate::forms::CacheWindows`]).
+//! cached and the lifetime of an observation. Replaced: the map with timestamps (observations are handed in) and
+//! the vendor list at its line 32 (the windows 300 s, 3600 s and 20 blocks are fields of the `model.provider` row:
+//! [`crate::forms::CacheWindows`]).
 
 use crate::forms::{CacheWindows, Message, Role, ToolSpec, Usage, bounds};
 use core_pack_api::rows::scope::Moment;
@@ -80,16 +80,6 @@ pub fn warm(observation: &Observation, now: Moment) -> bool {
 /// The moment the observation goes cold (old `Observation::until`).
 fn until(observation: &Observation) -> u64 {
     observation.sent_at.0.saturating_add(observation.lifetime_secs.saturating_mul(MS))
-}
-
-/// The role's list with the offers whose cache is warm for one of `prefixes` moved to the front, the order
-/// otherwise kept; no offer is added or dropped (old `first_warm`, `Sending::of`).
-pub fn prefer_warm(offers: Vec<String>, prefixes: &[u64], seen: &[Observation], now: Moment) -> Vec<String> {
-    let wanted: BTreeSet<u64> = prefixes.iter().copied().collect();
-    let warm_at: BTreeSet<&str> = seen.iter().filter(|seen| wanted.contains(&seen.prefix) && warm(seen, now)).map(|seen| seen.offer.as_str()).collect();
-    let (mut first, rest): (Vec<String>, Vec<String>) = offers.into_iter().partition(|offer| warm_at.contains(offer.as_str()));
-    first.extend(rest);
-    first
 }
 
 /// The observation an answer leaves; none when the usage shows nothing read from or written to a cache (old
@@ -198,14 +188,5 @@ mod tests {
         assert!(warm(&note, NOW) && warm(&note, Moment(NOW.0 + 299_999)) && !warm(&note, Moment(NOW.0 + 300_000)));
         let later = seen("offer-a", 1, Moment(NOW.0 + 5_000), 10);
         assert!(replaces(None, &note) && replaces(Some(&note), &later) && !replaces(Some(&later), &note));
-    }
-
-    #[test]
-    fn fix_6029_warm_offers_go_first_within_the_roles_list_and_none_is_added_or_dropped() {
-        let offers: Vec<String> = ["a", "b", "c", "d"].map(String::from).to_vec();
-        // `c` and `b` are warm for a wanted prefix; `a`'s note is of another prefix, `d`'s went cold, `z` is not in the list.
-        let notes = [seen("c", 5, NOW, 1), seen("a", 9, NOW, 1), seen("d", 5, Moment(NOW.0 - 400_000), 1), seen("z", 5, NOW, 1), seen("b", 6, NOW, 1)];
-        assert_eq!(prefer_warm(offers.clone(), &[5, 6], &notes, NOW), ["b", "c", "a", "d"].map(String::from).to_vec());
-        assert_eq!(prefer_warm(offers.clone(), &[], &notes, NOW), offers);
     }
 }

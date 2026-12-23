@@ -78,12 +78,6 @@ pub struct DraftToRender<'a> {
     pub at: Moment,
 }
 
-/// A parsed message from RFC 5322 bytes, with no bound but the nesting's. `None`: the bytes are not mail (no header
-/// field).
-pub fn parse_message(raw: &[u8]) -> Option<ParsedMessage> {
-    parse_message_within(raw, &ParseBounds::DEFAULT)
-}
-
 /// A parsed message from RFC 5322 bytes, read no deeper and into no more parts than `bounds`. The text is the plain
 /// parts as they are after their transfer encoding is undone, joined by a blank line; else the HTML parts read as
 /// text. Its attachments are described from the part tree (name, type, length, part id), without their bytes.
@@ -128,16 +122,11 @@ pub fn thread_key(provider_thread: Option<&str>, message: &ParsedMessage, provid
     thread::thread_key(provider_thread, &message.references, &message.in_reply_to, message.message_id.as_deref(), provider_id)
 }
 
-/// The RFC 5322 bytes of one draft revision, its subject, body and references no larger than `bounds`. Refused with
+/// The RFC 5322 bytes of one draft revision, its subject, body and references no larger than `bounds`, with the
+/// draft's parts: a calendar part as an alternative beside the text, files under `multipart/mixed`. Refused with
 /// the reason when a header would carry a line break, a subject or body is too long, an address is not one bare
 /// address or is named twice, or no To is named. Both entries that render a draft refuse with one type: the
 /// reason as text.
-pub fn draft_bytes_within(draft: &DraftToRender<'_>, bounds: &SendBounds) -> Result<Vec<u8>, String> {
-    send::render(draft, bounds).map_err(str::to_owned)
-}
-
-/// [`draft_bytes_within`] with the draft's parts: a calendar part as an alternative beside the text, files under
-/// `multipart/mixed`. With no part the bytes are those of [`draft_bytes_within`].
 pub fn draft_bytes_with_parts(draft: &DraftToRender<'_>, calendar: Option<&CalendarPart>, files: &[AttachedFile], bounds: &SendBounds) -> Result<Vec<u8>, String> {
     send::render_parts(draft, None, calendar, files, bounds).map_err(str::to_owned)
 }
@@ -191,8 +180,8 @@ mod tests {
         fn any_bytes_parse_without_a_panic(raw in proptest::collection::vec(any::<u8>(), 0..512)) {
             let mut mail = b"Subject: =?utf-8?q?".to_vec();
             mail.extend_from_slice(&raw);
-            let _ = parse_message(&mail);
-            let _ = parse_message(&raw);
+            let _ = parse_message_within(&mail, &ParseBounds::DEFAULT);
+            let _ = parse_message_within(&raw, &ParseBounds::DEFAULT);
         }
     }
 }

@@ -4,13 +4,11 @@
 //! is checked as it is read: the ustar magic and version, the checksum (its own field counted as eight spaces), a
 //! file or a directory (a hard link, a symbolic link and every other type are refused, each by name), an octal size
 //! (a base-256 size is refused), a directory with no size, a UTF-8 name of plain relative parts (no root, no `..`, no
-//! leading `.`, not empty). Each path is new, and comes after the directory that holds it. The archive ends with two
-//! zero blocks, and only zeros follow them. The mode an entry is extracted with is normalized: 0o755 for a directory
-//! or an executable file, 0o644 for any other file.
+//! leading `.`, not empty). The mode an entry is extracted with is normalized: 0o755 for a directory or an executable
+//! file, 0o644 for any other file.
 //! Not kept: the file reads, the hash of the stream (the spine fingerprints the archive's bytes), the extraction (the
-//! organ's files). The walk keeps its sets in ordered maps, as the old one did.
+//! organ's files) and the walk over the headers.
 
-use std::collections::BTreeSet;
 use std::path::{Component, Path};
 
 /// A header block's length.
@@ -40,70 +38,11 @@ pub enum UstarRefusal {
     UnsupportedHeader { path: String, what: &'static str },
     AbsolutePath { path: String },
     ParentComponent { path: String },
-    DuplicatePath { path: String },
-}
-
-/// What a block read in its turn is.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UstarBlock {
-    /// A header: its data (`size` bytes, then padding to the block) follows.
-    Entry(UstarEntry),
-    /// The first zero block: the next block must be zero too ([`UstarWalk::second_end_block`]).
-    End,
-}
-
-/// An archive's walk, header by header: every path so far, and the directories among them.
-#[derive(Clone, Debug, Default)]
-pub struct UstarWalk {
-    paths: BTreeSet<String>,
-    dirs: BTreeSet<String>,
-}
-
-impl UstarWalk {
-    /// The block at `at` read where a header is due: an entry, checked and new, under a directory the archive made;
-    /// or the first end block.
-    pub fn header_block(&mut self, block: &[u8; BLOCK], at: u64) -> Result<UstarBlock, UstarRefusal> {
-        if block.iter().all(|&byte| byte == 0) {
-            return Ok(UstarBlock::End);
-        }
-        let entry = header(block, at)?;
-        if self.paths.contains(&entry.path) {
-            return Err(UstarRefusal::DuplicatePath { path: entry.path });
-        }
-        if let Some((parent, _)) = entry.path.rsplit_once('/')
-            && !self.dirs.contains(parent)
-        {
-            return Err(UstarRefusal::Malformed { at, reason: "an entry comes before its directory" });
-        }
-        self.paths.insert(entry.path.clone());
-        if entry.directory {
-            self.dirs.insert(entry.path.clone());
-        }
-        Ok(UstarBlock::Entry(entry))
-    }
-
-    /// The block after the first end block must be zero.
-    pub fn second_end_block(block: &[u8; BLOCK], at: u64) -> Result<(), UstarRefusal> {
-        if block.iter().any(|&byte| byte != 0) {
-            return Err(UstarRefusal::Malformed { at, reason: "a header follows a zero block" });
-        }
-        Ok(())
-    }
-
-    /// Every entry's path, at the end.
-    pub fn paths(self) -> BTreeSet<String> {
-        self.paths
-    }
 }
 
 /// The padding after an entry's data, to the next block.
 pub fn padding(size: u64) -> usize {
     (BLOCK - (size % BLOCK as u64) as usize) % BLOCK
-}
-
-/// What follows the end blocks must be zeros only.
-pub fn trailer_is_zeros(bytes: &[u8]) -> bool {
-    bytes.iter().all(|&byte| byte == 0)
 }
 
 /// One header block, checked.
@@ -223,21 +162,22 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_archive_walks_and_modes_are_normalized() {
-        let mut walk = UstarWalk::default();
-        assert_eq!(walk.header_block(&block("bundle", b'5', 0, 0o700), 0), Ok(UstarBlock::Entry(UstarEntry { path: "bundle".into(), directory: true, size: 0, mode: 0o755 })));
-        assert_eq!(walk.header_block(&block("bundle/run", b'0', 3, 0o700), 512), Ok(UstarBlock::Entry(UstarEntry { path: "bundle/run".into(), directory: false, size: 3, mode: 0o755 })));
-        assert_eq!(walk.header_block(&block("bundle/w.safetensors", b'0', 9, 0o600), 2048).map(|b| matches!(b, UstarBlock::Entry(e) if e.mode == 0o644)), Ok(true));
-        assert_eq!(walk.header_block(&[0u8; BLOCK], 4096), Ok(UstarBlock::End));
-        assert_eq!(UstarWalk::second_end_block(&[0u8; BLOCK], 4608), Ok(()));
+    fn a_plain_header_reads_and_modes_are_normalized() {
+        let entry = |path: &str, directory, size, mode| {
+            Ok(UstarEntry { path: path.into(), directory, size, mode })
+        };
+        let folder = header(&block("bundle", b'5', 0, 0o700), 0);
+        assert_eq!(folder, entry("bundle", true, 0, 0o755));
+        let program = header(&block("bundle/run", b'0', 3, 0o700), 512);
+        assert_eq!(program, entry("bundle/run", false, 3, 0o755));
+        let weights = header(&block("bundle/w.safetensors", b'0', 9, 0o600), 2048);
+        assert_eq!(weights, entry("bundle/w.safetensors", false, 9, 0o644));
         assert_eq!(padding(3), 509);
         assert_eq!(padding(512), 0);
     }
 
     #[test]
     fn every_old_refusal_holds() {
-        let mut walk = UstarWalk::default();
-        assert!(matches!(walk.header_block(&block("a/b", b'0', 1, 0o644), 0), Err(UstarRefusal::Malformed { reason: "an entry comes before its directory", .. })));
         assert!(matches!(header(&block("l", b'1', 0, 0o644), 0), Err(UstarRefusal::Hardlink { .. })));
         assert!(matches!(header(&block("s", b'2', 0, 0o644), 0), Err(UstarRefusal::Symlink { .. })));
         assert!(matches!(header(&block("p", b'x', 0, 0o644), 0), Err(UstarRefusal::UnsupportedEntry { kind: "PAX extended header", .. })));
@@ -253,11 +193,6 @@ mod tests {
         let mut not_ustar = block("f", b'0', 0, 0o644);
         not_ustar[257] = b'x';
         assert!(matches!(header(&not_ustar, 0), Err(UstarRefusal::Malformed { reason: "not a POSIX ustar header", .. })));
-        let mut walk = UstarWalk::default();
-        walk.header_block(&block("f", b'0', 0, 0o644), 0).unwrap();
-        assert_eq!(walk.header_block(&block("f", b'0', 0, 0o644), 512), Err(UstarRefusal::DuplicatePath { path: "f".into() }));
-        assert!(UstarWalk::second_end_block(&block("f", b'0', 0, 0o644), 0).is_err());
-        assert!(!trailer_is_zeros(&[0, 0, 1]));
     }
 
     proptest! {

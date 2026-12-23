@@ -150,6 +150,12 @@ proptest! {
     }
 }
 
+/// The pinned file named as the job is: the recipe or the program its wake follows.
+fn file_of(job: &Name) -> Option<&'static str> {
+    let file = format!("/{}.md", job.as_str().rsplit('.').next()?);
+    files::ALL.iter().map(|(path, _)| *path).find(|path| path.ends_with(&file))
+}
+
 /// The ten jobs kept ready are the brief's: eight at their cadence key and the weave at the period of its Int key
 /// `dreamer.weave.longest_ms`, all nine on the home machine, taken again, late once then on from now; the
 /// resident's per arming at its subject, declared and armed under `dispatch.wake`; each calls `dispatch.wake`; each has its
@@ -159,7 +165,7 @@ fn the_ten_jobs_kept_ready_fire_at_their_cadence_keys_on_the_home_machine_and_th
     let (ready, their_keys) = jobs_when_a_job_names_its_verb();
     assert_eq!(ready.len(), 10);
     for job in &ready {
-        assert!(files::of_job(&job.name).is_some_and(|path| files::ALL.iter().any(|(p, _)| *p == path)), "{} has its file", job.name);
+        assert!(file_of(&job.name).is_some(), "{} has its file", job.name);
         if job.name == jobs::RESIDENT {
             assert_eq!((job.when.clone(), job.arm_by.clone(), job.place.clone()), (When::PerArming, ArmBy::Power(jobs::CALLS), JobPlace::Subject));
             assert_eq!(job.power, Some(jobs::CALLS), "declared under the power its call is judged under, the one it is armed under");
@@ -318,7 +324,7 @@ fn a_job_whose_file_waits_for_a_verb_is_listed_to_ship_switched_off_and_no_other
     assert_eq!(waiting.len(), jobs::WAIT_FOR_A_VERB.len(), "each job once");
     assert!(jobs::WAIT_FOR_A_VERB.iter().all(|(_, why)| !why.trim().is_empty()), "each with what it waits for");
     for job in &ready {
-        let path = files::of_job(&job.name).expect("every job has its file");
+        let path = file_of(&job.name).expect("every job has its file");
         let text = texts().into_iter().find(|(p, _)| *p == path).expect("the file is pinned").1;
         assert_eq!(text.contains("\n## Waits\n"), waiting.contains(&job.name), "{path}: a section Waits exactly when {} ships switched off", job.name);
     }

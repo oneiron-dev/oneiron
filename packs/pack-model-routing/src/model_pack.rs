@@ -3,11 +3,11 @@
 //!
 //! PORT of old `crates/oneiron/src/skill_hub/pack_catalog/model_pack.rs` and `crates/oneiron/src/llm/model_pack.rs`.
 //! Kept: a pack of the kind `model` carries data only (roles, variants, changelog, bench evidence, in
-//! `knowledge/model-pack.json`); a pack that names one of the ten fields of runtime power is refused; the pack it
-//! replaced is kept, so the way back works. Replaced: the install and its receipt (the hub's), the map of admitted
-//! packs (not carried): the values land through `model.season.put`, and the way back is a value of `model.season`.
+//! `knowledge/model-pack.json`); a pack that names one of the ten fields of runtime power is refused. Replaced: the
+//! install and its receipt (the hub's), the map of admitted packs (not carried): the values land through
+//! `model.season.put`, and the way back is a value of `model.season`.
 
-use crate::forms::{Model, Season, bounds};
+use crate::forms::{Model, bounds};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -144,14 +144,6 @@ fn season_name(name: &str, version: &str) -> String {
     format!("{name}@{version}")
 }
 
-/// The season a pack brings, with the season it replaces named as the way back (old `keep_replaced_model_pack`,
-/// `ModelPackChange`). A season never replaces itself: the kept version is never followed by itself (FIX 20192).
-pub fn season_of(pack: &ModelPack, replaces: Option<&str>) -> Season {
-    let name = season_name(&pack.name, &pack.version);
-    let replaced = replaces.filter(|replaced| *replaced != name).map(str::to_owned);
-    Season { name, roles: pack.roles.clone(), replaced }
-}
-
 /// The key of a role in a model pack (old `model_pack_role_key`, `MODEL_PACK_COMPACTION_KEY`): the role's name in
 /// snake case, as the old roles were written (`GenerativeReasoner` is `generative_reasoner`); [`COMPACTION_ROLE`]
 /// names the compaction model.
@@ -248,18 +240,6 @@ mod tests {
         assert!(refused(json!({ "reasoner": many })));
         let roles: serde_json::Map<String, Value> = (0..=bounds::LIST_ENTRIES).map(|n| (format!("role{n}"), json!(["offer-a"]))).collect();
         assert!(refused(Value::Object(roles)));
-    }
-
-    #[test]
-    fn fix_20192_an_update_keeps_the_version_it_replaced_as_the_way_back_and_never_follows_itself() {
-        let first = read_value(&document()).unwrap();
-        let second = read_value(&changed("version", json!("1.1.0"))).unwrap();
-        let before = season_of(&first, None);
-        let after = season_of(&second, Some(&before.name));
-        assert_eq!(before.name, "example.season-autumn@1.0.0");
-        assert_eq!((after.name.as_str(), after.replaced.as_deref()), ("example.season-autumn@1.1.0", Some("example.season-autumn@1.0.0")));
-        assert_eq!(after.roles, second.roles);
-        assert_eq!(season_of(&second, Some("example.season-autumn@1.1.0")).replaced, None);
     }
 
     #[test]

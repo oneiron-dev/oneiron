@@ -58,6 +58,35 @@ fn the_fetch_jobs_back_off_is_the_keys_defaults() {
     assert_eq!(d.jobs[0].backoff, Backoff { first_ms: 5_000, cap_ms: Some(60_000) });
 }
 
+/// The declared defaults are the numbers the ported modules' own `Default`s hold.
+#[test]
+fn the_declared_defaults_are_the_old_codes_numbers_in_every_module() {
+    use crate::dispatch_turns::DispatchCaps;
+    use crate::engine_preference::PreferenceMargins;
+    use crate::keys;
+    use crate::session_planner::{ParkSettings, PlannerSettings};
+    use core_pack_api::decls::setting::Value;
+    let (caps, margins) = (DispatchCaps::default(), PreferenceMargins::default());
+    let (park, planner) = (ParkSettings::default(), PlannerSettings::default());
+    let numbers = [
+        (keys::DISPATCH_LIVE_STREAK_CAP, caps.live_streak_cap as u64),
+        (keys::DISPATCH_LIVE_BATCH_CAP, caps.live_batch_cap as u64),
+        (keys::DISPATCH_BULK_BATCH_CAP, caps.bulk_batch_cap as u64),
+        (keys::DISPATCH_LIVE_PENDING_CAP, caps.live_pending_cap as u64),
+        (keys::DISPATCH_BULK_PENDING_CAP, caps.bulk_pending_cap as u64),
+        (keys::ENGINE_PREFERRED_P50_GAIN_PERMILLE, u64::from(margins.p50_gain_permille)),
+        (keys::ENGINE_PREFERRED_P95_SLACK_PERMILLE, u64::from(margins.p95_slack_permille)),
+        (keys::SESSION_PARK_IDLE_AFTER_SECS, park.idle_after_secs),
+        (keys::SESSION_SNAPSHOT_MIN_FRONTIER_TOKENS, park.snapshot_min_frontier_tokens),
+        (keys::SESSION_PLANNER_BINDINGS, planner.bindings as u64),
+    ];
+    let declared = declaration().keys;
+    for (name, number) in numbers {
+        let key = declared.iter().find(|key| key.name == name).expect("the key is declared");
+        assert_eq!(key.default, Value::Int(number as i64), "{name}");
+    }
+}
+
 /// Drop's answer is its undo's input (the pin it dropped), and want and drop undo each other.
 #[test]
 fn a_drops_answer_carries_the_pin_its_undo_wants_again() {

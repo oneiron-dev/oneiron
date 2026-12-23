@@ -1,5 +1,5 @@
-//! The one multipart/form-data writer of this crate (RFC 7578). A voice clone, a transcription, an image edit and a
-//! ComfyUI upload are forms: each is written here, and no wire writes one by hand.
+//! The one multipart/form-data writer of this crate (RFC 7578). A voice clone, a transcription and an image edit are
+//! forms: each is written here, and no wire writes one by hand.
 //!
 //! NEED MW-10 (filed): a multipart writer in the contract. Another pack writes forms of its own too; when the core
 //! has the one writer, this module becomes one call of it.

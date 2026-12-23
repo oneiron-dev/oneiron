@@ -301,25 +301,6 @@ pub mod files {
         (ARCHIVE, include_bytes!("../programs/archive.md")),
         (EXTRACTION_PROMPT, include_bytes!("../prompts/extraction_prompt.v3.json")),
     ];
-
-    /// The file a job's wake is handed: the recipe or the program of that job.
-    pub fn of_job(job: &core_pack_api::base::register::Name) -> Option<&'static str> {
-        use super::jobs;
-        [
-            (jobs::CONTINUOUS, CONTINUOUS),
-            (jobs::NIGHT, NIGHT),
-            (jobs::WEAVE, WEAVE),
-            (jobs::CURATE, CURATE),
-            (jobs::PARKED, PARKED),
-            (jobs::ARCHIVE, ARCHIVE),
-            (jobs::CLEANUP, CLEANUP),
-            (jobs::STEWARDSHIP, STEWARDSHIP),
-            (jobs::SUGGEST, SUGGEST),
-            (jobs::RESIDENT, RESIDENT),
-        ]
-        .into_iter()
-        .find_map(|(name, path)| (name == *job).then_some(path))
-    }
 }
 
 /// The agent the pack brings: the Dreamer, by its name under the pack's own, and what it may call.

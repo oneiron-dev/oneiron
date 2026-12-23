@@ -53,15 +53,6 @@ impl StageEvidenceClass {
     }
 }
 
-/// Whether earned evidence writes the stage or proposes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PromotionMode {
-    Auto,
-    /// The stage lands proposed, for the owner to rule on.
-    Propose,
-}
-
 /// One stage; its place in [`Ladder::stages`] is its order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StageDefinition {

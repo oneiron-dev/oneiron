@@ -8,7 +8,7 @@ use super::genui_state::{
 use super::{
     GENERATED_UI_WIRE_VERSION, GeneratedUiActionDeclaration, GeneratedUiCardLifecycle,
     GeneratedUiCardReady, GeneratedUiCardStatePatch, GeneratedUiCardStateSnapshot,
-    GeneratedUiCatalog, GeneratedUiCatalogVersion, GeneratedUiStateSnapshot, GeneratedUiStream,
+    GeneratedUiCatalog, GeneratedUiCatalogVersion, GeneratedUiStateSnapshot,
     GeneratedUiStreamProfile, LensElementRef, SelfUiBinding,
 };
 use crate::wire::atom::{LensAtom, LensText};
@@ -151,18 +151,6 @@ impl GeneratedUiRender {
             .iter()
             .map(GeneratedUiSegment::to_json_line)
             .collect()
-    }
-
-    /// Reassemble a complete stream: exactly one `card_start`, its elements,
-    /// one `card_state_update`, then any `card_ready`, `card_state_patch` and
-    /// `card_state_snapshot` refinements, through the one incremental
-    /// [`GeneratedUiStream`] a partial reader also uses.
-    pub fn from_segments(segments: &[GeneratedUiSegment]) -> Result<Self> {
-        let mut stream = GeneratedUiStream::new();
-        for segment in segments {
-            stream.push(segment.clone())?;
-        }
-        stream.into_render()
     }
 
     pub(in crate::wire) fn validate(&self) -> Result<()> {
@@ -709,7 +697,7 @@ impl<'de> Deserialize<'de> for GeneratedUiDataModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::GeneratedUiCard;
+    use super::super::{GeneratedUiCard, GeneratedUiStream};
     use crate::wire::atom::{CollectionAtom, LensNode, ThrobberAtom};
 
     fn id(value: &str) -> LensAtomId {
@@ -775,11 +763,11 @@ mod tests {
         render.validate().unwrap();
         let lines = render.json_lines().unwrap();
         assert_eq!(lines.len(), 201 + 2, "card_start, one element per node, card_state_update");
-        let segments = lines
-            .iter()
-            .map(|line| serde_json::from_str::<GeneratedUiSegment>(line).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(GeneratedUiRender::from_segments(&segments).unwrap(), render);
+        let mut stream = GeneratedUiStream::new();
+        for line in &lines {
+            stream.push_json(line).unwrap();
+        }
+        assert_eq!(stream.into_render().unwrap(), render);
         let decoded: GeneratedUiRender =
             serde_json::from_str(&serde_json::to_string(&render).unwrap()).unwrap();
         assert_eq!(decoded, render);

@@ -8,8 +8,8 @@
 //!
 //! The modules of rules over values (no row, no view, no clock, no Setting inside: a value is handed in):
 //! [`staging`], [`composition`], [`batch_split`], [`diagnosis`], [`survivors`] (staging in windows and finding the
-//! bad change); [`check_inputs`], [`plan`], [`checks`], [`contract_review`], [`contract_oracle`] (a verdict bound
-//! to its tree and inputs, and the contract check).
+//! bad change); [`check_inputs`], [`plan`], [`checks`], [`contract_oracle`] (a verdict bound to its tree and
+//! inputs, and the contract check).
 
 mod body;
 pub mod declaration;
@@ -20,7 +20,6 @@ pub mod check_inputs;
 pub mod checks;
 pub mod composition;
 pub mod contract_oracle;
-pub mod contract_review;
 pub mod diagnosis;
 pub mod overlap;
 pub mod plan;

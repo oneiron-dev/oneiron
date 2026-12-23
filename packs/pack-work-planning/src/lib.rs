@@ -16,7 +16,6 @@ pub mod estimate_rank;
 pub mod forecast;
 pub mod learned_rates;
 pub mod market;
-pub mod market_islands;
 pub mod pattern_binding;
 pub mod patterns;
 pub mod payoff;

@@ -18,6 +18,7 @@ pub mod names {
     pub const VERDICTS: Name = Name::new("compliance.form.verdicts");
     pub const RULES_READ_ARGS: Name = Name::new("compliance.form.rules_read_args");
     pub const RULES: Name = Name::new("compliance.form.rules");
+    /// Empty: the verb takes no argument.
     pub const COVERAGE_ARGS: Name = Name::new("compliance.form.coverage_args");
     pub const COVERAGE: Name = Name::new("compliance.form.coverage");
     pub const RULES_CHANGE: Name = Name::new("compliance.form.rules_change");
@@ -261,9 +262,6 @@ pub struct Rules {
     /// each is in force and judged as before; its requirement, penalty note and source read as empty.
     pub words_not_shown: Vec<RuleRef>,
 }
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct CoverageArgs {}
 
 /// What `compliance.coverage` answers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

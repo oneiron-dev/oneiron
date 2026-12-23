@@ -45,20 +45,3 @@ pub fn apply(held: &mut Option<ReceiptRow>, incoming: &ReceiptRow, scope_is_ours
     *piece = ReceiptRow { fenced, ..incoming.clone() };
     Applied::Applied
 }
-
-/// Whether the piece's code may be uploaded (again): never once the intake signed it final (old `shipper.rs`, FIX
-/// 7414), even after a later receipt moved its state; a signed removal is still taken by [`apply`].
-pub fn may_upload(held: Option<&ReceiptRow>) -> bool {
-    held.is_none_or(|r| !r.fenced && !r.state.is_final())
-}
-
-/// Whether a piece's state proves it reached the intake: "accepted" is quarantine and not "stored", but either
-/// proves the bytes arrived; "unknown" proves nothing.
-pub fn proves_arrival(state: ReceiptState) -> bool {
-    matches!(state, ReceiptState::Accepted | ReceiptState::Stored | ReceiptState::Eligible | ReceiptState::Refused | ReceiptState::Rejected | ReceiptState::Conflict | ReceiptState::InvalidSubmission)
-}
-
-/// Whether a withdrawal of the piece is done: only the intake's signed "removed"; "unknown" never stands in for it.
-pub fn withdrawal_done(state: Option<ReceiptState>) -> bool {
-    state == Some(ReceiptState::Removed)
-}

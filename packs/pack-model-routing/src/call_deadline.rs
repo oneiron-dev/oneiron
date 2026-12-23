@@ -41,15 +41,6 @@ impl CallDeadline {
         CallDeadline { ends_at: deadline, waits_until: deadline }
     }
 
-    /// The same deadline with its waits capped at `wait_budget_secs` from `now` (old `caller_with_wait_cap`): waits
-    /// end by the earlier of the budget and the deadline; the sends keep the caller's deadline. On a call with no
-    /// deadline it is the old `waits_within`: the waits alone are bounded.
-    pub fn with_wait_cap(self, now: Moment, wait_budget_secs: u64) -> CallDeadline {
-        let budget = Moment(now.0.saturating_add(wait_budget_secs.saturating_mul(MS)));
-        let waits_until = [self.waits_until, self.ends_at, Some(budget)].into_iter().flatten().min();
-        CallDeadline { ends_at: self.ends_at, waits_until }
-    }
-
     /// True when the deadline has passed at `now` (old `expired`): only the caller's own deadline ends a call; a
     /// bound on the waits alone never does.
     pub fn expired(&self, now: Moment) -> bool {
@@ -83,33 +74,6 @@ pub fn hours_named(from: u8, to: u8) -> bool {
     from != to && from < HOURS_A_DAY && to <= HOURS_A_DAY
 }
 
-/// Whether `hour` is inside `from` to `to` (old `GpuPodHours::contains`).
-fn inside(from: u8, to: u8, hour: u8) -> bool {
-    if from < to { from <= hour && hour < to } else { hour >= from || hour < to }
-}
-
-/// True when an offer with these hours (`from` to `to`, hours of the day, `to` not included, wrapping past
-/// midnight) is outside them at `hour` (old `rung_hours.rs`, `outside_hours`). Hours that name none keep none.
-pub fn outside_hours(hours: Option<(u8, u8)>, hour: u8) -> bool {
-    hours.is_some_and(|(from, to)| hours_named(from, to) && !inside(from, to, hour))
-}
-
-/// The hours from `hour` until an offer with these hours opens: 0 inside them; none when they name none (old
-/// `next_open`, for the refusal of a walk that passed offers for their hours: when the first opens). Added beside
-/// the spine's names.
-pub fn hours_until_open(hours: Option<(u8, u8)>, hour: u8) -> Option<u8> {
-    let (from, to) = hours.filter(|(from, to)| hours_named(*from, *to))?;
-    (0..HOURS_A_DAY).find(|step| inside(from, to, (hour % HOURS_A_DAY + step) % HOURS_A_DAY))
-}
-
-/// The order a walk tries offers in when some have hours: the indexes of `hours`, those inside their hours first,
-/// the order otherwise kept (old `rung_hours.rs`, `walk_order`). With no hour (a picked list) the order is kept.
-pub fn walk_order(hours: &[Option<(u8, u8)>], hour: Option<u8>) -> Vec<usize> {
-    let opened = |index: &usize| hour.is_some_and(|hour| hours[*index].is_some_and(|(from, to)| hours_named(from, to) && inside(from, to, hour)));
-    let all = 0..hours.len();
-    all.clone().filter(opened).chain(all.filter(|index| !opened(index))).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,49 +97,15 @@ mod tests {
 
     #[test]
     fn a_wait_cap_bounds_the_waits_alone_and_never_ends_the_call() {
-        let capped = CallDeadline::of_caller(Some(at(120))).with_wait_cap(NOW, 30);
-        assert_eq!(capped, CallDeadline { ends_at: Some(at(120)), waits_until: Some(at(30)) });
+        let capped = CallDeadline { ends_at: Some(at(120)), waits_until: Some(at(30)) };
         assert_eq!(capped.wait_for(NOW, Some(at(45)), 60), Wait::TryAgainAfterSecs(45));
-        // The budget never reaches past the caller's own deadline.
-        assert_eq!(CallDeadline::of_caller(Some(at(10))).with_wait_cap(NOW, 30).waits_until, Some(at(10)));
-        let waits_only = CallDeadline::of_caller(None).with_wait_cap(NOW, 30);
-        assert_eq!(waits_only, CallDeadline { ends_at: None, waits_until: Some(at(30)) });
+        let waits_only = CallDeadline { ends_at: None, waits_until: Some(at(30)) };
         assert!(!waits_only.expired(at(31)));
         assert_eq!(waits_only.wait_for(at(31), Some(at(40)), 60), Wait::TryAgainAfterSecs(9));
     }
 
     #[test]
-    fn hours_wrap_past_midnight_and_a_start_equal_to_the_end_names_none() {
-        // Property over every hour of the day: inside is from <= hour < to, or past midnight when from > to.
-        for hour in 0..HOURS_A_DAY {
-            assert_eq!(outside_hours(Some((9, 17)), hour), !(9..17).contains(&hour), "{hour}");
-            assert_eq!(outside_hours(Some((22, 6)), hour), !(hour >= 22 || hour < 6), "{hour}");
-            assert!(!outside_hours(Some((8, 8)), hour), "no hours named: never outside");
-            assert!(!outside_hours(None, hour));
-        }
+    fn a_start_equal_to_the_end_names_no_hours() {
         assert!(!hours_named(8, 8) && !hours_named(24, 3) && !hours_named(1, 25) && hours_named(0, 24));
-    }
-
-    #[test]
-    fn the_hours_until_an_offer_opens() {
-        assert_eq!(hours_until_open(Some((9, 17)), 10), Some(0));
-        assert_eq!(hours_until_open(Some((9, 17)), 17), Some(16));
-        assert_eq!(hours_until_open(Some((22, 6)), 7), Some(15));
-        assert_eq!(hours_until_open(Some((3, 3)), 7), None);
-        assert_eq!(hours_until_open(None, 7), None);
-    }
-
-    #[test]
-    fn a_walk_tries_the_offers_inside_their_hours_first_the_order_otherwise_kept() {
-        let hours = [None, Some((9, 17)), Some((18, 22)), None, Some((8, 12))];
-        assert_eq!(walk_order(&hours, Some(10)), vec![1, 4, 0, 2, 3]);
-        assert_eq!(walk_order(&hours, Some(19)), vec![2, 0, 1, 3, 4]);
-        // A picked list (no hour) keeps its order; every index appears once.
-        assert_eq!(walk_order(&hours, None), vec![0, 1, 2, 3, 4]);
-        for hour in 0..HOURS_A_DAY {
-            let mut order = walk_order(&hours, Some(hour));
-            order.sort_unstable();
-            assert_eq!(order, vec![0, 1, 2, 3, 4]);
-        }
     }
 }

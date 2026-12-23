@@ -65,16 +65,6 @@ pub struct SweepContinuation {
     pub etag: Option<String>,
 }
 
-/// What a source answered in place of a page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SourceFault<K> {
-    pub kind: K,
-    /// The HTTP status, when the source answered.
-    pub status: Option<u16>,
-    /// The retry time the source named, when it named one.
-    pub retry_after: Option<u64>,
-}
-
 /// Why a page was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageRefused {

@@ -98,14 +98,6 @@ impl GeneratedUiResultSetAtom {
         Ok(())
     }
 
-    /// Atom/action membership only: every allowlisted id has to be one the card's own
-    /// manifest declares exactly once at the deterministic-tool tier. Which element
-    /// *hosts* that declaration stays the landed interactivity gate's decision, so this
-    /// never lets a result set claim an action for itself.
-    pub fn validate_against_actions(&self, actions: &[GeneratedUiActionDeclaration]) -> Result<()> {
-        self.validate_against_declared_actions(&Self::declared_actions(actions))
-    }
-
     /// The card's declarations counted once by id, so each action-bar id of every
     /// result set is one look-up (a scan of every declaration per id would be
     /// quadratic in the input). The card's gate builds it once for all its result sets.
@@ -123,7 +115,11 @@ impl GeneratedUiResultSetAtom {
         declared
     }
 
-    /// [`Self::validate_against_actions`] over declarations already counted.
+    /// Atom/action membership only: every allowlisted id has to be one the card's own
+    /// manifest, counted by [`Self::declared_actions`], declares exactly once at the
+    /// deterministic-tool tier. Which element *hosts* that declaration stays the landed
+    /// interactivity gate's decision, so this never lets a result set claim an action
+    /// for itself.
     pub(in crate::wire) fn validate_against_declared_actions(
         &self,
         declared: &HashMap<&str, (usize, &GeneratedUiActionDeclaration)>,
@@ -740,17 +736,21 @@ mod tests {
     fn a_result_set_action_bar_names_one_declared_deterministic_tool_action() {
         let tool = GeneratedUiActionTier::DeterministicTool;
         let atom = result_set(&["act.archive"]);
-        assert_eq!(atom.validate_against_actions(&[declaration("act.archive", tool)]), Ok(()));
+        let judged = |actions: &[GeneratedUiActionDeclaration]| {
+            let declared = GeneratedUiResultSetAtom::declared_actions(actions);
+            atom.validate_against_declared_actions(&declared)
+        };
+        assert_eq!(judged(&[declaration("act.archive", tool)]), Ok(()));
         assert_eq!(
-            atom.validate_against_actions(&[]),
+            judged(&[]),
             Err(Error::InvalidConfig("result set action bar must reference a declared card action".into()))
         );
         assert_eq!(
-            atom.validate_against_actions(&[declaration("act.archive", tool), declaration("act.archive", tool)]),
+            judged(&[declaration("act.archive", tool), declaration("act.archive", tool)]),
             Err(Error::InvalidConfig("generated-ui action ids must be declared exactly once".into()))
         );
         assert_eq!(
-            atom.validate_against_actions(&[declaration("act.archive", GeneratedUiActionTier::Local)]),
+            judged(&[declaration("act.archive", GeneratedUiActionTier::Local)]),
             Err(Error::InvalidConfig("result set action bar must reference deterministic-tool actions".into()))
         );
     }

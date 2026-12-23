@@ -150,11 +150,6 @@ impl GeneratedLens {
         &self.root
     }
 
-    #[must_use]
-    pub fn into_root(self) -> LensNode {
-        self.root
-    }
-
     pub(super) fn validate(&self) -> Result<()> {
         validate_lens_tree(&self.root)?;
         // Version negotiation is decided after decode, against the atoms actually

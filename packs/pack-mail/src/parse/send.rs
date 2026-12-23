@@ -208,15 +208,11 @@ fn canonical_message_id(id: &str) -> Result<&str, &'static str> {
     ok.then_some(id).ok_or("a message id is malformed")
 }
 
-/// The RFC 5322 bytes of one send. `Bcc` is written for a service that reads its envelope from the bytes and drops
-/// the header (Gmail does). A reply's `References` are the draft's, each in its one form and once, the answered
-/// message last and once, the newest `bounds.references` kept; a malformed one refuses the send.
-pub fn render(draft: &DraftToRender<'_>, bounds: &SendBounds) -> Result<Vec<u8>, &'static str> {
-    render_with(draft, None, bounds)
-}
-
-/// [`render`], with an HTML alternative beside the text when `html` is given: `html` is the canonical document
-/// [`super::html::sanitize_mail_html`] wrote, sent as it is.
+/// The RFC 5322 bytes of one send, with an HTML alternative beside the text when `html` is given: `html` is the
+/// canonical document [`super::html::sanitize_mail_html`] wrote, sent as it is. `Bcc` is written for a service that
+/// reads its envelope from the bytes and drops the header (Gmail does). A reply's `References` are the draft's, each
+/// in its one form and once, the answered message last and once, the newest `bounds.references` kept; a malformed one
+/// refuses the send.
 pub fn render_with(draft: &DraftToRender<'_>, html: Option<&str>, bounds: &SendBounds) -> Result<Vec<u8>, &'static str> {
     render_parts(draft, html, None, &[], bounds)
 }
@@ -343,12 +339,20 @@ fn push_base64(out: &mut String, bytes: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parse::parse_message;
+    use crate::parse::{ParseBounds, parse_message_within};
     use core_pack_api::rows::scope::Moment;
     use core_pack_api::Recipient;
     use proptest::prelude::*;
 
     const AT: Moment = Moment(1_796_000_000_000);
+
+    /// A draft with no part and no HTML, rendered.
+    fn render(
+        draft: &DraftToRender<'_>,
+        bounds: &SendBounds,
+    ) -> Result<Vec<u8>, &'static str> {
+        render_parts(draft, None, None, &[], bounds)
+    }
 
     fn to(addresses: &[&str]) -> Vec<Recipient> {
         addresses.iter().map(|a| Recipient { role: RecipientRole::To, address: (*a).to_owned() }).collect()
@@ -384,15 +388,9 @@ mod tests {
             references: 50,
             ..SendBounds::DEFAULT
         };
-        let got = parse_message(
-            &render(
-                &draft(&bob, "m1@example.org", Some("<p@example.org>"), &parents),
-                &bounds,
-            )
-            .unwrap(),
-        )
-        .unwrap()
-        .references;
+        let answer = draft(&bob, "m1@example.org", Some("<p@example.org>"), &parents);
+        let bytes = render(&answer, &bounds).unwrap();
+        let got = parse_message_within(&bytes, &ParseBounds::DEFAULT).unwrap().references;
         assert_eq!(got.len(), bounds.references);
         assert_eq!(got.last().map(String::as_str), Some("p@example.org"));
         assert_eq!(got.first().map(String::as_str), Some("r11@example.org"));
@@ -423,7 +421,7 @@ mod tests {
         let bob = to(&["bob@example.org"]);
         let references = ["<a@example.org>".to_owned(), "p@example.org".to_owned(), " a@example.org ".to_owned(), "b@example.org".to_owned()];
         let bytes = render(&draft(&bob, "m1@example.org", Some("<p@example.org>"), &references), &SendBounds::DEFAULT).unwrap();
-        let back = parse_message(&bytes).unwrap();
+        let back = parse_message_within(&bytes, &ParseBounds::DEFAULT).unwrap();
         assert_eq!(back.references, vec!["a@example.org", "b@example.org", "p@example.org"]);
         assert_eq!(back.in_reply_to, vec!["p@example.org"]);
         let bare = String::from_utf8(render(&draft(&bob, "m1@example.org", None, &[]), &SendBounds { references: 0, ..SendBounds::DEFAULT }).unwrap()).unwrap();
@@ -447,7 +445,8 @@ mod tests {
             text: &text,
             ..draft(&bob, "m1@example.org", None, &[])
         };
-        let back = parse_message(&render(&long, &SendBounds::DEFAULT).unwrap()).unwrap();
+        let bytes = render(&long, &SendBounds::DEFAULT).unwrap();
+        let back = parse_message_within(&bytes, &ParseBounds::DEFAULT).unwrap();
         assert!(
             back.subject == subject && back.text == text,
             "{} and {} bytes read back",
@@ -515,7 +514,6 @@ mod tests {
         let digest = |bytes: Vec<u8>| (bytes.len(), core_pack_api::base::hex::encode(&core_pack_api::rows::store::BlobHash::of(&bytes).0));
         let text = "b8babef14ec55600f14e43041414c70d1d9529d2d8465d9c80438715793b2caf";
         let both = "fa3a460e078bffbd6dbb43ab53a29da76c8df0eebc0c95321834decbaec12da1";
-        assert_eq!(digest(render(&d, &SendBounds::DEFAULT).unwrap()), (227, text.to_owned()));
         assert_eq!(digest(render_parts(&d, None, None, &[], &SendBounds::DEFAULT).unwrap()), (227, text.to_owned()));
         assert_eq!(digest(render_with(&d, Some("<p>t</p>"), &SendBounds::DEFAULT).unwrap()), (552, both.to_owned()));
         assert_eq!(digest(render_parts(&d, Some("<p>t</p>"), None, &[], &SendBounds::DEFAULT).unwrap()), (552, both.to_owned()));
@@ -606,7 +604,7 @@ mod tests {
             }
             let bytes = got.unwrap();
             prop_assert_eq!(&bytes, &render(&draft, &SendBounds::DEFAULT).unwrap());
-            let back = parse_message(&bytes).unwrap();
+            let back = parse_message_within(&bytes, &ParseBounds::DEFAULT).unwrap();
             prop_assert_eq!(back.subject, subject.trim());
             prop_assert_eq!(back.text, text);
             prop_assert_eq!(back.to, vec!["bob@example.org".to_owned()]);

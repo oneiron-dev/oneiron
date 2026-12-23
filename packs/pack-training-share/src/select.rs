@@ -39,6 +39,7 @@ pub enum Speaker {
 
 /// The speaker of a message: one writer, a live actor; a person's `user` message only in a turn stamped by that
 /// person or by no actor (old FIX 7129: another person's stamp, or an unstamped turn, is unproven).
+/// `turn_stamped_by`: `None` is a turn with no stamp; `Some(None)` a stamp that names no actor.
 pub fn speaker(author: Author, writers: &[Id], subject: Option<Subject>, turn_stamped_by: Option<Option<Id>>) -> Speaker {
     match author {
         Author::System => return Speaker::System,
@@ -57,13 +58,6 @@ pub fn speaker(author: Author, writers: &[Id], subject: Option<Subject>, turn_st
         (_, Some(_)) => Speaker::Agent,
         (_, None) => Speaker::Unproven,
     }
-}
-
-/// A turn's stamp as [`speaker`] reads it (PORTED FROM old `source.rs`, `person_stamp`): `None` is a turn with no
-/// stamp; `Some(None)` a stamp that names no actor. An actor this vault KNOWS is not a person (the agent a turn is
-/// stamped for, old FIX 7129) reads as no actor; a person, or an id the vault does not know yet, is kept.
-pub fn person_stamp(stamp: Option<Option<Id>>, known_not_a_person: impl Fn(&Id) -> bool) -> Option<Option<Id>> {
-    stamp.map(|actor| actor.filter(|a| !known_not_a_person(a)))
 }
 
 /// Whether a message reads as imported (PORTED FROM old `source.rs`, `messages`): its turn has no stamp, or a stamp

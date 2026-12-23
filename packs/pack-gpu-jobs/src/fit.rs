@@ -216,22 +216,28 @@ pub(crate) mod fixtures {
         let facts = ScopeFacts { machine, scopes: vec![Name::new("a.scope")], bounds: bounds.iter().map(|b| Name::new(b)).collect(), tools: Vec::new(), warm: Vec::new(), devices, threads_total: 32, threads_free: 32, memory_total_mib: 65_536, memory_free_mib: 65_536, disk_free_mib: 100_000, running: Vec::new(), ended: Vec::new(), ready: true, drained_since: None };
         OfferRow { facts, execution: Name::new("on"), network: Vec::new(), roles: Vec::new(), accepts: Name::new("any"), keep_free: KeepFree::default(), drain_cleared_at: None, rented: None, seen_at: Moment(0) }
     }
-    pub fn gpu_claim(count: u32) -> DeviceClaim {
-        DeviceClaim { kind: Name::new("gpu"), count, memory_mib: 0, features: Vec::new(), sharing: Sharing::Exclusive }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::fixtures::*;
     use super::*;
-    use crate::forms::RunningHere;
+    use crate::forms::{DeviceClaim, RunningHere, Sharing};
 
     fn words_of(blocked: &[Blocker]) -> Vec<&str> {
         blocked.iter().map(|b| b.word.as_str()).collect()
     }
     fn threads(threads: u32) -> Request {
         Request { threads, memory_mib: 1_024, ..Request::default() }
+    }
+    fn one_gpu() -> DeviceClaim {
+        DeviceClaim {
+            kind: Name::new("gpu"),
+            count: 1,
+            memory_mib: 0,
+            features: Vec::new(),
+            sharing: Sharing::Exclusive,
+        }
     }
 
     /// A drain that began before the recorded clear moment is cleared (#10490); one after it still drains.
@@ -270,7 +276,9 @@ mod tests {
         offer.facts.running.clear();
         assert!(fit(&order(whole.clone()), &pin(), m, &offer, Moment(0)).is_empty());
         hold(&mut offer, &whole, &[], id("k3"), Some(Moment(100)));
-        assert_eq!(words_of(&fit(&order(Request { devices: vec![gpu_claim(1)], ..threads(1) }), &pin(), m, &offer, Moment(0))), ["gpu.device_busy", "gpu.threads_busy", "gpu.memory_busy"]);
+        let next = order(Request { devices: vec![one_gpu()], ..threads(1) });
+        let words = ["gpu.device_busy", "gpu.threads_busy", "gpu.memory_busy"];
+        assert_eq!(words_of(&fit(&next, &pin(), m, &offer, Moment(0))), words);
     }
 
     /// What the Owner keeps free counts only when nothing else blocks; a total the machine does not offer limits

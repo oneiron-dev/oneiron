@@ -218,13 +218,10 @@ proptest! {
 }
 
 #[test]
-fn the_question_is_due_only_for_a_meeting_not_cancelled_with_no_outcome() {
-    let answer = vec![(id(1), OutcomeValue { outcome: Outcome::Unknown, basis: Basis::OwnerAttested, recorded_at: 1 })];
-    assert!(ladder::ask_is_due(true, false, &[]));
-    assert!(!ladder::ask_is_due(false, false, &[]));
-    assert!(!ladder::ask_is_due(true, true, &[]));
-    assert!(!ladder::ask_is_due(true, false, &answer), "a reschedule's unknown answers the question");
-    assert!(!ladder::is_owner_answer(&answer[0].1), "and stands over no evidence");
+fn an_owners_unknown_stands_over_no_evidence_and_a_question_lapses_after_its_window() {
+    let (outcome, basis) = (Outcome::Unknown, Basis::OwnerAttested);
+    let unknown = OutcomeValue { outcome, basis, recorded_at: 1 };
+    assert!(!ladder::is_owner_answer(&unknown), "a reschedule's unknown stands over no evidence");
     assert_eq!(ladder::brief_due_secs(100, 2_700), None, "a moment before the epoch is none");
     assert!(ladder::ask_lapsed(100, 10, 111) && !ladder::ask_lapsed(100, 10, 110));
 }

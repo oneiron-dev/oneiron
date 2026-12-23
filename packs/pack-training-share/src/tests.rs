@@ -4,7 +4,7 @@
 use crate::cut::{Bounds, SizeRefusal, cut};
 use crate::declaration::declaration;
 use crate::forms::{BatchRow, BatchState, Reason, ReceiptRow, ReceiptState, Span, StagedMessage, StagedPiece};
-use crate::receipts::{Applied, apply, withdrawal_done};
+use crate::receipts::{Applied, apply};
 use crate::select::{Author, Judge, Part, Source, Speaker, Subject, select, speaker};
 use crate::{batch, keys, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -245,8 +245,7 @@ fn receipt(state: ReceiptState, revision: u64, at: u64) -> ReceiptRow {
 
 /// Only a strictly newer revision moves a piece; an exact repeat is idempotent; another receipt at an applied
 /// revision applies nothing; a receipt for a scope this vault did not use is refused; FIX 7469: `Unknown` at a lower
-/// revision, signed no earlier, is the new baseline; `unknown` never stands in for `removed`; FIX 7414: rejected,
-/// conflict and invalid are final.
+/// revision, signed no earlier, is the new baseline; FIX 7414: rejected, conflict and invalid are final.
 #[test]
 fn a_signed_receipt_moves_a_piece_only_by_the_old_rules() {
     let mut held = None;
@@ -258,40 +257,24 @@ fn a_signed_receipt_moves_a_piece_only_by_the_old_rules() {
     assert_eq!(apply(&mut held, &receipt(ReceiptState::Unknown, 1, 10), true), Applied::Applied, "FIX 7469");
     assert_eq!(held.as_ref().map(|h| (h.state, h.revision)), Some((ReceiptState::Unknown, 1)));
     assert_eq!(apply(&mut held, &receipt(ReceiptState::Removed, 9, 12), false), Applied::ForeignScope);
-    assert!(!withdrawal_done(held.as_ref().map(|h| h.state)), "unknown is not removed");
     assert_eq!(apply(&mut held, &receipt(ReceiptState::Removed, 9, 12), true), Applied::Applied);
-    assert!(withdrawal_done(held.as_ref().map(|h| h.state)));
+    assert_eq!(held.as_ref().map(|h| h.state), Some(ReceiptState::Removed));
     assert!(ReceiptState::Rejected.is_final() && ReceiptState::Conflict.is_final() && ReceiptState::InvalidSubmission.is_final() && !ReceiptState::Accepted.is_final());
 }
 
-/// A code the intake signed final is never uploaded again (old `shipper.rs`, FIX 7414), even when a later lower
-/// `Unknown` (FIX 7469) moves its state back; a signed removal after it is still taken.
+/// A code the intake signed final stays fenced (old `shipper.rs`, FIX 7414), even when a later lower `Unknown`
+/// (FIX 7469) moves its state back; a signed removal after it is still taken.
 #[test]
-fn a_code_signed_final_is_never_uploaded_again() {
-    use crate::receipts::may_upload;
+fn a_code_signed_final_stays_fenced() {
     let mut held = None;
-    assert!(may_upload(held.as_ref()));
     apply(&mut held, &receipt(ReceiptState::Rejected, 3, 10), true);
-    assert!(!may_upload(held.as_ref()));
+    assert_eq!(held.as_ref().map(|r| r.fenced), Some(true));
     assert_eq!(apply(&mut held, &receipt(ReceiptState::Unknown, 1, 11), true), Applied::Applied);
     assert_eq!(held.as_ref().map(|r| r.state), Some(ReceiptState::Unknown));
-    assert!(!may_upload(held.as_ref()), "the fence stands apart from the receipts' order");
+    let fenced = held.as_ref().map(|r| r.fenced);
+    assert_eq!(fenced, Some(true), "the fence stands apart from the receipts' order");
     assert_eq!(apply(&mut held, &receipt(ReceiptState::Removed, 4, 12), true), Applied::Applied, "a signed removal is taken");
-    assert!(!may_upload(held.as_ref()));
-}
-
-/// A turn stamped for a known agent reads as a stamp with no actor, so its person's message is proved; an actor the
-/// vault does not know yet is kept, and a person's message under it stays unproven (old `source.rs`, FIX 7129).
-#[test]
-fn a_stamp_naming_a_known_non_person_reads_as_no_actor_and_an_unknown_id_is_kept() {
-    use crate::select::person_stamp;
-    let (person, agent, unknown) = (id(1), id(2), id(3));
-    let known_agent = |a: &Id| *a == agent;
-    let stamped = |actor| speaker(Author::User, &[person], Some(Subject::Person(person)), person_stamp(Some(Some(actor)), known_agent));
-    assert_eq!(stamped(agent), Speaker::Person(person));
-    assert_eq!(stamped(unknown), Speaker::Unproven);
-    assert_eq!(stamped(person), Speaker::Person(person));
-    assert_eq!(person_stamp(None, known_agent), None, "an unstamped turn stays unstamped");
+    assert_eq!(held.as_ref().map(|r| r.fenced), Some(true));
 }
 
 fn staged(piece: &[u8], source: &[u8], messages: &[(&[u8], u32)]) -> StagedPiece {
@@ -420,17 +403,16 @@ mod wire_shapes {
     fn every_request_is_a_declared_row_and_names_no_account_or_vault() {
         let act = Id::of(Purpose::new("share.unit_test"), &[b"act"]);
         let code = "ab".repeat(32);
-        let frames = [wire::keys_request(), wire::receipts_request(&[(code.clone(), 2)]), wire::withdrawals_request(&act, std::slice::from_ref(&code))];
+        let frames = [wire::withdrawals_request(&act, std::slice::from_ref(&code))];
         let rows = crate::declaration::requests();
         for f in &frames {
             assert!(rows.iter().any(|r| r.host == f.host && r.method == f.method && r.path == f.path), "{} {}", f.method, f.path);
             assert!(f.login.is_none() && f.look_up.is_none());
             assert!(f.headers.iter().all(|(name, _)| name == "content-type"), "{:?}", f.headers);
         }
-        assert_eq!(String::from_utf8(frames[1].body.clone()).unwrap(), format!(r#"{{"codes":[{{"code":"{code}","after_revision":2}}]}}"#));
-        let body = String::from_utf8(frames[2].body.clone()).unwrap();
+        let body = String::from_utf8(frames[0].body.clone()).unwrap();
         assert!(body.contains(&format!(r#"{{"version":1,"pieces":[],"withdrawals":[{{"code":"{code}"}}],"install_check":null}}"#)), "{body}");
-        assert_eq!(wire::withdrawals_request(&act, std::slice::from_ref(&code)), frames[2]);
+        assert_eq!(wire::withdrawals_request(&act, std::slice::from_ref(&code)), frames[0]);
     }
 
     /// The intake's descriptor and receipt pages are taken only in the shape the old contract checks

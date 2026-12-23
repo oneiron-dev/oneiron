@@ -25,7 +25,6 @@ pub mod model_pack;
 pub mod quote;
 pub mod role_binding;
 pub mod schema_fit;
-pub mod token_ratio;
 
 #[cfg(test)]
 mod tests;

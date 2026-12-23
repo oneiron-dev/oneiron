@@ -31,13 +31,6 @@ pub fn press_verb_of(class: &str) -> Name {
     }
 }
 
-/// The class of a press verb; `None` for a verb that is no press.
-pub fn class_of_press_verb(verb: &Name) -> Option<&'static str> {
-    [(verbs::PRESS_SEND, EFFECT_SEND), (verbs::PRESS_PUBLISH, EFFECT_PUBLISH), (verbs::PRESS_ACCOUNT, EFFECT_ACCOUNT), (verbs::PRESS_DESTRUCTIVE, EFFECT_DESTRUCTIVE), (verbs::PRESS_PAY, EFFECT_PAY)]
-        .into_iter()
-        .find_map(|(name, class)| (&name == verb).then_some(class))
-}
-
 fn rank(class: &str) -> usize {
     STRICTEST_FIRST.iter().position(|c| *c == class).unwrap_or(0)
 }
@@ -80,9 +73,4 @@ pub fn class_of_click(control: &Control<'_>) -> Result<Option<&'static str>, Con
         (None, Some(listed)) => listed,
         (None, None) => receipt_class(None, Some(control.name)).filter(|_| control.signed_in && control.unlisted_asks),
     })
-}
-
-/// The verb a click of the control goes under: `None` is `browser.act`.
-pub fn verb_of_click(control: &Control<'_>) -> Result<Option<Name>, ControlTextTooLong> {
-    Ok(class_of_click(control)?.map(press_verb_of))
 }

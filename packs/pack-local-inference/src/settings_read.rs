@@ -3,10 +3,8 @@
 //! organ. A key that is missing or of another type reads as today's number (the module's `Default`); a negative
 //! number reads as today's number too (none of these counts can be negative).
 
-use crate::dispatch_turns::DispatchCaps;
-use crate::engine_preference::PreferenceMargins;
 use crate::keys;
-use crate::session_planner::{ParkSettings, PlannerSettings};
+use crate::session_planner::ParkSettings;
 use core_pack_api::SettingsInForce;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
@@ -23,50 +21,6 @@ fn bool_or(settings: &SettingsInForce, key: &Name, default: bool) -> bool {
         Some(Value::Bool(value)) => *value,
         _ => default,
     }
-}
-
-fn count(value: u64) -> usize {
-    usize::try_from(value).unwrap_or(usize::MAX)
-}
-
-fn permille(value: u64) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
-}
-
-/// The five `local.dispatch.*` keys.
-pub fn dispatch_caps(settings: &SettingsInForce) -> DispatchCaps {
-    let today = DispatchCaps::default();
-    DispatchCaps {
-        live_streak_cap: count(int_or(settings, &keys::DISPATCH_LIVE_STREAK_CAP, today.live_streak_cap as u64)),
-        live_batch_cap: count(int_or(settings, &keys::DISPATCH_LIVE_BATCH_CAP, today.live_batch_cap as u64)),
-        bulk_batch_cap: count(int_or(settings, &keys::DISPATCH_BULK_BATCH_CAP, today.bulk_batch_cap as u64)),
-        live_pending_cap: count(int_or(settings, &keys::DISPATCH_LIVE_PENDING_CAP, today.live_pending_cap as u64)),
-        bulk_pending_cap: count(int_or(settings, &keys::DISPATCH_BULK_PENDING_CAP, today.bulk_pending_cap as u64)),
-    }
-}
-
-/// The two `local.engine.*` margins.
-pub fn preference_margins(settings: &SettingsInForce) -> PreferenceMargins {
-    let today = PreferenceMargins::default();
-    PreferenceMargins {
-        p50_gain_permille: permille(int_or(settings, &keys::ENGINE_PREFERRED_P50_GAIN_PERMILLE, today.p50_gain_permille.into())),
-        p95_slack_permille: permille(int_or(settings, &keys::ENGINE_PREFERRED_P95_SLACK_PERMILLE, today.p95_slack_permille.into())),
-    }
-}
-
-/// The park of an idle session.
-pub fn park_settings(settings: &SettingsInForce) -> ParkSettings {
-    let today = ParkSettings::default();
-    ParkSettings {
-        idle_after_secs: int_or(settings, &keys::SESSION_PARK_IDLE_AFTER_SECS, today.idle_after_secs),
-        snapshot_min_frontier_tokens: int_or(settings, &keys::SESSION_SNAPSHOT_MIN_FRONTIER_TOKENS, today.snapshot_min_frontier_tokens),
-    }
-}
-
-/// The tail planner: its bindings from the key, its three other numbers today's.
-pub fn planner_settings(settings: &SettingsInForce) -> PlannerSettings {
-    let today = PlannerSettings::default();
-    PlannerSettings { bindings: count(int_or(settings, &keys::SESSION_PLANNER_BINDINGS, today.bindings as u64)), ..today }
 }
 
 /// The machine's switches and numbers that are not a module's: whether the organ runs here, whether it stops when
@@ -132,12 +86,8 @@ mod tests {
     }
 
     #[test]
-    fn the_declared_defaults_are_the_old_codes_numbers_in_every_module() {
+    fn a_missing_key_reads_as_its_declared_default() {
         let defaults = declared_defaults();
-        assert_eq!(dispatch_caps(&defaults), DispatchCaps::default());
-        assert_eq!(preference_margins(&defaults), PreferenceMargins::default());
-        assert_eq!(park_settings(&defaults), ParkSettings::default());
-        assert_eq!(planner_settings(&defaults), PlannerSettings::default());
         assert_eq!(machine_settings(&defaults), machine_settings(&SettingsInForce::new()), "each key's default is the number read when it is missing");
     }
 
@@ -163,6 +113,24 @@ mod tests {
     #[test]
     fn every_declared_key_is_read_by_one_reader() {
         // A key no code reads is a promise not kept: each key's change moves one reader's value.
+        // These are stored and read by no code of the pack: a key's first reader takes it off this list.
+        let unread = [
+            keys::UPDATE,
+            keys::DISPATCH_LIVE_STREAK_CAP,
+            keys::DISPATCH_LIVE_BATCH_CAP,
+            keys::DISPATCH_BULK_BATCH_CAP,
+            keys::DISPATCH_LIVE_PENDING_CAP,
+            keys::DISPATCH_BULK_PENDING_CAP,
+            keys::ENGINE_PREFERRED_P50_GAIN_PERMILLE,
+            keys::ENGINE_PREFERRED_P95_SLACK_PERMILLE,
+            keys::SESSION_SNAPSHOT_MIN_FRONTIER_TOKENS,
+            keys::SESSION_PLANNER_BINDINGS,
+        ];
+        let when_it_stops = |settings: &SettingsInForce| {
+            let mut stops = settings.clone();
+            stops.insert(keys::IDLE_STOP, Value::Bool(true));
+            idle_unload_timeout(&stops)
+        };
         let defaults = declared_defaults();
         for key in declaration().keys {
             let mut changed = defaults.clone();
@@ -173,13 +141,9 @@ mod tests {
                 other => other.clone(),
             };
             changed.insert(key.name.clone(), value);
-            let moved = dispatch_caps(&changed) != dispatch_caps(&defaults)
-                || preference_margins(&changed) != preference_margins(&defaults)
-                || park_settings(&changed) != park_settings(&defaults)
-                || planner_settings(&changed) != planner_settings(&defaults)
-                || machine_settings(&changed) != machine_settings(&defaults);
-            // `local.update` is stored and read by no code of the pack: no change hook of the season is declared.
-            assert!(moved || key.name == keys::UPDATE, "{} is read by no reader", key.name);
+            let moved = machine_settings(&changed) != machine_settings(&defaults)
+                || when_it_stops(&changed) != when_it_stops(&defaults);
+            assert_ne!(moved, unread.contains(&key.name), "{}", key.name);
         }
     }
 
@@ -207,9 +171,9 @@ mod tests {
         #[test]
         fn a_number_reads_back_and_a_negative_one_as_todays(value in -1000i64..100_000) {
             let mut settings = SettingsInForce::new();
-            settings.insert(keys::DISPATCH_LIVE_STREAK_CAP, Value::Int(value));
-            let read = dispatch_caps(&settings).live_streak_cap;
-            prop_assert_eq!(read, if value >= 0 { value as usize } else { DispatchCaps::default().live_streak_cap });
+            settings.insert(keys::TRACE_CAPACITY, Value::Int(value));
+            let read = machine_settings(&settings).trace_capacity;
+            prop_assert_eq!(read, if value >= 0 { value as u64 } else { 1024 });
         }
     }
 }

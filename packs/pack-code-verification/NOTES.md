@@ -127,9 +127,10 @@ lists kept as their outputs (large bytes of the queue's `queue.contract` row) ar
   act spends nothing and declares no money loss (a declared `MoneyLeaving` needs a money frame of its own).
 - `// CHOICE[FV-member-writes]`: "whoever holds `queue.enter` holds the four writes": the member preset holds them,
   as `merge-queue`'s member preset holds `queue.enter`.
-- `// CHOICE[FV-audit-from-memory]`: the assumption markers (`sorry`, `admit`, `Admitted`, `kani::assume`,
-  `kani::stub`; Verus' `assume` and `external_body` wait for its module) are the design's list from memory; NOT checked against each tool's documentation in
-  this build (no request leaves it). A word inside a comment counts (the stricter side).
+- The assumption markers of a harness (`kani::assume`, `kani::stub`; Verus' `assume` and `external_body` wait for its
+  module) are the design's list from memory; NOT checked against each tool's documentation in this build (no request
+  leaves it). The count of a proof's gap words (`sorry`, `admit`, `Admitted`) in a source is not in this build: no code
+  called it. A proof whose row names a gap (`audit::GAP_PREFIX`) is still no `holds`.
 - `verification.bites.seeded_faults`: the brief says NotComparable; the core refuses an absent default on a key with no
   order and a strictest value at the loosest end, so it is LargerIsStricter with absent (the tool's own count) at the
   strictest end.

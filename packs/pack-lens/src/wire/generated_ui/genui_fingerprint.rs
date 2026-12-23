@@ -79,15 +79,6 @@ impl LensBehaviorFingerprint {
         Ok(Self { cases })
     }
 
-    pub fn fixture_ids(&self) -> impl ExactSizeIterator<Item = &str> {
-        self.cases.keys().map(String::as_str)
-    }
-
-    #[must_use]
-    pub fn fixture_count(&self) -> usize {
-        self.cases.len()
-    }
-
     /// The canonical bytes of this behavior: every fixture in its order with its atom tree, its bound handles, its
     /// referenced handles and its atom inventory, and nothing else (no node id, no text). Equal behavior gives
     /// equal bytes; the pack's fingerprint is the core's id over them, purpose `lens.fingerprint`.
@@ -507,30 +498,6 @@ impl LensBehaviorDiff {
         }
     }
 
-    /// True when all seven collections are empty.
-    #[must_use]
-    pub fn is_identical(&self) -> bool {
-        self.structural_cases.is_empty()
-            && self.added_handles.is_empty()
-            && self.removed_handles.is_empty()
-            && self.added_referenced_handles.is_empty()
-            && self.removed_referenced_handles.is_empty()
-            && self.role_changes.is_empty()
-            && self.inventory_changes.is_empty()
-    }
-
-    /// The single adoption predicate: which reach is declared, *and* which of it a
-    /// result set points at. Structural and inventory churn never forces a human stamp
-    /// on its own, and `role_changes` stays evidence — every role move is already a
-    /// removed/added pair here.
-    #[must_use]
-    pub fn has_data_read_change(&self) -> bool {
-        !self.added_handles.is_empty()
-            || !self.removed_handles.is_empty()
-            || !self.added_referenced_handles.is_empty()
-            || !self.removed_referenced_handles.is_empty()
-    }
-
     #[must_use]
     pub const fn structural_cases(&self) -> &BTreeSet<String> {
         &self.structural_cases
@@ -613,11 +580,10 @@ mod tests {
         let a = LensBehaviorFingerprint::from_golden_renders([("case-a", &first)]).unwrap();
         let b = LensBehaviorFingerprint::from_golden_renders([("case-a", &renamed)]).unwrap();
         assert_eq!(a.canonical_bytes(), b.canonical_bytes());
-        assert!(LensBehaviorDiff::between(&a, &b).unwrap().is_identical());
+        let unchanged = LensBehaviorDiff::between(&a, &a).unwrap();
+        assert_eq!(LensBehaviorDiff::between(&a, &b).unwrap(), unchanged);
         let moved = LensBehaviorFingerprint::from_golden_renders([("case-b", &first)]).unwrap();
         assert_ne!(a.canonical_bytes(), moved.canonical_bytes());
-        assert_eq!(a.fixture_ids().collect::<Vec<_>>(), ["case-a"]);
-        assert_eq!(a.fixture_count(), 1);
     }
 
     #[test]

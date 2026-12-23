@@ -102,25 +102,6 @@ pub struct OutcomesSeen {
     pub more: bool,
 }
 
-/// `attribution.lessons`' question: the caller's own lessons in force. `count`: at most 256; 0 gives 256.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LessonsAsked {
-    pub count: u32,
-}
-
-/// One lesson about the caller, as it loads.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LessonSeen {
-    pub lesson: Id,
-    pub text: String,
-    pub at: Moment,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LessonsSeen {
-    pub lessons: Vec<LessonSeen>,
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // The writes.
 
@@ -190,19 +171,6 @@ pub struct LabelArgs {
 pub struct LabelArgsFirst {
     pub judgment: RowKey,
     pub label: OutcomeLabel,
-}
-
-/// `attribution.lesson.propose`: a proposed lesson about an agent, from the judgments that show its lapses.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LessonArgs {
-    pub agent: Id,
-    pub text: String,
-    pub sources: Vec<RowKey>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LessonProposed {
-    pub lesson: Id,
 }
 
 /// `attribution.retire.propose`: ask the holders of `skills.archive` about a weak version.

@@ -22,11 +22,6 @@ pub fn segment_id(block: &str) -> Id {
     Id::of(SEGMENT, &[block.as_bytes()])
 }
 
-/// The block of `text` that `segment` names.
-pub fn block_of<'a>(text: &'a str, segment: &Id) -> Option<&'a str> {
-    blocks(text).find(|block| &segment_id(block) == segment)
-}
-
 /// THE QUOTE DOOR: where `words` sit in `block`, byte for byte, as (start, length). `None` when they are no part of
 /// it: one changed byte, a changed space or another case is another text.
 pub fn span_of(block: &str, words: &str) -> Option<(u32, u32)> {

@@ -2,7 +2,7 @@
 //! (FIX 11660). UNIT ONLY: none of these is a sentence of the gate; the relation is proved through the base host
 //! (`tests/trusted_contact/gate.rs`).
 
-use crate::send_rules::{DeliveryState, NoticeState, notice_state_of, retry_at};
+use crate::send_rules::{DeliveryState, retry_at};
 use crate::*;
 use core_pack_api::rows::scope::Moment;
 use proptest::prelude::*;
@@ -22,16 +22,6 @@ proptest! {
         }
         prop_assert_eq!(fixed_words::line_for(None), ENGLISH);
     }
-}
-
-#[test]
-fn sent_is_only_a_delivered_outcome_and_only_a_failure_is_tried_again() {
-    use DeliveryState::*;
-    for state in [Sending, Delivered, Failed, Unknown, Cancelled, Held, Suppressed] {
-        assert_eq!(notice_state_of(state) == NoticeState::Sent, state == Delivered, "{state:?}");
-        assert_eq!(notice_state_of(state) == NoticeState::NotDelivered, state == Failed, "{state:?}");
-    }
-    assert_eq!((notice_state_of(Suppressed), notice_state_of(Cancelled), notice_state_of(Unknown)), (NoticeState::Withdrawn, NoticeState::Withdrawn, NoticeState::Uncertain));
 }
 
 /// MED send_rules.rs:14: the copy reads the PUBLISHED bytes of `channels.delivery`'s state (shared names of

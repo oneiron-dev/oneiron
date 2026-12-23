@@ -346,11 +346,6 @@ pub fn event_type(event: &Value) -> &str {
     event.get("type").and_then(Value::as_str).unwrap_or("")
 }
 
-/// Old `responses_event_is_terminal`: completed, incomplete, failed, or an error.
-pub fn event_is_terminal(event: &Value) -> bool {
-    matches!(event_type(event), "response.completed" | "response.incomplete" | "response.failed" | "error")
-}
-
 /// Old `responses_error_code`: the `error.code` of an `error` event.
 pub fn error_code(event: &Value) -> Option<&str> {
     (event_type(event) == "error").then(|| event.get("error")?.get("code")?.as_str()).flatten()
@@ -758,11 +753,9 @@ mod tests {
     }
 
     #[test]
-    fn an_error_event_names_its_code_and_ends_the_turn() {
+    fn an_error_event_names_its_code() {
         let event = json!({ "type": "error", "error": { "code": PREVIOUS_NOT_FOUND } });
         assert_eq!(error_code(&event), Some(PREVIOUS_NOT_FOUND));
-        assert!(event_is_terminal(&event));
-        assert!(!event_is_terminal(&json!({ "type": "response.output_text.delta" })));
         assert_eq!(error_code(&json!({ "type": "response.failed", "error": { "code": "x" } })), None);
     }
 

@@ -6,8 +6,8 @@
 //!   seat, with the words of the send, whose id the read before the press did not show (LI-I1: "a send_message result
 //!   is never success on its own"). Exactly one such message: more than one cannot be bound to this send.
 //! - Text the page does not attribute proves nothing: the recipient can write the same words, and an older turn can
-//!   slide into view. A rise in the count of matching page text is evidence and no proof (FIX 12329): the counts
-//!   of `page_text.rs` change no answer.
+//!   slide into view. A rise in the count of matching page text is evidence and no proof (FIX 12329): none is
+//!   counted here.
 //! - A request to connect is proved by the TARGET's own control read fresh: pending after, connectable before. A
 //!   profile whose control shows pending BEFORE presses nothing and reports what exists; the tool's own answer, a
 //!   cached state and a word found elsewhere on the page are no observation (FIX 8791).

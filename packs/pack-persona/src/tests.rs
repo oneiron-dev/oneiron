@@ -378,7 +378,9 @@ mod continuity {
                 // A reference to a document that is not there (`document` past the last), to a block of it, or to bytes no block holds.
                 let named = documents.get(*document).map(|blocks| blocks[block % blocks.len()].clone()).filter(|_| *there).unwrap_or_else(|| "NO SUCH BLOCK".into());
                 let turn = TurnRef { document: key(*document), version: Id::of(TEST, &[b"version"]), segment: turn::segment_id(&named) };
-                let plain = texts.get(*document).and_then(|text| turn::block_of(text, &turn.segment)).map(str::to_owned);
+                let mut held = texts.get(*document).into_iter().flat_map(|text| turn::blocks(text));
+                let plain = held.find(|block| turn::segment_id(block) == turn.segment);
+                let plain = plain.map(str::to_owned);
                 prop_assert_eq!(shelf.turn(&turn), plain.clone());
                 prop_assert_eq!(shelf.turn_at_its_version(&turn), plain);
                 prop_assert_eq!(shelf.turn_at_its_version(&TurnRef { version: Id::of(TEST, &[b"another version"]), ..turn }), None);

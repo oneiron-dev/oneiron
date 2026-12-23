@@ -430,7 +430,7 @@ runs no command, writes no pointer row and approves nothing.
 
 The modules of rules over values (no row, no view, no clock, no Setting inside): `staging`, `composition`,
 `batch_split`, `diagnosis`, `survivors` (ported by a second builder, merged), `check_inputs`, `checks` (ported here),
-`plan`, `contract_review`, `contract_oracle` (ported by another second builder, merged). The last three are not
+`plan`, `contract_oracle` (ported by another second builder, merged). The last two are not
 called by the step yet: the plan and a tree's files are read through `code.read`, which is not built.
 
 ## The gate (the brief, section 6)
@@ -481,11 +481,11 @@ other door together.
 
 | Piece | Mark | Old | Here |
 |---|---|---|---|
-| staging in windows: `MQ/staging.rs`, `MQ/composition.rs`, `MQ/batch_split.rs` | PORT | 1,033 | `staging.rs` 232, `composition.rs` 193, `batch_split.rs` 94 |
+| staging in windows: `MQ/staging.rs`, `MQ/composition.rs`, `MQ/batch_split.rs` | PORT | 1,033 | `staging.rs` 31 (which paths a batch stages), `composition.rs` 193, `batch_split.rs` 78 |
 | finding the bad change: `MQ/diagnosis.rs`, `MQ/survivors.rs` | PORT | 358 | `diagnosis.rs` 133, `survivors.rs` 100 |
 | landing and the two pointers: `MQ/landing.rs`, `MQ/tested.rs`, `MQ/mirror_green.rs` | PORT (PART) | 1,110 | in `body/step.rs`: `land`, `green_follows`, `roll_back_the_suffix`, `land_reviewed`, about 190 lines. NOT DONE: the seal at green and the mirror's read of a green batch's evidence |
 | a verdict bound to its tree and inputs: `MQ/check_inputs.rs`, `MQ/check_execute.rs`, `MQ/checks.rs`, `MQ/plan.rs` | PORT (PART) | 1,140 | `check_inputs.rs` 73, `checks.rs` 82, `plan.rs` about 190 with the old plan file's reader, `body/verdicts.rs` 134. The step does not read a plan yet |
-| the contract check: `MQ/contract_review.rs`, `crates/oneiron/src/store/contract_oracle/` | PORT (PART) | 2,158 | `contract_review.rs` about 35, `contract_oracle.rs` about 250: the capture of schemas and outputs, the comparison, what fails. NOT DONE: the two readers of source (about 1,690 old lines), which fail closed |
+| the contract check: `MQ/contract_review.rs`, `crates/oneiron/src/store/contract_oracle/` | PORT (PART) | 2,158 | `contract_oracle.rs` about 225: the capture of schemas and outputs, the comparison, what fails; the removed names to review are read in `body/step.rs`. NOT DONE: the two readers of source (about 1,690 old lines), which fail closed |
 | a real overlap becomes a task: `MQ/driver_resolution.rs`, `crates/oneiron/src/task_verb/reconciliation.rs` and its folder | PORT (PART) | 917 | `overlap.rs` 122 (55 of them the forms of `tasks.create`), `refused_path` in `body/step.rs` about 35. NOT DONE: `code.conflict.record`; the task completed by the queue when the conflict's green successor lands; the creator's own ceiling |
 | the declaration, the five kinds, the life of a proposal: `MQ/types.rs`, `MQ/mod.rs`, `MQ/driver_types.rs`, `MQ/source_types.rs`, `MQ/tested_types.rs` | REWRITE | 402 | `declaration.rs` 144, `forms.rs` 470, `lib.rs` 173, `body/rows.rs` 95 |
 | the driver as work of the pack's own: `MQ/driver.rs`, `MQ/driver_store.rs`, `MQ/run.rs`, `MQ/initialize.rs` | REWRITE (PART) | 1,606 | in `body/step.rs`: the step, `form`, `stage`, `queue_survivors`, the work's entry, about 250 lines. NOT DONE: a queue that starts only on a base whose checks all pass |
@@ -573,7 +573,7 @@ operations before it ended (`composition.rs`; the case is in `proptest-regressio
   move of ended rows by delete does not travel between machines, and one list row would be rewritten by two
   machines. The needs that would mend it: a read by a field's value (filed by another pack as BCACHE-N6) and a
   delete that travels.
-- `contract_oracle.rs` (427 lines), `contract_review.rs` (88) and `plan.rs` (334) are reached by no door yet: the
+- `contract_oracle.rs` (335 lines) and `plan.rs` (327) are reached by no door yet: the
   step answers "could not run" for the pack's own two fillers until `code-history` can be read.
 - `body/step.rs` stands at 837 lines; the lead ordered no restructuring in the third run. `land` and the
   roll-back move to a file of their own at the next change.

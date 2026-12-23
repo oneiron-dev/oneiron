@@ -288,15 +288,10 @@ fn row(rung: Rung, verdict: Verdict) -> VerdictRow {
 
 #[test]
 fn a_proof_with_any_gap_is_no_holds_at_rung_four() {
-    for text in ["theorem t : p := by sorry", "Proof. admit. Qed.", "Lemma l : p. Proof. Admitted."] {
-        let mut r = row(Rung::Proof, Verdict::Holds);
-        r.assumptions = audit::proof_gaps(text);
-        assert!(!r.assumptions.is_empty(), "{text}");
-        assert_eq!(verdict::judged(&r).verdict, Verdict::NoVerdict, "{text}");
-    }
-    assert!(audit::proof_gaps("theorem sorry_free : p := by simp -- admits_nothing").is_empty(), "whole words only");
-    let mut clean = row(Rung::Proof, Verdict::Holds);
-    clean.assumptions = audit::proof_gaps("theorem t : p := by simp");
+    let mut gapped = row(Rung::Proof, Verdict::Holds);
+    gapped.assumptions = vec![format!("{}sorry x1", audit::GAP_PREFIX)];
+    assert_eq!(verdict::judged(&gapped).verdict, Verdict::NoVerdict);
+    let clean = row(Rung::Proof, Verdict::Holds);
     assert_eq!(verdict::judged(&clean).verdict, Verdict::Holds);
 }
 

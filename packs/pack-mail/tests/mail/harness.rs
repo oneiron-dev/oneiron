@@ -21,7 +21,7 @@ use core_pack_api::{ActInput, Recipient, RecipientRole};
 use core_secret::KeyHandle;
 use core_secret::broker::{Binding, Destination, Placement};
 use pack_mail::forms::{AccountSeen, ConnectArgs, DraftArgs, DraftOutput, DraftView, FindQuery, MessageFound, OutgoingRef, SendArgs};
-use pack_mail::parse::{base64_bytes, base64_url};
+use pack_mail::parse::{ParseBounds, ParsedMessage, base64_bytes, base64_url, parse_message_within};
 use pack_mail::wire::gmail::HOST;
 use pack_mail::{JOB_FETCH, SERVICE_GMAIL, account_id, body, declaration, verbs};
 #[allow(unused_imports)]
@@ -41,6 +41,11 @@ pub const SHORT_LIVED: &[u8] = b"stand-in-access-";
 /// The cadence of the fetch job by default.
 pub const FETCH_EVERY: u64 = 300_000;
 const SEND_PATH: &str = "/gmail/v1/users/me/messages/send";
+
+/// The bytes of a sent message read as mail, within the parser's own bounds.
+fn as_mail(raw: &[u8]) -> Option<ParsedMessage> {
+    parse_message_within(raw, &ParseBounds::DEFAULT)
+}
 
 /// A world of the vault for the mailbox's rows, and another one beside it.
 pub fn home() -> Place {
@@ -185,7 +190,10 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
                 if far.sent_search_unavailable {
                     return Answer::new(503, json!({ "error": { "code": 503, "message": "The service is currently unavailable.", "status": "UNAVAILABLE" } }).to_string());
                 }
-                let found = far.sent.iter().position(|raw| !far.sent_search_finds_nothing && pack_mail::parse::parse_message(raw).and_then(|sent| sent.message_id) == Some(wanted.clone()));
+                let found = far.sent.iter().position(|raw| {
+                    !far.sent_search_finds_nothing
+                        && as_mail(raw).and_then(|sent| sent.message_id) == Some(wanted.clone())
+                });
                 return match found {
                     Some(n) => Answer::new(200, json!({ "messages": [{ "id": format!("sent{}", n + 1), "threadId": format!("tsent{}", n + 1) }], "resultSizeEstimate": 1 }).to_string()),
                     None => Answer::new(200, json!({ "resultSizeEstimate": 0 }).to_string()),
@@ -423,8 +431,8 @@ impl Vault {
     }
 
     /// The `n`th message the far side took for sending, read as mail.
-    pub fn sent(&self, n: usize) -> pack_mail::parse::ParsedMessage {
-        pack_mail::parse::parse_message(&self.far.lock().expect("the mailbox").sent[n]).expect("what was sent reads as mail")
+    pub fn sent(&self, n: usize) -> ParsedMessage {
+        as_mail(&self.far.lock().expect("the mailbox").sent[n]).expect("what was sent reads as mail")
     }
 
     /// The requests the far side took for sending.

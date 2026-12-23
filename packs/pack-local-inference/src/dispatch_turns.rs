@@ -48,24 +48,6 @@ impl Default for DispatchCaps {
     }
 }
 
-impl DispatchCaps {
-    /// The pending cap of `class`.
-    pub fn pending_cap(&self, class: WorkClass) -> usize {
-        match class {
-            WorkClass::Live => self.live_pending_cap,
-            WorkClass::Bulk => self.bulk_pending_cap,
-        }
-    }
-
-    /// The batch cap of `class`.
-    pub fn batch_cap(&self, class: WorkClass) -> usize {
-        match class {
-            WorkClass::Live => self.live_batch_cap,
-            WorkClass::Bulk => self.bulk_batch_cap,
-        }
-    }
-}
-
 /// A claim could not enter its queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaimRefusal {
@@ -329,7 +311,7 @@ mod tests {
         assert!(!claims.take_room(
             WorkClass::Live,
             ticket,
-            caps.pending_cap(WorkClass::Live),
+            caps.live_pending_cap,
             caps.live_pending_cap
         ));
         assert!(claims.is_next(WorkClass::Live, ticket));

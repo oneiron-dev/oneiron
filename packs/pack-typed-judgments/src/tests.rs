@@ -114,13 +114,6 @@ fn a_question_that_is_not_valid_or_is_provenance_is_refused_before_any_rung() {
     assert!(!AnswerContract::Score { min: 0.0, max: 1.0 }.accepts(&DecisionAnswer::Score(f64::NAN)));
     assert!(!AnswerContract::Box.accepts(&DecisionAnswer::Box(Some(ImageBox { top: 0.5, bottom: 0.5, left: 0.0, right: 1.0 }))), "a box has area");
     assert_eq!(AnswerContract::Point.absent(), Some(DecisionAnswer::Point(None)));
-    let p = pin(Rung::Large);
-    let reading = |question: &str, version| PairedReading { provider: p.clone(), question: question.into(), question_version: version, chance_permille: 400 };
-    assert!(PairedReading::rows_valid(&[reading("example.question.think_more", 1)], "example.question.is_spam", std::slice::from_ref(&p)));
-    assert!(!PairedReading::rows_valid(&[reading("example.question.is_spam", 1)], "example.question.is_spam", std::slice::from_ref(&p)), "a side reading reads another question");
-    assert!(!PairedReading::rows_valid(&[reading("example.question.think_more", 0)], "example.question.is_spam", std::slice::from_ref(&p)), "at a real version");
-    let twice = [reading("example.question.think_more", 1), reading("example.question.other", 1)];
-    assert!(!PairedReading::rows_valid(&twice, "example.question.is_spam", std::slice::from_ref(&p)), "one per measuring provider");
 }
 
 /// Old `ladder/mod.rs` `step_cause`: a small margin steps up only under `BandMode::Enforce`; in shadow mode (today's

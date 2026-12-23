@@ -45,6 +45,12 @@ fn forms() -> Forms {
     Forms::of(&core_gate::tables::core_decl().unwrap(), &[], &[])
 }
 
+/// The input form of one of the core's verbs, as it is declared.
+fn input_of(verb: &Name) -> Name {
+    let mut declared = core_gate::tables::core_decl().unwrap().verbs.into_iter();
+    declared.find(|v| &v.name == verb).unwrap().input
+}
+
 /// The verbs in force as the Gate lists them to a seat that may run programs and holds `granted`.
 fn listing(granted: &[Name]) -> Value {
     let core = core_gate::tables::core_decl().unwrap().verbs;
@@ -151,8 +157,8 @@ fn help_by_path_names_every_claim_key_and_its_example_is_one_whole_call() {
     let forms = forms();
     let shown = |verb: Name, keys: &[&str], more: &[&str]| {
         let schema = seat.shown(&verb);
-        let (input, _) = forms.of_verb(&verb).unwrap();
-        assert_eq!(forms.schema(input).as_ref(), Some(&schema), "shown whole");
+        let whole = forms.schema(&input_of(&verb));
+        assert_eq!(whole.as_ref(), Some(&schema), "shown whole");
         let says = schema["description"].as_str().unwrap();
         for word in keys.iter().chain(more) {
             assert!(says.contains(word), "{verb} says {word}: {says}");
@@ -226,7 +232,7 @@ fn a_seat_without_the_grant_is_told_none_of_it_and_a_key_named_gives_no_verb() {
 #[test]
 fn the_words_restrict_nothing_and_stand_in_the_two_writes_alone() {
     let forms = forms();
-    let schema = |verb: Name| forms.schema(&forms.of_verb(&verb).unwrap().0).unwrap();
+    let schema = |verb: Name| forms.schema(&input_of(&verb)).unwrap();
     for (verb, own) in [
         (SET, shape::schema::<SlotValue>()),
         (SET_AT_ROW, shape::schema::<RowSlotValue>()),

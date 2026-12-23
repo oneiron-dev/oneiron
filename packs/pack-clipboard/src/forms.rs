@@ -16,6 +16,7 @@ pub mod names {
     pub const FOUND: Name = Name::new("clipboard.form.found");
     pub const REMOVE_ARGS: Name = Name::new("clipboard.form.remove_args");
     pub const REMOVED: Name = Name::new("clipboard.form.removed");
+    /// Empty: the job's verb takes nothing of its own.
     pub const CLEANUP_ARGS: Name = Name::new("clipboard.form.cleanup_args");
     pub const CLEANED: Name = Name::new("clipboard.form.cleaned");
 }
@@ -99,10 +100,6 @@ pub struct Removed {
     pub waiting: Vec<Id>,
     pub refused: Vec<Id>,
 }
-
-/// `clipboard.cleanup`: the job's verb takes nothing of its own.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct CleanupArgs {}
 
 /// What the clean-up answers: the clips the core's delete removed in this firing, the clips whose copy on this
 /// machine it dropped (none until G159), and the clip text bytes it selected (not bytes freed on disk).

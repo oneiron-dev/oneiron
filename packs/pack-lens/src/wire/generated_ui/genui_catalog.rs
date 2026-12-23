@@ -263,24 +263,6 @@ impl GeneratedUiSurfaceCapabilities {
         }
     }
 
-    /// A surface drawing an app's declared catalog, beside the built-in
-    /// `primitives` it also draws at the current kit stamp.
-    #[must_use]
-    pub fn for_catalog(
-        descriptor: GeneratedUiCatalogDescriptor,
-        primitives: Vec<GeneratedUiPrimitive>,
-    ) -> Self {
-        Self {
-            catalog: descriptor.catalog,
-            catalog_version: descriptor.catalog_version,
-            max_catalog_version: LENS_ATOM_KIT_VERSION,
-            primitives,
-            components: descriptor.components,
-            expressions: None,
-            stream: GeneratedUiStreamProfile::default(),
-        }
-    }
-
     #[must_use]
     pub fn all_atom_kit() -> Self {
         Self::new(
@@ -297,19 +279,6 @@ impl GeneratedUiSurfaceCapabilities {
             LENS_ATOM_KIT_VERSION,
             vec![GeneratedUiPrimitive::TextBlock],
         )
-    }
-
-    #[must_use]
-    pub fn with_stream(mut self, stream: GeneratedUiStreamProfile) -> Self {
-        self.stream = stream;
-        self
-    }
-
-    /// The same surface, resolving the expression tier `expressions` names.
-    #[must_use]
-    pub fn with_expressions(mut self, expressions: GeneratedUiExpressionProfile) -> Self {
-        self.expressions = Some(expressions);
-        self
     }
 
     /// The descriptor this profile names inline: its catalog, semver and

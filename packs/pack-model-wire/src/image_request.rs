@@ -1,7 +1,7 @@
 // PORTED FROM crates/oneiron-gen/src/gemini/prepare.rs @ fc850abbb26
 //! The image and video request builders. PORT of `crates/oneiron-gen/src/gemini/prepare.rs` (210),
-//! `gemini/clip_length.rs` (56), `openai_compat/prepare.rs` (88) with the parts of `openai_compat/image.rs` it leans on
-//! (`fields`, `reference_extension`; `check_edit_mask` has nothing to check: the port's request carries no mask),
+//! `openai_compat/prepare.rs` (88) with the parts of `openai_compat/image.rs` it leans on (`fields`,
+//! `reference_extension`; `check_edit_mask` has nothing to check: the port's request carries no mask),
 //! and `openrouter/wire.rs` (151). The old `MediaRequest`'s references are the request's image parts, in order; its
 //! instruction is its text parts joined by a blank line (old `MediaRequest::text`); its params are the request's,
 //! read as JSON. The old FIX 8612 and FIX 8614: every reference goes, however many, none cut.
@@ -13,7 +13,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
-/// Old `VIDEO_REFERENCE_SLOTS` (both builders).
+/// Old `VIDEO_REFERENCE_SLOTS`: a video takes at most its one start frame.
 pub const VIDEO_REFERENCE_SLOTS: usize = 1;
 
 /// The aspect ratios a Gemini image model draws, as `(width, height)` (old `IMAGE_RATIOS`).
@@ -25,13 +25,6 @@ const IMAGE_RATIOS: [(u32, u32); 10] = [(1, 1), (2, 3), (3, 2), (3, 4), (4, 3), 
 pub struct GeminiPreparedImage {
     pub prompt: String,
     pub config: Value,
-}
-
-/// A Gemini video job, checked (old `PreparedVideo`): its prompt and its `parameters`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct GeminiPreparedVideo {
-    pub prompt: String,
-    pub parameters: Value,
 }
 
 /// An OpenAI image call, checked (old `openai_compat/prepare.rs` `PreparedImage`): the model it answers as and
@@ -168,102 +161,12 @@ fn nearest_ratio(width: u32, height: u32) -> String {
     format!("{w}:{h}")
 }
 
-/// Old `gemini/prepare.rs` `prepare_video`: a prompt, at most its one start frame (more is refused, never cut),
-/// and the `parameters` its params make.
-pub fn gemini_prepare_video(request: &SlotRequest) -> WireResult<GeminiPreparedVideo> {
-    let prompt = instruction(request);
-    if request.kind != CallKind::Image || prompt.trim().is_empty() {
-        return Err(invalid("prompt"));
-    }
-    if references_are_images(request, |_| true)? > VIDEO_REFERENCE_SLOTS {
-        return Err(invalid("references"));
-    }
-    let parameters = video_parameters(&params(request)?)?;
-    Ok(GeminiPreparedVideo { prompt, parameters })
-}
-
-/// Old `video_parameters`: `seconds` as `durationSeconds`, `size` as an aspect ratio and resolution, each other
-/// param as it came; a param that names a field set here is refused.
-fn video_parameters(params: &BTreeMap<String, Value>) -> WireResult<Value> {
-    fn set(out: &mut Map<String, Value>, key: &str, value: Value) -> WireResult<()> {
-        if key.is_empty() || out.insert(key.to_owned(), value).is_some() { Err(invalid("param")) } else { Ok(()) }
-    }
-    let mut out = Map::new();
-    for (key, value) in params {
-        match key.as_str() {
-            "seconds" | "durationSeconds" => {
-                let seconds = value.as_u64().or_else(|| value.as_str().and_then(|s| s.trim().parse().ok())).filter(|seconds| *seconds > 0).ok_or_else(|| invalid("seconds"))?;
-                set(&mut out, "durationSeconds", json!(seconds))?;
-            }
-            "size" => {
-                let (width, height) = value.as_str().and_then(|size| size.split_once('x')).and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))).filter(|(w, h)| *w > 0 && *h > 0).ok_or_else(|| invalid("size"))?;
-                let ratio = if width >= height { "16:9" } else { "9:16" };
-                let resolution = match width.min(height) {
-                    ..=720 => "720p",
-                    ..=1080 => "1080p",
-                    _ => "4k",
-                };
-                set(&mut out, "aspectRatio", json!(ratio))?;
-                set(&mut out, "resolution", json!(resolution))?;
-            }
-            _ => set(&mut out, key, value.clone())?,
-        }
-    }
-    Ok(Value::Object(out))
-}
-
 /// Old `gemini/prepare.rs` `inline_image`: `None` for a part that is no image with bytes.
 pub fn gemini_inline_image(media_type: &str, image: &ImageContent) -> Option<Value> {
     match image {
         ImageContent::Base64 { data } if !data.is_empty() => Some(json!({ "inlineData": { "mimeType": media_type, "data": data } })),
         _ => None,
     }
-}
-
-/// The `mvhd` duration a header writes when it does not know the length (old `UNKNOWN_DURATION`).
-const UNKNOWN_DURATION: u64 = u32::MAX as u64;
-
-/// Old `gemini/clip_length.rs` `mp4_duration_ms` (FIX 1816): the clip's length in milliseconds, rounded up, as its
-/// movie header (`moov/mvhd`) states it. Bounded by the clip's own length: each box read moves past its whole size.
-pub fn mp4_duration_ms(clip: &[u8]) -> Option<u64> {
-    let movie = mp4_box(clip, b"moov")?;
-    let header = mp4_box(movie, b"mvhd")?;
-    let (timescale, duration) = match *header.first()? {
-        0 => (be_u32(header, 12)?, u64::from(be_u32(header, 16)?)),
-        1 => (be_u32(header, 20)?, be_u64(header, 24)?),
-        _ => return None,
-    };
-    if timescale == 0 || duration == 0 || duration == UNKNOWN_DURATION {
-        return None;
-    }
-    Some(duration.saturating_mul(1_000).div_ceil(u64::from(timescale)))
-}
-
-/// The body of the first box of `kind` among `boxes`, at their top level.
-fn mp4_box<'b>(mut boxes: &'b [u8], kind: &[u8; 4]) -> Option<&'b [u8]> {
-    while boxes.len() >= 8 {
-        let (header, size) = match be_u32(boxes, 0)? {
-            0 => (8, boxes.len()),
-            1 => (16, usize::try_from(be_u64(boxes, 8)?).ok()?),
-            size => (8, usize::try_from(size).ok()?),
-        };
-        if size < header || size > boxes.len() {
-            return None;
-        }
-        if boxes.get(4..8)? == kind {
-            return boxes.get(header..size);
-        }
-        boxes = &boxes[size..];
-    }
-    None
-}
-
-fn be_u32(bytes: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
-}
-
-fn be_u64(bytes: &[u8], at: usize) -> Option<u64> {
-    Some(u64::from_be_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
 }
 
 /// Old `openai_compat/image.rs` `reference_extension`.
@@ -432,7 +335,7 @@ mod tests {
     }
 
     /// FIX 8612 and FIX 8614: every reference is checked, however many; a named size is a drawn ratio and a
-    /// size class; Gemini's own params win; a video takes at most its one start frame, never cut.
+    /// size class; Gemini's own params win.
     #[test]
     fn fix_8612_every_reference_is_checked_and_a_size_is_drawn() {
         let config = gemini_prepare_image(&request(vec![text("a cat"), png(), png(), png()], &[("size", "\"1920x1080\"")])).expect("prepares").config;
@@ -442,13 +345,11 @@ mod tests {
         let url = Part::Image { media_type: "image/png".into(), image: ImageContent::Url { url: "https://example.com/a.png".into() } };
         assert!(gemini_prepare_image(&request(vec![text("a cat"), png(), url], &[])).is_err());
         assert!(gemini_prepare_image(&request(vec![text("  ")], &[])).is_err());
-        assert!(gemini_prepare_video(&request(vec![text("a cat"), png(), png()], &[])).is_err());
-        assert_eq!(gemini_prepare_video(&request(vec![text("a cat")], &[("seconds", "\"8\""), ("size", "\"720x1280\"")])).expect("prepares").parameters, json!({ "durationSeconds": 8, "aspectRatio": "9:16", "resolution": "720p" }));
-        assert!(gemini_prepare_video(&request(vec![text("a cat")], &[("seconds", "8"), ("durationSeconds", "8")])).is_err());
     }
 
     /// The OpenAI fields: the wire's model name, the size, one image; a param that names a fixed field, is no
     /// scalar or names an unknown output format is refused; a reference of a type the wire cannot name is refused.
+    /// A video takes at most its one start frame, never cut.
     #[test]
     fn the_openai_fields_are_checked_as_the_old_image_wire_checked_them() {
         let prepared = openai_prepare_image(&request(vec![text("a cat")], &[("quality", "\"high\"")]), "image-wire-name").expect("prepares");
@@ -460,20 +361,8 @@ mod tests {
         let gif = Part::Image { media_type: "image/gif".into(), image: ImageContent::Base64 { data: "AAAA".into() } };
         assert!(openai_prepare_image(&request(vec![text("a cat"), gif], &[]), "w").is_err());
         assert!(openai_prepare_video(&request(vec![text("a cat")], &[("model", "\"x\"")]), "w").is_err());
-    }
-
-    /// FIX 1816: a clip's length is its movie header's, rounded up; a clip with none, or a box past its parent,
-    /// states none.
-    #[test]
-    fn fix_1816_a_clip_length_is_its_movie_header() {
-        let mut mvhd = vec![0u8; 20];
-        mvhd[12..16].copy_from_slice(&1000u32.to_be_bytes());
-        mvhd[16..20].copy_from_slice(&8001u32.to_be_bytes());
-        let boxed = |kind: &[u8; 4], body: &[u8]| [&(8 + body.len() as u32).to_be_bytes()[..], kind, body].concat();
-        let clip = [boxed(b"ftyp", b"isom"), boxed(b"moov", &boxed(b"mvhd", &mvhd))].concat();
-        assert_eq!(mp4_duration_ms(&clip), Some(8001));
-        assert_eq!(mp4_duration_ms(&clip[..clip.len() - 1]), None);
-        assert_eq!(mp4_duration_ms(b""), None);
+        let two_frames = request(vec![text("a cat"), png(), png()], &[]);
+        assert!(openai_prepare_video(&two_frames, "w").is_err());
     }
 
     /// The OpenAI and OpenRouter image wires read the image's bytes from the answer itself: a call that asks for

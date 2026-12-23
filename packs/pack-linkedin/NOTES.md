@@ -165,7 +165,7 @@ The four every pack owes:
 ## The old code, row by row
 | piece (brief) | old lines | new | lines |
 |---|---|---|---|
-| COPY `page_text.rs` | 193 | `src/page_text.rs` (edge: the page's text, not the tool's JSON; no production call reaches its counts: evidence only, the reading's LOW page_text.rs:17) | 89 |
+| COPY `page_text.rs` | 193 | `src/page_text.rs`: the whitespace rule alone (its counts of a page's text are not kept: no code called them) | 7 |
 | PORT `conversation_parse.rs`, `normalize_keys.rs`, `mod.rs` (parts), `profile_member` | 250 + 205 + 446 | `src/conversation.rs` | 271 |
 | PORT `verified_send.rs`, `verified_connect.rs` | 767 + 445 | `src/proof.rs` and the encode and look-up of `src/body.rs` | 80 + about 330 |
 | REWRITE declaration: `setting_keys.rs`, `tables.rs`, policy `lib.rs`, records | 247 + 14 + 224 + 57 | `src/declaration.rs`, `src/lib.rs` | 238 |

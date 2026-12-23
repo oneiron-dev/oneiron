@@ -6,7 +6,6 @@
 
 use crate::conversation::{self, Connection, PageMessage};
 use crate::forms::{Observed, ObservedRow};
-use crate::page_text;
 use crate::proof::{self, ConnectBefore, SendSeen};
 use proptest::prelude::*;
 
@@ -16,17 +15,6 @@ fn row(role: &str, name: &str) -> ObservedRow {
 
 fn page_at(address: &str, rows: Vec<ObservedRow>) -> Observed {
     Observed { address: address.into(), origin: Some(conversation::ORIGIN.into()), rows, ..Observed::default() }
-}
-
-/// FIX 12329: page text counts a message only in turns that are not the counterparty's, and as a run of whole lines.
-#[test]
-fn page_text_counts_the_words_outside_the_counterpartys_turns() {
-    let page = "Ada Example\n10:42 AM\nsee you at noon\nBo Sample\n10:43 AM\nsee you  at noon\nsee you\nat noon";
-    assert_eq!(page_text::page_text_occurrences(page, &["Ada Example".into()], "see you at noon"), 1, "the counterparty's turn with the same words is not counted");
-    assert_eq!(page_text::page_text_occurrences(page, &[], "see you at noon"), 2);
-    assert_eq!(page_text::page_text_occurrences(page, &[], "see you\nat noon"), 1, "a message of two lines matches a run of two whole lines of one turn");
-    assert!(page_text::conversation_ends_with_message(page, "see you\nat noon"));
-    assert!(!page_text::conversation_ends_with_message(page, "   "), "blank words match nothing");
 }
 
 /// The time labels of the old reader: a clock time, today, yesterday, `ago`, a date with or without a year.

@@ -197,17 +197,6 @@ pub struct StateCut {
     pub text_cut_at_bytes: Option<u64>,
 }
 
-/// What the call's deadline left on a receipt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DecisionTime {
-    pub budget_ms: u64,
-    pub used_ms: u64,
-    pub stop: StopCause,
-    /// The rung whose answer stands; none when the walk abstained.
-    pub answered: Option<Rung>,
-    pub reasoning: Reasoning,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StopCause {
     Done,
@@ -237,28 +226,4 @@ pub enum ReasoningCause {
     SmallMargin,
     /// A confident negative on an accept-type question needs a second measurement.
     SecondMeasurement,
-}
-
-/// A yes/no reading taken with the answer ("think more?" or "ask a person?"), bound to the provider that measured it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PairedReading {
-    pub provider: ProviderPin,
-    pub question: String,
-    pub question_version: u32,
-    /// P(yes), in thousandths.
-    pub chance_permille: u16,
-}
-
-impl PairedReading {
-    /// Rows a rung hands in: at most one per measuring provider, each bound to one of the answer's own providers, each
-    /// reading another question than the one answered, at a real version.
-    pub fn rows_valid(rows: &[Self], answered: &str, providers: &[ProviderPin]) -> bool {
-        rows.iter().enumerate().all(|(i, row)| {
-            providers.contains(&row.provider)
-                && rows[..i].iter().all(|earlier| earlier.provider != row.provider)
-                && row.question != answered
-                && row.question_version != 0
-                && row.chance_permille <= 1000
-        })
-    }
 }

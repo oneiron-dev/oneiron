@@ -7,8 +7,8 @@ use crate::fit::fixtures;
 use crate::fleet::snapshot::{self, Disk, Load, Mount, Snapshot, State};
 use crate::fleet::window::{JobOptions, OPTIONS, Start, Storage};
 use crate::forms::{
-    Difficulty, DispatchSeen, JobTicket, Limits, OrderClass, PlaceArgs, Request, ReturnPath,
-    Wishes, WorkloadPin,
+    DeviceClaim, Difficulty, DispatchSeen, JobTicket, Limits, OrderClass, PlaceArgs, Request,
+    ReturnPath, Sharing, Wishes, WorkloadPin,
 };
 use crate::{PACK, body, declaration, fleet, jobs};
 use core_pack_api::base::fingerprint::{Purpose, file_hash};
@@ -132,11 +132,18 @@ struct Bound<'a> {
 }
 
 fn job(name: &str, placed_at: u64, options: Option<&JobOptions>) -> Job {
+    let one_gpu = DeviceClaim {
+        kind: Name::new("gpu"),
+        count: 1,
+        memory_mib: 0,
+        features: Vec::new(),
+        sharing: Sharing::Exclusive,
+    };
     let pin = WorkloadPin {
         spec: name.as_bytes().to_vec(),
         request: Request {
             threads: 1,
-            devices: vec![fixtures::gpu_claim(1)],
+            devices: vec![one_gpu],
             ..Request::default()
         },
         ..fixtures::pin()

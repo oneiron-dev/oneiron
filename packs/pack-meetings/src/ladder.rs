@@ -1,6 +1,6 @@
 //! The outcome's ladder and the due moments, pure: values in, values out. PORT of `calendar/outcome.rs`
-//! (`outcome_from_machine_evidence`, `current_head`, `OutcomeHead::is_owner_answer`, `check_in_is_still_due`,
-//! `plan_outcome_check_in`), `calendar/outcome/dispute.rs` (`disputing_machine_outcomes_in`) and
+//! (`outcome_from_machine_evidence`, `current_head`, `OutcomeHead::is_owner_answer`, `plan_outcome_check_in`),
+//! `calendar/outcome/dispute.rs` (`disputing_machine_outcomes_in`) and
 //! `calendar/prep/wake.rs` (`prep_fire_at`, `plan_check_in_re_ask`). The rules kept:
 //! - silence is `unknown`, never `held` (MEET-I1); elapsed time is no evidence: no function here earns an outcome
 //!   from a clock;
@@ -69,12 +69,6 @@ pub fn disputing(claims: &[(Id, OutcomeValue)]) -> Vec<(Id, OutcomeValue)> {
         claims.iter().copied().filter(|(_, value)| value.basis == Basis::Machine && value.outcome != answer.outcome).collect();
     found.sort_by_key(|(id, value)| (value.recorded_at, *id));
     found
-}
-
-/// Whether the question is still due (`check_in_is_still_due`): a meeting, not cancelled, and no outcome claim
-/// at all (an owner's `unknown` counts as an answer here, as it did).
-pub fn ask_is_due(meeting: bool, cancelled: bool, claims: &[(Id, OutcomeValue)]) -> bool {
-    meeting && !cancelled && claims.is_empty()
 }
 
 /// The brief's moment: the start less the lead, or none when that falls before the epoch (`prep_fire_at`).

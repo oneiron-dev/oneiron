@@ -461,8 +461,8 @@ g. The rest of the plan's section 6: a choice of rows by name and of their order
 h. The card's B and C of UNADMITTED-MODEL-ANSWERS (a person's writes wait; bind only admitted models).
 i. The plan's section 3 (the switch as one test, run R10).
 
-1. `persona.snapshot.edit` (a new record of a kept card with other strikes). Its name and forms stand; it is not
-   declared and no preset holds it.
+1. `persona.snapshot.edit` (a new record of a kept card with other strikes). Its name stands, its input form does not;
+   it is not declared and no preset holds it.
 2. Sentence 6 (G116), the second part of sentence 8 (P1-CLAIM) and the Owner's side of its first (SEALED-OPEN), the
    vault proof of 9 (a), and sentence 1 in its own order (a ruling).
 3. A card for a contact: refused until CONTACT-SCOPE.

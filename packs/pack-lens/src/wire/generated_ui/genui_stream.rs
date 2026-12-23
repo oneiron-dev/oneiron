@@ -12,11 +12,10 @@
 //! [`GeneratedUiStream`] reads either profile one segment at a time. Before a
 //! card completes it yields the partial tree its complete elements make,
 //! walked from the root: a child whose element has not arrived is listed as
-//! unavailable, never invented. A segment line cut short is healed only in
-//! its display text (`super::genui_heal`). A `card_start` of a protocol
-//! version this build does not know turns the stream into its whole-card
-//! fallback text, and nothing after it is read. Lines that are no segment
-//! are kept as the stream's free text.
+//! unavailable, never invented. A `card_start` of a protocol version this
+//! build does not know turns the stream into its whole-card fallback text, and
+//! nothing after it is read. Lines that are no segment are kept as the
+//! stream's free text.
 
 use std::collections::{HashMap, HashSet};
 
@@ -24,8 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::genui_decode::GeneratedUiSegmentHead;
-use super::genui_heal::heal_cut_json;
-use super::genui_json_patch::{GeneratedUiJsonPatchOperation, apply_json_patch, diff_json};
+use super::genui_json_patch::{GeneratedUiJsonPatchOperation, apply_json_patch};
 use super::{
     GENERATED_UI_WIRE_VERSION, GeneratedUiCardStart, GeneratedUiCardStateUpdate,
     GeneratedUiCatalog, GeneratedUiCatalogVersion, GeneratedUiFallback, GeneratedUiNode,
@@ -106,37 +104,7 @@ fn same_card(held: &LensRenderId, named: &LensRenderId) -> Result<()> {
     Ok(())
 }
 
-/// The render's members a patch addresses one entry at a time.
-const KEYED_MEMBERS: &[&str] = &["nodes", "$state"];
-
 impl GeneratedUiRender {
-    /// The `card_state_patch` that turns `previous`, the card a reader
-    /// holds, into this render.
-    pub fn state_patch_segment(&self, previous: &Self) -> Result<GeneratedUiSegment> {
-        same_card(&previous.card_id, &self.card_id)?;
-        let patch = diff_json(
-            &patch_document(previous)?,
-            &patch_document(self)?,
-            KEYED_MEMBERS,
-        );
-        Ok(GeneratedUiSegment::CardStatePatch(
-            GeneratedUiCardStatePatch {
-                protocol_version: self.protocol_version,
-                card_id: self.card_id.clone(),
-                patch,
-            },
-        ))
-    }
-
-    #[must_use]
-    pub fn state_snapshot_segment(&self) -> GeneratedUiSegment {
-        GeneratedUiSegment::CardStateSnapshot(Box::new(GeneratedUiCardStateSnapshot {
-            protocol_version: self.protocol_version,
-            card_id: self.card_id.clone(),
-            render: self.clone(),
-        }))
-    }
-
     /// This render with `patch` applied, decoded and validated whole: a
     /// patched card meets every rule a complete one does, its actions
     /// included, and keeps its card id.
@@ -213,8 +181,8 @@ fn render_from_patch_document(mut document: Value) -> Result<GeneratedUiRender> 
 
 /// One node of a partial tree, exactly as its element supplied it, with the
 /// child refs whose elements have not arrived listed as unavailable.
-/// `provisional` marks a node healed from a cut segment line, replaced when
-/// its whole element arrives.
+/// `provisional` is part of the tree's wire form and always false: only whole
+/// elements are read.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeneratedUiPartialNode {
@@ -255,16 +223,12 @@ struct Arriving {
     start: GeneratedUiCardStart,
     nodes: Vec<GeneratedUiNode>,
     ids: HashSet<String>,
-    provisional: Option<GeneratedUiNode>,
 }
 
 enum Phase {
     Awaiting,
     Arriving(Box<Arriving>),
-    Complete {
-        render: Box<GeneratedUiRender>,
-        ready: bool,
-    },
+    Complete(Box<GeneratedUiRender>),
     Fallback(GeneratedUiFallback),
 }
 
@@ -273,8 +237,7 @@ enum Phase {
 pub const STREAM_TEXT_CEILING_BYTES: usize = 4 * 1024 * 1024;
 
 /// The incremental reader of one card's segment stream, under either
-/// profile. [`GeneratedUiRender::from_segments`] is this reader run over a
-/// complete stream.
+/// profile.
 pub struct GeneratedUiStream {
     phase: Phase,
     text: String,
@@ -305,7 +268,6 @@ impl GeneratedUiStream {
                     start,
                     nodes: Vec::new(),
                     ids: HashSet::new(),
-                    provisional: None,
                 })))
             }
             (Phase::Awaiting, _) => {
@@ -324,18 +286,12 @@ impl GeneratedUiStream {
                 None
             }
             (Phase::Arriving(arriving), GeneratedUiSegment::CardStateUpdate(update)) => {
-                Some(Phase::Complete {
-                    render: Box::new(arriving.complete(&update)?),
-                    ready: false,
-                })
+                Some(Phase::Complete(Box::new(arriving.complete(&update)?)))
             }
             (Phase::Arriving(arriving), GeneratedUiSegment::CardStateSnapshot(snapshot)) => {
                 let snapshot = *snapshot;
                 same_card(&arriving.start.card_id, &snapshot.card_id)?;
-                Some(Phase::Complete {
-                    render: Box::new(snapshot.render),
-                    ready: false,
-                })
+                Some(Phase::Complete(Box::new(snapshot.render)))
             }
             (Phase::Arriving(_), _) => {
                 return Err(Error::InvalidConfig(
@@ -343,29 +299,28 @@ impl GeneratedUiStream {
                         .to_string(),
                 ));
             }
-            (Phase::Complete { .. }, GeneratedUiSegment::CardElement(_)) => {
+            (Phase::Complete(_), GeneratedUiSegment::CardElement(_)) => {
                 return Err(Error::InvalidConfig(
                     "generated-ui card_element segments must precede card_state_update".to_string(),
                 ));
             }
-            (Phase::Complete { .. }, GeneratedUiSegment::CardStateUpdate(_)) => {
+            (Phase::Complete(_), GeneratedUiSegment::CardStateUpdate(_)) => {
                 return Err(Error::InvalidConfig(
                     "generated-ui segment stream must contain exactly one card_state_update"
                         .to_string(),
                 ));
             }
-            (Phase::Complete { render, ready }, GeneratedUiSegment::CardReady(payload)) => {
+            (Phase::Complete(render), GeneratedUiSegment::CardReady(payload)) => {
                 same_card(&render.card_id, &payload.card_id)?;
-                *ready = true;
                 None
             }
-            (Phase::Complete { render, .. }, GeneratedUiSegment::CardStatePatch(payload)) => {
+            (Phase::Complete(render), GeneratedUiSegment::CardStatePatch(payload)) => {
                 same_card(&render.card_id, &payload.card_id)?;
                 let patched = render.apply_state_patch(&payload.patch)?;
                 **render = patched;
                 None
             }
-            (Phase::Complete { render, .. }, GeneratedUiSegment::CardStateSnapshot(snapshot)) => {
+            (Phase::Complete(render), GeneratedUiSegment::CardStateSnapshot(snapshot)) => {
                 let snapshot = *snapshot;
                 same_card(&render.card_id, &snapshot.card_id)?;
                 **render = snapshot.render;
@@ -423,44 +378,13 @@ impl GeneratedUiStream {
         self.push(segment)
     }
 
-    /// The line still arriving, cut where the stream stands. A `card_element`
-    /// that heals into a valid node of this card, not yet arrived whole, is
-    /// shown as provisional in [`Self::outcome`]. Anything else shows nothing
-    /// yet. Returns whether a provisional node is held.
-    pub fn push_cut_json(&mut self, cut: &str) -> bool {
-        let Phase::Arriving(arriving) = &mut self.phase else {
-            return false;
-        };
-        let element = heal_cut_json(cut)
-            .filter(|healed| {
-                serde_json::from_str::<GeneratedUiSegmentHead>(healed).is_ok_and(|head| {
-                    head.payload.protocol_version() == Some(u64::from(GENERATED_UI_WIRE_VERSION))
-                })
-            })
-            .and_then(|healed| serde_json::from_str::<GeneratedUiSegment>(&healed).ok());
-        if let Some(GeneratedUiSegment::CardElement(element)) = element
-            && element.card_id == arriving.start.card_id
-            && !arriving.ids.contains(element.node.id.as_str())
-        {
-            arriving.provisional = Some(element.node);
-            return true;
-        }
-        arriving.provisional.is_some()
-    }
-
-    /// Whether the patch profile's `card_ready` has arrived.
-    #[must_use]
-    pub fn is_ready(&self) -> bool {
-        matches!(self.phase, Phase::Complete { ready: true, .. })
-    }
-
     /// What the stream has made so far.
     #[must_use]
     pub fn outcome(&self) -> GeneratedUiStreamOutcome {
         match &self.phase {
             Phase::Awaiting => GeneratedUiStreamOutcome::Text(self.text.clone()),
             Phase::Arriving(arriving) => GeneratedUiStreamOutcome::Partial(arriving.partial()),
-            Phase::Complete { render, .. } => GeneratedUiStreamOutcome::Render(render.clone()),
+            Phase::Complete(render) => GeneratedUiStreamOutcome::Render(render.clone()),
             Phase::Fallback(fallback) => GeneratedUiStreamOutcome::Fallback(fallback.clone()),
         }
     }
@@ -468,7 +392,7 @@ impl GeneratedUiStream {
     /// The complete card, or the error a stream that ended short of one gets.
     pub fn into_render(self) -> Result<GeneratedUiRender> {
         match self.phase {
-            Phase::Complete { render, .. } => Ok(*render),
+            Phase::Complete(render) => Ok(*render),
             Phase::Awaiting => Err(Error::InvalidConfig(
                 "generated-ui segment stream must contain card_start".to_string(),
             )),
@@ -501,13 +425,6 @@ impl Arriving {
             return Err(Error::InvalidConfig(
                 "generated-ui flat nodes must not contain duplicate ids".to_string(),
             ));
-        }
-        if self
-            .provisional
-            .as_ref()
-            .is_some_and(|provisional| provisional.id == node.id)
-        {
-            self.provisional = None;
         }
         self.nodes.push(node);
         Ok(())
@@ -558,21 +475,16 @@ impl Arriving {
     }
 
     fn partial(&self) -> GeneratedUiPartialTree {
-        let mut arrived = self
+        let arrived = self
             .nodes
             .iter()
-            .map(|node| (node.id.as_str(), (node, false)))
+            .map(|node| (node.id.as_str(), node))
             .collect::<HashMap<_, _>>();
-        if let Some(provisional) = &self.provisional {
-            arrived
-                .entry(provisional.id.as_str())
-                .or_insert((provisional, true));
-        }
         let mut nodes = Vec::new();
         let mut visited = HashSet::new();
         let mut stack = vec![self.start.root.as_str()];
         while let Some(id) = stack.pop() {
-            let Some((node, provisional)) = arrived.get(id) else {
+            let Some(node) = arrived.get(id) else {
                 continue;
             };
             if !visited.insert(id) {
@@ -594,7 +506,7 @@ impl Arriving {
             nodes.push(GeneratedUiPartialNode {
                 node: (*node).clone(),
                 unavailable,
-                provisional: *provisional,
+                provisional: false,
             });
         }
         GeneratedUiPartialTree {
@@ -670,7 +582,12 @@ mod tests {
     #[test]
     fn segment_stream_rejects_incoherent_sequences() {
         let segments = two_node_render("card-1").segments();
-        let refused = |segments: Vec<GeneratedUiSegment>| GeneratedUiRender::from_segments(&segments).is_err();
+        let refused = |segments: Vec<GeneratedUiSegment>| {
+            let mut stream = GeneratedUiStream::new();
+            let taken = segments.into_iter().try_for_each(|segment| stream.push(segment));
+            taken.and_then(|()| stream.into_render()).is_err()
+        };
+        assert!(!refused(segments.clone()), "the whole stream reads");
         let mut foreign_element = segments.clone();
         let GeneratedUiSegment::CardElement(element) = &mut foreign_element[1] else { panic!("an element") };
         element.card_id = render_id("foreign-card");
@@ -705,19 +622,22 @@ mod tests {
         let before = two_node_render("card-1");
         let mut after = before.clone();
         after.nodes[1].fallback_text = LensText::new("Body refined").unwrap();
-        let GeneratedUiSegment::CardStatePatch(patch) = after.state_patch_segment(&before).unwrap() else {
-            panic!("a patch segment");
+        let patch = |card: &str| GeneratedUiCardStatePatch {
+            protocol_version: GENERATED_UI_WIRE_VERSION,
+            card_id: render_id(card),
+            patch: vec![GeneratedUiJsonPatchOperation::Replace {
+                path: "/nodes/body".to_string(),
+                value: serde_json::to_value(&after.nodes[1]).unwrap(),
+            }],
         };
-        assert!(patch.patch.iter().all(|operation| matches!(operation, GeneratedUiJsonPatchOperation::Replace { path, .. } if path == "/nodes/body")));
-        assert_eq!(before.apply_state_patch(&patch.patch).unwrap(), after);
-        let foreign = two_node_render("card-2");
-        assert!(foreign.state_patch_segment(&before).is_err(), "a patch never crosses cards");
+        assert_eq!(before.apply_state_patch(&patch("card-1").patch).unwrap(), after);
         let mut stream = GeneratedUiStream::new();
         for segment in before.segments_for_profile(GeneratedUiStreamProfile::Patch) {
             stream.push(segment).unwrap();
         }
-        assert!(stream.is_ready());
-        stream.push(GeneratedUiSegment::CardStatePatch(patch)).unwrap();
+        let foreign = GeneratedUiSegment::CardStatePatch(patch("card-2"));
+        assert!(stream.push(foreign).is_err(), "a patch never crosses cards");
+        stream.push(GeneratedUiSegment::CardStatePatch(patch("card-1"))).unwrap();
         assert_eq!(stream.into_render().unwrap(), after);
     }
 }

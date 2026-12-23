@@ -249,13 +249,6 @@ pub struct WindowRow {
     pub yes_no: Option<bool>,
 }
 
-/// `standq.project`'s answer: labels written, windows closed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct LabelsWritten {
-    pub labels: u32,
-    pub windows: u32,
-}
-
 /// `standq.close`'s answer: whether the window closed in this act, and whether a label by silence was written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WindowClosed {

@@ -53,7 +53,7 @@ fn one_spelling() {
 
     // A byte form bypasses typed input even under the same verb name.
     let bytes = postcard::to_allocvec(&PUBLIC).unwrap();
-    forms.bytes(forms.of_verb(&READ).unwrap().0.clone());
+    forms.bytes(forms.verbs[&READ].0.clone());
     let raw = json!(core_base::hex::encode(&bytes));
     assert_eq!(
         forms.args(&READ, &raw.to_string(), None).unwrap().unwrap(),

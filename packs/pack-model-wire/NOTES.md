@@ -285,15 +285,15 @@ in about 45 of `speech_hosted.rs`; the checks and settings of the old ComfyUI `r
 | `embed.rs` (PORT) | `openai_compat/media/{embed_shape 246, prepare 151}.rs`, `indexed_vectors` 21 = 418 | 201 / 49 |
 | `responses.rs` (PORT) | `openai_compat/responses.rs` 349 (about 230), `responses/{chain 85, output 136, turn 201, stream 282}.rs`; of the stream, the accumulator (about 170; its poll loop is the broker's) | 545 / 129 |
 | `rerank.rs` (PORT) | `oneiron-server/src/models/rerank.rs` 400 (`parts`, `indexed_scores`, the classing), `rerank/batches.rs` 140; `rerank/outcome.rs` 109 not carried (the partial) | 115 / 75 |
-| `image_request.rs` (PORT) | `oneiron-gen/src/gemini/{prepare 210, clip_length 56}.rs`, `openai_compat/prepare.rs` 88, `openrouter/wire.rs` 151, fields of `openai_compat/image.rs` = about 580 | 403 / 76 |
+| `image_request.rs` (PORT) | `oneiron-gen/src/gemini/prepare.rs` 210 (its image half), `openai_compat/prepare.rs` 88, `openrouter/wire.rs` 151, fields of `openai_compat/image.rs` | 403 / 76 |
 | `media.rs` (PORT) | image paths of `oneiron-gen/src/gemini/mod.rs` (about 120 of 575) and `openai_compat/image.rs` (generation, answer, `reference_edit`, `masked_edit_body`: about 220 of 283); `oneiron-speech/src/asr/openai_compat.rs` 227 (request and answer: about 90) | 232 (tests in `tests.rs`) |
 | `multipart.rs` | the forms written by hand in two wires; the old code used its HTTP client's writer | 76 / 28 |
-| `comfyui.rs` (PORT) | `oneiron-gen/src/comfyui.rs` 420, shapes only | 194 / 62 |
+| `comfyui.rs` (PORT) | `oneiron-gen/src/comfyui.rs` 420, the workflow and the checks of a render only | 194 / 62 |
 | `speech_hosted.rs` (PORT) | `oneiron-speech/src/tts/{cartesia 28, elevenlabs 17, hosted 114}.rs`, `design/` 240 = 399 | 226 / 54 |
-| `voxcpm2.rs` (PORT) | `oneiron-speech/src/tts/voxcpm2.rs` 141, frames of `voice_cascade/voxcpm2/pcm.rs` | 134 / 62 |
-| `soniox.rs` (PORT) | `oneiron-speech/src/asr/soniox.rs` 222 without transport; `config`, `carry` and the carried part of `set_aside` of `oneiron-server/src/models/soniox.rs` (about 110 of 669) | 235 / 88 |
-| `irodori.rs` (PORT) | about 300 of `oneiron-speech/src/tts/irodori_moss*` 938; `voice_cascade/speakable.rs` 51 | 142 / 55 |
-| `system_one.rs` (PORT) | `oneiron-llm/src/systemone/{pack 179, mod (about 290 of 695)}.rs`, `criteria.rs` 120 | 398 / 112 |
+| `voxcpm2.rs` (PORT) | `oneiron-speech/src/tts/voxcpm2.rs` 141, the `text` and `start` frames | 134 / 62 |
+| `soniox.rs` (PORT) | `oneiron-speech/src/asr/soniox.rs` 222 without transport; `carry` and the carried part of `set_aside` of `oneiron-server/src/models/soniox.rs` 669 | 235 / 88 |
+| `irodori.rs` (PORT) | the split of a text and its resumed submission of `oneiron-speech/src/tts/irodori_moss*` 938; `voice_cascade/speakable.rs` 51 | 142 / 55 |
+| `system_one.rs` (PORT) | the request of `oneiron-llm/src/systemone/{pack 179, mod 695}.rs`, `criteria.rs` 120; its replies are not read here | 398 / 112 |
 
 ## The second reader's second reading (no HIGH, 35 MED, 10 LOW): what the third mend run did
 

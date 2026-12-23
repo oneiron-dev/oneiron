@@ -372,11 +372,6 @@ impl Forms {
         open(self, &kind, &body)
     }
 
-    /// The input and output form of `verb`, when this host knows the verb.
-    pub fn of_verb(&self, verb: &Name) -> Option<&(Name, Name)> {
-        self.verbs.get(verb)
-    }
-
     /// The bytes of `verb`'s arguments written as JSON `text`. `from_input` names the field the caller filled from its
     /// standard input as a text: when the form takes bytes there, the text's bytes are taken. `None`: this host has no
     /// form line for the verb, and the text is read by its shape alone.

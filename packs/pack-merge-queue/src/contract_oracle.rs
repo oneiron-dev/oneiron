@@ -7,7 +7,6 @@
 // on the grammars (see `rust_public_names`).
 
 use crate::declaration::{FAILS_ON_CHANGED_COMMAND_OUTPUT, FAILS_ON_CHANGED_SCHEMA, FAILS_ON_REMOVED_PUBLIC_NAME};
-use core_pack_api::base::fingerprint::FileHasher;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The largest schema file the oracle reads (the old limit, 8 MiB).
@@ -224,40 +223,6 @@ pub fn fails(diffs: &[ContractDiff], fails_on: &[String]) -> bool {
     })
 }
 
-/// The digest of a snapshot (the core's `fingerprint::file_hash` over its canonical bytes).
-///
-/// The canonical bytes: every field in declaration order; a set or map writes its count, then its entries in their
-/// sorted order; every text and byte string writes its length (8 bytes, little-endian) before itself. Two snapshots
-/// meet only when every field is equal.
-pub fn snapshot_digest(snapshot: &ContractSnapshot) -> [u8; 32] {
-    fn put(hasher: &mut FileHasher, bytes: &[u8]) {
-        hasher.update(&(bytes.len() as u64).to_le_bytes()).update(bytes);
-    }
-    fn count(hasher: &mut FileHasher, n: usize) {
-        hasher.update(&(n as u64).to_le_bytes());
-    }
-    let mut hasher = FileHasher::new();
-    put(&mut hasher, b"queue.contract.snapshot:v1");
-    for set in [&snapshot.public_names, &snapshot.unresolved_exports] {
-        count(&mut hasher, set.len());
-        set.iter().for_each(|name| put(&mut hasher, name.as_bytes()));
-    }
-    for map in [&snapshot.schemas, &snapshot.schema_bytes] {
-        count(&mut hasher, map.len());
-        map.iter().for_each(|(name, bytes)| {
-            put(&mut hasher, name.as_bytes());
-            put(&mut hasher, bytes);
-        });
-    }
-    count(&mut hasher, snapshot.outputs.len());
-    for (name, output) in &snapshot.outputs {
-        put(&mut hasher, name.as_bytes());
-        hasher.update(&output.status.to_le_bytes());
-        put(&mut hasher, &output.stdout);
-    }
-    hasher.finish()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,38 +331,5 @@ mod tests {
         assert!(capture(&rust, &files, BTreeMap::new(), BOUNDS).is_err());
         let js = ContractSpec { js_modules: BTreeMap::from([("m".to_owned(), "index.js".to_owned())]), ..ContractSpec::default() };
         assert!(capture(&js, &files, BTreeMap::new(), BOUNDS).is_err());
-    }
-
-    /// Equal snapshots, equal digest; a change of any one field, another digest; a name moved between two sets or
-    /// split across two names is never the same bytes.
-    #[test]
-    fn the_snapshot_digest_follows_every_field() {
-        let base = snapshot(&["a", "b"], b"{}", &[("api", output(0, "v1"))]);
-        let digest = snapshot_digest(&base);
-        assert_eq!(digest, snapshot_digest(&base.clone()));
-        let changes: [fn(&mut ContractSnapshot); 7] = [
-            |s| {
-                s.public_names.insert("c".to_owned());
-            },
-            |s| {
-                s.unresolved_exports.insert("a".to_owned());
-            },
-            |s| drop(s.schemas.insert("config".to_owned(), b"{}".to_vec())),
-            |s| drop(s.schema_bytes.insert("config".to_owned(), b"{ }".to_vec())),
-            |s| drop(s.outputs.insert("api".to_owned(), output(1, "v1"))),
-            |s| drop(s.outputs.insert("api".to_owned(), output(0, "v2"))),
-            |s| {
-                s.public_names = names(&["ab"]);
-            },
-        ];
-        for (index, change) in changes.iter().enumerate() {
-            let mut changed = base.clone();
-            change(&mut changed);
-            assert_ne!(snapshot_digest(&changed), digest, "change {index}");
-        }
-        let mut moved = base.clone();
-        moved.public_names.remove("b");
-        moved.unresolved_exports.insert("b".to_owned());
-        assert_ne!(snapshot_digest(&moved), digest);
     }
 }

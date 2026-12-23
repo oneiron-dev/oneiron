@@ -121,14 +121,6 @@ pub struct CharacterHead {
     pub decode_revision: String,
 }
 
-/// The keys a checkpoint's training config holds for its character head; the file's other keys go unread.
-#[derive(Clone, Debug, Deserialize)]
-pub struct CharacterConfig {
-    pub char_head: bool,
-    pub char_dim: u32,
-    pub char_vocab: BTreeMap<String, u32>,
-}
-
 /// A parsed and checked format-2 manifest.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

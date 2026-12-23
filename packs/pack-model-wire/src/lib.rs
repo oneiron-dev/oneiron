@@ -37,7 +37,7 @@ pub mod system_one;
 pub mod comfyui;
 pub mod image_request;
 pub mod media;
-// The one writer of a multipart form (a clone, a transcription, an image edit, an upload):
+// The one writer of a multipart form (a clone, a transcription, an image edit):
 pub mod multipart;
 // Speech:
 pub mod irodori;

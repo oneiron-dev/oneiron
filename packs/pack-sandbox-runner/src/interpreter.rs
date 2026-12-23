@@ -27,19 +27,13 @@ pub const DEFAULT_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
 /// The interpreter. It holds no guest and no state: each load makes a fresh guest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InProgram {
-    memory_bytes: u64,
+    /// The most bytes its guests hold on their stack.
+    pub(crate) memory_bytes: u64,
 }
 
 impl Default for InProgram {
     fn default() -> InProgram {
         InProgram { memory_bytes: DEFAULT_MEMORY_BYTES }
-    }
-}
-
-impl InProgram {
-    /// An interpreter whose guests hold at most `memory_bytes` bytes on their stack.
-    pub fn with_memory_bytes(memory_bytes: u64) -> InProgram {
-        InProgram { memory_bytes }
     }
 }
 

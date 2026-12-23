@@ -86,9 +86,6 @@ impl CodeLocator {
     pub fn file_hash_hex(&self) -> String {
         core_pack_api::base::hex::encode(&self.file_hash)
     }
-    pub fn char_span(&self) -> (u64, u64) {
-        (self.char_start, self.char_end)
-    }
 
     /// This locator with its span moved to `start..end`; `None` when inverted.
     pub fn with_char_span(&self, start: u64, end: u64) -> Option<CodeLocator> {
@@ -141,10 +138,6 @@ impl CodeSpace {
             }
             _ => CodeSpace::Unmappable,
         }
-    }
-
-    pub fn is_unmappable(&self) -> bool {
-        matches!(self, CodeSpace::Unmappable)
     }
 
     /// Raw character `at` as a character of the shown text. `None` past the text, or where its byte falls
@@ -304,7 +297,7 @@ mod tests {
         assert_eq!(space.raw_span(3, 4), Some((2, 3)));
         let stored = CodeLocator::new(COMMIT, "a", [0; 32], 3, 5).unwrap();
         let in_shown = space.shown_locator(&stored).unwrap();
-        assert_eq!(in_shown.char_span(), (5, 7));
+        assert_eq!((in_shown.char_start, in_shown.char_end), (5, 7));
         assert_eq!(words_at(shown.as_bytes(), &in_shown).as_deref(), Some("cd"));
         assert_eq!(space.raw_locator(&in_shown), Some(stored));
         assert_eq!(space.raw_to_shown(99), None);
@@ -313,9 +306,10 @@ mod tests {
     #[test]
     fn a_placeholder_or_a_length_change_translates_nothing() {
         assert_eq!(CodeSpace::between(b"abc", b"abc"), CodeSpace::Same);
-        assert!(CodeSpace::between(b"some file bytes", SEALED_FILE_PLACEHOLDER).is_unmappable());
-        assert!(CodeSpace::between(b"abc", b"abcd").is_unmappable());
-        assert!(CodeSpace::between(&[0xff, 0x00], b"ab").is_unmappable());
+        let sealed = CodeSpace::between(b"some file bytes", SEALED_FILE_PLACEHOLDER);
+        assert_eq!(sealed, CodeSpace::Unmappable);
+        assert_eq!(CodeSpace::between(b"abc", b"abcd"), CodeSpace::Unmappable);
+        assert_eq!(CodeSpace::between(&[0xff, 0x00], b"ab"), CodeSpace::Unmappable);
         assert_eq!(CodeSpace::Unmappable.shown_span(0, 1), None);
     }
 
@@ -327,13 +321,13 @@ mod tests {
         assert_eq!(rebind_locator(&locator, COMMIT, Some([1; 32])), LocatorRebind::Unmoved);
         assert_eq!(rebind_locator(&locator, OTHER, None), LocatorRebind::Drifted);
         let LocatorRebind::Kept(kept) = rebind_locator(&locator, OTHER, Some([1; 32])) else { panic!() };
-        assert_eq!((kept.commit(), kept.char_span()), (OTHER, (2, 4)));
+        assert_eq!((kept.commit(), kept.char_start, kept.char_end), (OTHER, 2, 4));
         assert_eq!(
             rebind_locator(&locator, OTHER, Some([2; 32])),
             LocatorRebind::MoveByTextDiff { before: [1; 32], after: [2; 32] }
         );
         let moved = rebound_after_text_diff(&locator, OTHER, [2; 32], Some((5, 7))).unwrap();
-        assert_eq!((moved.file_hash(), moved.char_span()), ([2; 32], (5, 7)));
+        assert_eq!((moved.file_hash(), moved.char_start, moved.char_end), ([2; 32], 5, 7));
         assert_eq!(rebound_after_text_diff(&locator, OTHER, [2; 32], None), None);
     }
 }

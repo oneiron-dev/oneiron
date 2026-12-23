@@ -213,14 +213,6 @@ pub enum HeldDepositKind {
     PartRefundedByHand,
 }
 
-impl HeldDepositKind {
-    /// The refund held is owed and nothing moves it on by itself.
-    #[must_use]
-    pub const fn refund_stuck(self) -> bool {
-        matches!(self, Self::RefundEndedUnpaid { .. } | Self::PartRefundedByHand)
-    }
-}
-
 /// What a deposit still holds that the owner's return gives back, and how much. `None`: the return moves nothing
 /// (never confirmed, or its whole return owed or made; a refund before the capture was recorded holds no balance;
 /// a refund ended unpaid and asked again holds nothing until it settles or ends again). The owner's line and the
@@ -385,7 +377,7 @@ mod tests {
         by_hand.refund_ended_unpaid = Some(RefundEndedUnpaid { retry: 0, part_refunded_by_hand: true, no_keyed_refund: false });
         assert_eq!(owner_return(&mut by_hand), OwnerReturn::Nothing);
         by_hand.refund_ended_unpaid = Some(RefundEndedUnpaid { retry: 0, part_refunded_by_hand: false, no_keyed_refund: true });
-        assert!(held_of(&by_hand).unwrap().0.refund_stuck());
+        assert_eq!(held_of(&by_hand), Some((HeldDepositKind::PartRefundedByHand, 250)));
         assert_eq!(owner_return(&mut by_hand), OwnerReturn::Nothing);
     }
 

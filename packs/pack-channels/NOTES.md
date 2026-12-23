@@ -14,8 +14,8 @@ added 127 lines of tests (the two doors of `tests/channels/audience.rs` and the 
 - THE CHAIN'S RULES AND THEIR TWO FORMS (`ReactionEntry`, `Reactor`) MOVED to `core_pack_api::reaction_chain`, word
   for word, because two packs call them. `reaction_chain` and `forms` name them again here, and the rules' tests
   stand in this pack as they stood.
-- STILL NOT BUILT: a mark sent to a platform, and a platform's mark landed (G24). `reaction_mirror.rs` (what a
-  mirrored fact asks) and `reaction_read.rs` (pills and signals) wait for it.
+- STILL NOT BUILT: a mark sent to a platform, and a platform's mark landed (G24). `reaction_mirror.rs` (where
+  a mirrored fact may land) and `reaction_read.rs` (the pills and the names of a line) wait for it.
 
 ## OPEN after the fourth mend run (read this first)
 - THE TURN IS EDITED (not erased) WHILE A SEND WAITS FOR THE OWNER'S ANSWER: his yes is not stopped by it
@@ -139,15 +139,12 @@ added 127 lines of tests (the two doors of `tests/channels/audience.rs` and the 
 - A PUT MADE HERE IS JUDGED IN THE OLD ORDER (`reaction_chain::judge_put`): the reactor is the actor, the turn is
   live, the reactor may write in the room, the time is current, a repeat writes nothing, the reactor could read the
   turn AT THE REACTION'S OWN TIME, and an entry that waits for its Owner's confirmation is not mirrored.
-- THE MIRROR SAVES THE FIRST ECHO AS A PUT'S ONE ID (`MirrorMove::BindEcho`, `BoundIds`: one id for one put, by its
-  form) and refuses a second (`MirrorFault::AlreadyBound`); a later removal finds the put by the saved id. A fact
-  lands only on a turn of a thread bound to the platform that reported it (`check_mirror_target`).
-- A SIGNAL CURSOR IS ONE FIXED SHAPE (FIX 1435): eight bytes of moment, the entry's stored id, a flag of 0 or 1,
-  42 bytes; any other text is refused. A read answers one bounded page (`MAX_SIGNAL_PAGE`, the old 1,000) and a
-  cursor only while more stand. The feed tells only admitted reactions of others on turns written here (FIX
-  15412: not the reader's own, not on an imported turn, not one the reactor or the reader may not read:
-  `Candidate`). A line names only nameable reactors, and each one named is a source of the read
-  (`named_reactors`).
+- A PUT HAS ONE ID AT ITS PLATFORM (`BoundIds`: one id for one put, by its form); a platform's removal finds the put
+  by that id (`standing_puts`). A fact lands only on a turn of a thread bound to the platform that reported it
+  (`check_mirror_target`). The move a mirrored fact makes (the first echo saved, a second refused) is not in this
+  build: no code called it.
+- A LINE NAMES ONLY NAMEABLE REACTORS, and each one named is a source of the read (FIX 1435, `named_reactors`). The
+  line's own text, the feed of signals (FIX 15412) and its cursor are not in this build: no code called them.
 - AN EVENT REACHES ITS IDENTITY AS THE OLD ROUTE DID (`event_check::route`): the assigned address wins, an address
   no assignment holds reaches the identity whose alias it is; bound to the vault, not live yet and ended are each
   refused with the old receipt's own word; a retiring identity is still delivered to. A push and a pull of one

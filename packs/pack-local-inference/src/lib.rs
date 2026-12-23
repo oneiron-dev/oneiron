@@ -29,7 +29,6 @@ pub mod dispatch_eligibility;
 pub mod dispatch_turns;
 pub mod drafter_load_set;
 pub mod engine_preference;
-pub mod evidence_tie;
 pub mod exl3_frame;
 pub mod hub_revision;
 pub mod launch_identity;

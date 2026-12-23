@@ -1,14 +1,11 @@
 // PORTED FROM crates/oneiron-lens-wire/src/lens/generated_ui/genui_json_patch.rs @ fc850abbb26
 //! RFC-6902 JSON Patch for the patch stream profile (FIX 7968): the
-//! operation type, its all-or-nothing application over RFC-6901 pointers,
-//! and the diff that writes one card's refinement as operations.
+//! operation type and its all-or-nothing application over RFC-6901 pointers.
 //!
 //! This is transport vocabulary only. The card-local `$state` patch
 //! ([`super::GeneratedUiStatePatch`]) keeps its own add/replace/remove rules,
 //! and a patched card is decoded and validated again whole, so a patch can
 //! never carry what a complete card could not.
-
-use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -271,71 +268,6 @@ fn remove(document: &mut Value, pointer: &str) -> Result<Value> {
     }
 }
 
-/// The operations that turn `before` into `after`. The members named in
-/// `keyed` are diffed one entry at a time, so a node is addressed by its
-/// stable id and a `$state` value by its key; any other member that changed
-/// is replaced whole.
-pub(super) fn diff_json(
-    before: &Value,
-    after: &Value,
-    keyed: &[&str],
-) -> Vec<GeneratedUiJsonPatchOperation> {
-    let (Value::Object(before), Value::Object(after)) = (before, after) else {
-        return if before == after {
-            Vec::new()
-        } else {
-            vec![GeneratedUiJsonPatchOperation::Replace {
-                path: String::new(),
-                value: after.clone(),
-            }]
-        };
-    };
-    let mut operations = Vec::new();
-    let names = before.keys().chain(after.keys()).collect::<BTreeSet<_>>();
-    for name in names {
-        let path = format!("/{}", pointer_token(name));
-        match (before.get(name), after.get(name)) {
-            (Some(old), Some(new)) if old == new => {}
-            (Some(Value::Object(old)), Some(Value::Object(new)))
-                if keyed.contains(&name.as_str()) =>
-            {
-                let keys = old.keys().chain(new.keys()).collect::<BTreeSet<_>>();
-                for key in keys {
-                    let entry = format!("{path}/{}", pointer_token(key));
-                    match (old.get(key), new.get(key)) {
-                        (Some(a), Some(b)) if a == b => {}
-                        (Some(_), Some(b)) => {
-                            operations.push(GeneratedUiJsonPatchOperation::Replace {
-                                path: entry,
-                                value: b.clone(),
-                            });
-                        }
-                        (None, Some(b)) => operations.push(GeneratedUiJsonPatchOperation::Add {
-                            path: entry,
-                            value: b.clone(),
-                        }),
-                        (Some(_), None) => {
-                            operations.push(GeneratedUiJsonPatchOperation::Remove { path: entry });
-                        }
-                        (None, None) => {}
-                    }
-                }
-            }
-            (Some(_), Some(new)) => operations.push(GeneratedUiJsonPatchOperation::Replace {
-                path,
-                value: new.clone(),
-            }),
-            (None, Some(new)) => operations.push(GeneratedUiJsonPatchOperation::Add {
-                path,
-                value: new.clone(),
-            }),
-            (Some(_), None) => operations.push(GeneratedUiJsonPatchOperation::Remove { path }),
-            (None, None) => {}
-        }
-    }
-    operations
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,19 +308,5 @@ mod tests {
         apply_json_patch(&mut document, &[Op::Remove { path: "/a~0b".into() }]).unwrap();
         assert_eq!(document, json!({"list": [0, 1, 2]}));
         assert!(apply_json_patch(&mut document, &[Op::Remove { path: String::new() }]).is_err());
-    }
-
-    #[test]
-    fn diff_addresses_keyed_members_by_entry_and_round_trips() {
-        let before = json!({"nodes": {"a": 1, "b/c": 2}, "root": "a", "gone": true});
-        let after = json!({"nodes": {"a": 1, "b/c": 3, "d": 4}, "root": "d"});
-        let operations = diff_json(&before, &after, &["nodes"]);
-        assert!(operations.contains(&Op::Replace { path: "/nodes/b~1c".into(), value: json!(3) }));
-        assert!(operations.contains(&Op::Add { path: "/nodes/d".into(), value: json!(4) }));
-        assert!(operations.contains(&Op::Remove { path: "/gone".into() }));
-        let mut patched = before.clone();
-        apply_json_patch(&mut patched, &operations).unwrap();
-        assert_eq!(patched, after);
-        assert!(diff_json(&after, &after, &["nodes"]).is_empty());
     }
 }

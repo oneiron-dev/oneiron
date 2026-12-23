@@ -503,15 +503,6 @@ pub struct CardExportArgs {
     pub stamp: Id,
 }
 
-/// `persona.snapshot.edit`: a new record of a kept card with other strikes, bound to the stamp previewed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CardEditArgs {
-    pub card: RowKey,
-    pub add: Vec<RowKey>,
-    pub strike: Vec<RowKey>,
-    pub stamp: Id,
-}
-
 /// The answer of `export` and `edit`: the kept card's key and its stamp.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardWritten {

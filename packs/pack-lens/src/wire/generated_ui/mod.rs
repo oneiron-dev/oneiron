@@ -14,7 +14,6 @@ mod genui_decode;
 mod genui_envelope;
 mod genui_expr;
 mod genui_fingerprint;
-mod genui_heal;
 mod genui_json_patch;
 mod genui_render;
 mod genui_state;

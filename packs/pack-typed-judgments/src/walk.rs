@@ -29,11 +29,6 @@ impl Clock {
         let span = self.due.0.saturating_sub(self.started.0);
         now.0 < self.started.0.saturating_add(span - span / 4)
     }
-
-    /// Whether the answer is due at `now`: a reply from then on is cut.
-    pub fn answer_due(self, now: Moment) -> bool {
-        now.0 >= self.due.0
-    }
 }
 
 /// One rung's answer to one question.

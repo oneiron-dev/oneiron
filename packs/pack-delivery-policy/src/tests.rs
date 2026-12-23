@@ -5,7 +5,7 @@ use crate::body::band_of;
 use crate::forms::{Unread, WaitBand, pace_fields as pf, window_fields as wf};
 use crate::ladder::{Decision, Send, Span, Window, Zone, local_minute, members_of, more_restrictive, resolve};
 use crate::pace::{PacedSend, rows_of};
-use crate::repeat::{Earlier, RepeatKey, is_repeat};
+use crate::repeat::RepeatKey;
 use crate::{declaration, keys, member_words};
 use core_pack_api::decls::setting::{SetBy, Value};
 use proptest::prelude::*;
@@ -180,13 +180,6 @@ proptest! {
                 prop_assert_eq!(local_minute(end, 0), to);
             }
         }
-    }
-
-    /// FIX 4747: a second send of the same thing inside the cooldown is a repeat; after it, it is not.
-    #[test]
-    fn a_repeat_inside_the_cooldown_is_dropped_and_after_it_goes(sent in 0u64..1_000_000, after in 0u64..200_000, cooldown in 1i64..100_000) {
-        let now = sent + after;
-        prop_assert_eq!(is_repeat(&[(Earlier::Left, sent)], now, cooldown), after < cooldown as u64);
     }
 
     /// The pace: with `sends` in the period the next waits until the oldest counted leaves it; fewer go now.

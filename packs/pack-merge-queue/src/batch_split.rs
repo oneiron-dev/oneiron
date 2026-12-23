@@ -7,7 +7,7 @@ use crate::forms::BatchState;
 use crate::staging::MASK_WIDTH;
 use crate::survivors::SurvivorLink;
 use core_pack_api::base::fingerprint::Id;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// `proposals` in request order, cut into consecutive groups of at most `width` (`staging::MASK_WIDTH`); one
 /// group when they fit one batch.
@@ -76,22 +76,6 @@ pub fn followed_base(follows: Option<Id>, batches: &BTreeMap<Id, FollowedBatch>,
     Err(BrokenLinks)
 }
 
-/// The base the members of a later batch were reviewed on: the head the first batch of its request staged on,
-/// read along the `follows` links; `None` for a first batch.
-pub fn request_base(batch: Id, follows: Option<Id>, batches: &BTreeMap<Id, (Option<Id>, Id)>) -> Result<Option<Id>, BrokenLinks> {
-    let Some(mut followed) = follows else { return Ok(None) };
-    let mut seen = BTreeSet::from([batch]);
-    loop {
-        if !seen.insert(followed) {
-            return Err(BrokenLinks);
-        }
-        match batches.get(&followed).ok_or(BrokenLinks)? {
-            (Some(next), _) => followed = *next,
-            (None, head) => return Ok(Some(*head)),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,16 +139,5 @@ mod tests {
         batches.insert(id(1), quarantined(Some(SurvivorLink::Batch(id(2))), false));
         batches.insert(id(2), quarantined(Some(SurvivorLink::Batch(id(1))), false));
         assert_eq!(followed_base(Some(id(1)), &batches, MASK_WIDTH), Err(BrokenLinks));
-    }
-
-    #[test]
-    fn a_later_batch_reads_its_request_base_from_the_first_batch() {
-        let batches = BTreeMap::from([(id(1), (None, id(70))), (id(2), (Some(id(1)), id(71))), (id(3), (Some(id(2)), id(72)))]);
-        assert_eq!(request_base(id(1), None, &batches), Ok(None));
-        assert_eq!(request_base(id(3), Some(id(2)), &batches), Ok(Some(id(70))));
-        assert_eq!(request_base(id(4), Some(id(9)), &batches), Err(BrokenLinks));
-        let returning = BTreeMap::from([(id(1), (Some(id(2)), id(70))), (id(2), (Some(id(1)), id(71)))]);
-        assert_eq!(request_base(id(3), Some(id(1)), &returning), Err(BrokenLinks));
-        assert_eq!(request_base(id(1), Some(id(2)), &returning), Err(BrokenLinks));
     }
 }

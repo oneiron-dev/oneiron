@@ -131,7 +131,8 @@ fn taken(service: &Service) -> Vec<parse::ParsedMessage> {
         .map(|request| {
             let sent: Value = serde_json::from_slice(&request.body).expect("JSON");
             let raw = parse::base64_bytes(sent["raw"].as_str().expect("the message"));
-            parse::parse_message(&raw.expect("base64")).expect("mail")
+            parse::parse_message_within(&raw.expect("base64"), &parse::ParseBounds::DEFAULT)
+                .expect("mail")
         })
         .collect()
 }

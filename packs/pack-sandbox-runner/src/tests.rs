@@ -45,7 +45,7 @@ fn on_this_core_a_guest_gets_the_in_program_fence_or_none_at_all() {
 fn the_in_program_fence_refuses_every_guest_until_the_core_hands_it_the_origin_and_the_keys() {
     let program = GuestProgram::new(vec![ECHO], vec![Op::Input, Op::Import(ECHO), Op::Done]);
     for code in [program.encode(), Vec::new(), vec![0xff; 8]] {
-        for interpreter in [InProgram::default(), InProgram::with_memory_bytes(u64::MAX)] {
+        for interpreter in [InProgram::default(), InProgram { memory_bytes: u64::MAX }] {
             let mut fuel = 1_000;
             assert_eq!(interpreter.load(&code, b"in", &mut fuel).err(), Some(words::FENCE_NOT_ADMITTED_HERE));
             assert_eq!(fuel, 1_000, "nothing of the guest was read or run");
@@ -102,11 +102,11 @@ fn each_trap_of_a_step_ends_the_guest_with_its_word() {
     }
     assert_eq!(load(&GuestProgram::new(vec![], vec![Op::Concat]), b"").unwrap().step(None, fuel), trapped(words::STACK_EMPTY));
     assert_eq!(load(&GuestProgram::new(vec![], vec![Op::Input]), b"").unwrap().step(None, fuel), trapped(words::ENDED_WITHOUT_OUTPUT));
-    let tight = InProgram::with_memory_bytes(4);
+    let tight = InProgram { memory_bytes: 4 };
     let mut over = tight.load_guest(&GuestProgram::new(vec![], vec![Op::Input, Op::Input, Op::Concat, Op::Done]).encode(), b"abc", fuel).unwrap();
     assert_eq!(over.step(None, fuel), trapped(words::MEMORY_BUDGET_SPENT));
     assert_eq!(tight.load_guest(&GuestProgram::new(vec![], vec![Op::Done]).encode(), b"abcde", fuel).err(), Some(words::MEMORY_BUDGET_SPENT));
-    let roomy = InProgram::with_memory_bytes(4 * MAX_FRAME_BYTES as u64);
+    let roomy = InProgram { memory_bytes: 4 * MAX_FRAME_BYTES as u64 };
     let big = vec![1u8; MAX_FRAME_BYTES + 1];
     let mut out = roomy.load_guest(&GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode(), &big, fuel).unwrap();
     assert_eq!(out.step(None, fuel), trapped(words::FRAME_TOO_LARGE));
@@ -142,7 +142,7 @@ proptest! {
     #[test]
     fn any_program_keeps_within_its_fuel_and_memory(ops in prop::collection::vec(op_strategy(), 0..40), input in prop::collection::vec(any::<u8>(), 0..200), fuel in 0u64..200, budget in 0u64..400) {
         let program = GuestProgram::new(vec![ECHO], ops);
-        let interpreter = InProgram::with_memory_bytes(budget);
+        let interpreter = InProgram { memory_bytes: budget };
         let mut left = fuel;
         let Ok(mut guest) = interpreter.load_guest(&program.encode(), &input, &mut left) else { return Ok(()) };
         prop_assert!(left <= fuel);

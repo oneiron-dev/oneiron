@@ -4,21 +4,6 @@
 
 use crate::values::StateCut;
 
-/// The state as `state` builds it with every long text cut to the bytes it is given: the cut starts at half the
-/// `longest` text and halves until the whole fits `budget`. With nothing left to cut, the deepest cut is answered.
-pub fn fit_state(longest: usize, budget: usize, state: impl Fn(Option<usize>) -> Vec<u8>) -> Vec<u8> {
-    let mut cut = None;
-    loop {
-        let value = state(cut);
-        cut = match cut {
-            _ if value.len() <= budget => return value,
-            None if longest > 0 => Some(longest / 2),
-            Some(bytes) if bytes > 0 => Some(bytes / 2),
-            _ => return value,
-        };
-    }
-}
-
 /// The one cut order for a state that holds a sample of `items` and a long text of `text` bytes (FIX 1326): whole when
 /// it fits; else the longest first part of the sample that fits, at whole items and at least one, with the text whole;
 /// else that one item with the text cut, halving from its length. Answers the state and what was cut.

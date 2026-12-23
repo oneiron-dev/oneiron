@@ -154,12 +154,6 @@ impl<C> EarlyRecall<C> {
         self.fires_used
     }
 
-    /// The last landed try's rows.
-    #[must_use]
-    pub fn warm_rows(&self) -> &[C] {
-        self.warm.as_ref().map_or(&[], |warm| warm.rows.as_slice())
-    }
-
     /// A partial or a final's revision must rise above the last one taken.
     ///
     /// # Errors
@@ -299,7 +293,8 @@ mod tests {
             panic!("a changed meaning fires");
         };
         recall.fired(4, signature, FireOutcome::MissedDeadline);
-        assert_eq!(recall.warm_rows(), &[1, 2], "a missed try keeps the last landed rows");
+        let kept = recall.clone().promote().map(|result| result.rows);
+        assert_eq!(kept, Some(vec![1, 2]), "a missed try keeps the last landed rows");
         assert_eq!(recall.plan_fire(5, &terms(&["Osaka"], &[]), LIMITS), Ok(FireStep::SkipFiresSpent));
     }
 

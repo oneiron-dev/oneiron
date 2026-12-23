@@ -1,14 +1,12 @@
 // DROP (invariant kept) of crates/oneiron-server/src/oneironer/endpoint.rs (lines 9-11, 154-170: a loopback host
 // was read as on-device), crates/oneiron-driver/src/supervisor/inference_worker.rs and
-// crates/oneiron-server/src/models/worker_host/process.rs (the supervisor: "ready" after the start's probe);
-// PORT of crates/oneiron-server/src/models/worker_host/launch_manifest.rs (the epoch an answer is tied to)
+// crates/oneiron-server/src/models/worker_host/process.rs (the supervisor: "ready" after the start's probe)
 //! THE PROCESS LINE. "This machine" is true only of the process the organ host started: a route serves here only
 //! when its offer's provider has NO host and speaks the codec `local`. A host of any spelling, a loopback address
 //! among them (`localhost`, `127.0.0.1`, `[::1]`), is a provider served by a wire and is NOT this machine: the old
 //! endpoint read a loopback server as on-device, and that is the reading this drops. A model is ready here only
 //! when its weights are present and the organ's process is started; describe says so line by line, and a call
-//! during a start is answered `local.not_ready` (`slot_failure`). An answer is tied to the epoch of the process
-//! that gave it: an answer of another epoch is no answer of this process.
+//! during a start is answered `local.not_ready` (`slot_failure`).
 //! NEEDS[G32]: the organ host says whether the process is started and its epoch; nothing here can learn it.
 
 use crate::forms::WeightsState;
@@ -54,11 +52,6 @@ pub fn described(lines: Vec<ModelHere>) -> SlotDescribed {
     SlotDescribed { models: by_model.into_values().collect(), serve_keeps_no_answer: true }
 }
 
-/// Whether an answer given under `answered_in` is this process's: the same epoch of a ready process.
-pub fn answer_is_this_process(process: OrganProcess, answered_in: u64) -> bool {
-    matches!(process, OrganProcess::Ready { epoch } if epoch == answered_in)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,16 +81,6 @@ mod tests {
         #[test]
         fn no_host_is_this_machine(host in "\\PC{0,40}") {
             prop_assert!(!serves_route(&route(Some(&host))));
-        }
-
-        /// After the process was ended and started again, an answer of the old epoch is not this process's.
-        #[test]
-        fn an_answer_of_an_ended_process_is_not_this_processs(epoch in 0u64..1000, ended in 0u64..1000) {
-            prop_assume!(ended != epoch);
-            let ready = OrganProcess::Ready { epoch };
-            prop_assert!(!answer_is_this_process(ready, ended));
-            prop_assert!(answer_is_this_process(ready, epoch));
-            prop_assert!(!answer_is_this_process(OrganProcess::Starting, epoch));
         }
     }
 }

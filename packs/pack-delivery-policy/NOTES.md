@@ -17,7 +17,7 @@ its hook answers Continue (it declares no other outcome), and its body calls no 
 |---|---|---|
 | 1. window, quiet form, receipt `degraded` + key | NOT PASSED | G182 (the hook is handed the SENDER's keys, never the receiver's window: "Not done", first line); for `channels.send`, the platform's `describe` (whether a send interrupts), which is not there yet; G33; the quiet form is a Rewrite, which needs the verb's own power (not asked). Pure: `a_quiet_form_is_taken_where_the_platform_has_one_unless_the_key_says_wait` |
 | 2. held to the edge, let go, once after reopen | NOT PASSED | G181 (a hook's ask is refused "not built" in the Gate's `call/hooks.rs`), G182. An email send is ambient, never held and never noted (old `outbound/window_door.rs`, the frozen ambient set): `through_mail::an_email_send_is_ambient_inside_a_window_it_goes_with_no_note_of_a_hold`. Pure: `an_interrupt_is_held_to_the_latest_end_among_the_windows` |
-| 3. repeat inside the cooldown dropped; a failed send suppresses nothing | NOT PASSED | G33 (a hook handed what the act it stands before sends: its conversation, turn and word); the lead's ruling: no `memory.read` and no read of mail's rows by the hook (a pack reads another pack's rows only through its declared read verb or a port). Pure: `a_repeat_inside_the_cooldown_is_dropped_and_after_it_goes` |
+| 3. repeat inside the cooldown dropped; a failed send suppresses nothing | NOT PASSED | G33 (a hook handed what the act it stands before sends: its conversation, turn and word); the lead's ruling: no `memory.read` and no read of mail's rows by the hook (a pack reads another pack's rows only through its declared read verb or a port). Pure: the repeat's key alone (`an_empty_part_of_the_key_checks_no_repeat`); the rule that judges a repeat is not in this build (no code called it) |
 | 4. pace row of two a day: third waits `paced`, may be sent anyway | NOT PASSED | G181 (the wait with "send anyway" is an ask with a delay), the same half as sentence 3; G80 can wait. Pure: `a_send_over_a_pace_row_waits_until_the_period_lets_it` |
 | 5. a person who picks the moment is not held; the row still named | NOT PASSED (hook) | G182. Through the Gate for oneself, the Owner's own row at his person place, an interrupt and an ambient send: `a_window_held_by_the_owner_holds_his_own_interrupt_to_its_edge_and_names_the_key` |
 | 6. an inferred state holds and opens no window | NOT PASSED | G182; no source of a person's active states is handed (busy is `calendar`'s; asleep, driving have none: the brief's doubt). Pure: `an_inferred_state_opens_no_window_that_a_stated_row_closes` |
@@ -47,10 +47,10 @@ rows paces every send.
 |---|---|---|
 | PORT the ladder | `delivery_window/evaluate.rs` 199, `window.rs` 127, `context.rs` 105 | `ladder.rs` 314 (with the door's merge) |
 | PORT the door | `outbound/window_door.rs` 379 | the merge (in `ladder.rs`); the rest is the hook's half, NOT DONE |
-| PORT the repeat key | `outbound_chokepoint/dedupe.rs` lines 94 to 176 (83) | `repeat.rs` 47 |
+| PORT the repeat key | `outbound_chokepoint/dedupe.rs` lines 94 to 176 (83) | `repeat.rs` 20: the key; not the drop inside the cooldown |
 | REWRITE the declaration | `delivery_window/mod.rs` 41, `claims.rs` 175, `validate.rs` 176 | `declaration.rs` 85, `forms.rs` 132, `Window::read` |
 | REWRITE pace rows | `connector_key/meter/rate_window.rs` 187 | `pace.rs` 94 |
-| DROP the cooldown's bounds | `outbound_chokepoint/setting_keys.rs` 58 | none: `a_cooldown_of_zero_is_off_and_has_no_floor` (CHOICE[deliv-floor]) |
+| DROP the cooldown's bounds | `outbound_chokepoint/setting_keys.rs` 58 | none (CHOICE[deliv-floor]) |
 
 Rules kept, by old line: a span's minutes below 1440 and different (`Span::new`); `contains` with the wrap; the nominal
 end, cut to the minute's edge, one end for every zone form (no offset this build reads changes inside a window, so the

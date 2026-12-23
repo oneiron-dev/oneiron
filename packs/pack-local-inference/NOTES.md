@@ -26,16 +26,15 @@ licence/hash/state/failover and offline-no-payment rules, organ-side logic in is
   pin and the one outside request), `weights_state` (the hash and the state), `this_machine` (the process line),
   `slot_failure` (the failover line), `served_at_home` (the no-payment line);
 - `organ_entry`: what each verb decides, as values (want, the fetch's steps, drop, status, serve's admission);
-- `bundle_ustar`: a tagger bundle's ustar archive read header by header, every old refusal kept;
-- `llama_launch_identity`: which launch answered (the one alias parser, the manifest's header check, a call's
-  execution settings in canonical form);
-- `drafter_load_set`: a drafter beside its target (identities, the fit, the load set's whole listing, which runtime
-  takes a vault's draft);
-- `evidence_tie`: an answer keeps its claim of verified artifacts only with this launch's manifest and epoch;
+- `bundle_ustar`: the header of one entry of a tagger bundle's ustar archive, read and checked (the walk over a whole
+  archive is not in this build);
+- `llama_launch_identity`: which launch answered (the one alias parser);
+- `drafter_load_set`: a drafter beside its target (the fit, and the plain name of a load set's file);
 - `runtime_probe`: the one-token qualification, the speech runtimes' synthetic tone, and the judgement of a
   runtime's pins (ready, unverified, failed);
-- `settings_read`: every declared key read into the value a rule takes (a test proves each key moves its reader and
-  that the declared defaults are the ported modules' own numbers);
+- `settings_read`: the machine's keys and the idle unload read into the values the node host takes (a test names the
+  declared keys no code reads yet and proves every other key moves its reader; another, in `tests`, holds the
+  declared defaults to the ported modules' own numbers);
 - the pure modules ported before (`PORTED.md`), unchanged but for one helper made visible to the crate.
 
 No stand-in process, no loopback server, no private process cache.
@@ -45,7 +44,7 @@ No stand-in process, no loopback server, no private process cache.
 | # | sentence | result | the pure part proved now |
 |---|----------|--------|--------------------------|
 | 1 | embed served by the organ's process; receipt names this machine; loopback not this machine | NOT PASSED: G32 | `this_machine::tests::a_server_on_loopback_is_not_taken_as_this_machine`, `no_host_is_this_machine` |
-| 2 | the process ended from outside: served by the one started again, or `local.not_ready` and the walk goes on | NOT PASSED: G32 | `slot_failure::tests::a_call_during_a_start_is_answered_not_ready_and_the_walk_goes_on`, `this_machine::tests::an_answer_of_an_ended_process_is_not_this_processs` |
+| 2 | the process ended from outside: served by the one started again, or `local.not_ready` and the walk goes on | NOT PASSED: G32 | `slot_failure::tests::a_call_during_a_start_is_answered_not_ready_and_the_walk_goes_on` |
 | 3 | want shows the licence; the job fetches; every hash matches, present; a wrong byte: `local.hash_mismatch`, nothing loaded | NOT PASSED: G32, G26, G67 | `weights_licence::tests::*`, `weights_state::tests::every_hash_matches_and_the_state_is_present`, `a_wrong_byte_ends_in_hash_mismatch_and_nothing_is_loaded`, `organ_entry::tests::a_wrong_byte_anywhere_ends_failed_and_asks_nothing_more` |
 | 4 | a fetch cut by a close fires again after the reopen and checks every hash from the first byte | NOT PASSED: G32, G26, G67 | `weights_state::tests::a_new_fetch_run_after_a_cut_one_checks_every_file_again_from_the_first` |
 | 5 | the process opens no socket, reads no file of the vault, is handed no key; the one request is a GET of a pinned path, no body | NOT PASSED: G32 (the fence is the organ host's), G67 | `weights_pin::tests::the_hub_address_of_a_pinned_file_and_of_nothing_else`, `a_checked_pins_request_stays_under_its_commit` |
@@ -65,16 +64,15 @@ compiled body or none (`with_declaration` refuses a declaration with verbs).
 | `weights_licence` | 143 | `crates/oneiron-server/src/model_artifacts/licence.rs` (231) |
 | `weights_pin` | 123 | `crates/oneiron-server/src/model_artifacts/manifest.rs` (213); `embedder/local/model_manager.rs` lines 31, 936-942 |
 | `weights_state` | 78 | `crates/oneiron-server/src/model_artifacts/install.rs` lines 198-216, 499-530, 691-712 (about 75 of 799) |
-| `this_machine` | 58 | DROP rows: `oneironer/endpoint.rs` lines 9-11, 154-170; the supervisor's "ready after the probe" |
+| `this_machine` | 54 | DROP rows: `oneironer/endpoint.rs` lines 9-11, 154-170; the supervisor's "ready after the probe" |
 | `slot_failure` | 69 | REWRITE (model-routing's closed list) |
 | `served_at_home` | 14 | REWRITE |
 | `organ_entry` | 98 | REWRITE of `embedder/local/mod.rs` (722), `oneironer/mod.rs` (659), `oneironer/wire.rs` (73): the decisions only |
-| `bundle_ustar` | 200 | `oneironer/bundle/archive/ustar.rs` (278; the reads and the hasher left out) |
-| `llama_launch_identity` | 106 | `models/llama_identity.rs` (408; about 150 of it) and `oneiron-model/src/llm/backend_identity.rs` lines 1-55 |
-| `drafter_load_set` | 184 | `models/drafter_serving.rs` lines 60-188 (about 130 of 696); `oneiron/src/drafter/load_set.rs` lines 43, 55-68; `worker_host/drafter_binding.rs` lines 51-158 (about 80 of 385) |
-| `evidence_tie` | 22 | `models/exl3_evidence.rs` (109; the tie, lines 1-82) |
+| `bundle_ustar` | 139 | `oneironer/bundle/archive/ustar.rs` (278; the walk, the reads and the hasher left out) |
+| `llama_launch_identity` | 29 | `oneiron-model/src/llm/backend_identity.rs` lines 1-55 |
+| `drafter_load_set` | 35 | `models/drafter_serving.rs` lines 60-125 (the fit); `oneiron/src/drafter/load_set.rs` lines 43, 55-68 |
 | `runtime_probe` | 177 | `models/worker_host/probe.rs` lines 1-32, 61-87, 521-638 (about 180 of 714); `media_worker.rs` lines 13-21, 48-67, 318-325, 343-361, 425-442 (about 60 of 453) |
-| `settings_read` | 107 | the old constants the keys replace (each module's own row) |
+| `settings_read` | 74 | the old constants the keys replace (each module's own row) |
 | `declaration`, `forms`, `lib` | 99, 318, 138 | the declaration (brief section 2); 190 lines of `forms` are model-routing's forms copied |
 
 The pure modules of the earlier run: `PORTED.md`.

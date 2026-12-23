@@ -1,7 +1,7 @@
 // PORTED FROM crates/oneiron-speech/src/asr/soniox.rs @ fc850abbb26
 //! Soniox's classes and frame codecs. PORT of `crates/oneiron-speech/src/asr/soniox.rs` (222) without its
-//! transport, and the pure frames of `crates/oneiron-server/src/models/soniox.rs` (669: `config`, the keep-alive,
-//! `carry`, `asr_event`: [`SonioxCarry`]). The live socket is a session of the broker (need G25): only these frames are built now.
+//! transport, and the pure frames of `crates/oneiron-server/src/models/soniox.rs` (669: the keep-alive, `carry`,
+//! `asr_event`: [`SonioxCarry`]). The live socket is a session of the broker (need G25): only these frames are built now.
 
 use crate::forms::{Failure, FailureClass, WireResult};
 use serde_json::Value;
@@ -58,19 +58,6 @@ pub fn limit_error(frame: &Value) -> Option<Failure> {
     let message = frame.get("error_message").and_then(Value::as_str).unwrap_or_default();
     let limit = crate::wire_common::limit_failure(status, &[], &serde_json::json!({ "error": { "message": message } }));
     Some(Failure { detail: format!("soniox: provider error: {status}"), ..limit })
-}
-
-/// Old server `config`: the first frame of a stream: what it hears, and how, with the caller's language hints.
-pub fn config_frame(api_model: &str, sample_rate: u32, channels: u16, language_hints: &[String]) -> String {
-    serde_json::json!({
-        "model": api_model,
-        "audio_format": "pcm_s16le",
-        "sample_rate": sample_rate,
-        "num_channels": channels,
-        "enable_endpoint_detection": true,
-        "language_hints": language_hints,
-    })
-    .to_string()
 }
 
 /// Old `optional_number` with the checks of old `AsrEvent::validate`: absent stays absent, else a finite number
@@ -311,8 +298,6 @@ mod tests {
         assert!(frames.receive(&json!({ "tokens": [{ "text": "a", "is_final": false, "confidence": 1.5 }] })).is_err());
         assert!(frames.receive(&json!({ "tokens": [word(" ", true)], "finished": true })).is_err());
         assert!(retriable_error(&json!({ "error_code": 400 })).is_none());
-        let config: Value = serde_json::from_str(&config_frame("stt-rt", 16_000, 1, &[])).unwrap();
-        assert_eq!((config["sample_rate"].as_u64(), config["enable_endpoint_detection"].as_bool()), (Some(16_000), Some(true)));
     }
 
     /// Old `classify_soniox_limit` (`crates/oneiron-server/src/models/soniox/quota.rs`, FIX 9515): an error frame

@@ -42,8 +42,8 @@ fn url_safe(id: &str) -> bool {
 }
 
 /// The 44 bytes that head a PCM16 WAV of `data` bytes of samples (the head of old `pcm16_wav`), none past 32 bits:
-/// the one writer of this header, for a whole clip here and for a stream of renders (`voxcpm2`).
-pub(crate) fn pcm16_header(sample_rate: u32, channels: u16, data: u32) -> Option<Vec<u8>> {
+/// the one writer of this header.
+fn pcm16_header(sample_rate: u32, channels: u16, data: u32) -> Option<Vec<u8>> {
     let riff = data.checked_add(36)?;
     let block = channels.checked_mul(2)?;
     let byte_rate = sample_rate.checked_mul(u32::from(block))?;

@@ -13,11 +13,12 @@ fn permits_true(s:&Value)->bool {
     s.get("type").is_none_or(|t| t=="boolean") && s.get("const").is_none_or(|c|c==true) && s.get("enum").is_none_or(|vs| vs.as_array().is_some_and(|a|a.contains(&json!(true))))
 }
 fn check(verb: Name, field: &str, mut args: Value, examples: Vec<Value>) {
-    let forms=Forms::of(&core_gate::tables::core_decl().unwrap(),&[pack_talk::declaration()],&[pack_talk::forms]);
+    let (core,talk)=(core_gate::tables::core_decl().unwrap(),pack_talk::declaration());
+    let forms=Forms::of(&core,std::slice::from_ref(&talk),&[pack_talk::forms]);
     for ex in examples { args[field]=ex; assert!(forms.args(&verb,&args.to_string(),None).unwrap().is_ok(), "the form accepts the documented cursor"); }
     args[field]=json!(true);
     assert!(forms.args(&verb,&args.to_string(),None).unwrap().is_err(), "the real form does not accept boolean true");
-    let input=&forms.of_verb(&verb).unwrap().0;
+    let input=&core.verbs.iter().chain(&talk.verbs).find(|v| v.name==verb).unwrap().input;
     let listed=host_mcp::tools_of(&[json!({"name":verb.as_str(),"input":input.as_str()})],&forms);
     let tool=listed.values().next().unwrap();
     let s=&tool["inputSchema"]["properties"]["args"]["properties"][field];

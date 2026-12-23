@@ -2,8 +2,8 @@
 //! The ladder's question over a plan's ranked quotes (old lines 772 to 928: `planner_dial`, `plan_ranked`,
 //! `routed_shape_pick`), as values: which rung asks at all, the options, the state the answering rung reads, and
 //! the dial it runs under. The ladder itself (the question's key, its wording, the model call) is the hub's: the
-//! spine hands the question over and the answer back, and the pick goes into `plan_from_quotes` as `routed`. An
-//! abstention, an answer outside the options or a failed run hands back `None`: the deterministic pick holds.
+//! spine hands the question over, and an answer goes into `plan_from_quotes` as `routed`, which takes it only when it
+//! names a quote. With none (an abstention, a failed run) the deterministic pick holds.
 
 use serde::Serialize;
 
@@ -141,14 +141,6 @@ pub fn shape_question(need: &SpawnNeed, quotes: &[ShapeQuote], evidence: &Planne
     Some(ShapeQuestion { dial: planner_dial(rung), options, state })
 }
 
-/// The pick an answer makes: the answered candidate when it is one of the options, else `None` (the floor's
-/// pick holds). `answer` is `None` for an abstention or a failed run.
-#[must_use]
-pub fn routed_pick<'a>(question: &'a ShapeQuestion, answer: Option<&str>) -> Option<&'a str> {
-    let answer = answer?;
-    question.options.binary_search_by(|option| option.as_str().cmp(answer)).ok().map(|at| question.options[at].as_str())
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -211,17 +203,14 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_outside_the_options_or_none_keeps_the_floors_pick_and_an_option_routes_the_plan() {
+    fn a_shown_option_routes_the_plan() {
         let (need, evidence) = (need(), evidence());
         let quotes = ranked_quotes(&need, &evidence, &digest).unwrap();
         let question = shape_question(&need, &quotes, &evidence, PlannerRung::Strong, QuestionContext::default()).unwrap();
-        assert_eq!(routed_pick(&question, None), None);
-        assert_eq!(routed_pick(&question, Some("no-such-candidate")), None);
         let thresholds = PlannerThresholds::seeded();
         let floor = plan_from_quotes(&need, quotes.clone(), &evidence, thresholds, None, &digest).unwrap();
         let other = question.state.shapes.iter().find(|shown| (shown.shape.as_str(), shown.model.as_str()) != (floor.plan.shape.token().as_str(), floor.plan.model.as_str())).unwrap();
-        let picked = routed_pick(&question, Some(&other.candidate));
-        assert_eq!(picked, Some(other.candidate.as_str()));
+        let picked = Some(other.candidate.as_str());
         let routed = plan_from_quotes(&need, quotes, &evidence, thresholds, picked, &digest).unwrap();
         assert_eq!((routed.plan.shape.token(), routed.plan.model.as_str()), (other.shape.clone(), other.model.as_str()));
     }

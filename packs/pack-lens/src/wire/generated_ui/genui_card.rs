@@ -7,8 +7,7 @@ use super::{
     GENERATED_UI_WIRE_VERSION, GeneratedLens, GeneratedUiActionDeclaration,
     GeneratedUiCardLifecycle, GeneratedUiCatalog, GeneratedUiCatalogVersion, GeneratedUiNode,
     GeneratedUiPrebuilt, GeneratedUiRender, GeneratedUiSegment, GeneratedUiStateSnapshot,
-    GeneratedUiSurfaceCapabilities, LensElementRef, LensLoadAction, LensVersionStamp,
-    lens_load_action,
+    GeneratedUiSurfaceCapabilities, LensElementRef,
 };
 use crate::wire::atom::{LensAtom, LensNode, LensText};
 use crate::wire::validate::{fallback_text_atom, validate_required_lens_text};
@@ -76,31 +75,6 @@ impl GeneratedUiCard {
         };
         card.validate()?;
         Ok(card)
-    }
-
-    /// The same card, authored for an app's catalog at its declared semver.
-    #[must_use]
-    pub fn with_catalog(
-        mut self,
-        catalog: GeneratedUiCatalog,
-        catalog_version: GeneratedUiCatalogVersion,
-    ) -> Self {
-        self.catalog = catalog;
-        self.catalog_version = catalog_version;
-        self
-    }
-
-    /// Attach a manifest and `$state` to an already-valid card. The card
-    /// keeps its catalog and catalog version (FIX 9893).
-    pub fn with_interactivity(
-        mut self,
-        actions: Vec<GeneratedUiActionDeclaration>,
-        state: GeneratedUiStateSnapshot,
-    ) -> Result<Self> {
-        self.actions = actions;
-        self.state = state;
-        self.validate()?;
-        Ok(self)
     }
 
     pub fn render(&self) -> Result<GeneratedUiRender> {
@@ -231,24 +205,6 @@ impl GeneratedUiCard {
             .collect()
     }
 
-    /// The card's stream for `surface` as JSON lines, one per segment.
-    pub fn json_lines_for_surface(
-        &self,
-        surface: &GeneratedUiSurfaceCapabilities,
-    ) -> Result<Vec<String>> {
-        self.segments_for_surface(surface)?
-            .iter()
-            .map(GeneratedUiSegment::to_json_line)
-            .collect()
-    }
-
-    /// Surface the stale-card decision to a shell loader. A decoded card body always
-    /// stays mountable; only the returned action says whether regeneration is owed.
-    #[must_use]
-    pub const fn load_action(&self) -> LensLoadAction {
-        lens_load_action(self.tree.version_stamp(), LensVersionStamp::current())
-    }
-
     fn validate(&self) -> Result<()> {
         if self.protocol_version != GENERATED_UI_WIRE_VERSION {
             return Err(Error::InvalidConfig(format!(
@@ -332,7 +288,7 @@ impl<'de> Deserialize<'de> for GeneratedUiCard {
 mod tests {
     use super::*;
     use crate::wire::atom::{CollectionAtom, ThrobberAtom};
-    use super::super::GeneratedUiPrimitive;
+    use super::super::{GeneratedUiPrimitive, GeneratedUiStream};
     use serde_json::json;
 
     fn id(value: &str) -> LensAtomId {
@@ -390,11 +346,11 @@ mod tests {
         assert_eq!(render.nodes[0].child_refs, [id("busy")]);
         assert_eq!(render.nodes[0].fallback_text.as_str(), "Unsupported root");
         assert_eq!(render.nodes[1].atom.default_fallback_text().as_str(), "Busy fallback");
-        let segments = card.segments_for_surface(&surface).unwrap();
-        assert_eq!(GeneratedUiRender::from_segments(&segments).unwrap(), render);
-        let lines = card.json_lines_for_surface(&surface).unwrap();
-        assert_eq!(lines.len(), segments.len());
-        assert!(lines.iter().all(|line| !line.contains('\n')));
+        let mut stream = GeneratedUiStream::new();
+        for segment in card.segments_for_surface(&surface).unwrap() {
+            stream.push(segment).unwrap();
+        }
+        assert_eq!(stream.into_render().unwrap(), render);
     }
 
     mod component_actions {

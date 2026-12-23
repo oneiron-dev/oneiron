@@ -1,9 +1,8 @@
 // PORTED FROM crates/oneiron-speech/src/tts/irodori_moss.rs @ fc850abbb26
-//! Irodori and MOSS speech: a text is split and resumed across refused sends; PCM is normalised to one form. PORT,
-//! values in and out, of `crates/oneiron-speech/src/tts/irodori_moss.rs` (531) and `tts/irodori_moss/`
-//! (`adapter.rs` 311, `submissions.rs` 96). The queue of pending and held submissions is not carried: the walk
-//! tries again; the bounds are the Settings `wire_speech_irodori.text_max_bytes`, `.voice_max_bytes` and
-//! `.pending_max`.
+//! Irodori and MOSS speech: a text is split and resumed across refused sends. PORT, values in and out, of
+//! `crates/oneiron-speech/src/tts/irodori_moss.rs` (531) and `tts/irodori_moss/` (`adapter.rs` 311,
+//! `submissions.rs` 96). The queue of pending and held submissions is not carried: the walk tries again; the bounds
+//! are the Settings `wire_speech_irodori.text_max_bytes`, `.voice_max_bytes` and `.pending_max`.
 
 use crate::forms::{Failure, FailureClass, WireResult};
 
@@ -20,29 +19,6 @@ pub struct Bounds {
     pub text_max_bytes: usize,
     pub voice_max_bytes: usize,
     pub pending_max: usize,
-}
-
-/// Old `AudioEncoding`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AudioEncoding {
-    Pcm16Le,
-    PcmF32Le,
-}
-
-/// One answer's audio as the server sent it (old `ProviderAudio`).
-#[derive(Clone, Copy, Debug)]
-pub struct ServerAudio<'a> {
-    pub encoding: AudioEncoding,
-    pub sample_rate: u32,
-    pub channels: u16,
-    pub bytes: &'a [u8],
-}
-
-/// PCM in the one form the caller gets (old `NormalizedPcm`): 16-bit little-endian, mono.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NormalizedPcm {
-    pub sample_rate: u32,
-    pub pcm16le: Vec<u8>,
 }
 
 /// A text not wholly spoken yet (old `PendingTextSubmission`).
@@ -135,32 +111,6 @@ pub fn resume_text_submission<E>(pending: &mut PendingText, max_bytes: usize, mu
     Ok(())
 }
 
-/// The unsent rest of a pending text (old FIX 10213): what the queue took stays taken and the rest is kept
-/// exactly. None when all of it went or the count is not at a character boundary of the text.
-pub fn resume_text(pending: &PendingText) -> Option<String> {
-    pending.text.get(pending.spoken_bytes..).filter(|rest| !rest.is_empty()).map(str::to_owned)
-}
-
-/// Old `handle_pcm`: mono PCM16LE AT THE RATE THE SERVER WAS CONFIGURED FOR (`configured_rate`, the old
-/// `metadata.sample_rate`), not empty, whole samples; never sliced, whatever its size. Audio at another rate is
-/// refused, never handed on to be played at the wrong speed. The old checks of the chunk order and of the answer
-/// matched to its submission need the state of the open session (need G25): not carried here.
-pub fn normalize_pcm(audio: ServerAudio<'_>, configured_rate: u32) -> WireResult<NormalizedPcm> {
-    if audio.sample_rate != configured_rate || audio.channels != 1 || audio.encoding != AudioEncoding::Pcm16Le || audio.bytes.is_empty() || audio.bytes.len() % 2 != 0 {
-        return Err(invalid("expected mono PCM16LE at the configured rate"));
-    }
-    Ok(NormalizedPcm { sample_rate: audio.sample_rate, pcm16le: audio.bytes.to_vec() })
-}
-
-/// Old `handle_error` and `ProviderFailure`: the host's bounded class, never the raw error. An unsupported
-/// configuration refuses; every other code is a runtime failure that may go again.
-pub fn classify_error(code: &str) -> Failure {
-    match code {
-        "unsupported_configuration" => Failure { detail: "unsupported_configuration".into(), ..Failure::of(FailureClass::Unsupported) },
-        _ => Failure { detail: "runtime_failure".into(), ..Failure::of(FailureClass::ServerError) },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,23 +130,6 @@ mod tests {
         assert!(split_text(Model::Moss, "hi", &"v".repeat(4097), BOUNDS).is_err());
         // One character wider than the bound goes alone.
         assert_eq!(speakable_first_piece("日本", 2), 3);
-    }
-
-    #[test]
-    fn pcm_is_mono_pcm16le_of_whole_samples_and_never_sliced() {
-        let big = vec![0u8; 2 * 1024 * 1024 + 2];
-        let audio = |encoding, channels, bytes: &[u8]| normalize_pcm(ServerAudio { encoding, sample_rate: 24_000, channels, bytes }, 24_000).map(|pcm| pcm.pcm16le.len());
-        // Audio at another rate than the server was configured for is refused (old `handle_pcm`).
-        let at_48k = ServerAudio { encoding: AudioEncoding::Pcm16Le, sample_rate: 48_000, channels: 1, bytes: &[1, 2] };
-        assert_eq!(normalize_pcm(at_48k, 24_000).unwrap_err().class, FailureClass::InvalidRequest);
-        assert!(normalize_pcm(at_48k, 48_000).is_ok());
-        assert_eq!(audio(AudioEncoding::Pcm16Le, 1, &big), Ok(big.len()));
-        assert!(audio(AudioEncoding::PcmF32Le, 1, &[0; 4]).is_err());
-        assert!(audio(AudioEncoding::Pcm16Le, 2, &[0; 4]).is_err());
-        assert!(audio(AudioEncoding::Pcm16Le, 1, &[0; 3]).is_err());
-        assert!(audio(AudioEncoding::Pcm16Le, 1, &[]).is_err());
-        assert_eq!(classify_error("unsupported_configuration").class, FailureClass::Unsupported);
-        assert_eq!(classify_error("anything").class, FailureClass::ServerError);
     }
 
     proptest! {
@@ -229,7 +162,6 @@ mod tests {
         });
         assert_eq!(refused, Err("queue full"));
         assert_eq!(pending.spoken_bytes, taken.concat().len(), "the cursor stands after the last piece taken");
-        assert_eq!(resume_text(&pending).as_deref(), Some(&text[pending.spoken_bytes..]));
         resume_text_submission(&mut pending, 12, |piece| {
             taken.push(piece.to_owned());
             Ok::<(), &str>(())
@@ -237,7 +169,7 @@ mod tests {
         .unwrap();
         assert_eq!(taken.concat(), text, "every byte once, in order");
         assert!(taken.iter().all(|piece| piece.len() <= 12), "{taken:?}");
-        assert_eq!(resume_text(&pending), None);
+        assert_eq!(pending.spoken_bytes, text.len(), "nothing is left unsent");
         assert_eq!(split_text(Model::Irodori, text, "", Bounds { text_max_bytes: 12, ..BOUNDS }).unwrap().concat(), text, "a text's submissions hold every byte of it");
     }
 }

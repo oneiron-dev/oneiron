@@ -197,34 +197,6 @@ pub struct Drafted {
     pub follow_up: Id,
 }
 
-/// One follow-up, by its record's id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FollowUpRef {
-    pub follow_up: Id,
-}
-
-/// Where a follow-up stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FollowUpState {
-    Drafted,
-    Discarded,
-    Approved,
-}
-
-/// The answer of `meetings.follow_up.discard`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FollowUpMoved {
-    pub follow_up: Id,
-    pub state: FollowUpState,
-}
-
-/// The input of `meetings.follow_up.approve`; the recipients are the frame's (`ActInput::recipients`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ApproveArgs {
-    pub follow_up: Id,
-    pub mail_account: Id,
-}
-
 /// The answer of `meetings.follow_up.approve`: mail's outgoing message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approved {
@@ -313,14 +285,4 @@ pub struct WatchRow {
     /// The morning re-ask's own moment, armed by the first ask: its tries and their window count from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub re_ask_due_ms: Option<u64>,
-}
-
-/// The state of one follow-up (the row `meetings.follow_up_state`): ids and a state, no word.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FollowUpStateRow {
-    pub follow_up: Id,
-    pub event: Id,
-    pub state: FollowUpState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outgoing: Option<Id>,
 }

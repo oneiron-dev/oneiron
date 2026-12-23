@@ -1,6 +1,6 @@
 // PORTED FROM crates/oneiron-server/src/models/worker_host/probe.rs (lines 1-32 the rules, 61-87 the two
 // qualification inputs, 521-638 the judgement of the pins) and media_worker.rs (lines 13-21, 48-67, 318-325,
-// 343-361 the render's check, 425-442 the tone) @ fc850abbb26
+// 425-442 the tone) @ fc850abbb26
 //! THE PROBE. A runtime is ready only after one actual answer, one token long, whose identity is judged against the
 //! pins (INFERENCE R2 of the old code). A pinned value the answer contradicts is `Failed` (model or tokenizer:
 //! `ModelMismatch`; runtime: `BuildMismatch`; template: `TemplateMismatch`; a draft that another draft answers:
@@ -10,7 +10,7 @@
 //! chat template unless one is pinned, and a pinned one still binds it.
 //! A speech runtime (a render or a transcription) is qualified by one actual inference over a synthetic TONE, never
 //! a person's voice and never silence (FIX 11374: a silent clip cannot tell a rendered answer from a dropped one),
-//! and judged with model and runtime required, no template; a render must be mono PCM16, not empty.
+//! and judged with model and runtime required, no template.
 //! Not kept: the HTTP and socket exchanges, the manifest fetched from the runtime's origin and its hash (the organ
 //! host's channel and the core's fingerprint), the WAV wrapping of the tone (the old `pcm16_wav`, the organ's), the
 //! media worker's activity read.
@@ -98,11 +98,6 @@ pub fn qualification_tone_pcm16() -> Vec<u8> {
             ((wave.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()
         })
         .collect()
-}
-
-/// Whether a qualification render is mono PCM16 audio at all: not empty, a whole number of samples.
-pub fn render_is_pcm16(pcm: &[u8]) -> bool {
-    !pcm.is_empty() && pcm.len().is_multiple_of(2)
 }
 
 /// A runtime's identity, as pinned or as an answer names it (old `CacheIdentity`).
@@ -307,7 +302,6 @@ mod tests {
         assert!(tone.chunks(2).any(|s| i16::from_le_bytes([s[0], s[1]]) != 0), "a tone, not silence (FIX 11374)");
         let peak = tone.chunks(2).map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs()).max().unwrap();
         assert!(peak <= 16_384, "below full scale");
-        assert!(render_is_pcm16(&[0, 1]) && !render_is_pcm16(&[]) && !render_is_pcm16(&[0, 1, 2]));
         assert_eq!(judge_media(&answered(None), &pinned(None), None), Readiness::Ready);
     }
 

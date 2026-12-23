@@ -14,7 +14,7 @@ fn the_declaration_validates_and_the_body_is_pinned_to_it() {
 
 mod the_verb_of_a_click {
     use crate::effect_class::{EFFECT_CLASSES, EFFECT_PAY, effect_class_on};
-    use crate::press::{Control, STRICTEST_FIRST, class_of_click, press_verb_of, verb_of_click};
+    use crate::press::{Control, STRICTEST_FIRST, class_of_click};
 
     use proptest::prelude::*;
 
@@ -44,7 +44,6 @@ mod the_verb_of_a_click {
             if let Some(named) = effect_class_on(&name, Some(address)).expect("within the ceiling") {
                 let got = got.expect("a classed control has a class");
                 prop_assert!(rank(got) <= rank(named), "{name:?} is {named} by its name and went as {got}");
-                prop_assert_eq!(verb_of_click(&control).expect("within the ceiling"), Some(press_verb_of(got)));
             }
             // A listing with a word this crate does not know is the strictest.
             if listed == Some(Some("browser.not_a_class")) {

@@ -68,7 +68,7 @@ Old paths are those of the old repository; lines by `wc -l`.
 | The leaves, tokens and validators | PORT | 3,694 | `wire/atom/{atom_scalars,atom_leaves,atom_node}.rs`, `wire/{validate,wire_ids}.rs`, `wire/generated_ui/{genui_expr,genui_state,genui_catalog,genui_envelope}.rs` | 3,774 |
 | Render validation, cards, streams and patches | PORT | 2,552 | `wire/generated_ui/{genui_render,genui_card,genui_decode,genui_stream,genui_json_patch,genui_app_catalog}.rs`, `error.rs` | 2,594 |
 | The fingerprint and its diff | PORT | 524 | `wire/generated_ui/genui_fingerprint.rs` | 592 |
-| The atoms' enum, the control family, the healing of a cut card | COPY | 1,051 | `wire/atom/atom_enum.rs`, `wire/self_ui.rs`, `wire/generated_ui/genui_heal.rs` | 1,049 |
+| The atoms' enum, the control family (the healing of a cut card is not kept: no code called it) | COPY | 1,051 | `wire/atom/atom_enum.rs`, `wire/self_ui.rs` | 851 |
 | The module files and the serde helper | COPY | 128 | the three `mod.rs`, `wire/wire_limits.rs` | 128 |
 | The bounds as one value (three constants of the old wire) | new | 0 | `wire/bounds.rs` | 198 |
 | The binding of an atom to a row, and of an action to those rows | PORT, in part | 2,184 | `body/render.rs`, `file.rs` | 457 |

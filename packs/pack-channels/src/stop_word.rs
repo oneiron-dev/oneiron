@@ -65,17 +65,6 @@ pub fn mention_is_a_stop(text: &str, proof: Option<&MentionProof>, stop_words: &
     is_stop_word(rest, stop_words) && proof.is_some_and(|proof| proof.addressed_to_the_receiver && proof.receiving_bots.iter().any(|bot| bot == account))
 }
 
-/// The whole rule for one message that came in: its own words are a stop word and nothing else; or, for a
-/// message that has a subject (a mail), its subject is one after its reply prefixes are cut; or it mentions the
-/// bot that received it, PROVED by the platform, and the rest is one. The prefixes are cut off a SUBJECT only: a
-/// chat message `Re: STOP` is no stop.
-/// Old `stop_reply.rs`, `message_is_stop_reply`.
-pub fn message_is_a_stop(text: &str, subject: Option<&str>, proof: Option<&MentionProof>, stop_words: &[String]) -> bool {
-    is_stop_word(text, stop_words)
-        || subject.is_some_and(|subject| is_stop_word(&without_reply_prefixes(subject), stop_words))
-        || mention_is_a_stop(text, proof, stop_words)
-}
-
 /// Who a stop opts out: the SENDER of the message, by the address the platform named. In a conversation of
 /// several (a group, a room) that is the member who wrote it, NEVER the conversation: an event whose sender is
 /// its conversation's own id names no member, and then nobody is opted out. Only a message is a stop.
@@ -86,13 +75,11 @@ pub fn stop_target(event: &EventIn) -> Option<String> {
 }
 
 /// What an exchange writes on its contact.
-/// Old `comm/projector.rs`, the three of `PROJECTOR_RULES` this pack keeps.
+/// Old `comm/projector.rs`, the one of `PROJECTOR_RULES` this pack keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContactMark {
     /// The contact was last touched now.
     LastTouch,
-    /// The contact's stop: written in the commit of the landing, before any wake.
-    Stop,
 }
 
 /// The mark a send leaves on its contact: the last touch, and ONLY for a send the service confirmed. A send that
@@ -101,12 +88,6 @@ pub enum ContactMark {
 // WAITS[G87]: a contact's marks are Memory's and no move of the contract writes one yet.
 pub fn mark_of_a_send(state: DeliveryState) -> Option<ContactMark> {
     (state == DeliveryState::Delivered).then_some(ContactMark::LastTouch)
-}
-
-/// The mark a landed message leaves on its sender: the stop for a stop, else the last touch of a reply.
-/// Old `comm/projector.rs`, the rules for `InboundStop` and `InboundReply`.
-pub fn mark_of_a_message(is_a_stop: bool) -> ContactMark {
-    if is_a_stop { ContactMark::Stop } else { ContactMark::LastTouch }
 }
 
 #[cfg(test)]
@@ -126,7 +107,6 @@ mod tests {
         let words = old_words();
         for text in ["STOP", " stop\n", "Ｓｔｏｐ", "unsubscribe", "配信停止", "\t停止 "] {
             assert!(is_stop_word(text, &words), "{text:?}");
-            assert!(message_is_a_stop(text, None, None, &words), "{text:?}");
         }
         for text in ["please stop", "STOP!", "", "stopp", "s t o p"] {
             assert!(!is_stop_word(text, &words), "{text:?}");
@@ -143,16 +123,10 @@ mod tests {
         assert_eq!(without_reply_prefixes("RE:fw:  FWD: stop "), "stop ");
         assert_eq!(without_reply_prefixes("Ｒｅ: STOP"), "STOP", "the fold comes before the cut");
         assert_eq!(without_reply_prefixes("Reply: STOP"), "Reply: STOP");
-        assert!(message_is_a_stop("see the subject", Some("Re: Fwd: STOP"), None, &words));
-        assert!(message_is_a_stop("", Some("re: 配信停止"), None, &words));
-        assert!(!message_is_a_stop("", Some("Re:"), None, &words));
-        assert!(!message_is_a_stop("", Some("Re: please STOP sending"), None, &words));
-        // The old rule the first port widened: the prefixes are cut off a subject only. A chat message that
-        // reads `Re: STOP` is no stop; the same words as a mail's subject are; a stop word as the message's own
-        // words is one with or without a subject.
-        assert!(!message_is_a_stop("Re: STOP", None, None, &words), "a chat message with a reply prefix is no stop");
-        assert!(!message_is_a_stop("Re: STOP", Some("our meeting"), None, &words), "nor are a mail's own words with a prefix");
-        assert!(message_is_a_stop("STOP", Some("our meeting"), None, &words));
+        let is_stop = |subject: &str| is_stop_word(&without_reply_prefixes(subject), &words);
+        assert!(is_stop("Re: Fwd: STOP") && is_stop("re: 配信停止"));
+        assert!(!is_stop("Re:") && !is_stop("Re: please STOP sending"));
+        assert!(!is_stop_word("Re: STOP", &words), "the words themselves keep their prefix");
     }
 
     /// A leading mention names one account of ASCII letters and digits and hands back the rest; anything else
@@ -177,8 +151,8 @@ mod tests {
         let bots = ["BOT1".to_owned()];
         let proved = MentionProof { addressed_to_the_receiver: true, receiving_bots: &bots };
         assert!(mention_is_a_stop("<@BOT1> stop", Some(&proved), &words));
-        assert!(message_is_a_stop(" <@BOT1> STOP ", None, Some(&proved), &words));
-        assert!(!message_is_a_stop("<@BOT1> stop", None, None, &words), "no proof: the message goes on");
+        assert!(mention_is_a_stop(" <@BOT1> STOP ", Some(&proved), &words));
+        assert!(!mention_is_a_stop("<@BOT1> stop", None, &words), "no proof: the message goes on");
         assert!(!mention_is_a_stop("<@U999> stop", Some(&proved), &words), "a mention of another account");
         assert!(!mention_is_a_stop("<@BOT1> stop", Some(&MentionProof { addressed_to_the_receiver: false, ..proved }), &words));
         assert!(!mention_is_a_stop("<@BOT1> stop", Some(&MentionProof { receiving_bots: &[], ..proved }), &words));
@@ -208,7 +182,7 @@ mod tests {
     }
 
     /// Old `comm/projector.rs`: the last touch is written for a send the service CONFIRMED and for no other
-    /// state; a landed stop is the contact's stop, a landed reply its last touch.
+    /// state.
     #[test]
     fn only_a_confirmed_send_touches_its_contact() {
         use DeliveryState::*;
@@ -216,7 +190,6 @@ mod tests {
         for state in [Sending, Failed, Unknown, Cancelled, Held, Suppressed] {
             assert_eq!(mark_of_a_send(state), None, "{state:?}");
         }
-        assert_eq!((mark_of_a_message(true), mark_of_a_message(false)), (ContactMark::Stop, ContactMark::LastTouch));
     }
 
     proptest! {
