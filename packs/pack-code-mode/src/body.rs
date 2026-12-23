@@ -26,6 +26,7 @@ use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{
     Batch, BlobHash, ByteRange, CORE_PREFIXES, Draft, Expected, KindDecl, RowKey, View,
 };
+use core_pack_api::rows::time::GuestPhase;
 use core_pack_api::runner::{
     self, HelpFacts, ImportAnswer, RunnerDrop, RunnerStart, RunnerStep, TrapText,
 };
@@ -252,6 +253,7 @@ impl CodeModeBody {
         core: &dyn CoreCalls,
         mut args: ExecuteInput,
     ) -> Result<Answer, Refusal> {
+        let prep_span = core.guest_span(GuestPhase::Prepare);
         let Program {
             code,
             lane,
@@ -276,7 +278,8 @@ impl CodeModeBody {
         crate::script_program::authored_script(code.as_bytes())
             .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the program is no text"))?;
         // Before anything is written: a script that would be refused is not kept for a review either.
-        prepare(args.language, &code, &args.imports, &args.input)?;
+        let screened = prepare(args.language, &code, &args.imports, &args.input)?;
+        drop(prep_span);
         let seed = seed_of(cx.act);
         let guest_input = GuestInput {
             input: args.input.clone(),
@@ -355,7 +358,15 @@ impl CodeModeBody {
         if !stored.vault_own && review_waits(cx) {
             return self.park_for_review(cx, view, core, &stored, Attempt::Execute, batch);
         }
-        self.run_and_record(cx, view, core, &stored, Attempt::Execute, batch)
+        self.run_and_record(
+            cx,
+            view,
+            core,
+            &stored,
+            Attempt::Execute,
+            batch,
+            Some(screened),
+        )
     }
 
     /// The run kept, unrun, awaiting review: its end row says so and no guest is started. CHOICE[CMODE-4]: the yes is
@@ -432,9 +443,10 @@ impl CodeModeBody {
         if !stored.vault_own && (review_waits(cx) || review_waits_at(core, &stored.place)) {
             return self.park_for_review(cx, view, core, &stored, attempt, Batch::new());
         }
-        self.run_and_record(cx, view, core, &stored, attempt, Batch::new())
+        self.run_and_record(cx, view, core, &stored, attempt, Batch::new(), None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_and_record(
         &self,
         cx: &ActContext,
@@ -443,9 +455,11 @@ impl CodeModeBody {
         stored: &StoredRun,
         attempt: Attempt<'_>,
         batch: Batch,
+        prepared: Option<Screened>,
     ) -> Result<Answer, Refusal> {
         let journal = attempt.journal();
-        let (ran, declarations_dts) = self.run_program(cx, view, core, stored, attempt)?;
+        let (ran, declarations_dts) =
+            self.run_program(cx, view, core, stored, attempt, prepared)?;
         let Ran {
             state,
             output,
@@ -490,8 +504,9 @@ impl CodeModeBody {
         core: &dyn CoreCalls,
         stored: &StoredRun,
         attempt: Attempt<'_>,
+        prepared: Option<Screened>,
     ) -> Result<(Ran, Option<String>), Refusal> {
-        let run = || match stage_guest(cx, core, stored, attempt)? {
+        let run = || match stage_guest(cx, core, stored, attempt, prepared)? {
             StagedGuest::Ready(guest, declarations_dts) => {
                 let ran = self.run_guest(cx, view, core, stored, attempt, guest)?;
                 Ok((ran, declarations_dts))
@@ -570,7 +585,7 @@ impl CodeModeBody {
         core: &dyn CoreCalls,
         stored: &StoredRun,
         attempt: Attempt<'_>,
-        guest: ReadyGuest,
+        mut guest: ReadyGuest,
     ) -> Result<Ran, Refusal> {
         let journal = attempt.journal();
         let mut cursor = JournalCursor::new(journal).answering_failed_calls();
@@ -600,9 +615,32 @@ impl CodeModeBody {
                 let stands = first.filter(|first| ran.failed_again_as(first));
                 return Ok(stands.unwrap_or(ran));
             };
-            let help = guest.help.as_ref().filter(|_| *import == runner::HELP);
-            let answer = if let Some(help) = help {
-                help.clone()
+            let answer = if *import == runner::HELP {
+                if let Some(help) = &guest.help {
+                    help.clone()
+                } else {
+                    let list_verbs = Name::new("pack.list_verbs");
+                    let listed = {
+                        let _span = core.guest_span(GuestPhase::ListVerbs);
+                        attempt.call(core, &list_verbs, &ActInput::default().encode())
+                    };
+                    match ImportAnswer::from_inner_call(listed) {
+                        Ok(listed) => {
+                            let answer = help_answer(cx, core, &listed);
+                            guest.help = Some(answer.clone());
+                            answer
+                        }
+                        Err(held_id) => {
+                            drop_guest(core, instance);
+                            return Ok(Ran::stopped(
+                                RunState::EndedOnHeld {
+                                    held: Some(held_id.0),
+                                },
+                                calls,
+                            ));
+                        }
+                    }
+                }
             } else if cursor.is_complete() {
                 let place = guest.placed_by_input.contains(import).then_some(cx.place);
                 let by_a_body = core.called_by_a_body();
@@ -804,13 +842,9 @@ fn prepare(
         ProgramLanguage::Python => screen(code, imports),
         ProgramLanguage::JavaScript | ProgramLanguage::TypeScript => {
             std::str::from_utf8(input).map_err(|_| unreadable("the JavaScript input"))?;
-            let allowed = imports
-                .iter()
-                .map(|name| name.as_str().to_owned())
-                .collect();
-            let program = typed_prepare::prepare_program(language, code, &allowed)
+            let source = typed_prepare::prepare_js_source_cached(language, code)
                 .map_err(|why| Refusal::new(words::SCRIPT_REFUSED, why.to_string()))?;
-            Ok(Screened::JavaScript(program.source))
+            Ok(Screened::JavaScript(source))
         }
     }
 }
@@ -850,17 +884,26 @@ fn stage_guest(
     core: &dyn CoreCalls,
     stored: &StoredRun,
     attempt: Attempt<'_>,
+    prepared: Option<Screened>,
 ) -> Result<StagedGuest, Refusal> {
     let input = &stored.guest_input.input;
-    let screened = prepare(stored.language, &stored.code, &stored.imports, input)?;
+    let screened = match prepared {
+        Some(screened) => screened,
+        None => {
+            let _span = core.guest_span(GuestPhase::Prepare);
+            prepare(stored.language, &stored.code, &stored.imports, input)?
+        }
+    };
     // One listing, read as the caller: the JavaScript lane's surface and `help` are made of it, and it says of each
-    // verb the program calls with args where its place is read from. A program that calls none needs neither. A caller
-    // the Gate shows no listing gets no place filled: which verbs these are is never guessed.
+    // verb the program calls with args where its place is read from. A `codemode.view` block with no imports needs no
+    // verb bindings and no `.d.ts`; if it calls `help(...)`, `run_guest` fetches the listing lazily on demand.
     let by_a_body = core.called_by_a_body();
     let by_args = |import: &Name| !is_whole_frame(import, &stored.framed, by_a_body);
-    let reads_listing =
-        matches!(screened, Screened::JavaScript(_)) || stored.imports.iter().any(by_args);
+    let view_without_imports = matches!(attempt, Attempt::View(_)) && stored.imports.is_empty();
+    let reads_listing = (!view_without_imports && matches!(screened, Screened::JavaScript(_)))
+        || stored.imports.iter().any(by_args);
     let listed = if reads_listing {
+        let _span = core.guest_span(GuestPhase::ListVerbs);
         let list_verbs = Name::new("pack.list_verbs");
         let listed = attempt.call(core, &list_verbs, &ActInput::default().encode());
         match ImportAnswer::from_inner_call(listed) {
@@ -870,21 +913,35 @@ fn stage_guest(
     } else {
         None
     };
+    let _surface_span = core.guest_span(GuestPhase::Surface);
     let listing = match &listed {
         Some(ImportAnswer::Answered { output }) => Some(output.as_slice()),
         _ => None,
     };
     let mut imports = stored.imports.clone();
     let mut help = None;
-    let (program, input, declarations_dts) = match screened {
-        Screened::Python(code) => (code.into_bytes(), forms::encode(&stored.guest_input), None),
+    let (program, input, declarations_dts, placed_by_input) = match screened {
+        Screened::Python(code) => (
+            code.into_bytes(),
+            forms::encode(&stored.guest_input),
+            None,
+            listing
+                .map(caller_surface::placed_by_input)
+                .unwrap_or_default(),
+        ),
         Screened::JavaScript(source) => {
             let only = attempt.only(&stored.imports);
-            let (prelude, declarations_dts) = listing
-                .and_then(|bytes| {
-                    caller_surface::guest_surface(bytes, stored.ids, only, &stored.imports).ok()
+            let want_dts = matches!(attempt, Attempt::Execute);
+            let (prelude, declarations_dts, placed_by_input) = listing
+                .map(|bytes| {
+                    caller_surface::guest_surface_and_placed(
+                        bytes,
+                        stored.ids,
+                        only,
+                        &stored.imports,
+                        want_dts,
+                    )
                 })
-                .map(|s| (s.js_globals, Some(s.declarations_dts)))
                 .unwrap_or_default();
             let declarations_dts = declarations_dts.map(|verbs| HELP_DTS.to_owned() + &verbs);
             imports.push(runner::HELP);
@@ -897,14 +954,16 @@ fn stage_guest(
                     "the program with its caller surface exceeds the fence's size limit",
                 ));
             }
-            (runnable.into_bytes(), input.clone(), declarations_dts)
+            (
+                runnable.into_bytes(),
+                input.clone(),
+                declarations_dts,
+                placed_by_input,
+            )
         }
     };
     let guest = ContentHash(core.stage_blob(&program)?.0);
     let start = RunnerStart::new(guest, input, stored.language.fence(), imports);
-    let placed_by_input = listing
-        .map(caller_surface::placed_by_input)
-        .unwrap_or_default();
     let ready = ReadyGuest {
         start,
         placed_by_input,
@@ -1123,12 +1182,14 @@ fn runner_step(
     op: Name,
     bytes: Vec<u8>,
 ) -> Result<(RunnerStep, Option<TrapText>), Refusal> {
+    let _span = core.guest_span(GuestPhase::Runner);
     let call = PortCall::new(runner::PORT, op);
     let (answer, said) = runner::with_trap_text(|| core.call_port(&call, &bytes, None));
     Ok((read_step(&answer.answered()?)?, said))
 }
 
 fn drop_guest(core: &dyn CoreCalls, instance: runner::RunnerInstance) {
+    let _span = core.guest_span(GuestPhase::Runner);
     let call = PortCall::new(runner::PORT, runner::DROP);
     let _ = core.call_port(&call, &RunnerDrop { instance }.encode(), None);
 }

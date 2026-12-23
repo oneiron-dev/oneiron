@@ -75,7 +75,7 @@ pub(crate) mod opening;
 pub(crate) mod runner;
 mod seat;
 mod text;
-mod view_read;
+pub(super) mod view_read;
 
 #[cfg(feature = "opened_for_its_tests")]
 /// The most calls inside calls that run at one moment: a body's call of a verb, or of a port's filler.
@@ -91,12 +91,16 @@ pub(crate) const MAX_NESTED: u8 = 8;
 /// this machine, sealed, from its staging on, until its act's commit binds it or the act ends (`super::go_on`).
 pub(crate) type Staged = std::collections::BTreeMap<BlobHash, StagedPart>;
 
-/// One part a body staged: what Secret's scan found in it while its bytes were in hand.
+/// One part a body staged: what Secret's scan found in it while its bytes were in hand, or
+/// ephemeral in-memory bytes for a read-only act that cannot bind a blob to a stored row.
 #[derive(Clone, Debug)]
 pub(crate) struct StagedPart {
     /// The first pattern of Secret's scan in the part, and the first other than that one: with them the scan's
     /// answer for any one allowed pattern is known without the bytes ([`StagedPart::pattern_other_than`]).
     found: (Option<Name>, Option<Name>),
+    /// Present only for a read-only act's ephemeral staging (e.g., `codemode.view` guest code),
+    /// kept in memory for the act's life and never written to disk or bound via `UseBlob`.
+    ephemeral: Option<Vec<u8>>,
 }
 
 impl StagedPart {
@@ -108,7 +112,23 @@ impl StagedPart {
             .and_then(|first| core_secret::scan::first_pattern_in_stored(bytes, Some(first)));
         StagedPart {
             found: (first, next),
+            ephemeral: None,
         }
+    }
+
+    fn ephemeral(bytes: Vec<u8>) -> StagedPart {
+        StagedPart {
+            found: (None, None),
+            ephemeral: Some(bytes),
+        }
+    }
+
+    pub(crate) fn ephemeral_bytes(&self) -> Option<&[u8]> {
+        self.ephemeral.as_deref()
+    }
+
+    pub(crate) fn on_disk(&self) -> bool {
+        self.ephemeral.is_none()
     }
 
     /// The first pattern in the part other than `allowed`: what `first_pattern_in_stored(bytes, allowed)` answers.
@@ -1691,6 +1711,8 @@ impl CoreCalls for GateCalls<'_> {
     calls_act::slot_act_spent_micros!();
 
     calls_act::slot_reads_end_by!();
+
+    calls_act::slot_guest_span!();
 
     calls_models::slot_made_with_of_version!();
 

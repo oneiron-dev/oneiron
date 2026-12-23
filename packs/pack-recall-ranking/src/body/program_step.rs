@@ -12,6 +12,7 @@ use crate::words;
 use core_pack_api::ServedLink;
 use core_pack_api::base::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::time::GuestPhase;
 use serde::{Deserialize, Serialize};
 
 /// The read of Code Mode a program runs through.
@@ -27,6 +28,7 @@ impl Run<'_> {
         step: &ProgramStep,
         characters: Option<u32>,
     ) -> Result<Decision, Name> {
+        let input_span = self.asked.core.guest_span(GuestPhase::PackInput);
         let input = ProgramAsked {
             question: self.asked.args.question.trim().to_owned(),
             round,
@@ -44,7 +46,12 @@ impl Run<'_> {
             language: Language::JavaScript,
         };
         let sources = vec![CodeAskedSource::Code(code)];
-        let answer = asked_as_viewer(self.asked, &CODE_VIEW, &CodeAsked { sources })?;
+        drop(input_span);
+        let answer = {
+            let _view_span = self.asked.core.guest_span(GuestPhase::ViewCall);
+            asked_as_viewer(self.asked, &CODE_VIEW, &CodeAsked { sources })?
+        };
+        let _decode_span = self.asked.core.guest_span(GuestPhase::PackInput);
         let decision: Decision =
             serde_json::from_slice(&ended_by(&answer)?).map_err(|_| words::STEP_NOT_RUN)?;
         let legs = match &decision.next {

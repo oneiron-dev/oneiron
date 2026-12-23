@@ -53,10 +53,14 @@ impl CodeModeBody {
             Ok(output)
         };
         let run = || -> Result<Ran, Refusal> {
-            let program = program_of(cx, view, core, &source, &code)?;
+            let (program, screened) = {
+                let _span = core.guest_span(GuestPhase::Prepare);
+                let program = program_of(cx, view, core, &source, &code)?;
+                // As at an opening: a program that would be refused does not wait for a review either.
+                let screened = prepare(language, &program.code, &imports, &input)?;
+                (program, screened)
+            };
             program.record.into_iter().for_each(note);
-            // As at an opening: a program that would be refused does not wait for a review either.
-            prepare(language, &program.code, &imports, &input)?;
             // In the form the runner's path takes a run. No record holds this one: its id is this act's.
             let block = StoredRun {
                 run: cx.act,
@@ -78,7 +82,8 @@ impl CodeModeBody {
             if !block.vault_own && review_waits(cx) {
                 return Ok(Ran::stopped(RunState::AwaitingReview, Vec::new()));
             }
-            let (ran, _) = self.run_program(cx, view, core, &block, Attempt::View(&read))?;
+            let (ran, _) =
+                self.run_program(cx, view, core, &block, Attempt::View(&read), Some(screened))?;
             Ok(ran)
         };
         let state = match run() {

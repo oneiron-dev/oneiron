@@ -572,3 +572,29 @@ fn a_question_is_written_as_the_read_of_a_lens() {
         assert_eq!(encode(&question), encode(&kept));
     }
 }
+
+/// A `codemode.view` block with no imports skips eager `pack.list_verbs`, yet still answers
+/// `await help()` lazily when the program asks for it.
+#[test]
+fn a_view_block_without_imports_still_answers_help_lazily() {
+    let mut v = vault();
+    let sources = json!([{
+        "Code": {
+            "handle": "help-only",
+            "code": "const text = await help('tasks'); finish(text);",
+            "source": "Vault",
+            "imports": [],
+            "input": [],
+            "language": "javascript"
+        }
+    }]);
+    let answer = view(&mut v, None, sources).remove(0);
+    assert_eq!(answer["state"]["Ran"]["state"], "Finished", "{answer}");
+    let output = answer["state"]["Ran"]["output"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        output.contains("tasks"),
+        "expected tasks help text: {output}"
+    );
+}

@@ -552,7 +552,9 @@ fn a_program_is_shown_as_much_of_a_row_as_its_plan_says_and_the_asker_all_of_it(
         const { rows } = JSON.parse(input);
         const sum = (text) => {
             let sum = 1;
-            for (const letter of text) sum = (sum * 31 + letter.charCodeAt(0)) % 65521;
+            for (const _ of [0, 1]) {
+                for (const letter of text) sum = (sum * 31 + letter.charCodeAt(0)) % 65521;
+            }
             return sum;
         };
         const order = rows.map((row) => ({ row: row.n, score: 1 + sum(row.text) }));

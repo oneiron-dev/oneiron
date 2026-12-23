@@ -154,6 +154,7 @@ impl<'g> GateCalls<'g> {
         post: InnerActPost,
         ran: Box<NestedOutcome>,
         gate_cut_refused: bool,
+        seq_before: u64,
     ) -> InnerCall {
         let key = crate::effect::IntentKey {
             call: post.call,
@@ -183,9 +184,13 @@ impl<'g> GateCalls<'g> {
                 self.walk_stopped.set(true);
             }
         }
-        // Needs BOOK-N2 and EXP-N1: the inner act committed, so this act's view reads the store as
-        // that commit left it and the body is shown the rows its own inner act just wrote.
-        if !gate.read_only_eval && matches!(answer, CallAnswer::Done { .. }) {
+        // Needs BOOK-N2 and EXP-N1: when the inner act committed, this act's view reads the store as
+        // that commit left it and the body is shown the rows its own inner act just wrote. Plain
+        // viewer reads leave nothing (`seq` unchanged), so keep the outer view's snapshot and caches.
+        if !gate.read_only_eval
+            && gate.seq() != seq_before
+            && matches!(answer, CallAnswer::Done { .. })
+        {
             self.header
                 .memory
                 .act_view()
@@ -275,10 +280,18 @@ impl<'g> GateCalls<'g> {
                 "the Gate is already lent to a call of this body",
             ));
         };
+        let seq_before = gate.seq();
         let cut_scope =
             super::run_cut::ForwardCutScope::enter_if(prep.post.forwarded, prep.post.call);
         let ran = run_nested_boxed(&mut gate, prep.post.call, prep.prepared, self.times);
         let gate_cut_refused = cut_scope.into_gate_cut_refused();
-        self.finish_inner_act(&mut gate, verb, prep.post, ran, gate_cut_refused)
+        self.finish_inner_act(
+            &mut gate,
+            verb,
+            prep.post,
+            ran,
+            gate_cut_refused,
+            seq_before,
+        )
     }
 }

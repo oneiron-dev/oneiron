@@ -22,7 +22,11 @@ pub(super) fn is_plain_read(
 ) -> bool {
     let reads = matches!(judged.verb.access, core_pack_api::Access::Read)
         && plan.end == ReceiptEnd::Applied;
-    let alone = !matches!(f.origin, Origin::Nested { .. })
+    // Viewer reads (`read_as_viewer`) are held to the pure read contract in every nested act
+    // (no writes, effects, losses, spends, holds, or leaving the vault), so they leave no signed
+    // receipt or journal sync of their own unless a hook adds a row beside the receipt.
+    let alone = (!matches!(f.origin, Origin::Nested { .. })
+        || super::nested::view_read::in_view_read())
         && !f.went_on_before()
         && judged.audience.route.is_none();
     let stays = matches!(after, hands::After::Nothing)

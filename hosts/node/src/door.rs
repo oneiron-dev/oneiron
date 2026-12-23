@@ -108,7 +108,7 @@ use core_gate::types::CallReq;
 use core_gate::types::{CallAnswer, CallId};
 use core_people::Presented;
 use core_rows::scope::Place;
-use core_rows::time::{ReadKind, Step, StepHandle, StepObserver};
+use core_rows::time::{GuestPhase, ReadKind, Step, StepHandle, StepObserver};
 use core_vault::SignedAct;
 use host_door_client::{BEAT, Caller, fresh_bytes};
 use serde::de;
@@ -172,6 +172,9 @@ pub const TURN_TRACE_VAR: &str = "ONEIRON_TURN_TRACE";
 ///   line that are recorded are answered one after another, never beside each other: each record is of its own call.
 /// - `host.reads: <verb> rows=<us> words=<us> vector=<us> time=<us> walk=<us>` behind the record of a call that read
 ///   more than rows: what its `memory_reads` was made of (`core_rows::time::ReadKind`).
+/// - `host.guest: <verb> runs=<n> view_call=<us> pack_input=<us> prepare=<us> list_verbs=<us> surface=<us> runner=<us>
+///   wasm_start=<us> wasm_run=<us> wasm_drop=<us>` behind the record of a call that ran a code guest: what its
+///   code-guest work inside `pack_body` was made of (`core_rows::time::GuestPhase`).
 ///
 /// `tools/stopwatch.sh --probes` and `tools/vault_at_size.py` read it.
 pub const STEP_PROFILE_VAR: &str = "ONEIRON_STEP_PROFILE";
@@ -3357,6 +3360,12 @@ fn say_steps(steps: &StepHandle) {
         record.push_str(&format!("\nhost.reads: {verb}"));
         for (kind, us) in ReadKind::ALL.into_iter().zip(times.by_kind) {
             record.push_str(&format!(" {}={us}", kind.name()));
+        }
+    }
+    if let Some(guest) = steps.guest_times() {
+        record.push_str(&format!("\nhost.guest: {verb} runs={}", guest.runs));
+        for phase in GuestPhase::ALL {
+            record.push_str(&format!(" {}={}", phase.name(), guest.of(phase)));
         }
     }
     let _ = writeln!(io::stderr().lock(), "{record}");

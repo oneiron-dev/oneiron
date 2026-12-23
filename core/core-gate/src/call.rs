@@ -4981,12 +4981,11 @@ fn write(
     };
     // Need G3: a use names bytes this very act staged. A hash alone binds nothing: a body that names the hash of
     // bytes another row keeps, which it never held, is refused, so no row of its own could open them to it.
-    if let Some(u) = out
-        .batch
-        .uses
-        .iter()
-        .find(|u| !out.staged.contains_key(&u.hash))
-    {
+    if let Some(u) = out.batch.uses.iter().find(|u| {
+        !out.staged
+            .get(&u.hash)
+            .is_some_and(nested::StagedPart::on_disk)
+    }) {
         let r = Refusal::new(
             words::LARGE_BYTES_USE_REFUSED,
             format!(

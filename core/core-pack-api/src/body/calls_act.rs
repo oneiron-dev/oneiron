@@ -39,6 +39,11 @@ macro_rules! methods {
     fn reads_end_by(&self, _deadline_ms: Option<u64>) -> Option<u64> {
         None
     }
+    /// Write-only step-profile span for a code-guest phase. Returns an inactive guard and reads no
+    /// clock whenever the host's step profile is off; exposes no timing information to the body.
+    fn guest_span(&self, _phase: core_rows::time::GuestPhase) -> core_rows::time::GuestSpan {
+        core_rows::time::GuestSpan::off()
+    }
     };
 }
 pub(super) use methods;

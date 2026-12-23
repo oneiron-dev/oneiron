@@ -54,3 +54,20 @@ macro_rules! slot_reads_end_by {
     };
 }
 pub(super) use slot_reads_end_by;
+
+macro_rules! slot_guest_span {
+    () => {
+        fn guest_span(&self, phase: core_rows::time::GuestPhase) -> core_rows::time::GuestSpan {
+            self.gate
+                .try_borrow()
+                .ok()
+                .and_then(|gate| {
+                    gate.steps_now
+                        .as_ref()
+                        .map(|(_, steps)| steps.guest_span(phase))
+                })
+                .unwrap_or_else(core_rows::time::GuestSpan::off)
+        }
+    };
+}
+pub(super) use slot_guest_span;

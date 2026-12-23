@@ -106,34 +106,48 @@ fn is_setting_proposal_verb(verb: &CatalogVerb) -> bool {
         )
 }
 
-/// `only`: the guest is handed these of the caller's verbs, and no other stands in their way.
-pub(crate) fn guest_surface(
+/// Decodes `pack.list_verbs` once, returning `(js_globals, declarations_dts, placed_by_input)`.
+/// Skips `.d.ts` emission when `want_dts` is false (e.g. `codemode.view` and `codemode.resume`).
+pub(crate) fn guest_surface_and_placed(
     bytes: &[u8],
     ids: IdView,
     only: Option<&[Name]>,
     imports: &[Name],
-) -> Result<CallerSurface, SurfaceError> {
-    let mut verbs = decode_list_verbs(bytes)?;
+    want_dts: bool,
+) -> (String, Option<String>, BTreeSet<Name>) {
+    let Ok(mut verbs) = decode_list_verbs(bytes) else {
+        return (String::new(), None, BTreeSet::new());
+    };
+    let placed: BTreeSet<Name> = verbs
+        .iter()
+        .filter(|verb| verb.place == PlaceFrom::Input)
+        .map(|verb| verb.name.clone())
+        .collect();
     if let Some(only) = only {
         verbs.retain(|verb| only.contains(&verb.name));
     }
-    match surface(&verbs, ids, imports) {
+    let built = match surface_with(&verbs, ids, imports, want_dts) {
         Err(SurfaceError::InvalidIdentifier(_)) => {
             verbs.retain(|verb| verb.name.as_str().split('.').all(identifier));
-            surface(&verbs, ids, imports)
+            surface_with(&verbs, ids, imports, want_dts)
         }
         result => result,
+    };
+    match built {
+        Ok(s) => (s.js_globals, want_dts.then_some(s.declarations_dts), placed),
+        Err(_) => (String::new(), None, placed),
     }
 }
 
 pub fn build_caller_surface(verbs: &[CatalogVerb]) -> Result<CallerSurface, SurfaceError> {
-    surface(verbs, IdView::Whole, &[])
+    surface_with(verbs, IdView::Whole, &[], true)
 }
 
-fn surface(
+fn surface_with(
     verbs: &[CatalogVerb],
     ids: IdView,
     imports: &[Name],
+    want_dts: bool,
 ) -> Result<CallerSurface, SurfaceError> {
     let mut paths: Vec<_> = verbs
         .iter()
@@ -152,7 +166,13 @@ fn surface(
     }
     let mut js_globals = String::new();
     let mut declarations_dts = String::new();
-    emit(&root, "", ids, &mut js_globals, &mut declarations_dts);
+    emit(
+        &root,
+        "",
+        ids,
+        &mut js_globals,
+        want_dts.then_some(&mut declarations_dts),
+    );
     Ok(CallerSurface {
         paths,
         js_globals,
@@ -246,33 +266,49 @@ fn insert<'a>(mut space: &mut Namespace<'a>, path: &'a Name) -> Result<(), Surfa
     Ok(())
 }
 
-fn emit(space: &Namespace<'_>, indent: &str, ids: IdView, js: &mut String, dts: &mut String) {
+fn emit(
+    space: &Namespace<'_>,
+    indent: &str,
+    ids: IdView,
+    js: &mut String,
+    mut dts: Option<&mut String>,
+) {
     let top = indent.is_empty();
     let view = ids.argument();
     for (key, member) in space {
         if top {
             js.push_str(&format!("const {key} = "));
-            dts.push_str("declare ");
+            if let Some(d) = dts.as_deref_mut() {
+                d.push_str("declare ");
+            }
         } else {
             // Computed keys also treat __proto__ as an ordinary member.
             js.push_str(&format!("{indent}[\"{key}\"]: "));
-            dts.push_str(indent);
+            if let Some(d) = dts.as_deref_mut() {
+                d.push_str(indent);
+            }
         }
         match member {
             Member::Verb(path) => {
                 js.push_str(&format!(
                     "async (input) => globalThis.__callVerb(\"{path}\", input{view})"
                 ));
-                dts.push_str(&format!(
-                    "function {key}(input: unknown): Promise<unknown>;\n"
-                ));
+                if let Some(d) = dts.as_deref_mut() {
+                    d.push_str(&format!(
+                        "function {key}(input: unknown): Promise<unknown>;\n"
+                    ));
+                }
             }
             Member::Namespace(child) => {
                 js.push_str("Object.freeze({ __proto__: null,\n");
-                dts.push_str(&format!("namespace {key} {{\n"));
-                emit(child, &format!("{indent}  "), ids, js, dts);
+                if let Some(d) = dts.as_deref_mut() {
+                    d.push_str(&format!("namespace {key} {{\n"));
+                }
+                emit(child, &format!("{indent}  "), ids, js, dts.as_deref_mut());
                 js.push_str(&format!("{indent}}})"));
-                dts.push_str(&format!("{indent}}}\n"));
+                if let Some(d) = dts.as_deref_mut() {
+                    d.push_str(&format!("{indent}}}\n"));
+                }
             }
         }
         js.push_str(if top { ";\n" } else { ",\n" });

@@ -46,11 +46,23 @@ macro_rules! slot_stage_blob {
                 ),
             ));
         }
-        let part = StagedPart::scanned(bytes);
-        crate::commit::stage_blob(&mut gate, bytes)?;
-        // Each open act holds what it staged (S71's second reading, HIGH): an inner act that stages and binds the same
-        // bytes gives back its own hold at its end, and the outer act's hold keeps the file until the outer act ends.
-        gate.staged_parts.push(hash);
+        let is_read = gate
+            .tables
+            .verbs
+            .get(&self.header.act.verb)
+            .is_some_and(|verb| !verb.decl.is_write());
+        let part = if is_read {
+            // A read verb cannot write rows or bind `UseBlob`, so keep staged bytes (such as guest
+            // code in `codemode.view`) in memory for this act alone without disk encryption/fsync.
+            StagedPart::ephemeral(bytes.to_vec())
+        } else {
+            let part = StagedPart::scanned(bytes);
+            crate::commit::stage_blob(&mut gate, bytes)?;
+            // Each open act holds what it staged (S71's second reading, HIGH): an inner act that stages and binds the same
+            // bytes gives back its own hold at its end, and the outer act's hold keeps the file until the outer act ends.
+            gate.staged_parts.push(hash);
+            part
+        };
         staged.insert(hash, part);
         self.staged_sum.set(held.saturating_add(size));
         Ok(hash)

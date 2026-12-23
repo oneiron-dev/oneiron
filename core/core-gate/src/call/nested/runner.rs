@@ -323,92 +323,102 @@ impl GateCalls<'_> {
                 "this host runs no guest: it handed the vault no runner",
             ));
         };
+        let active_steps = gate.steps_now.as_ref().map(|(_, steps)| steps.clone());
         local.read_bounds(&|key| gate.machine_setting_in_force(key));
+        local.observe_steps(active_steps);
         gate.ports.runner = Some(local);
-        let (handle, step) = if call.operation == runner::START {
-            let start = RunnerStart::read(request).ok_or_else(unreadable)?;
-            // The code is bytes this act staged in this act (a part whose staging was refused is none) and the Store
-            // still holds staged, never bytes by a hash alone.
-            let hash = BlobHash(start.guest.0);
-            let code = if self.staged.borrow().contains_key(&hash) {
-                crate::commit::staged_blob(gate, &hash)?
+        let result = (|| -> Result<PortAnswer, Refusal> {
+            let (handle, step) = if call.operation == runner::START {
+                let start = RunnerStart::read(request).ok_or_else(unreadable)?;
+                // The code is bytes this act staged in this act (a part whose staging was refused is none) and the Store
+                // still holds staged, never bytes by a hash alone.
+                let hash = BlobHash(start.guest.0);
+                let code = match self.staged.borrow().get(&hash) {
+                    Some(part) => match part.ephemeral_bytes() {
+                        Some(bytes) => Some(bytes.to_vec()),
+                        None => crate::commit::staged_blob(gate, &hash)?,
+                    },
+                    None => None,
+                };
+                let Some(code) = code else {
+                    return Err(Refusal::new(
+                        runner::GUEST_NOT_STAGED,
+                        "the guest names no bytes this act staged",
+                    ));
+                };
+                let now = gate.store.snapshot();
+                let Gate { ports, runner, .. } = &mut *gate;
+                let local = ports.runner.as_deref_mut().expect("checked above");
+                runner.forget_landed(&now);
+                let handle = *digest(
+                    PURPOSE_RUNNER_HANDLE,
+                    &[&self.random.0, &slot.0.to_stored()],
+                )
+                .as_bytes();
+                match runner.start(handle, (act, self.outer), &start, &boot, local) {
+                    Ok(instance) => (handle, local.start(act, instance, &start, &code)),
+                    Err(diverged) => return Ok(PortAnswer::Answered(diverged.encode())),
+                }
+            } else if call.operation == runner::RESUME {
+                let resume = RunnerResume::read(request).ok_or_else(unreadable)?;
+                let Gate { ports, runner, .. } = &mut *gate;
+                let Some((handle, binding)) = runner.of(&act, &resume.instance) else {
+                    return Err(not_waiting("no such instance of this act"));
+                };
+                if binding.waits != Some(resume.step) {
+                    return Err(not_waiting("the guest waits on another step, or on none"));
+                }
+                // The guest is handed the answer of THIS run, never one kept from an earlier run: bytes the Gate withholds
+                // today (a `DoneNotAtHand`, a row erased during a hold) reach no guest. A replay that then asks otherwise
+                // is ended by `after`.
+                binding.waits = None;
+                (
+                    handle,
+                    ports
+                        .runner
+                        .as_deref_mut()
+                        .expect("checked above")
+                        .resume(act, &resume),
+                )
+            } else if call.operation == runner::DROP {
+                let drop = RunnerDrop::read(request).ok_or_else(unreadable)?;
+                let Gate { ports, runner, .. } = &mut *gate;
+                if let Some((_, binding)) = runner.of(&act, &drop.instance)
+                    && binding.waits.take().is_some()
+                {
+                    ports
+                        .runner
+                        .as_deref_mut()
+                        .expect("checked above")
+                        .drop_guest(act, &drop);
+                }
+                return Ok(PortAnswer::Answered(Vec::new()));
             } else {
-                None
-            };
-            let Some(code) = code else {
                 return Err(Refusal::new(
-                    runner::GUEST_NOT_STAGED,
-                    "the guest names no bytes this act staged",
+                    crate::words::NOT_AVAILABLE_HERE,
+                    format!("the port {} has no operation {}", call.port, call.operation),
                 ));
             };
-            let now = gate.store.snapshot();
             let Gate { ports, runner, .. } = &mut *gate;
             let local = ports.runner.as_deref_mut().expect("checked above");
-            runner.forget_landed(&now);
-            let handle = *digest(
-                PURPOSE_RUNNER_HANDLE,
-                &[&self.random.0, &slot.0.to_stored()],
-            )
-            .as_bytes();
-            match runner.start(handle, (act, self.outer), &start, &boot, local) {
-                Ok(instance) => (handle, local.start(act, instance, &start, &code)),
-                Err(diverged) => return Ok(PortAnswer::Answered(diverged.encode())),
+            let binding = runner.slots.get_mut(&handle).expect("bound above");
+            let step = binding.after(step);
+            // A guest that waits on no import of the caller's is ended (one the runner ended already: nothing to do).
+            if binding.waits.is_none() {
+                local.drop_guest(
+                    act,
+                    &RunnerDrop {
+                        instance: binding.instance,
+                    },
+                );
             }
-        } else if call.operation == runner::RESUME {
-            let resume = RunnerResume::read(request).ok_or_else(unreadable)?;
-            let Gate { ports, runner, .. } = &mut *gate;
-            let Some((handle, binding)) = runner.of(&act, &resume.instance) else {
-                return Err(not_waiting("no such instance of this act"));
-            };
-            if binding.waits != Some(resume.step) {
-                return Err(not_waiting("the guest waits on another step, or on none"));
-            }
-            // The guest is handed the answer of THIS run, never one kept from an earlier run: bytes the Gate withholds
-            // today (a `DoneNotAtHand`, a row erased during a hold) reach no guest. A replay that then asks otherwise
-            // is ended by `after`.
-            binding.waits = None;
-            (
-                handle,
-                ports
-                    .runner
-                    .as_deref_mut()
-                    .expect("checked above")
-                    .resume(act, &resume),
-            )
-        } else if call.operation == runner::DROP {
-            let drop = RunnerDrop::read(request).ok_or_else(unreadable)?;
-            let Gate { ports, runner, .. } = &mut *gate;
-            if let Some((_, binding)) = runner.of(&act, &drop.instance)
-                && binding.waits.take().is_some()
-            {
-                ports
-                    .runner
-                    .as_deref_mut()
-                    .expect("checked above")
-                    .drop_guest(act, &drop);
-            }
-            return Ok(PortAnswer::Answered(Vec::new()));
-        } else {
-            return Err(Refusal::new(
-                crate::words::NOT_AVAILABLE_HERE,
-                format!("the port {} has no operation {}", call.port, call.operation),
-            ));
-        };
-        let Gate { ports, runner, .. } = &mut *gate;
-        let local = ports.runner.as_deref_mut().expect("checked above");
-        let binding = runner.slots.get_mut(&handle).expect("bound above");
-        let step = binding.after(step);
-        // A guest that waits on no import of the caller's is ended (one the runner ended already: nothing to do).
-        if binding.waits.is_none() {
-            local.drop_guest(
-                act,
-                &RunnerDrop {
-                    instance: binding.instance,
-                },
-            );
+            runner.forget_past_the_bounds(local);
+            Ok(PortAnswer::Answered(step.encode()))
+        })();
+        if let Some(local) = gate.ports.runner.as_deref_mut() {
+            local.observe_steps(None);
         }
-        runner.forget_past_the_bounds(local);
-        Ok(PortAnswer::Answered(step.encode()))
+        result
     }
 }
 

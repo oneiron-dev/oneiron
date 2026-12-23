@@ -480,6 +480,18 @@ pub trait InProgramFence: Send + Sync {
         input: &[u8],
         fuel: &mut u64,
     ) -> Result<Box<dyn InProgramGuest>, Name>;
+
+    /// Like [`Self::load`], carrying the outer call's step-profile handle when profiling is on
+    /// (`None` when off, reading no clock).
+    fn load_observed(
+        &self,
+        code: &[u8],
+        input: &[u8],
+        fuel: &mut u64,
+        _steps: Option<core_rows::time::StepHandle>,
+    ) -> Result<Box<dyn InProgramGuest>, Name> {
+        self.load(code, input, fuel)
+    }
 }
 
 /// The answer to the import [`HELP`]: the facts its text is worded from, each as the program's caller is told it.

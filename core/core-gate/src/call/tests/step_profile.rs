@@ -69,3 +69,41 @@ fn a_core_verb_answered_by_a_step_of_the_gates_has_a_whole_profile() {
         assert!(reads.is_some_and(|reads| reads > 0), "{verb}: {times:?}");
     }
 }
+
+/// A viewer read (`CoreCalls::read_as_viewer`) inside a plain read leaves no stored receipt of its
+/// own (no extra commit / journal sync), and when the step profile is off `guest_span` reads zero
+/// clocks.
+#[test]
+fn a_viewer_read_leaves_no_stored_receipt_and_profile_off_reads_no_clock() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let key = core_secret::FileKey::generate();
+    let (store, writer) = Store::open(dir.path(), key, "viewer plain read").expect("store opens");
+    let mut gate = bench_on((store, writer), None);
+    let readings = Arc::new(AtomicU64::new(0));
+    let count = Arc::clone(&readings);
+    let observer = Arc::new(StepObserver::new(Arc::new(move || {
+        count.fetch_add(1, Ordering::Relaxed)
+    })));
+    observer.switch(false, None);
+    gate.ports.steps = Some(observer.clone());
+
+    let seq_before = gate.seq();
+    let receipts_before = receipts(&gate).len();
+    let verb = core_base::register::Name::new("pack.list_verbs");
+    let answer = done(gate.call(
+        req("list", verb, ActInput::default().encode(), None),
+        at(40),
+    ));
+    assert!(!answer.0.is_empty());
+    assert_eq!(gate.seq(), seq_before, "plain read writes no commit");
+    assert_eq!(
+        receipts(&gate).len(),
+        receipts_before,
+        "plain read writes no receipt"
+    );
+    assert_eq!(
+        readings.load(Ordering::Relaxed),
+        0,
+        "step profile off reads zero clocks"
+    );
+}

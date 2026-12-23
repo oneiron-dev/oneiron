@@ -132,7 +132,7 @@ by.
   by the write alone. A claim says the time it holds, and a record the moment it was put with, where it was.
 - The programs of a plan are told the place of each row in each list only where the plan holds one: no other plan pays
   for it.
-- THE CAP. A step of a program has `machine.code_guest.budget` units of fuel (200,000,000 unless the Owner set another
+- THE CAP. A step of a program has `machine.code_guest.budget` units of fuel (2,000,000,000 unless the Owner set another
   number), and a program and its input 1 MiB each. `Process::ProgramShown` cuts the text each row is shown with, not
   the row that is served. Proved over 960,000 bytes of text: whole texts run out of the fuel, 800 characters of each do
   not. It is a case of its own at the end of `Process`: a field added to `ProgramStep` would stand in the middle of a

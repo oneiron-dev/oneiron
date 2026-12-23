@@ -1,10 +1,12 @@
 //! Prepare a guest program for its in-program fence. Only syntax, not TypeScript
 //! type compatibility, is a condition of admission.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::runner::{FENCE_IN_PROGRAM, FENCE_JS_IN_PROGRAM};
 use oxc_allocator::Allocator;
@@ -226,6 +228,114 @@ pub fn prepare_program(
     prepare_js(language, source, source_type, path)
 }
 
+const PREPARE_CACHE_LIMIT: usize = 128;
+const PURPOSE_PREPARED_JS: Purpose = Purpose::new("codemode.prepared_js");
+
+#[derive(Default)]
+struct PreparedCache {
+    by_key: BTreeMap<(Id, usize), String>,
+    order: VecDeque<(Id, usize)>,
+}
+
+fn prepared_cache() -> &'static Mutex<PreparedCache> {
+    static CACHE: OnceLock<Mutex<PreparedCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(PreparedCache::default()))
+}
+
+/// Prepares JavaScript or TypeScript to runnable JS source, caching successful outputs by the
+/// digest of `(language, source)` and skipping source-map construction when unused.
+pub(crate) fn prepare_js_source_cached(
+    language: ProgramLanguage,
+    source: &str,
+) -> Result<String, PrepareError> {
+    if source.len() > MAX_PREPARED_BYTES {
+        return Err(PrepareError::InputTooLarge {
+            bytes: source.len(),
+            max: MAX_PREPARED_BYTES,
+        });
+    }
+    let (source_type, path) = match language {
+        ProgramLanguage::JavaScript => (SourceType::mjs(), Path::new("program.js")),
+        ProgramLanguage::TypeScript => (SourceType::ts(), Path::new("program.ts")),
+        ProgramLanguage::Python => {
+            return Err(PrepareError::UnsupportedLanguage("python".to_owned()));
+        }
+    };
+    let key = (
+        Id::of(PURPOSE_PREPARED_JS, &[&[language as u8], source.as_bytes()]),
+        source.len(),
+    );
+    if let Ok(cache) = prepared_cache().lock()
+        && let Some(hit) = cache.by_key.get(&key)
+    {
+        return Ok(hit.clone());
+    }
+    let compiled = prepare_js_source(source, source_type, path)?;
+    if let Ok(mut cache) = prepared_cache().lock()
+        && !cache.by_key.contains_key(&key)
+    {
+        if cache.order.len() >= PREPARE_CACHE_LIMIT
+            && let Some(oldest) = cache.order.pop_front()
+        {
+            cache.by_key.remove(&oldest);
+        }
+        cache.order.push_back(key);
+        cache.by_key.insert(key, compiled.clone());
+    }
+    Ok(compiled)
+}
+
+fn prepare_js_source(
+    source: &str,
+    source_type: SourceType,
+    path: &Path,
+) -> Result<String, PrepareError> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, source_type).parse();
+    let syntax = |message, labels: &[LabeledSpan]| PrepareError::SyntaxError {
+        message,
+        position: position(source, diagnostic_offset(labels).unwrap_or(0)),
+    };
+    let mut errors = parsed.diagnostics.errors();
+    let error = if parsed.fatal_error {
+        errors.last()
+    } else {
+        errors.next()
+    };
+    if let Some(error) = error {
+        return Err(syntax(error.to_string(), &error.labels));
+    }
+    let mut program = parsed.program;
+    if source_type.is_typescript() {
+        let bound = SemanticBuilder::new().with_enum_eval(true).build(&program);
+        let result = Transformer::new(&allocator, path, &TransformOptions::default())
+            .build_with_scoping(bound.semantic.into_scoping(), &mut program);
+        if let Some(error) = result.diagnostics.errors().next() {
+            return Err(PrepareError::TransformError {
+                message: error.to_string(),
+                position: diagnostic_offset(&error.labels).map(|at| position(source, at)),
+            });
+        }
+        program.body.retain(|stmt| {
+            !stmt
+                .as_module_declaration()
+                .is_some_and(|decl| decl.is_export() && decl.span().is_unspanned())
+        });
+    }
+    let diagnostics = SemanticBuilder::new_compiler().build(&program).diagnostics;
+    if let Some(error) = diagnostics.errors().next() {
+        return Err(syntax(error.to_string(), &error.labels));
+    }
+    let generated = Codegen::new().build(&program);
+    if generated.code.len() > MAX_PREPARED_BYTES {
+        return Err(PrepareError::OutputTooLarge {
+            bytes: generated.code.len(),
+            max: MAX_PREPARED_BYTES,
+        });
+    }
+    Ok(generated.code)
+}
+
 fn prepare_js(
     language: ProgramLanguage,
     source: &str,
@@ -427,5 +537,26 @@ mod tests {
                 Err(PrepareError::PythonScreenRefused(why))
             );
         }
+    }
+
+    #[test]
+    fn cached_js_prepare_matches_prepare_program_and_handles_errors() {
+        let js = "const x = JSON.parse(input); finish(String(x.n + 1));";
+        let ts = "const add = (a: number, b: number): number => a + b; finish(String(add(2, 3)));";
+        for (lang, src) in [(JavaScript, js), (TypeScript, ts)] {
+            let full = prepare_program(lang, src, &BTreeSet::new()).unwrap();
+            let first = prepare_js_source_cached(lang, src).unwrap();
+            let second = prepare_js_source_cached(lang, src).unwrap();
+            assert_eq!(first, full.source);
+            assert_eq!(second, full.source);
+        }
+        assert!(matches!(
+            prepare_js_source_cached(JavaScript, "const x: number = 1;"),
+            Err(PrepareError::SyntaxError { .. })
+        ));
+        assert!(matches!(
+            prepare_js_source_cached(JavaScript, &"a".repeat(MAX_PREPARED_BYTES + 1)),
+            Err(PrepareError::InputTooLarge { .. })
+        ));
     }
 }

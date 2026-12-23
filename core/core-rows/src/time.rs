@@ -185,6 +185,60 @@ impl ReadKind {
     }
 }
 
+/// The parts of a code guest's execution inside a call's `pack_body` span, in the order the
+/// `host.guest:` companion line prints them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum GuestPhase {
+    /// Whole span around `pack-recall-ranking`'s call to `codemode.view` (0 for direct Code Mode calls).
+    ViewCall,
+    /// `pack-recall-ranking`'s input building / serialization and decision decoding around `codemode.view`.
+    PackInput,
+    /// Code Mode's source read and preparation (`program_of`, `prepare`).
+    Prepare,
+    /// Code Mode's `pack.list_verbs` call inside `stage_guest`.
+    ListVerbs,
+    /// Code Mode's caller surface, `placed_by_input`, `help_answer`, and `stage_blob` in `stage_guest`.
+    Surface,
+    /// Runner port + host runner wrapper overhead (runner port time minus Wasmtime start/run/drop).
+    Runner,
+    /// Wasmtime instance start (`Store::new` + `instantiate_async`).
+    WasmStart,
+    /// Wasmtime guest execution (`call_run_step`, excluding host import waits).
+    WasmRun,
+    /// Wasmtime `Store` and guest drop.
+    WasmDrop,
+}
+
+impl GuestPhase {
+    /// The nine phases, in the order `host.guest:` prints them.
+    pub const ALL: [GuestPhase; 9] = [
+        GuestPhase::ViewCall,
+        GuestPhase::PackInput,
+        GuestPhase::Prepare,
+        GuestPhase::ListVerbs,
+        GuestPhase::Surface,
+        GuestPhase::Runner,
+        GuestPhase::WasmStart,
+        GuestPhase::WasmRun,
+        GuestPhase::WasmDrop,
+    ];
+
+    /// The phase's name in a profile.
+    pub const fn name(self) -> &'static str {
+        match self {
+            GuestPhase::ViewCall => "view_call",
+            GuestPhase::PackInput => "pack_input",
+            GuestPhase::Prepare => "prepare",
+            GuestPhase::ListVerbs => "list_verbs",
+            GuestPhase::Surface => "surface",
+            GuestPhase::Runner => "runner",
+            GuestPhase::WasmStart => "wasm_start",
+            GuestPhase::WasmRun => "wasm_run",
+            GuestPhase::WasmDrop => "wasm_drop",
+        }
+    }
+}
+
 /// One phase of a start or a stop, as the profile tells it: its name, how long it took, and by how many bytes the
 /// heap grew (or shrank) while it ran (0 where the host counts no heap).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,6 +407,8 @@ impl StepObserver {
             read_us: std::array::from_fn(|_| AtomicU64::new(0)),
             in_named: AtomicBool::new(false),
             reads: AtomicU64::new(0),
+            guest_us: std::array::from_fn(|_| AtomicU64::new(0)),
+            guest_runs: AtomicU64::new(0),
             kept: OnceLock::new(),
         };
         marks.whole[0].store(self.read(), Ordering::Relaxed);
@@ -394,6 +450,9 @@ struct Marks {
     reads: AtomicU64,
     /// A read of a kind Memory's door answers is open: a raw read inside it is counted, and its time is that read's.
     in_named: AtomicBool,
+    /// Spans of code-guest phases inside the body's span, summed by [`GuestPhase`], and guest run count.
+    guest_us: [AtomicU64; 9],
+    guest_runs: AtomicU64,
     /// The verb a host keeps the call's record under, once the call met what the record asks.
     kept: OnceLock<String>,
 }
@@ -466,6 +525,43 @@ impl StepHandle {
             kind,
             began: (marks.clock)(),
         })
+    }
+
+    /// Opens a write-only span for a code-guest phase while the body's span is open; outside it,
+    /// returns an inactive guard and reads no clock.
+    pub fn guest_span(&self, phase: GuestPhase) -> GuestSpan {
+        if !self.0.in_body.load(Ordering::Relaxed) {
+            return GuestSpan::off();
+        }
+        let began = (self.0.clock)();
+        GuestSpan(Some(ActiveGuestSpan {
+            marks: Arc::clone(&self.0),
+            phase,
+            began,
+        }))
+    }
+
+    /// Notes that a code guest ran during this call (while the body's span is open).
+    pub fn note_guest_run(&self) {
+        if self.0.in_body.load(Ordering::Relaxed) {
+            self.0.guest_runs.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Sub-breakdown of code-guest phases recorded during this call; `None` when no code guest ran.
+    pub fn guest_times(&self) -> Option<GuestTimes> {
+        let runs = self.0.guest_runs.load(Ordering::Relaxed);
+        if runs == 0 {
+            return None;
+        }
+        let mut by_phase =
+            std::array::from_fn(|phase| self.0.guest_us[phase].load(Ordering::Relaxed));
+        let wasm = by_phase[GuestPhase::WasmStart as usize]
+            .saturating_add(by_phase[GuestPhase::WasmRun as usize])
+            .saturating_add(by_phase[GuestPhase::WasmDrop as usize]);
+        by_phase[GuestPhase::Runner as usize] =
+            by_phase[GuestPhase::Runner as usize].saturating_sub(wasm);
+        Some(GuestTimes { runs, by_phase })
     }
 
     /// Keeps the call's record under `verb`, once: the host's word that the call is one a profile records.
@@ -553,6 +649,47 @@ impl StepTimes {
     /// The length of one step.
     pub fn of(&self, step: Step) -> u64 {
         self.steps[step as usize]
+    }
+}
+
+/// Write-only span of one code-guest phase ([`StepHandle::guest_span`]): dropped, it adds its
+/// length to the call's step profile. Exposes no clock reading or elapsed duration to its holder.
+pub struct GuestSpan(Option<ActiveGuestSpan>);
+
+struct ActiveGuestSpan {
+    marks: Arc<Marks>,
+    phase: GuestPhase,
+    began: u64,
+}
+
+impl GuestSpan {
+    /// An inactive span that reads no clock and records nothing.
+    pub fn off() -> Self {
+        Self(None)
+    }
+}
+
+impl Drop for GuestSpan {
+    fn drop(&mut self) {
+        if let Some(active) = self.0.take() {
+            let took = (active.marks.clock)().saturating_sub(active.began);
+            active.marks.guest_us[active.phase as usize].fetch_add(took, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Code-guest phase lengths for a call that ran at least one code guest, in microseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestTimes {
+    pub runs: u64,
+    /// Lengths by [`GuestPhase`], in [`GuestPhase::ALL`]'s order.
+    pub by_phase: [u64; 9],
+}
+
+impl GuestTimes {
+    /// The length of one code-guest phase.
+    pub fn of(&self, phase: GuestPhase) -> u64 {
+        self.by_phase[phase as usize]
     }
 }
 
@@ -785,6 +922,65 @@ mod tests {
         handle.keep("notes.find");
         handle.keep("notes.create");
         assert_eq!(handle.kept(), Some("notes.find"));
+    }
+
+    /// Code-guest phase spans record only inside the body's span, subtract Wasmtime phases from the
+    /// enclosing runner span, and read no clock outside the body or when off.
+    #[test]
+    fn guest_phases_record_when_in_body_and_read_no_clock_outside_or_when_off() {
+        let (clock, readings) = script(vec![1; 64]);
+        let handle = StepObserver::new(clock).line_read();
+        let before = readings.load(Ordering::Relaxed);
+        drop(GuestSpan::off());
+        drop(handle.guest_span(GuestPhase::Prepare));
+        handle.note_guest_run();
+        assert_eq!(
+            readings.load(Ordering::Relaxed),
+            before,
+            "no clock read outside body or when off"
+        );
+        assert_eq!(handle.guest_times(), None);
+
+        for step in [Step::Parse, Step::Admission, Step::PackBody] {
+            handle.begin(step);
+        }
+        assert_eq!(handle.guest_times(), None, "none until a guest runs");
+        handle.note_guest_run();
+        {
+            let _view = handle.guest_span(GuestPhase::ViewCall);
+            drop(handle.guest_span(GuestPhase::Prepare));
+            {
+                let _runner = handle.guest_span(GuestPhase::Runner);
+                drop(handle.guest_span(GuestPhase::WasmStart));
+                drop(handle.guest_span(GuestPhase::WasmRun));
+                drop(handle.guest_span(GuestPhase::WasmDrop));
+            }
+        }
+        let guest = handle.guest_times().expect("a guest ran");
+        assert_eq!(guest.runs, 1);
+        assert_eq!(guest.of(GuestPhase::Prepare), 1);
+        assert_eq!(guest.of(GuestPhase::WasmStart), 1);
+        assert_eq!(guest.of(GuestPhase::WasmRun), 1);
+        assert_eq!(guest.of(GuestPhase::WasmDrop), 1);
+        // Runner span opened before WasmStart (t0), WasmStart/Run/Drop each took 1 (6 ticks total inside),
+        // and runner closed at t0+7 => runner total 7 minus wasm (3) = 4.
+        assert_eq!(guest.of(GuestPhase::Runner), 4);
+        assert!(guest.of(GuestPhase::ViewCall) > guest.of(GuestPhase::Runner));
+        let names: Vec<&str> = GuestPhase::ALL.iter().map(|phase| phase.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "view_call",
+                "pack_input",
+                "prepare",
+                "list_verbs",
+                "surface",
+                "runner",
+                "wasm_start",
+                "wasm_run",
+                "wasm_drop",
+            ]
+        );
     }
 
     proptest::proptest! {

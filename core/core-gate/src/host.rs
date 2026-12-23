@@ -56,6 +56,9 @@ pub trait LocalRunner: Send {
     /// Before every call of the port: `in_force` gives the value a Setting has on this machine now (`None`: no such
     /// key is declared), so a bound the Owner changes holds from the next step on. By default nothing is read.
     fn read_bounds(&mut self, _in_force: &dyn Fn(&Name) -> Option<Value>) {}
+    /// Hands the host's step-profile handle for the current outer call (`None` when profiling is
+    /// off or once the call ends). By default ignored.
+    fn observe_steps(&mut self, _steps: Option<core_rows::time::StepHandle>) {}
     /// The first step of a guest of `code` (the bytes `start.guest` names, which the act staged) under `instance`.
     fn start(
         &mut self,

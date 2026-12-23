@@ -26,6 +26,7 @@ use core_base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::runner::{IMPORT_NOT_NAMED, STEP_NOT_WAITING, leave_trap_text};
 use core_pack_api::{ContentHash, ImportAnswer, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
+use core_rows::time::StepHandle;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -78,6 +79,7 @@ struct Waiting {
 pub struct Runner {
     fences: BTreeMap<Name, Arc<dyn InProgramFence>>,
     waiting: BTreeMap<RunnerInstance, Waiting>,
+    steps: Option<StepHandle>,
 }
 
 impl Runner {
@@ -89,7 +91,11 @@ impl Runner {
         if let Some((name, _)) = fences.iter().find(|(name, _)| name.as_str().starts_with(NATIVE_FENCES)) {
             return Err(Refusal::new(FENCE_NOT_PROVED, format!("{name} is the name of a native fence of the host's, not an interpreter's")));
         }
-        Ok(Runner { fences: fences.into_iter().collect(), waiting: BTreeMap::new() })
+        Ok(Runner { fences: fences.into_iter().collect(), waiting: BTreeMap::new(), steps: None })
+    }
+
+    pub fn observe_steps(&mut self, steps: Option<StepHandle>) {
+        self.steps = steps;
     }
 
     /// The first step of a guest under `instance` (through the Gate, a new instance for each START); `code` is the
@@ -105,9 +111,12 @@ impl Runner {
         if ContentHash::of(code) != start.guest {
             return RunnerStep::Trapped { word: GUEST_NOT_PINNED };
         }
+        if let Some(steps) = &self.steps {
+            steps.note_guest_run();
+        }
         // The load is the first step's: its time and its fuel count from here.
         let (started, mut fuel) = (Instant::now(), budget.fuel);
-        let loaded = fence.load(code, &start.input, &mut fuel);
+        let loaded = fence.load_observed(code, &start.input, &mut fuel, self.steps.clone());
         // A load that ends past the step's time, whatever it gave, or that spent all its fuel and gave a word, is out
         // of budget: the guest it gave is never entered.
         match loaded {
@@ -195,6 +204,9 @@ impl core_gate::types::LocalRunner for BoundedRunner {
             // As every knob of a machine: 0, or less, is no cap.
             self.budget.fuel = if units > 0 { units as u64 } else { u64::MAX };
         }
+    }
+    fn observe_steps(&mut self, steps: Option<StepHandle>) {
+        self.runner.observe_steps(steps);
     }
     fn start(&mut self, act: [u8; 32], instance: RunnerInstance, start: &RunnerStart, code: &[u8]) -> RunnerStep {
         self.runner.start(Caller(act), instance, start, code, &self.budget)

@@ -15,6 +15,7 @@ use crate::runner::{GuestStep, InProgramFence, InProgramGuest};
 use core_base::register::Name;
 use core_pack_api::ImportAnswer;
 use core_pack_api::runner::{HELP, IMPORT_HELD, TrapText, run_expired};
+use core_rows::time::{GuestPhase, GuestSpan, StepHandle};
 use model_view::{Call, View};
 use serde_json::{Value, json};
 use std::future::poll_fn;
@@ -98,38 +99,84 @@ impl QuickJs {
         project: Arc<Project>,
         look_every: Option<u64>,
     ) -> Program {
+        self.program_observed(request, forms, project, look_every, None)
+    }
+
+    fn program_observed(
+        &self,
+        request: String,
+        forms: Arc<Forms>,
+        project: Arc<Project>,
+        look_every: Option<u64>,
+        steps: Option<StepHandle>,
+    ) -> Program {
         let port = Arc::default();
-        let step = Step::new(request, forms, project, Arc::clone(&port));
+        let step = Step::new(request, forms, project, Arc::clone(&port), steps.clone());
         Program {
             port,
-            run: Box::pin(Self::run(self.0.clone(), step, look_every)),
+            run: Some(Box::pin(Self::run(
+                self.0.clone(),
+                step,
+                look_every,
+                steps.clone(),
+            ))),
             said: None,
+            steps,
         }
     }
 
-    async fn run(pre: GuestPre<Step>, step: Step, look_every: Option<u64>) -> Ended {
+    async fn run(
+        pre: GuestPre<Step>,
+        step: Step,
+        look_every: Option<u64>,
+        steps: Option<StepHandle>,
+    ) -> Ended {
         let budget = step.port.lock().unwrap().fuel;
+        let start_span = steps.as_ref().map(|s| s.guest_span(GuestPhase::WasmStart));
         let mut store = Store::new(pre.engine(), step);
         store.limiter(|step| &mut step.limits);
-        store.set_fuel(budget)?;
-        store.fuel_async_yield_interval(look_every)?;
-        let result = async {
-            let guest = pre.instantiate_async(&mut store).await?;
-            guest.call_run_step(&mut store, RUN).await
+        let setup = (|| -> wasmtime::Result<()> {
+            store.set_fuel(budget)?;
+            store.fuel_async_yield_interval(look_every)?;
+            Ok(())
+        })();
+        let inst = match setup {
+            Ok(()) => pre.instantiate_async(&mut store).await,
+            Err(e) => Err(e),
+        };
+        drop(start_span);
+        let result = match inst {
+            Ok(guest) => {
+                store.data_mut().run_span =
+                    steps.as_ref().map(|s| s.guest_span(GuestPhase::WasmRun));
+                let res = guest.call_run_step(&mut store, RUN).await;
+                store.data_mut().run_span = None;
+                res
+            }
+            Err(e) => Err(e),
+        };
+        let remaining_fuel = store.get_fuel();
+        if let Ok(fuel) = remaining_fuel {
+            store.data().port.lock().unwrap().fuel = fuel;
         }
-        .await;
-        store.data().port.lock().unwrap().fuel = store.get_fuel()?;
+        let said_flag = store.data().said;
+        let output = std::mem::take(&mut store.data_mut().output);
+        {
+            let _drop_span = steps.as_ref().map(|s| s.guest_span(GuestPhase::WasmDrop));
+            drop(store);
+        }
+        remaining_fuel?;
         let step = match result? {
             Ok(step) => step,
             // RUN finished with the whole text of the error before it threw on.
-            Err(_) if store.data().said => {
-                let said = String::from_utf8_lossy(&store.data().output);
+            Err(_) if said_flag => {
+                let said = String::from_utf8_lossy(&output);
                 return Ok(Err(TrapText::new(&said)));
             }
             Err(said) => return Ok(Err(uncaught(&said))),
         };
         wasmtime::ensure!(step.proposals.is_empty(), "unexpected guest proposals");
-        Ok(Ok(store.into_data().output))
+        Ok(Ok(output))
     }
 }
 
@@ -182,7 +229,17 @@ impl InProgramFence for Projecting {
         &self,
         code: &[u8],
         input: &[u8],
+        fuel: &mut u64,
+    ) -> Result<Box<dyn InProgramGuest>, Name> {
+        self.load_observed(code, input, fuel, None)
+    }
+
+    fn load_observed(
+        &self,
+        code: &[u8],
+        input: &[u8],
         _fuel: &mut u64,
+        steps: Option<StepHandle>,
     ) -> Result<Box<dyn InProgramGuest>, Name> {
         let request = request(code, input).map_err(|_| GUEST_TRAPPED)?;
         // Only a JS start loads and proves it, never a Python step or host startup.
@@ -192,11 +249,12 @@ impl InProgramFence for Projecting {
             .as_ref()
             .ok_or(crate::child::FENCE_NOT_PROVED)?;
         let (forms, project) = (self.forms.clone(), self.project.clone());
-        Ok(Box::new(fence.program(
+        Ok(Box::new(fence.program_observed(
             request,
             forms,
             project,
             Some(LOOK_EVERY),
+            steps,
         )))
     }
 }
@@ -215,9 +273,22 @@ struct Port {
 
 struct Program {
     port: Arc<Mutex<Port>>,
-    run: Pin<Box<dyn Future<Output = Ended> + Send>>,
+    run: Option<Pin<Box<dyn Future<Output = Ended> + Send>>>,
     /// What the program's uncaught error said, until the runner asks.
     said: Option<TrapText>,
+    steps: Option<StepHandle>,
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        if let Some(run) = self.run.take() {
+            let _drop_span = self
+                .steps
+                .as_ref()
+                .map(|s| s.guest_span(GuestPhase::WasmDrop));
+            drop(run);
+        }
+    }
 }
 
 impl InProgramGuest for Program {
@@ -227,17 +298,22 @@ impl InProgramGuest for Program {
             answer,
             ..Port::default()
         };
+        let Some(run) = self.run.as_mut() else {
+            return GuestStep::Trapped {
+                word: GUEST_TRAPPED,
+            };
+        };
         // A program that waits on its import goes on with the caller's resume alone. One suspended for a look
         // goes on at once, or, its run's time over, never: the runner drops it.
         let result = loop {
-            let polled = self
-                .run
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()));
+            let polled = run.as_mut().poll(&mut Context::from_waker(Waker::noop()));
             if polled.is_ready() || self.port.lock().unwrap().waits || run_expired() {
                 break polled;
             }
         };
+        if result.is_ready() {
+            self.run = None;
+        }
         let mut port = self.port.lock().unwrap();
         *fuel = port.fuel;
         let trapped = GuestStep::Trapped {
@@ -316,7 +392,8 @@ async fn verb_call(
         Ok(call) => call,
         Err(message) => return Ok((Ok(json!([DOOR_FRAME, message]).to_string()),)),
     };
-    let port = &store.data().port;
+    store.data_mut().run_span = None;
+    let port = Arc::clone(&store.data().port);
     *port.lock().unwrap() = Port {
         fuel: store.get_fuel()?,
         import: Some(GuestStep::Import {
@@ -337,6 +414,8 @@ async fn verb_call(
     })
     .await;
     store.set_fuel(budget)?;
+    let steps = store.data().steps.clone();
+    store.data_mut().run_span = steps.as_ref().map(|s| s.guest_span(GuestPhase::WasmRun));
     let step = store.data_mut();
     step.held |= answer == ImportAnswer::held();
     let said = match answer {
@@ -368,6 +447,8 @@ struct Step {
     held: bool,
     /// The output is what the program's uncaught error said, should the guest end on one.
     said: bool,
+    steps: Option<StepHandle>,
+    run_span: Option<GuestSpan>,
 }
 
 impl Step {
@@ -376,6 +457,7 @@ impl Step {
         forms: Arc<Forms>,
         project: Arc<Project>,
         port: Arc<Mutex<Port>>,
+        steps: Option<StepHandle>,
     ) -> Self {
         Self {
             request: Some(request),
@@ -391,6 +473,8 @@ impl Step {
             finished: false,
             held: false,
             said: false,
+            steps,
+            run_span: None,
         }
     }
 
@@ -542,6 +626,84 @@ mod tests {
             let used = given - fuel;
             assert!(used < 1_000_000, "the run used {used} fuel");
         }
+    }
+
+    /// Fuel consumed by one fixed JS program is deterministic and invariant across host optimizations.
+    #[test]
+    fn fixed_program_burns_exact_deterministic_fuel() {
+        const FIXED_FUEL: u64 = 732_930;
+        let js = QuickJs::admitted().unwrap();
+        let fixed_code = concat!(
+            "\n",
+            "            const { items, scale } = JSON.parse(input);\n",
+            "            let total = 0;\n",
+            "            for (let i = 0; i < items.length; i++) {\n",
+            "                const s = items[i];\n",
+            "                for (let j = 0; j < s.length; j++) {\n",
+            "                    total = (total * 31 + s.charCodeAt(j) * scale) % 1000003;\n",
+            "                }\n",
+            "            }\n",
+            "            finish(JSON.stringify({ total, count: items.length }));\n",
+            "        ",
+        )
+        .as_bytes();
+        let fixed_input = br#"{"items":["heron","lantern","bridge","weir","mill"],"scale":7}"#;
+        for _ in 0..2 {
+            let given = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
+            let mut fuel = given;
+            let mut guest = js.program(
+                request(fixed_code, fixed_input).unwrap(),
+                Arc::default(),
+                Arc::new(|_, _| None),
+                None,
+            );
+            let step = guest.step(None, &mut fuel);
+            assert!(
+                matches!(step, GuestStep::Done { ref output } if output == br#"{"total":421054,"count":5}"#),
+                "unexpected step: {step:?}"
+            );
+            assert_eq!(given - fuel, FIXED_FUEL);
+        }
+    }
+
+    /// Consecutive runs are isolated: no `globalThis` or prototype mutation leaks from a prior
+    /// normal run, uncaught error/trap, or out-of-fuel run into the next guest.
+    #[test]
+    fn consecutive_runs_are_isolated_across_normal_trap_and_out_of_fuel() {
+        let js = QuickJs::admitted().unwrap();
+        let run = |code: &[u8], limit: u64| {
+            let mut fuel = limit;
+            let mut guest = js.program(
+                request(code, b"").unwrap(),
+                Arc::default(),
+                Arc::new(|_, _| None),
+                None,
+            );
+            guest.step(None, &mut fuel)
+        };
+        let default_fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
+        assert!(matches!(
+            run(b"globalThis.leaked = 'normal'; Object.prototype.polluted = 1; finish('ok');", default_fuel),
+            GuestStep::Done { output } if output == b"ok"
+        ));
+        assert!(matches!(
+            run(
+                b"globalThis.leaked = 'trapped'; throw new Error('boom');",
+                default_fuel
+            ),
+            GuestStep::Trapped { .. }
+        ));
+        assert!(matches!(
+            run(b"globalThis.leaked = 'oof'; while (true) {}", 5_000_000),
+            GuestStep::OutOfFuel
+        ));
+        assert!(matches!(
+            run(
+                b"finish(JSON.stringify({ leaked: globalThis.leaked ?? null, polluted: ({}).polluted ?? null }));",
+                default_fuel,
+            ),
+            GuestStep::Done { output } if output == br#"{"leaked":null,"polluted":null}"#
+        ));
     }
 
     #[test]

@@ -40,6 +40,12 @@ impl Drop for Reading {
     }
 }
 
+/// True while inside [`CoreCalls::read_as_viewer`], where every nested act is held to the pure
+/// read contract (no writes, effects, losses, spends, holds, or leaving the vault).
+pub(crate) fn in_view_read() -> bool {
+    READING.get() > 0
+}
+
 /// Why `verb` may not run inside a read for a viewer: it writes, reaches an effect or a loss, spends, or leaves the
 /// vault. `None` outside such a read, and for a verb nobody declared, which the Gate refuses in its own word.
 pub(super) fn refuses(calls: &GateCalls<'_>, verb: &Name) -> Option<Refusal> {
