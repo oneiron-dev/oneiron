@@ -46,6 +46,9 @@ pub mod kinds {
     /// A run's fold state, no word of content: each ask to fold (keys, ids, the flag "in flight") and the run's count
     /// of epochs (the last number and the watermark); a table of its own, written from no row.
     pub const RUN_STATE: Name = Name::new("fold.run_state");
+    /// The forks a vault keeps of the writer's instruction (`WRITER.md`): a text document with a tree beside it, written
+    /// by the pack `documents`.
+    pub const TEXT: Name = Name::new("fold.text");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.

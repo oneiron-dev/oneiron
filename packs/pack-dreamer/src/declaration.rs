@@ -1,4 +1,4 @@
-//! The declaration of the dreamer pack: a name, no body, three kinds of Memory's rows, the keys a wake reads and
+//! The declaration of the dreamer pack: a name, no body, four kinds of Memory's rows, the keys a wake reads and
 //! fourteen files pinned by hash (the Dreamer's definition, nine recipes, two programs, the extraction prompt and the
 //! table of the Dreamer's model). No verb, no hook, nothing heard, no port offered, no role preset, no words of its own, no
 //! outside request. The ten jobs with the keys they alone read wait for need G22
@@ -14,7 +14,10 @@ use core_pack_api::rows::store::{DocumentForm, KindDecl, Shape};
 use core_pack_api::agents::AgentBrought;
 use crate::body::{self, effects, forms, outside, verbs, words};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, Undo, VerbDecl, Version, Words};
+use core_pack_api::{
+    BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, Undo, VerbDecl, Version, Words,
+    shipped_texts,
+};
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
@@ -41,7 +44,10 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     // The one coded pass (the model-call design, part e): a person's call, judged as reversible work and one-way.
     d.body = BodyForm::Compiled;
-    d.kinds = vec![note(), finding(), suggestion()];
+    // The one text a request carries, which a vault may fork (`documents.edit` by pack and path).
+    let (text, preset) = shipped_texts(kinds::TEXT, &[files::PASS]);
+    d.kinds = vec![note(), finding(), suggestion(), text];
+    d.definitions = vec![preset];
     d.keys = declared_keys();
     d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }];
     d.verbs = vec![VerbDecl::write(verbs::PASS, forms::PASS_ASKED, forms::PASS_DONE, REVERSIBLE_WORK, Undo::OneWay, &[effects::ROWS])];

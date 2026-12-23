@@ -11,6 +11,9 @@
 //! call of a pack's verb writes as an agent and accepts no claim held for a person. A class a body wrote that is
 //! NOT "a human" stands: a person's act may land a model's output as an agent's, or fetched content as outside's.
 //! It can NOT reach: a row the act's view does not give, a kind of another pack, a table of Memory's by a draft.
+//! The branches a vault keeps of a text a pack ships are read and written in [`shipped`].
+
+mod shipped;
 
 use crate::view::{BodyOf, NarrowedView};
 use core_base::fingerprint::Id;
@@ -24,6 +27,7 @@ use core_rows::memory::{
     ClaimId, EntityId, MemoryCalls, NewClaim, NewEdge, NewEntity, NewRecord, Query, RecordId,
     Source, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass,
 };
+use core_rows::shipped::{ShippedBranch, ShippedRef, ShippedText};
 use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Row, RowKey, View};
 
 /// Memory's moves for the body of one act, over the view the Gate made for it, with what the Gate read of the act
@@ -37,6 +41,8 @@ pub struct ImportFacts {
     pub machine: core_base::fingerprint::Id,
     pub owners: Vec<core_base::fingerprint::Id>,
     pub judged: Name,
+    /// Another body called this act while it ran, with words of its own choosing.
+    pub by_a_body: bool,
 }
 
 impl NarrowedView {
@@ -480,6 +486,7 @@ impl MemoryCalls for ActMemory<'_> {
         claims: Vec<(&KindDecl, NewClaim)>,
     ) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
         let kind = self.own_kind(kind)?;
+        self.puts_no_base(&kind.name)?;
         self.document_shown(kind, &new)?;
         let claims = claims
             .into_iter()
@@ -907,6 +914,7 @@ impl MemoryCalls for ActMemory<'_> {
     ) -> Result<(Version, Batch), Refusal> {
         let kind = self.writable_kind(kind)?;
         self.document_writable(document.entity, written_from)?;
+        self.line_writable(&kind.name, document)?;
         self.kept_for(
             &kind.name,
             core_memory::edit_text(
@@ -1014,6 +1022,7 @@ impl MemoryCalls for ActMemory<'_> {
     ) -> Result<(Version, Batch), Refusal> {
         let kind = self.writable_kind(kind)?;
         self.document_writable(document.entity, written_from)?;
+        self.line_writable(&kind.name, document)?;
         self.kept_for(
             &kind.name,
             core_memory::layout_ops::edit_layout(
@@ -1074,6 +1083,7 @@ impl MemoryCalls for ActMemory<'_> {
             ));
         }
         self.document_writable(into.entity, &[])?;
+        self.line_writable(&kind.name, into)?;
         self.kept_for(
             &kind.name,
             core_memory::import_document(self.0, kind, &self.proved(cx), into, from, at),
@@ -1116,6 +1126,7 @@ impl MemoryCalls for ActMemory<'_> {
             ));
         }
         self.document_writable(into.entity, &[])?;
+        self.line_writable(&kind.name, into)?;
         self.kept_for(
             &kind.name,
             core_memory::layout_ops::import_cut(self.0, kind, &self.proved(cx), into, from, at),
@@ -1168,6 +1179,7 @@ impl MemoryCalls for ActMemory<'_> {
     ) -> Result<(CutWritten, Batch), Refusal> {
         let kind = self.writable_kind(kind)?;
         self.document_writable(document.entity, written_from)?;
+        self.line_writable(&kind.name, document)?;
         self.kept_for(
             &kind.name,
             core_memory::layout_ops::edit_cut(
@@ -1198,6 +1210,7 @@ impl MemoryCalls for ActMemory<'_> {
     ) -> Result<(DocumentCut, Batch), Refusal> {
         let kind = self.writable_kind(kind)?;
         self.document_writable(document.entity, &[])?;
+        self.line_writable(&kind.name, document)?;
         self.kept_for(
             &kind.name,
             core_memory::layout_ops::take_back(
@@ -1211,6 +1224,30 @@ impl MemoryCalls for ActMemory<'_> {
             ),
             |(_, batch)| batch,
         )
+    }
+    /// A shipped text as this vault holds it, for the act's readers ([`shipped`]).
+    fn shipped_text(&self, which: ShippedRef<'_>) -> Result<Option<ShippedText>, Refusal> {
+        self.shipped_text_named(which)
+    }
+    /// The first or a further branch of a shipped text, in one batch kept for the commit ([`shipped`]).
+    fn fork_shipped(
+        &self,
+        cx: &WriteContext,
+        which: ShippedRef<'_>,
+        changes: &dyn Fn(&DocumentRead) -> Result<Vec<TextChange>, Refusal>,
+        source: Source,
+        written_from: &[RowKey],
+    ) -> Result<(ShippedBranch, Batch), Refusal> {
+        self.fork_shipped_named(cx, which, changes, source, written_from)
+    }
+    /// Which branch of a shipped text is in force ([`shipped`]); the choice is no text of anybody's, so it has no source.
+    fn select_shipped(
+        &self,
+        cx: &WriteContext,
+        entity: EntityId,
+        branch: Option<DocumentId>,
+    ) -> Result<Batch, Refusal> {
+        self.select_shipped_line(cx, entity, branch)
     }
     /// Memory's `freeze` (one exact cut marked as kept, where the REGISTERED kind asks for it), judged as
     /// [`Self::edit`] is.

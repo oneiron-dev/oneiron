@@ -41,7 +41,7 @@
 
 mod bring_in;
 mod first_commit;
-pub(crate) mod overlay;
+pub(crate) use core_gate_read::overlay;
 mod rooting;
 #[cfg(test)]
 mod tests;
@@ -539,6 +539,10 @@ impl Gate {
         // table of verbs for the bodies this machine has.
         let mut tables = open_tables_from(&core, &compiled, &view)?.tables;
         tables.line_raise_allowed = extra.line_raise_allowed;
+        // The bytes this program holds of the packs' files: what each linked body was built with, by their hash.
+        let linked = bodies.iter().flat_map(|body| body.shipped_files());
+        let linked = linked.map(|(_, bytes)| bytes);
+        tables.texts.linked = core_pack::files::text::LinkedFiles::of(linked);
         let verbs = build_verb_table(&tables, &crate::core_body::all(), &bodies, &view)?;
         let copy = copy_state_here(&view);
         let machine = machine_here(&view, &copy);
@@ -731,6 +735,7 @@ fn rebuild_with(gate: &mut Gate, core: &core_pack_api::Declaration) -> Result<()
     let view = gate.store.snapshot();
     let mut tables = open_tables_from(core, &gate.compiled, &view)?.tables;
     tables.line_raise_allowed = gate.line_raise_allowed;
+    tables.texts.linked = gate.tables.texts.linked.clone();
     let verbs = build_verb_table(&tables, &crate::core_body::all(), &gate.bodies, &view)?;
     commit::set_kinds(gate, kinds_for_store(&tables))?;
     gate.tables = Arc::new(tables);

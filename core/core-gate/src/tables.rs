@@ -1032,6 +1032,8 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
     let mut kept_kinds: Vec<(Name, KindDecl)> = Vec::new();
     // Each compiled pack the catalogue has installed, with the kinds its row puts in force.
     let mut catalogue_kinds: BTreeMap<Name, Vec<KindDecl>> = BTreeMap::new();
+    // The texts the packs in force ship, each as the pin in force declares it: never as the build does.
+    let mut texts = core_pack::files::text::Texts::default();
     for row in rows {
         let name = row.name().clone();
         if name == CORE {
@@ -1066,7 +1068,12 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
             continue;
         };
         match row.declaration(&pin.hash) {
-            Ok(decl) if decl.pin() == pin => pending.push(decl),
+            Ok(decl) if decl.pin() == pin => {
+                if row.state == PackState::Active {
+                    texts.take_in(&decl);
+                }
+                pending.push(decl);
+            }
             Ok(_) => left_out.push((
                 pin,
                 Refusal::new(core_pack::words::NOT_PROVED, format!("the declaration the catalogue holds for {name} is not the pin in force")),
@@ -1123,6 +1130,7 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
     left_out.extend(more);
     let in_force = with_catalogue_kinds(&tables.kinds, compiled, catalogue_kinds);
     tables.kinds = with_kept_kinds(&in_force, kept_kinds);
+    tables.texts = texts;
     left_out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(OpenedTables { tables, left_out, unreadable, no_pin_in_force, core_row })
 }

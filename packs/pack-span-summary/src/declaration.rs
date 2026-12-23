@@ -8,14 +8,20 @@ use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{
+    BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version,
+    Words, shipped_texts,
+};
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
 
-/// The writer's instruction: the system part of every call of the writer. The core stores and hashes it.
+/// The writer's instruction as the pack ships it: the system part of every call of the writer, whose words are those in
+/// force (`CoreCalls::text_in_force`). The core stores and hashes it.
 pub const WRITER_TEXT: &str = include_str!("../WRITER.md");
+/// The path it is declared under.
+pub const WRITER_FILE: &str = "WRITER.md";
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -35,7 +41,11 @@ pub fn level_default() -> BTreeMap<String, Value> {
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
+    // The one text a request carries, which a vault may fork (`documents.edit` by pack and path).
+    let (text, preset) = shipped_texts(kinds::TEXT, &[WRITER_FILE]);
     d.kinds = declared_kinds();
+    d.kinds.push(text);
+    d.definitions = vec![preset];
     d.effects = vec![EffectDecl { name: EFFECT_SPAN_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
@@ -50,7 +60,10 @@ pub fn declaration() -> Declaration {
     };
     // The Grant it asks for itself: what its body calls nested (every holder on the way of a nested call holds it).
     d.grant_asked = GrantAsked { powers: [calls::MEMORY_READ, calls::TALK_READ_THREAD, calls::TALK_READ_SPAN, calls::MODEL_GENERATE].into_iter().chain(calls::MODEL_INSIDE_GENERATE).collect() };
-    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("WRITER.md", WRITER_TEXT.as_bytes())];
+    d.files = vec![
+        FileDecl::of("PACK.md", PACK_TEXT),
+        FileDecl::of(WRITER_FILE, WRITER_TEXT.as_bytes()),
+    ];
     d
 }
 

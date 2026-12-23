@@ -49,6 +49,9 @@ pub use core_rows::document;
 /// Need G48: the declared layout of a document (`layout::{DocumentLayout, ContainerId, LayoutOp, LayoutChange, LayoutRead}`),
 /// declared by `rows::store::KindDecl::document_layout`.
 pub use core_rows::layout;
+/// A text a pack ships, as a vault holds it (`shipped::{ShippedRef, ShippedText, ShippedBranch}`): the values of
+/// `rows::memory::MemoryCalls::{shipped_text, fork_shipped, select_shipped}`.
+pub use core_rows::shipped;
 /// The workspace's one reader of time phrases: a phrase and the moment to read it against are handed in, an inclusive
 /// range of Unix seconds or a named refusal comes out. It reads no clock.
 pub use leaf_temporal as temporal;
@@ -63,8 +66,8 @@ pub use body::{
     EnqueueWork, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome, HookPoint,
     InnerCall, InputRead, LineRead, MODELS_OF_ACTS_PAGE, ModelOfAct, MoneyRead, NextMove,
     OutcomeTold, OutsideOutcome, READ_MODELS_OF_ACTS, ReadLogged, Recipient, RecipientRole,
-    ServedLink, SettingsInForce, TestRun, ViewRead, WorkAbout, WorkTry, armed_about,
-    check_outcomes, read_input,
+    ServedLink, SettingsInForce, TestRun, TextBranch, TextInForce, ViewRead, WorkAbout, WorkTry,
+    armed_about, check_outcomes, read_input,
 };
 pub use carry::{CarryDecl, CarryLive, CarrySessionId, Narrowing};
 pub use declaration::{
@@ -75,7 +78,7 @@ pub use declaration::{
     RolePreset, ShownTo, TrustAsked, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words,
     WorkDecl, run_before, verb_run_before,
 };
-pub use definition::{BlockKind, DefinitionDecl, PolicyDecl};
+pub use definition::{BlockKind, DefinitionDecl, PolicyDecl, shipped_texts};
 pub use forms::{FormNames, FormWalker, named_by};
 pub use outside::{
     FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey,

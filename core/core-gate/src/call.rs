@@ -45,7 +45,7 @@ mod hands;
 pub(crate) mod heard;
 mod held;
 mod inward;
-pub(crate) use held::{read_stands, rows_under_hold};
+pub(crate) use held::{ask_an_owner, no_longer_asked, read_stands, rows_under_hold};
 #[cfg(test)]
 mod bound_fill_tests;
 pub(crate) mod hooks;
@@ -3784,6 +3784,7 @@ fn run_body_with_input(
                     machine: read.machine,
                     owners: read.folded.owners().iter().map(|owner| owner.0).collect(),
                     judged: judged.verb.power.clone(),
+                    by_a_body: matches!(f.origin, Origin::Nested { .. }),
                 }),
                 owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()),
                 cover: f

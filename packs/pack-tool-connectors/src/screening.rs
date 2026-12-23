@@ -5,8 +5,8 @@
 //! that one tool, not the listing (#8859); a schema that does not resolve trips its tool too, and cannot be
 //! admitted.
 //!
-//! The phrase lists are the pack's files, handed in as [`ScreenPhrases`]. The secret-shape scan is the core's:
-//! the caller hands it in as `secret_shaped` (see `PORTED.md`).
+//! The phrase lists are the pack's files as they are in force in the vault ([`PhraseLists`]), handed in as
+//! [`ScreenPhrases`]. The secret-shape scan is the core's: the caller hands it in as `secret_shaped` (see `PORTED.md`).
 
 use std::collections::BTreeSet;
 
@@ -15,10 +15,37 @@ use serde_json::Value;
 use unicode_script::{Script, UnicodeScript};
 
 use crate::bounds::ParseBounds;
+use crate::declaration::{HIDDEN_INSTRUCTIONS, PARAMETER_INJECTION};
 use crate::tool_schema::{ResolvedToolSchema, TextRole};
+use core_pack_api::CoreCalls;
+use core_pack_api::base::register::Refusal;
 
 /// The longest phrase of a list, in bytes.
 const MAX_PHRASE_BYTES: usize = 256;
+
+/// The pack's files that hold the screen's two lists, one phrase a line. They are kept for the Owners: whatever way a
+/// change of one comes, the screen reads it only once an Owner made it or accepted it (`DefinitionDecl::for_owners`).
+pub const HIDDEN_INSTRUCTIONS_FILE: &str = "phrases/hidden_instructions.txt";
+pub const PARAMETER_INJECTION_FILE: &str = "phrases/parameter_injection.txt";
+
+/// The text of the two lists as it is in force in the vault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhraseLists {
+    pub hidden_instructions: String,
+    pub parameter_injection: String,
+}
+
+impl PhraseLists {
+    /// Read anew for each screen, whoever calls. Refused where either list is not to be had: nothing is screened with an
+    /// empty list, or with the one this build was compiled with, in its place.
+    pub fn in_force(core: &dyn CoreCalls) -> Result<PhraseLists, Refusal> {
+        let text = |path, built_with| core.text_in_force(path, built_with).map(|found| found.text);
+        Ok(PhraseLists {
+            hidden_instructions: text(HIDDEN_INSTRUCTIONS_FILE, HIDDEN_INSTRUCTIONS)?,
+            parameter_injection: text(PARAMETER_INJECTION_FILE, PARAMETER_INJECTION)?,
+        })
+    }
+}
 
 /// The phrases the screen looks for, compared lower-cased after NFKC.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

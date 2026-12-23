@@ -55,6 +55,9 @@ pub mod kinds {
     /// Where the sweep's recheck goes on: one row of the pack's own table holding the last owed key looked at,
     /// written naming that owed row's source (read by its readers, erased with it).
     pub const RECHECK_AT: Name = Name::new("extract.recheck_at");
+    /// The forks a vault keeps of the extractor's instruction (`EXTRACTOR.md`): a text document with a tree beside it,
+    /// written by the pack `documents`.
+    pub const TEXT: Name = Name::new("extract.text");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.

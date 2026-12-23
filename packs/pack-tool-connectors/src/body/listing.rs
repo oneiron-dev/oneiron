@@ -3,11 +3,10 @@
 use super::Stop;
 use super::{ToolsBody, encode, refuse};
 use crate::bounds::ParseBounds;
-use crate::declaration::{HIDDEN_INSTRUCTIONS, PARAMETER_INJECTION};
 use crate::forms::*;
 use crate::screening::{
-    ListedTool, RULES, SECRET_SHAPE_RULE, ScreenPhrases, UNRESOLVED, all_may_be_lifted,
-    kept_findings, screen_tool_all,
+    ListedTool, PhraseLists, RULES, SECRET_SHAPE_RULE, ScreenPhrases, UNRESOLVED,
+    all_may_be_lifted, kept_findings, screen_tool_all,
 };
 use crate::tool_schema::ResolvedToolSchema;
 use crate::{keys, ports, purposes, reply_wire, translate, words};
@@ -512,6 +511,7 @@ impl ToolsBody {
     pub(crate) fn screen(
         &self,
         cx: &ActContext,
+        core: &dyn CoreCalls,
         listing: Listing,
         lifted: &BTreeMap<String, (Id, Option<String>)>,
         july: bool,
@@ -563,9 +563,15 @@ impl ToolsBody {
                 keys::SCREEN_KNOWN_BAD_PATTERNS
             ))
         };
+        let lists = PhraseLists::in_force(core).map_err(|why| {
+            refused(format!(
+                "a list the screen looks for is not to be had ({}): no tool is screened without it",
+                why.word
+            ))
+        })?;
         let phrases = ScreenPhrases {
-            hidden_instructions: lines(HIDDEN_INSTRUCTIONS),
-            parameter_injection: lines(PARAMETER_INJECTION),
+            hidden_instructions: lines(&lists.hidden_instructions),
+            parameter_injection: lines(&lists.parameter_injection),
             known_bad_patterns: known_bad_patterns.ok_or_else(not_patterns)?,
         };
         phrases.check().map_err(|_| not_patterns())?;

@@ -285,6 +285,11 @@ impl CompiledBody for PlanBody {
         self.declaration.pin()
     }
 
+    fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
+        use crate::compose::{COMPOSE_FILE, COMPOSE_INSTRUCTION};
+        vec![(COMPOSE_FILE, COMPOSE_INSTRUCTION.as_bytes())]
+    }
+
     fn call(
         &self,
         name: &Name,

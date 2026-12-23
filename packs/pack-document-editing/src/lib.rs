@@ -11,12 +11,17 @@
 //! fork, settle and take back both, through the core's one move for each (`edit_cut`, `fork_at_cut`, `import_layout`,
 //! `take_back`). Which kinds have one, and whether this pack writes them, is the owning pack's to declare.
 //!
+//! A text another pack ships is named by its pack and path: a vault's fork of it wins over the shipped file, and an
+//! upgrade's changed file waits as a fork beside it (`core_pack_api::shipped`; the pack declares its texts with
+//! `core_pack_api::shipped_texts`, which admits this one as their writer).
+//!
 //! Design: the pack design "document-editing"; its brief, sections 2, 3 and 6.
 //!
 //! What it declares:
 //! - the kinds [`kinds::FORK`], [`kinds::PROPOSAL`] and [`kinds::HEAD_MOVE`]: rows of tables of its own, each
 //!   written with its entity as its source, so only a reader of the entity reads them and an erase of the entity
 //!   takes them;
+//! - the kind [`kinds::TEXT`]: the vault's forks of its own guide;
 //! - the verbs ([`verbs`]) and the two Setting keys ([`keys`]);
 //! - its words ([`words`], [`receipts`]), role presets and one file for models (`PACK.md`).
 // CHOICE[DOCED-2]: one pack for the anchors and the forks.
@@ -48,7 +53,7 @@ use core_pack_api::base::register::Name;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = Name::new("documents");
 
-/// Its kinds; each is a table of its own of the same name.
+/// Its kinds; each but the last is a table of its own of the same name.
 pub mod kinds {
     use core_pack_api::base::register::Name;
     /// One fork of an entity's document: its line, the version it started at, its proposal, its opener, its state.
@@ -57,12 +62,15 @@ pub mod kinds {
     pub const PROPOSAL: Name = Name::new("documents.proposal");
     /// One move of an entity's head: the version before, the version after, merge or switch or undo, its fork.
     pub const HEAD_MOVE: Name = Name::new("documents.head_move");
+    /// The forks a vault keeps of the pack's own text `PACK.md`: a text document with a tree beside it.
+    pub const TEXT: Name = Name::new("documents.text");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {
     use core_pack_api::base::register::Name;
-    /// Replace a quoted span, insert after an anchor, append to a section: on the head or on a fork.
+    /// Replace a quoted span, insert after an anchor, append to a section: on the head or on a fork; or replace quoted
+    /// words of a text a pack ships.
     pub const EDIT: Name = Name::new("documents.edit");
     /// A whole new text of the head: only the runs that differ are changed; from a base the head has left, or with
     /// `documents.diff.wait` 0, it is a rewrite fork.

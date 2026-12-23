@@ -1,5 +1,6 @@
 //! The declaration of the work-planning pack: everything the core carries it by. Data only.
 
+use crate::compose::{COMPOSE_FILE, COMPOSE_INSTRUCTION};
 use crate::forms::names as form;
 use crate::{EFFECT_ROWS, PACK, keys, kinds, leans_on, purposes, receipts, verbs, words};
 use core_pack_api::base::register::Name;
@@ -10,7 +11,7 @@ use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY,
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{
     BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, ShownTo, Undo, VerbDecl,
-    Version, Words,
+    Version, Words, shipped_texts,
 };
 
 /// The version of this pack's declaration.
@@ -47,7 +48,11 @@ pub mod defaults {
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
+    // The one text a prompt carries, which a vault may fork (`documents.edit` by pack and path).
+    let (text, preset) = shipped_texts(kinds::TEXT, &[COMPOSE_FILE]);
     d.kinds = declared_kinds();
+    d.kinds.push(text);
+    d.definitions = vec![preset];
     d.effects = vec![EffectDecl {
         name: EFFECT_ROWS,
         guarded: false,
@@ -88,6 +93,7 @@ pub fn declaration() -> Declaration {
             "skills/team-peer/SKILL.md",
             include_bytes!("../skills/team-peer/SKILL.md"),
         ),
+        FileDecl::of(COMPOSE_FILE, COMPOSE_INSTRUCTION.as_bytes()),
     ];
     d
 }

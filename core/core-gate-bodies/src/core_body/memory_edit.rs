@@ -304,6 +304,7 @@ fn carried(base: &core_rows::document::DocumentRead, now: &core_rows::document::
 /// as it stands; row hole-edit-reply-around: the reply says that base and whether it was the head).
 pub(crate) fn edit_written(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, entity: &EntityBody, mut a: DocumentEditForm) -> Result<(Batch, Option<Version>), Refusal> {
     let kind = kind_decl(facts, &entity.kind)?;
+    super::pack::text_update::no_shipped_text(facts, &entity.kind)?;
     let wcx = write_context(cx, facts)?;
     let head = DocumentId::head(a.entity);
     // A splice that names no pin is made on the text its caller last read (row hole-plan-pin-base).

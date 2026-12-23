@@ -185,16 +185,23 @@ impl<'de, P: Deserialize<'de>, L: Deserialize<'de>> Visitor<'de> for PlainThenLa
     fn visit_seq<A: SeqAccess<'de>>(self, mut parts: A) -> Result<Self::Value, A::Error> {
         let plain = parts.next_element()?;
         let plain = plain.ok_or_else(|| A::Error::custom("the plain form is not there"))?;
-        // The bytes end here where the call says nothing of a layout.
-        match parts.next_element::<u8>().ok().flatten() {
-            None => Ok((plain, None)),
-            Some(LAYOUT_FOLLOWS) => {
-                let layout = parts.next_element()?;
-                let layout = layout.ok_or_else(|| A::Error::custom("its layout is not there"))?;
-                Ok((plain, Some(layout)))
-            }
-            Some(_) => Err(A::Error::custom("a byte past the plain form")),
+        Ok((plain, layout_after(&mut parts)?))
+    }
+}
+
+/// The layout part after a plain form's own bytes, where one follows.
+pub(super) fn layout_after<'de, A: SeqAccess<'de>, L: Deserialize<'de>>(
+    parts: &mut A,
+) -> Result<Option<L>, A::Error> {
+    // The bytes end here where the call says nothing of a layout.
+    match parts.next_element::<u8>().ok().flatten() {
+        None => Ok(None),
+        Some(LAYOUT_FOLLOWS) => {
+            let layout = parts.next_element()?;
+            let layout = layout.ok_or_else(|| A::Error::custom("its layout is not there"))?;
+            Ok(Some(layout))
         }
+        Some(_) => Err(A::Error::custom("a byte past the plain form")),
     }
 }
 

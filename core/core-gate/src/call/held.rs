@@ -9,6 +9,7 @@
 //! (`judge::effect_of`). The digest of the request as called stays too (GA-3).
 
 pub(crate) mod power;
+mod shipped_text;
 
 use super::{Flight, Stage, refuse};
 use crate::Gate;
@@ -1202,6 +1203,8 @@ pub(super) fn hold_act(
         Batch::new(),
     )
 }
+
+pub(crate) use shipped_text::{ask_an_owner, no_longer_asked};
 
 pub(crate) use power::{
     PowerHold, ResolvedPowerHold, hold_for_power, resolve_power_hold, target_power,

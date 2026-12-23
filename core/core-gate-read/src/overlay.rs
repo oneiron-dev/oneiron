@@ -1,6 +1,7 @@
 //! A view with the batches of the earlier parts of one commit laid over it, so that a later part
 //! is built on the rows the earlier ones write (the rooting's seal of a project after the fold's
-//! views of it; the short numbers of what a commit puts). The same rule as G4's private overlay in
+//! views of it; the short numbers of what a commit puts; a shipped text's branch after its base).
+//! The same rule as G4's private overlay in
 //! `fold.rs`: a batch taken in loses its expectations on rows an earlier part wrote, which are about
 //! the store before the commit and would never hold. The rows of a batch carry a stamp of no one, so
 //! no part may expect one of them by its version or keep its stamp.
@@ -12,9 +13,9 @@ use core_rows::store::{Batch, Op, ReaderRule, Row, RowIndex, RowKey, Stamp, View
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The purpose of the id of no one that stamps an overlay's rows.
-pub(crate) const PURPOSE_OVERLAY: Purpose = Purpose::new("gate.open_overlay");
+pub const PURPOSE_OVERLAY: Purpose = Purpose::new("gate.open_overlay");
 
-pub(crate) struct Overlay<'a> {
+pub struct Overlay<'a> {
     base: &'a dyn View,
     rows: BTreeMap<RowKey, Option<Row>>,
     /// The index kept for the rows laid over the view too ([`Overlay::keeping`]), and what it files: a key of the
@@ -23,7 +24,7 @@ pub(crate) struct Overlay<'a> {
 }
 
 impl<'a> Overlay<'a> {
-    pub(crate) fn new(base: &'a dyn View) -> Overlay<'a> {
+    pub fn new(base: &'a dyn View) -> Overlay<'a> {
         Overlay {
             base,
             rows: BTreeMap::new(),
@@ -33,7 +34,7 @@ impl<'a> Overlay<'a> {
 
     /// The same, with an index of the base kept for the rows laid over it too. Each is filed once, as it comes: a
     /// commit that asks the index for every row it puts does not read all of them again each time.
-    pub(crate) fn keeping(index: RowIndex, base: &'a dyn View) -> Overlay<'a> {
+    pub fn keeping(index: RowIndex, base: &'a dyn View) -> Overlay<'a> {
         let kept = Some((index, BTreeSet::new()));
         Overlay {
             kept,
@@ -54,14 +55,24 @@ impl<'a> Overlay<'a> {
 
     /// Lays a part's batch over the view and gives it back without the expectations on rows an
     /// earlier part wrote.
-    pub(crate) fn take_in(&mut self, batch: Batch) -> Batch {
-        let expects = batch.expects.into_iter().filter(|e| !self.rows.contains_key(&e.key)).collect();
+    pub fn take_in(&mut self, batch: Batch) -> Batch {
+        let expects = batch
+            .expects
+            .into_iter()
+            .filter(|e| !self.rows.contains_key(&e.key))
+            .collect();
         let nobody = Id::of(PURPOSE_OVERLAY, &[]);
-        let stamp = Stamp { who: nobody, when: Moment(0), basis: nobody, machine: nobody };
+        let stamp = Stamp {
+            who: nobody,
+            when: Moment(0),
+            basis: nobody,
+            machine: nobody,
+        };
         for w in &batch.wants {
             match w {
                 Want::Put(d) => {
-                    let row = Row::new(d.kind.clone(), d.place, stamp, d.body.clone()).with_readers(d.readers.clone());
+                    let row = Row::new(d.kind.clone(), d.place, stamp, d.body.clone())
+                        .with_readers(d.readers.clone());
                     self.set(d.key.clone(), Some(row));
                 }
                 Want::Delete(k) => {
@@ -70,11 +81,15 @@ impl<'a> Overlay<'a> {
                 Want::Owe { .. } => {}
             }
         }
-        Batch { expects, wants: batch.wants, uses: batch.uses }
+        Batch {
+            expects,
+            wants: batch.wants,
+            uses: batch.uses,
+        }
     }
 
     /// Lays the rows over the view that a commit carries beside its batch, under stamps of their own.
-    pub(crate) fn lay(&mut self, carried: &[Op]) {
+    pub fn lay(&mut self, carried: &[Op]) {
         for op in carried {
             match op {
                 Op::Put { key, row } => self.set(key.clone(), Some(row.clone())),
@@ -93,7 +108,8 @@ impl View for Overlay<'_> {
         }
     }
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        let mut merged: BTreeMap<Vec<u8>, Row> = self.base.scan(table, prefix).into_iter().collect();
+        let mut merged: BTreeMap<Vec<u8>, Row> =
+            self.base.scan(table, prefix).into_iter().collect();
         let from = RowKey::new(table.clone(), prefix);
         let own = |at: &RowKey| at.table == *table && at.key.starts_with(prefix);
         for (at, row) in self.rows.range(from..).take_while(|(at, _)| own(at)) {

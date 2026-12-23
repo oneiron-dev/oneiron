@@ -73,6 +73,7 @@ mod model_reads;
 pub(crate) mod opening;
 pub(crate) mod runner;
 mod seat;
+mod text;
 mod view_read;
 
 #[cfg(feature = "opened_for_its_tests")]
@@ -1590,6 +1591,8 @@ impl CoreCalls for GateCalls<'_> {
     calls_grants::slot_owners!();
 
     calls_talk::slot_wake_pause_current!();
+
+    text::slot_text_in_force!();
 
     calls_named::slot_named_outcome!();
 

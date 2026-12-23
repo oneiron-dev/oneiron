@@ -22,7 +22,7 @@ pub mod resolve;
 
 pub use document::{
     Change, Changed, Comparison, Cut, Definition, DefinitionError, DefinitionReader,
-    DefinitionWriter, Edit, Frontiers, Spot, compare, edited,
+    DefinitionWriter, Edit, Frontiers, ONE_TEXT, Spot, compare, edited, is_one_text, one_text_cells,
 };
 pub use resolve::{
     Allotment, BlockSource, Bound, BoundCut, Bounded, DefinitionDigest, Layer, Layers, LeftOut,
@@ -34,7 +34,9 @@ use core_base::register::Name;
 use core_decls::schedule::ArgSource;
 use core_decls::setting::Value;
 use core_rows::document::{DocumentId, TextCursor};
-use core_rows::memory::RecordId;
+use core_rows::layout::DocumentLayout;
+use core_rows::memory::{RecordId, TABLE_ENTITY};
+use core_rows::store::{DocumentForm, KindDecl, Shape};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -87,12 +89,41 @@ impl DefinitionDecl {
         }
     }
 
+    /// This definition with the declared file `file` as a text only an Owner may change, named `name`.
+    pub fn for_owners(mut self, name: Name, file: &str) -> DefinitionDecl {
+        self.policy.push(PolicyDecl {
+            name,
+            file: file.to_string(),
+            owner_only: true,
+        });
+        self
+    }
+
     /// Puts its sets in their one order (`Declaration::canonical`).
     pub(crate) fn sort(&mut self) {
         self.blocks.sort();
         self.presets.sort();
         self.policy.sort_by(|a, b| a.name.cmp(&b.name));
     }
+}
+
+/// The pack whose verbs write the branches of a text another pack ships.
+const KEEPS_BRANCHES: Name = Name::new("documents");
+
+/// How a pack declares the texts it ships for a vault to fork: the kind their branches are kept as (a text entity of
+/// the pack's own, laid out as a tree, that `documents` writes) and the definition kept there: one text block, with the
+/// files at `paths` to start from. Each path is a file the declaration pins. A list that is the Owners' alone is named
+/// in the definition's policy instead ([`DefinitionDecl::for_owners`]).
+pub fn shipped_texts(kind: Name, paths: &[&str]) -> (KindDecl, DefinitionDecl) {
+    let text = Shape::Entity {
+        document: Some(DocumentForm::Text),
+    };
+    let mut kept = KindDecl::new(kind.clone(), TABLE_ENTITY, text);
+    kept = kept.laid_out_as(DocumentLayout::Tree);
+    kept.writer_admission = vec![KEEPS_BRANCHES];
+    let mut definition = DefinitionDecl::new(kind, &[BlockKind::Text]);
+    definition.presets = paths.iter().map(|path| path.to_string()).collect();
+    (kept, definition)
 }
 
 /// A piece of policy a pack's author wrote for a kind of definition, as a file of the pack: what

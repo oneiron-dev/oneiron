@@ -70,7 +70,7 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
     BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach,
-    RolePreset, Undo, VerbDecl, Version, Words,
+    RolePreset, Undo, VerbDecl, Version, Words, shipped_texts,
 };
 
 pub const PACK: Name = Name::new("program");
@@ -108,6 +108,9 @@ pub const FINDING_ROW: Name = Name::new("program.finding");
 pub const REVIEW_ROW: Name = Name::new("program.review_kept");
 pub const REVIEW_KEY_ROW: Name = Name::new("program.review_key");
 pub const FILING_ROW: Name = Name::new("program.filing");
+/// The forks a vault keeps of the second reader's brief (`BRIEF.md`): a text document with a tree beside it, written by
+/// the pack `documents`.
+pub const TEXT: Name = Name::new("program.text");
 
 /// The host's port a program is started through, and its two operations: a run, and a landing.
 pub const PORT: Name = Name::new("program.process");
@@ -290,6 +293,10 @@ pub fn declaration() -> Declaration {
         KindDecl::new(REVIEW_KEY_ROW, REVIEW_KEY_ROW, Shape::Table),
         KindDecl::new(FILING_ROW, FILING_ROW, Shape::Table),
     ];
+    // The one text a request carries, which a vault may fork (`documents.edit` by pack and path).
+    let (text, preset) = shipped_texts(TEXT, &[reading::BRIEF_FILE]);
+    d.kinds.push(text);
+    d.definitions = vec![preset];
     d.effects = vec![EffectDecl {
         name: EFFECT_ROWS,
         guarded: false,
@@ -464,7 +471,10 @@ pub fn declaration() -> Declaration {
         }],
     };
     files::declare(&mut d);
-    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d.files = vec![
+        FileDecl::of("PACK.md", PACK_TEXT),
+        FileDecl::of(reading::BRIEF_FILE, reading::BRIEF.as_bytes()),
+    ];
     d
 }
 

@@ -595,7 +595,7 @@ fn authorize_poll(
     }
 
     let (bounds, pages) = modern::july_parse_bounds(body, cx);
-    let phrases = match phrases(body, cx) {
+    let phrases = match phrases(body, cx, core) {
         Ok(p) => p,
         Err(_) => return disarm(),
     };

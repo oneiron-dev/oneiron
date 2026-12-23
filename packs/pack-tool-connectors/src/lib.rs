@@ -62,6 +62,9 @@ pub mod kinds {
     /// (the receipt's suite, report hash, revision and declaration hash as its text). Read by the server row's readers,
     /// and an erase of the server's row takes it by its lineage.
     pub const EVIDENCE: Name = Name::new("tools.qualification_evidence");
+    /// The forks a vault keeps of the screen's two lists of phrases: text documents with a tree beside them, written by
+    /// the pack `documents`. Which words the screen reads is the Owners' alone to change.
+    pub const TEXT: Name = Name::new("tools.text");
 }
 
 /// Its verbs. A verb's name is also the power its caller needs.

@@ -19,7 +19,7 @@ use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, Ho
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-pub use model_reading::EXTRACTOR_TEXT;
+pub use model_reading::{EXTRACTOR_FILE, EXTRACTOR_TEXT};
 
 /// The compiled body. It holds its own declaration, so the defaults of its keys are read from the one source.
 #[derive(Clone, Debug)]
@@ -84,6 +84,10 @@ impl Default for ExtractBody {
 impl CompiledBody for ExtractBody {
     fn pin(&self) -> Pin {
         self.pin.clone()
+    }
+
+    fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
+        vec![(EXTRACTOR_FILE, EXTRACTOR_TEXT.as_bytes())]
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {

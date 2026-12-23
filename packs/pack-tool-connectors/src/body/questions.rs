@@ -27,7 +27,6 @@ use crate::body::{
     server_key, server_row, tool_key, tool_row, under,
 };
 use crate::bounds::ParseBounds;
-use crate::declaration::{HIDDEN_INSTRUCTIONS, PARAMETER_INJECTION};
 use crate::forms::mcp::{
     AskAdmitArgs, AskNotice, AskQuestionView, AskReadArgs, AskReview, McpAskQuestion, McpAskRow,
     McpServerRow,
@@ -40,8 +39,8 @@ use crate::http_call::mcp::{self, Operation, Reply};
 use crate::merged_schema;
 use crate::qualification_receipt::validate_protocol_revision;
 use crate::screening::{
-    ListedTool, RULES, SECRET_SHAPE_RULE, ScreenPhrases, foreign_findings, may_be_lifted,
-    screen_tool_all,
+    ListedTool, PhraseLists, RULES, SECRET_SHAPE_RULE, ScreenPhrases, foreign_findings,
+    may_be_lifted, screen_tool_all,
 };
 use crate::{VERSION, effects, form_names, keys, kinds, ports, reply_wire, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -254,7 +253,7 @@ impl ScreeningPolicy {
                 "MCP question screening requires tools.screen.on; no generic fallback is allowed",
             ));
         }
-        let phrases = load_screen_phrases(body, cx)?;
+        let phrases = load_screen_phrases(body, cx, core)?;
         let bounds = load_ask_bounds(body, cx)?;
         if core.first_secret_pattern(b"").is_err() {
             return Err(refuse(
@@ -283,7 +282,11 @@ fn load_ask_bounds(body: &ToolsBody, cx: &ActContext) -> Result<ParseBounds, Ref
     Ok(bounds)
 }
 
-fn load_screen_phrases(body: &ToolsBody, cx: &ActContext) -> Result<ScreenPhrases, Refusal> {
+fn load_screen_phrases(
+    body: &ToolsBody,
+    cx: &ActContext,
+    core: &dyn CoreCalls,
+) -> Result<ScreenPhrases, Refusal> {
     let invalid = || {
         refuse(
             WORD_ASK_SCREEN_REQUIRED,
@@ -299,9 +302,18 @@ fn load_screen_phrases(body: &ToolsBody, cx: &ActContext) -> Result<ScreenPhrase
                 .collect::<Option<Vec<String>>>()
         })
         .ok_or_else(invalid)?;
+    let lists = PhraseLists::in_force(core).map_err(|why| {
+        refuse(
+            WORD_ASK_SCREEN_REQUIRED,
+            format!(
+                "MCP question screening requires the pack's phrase lists ({})",
+                why.word
+            ),
+        )
+    })?;
     let phrases = ScreenPhrases {
-        hidden_instructions: phrase_lines(HIDDEN_INSTRUCTIONS),
-        parameter_injection: phrase_lines(PARAMETER_INJECTION),
+        hidden_instructions: phrase_lines(&lists.hidden_instructions),
+        parameter_injection: phrase_lines(&lists.parameter_injection),
         known_bad_patterns,
     };
     phrases.check().map_err(|_| invalid())?;

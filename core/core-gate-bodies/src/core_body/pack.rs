@@ -35,6 +35,9 @@ use core_scope::ParentChain;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+#[path = "pack/text_update.rs"]
+pub mod text_update;
+
 pub const LIST_CATALOGUE: Name = Name::new("pack.list_catalogue");
 pub const LIST_VERBS: Name = Name::new("pack.list_verbs");
 /// The verdict of the core's test run on a pack's candidate.
@@ -764,6 +767,7 @@ fn moved(
         let decl = declaration(verb, cx, input)?;
         installs = Some(decl.pin());
         waits = check_install(view, facts, &decl)?;
+        text_update::owners_bring(cx, view, facts, &decl)?;
         let (row, batch) = core_pack::replace(view, &decl, cx.place)?;
         (
             decl.name.clone(),
@@ -775,6 +779,7 @@ fn moved(
         let decl = declaration(verb, cx, input)?;
         installs = Some(decl.pin());
         waits = check_install(view, facts, &decl)?;
+        text_update::owners_bring(cx, view, facts, &decl)?;
         let (widening, batch) = core_pack::upgrade(view, &decl, cx.place)?;
         (
             decl.name.clone(),
@@ -833,6 +838,7 @@ fn moved(
             check_install(view, facts, decl)?;
         }
         out.batch = out.batch.and(first_due_rows(view, facts, decl)?);
+        out.batch = out.batch.and(text_update::staged(cx, view, facts, decl));
     }
     let given_now = match in_force {
         Some((decl, upgrade, carried)) => Some((decl, carried)).filter(|_| !upgrade),
@@ -1021,8 +1027,10 @@ fn accepted(
         ));
     }
     let waits = check_install(view, facts, &decl)?;
+    text_update::owners_bring(cx, view, facts, &decl)?;
     let (widening, batch) = core_pack::accept_declared(view, &decl, cx.place)?;
     let mut batch = batch.and(first_due_rows(view, facts, &decl)?);
+    batch = batch.and(text_update::staged(cx, view, facts, &decl));
     let carried = CarriedGive {
         installer: cx.actor,
         powers: decl.grant_asked.powers.clone(),

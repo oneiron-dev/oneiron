@@ -6,7 +6,10 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{
+    BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words,
+    shipped_texts,
+};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 3, 0);
@@ -31,7 +34,10 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     // The body is on the path of every edit of a document.
     d.body = BodyForm::Compiled;
+    let (text, preset) = shipped_texts(kinds::TEXT, &["PACK.md"]);
     d.kinds = declared_kinds();
+    d.kinds.push(text);
+    d.definitions = vec![preset];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
@@ -40,7 +46,7 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The three kinds: rows of tables of the pack's own, each written with its entity as its source. A reader who
+/// The three kinds of its rows: rows of tables of the pack's own, each written with its entity as its source. A reader who
 /// may not read the entity is given none of them, and an erase of the entity takes them in its own commit.
 // CHOICE[DOCED-9]: the brief says `Shape::Record`; the entity's kind is another pack's, so no `erased_with` of this
 // pack can name these rows, and a record of Memory's is indexed content. A table read by the readers of its

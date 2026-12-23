@@ -134,7 +134,12 @@ impl MemorySide {
         for want in &batch.wants {
             match want {
                 Want::Put(d) => {
-                    let own_kind = tables.kinds.get(&d.kind).filter(|k| (tables.kinds.owner_of(&d.kind) == Some(owner) || admitted(owner, power, k, Shape::Record)) && k.table == d.key.table);
+                    let may_write = |k: &core_rows::store::KindDecl| {
+                        let its_own = tables.kinds.owner_of(&d.kind) == Some(owner);
+                        its_own || admitted_put(owner, power, k, tables)
+                    };
+                    let own_kind = tables.kinds.get(&d.kind);
+                    let own_kind = own_kind.filter(|k| may_write(k) && k.table == d.key.table);
                     if own_kind.is_some_and(|k| shape_table_fits(&k.table, &k.shape) == Some(true))
                     {
                         own.insert(d.key.clone());
@@ -518,6 +523,16 @@ fn admitted(owner: &Name, power: &Name, kind: &core_rows::store::KindDecl, shape
     kind.shape == shape && kind.admits_writer(owner, power)
 }
 
+/// True when a put of a row of `kind`, another pack's, may stand in an act of `owner` at all: a record of a kind that
+/// admits the act, and (row shipped-text-behind-the-vault-fork) the entity that keeps the branches of a text that pack
+/// ships ([`core_pack::Tables::texts`]). No other entity of another pack's: its facts are that pack's to write. The put is
+/// taken only as a step of the move the door made for this act (`check_side_rows_over`), and the door puts such an entity
+/// only as the first branch of the text, on the words the pin in force declares.
+fn admitted_put(owner: &Name, power: &Name, kind: &core_rows::store::KindDecl, tables: &Tables) -> bool {
+    let of_a_text = Shape::Entity { document: Some(core_rows::store::DocumentForm::Text) };
+    admitted(owner, power, kind, Shape::Record) || (tables.texts.of_kind(&kind.name).is_some() && admitted(owner, power, kind, of_a_text))
+}
+
 /// Need G50: a put of a kind a keeper port keeps (`KindDecl::keeper_port`: a conversation, a session, a turn, a
 /// message), taken only from the body of the ONE pack that fills the port (`Tables::keeper_of`, resolved by its pin
 /// from the declarations in force; the call door runs a pack's body only at the pin in force), as the row's birth (the
@@ -664,8 +679,9 @@ fn check_put(owner: &Name, power: &Name, core: bool, d: &Draft, batch: &Batch, t
     if let Some(p) = core_only(&d.key.table) {
         return refuse(NOT_YOUR_TABLE, format!("only the core's verb for it writes {p}'s tables (DESIGN.md 4.4)"));
     }
-    // A record of another pack's kind that admits this act (need DOCED-KIND) is taken as the pack's own record.
-    if tables.kinds.owner_of(&d.kind) == Some(owner) || admitted(owner, power, kind, Shape::Record) {
+    // A record of another pack's kind that admits this act (need DOCED-KIND) is taken as the pack's own record, and so
+    // is the entity that keeps the branches of a text that pack ships.
+    if tables.kinds.owner_of(&d.kind) == Some(owner) || admitted_put(owner, power, kind, tables) {
         return match shape_table_fits(&kind.table, &kind.shape) {
             Some(false) => refuse(NOT_YOUR_TABLE, format!("the kind {} does not have the shape of {}", d.kind, kind.table)),
             _ => Ok(()),

@@ -6,6 +6,8 @@
 //! fetches the bytes by hash and checks the reader's Grant; Pack says which file, at which pin, and whether the bytes
 //! are the ones pinned, and the version of the catalogue row it was read from for the reader's read set (PK15).
 
+pub mod text;
+
 use crate::catalogue::{CatalogueRow, PackState};
 use crate::declaration::{ContentHash, FileDecl, Pin};
 use crate::words;
@@ -48,16 +50,21 @@ pub fn file_in_force(pack: &Name, read: Option<&(Row, CatalogueRow)>, path: &str
 /// bytes here is its own word (the body or the file has not arrived on this machine); bytes of another hash or length
 /// are never served as the file.
 pub fn serve<'a>(file: &PackFile, bytes: Option<&'a [u8]>) -> Result<&'a [u8], Refusal> {
+    serve_pinned(&file.pin, &file.file, bytes)
+}
+
+/// [`serve`] for a file of a pin that no catalogue row names yet: the one this very commit brings into force.
+pub fn serve_pinned<'a>(pin: &Pin, file: &FileDecl, bytes: Option<&'a [u8]>) -> Result<&'a [u8], Refusal> {
     let Some(bytes) = bytes else {
         return Err(Refusal::new(
             words::FILE_BYTES_MISSING,
-            format!("the bytes of {} of {} are not on this machine", file.file.path, file.pin.name),
+            format!("the bytes of {} of {} are not on this machine", file.path, pin.name),
         ));
     };
-    if bytes.len() as u64 != file.file.len || ContentHash::of(bytes) != file.file.hash {
+    if bytes.len() as u64 != file.len || ContentHash::of(bytes) != file.hash {
         return Err(Refusal::new(
             words::FILE_BYTES_NOT_PINNED,
-            format!("the bytes found for {} of {} are not the ones its pin declares", file.file.path, file.pin.name),
+            format!("the bytes found for {} of {} are not the ones its pin declares", file.path, pin.name),
         ));
     }
     Ok(bytes)

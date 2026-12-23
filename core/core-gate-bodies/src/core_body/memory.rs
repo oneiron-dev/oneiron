@@ -983,6 +983,7 @@ fn put_entity(
     let a: PutEntityInput = args(&put_entity_decl(), cx, input)?;
     hangs_on_shown(view, cx, None, &a.written_from)?;
     let kind = kind_decl(facts, &a.kind)?;
+    super::pack::text_update::no_shipped_text(facts, &a.kind)?;
     let wcx = write_context(cx, facts)?;
     let id = core_memory::entity_id(&a.kind, &origin_or_act(a.origin, cx));
     // Rewriting an entity that is there moves it to the act's place: it must sit inside it now, and be shown to

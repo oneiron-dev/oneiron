@@ -105,6 +105,9 @@ pub struct Tables {
     /// (`KindDecl::keeper_port`). A port nobody fills is not here: its kinds stay unwritten. A second filler is
     /// refused where it is added (`pack.keeper_port_filled_twice`); an upgrade of the filler keeps the port.
     pub keepers: BTreeMap<Name, Pin>,
+    /// The texts the packs in force ship for a vault to fork, and the bytes this build holds of them. The Gate sets them
+    /// from the catalogue and the bodies it opened with; empty here, from declarations alone.
+    pub texts: crate::files::text::Texts,
 }
 
 /// The tables of names, read off the lists of a build (card T15): a class resolves in Check-in's one list
@@ -926,6 +929,7 @@ impl TablesBuilder {
             core_powers_without_verb,
             line_raise_allowed: false,
             keepers: self.keepers,
+            texts: crate::files::text::Texts::default(),
         })
     }
 

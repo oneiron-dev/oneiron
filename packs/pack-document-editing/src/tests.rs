@@ -3,10 +3,13 @@
 
 use crate::body::{OffsetsOfARead, entity_key, fork_key, head_move_key, proposal_key, smallest_change, strict_decode};
 use crate::forms::{AcceptArgs, AcceptHow, Anchor, EditArgs, ForkRef, ForkState};
+use crate::forms::{EditFile, EditOf, ForkArgs, ForkFile, ForkOf, Replace, ShippedFile};
 use crate::{body, declaration, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::Value;
+use core_pack_api::base::register::Name;
 use core_pack_api::document::{CharId, DocumentId, DocumentRead, OpId, TextCursor, Version};
+use core_pack_api::layout::DocumentLayout;
 use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::store::ReaderRule;
 use core_pack_api::{Access, CompiledBody, Undo};
@@ -46,8 +49,14 @@ fn every_undo_names_a_write_of_this_pack_and_only_the_edit_answers_content() {
         assert!(writes.iter().any(|(v, _)| &v.name == undo), "the undo of {} is a write of this pack", verb.name);
         assert_eq!(verb.answer_not_kept, verb.name == verbs::EDIT, "{}", verb.name);
     }
-    assert_eq!(d.kinds.len(), 3);
-    assert!(d.kinds.iter().all(|k| k.readers == ReaderRule::ReadersOfSources && k.table == k.name), "each kind is a table of its own read by the readers of its entity");
+    assert_eq!(d.kinds.len(), 4);
+    let (texts, tables): (Vec<_>, Vec<_>) = d.kinds.iter().partition(|k| k.name == kinds::TEXT);
+    assert!(
+        tables.iter().all(|k| k.readers == ReaderRule::ReadersOfSources && k.table == k.name),
+        "each kind is a table of its own read by the readers of its entity"
+    );
+    let trees: Vec<_> = texts.iter().map(|k| k.document_layout).collect();
+    assert_eq!(trees, [Some(DocumentLayout::Tree)], "the guide's forks are a text entity's");
     assert!(d.words.error_words.contains(&words::BASE_MOVED) && d.words.error_words.contains(&words::ANCHOR_DETACHED) && d.words.error_words.contains(&words::NOT_A_FORK));
 }
 
@@ -84,6 +93,44 @@ fn a_form_reads_back_as_sent_and_a_byte_past_it_is_refused() {
     assert_eq!(strict_decode::<ForkRef>(&[]).unwrap_err().word, words::INPUT_UNREADABLE);
     assert!(ForkState::Rejected.is_archived() && ForkState::Withdrawn.is_archived());
     assert!(![ForkState::Open, ForkState::Merged, ForkState::Switched].iter().any(|s| s.is_archived()), "a merged or a switched fork is an end, never opened again");
+}
+
+/// A call that names a document or an entity has the bytes it always had. One that names a file reads back from its
+/// bytes and from JSON and is never taken for the other, and one that names both, or neither, is no call.
+#[test]
+fn a_call_by_file_reads_back_and_a_plain_one_keeps_its_bytes() {
+    let page = entity(b"page");
+    let document = DocumentId::head(page);
+    let edit = EditArgs { document, edits: Vec::new(), sources: vec![entity_key(page)] };
+    let old = postcard::to_allocvec(&edit).unwrap();
+    let read = strict_decode::<EditOf>(&old).unwrap();
+    assert_eq!(postcard::to_allocvec(&read).unwrap(), old);
+    assert!(matches!(read, EditOf::Document(call) if call.plain == edit && call.layout.is_none()));
+    let fork = ForkArgs { entity: page, at: None, proposal: None, reason: Some("mine".into()) };
+    let old = postcard::to_allocvec(&fork).unwrap();
+    let read = strict_decode::<ForkOf>(&old).unwrap();
+    assert_eq!(postcard::to_allocvec(&read).unwrap(), old);
+    assert!(matches!(read, ForkOf::Document(call) if call.plain == fork && call.layout.is_none()));
+
+    let file = ShippedFile { pack: Name::new("dreamer"), path: "programs/pass.md".into() };
+    let replace = vec![Replace { quote: "ten".into(), text: "nine".into() }];
+    let edit = EditOf::File(EditFile { file: file.clone(), replace, sources: Vec::new() });
+    let mut bytes = postcard::to_allocvec(&edit).unwrap();
+    assert_eq!(strict_decode::<EditOf>(&bytes).unwrap(), edit);
+    bytes.push(0);
+    assert!(strict_decode::<EditOf>(&bytes).is_err(), "a byte past the form refuses the call");
+    let mut json = serde_json::to_value(&edit).unwrap();
+    assert_eq!(serde_json::from_value::<EditOf>(json.clone()).unwrap(), edit);
+    json["document"] = serde_json::to_value(document).unwrap();
+    assert!(serde_json::from_value::<EditOf>(json).is_err(), "a document and a file");
+
+    let fork = ForkOf::File(ForkFile { file, proposal: None, reason: Some("mine".into()) });
+    let bytes = postcard::to_allocvec(&fork).unwrap();
+    assert_eq!(strict_decode::<ForkOf>(&bytes).unwrap(), fork);
+    let json = serde_json::to_value(&fork).unwrap();
+    assert_eq!(serde_json::from_value::<ForkOf>(json).unwrap(), fork);
+    let neither = serde_json::json!({ "reason": "mine" });
+    assert!(serde_json::from_value::<ForkOf>(neither).is_err(), "neither an entity nor a file");
 }
 
 fn text() -> impl Strategy<Value = String> {

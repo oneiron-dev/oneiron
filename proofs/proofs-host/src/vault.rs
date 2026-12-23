@@ -562,6 +562,20 @@ impl Vault {
         self.answer(ask);
     }
 
+    /// The Owner says no to his one open ask: the held act ends, and nothing of it is done. No tick.
+    pub fn refuse_the_one_open_ask(&mut self) {
+        let asks = self.open_asks();
+        let [ask] = asks.as_slice() else { panic!("one open ask, the held act's: {asks:?}") };
+        let no = AnswerArgs {
+            ask: ask.ask,
+            reply: Reply::Deny,
+            proof: ProofKind::ConfirmByHand,
+            effect: ask.effect,
+        };
+        let place = core_vault::log::log_place();
+        done(self.owner_answer(checkin_verbs::ANSWER, &no, place), &checkin_verbs::ANSWER);
+    }
+
     /// The confirm, and the ticks that resume the held act: their receipts.
     pub fn confirm_the_one_open_ask(&mut self) -> Vec<Receipt> {
         self.answer_the_one_open_ask();

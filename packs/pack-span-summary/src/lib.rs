@@ -38,6 +38,9 @@ pub mod kinds {
     /// A composing's text that waits beside a person's edit (ruling SUM-4): one Entity for each summary, with a text
     /// document written from the covers and erased with any of them; the newest composing replaces the last.
     pub const PROPOSAL: Name = Name::new("summary.proposal");
+    /// The forks a vault keeps of the writer's instruction (`WRITER.md`): a text document with a tree beside it, written
+    /// by the pack `documents`.
+    pub const TEXT: Name = Name::new("summary.text");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.

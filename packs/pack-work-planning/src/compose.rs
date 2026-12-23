@@ -7,10 +7,14 @@
 //! `plan.cut.read_first_max` and `plan.cut.brief_bytes_max`, handed in.
 
 use crate::forms::tasks::Brief;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::{CoreCalls, TextInForce};
 use serde::{Deserialize, Serialize};
 
-/// What the model is told. The schema it answers to travels beside it.
-pub const COMPOSE_INSTRUCTION: &str = "You draft a task brief from a one-line request and the context rows the requester named. Answer with one JSON object that matches the schema, and nothing else. objective: the task in one line. need: why the work is wanted, apart from how to do it. type: the id of the task type that fits best, from the list; root when none fits. notes: the constraints the request or the rows state, one per line; none when they state none. question: one yes-or-no question that asks whether the work is done. yes_if_all: the lines that must all hold for a yes, at least one. no_if_any: the lines any one of which means no. Use only what the request and the rows say.";
+/// What the model is told, as the pack ships it. The schema it answers to travels beside it ([`draft_ask`]).
+pub const COMPOSE_INSTRUCTION: &str = include_str!("../COMPOSE.md");
+/// The path it is declared under.
+pub const COMPOSE_FILE: &str = "COMPOSE.md";
 
 /// When the task asks its owners, the old composer's three triggers (a block, a widened scope, a spend over).
 pub const ASK_WHEN: [&str; 3] = ["blocked", "scope_widen", "spend_over"];
@@ -124,6 +128,23 @@ pub fn draft_input(one_liner: &str, live_types: &[(String, String)], lens: &str)
     input.push_str("\nContext rows:\n");
     input.push_str(if lens.is_empty() { "(none)\n" } else { lens });
     input
+}
+
+/// What a draft is asked of a model with: the instruction, what the model reads, and the schema its reply answers to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftAsk<'a> {
+    /// The words in force, with what they are and the rows they were read from.
+    pub instruction: TextInForce,
+    pub input: String,
+    pub schema: DraftSchema<'a>,
+}
+
+/// The ask for a draft of `one_liner`, for the body that sends it: the instruction is read as it is in force in the
+/// vault at that moment, the schema and the framing are this module's whatever the instruction says. Refused where the
+/// instruction is not to be had. It sends nothing.
+pub fn draft_ask<'a>(core: &dyn CoreCalls, one_liner: &str, live_types: &[(String, String)], type_nodes: &'a [String], lens: &str) -> Result<DraftAsk<'a>, Refusal> {
+    let instruction = core.text_in_force(COMPOSE_FILE, COMPOSE_INSTRUCTION)?;
+    Ok(DraftAsk { instruction, input: draft_input(one_liner, live_types, lens), schema: draft_schema(type_nodes) })
 }
 
 /// A draft that does not fit a brief: the model's answer did not fit the call, so nothing stands in for it.

@@ -234,6 +234,45 @@ impl Definition {
     }
 }
 
+/// The id of the one block of a definition that is a single text: the shipped file of a pack, and each branch a vault
+/// keeps of it (`definition::shipped_texts`).
+pub const ONE_TEXT: &str = "text";
+
+impl Definition {
+    /// The definition a single text is: `words`, whole, as the one text block of a definition kept as `kind`. `cut` says
+    /// where they stand. Every word of the line belongs to the block, those written after its last one too.
+    pub fn of_one_text(kind: &Name, cut: Cut, words: String) -> Definition {
+        let block = Block::new(ONE_TEXT, BlockKind::Text).with(FieldValue::Text(words));
+        Definition {
+            kind: kind.clone(),
+            cut,
+            blocks: vec![block],
+            unread: BTreeSet::new(),
+            nodes: BTreeMap::new(),
+            runs: BTreeMap::new(),
+        }
+    }
+}
+
+/// True where `node` is the one text block of such a definition.
+pub fn is_one_text(node: &ContainerRead) -> bool {
+    matches!(node.cells.get(CELL_ID), Some(CellValue::Value(id)) if id == ONE_TEXT)
+}
+
+/// The cells of the node that is the one text block of a line whose own text document holds the words: its id, its kind
+/// and the run of `text` from its start to its end, as [`DefinitionReader`] reads them.
+pub fn one_text_cells(text: &DocumentRead) -> Result<Vec<(String, CellValue)>, DefinitionError> {
+    let run = TextRun {
+        from: text.cursor(0),
+        to: text.cursor(text.places.len()),
+    };
+    Ok(vec![
+        (CELL_ID.to_string(), CellValue::Value(ONE_TEXT.to_string())),
+        (CELL_KIND.to_string(), cell(&Some(BlockKind::Text))?),
+        (Field::Text.name().to_string(), cell(&Held::Run(run))?),
+    ])
+}
+
 /// Reads definitions for one act, through its view: what the view does not show is not there.
 #[derive(Clone, Copy)]
 pub struct DefinitionReader<'a> {

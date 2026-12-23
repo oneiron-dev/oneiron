@@ -10,6 +10,7 @@ use crate::layout::{
     ContainerId, CutWritten, DocumentCut, DocumentEdits, LayoutChange, LayoutRead,
 };
 use crate::scope::{Moment, Place, Window};
+use crate::shipped::{ShippedBranch, ShippedRef, ShippedText};
 use crate::store::{Batch, Draft, KindDecl, Row, RowKey, View};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -978,6 +979,35 @@ pub trait MemoryCalls {
     /// nothing the two do not. A Memory that does not make it: `memory.move_not_made`.
     fn put_entity_laid_out(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewEntity, _laid: &dyn Fn(ContainerId) -> Vec<LayoutChange>) -> Result<(EntityId, DocumentCut, Batch), Refusal> {
         move_not_made("put_entity_laid_out")
+    }
+    /// Row shipped-text-behind-the-vault-fork: one text a pack ships, as this vault holds it: the file the pin in force
+    /// declares, checked against that pin, and the branch the vault keeps of it. `None`: the pin in force declares no
+    /// text there, or the entity keeps none (every other document). Refused: a pack not in force; a text whose branches
+    /// this act is not shown (never answered as the file). A Memory that knows of none answers `None`.
+    fn shipped_text(&self, _which: ShippedRef<'_>) -> Result<Option<ShippedText>, Refusal> {
+        Ok(None)
+    }
+    /// Row shipped-text-behind-the-vault-fork: opens a branch of the text `pack` ships at `path`, with `changes` made on
+    /// it (handed the words it starts with), in ONE batch. The first branch of a text puts the pinned file's words on the
+    /// head of the entity that keeps its branches, starts from them and is in force from then on. Where a branch is in
+    /// force the new one starts from it and waits beside it. A branch of an Owner-only text that another opens is in
+    /// force only when an Owner chooses it. The core puts the entity and the file's words itself: the caller hands in a
+    /// name and a path, and can NOT say what the pinned words are, where they stand or whether it may choose.
+    fn fork_shipped(
+        &self,
+        _cx: &WriteContext,
+        _which: ShippedRef<'_>,
+        _changes: &dyn Fn(&DocumentRead) -> Result<Vec<TextChange>, Refusal>,
+        _source: Source,
+        _written_from: &[RowKey],
+    ) -> Result<(ShippedBranch, Batch), Refusal> {
+        move_not_made("fork_shipped")
+    }
+    /// Row shipped-text-behind-the-vault-fork: puts the words of `branch`, a line of the entity `entity` that keeps a
+    /// shipped text's branches, in force (`None`: the pinned file's again). It writes no word of either. Refused: a text
+    /// kept for the Owners, to every other actor.
+    fn select_shipped(&self, _cx: &WriteContext, _entity: EntityId, _branch: Option<DocumentId>) -> Result<Batch, Refusal> {
+        move_not_made("select_shipped")
     }
 }
 

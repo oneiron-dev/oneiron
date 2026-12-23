@@ -15,10 +15,11 @@ use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 use std::collections::BTreeMap;
 
-/// The brief the reader is asked with (the shape of a batch read: a brief, findings, a verdict).
-pub const BRIEF: &str = "You are the second reader of a row a builder handed in. Read its piece, its branch and its head \
-commit, and say what is wrong or missing. Answer in lines only: one line a finding, each starting with 'finding: ', \
-and one last line starting with 'verdict: ' (land, or hold and why). No finding: only the verdict line.";
+/// The brief the reader is asked with (the shape of a batch read: a brief, findings, a verdict), as the pack ships it. A
+/// request carries the words in force (`CoreCalls::text_in_force`).
+pub const BRIEF: &str = include_str!("../BRIEF.md");
+/// The path it is declared under.
+pub const BRIEF_FILE: &str = "BRIEF.md";
 
 /// model-routing's names the reading calls (NAMES[model-routing]), as the Dreamer spells them.
 pub mod outside {
@@ -185,9 +186,6 @@ pub fn read(view: &dyn View, work: String, handed: Option<LandingSeen>) -> Resul
     Ok(Answer { output: crate::body::out(&seen(view, &work, row)), ..Answer::default() })
 }
 
-fn framed<T: serde::Serialize>(value: &T) -> Vec<u8> {
-    ActInput { args: postcard::to_allocvec(value).expect("plain data encodes"), ..ActInput::default() }.encode()
-}
 
 /// `program.second_reading`.
 pub fn second_reading(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: ReadingArgs, handed: Option<LandingSeen>) -> Result<Answer, Refusal> {
@@ -207,11 +205,13 @@ pub fn second_reading(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, as
             format!("the route {route} is the route of the builder who handed in {}: a second reading goes to another route; nothing was dispatched", asked.work),
         ));
     }
+    // The brief as it is in force now; where it is not to be had nothing is dispatched.
+    let brief = core.text_in_force(BRIEF_FILE, BRIEF)?;
     let text = format!("piece: {}\nbranch: {}\nhanded-in branch: {}\nhead: {}\nwork: {}\n", asked.piece.trim(), asked.branch.trim(), landing.branch, landing.head, asked.work);
     let call = routing::CallAsked {
         bind: routing::Bind::Role(route.clone()),
         messages: vec![
-            routing::Message { role: routing::Role::System, parts: vec![routing::Part::Text { text: BRIEF.to_string(), signature: None }] },
+            routing::Message { role: routing::Role::System, parts: vec![routing::Part::Text { text: brief.text, signature: None }] },
             routing::Message { role: routing::Role::User, parts: vec![routing::Part::Text { text, signature: None }] },
         ],
         tools: Vec::new(),
@@ -221,7 +221,13 @@ pub fn second_reading(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, as
         nobody_waits: false,
         voice: None,
     };
-    let answered = match core.call_verb(&outside::MODEL_GENERATE_UNKEPT, &framed(&call)) {
+    // The call names the rows the brief was read from: an erase of them ends a call that waits for a yes.
+    let asked_with = ActInput {
+        args: postcard::to_allocvec(&call).expect("plain data encodes"),
+        binds: brief.read_from,
+        ..ActInput::default()
+    };
+    let answered = match core.call_verb(&outside::MODEL_GENERATE_UNKEPT, &asked_with.encode()) {
         InnerCall::Done(bytes) => bytes,
         InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
         InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(Name::new("model.not_confirmed"), "the reading's model call ran before and its answer is not at hand")),

@@ -5,10 +5,16 @@
 //! a fork by the operation that opened it), a version is `core_pack_api::document::Version`, a place in a text is
 //! `core_pack_api::document::TextCursor`, an entity is `core_pack_api::rows::memory::EntityId`.
 //!
-//! The forms of a document's layout stand in [`layout`]: a form that takes none reads and writes as it always did.
+//! The forms of a document's layout stand in [`layout`], and those that name a text by the pack that ships it in [`file`]: a
+//! form that takes neither reads and writes as it always did.
 
+mod file;
 mod layout;
 
+pub(crate) use file::by_file;
+pub use file::{
+    BranchSeen, EditFile, EditOf, FileSeen, ForkFile, ForkOf, Replace, ShippedFile, UpdateSeen,
+};
 pub use layout::{
     Block, BlockSeen, EditAnswer, EditCall, EditLayout, EditedLayout, ForkAnswer, ForkCall, ForkLayout, ForkedLayout, LayoutEdit, LayoutMoved, LayoutSeen, MarkSeen, SettleAnswer, SettledLayout,
 };
@@ -302,6 +308,8 @@ pub enum ReadArgs {
     /// layout version `at` with the text at `text_at` (each `None`: as it stands): every block with its text, and the
     /// marks of a marked text.
     Layout { document: DocumentSelector, at: Option<Version>, text_at: Option<Version> },
+    /// A text a pack ships, as it is in force in this vault.
+    File(ShippedFile),
 }
 
 /// A text at a version, as the core's read gives it.
@@ -368,6 +376,7 @@ pub enum DocumentSeen {
     ForkAgainstHead { fork: TextSeen, head: TextSeen, base: TextSeen, state: ForkState },
     Tree { head: Version, forks: Vec<ForkSeen>, proposals: Vec<ProposalSeen>, head_moves: Vec<HeadMoveSeen> },
     Layout(LayoutSeen),
+    File(FileSeen),
 }
 
 /// `documents.anchor`.
@@ -473,11 +482,11 @@ impl HeadMoveRow {
 /// Walks every form the declaration names, once each, with the
 /// Rust type its bytes are (the FormWalker seam).
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
-    w.form::<EditCall>(names::EDIT_ARGS);
+    w.form::<EditOf>(names::EDIT_ARGS);
     w.form::<EditAnswer>(names::EDITED);
     w.form::<WriteWholeArgs>(names::WRITE_WHOLE_ARGS);
     w.form::<WholeWritten>(names::WHOLE_WRITTEN);
-    w.form::<ForkCall>(names::FORK_ARGS);
+    w.form::<ForkOf>(names::FORK_ARGS);
     w.form::<RewriteArgs>(names::REWRITE_ARGS);
     w.form::<ForkAnswer>(names::FORKED);
     w.form::<AcceptArgs>(names::ACCEPT_ARGS);

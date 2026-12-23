@@ -11,6 +11,7 @@ use super::seat_sources::{
     SlotKind, inspect_vector, memory_sources_for_lineage, validate_turns_keys,
 };
 use super::{Call, output, unreadable};
+use crate::declaration::{WRITER_FILE, WRITER_TEXT};
 use crate::fold_ledger::FoldRecord;
 use crate::forms::board_forms::FoldArgs;
 use crate::forms::{CompactArgs, CompactAsked, LandOrder, Landing, StubPut, WriteOrder, Written};
@@ -511,10 +512,6 @@ fn answered_and_next(
     Ok(owing(answer, &next))
 }
 
-/// The writer's instructions: the request is JSON (the span's turns, the pins, the note, the summary's budget); the
-/// reply is one JSON object with exactly `from`, `through` and `summary`.
-const WRITER_TEXT: &str = "You fold a span of an agent's own log into one summary in the agent's own voice. The request is a JSON object: `from` and `through` name the span, `steps` its turns, `pins` lines to keep word for word, `max_summary_tokens` the summary's budget. Answer with ONE JSON object and nothing else: {\"from\": <from>, \"through\": <through>, \"summary\": \"...\"}.";
-
 /// The role the writer's call is bound by (`fold.writer` `auto`: the role `compaction` of `model.roles`).
 const WRITER_ROLE: &str = "compaction";
 
@@ -870,6 +867,8 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
         request["try"] = serde_json::Value::from(number);
     }
     let request = request.to_string();
+    // The instructions as they are in force now; where they are not to be had nothing is asked, and the window stays raw.
+    let instruction = call.core.text_in_force(WRITER_FILE, WRITER_TEXT)?;
     let text = |text: &str| Part::Text {
         text: text.to_owned(),
         signature: None,
@@ -879,7 +878,7 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
         messages: vec![
             Message {
                 role: Role::System,
-                parts: vec![text(WRITER_TEXT)],
+                parts: vec![text(&instruction.text)],
             },
             Message {
                 role: Role::User,
@@ -897,7 +896,7 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
     // The chief's rule of 03:45: this call may be held, and it names in `ActInput::binds` every row its request is
     // made from, read in this act: every turn of the span read (the turns past the cut too: the budget the request
     // carries is the share of all of them), every supplemental Talk turn header read, the ask's own row (its note's
-    // row shapes no request), and the hub's fill turn at this place, the row its walk's attempts bind their fill to
+    // row shapes no request), the vault's fork of the instructions where it keeps one, and the hub's fill turn at this place, the row its walk's attempts bind their fill to
     // (the hub marks `model.fill` nameable by its callers: one yes covers the walk and the fill). The Gate reads each
     // named row through this body's view (landing 70): a row changed or erased between the ask and the yes ends the
     // held call, and no request leaves. The stubs this act reads to number the epoch shape no request and are not named.
@@ -905,6 +904,7 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
         .iter()
         .chain(read_supplemental.iter().map(|(key, _)| key))
         .chain(&order.asks)
+        .chain(&instruction.read_from)
         .cloned()
         .chain([crate::hub::fill_turn(&call.cx.place)])
         .collect();

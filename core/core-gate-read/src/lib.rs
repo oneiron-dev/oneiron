@@ -9,6 +9,7 @@
 pub mod carry; // need G34: the carry session's row and the one judgement of a forward
 pub mod jobs;
 pub mod opening;
+pub mod overlay; // the rows of one commit laid over the view its later parts are made on
 pub mod quote;
 pub mod types;
 pub mod words;
@@ -17,6 +18,7 @@ pub mod verbs; // G2: the table of verbs for the bodies this machine has
 
 pub mod judge; // G3: fetching values and judging one call
 pub mod memory_door; // the door to Memory a pack's body is handed for one act
+pub mod shipped_text; // the branches a vault keeps of the texts its packs ship
 pub mod view; // G3: the narrowed view and the list of rows served
 
 pub mod crypto_policy; // the encryption switch: the one read of the policy, and the inventory's rows

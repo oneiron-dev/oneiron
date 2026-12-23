@@ -211,6 +211,18 @@ where
     fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
         self.body.reads_input(verb, input)
     }
+
+    fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
+        self.body.shipped_files()
+    }
+
+    fn settles_update(
+        &self,
+        line: core_pack_api::document::DocumentId,
+        at: &core_pack_api::layout::DocumentCut,
+    ) -> Option<(Name, Vec<u8>)> {
+        self.body.settles_update(line, at)
+    }
 }
 
 impl Openings {

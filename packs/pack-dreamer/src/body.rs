@@ -267,16 +267,20 @@ pub mod routing {
     }
 }
 
-/// The instructions the model is asked with, the pinned file [`crate::files::PASS`]: the ordinary pass's, then, from
-/// its own heading on, the one of a pass over an import ([`instruction`]).
+/// The instructions the model is asked with as the pack ships them, the pinned file [`crate::files::PASS`]: the ordinary
+/// pass's, then, from its own heading on, the one of a pass over an import ([`instruction`]). A request carries the words
+/// in force (`CoreCalls::text_in_force`): the vault's own where it forked the file.
 pub const PASS_TEXT: &str = include_str!("../programs/pass.md");
 /// The heading of the second, after the empty line that ends the first.
 const OVER_AN_IMPORT: &str = "\n# One pass over an imported conversation\n";
 
-/// The one of the file's two instructions a pass is asked with.
-pub(crate) fn instruction(over_an_import: bool) -> &'static str {
-    let second = PASS_TEXT.find(OVER_AN_IMPORT).unwrap_or(PASS_TEXT.len());
-    let (ordinary, imported) = PASS_TEXT.split_at(second);
+/// The one of the two instructions of `plan` a pass is asked with. `plan` is the text in force: where a vault took the
+/// second one's heading out of its own, every pass is asked with the whole.
+pub(crate) fn instruction(plan: &str, over_an_import: bool) -> &str {
+    let Some(second) = plan.find(OVER_AN_IMPORT) else {
+        return plan;
+    };
+    let (ordinary, imported) = plan.split_at(second);
     if over_an_import { imported.trim_start() } else { ordinary }
 }
 
@@ -321,6 +325,10 @@ impl CompiledBody for Dreamer {
 
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(vec![HookOutcome::Continue])
+    }
+
+    fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
+        vec![(crate::files::PASS, PASS_TEXT.as_bytes())]
     }
 }
 
@@ -420,7 +428,7 @@ fn pass(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kinds: Kinds<'_>
     // 3 and 4. THE MODEL, ASKED ONCE.
     let line = |(key, one): (&RowKey, &Read)| format!("[{}]\n{}\n\n", key_text(key), one.text);
     let lines: String = rows.iter().zip(&read).map(line).collect();
-    match ask(cx, core, instruction(false), lines)? {
+    match ask(cx, core, false, lines)? {
         Ok(text) => write_note(cx, view, core, kinds.note, &rows, level, text, Found::default()),
         Err(held) => Ok(Answer::waiting_on(held)),
     }
@@ -455,7 +463,7 @@ pub(crate) fn read_in_pages(view: &dyn View, core: &dyn CoreCalls, pages: impl I
 }
 
 /// Asks the Dreamer's model once and answers its words. `Err`: the ask waits for a person, and so does the pass.
-pub(crate) fn ask(cx: &ActContext, core: &dyn CoreCalls, instruction: &str, lines: String) -> Result<Result<String, HeldAct>, Refusal> {
+pub(crate) fn ask(cx: &ActContext, core: &dyn CoreCalls, over_an_import: bool, lines: String) -> Result<Result<String, HeldAct>, Refusal> {
     // 3. THE MODEL: the switch's position, its row, and the role named as the position.
     let position = cx.settings.get(&model_switch::KEY).cloned().unwrap_or(Value::Name(model_switch::FIRST));
     let row = model::row_in_force(&position);
@@ -473,7 +481,9 @@ pub(crate) fn ask(cx: &ActContext, core: &dyn CoreCalls, instruction: &str, line
     let Some(bound) = bound.filter(|head| !head.able.is_empty() && head.able.iter().all(|able| able.paid != routing::PaidBy::Use && of_the_switch(able))) else {
         return Err(Refusal::new(words::MODEL_NOT_BOUND, format!("the role {role} binds no able free offer of the switch's model")));
     };
-    // 4. ASK ONCE.
+    // 4. ASK ONCE, with the instruction as it is in force now; where it is not to be had nothing is asked.
+    let plan = core.text_in_force(crate::files::PASS, PASS_TEXT)?;
+    let system = instruction(&plan.text, over_an_import).to_string();
     let wrap_ms = u64::try_from(int_key(cx, &keys::WAKE_WRAP_AFTER_MS, 180_000)).unwrap_or(0);
     let mut params = BTreeMap::new();
     params.insert("temperature".to_string(), thousandths(row.sampler.temperature));
@@ -482,7 +492,7 @@ pub(crate) fn ask(cx: &ActContext, core: &dyn CoreCalls, instruction: &str, line
     let call = routing::CallAsked {
         bind: routing::Bind::Role(role),
         messages: vec![
-            routing::Message { role: routing::Role::System, parts: vec![routing::Part::Text { text: instruction.to_string(), signature: None }] },
+            routing::Message { role: routing::Role::System, parts: vec![routing::Part::Text { text: system, signature: None }] },
             routing::Message { role: routing::Role::User, parts: vec![routing::Part::Text { text: lines, signature: None }] },
         ],
         tools: Vec::new(),
@@ -494,7 +504,13 @@ pub(crate) fn ask(cx: &ActContext, core: &dyn CoreCalls, instruction: &str, line
         nobody_waits: false,
         voice: None,
     };
-    let answered = match core.call_verb(&outside::MODEL_GENERATE_UNKEPT, &framed(&call)) {
+    // The call names the rows its instruction was read from: an erase of them ends a call that waits for a yes.
+    let asked_with = ActInput {
+        args: postcard::to_allocvec(&call).expect("plain data encodes"),
+        binds: plan.read_from,
+        ..ActInput::default()
+    };
+    let answered = match core.call_verb(&outside::MODEL_GENERATE_UNKEPT, &asked_with.encode()) {
         InnerCall::Done(bytes) => bytes,
         InnerCall::Held(held) => return Ok(Err(held)),
         InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(Name::new("model.not_confirmed"), "the model call ran before and its answer is not at hand")),

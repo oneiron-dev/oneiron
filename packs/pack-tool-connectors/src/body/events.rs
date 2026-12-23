@@ -9,12 +9,11 @@ use super::{
     qualification_key, read, refuse, server_key, server_row, under,
 };
 use crate::bounds::ParseBounds;
-use crate::declaration::{HIDDEN_INSTRUCTIONS, PARAMETER_INJECTION};
 use crate::forms::events::*;
 use crate::forms::mcp::McpServerRow;
 use crate::forms::{DataClass, QualificationRow, ServerRef, ServerRow, ServerState};
 use crate::http_call::mcp::{Operation, Reply};
-use crate::screening::{self, ScreenPhrases};
+use crate::screening::{self, PhraseLists, ScreenPhrases};
 use crate::tool_schema::ResolvedToolSchema;
 use crate::{effects, form_names, keys, kinds, ports, slate_forms as slate, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -442,7 +441,7 @@ fn list(
             return Ok(answer);
         }
     };
-    let phrases = phrases(body, cx)?;
+    let phrases = phrases(body, cx, core)?;
     let mut types = BTreeMap::new();
     let gap = raw
         .is_none()
@@ -459,7 +458,11 @@ fn list(
     publish(core, now, types, gap)
 }
 
-pub(super) fn phrases(body: &ToolsBody, cx: &ActContext) -> Result<ScreenPhrases, Refusal> {
+pub(super) fn phrases(
+    body: &ToolsBody,
+    cx: &ActContext,
+    core: &dyn CoreCalls,
+) -> Result<ScreenPhrases, Refusal> {
     let invalid = || listing_error("invalid screening patterns");
     let patterns = body.setting(cx, &keys::SCREEN_KNOWN_BAD_PATTERNS);
     let known_bad_patterns = patterns
@@ -476,9 +479,10 @@ pub(super) fn phrases(body: &ToolsBody, cx: &ActContext) -> Result<ScreenPhrases
             .map(str::to_owned)
             .collect()
     };
+    let lists = PhraseLists::in_force(core)?;
     let phrases = ScreenPhrases {
-        hidden_instructions: lines(HIDDEN_INSTRUCTIONS),
-        parameter_injection: lines(PARAMETER_INJECTION),
+        hidden_instructions: lines(&lists.hidden_instructions),
+        parameter_injection: lines(&lists.parameter_injection),
         known_bad_patterns,
     };
     phrases.check().map_err(|_| invalid())?;
@@ -820,7 +824,7 @@ pub(super) fn public_filter(
     let value: Value = serde_json::from_str(text).map_err(|_| invalid())?;
     if !value.is_object()
         || !literal(&value)
-        || !findings(core, &phrases(body, cx)?, &bounds, &value)?.is_empty()
+        || !findings(core, &phrases(body, cx, core)?, &bounds, &value)?.is_empty()
     {
         return Err(invalid());
     }

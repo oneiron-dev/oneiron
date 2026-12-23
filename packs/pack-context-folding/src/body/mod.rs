@@ -123,6 +123,11 @@ impl CompiledBody for FoldBody {
         self.0.pin()
     }
 
+    fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
+        use crate::declaration::{WRITER_FILE, WRITER_TEXT};
+        vec![(WRITER_FILE, WRITER_TEXT.as_bytes())]
+    }
+
     fn call(
         &self,
         name: &Name,

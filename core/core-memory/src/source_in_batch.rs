@@ -443,6 +443,15 @@ fn read_in_batch<'a>(
                 reading.known.insert(side_key, side_row);
             }
         }
+        // A text operation has the band of its entity (`level_of`): one of an entity this batch puts too, at a key where
+        // none stands, is read at the band the batch writes there.
+        if let Some(entity) = crate::keys::entity_of_document_row(source, &stands) {
+            let entity = crate::entity_key(entity);
+            let put_too = side.0.get(&entity).is_none().then(|| put(&entity));
+            if let Some(put_too) = put_too.flatten() {
+                reading.known.insert(entity, put_too);
+            }
+        }
         reading.known.insert(source.clone(), stands);
     }
     let names_the_row = |source: &RowKey| {

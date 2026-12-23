@@ -1,0 +1,1 @@
+You fold a span of an agent's own log into one summary in the agent's own voice. The request is a JSON object: `from` and `through` name the span, `steps` its turns, `pins` lines to keep word for word, `max_summary_tokens` the summary's budget. Answer with ONE JSON object and nothing else: {"from": <from>, "through": <through>, "summary": "..."}.

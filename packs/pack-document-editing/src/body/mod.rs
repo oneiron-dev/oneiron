@@ -7,6 +7,7 @@
 //!   `entity_doc/forks.rs`): the fork's row and its life; a merge is the core's import.
 //! - [`read`]: `read` and `anchor` (PORT of the old `entity_doc/pins.rs`).
 //! - [`layout`]: the layout half of `edit` and `read`, for an entity whose kind declares one.
+//! - [`preset`]: a text a pack ships, named by its pack and path, and its forks.
 //!
 //! No text is kept, spliced or merged here: every text is a read of the core's (`MemoryCalls::read_at`), every
 //! change one call of `edit`, `fork_at` or `import`, and where the document has a layout too, one call of the core's
@@ -15,19 +16,21 @@
 mod edit;
 mod forks;
 mod layout;
+mod preset;
 mod read;
 
 #[cfg(test)]
 pub(crate) use edit::{changed_runs, smallest_change};
 
-use crate::declaration::declaration;
-use crate::forms::{ForkRow, ForkState, HeadMoveRow, ProposalRow};
+use crate::declaration::{PACK_TEXT, declaration};
+use crate::forms::{AcceptArgs, AcceptHow, ForkRow, ForkState, HeadMoveRow, ProposalRow};
 use crate::receipt_admission::{ProcessClass, class_of_writer};
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::document::{CharId, DocumentId, DocumentRead, OpId, TextCursor, Version};
+use core_pack_api::layout::DocumentCut;
 use core_pack_api::rows::memory::{EntityId, MemoryCalls, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
@@ -89,7 +92,7 @@ impl CompiledBody for DocumentsBody {
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let act = Act { body: self, cx, view, memory: core.memory() };
+        let act = Act { body: self, cx, view, memory: core.memory(), core };
         if name == &verbs::EDIT {
             edit::edit(&act, self.args(name, cx, input)?)
         } else if name == &verbs::WRITE_WHOLE {
@@ -120,6 +123,16 @@ impl CompiledBody for DocumentsBody {
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Err(no_such_entry(hook))
     }
+
+    fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
+        vec![("PACK.md", PACK_TEXT)]
+    }
+
+    /// A merge at the very version staged: it brings in what the new file changes and keeps what the vault wrote.
+    fn settles_update(&self, line: DocumentId, at: &DocumentCut) -> Option<(Name, Vec<u8>)> {
+        let accept = AcceptArgs::ForkAt { fork: line, how: AcceptHow::Merge, at: at.clone() };
+        Some((verbs::ACCEPT, encode(&accept)))
+    }
 }
 
 /// What every entry is handed, in one value.
@@ -128,6 +141,7 @@ pub(crate) struct Act<'a> {
     pub cx: &'a ActContext,
     pub view: &'a dyn View,
     pub memory: &'a dyn MemoryCalls,
+    pub core: &'a dyn CoreCalls,
 }
 
 impl Act<'_> {
@@ -209,7 +223,7 @@ impl Act<'_> {
             }
         }
         let mut foreign: BTreeSet<OpId> = BTreeSet::new();
-        for row in self.rows_of::<ForkRow>(&kinds::FORK, document.entity) {
+        for row in self.forks_of(document.entity)? {
             if row.fork == document || matches!(row.state, ForkState::Merged | ForkState::Switched) {
                 continue;
             }
@@ -223,12 +237,16 @@ impl Act<'_> {
     /// The fork's row, for a line that is a fork and whose row this act is shown.
     pub fn fork_row(&self, fork: DocumentId) -> Result<ForkRow, Refusal> {
         let key = fork_key(fork).ok_or_else(|| Refusal::new(words::NOT_A_FORK, "the document named is the head, not a fork"))?;
-        stored(self.view.get(&key).ok_or_else(not_shown)?)
+        match self.view.get(&key) {
+            Some(row) => stored(row),
+            None => self.unsettled(fork)?.ok_or_else(not_shown),
+        }
     }
 
     /// A line that is read and forked: the head, or a fork whose row this act is shown and that is not archived.
     /// The text of a rejected or a withdrawn fork is kept by the core and is read again after `documents.reopen`.
     pub fn line_is_read(&self, document: DocumentId) -> Result<Option<ForkRow>, Refusal> {
+        self.may_read(document.entity)?;
         if document.fork.is_none() {
             return Ok(None);
         }
@@ -249,7 +267,7 @@ impl Act<'_> {
         // The put holds only if the row is still as this act read it (there, with these bytes, or not there): two
         // acts that settle one fork from the same reading cannot both land.
         let expected = self.view.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
-        let draft = Draft::in_form(key.clone(), kind.clone(), place.clone(), row).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the row does not encode in its stored form"))?;
+        let draft = draft(kind, key.clone(), place, row)?;
         Ok(self.memory.put_table_row(self.view, self.body.kind(kind), &self.writer(), draft, &[entity_key(entity)])?.expect(key, expected))
     }
 
@@ -295,6 +313,11 @@ impl OffsetsOfARead {
             Some(at) => self.0.get(&at).copied(),
         }
     }
+}
+
+/// One row of the pack's in its stored form.
+fn draft<T: Serialize>(kind: &Name, key: RowKey, place: &Place, row: &T) -> Result<Draft, Refusal> {
+    Draft::in_form(key, kind.clone(), place.clone(), row).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the row does not encode in its stored form"))
 }
 
 /// The key of an entity's row in Memory's table.

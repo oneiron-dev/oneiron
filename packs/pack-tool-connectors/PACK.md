@@ -28,3 +28,6 @@ hash.
   secret scan, quarantining the batch as inert foreign data in a private server-child row, and returning only an
   opaque pending or flagged notice. Direct human Owner `tools.ask.read` and `tools.ask.admit` review and lift
   flagged batches by exact digest and standing bindings with zero outgoing calls.
+- The screen looks for the phrases of two lists, `phrases/hidden_instructions.txt` and `phrases/parameter_injection.txt`.
+  Only an Owner changes what they say in this vault (`documents.edit` with `file`: pack `tools` and the path): what
+  anyone else writes, and what an upgrade of the pack brings, waits until an Owner accepts it.

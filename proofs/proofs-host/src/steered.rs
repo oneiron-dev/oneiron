@@ -11,6 +11,8 @@
 //! pack, nor commit over a row its own call did not read.
 
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::document::DocumentId;
+use core_pack_api::layout::DocumentCut;
 use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint, LookUpVerdict, Pin, TestRun};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -89,6 +91,8 @@ pub struct Steered {
     pin: Pin,
     body: Box<dyn CompiledBody + Send + Sync>,
     steps: Steps,
+    /// The files this build holds of the pack, where they are not the body's own.
+    files: Option<Vec<(&'static str, &'static [u8])>>,
 }
 
 impl Steered {
@@ -98,7 +102,12 @@ impl Steered {
 
     /// The body under the pin of another declaration: an earlier version of the pack.
     pub fn pinned(pin: Pin, body: impl CompiledBody + Send + Sync + 'static, steps: Steps) -> Steered {
-        Steered { pin, body: Box::new(body), steps }
+        Steered { pin, body: Box::new(body), steps, files: None }
+    }
+
+    /// The same body in a build that holds these files of the pack and no other: those of an earlier version, or none.
+    pub fn shipping(self, files: Vec<(&'static str, &'static [u8])>) -> Steered {
+        Steered { files: Some(files), ..self }
     }
 }
 
@@ -138,5 +147,13 @@ impl CompiledBody for Steered {
 
     fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
         self.body.reads_input(verb, input)
+    }
+
+    fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
+        self.files.clone().unwrap_or_else(|| self.body.shipped_files())
+    }
+
+    fn settles_update(&self, line: DocumentId, at: &DocumentCut) -> Option<(Name, Vec<u8>)> {
+        self.body.settles_update(line, at)
     }
 }

@@ -65,6 +65,9 @@ pub mod kinds {
     pub const SUBMISSION: Name = Name::new("plan.submission");
     /// A saved workflow: an entity of Memory's whose document is the ordered list of definitions.
     pub const WORKFLOW: Name = Name::new("plan.workflow");
+    /// The forks a vault keeps of the brief composer's instruction (`COMPOSE.md`): a text document with a tree beside
+    /// it, written by the pack `documents`.
+    pub const TEXT: Name = Name::new("plan.text");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name (a power is a verb's own name).

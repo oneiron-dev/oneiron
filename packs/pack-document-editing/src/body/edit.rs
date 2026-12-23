@@ -2,17 +2,17 @@
 //! rules are `anchored_edit`'s; the cursors, the versions and the one operation are the core's.
 
 use super::forks::open_fork;
-use super::layout;
+use super::{layout, preset};
 use super::{Act, OffsetsOfARead, done, over_bound};
 use crate::anchored_edit::{AnchorRefusal, CharIndex, DiffRun, EarlierEditsOfTheCall, EditPlacement, SealedQuote, WholeTextRoute, landed_spans, plan_anchored_edit, quote_hash, route_whole_text, whole_text_says_new};
 use crate::forms::{
-    Anchor, AnchoredEdit, EDITS_IN_ONE_CALL, EditAnswer, EditArgs, EditCall, EditLayout, Edited, EditedLayout, ForkState, Placement, RunWritten, SOURCES_IN_ONE_CALL, Span, TEXT_BYTES, WholeWritten,
-    WriteWholeArgs,
+    Anchor, AnchoredEdit, EDITS_IN_ONE_CALL, EditAnswer, EditArgs, EditCall, EditLayout, EditOf, Edited, EditedLayout, ForkState, Placement, RunWritten, SOURCES_IN_ONE_CALL, Span, TEXT_BYTES,
+    WholeWritten, WriteWholeArgs,
 };
 use crate::{keys, receipts, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::document::{DocumentId, DocumentRead, TextChange};
+use core_pack_api::document::{DocumentId, DocumentRead, TextChange, Version};
 use core_pack_api::layout::{DocumentCut, DocumentEdits};
 use core_pack_api::rows::store::{Batch, RowKey};
 /// What differs between two texts, as the core tells it: one rule for a whole text here and for the text of a block.
@@ -68,6 +68,17 @@ pub(super) fn sources_fit(sources: &[core_pack_api::rows::store::RowKey]) -> Res
     if sources.len() > SOURCES_IN_ONE_CALL { Err(over_bound("the number of sources in one call")) } else { Ok(()) }
 }
 
+/// The ceilings of one call of edits: how many, the bytes of each new text, and how many sources.
+pub(super) fn fits(mut texts: impl ExactSizeIterator<Item = usize>, sources: &[RowKey]) -> Result<(), Refusal> {
+    if texts.len() > EDITS_IN_ONE_CALL {
+        return Err(over_bound("the number of edits in one call"));
+    }
+    if texts.any(|bytes| bytes > TEXT_BYTES) {
+        return Err(over_bound("the text of an edit"));
+    }
+    sources_fit(sources)
+}
+
 /// A fork that takes an edit is open; the head takes one always.
 fn open_line(act: &Act, document: DocumentId) -> Result<(), Refusal> {
     if document.fork.is_some() && act.fork_row(document)?.state != ForkState::Open {
@@ -78,14 +89,15 @@ fn open_line(act: &Act, document: DocumentId) -> Result<(), Refusal> {
 
 /// The anchored edits of one call, planned on the line's text as it stands: the changes the core is asked for, and
 /// what the answer says of each edit.
-struct Planned {
-    changes: Vec<TextChange>,
-    taken_out: Vec<String>,
-    said_new: Vec<bool>,
-    landed: Vec<Option<Span>>,
+pub(super) struct Planned {
+    pub changes: Vec<TextChange>,
+    pub taken_out: Vec<String>,
+    pub said_new: Vec<bool>,
+    pub landed: Vec<Option<Span>>,
 }
 
-fn planned(act: &Act, args: &EditArgs, live: &DocumentRead) -> Result<Planned, Refusal> {
+/// `known`: refuses a version an anchor names that is none of the line's.
+pub(super) fn planned(args: &EditArgs, live: &DocumentRead, known: &dyn Fn(&Version) -> Result<(), Refusal>) -> Result<Planned, Refusal> {
     let mut known_versions = std::collections::BTreeSet::new();
     // The read is walked once for the call, for the cursors its edits name: each edit's span and quote are then
     // look-ups, not walks of the text.
@@ -106,7 +118,7 @@ fn planned(act: &Act, args: &EditArgs, live: &DocumentRead) -> Result<Planned, R
         // 438 to 474): each version the call's anchors name is read on that line, once (an operation no line holds,
         // or one of another line, is not shown). Whether it is above the line's history floor is the core's.
         if known_versions.insert(&anchor.version) {
-            act.text(args.document, Some(&anchor.version))?;
+            known(&anchor.version)?;
         }
         // A cursor that is no character of the live text gives no span: the anchor is detached.
         let detached = || refusal_of(AnchorRefusal::QuotedSpanChanged);
@@ -136,21 +148,20 @@ fn planned(act: &Act, args: &EditArgs, live: &DocumentRead) -> Result<Planned, R
     Ok(Planned { changes, taken_out, said_new, landed })
 }
 
-pub(super) fn edit(act: &Act, EditCall { plain: args, layout }: EditCall) -> Result<Answer, Refusal> {
-    if args.edits.len() > EDITS_IN_ONE_CALL {
-        return Err(over_bound("the number of edits in one call"));
-    }
-    if args.edits.iter().any(|e| e.text.len() > TEXT_BYTES) {
-        return Err(over_bound("the text of an edit"));
-    }
-    sources_fit(&args.sources)?;
+pub(super) fn edit(act: &Act, args: EditOf) -> Result<Answer, Refusal> {
+    let EditCall { plain: args, layout } = match args {
+        EditOf::Document(call) => call,
+        EditOf::File(args) => return preset::edit_file(act, args),
+    };
+    fits(args.edits.iter().map(|e| e.text.len()), &args.sources)?;
     let (_, kind) = act.entity(args.document.entity)?;
     open_line(act, args.document)?;
     if let Some(EditLayout::TakeBack { before, after }) = &layout {
         return layout::take_back(act, &kind, &args, before, after);
     }
     let live = act.text(args.document, None)?;
-    let Planned { changes, taken_out, said_new, landed } = planned(act, &args, &live)?;
+    let known = |at: &Version| act.text(args.document, Some(at)).map(|_| ());
+    let Planned { changes, taken_out, said_new, landed } = planned(&args, &live, &known)?;
     let edited = |after| Edited {
         document: args.document,
         before: live.version.clone(),
@@ -210,7 +221,7 @@ pub(super) fn write_whole(act: &Act, args: WriteWholeArgs) -> Result<Answer, Ref
         return Err(over_bound("the whole text"));
     }
     sources_fit(&args.sources)?;
-    let head = DocumentId::head(args.entity);
+    let head = act.home(args.entity)?;
     let (place, kind) = act.entity(args.entity)?;
     let base = act.text(head, args.base.as_ref())?;
     let wait = act.body.setting(act.cx, &keys::DIFF_WAIT).as_int().unwrap_or(0).clamp(0, i64::from(u32::MAX)) as u32;
@@ -218,7 +229,7 @@ pub(super) fn write_whole(act: &Act, args: WriteWholeArgs) -> Result<Answer, Ref
         // The whole text joins the caller's proposal as a rewrite fork (old lines 271 to 276). The head is not
         // written: the answer names the verb that takes the fork back.
         let whole: Option<(&str, &[RowKey])> = Some((&args.text, &args.sources));
-        let (of, reason) = ((args.entity, &base, None), args.reason.clone());
+        let (of, reason) = ((head, &base, None), args.reason.clone());
         let (row, batch) =
             open_fork(act, (&place, &kind), of, args.proposal, reason, whole)?;
         done(&WholeWritten::RewriteFork { fork: row.forked(), taken_back_by: verbs::WITHDRAW }, batch, Some(receipts::REWRITE_FORKED))
@@ -233,8 +244,13 @@ pub(super) fn write_whole(act: &Act, args: WriteWholeArgs) -> Result<Answer, Ref
     }
     // A whole text never rewrites text it did not change. One read from a version the head has left cannot be
     // merged by replacement: what another writer took out since would come back. It is kept as a rewrite fork,
-    // whose accept is the core's merge (the brief's branch for a write that is not merged at once).
-    if act.text(head, None)?.version != base.version {
+    // whose accept is the core's merge (the brief's branch for a write that is not merged at once). And nobody writes the
+    // head of a shipped text: the whole text is the first fork of it.
+    let is_shipped = || {
+        let shipped = head.fork.is_none() && act.shipped(args.entity)?.is_some();
+        Ok::<_, Refusal>(shipped)
+    };
+    if act.text(head, None)?.version != base.version || is_shipped()? {
         return rewrite_fork();
     }
     // CHOICE[DOCED-8]: a body has no clock. Of the wait, 0 is read; any other value runs the diff, bounded by the

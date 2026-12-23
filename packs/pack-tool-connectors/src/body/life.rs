@@ -311,7 +311,7 @@ impl ToolsBody {
         let july = super::modern::is_july_transport(&args.transport, &args.revision);
         let (listing, cap_tools) = super::modern::list_for_register(self, cx, core, server, &args)?;
         let (revision, skipped) = (listing.revision.clone(), listing.skipped);
-        let tools = self.screen(cx, listing, &BTreeMap::new(), july)?;
+        let tools = self.screen(cx, core, listing, &BTreeMap::new(), july)?;
         all_flagged(&tools)?;
         let mut row = ServerRow {
             name: args.name,
@@ -550,7 +550,7 @@ impl ToolsBody {
                     .map(|hash| (tool.name.clone(), (hash, tool.finding.clone())))
             })
             .collect();
-        let screened = self.screen(cx, listing, &lifted, july)?;
+        let screened = self.screen(cx, core, listing, &lifted, july)?;
         // Old pull request 8893, as at the registration: a listing whose every tool trips is refused whole, before
         // anything of it is compared or kept.
         all_flagged(&screened)?;

@@ -221,6 +221,9 @@ pub struct Gate {
     /// is not acknowledged): a later tick looks at the entries after it only, since an entry wakes only a wait
     /// whose own row was written before it, and such a wait was looked for then. Memory of this open Gate only.
     pub(crate) waits_looked_through: u64,
+    /// The newest commit after which the step for the packs' texts (`tick::texts`) came to its end and owed nothing: it
+    /// looks again only after a later one. Memory of this open Gate only, so a later build looks once.
+    pub(crate) texts_looked_through: u64,
     /// Row m3-write-cost-flat-in-a-big-store: raised by the host's door while a line waits to be answered. A tick
     /// that is handed it stops its background work at the next piece (after the markers, which a read may depend on)
     /// and says `more`: the door answers first, and the work goes on in the next turn. Memory of this open Gate only.
@@ -341,6 +344,7 @@ impl Gate {
             standing_access: Default::default(),
             peer_receipt_lines: Default::default(),
             waits_looked_through: 0,
+            texts_looked_through: 0,
             fresh: Arc::new(open::SecretFresh),
             feed_held: Default::default(),
             door_waiting: None,

@@ -62,6 +62,10 @@ impl CompiledBody for SummaryBody {
         self.pin.clone()
     }
 
+    fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
+        vec![(crate::declaration::WRITER_FILE, crate::declaration::WRITER_TEXT.as_bytes())]
+    }
+
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let at = At { body: self, cx, view, core };
         let no_entry = || Refusal::new(words::NO_SUCH_ENTRY, format!("{PACK} has no entry {name}"));

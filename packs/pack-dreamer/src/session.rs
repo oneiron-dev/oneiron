@@ -22,8 +22,8 @@ mod by_the_pins;
 pub(crate) use turns::names_an_import;
 
 use crate::body::{
-    Found, Kinds, PageSize, ask, hex, instruction, key_text, pages_of, read_in_pages, read_one,
-    words, write_note, written_by,
+    Found, Kinds, PageSize, ask, hex, key_text, pages_of, read_in_pages, read_one, words,
+    write_note, written_by,
 };
 use crate::{PACK, findings};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -259,7 +259,7 @@ pub(crate) fn pass(
     ));
     turns.sort_by_key(|turn| turn.head.nth);
     let page = Page::of(turns, handed.cited, handed.beside, of_conversation);
-    let text = match ask(cx, core, instruction(true), page.request())? {
+    let text = match ask(cx, core, true, page.request())? {
         Ok(text) => text,
         Err(held) => return Ok(Answer::waiting_on(held)),
     };

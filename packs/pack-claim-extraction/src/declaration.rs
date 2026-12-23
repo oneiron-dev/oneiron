@@ -12,7 +12,7 @@ use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD}
 use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{
     BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, RolePreset, Undo, VerbDecl, VerbPattern,
-    VerbSelector, Version, Words,
+    VerbSelector, Version, Words, shipped_texts,
 };
 use std::collections::BTreeMap;
 
@@ -38,7 +38,11 @@ pub const SPEAKERS_DEFAULT: [&str; 3] = ["person", "agent", "counterparty"];
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
+    // The one text a request carries, which a vault may fork (`documents.edit` by pack and path).
+    let (text, preset) = shipped_texts(kinds::TEXT, &[crate::body::EXTRACTOR_FILE]);
     d.kinds = declared_kinds();
+    d.kinds.push(text);
+    d.definitions = vec![preset];
     d.effects = vec![EffectDecl { name: effects::OWED_ROWS, guarded: false }, EffectDecl { name: effects::HINT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
@@ -54,7 +58,10 @@ pub fn declaration() -> Declaration {
         // The entry that hears; the verbs its body calls nested (every holder on the way of a nested call holds them).
         powers: [verbs::SWEEP, theirs::MEMORY_READ, theirs::MEMORY_DELETE, theirs::TAG_READ, theirs::RESOLVE_READ, theirs::MODEL_GENERATE].into_iter().chain(theirs::MODEL_INSIDE_GENERATE).collect(),
     };
-    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("EXTRACTOR.md", crate::body::EXTRACTOR_TEXT.as_bytes())];
+    d.files = vec![
+        FileDecl::of("PACK.md", PACK_TEXT),
+        FileDecl::of(crate::body::EXTRACTOR_FILE, crate::body::EXTRACTOR_TEXT.as_bytes()),
+    ];
     d
 }
 

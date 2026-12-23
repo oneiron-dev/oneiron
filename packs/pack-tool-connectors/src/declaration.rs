@@ -4,6 +4,7 @@ mod source_level;
 
 use crate::bounds::ParseBounds;
 use crate::forms::events;
+use crate::screening::{HIDDEN_INSTRUCTIONS_FILE, PARAMETER_INJECTION_FILE};
 use crate::{PACK, effects, form_names as form, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK};
@@ -14,7 +15,7 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
     BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach,
-    RolePreset, Undo, VerbDecl, Version, Words,
+    RolePreset, Undo, VerbDecl, Version, Words, shipped_texts,
 };
 use std::collections::BTreeMap;
 
@@ -30,7 +31,21 @@ pub const PARAMETER_INJECTION: &str = include_str!("../phrases/parameter_injecti
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
+    // The screen's two lists, which a vault may fork (`documents.edit` by pack and path) and only its Owners change.
+    let (text, lists) = shipped_texts(kinds::TEXT, &[]);
     d.kinds = declared_kinds();
+    d.kinds.push(text);
+    d.definitions = vec![
+        lists
+            .for_owners(
+                Name::new("tools.policy.hidden_instructions"),
+                HIDDEN_INSTRUCTIONS_FILE,
+            )
+            .for_owners(
+                Name::new("tools.policy.parameter_injection"),
+                PARAMETER_INJECTION_FILE,
+            ),
+    ];
     // A writing call binds its request to the tool's row: a pack that calls it names that row, so that one yes
     // covers the call (the core's rule of the named rows).
     d.named_by_callers = vec![kinds::TOOL];
@@ -83,14 +98,8 @@ pub fn declaration() -> Declaration {
     };
     d.files = vec![
         FileDecl::of("PACK.md", PACK_TEXT),
-        FileDecl::of(
-            "phrases/hidden_instructions.txt",
-            HIDDEN_INSTRUCTIONS.as_bytes(),
-        ),
-        FileDecl::of(
-            "phrases/parameter_injection.txt",
-            PARAMETER_INJECTION.as_bytes(),
-        ),
+        FileDecl::of(HIDDEN_INSTRUCTIONS_FILE, HIDDEN_INSTRUCTIONS.as_bytes()),
+        FileDecl::of(PARAMETER_INJECTION_FILE, PARAMETER_INJECTION.as_bytes()),
     ];
     d.requests.shapes = read_rows_at_the_bound_logins_destination();
     crate::body::modern::extend(&mut d);

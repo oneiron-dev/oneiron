@@ -13,6 +13,7 @@
 pub use calls_agent::{
     AgentRun, AppliedView, BOARD_LAYOUT, ChildLayout, LayoutSeed, NextLayout, board_layout_key,
 };
+pub use calls_text::{TextBranch, TextInForce};
 pub use calls_view::{ServedLink, ViewRead};
 
 use crate::declaration::{
@@ -513,6 +514,7 @@ pub trait CoreCalls {
     calls_scan::methods!();
     calls_settings::methods!();
     calls_talk::methods!();
+    calls_text::methods!();
     calls_verbs::methods!();
     calls_view::methods!();
     calls_window::methods!();
@@ -662,6 +664,26 @@ pub trait CompiledBody {
             duplex::words::UNSUPPORTED,
             "this pack body does not support duplex sessions",
         ))
+    }
+
+    /// The files of its declaration this body was built with, by the paths it declares them under: what a machine that
+    /// links the pack can serve of them. The Gate serves a file only while its bytes are those the pin in force
+    /// declares, whoever holds them; a pack that names none here has its files served from nowhere.
+    fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
+        Vec::new()
+    }
+
+    /// Of the pack that keeps the branches of other packs' texts (`KindDecl::writer_admission` names it): the call of
+    /// its own that settles `line`, a changed file staged beside a branch, at exactly `at`: a verb and its arguments.
+    /// The Gate asks an Owner to confirm that very call and makes it for no one else. A PURE entry; `None` (the
+    /// default): this pack settles none.
+    fn settles_update(
+        &self,
+        line: core_rows::document::DocumentId,
+        at: &core_rows::layout::DocumentCut,
+    ) -> Option<(Name, Vec<u8>)> {
+        let _ = (line, at);
+        None
     }
 
     /// Pure installed-codec hook for resolving model-window catalogue facts and reproducing or

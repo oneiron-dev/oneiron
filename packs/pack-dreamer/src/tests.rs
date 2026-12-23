@@ -25,7 +25,10 @@ fn the_declaration_validates_with_one_coded_pass_pins_fifteen_files_and_its_pin_
     assert_eq!(asked, crate::body::outside::POWERS.into_iter().chain(pages).collect(), "the Grant asked is model-routing's four calls, and the pass with Memory's read, which a long pass needs for each page");
     assert!(!asked.iter().any(|p| p.as_str().starts_with("memory.") && *p != core_pack_api::decls::grant::powers::READ), "no power of Memory's but its read: the pass writes through the caller's act");
     assert!(d.agents.is_empty() && d.hears.is_empty() && d.ports_offered.is_empty() && d.ports_filled.is_empty());
-    assert_eq!(d.kinds.iter().map(|k| k.name.clone()).collect::<Vec<_>>(), vec![kinds::NOTE, kinds::FINDING, kinds::SUGGESTION]);
+    assert_eq!(
+        d.kinds.iter().map(|k| k.name.clone()).collect::<Vec<_>>(),
+        vec![kinds::NOTE, kinds::FINDING, kinds::SUGGESTION, kinds::TEXT]
+    );
     assert_eq!(d.keys.len(), 24);
     assert!(d.keys.iter().all(|k| k.name.is_under(&PACK) && k.set_by.is_normal()), "keys of its own, none risky (the brief's ruling (a))");
     let pinned: Vec<_> = d.files.iter().map(|f| (f.path.clone(), f.hash, f.len)).collect();
@@ -38,6 +41,20 @@ fn the_declaration_validates_with_one_coded_pass_pins_fifteen_files_and_its_pin_
         .collect();
     assert_eq!(pinned, bytes, "thirteen files on disk, the rendered table and the pass's instruction, each pinned by the hash of its bytes");
     assert_eq!(pinned.len(), 15);
+}
+
+/// The plan in force speaks for both passes, also in a vault's own words: each is asked with its own part, and with the
+/// whole where the vault took the second one's heading out.
+#[test]
+fn each_pass_is_asked_with_its_own_part_of_the_plan_in_force() {
+    use crate::body::{PASS_TEXT, instruction};
+    let heading = "# One pass over an imported conversation";
+    let mine = PASS_TEXT.replace("object and nothing else", "object, in my words");
+    let (ordinary, imported) = (instruction(&mine, false), instruction(&mine, true));
+    assert_eq!(format!("{ordinary}\n{imported}"), mine);
+    assert!(imported.starts_with(heading) && imported.contains("in my words"));
+    let whole = mine.replace(heading, "");
+    assert_eq!([instruction(&whole, false), instruction(&whole, true)], [whole.as_str(); 2]);
 }
 
 /// The lead's line of 6 Dec: the pack ships the measured prompt v3 and no other. The shipped bytes' SHA-256 is the

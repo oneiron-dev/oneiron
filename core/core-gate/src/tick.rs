@@ -45,6 +45,7 @@ pub(crate) mod people_jobs;
 mod settle;
 pub(crate) mod standing_access;
 mod test_runs;
+mod texts;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -243,6 +244,8 @@ pub(crate) const STEPS: &[Step] = &[
     Step { name: "settle", run: settle::settle_holds },
     Step { name: "lapse", run: settle::lapse_grants },
     Step { name: "lend_cutoff", run: settle::end_lends_at_cutoff },
+    // The files of the packs' texts that changed under a branch of this vault's: staged beside it, and put to an Owner.
+    Step { name: "texts", run: texts::updates },
     // 7. Upkeep of the Store.
     Step { name: "store", run: upkeep::store_upkeep },
     // 8. When to wake next.

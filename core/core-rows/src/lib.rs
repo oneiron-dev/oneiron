@@ -26,6 +26,7 @@ pub mod memory;
 pub mod replica;
 pub mod readers;
 pub mod scope;
+pub mod shipped;
 pub mod store;
 pub mod text_diff;
 pub mod time;

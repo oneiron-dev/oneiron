@@ -3,10 +3,13 @@
 //! not shown the entity is given no text, no fork's row, no proposal's reason and no version tree.
 
 use super::edit::{refusal_of, sealed};
-use super::{Act, encode, layout};
+use super::{Act, encode, layout, preset};
 use crate::anchor_resolution::{AnchorResolution, check_quote_at_version, resolve_anchor};
 use crate::anchored_edit::{AnchorRefusal, quote_hash, quote_of_span};
-use crate::forms::{Anchor, AnchorArgs, AnchorSeen, DocumentSeen, ForkRow, HeadMoveRow, ProposalRow, ProposalSeen, ReadArgs, TextSeen};
+use crate::forms::{
+    Anchor, AnchorArgs, AnchorSeen, DocumentSeen, HeadMoveRow, ProposalRow, ProposalSeen, ReadArgs,
+    TextSeen,
+};
 use crate::{kinds, words};
 use core_pack_api::Answer;
 use core_pack_api::base::register::Refusal;
@@ -35,13 +38,18 @@ pub(super) fn read(act: &Act, args: ReadArgs) -> Result<Answer, Refusal> {
         ReadArgs::ForkAgainstHead { fork } => {
             act.entity(fork.entity)?;
             let row = act.line_is_read(fork)?.ok_or_else(|| Refusal::new(words::NOT_A_FORK, "the document named is the head, not a fork"))?;
-            let head = DocumentId::head(fork.entity);
-            answer(&DocumentSeen::ForkAgainstHead { fork: text(act, fork, None)?, head: text(act, head, None)?, base: text(act, head, Some(&row.base))?, state: row.state })
+            // The fork in force of a shipped text is itself the line the others are read against: it is read against the
+            // one it was opened from.
+            let (home, from) = (act.home(fork.entity)?, act.opened_from(fork));
+            let head = if home == fork { from } else { home };
+            answer(&DocumentSeen::ForkAgainstHead { fork: text(act, fork, None)?, head: text(act, head, None)?, base: text(act, from, Some(&row.base))?, state: row.state })
         }
         ReadArgs::Tree { entity, archived } => {
             act.entity(entity)?;
-            let head = act.text(DocumentId::head(entity), None)?.version;
-            let forks = act.rows_of::<ForkRow>(&kinds::FORK, entity).into_iter().filter(|f| archived || !f.state.is_archived()).map(|f| f.seen()).collect();
+            let head = act.text(act.home(entity)?, None)?.version;
+            let forks = act.forks_of(entity)?.into_iter();
+            let forks = forks.filter(|f| archived || !f.state.is_archived());
+            let forks = forks.map(|f| f.seen()).collect();
             let proposals = act.rows_of::<ProposalRow>(&kinds::PROPOSAL, entity).into_iter().map(|p| ProposalSeen { proposal: p.proposal, opener: p.opener, reason: p.reason }).collect();
             let head_moves = act.rows_of::<HeadMoveRow>(&kinds::HEAD_MOVE, entity).into_iter().map(|m| m.seen()).collect();
             answer(&DocumentSeen::Tree { head, forks, proposals, head_moves })
@@ -52,6 +60,7 @@ pub(super) fn read(act: &Act, args: ReadArgs) -> Result<Answer, Refusal> {
             let row = act.line_is_read(document)?;
             answer(&DocumentSeen::Layout(layout::seen(act, &kind, row, document, (at.as_ref(), text_at.as_ref()))?))
         }
+        ReadArgs::File(file) => answer(&DocumentSeen::File(preset::seen(act, file)?)),
     }
 }
 

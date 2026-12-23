@@ -1493,6 +1493,9 @@ impl CompiledBody for ProgramBody {
     fn pin(&self) -> Pin {
         crate::declaration().pin()
     }
+    fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
+        vec![(crate::reading::BRIEF_FILE, crate::reading::BRIEF.as_bytes())]
+    }
     fn call(
         &self,
         name: &Name,

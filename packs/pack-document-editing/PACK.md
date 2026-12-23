@@ -51,3 +51,21 @@ owns the entity says which; the verbs are the same, and the blocks are of the sa
   accept, which brings both in. `documents.accept` with `ForkAt` settles exactly the version you read.
 - To take a change of blocks back, send `TakeBack` with the two cuts the answer named. A block that was removed comes
   back under a new id.
+
+## A text a pack ships
+
+A pack ships the texts it works with: an instruction it sends to a model, a list it screens by. This vault can have its
+own version of one. Name the text by its pack and the path the pack declares it under, as in
+`{"pack": "dreamer", "path": "programs/pass.md"}`; you need no id.
+
+- `documents.read` with `File` gives the words in force, says which fork they come from, and lists the changed files that
+  wait.
+- `documents.edit` with `file` and `replace` changes them: each change is a quote that stands in the text exactly once,
+  and the words to put there. The first change opens the vault's own fork, which is in force from then on; every later
+  one is an edit of that fork.
+- `documents.fork` with `file` opens a fork without a change. Where a fork is in force, the new one waits beside it.
+- When an upgrade of the pack brings other words, your fork stays in force. The change waits as a fork of its own, and an
+  Owner is asked: `documents.accept` brings it into your fork and keeps your lines, `documents.reject` leaves your fork
+  as it is.
+- `documents.withdraw` of the fork in force puts the shipped text in force again.
+- Some lists are the Owners' alone. What anyone else changes of one waits until an Owner accepts it.

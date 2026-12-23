@@ -471,6 +471,15 @@ impl CompiledBody for ToolsBody {
         self.0.pin()
     }
 
+    fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
+        use crate::declaration::{HIDDEN_INSTRUCTIONS, PARAMETER_INJECTION};
+        use crate::screening::{HIDDEN_INSTRUCTIONS_FILE, PARAMETER_INJECTION_FILE};
+        vec![
+            (HIDDEN_INSTRUCTIONS_FILE, HIDDEN_INSTRUCTIONS.as_bytes()),
+            (PARAMETER_INJECTION_FILE, PARAMETER_INJECTION.as_bytes()),
+        ]
+    }
+
     fn call(
         &self,
         name: &Name,

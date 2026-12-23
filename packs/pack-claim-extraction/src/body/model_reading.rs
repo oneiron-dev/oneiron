@@ -4,7 +4,8 @@
 //! people are bound by code to the texts the call showed. The call is `model.generate.unkept`: the answer carries the
 //! passage's words and is kept nowhere. A held call is not waited on (`nobody_waits`): its row is not read in this
 //! call; that the core refuses such a call instead of holding it is need G41. The call names in `binds` every row
-//! whose words go into its request (the source and each text row), so that a yes is judged on them, and the hub's
+//! whose words go into its request (the source, each text row, and the vault's fork of the instruction where it keeps
+//! one), so that a yes is judged on them, and the hub's
 //! fill turn at the call's place (its page, section 0a, "A CALLER HELD FIRST"), so that one yes carries the walk.
 //! The parts of an imported turn go out each with its kind and its place in the turn (`imported`); a quote is bound to
 //! the one part it names, never to the turn.
@@ -26,15 +27,19 @@ use core_pack_api::rows::store::RowKey;
 use core_pack_api::{ActInput, CoreCalls, InnerCall};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The extractor's instruction: the system part of every reading. The core stores and hashes it.
+/// The extractor's instruction as the pack ships it: the system part of every reading, whose words are those in force
+/// (`CoreCalls::text_in_force`). The core stores and hashes it.
 pub const EXTRACTOR_TEXT: &str = include_str!("../../EXTRACTOR.md");
+/// The path it is declared under.
+pub const EXTRACTOR_FILE: &str = "EXTRACTOR.md";
 
 /// What one reading gave.
 pub(super) enum Reading {
     Read(Vec<Candidate>, Vec<LeftOut>),
     /// The model's call is held for an ask: the pack does not wait on it.
     Held,
-    /// No reading was served (no offer, a refusal, a reply that breaks its contract).
+    /// No reading was served (no offer, a refusal, an instruction that is not to be had, a reply that breaks its
+    /// contract).
     NotRead,
 }
 
@@ -73,10 +78,13 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
         request["about"] = imported::ABOUT.into();
     }
     let request = request.to_string();
+    let Ok(instruction) = core.text_in_force(EXTRACTOR_FILE, EXTRACTOR_TEXT) else {
+        return Reading::NotRead;
+    };
     let call = CallAsked {
         bind: Bind::Purpose("extraction".into()),
         messages: vec![
-            Message { role: Role::System, parts: vec![Part::Text { text: EXTRACTOR_TEXT.into(), signature: None }] },
+            Message { role: Role::System, parts: vec![Part::Text { text: instruction.text, signature: None }] },
             Message { role: Role::User, parts: vec![Part::Text { text: request, signature: None }] },
         ],
         tools: Vec::new(),
@@ -89,7 +97,9 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
     let Ok(args) = postcard::to_allocvec(&call) else { return Reading::NotRead };
     // NAMES[model-routing] section 0a: the fill turn of the place the hub's walk runs at.
     let fill_turn = RowKey::new(Name::new("model.fill"), postcard::to_allocvec(&place).expect("a place encodes"));
-    let binds: BTreeSet<RowKey> = [source.key.clone(), fill_turn].into_iter().chain(texts.iter().map(|t| t.text_row.clone())).collect();
+    let own_texts = texts.iter().map(|t| t.text_row.clone());
+    let binds = [source.key.clone(), fill_turn].into_iter().chain(own_texts);
+    let binds: BTreeSet<RowKey> = binds.chain(instruction.read_from).collect();
     let input = ActInput { args, binds: binds.into_iter().collect(), ..ActInput::default() }.encode();
     let answered = match core.call_verb(&theirs::MODEL_GENERATE, &input) {
         InnerCall::Done(bytes) => postcard::from_bytes::<CallAnswered>(&bytes).ok(),

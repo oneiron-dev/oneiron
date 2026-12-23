@@ -80,7 +80,7 @@ pub use declaration::{
     VerbPattern, VerbSelector, Version, Words,
 };
 pub use changes::{ChangeLine, Comparison, compare, pack_list};
-pub use files::{PackFile, file_in_force, serve};
+pub use files::{PackFile, file_in_force, serve, serve_pinned};
 pub use manifest::Manifest;
 pub use organ::{OrganBuild, OrganRecipe, OrganRunner, OrganStart, build_to_start};
 pub use outside::IntentOutcome;
@@ -170,6 +170,14 @@ pub mod words {
     pub const FILE_BYTES_MISSING: Name = Name::new("pack.file_bytes_missing");
     /// The bytes found under a file's hash are not the ones its pin declares.
     pub const FILE_BYTES_NOT_PINNED: Name = Name::new("pack.file_bytes_not_pinned");
+    /// The vault keeps a branch of the text in force and this act is not shown it: the shipped file is not answered in its place.
+    pub const TEXT_NOT_SHOWN: Name = Name::new("pack.text_not_shown");
+    /// A shipped text, or what the vault keeps of its branches, does not read.
+    pub const TEXT_UNREADABLE: Name = Name::new("pack.text_unreadable");
+    /// The line named holds the words a pack shipped, which nobody writes: a change is made on a fork of them.
+    pub const TEXT_BASE_PINNED: Name = Name::new("pack.text_base_pinned");
+    /// The text is kept for the Owners, and the act that would change which of its words are in force is no Owner's own.
+    pub const TEXT_OWNER_ONLY: Name = Name::new("pack.text_owner_only");
     /// An organ's recipe does not hold together.
     pub const ORGAN_RECIPE: Name = Name::new("pack.organ_recipe");
     /// An organ was not started: no runner here, no build for this platform, or not the pinned recipe.
@@ -203,6 +211,7 @@ pub mod words {
         NOTHING_RUNS_IT, FILE_PATH, NOT_INSTALLED, ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH,
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
+        TEXT_NOT_SHOWN, TEXT_UNREADABLE, TEXT_BASE_PINNED, TEXT_OWNER_ONLY,
         REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, WORK_ENTRY, LOGGED_READ, READER_RULE_UNFIT, KEY_AT_ROW_UNFIT,
         BLOCKING_HOOK_ASKS_NO_POWER, JOB_CALL, DOCUMENT_LAYOUT_UNFIT, KEEPER_PORT_FILLED_TWICE, KEEPER_PORT_CORE_ONLY,
         CARRY_NOT_ADMITTED,

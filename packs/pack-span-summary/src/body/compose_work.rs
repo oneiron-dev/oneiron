@@ -10,7 +10,7 @@
 use super::records::{Read, covers_of};
 use super::{At, F_EDITED, F_KEEP, F_PURPOSE, F_SPAN, Standing, cover_list_draft, to_hex, with_state};
 use crate::compose::{read_reply, schema, user_text};
-use crate::declaration::{EFFORT_DEFAULT, WRITER_TEXT};
+use crate::declaration::{EFFORT_DEFAULT, WRITER_FILE, WRITER_TEXT};
 use crate::forms::{Cover, Span, State};
 use crate::model_forms::{Bind, CallAnswered, CallAsked, Message, Part, Role};
 use crate::{calls, keys, kinds, words};
@@ -65,7 +65,11 @@ impl At<'_> {
         // The place's fill turn is named (the hub's names, section 0a): a request held first for a person's yes
         // is asked ONCE, and that yes carries the hub's walk and the writer's fill below it.
         let fill_turn = RowKey::new(calls::MODEL_FILL, postcard::to_allocvec(&self.cx.place).expect("plain data"));
-        let answered: CallAnswered = match self.call_naming(&calls::MODEL_GENERATE, &self.writer_call(purpose, &keep, &texts), vec![fill_turn]) {
+        // The instruction as it is in force now; where it is not to be had the writer is not called. The rows it was
+        // read from are named too: an erase of them ends a call that waits for a yes.
+        let instruction = self.core.text_in_force(WRITER_FILE, WRITER_TEXT)?;
+        let binds = std::iter::once(fill_turn).chain(instruction.read_from).collect();
+        let answered: CallAnswered = match self.call_naming(&calls::MODEL_GENERATE, &self.writer_call(instruction.text, purpose, &keep, &texts), binds) {
             InnerCall::Done(bytes) => match postcard::from_bytes(&bytes) {
                 Ok(answered) => answered,
                 Err(_) => return Ok(Composing::NoWriter(REPLY_DOES_NOT_READ.into())),
@@ -114,7 +118,7 @@ impl At<'_> {
     }
 
     /// The writer's call: the pack's instruction, the purpose, the keep line first, the records under labels.
-    fn writer_call(&self, purpose: &str, keep: &str, texts: &[&str]) -> CallAsked {
+    fn writer_call(&self, instruction: String, purpose: &str, keep: &str, texts: &[&str]) -> CallAsked {
         let effort = match self.cx.settings.get(&keys::MODEL_EFFORT) {
             Some(Value::Name(n)) => n.as_str().to_string(),
             Some(Value::Text(t)) => t.clone(),
@@ -125,7 +129,7 @@ impl At<'_> {
         CallAsked {
             bind: Bind::Purpose(WRITER_PURPOSE.to_string()),
             messages: vec![
-                Message { role: Role::System, parts: vec![text(WRITER_TEXT.to_string())] },
+                Message { role: Role::System, parts: vec![text(instruction)] },
                 Message { role: Role::User, parts: vec![text(user_text(purpose, keep, texts))] },
             ],
             tools: Vec::new(),

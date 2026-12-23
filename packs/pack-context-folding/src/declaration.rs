@@ -11,7 +11,7 @@ use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY}
 use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
 use core_pack_api::{
     BodyForm, Callers, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version,
-    WorkDecl,
+    WorkDecl, shipped_texts,
 };
 use std::collections::BTreeMap;
 
@@ -19,6 +19,12 @@ pub const VERSION: Version = Version::new(0, 4, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+/// The writer's instructions as the pack ships them: the request is JSON (the span's turns, the pins, the note, the
+/// summary's budget); the reply is one JSON object with exactly `from`, `through` and `summary`. A request carries the
+/// words in force (`CoreCalls::text_in_force`).
+pub const WRITER_TEXT: &str = include_str!("../WRITER.md");
+/// The path they are declared under.
+pub const WRITER_FILE: &str = "WRITER.md";
 
 /// Today's tries of one pass (old `compaction/gate.rs`, `CheckPolicy::default`).
 pub const TRIES: i64 = 3;
@@ -42,7 +48,11 @@ pub const CARRY_REFS: i64 = crate::request_seal::MAX_CARRIED_REFS as i64;
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
+    // The one text a request carries, which a vault may fork (`documents.edit` by pack and path).
+    let (text, preset) = shipped_texts(kinds::TEXT, &[WRITER_FILE]);
     d.kinds = declared_kinds();
+    d.kinds.push(text);
+    d.definitions = vec![preset];
     d.effects = [effects::RUN_ROWS, effects::EPOCH_ROWS]
         .into_iter()
         .map(|name| EffectDecl {
@@ -110,7 +120,10 @@ pub fn declaration() -> Declaration {
     ]
     .into_iter()
     .collect();
-    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d.files = vec![
+        FileDecl::of("PACK.md", PACK_TEXT),
+        FileDecl::of(WRITER_FILE, WRITER_TEXT.as_bytes()),
+    ];
     d
 }
 

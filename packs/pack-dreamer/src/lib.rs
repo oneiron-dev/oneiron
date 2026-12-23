@@ -45,6 +45,9 @@ pub mod kinds {
     pub const FINDING: Name = Name::new("dreamer.finding");
     /// One proposal: an entity of Memory's with no document. Its fields: [`super::suggestion_fields`].
     pub const SUGGESTION: Name = Name::new("dreamer.suggestion");
+    /// The forks a vault keeps of the pack's own instruction ([`super::files::PASS`]): a text document with a tree
+    /// beside it, written by the pack `documents`.
+    pub const TEXT: Name = Name::new("dreamer.text");
 }
 
 /// The names of the fields of a note's entity (`NewEntity::fields`, text values). The document is the lines.
