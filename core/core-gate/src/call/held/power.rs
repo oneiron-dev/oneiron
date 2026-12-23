@@ -997,9 +997,22 @@ fn verify_direct_once_basis(
             "this ask is decided on another machine",
         ));
     }
-    if matches!(f.row.body, VerbBody::NotHere) || !verb.is_write() {
+    if matches!(f.row.body, VerbBody::NotHere)
+        || !verb.is_write()
+        || !hands::opening::core_write_once_countable(
+            read,
+            &verb.name,
+            &f.row.body,
+            *place,
+            meta.reach,
+            &f.input,
+            ask.asker,
+            &meta.source,
+            meta.legacy_key.as_ref(),
+        )
+    {
         return Err(changed(
-            "ApproveOnce on a direct power hold requires a local write verb",
+            "ApproveOnce on a direct power hold requires a fold-countable local write verb",
         ));
     }
     if !matches!(f.origin, Origin::Host) {

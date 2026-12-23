@@ -931,3 +931,867 @@ fn hosted_owner_sign_in_sudo_signs_once_yes_for_direct_core_write() {
         OPENING_REQUIRED
     );
 }
+/// Finding 1 regression proof: when `owner_open == false` on `scope.add_to_room` and
+/// `machine.set_name`, an ordinary Check-in `ApproveOnce` (producing `checkin.once_yes` with
+/// `opening_key: None`) — whether signed by a live Owner OR by a non-Owner who holds a personal
+/// `Named` opening grant — MUST NOT bypass the closed `owner_open` gate:
+/// - Gate refuses resume with `OPENING_REQUIRED`, AND
+/// - Directly signing and submitting `ACT_ROOM_LINE` / `KIND_NAME_SET` to BOTH machines'
+///   `receive()` is rejected (`CountsForNothing`) and leaves `checkin.once_yes` unspent!
+#[test]
+fn closed_owner_open_gate_cannot_be_bypassed_by_ordinary_approve_once() {
+    use core_machine::DisplayName;
+    use core_machine::acts::{KIND_NAME_SET, NameSet};
+
+    let mut lab = Lab::with_door(Rooting::Rooted);
+    lab.people_move_without_an_ask();
+
+    let kael = lab.let_in("Kael", &[powers::READ]);
+    let milo = lab.let_in("Milo", &[powers::READ]);
+    // Hana starts without `core.work` so Owner stands on rung 0 for the Owner-answered ask first;
+    // then Hana receives `core.work` plus a personal `Named` opening for `scope.add_to_room`
+    // (her personal `Named` grant must NEVER open the gate for Eve!).
+    let hana = lab.let_in("Hana", &[powers::READ, ANSWER]);
+
+    // Eve holds a `Proposal` grant for `core.work` (ordinary wait on `scope.add_to_room`) and
+    // `SET_NAME` under `Mode::AlwaysAsk` (ordinary wait on `machine.set_name`).
+    let agent = lab.let_in_agent("Eve", &[SET_NAME]);
+    let mut proposal = grant_of(agent.holder(), &[powers::WORK]);
+    proposal.kind = GrantKind::Proposal {
+        end: EndChoice::Never,
+    };
+    lab.owner(GIVE, &proposal);
+    lab.asks_first(agent.person, true);
+
+    let at_room = room_place("closed-gate-room");
+    let room: Id = decode(&done(lab.call_at(OWNER, MAKE_ROOM, &Nothing, at_room)).0);
+
+    let mut peer = lab.pair_in_full();
+    lab.exchange(&mut peer);
+
+    // Temporarily open both keys so Eve's calls pass `before_wait` and park as genuine ordinary
+    // Check-in asks (`ask.is_power_ask() == false`), then close both keys (`owner_open == false`)
+    // BEFORE anyone answers `ApproveOnce`.
+    lab.open_to_all(&ADD_TO_ROOM, true);
+    lab.open_to_all(&SET_NAME, true);
+
+    let add_kael = RoomAdd {
+        room,
+        who: kael.person.0,
+        history: History::FromNow,
+        role: None,
+    };
+    let add_milo = RoomAdd {
+        room,
+        who: milo.person.0,
+        history: History::FromNow,
+        role: None,
+    };
+    let rename = NameArgs {
+        machine: lab.machine(),
+        name: "Hijacked".into(),
+    };
+
+    // With no non-Owner `core.work` holder yet, Owner stands on rung 0 for both `owner_add_held`
+    // and `name_held`.
+    let owner_add_held = held(lab.call_at(&agent, ADD_TO_ROOM, &add_kael, at_room)).0;
+    let name_held = held(lab.call(&agent, SET_NAME, &rename)).0;
+
+    // Now give Hana `core.work` + personal `Named` opening so Hana stands on rung 0 (`Holders`)
+    // for `hana_add_held`.
+    lab.give(hana.holder(), &[powers::WORK]);
+    lab.open_to(&hana, &ADD_TO_ROOM);
+    let hana_add_held = held(lab.call_at(&agent, ADD_TO_ROOM, &add_milo, at_room)).0;
+
+    let owner_add_ask = core_gate::call::read_held(&lab.rows(), &owner_add_held)
+        .unwrap()
+        .0
+        .ask;
+    let hana_add_ask = core_gate::call::read_held(&lab.rows(), &hana_add_held)
+        .unwrap()
+        .0
+        .ask;
+    let name_ask = core_gate::call::read_held(&lab.rows(), &name_held)
+        .unwrap()
+        .0
+        .ask;
+    for ask_id in [owner_add_ask, hana_add_ask, name_ask] {
+        assert!(
+            !read_ask(&lab.rows(), ask_id).unwrap().0.is_power_ask(),
+            "must be an ordinary Check-in ask"
+        );
+    }
+
+    // Close both `owner_open` gates (`owner_open == false`).
+    lab.open_to_all(&ADD_TO_ROOM, false);
+    lab.open_to_all(&SET_NAME, false);
+
+    // Owner answers `ApproveOnce` on `owner_add_held` and `name_held`; Hana (non-Owner holding a
+    // personal `Named` opening grant) answers `ApproveOnce` on `hana_add_held`.
+    done(lab.answer(OWNER, owner_add_held, Reply::ApproveOnce));
+    done(lab.answer(&hana, hana_add_held, Reply::ApproveOnce));
+    done(lab.answer(OWNER, name_held, Reply::ApproveOnce));
+
+    // All three committed ordinary `checkin.once_yes` acts with `opening_key == None`.
+    for (ask_id, expect_owner) in [
+        (owner_add_ask, true),
+        (hana_add_ask, false),
+        (name_ask, true),
+    ] {
+        let entry = lab
+            .gate
+            .folded
+            .once_yes
+            .for_ask(&ask_id)
+            .expect("ordinary once_yes committed");
+        assert_eq!(entry.yes.opening_key, None);
+        assert_eq!(entry.approver_is_owner, expect_owner);
+        assert_eq!(entry.spent_by, None);
+    }
+
+    // Gate refuses every resume with `OPENING_REQUIRED`.
+    assert_eq!(refused(lab.resume(owner_add_held)).word, OPENING_REQUIRED);
+    assert_eq!(refused(lab.resume(hana_add_held)).word, OPENING_REQUIRED);
+    assert_eq!(refused(lab.resume(name_held)).word, OPENING_REQUIRED);
+
+    // Sync all `checkin.once_yes` acts to Machine 2.
+    lab.exchange(&mut peer);
+
+    // Directly signed `ACT_ROOM_LINE` (for both Owner-approved and Hana-approved ordinary once-yes)
+    // and `KIND_NAME_SET` MUST be rejected (`CountsForNothing`) on BOTH machines and leave every
+    // `checkin.once_yes` unspent!
+    let eve_actor = Actor {
+        who: agent.person.0,
+        kind: ActorKind::Agent,
+    };
+    let r = roster_on(&lab.gate, room);
+    for (who, ask_id) in [
+        (kael.person.0, owner_add_ask),
+        (milo.person.0, hana_add_ask),
+    ] {
+        let line = r
+            .add_by(
+                &eve_actor,
+                VaultStanding::Owner,
+                who,
+                History::FromNow,
+                None,
+                Moment(lab.next().authority.0),
+            )
+            .unwrap()
+            .line;
+        let act = lab.sign(&agent, ACT_ROOM_LINE, line_payload(room, &line), None);
+        assert_eq!(
+            lab.receive(act.clone()),
+            Verdict::CountsForNothing(NOT_A_MEMBER)
+        );
+        assert_eq!(
+            receive_on(&mut peer, act, lab.next().recording.0),
+            Verdict::CountsForNothing(NOT_A_MEMBER)
+        );
+        assert_eq!(roster_on(&lab.gate, room).state_of(&who), RoomState::NotIn);
+        assert_eq!(roster_on(&peer, room).state_of(&who), RoomState::NotIn);
+        assert_eq!(
+            lab.gate
+                .folded
+                .once_yes
+                .for_ask(&ask_id)
+                .and_then(|e| e.spent_by),
+            None
+        );
+        assert_eq!(
+            peer.folded
+                .once_yes
+                .for_ask(&ask_id)
+                .and_then(|e| e.spent_by),
+            None
+        );
+    }
+
+    let name_payload = encode(&NameSet {
+        machine: lab.machine(),
+        name: DisplayName::try_from("Hijacked".to_string()).unwrap(),
+    });
+    let name_act = lab.sign(&agent, KIND_NAME_SET, name_payload, None);
+    assert_eq!(
+        lab.receive(name_act.clone()),
+        Verdict::CountsForNothing(core_machine::words::NOT_AN_OWNER)
+    );
+    assert_eq!(
+        receive_on(&mut peer, name_act, lab.next().recording.0),
+        Verdict::CountsForNothing(core_machine::words::NOT_AN_OWNER)
+    );
+    assert_eq!(lab.gate.folded.machine.display_name(&lab.machine()), None);
+    assert_eq!(peer.folded.machine.display_name(&lab.machine()), None);
+    assert_eq!(
+        lab.gate
+            .folded
+            .once_yes
+            .for_ask(&name_ask)
+            .and_then(|e| e.spent_by),
+        None
+    );
+    assert_eq!(
+        peer.folded
+            .once_yes
+            .for_ask(&name_ask)
+            .and_then(|e| e.spent_by),
+        None
+    );
+}
+
+/// Finding 2 regression proof (positive + negative):
+/// - Positive: On a two-machine vault, direct core writes held via `hold_for_power` that ARE
+///   fold-supported (`people.accept` admitting a person via `KIND_PERSON_ADMITTED`,
+///   `people.enrol_key`, `people.remove_key`, `people.put_out` on a non-Owner,
+///   `machine.name_agent`, normal-key `setting.set`, `pack.install`, and `grant.pact_disconnect`
+///   lacking ordinary verb power with `owner_open` open) offer `ApproveOnce`, land once, count
+///   cleanly on BOTH machines' folds (including after reopen), and ask again on repeat.
+/// - Negative: Direct core writes whose `SignedAct` requires fold attenuation or Owner-grade
+///   standing (`grant.give`, `grant.take_back`, risky `setting.set`, `setting.move_mark`,
+///   `machine.remove`, `people.put_out` on an Owner, and `grant.pact_disconnect` with
+///   `owner_open == false`) do NOT offer `ApproveOnce` (offer `ApproveAlways` + `Deny` only),
+///   refuse `ApproveOnce`, and never draft a `CountsForNothing` act!
+#[test]
+fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
+    use core_base::register::Name;
+    use core_checkin::keys::{OPENING_REASK_MS, VETO_WINDOW_MS};
+    use core_decls::grant::{GuestPower, PactState};
+    use core_decls::setting::{SetBy, SlotStanding, SlotValue, Value};
+    use core_gate::core_body::part_a::setting::{MOVE_MARK, MarkMove, SET as SETTING_SET};
+    use core_gate::core_body::part_b::grant::{TAKE_BACK, TakeBack};
+    use core_gate::core_body::part_b::grant_pact_disconnect::PACT_DISCONNECT;
+    use core_gate::core_body::part_b::machine::{
+        MachineArgs, NAME_AGENT, REMOVE as MACHINE_REMOVE,
+    };
+    use core_gate::core_body::part_b::people::{
+        ACCEPT, ENROL_KEY, EnrolKeyArgs, INVITE, InvitationArgs, InviteArgs, Invited, PUT_OUT,
+        PutOutArgs, REMOVE_KEY, RemoveKeyArgs,
+    };
+    use core_gate::tables::keys::HOLD_OUTSIDE_CLAIMS;
+    use core_machine::acts::AgentNamed;
+    use core_machine::{AgentReach, agent_reach};
+    use core_pack::verbs::INSTALL as PACK_INSTALL;
+    use core_pack_api::{BodyForm, Declaration, Version};
+    use core_people::PersonKind;
+    use core_people::acts::{KeyClass, PutOutHow};
+    use core_setting::{SettingPlace, SlotId, SlotRead};
+
+    let mut lab = Lab::with_door(Rooting::Rooted);
+    lab.people_move_without_an_ask();
+    lab.set(OPENING_REASK_MS, Value::Int(0));
+
+    let second_owner = lab.second_owner("Bea");
+    let hana = lab.let_in("Hana", &[powers::READ, powers::INVITE]);
+    let milo = lab.let_in("Milo", &[powers::READ]);
+    let bot = lab.let_in_agent("Bot", &[powers::READ]);
+    // Eve holds READ only — no write powers at all.
+    let agent = lab.let_in_agent("Eve", &[powers::READ]);
+
+    // Establish two live pacts against a remote vault: one for the open `owner_open` positive
+    // test and one for the closed `owner_open` negative test.
+    let remote = Lab::rooted();
+    let pact_terms_open = terms(&lab, &remote, 1, vault_place(), &[GuestPower::Read]);
+    let pact_open = lab.match_pact(&remote, &pact_terms_open);
+    let remote2 = Lab::rooted();
+    let pact_terms_closed = terms(&lab, &remote2, 1, vault_place(), &[GuestPower::Read]);
+    let pact_closed = lab.match_pact(&remote2, &pact_terms_closed);
+    lab.open_to_all(&PACT_DISCONNECT, true);
+
+    let mut peer = lab.pair_in_full();
+    let peer_machine = MachineId(peer.machine());
+    lab.exchange(&mut peer);
+
+    // --- POSITIVE 1: `people.accept` (`KIND_PERSON_ADMITTED` signed by non-Owner requester) ---
+    let inv_out = done(lab.call(
+        &hana,
+        INVITE,
+        &InviteArgs {
+            kind: PersonKind::Human,
+            label: "Carol".into(),
+            lasts: 86_400_000,
+            by_link: false,
+            asks_account: false,
+        },
+    ))
+    .0;
+    let invited: Invited = decode(&inv_out);
+    let carol = invited.person;
+    let accept_args = InvitationArgs {
+        invitation: invited.invitation,
+    };
+    assert_eq!(
+        refused(lab.call(&agent, ACCEPT, &accept_args)).word,
+        core_grant::words::MISSING_POWER
+    );
+    let (accept_req, _) = lab.hold_direct_power(&agent, ACCEPT, &accept_args);
+    let accept_asked = lab.asked_for_verb(OWNER, &ACCEPT);
+    assert_eq!(accept_asked.choices[0].choice, ApproveOnce);
+    done(lab.choose(OWNER, &accept_asked, ApproveOnce));
+    assert!(lab.tick().refused.is_empty());
+    let (_, accept_rec) = done(lab.tell(&agent, &accept_req));
+    assert_eq!(accept_rec.acts.len(), 1);
+    assert!(lab.gate.folded.people.is_in(&carol));
+    assert_eq!(
+        lab.gate
+            .folded
+            .once_yes
+            .for_ask(&accept_asked.ask)
+            .and_then(|e| e.spent_by),
+        Some(accept_rec.acts[0].0)
+    );
+    // Repeat asks again (strictly single-use).
+    let inv2: Invited = decode(
+        &done(lab.call(
+            &hana,
+            INVITE,
+            &InviteArgs {
+                kind: PersonKind::Human,
+                label: "Dina".into(),
+                lasts: 86_400_000,
+                by_link: false,
+                asks_account: false,
+            },
+        ))
+        .0,
+    );
+    assert_eq!(
+        refused(lab.call(
+            &agent,
+            ACCEPT,
+            &InvitationArgs {
+                invitation: inv2.invitation,
+            },
+        ))
+        .word,
+        core_grant::words::MISSING_POWER
+    );
+
+    // --- POSITIVE 1b: `people.enrol_key`, `people.remove_key`, `people.put_out` (non-Owner) ---
+    let carol_dev = Device::new(carol);
+    let enrol_args = EnrolKeyArgs {
+        person: carol,
+        key: carol_dev.public(),
+        class: KeyClass::Device,
+        possession: Some(carol_dev.possession(&lab.gate, carol, KeyClass::Device)),
+    };
+    let (enrol_req, _) = lab.hold_direct_power(&agent, ENROL_KEY, &enrol_args);
+    let enrol_asked = lab.asked_for_verb(OWNER, &ENROL_KEY);
+    assert_eq!(enrol_asked.choices[0].choice, ApproveOnce);
+    done(lab.choose(OWNER, &enrol_asked, ApproveOnce));
+    assert!(lab.tick().refused.is_empty());
+    let (_, enrol_rec) = done(lab.tell(&agent, &enrol_req));
+    assert_eq!(
+        lab.gate.folded.people.person_of_key(&carol_dev.public()),
+        Some(carol)
+    );
+    assert_eq!(
+        lab.gate
+            .folded
+            .once_yes
+            .for_ask(&enrol_asked.ask)
+            .and_then(|e| e.spent_by),
+        Some(enrol_rec.acts[0].0)
+    );
+
+    let rm_key_args = RemoveKeyArgs {
+        person: carol,
+        key: carol_dev.public(),
+    };
+    let (rm_key_req, _) = lab.hold_direct_power(&agent, REMOVE_KEY, &rm_key_args);
+    let rm_key_asked = lab.asked_for_verb(OWNER, &REMOVE_KEY);
+    assert_eq!(rm_key_asked.choices[0].choice, ApproveOnce);
+    done(lab.choose(OWNER, &rm_key_asked, ApproveOnce));
+    assert!(lab.tick().refused.is_empty());
+    let (_, rm_key_rec) = done(lab.tell(&agent, &rm_key_req));
+    assert_eq!(
+        lab.gate.folded.people.person_of_key(&carol_dev.public()),
+        None
+    );
+    assert_eq!(
+        lab.gate
+            .folded
+            .once_yes
+            .for_ask(&rm_key_asked.ask)
+            .and_then(|e| e.spent_by),
+        Some(rm_key_rec.acts[0].0)
+    );
+
+    let put_out_milo = PutOutArgs {
+        person: milo.person,
+        how: PutOutHow::Remove,
+    };
+    let (put_out_req, _) = lab.hold_direct_power(&agent, PUT_OUT, &put_out_milo);
+    let put_out_asked = lab.asked_for_verb(OWNER, &PUT_OUT);
+    assert_eq!(put_out_asked.choices[0].choice, ApproveOnce);
+    done(lab.choose(OWNER, &put_out_asked, ApproveOnce));
+    assert!(lab.tick().refused.is_empty());
+    let (_, put_out_rec) = done(lab.tell(&agent, &put_out_req));
+    assert!(!lab.gate.folded.people.is_in(&milo.person));
+    assert_eq!(
+        lab.gate
+            .folded
+            .once_yes
+            .for_ask(&put_out_asked.ask)
+            .and_then(|e| e.spent_by),
+        Some(put_out_rec.acts[0].0)
+    );
+
+    // --- POSITIVE 2: `machine.name_agent` ---
+    let name_agent_args = AgentNamed {
+        agent: bot.person,
+        machine: peer_machine,
+        moved_from: None,
+    };
+    assert_eq!(
+        refused(lab.call(&agent, NAME_AGENT, &name_agent_args)).word,
+        core_grant::words::MISSING_POWER
+    );
+    let (na_req, _) = lab.hold_direct_power(&agent, NAME_AGENT, &name_agent_args);
+    let na_asked = lab.asked_for_verb(OWNER, &NAME_AGENT);
+    assert_eq!(na_asked.choices[0].choice, ApproveOnce);
+    done(lab.choose(OWNER, &na_asked, ApproveOnce));
+    assert!(lab.tick().refused.is_empty());
+    let (_, na_rec) = done(lab.tell(&agent, &na_req));
+    assert_eq!(
+        agent_reach(
+            &lab.gate.folded.machine,
+            &lab.gate.folded.people,
+            &lab.gate.folded.rooting(),
+            &bot.person,
+            Some(peer_machine),
+        ),
+        AgentReach::Acts
+    );
+    assert_eq!(
+        lab.gate
+            .folded
+            .once_yes
+            .for_ask(&na_asked.ask)
+            .and_then(|e| e.spent_by),
+        Some(na_rec.acts[0].0)
+    );
+    assert_eq!(
+        refused(lab.call(&agent, NAME_AGENT, &name_agent_args)).word,
+        core_grant::words::MISSING_POWER
+    );
+
+    // --- POSITIVE 3: normal-key `setting.set` (`HOLD_OUTSIDE_CLAIMS`) ---
+    let set_normal = SlotValue {
+        key: HOLD_OUTSIDE_CLAIMS,
+        place: SettingPlace::Vault,
+        value: Value::Bool(true),
+    };
+    assert_eq!(
+        refused(lab.call(&agent, SETTING_SET, &set_normal)).word,
+        core_grant::words::MISSING_POWER
+    );
+    let (set_req, _) = lab.hold_direct_power(&agent, SETTING_SET, &set_normal);
+    let set_asked = lab.asked_for_verb(OWNER, &SETTING_SET);
+    assert_eq!(set_asked.choices[0].choice, ApproveOnce);
+    done(lab.choose(OWNER, &set_asked, ApproveOnce));
+    assert!(lab.tick().refused.is_empty());
+    let (_, set_rec) = done(lab.tell(&agent, &set_req));
+    let normal_slot = SlotId {
+        key: HOLD_OUTSIDE_CLAIMS,
+        place: SettingPlace::Vault,
+    };
+    assert_eq!(
+        lab.gate.folded.setting.read(
+            &normal_slot,
+            &lab.gate.tables.keys,
+            &SlotRead::Value(Value::Bool(false)),
+        ),
+        Some((SlotRead::Value(Value::Bool(true)), SlotStanding::Settled))
+    );
+    assert_eq!(
+        lab.gate
+            .folded
+            .once_yes
+            .for_ask(&set_asked.ask)
+            .and_then(|e| e.spent_by),
+        Some(set_rec.acts[0].0)
+    );
+    assert_eq!(
+        refused(lab.call(&agent, SETTING_SET, &set_normal)).word,
+        core_grant::words::MISSING_POWER
+    );
+
+    // --- POSITIVE 4: `pack.install` ---
+    let mut spark = Declaration::new(Name::new("spark"), Version::new(1, 0, 0));
+    spark.body = BodyForm::None;
+    let spark_pin = spark.pin();
+    let (inst_req, _) =
+        lab.hold_direct_power_raw(&agent, PACK_INSTALL, spark.encode(), vault_place());
+    let inst_asked = lab.asked_for_verb(OWNER, &PACK_INSTALL);
+    assert_eq!(inst_asked.choices[0].choice, ApproveOnce);
+    done(lab.choose(OWNER, &inst_asked, ApproveOnce));
+    assert!(lab.tick().refused.is_empty());
+    let (_, inst_rec) = done(lab.tell(&agent, &inst_req));
+    assert!(
+        lab.gate
+            .folded
+            .pins
+            .get(&spark_pin.name)
+            .is_some_and(|set| set.contains(&spark_pin.hash.0))
+    );
+    assert_eq!(
+        lab.gate
+            .folded
+            .once_yes
+            .for_ask(&inst_asked.ask)
+            .and_then(|e| e.spent_by),
+        Some(inst_rec.acts[0].0)
+    );
+
+    // --- POSITIVE 5: `grant.pact_disconnect` lacking ordinary verb power with `owner_open` open ---
+    assert_eq!(
+        refused(lab.call(&agent, PACT_DISCONNECT, &pact_open)).word,
+        core_grant::words::MISSING_POWER
+    );
+    let (pact_req, _) = lab.hold_direct_power(&agent, PACT_DISCONNECT, &pact_open);
+    let pact_asked = lab.asked_for_verb(OWNER, &PACT_DISCONNECT);
+    assert_eq!(pact_asked.choices[0].choice, ApproveOnce);
+    done(lab.choose(OWNER, &pact_asked, ApproveOnce));
+    assert!(lab.tick().refused.is_empty());
+    let (_, pact_rec) = done(lab.tell(&agent, &pact_req));
+    assert_eq!(
+        lab.gate.folded.grant.pact_view(&pact_open).unwrap().state,
+        PactState::Disconnected
+    );
+    assert_eq!(
+        lab.gate
+            .folded
+            .once_yes
+            .for_ask(&pact_asked.ask)
+            .and_then(|e| e.spent_by),
+        Some(pact_rec.acts[0].0)
+    );
+    assert_eq!(
+        refused(lab.call(&agent, PACT_DISCONNECT, &pact_closed)).word,
+        core_grant::words::MISSING_POWER
+    );
+
+    // Exchange with Machine 2 and verify EVERY positive write counted identically on Machine 2!
+    lab.exchange(&mut peer);
+    assert!(peer.folded.people.is_in(&carol));
+    assert_eq!(peer.folded.people.person_of_key(&carol_dev.public()), None);
+    assert!(!peer.folded.people.is_in(&milo.person));
+    assert_eq!(
+        agent_reach(
+            &peer.folded.machine,
+            &peer.folded.people,
+            &peer.folded.rooting(),
+            &bot.person,
+            Some(peer_machine),
+        ),
+        AgentReach::Acts
+    );
+    assert_eq!(
+        peer.folded.setting.read(
+            &normal_slot,
+            &peer.tables.keys,
+            &SlotRead::Value(Value::Bool(false)),
+        ),
+        Some((SlotRead::Value(Value::Bool(true)), SlotStanding::Settled))
+    );
+    assert!(
+        peer.folded
+            .pins
+            .get(&spark_pin.name)
+            .is_some_and(|set| set.contains(&spark_pin.hash.0))
+    );
+    assert_eq!(
+        peer.folded.grant.pact_view(&pact_open).unwrap().state,
+        PactState::Disconnected
+    );
+    for (ask_id, act_id) in [
+        (accept_asked.ask, accept_rec.acts[0].0),
+        (enrol_asked.ask, enrol_rec.acts[0].0),
+        (rm_key_asked.ask, rm_key_rec.acts[0].0),
+        (put_out_asked.ask, put_out_rec.acts[0].0),
+        (na_asked.ask, na_rec.acts[0].0),
+        (set_asked.ask, set_rec.acts[0].0),
+        (inst_asked.ask, inst_rec.acts[0].0),
+        (pact_asked.ask, pact_rec.acts[0].0),
+    ] {
+        assert_eq!(
+            peer.folded
+                .once_yes
+                .for_ask(&ask_id)
+                .and_then(|e| e.spent_by),
+            Some(act_id)
+        );
+    }
+
+    // Reopen Machine 1: full refold keeps every positive write cleanly!
+    let mut lab = lab.reopen();
+    assert!(lab.gate.folded.people.is_in(&carol));
+    assert!(!lab.gate.folded.people.is_in(&milo.person));
+    assert_eq!(
+        agent_reach(
+            &lab.gate.folded.machine,
+            &lab.gate.folded.people,
+            &lab.gate.folded.rooting(),
+            &bot.person,
+            Some(peer_machine),
+        ),
+        AgentReach::Acts
+    );
+    assert_eq!(
+        lab.gate.folded.setting.read(
+            &normal_slot,
+            &lab.gate.tables.keys,
+            &SlotRead::Value(Value::Bool(false)),
+        ),
+        Some((SlotRead::Value(Value::Bool(true)), SlotStanding::Settled))
+    );
+    assert!(
+        lab.gate
+            .folded
+            .pins
+            .get(&spark_pin.name)
+            .is_some_and(|set| set.contains(&spark_pin.hash.0))
+    );
+    assert_eq!(
+        lab.gate.folded.grant.pact_view(&pact_open).unwrap().state,
+        PactState::Disconnected
+    );
+
+    // --- NEGATIVE: Fail-closed boundary for non-fold-countable / attenuation / Owner-only core writes ---
+    lab.open_to_all(&PACT_DISCONNECT, false);
+    let hana_grant_id = lab.gate.folded.grant.standing_of(&hana.holder())[0].id;
+    let negative_cases: Vec<(Name, Vec<u8>)> = vec![
+        (GIVE, encode(&grant_of(agent.holder(), &[powers::WORK]))),
+        (
+            TAKE_BACK,
+            encode(&TakeBack {
+                grant: hana_grant_id,
+            }),
+        ),
+        (
+            SETTING_SET,
+            encode(&SlotValue {
+                key: VETO_WINDOW_MS,
+                place: SettingPlace::Vault,
+                value: Value::Int(1_000),
+            }),
+        ),
+        (
+            MOVE_MARK,
+            encode(&MarkMove {
+                key: HOLD_OUTSIDE_CLAIMS,
+                to: SetBy::Risky,
+            }),
+        ),
+        (
+            MACHINE_REMOVE,
+            encode(&MachineArgs {
+                machine: peer_machine,
+            }),
+        ),
+        (
+            PUT_OUT,
+            encode(&PutOutArgs {
+                person: second_owner.person,
+                how: PutOutHow::Remove,
+            }),
+        ),
+        (PACT_DISCONNECT, encode(&pact_closed)),
+    ];
+
+    for (verb, raw_args) in negative_cases {
+        let (_req, _held) =
+            lab.hold_direct_power_raw(&agent, verb.clone(), raw_args, vault_place());
+        let asked = lab.asked_for_verb(OWNER, &verb);
+        assert!(
+            asked.choices.iter().all(|c| c.choice != ApproveOnce),
+            "ApproveOnce MUST NOT be offered for fail-closed direct core write {verb}"
+        );
+        assert!(
+            asked.choices.iter().any(|c| c.choice == ApproveAlways),
+            "ApproveAlways must still be offered for {verb}"
+        );
+        assert!(
+            asked.choices.iter().any(|c| c.choice == Deny),
+            "Deny must still be offered for {verb}"
+        );
+        // Attempting to submit `ApproveOnce` anyway is refused and commits NO `checkin.once_yes`.
+        let forged_once = lab.answer_to(&asked, ApproveOnce);
+        let deny_call = lab.offered(&asked, Deny, forged_once.proof);
+        refused(lab.answer_by(OWNER, &asked, &forged_once, deny_call));
+        assert!(lab.gate.folded.once_yes.for_ask(&asked.ask).is_none());
+        // Cleanly deny so the slot is released before the next negative case.
+        done(lab.choose(OWNER, &asked, Deny));
+        assert!(lab.tick().refused.is_empty());
+    }
+    // Risky setting and Owner standing remain completely untouched.
+    assert!(lab.gate.folded.people.is_in(&second_owner.person));
+    assert_eq!(
+        lab.gate.folded.grant.pact_view(&pact_closed).unwrap().state,
+        PactState::Live
+    );
+}
+
+/// Finding 3 regression proof (`quorum = 2`): on an ordinary Check-in ask with `quorum = 2` (two
+/// live non-proposal holders), approver 1 answering `ApproveOnce` commits NO `checkin.once_yes`,
+/// submitting the core act after vote 1 fails in the fold (`CountsForNothing`), and approver 2
+/// answering `ApproveOnce` settles cleanly (NO `ALREADY_SETTLED` error!), commits ONE
+/// `checkin.once_yes`, and lets the write execute and count across both machines!
+#[test]
+fn ordinary_approve_once_with_quorum_two_commits_once_yes_only_on_settlement() {
+    use core_checkin::{KIND_ASK, Settlement, ask_key};
+    use core_rows::store::{Batch, Draft, Expected};
+
+    let mut lab = Lab::with_door(Rooting::Rooted);
+    lab.people_move_without_an_ask();
+    lab.open_to_all(&ADD_TO_ROOM, true);
+
+    // Two live non-proposal holders on `RungKind::Holders`.
+    let hana = lab.let_in("Hana", &[powers::READ, powers::WORK, ANSWER]);
+    let nora = lab.let_in("Nora", &[powers::READ, powers::WORK, ANSWER]);
+    let kael = lab.let_in("Kael", &[powers::READ]);
+
+    // Eve holds only a `Proposal` grant for `core.work`.
+    let agent = lab.let_in_agent("Eve", &[]);
+    let mut proposal = grant_of(agent.holder(), &[powers::WORK]);
+    proposal.kind = GrantKind::Proposal {
+        end: EndChoice::Never,
+    };
+    lab.owner(GIVE, &proposal);
+
+    let at_room = room_place("quorum-room");
+    let room: Id = decode(&done(lab.call_at(&hana, MAKE_ROOM, &Nothing, at_room)).0);
+
+    let mut peer = lab.pair_in_full();
+    lab.exchange(&mut peer);
+
+    // Eve requests `scope.add_to_room` -> holds an ordinary Check-in ask on `RungKind::Holders`.
+    let add_kael = RoomAdd {
+        room,
+        who: kael.person.0,
+        history: History::FromNow,
+        role: None,
+    };
+    let core_frame = lab.frame(&ADD_TO_ROOM, encode(&add_kael), at_room);
+    let core_req = lab.request(ADD_TO_ROOM, core_frame, at_room);
+    let core_held = held(lab.tell(&agent, &core_req)).0;
+    let ask_id = core_gate::call::read_held(&lab.rows(), &core_held)
+        .unwrap()
+        .0
+        .ask;
+
+    // Require quorum = 2 on the open ordinary ask.
+    let (mut ask_row, ask_ver) = read_ask(&lab.rows(), ask_id).unwrap();
+    assert!(!ask_row.is_power_ask());
+    assert!(ask_row.rungs[0].people.contains(&hana.person));
+    assert!(ask_row.rungs[0].people.contains(&nora.person));
+    ask_row.proof.quorum = Some(2);
+    let key = ask_key(ask_id);
+    let batch = Batch::new()
+        .expect(key.clone(), Expected::Version(ask_ver.version()))
+        .put(Draft::of(key, KIND_ASK, ask_row.act.place, &ask_row));
+    lab.plant(batch);
+    assert_eq!(
+        read_ask(&lab.rows(), ask_id).unwrap().0.proof.quorum,
+        Some(2)
+    );
+
+    // Vote 1 (Hana answers `ApproveOnce`): ask stays waiting, NO `checkin.once_yes` committed!
+    let (out1, rec1) = done(lab.answer(&hana, core_held, Reply::ApproveOnce));
+    let settlement1: Option<Settlement> = decode(&out1);
+    assert!(settlement1.is_none(), "vote 1 of 2 must not settle");
+    assert!(
+        rec1.acts.is_empty(),
+        "vote 1 must not commit any signed act"
+    );
+    assert!(
+        lab.gate.folded.once_yes.for_ask(&ask_id).is_none(),
+        "vote 1 must not commit checkin.once_yes"
+    );
+    lab.exchange(&mut peer);
+    assert!(peer.folded.once_yes.for_ask(&ask_id).is_none());
+
+    // Directly submitting `ACT_ROOM_LINE` after vote 1 fails in the fold (`CountsForNothing`) on
+    // BOTH machines because quorum has not settled and no `checkin.once_yes` exists.
+    let eve_actor = Actor {
+        who: agent.person.0,
+        kind: ActorKind::Agent,
+    };
+    let r = roster_on(&lab.gate, room);
+    let premature_line = r
+        .add_by(
+            &eve_actor,
+            VaultStanding::Owner,
+            kael.person.0,
+            History::FromNow,
+            None,
+            Moment(lab.next().authority.0),
+        )
+        .unwrap()
+        .line;
+    let premature_act = lab.sign(
+        &agent,
+        ACT_ROOM_LINE,
+        line_payload(room, &premature_line),
+        None,
+    );
+    assert_eq!(
+        lab.receive(premature_act.clone()),
+        Verdict::CountsForNothing(NOT_A_MEMBER)
+    );
+    assert_eq!(
+        receive_on(&mut peer, premature_act, lab.next().recording.0),
+        Verdict::CountsForNothing(NOT_A_MEMBER)
+    );
+    assert_eq!(
+        roster_on(&lab.gate, room).state_of(&kael.person.0),
+        RoomState::NotIn
+    );
+
+    // Vote 2 (Nora answers `ApproveOnce`): settles cleanly (NO `ALREADY_SETTLED` error!),
+    // commits ONE `checkin.once_yes`, and lets the write execute and count across both machines!
+    let (out2, rec2) = done(lab.answer(&nora, core_held, Reply::ApproveOnce));
+    let settlement2: Option<Settlement> = decode(&out2);
+    let settled = settlement2.expect("vote 2 of 2 settles quorum");
+    assert_eq!(settled.reply, Reply::ApproveOnce);
+    assert_eq!(settled.by.len(), 2);
+    assert_eq!(rec2.acts.len(), 1);
+    let once_entry = lab
+        .gate
+        .folded
+        .once_yes
+        .for_ask(&ask_id)
+        .expect("vote 2 commits exactly one checkin.once_yes");
+    assert_eq!(once_entry.approver, nora.person);
+    assert_eq!(once_entry.spent_by, None);
+
+    assert!(lab.tick().refused.is_empty());
+    let (_, core_rec) = done(lab.tell(&agent, &core_req));
+    assert_eq!(core_rec.acts.len(), 1);
+    assert_eq!(
+        roster_on(&lab.gate, room).state_of(&kael.person.0),
+        RoomState::In
+    );
+    assert_eq!(
+        lab.gate
+            .folded
+            .once_yes
+            .for_ask(&ask_id)
+            .and_then(|e| e.spent_by),
+        Some(core_rec.acts[0].0)
+    );
+
+    lab.exchange(&mut peer);
+    assert_eq!(
+        roster_on(&peer, room).state_of(&kael.person.0),
+        RoomState::In
+    );
+    assert_eq!(
+        peer.folded
+            .once_yes
+            .for_ask(&ask_id)
+            .and_then(|e| e.spent_by),
+        Some(core_rec.acts[0].0)
+    );
+}

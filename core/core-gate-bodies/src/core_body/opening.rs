@@ -309,12 +309,19 @@ pub fn decide_power(
     } else {
         None
     };
+    let settled_once = outcome
+        .settlement
+        .as_ref()
+        .is_some_and(|s| s.reply == Reply::ApproveOnce);
     let (batch, acts) = match checked_give {
         Some(checked) => {
             let give_answer = give::draft_and_verify(read, cx, view, facts, &checked)?;
             (outcome.batch.and(give_answer.batch), give_answer.acts)
         }
-        None => (outcome.batch, once_draft.into_iter().collect()),
+        None => (
+            outcome.batch,
+            once_draft.filter(|_| settled_once).into_iter().collect(),
+        ),
     };
     Ok((
         CoreAnswer {
@@ -830,6 +837,67 @@ pub fn once_target_digest(
         OnceTarget::GrantPactResign {
             peer_vault: a.peer_vault,
             terms: a.terms,
+        }
+    } else if *verb == part_b::people::ACCEPT {
+        let a: part_b::people::InvitationArgs = decode_exact(args)?;
+        let (inv, _) =
+            core_people::invitation::read_invitation(view, &a.invitation).ok_or_else(|| {
+                Refusal::new(
+                    core_checkin::words::OTHER_EFFECT,
+                    "the target invitation for this once-yes does not exist on this machine",
+                )
+            })?;
+        OnceTarget::PeopleAdmit {
+            person: inv.person,
+            kind: inv.kind,
+            invitation: Some(inv.id),
+        }
+    } else if *verb == part_b::people::ENROL_KEY {
+        let (person, key, class) = match decode_exact::<part_b::people::EnrolPinnedKeyArgs>(args) {
+            Ok(p) => (p.person, p.key, p.class),
+            Err(_) => {
+                let a: part_b::people::EnrolKeyArgs = decode_exact(args)?;
+                (a.person, a.key, a.class)
+            }
+        };
+        OnceTarget::PeopleEnrolKey { person, key, class }
+    } else if *verb == part_b::people::PUT_OUT {
+        let a: part_b::people::PutOutArgs = decode_exact(args)?;
+        OnceTarget::PeoplePutOut {
+            person: a.person,
+            how: a.how,
+        }
+    } else if *verb == part_b::people::REMOVE_KEY {
+        let a: part_b::people::RemoveKeyArgs = decode_exact(args)?;
+        OnceTarget::PeopleRemoveKey {
+            person: a.person,
+            key: a.key,
+        }
+    } else if *verb == part_b::machine::NAME_AGENT {
+        let a: core_machine::acts::AgentNamed = decode_exact(args)?;
+        OnceTarget::MachineNameAgent {
+            agent: a.agent,
+            machine: a.machine,
+            moved_from: a.moved_from,
+        }
+    } else if *verb == core_pack::verbs::INSTALL
+        || *verb == core_pack::verbs::UPGRADE
+        || *verb == core_pack::verbs::ACCEPT_UPGRADE
+    {
+        let decl = core_pack_api::Declaration::decode(args)?;
+        OnceTarget::PackInstall { pin: decl.pin() }
+    } else if *verb == part_a::setting::SET {
+        let a: part_a::setting::SlotValue = decode_exact(args)?;
+        OnceTarget::SettingSet {
+            key: a.key,
+            place: a.place,
+            value: core_setting::encode_value(&a.value),
+        }
+    } else if *verb == part_a::setting::CLEAR {
+        let a: part_a::setting::Slot = decode_exact(args)?;
+        OnceTarget::SettingClear {
+            key: a.key,
+            place: a.place,
         }
     } else {
         OnceTarget::Frame {

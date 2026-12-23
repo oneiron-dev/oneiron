@@ -55,8 +55,15 @@ pub(super) fn fold_people(
         let judged_for =
             core_people::acts::power_judged_for(&s.people, act).or_else(|| signer_person(s, act));
         h.judged_for = judged_for;
+        let power_once = people_power_once_yes(&f.once_yes, s, view, act);
         h.power = match (power, judged_for) {
-            (Some(p), Some(person)) => person_holds(s, act, person, &p),
+            (Some(p), Some(person)) => {
+                if person_holds(s, act, person, &p) == Power::Holds || power_once.is_some() {
+                    Power::Holds
+                } else {
+                    Power::Lacks
+                }
+            }
             _ => Power::Lacks,
         };
         // Grant's half of "an Owner, with an owner key" for People's two owning acts on an Owner, read at the act's own
@@ -65,8 +72,9 @@ pub(super) fn fold_people(
         // Owner who signs at the tip). A signer at parents from before a take-back, a give or a put-out is judged
         // as card T2 has it: which removals of one moment count waits for the owner's ruling.
         h.signer_is_owner = Some(judged_for.is_some_and(|p| owner_at(s, act, p)));
-        let (opened, consumed_once) = let_back_in_opened(&f.once_yes, s, view, cx, act);
+        let (opened, let_back_in_once) = let_back_in_opened(&f.once_yes, s, view, cx, act);
         h.let_back_in_opened = opened;
+        let consumed_once = let_back_in_once.or(power_once);
         // Card T24: the id of the machine whose key signed, for the settler of a hold.
         let machine = signer_machine(s, act);
         h.signer_is_machine = machine.is_some();
@@ -276,7 +284,110 @@ fn recovery_wait_at(f: &Folded, cx: &FoldContext<'_>, act: &SignedAct) -> Option
     }
 }
 
+const VERB_ACCEPT: Name = Name::new("people.accept");
+const VERB_ENROL_KEY: Name = Name::new("people.enrol_key");
+const VERB_PUT_OUT: Name = Name::new("people.put_out");
+const VERB_REMOVE_KEY: Name = Name::new("people.remove_key");
 const VERB_LET_BACK_IN: Name = Name::new("people.let_back_in");
+
+/// Single-use direct-power `checkin.once_yes` check for fold-power-checked People signed acts
+/// (`people.person_admitted`, `people.key_enrolled`, `people.person_put_out`,
+/// `people.key_removed`). Never elevates `signer_is_owner` or weakens Owner-target / last-Owner
+/// guards.
+fn people_power_once_yes(
+    once_state: &core_checkin::OnceYesPart,
+    s: &Folded,
+    view: &dyn core_rows::store::View,
+    act: &SignedAct,
+) -> Option<Id> {
+    use core_decls::grant::powers;
+    let k = &act.body.kind;
+    if *k == people_acts::KIND_PERSON_ADMITTED {
+        let a = act.read::<people_acts::Admitted>()?;
+        if a.rooting || a.first {
+            return None;
+        }
+        let digest = OnceTarget::PeopleAdmit {
+            person: a.person,
+            kind: a.kind,
+            invitation: a.invitation,
+        }
+        .digest();
+        return once_yes::matching_direct_power_once_yes(
+            once_state,
+            s,
+            view,
+            act,
+            &VERB_ACCEPT,
+            &VERB_ACCEPT,
+            &powers::INVITE,
+            &Reach::Vault,
+            digest,
+        );
+    }
+    if *k == people_acts::KIND_KEY_ENROLLED {
+        let e = act.read::<people_acts::KeyEnrolment>()?;
+        if e.class == people_acts::KeyClass::RecoveryRoot {
+            return None;
+        }
+        let digest = OnceTarget::PeopleEnrolKey {
+            person: e.person,
+            key: e.key,
+            class: e.class,
+        }
+        .digest();
+        return once_yes::matching_direct_power_once_yes(
+            once_state,
+            s,
+            view,
+            act,
+            &VERB_ENROL_KEY,
+            &VERB_ENROL_KEY,
+            &powers::INVITE,
+            &Reach::Vault,
+            digest,
+        );
+    }
+    if *k == people_acts::KIND_PERSON_PUT_OUT {
+        let x = act.read::<people_acts::PutOut>()?;
+        let digest = OnceTarget::PeoplePutOut {
+            person: x.person,
+            how: x.how,
+        }
+        .digest();
+        return once_yes::matching_direct_power_once_yes(
+            once_state,
+            s,
+            view,
+            act,
+            &VERB_PUT_OUT,
+            &powers::REMOVE,
+            &powers::REMOVE,
+            &Reach::Vault,
+            digest,
+        );
+    }
+    if *k == people_acts::KIND_KEY_REMOVED {
+        let r = act.read::<people_acts::KeyRemoval>()?;
+        let digest = OnceTarget::PeopleRemoveKey {
+            person: r.person,
+            key: r.key,
+        }
+        .digest();
+        return once_yes::matching_direct_power_once_yes(
+            once_state,
+            s,
+            view,
+            act,
+            &VERB_REMOVE_KEY,
+            &VERB_REMOVE_KEY,
+            &powers::REMOVE,
+            &Reach::Vault,
+            digest,
+        );
+    }
+    None
+}
 
 /// Verified Owner-access opening for `people.person_let_back_in` alone, evaluated at the act's
 /// own parents and stamp (never for any other People kind).

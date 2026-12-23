@@ -252,7 +252,12 @@ fn ordinary(
         now: cx.at,
     };
     let outcome = core_checkin::answer(view, &given, &now, &here)?;
+    let settled_once = outcome
+        .settlement
+        .as_ref()
+        .is_some_and(|s| s.reply == core_checkin::Reply::ApproveOnce);
     let acts = if args.reply == core_checkin::Reply::ApproveOnce
+        && settled_once
         && read.folded.rooted
         && !outcome.batch.is_empty()
         && !reads_only

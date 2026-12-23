@@ -16,7 +16,7 @@ use core_decls::grant::{Holder, owner_open_key, powers};
 use core_gate_read::opening::{
     OpeningBinding, OpeningRequest, OpeningTarget, REQUEST_OPENING, normalize_reach,
 };
-use core_grant::Verdict;
+use core_grant::{ReachRule, Verdict};
 use core_pack_api::ActInput;
 use core_people::PersonId;
 
@@ -265,11 +265,339 @@ pub(crate) fn binding_with_slot_for(
     Some((binding, slot))
 }
 
-/// True when `binding` carries an attached write whose body is present here and whose verb pairs
-/// with the requested power or `owner_open` key. Both pack writes and direct or caller-program
-/// core writes offer `ApproveOnce` across single-machine and multi-machine vaults: in a rooted
-/// vault the answerer signs a `checkin.once_yes` act binding the single held act, and the fold on
-/// every machine consumes that once-yes for that exact one act alone.
+/// Shared fail-closed predicate checking whether a missing-power `ApproveOnce` on `(verb, body,
+/// place, reach, frame_bytes)` is provably countable across every machine's fold (never executing
+/// and then dying as `CountsForNothing` or bypassing Owner-only / attenuation / risky-setting
+/// rules).
+///
+/// Used by BOTH [`local_write`] (preview/answer gating) and `held::power::verify_direct_once_basis`
+/// (resume/commit gating).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn core_write_once_countable(
+    read: &ReadState,
+    verb: &core_base::register::Name,
+    body: &crate::verbs::VerbBody,
+    place: core_rows::scope::Place,
+    reach: core_decls::grant::Reach,
+    frame_bytes: &[u8],
+    requester: PersonId,
+    source: &core_gate_read::opening::OpeningSource,
+    legacy_key: Option<&core_base::register::Name>,
+) -> bool {
+    match body {
+        crate::verbs::VerbBody::NotHere => return false,
+        crate::verbs::VerbBody::Pack(_) => return true,
+        crate::verbs::VerbBody::Core(_) => {}
+    }
+    if matches!(
+        source,
+        core_gate_read::opening::OpeningSource::Program { .. }
+    ) {
+        return true;
+    }
+    let Ok((frame, rest)) = postcard::take_from_bytes::<ActInput>(frame_bytes) else {
+        return false;
+    };
+    if !rest.is_empty() || frame.encode() != frame_bytes {
+        return false;
+    }
+    let args = frame.args.as_slice();
+    let norm_reach = normalize_reach(reach);
+    store_only_core_write_countable(read, verb, args, requester)
+        || owner_open_core_write_countable(
+            read,
+            verb,
+            place,
+            norm_reach,
+            frame_bytes,
+            requester,
+            legacy_key,
+        )
+        || direct_signed_core_write_countable(read, verb, place, norm_reach, args, requester)
+}
+
+fn decode_exact_args<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    let (v, rem) = postcard::take_from_bytes::<T>(bytes).ok()?;
+    rem.is_empty().then_some(v)
+}
+
+fn store_only_core_write_countable(
+    read: &ReadState,
+    verb: &core_base::register::Name,
+    args: &[u8],
+    requester: PersonId,
+) -> bool {
+    use crate::core_body::{part_a, part_b};
+    use core_decls::setting::SetBy;
+
+    if matches!(
+        verb.as_str(),
+        "memory.put_record"
+            | "memory.put_entity"
+            | "memory.edit_document"
+            | "memory.state_claim"
+            | "memory.supersede_claim"
+            | "memory.withdraw_claim"
+            | "memory.archive"
+            | "memory.restore"
+            | "memory.delete"
+            | "memory.delete_own"
+            | "memory.delete_picked"
+            | "memory.redact"
+            | "scope.make_room"
+            | "scope.leave_room"
+            | "scope.leave_thread"
+            | "pack.lift_hold"
+            | "pack.switch_off"
+            | "pack.switch_on"
+            | "pack.record_verdict"
+            | "project.propose"
+            | "project.dismiss"
+            | "project.start"
+            | "project.draft_revision"
+            | "project.revise"
+            | "schedule.arm"
+            | "schedule.disarm"
+            | "schedule.run_now"
+            | "people.decline"
+            | "people.withdraw_invitation"
+            | "people.set_own_face"
+            | "machine.show_link"
+            | "secret.use"
+            | "secret.use_paid"
+            | "secret.lend"
+            | "secret.reveal"
+            | "secret.take_back"
+            | "secret.erase"
+            | "line.open"
+            | "line.give_back"
+            | "line.write_off"
+            | "line.move_issuer"
+            | "replica.say_follows"
+    ) {
+        return true;
+    }
+    if *verb == part_b::people::RENAME {
+        return decode_exact_args::<part_b::people::RenameArgs>(args)
+            .is_some_and(|a| a.person == requester);
+    }
+    if *verb == part_a::setting::SET_AT_ROW {
+        return decode_exact_args::<part_a::setting::RowSlotValue>(args).is_some_and(|a| {
+            crate::judge::mark_of_key(read, &a.at.key).ok() == Some(SetBy::Normal)
+        });
+    }
+    if *verb == part_a::setting::CLEAR_AT_ROW {
+        return decode_exact_args::<part_a::setting::RowSlot>(args)
+            .is_some_and(|a| crate::judge::mark_of_key(read, &a.key).ok() == Some(SetBy::Normal));
+    }
+    false
+}
+
+fn owner_open_core_write_countable(
+    read: &ReadState,
+    verb: &core_base::register::Name,
+    place: core_rows::scope::Place,
+    norm_reach: core_decls::grant::Reach,
+    frame_bytes: &[u8],
+    requester: PersonId,
+    legacy_key: Option<&core_base::register::Name>,
+) -> bool {
+    use crate::core_body::{part_a, part_b};
+
+    if *verb == part_b::grant::RESUME || *verb == part_a::scope::GIVE_CONTACT_SCOPE {
+        return legacy_key.is_some()
+            || owner_open_key(verb.as_str()).is_some_and(|key| {
+                crate::call::owner_access::is_already_open(
+                    read,
+                    requester,
+                    &key,
+                    &place,
+                    &norm_reach,
+                )
+            });
+    }
+    if !matches!(
+        verb.as_str(),
+        "scope.add_to_room"
+            | "scope.set_room_role"
+            | "scope.remove_from_room"
+            | "scope.link_room_project"
+            | "scope.start_thread"
+            | "scope.add_to_thread"
+            | "scope.remove_from_thread"
+            | "machine.set_name"
+            | "people.let_back_in"
+            | "grant.pact_disconnect"
+            | "grant.pact_resign"
+            | "pack.accept_upgrade"
+    ) {
+        return false;
+    }
+    if core_gate_bodies::core_body::opening::once_target_digest(
+        read,
+        &read.snapshot,
+        verb,
+        place,
+        frame_bytes,
+    )
+    .is_err()
+    {
+        return false;
+    }
+    if legacy_key.is_some() {
+        return true;
+    }
+    // `people.let_back_in` also drafts a `grant.act.give` requiring standing Grant powers.
+    if *verb == part_b::people::LET_BACK_IN {
+        return false;
+    }
+    owner_open_key(verb.as_str()).is_some_and(|key| {
+        crate::call::owner_access::is_already_open(read, requester, &key, &place, &norm_reach)
+    })
+}
+
+fn direct_signed_core_write_countable(
+    read: &ReadState,
+    verb: &core_base::register::Name,
+    place: core_rows::scope::Place,
+    norm_reach: core_decls::grant::Reach,
+    args: &[u8],
+    requester: PersonId,
+) -> bool {
+    use crate::core_body::{part_a, part_b};
+
+    if people_signed_core_write_countable(read, verb, args, requester) {
+        return true;
+    }
+    if *verb == part_b::machine::NAME_AGENT {
+        return decode_exact_args::<core_machine::acts::AgentNamed>(args).is_some();
+    }
+    if *verb == core_pack::verbs::INSTALL || *verb == core_pack::verbs::UPGRADE {
+        return core_pack_api::Declaration::decode(args).is_ok();
+    }
+    if *verb == part_a::setting::SET || *verb == part_a::setting::CLEAR {
+        return normal_setting_once_countable(read, verb, place, norm_reach, args);
+    }
+    false
+}
+
+fn people_signed_core_write_countable(
+    read: &ReadState,
+    verb: &core_base::register::Name,
+    args: &[u8],
+    requester: PersonId,
+) -> bool {
+    use crate::core_body::part_b;
+    use core_people::acts::{KeyClass, PutOutHow};
+
+    if *verb == part_b::people::ACCEPT {
+        return decode_exact_args::<part_b::people::InvitationArgs>(args).is_some_and(|a| {
+            core_people::invitation::read_invitation(&read.snapshot, &a.invitation).is_some_and(
+                |(inv, _)| {
+                    inv.state == core_people::InvitationState::Waiting && inv.proof.is_none()
+                },
+            )
+        });
+    }
+    if *verb == part_b::people::ENROL_KEY {
+        let Some((person, class)) = decode_exact_args::<part_b::people::EnrolPinnedKeyArgs>(args)
+            .map(|p| (p.person, p.class))
+            .or_else(|| {
+                decode_exact_args::<part_b::people::EnrolKeyArgs>(args).map(|a| (a.person, a.class))
+            })
+        else {
+            return false;
+        };
+        if class == KeyClass::RecoveryRoot {
+            return false;
+        }
+        return person == requester
+            || (!core_grant::judge::is_owner(person, &read.folded.grant, &read.folded.people)
+                && read.folded.people.roster_keys_of(&person).is_empty());
+    }
+    if *verb == part_b::people::PUT_OUT {
+        let Some(a) = decode_exact_args::<part_b::people::PutOutArgs>(args) else {
+            return false;
+        };
+        return match a.how {
+            PutOutHow::Leave => a.person == requester,
+            PutOutHow::Remove => {
+                !core_grant::judge::is_owner(a.person, &read.folded.grant, &read.folded.people)
+                    && !core_grant::would_leave_no_owner(
+                        a.person,
+                        &read.folded.grant,
+                        &read.folded.people,
+                    )
+            }
+        };
+    }
+    if *verb == part_b::people::REMOVE_KEY {
+        let Some(a) = decode_exact_args::<part_b::people::RemoveKeyArgs>(args) else {
+            return false;
+        };
+        return a.person == requester
+            || (!core_grant::judge::is_owner(a.person, &read.folded.grant, &read.folded.people)
+                && !read
+                    .folded
+                    .people
+                    .key_record(&a.key)
+                    .is_some_and(|r| r.owner_grade && r.was_bound));
+    }
+    false
+}
+
+fn normal_setting_once_countable(
+    read: &ReadState,
+    verb: &core_base::register::Name,
+    place: core_rows::scope::Place,
+    norm_reach: core_decls::grant::Reach,
+    args: &[u8],
+) -> bool {
+    use crate::core_body::part_a;
+    use core_decls::setting::{SetBy, Sync};
+
+    let parsed = if *verb == part_a::setting::SET {
+        decode_exact_args::<part_a::setting::SlotValue>(args).map(|a| (a.key, a.place))
+    } else {
+        decode_exact_args::<part_a::setting::Slot>(args).map(|a| (a.key, a.place))
+    };
+    let Some((key, slot_place)) = parsed else {
+        return false;
+    };
+    if slot_place.row().is_some() {
+        return false;
+    }
+    let Some(decl) = read.tables.keys.get(&key) else {
+        return false;
+    };
+    if read.tables.keys.supplied(&key).is_some()
+        || crate::judge::mark_of_key(read, &key).ok() != Some(SetBy::Normal)
+    {
+        return false;
+    }
+    if read.folded.rooted && decl.sync == Sync::Vault {
+        let target_reach = match slot_place {
+            core_setting::SettingPlace::Project(project) => {
+                core_decls::grant::Reach::At(core_rows::scope::Place {
+                    project: core_rows::scope::Axis::One(project),
+                    ..core_vault::log::log_place()
+                })
+            }
+            _ => core_decls::grant::Reach::Vault,
+        };
+        let Ok(chain) = crate::judge::parent_chain_of(read, &place) else {
+            return false;
+        };
+        if !norm_reach.reaches(&target_reach, &chain) {
+            return false;
+        }
+    }
+    true
+}
+
+/// True when `binding` carries an attached write whose body is present here, whose verb pairs
+/// with the requested power or `owner_open` key, and whose `ApproveOnce` is provably countable
+/// across every machine's fold ([`core_write_once_countable`]).
 pub(crate) fn local_write(
     read: &ReadState,
     binding: &OpeningBinding,
@@ -282,18 +610,37 @@ pub(crate) fn local_write(
     let Some(row) = read.verbs.get(&target.verb) else {
         return false;
     };
-    let power_matches = match held
+    let resolved = held
         .zip(ask)
-        .and_then(|(h, a)| held::resolve_power_hold(h, a))
-    {
-        Some(meta) if meta.legacy_key.is_none() => {
-            binding.request.key == meta.power && row.entry.decl.power == meta.power
-        }
-        _ => opening_control(&read.tables, &row.entry.decl).as_ref() == Some(&binding.request.key),
+        .and_then(|(h, a)| held::resolve_power_hold(h, a));
+    let (power_matches, legacy_key) = match &resolved {
+        Some(meta) if meta.legacy_key.is_none() => (
+            binding.request.key == meta.power && row.entry.decl.power == meta.power,
+            None,
+        ),
+        Some(meta) => (
+            opening_control(&read.tables, &row.entry.decl).as_ref() == Some(&binding.request.key),
+            meta.legacy_key.as_ref(),
+        ),
+        None => (
+            opening_control(&read.tables, &row.entry.decl).as_ref() == Some(&binding.request.key),
+            Some(&binding.request.key),
+        ),
     };
     row.entry.decl.is_write()
         && !matches!(row.body, crate::verbs::VerbBody::NotHere)
         && power_matches
+        && core_write_once_countable(
+            read,
+            &target.verb,
+            &row.body,
+            binding.place,
+            binding.reach,
+            &target.frame,
+            binding.requester,
+            &binding.source,
+            legacy_key,
+        )
 }
 
 fn holder_can_give(read: &ReadState, person: PersonId, ask: &AskRow) -> bool {

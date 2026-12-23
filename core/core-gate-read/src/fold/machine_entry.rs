@@ -28,19 +28,29 @@ pub(super) fn fold_machine(
     cx: &FoldContext<'_>,
     act: &SignedAct,
 ) -> Result<(), Refusal> {
-    let (power, proves, last_copy_allowed) = {
+    let (power, name_agent_once, proves, last_copy_allowed) = {
         let s: &Folded = proved_at.unwrap_or(f);
         // Setting's risky `machine.remove_last_full_copy`, for Machine's one guard of a signed removal that arrives.
         // TRIAL[join-machine-home-pick]: Setting's verdict on `machine.home_pick` for the signer (`Handed::home_pick_allowed`) is not handed yet: only an Owner picks the home. The switch is read from Setting's part as folded so far, which is the part at the act's parents on the trunk and at the tip (as `TRIAL[join-t24-wait]`).
         let last_copy_allowed = core_machine::settings::allows_removing_last_full_copy(&s.setting);
-        let power = (act.body.kind == core_machine::acts::KIND_AGENT_NAMED)
-            .then(|| signer_holds(s, act, &core_machine::powers::NAME_AGENT));
+        let (power, name_agent_once) = if act.body.kind == core_machine::acts::KIND_AGENT_NAMED {
+            let held = signer_holds(s, act, &core_machine::powers::NAME_AGENT);
+            let once = name_agent_once_yes(&f.once_yes, s, view, act);
+            let power = if held == core_people::Power::Holds || once.is_some() {
+                core_people::Power::Holds
+            } else {
+                core_people::Power::Lacks
+            };
+            (Some(power), once)
+        } else {
+            (None, None)
+        };
         // Card T23: People's one answer; Machine keeps no rule of its own of who a key speaks for.
         let proves = match signer_person(s, act) {
             Some(p) => core_machine::SignerProves::Person(p),
             None => core_machine::SignerProves::Nobody,
         };
-        (power, proves, last_copy_allowed)
+        (power, name_agent_once, proves, last_copy_allowed)
     };
     // The values of the state folded so far, or of a proved end's own branch; Machine's part is
     // folded in place (Machine's rule leaves it as it was when it refuses).
@@ -67,9 +77,10 @@ pub(super) fn fold_machine(
         let s: &Folded = proved_at.unwrap_or(f);
         signer_proves(s, act).is_some_and(|proves| owner_grade_at(s, act, &proves))
     };
-    let (opened, consumed_once) =
+    let (opened, name_set_once) =
         name_set_opened(&f.once_yes, proved_at.unwrap_or(f), view, cx, act);
     h.name_set_opened = opened;
+    let consumed_once = name_set_once.or(name_agent_once);
     // The retirement's guard holds HERE, on every machine alike (the second reading of the switch's join, MED 1):
     // the inventory's answer is a value of the log. A capsule's naming of key records and its release are signed
     // acts of Machine's, and the answer handed is what THIS act saw: named among its ancestors, not yet released.
@@ -104,7 +115,35 @@ pub(super) fn fold_machine(
     Ok(())
 }
 
+const VERB_NAME_AGENT: Name = Name::new("machine.name_agent");
 const VERB_SET_NAME: Name = Name::new("machine.set_name");
+
+/// Single-use direct-power `checkin.once_yes` check for `machine.agent_named`.
+fn name_agent_once_yes(
+    once_state: &core_checkin::OnceYesPart,
+    s: &Folded,
+    view: &dyn core_rows::store::View,
+    act: &SignedAct,
+) -> Option<Id> {
+    let named = act.read::<core_machine::acts::AgentNamed>()?;
+    let digest = OnceTarget::MachineNameAgent {
+        agent: named.agent,
+        machine: named.machine,
+        moved_from: named.moved_from,
+    }
+    .digest();
+    once_yes::matching_direct_power_once_yes(
+        once_state,
+        s,
+        view,
+        act,
+        &VERB_NAME_AGENT,
+        &core_machine::powers::NAME_AGENT,
+        &core_machine::powers::NAME_AGENT,
+        &Reach::Vault,
+        digest,
+    )
+}
 
 /// Verified Owner-access opening for `machine.name_set` alone, evaluated at the act's own parents
 /// and stamp (never for any other Machine kind).

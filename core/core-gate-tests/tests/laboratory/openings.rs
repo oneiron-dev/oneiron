@@ -6,7 +6,7 @@ use core_base::register::{Name, Refusal};
 use core_checkin::{ProofKind, Reply};
 use core_decls::grant::{EndChoice, GrantId, GrantKind, Holder, Reach};
 use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_gate::call::{deny_opening, hold_call_for_power, resume_held};
+use core_gate::call::{deny_opening, hold_call_for_power, hold_direct_for_power, resume_held};
 use core_gate::core_body::part_b::checkin::{ANSWER, AnswerArgs};
 use core_gate::core_body::part_b::grant::GIVE;
 use core_gate::open::vault_place;
@@ -168,6 +168,53 @@ impl Lab {
         asks.filter_map(|ask| ask.opening).collect()
     }
 
+    /// Parks a direct write call for a missing power through `hold_for_power` with raw frame
+    /// arguments (e.g. `pack.install` carrying raw `Declaration::encode()` bytes).
+    #[track_caller]
+    pub fn hold_direct_power_raw(
+        &mut self,
+        who: &Device,
+        verb: Name,
+        args: Vec<u8>,
+        place: Place,
+    ) -> (CallReq, HeldId) {
+        let frame = self.frame(&verb, args, place);
+        let mut req = self.request(verb, frame, place);
+        let t = self.next();
+        req.presented = who.present(&self.gate, req.call, t);
+        let held = super::held(hold_direct_for_power(
+            &mut self.gate,
+            req.clone(),
+            t,
+            Some(REASON),
+        ))
+        .0;
+        (req, held)
+    }
+
+    /// Parks a direct write call for a missing power through `hold_for_power` at `place`.
+    #[track_caller]
+    pub fn hold_direct_power_at<T: serde::Serialize>(
+        &mut self,
+        who: &Device,
+        verb: Name,
+        args: &T,
+        place: Place,
+    ) -> (CallReq, HeldId) {
+        self.hold_direct_power_raw(who, verb, encode(args), place)
+    }
+
+    /// Parks a direct write call for a missing power through `hold_for_power` at the vault place.
+    #[track_caller]
+    pub fn hold_direct_power<T: serde::Serialize>(
+        &mut self,
+        who: &Device,
+        verb: Name,
+        args: &T,
+    ) -> (CallReq, HeldId) {
+        self.hold_direct_power_at(who, verb, args, vault_place())
+    }
+
     /// The last ask for an opening of `verb`, as the Owner is shown it.
     #[track_caller]
     pub fn asked(&mut self, verb: &Name) -> OpeningPreview {
@@ -176,6 +223,20 @@ impl Lab {
         self.openings_asked(super::OWNER)
             .into_iter()
             .rfind(of_verb)
+            .unwrap()
+    }
+
+    /// The last missing-power ask targeting `verb` (by attached target verb name), as `who` is
+    /// shown it.
+    #[track_caller]
+    pub fn asked_for_verb<'a>(
+        &mut self,
+        who: impl Into<Option<&'a Device>>,
+        verb: &Name,
+    ) -> OpeningPreview {
+        self.openings_asked(who)
+            .into_iter()
+            .rfind(|p| p.target.as_ref().is_some_and(|t| t.verb == *verb))
             .unwrap()
     }
 

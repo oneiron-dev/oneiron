@@ -778,11 +778,11 @@ fn dispatch(next: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: 
         Some(KindOwner::People) => person_entry::fold_people(next, proved_at, view, cx, act),
         Some(KindOwner::Grant) => fold_grant(next, proved_at, view, cx, act),
         Some(KindOwner::Machine) => machine_entry::fold_machine(next, proved_at, view, cx, act),
-        Some(KindOwner::Setting) => fold_setting(next, cx, act, parts),
+        Some(KindOwner::Setting) => fold_setting(next, view, cx, act, parts),
         Some(KindOwner::Secret) => fold_secret(next, act),
         Some(KindOwner::Replica) => fold_replica(next, act),
         Some(KindOwner::Scope) => fold_scope(next, view, cx, act, parts),
-        Some(KindOwner::Pack) => fold_pack(next, act),
+        Some(KindOwner::Pack) => fold_pack(next, view, act),
         Some(KindOwner::Checkin) => once_yes::fold_checkin(next, view, cx, act),
         None => Err(Refusal::new(KIND_NOT_OWNED, format!("no notion keeps the rule of {}", act.body.kind))),
     }
@@ -1112,7 +1112,7 @@ pub(crate) fn signer_owner_access_at(
     signer_owner_access_at_chain(f, cx, act, verb, reach, &ParentChain::default())
 }
 
-fn signer_owner_access_at_chain(
+pub(super) fn signer_owner_access_at_chain(
     f: &Folded,
     cx: &FoldContext<'_>,
     act: &SignedAct,
@@ -1402,28 +1402,41 @@ fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &
             .into_iter()
             .find(|(kind, _)| kind == k)
             .and_then(|(_, verb)| {
-                if !matches!(signer_holds(s, act, &verb), Power::Holds) {
-                    return None;
-                }
-                let access = signer_act_power_opened_at(s, view, cx, act, &verb, &Reach::Vault);
-                if matches!(
-                    access,
-                    core_decls::grant::OwnerAccess::Named { .. }
-                        | core_decls::grant::OwnerAccess::SettingOpen
-                ) {
-                    return Some(access);
+                let holds_ordinary = matches!(signer_holds(s, act, &verb), Power::Holds);
+                if holds_ordinary {
+                    let access = signer_act_power_opened_at(s, view, cx, act, &verb, &Reach::Vault);
+                    if matches!(
+                        access,
+                        core_decls::grant::OwnerAccess::Named { .. }
+                            | core_decls::grant::OwnerAccess::SettingOpen
+                    ) {
+                        return Some(access);
+                    }
                 }
                 let target = once_yes::pact_once_target(act)?;
-                let once_id = once_yes::matching_opening_once_yes(
-                    &f.once_yes,
-                    s,
-                    view,
-                    cx,
-                    act,
-                    &verb,
-                    &Reach::Vault,
-                    target.digest(),
-                )?;
+                let once_id = if holds_ordinary {
+                    once_yes::matching_opening_once_yes(
+                        &f.once_yes,
+                        s,
+                        view,
+                        cx,
+                        act,
+                        &verb,
+                        &Reach::Vault,
+                        target.digest(),
+                    )?
+                } else {
+                    once_yes::matching_opening_ordinary_once_yes(
+                        &f.once_yes,
+                        s,
+                        view,
+                        cx,
+                        act,
+                        &verb,
+                        &Reach::Vault,
+                        target.digest(),
+                    )?
+                };
                 consumed_once.set(Some(once_id));
                 Some(core_decls::grant::OwnerAccess::SettingOpen)
             })
@@ -1451,7 +1464,7 @@ fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &
     Ok(())
 }
 
-fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
+fn fold_setting(f: &mut Folded, view: &dyn View, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
     use core_setting::{ActProofs, Actor, Doubt, Kin, OwnerGrant, SettingActPayload, SettingFold, SettingHanded};
     let id = act.id();
     let ancestry = &f.values.ancestry;
@@ -1511,11 +1524,70 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
             }
         }
     }
+    let ancestors: BTreeSet<Id> = ancestry.ancestors(&id).into_iter().map(|a| a.0).collect();
     // For a normal key the act counts by these proofs: the power is live for an Owner, and for a signer who held the
     // power to set at the act's parents (the kind's own name, which is the set verb's power: the Gate's ordinary check,
-    // made again as the act knew the Grants). For a risky key Setting's rule decides from the Owner and Grant facts,
-    // against the key's mark among the act's own ancestors.
+    // made again as the act knew the Grants), or under an unspent direct-power `checkin.once_yes` for that exact
+    // normal-key `setting.set` / `setting.clear` write. For a risky key Setting's rule decides strictly from the Owner
+    // and Grant facts against the key's mark among the act's own ancestors: a once-yes never elevates `signer_is_owner`
+    // or bypasses `SetBy::Risky`.
+    let setting_once = if act.body.kind == core_setting::ACT_SET
+        && let Some(p) = &payload
+        && let [write] = p.writes.as_slice()
+        && write.place.row().is_none()
+    {
+        let mark = f
+            .setting
+            .mark_among(&write.key, &ancestors)
+            .or_else(|| cx.tables.keys.get(&write.key).map(|d| d.set_by));
+        if mark != Some(core_decls::setting::SetBy::Risky) {
+            let (verb, target_digest) = match &write.value {
+                core_setting::Written::Set(bytes) => (
+                    Name::new("setting.set"),
+                    crate::opening::OnceTarget::SettingSet {
+                        key: write.key.clone(),
+                        place: write.place,
+                        value: bytes.clone(),
+                    }
+                    .digest(),
+                ),
+                core_setting::Written::Clear => (
+                    Name::new("setting.clear"),
+                    crate::opening::OnceTarget::SettingClear {
+                        key: write.key.clone(),
+                        place: write.place,
+                    }
+                    .digest(),
+                ),
+            };
+            let target_reach = match write.place {
+                core_setting::SettingPlace::Project(project) => {
+                    Reach::At(core_rows::scope::Place {
+                        project: core_rows::scope::Axis::One(project),
+                        ..vault_place()
+                    })
+                }
+                _ => Reach::Vault,
+            };
+            once_yes::matching_direct_power_once_yes(
+                &f.once_yes,
+                f,
+                view,
+                act,
+                &verb,
+                &core_setting::ACT_SET,
+                &core_setting::ACT_SET,
+                &target_reach,
+                target_digest,
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let power_live = signer_is_owner
+        || setting_once.is_some()
         || signer_person(f, act).is_some_and(|person| {
             let verdict = core_grant::judge_act(
                 &Holder::person(person),
@@ -1537,7 +1609,6 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
     let proofs = ActProofs { decider, power_live, doubt: Doubt::None, kin: Kin::default() };
     // Vault's frame verified the signature and made the parts: they are not made or checked again here.
     let parts = parts.ok_or_else(|| Refusal::new(core_setting::words::ACT_UNREADABLE, "the act's signature is not its signer's"))?;
-    let ancestors: BTreeSet<Id> = ancestry.ancestors(&id).into_iter().map(|a| a.0).collect();
     // The switch's piece 11: an act on the crypto policy meets the signature line of the values it REPLACES (Setting's
     // one answer, the values its judge hands the policy's check: never the value in force when this machine folds
     // it), by the verdict of its OWN signature against its signer's pins (a vault rooted before format 2 and not
@@ -1633,6 +1704,9 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
     }
     f.setting = setting;
     f.machine.follow_setting(&f.setting);
+    if let Some(once_id) = setting_once {
+        f.once_yes.spend(once_id, act.id().0);
+    }
     Ok(())
 }
 
@@ -1853,14 +1927,40 @@ fn fold_replica(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
 /// named for each pack, so that a catalogue row that arrives is proved by the installer's signed word and not by the
 /// machine that sent it. Its signer acts as an Owner, or holds the power of a verb that drafts it, as the act knew
 /// the Grants; else it counts for nothing and Pack's part is unchanged.
-fn fold_pack(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
+fn fold_pack(f: &mut Folded, view: &dyn View, act: &SignedAct) -> Result<(), Refusal> {
     let core_pack::InstallAct { pin } = postcard::from_bytes(&act.body.payload)
         .map_err(|_| Refusal::new(core_pack::words::NOT_PROVED, "the payload of an install act does not read"))?;
     let owner = signer_proves(f, act).is_some_and(|p| owner_grade_at(f, act, &p));
-    if !owner && !INSTALL_POWERS.iter().any(|power| matches!(signer_holds(f, act, power), Power::Holds)) {
+    let digest = crate::opening::OnceTarget::PackInstall { pin: pin.clone() }.digest();
+    let consumed_once = [
+        core_pack::verbs::INSTALL,
+        core_pack::verbs::UPGRADE,
+        core_pack::verbs::ACCEPT_UPGRADE,
+    ]
+    .iter()
+    .find_map(|verb| {
+        once_yes::matching_direct_power_once_yes(
+            &f.once_yes,
+            f,
+            view,
+            act,
+            verb,
+            verb,
+            verb,
+            &Reach::Vault,
+            digest,
+        )
+    });
+    if !owner
+        && consumed_once.is_none()
+        && !INSTALL_POWERS.iter().any(|power| matches!(signer_holds(f, act, power), Power::Holds))
+    {
         return Err(Refusal::new(core_pack::words::NOT_PROVED, format!("the signer of the install act of {} may not install it", pin.name)));
     }
     f.pins.entry(pin.name).or_default().insert(pin.hash.0);
+    if let Some(once_id) = consumed_once {
+        f.once_yes.spend(once_id, act.id().0);
+    }
     Ok(())
 }
 

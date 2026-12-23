@@ -195,7 +195,13 @@ fn check_ordinary_once_yes(
 
 /// Finds an unspent, verified opening `checkin.once_yes` in `once_state` that cryptographically
 /// authorizes `act` (exact requester, verb, power, reach, and canonical `target_digest`),
-/// is an ancestor of `act`, and whose approving Owner still held Owner standing at `act`'s parents.
+/// is an ancestor of `act`, and whose approving signer still held authority at `act`'s parents.
+///
+/// An explicit opening once-yes (`opening_key == Some(key)`) is the ONLY `checkin.once_yes` that
+/// may open a closed `owner_open` gate. An ordinary once-yes (`opening_key == None`) may ONLY
+/// authorize missing ordinary execution power when the `owner_open` gate is ALREADY open for the
+/// requester at `act`'s ancestors (vault `owner_open` setting open or requester's own standing
+/// `Named` opening for `verb`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn matching_opening_once_yes(
     once_state: &core_checkin::OnceYesPart,
@@ -206,6 +212,59 @@ pub(super) fn matching_opening_once_yes(
     verb: &Name,
     reach: &Reach,
     target_digest: Id,
+) -> Option<Id> {
+    matching_opening_once_yes_inner(
+        once_state,
+        authority,
+        view,
+        cx,
+        act,
+        verb,
+        reach,
+        target_digest,
+        true,
+    )
+}
+
+/// Like [`matching_opening_once_yes`], but matches ONLY ordinary once-yes approvals
+/// (`opening_key == None`) when the `owner_open` gate is ALREADY open for the requester at
+/// `act`'s ancestors (used when a requester lacks ordinary verb power on `grant.pact_disconnect`
+/// or `grant.pact_resign`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn matching_opening_ordinary_once_yes(
+    once_state: &core_checkin::OnceYesPart,
+    authority: &Folded,
+    view: &dyn View,
+    cx: &FoldContext<'_>,
+    act: &SignedAct,
+    verb: &Name,
+    reach: &Reach,
+    target_digest: Id,
+) -> Option<Id> {
+    matching_opening_once_yes_inner(
+        once_state,
+        authority,
+        view,
+        cx,
+        act,
+        verb,
+        reach,
+        target_digest,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn matching_opening_once_yes_inner(
+    once_state: &core_checkin::OnceYesPart,
+    authority: &Folded,
+    view: &dyn View,
+    cx: &FoldContext<'_>,
+    act: &SignedAct,
+    verb: &Name,
+    reach: &Reach,
+    target_digest: Id,
+    allow_opening_key: bool,
 ) -> Option<Id> {
     if act.body.actor.is_some() || signer_machine(authority, act).is_some() {
         return None;
@@ -231,6 +290,10 @@ pub(super) fn matching_opening_once_yes(
     }
     let target_reach = normalize_reach(*reach);
     let chain = project_chain_at(view, authority, Some(target_reach));
+    let gate_already_open = matches!(
+        super::signer_owner_access_at_chain(authority, cx, act, verb, &target_reach, &chain),
+        core_decls::grant::OwnerAccess::Named { .. } | core_decls::grant::OwnerAccess::SettingOpen
+    );
     let act_id = act.id();
     once_state.find_unspent(|entry| {
         if entry.yes.program
@@ -248,16 +311,18 @@ pub(super) fn matching_opening_once_yes(
         }
         match &entry.yes.opening_key {
             Some(entry_key) => {
-                entry_key == &key
+                allow_opening_key
+                    && entry_key == &key
                     && entry.yes.power == expected_power
                     && entry.approver_is_owner
                     && entry.approver_step_up
                     && owner_at(authority, act, entry.approver)
             }
             None => {
-                let power_matches = entry.yes.power == expected_power
-                    || entry.yes.power == *verb
-                    || entry.yes.power == *base_power;
+                if !gate_already_open {
+                    return false;
+                }
+                let power_matches = entry.yes.power == *verb || entry.yes.power == *base_power;
                 if !power_matches {
                     return false;
                 }
@@ -274,8 +339,82 @@ pub(super) fn matching_opening_once_yes(
                         verb,
                         &target_reach,
                     )
+                    || holder_may_approve_ordinary(
+                        authority,
+                        view,
+                        act,
+                        entry.approver,
+                        &entry.yes.power,
+                        &target_reach,
+                    )
             }
         }
+    })
+}
+
+/// Finds an unspent, verified direct-power `checkin.once_yes` (`opening_key == None`,
+/// `program == false`) in `once_state` that cryptographically authorizes `act` (exact requester,
+/// verb, power, reach, and canonical `target_digest`), is an ancestor of `act`, and whose
+/// approving signer still held live authority for `required_fold_power` (and `expected_once_power`)
+/// or live Owner standing at `act`'s parents.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn matching_direct_power_once_yes(
+    once_state: &core_checkin::OnceYesPart,
+    authority: &Folded,
+    view: &dyn View,
+    act: &SignedAct,
+    verb: &Name,
+    expected_once_power: &Name,
+    required_fold_power: &Name,
+    reach: &Reach,
+    target_digest: Id,
+) -> Option<Id> {
+    if act.body.actor.is_some() || signer_machine(authority, act).is_some() {
+        return None;
+    }
+    let proves = signer_proves(authority, act)?;
+    if !proves.how().more_than_a_sign_in() {
+        return None;
+    }
+    let target_reach = normalize_reach(*reach);
+    let chain = project_chain_at(view, authority, Some(target_reach));
+    let act_id = act.id();
+    once_state.find_unspent(|entry| {
+        if entry.yes.program
+            || entry.yes.opening_key.is_some()
+            || entry.approver == proves.person
+            || entry.yes.requester != proves.person
+            || entry.yes.verb != *verb
+            || entry.yes.power != *expected_once_power
+            || entry.yes.target_digest != target_digest
+            || !entry.yes.reach.reaches(&target_reach, &chain)
+            || !authority
+                .values
+                .ancestry
+                .is_ancestor(&ActId(entry.act), &act_id)
+        {
+            return false;
+        }
+        let owner_authorizes = entry.approver_is_owner
+            && entry.approver_step_up
+            && owner_at(authority, act, entry.approver);
+        owner_authorizes
+            || (holder_may_approve_ordinary(
+                authority,
+                view,
+                act,
+                entry.approver,
+                required_fold_power,
+                &target_reach,
+            ) && (expected_once_power == required_fold_power
+                || holder_may_approve_ordinary(
+                    authority,
+                    view,
+                    act,
+                    entry.approver,
+                    expected_once_power,
+                    &target_reach,
+                )))
     })
 }
 

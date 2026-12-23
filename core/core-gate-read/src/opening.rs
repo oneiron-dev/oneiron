@@ -1003,13 +1003,81 @@ pub enum OnceTarget {
         peer_vault: Id,
         terms: core_decls::grant::PactTerms,
     },
-    /// Any write verb that does not emit an owner-open-checked authority-log act (compiled pack
-    /// writes, `grant.resume`, `scope.give_contact_scope`, `pack.accept_upgrade`).
+    PeopleAdmit {
+        person: PersonId,
+        kind: PersonKind,
+        invitation: Option<core_people::InvitationId>,
+    },
+    PeopleEnrolKey {
+        person: PersonId,
+        key: core_secret::PublicKey,
+        class: KeyClass,
+    },
+    PeoplePutOut {
+        person: PersonId,
+        how: core_people::acts::PutOutHow,
+    },
+    PeopleRemoveKey {
+        person: PersonId,
+        key: core_secret::PublicKey,
+    },
+    MachineNameAgent {
+        agent: PersonId,
+        machine: core_machine::MachineId,
+        moved_from: Option<core_machine::MachineId>,
+    },
+    PackInstall {
+        pin: core_pack_api::Pin,
+    },
+    SettingSet {
+        key: Name,
+        place: core_setting::SettingPlace,
+        value: Vec<u8>,
+    },
+    SettingClear {
+        key: Name,
+        place: core_setting::SettingPlace,
+    },
+    /// Any write verb that does not emit a fold-power-checked authority-log act (compiled pack
+    /// writes and store-only core writes).
     Frame {
         verb: Name,
         place: Place,
         frame: Vec<u8>,
     },
+}
+
+fn encode_setting_place(fp: &mut Fingerprinter, place: core_setting::SettingPlace) {
+    match place {
+        core_setting::SettingPlace::Vault => {
+            fp.part(&[0]);
+        }
+        core_setting::SettingPlace::Project(id) => {
+            fp.part(&[1]);
+            fp.part(&id.to_stored());
+        }
+        core_setting::SettingPlace::Person(id) => {
+            fp.part(&[2]);
+            fp.part(&id.to_stored());
+        }
+        core_setting::SettingPlace::Machine(id) => {
+            fp.part(&[3]);
+            fp.part(&id.to_stored());
+        }
+        core_setting::SettingPlace::Item(id) => {
+            fp.part(&[4]);
+            fp.part(&id.to_stored());
+        }
+        core_setting::SettingPlace::Row(id) => {
+            fp.part(&[5]);
+            fp.part(&id.to_stored());
+        }
+        core_setting::SettingPlace::PersonAtRow { row, person } => {
+            fp.part(&[6]);
+            fp.part(&row.to_stored());
+            fp.part(&person.to_stored());
+        }
+    }
 }
 
 fn encode_scope_history(fp: &mut Fingerprinter, history: core_scope::log::History) {
@@ -1141,6 +1209,71 @@ impl OnceTarget {
                 fp.part(b"grant.pact_resign.v1");
                 fp.part(&peer_vault.to_stored());
                 fp.part(&terms.signed_bytes());
+            }
+            Self::PeopleAdmit {
+                person,
+                kind,
+                invitation,
+            } => {
+                fp.part(b"people.admit.v1");
+                fp.part(&person.0.to_stored());
+                fp.part(&[match kind {
+                    PersonKind::Human => 1,
+                    PersonKind::Agent => 2,
+                }]);
+                encode_optional_id(&mut fp, invitation.map(|i| i.0));
+            }
+            Self::PeopleEnrolKey { person, key, class } => {
+                fp.part(b"people.enrol_key.v1");
+                fp.part(&person.0.to_stored());
+                fp.part(&key.to_stored());
+                fp.part(&[match class {
+                    KeyClass::Device => 0,
+                    KeyClass::Passkey => 1,
+                    KeyClass::RecoveryRoot => 2,
+                }]);
+            }
+            Self::PeoplePutOut { person, how } => {
+                fp.part(b"people.put_out.v1");
+                fp.part(&person.0.to_stored());
+                fp.part(&[match how {
+                    core_people::acts::PutOutHow::Leave => 0,
+                    core_people::acts::PutOutHow::Remove => 1,
+                }]);
+            }
+            Self::PeopleRemoveKey { person, key } => {
+                fp.part(b"people.remove_key.v1");
+                fp.part(&person.0.to_stored());
+                fp.part(&key.to_stored());
+            }
+            Self::MachineNameAgent {
+                agent,
+                machine,
+                moved_from,
+            } => {
+                fp.part(b"machine.name_agent.v1");
+                fp.part(&agent.0.to_stored());
+                fp.part(&machine.0.to_stored());
+                encode_optional_id(&mut fp, moved_from.map(|m| m.0));
+            }
+            Self::PackInstall { pin } => {
+                fp.part(b"pack.install.v1");
+                fp.part(pin.name.as_str().as_bytes());
+                fp.u64(u64::from(pin.version.major));
+                fp.u64(u64::from(pin.version.minor));
+                fp.u64(u64::from(pin.version.patch));
+                fp.part(&pin.hash.0);
+            }
+            Self::SettingSet { key, place, value } => {
+                fp.part(b"setting.set.v1");
+                fp.part(key.as_str().as_bytes());
+                encode_setting_place(&mut fp, *place);
+                fp.part(value);
+            }
+            Self::SettingClear { key, place } => {
+                fp.part(b"setting.clear.v1");
+                fp.part(key.as_str().as_bytes());
+                encode_setting_place(&mut fp, *place);
             }
             Self::Frame { verb, place, frame } => {
                 fp.part(b"frame.v1");

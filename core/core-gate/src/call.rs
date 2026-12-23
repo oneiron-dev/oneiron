@@ -5854,6 +5854,117 @@ pub fn resume_held(gate: &mut Gate, held: HeldId, times: Times) -> CallAnswer {
 }
 }
 
+opened! {
+/// Parks a direct call for a missing power through [`held::hold_for_power`] (for
+/// `core-gate-tests` integration proofs).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn hold_direct_for_power(
+    gate: &mut Gate,
+    req: CallReq,
+    times: Times,
+    reason: Option<&str>,
+) -> CallAnswer {
+    let read = gate.read_state(times);
+    let Some(row) = read.verbs.get(&req.verb).cloned() else {
+        return CallAnswer::Refused {
+            refusal: Refusal::new(
+                crate::words::NO_SUCH_VERB,
+                format!("no verb {} is registered", req.verb),
+            ),
+            receipt: None,
+        };
+    };
+    let actor = match judge::prove_actor(
+        &read,
+        &req,
+        &Origin::Host,
+        &gate.challenge_for(req.call, times),
+    ) {
+        Ok(a) => a,
+        Err(refusal) => {
+            return CallAnswer::Refused {
+                refusal,
+                receipt: None,
+            };
+        }
+    };
+    let ProvedActor::Person(proved) = &actor else {
+        return CallAnswer::Refused {
+            refusal: Refusal::new(
+                core_checkin::words::OTHER_ACT,
+                "hold_direct_for_power requires a proved person caller",
+            ),
+            receipt: None,
+        };
+    };
+    let requester = proved.person;
+    let request = commit::request_digest(&req, &actor.holder());
+    let eff_place = judge::read_input(&row.entry.decl, &req)
+        .map(|inp| inp.place)
+        .unwrap_or(req.place);
+    let reach = core_gate_read::opening::normalize_reach(core_decls::grant::Reach::At(eff_place));
+    let decl = &row.entry.decl;
+    let risky = decl.effects.iter().any(|e| {
+        GuardedEffect::of_name(e).is_some()
+            || read.tables.effects.get(e).is_some_and(|d| d.guarded)
+    }) || matches!(
+        &decl.access,
+        core_pack_api::Access::Write { class, .. }
+            if *class == core_checkin::classes::ERASE
+                || *class == core_checkin::classes::OWNERSHIP_TRANSFER
+                || *class == core_checkin::classes::WIDEN_OTHERS_GRANT
+                || *class == core_checkin::classes::VAULT_DELETE
+                || *class == core_checkin::classes::SIGN_AS_VAULT
+    );
+    let power = decl.power.clone();
+    let cause = if risky {
+        core_checkin::RiskCause::RiskyPower
+    } else {
+        core_checkin::RiskCause::MissingPower
+    };
+    let legacy_key = None;
+    let flight = Flight {
+        call: req.call,
+        row: row.clone(),
+        origin: Origin::Host,
+        actor,
+        request,
+        input: req.input,
+        place: eff_place,
+        for_whom: req.for_whom,
+        resumed: None,
+        hold: None,
+        clear: Vec::new(),
+        waited: None,
+        notes: Vec::new(),
+        from_outer: FromOuter::default(),
+        heard: None,
+        hooks_floor: None,
+    };
+    let hold = held::PowerHold {
+        requester,
+        power,
+        cause,
+        legacy_key,
+        effective_place: eff_place,
+        reach,
+        reaches: row.entry.decl.effects.iter().cloned().collect(),
+        reason: reason.map(str::to_owned),
+        source: core_gate_read::opening::OpeningSource::Direct,
+        program_meta: None,
+        attached: true,
+        independent_wait: false,
+        wrap_opening_outcome: false,
+        under: Vec::new(),
+        seq: read.snapshot.seq(),
+        plan_and_ladder: None,
+        caller_view: None,
+        callee_view: None,
+    };
+    held::hold_for_power(gate, &read, &flight, &hold, times)
+}
+}
+
 /// [`resume_held`], with the markers that settled it (Check-in's `checkin.settled`) cleared in the
 /// commit that ends the act: the answer's spend, the act's rows and the marker's clear are one
 /// commit (tick-4). A marker written again meanwhile is no longer the one taken: the Store refuses

@@ -671,7 +671,7 @@ pub(crate) fn judge_again_for_commit_bound(
     Ok((allowed, under, pins, None))
 }
 
-fn revalidate_for_commit(
+pub(crate) fn revalidate_for_commit(
     read: &ReadState,
     f: &Flight,
     judged: &Judged,

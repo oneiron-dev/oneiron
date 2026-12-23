@@ -152,9 +152,10 @@ pub(crate) fn judge_again_for_commit_bound(
         && held::power::is_direct_once_power_resume(read, held)
         && used_once == Some(held.ask)
     {
-        let (allowed, under, pins, spend) =
+        let (allowed, mut under, pins, spend) =
             held::power::verify_once_commit_basis(read, f, judged, held)?;
-        return Ok((allowed, under, pins, Some(spend)));
+        let owner_pins = owner_access::revalidate_for_commit(read, f, judged, used, &mut under)?;
+        return Ok((allowed, under, pins.and(owner_pins), Some(spend)));
     }
     owner_access::judge_again_for_commit_bound(read, f, judged, used, used_once)
 }
