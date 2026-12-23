@@ -322,7 +322,11 @@ impl Keystore {
             }
             Err(fs::TryLockError::Error(e)) => return Err(io_refusal("lock its folder", e)),
         }
-        let sealed_exists = folder.join(SEALED_FILE).exists();
+        // A look that fails says nothing about the file: only "no such file" makes a new keystore, which is written over the name.
+        let sealed_exists = folder
+            .join(SEALED_FILE)
+            .try_exists()
+            .map_err(|e| io_refusal("look for its file", e))?;
         let machine_key = match read_machine_key(folder) {
             Ok(key) => key?,
             Err(e) if e.kind() == ErrorKind::NotFound && !sealed_exists => {

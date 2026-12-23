@@ -213,6 +213,20 @@ fn an_existing_key_folder_is_made_private_when_it_is_opened() {
     assert_eq!(std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777, 0o700);
 }
 
+/// A look at the keystore's file that fails is no answer to "is it there": the open refuses, and no empty keystore is
+/// written over the name. The error here is of a link that names itself; a failing disk gives another, on the same path.
+#[cfg(unix)]
+#[test]
+fn a_keystore_file_that_cannot_be_looked_at_is_never_written_over() {
+    let folder = tempfile::tempdir().unwrap();
+    drop(Keystore::open(folder.path()).unwrap());
+    let file = folder.path().join(crate::keystore::SEALED_FILE);
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(crate::keystore::SEALED_FILE, &file).unwrap();
+    assert_eq!(Keystore::open(folder.path()).err().map(|refusal| refusal.word), Some(words::KEYSTORE_IO));
+    assert!(std::fs::symlink_metadata(&file).unwrap().is_symlink(), "an empty keystore was written over the name");
+}
+
 // ---- the invariants -----------------------------------------------------------------------
 
 #[test]
