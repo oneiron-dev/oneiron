@@ -5,8 +5,9 @@ use crate::admission::Pair;
 use crate::filing::{Filing, Manifest, Part, ResultKind, Verdict};
 use crate::inspection::{Inspection, Lookup};
 use crate::requirements::{REQUIRED, place_key};
-use crate::rows::{Head, head_key};
+use crate::rows::{HEAD, Head, head_key};
 use crate::{PACK, body, declaration, verbs, words};
+use core_gate::core_body::part_a::pack::{CatalogueListing, LIST_CATALOGUE, Nothing};
 use core_gate::core_body::part_b::grant::{SHOW, Shown};
 use core_gate::types::{CallAnswer, ReceiptEnd};
 use core_pack_api::base::fingerprint::file_hash;
@@ -16,7 +17,8 @@ use core_pack_api::decls::grant::{Holder, Reach, powers};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::{ActInput, CompiledBody, Declaration, FormNames};
+use core_pack_api::rows::store::WrittenApart;
+use core_pack_api::{ActInput, CompiledBody, Declaration, FormNames, Pin, Version};
 use proofs_host::{Build, LetIn, Vault, decode, done, refused};
 
 fn id(label: &str) -> Id {
@@ -38,11 +40,16 @@ struct House {
 }
 
 impl House {
-    /// The pack installed and one part required at one place, a checker who may only file there, and a publisher.
-    /// Nobody is asked: these tests are about what stands behind a decision once it may go.
     fn new() -> House {
-        let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
-        vault.install(&declaration());
+        House::of(Build::default().with_pack(declaration(), body()))
+    }
+
+    /// The pack of `build` installed and one part required at one place, a checker who may only file there, and a
+    /// publisher. Nobody is asked: these tests are about what stands behind a decision once it may go.
+    fn of(build: Build) -> House {
+        let release = build.compiled[0].clone();
+        let mut vault = Vault::open(build);
+        vault.install(&release);
         vault.never_ask_for_reversible_work();
         let place = Place::whole_world(id("world"));
         let required = Value::List(vec![Value::Text("scan".into())]);
@@ -113,6 +120,17 @@ impl House {
         let lookup = Lookup { request };
         let seen: Inspection = self.vault.done_by(by, verbs::READ, &lookup, self.place);
         seen.ready_by
+    }
+
+    /// The pack's declaration in force here, and what this vault does with two versions of a head written apart.
+    fn in_force(&mut self) -> (Option<Pin>, Option<WrittenApart>) {
+        let listing: CatalogueListing = self.vault.owner(LIST_CATALOGUE, &Nothing, vault_place());
+        let release = listing.packs.into_iter().find(|pack| pack.name == PACK);
+        let head = self.vault.host().gate().tables.kinds.get(&HEAD);
+        (
+            release.and_then(|pack| pack.pin_in_force),
+            head.map(|kind| kind.written_apart),
+        )
     }
 }
 
@@ -229,13 +247,40 @@ fn an_erase_reaches_a_ready_filing_with_the_body_switched_off() {
     assert_eq!(row.read_in_form::<Head>().unwrap(), kept);
 }
 
+/// Two declarations went out as 0.1.0: before and since two versions of a head both stand. A vault keeps the first
+/// hash it saw under a version, so one from before can take the change under a newer version alone. The shipped one is
+/// in force after the next open, with no act of the Owner, and what was filed before is decided under it.
+#[test]
+fn a_vault_from_before_moves_to_the_shipped_version_at_its_next_open() {
+    let now = Build::default().with_pack(declaration(), body());
+    let before = now.linked_before(|release| {
+        release.version = Version::new(0, 1, 0);
+        let mut kinds = release.kinds.iter_mut();
+        let head = kinds.find(|kind| kind.name == HEAD).expect("its head");
+        head.written_apart = WrittenApart::LaterStands;
+    });
+    let first = before.compiled[0].pin();
+    let mut house = House::of(before);
+    let (_, pair) = house.file("filed before", vec![house.grant]);
+    let later = Some(WrittenApart::LaterStands);
+    assert_eq!(house.in_force(), (Some(first), later));
+
+    house.vault.build = now;
+    house.vault.reopen();
+    let both = Some(WrittenApart::BothStand);
+    assert_eq!(house.in_force(), (Some(declaration().pin()), both));
+    done(house.publish(bytes(&pair)), &verbs::PUBLISH);
+    let publisher = house.publisher.person.0;
+    assert_eq!(house.ready_by(pair.request), Some(publisher));
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION.
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.1.0 8980a7ab0118313c83259188ceba34e32466662f7ba354a9f661455e4ec7b0fd",
+        "0.2.0 39df51b251e07df8543b6e6df1cea9d73ca42a8f7178dca6985b7c6eb5037210",
     );
 }
 
