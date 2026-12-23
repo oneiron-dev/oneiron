@@ -554,11 +554,20 @@ impl AgentDefinitionsBody {
         let prior = before.map(|_| &over.content.fields);
         let mut change = compare(prior, &content.fields);
         change.models_widened |= before.map(|before| before.version) != Some(newest);
-        // Only keeping a widened model list on uses the opening. A save never switches an
-        // existing definition on, and an ordinary save must not record an unused opening.
+        // Widening skills, connectors, verbs, seat, places past the act's, or clearing
+        // `propose_only` needs the enabling power (`agentdef.set_on`), matching `save_whole`.
+        // Only keeping a widened model list on uses the save opening; an ordinary save or one
+        // already stopped by what it lends must not spend the opening.
+        let known_prior = prior.filter(|_| before.map(|b| b.version) == Some(newest));
+        let lends = lends_other(
+            reads.cx,
+            &content.fields,
+            known_prior.unwrap_or(&Definition::default()),
+        );
+        let may_lend = !lends || call.may_switch_on();
         let was_on = over.stands.on();
         let opened = || was_on && call.core.owner_access().is_open();
-        let kept_on = base_on && (!change.models_widened || opened());
+        let kept_on = base_on && may_lend && (!change.models_widened || opened());
         let made = VersionRef {
             definition,
             version: newest + 1,
@@ -593,7 +602,7 @@ impl AgentDefinitionsBody {
         // save, and one made meanwhile on a machine that has not seen it is not undone by it.
         let batch = batch.expect(state_key(&definition), over.stands.as_read);
         let batch = expect_as_read(reads, batch, chain)?;
-        Ok(answering(&saved, batch).ending_in(receipt_words::SAVED))
+        Ok(answering(&saved, batch).ending_in(saved_word(may_lend)))
     }
 
     /// The rows of one version: the entity that stands for it under its label (its name, and the versions it is made
@@ -719,21 +728,27 @@ fn saved_word(on: bool) -> Name {
     }
 }
 
-/// What of a new definition the power to save it does not lend, beside what `base` has already: a model choice (FIX
-/// 4472), a seat, a place past the act's, and the skills, connectors and verbs a body cannot yet judge against its
-/// author's Grant (ADEF-NEW-5): until it can, they count as more, the side the old code takes when no grant is found.
-fn lends_more(cx: &ActContext, fields: &Definition, base: &Definition) -> bool {
+/// What of a definition beside its model list the power to save it does not lend, beside what `base` has already: a
+/// seat, a place past the act's, clearing `propose_only`, and the skills, connectors and verbs a body cannot yet judge
+/// against its author's Grant (ADEF-NEW-5): until it can, they count as more, the side the old code takes when no grant
+/// is found.
+fn lends_other(cx: &ActContext, fields: &Definition, base: &Definition) -> bool {
     fn more<T: PartialEq>(named: &[T], base: &[T]) -> bool {
         named.iter().any(|one| !base.contains(one))
     }
     let (bound, under) = (&fields.bound, &base.bound);
     let mut places = bound.places.iter();
     let seat = |seat: &Name| fields.seat != base.seat && *seat != default_seat(cx);
-    !models_within(base, fields)
-        || more(&fields.skills, &base.skills)
+    more(&fields.skills, &base.skills)
         || more(&fields.connectors, &base.connectors)
         || more(&bound.verbs, &under.verbs)
         || places.any(|place| *place != cx.place && !under.places.contains(place))
         || (under.propose_only && !bound.propose_only)
         || fields.seat.as_ref().is_some_and(seat)
+}
+
+/// What of a new definition the power to save it does not lend, beside what `base` has already: a model choice (FIX
+/// 4472), or anything [`lends_other`] names.
+fn lends_more(cx: &ActContext, fields: &Definition, base: &Definition) -> bool {
+    !models_within(base, fields) || lends_other(cx, fields, base)
 }

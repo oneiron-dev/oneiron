@@ -10,6 +10,7 @@ use core_pack_api::ContentHash;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::definition::{Block, Fields};
 use core_pack_api::rows::text_diff::{changed_words, smallest_change};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A whole definition: its fields, and what its instructions are made of.
@@ -366,39 +367,113 @@ fn letters_apart(one: &str, other: &str) -> usize {
     letters.sum()
 }
 
-/// The changes a document says, as they can be made one after another: what is dropped is not worded too, and two
-/// wordings of one entry of `base`, each saved where nobody knew of the other, are one.
+/// The changes a document says, as they can be made one after another: what is dropped without being added again is
+/// not worded too, and two wordings or additions of one entry — each saved where nobody knew of the other — meet as
+/// one, keeping every machine's words over `base`.
 fn put_together(base: &[Item], changes: &[Change]) -> Vec<Change> {
     let under = by_id(base);
-    let dropped = changes
-        .iter()
-        .filter(|change| matches!(change, Change::Drop(_)));
-    let gone: BTreeSet<&str> = dropped.clone().map(Change::id).collect();
-    let mut worded: BTreeMap<&str, String> = BTreeMap::new();
+    let mut dropped: Vec<&str> = Vec::new();
+    let mut gone: BTreeSet<&str> = BTreeSet::new();
+    let mut added: Vec<Item> = Vec::new();
+    let mut added_at: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut worded: BTreeMap<&str, Cow<'_, str>> = BTreeMap::new();
     for change in changes {
-        let Change::Replace(id, words) = change else {
-            continue;
-        };
-        if gone.contains(id.as_str()) {
-            continue;
+        match change {
+            Change::Drop(id) if gone.insert(id.as_str()) => dropped.push(id.as_str()),
+            Change::Drop(_) => {}
+            Change::Replace(id, words) => {
+                put_words(&under, id, words, &mut added, &added_at, &mut worded);
+            }
+            Change::Add(item) => {
+                put_added(&under, item, &mut added, &mut added_at, &mut worded);
+            }
         }
-        let was = under.get(id.as_str()).and_then(|item| item.words());
-        let said = match worded.get(id.as_str()) {
-            Some(said) => joined_words(was.unwrap_or_default(), said, words),
-            None => words.clone(),
-        };
-        worded.insert(id, said);
     }
-    let worded = worded.into_iter();
-    let worded = worded.map(|(id, words)| Change::Replace(id.to_owned(), words));
-    let added = changes
-        .iter()
-        .filter(|change| matches!(change, Change::Add(_)));
+    let worded = worded
+        .into_iter()
+        .filter(|(id, _)| !gone.contains(id))
+        .map(|(id, words)| Change::Replace(id.to_owned(), words.into_owned()));
     dropped
-        .cloned()
+        .into_iter()
+        .map(|id| Change::Drop(id.to_owned()))
         .chain(worded)
-        .chain(added.cloned())
+        .chain(added.into_iter().map(Change::Add))
         .collect()
+}
+
+fn put_words<'a>(
+    under: &BTreeMap<&str, &Item>,
+    id: &'a str,
+    words: &'a str,
+    added: &mut [Item],
+    added_at: &BTreeMap<&str, usize>,
+    worded: &mut BTreeMap<&'a str, Cow<'a, str>>,
+) {
+    let was = under.get(id).and_then(|item| item.words());
+    if let Some(&at) = added_at.get(id) {
+        join_item_words(was, &mut added[at], words);
+        return;
+    }
+    match worded.get_mut(id) {
+        Some(said) => *said = Cow::Owned(combine_words(was, said, words)),
+        None => {
+            worded.insert(id, Cow::Borrowed(words));
+        }
+    }
+}
+
+fn put_added<'a>(
+    under: &BTreeMap<&str, &Item>,
+    item: &'a Item,
+    added: &mut Vec<Item>,
+    added_at: &mut BTreeMap<&'a str, usize>,
+    worded: &mut BTreeMap<&'a str, Cow<'a, str>>,
+) {
+    let id = item.id.as_str();
+    let was_item = under.get(id).copied();
+    let was = was_item.and_then(Item::words);
+    if let Some(&at) = added_at.get(id) {
+        merge_metadata(&mut added[at], item, was_item);
+        if let Some(words) = item.words() {
+            join_item_words(was, &mut added[at], words);
+        }
+        return;
+    }
+    let mut copied = item.clone();
+    if let Some(said) = worded.remove(id)
+        && let What::Words(words) = &mut copied.what
+    {
+        *words = combine_words(was, &said, words);
+    }
+    added_at.insert(id, added.len());
+    added.push(copied);
+}
+
+fn join_item_words(was: Option<&str>, item: &mut Item, next: &str) {
+    if let What::Words(said) = &mut item.what {
+        *said = combine_words(was, said, next);
+    }
+}
+
+fn merge_metadata(kept: &mut Item, other: &Item, was: Option<&Item>) {
+    fn take<T: Clone + PartialEq>(kept: &mut T, other: &T, was: &T) {
+        if kept == was && other != was {
+            *kept = other.clone();
+        }
+    }
+    let Some(was) = was else { return };
+    take(&mut kept.parent, &other.parent, &was.parent);
+    take(&mut kept.key, &other.key, &was.key);
+    take(&mut kept.labels, &other.labels, &was.labels);
+    take(&mut kept.fields, &other.fields, &was.fields);
+}
+
+fn combine_words(was: Option<&str>, stands: &str, next: &str) -> String {
+    match was {
+        Some(was) => joined_words(was, stands, next),
+        None if stands == next => stands.to_owned(),
+        None => format!("{stands}\n{next}"),
+    }
 }
 
 /// The changes that make `base` into `wanted`. One that was said `before` and still holds stays said.

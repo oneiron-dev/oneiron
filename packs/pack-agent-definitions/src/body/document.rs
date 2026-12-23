@@ -547,10 +547,10 @@ pub(super) fn sheet_of(read: &shared::Definition) -> Result<Sheet, Refusal> {
             _ => sheet.changes.extend(change_of(block, kept)?),
         }
     }
-    // Two machines that did not know of each other each said a thing for the first time. Their words of an entry of the
-    // base, and of the description, are all said, for whoever has the old ones to put them together
-    // (`Content::with`); of two entries added under one id the words stand one after the other; what one of them alone
-    // put into a zone that both added is there; and of a value the first is, on every machine alike.
+    // Two machines that did not know of each other each said a thing for the first time. Every wording and every
+    // addition of an entry, and every description, is kept here for whoever has the base to put them together
+    // (`Content::with`); a duplicate drop is left out; what one of them alone put into a zone that both added is
+    // there; and of a value the first is, on every machine alike.
     for twin in &read.twins {
         if twin.block.id.0 == DESCRIPTION {
             sheet.described_too.push(words_of(&twin.block));
@@ -558,15 +558,16 @@ pub(super) fn sheet_of(read: &shared::Definition) -> Result<Sheet, Refusal> {
         let Some(change) = change_of(&twin.block, &twin.kept)? else {
             continue;
         };
-        let said = sheet
-            .changes
-            .iter()
-            .position(|said| said.id() == change.id());
-        match (said.map(|at| &mut sheet.changes[at]), change) {
-            (None, change) => sheet.changes.push(change),
-            (Some(Change::Replace(..)), change @ Change::Replace(..)) => sheet.changes.push(change),
-            (Some(Change::Add(said)), Change::Add(other)) => said.and_the_words_of(&other),
-            _ => {}
+        let duplicate_drop = matches!(
+            &change,
+            Change::Drop(id)
+                if sheet
+                    .changes
+                    .iter()
+                    .any(|said| matches!(said, Change::Drop(dropped) if dropped == id))
+        );
+        if !duplicate_drop {
+            sheet.changes.push(change);
         }
     }
     Ok(sheet)

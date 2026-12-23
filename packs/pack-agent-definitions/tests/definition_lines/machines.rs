@@ -8,7 +8,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
-use pack_agent_definitions::definition_forms::{ResolveAnswer, ResolveInput, Resolved};
+use pack_agent_definitions::definition_forms::{Patch, ResolveAnswer, ResolveInput, Resolved};
 use pack_agent_definitions::forms::{
     AdmitArgs, Admitted, BindArgs, Bound, Definition, DefinitionSeen, SwitchArgs, Switched,
     VersionRef,
@@ -259,4 +259,186 @@ fn a_definition_stopped_on_one_machine_is_not_started_by_the_other() {
     assert_eq!((now.newest, now.on), (3, false));
     switch(&mut here, verbs::SET_ON, definition);
     assert!(met(&mut here, &mut there, &person, definition).on);
+}
+
+/// On a document that records changes over a base (such as a partial fork where neither machine has edited an entry
+/// yet), one machine rewording a base entry (`Replace`) and the other relabeling it (`Drop` + `Add`, with or without
+/// also rewording it) keep the entry and both machines' words, whichever block lands first in the CRDT layout.
+#[test]
+fn concurrent_reword_and_relabel_of_base_entry_keeps_both_edits() {
+    let mut here = vault();
+    let person = here.let_in("a member", Some(home()));
+    let base_entries = [
+        entry("how", "count them once"),
+        entry("when", "before noon"),
+        entry("where", "at the north shore"),
+    ];
+    let base = save(
+        &mut here,
+        None,
+        &entries(None, heron_counter(), &base_entries),
+    )
+    .made;
+    let fork_patch = Patch {
+        base: Some(base),
+        pin: true,
+        ..Patch::default()
+    };
+    let fork = save(
+        &mut here,
+        None,
+        &partial(None, "Forked counter", fork_patch),
+    )
+    .made;
+    let fork_fields = Definition {
+        name: "Forked counter".into(),
+        ..heron_counter()
+    };
+
+    let mut there = here.pair_a_second_machine();
+    here.give_a_full_copy(&mut there);
+
+    // Swap roles across `how` and `where` so one exercises Replace-primary/Add-twin (case a) and the other exercises
+    // Add-primary/Replace-twin (case b), regardless of machine order; `when` also tests a relabel-only edit against
+    // a concurrent reword.
+    let mut here_where = entry("where", "at the north shore, at dawn");
+    here_where.labels = vec!["shore".into()];
+    let mut here_when = entry("when", "before noon");
+    here_when.labels = vec!["timing".into()];
+    let ours = entries(
+        Some(fork),
+        fork_fields.clone(),
+        &[
+            entry("how", "quietly count them once"),
+            here_when,
+            here_where,
+        ],
+    );
+
+    let mut there_how = entry("how", "count them once, then rest");
+    there_how.labels = vec!["rule".into()];
+    let theirs = entries(
+        Some(fork),
+        fork_fields.clone(),
+        &[
+            there_how,
+            entry("when", "shortly before noon"),
+            entry("where", "quietly at the north shore"),
+        ],
+    );
+
+    let second = save(&mut here, None, &ours).made;
+    assert_eq!(save(&mut there, Some(&person), &theirs).made, second);
+    here.exchange_with(&mut there);
+
+    let mut expected_how = entry("how", "quietly count them once, then rest");
+    expected_how.labels = vec!["rule".into()];
+    let mut expected_when = entry("when", "shortly before noon");
+    expected_when.labels = vec!["timing".into()];
+    let mut expected_where = entry("where", "quietly at the north shore, at dawn");
+    expected_where.labels = vec!["shore".into()];
+    let expected = [expected_how, expected_when, expected_where];
+
+    let mut read = Vec::new();
+    for (v, who) in [(&mut here, None), (&mut there, Some(&person))] {
+        let both = inspect(v, who, second);
+        assert_eq!(both.entries, expected);
+        let now = get(v, who, fork.definition, None);
+        assert_eq!(
+            now.fields.instructions,
+            "quietly count them once, then rest\nshortly before noon\nquietly at the north shore, at dawn"
+        );
+        read.push((both, now));
+    }
+    assert_eq!(read[0], read[1]);
+
+    // A further save on top of the joined version keeps every entry intact across both machines.
+    let mut next_fields = fork_fields;
+    next_fields.description = "Counts birds carefully".into();
+    let third = save(
+        &mut here,
+        None,
+        &entries(Some(second), next_fields, &expected),
+    )
+    .made;
+    here.exchange_with(&mut there);
+    assert_eq!(inspect(&mut there, Some(&person), third).entries, expected);
+}
+
+/// When both machines concurrently relabel/rekey AND reword the same untouched base entry (`Drop` + `Add` on each
+/// side), neither machine's words are lost and both machines converge to the exact same entries.
+#[test]
+fn concurrent_relabel_and_reword_on_both_machines_keeps_both_words() {
+    let mut here = vault();
+    let person = here.let_in("a member", Some(home()));
+    let base = save(
+        &mut here,
+        None,
+        &entries(None, heron_counter(), &at_first()),
+    )
+    .made;
+    let fork_patch = Patch {
+        base: Some(base),
+        pin: true,
+        ..Patch::default()
+    };
+    let fork = save(
+        &mut here,
+        None,
+        &partial(None, "Forked counter", fork_patch),
+    )
+    .made;
+    let fork_fields = Definition {
+        name: "Forked counter".into(),
+        ..heron_counter()
+    };
+
+    let mut there = here.pair_a_second_machine();
+    here.give_a_full_copy(&mut there);
+
+    let mut here_how = entry("how", "quietly count them once");
+    here_how.labels = vec!["north".into()];
+    let mut here_where = entry("where", "at the north shore, at dawn");
+    here_where.labels = vec!["here".into()];
+    let ours = entries(Some(fork), fork_fields.clone(), &[here_how, here_where]);
+
+    let mut there_how = entry("how", "count them once, then rest");
+    there_how.key = "01-how".into();
+    let mut there_where = entry("where", "quietly at the north shore");
+    there_where.labels = vec!["there".into()];
+    let theirs = entries(Some(fork), fork_fields, &[there_how, there_where]);
+
+    let second = save(&mut here, None, &ours).made;
+    assert_eq!(save(&mut there, Some(&person), &theirs).made, second);
+    here.exchange_with(&mut there);
+
+    let here_read = inspect(&mut here, None, second);
+    let there_read = inspect(&mut there, Some(&person), second);
+    assert_eq!(here_read, there_read);
+    assert_eq!(
+        get(&mut here, None, fork.definition, None),
+        get(&mut there, Some(&person), fork.definition, None)
+    );
+
+    let how = here_read
+        .entries
+        .iter()
+        .find(|e| e.id == "how")
+        .expect("how survives");
+    assert_eq!(
+        how.text.as_deref(),
+        Some("quietly count them once, then rest")
+    );
+    assert_eq!(how.labels, ["north"]);
+    assert_eq!(how.key, "01-how");
+
+    let where_entry = here_read
+        .entries
+        .iter()
+        .find(|e| e.id == "where")
+        .expect("where survives");
+    assert_eq!(
+        where_entry.text.as_deref(),
+        Some("quietly at the north shore, at dawn")
+    );
 }

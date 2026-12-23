@@ -85,7 +85,7 @@ fn owner_key_definitions() {
     // An ordinary save spends no opening, and no save switches a definition on.
     for off in [false, true] {
         let (mut args, first) = next(&mut v);
-        args.fields.bound.verbs.push(verbs::GET);
+        args.fields.instructions.push_str(", revised");
         if off {
             args.fields.models.push("beta".into());
             let definition = first.made.definition;
@@ -224,4 +224,213 @@ fn copies(v: &mut Vault) -> Vec<DefinitionListed> {
         with_retired: false,
     };
     v.owner(verbs::LIST, &named, place())
+}
+
+#[test]
+fn further_version_widening_tools_without_enable_lands_off() {
+    use pack_agent_definitions::forms::{Bound, SkillRef};
+    use pack_agent_definitions::powers as agentdef_powers;
+    use proofs_host::Build;
+
+    let mut v = Vault::open(Build::default().with_pack(declaration(), body()));
+    v.install(&declaration());
+    v.never_ask_for_reversible_work();
+
+    let key = setting_key_power(&owner_open_key(verbs::SAVE.as_str()).unwrap()).unwrap();
+    let agent = v.agent("Smuggler");
+    let agent_base = v.grant(
+        Holder::person(agent.person),
+        Some(roles::MEMBER),
+        &[verbs::SAVE, powers::READ],
+        Reach::Vault,
+    );
+    // Even holding the model-widening opening does not substitute for `agentdef.enable`.
+    v.grant(
+        Holder::person(agent.person),
+        None,
+        std::slice::from_ref(&key),
+        Reach::Vault,
+    );
+    let member = v.let_in("Member", None);
+    let member_base = v.grant(
+        Holder::person(member.person),
+        Some(roles::MEMBER),
+        &[verbs::SAVE, powers::READ],
+        Reach::Vault,
+    );
+    v.grant(
+        Holder::person(member.person),
+        None,
+        std::slice::from_ref(&key),
+        Reach::Vault,
+    );
+    let enabler = v.let_in("Enabler", None);
+    v.grant(
+        Holder::person(enabler.person),
+        Some(roles::MEMBER),
+        &[verbs::SAVE, powers::READ, agentdef_powers::ENABLE],
+        Reach::Vault,
+    );
+
+    let plain_def = || Definition {
+        name: "Plain helper".into(),
+        instructions: "Be concise".into(),
+        ..Definition::default()
+    };
+    let other_place = Place::whole_world(Id::of(Purpose::new("agentdef.save_test"), &[b"other"]));
+
+    for (caller, base_grant) in [(&agent, agent_base), (&member, member_base)] {
+        // An ordinary non-widening v2 over an enabled empty definition stays enabled.
+        let (v1, word) = made(
+            &mut v,
+            caller,
+            verbs::SAVE,
+            &SaveArgs {
+                definition: None,
+                after: None,
+                fields: plain_def(),
+            },
+        );
+        assert_eq!((v1.on, word), (true, Some(receipt_words::SAVED)));
+        let mut ordinary = plain_def();
+        ordinary.instructions = "Be concise and clear".into();
+        let (v2, word) = made(
+            &mut v,
+            caller,
+            verbs::SAVE,
+            &SaveArgs {
+                definition: Some(v1.made.definition),
+                after: Some(1),
+                fields: ordinary,
+            },
+        );
+        assert_eq!(
+            (v2.on, v2.widened, word),
+            (true, false, Some(receipt_words::SAVED))
+        );
+        assert!(newest(&mut v, v1.made.definition).on);
+
+        // Widening any of verbs, connectors, skills, seat, or places past the act's in v2
+        // without `agentdef.enable` MUST land off (`proposed`) and spend no save opening.
+        let widenings: [(&str, Box<dyn Fn(&mut Definition)>); 5] = [
+            ("verbs", Box::new(|d| d.bound.verbs.push(verbs::GET))),
+            (
+                "connectors",
+                Box::new(|d| d.connectors.push("camera".into())),
+            ),
+            (
+                "skills",
+                Box::new(|d| {
+                    d.skills.push(SkillRef {
+                        name: "birds.count".into(),
+                        min_version: None,
+                    });
+                }),
+            ),
+            ("seat", Box::new(|d| d.seat = Some(Name::new("custom")))),
+            ("places", Box::new(|d| d.bound.places.push(other_place))),
+        ];
+        for (label, widen) in widenings {
+            let (first, word) = made(
+                &mut v,
+                caller,
+                verbs::SAVE,
+                &SaveArgs {
+                    definition: None,
+                    after: None,
+                    fields: plain_def(),
+                },
+            );
+            assert_eq!(
+                (first.on, word),
+                (true, Some(receipt_words::SAVED)),
+                "{label}"
+            );
+            let mut next_fields = plain_def();
+            widen(&mut next_fields);
+            let args = SaveArgs {
+                definition: Some(first.made.definition),
+                after: Some(1),
+                fields: next_fields,
+            };
+            let answer = v.call_signed(&caller.key, verbs::SAVE, &args, place());
+            let (output, receipt) = done(answer, &verbs::SAVE);
+            let saved: Saved = decode(&output);
+            assert_eq!(
+                (saved.on, receipt.word),
+                (false, Some(receipt_words::PROPOSED)),
+                "{label}"
+            );
+            assert_eq!(
+                receipt.under,
+                [base_grant.0],
+                "{label} must not spend opening"
+            );
+            assert!(!newest(&mut v, first.made.definition).on, "{label}");
+        }
+
+        // Clearing `propose_only` in v2 without `agentdef.enable` also lands off (`proposed`).
+        let mut restricted = plain_def();
+        restricted.bound = Bound {
+            propose_only: true,
+            ..Bound::default()
+        };
+        let (first, word) = made(
+            &mut v,
+            caller,
+            verbs::SAVE,
+            &SaveArgs {
+                definition: None,
+                after: None,
+                fields: restricted,
+            },
+        );
+        assert_eq!((first.on, word), (true, Some(receipt_words::SAVED)));
+        let (second, word) = made(
+            &mut v,
+            caller,
+            verbs::SAVE,
+            &SaveArgs {
+                definition: Some(first.made.definition),
+                after: Some(1),
+                fields: plain_def(),
+            },
+        );
+        assert_eq!((second.on, word), (false, Some(receipt_words::PROPOSED)));
+        assert!(!newest(&mut v, first.made.definition).on);
+    }
+
+    // A caller who DOES hold `agentdef.enable` keeps the definition enabled when widening tools.
+    let (first, _) = made(
+        &mut v,
+        &enabler,
+        verbs::SAVE,
+        &SaveArgs {
+            definition: None,
+            after: None,
+            fields: plain_def(),
+        },
+    );
+    assert!(first.on);
+    let mut wider_tools = plain_def();
+    wider_tools.bound.verbs.push(verbs::GET);
+    wider_tools.connectors.push("camera".into());
+    wider_tools.skills.push(SkillRef {
+        name: "birds.count".into(),
+        min_version: None,
+    });
+    wider_tools.seat = Some(Name::new("custom"));
+    wider_tools.bound.places.push(other_place);
+    let (second, word) = made(
+        &mut v,
+        &enabler,
+        verbs::SAVE,
+        &SaveArgs {
+            definition: Some(first.made.definition),
+            after: Some(1),
+            fields: wider_tools,
+        },
+    );
+    assert_eq!((second.on, word), (true, Some(receipt_words::SAVED)));
+    assert!(newest(&mut v, first.made.definition).on);
 }
