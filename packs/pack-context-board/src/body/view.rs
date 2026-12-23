@@ -9,7 +9,6 @@ use super::{Call, legacy_shape, unreadable};
 use crate::declaration::VIEW_BLOCKS;
 use crate::forms::{Ceiling, RoomSeen, ScopedEdit, Select, SizedBy, ViewAsked, ViewEdits};
 use crate::{keys, kinds, presets, words};
-use core_pack_api::DecidedAt;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::body::AppliedView;
 use core_pack_api::decls::setting::{SettingPlace, Value};
@@ -128,16 +127,26 @@ fn ceiling(call: &Call<'_>) -> Option<Ceiling> {
     })
 }
 
+/// Where the ceiling was set, by the first and narrowest of [`Ceiling::by`]: at the place of that Project, whichever one
+/// the call is made in; for the vault and for a person at the vault, where the core keeps a Setting of theirs (no
+/// location names a person: `by` does).
+fn set_at(call: &Call<'_>, ceiling: &Ceiling) -> Location {
+    let Some(by) = ceiling.by.first() else {
+        return Location::Vault;
+    };
+    let project = match by.place {
+        SettingPlace::Project(project) => call.view.get(&RowKey::by_id(TABLE_ENTITY, project)),
+        _ => None,
+    };
+    // A Project may stand in another world than one under it; one this act is not shown is told in the world of the call.
+    let world = project.map_or(call.cx.place.world, |row| row.place.world);
+    by.place.location(world)
+}
+
 /// The ceiling as the evaluator cuts by it: on each block, and on all of them.
 fn bounds(call: &Call<'_>, ceiling: Option<&Ceiling>) -> Vec<Bound> {
-    let of_project = |by: &DecidedAt| matches!(by.place, SettingPlace::Project(_));
     let bound = |ceiling: &Ceiling| {
-        let project = ceiling.by.iter().any(of_project);
-        let place = if project {
-            Location::At(call.cx.place)
-        } else {
-            Location::Vault
-        };
+        let place = set_at(call, ceiling);
         [Bounded::Size, Bounded::Total].map(|on| Bound {
             key: ceiling.key.clone(),
             place,

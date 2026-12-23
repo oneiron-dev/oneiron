@@ -13,8 +13,9 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{Reach, pack_holder};
 use core_pack_api::decls::setting::{SettingPlace, Slot, Value as Said, ValueInForce};
+use core_pack_api::definition::{BlockId, BlockKind, FieldValue, Placed, Sparse};
 use core_pack_api::rows::memory::TABLE_ENTITY;
-use core_pack_api::rows::scope::{Axis, Place};
+use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, Version,
@@ -23,16 +24,20 @@ use host_node::Host;
 use host_node::forms::Forms;
 use pack_agent_dispatch::forms::{Advance, Advanced, Cause, SeatEnd, WakeArgs};
 use pack_context_board::forms::{
-    BuildArgs, BuildCall, Frame, FrameAnswer, LayoutEdits, Part, PinArgs, Pinned, Select, ViewAsked,
+    BlockSeen, BuildArgs, BuildCall, Frame, FrameAnswer, LayoutEdits, Part, PinArgs, Pinned,
+    Select, ViewAsked,
 };
 use pack_context_board::{keys, kinds, verbs};
 use pack_model_routing::forms::Role;
-use pack_tasks::forms::{CreateArgs, Created};
+use pack_tasks::forms::{
+    CreateArgs, Created, FinishArgs, Moved, NoteArgs, ReviseArgs, Revised, TaskRef, WaitArgs,
+};
 use proofs_host::{Build, Vault};
 use seat_window_support::{
     AgentSeat, CapturedSlotRequest, CliReply, DoorSession, SCRIPTED_OFFER, SeatWindowVault,
     accepted_fact_key, linked, test_id,
 };
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -760,6 +765,221 @@ fn a_configured_board_draws_what_it_drew_before_its_shape_was_a_definition() {
     // Where the board was never installed the same build keeps nothing of it.
     let mut without = Vault::open(of(&now));
     assert_eq!(edits(&mut without), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The tasks a block shows
+// ---------------------------------------------------------------------------------------------
+
+/// The Owner's six tasks at one house, and the board he looks at there.
+struct Orchard {
+    vault: Vault,
+    house: Place,
+    /// In the order they were made. The line of each says its number in it ([`line`]), from 1 on.
+    tasks: Vec<Id>,
+}
+
+/// The lines of the tasks of these numbers.
+fn named<const N: usize>(numbers: [usize; N]) -> Vec<String> {
+    numbers.map(line).to_vec()
+}
+
+impl Orchard {
+    /// `due`: in how many hours each task is, where it is due at all.
+    fn with(due: [Option<u64>; 6]) -> Orchard {
+        let packs = [pack_tasks::declaration(), pack_context_board::declaration()];
+        let [tasks, board] = packs.clone();
+        let build = Build::default()
+            .with_pack(tasks, pack_tasks::body())
+            .with_pack(board, pack_context_board::body());
+        let mut vault = Vault::open(build);
+        for pack in &packs {
+            vault.install(pack);
+        }
+        let house = Place::whole_world(test_id("the house"));
+        let made = due.into_iter().zip(1..).map(|(due, number)| {
+            let args = CreateArgs {
+                due: due.map(|hours| Moment(vault.now() + hours * 3_600_000)),
+                open_to_take: Some(true),
+                ..CreateArgs::line(&line(number))
+            };
+            let made: Created = vault.owner(pack_tasks::verbs::CREATE, &args, house);
+            made.task
+        });
+        let tasks = made.collect();
+        Orchard {
+            vault,
+            house,
+            tasks,
+        }
+    }
+
+    /// A move of the Owner's on one of the tasks.
+    fn moves(&mut self, verb: Name, args: &impl Serialize) {
+        let _: Moved = self.vault.owner(verb, args, self.house);
+    }
+
+    /// One look at the board with a block of tasks laid over it, of which `fields` are said: its text, and what is
+    /// recorded of the block.
+    fn look(&mut self, fields: Value) -> (String, BlockSeen) {
+        let fields = serde_json::from_value::<Vec<FieldValue>>(fields);
+        let mut fields = fields.expect("fields of a block");
+        fields.push(FieldValue::Read(pack_tasks::verbs::LIST));
+        let block = BlockId::from("open");
+        let placed = Placed {
+            block: block.clone(),
+            new: true,
+            kind: Some(BlockKind::Query),
+            zone: BlockId::WHOLE,
+            after: Vec::new(),
+        };
+        let call = Sparse {
+            placed: vec![placed],
+            said: BTreeMap::from([(block.clone(), fields.into())]),
+            ..Sparse::default()
+        };
+        let plain = BuildArgs {
+            run: test_id("the run"),
+            step: test_id("a look"),
+            turn: None,
+            part: Part::State,
+            message: None,
+            budget_tokens: None,
+            base: None,
+            filler: None,
+        };
+        let view = ViewAsked {
+            explain: true,
+            call,
+            ..ViewAsked::default()
+        };
+        let asked = BuildCall {
+            plain,
+            view: Some(view),
+        };
+        let seen: FrameAnswer = self.vault.owner(verbs::FRAME_PEEK, &asked, self.house);
+        let why = seen.view.and_then(|view| view.derivation);
+        let mut blocks = why.expect("asked why").blocks.into_iter();
+        let block = blocks.find(|seen| seen.planned.path == [block.clone()]);
+        (seen.plain.state_text, block.expect("the block"))
+    }
+
+    /// The tasks such a block shows, in its order, and how many it says it holds.
+    fn shown(&mut self, fields: Value) -> (Vec<String>, u64) {
+        let (text, block) = self.look(fields);
+        (listed(&text), block.total)
+    }
+}
+
+#[test]
+fn a_block_of_the_tasks_that_ended_shows_none_that_is_live() {
+    let mut orchard = Orchard::with([None; 6]);
+    let tasks = orchard.tasks.clone();
+    let done = FinishArgs {
+        task: tasks[1],
+        attempt: None,
+        result: "picked".into(),
+        behind: None,
+        judged: None,
+    };
+    orchard.moves(pack_tasks::verbs::TAKE, &TaskRef { task: done.task });
+    orchard.moves(pack_tasks::verbs::FINISH, &done);
+    let failed = NoteArgs::new(tasks[3], "the frost took it");
+    orchard.moves(pack_tasks::verbs::FAIL, &failed);
+    let cancelled = NoteArgs::new(tasks[4], "not needed");
+    orchard.moves(pack_tasks::verbs::CANCEL, &cancelled);
+
+    let mut live = |is: &str| {
+        orchard.shown(json!([
+            {"Filter": [{"cell": "live", "is": [is]}]},
+            {"Sort": [{"cell": "line", "descending": false}]},
+        ]))
+    };
+    assert_eq!(live("false"), (named([2, 4, 5]), 3));
+    assert_eq!(live("true"), (named([1, 3, 6]), 3));
+}
+
+#[test]
+fn a_block_of_tasks_stands_in_the_order_they_were_made_alone_and_after_another_cell() {
+    let mut orchard = Orchard::with([None; 6]);
+    let tasks = orchard.tasks.clone();
+    for number in [2, 4, 5] {
+        let cancelled = NoteArgs::new(tasks[number - 1], "not needed");
+        orchard.moves(pack_tasks::verbs::CANCEL, &cancelled);
+    }
+    // The first made was changed last, and was still made first.
+    let changed = ReviseArgs {
+        priority: Some(1),
+        ..ReviseArgs::of(tasks[0])
+    };
+    let house = orchard.house;
+    let _: Revised = orchard
+        .vault
+        .owner(pack_tasks::verbs::REVISE, &changed, house);
+
+    let mut by = |keys: Value| orchard.shown(json!([{"Sort": keys}])).0;
+    let made = |descending: bool| json!({"cell": "made", "descending": descending});
+    let state = |descending: bool| json!({"cell": "state", "descending": descending});
+    assert_eq!(by(json!([made(false)])), named([1, 2, 3, 4, 5, 6]));
+    assert_eq!(by(json!([made(true)])), named([6, 5, 4, 3, 2, 1]));
+    // Cancelled comes before open.
+    let after_state = by(json!([state(false), made(false)]));
+    assert_eq!(after_state, named([2, 4, 5, 1, 3, 6]));
+    let after_state = by(json!([state(true), made(true)]));
+    assert_eq!(after_state, named([6, 3, 1, 5, 4, 2]));
+}
+
+#[test]
+fn a_block_of_a_few_tasks_picks_them_from_all_there_are_and_counts_them_all() {
+    let mut orchard = Orchard::with([Some(5), None, Some(2), Some(4), Some(1), Some(3)]);
+    let due = |descending: bool, rows: u64| {
+        let sort = json!([{"cell": "due", "descending": descending}]);
+        json!([{"Sort": sort}, {"Rows": rows}])
+    };
+    // The two due first of them all. One that is never due stands last either way.
+    assert_eq!(orchard.shown(due(false, 2)), (named([5, 3]), 6));
+    assert_eq!(orchard.shown(due(true, 6)), (named([1, 4, 6, 3, 5, 2]), 6));
+    // It is made from those it shows, not from each that was looked at.
+    let row = |number: usize| RowKey::by_id(TABLE_ENTITY, orchard.tasks[number - 1]);
+    let mut sources = [5, 3].map(row);
+    sources.sort();
+    assert_eq!(orchard.look(due(false, 2)).1.sources, sources);
+
+    // The Owner takes the first and the last two, as the list itself has them (by id), and the last two are blocked.
+    let mut by_id = orchard.tasks.clone();
+    by_id.sort();
+    let [first, .., one, two] = by_id[..] else {
+        unreachable!("there are six")
+    };
+    for task in [first, one, two] {
+        orchard.moves(pack_tasks::verbs::TAKE, &TaskRef { task });
+    }
+    let blocked = json!([{"cell": "state", "is": ["blocked"]}]);
+    let when = json!({"Query": {
+        "read": "tasks.list", "args": [], "filter": blocked, "rows": 1, "sort": [],
+    }});
+    let when = json!([{"When": when}, {"Rows": 1}]);
+    assert_eq!(orchard.shown(when.clone()), (Vec::new(), 0));
+    for task in [one, two] {
+        let on = vec![first];
+        orchard.moves(pack_tasks::verbs::WAIT, &WaitArgs { task, on });
+    }
+    let line_of = |task: Id| {
+        let number = orchard.tasks.iter().position(|made| *made == task);
+        vec![line(1 + number.expect("one of the six"))]
+    };
+    let (line_of_first, line_of_one) = (line_of(first), line_of(one));
+    assert_eq!(orchard.shown(when), (line_of_first, 6));
+    let block = json!([{"Filter": blocked}, {"Rows": 1}]);
+    assert_eq!(orchard.shown(block), (line_of_one.clone(), 2));
+    // So it is of the tasks that are with the reader, which an author asks for one at a time.
+    let mine = json!([{"Literal": [1]}, "Subject", {"Literal": [0, 0, 0, 1]}]);
+    let block = json!([{"Args": mine}, {"Filter": blocked}]);
+    assert_eq!(orchard.shown(block), (line_of_one, 2));
+    // Folded to one line, it counts them all there.
+    let folded = json!([{"Filter": blocked}, {"Rows": 1}, {"Folded": true}]);
+    let (text, _) = orchard.look(folded);
+    assert!(text.contains("OPEN 2 · open:"), "{text}");
 }
 
 // ---------------------------------------------------------------------------------------------

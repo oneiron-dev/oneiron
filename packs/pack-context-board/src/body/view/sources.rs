@@ -3,7 +3,7 @@
 //! holds every call it makes to the same.
 
 use super::super::Call;
-use super::tasks;
+use super::tasks::{self, Task};
 use crate::forms::{CellValue, TypedRow, WhyOmitted};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -26,15 +26,16 @@ pub(crate) struct Read {
     pub rows: Vec<TypedRow>,
     /// Lines of text to draw, after them.
     pub text: Vec<String>,
-    /// How many rows it holds for this reader.
+    /// How many rows it holds for this reader, those it does not give among them.
     pub total: u64,
-    /// Every row the answer was made from that this act is shown.
+    /// Every row the answer was made from that this act is shown. A list of tasks is made from those it gives: of the
+    /// others it says how many they are, and nothing they hold.
     pub behind: Vec<RowKey>,
-    /// The answer itself, in the output form of its read.
+    /// The answer itself, in the output form of its read. A list of tasks holds those the block keeps.
     pub output: Vec<u8>,
 }
 
-fn encoded<T: Serialize>(value: &T) -> Vec<u8> {
+pub(super) fn encoded<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
 }
 
@@ -47,8 +48,9 @@ fn asked(call: &Call<'_>, verb: &Name, args: Vec<u8>) -> Result<ViewRead, WhyOmi
     read.map_err(|refusal| WhyOmitted::Refused(refusal.word))
 }
 
-fn shown(call: &Call<'_>, links: Vec<ServedLink>) -> Vec<RowKey> {
-    let rows: BTreeSet<RowKey> = links.into_iter().map(|link| link.row).collect();
+/// Those of `rows` this act is shown, each once.
+fn shown(call: &Call<'_>, rows: impl IntoIterator<Item = RowKey>) -> Vec<RowKey> {
+    let rows: BTreeSet<RowKey> = rows.into_iter().collect();
     let mut rows: Vec<RowKey> = rows.into_iter().collect();
     rows.retain(|row| call.view.get(row).is_some());
     rows
@@ -94,21 +96,42 @@ fn passes(row: &TypedRow, test: &CellTest) -> bool {
     cell(row, &test.cell).is_some_and(|value| test.is.contains(&words_of(value)))
 }
 
-/// Two cells in their order: numbers and moments as numbers, the rest by their words. A row without the cell stands as
-/// it was read.
-fn order(a: Option<&CellValue>, b: Option<&CellValue>) -> Ordering {
+/// Two cells in their order: numbers and moments as numbers, the rest by their words. A row without the cell comes
+/// after all that have it, whichever way they stand.
+fn order(a: Option<&CellValue>, b: Option<&CellValue>, descending: bool) -> Ordering {
     let number = |value: &CellValue| match value {
         CellValue::Int(number) => Some(*number),
         CellValue::At(moment) => i64::try_from(moment.0).ok(),
         _ => None,
     };
-    match (a, b) {
-        (Some(a), Some(b)) => match (number(a), number(b)) {
-            (Some(a), Some(b)) => a.cmp(&b),
-            _ => words_of(a).cmp(&words_of(b)),
-        },
-        _ => Ordering::Equal,
+    let (Some(a), Some(b)) = (a, b) else {
+        return a.is_none().cmp(&b.is_none());
+    };
+    let by = match (number(a), number(b)) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        _ => words_of(a).cmp(&words_of(b)),
+    };
+    if descending { by.reverse() } else { by }
+}
+
+/// Leaves in `rows` those that pass the tests of `query` and that this act is shown, in the order it asks for; how many
+/// they are. `typed`: the row with the cells of one.
+fn pick<T>(
+    call: &Call<'_>,
+    query: &Query,
+    rows: &mut Vec<T>,
+    typed: impl Fn(&T) -> &TypedRow,
+) -> u64 {
+    rows.retain(|row| query.filter.iter().all(|test| passes(typed(row), test)));
+    // The row through the act's own view: one it does not give has no line.
+    rows.retain(|row| call.view.get(&typed(row).key).is_some());
+    for key in query.sort.iter().rev() {
+        rows.sort_by(|a, b| {
+            let [a, b] = [a, b].map(|row| cell(typed(row), &key.cell));
+            order(a, b, key.descending)
+        });
     }
+    rows.len() as u64
 }
 
 /// The answer of a query: its rows, of those the block keeps, in the block's order, as many as it asks. `most`: the
@@ -118,41 +141,40 @@ pub(crate) fn query(call: &Call<'_>, query: &Query, most: usize) -> Result<Read,
     let most = query
         .rows
         .map_or(most, |rows| usize::try_from(rows).unwrap_or(usize::MAX));
-    // A list of tasks whose arguments nobody wrote is asked by what the block itself says.
-    let by_the_block = query.read == tasks::LIST && query.args.is_empty();
-    let args = if by_the_block {
-        tasks::asked(query, most)
-    } else {
-        input(call, &query.args)?
-    };
-    let ViewRead { output, links } = asked(call, &query.read, args)?;
-    let behind = shown(call, links);
-    let mut rows = if query.read == tasks::LIST {
-        tasks::rows(&output).ok_or(WhyOmitted::Unreadable)?
-    } else {
-        let row = |key: &RowKey| TypedRow {
-            key: key.clone(),
-            cells: Vec::new(),
-            verbs: Vec::new(),
-            pinned: false,
-        };
-        behind.iter().map(row).collect()
-    };
-    let answered = |test: &&CellTest| !(by_the_block && test.cell == tasks::LIVE);
-    let tests: Vec<&CellTest> = query.filter.iter().filter(answered).collect();
-    // The row through the act's own view: one it does not give has no line.
-    rows.retain(|row| call.view.get(&row.key).is_some());
-    rows.retain(|row| tests.iter().all(|test| passes(row, test)));
-    for key in query.sort.iter().rev() {
-        rows.sort_by(|a, b| {
-            let by = order(cell(a, &key.cell), cell(b, &key.cell));
-            if key.descending { by.reverse() } else { by }
-        });
+    let args = input(call, &query.args)?;
+    if query.read == tasks::LIST {
+        return list(call, query, &args, most);
     }
-    let total = rows.len() as u64;
+    let ViewRead { output, links } = asked(call, &query.read, args)?;
+    let behind = shown(call, links.into_iter().map(|link| link.row));
+    let row = |key: &RowKey| TypedRow {
+        key: key.clone(),
+        cells: Vec::new(),
+        verbs: Vec::new(),
+        pinned: false,
+    };
+    let mut rows: Vec<TypedRow> = behind.iter().map(row).collect();
+    let total = pick(call, query, &mut rows, |row| row);
     rows.truncate(most);
     Ok(Read {
         rows,
+        text: Vec::new(),
+        total,
+        behind,
+        output,
+    })
+}
+
+/// [`query`] of a list of tasks. `args`: the input an author wrote, whose own number holds beside the block's.
+fn list(call: &Call<'_>, query: &Query, args: &[u8], most: usize) -> Result<Read, WhyOmitted> {
+    let ask = |input| asked(call, &query.read, input).map(|read| read.output);
+    let mut list = tasks::whole(query, args, ask)?;
+    let total = pick(call, query, &mut list.tasks, |task| &task.row);
+    list.tasks.truncate(most.min(list.most));
+    let behind = shown(call, list.tasks.iter().flat_map(Task::rows));
+    let output = list.output(total);
+    Ok(Read {
+        rows: list.tasks.into_iter().map(Task::drawn).collect(),
         text: Vec::new(),
         total,
         behind,
@@ -305,7 +327,7 @@ pub(crate) fn program(
         rows: Vec::new(),
         total: text.len() as u64,
         text,
-        behind: shown(call, links),
+        behind: shown(call, links.into_iter().map(|link| link.row)),
         output,
     })
 }

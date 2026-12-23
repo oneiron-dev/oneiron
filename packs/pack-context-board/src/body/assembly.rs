@@ -391,9 +391,12 @@ fn authored(call: &Call<'_>, block: &PlannedBlock, read: Read, outside: bool) ->
         return Err(WhyOmitted::Nothing);
     }
     let policy = SectionPolicy { pinned: false, rank: None };
+    // The one line of a folded block counts the rows it holds and does not give too.
+    let given = read.rows.len() + read.text.len();
+    let held = usize::try_from(read.total).unwrap_or(usize::MAX);
+    let summary = Some(FoldSummary::total(lines.len() + held.saturating_sub(given)));
     let of = OfBlock { authored: true, behind: read.behind, ..OfBlock::default() };
     let (key, heading) = (id.to_lowercase(), id.to_uppercase());
-    let summary = Some(FoldSummary::total(lines.len()));
     Ok(Drafted { key, heading, part: Part::State, total: read.total, policy, lines, undrawn: Vec::new(), count_rows: Vec::new(), summary, of })
 }
 
@@ -529,13 +532,9 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
         }
         return start::plan(call, &args, &asked);
     }
-    // Who asked nothing of the view is answered the plain form, with the prefix at the head of the state.
-    let answered = |mut frame: Frame, mut more: FrameMore, batch: Batch| {
+    let answered = |frame: Frame, mut more: FrameMore, batch: Batch| {
         if !knows_views {
-            if !more.prefix_text.is_empty() {
-                frame.state_text = format!("{}\n{}", more.prefix_text, frame.state_text);
-            }
-            return done(&frame, batch);
+            return done(&kept::plain(frame, &more), batch);
         }
         if !asked.explain {
             more.derivation = None;

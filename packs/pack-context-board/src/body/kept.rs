@@ -194,6 +194,15 @@ pub(crate) fn put(call: &Call<'_>, run: Id, frame: Id, kept: KeptFrame, view: Fr
     put_at(call, key, kept, Some(view), &sources, call.cx.place)
 }
 
+/// The frame as a build, a peek and a read answer it to who asks nothing of its view: with the prefix, which `more`
+/// holds apart, at the head of the state.
+pub(crate) fn plain(mut frame: Frame, more: &FrameMore) -> Frame {
+    if !more.prefix_text.is_empty() {
+        frame.state_text = format!("{}\n{}", more.prefix_text, frame.state_text);
+    }
+    frame
+}
+
 /// `board.frame.read`: the kept frame at the served versions, whole or not at all; asked why, with the record made
 /// with it, to a reader of every row the frame was made from, shown or not.
 pub(crate) fn read(call: &Call<'_>, asked: FrameReadCall) -> Result<FrameAnswer, Refusal> {
@@ -209,8 +218,11 @@ pub(crate) fn read(call: &Call<'_>, asked: FrameReadCall) -> Result<FrameAnswer,
     if made_from.iter().any(|source| call.view.get(source).is_none()) {
         return Err(Refusal::new(words::SOURCE_HIDDEN, "a row this frame showed is gone or hidden from today's reader"));
     }
-    let view = why.map(|_| view.unwrap_or_default());
-    Ok(FrameAnswer { plain: kept.frame, view })
+    let view = view.unwrap_or_default();
+    Ok(match why {
+        None => FrameAnswer { plain: plain(kept.frame, &view), view: None },
+        Some(_) => FrameAnswer { plain: kept.frame, view: Some(view) },
+    })
 }
 
 /// `board.frame.drop`, the undo of a build: the frame row goes, and the layout edits its build made the layout in

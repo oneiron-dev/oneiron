@@ -2,9 +2,11 @@
 //! of why it was as it was. (A block of tasks, a program and the record of a model call are read with the packs that
 //! hold them, in `hosts/home/tests/context_definition.rs`.)
 
-use crate::set_up::{home, note, owner_confirming, owner_sets, run, step, vault};
-use core_pack_api::decls::setting::Value;
-use core_pack_api::definition::{Block, BlockKind, Edit, FieldValue, Placement, Size};
+use crate::set_up::{elsewhere, home, note, owner_confirming, owner_sets, run, step, vault};
+use core_gate::core_body::part_a::setting;
+use core_pack_api::decls::setting::{SettingPlace, Value};
+use core_pack_api::definition::{Block, BlockKind, Edit, Field, FieldValue, Placement, Size};
+use core_pack_api::rows::scope::{Axis, Location};
 use core_pack_api::rows::store::RowKey;
 use pack_context_board::forms::{
     BlockState, BuildArgs, BuildCall, Dropped, Explain, FrameAnswer, FrameReadCall, FrameRef,
@@ -125,6 +127,71 @@ fn a_block_of_the_prefix_stands_first_and_apart_for_a_caller_that_asks_of_the_vi
         manner.is_some() && manner < mine,
         "one who does not know of a prefix has it first: {text}"
     );
+}
+
+#[test]
+fn a_plain_read_of_a_kept_frame_answers_what_its_build_did_the_prefix_with_it() {
+    let mut vault = vault(&[]);
+    let one = note(&mut vault, "the first turn", home());
+    let manner = words("manner", "answer briefly").with(FieldValue::Placement(Placement::Prefix));
+    edited(
+        &mut vault,
+        vec![first(manner), first(words("mine", "water the beds"))],
+    );
+    let built: FrameAnswer = vault.owner(verbs::FRAME_BUILD, &asked("one", &one), home());
+    let kept = FrameRef {
+        run: run(),
+        frame: built.plain.frame.expect("kept"),
+    };
+    let read: FrameAnswer = vault.owner(verbs::FRAME_READ, &kept, home());
+    let text = &read.plain.state_text;
+    let (manner, mine) = (text.find("answer briefly"), text.find("water the beds"));
+    assert!(manner.is_some() && manner < mine, "{text}");
+    assert_eq!(read, built);
+    let peeked: FrameAnswer = vault.owner(verbs::FRAME_PEEK, &asked("one", &one), home());
+    assert_eq!(*text, peeked.plain.state_text);
+}
+
+#[test]
+fn what_a_ceiling_cut_names_the_project_it_was_set_at_and_not_the_one_the_view_is_drawn_in() {
+    let mut vault = vault(&[]);
+    // The rows of a Project under another need not stand in its world.
+    let orchard = vault.start_project("orchard", home().world);
+    let nursery = vault.start_child_project("nursery", orchard, elsewhere().world);
+    let Axis::One(project) = orchard.project else {
+        unreachable!("a Project's place names it")
+    };
+    let place = SettingPlace::Project(project);
+    let ceiling = setting::SlotValue {
+        key: keys::CONTEXT_CEILING,
+        place,
+        value: Value::Int(400),
+    };
+    let set = vault.owner_answer(setting::SET, &ceiling, orchard);
+    vault.done_or_confirmed(set, &setting::SET);
+
+    let view = ViewAsked {
+        explain: true,
+        ..ViewAsked::default()
+    };
+    let call = BuildCall {
+        plain: step("one", Part::State, None),
+        view: Some(view),
+    };
+    let drawn: FrameAnswer = vault.owner(verbs::FRAME_PEEK, &call, nursery);
+    let why = drawn.view.and_then(|view| view.derivation);
+    let why = why.expect("asked why");
+    let by = why.room.ceiling.expect("set").by;
+    let by: Vec<SettingPlace> = by.into_iter().map(|by| by.place).collect();
+    assert_eq!(by, [place]);
+    // Every block, and the whole of them.
+    let blocks = why.blocks.iter();
+    let sizes = blocks.map(|block| &block.planned.reasons[&Field::Size]);
+    let cut = sizes.chain(&why.room.reason);
+    let cut: Vec<Option<Location>> = cut
+        .map(|reason| reason.bound.as_ref().map(|bound| bound.place))
+        .collect();
+    assert_eq!(cut, vec![Some(Location::At(orchard)); why.blocks.len() + 1]);
 }
 
 #[test]
