@@ -504,7 +504,10 @@ mod tests {
             prop_assert!(bytes <= most);
             let words = [&asked.telling, &asked.small];
             let words = words.into_iter().find(|words| !words.stands_in(&text).is_empty());
-            if let Some(words) = words && most >= 50 {
+            if let Some(words) = words
+                && most >= 50
+                && words.stands_in(&text).iter().all(|s| s.at.len() <= most)
+            {
                 prop_assert!(!words.stands_in(passage).is_empty(), "{:?}", passage);
             }
         }
