@@ -10,3 +10,6 @@ answers, with `sandbox.fences`, which fence a guest of the vault's own code or o
 - Foreign code on a machine with no strong fence is refused `sandbox.no_fence_here`, never run behind a weaker fence,
   unless the Owner lowers `sandbox.foreign.fence` to `in_program`; then each run carries the label
   `sandbox.foreign_code_reaches_the_engine`.
+- `sandbox.unproven_fence.disclaim_responsibility` (Bool, off by default, at Vault or Machine): applies to unfenced
+  macOS runs. When turned on, macOS asks for permissions in the program's own name, grants given to the Engine do not
+  reach the program, and responsible-process tracking is added beside the public tracker.

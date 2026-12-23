@@ -32,7 +32,7 @@ fn name(value: &str) -> Value {
     Value::Name(Name::parse(value).expect("a value of this pack's keys is a name"))
 }
 
-/// The four keys `sandbox.fences` reads. Ruling (a): the first three are RISKY.
+/// The five keys `sandbox` declares. Ruling (a): the first three are RISKY.
 fn declared_keys() -> Vec<KeyDecl> {
     vec![
         KeyDecl::new(keys::FOREIGN_FENCE, name(values::MICROVM_ELSE_CONTAINER), name(values::MICROVM), CompareRule::NotComparable)
@@ -46,5 +46,12 @@ fn declared_keys() -> Vec<KeyDecl> {
             .risky(),
         KeyDecl::new(keys::UNPROVEN_FENCE, name(values::RUN_LABELLED), name(values::REFUSE), CompareRule::NotComparable)
             .at(&[PlaceKind::Vault, PlaceKind::Machine]),
+        KeyDecl::new(
+            keys::UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY,
+            Value::Bool(false),
+            Value::Bool(true),
+            CompareRule::TrueIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Machine]),
     ]
 }

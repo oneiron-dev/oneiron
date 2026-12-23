@@ -122,6 +122,7 @@ pub struct FencedPython {
     readable: Vec<PathBuf>,
     python: PinnedBuild,
     next: AtomicU64,
+    speakers: crate::outside::Speakers,
 }
 
 impl FencedPython {
@@ -130,7 +131,13 @@ impl FencedPython {
     pub fn admitted(runs: PathBuf, readable: Vec<PathBuf>) -> Option<FencedPython> {
         let bytes = std::fs::read(PYTHON).ok()?;
         let python = PinnedBuild { hash: ContentHash::of(&bytes), program: PYTHON.into(), args: vec!["-I".into(), "-S".into(), "-B".into(), "-c".into(), DRIVER.into()] };
-        let fenced = FencedPython { runs, readable, python, next: AtomicU64::new(0) };
+        let fenced = FencedPython {
+            runs,
+            readable,
+            python,
+            next: AtomicU64::new(0),
+            speakers: crate::outside::Speakers::default(),
+        };
         let probe = fenced.folder().ok()?;
         #[cfg(target_os = "macos")]
         let proved = {
@@ -146,6 +153,12 @@ impl FencedPython {
             Fence::landlock_run(&fenced.python, fenced.readable.clone(), probe.clone()).is_some();
         let _ = std::fs::remove_dir(&probe);
         proved.then_some(fenced)
+    }
+
+    /// Reads `sandbox.unproven_fence.disclaim_responsibility` from `speakers` (default OFF).
+    pub fn with_speakers(mut self, speakers: crate::outside::Speakers) -> Self {
+        self.speakers = speakers;
+        self
     }
 
     /// A new folder of a run beneath the runs folder.
@@ -191,7 +204,7 @@ impl InProgramFence for FencedPython {
             &[run.as_os_str().as_encoded_bytes()],
         );
         let spec = ChildSpec {
-            policy: ChildPolicy::Guest,
+            policy: ChildPolicy::guest(self.speakers.disclaim_responsibility()),
             build: self.python.hash,
             fence: fence_name,
             grant,

@@ -782,6 +782,7 @@ impl Host {
         };
         host.gate.wait_reads_for(read_wait);
         host.take_back_came_in();
+        host.speakers_now();
         Ok(host)
     }
 
@@ -1041,12 +1042,26 @@ impl Host {
         self.vault_ids.refresh(&self.gate);
     }
 
-    /// Who each key speaks for, read again from the Gate when its commit moved since the last read (row
-    /// carriage-carries-own-key-only): a port that sends in this tick or call reads the vault as it stands.
+    /// Effective value of `sandbox.unproven_fence.disclaim_responsibility` on this machine (`false`
+    /// by default or when the sandbox pack is not installed).
+    pub fn unproven_fence_disclaim_responsibility(&self) -> bool {
+        matches!(
+            self.gate.machine_setting_in_force(
+                &pack_sandbox_runner::keys::UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY
+            ),
+            Some(core_pack_api::decls::setting::Value::Bool(true))
+        )
+    }
+
+    /// Who each key speaks for and the effective `sandbox.unproven_fence.disclaim_responsibility`
+    /// setting, read again from the Gate when its commit moved since the last read: a port that
+    /// sends in this tick or call reads the vault as it stands.
     fn speakers_now(&self) {
         let seq = self.gate.seq();
         if self.speakers.stale_at(seq) {
-            self.speakers.set(seq, self.gate.speaking_keys());
+            let disclaim = self.unproven_fence_disclaim_responsibility();
+            self.speakers
+                .set_with_disclaim(seq, self.gate.speaking_keys(), disclaim);
         }
     }
 

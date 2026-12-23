@@ -805,6 +805,64 @@ fn test_child_scripts_preserve_binary_tags_with_nul_and_trailing_newline() {
     }
 }
 
+/// Vault setting `sandbox.unproven_fence.disclaim_responsibility` defaults to OFF (`false`), can be
+/// toggled at Vault and overridden at Machine, and syncs live to `Host` and `Opening::speakers`.
+#[test]
+fn vault_setting_disclaim_responsibility_defaults_off_and_updates_host() {
+    use core_pack_api::decls::setting::SettingPlace;
+    use host_node::outside::Speakers;
+    use pack_sandbox_runner::keys::UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY;
+
+    let observed_speakers = Speakers::default();
+    let captured = observed_speakers.clone();
+    let mut vault = Vault::open(
+        Build::default()
+            .with_pack(
+                pack_sandbox_runner::declaration(),
+                pack_sandbox_runner::body(),
+            )
+            .opening_with(move |opening| {
+                opening.speakers = captured.clone();
+            }),
+    );
+    vault.install(&pack_sandbox_runner::declaration());
+    let machine_id = vault.host().gate().machine();
+
+    // Default OFF everywhere.
+    assert!(!vault.host().unproven_fence_disclaim_responsibility());
+    assert!(!observed_speakers.disclaim_responsibility());
+
+    // Turn ON at Vault -> effective ON on Host and synced to shared Speakers.
+    vault.put_setting(
+        UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY,
+        SettingValue::Bool(true),
+    );
+    // Any read/turn after the commit updates `speakers_now` (and direct read sees it immediately).
+    assert!(vault.host().unproven_fence_disclaim_responsibility());
+    let _ = vault.tick_after(0);
+    assert!(observed_speakers.disclaim_responsibility());
+
+    // Machine-level override back to OFF overrides Vault (normal key: narrowest rank wins).
+    vault.put_setting_at(
+        UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY,
+        SettingPlace::Machine(machine_id),
+        SettingValue::Bool(false),
+    );
+    assert!(!vault.host().unproven_fence_disclaim_responsibility());
+    let _ = vault.tick_after(0);
+    assert!(!observed_speakers.disclaim_responsibility());
+
+    // Machine-level override ON turns it back ON.
+    vault.put_setting_at(
+        UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY,
+        SettingPlace::Machine(machine_id),
+        SettingValue::Bool(true),
+    );
+    assert!(vault.host().unproven_fence_disclaim_responsibility());
+    let _ = vault.tick_after(0);
+    assert!(observed_speakers.disclaim_responsibility());
+}
+
 /// Proof 2 (macOS runtime proof — runs directly on the Mac outside `mac-run`'s outer wall):
 /// 1. Starts an ordinary resident child behind macOS Seatbelt and verifies workspace read/write
 ///    succeeds while canary read/write/delete and loopback TCP connect are all refused.

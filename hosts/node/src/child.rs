@@ -95,6 +95,7 @@ pub mod seatbelt;
 
 pub use seatbelt::{
     FENCE_UNPROVEN_BADGE, FenceProof, FenceRecord, SEATBELT_FENCE, SEATBELT_RUN_FENCE,
+    UnfencedTracking,
 };
 
 #[cfg(all(
@@ -117,7 +118,7 @@ use linux::{
 struct RunCleanup;
 
 #[cfg(target_os = "macos")]
-mod macos;
+pub(crate) mod macos;
 #[cfg(target_os = "macos")]
 use macos::{
     ProcessHandle, RunCleanup, ended_unreaped, landlock_version, read_sealed, sealed_copy,
@@ -702,7 +703,7 @@ fn command(
     fence: &Fence,
     budget: &ChildBudget,
     policy: ChildPolicy,
-) -> std::io::Result<(Command, Option<std::fs::File>, RunCleanup)> {
+) -> std::io::Result<(Command, Option<std::fs::File>, RunCleanup, macos::MacSpawnPlan)> {
     macos::build_command(build, copy, fence, budget, policy)
 }
 
@@ -749,7 +750,7 @@ fn command(
                 budget.descriptors,
             )?;
             // a guest does not outlive the thread that started it (row hole-run-beside-red-on-head)
-            let confinement = if policy == ChildPolicy::Guest {
+            let confinement = if policy.is_guest() {
                 confinement.ending_with_starter()
             } else {
                 confinement
@@ -779,13 +780,36 @@ fn command(
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
-/// Which of the two policies a child runs under.
+/// Which policy a child runs under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChildPolicy {
     /// A trusted build a declaration pins (an organ, G32): behind any fence this host proved.
     Organ,
     /// The runner of code that is not the engine's own (G23): only behind a proved fence that confines it.
     Guest,
+    /// A guest on an unproven macOS fence opting into `sandbox.unproven_fence.disclaim_responsibility`:
+    /// starts disclaimed via runtime `dlsym` and adds responsible-process tracking beside the public
+    /// tracker. On proved fences or non-macOS hosts this behaves identically to [`Self::Guest`].
+    GuestDisclaimed,
+}
+
+impl ChildPolicy {
+    /// Guest policy with opt-in `sandbox.unproven_fence.disclaim_responsibility` (default `false`).
+    pub const fn guest(disclaim_responsibility: bool) -> Self {
+        if disclaim_responsibility {
+            Self::GuestDisclaimed
+        } else {
+            Self::Guest
+        }
+    }
+
+    pub const fn is_guest(self) -> bool {
+        matches!(self, Self::Guest | Self::GuestDisclaimed)
+    }
+
+    pub const fn disclaims_responsibility(self) -> bool {
+        matches!(self, Self::GuestDisclaimed)
+    }
 }
 
 /// The bounds of every step of a child, read by the caller from the Settings the judged call is under.
@@ -952,9 +976,12 @@ impl Supervisor {
         if ContentHash::of(&read_sealed(&mut copy).map_err(not_started)?) != build.hash {
             return Err(Refusal::new(CHILD_BUILD_NOT_PINNED, format!("the program of the build {} is not the pinned bytes", build.hash.short())));
         }
+        #[cfg(target_os = "macos")]
+        let mut fence_record = fence.record();
+        #[cfg(not(target_os = "macos"))]
         let fence_record = fence.record();
         #[cfg(target_os = "macos")]
-        let (mut command, gate, cleanup) =
+        let (mut command, gate, cleanup, spawn_plan) =
             command(build, copy, fence, &spec.budget, spec.policy).map_err(not_started)?;
         #[cfg(not(target_os = "macos"))]
         let (mut command, gate, cleanup) =
@@ -974,7 +1001,13 @@ impl Supervisor {
         let gate = Mutex::new(gate);
         let pid = child.id();
         #[cfg(target_os = "macos")]
-        let guest = macos::find_guest(pid).filter(|_| held);
+        let guest = {
+            let (attached, tracking) = macos::attach_guest(pid, held, spawn_plan);
+            if let Some(tracking) = tracking {
+                fence_record = fence_record.with_tracking(tracking);
+            }
+            attached
+        };
         #[cfg(not(target_os = "macos"))]
         let guest = {
             let record = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
@@ -1206,6 +1239,10 @@ impl ChildLease {
     /// Lets the child end on its own: its input is closed, and it has one step's time to exit; past it, it is
     /// killed. Reaped before this returns, with its exit status; [`CHILD_OUT_OF_BUDGET`] when it had to be killed.
     pub fn reap(mut self) -> Result<ExitStatus, Refusal> {
+        #[cfg(target_os = "macos")]
+        if let Some((_, guest)) = &self.running.guest {
+            macos::sweep_before_exit(guest);
+        }
         self.pipe = None;
         // A guest whose gate was never opened ends at its gate, its program not run.
         drop(self.running.gate.lock().unwrap_or_else(PoisonError::into_inner).take());

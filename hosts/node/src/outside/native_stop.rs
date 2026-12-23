@@ -1292,6 +1292,9 @@ fn build_command(
                 command.args(["--host-fd", "0"]);
                 (Stdio::from(host_rd), Some(host_wr))
             };
+            if port.disclaim_responsibility() {
+                command.arg("--disclaim-responsibility");
+            }
             command.args(["--keep", &asked.keep.to_string(), "--carry", &carried]);
             if !asked.admit.trim().is_empty() {
                 command.args(["--admit", asked.admit.trim()]);

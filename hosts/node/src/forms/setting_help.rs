@@ -37,6 +37,11 @@ const FLOOR_SAYS: &str = "`recall.floor` holds the floors a vector score is judg
     it. A space that no entry is for has no floor. While an entry has another shape, recall.ask is \
     refused and names it.";
 
+const DISCLAIM_SAYS: &str = "`sandbox.unproven_fence.disclaim_responsibility` (Bool, off by \
+    default, at Vault or Machine) applies to unfenced macOS runs: when turned on, macOS asks for \
+    permissions in the program's own name, and grants given to the Engine do not reach the \
+    program.";
+
 const SET_AT_ROW_SAYS: &str = "The level of one row as a source of claims is set here, by a key of \
     the row's own pack: `tools.source.level`, `calendar.source.level`, `mail.source.level`, \
     `linear.source.level`, `rented.gce.source.level` or `import.source.level`. The example is one \
@@ -58,7 +63,7 @@ const IN_FORCE: &str = "Naming a key here does not mean that it is in force, or 
 /// came.
 pub(super) fn annotated(form: &Name, mut schema: Value) -> Value {
     let says = match form.as_str() {
-        SLOT_VALUE => format!("{SET_SAYS} {FLOOR_SAYS}"),
+        SLOT_VALUE => format!("{SET_SAYS} {FLOOR_SAYS} {DISCLAIM_SAYS}"),
         ROW_SLOT_VALUE => {
             schema["examples"] = json!([one_tool_trusted()]);
             SET_AT_ROW_SAYS.into()
@@ -109,6 +114,23 @@ mod tests {
             "hundredths",
         ] {
             assert!(of_floors.contains(word), "{word}: {says}");
+        }
+    }
+
+    #[test]
+    fn the_schema_of_a_set_explains_disclaim_responsibility_in_plain_words() {
+        let forms = Forms::of(&core_gate::tables::core_decl().unwrap(), &[], &[]);
+        let schema = forms.schema(&Name::new(SLOT_VALUE)).unwrap();
+        let says = schema["description"].as_str().unwrap();
+        let (_, of_disclaim) = says
+            .split_once(pack_sandbox_runner::keys::UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY.as_str())
+            .unwrap();
+        for phrase in [
+            "off by default",
+            "macOS asks for permissions in the program's own name",
+            "grants given to the Engine do not reach the program",
+        ] {
+            assert!(of_disclaim.contains(phrase), "{phrase}: {says}");
         }
     }
 }

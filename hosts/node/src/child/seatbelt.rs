@@ -48,19 +48,50 @@ pub enum FenceProof {
     Unproven,
 }
 
+/// Tracking mechanism used on an unfenced (`FenceProof::Unproven`) run.
+///
+/// Carried ONLY on an unproven [`FenceRecord`]; a proved fence record never carries or serializes
+/// this field so fenced run records remain byte-for-byte unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnfencedTracking {
+    /// Setting off: public calls only (`kqueue` + child/PGID walks).
+    Public,
+    /// Setting on and runtime responsible-process calls succeeded (added to public tracker).
+    PublicAndResponsible,
+    /// Setting on, but runtime symbol missing or call failed; public tracker held alone.
+    PublicFallbackUnavailable,
+}
+
+impl UnfencedTracking {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::PublicAndResponsible => "public_and_responsible",
+            Self::PublicFallbackUnavailable => "public_fallback_unavailable",
+        }
+    }
+}
+
 /// Type-enforced posture of a child's fence: an unproven run always carries
-/// [`FENCE_UNPROVEN_BADGE`] and a non-empty reason; a proved run never carries an unproven badge.
+/// [`FENCE_UNPROVEN_BADGE`], a non-empty reason, and its [`UnfencedTracking`] means; a proved run
+/// never carries any of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum FencePosture {
     Proved,
-    Unproven { badge: Name, reason: String },
+    Unproven {
+        badge: Name,
+        reason: String,
+        tracking: UnfencedTracking,
+    },
 }
 
 /// Visible record of the fence posture a child or Neon worker ran under.
 ///
 /// Structural invariant (enforced by constructors and deserialization):
-/// - `proved() == true` iff `badge() == None` and `reason() == None`
-/// - `proved() == false` iff `badge() == Some(&FENCE_UNPROVEN_BADGE)` and `reason().is_some()`
+/// - `proved() == true` iff `badge() == None`, `reason() == None`, and `tracking() == None`
+/// - `proved() == false` iff `badge() == Some(&FENCE_UNPROVEN_BADGE)`, `reason().is_some()`,
+///   and `tracking().is_some()`
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FenceRecord {
     fence: Name,
@@ -77,8 +108,18 @@ impl FenceRecord {
     }
 
     /// A run that proceeded when the fence could not be proved on this machine, carrying the
-    /// visible [`FENCE_UNPROVEN_BADGE`] marker and non-empty reason.
+    /// visible [`FENCE_UNPROVEN_BADGE`] marker, non-empty reason, and default public tracking.
     pub fn unproven(fence: Name, reason: impl Into<String>) -> Self {
+        Self::unproven_with_tracking(fence, reason, UnfencedTracking::Public)
+    }
+
+    /// An unproven run record naming the exact [`UnfencedTracking`] means used to follow its
+    /// processes.
+    pub fn unproven_with_tracking(
+        fence: Name,
+        reason: impl Into<String>,
+        tracking: UnfencedTracking,
+    ) -> Self {
         let reason = reason.into();
         let reason = if reason.trim().is_empty() {
             "platform fence could not be proved on this host".to_string()
@@ -90,8 +131,18 @@ impl FenceRecord {
             posture: FencePosture::Unproven {
                 badge: FENCE_UNPROVEN_BADGE,
                 reason,
+                tracking,
             },
         }
+    }
+
+    /// Sets `tracking` on an unproven record; a proved record is returned unchanged so fenced
+    /// records never emit unfenced tracking metadata.
+    pub fn with_tracking(mut self, next: UnfencedTracking) -> Self {
+        if let FencePosture::Unproven { tracking, .. } = &mut self.posture {
+            *tracking = next;
+        }
+        self
     }
 
     pub fn fence(&self) -> &Name {
@@ -129,6 +180,14 @@ impl FenceRecord {
             FencePosture::Unproven { reason, .. } => Some(reason.as_str()),
         }
     }
+
+    /// How an unfenced run's processes were followed (`None` when proved).
+    pub fn tracking(&self) -> Option<UnfencedTracking> {
+        match &self.posture {
+            FencePosture::Proved => None,
+            FencePosture::Unproven { tracking, .. } => Some(*tracking),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -139,6 +198,8 @@ struct FenceRecordWire {
     badge: Option<Name>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tracking: Option<UnfencedTracking>,
 }
 
 impl Serialize for FenceRecord {
@@ -148,6 +209,7 @@ impl Serialize for FenceRecord {
             proved: self.is_proved(),
             badge: self.badge().cloned(),
             reason: self.reason().map(str::to_string),
+            tracking: self.tracking(),
         }
         .serialize(serializer)
     }
@@ -158,9 +220,9 @@ impl<'de> Deserialize<'de> for FenceRecord {
         use serde::de::Error;
         let wire = FenceRecordWire::deserialize(deserializer)?;
         if wire.proved {
-            if wire.badge.is_some() || wire.reason.is_some() {
+            if wire.badge.is_some() || wire.reason.is_some() || wire.tracking.is_some() {
                 return Err(D::Error::custom(
-                    "proved FenceRecord must not carry unproven badge or reason",
+                    "proved FenceRecord must not carry unproven badge, reason, or tracking",
                 ));
             }
             Ok(FenceRecord::proved(wire.fence))
@@ -179,9 +241,14 @@ impl<'de> Deserialize<'de> for FenceRecord {
             if reason.trim().is_empty() {
                 return Err(D::Error::custom("unproven FenceRecord reason is empty"));
             }
+            let tracking = wire.tracking.unwrap_or(UnfencedTracking::Public);
             Ok(FenceRecord {
                 fence: wire.fence,
-                posture: FencePosture::Unproven { badge, reason },
+                posture: FencePosture::Unproven {
+                    badge,
+                    reason,
+                    tracking,
+                },
             })
         }
     }
@@ -750,6 +817,52 @@ mod tests {
             "badge": FENCE_UNPROVEN_BADGE.as_str()
         });
         assert!(serde_json::from_value::<FenceRecord>(contradictory).is_err());
+    }
+
+    #[test]
+    fn fenced_record_is_byte_for_byte_unchanged_and_unfenced_record_names_all_three_tracking_states()
+     {
+        let proved = FenceRecord::proved(SEATBELT_RUN_FENCE)
+            .with_tracking(UnfencedTracking::PublicAndResponsible);
+        assert!(proved.is_proved());
+        assert_eq!(proved.tracking(), None);
+        let proved_bytes = serde_json::to_string(&proved).expect("serialize proved");
+        assert_eq!(
+            proved_bytes, r#"{"fence":"host.fence.macos_seatbelt_run","proved":true}"#,
+            "proved FenceRecord JSON must stay byte-for-byte identical with no tracking field"
+        );
+
+        let proved_with_tracking = serde_json::json!({
+            "fence": SEATBELT_RUN_FENCE.as_str(),
+            "proved": true,
+            "tracking": "public"
+        });
+        assert!(serde_json::from_value::<FenceRecord>(proved_with_tracking).is_err());
+
+        for (tracking, expected_str) in [
+            (UnfencedTracking::Public, "public"),
+            (
+                UnfencedTracking::PublicAndResponsible,
+                "public_and_responsible",
+            ),
+            (
+                UnfencedTracking::PublicFallbackUnavailable,
+                "public_fallback_unavailable",
+            ),
+        ] {
+            let rec = FenceRecord::unproven_with_tracking(
+                SEATBELT_RUN_FENCE,
+                "seatbelt unproved",
+                tracking,
+            );
+            assert_eq!(rec.tracking(), Some(tracking));
+            let val = serde_json::to_value(&rec).expect("serialize unproven");
+            assert_eq!(val["tracking"], expected_str);
+            assert_eq!(
+                serde_json::from_value::<FenceRecord>(val).expect("roundtrip unproven"),
+                rec
+            );
+        }
     }
 
     #[test]

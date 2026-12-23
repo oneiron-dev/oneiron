@@ -121,6 +121,12 @@ impl CodeModeChecker {
             checker: FencedTsrs::with_binary(path, CHECKER_TIMEOUT),
         }
     }
+
+    /// Reads `sandbox.unproven_fence.disclaim_responsibility` from `speakers` (default OFF).
+    pub fn with_speakers(mut self, speakers: crate::outside::Speakers) -> Self {
+        self.checker.speakers = speakers;
+        self
+    }
 }
 
 // Postcard wire order of the code mode forms. The base host links no pack.
@@ -218,6 +224,7 @@ impl core_gate::host::LocalPort for CodeModeChecker {
 pub struct FencedTsrs {
     binary: PathBuf,
     timeout: Duration,
+    speakers: crate::outside::Speakers,
 }
 
 impl FencedTsrs {
@@ -229,6 +236,7 @@ impl FencedTsrs {
         Self {
             binary: path.into(),
             timeout,
+            speakers: crate::outside::Speakers::default(),
         }
     }
 
@@ -268,9 +276,10 @@ impl FencedTsrs {
         }
         fs::File::open(&binary).map_err(unavailable)?;
         let run = new_directory().map_err(failed)?;
+        let disclaim = self.speakers.disclaim_responsibility();
         let result = write_project(&run, declarations, program)
             .map_err(failed)
-            .and_then(|()| run_checker(&binary, &run, self.timeout));
+            .and_then(|()| run_checker(&binary, &run, self.timeout, disclaim));
         fs::remove_dir_all(&run).map_err(failed)?;
         result
     }
@@ -346,6 +355,7 @@ fn run_checker(
     binary: &Path,
     run: &Path,
     timeout: Duration,
+    disclaim_responsibility: bool,
 ) -> Result<Vec<TypeDiagnostic>, CheckerStatus> {
     let guest = driver()?;
     let mut reads = sandbox_run::readable();
@@ -378,7 +388,7 @@ fn run_checker(
         &[run.as_os_str().as_encoded_bytes()],
     );
     let spec = ChildSpec {
-        policy: ChildPolicy::Guest,
+        policy: ChildPolicy::guest(disclaim_responsibility),
         build: guest.hash,
         fence: fence_name,
         grant,

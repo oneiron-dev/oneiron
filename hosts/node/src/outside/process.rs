@@ -42,21 +42,51 @@ use std::time::Instant;
 /// before each tick and each call when its commit moved; the process port reads it, on whatever thread it sends, to
 /// carry a key folder into a seat's fenced run only for the person who asked the run. Never written: no key speaks.
 #[derive(Clone, Debug, Default)]
-pub struct Speakers(Arc<RwLock<(Option<u64>, BTreeMap<PublicKey, Id>)>>);
+struct SpeakersState {
+    seq: Option<u64>,
+    keys: BTreeMap<PublicKey, Id>,
+    disclaim_responsibility: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Speakers(Arc<RwLock<SpeakersState>>);
 
 impl Speakers {
     /// True when what is kept was not read at the commit `seq`.
     pub fn stale_at(&self, seq: u64) -> bool {
-        self.0.read().unwrap_or_else(PoisonError::into_inner).0 != Some(seq)
+        self.0.read().unwrap_or_else(PoisonError::into_inner).seq != Some(seq)
     }
     /// Keeps `keys` as read at the commit `seq`, in place of what was kept.
     pub fn set(&self, seq: u64, keys: impl IntoIterator<Item = (PublicKey, core_people::PersonId)>) {
         let keys = keys.into_iter().map(|(key, person)| (key, person.0)).collect();
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = (Some(seq), keys);
+        let mut guard = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        guard.seq = Some(seq);
+        guard.keys = keys;
+    }
+    /// Keeps `keys` and the effective value of `sandbox.unproven_fence.disclaim_responsibility`
+    /// as read at the commit `seq`.
+    pub fn set_with_disclaim(
+        &self,
+        seq: u64,
+        keys: impl IntoIterator<Item = (PublicKey, core_people::PersonId)>,
+        disclaim_responsibility: bool,
+    ) {
+        let keys = keys.into_iter().map(|(key, person)| (key, person.0)).collect();
+        let mut guard = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        guard.seq = Some(seq);
+        guard.keys = keys;
+        guard.disclaim_responsibility = disclaim_responsibility;
     }
     /// The person `key` speaks for, as last kept; none: it speaks for nobody.
     pub fn person_of(&self, key: &PublicKey) -> Option<Id> {
-        self.0.read().unwrap_or_else(PoisonError::into_inner).1.get(key).copied()
+        self.0.read().unwrap_or_else(PoisonError::into_inner).keys.get(key).copied()
+    }
+    /// Whether `sandbox.unproven_fence.disclaim_responsibility` is ON for this machine (`false` by default).
+    pub fn disclaim_responsibility(&self) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .disclaim_responsibility
     }
 }
 
@@ -74,6 +104,8 @@ pub struct ProcessPort {
     serving: Option<Arc<crate::native_serving::NativeServing>>,
     /// The program whose `sandbox-run` a fenced run goes through; none: this one.
     pub(super) program: Option<std::path::PathBuf>,
+    /// Explicit opt-in override for `sandbox.unproven_fence.disclaim_responsibility` (default `false`).
+    disclaim_override: bool,
 }
 
 impl ProcessPort {
@@ -106,6 +138,16 @@ impl ProcessPort {
     /// This port, its fenced runs going through the `sandbox-run` of `program` (none: this program's own).
     pub fn with_program(self, program: Option<std::path::PathBuf>) -> ProcessPort {
         ProcessPort { program, ..self }
+    }
+
+    /// This port, with explicit opt-in for `sandbox.unproven_fence.disclaim_responsibility` (default `false`).
+    pub fn with_disclaim_responsibility(self, disclaim_override: bool) -> ProcessPort {
+        ProcessPort { disclaim_override, ..self }
+    }
+
+    /// Whether `sandbox.unproven_fence.disclaim_responsibility` is active for this port (`false` by default).
+    pub(super) fn disclaim_responsibility(&self) -> bool {
+        self.disclaim_override || self.speakers.disclaim_responsibility()
     }
 
     /// THE SEAT'S CARRIAGE (row seat-sandbox-green-behind-fence; q69, direction 4): the words the sandbox runner's
@@ -265,6 +307,9 @@ pub(super) fn fenced_answer(
             if let Some(reason) = r.get("fence_reason") {
                 body["fence_reason"] = reason.clone();
             }
+            if let Some(tracking) = r.get("tracking") {
+                body["tracking"] = tracking.clone();
+            }
             body
         }
         None => {
@@ -392,6 +437,9 @@ impl OutsidePort for ProcessPort {
                     "--carry",
                     &carried,
                 ]);
+                if self.disclaim_responsibility() {
+                    command.arg("--disclaim-responsibility");
+                }
                 if !asked.admit.trim().is_empty() {
                     command.args(["--admit", asked.admit.trim()]);
                 }

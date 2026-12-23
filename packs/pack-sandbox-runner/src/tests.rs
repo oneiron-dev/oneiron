@@ -24,6 +24,23 @@ fn the_declaration_is_true_its_words_are_the_packs_and_exactly_the_three_keys_of
     assert_eq!(d.keys.iter().map(|key| key.name.clone()).collect::<Vec<_>>(), keys::ALL.to_vec());
 }
 
+#[test]
+fn disclaim_responsibility_setting_is_declared_off_by_default_at_vault_and_machine() {
+    use core_pack_api::decls::setting::{CompareRule, PlaceKind, Value};
+    let d = declaration();
+    let key = d
+        .keys
+        .iter()
+        .find(|k| k.name == keys::UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY)
+        .expect("sandbox.unproven_fence.disclaim_responsibility must be declared");
+    assert_eq!(key.name.as_str(), "sandbox.unproven_fence.disclaim_responsibility");
+    assert_eq!(key.default, Value::Bool(false));
+    assert_eq!(key.strictest, Value::Bool(true));
+    assert_eq!(key.rule, CompareRule::TrueIsStricter);
+    assert_eq!(key.set_by, SetBy::Normal);
+    assert_eq!(key.places, vec![PlaceKind::Vault, PlaceKind::Machine]);
+}
+
 /// The fence's decision on this core: whatever the origin and the floor, `choose_fence` gives the in-program fence,
 /// no fence (only foreign code under the Owner's `none`) or refuses; a strong fence is never chosen.
 #[test]

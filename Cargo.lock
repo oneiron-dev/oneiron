@@ -2926,6 +2926,7 @@ dependencies = [
  "pack-program",
  "pack-recall-ranking",
  "pack-room-participation",
+ "pack-sandbox-runner",
  "pack-skills",
  "pack-talk",
  "pack-tasks",

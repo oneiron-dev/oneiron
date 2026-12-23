@@ -49,7 +49,8 @@ use crate::child::LANDLOCK_RUN_FENCE;
 #[cfg(target_os = "macos")]
 use crate::child::SEATBELT_RUN_FENCE;
 use crate::child::{
-    ChildBudget, ChildPolicy, ChildSpec, Fence, FenceRecord, PROCESS_FENCE, PinnedBuild, Supervisor,
+    ChildBudget, ChildPolicy, ChildSpec, Fence, FenceRecord, PROCESS_FENCE, PinnedBuild,
+    Supervisor, UnfencedTracking,
 };
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
@@ -135,6 +136,11 @@ fn shell_budget() -> ChildBudget {
 /// The longest kept line of the shell mode, in characters.
 const LINE_CHARS: usize = 4000;
 
+/// Internal leading request token sent by `sandbox-run` to `sandbox-guest` ONLY when
+/// `responsibility_spawnattrs_setdisclaim` succeeded and was verified on `sandbox-guest`.
+/// Starts with `/` so it can never collide with `keep` (decimal digits) or `plain(command)`.
+const DISCLAIMED_REQUEST_PREFIX: &str = "/disclaimed";
+
 /// What `--sh` asks: print plainly, how many last lines to keep, the run's folder, the line and its pairs.
 struct Shell<'a> {
     plain: bool,
@@ -145,6 +151,7 @@ struct Shell<'a> {
     admit: Admitted,
     carry: Carriage,
     host_fd: Option<libc::c_int>,
+    disclaim_responsibility: bool,
 }
 
 /// THE SEAT'S CARRIAGE (row seat-sandbox-green-behind-fence; q69, direction 4): what the fence of a seat's run carries
@@ -294,7 +301,16 @@ fn parse_host_fd_arg(value: &str) -> Option<libc::c_int> {
     (fd == libc::STDIN_FILENO || fd >= 3).then_some(fd)
 }
 
+#[cfg(test)]
 fn shell_args<'a>(rest: &'a [&'a str], initial_host_fd: Option<libc::c_int>) -> Option<Shell<'a>> {
+    shell_args_with_disclaim(rest, initial_host_fd, false)
+}
+
+fn shell_args_with_disclaim<'a>(
+    rest: &'a [&'a str],
+    initial_host_fd: Option<libc::c_int>,
+    initial_disclaim: bool,
+) -> Option<Shell<'a>> {
     let mut shell = Shell {
         plain: false,
         keep: 20,
@@ -304,12 +320,17 @@ fn shell_args<'a>(rest: &'a [&'a str], initial_host_fd: Option<libc::c_int>) -> 
         admit: Admitted::default(),
         carry: Carriage::default(),
         host_fd: initial_host_fd,
+        disclaim_responsibility: initial_disclaim,
     };
     let mut rest = rest;
     loop {
         match rest {
             ["--plain", more @ ..] => {
                 shell.plain = true;
+                rest = more;
+            }
+            ["--disclaim-responsibility", more @ ..] => {
+                shell.disclaim_responsibility = true;
                 rest = more;
             }
             ["--admit", set, more @ ..] => {
@@ -537,6 +558,11 @@ mod kill_guard {
         /// Live process carrying this run's 128-bit random `ONEIRON_SANDBOX_RUN_TOKEN` env var.
         #[cfg(target_os = "macos")]
         RunToken,
+        /// Live process whose macOS responsible PID equals a verified disclaimed guest root
+        /// (`responsibility_spawnattrs_setdisclaim` succeeded and verified, `uid == my_euid`,
+        /// `start >= run_start`, start time re-verified against PID reuse).
+        #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+        ResponsibleProcess,
     }
 
     /// Result of re-verifying every tracked PID against live process state and pruning dead or
@@ -911,7 +937,7 @@ fn parse_linux_proc_stat(pid: i32, content: &str) -> Option<ObservedProc> {
 const DARWIN_SZOMB: u32 = 5;
 
 #[cfg(target_os = "macos")]
-fn query_proc_macos_with_uid(pid: i32) -> Option<(ObservedProc, libc::uid_t)> {
+pub(crate) fn query_proc_macos_with_uid(pid: i32) -> Option<(ObservedProc, libc::uid_t)> {
     if pid <= 1 {
         return None;
     }
@@ -1005,7 +1031,7 @@ pub(crate) fn macos_list_pgrp_pids(pgid: i32) -> Option<Vec<i32>> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_list_all_pids() -> Option<Vec<i32>> {
+pub(crate) fn macos_list_all_pids() -> Option<Vec<i32>> {
     #[allow(unsafe_code)]
     // SAFETY: `proc_listallpids(NULL, 0)` queries the current process count without writing.
     let est = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
@@ -1327,6 +1353,56 @@ fn scan_same_sandbox_with(
             {
                 newly_found.push(pid);
             }
+        }
+    }
+    newly_found
+}
+
+/// Scans for live processes whose macOS responsible PID equals a verified disclaimed
+/// `responsible_root`, adding them to `state` (never replacing today's public tracker).
+///
+/// Requires `responsible_root == Some(root)` (`root > 1`), boundary allowance, `uid == my_euid`,
+/// `!info.zombie`, `info.start >= run_start`, `get_responsible_pid(pid) == Some(root)`, and a
+/// post-query start-time re-check against PID reuse.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn scan_responsible_with(
+    responsible_root: Option<i32>,
+    state: &mut DescendantState,
+    my_euid: u32,
+    list_all_pids: impl Fn() -> Option<Vec<i32>>,
+    query_proc_with_uid: impl Fn(i32) -> Option<(ObservedProc, u32)>,
+    get_responsible_pid: impl Fn(i32) -> Option<i32>,
+) -> Vec<i32> {
+    let Some(root_pid) = responsible_root.filter(|&p| p > 1) else {
+        return Vec::new();
+    };
+    let Some(all) = list_all_pids() else {
+        return Vec::new();
+    };
+    let mut newly_found = Vec::new();
+    for pid in all {
+        if pid == root_pid || !state.boundary().is_pid_allowed(pid) || state.contains_pid(pid) {
+            continue;
+        }
+        let Some((info, uid)) = query_proc_with_uid(pid) else {
+            continue;
+        };
+        if uid != my_euid || info.zombie || info.start < state.boundary().run_start {
+            continue;
+        }
+        if get_responsible_pid(pid) != Some(root_pid) {
+            continue;
+        }
+        // Re-verify process start time after responsibility lookup to defeat PID-reuse races.
+        let Some((recheck, recheck_uid)) = query_proc_with_uid(pid) else {
+            continue;
+        };
+        if recheck_uid == my_euid
+            && !recheck.zombie
+            && recheck.start == info.start
+            && state.observe_verified(recheck, VerifiedDiscovery::ResponsibleProcess)
+        {
+            newly_found.push(pid);
         }
     }
     newly_found
@@ -2075,13 +2151,37 @@ pub fn fenced_shell_carrying(
     admit: &Admitted,
     carry: &Carriage,
 ) -> Result<ShellReceipt, Refusal> {
-    match fenced_shell_carrying_inner(run, line, pairs, keep, admit, carry, None) {
+    fenced_shell_carrying_with_disclaim(run, line, pairs, keep, admit, carry, false)
+}
+
+/// [`fenced_shell_carrying`] with explicit opt-in for `sandbox.unproven_fence.disclaim_responsibility`
+/// (default `false` in [`fenced_shell`] and [`fenced_shell_carrying`]).
+pub fn fenced_shell_carrying_with_disclaim(
+    run: &Path,
+    line: &str,
+    pairs: &[&str],
+    keep: usize,
+    admit: &Admitted,
+    carry: &Carriage,
+    disclaim_responsibility: bool,
+) -> Result<ShellReceipt, Refusal> {
+    match fenced_shell_carrying_inner(
+        run,
+        line,
+        pairs,
+        keep,
+        admit,
+        carry,
+        disclaim_responsibility,
+        None,
+    ) {
         Ok(receipt) => Ok(receipt),
         Err(ShellRunError::Refused(refusal)) => Err(refusal),
         Err(ShellRunError::Stopped(_)) => unreachable!("no signal guard was installed"),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fenced_shell_carrying_inner(
     run: &Path,
     line: &str,
@@ -2089,6 +2189,7 @@ fn fenced_shell_carrying_inner(
     keep: usize,
     admit: &Admitted,
     carry: &Carriage,
+    disclaim_responsibility: bool,
     signals: Option<&CliSignalGuard>,
 ) -> Result<ShellReceipt, ShellRunError> {
     if let Some(reason) = signals.and_then(CliSignalGuard::stopped) {
@@ -2252,7 +2353,7 @@ fn fenced_shell_carrying_inner(
         return Err(ShellRunError::Stopped(reason));
     }
     let spec = ChildSpec {
-        policy: ChildPolicy::Guest,
+        policy: ChildPolicy::guest(disclaim_responsibility),
         build: runner.hash,
         fence: fence_name.clone(),
         grant,
@@ -2275,8 +2376,11 @@ fn fenced_shell_carrying_inner(
     }
     let fence_record = lease.fence_record().clone();
     let keep = keep.to_string();
-    let message = [keep.as_str(), line]
+    let disclaimed = fence_record.tracking() == Some(UnfencedTracking::PublicAndResponsible);
+    let message = disclaimed
+        .then_some(DISCLAIMED_REQUEST_PREFIX)
         .into_iter()
+        .chain([keep.as_str(), line])
         .chain(pairs.iter().copied())
         .collect::<Vec<_>>()
         .join("\0");
@@ -2323,6 +2427,72 @@ fn fenced_shell_carrying_inner(
     })
 }
 
+/// Serializes a `sandbox-run --sh` receipt to JSON.
+///
+/// Proved fences emit the exact keys of today with no tracking field (byte-for-byte unchanged);
+/// unproven fences include `fence_badge`, `fence_reason`, and `tracking`.
+pub(crate) fn shell_receipt_json(receipt: &ShellReceipt, command: &str) -> serde_json::Value {
+    let exit = receipt.exit.map_or_else(
+        || {
+            receipt
+                .signal
+                .clone()
+                .map_or(serde_json::Value::Null, serde_json::Value::from)
+        },
+        serde_json::Value::from,
+    );
+    let mut out = json!({
+        "fence": receipt.fence.as_str(),
+        "fence_proved": receipt.fence_record.is_proved(),
+        "admitted": receipt.admitted,
+        "carried": receipt.carried,
+        "command": command,
+        "exit": exit,
+        "last": receipt.last,
+        "out": receipt.out,
+        "err": receipt.err,
+    });
+    if let Some(badge) = receipt.fence_record.badge() {
+        out["fence_badge"] = json!(badge.as_str());
+    }
+    if let Some(reason) = receipt.fence_record.reason() {
+        out["fence_reason"] = json!(reason);
+    }
+    if let Some(tracking) = receipt.fence_record.tracking() {
+        out["tracking"] = json!(tracking.as_str());
+    }
+    out
+}
+
+/// Serializes a `sandbox-run <run> <program>` receipt to JSON.
+///
+/// Proved fences emit the exact keys of today with no tracking field (byte-for-byte unchanged);
+/// unproven fences include `fence_badge`, `fence_reason`, and `tracking`.
+pub(crate) fn program_receipt_json(
+    fence: &Name,
+    fence_record: &FenceRecord,
+    command: &str,
+    receipt: &serde_json::Value,
+) -> serde_json::Value {
+    let mut out = json!({
+        "fence": fence.as_str(),
+        "fence_proved": fence_record.is_proved(),
+        "command": command,
+        "exit": receipt["exit"],
+        "last": receipt["last"],
+    });
+    if let Some(badge) = fence_record.badge() {
+        out["fence_badge"] = json!(badge.as_str());
+    }
+    if let Some(reason) = fence_record.reason() {
+        out["fence_reason"] = json!(reason);
+    }
+    if let Some(tracking) = fence_record.tracking() {
+        out["tracking"] = json!(tracking.as_str());
+    }
+    out
+}
+
 fn shell_main(shell: &Shell, signals: &CliSignalGuard) -> ExitCode {
     let Ok(run) = std::fs::canonicalize(shell.run) else {
         eprintln!(
@@ -2338,6 +2508,7 @@ fn shell_main(shell: &Shell, signals: &CliSignalGuard) -> ExitCode {
         shell.keep,
         &shell.admit,
         &shell.carry,
+        shell.disclaim_responsibility,
         Some(signals),
     ) {
         Err(ShellRunError::Stopped(reason)) => stop_exit_code(reason),
@@ -2362,32 +2533,7 @@ fn shell_main(shell: &Shell, signals: &CliSignalGuard) -> ExitCode {
             }
         }
         Ok(receipt) => {
-            let exit = receipt.exit.map_or_else(
-                || {
-                    receipt
-                        .signal
-                        .clone()
-                        .map_or(serde_json::Value::Null, serde_json::Value::from)
-                },
-                serde_json::Value::from,
-            );
-            let mut out = json!({
-                "fence": receipt.fence.as_str(),
-                "fence_proved": receipt.fence_record.is_proved(),
-                "admitted": receipt.admitted,
-                "carried": receipt.carried,
-                "command": shell.line,
-                "exit": exit,
-                "last": receipt.last,
-                "out": receipt.out,
-                "err": receipt.err,
-            });
-            if let Some(badge) = receipt.fence_record.badge() {
-                out["fence_badge"] = json!(badge.as_str());
-            }
-            if let Some(reason) = receipt.fence_record.reason() {
-                out["fence_reason"] = json!(reason);
-            }
+            let out = shell_receipt_json(&receipt, shell.line);
             println!("{out}");
             ExitCode::SUCCESS
         }
@@ -2397,20 +2543,30 @@ fn shell_main(shell: &Shell, signals: &CliSignalGuard) -> ExitCode {
 /// `sandbox-run`: runs one program of the run's folder behind the fence and prints its receipt.
 pub fn main(rest: &[&str]) -> ExitCode {
     let mut initial_host_fd: Option<libc::c_int> = None;
+    let mut initial_disclaim = false;
     let mut rest = rest;
-    if let ["--host-fd", fd, more @ ..] = rest {
-        let Some(parsed) = parse_host_fd_arg(fd) else {
-            eprintln!("invalid --host-fd value: {fd}");
-            return ExitCode::from(2);
-        };
-        initial_host_fd = Some(parsed);
-        rest = more;
+    loop {
+        match rest {
+            ["--host-fd", fd, more @ ..] if initial_host_fd.is_none() => {
+                let Some(parsed) = parse_host_fd_arg(fd) else {
+                    eprintln!("invalid --host-fd value: {fd}");
+                    return ExitCode::from(2);
+                };
+                initial_host_fd = Some(parsed);
+                rest = more;
+            }
+            ["--disclaim-responsibility", more @ ..] if !initial_disclaim => {
+                initial_disclaim = true;
+                rest = more;
+            }
+            _ => break,
+        }
     }
     if let ["--sh", rest @ ..] = rest {
-        let Some(shell) = shell_args(rest, initial_host_fd) else {
+        let Some(shell) = shell_args_with_disclaim(rest, initial_host_fd, initial_disclaim) else {
             eprintln!(
-                "usage: sandbox-run --sh [--plain] [--keep <n>] [--admit <set>] \
-                 [--carry <words>] [--host-fd <fd>] <run folder> <command line> [<NAME=value>...]"
+                "usage: sandbox-run --sh [--plain] [--disclaim-responsibility] [--keep <n>] \
+                 [--admit <set>] [--carry <words>] [--host-fd <fd>] <run folder> <command line> [<NAME=value>...]"
             );
             return ExitCode::from(2);
         };
@@ -2426,6 +2582,7 @@ pub fn main(rest: &[&str]) -> ExitCode {
     }
     let mut process = false;
     let mut host_fd_num = initial_host_fd;
+    let mut disclaim_responsibility = initial_disclaim;
     loop {
         match rest {
             ["--fence", "process", more @ ..] if !process => {
@@ -2440,12 +2597,16 @@ pub fn main(rest: &[&str]) -> ExitCode {
                 host_fd_num = Some(parsed);
                 rest = more;
             }
+            ["--disclaim-responsibility", more @ ..] if !disclaim_responsibility => {
+                disclaim_responsibility = true;
+                rest = more;
+            }
             _ => break,
         }
     }
     let [run, command, args @ ..] = rest else {
         eprintln!(
-            "usage: sandbox-run [--fence process] [--host-fd <fd>] \
+            "usage: sandbox-run [--fence process] [--disclaim-responsibility] [--host-fd <fd>] \
              <run folder> <program in it> [<args>...]"
         );
         return ExitCode::from(2);
@@ -2458,11 +2619,19 @@ pub fn main(rest: &[&str]) -> ExitCode {
         }
     };
     let signals = CliSignalGuard::install(host_fd);
-    program_main(process, run, command, args, &signals)
+    program_main(
+        process,
+        disclaim_responsibility,
+        run,
+        command,
+        args,
+        &signals,
+    )
 }
 
 fn program_main(
     process: bool,
+    disclaim_responsibility: bool,
     run: &str,
     command: &str,
     args: &[&str],
@@ -2527,7 +2696,7 @@ fn program_main(
         return stop_exit_code(reason);
     }
     let spec = ChildSpec {
-        policy: ChildPolicy::Guest,
+        policy: ChildPolicy::guest(disclaim_responsibility),
         build: runner.hash,
         fence: name.clone(),
         grant,
@@ -2549,7 +2718,11 @@ fn program_main(
         return stop_exit_code(reason);
     }
     let fence_record = lease.fence_record().clone();
-    let message = std::iter::once(command)
+    let disclaimed = fence_record.tracking() == Some(UnfencedTracking::PublicAndResponsible);
+    let message = disclaimed
+        .then_some(DISCLAIMED_REQUEST_PREFIX)
+        .into_iter()
+        .chain(std::iter::once(command))
         .chain(args.iter().copied())
         .collect::<Vec<_>>()
         .join("\0");
@@ -2573,19 +2746,7 @@ fn program_main(
     }
     let receipt: serde_json::Value = serde_json::from_slice(&answer)
         .unwrap_or_else(|_| json!({"exit": null, "last": String::from_utf8_lossy(&answer)}));
-    let mut out = json!({
-        "fence": name.as_str(),
-        "fence_proved": fence_record.is_proved(),
-        "command": command,
-        "exit": receipt["exit"],
-        "last": receipt["last"],
-    });
-    if let Some(badge) = fence_record.badge() {
-        out["fence_badge"] = json!(badge.as_str());
-    }
-    if let Some(reason) = fence_record.reason() {
-        out["fence_reason"] = json!(reason);
-    }
+    let out = program_receipt_json(&name, &fence_record, command, &receipt);
     println!("{out}");
     ExitCode::SUCCESS
 }
@@ -2667,10 +2828,21 @@ struct GuestWatch {
     run_token: Option<String>,
     #[cfg(target_os = "macos")]
     run_token_env: Option<String>,
+    /// `Some(self_pid)` ONLY when `sandbox-run` confirmed `responsibility_spawnattrs_setdisclaim`
+    /// succeeded for this `sandbox-guest` AND `responsibility_get_pid_responsible_for_pid(self_pid)
+    /// == self_pid` holds. Never set behind a proved Seatbelt fence or when Setting is OFF.
+    #[cfg(target_os = "macos")]
+    responsible_root: Option<i32>,
+    /// Shared kqueue descriptor so `spawn_watched` can attach `EVFILT_PROC` on the direct child
+    /// synchronously BEFORE releasing start-hold suspension (0 ms delay).
+    #[cfg(target_os = "macos")]
+    kq: Option<OwnedFd>,
+    #[cfg(target_os = "macos")]
+    attached_pids: Mutex<BTreeSet<i32>>,
 }
 
 impl GuestWatch {
-    fn new(shell: bool) -> (Self, Option<OwnedFd>) {
+    fn new(shell: bool, disclaimed: bool) -> (Self, Option<OwnedFd>) {
         #[allow(unsafe_code)]
         // SAFETY: POSIX `getpid` takes no pointers.
         let self_pid = unsafe { libc::getpid() };
@@ -2685,7 +2857,7 @@ impl GuestWatch {
             .unwrap_or(ProcStartTime::ZERO);
 
         #[cfg(target_os = "macos")]
-        let (my_euid, same_sandbox_isolated, run_token, run_token_env) = {
+        let (my_euid, same_sandbox_isolated, run_token, run_token_env, responsible_root) = {
             #[allow(unsafe_code)]
             // SAFETY: POSIX `geteuid` takes no pointers.
             let my_euid = unsafe { libc::geteuid() };
@@ -2708,10 +2880,16 @@ impl GuestWatch {
             let env_entry = token
                 .as_ref()
                 .map(|t| format!("ONEIRON_SANDBOX_RUN_TOKEN={t}"));
-            (my_euid, isolated, token, env_entry)
+            let resp_root = if disclaimed && !isolated && self_pid > 1 {
+                (crate::child::macos::query_responsible_pid(self_pid) == Some(self_pid))
+                    .then_some(self_pid)
+            } else {
+                None
+            };
+            (my_euid, isolated, token, env_entry, resp_root)
         };
         #[cfg(not(target_os = "macos"))]
-        let _ = shell;
+        let _ = (shell, disclaimed);
 
         let (usr2_rd, usr2_wr) = match make_signal_pipe() {
             Ok((rd, wr)) => {
@@ -2732,6 +2910,54 @@ impl GuestWatch {
             Err(_) => (None, None),
         };
 
+        #[cfg(target_os = "macos")]
+        let kq = {
+            #[allow(unsafe_code)]
+            // SAFETY: `kqueue(2)` takes no arguments.
+            let kq_raw = unsafe { libc::kqueue() };
+            if kq_raw >= 0 {
+                #[allow(unsafe_code)]
+                // SAFETY: `kq_raw` is a freshly opened kqueue descriptor.
+                let owned = unsafe {
+                    let _ = libc::fcntl(kq_raw, libc::F_SETFD, libc::FD_CLOEXEC);
+                    OwnedFd::from_raw_fd(kq_raw)
+                };
+                let mut changes = vec![libc::kevent {
+                    ident: libc::STDIN_FILENO as libc::uintptr_t,
+                    filter: libc::EVFILT_READ,
+                    flags: libc::EV_ADD | libc::EV_ENABLE,
+                    fflags: 0,
+                    data: 0,
+                    udata: std::ptr::null_mut(),
+                }];
+                if let Some(ref ufd) = usr2_rd {
+                    changes.push(libc::kevent {
+                        ident: ufd.as_raw_fd() as libc::uintptr_t,
+                        filter: libc::EVFILT_READ,
+                        flags: libc::EV_ADD | libc::EV_ENABLE,
+                        fflags: 0,
+                        data: 0,
+                        udata: std::ptr::null_mut(),
+                    });
+                }
+                #[allow(unsafe_code)]
+                // SAFETY: `changes` points to valid stack `kevent` entries for `owned`.
+                let rc = unsafe {
+                    libc::kevent(
+                        owned.as_raw_fd(),
+                        changes.as_ptr(),
+                        changes.len() as libc::c_int,
+                        std::ptr::null_mut(),
+                        0,
+                        std::ptr::null(),
+                    )
+                };
+                (rc >= 0).then_some(owned)
+            } else {
+                None
+            }
+        };
+
         let boundary = KillBoundary::current_with_start(run_start);
         (
             Self {
@@ -2747,6 +2973,12 @@ impl GuestWatch {
                 run_token,
                 #[cfg(target_os = "macos")]
                 run_token_env,
+                #[cfg(target_os = "macos")]
+                responsible_root,
+                #[cfg(target_os = "macos")]
+                kq,
+                #[cfg(target_os = "macos")]
+                attached_pids: Mutex::new(BTreeSet::new()),
             },
             usr2_rd,
         )
@@ -2767,7 +2999,33 @@ impl GuestWatch {
             run_token: None,
             #[cfg(target_os = "macos")]
             run_token_env: None,
+            #[cfg(target_os = "macos")]
+            responsible_root: None,
+            #[cfg(target_os = "macos")]
+            kq: None,
+            #[cfg(target_os = "macos")]
+            attached_pids: Mutex::new(BTreeSet::new()),
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn attach_kqueue_pid(&self, pid: i32) {
+        let Some(ref kq) = self.kq else {
+            return;
+        };
+        let mut attached = self
+            .attached_pids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        attach_kqueue_proc(kq.as_raw_fd(), pid, &mut attached);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn detach_kqueue_pid(&self, pid: i32) {
+        self.attached_pids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&pid);
     }
 
     #[cfg(target_os = "macos")]
@@ -2925,10 +3183,23 @@ impl GuestWatch {
                 if !extra.is_empty() {
                     let _ = macos_walk_descendants(&extra, &mut state);
                 }
-            } else if let Some(ref env_entry) = self.run_token_env {
-                let extra = macos_scan_run_token(&mut state, self.my_euid, env_entry.as_bytes());
-                if !extra.is_empty() {
-                    let _ = macos_walk_descendants(&extra, &mut state);
+            } else {
+                if let Some(ref env_entry) = self.run_token_env {
+                    let extra =
+                        macos_scan_run_token(&mut state, self.my_euid, env_entry.as_bytes());
+                    if !extra.is_empty() {
+                        let _ = macos_walk_descendants(&extra, &mut state);
+                    }
+                }
+                if let Some(resp_root) = self.responsible_root {
+                    let extra = crate::child::macos::scan_responsible(
+                        Some(resp_root),
+                        &mut state,
+                        self.my_euid,
+                    );
+                    if !extra.is_empty() {
+                        let _ = macos_walk_descendants(&extra, &mut state);
+                    }
                 }
             }
             state.plan_targets(query_proc_macos, macos_query_pgrp_members)
@@ -3113,56 +3384,10 @@ fn attach_kqueue_proc(kq: libc::c_int, pid: i32, attached: &mut BTreeSet<i32>) {
 
 #[cfg(target_os = "macos")]
 fn run_guest_watchdog_macos(watch: &GuestWatch, usr2_rd: Option<OwnedFd>) {
-    #[allow(unsafe_code)]
-    // SAFETY: `kqueue(2)` takes no arguments.
-    let kq_raw = unsafe { libc::kqueue() };
-    if kq_raw < 0 {
+    let Some(ref kq) = watch.kq else {
         run_guest_watchdog_poll(watch, usr2_rd);
         return;
-    }
-    #[allow(unsafe_code)]
-    // SAFETY: `kq_raw` is a freshly opened kqueue descriptor.
-    let kq = unsafe {
-        let _ = libc::fcntl(kq_raw, libc::F_SETFD, libc::FD_CLOEXEC);
-        OwnedFd::from_raw_fd(kq_raw)
     };
-    let mut changes = vec![libc::kevent {
-        ident: libc::STDIN_FILENO as libc::uintptr_t,
-        filter: libc::EVFILT_READ,
-        flags: libc::EV_ADD | libc::EV_ENABLE,
-        fflags: 0,
-        data: 0,
-        udata: std::ptr::null_mut(),
-    }];
-    if let Some(ref ufd) = usr2_rd {
-        changes.push(libc::kevent {
-            ident: ufd.as_raw_fd() as libc::uintptr_t,
-            filter: libc::EVFILT_READ,
-            flags: libc::EV_ADD | libc::EV_ENABLE,
-            fflags: 0,
-            data: 0,
-            udata: std::ptr::null_mut(),
-        });
-    }
-    #[allow(unsafe_code)]
-    // SAFETY: `changes` points to valid `kevent` structs for registering on `kq`.
-    let rc = unsafe {
-        libc::kevent(
-            kq.as_raw_fd(),
-            changes.as_ptr(),
-            changes.len() as libc::c_int,
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null(),
-        )
-    };
-    if rc < 0 {
-        drop(kq);
-        run_guest_watchdog_poll(watch, usr2_rd);
-        return;
-    }
-
-    let mut attached = BTreeSet::new();
     let mut initial_child_attached = false;
     #[allow(unsafe_code)]
     // SAFETY: `kevent` is a plain C struct safe to zero-initialize.
@@ -3174,10 +3399,10 @@ fn run_guest_watchdog_macos(watch: &GuestWatch, usr2_rd: Option<OwnedFd>) {
         }
         let child = watch.child_pid.load(Ordering::SeqCst) as i32;
         if child > 1 && !initial_child_attached {
-            attach_kqueue_proc(kq.as_raw_fd(), child, &mut attached);
+            watch.attach_kqueue_pid(child);
             let _ = watch.scan_descendants();
             for pid in watch.tracked_pids() {
-                attach_kqueue_proc(kq.as_raw_fd(), pid, &mut attached);
+                watch.attach_kqueue_pid(pid);
             }
             initial_child_attached = true;
         }
@@ -3241,14 +3466,14 @@ fn run_guest_watchdog_macos(watch: &GuestWatch, usr2_rd: Option<OwnedFd>) {
             } else if filter == libc::EVFILT_PROC {
                 saw_proc_event = true;
                 if (fflags & libc::NOTE_EXIT) != 0 || (flags & libc::EV_ERROR) != 0 {
-                    attached.remove(&ident);
+                    watch.detach_kqueue_pid(ident);
                 }
             }
         }
         let child_now = watch.child_pid.load(Ordering::SeqCst) as i32;
         if child_now > 1 && (saw_proc_event || !watch.same_sandbox_isolated) {
             for pid in watch.scan_descendants() {
-                attach_kqueue_proc(kq.as_raw_fd(), pid, &mut attached);
+                watch.attach_kqueue_pid(pid);
             }
         }
     }
@@ -3369,6 +3594,10 @@ fn spawn_watched(
     let mut child = command.spawn()?;
     let pid = child.id();
     watch.arm_child(pid);
+    #[cfg(target_os = "macos")]
+    if let Ok(pid_i32) = i32::try_from(pid) {
+        watch.attach_kqueue_pid(pid_i32);
+    }
     let _ = watch.scan_descendants();
     if watch.stopping() {
         kill_guest_group_and_exit(watch);
@@ -3418,19 +3647,23 @@ pub fn guest(run: &str, shell: bool) -> ExitCode {
     if request.len() < 16 {
         return ExitCode::from(1);
     }
-    ensure_own_process_group();
-    let (watch, usr2_rd) = GuestWatch::new(shell);
-    let watch = Arc::new(watch);
-    start_guest_stdin_watchdog(Arc::clone(&watch), usr2_rd);
     let (tag, message) = request.split_at(16);
-    let words: Vec<String> = message
+    let all_words: Vec<String> = message
         .split(|b| *b == 0)
         .map(|w| String::from_utf8_lossy(w).into_owned())
         .collect();
+    let (disclaimed, words) = match all_words.split_first() {
+        Some((first, rest)) if first == DISCLAIMED_REQUEST_PREFIX => (true, rest),
+        _ => (false, all_words.as_slice()),
+    };
+    ensure_own_process_group();
+    let (watch, usr2_rd) = GuestWatch::new(shell, disclaimed);
+    let watch = Arc::new(watch);
+    start_guest_stdin_watchdog(Arc::clone(&watch), usr2_rd);
     let receipt = if shell {
-        run_shell(Path::new(run), &words, &watch)
+        run_shell(Path::new(run), words, &watch)
     } else {
-        run_one(Path::new(run), &words, &watch)
+        run_one(Path::new(run), words, &watch)
     };
     if !watch.finish_cleanly() {
         kill_guest_group_and_exit(&watch);
@@ -3458,7 +3691,7 @@ fn run_shell(run: &Path, words: &[String], watch: &GuestWatch) -> serde_json::Va
     let keep: usize = keep.parse().unwrap_or(20);
     let sh = std::fs::canonicalize("/bin/sh").unwrap_or_else(|_| PathBuf::from("/bin/sh"));
     let piped = std::process::Stdio::piped;
-    let mut command = std::process::Command::new(sh);
+    let mut command = std::process::Command::new(&sh);
     command
         .arg("-c")
         .arg(line)
@@ -4790,5 +5023,193 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sandbox_run_receipt_json_fenced_byte_for_byte_unchanged_and_unfenced_tracks_all_three_means()
+    {
+        let fence = Name::new("host.fence.macos_seatbelt_run");
+        let proved = FenceRecord::proved(fence.clone());
+        let proved_shell = ShellReceipt {
+            fence: fence.clone(),
+            exit: Some(0),
+            signal: None,
+            last: "done".into(),
+            out: vec!["done".into()],
+            err: Vec::new(),
+            admitted: String::new(),
+            carried: String::new(),
+            fence_record: proved.clone(),
+        };
+        let fenced_shell_bytes = shell_receipt_json(&proved_shell, "echo done").to_string();
+        let expected_shell_bytes = json!({
+            "fence": "host.fence.macos_seatbelt_run",
+            "fence_proved": true,
+            "admitted": "",
+            "carried": "",
+            "command": "echo done",
+            "exit": 0,
+            "last": "done",
+            "out": ["done"],
+            "err": [],
+        })
+        .to_string();
+        assert_eq!(fenced_shell_bytes, expected_shell_bytes);
+
+        let prog_inner = json!({"exit": 0, "last": "done"});
+        let fenced_prog_bytes =
+            program_receipt_json(&fence, &proved, "tool", &prog_inner).to_string();
+        let expected_prog_bytes = json!({
+            "fence": "host.fence.macos_seatbelt_run",
+            "fence_proved": true,
+            "command": "tool",
+            "exit": 0,
+            "last": "done",
+        })
+        .to_string();
+        assert_eq!(fenced_prog_bytes, expected_prog_bytes);
+
+        for (tracking, label) in [
+            (UnfencedTracking::Public, "public"),
+            (
+                UnfencedTracking::PublicAndResponsible,
+                "public_and_responsible",
+            ),
+            (
+                UnfencedTracking::PublicFallbackUnavailable,
+                "public_fallback_unavailable",
+            ),
+        ] {
+            let rec =
+                FenceRecord::unproven_with_tracking(fence.clone(), "seatbelt unproved", tracking);
+            let shell = ShellReceipt {
+                fence_record: rec.clone(),
+                ..proved_shell.clone()
+            };
+            let s = shell_receipt_json(&shell, "echo done");
+            assert_eq!(s["fence_proved"], false);
+            assert_eq!(
+                s["fence_badge"],
+                crate::child::FENCE_UNPROVEN_BADGE.as_str()
+            );
+            assert_eq!(s["tracking"], label);
+
+            let p = program_receipt_json(&fence, &rec, "tool", &prog_inner);
+            assert_eq!(p["fence_proved"], false);
+            assert_eq!(
+                p["fence_badge"],
+                crate::child::FENCE_UNPROVEN_BADGE.as_str()
+            );
+            assert_eq!(p["tracking"], label);
+        }
+    }
+
+    #[test]
+    fn scan_responsible_enforces_disclaim_active_uid_start_time_and_boundary() {
+        let run_start = ProcStartTime { sec: 1000, usec: 0 };
+        let boundary = KillBoundary {
+            self_pid: 500,
+            self_pgid: 500,
+            host_pid: Some(400),
+            host_pgid: Some(400),
+            run_start,
+        };
+        let proc_at = |pid: i32, pgid: i32, sec: u64, zombie: bool| ObservedProc {
+            pid,
+            ppid: 1,
+            pgid,
+            start: ProcStartTime { sec, usec: 0 },
+            zombie,
+        };
+
+        // 1. Disclaim inactive (`None`): must never query or observe any PID.
+        let mut inactive = DescendantState::new(boundary);
+        let found = scan_responsible_with(
+            None,
+            &mut inactive,
+            501,
+            || panic!("list_all_pids must not run when disclaim is inactive"),
+            |_| panic!("query_proc must not run when disclaim is inactive"),
+            |_| panic!("get_responsible_pid must not run when disclaim is inactive"),
+        );
+        assert!(found.is_empty());
+
+        // 2. Disclaim active (`Some(600)`): rejects self, host, root, wrong UID, pre-run start,
+        // zombie, wrong responsible PID, and TOCTOU-reused PID; accepts genuine daemon through
+        // SafeKillTarget and drops it if reused before plan_targets.
+        let daemon = proc_at(701, 701, 1005, false);
+        let wrong_uid = proc_at(702, 702, 1005, false);
+        let pre_run = proc_at(703, 703, 999, false);
+        let zombie = proc_at(704, 704, 1005, true);
+        let other_resp = proc_at(705, 705, 1005, false);
+        let toctou_before = proc_at(706, 706, 1005, false);
+        let toctou_after = proc_at(706, 706, 1009, false);
+        let toctou_calls = std::cell::Cell::new(0u32);
+
+        let mut active = DescendantState::new(boundary);
+        let found = scan_responsible_with(
+            Some(600),
+            &mut active,
+            501,
+            || Some(vec![1, 400, 500, 600, 701, 702, 703, 704, 705, 706]),
+            |pid| match pid {
+                701 => Some((daemon, 501)),
+                702 => Some((wrong_uid, 502)),
+                703 => Some((pre_run, 501)),
+                704 => Some((zombie, 501)),
+                705 => Some((other_resp, 501)),
+                706 => {
+                    let n = toctou_calls.get();
+                    toctou_calls.set(n + 1);
+                    Some((if n == 0 { toctou_before } else { toctou_after }, 501))
+                }
+                _ => None,
+            },
+            |pid| match pid {
+                701 | 702 | 703 | 704 | 706 => Some(600),
+                705 => Some(705),
+                _ => None,
+            },
+        );
+        assert_eq!(found, vec![701]);
+
+        let targets = active.plan_targets(
+            |pid| (pid == 701).then_some(daemon),
+            |pgid| (pgid == 701).then_some(vec![daemon]),
+        );
+        let raw: Vec<libc::pid_t> = targets
+            .into_iter()
+            .map(SafeKillTarget::raw_kill_arg)
+            .collect();
+        assert_eq!(raw, vec![-701, 701]);
+
+        // If PID 701 is reused by an unrelated process with a different start time before
+        // plan_targets, ZERO kill targets are emitted.
+        let reused_701 = proc_at(701, 701, 1020, false);
+        let after_reuse = active.plan_targets(
+            |pid| (pid == 701).then_some(reused_701),
+            |pgid| (pgid == 701).then_some(vec![reused_701]),
+        );
+        assert!(
+            after_reuse.is_empty(),
+            "reused PID must yield 0 kill targets"
+        );
+    }
+
+    #[test]
+    fn shell_args_parses_disclaim_responsibility_flag_off_by_default() {
+        let off =
+            shell_args_with_disclaim(&["/tmp/run", "echo hi"], None, false).expect("parse default");
+        assert!(!off.disclaim_responsibility);
+        let on_after = shell_args_with_disclaim(
+            &["--disclaim-responsibility", "/tmp/run", "echo hi"],
+            None,
+            false,
+        )
+        .expect("parse flag after --sh");
+        assert!(on_after.disclaim_responsibility);
+        let on_before = shell_args_with_disclaim(&["/tmp/run", "echo hi"], None, true)
+            .expect("parse flag before --sh");
+        assert!(on_before.disclaim_responsibility);
     }
 }

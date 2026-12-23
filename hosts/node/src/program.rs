@@ -344,13 +344,14 @@ pub fn fenced_runner() -> Option<Box<dyn core_gate::types::LocalRunner>> {
 pub fn fenced_runner_with_forms(
     forms: Arc<Forms>,
 ) -> Option<Box<dyn core_gate::types::LocalRunner>> {
-    fenced_runner_admitting(forms).0
+    fenced_runner_admitting(forms, crate::outside::Speakers::default()).0
 }
 
 /// The runner of [`fenced_runner_with_forms`], and whether python3 was admitted behind
 /// host.fence.linux_landlock_run beside QuickJS (the host's startup line says which).
 fn fenced_runner_admitting(
     forms: Arc<Forms>,
+    speakers: crate::outside::Speakers,
 ) -> (Option<Box<dyn core_gate::types::LocalRunner>>, bool) {
     use crate::runner::{BoundedRunner, InProgramFence, Runner, RunnerBudget};
     use core_pack_api::runner::{FENCE_IN_PROGRAM, FENCE_JS_IN_PROGRAM};
@@ -363,7 +364,8 @@ fn fenced_runner_admitting(
         ),
     )];
     let runs = std::env::temp_dir().join("oneiron-code-runs");
-    let python = crate::fenced_code::FencedPython::admitted(runs, crate::sandbox_run::readable());
+    let python = crate::fenced_code::FencedPython::admitted(runs, crate::sandbox_run::readable())
+        .map(|p| p.with_speakers(speakers));
     let admitted = python.is_some();
     if let Some(python) = python {
         fences.push((FENCE_IN_PROGRAM, Arc::new(python)));
@@ -671,13 +673,17 @@ impl Program {
                 }
             }
         }
-        let configure = |ports: &mut core_gate::Ports, forms| {
+        let code_speakers = opening.speakers.clone();
+        let configure = move |ports: &mut core_gate::Ports, forms| {
             let mut python = false;
             if code_fence {
-                (ports.runner, python) = fenced_runner_admitting(forms);
+                (ports.runner, python) = fenced_runner_admitting(forms, code_speakers.clone());
                 ports.local.insert(
                     Name::new("codemode.checker"),
-                    Arc::new(crate::typecheck::CodeModeChecker::native()),
+                    Arc::new(
+                        crate::typecheck::CodeModeChecker::native()
+                            .with_speakers(code_speakers.clone()),
+                    ),
                 );
             }
             println!(

@@ -48,6 +48,7 @@ pack-model-routing = { path = "../../packs/pack-model-routing" }
 pack-notes = { path = "../../packs/pack-notes" }
 pack-model-training = { path = "../../packs/pack-model-training" }
 pack-model-wire = { path = "../../packs/pack-model-wire" }
+pack-sandbox-runner = { path = "../../packs/pack-sandbox-runner" }
 pack-skills = { path = "../../packs/pack-skills" }
 postcard = { workspace = true }
 ring = "0.17"

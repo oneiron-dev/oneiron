@@ -76,8 +76,19 @@ pub mod keys {
     /// NORMAL. `refuse` (the strictest) or `run_labelled` (the default): a guest on a fence that is not proved is
     /// refused, or runs with the label `fence_unproven`. A value that does not read counts as `refuse`.
     pub const UNPROVEN_FENCE: Name = Name::new("sandbox.unproven_fence");
-    /// The four, as the declaration lists them.
-    pub const ALL: [Name; 4] = [FOREIGN_FENCE, NETWORK, UNPROVEN_FENCE_PAYMENT_KEYS, UNPROVEN_FENCE];
+    /// NORMAL. Off by default (`false`): on an unfenced macOS run, when turned on, starts the guest disclaimed so
+    /// macOS asks for permissions in the program's own name, grants given to the Engine do not reach the program,
+    /// and responsible-process tracking is added beside the public tracker.
+    pub const UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY: Name =
+        Name::new("sandbox.unproven_fence.disclaim_responsibility");
+    /// The five, as the declaration lists them.
+    pub const ALL: [Name; 5] = [
+        FOREIGN_FENCE,
+        NETWORK,
+        UNPROVEN_FENCE_PAYMENT_KEYS,
+        UNPROVEN_FENCE,
+        UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY,
+    ];
 }
 
 /// The values of the keys, by name.
