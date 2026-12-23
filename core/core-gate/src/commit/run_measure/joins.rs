@@ -1722,22 +1722,33 @@ fn prepare_producer_inputs<'a>(
         .served
         .iter()
         .filter_map(|(k, v, p)| {
-            if *p != receipt.place {
+            let (version, place, owned) = match after.staged.get(k) {
+                Some(Some(row)) => (
+                    row.version(),
+                    row.place,
+                    gate.tables.kinds.owner_of(&row.kind) == Some(&producer.pack),
+                ),
+                Some(None) => return None,
+                None => {
+                    let row = before.get(k)?;
+                    (
+                        *v,
+                        *p,
+                        gate.tables.kinds.owner_of(&row.kind) == Some(&producer.pack),
+                    )
+                }
+            };
+            if place != receipt.place || !owned {
                 return None;
             }
-            let row = before.get(k)?;
-            if gate.tables.kinds.owner_of(&row.kind) == Some(&producer.pack) {
-                let w = SourceWitness {
-                    key: k.clone(),
-                    version: *v,
-                    place: *p,
-                    role: DepRole::ProducerSource,
-                    required_live: true,
-                };
-                witness_stands(after, &w).then_some(w)
-            } else {
-                None
-            }
+            let w = SourceWitness {
+                key: k.clone(),
+                version,
+                place,
+                role: DepRole::ProducerSource,
+                required_live: true,
+            };
+            witness_stands(after, &w).then_some(w)
         })
         .collect();
 

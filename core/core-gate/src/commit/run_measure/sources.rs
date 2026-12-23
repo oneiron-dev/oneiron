@@ -400,33 +400,46 @@ pub(super) fn all_witnesses_stand(view: &dyn View, deps: &[SourceWitness]) -> bo
     deps.iter().all(|dep| witness_stands(view, dep))
 }
 
+fn is_write_role(role: DepRole) -> bool {
+    matches!(role, DepRole::Changed | DepRole::ProducerSource)
+}
+
+fn role_rank(role: DepRole) -> u8 {
+    match role {
+        DepRole::ProducerSource => 5,
+        DepRole::Changed => 4,
+        DepRole::Served => 3,
+        DepRole::InnerRead => 2,
+        DepRole::OuterRead => 1,
+        DepRole::JoinedSource => 0,
+    }
+}
+
 /// Deduplicates and normalizes a list of source witnesses by `RowKey`, retaining one latest
 /// post-write version per key and preserving the strongest `required_live` and `DepRole`.
 pub(super) fn normalize_witnesses(raw: Vec<SourceWitness>) -> Vec<SourceWitness> {
-    let mut by_key: BTreeMap<RowKey, SourceWitness> = BTreeMap::new();
+    let mut by_key: BTreeMap<RowKey, (SourceWitness, bool)> = BTreeMap::new();
     for w in raw {
         if is_transient_lifecycle_table(&w.key.table) {
             continue;
         }
+        let incoming_is_write = is_write_role(w.role);
         by_key
             .entry(w.key.clone())
-            .and_modify(|existing| {
-                let incoming_is_write =
-                    matches!(w.role, DepRole::Changed | DepRole::ProducerSource);
-                let existing_is_write =
-                    matches!(existing.role, DepRole::Changed | DepRole::ProducerSource);
-                if incoming_is_write || !existing_is_write {
+            .and_modify(|(existing, has_write)| {
+                if incoming_is_write || !*has_write {
                     existing.version = w.version;
                     existing.place = w.place;
                 }
+                *has_write |= incoming_is_write;
                 existing.required_live |= w.required_live;
-                if w.role < existing.role {
+                if role_rank(w.role) > role_rank(existing.role) {
                     existing.role = w.role;
                 }
             })
-            .or_insert(w);
+            .or_insert((w, incoming_is_write));
     }
-    by_key.into_values().collect()
+    by_key.into_values().map(|(w, _)| w).collect()
 }
 
 /// Emits `Op::Put` reverse dependency entries for a `RunMeasure`'s `required_live` sources only.

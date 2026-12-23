@@ -5756,7 +5756,7 @@ fn refusal_measure_ctx(
     commit::run_measure::CallContext {
         request_digest: f.request,
         output_digest: None,
-        is_read: judged.is_some_and(|j| !j.verb.is_write()),
+        is_read: !f.row.entry.decl.is_write(),
         is_plain_read: false,
         is_money_hold: false,
         is_wait_call: false,
@@ -7239,5 +7239,151 @@ mod relay {
         let gap = positive("gap_s").and_then(|v| v.checked_mul(1_000));
         let deadline = positive("deadline_s").and_then(|v| v.checked_mul(1_000));
         fields.len() == 3 && gap.is_some() && positive("per_hour").is_some() && deadline.is_some()
+    }
+}
+
+#[cfg(test)]
+mod refusal_measure_tests {
+    use super::*;
+    use crate::commit::run_measure::{CallKind, CallOutcome, measure_for_receipt};
+    use crate::core_body::part_b::checkin::OPEN_ASKS;
+    use crate::open::{OpenArgs, Start, StoreAt, vault_place};
+    use crate::types::{CallAnswer, CallId, CallReq, Ports, ReceiptEnd, Times};
+    use core_base::fingerprint::{Id, Purpose};
+    use core_decls::grant::Holder;
+    use core_pack_api::ActInput;
+    use core_people::person::{PersonRow, person_draft};
+    use core_people::{PersonId, PersonKind, Presented, Standing};
+    use core_rows::scope::Moment;
+    use core_rows::store::{Batch, Change, Expected, Stamp};
+    use core_secret::Keystore;
+
+    #[test]
+    fn refused_read_before_judged_and_on_stale_record_call_kind_read() {
+        let t0 = Times {
+            recording: Moment(1_000),
+            authority: Moment(1_000),
+        };
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: Keystore::in_memory(),
+            compiled: Vec::new(),
+            bodies: Vec::new(),
+            ports: Ports::default(),
+            start: Start::NoRootYet,
+            first_person: "Owner".into(),
+            times: t0,
+        })
+        .expect("vault opens");
+        let owner = gate.folded.people.first_person().expect("first person");
+
+        let bob = PersonId::of(&[b"refusal-measure-bob"]);
+        let bob_row = PersonRow {
+            person: bob,
+            kind: PersonKind::Human,
+            standing: Standing::In,
+            label: "bob".into(),
+            first: false,
+            face: None,
+        };
+        let bob_draft = person_draft(&bob_row, vault_place());
+        let bob_key = bob_draft.key.clone();
+        let stamp = Stamp {
+            who: owner.0,
+            when: Moment(1_050),
+            basis: Id::of(Purpose::new("test.gate.refusal_read"), &[b"add-bob"]),
+            machine: gate.machine,
+        };
+        let committed = gate
+            .writer
+            .handle
+            .apply(Change::from_batch(Batch::new().put(bob_draft), &stamp))
+            .expect("bob added");
+        gate.folded = crate::folded::Folded::from_rows(
+            &gate.store.snapshot(),
+            &crate::folded::FoldContext {
+                tables: &gate.tables,
+                times: Times {
+                    recording: Moment(1_050),
+                    authority: Moment(1_050),
+                },
+                machine: gate.machine,
+                copy: &gate.copy,
+            },
+        )
+        .expect("refold");
+        gate.folded.store_seq = committed.seq;
+
+        let input = ActInput {
+            args: postcard::to_allocvec(&()).expect("encode unit"),
+            ..ActInput::default()
+        }
+        .encode();
+
+        // 1. Pre-Judged refusal of a read verb (unauthorized caller) -> CallKind::Read.
+        let t1 = Times {
+            recording: Moment(1_100),
+            authority: Moment(1_100),
+        };
+        let unauth_req = CallReq {
+            call: CallId::of(&[b"unauth-read-call"]),
+            verb: OPEN_ASKS,
+            input: input.clone(),
+            presented: Presented::OneMachine,
+            for_whom: Some(Holder::person(bob)),
+            place: vault_place(),
+        };
+        let (refusal, receipt) = match gate.call(unauth_req, t1) {
+            CallAnswer::Refused { refusal, receipt } => (refusal, receipt),
+            other => panic!("expected Refused for unauthorized read, got {other:?}"),
+        };
+        assert_eq!(refusal.word, core_grant::words::MISSING_POWER);
+        let receipt = receipt.expect("unauthorized read leaves a refusal receipt");
+        assert_eq!(receipt.end, ReceiptEnd::Refused);
+        let m_unauth = measure_for_receipt(&gate.store.snapshot(), &receipt.id)
+            .expect("unauthorized read receipt measured");
+        let cm_unauth = m_unauth.call_measure.expect("call_measure present");
+        assert_eq!(cm_unauth.outcome, CallOutcome::Refused);
+        assert_eq!(cm_unauth.call_kind, CallKind::Read);
+        assert!(cm_unauth.is_read);
+
+        // 2. STALE refusal of a read verb via `stale(...)` (where `judged` is None) -> CallKind::Read.
+        let t2 = Times {
+            recording: Moment(1_200),
+            authority: Moment(1_200),
+        };
+        let stale_req = CallReq {
+            call: CallId::of(&[b"stale-read-call"]),
+            verb: OPEN_ASKS,
+            input,
+            presented: Presented::OneMachine,
+            for_whom: None,
+            place: vault_place(),
+        };
+        let flight = admit(&gate, stale_req, Origin::Host, FirstProof::default(), t2)
+            .unwrap_or_else(|a| panic!("admitted: {a:?}"));
+        let read = gate.read_state(t2);
+        let judged = judge_flight(&gate, &read, &flight, true).expect("read judged");
+        let Ran::Answered(mut out) =
+            run_body(&mut gate, &flight, &judged, t2).expect("read body ran")
+        else {
+            panic!("read body waits on nothing");
+        };
+        out.bound = Batch::new().expect(bob_key, Expected::Absent);
+        let (refusal, receipt) = match write(&mut gate, &flight, &judged, out, Vec::new(), t2) {
+            CallAnswer::Refused { refusal, receipt } => (refusal, receipt),
+            other => panic!("expected STALE Refused for read verb, got {other:?}"),
+        };
+        assert_eq!(refusal.word, crate::words::STALE);
+        let receipt = receipt.expect("stale read leaves a refusal receipt");
+        assert_eq!(receipt.end, ReceiptEnd::Refused);
+        assert_eq!(receipt.word, Some(crate::words::STALE));
+        let m_stale = measure_for_receipt(&gate.store.snapshot(), &receipt.id)
+            .expect("stale read receipt measured");
+        let cm_stale = m_stale.call_measure.expect("call_measure present");
+        assert_eq!(cm_stale.outcome, CallOutcome::Refused);
+        assert_eq!(cm_stale.word, Some(crate::words::STALE));
+        assert_eq!(cm_stale.call_kind, CallKind::Read);
+        assert!(cm_stale.is_read);
     }
 }

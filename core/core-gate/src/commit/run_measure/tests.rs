@@ -5,7 +5,7 @@ use super::joins::{
 };
 use super::sources::{
     DepRole, SourceWitness, dep_key_for_index, dep_key_for_measure, has_dependent_measures,
-    measure_dep_ops, sweep_erased_or_redacted,
+    measure_dep_ops, normalize_witnesses, sweep_erased_or_redacted,
 };
 use super::*;
 use crate::kinds::{KIND_RUN_MEASURE, KIND_RUN_MEASURE_INDEX, TABLE_RECEIPT};
@@ -418,6 +418,67 @@ fn required_live_loss_and_sweep_invalidate_measure_and_reverse_deps() {
     assert!(!has_dependent_measures(&snap, &src_key));
 }
 
+#[test]
+fn normalize_witnesses_preserves_post_write_version_across_served_inner_and_outer_reads() {
+    let key = RowKey::by_id(Name::new("stub.task"), id(300));
+    let pl = place(301);
+    let v_old = id(302);
+    let v_pre = id(303);
+    let v_post = id(304);
+    let w = |version: Id, role: DepRole, required_live: bool| SourceWitness {
+        key: key.clone(),
+        version,
+        place: pl,
+        role,
+        required_live,
+    };
+
+    // Write followed by Served + InnerRead + OuterRead must retain post-write version & write role.
+    let res = normalize_witnesses(vec![
+        w(v_post, DepRole::ProducerSource, true),
+        w(v_pre, DepRole::Served, false),
+        w(v_pre, DepRole::InnerRead, false),
+        w(v_pre, DepRole::OuterRead, false),
+    ]);
+    assert_eq!(res, vec![w(v_post, DepRole::ProducerSource, true)]);
+
+    // Changed followed by Served + InnerRead + OuterRead must not downgrade or clobber version.
+    let res = normalize_witnesses(vec![
+        w(v_post, DepRole::Changed, false),
+        w(v_pre, DepRole::Served, false),
+        w(v_pre, DepRole::InnerRead, false),
+        w(v_pre, DepRole::OuterRead, false),
+    ]);
+    assert_eq!(res, vec![w(v_post, DepRole::Changed, false)]);
+
+    // JoinedSource + ProducerSource + reads + Changed keeps post-write version, ProducerSource, live=true.
+    let res = normalize_witnesses(vec![
+        w(v_old, DepRole::JoinedSource, true),
+        w(v_post, DepRole::ProducerSource, true),
+        w(v_pre, DepRole::Served, false),
+        w(v_pre, DepRole::InnerRead, false),
+        w(v_pre, DepRole::OuterRead, false),
+        w(v_post, DepRole::Changed, false),
+    ]);
+    assert_eq!(res, vec![w(v_post, DepRole::ProducerSource, true)]);
+
+    // Reads before write also normalize to post-write version & strongest role.
+    let res = normalize_witnesses(vec![
+        w(v_pre, DepRole::Served, false),
+        w(v_pre, DepRole::InnerRead, false),
+        w(v_pre, DepRole::OuterRead, false),
+        w(v_post, DepRole::ProducerSource, true),
+    ]);
+    assert_eq!(res, vec![w(v_post, DepRole::ProducerSource, true)]);
+
+    // Pure reads without a write retain direct Served over InnerRead.
+    let res = normalize_witnesses(vec![
+        w(v_pre, DepRole::InnerRead, false),
+        w(v_pre, DepRole::Served, false),
+    ]);
+    assert_eq!(res, vec![w(v_pre, DepRole::Served, false)]);
+}
+
 fn arb_life() -> impl Strategy<Value = Life> {
     prop_oneof![
         Just(Life::Unknown),
@@ -574,5 +635,61 @@ proptest! {
         bytes in proptest::collection::vec(any::<u8>(), 0..256),
     ) {
         let _ = decode_form_top_map(&bytes);
+    }
+
+    #[test]
+    fn prop_normalize_witnesses_retains_last_write_strongest_role_and_is_idempotent(
+        entries in proptest::collection::vec((0usize..6, 1u64..1000, 1u64..50, any::<bool>()), 1..24),
+    ) {
+        let roles = [
+            DepRole::Served,
+            DepRole::InnerRead,
+            DepRole::OuterRead,
+            DepRole::Changed,
+            DepRole::ProducerSource,
+            DepRole::JoinedSource,
+        ];
+        let rank = |r: DepRole| -> u8 {
+            match r {
+                DepRole::ProducerSource => 5,
+                DepRole::Changed => 4,
+                DepRole::Served => 3,
+                DepRole::InnerRead => 2,
+                DepRole::OuterRead => 1,
+                DepRole::JoinedSource => 0,
+            }
+        };
+        let key = RowKey::by_id(Name::new("stub.prop"), id(77));
+        let raw: Vec<SourceWitness> = entries
+            .iter()
+            .map(|&(r_idx, v_tag, p_tag, live)| SourceWitness {
+                key: key.clone(),
+                version: id(v_tag),
+                place: place(p_tag),
+                role: roles[r_idx],
+                required_live: live,
+            })
+            .collect();
+
+        let normalized = normalize_witnesses(raw.clone());
+        prop_assert_eq!(normalized.len(), 1);
+        let got = &normalized[0];
+
+        let expected_ver_src = raw
+            .iter()
+            .rfind(|w| matches!(w.role, DepRole::Changed | DepRole::ProducerSource))
+            .unwrap_or_else(|| raw.last().unwrap());
+        let expected_role = raw
+            .iter()
+            .map(|w| w.role)
+            .max_by_key(|&r| rank(r))
+            .unwrap();
+        let expected_live = raw.iter().any(|w| w.required_live);
+
+        prop_assert_eq!(got.version, expected_ver_src.version);
+        prop_assert_eq!(got.place, expected_ver_src.place);
+        prop_assert_eq!(got.role, expected_role);
+        prop_assert_eq!(got.required_live, expected_live);
+        prop_assert_eq!(normalize_witnesses(normalized.clone()), normalized);
     }
 }

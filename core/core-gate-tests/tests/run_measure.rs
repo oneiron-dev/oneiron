@@ -14,8 +14,9 @@ use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_gate::call::HandedValue;
 use core_gate::call::invitee::accept_on_own_proof;
 use core_gate::commit::run_measure::{
-    CallKind, CallOutcome, CheckOutcome, DepRole, ExpectedSpend, ProducerMeasure, RunMeasure,
-    SettlementStage, TeamRedundancy, WaitClass, WaitTransition,
+    CallKind, CallOutcome, CheckOutcome, DepRole, ExpectedSpend, ProducerMeasure, ProducerWitness,
+    RunMeasure, SettlementStage, SourceWitness, TeamBinding, TeamRedundancy, TryBinding, WaitClass,
+    WaitTransition,
 };
 use core_gate::commit::{TABLE_RECEIPT_SIGNATURE, commit_at};
 use core_gate::core_body::part_a::memory::{self, PutRecordInput, Redaction};
@@ -455,22 +456,17 @@ impl CompiledBody for RunnerBody {
         &self,
         name: &Name,
         cx: &ActContext,
-        _view: &dyn View,
+        view: &dyn View,
         input: &[u8],
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
         match name.as_str() {
             "stub_runner.start" => {
                 let args: StartArgs = decode_args(input)?;
-                let batch = Batch::new().put(
-                    Draft::in_form(
-                        run_row_key(args.locator),
-                        KIND_RUN_ROW,
-                        cx.place,
-                        &args.secret_note,
-                    )
-                    .unwrap(),
-                );
+                let key = run_row_key(args.locator);
+                let _ = view.get(&key);
+                let batch = Batch::new()
+                    .put(Draft::in_form(key, KIND_RUN_ROW, cx.place, &args.secret_note).unwrap());
                 if let Some(plan) = args.generic_plan {
                     core.note_run_fact(ProducerFact::Start(StartFact {
                         attempt: AttemptRef {
@@ -511,15 +507,10 @@ impl CompiledBody for RunnerBody {
             }
             "stub_runner.finish" => {
                 let args: FinishArgs = decode_args(input)?;
-                let batch = Batch::new().put(
-                    Draft::in_form(
-                        run_row_key(args.locator),
-                        KIND_RUN_ROW,
-                        cx.place,
-                        &args.mode,
-                    )
-                    .unwrap(),
-                );
+                let key = run_row_key(args.locator);
+                let _ = view.get(&key);
+                let batch = Batch::new()
+                    .put(Draft::in_form(key, KIND_RUN_ROW, cx.place, &args.mode).unwrap());
                 if args.mode == 0 {
                     core.note_run_fact(ProducerFact::Finish(FinishFact {
                         attempt: AttemptRef {
@@ -855,7 +846,7 @@ impl CompiledBody for PlannerBody {
         &self,
         name: &Name,
         cx: &ActContext,
-        _view: &dyn View,
+        view: &dyn View,
         input: &[u8],
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
@@ -871,30 +862,18 @@ impl CompiledBody for PlannerBody {
                 pattern: args.pattern.unwrap_or_default(),
                 members: args.members,
             };
-            batch = batch.put(
-                Draft::in_form(
-                    RowKey::by_id(KIND_TEAM_ROW, team_id),
-                    KIND_TEAM_ROW,
-                    cx.place,
-                    &row,
-                )
-                .unwrap(),
-            );
+            let key = RowKey::by_id(KIND_TEAM_ROW, team_id);
+            let _ = view.get(&key);
+            batch = batch.put(Draft::in_form(key, KIND_TEAM_ROW, cx.place, &row).unwrap());
         } else if args.positive_solo {
             let row = StubSoloRow {
                 plan: args.plan,
                 task: args.task.unwrap_or(args.plan),
                 solo: true,
             };
-            batch = batch.put(
-                Draft::in_form(
-                    RowKey::by_id(KIND_PLAN_ROW, args.plan),
-                    KIND_PLAN_ROW,
-                    cx.place,
-                    &row,
-                )
-                .unwrap(),
-            );
+            let key = RowKey::by_id(KIND_PLAN_ROW, args.plan);
+            let _ = view.get(&key);
+            batch = batch.put(Draft::in_form(key, KIND_PLAN_ROW, cx.place, &row).unwrap());
         } else {
             // Plain plan row with NO solo claim and NO team row.
             let row = StubLaunchRow {
@@ -906,15 +885,9 @@ impl CompiledBody for PlannerBody {
                     .map(|(task, child)| StubLaunchChild { task, child })
                     .collect(),
             };
-            batch = batch.put(
-                Draft::in_form(
-                    RowKey::by_id(KIND_LAUNCH_ROW, args.plan),
-                    KIND_LAUNCH_ROW,
-                    cx.place,
-                    &row,
-                )
-                .unwrap(),
-            );
+            let key = RowKey::by_id(KIND_LAUNCH_ROW, args.plan);
+            let _ = view.get(&key);
+            batch = batch.put(Draft::in_form(key, KIND_LAUNCH_ROW, cx.place, &row).unwrap());
         }
         core.note_run_fact(ProducerFact::Plan(PlanFact {
             plan: args.plan,
@@ -3106,4 +3079,454 @@ fn test_8_two_machine_sync_locality_fail_closed_arrivals_arrived_erase_and_zero_
     // Zero raw secret text on either machine's measure tables.
     assert_no_raw_bytes_in_measures(&a.gate, &[b"TOP_SECRET_SYNCED_RECORD"]);
     assert_no_raw_bytes_in_measures(&b, &[b"TOP_SECRET_SYNCED_RECORD"]);
+}
+
+// -------------------------------------------------------------------------------------------------
+// Test 9: Read-modify-write producer acts record post-write versions across measures, index entries,
+//         and reverse SourceDepEntry rows; pre-Judged refused read records CallKind::Read
+// -------------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum DepTargetMirror {
+    Measure(ReceiptId),
+    Index(Vec<u8>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct SourceDepEntryMirror {
+    source: RowKey,
+    target: DepTargetMirror,
+    version: Id,
+    required_live: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct TaskStandingEntryMirror {
+    place: Place,
+    task: Id,
+    owner_pack: Name,
+    receipt: ReceiptId,
+    at: Moment,
+    attempt: Option<AttemptRef>,
+    closing_result: Option<Id>,
+    sources: Vec<SourceWitness>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct StartBindingEntryMirror {
+    place: Place,
+    producer: ProducerWitness,
+    locator: Id,
+    attempt: AttemptRef,
+    start_receipt: ReceiptId,
+    start_at: Moment,
+    task: Option<Id>,
+    plan: Option<Id>,
+    request_digest: Option<Id>,
+    requirement_digests: Vec<Id>,
+    try_binding: Option<TryBinding>,
+    sources: Vec<SourceWitness>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct PlanBindingEntryMirror {
+    place: Place,
+    task: Id,
+    owner_pack: Name,
+    plan: Id,
+    team: TeamBinding,
+    team_conflict: bool,
+    expected_spend: Option<ExpectedSpend>,
+    receipt: ReceiptId,
+    sources: Vec<SourceWitness>,
+}
+
+fn assert_witness_post_version(
+    label: &str,
+    witnesses: &[SourceWitness],
+    key: &RowKey,
+    post_ver: Id,
+    stale_ver: Id,
+) {
+    let found: Vec<&SourceWitness> = witnesses.iter().filter(|w| w.key == *key).collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "{label}: expected exactly one witness for {key:?}, got {found:?}"
+    );
+    assert_eq!(
+        found[0].version, post_ver,
+        "{label}: witness must record post-write version, not stale pre-commit version"
+    );
+    assert_ne!(
+        found[0].version, stale_ver,
+        "{label}: witness must not hold stale pre-commit version"
+    );
+    assert_eq!(found[0].role, DepRole::ProducerSource);
+    assert!(found[0].required_live);
+}
+
+fn assert_dep_entry_version(
+    snap: &dyn View,
+    label: &str,
+    source: &RowKey,
+    target: DepTargetMirror,
+    post_ver: Id,
+    stale_ver: Id,
+) {
+    let mut matched = 0usize;
+    for (_, row) in snap.scan(&TABLE_RUN_MEASURE_INDEX, &[b'd']) {
+        let Some(entry) = row.read::<SourceDepEntryMirror>() else {
+            continue;
+        };
+        if entry.source == *source && entry.target == target {
+            matched += 1;
+            assert_eq!(
+                entry.version, post_ver,
+                "{label}: SourceDepEntry must record post-write version"
+            );
+            assert_ne!(
+                entry.version, stale_ver,
+                "{label}: SourceDepEntry must not record stale pre-commit version"
+            );
+            assert!(entry.required_live);
+        }
+    }
+    assert_eq!(
+        matched, 1,
+        "{label}: expected exactly one SourceDepEntry for source={source:?}, target={target:?}"
+    );
+}
+
+#[test]
+fn test_9_rmw_producer_acts_record_post_write_versions_and_refused_reads_keep_call_kind_read() {
+    let mut tv = TestVault::open(Start::NoRootYet, StoreAt::InMemory);
+    let pl = world("rmw-world");
+
+    // 1. Task producer RMW (`view.get` + `Batch::put` on its own row).
+    let task_id = tid("rmw-task");
+    let task_key = task_row_key(task_id);
+    let (_, _) = tv.owner_done(
+        VERB_TASK_PUT,
+        &PutTaskArgs {
+            task: task_id,
+            attempt: None,
+            result: None,
+            use_entity: false,
+            record_to_read: None,
+            secret_prose: "TASK_V1".into(),
+        },
+        pl,
+    );
+    let task_v1 = tv.gate.store.snapshot().get(&task_key).unwrap().version();
+
+    let (_, rec_task_v2) = tv.owner_done(
+        VERB_TASK_PUT,
+        &PutTaskArgs {
+            task: task_id,
+            attempt: None,
+            result: Some(tid("rmw-task-res")),
+            use_entity: false,
+            record_to_read: Some(task_key.clone()),
+            secret_prose: "TASK_V2".into(),
+        },
+        pl,
+    );
+    let snap = tv.gate.store.snapshot();
+    let task_v2 = snap.get(&task_key).unwrap().version();
+    assert_ne!(task_v2, task_v1);
+
+    let m_task = tv.measure(&rec_task_v2.id).expect("task v2 measured");
+    assert_witness_post_version(
+        "task RunMeasure.dependencies",
+        &m_task.dependencies,
+        &task_key,
+        task_v2,
+        task_v1,
+    );
+    match m_task.producer_facts.as_slice() {
+        [ProducerMeasure::Task { sources, .. }] => {
+            assert_witness_post_version(
+                "ProducerMeasure::Task.sources",
+                sources,
+                &task_key,
+                task_v2,
+                task_v1,
+            );
+        }
+        other => panic!("expected single Task producer fact, got {other:?}"),
+    }
+    let (tk_bytes, standing) = snap
+        .scan(&TABLE_RUN_MEASURE_INDEX, &[b't'])
+        .into_iter()
+        .find_map(|(k, row)| {
+            let entry = row.read::<TaskStandingEntryMirror>()?;
+            (entry.place == pl && entry.task == task_id).then_some((k, entry))
+        })
+        .expect("TaskStandingEntry present");
+    assert_witness_post_version(
+        "TaskStandingEntry.sources",
+        &standing.sources,
+        &task_key,
+        task_v2,
+        task_v1,
+    );
+    assert_dep_entry_version(
+        &snap,
+        "task measure dep",
+        &task_key,
+        DepTargetMirror::Measure(rec_task_v2.id),
+        task_v2,
+        task_v1,
+    );
+    assert_dep_entry_version(
+        &snap,
+        "task standing index dep",
+        &task_key,
+        DepTargetMirror::Index(tk_bytes),
+        task_v2,
+        task_v1,
+    );
+
+    // 2. Start producer RMW (`view.get` + `Batch::put` on its own run row).
+    let loc_id = tid("rmw-locator");
+    let run_key = run_row_key(loc_id);
+    let (_, _) = tv.owner_done(
+        VERB_RUN_START,
+        &StartArgs {
+            locator: loc_id,
+            task: Some(task_id),
+            request_digest: tid("rmw-req-1"),
+            requirement_digests: vec![tid("rmw-cond-1")],
+            generic_plan: None,
+            secret_note: "RUN_V1".into(),
+        },
+        pl,
+    );
+    let run_v1 = tv.gate.store.snapshot().get(&run_key).unwrap().version();
+
+    let (_, rec_start_v2) = tv.owner_done(
+        VERB_RUN_START,
+        &StartArgs {
+            locator: loc_id,
+            task: Some(task_id),
+            request_digest: tid("rmw-req-2"),
+            requirement_digests: vec![tid("rmw-cond-2")],
+            generic_plan: None,
+            secret_note: "RUN_V2".into(),
+        },
+        pl,
+    );
+    let snap = tv.gate.store.snapshot();
+    let run_v2 = snap.get(&run_key).unwrap().version();
+    assert_ne!(run_v2, run_v1);
+
+    let m_start = tv.measure(&rec_start_v2.id).expect("start v2 measured");
+    assert_witness_post_version(
+        "start RunMeasure.dependencies",
+        &m_start.dependencies,
+        &run_key,
+        run_v2,
+        run_v1,
+    );
+    match m_start.producer_facts.as_slice() {
+        [ProducerMeasure::Start { sources, .. }] => {
+            assert_witness_post_version(
+                "ProducerMeasure::Start.sources",
+                sources,
+                &run_key,
+                run_v2,
+                run_v1,
+            );
+        }
+        other => panic!("expected single Start producer fact, got {other:?}"),
+    }
+    let (sk_bytes, start_entry) = snap
+        .scan(&TABLE_RUN_MEASURE_INDEX, &[b's'])
+        .into_iter()
+        .find_map(|(k, row)| {
+            let entry = row.read::<StartBindingEntryMirror>()?;
+            (entry.place == pl && entry.locator == loc_id).then_some((k, entry))
+        })
+        .expect("StartBindingEntry present");
+    assert_witness_post_version(
+        "StartBindingEntry.sources",
+        &start_entry.sources,
+        &run_key,
+        run_v2,
+        run_v1,
+    );
+    assert_dep_entry_version(
+        &snap,
+        "start measure dep",
+        &run_key,
+        DepTargetMirror::Measure(rec_start_v2.id),
+        run_v2,
+        run_v1,
+    );
+    assert_dep_entry_version(
+        &snap,
+        "start binding index dep",
+        &run_key,
+        DepTargetMirror::Index(sk_bytes),
+        run_v2,
+        run_v1,
+    );
+
+    // 3. Finish producer RMW (`view.get` + `Batch::put` on `run_key` while joining StartBindingEntry).
+    let (_, rec_finish) = tv.owner_done(
+        VERB_RUN_FINISH,
+        &FinishArgs {
+            locator: loc_id,
+            task: Some(task_id),
+            action_digest: Some(tid("rmw-act")),
+            result_digest: Some(tid("rmw-out")),
+            failure_digest: None,
+            mode: 8,
+            bogus_spent: None,
+        },
+        pl,
+    );
+    let snap = tv.gate.store.snapshot();
+    let run_v3 = snap.get(&run_key).unwrap().version();
+    assert_ne!(run_v3, run_v2);
+
+    let m_finish = tv.measure(&rec_finish.id).expect("finish measured");
+    assert_witness_post_version(
+        "finish RunMeasure.dependencies",
+        &m_finish.dependencies,
+        &run_key,
+        run_v3,
+        run_v2,
+    );
+    match m_finish.producer_facts.as_slice() {
+        [ProducerMeasure::Finish { sources, .. }] => {
+            assert_witness_post_version(
+                "ProducerMeasure::Finish.sources",
+                sources,
+                &run_key,
+                run_v3,
+                run_v2,
+            );
+        }
+        other => panic!("expected single Finish producer fact, got {other:?}"),
+    }
+    assert_dep_entry_version(
+        &snap,
+        "finish measure dep",
+        &run_key,
+        DepTargetMirror::Measure(rec_finish.id),
+        run_v3,
+        run_v2,
+    );
+
+    // 4. Plan producer RMW (`view.get` + `Batch::put` on its own plan/launch row).
+    let plan_id = tid("rmw-plan");
+    let plan_task_id = tid("rmw-plan-task");
+    let plan_key = RowKey::by_id(KIND_LAUNCH_ROW, plan_id);
+    let (_, _) = tv.owner_done(
+        VERB_PLAN_EMIT,
+        &PlanEmitArgs {
+            plan: plan_id,
+            task: Some(plan_task_id),
+            team: None,
+            expected_spend: Some(500),
+            positive_solo: false,
+            pattern: None,
+            members: vec![],
+            unit: Some("tokens".into()),
+            launched_children: vec![],
+        },
+        pl,
+    );
+    let plan_v1 = tv.gate.store.snapshot().get(&plan_key).unwrap().version();
+
+    let (_, rec_plan_v2) = tv.owner_done(
+        VERB_PLAN_EMIT,
+        &PlanEmitArgs {
+            plan: plan_id,
+            task: Some(plan_task_id),
+            team: None,
+            expected_spend: Some(900),
+            positive_solo: false,
+            pattern: None,
+            members: vec![],
+            unit: Some("credits".into()),
+            launched_children: vec![],
+        },
+        pl,
+    );
+    let snap = tv.gate.store.snapshot();
+    let plan_v2 = snap.get(&plan_key).unwrap().version();
+    assert_ne!(plan_v2, plan_v1);
+
+    let m_plan = tv.measure(&rec_plan_v2.id).expect("plan v2 measured");
+    assert_witness_post_version(
+        "plan RunMeasure.dependencies",
+        &m_plan.dependencies,
+        &plan_key,
+        plan_v2,
+        plan_v1,
+    );
+    match m_plan.producer_facts.as_slice() {
+        [ProducerMeasure::Plan { sources, .. }] => {
+            assert_witness_post_version(
+                "ProducerMeasure::Plan.sources",
+                sources,
+                &plan_key,
+                plan_v2,
+                plan_v1,
+            );
+        }
+        other => panic!("expected single Plan producer fact, got {other:?}"),
+    }
+    let (pk_bytes, plan_entry) = snap
+        .scan(&TABLE_RUN_MEASURE_INDEX, &[b'p'])
+        .into_iter()
+        .find_map(|(k, row)| {
+            let entry = row.read::<PlanBindingEntryMirror>()?;
+            (entry.place == pl && entry.task == plan_task_id).then_some((k, entry))
+        })
+        .expect("PlanBindingEntry present");
+    assert_witness_post_version(
+        "PlanBindingEntry.sources",
+        &plan_entry.sources,
+        &plan_key,
+        plan_v2,
+        plan_v1,
+    );
+    assert_dep_entry_version(
+        &snap,
+        "plan measure dep",
+        &plan_key,
+        DepTargetMirror::Measure(rec_plan_v2.id),
+        plan_v2,
+        plan_v1,
+    );
+    assert_dep_entry_version(
+        &snap,
+        "plan binding index dep",
+        &plan_key,
+        DepTargetMirror::Index(pk_bytes),
+        plan_v2,
+        plan_v1,
+    );
+
+    // 5. Unauthorized read verb refused before Judged MUST record CallKind::Read (never Work).
+    let unauth = tv.invite_agent("No Read Grant");
+    let rec_unauth_read = match tv.dev_call(&unauth, VERB_TASK_READ, &task_key, pl) {
+        CallAnswer::Refused {
+            receipt: Some(rec), ..
+        } => rec,
+        other => panic!("expected Refused with receipt for unauthorized read, got {other:?}"),
+    };
+    assert_eq!(rec_unauth_read.end, ReceiptEnd::Refused);
+    let cm_unauth = tv
+        .measure(&rec_unauth_read.id)
+        .expect("unauthorized read measured")
+        .call_measure
+        .expect("call_measure present");
+    assert_eq!(cm_unauth.outcome, CallOutcome::Refused);
+    assert_eq!(cm_unauth.call_kind, CallKind::Read);
+    assert!(cm_unauth.is_read);
 }
