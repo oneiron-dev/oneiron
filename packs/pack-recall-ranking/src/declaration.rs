@@ -14,7 +14,7 @@ use core_pack_api::{BodyForm, Declaration, FileDecl, PlaceFrom, RolePreset, Show
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// How many rows a reply serves by default (the design's 3.3; old `memory/recall/mod.rs`, the default limit).
 pub const ROWS_DEFAULT: i64 = 20;

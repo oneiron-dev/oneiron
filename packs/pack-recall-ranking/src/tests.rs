@@ -109,7 +109,7 @@ pub(crate) mod an_older_callers_copy_of_the_reply {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.2.0 36dea21de57df41340fb2f8a6e405dfa9d396765d8a32d1863b76cb1f2b104c9");
+    declaration_pin::holds(&[crate::declaration()], "0.3.0 a699fbfac28e8667e380333443c8b26878b0f2b5ee85579b50ffc6b7898840d7");
 }
 
 #[path = "../../declaration_pin.rs"]
