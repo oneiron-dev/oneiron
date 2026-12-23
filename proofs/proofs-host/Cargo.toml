@@ -18,7 +18,7 @@ host-node = { workspace = true }
 proofs-harness = { workspace = true }
 proofs-outside-service = { workspace = true }
 core-checkin = { workspace = true }
-core-gate = { workspace = true }
+core-gate = { workspace = true, features = ["opened_for_its_tests"] }
 core-grant = { workspace = true }
 core-line = { workspace = true }
 core-machine = { workspace = true }
