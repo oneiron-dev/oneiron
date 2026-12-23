@@ -12,6 +12,7 @@
 use super::super::macos::{
     ProcessHandle, SealedCopy, current_euid, ended_unreaped, enter_child,
     find_guest as mac_find_guest, parent_fd_limit, read_sealed, sealed_copy, signal_group,
+    wait_ended as mac_wait_ended,
 };
 use super::super::seatbelt::{DEFAULT_SANDBOX_EXEC, FenceProof, SeatbeltPolicy, render_profile};
 use super::super::{ChildBudget, Fence, PinnedBuild};
@@ -308,7 +309,9 @@ pub(super) fn kill_group(pgid: u32, sig: usize) {
     signal_group(pgid, sig);
 }
 
-pub(super) fn wait_guest_reaped(_guest: &(u32, NativeProcessHandle)) {}
+pub(super) fn wait_guest_reaped(guest: &(u32, NativeProcessHandle)) {
+    mac_wait_ended(&guest.1);
+}
 
 pub(super) fn child_ended_unreaped(pid: u32) -> bool {
     ended_unreaped(pid)

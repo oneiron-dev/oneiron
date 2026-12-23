@@ -11,13 +11,21 @@
 
 use super::seatbelt::{FenceProof, SeatbeltPolicy, choose_canary_base, render_profile};
 use super::{ChildBudget, ChildPolicy, Fence, PinnedBuild};
+use crate::sandbox_run::{
+    DescendantState, KillBoundary, ProcStartTime, SafeKillTarget, macos_query_pgrp_members,
+    macos_walk_descendants, make_host_death_pipe, query_proc_macos, send_safe_target,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 pub(super) fn current_euid() -> u32 {
     #[allow(unsafe_code)]
@@ -443,12 +451,289 @@ pub(super) fn build_command(
     Ok((command, None, RunCleanup(Some(copy))))
 }
 
-/// Sends `signal` to every process in process group `group`.
-pub(super) fn signal_group(group: u32, signal: usize) {
+fn active_trackers() -> &'static Mutex<BTreeMap<u32, Weak<MacDescendantTracker>>> {
+    static TRACKERS: OnceLock<Mutex<BTreeMap<u32, Weak<MacDescendantTracker>>>> = OnceLock::new();
+    TRACKERS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn register_kqueue_proc(kq: libc::c_int, pid: i32, attached: &mut BTreeSet<i32>) {
+    if pid <= 1 || !attached.insert(pid) {
+        return;
+    }
+    let ev = libc::kevent {
+        ident: pid as libc::uintptr_t,
+        filter: libc::EVFILT_PROC,
+        flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
+        fflags: libc::NOTE_FORK | libc::NOTE_EXIT,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
     #[allow(unsafe_code)]
-    // SAFETY: POSIX `kill(-pgid, sig)` signals the child's own process group.
-    unsafe {
-        let _ = libc::kill(-(group as libc::pid_t), signal as libc::c_int);
+    // SAFETY: `ev` is a valid stack `kevent` registering `EVFILT_PROC` on `kq`.
+    let rc = unsafe {
+        libc::kevent(
+            kq,
+            &raw const ev,
+            1,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+        )
+    };
+    if rc < 0 {
+        attached.remove(&pid);
+    }
+}
+
+/// Continuously tracks all descendant PIDs and external descendant PGIDs (including `setsid`
+/// daemons and `set -m` job-control children) of a macOS supervised child via `kqueue`
+/// `EVFILT_PROC` (`NOTE_FORK | NOTE_EXIT`) plus recursive `proc_listchildpids` /
+/// `proc_listpgrppids` walks, guarding every signal through [`KillBoundary`] and
+/// [`SafeKillTarget`].
+struct MacDescendantTracker {
+    root_pid: i32,
+    state: Mutex<DescendantState>,
+    stop: AtomicBool,
+    torn_down: AtomicBool,
+    wake_wr: Mutex<Option<OwnedFd>>,
+    watcher: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl MacDescendantTracker {
+    fn start(child_pid: u32) -> Arc<Self> {
+        let root_pid = child_pid as i32;
+        #[allow(unsafe_code)]
+        // SAFETY: POSIX `getpid` takes no pointers.
+        let self_pid = unsafe { libc::getpid() };
+        let run_start = query_proc_macos(root_pid)
+            .or_else(|| query_proc_macos(self_pid))
+            .map(|info| info.start)
+            .unwrap_or(ProcStartTime::ZERO);
+        let boundary = KillBoundary::current_with_start(run_start);
+        let mut initial_state = DescendantState::new(boundary);
+        if let Some(info) = query_proc_macos(root_pid) {
+            let _ = initial_state.observe(info);
+        }
+        initial_state.observe_pgid(root_pid);
+        let _ = macos_walk_descendants(&[root_pid], &mut initial_state);
+        let initial_pids = initial_state.tracked_pids();
+
+        let (wake_rd, wake_wr) = match make_host_death_pipe() {
+            Ok((rd, wr)) => (Some(rd), Some(wr)),
+            Err(_) => (None, None),
+        };
+        let tracker = Arc::new(Self {
+            root_pid,
+            state: Mutex::new(initial_state),
+            stop: AtomicBool::new(false),
+            torn_down: AtomicBool::new(false),
+            wake_wr: Mutex::new(wake_wr),
+            watcher: Mutex::new(None),
+        });
+        let watcher_ref = Arc::clone(&tracker);
+        if let Ok(handle) = std::thread::Builder::new()
+            .name("macos descendant tracker".into())
+            .spawn(move || watcher_ref.run_loop(wake_rd, initial_pids))
+        {
+            *tracker
+                .watcher
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(handle);
+        }
+        {
+            let mut map = active_trackers()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            map.retain(|_, weak| weak.strong_count() > 0);
+            map.insert(child_pid, Arc::downgrade(&tracker));
+        }
+        tracker
+    }
+
+    fn run_loop(&self, wake_rd: Option<OwnedFd>, initial_pids: Vec<i32>) {
+        #[allow(unsafe_code)]
+        // SAFETY: `kqueue(2)` takes no pointers.
+        let kq_raw = unsafe { libc::kqueue() };
+        if kq_raw < 0 {
+            self.run_poll_fallback();
+            return;
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: `kq_raw` is a freshly opened kqueue descriptor.
+        let kq = unsafe {
+            let _ = libc::fcntl(kq_raw, libc::F_SETFD, libc::FD_CLOEXEC);
+            OwnedFd::from_raw_fd(kq_raw)
+        };
+        if let Some(ref wrd) = wake_rd {
+            let wake_ev = libc::kevent {
+                ident: wrd.as_raw_fd() as libc::uintptr_t,
+                filter: libc::EVFILT_READ,
+                flags: libc::EV_ADD | libc::EV_ENABLE,
+                fflags: 0,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            };
+            #[allow(unsafe_code)]
+            // SAFETY: `wake_ev` is a valid stack `kevent` registering `wrd` on `kq`.
+            unsafe {
+                let _ = libc::kevent(
+                    kq.as_raw_fd(),
+                    &raw const wake_ev,
+                    1,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                );
+            }
+        }
+        let mut attached = BTreeSet::new();
+        register_kqueue_proc(kq.as_raw_fd(), self.root_pid, &mut attached);
+        for pid in initial_pids {
+            register_kqueue_proc(kq.as_raw_fd(), pid, &mut attached);
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: `kevent` is a plain C struct safe to zero-initialize.
+        let mut events: [libc::kevent; 16] = unsafe { std::mem::zeroed() };
+        let timeout = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 25_000_000,
+        };
+        while !self.stop.load(Ordering::SeqCst) {
+            #[allow(unsafe_code)]
+            // SAFETY: `events` and `timeout` are valid stack values for `kevent`.
+            let n = unsafe {
+                libc::kevent(
+                    kq.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    events.as_mut_ptr(),
+                    events.len() as libc::c_int,
+                    &raw const timeout,
+                )
+            };
+            if n < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            let mut wake_hit = false;
+            for ev in &events[..n as usize] {
+                let filter = ev.filter;
+                let ident = ev.ident as libc::c_int;
+                let flags = ev.flags;
+                let fflags = ev.fflags;
+                if filter == libc::EVFILT_READ
+                    && wake_rd.as_ref().is_some_and(|w| w.as_raw_fd() == ident)
+                {
+                    wake_hit = true;
+                    break;
+                }
+                if filter == libc::EVFILT_PROC
+                    && ((fflags & libc::NOTE_EXIT) != 0 || (flags & libc::EV_ERROR) != 0)
+                {
+                    attached.remove(&ident);
+                }
+            }
+            if wake_hit || self.stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let newly_found = {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                macos_walk_descendants(&[self.root_pid], &mut state)
+            };
+            for pid in newly_found {
+                register_kqueue_proc(kq.as_raw_fd(), pid, &mut attached);
+            }
+        }
+    }
+
+    fn run_poll_fallback(&self) {
+        while !self.stop.load(Ordering::SeqCst) {
+            {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let _ = macos_walk_descendants(&[self.root_pid], &mut state);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn scan_and_signal(&self, sig: libc::c_int) -> usize {
+        let targets = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = macos_walk_descendants(&[self.root_pid], &mut state);
+            state.plan_targets(query_proc_macos, macos_query_pgrp_members)
+        };
+        let count = targets.len();
+        for target in targets {
+            send_safe_target(target, sig);
+        }
+        count
+    }
+
+    fn teardown(&self) {
+        if self.torn_down.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.stop.store(true, Ordering::SeqCst);
+        drop(
+            self.wake_wr
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
+        if let Some(handle) = self
+            .watcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            let _ = handle.join();
+        }
+        let deadline = Instant::now() + Duration::from_millis(250);
+        loop {
+            let remaining = self.scan_and_signal(libc::SIGKILL);
+            if remaining == 0 || Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// Sends `signal` to every tracked descendant PGID and PID of `group`, plus process group `group`
+/// itself (strictly validated through [`SafeKillTarget`]; never calls `kill(-1)`).
+pub(super) fn signal_group(group: u32, signal: usize) {
+    let sig = signal as libc::c_int;
+    let tracker = active_trackers()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&group)
+        .and_then(Weak::upgrade);
+    if let Some(tracker) = tracker {
+        let _ = tracker.scan_and_signal(sig);
+    } else if let Ok(root_pid) = i32::try_from(group)
+        && root_pid > 1
+    {
+        let run_start = query_proc_macos(root_pid)
+            .map(|info| info.start)
+            .unwrap_or(ProcStartTime::ZERO);
+        let boundary = KillBoundary::current_with_start(run_start);
+        let mut state = DescendantState::new(boundary);
+        if let Some(info) = query_proc_macos(root_pid) {
+            let _ = state.observe(info);
+        }
+        state.observe_pgid(root_pid);
+        let _ = macos_walk_descendants(&[root_pid], &mut state);
+        for target in state.plan_targets(query_proc_macos, macos_query_pgrp_members) {
+            send_safe_target(target, sig);
+        }
+    }
+    if let Ok(pgid) = i32::try_from(group) {
+        let boundary = KillBoundary::current_with_start(ProcStartTime::ZERO);
+        if let Some(target) = SafeKillTarget::pgid(&boundary, pgid) {
+            send_safe_target(target, sig);
+        }
     }
 }
 
@@ -457,14 +742,42 @@ pub(super) fn landlock_version() -> Option<u32> {
     None
 }
 
-/// Handle on a macOS supervised child process.
-pub(super) struct ProcessHandle(#[allow(dead_code)] pub(super) u32);
+/// Handle on a macOS supervised child process and its live descendant tracker.
+pub(super) struct ProcessHandle {
+    root_pid: u32,
+    tracker: Arc<MacDescendantTracker>,
+}
 
-pub(super) fn wait_ended(_: &ProcessHandle) {}
+impl Drop for ProcessHandle {
+    fn drop(&mut self) {
+        self.tracker.teardown();
+        let mut map = active_trackers()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if map
+            .get(&self.root_pid)
+            .is_some_and(|weak| weak.strong_count() <= 1)
+        {
+            map.remove(&self.root_pid);
+        }
+    }
+}
 
-/// On macOS `sandbox-exec` execs the guest in-place in `child_pid`.
+pub(super) fn wait_ended(handle: &ProcessHandle) {
+    handle.tracker.teardown();
+}
+
+/// On macOS `sandbox-exec` execs the guest in-place in `child_pid`; attach descendant tracking
+/// immediately before the guest receives its first step.
 pub(super) fn find_guest(child_pid: u32) -> Option<(u32, ProcessHandle)> {
-    Some((child_pid, ProcessHandle(child_pid)))
+    let tracker = MacDescendantTracker::start(child_pid);
+    Some((
+        child_pid,
+        ProcessHandle {
+            root_pid: child_pid,
+            tracker,
+        },
+    ))
 }
 
 /// Non-reaping check whether child `pid` has exited (`waitid(P_PID, WEXITED | WNOHANG | WNOWAIT)`).

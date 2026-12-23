@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -418,4 +419,461 @@ fn native_stop_revoke_stops_trapped_fenced_command() {
         settled,
         "heart kept growing after native_stop revoke returned"
     );
+}
+
+fn setsid_spawn_snippet(heart_name: &str, ready_name: &str) -> String {
+    let body = format!(
+        "trap '' TERM; echo ok > {ready_name}; i=0; while [ \\$i -lt 400 ]; do echo tick >> {heart_name}; sleep 0.05; i=\\$((i + 1)); done"
+    );
+    format!(
+        concat!(
+            "if command -v setsid >/dev/null 2>&1; then ",
+            "setsid /bin/sh -c \"{body}\" </dev/null >/dev/null 2>&1 & ",
+            "else ",
+            "perl -MPOSIX=setsid -e 'setsid(); exec @ARGV' /bin/sh -c \"{body}\" </dev/null >/dev/null 2>&1 & ",
+            "fi",
+        ),
+        body = body,
+    )
+}
+
+fn job_control_spawn_snippet(heart_name: &str) -> String {
+    format!(
+        "set -m; (trap '' TERM; i=0; while [ $i -lt 400 ]; do echo tick >> {heart_name}; sleep 0.05; i=$((i + 1)); done) </dev/null >/dev/null 2>&1 &"
+    )
+}
+
+fn make_cloexec_pipe() -> (OwnedFd, OwnedFd) {
+    let mut fds = [0 as libc::c_int; 2];
+    #[allow(unsafe_code)]
+    // SAFETY: `fds` is a valid 2-element `c_int` array for POSIX `pipe(2)`.
+    let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
+    assert_eq!(rc, 0, "pipe(2) failed");
+    #[allow(unsafe_code)]
+    // SAFETY: `pipe(2)` succeeded and returned two freshly opened descriptors.
+    let (rd, wr) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    for fd in [rd.as_raw_fd(), wr.as_raw_fd()] {
+        #[allow(unsafe_code)]
+        // SAFETY: `fd` is a valid open pipe descriptor owned above.
+        unsafe {
+            assert_eq!(libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC), 0);
+        }
+    }
+    (rd, wr)
+}
+
+fn attach_inherited_fd(command: &mut Command, src_fd: libc::c_int, target_fd: libc::c_int) {
+    #[allow(unsafe_code)]
+    // SAFETY: `dup2` and `fcntl(F_SETFD, 0)` are async-signal-safe POSIX calls with scalar args.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::dup2(src_fd, target_fd) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::fcntl(target_fd, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[test]
+fn sandbox_guest_and_sandbox_run_normal_exit_kill_setsid_daemon() {
+    let setsid_and_exit = format!(
+        "{}; while [ ! -f ready ]; do sleep 0.02; done; sleep 0.1; exit 0",
+        setsid_spawn_snippet("heart", "ready")
+    );
+
+    // 1. Standalone `sandbox-guest` (no Linux PID namespace): must kill the reparented `setsid`
+    // daemon before returning its `exit: 0` receipt.
+    {
+        let dir = tempfile::tempdir().expect("workspace tempdir");
+        let run_tmp = tempfile::tempdir().expect("isolated temp dir");
+        let heart = dir.path().join("heart");
+
+        let child = Command::new(HOST_NODE_BIN)
+            .arg("sandbox-guest")
+            .arg(dir.path())
+            .arg("--sh")
+            .env("TMPDIR", run_tmp.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("spawn sandbox-guest");
+        let mut guard = ChildGroupGuard::new(child);
+
+        let mut payload = vec![0x42u8; 16];
+        payload.extend_from_slice(format!("20\0{setsid_and_exit}").as_bytes());
+        let framed = frames(&payload, 1 << 16);
+
+        let mut stdin = guard.take_stdin().expect("sandbox-guest stdin");
+        stdin.write_all(&framed).expect("write framed request");
+        stdin.flush().expect("flush framed request");
+
+        let status = guard
+            .wait_within(Duration::from_secs(5))
+            .expect("sandbox-guest must exit cleanly after normal exit 0");
+        drop(stdin);
+        assert!(
+            status.success(),
+            "sandbox-guest must succeed for exit 0: {status:?}"
+        );
+        assert!(
+            heart_len(&heart) > 0,
+            "setsid daemon must have started before sh exited 0"
+        );
+        assert_heart_stops_growing(&heart, STOP_WITHIN);
+    }
+
+    // 2. Full fenced `sandbox-run --sh`: `setsid` daemon must NOT outlive normal `exit 0`.
+    {
+        let dir = tempfile::tempdir().expect("workspace tempdir");
+        let scratch = tempfile::tempdir().expect("scratch tempdir");
+        let run_tmp = tempfile::tempdir().expect("isolated temp dir");
+        let heart = dir.path().join("heart");
+        let admit = format!("tmp:{}", scratch.path().display());
+
+        let out = Command::new(HOST_NODE_BIN)
+            .args(["sandbox-run", "--sh", "--admit", &admit])
+            .arg(dir.path())
+            .arg(&setsid_and_exit)
+            .env("TMPDIR", run_tmp.path())
+            .stdin(Stdio::null())
+            .output()
+            .expect("run sandbox-run");
+        assert!(
+            out.status.success(),
+            "sandbox-run must succeed for exit 0: status={:?} stderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let receipt: Value = serde_json::from_slice(&out.stdout).expect("JSON receipt");
+        assert_eq!(receipt["exit"], json!(0), "receipt={receipt}");
+        assert!(
+            heart_len(&heart) > 0,
+            "setsid daemon must have started before sh exited 0"
+        );
+        assert_heart_stops_growing(&heart, STOP_WITHIN);
+    }
+}
+
+#[test]
+fn sandbox_guest_stdin_close_kills_setsid_and_job_control_descendants() {
+    let dir = tempfile::tempdir().expect("workspace tempdir");
+    let run_tmp = tempfile::tempdir().expect("isolated temp dir");
+    let heart_setsid = dir.path().join("heart_setsid");
+    let heart_job = dir.path().join("heart_job");
+    let cmd = format!(
+        "{}; {} sleep 60",
+        setsid_spawn_snippet("heart_setsid", "ready_setsid"),
+        job_control_spawn_snippet("heart_job")
+    );
+
+    let child = Command::new(HOST_NODE_BIN)
+        .arg("sandbox-guest")
+        .arg(dir.path())
+        .arg("--sh")
+        .env("TMPDIR", run_tmp.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("spawn sandbox-guest");
+    let mut guard = ChildGroupGuard::new(child);
+
+    let mut payload = vec![0x42u8; 16];
+    payload.extend_from_slice(format!("20\0{cmd}").as_bytes());
+    let framed = frames(&payload, 1 << 16);
+
+    let mut stdin = guard.take_stdin().expect("sandbox-guest stdin");
+    stdin.write_all(&framed).expect("write framed request");
+    stdin.flush().expect("flush framed request");
+
+    wait_heart_grows(&heart_setsid);
+    wait_heart_grows(&heart_job);
+
+    drop(stdin);
+
+    let status = guard
+        .wait_within(STOP_WITHIN)
+        .expect("sandbox-guest must exit promptly when stdin closes");
+    assert!(
+        !status.success(),
+        "sandbox-guest must not succeed after parent stdin EOF: {status:?}"
+    );
+    assert_heart_stops_growing(&heart_setsid, STOP_WITHIN);
+    assert_heart_stops_growing(&heart_job, STOP_WITHIN);
+}
+
+#[test]
+fn sandbox_run_sigterm_and_native_stop_kill_setsid_and_job_control_descendants() {
+    let cmd = format!(
+        "{}; {} sleep 60",
+        setsid_spawn_snippet("heart_setsid", "ready_setsid"),
+        job_control_spawn_snippet("heart_job")
+    );
+
+    // Part A: `SIGTERM` directly to `sandbox-run` stops both `setsid` and `set -m` descendants.
+    if std::env::var_os(ISOLATED_NATIVE_STOP_ENV).is_none() {
+        let dir = tempfile::tempdir().expect("workspace tempdir");
+        let scratch = tempfile::tempdir().expect("scratch tempdir");
+        let run_tmp = tempfile::tempdir().expect("isolated temp dir");
+        let heart_setsid = dir.path().join("heart_setsid");
+        let heart_job = dir.path().join("heart_job");
+        let admit = format!("tmp:{}", scratch.path().display());
+
+        let child = Command::new(HOST_NODE_BIN)
+            .args(["sandbox-run", "--sh", "--admit", &admit])
+            .arg(dir.path())
+            .arg(&cmd)
+            .env("TMPDIR", run_tmp.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .expect("spawn sandbox-run");
+        let mut guard = ChildGroupGuard::new(child);
+
+        wait_heart_grows(&heart_setsid);
+        wait_heart_grows(&heart_job);
+        signal_pid(guard.id(), libc::SIGTERM);
+
+        let status = guard
+            .wait_within(STOP_WITHIN)
+            .expect("sandbox-run must exit promptly after SIGTERM");
+        assert_eq!(status.code(), Some(128 + libc::SIGTERM), "{status:?}");
+        assert_heart_stops_growing(&heart_setsid, STOP_WITHIN);
+        assert_heart_stops_growing(&heart_job, STOP_WITHIN);
+
+        let leaked = build_copy_dirs(run_tmp.path());
+        assert!(
+            leaked.is_empty(),
+            "oneiron-build-* dirs leaked after SIGTERM: {leaked:?}"
+        );
+    }
+
+    // Part B: `ProcessPort::with_native_stop` revoke stops both `setsid` and `set -m` descendants.
+    if std::env::var_os("ONEIRON_PROGRAM").as_deref() != Some(OsStr::new(HOST_NODE_BIN))
+        || std::env::var_os(ISOLATED_NATIVE_STOP_ENV).is_none()
+    {
+        let run_tmp = tempfile::tempdir().expect("isolated temp dir for native_stop");
+        let module = module_path!()
+            .split_once("::")
+            .map_or(String::new(), |(_, path)| format!("{path}::"));
+        let out = Command::new(std::env::current_exe().expect("current test exe"))
+            .args([
+                "--exact",
+                &format!(
+                    "{module}sandbox_run_sigterm_and_native_stop_kill_setsid_and_job_control_descendants"
+                ),
+                "--nocapture",
+            ])
+            .env("ONEIRON_PROGRAM", HOST_NODE_BIN)
+            .env("TMPDIR", run_tmp.path())
+            .env(ISOLATED_NATIVE_STOP_ENV, "1")
+            .stdin(Stdio::null())
+            .output()
+            .expect("re-exec test with ONEIRON_PROGRAM");
+        assert!(
+            out.status.success(),
+            "native_stop setsid/job-control revoke failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        return;
+    }
+
+    let dir = tempfile::tempdir().expect("workspace tempdir");
+    let heart_setsid = dir.path().join("heart_setsid");
+    let heart_job = dir.path().join("heart_job");
+    let act = Id::of(
+        Purpose::new("test.fenced_stop_with_host.setsid_native_stop"),
+        &[b"act"],
+    );
+    let payload = json!({
+        "worktree": dir.path(),
+        "command": cmd,
+        "env": [],
+        "keep": 20,
+        "tree": false,
+        "owners": false,
+        "fenced": true,
+    });
+    let wire = WireRequest {
+        act,
+        number: 0,
+        destination: "@this-machine".into(),
+        method: "POST".into(),
+        path: "/program/run".into(),
+        query: vec![],
+        headers: vec![],
+        header: None,
+        payload: payload.to_string().into_bytes(),
+        is_look_up: false,
+        within_ms: None,
+    };
+    let bytes = postcard::to_allocvec(&wire).expect("encode wire request");
+
+    let revoked = Arc::new(AtomicBool::new(false));
+    let revoked_read = Arc::clone(&revoked);
+    let far = Instant::now() + Duration::from_secs(30);
+    let port = ProcessPort::default().with_native_stop(act, &bytes, far, move || {
+        (!revoked_read.load(Ordering::SeqCst)).then_some(far)
+    });
+
+    thread::scope(|scope| {
+        let run = scope.spawn(|| port.send(act, &bytes));
+        wait_heart_grows(&heart_setsid);
+        wait_heart_grows(&heart_job);
+        let revoked_at = Instant::now();
+        revoked.store(true, Ordering::SeqCst);
+        let outcome = run.join().expect("native_stop send thread");
+        let took = revoked_at.elapsed();
+        assert!(
+            took < Duration::from_secs(5),
+            "native_stop revoke took too long: {took:?} ({outcome:?})"
+        );
+        if let SendOutcome::Sent { answer } = &outcome {
+            let far_answer = FarAnswer::read(answer).expect("decode FarAnswer");
+            let body: Value = serde_json::from_slice(&far_answer.body).expect("JSON body");
+            assert_ne!(
+                body["exit"],
+                json!(0),
+                "revoked fenced run must not succeed: {body}"
+            );
+        }
+    });
+
+    assert_heart_stops_growing(&heart_setsid, STOP_WITHIN);
+    assert_heart_stops_growing(&heart_job, STOP_WITHIN);
+}
+
+#[test]
+fn sandbox_run_host_fd_eof_kills_guest_and_descendants_without_closing_guest_stdin() {
+    const HOST_WATCH_FD: libc::c_int = 42;
+
+    // 1. FD hygiene: the `--host-fd` read descriptor must NOT leak into the guest command.
+    {
+        let dir = tempfile::tempdir().expect("workspace tempdir");
+        let scratch = tempfile::tempdir().expect("scratch tempdir");
+        let run_tmp = tempfile::tempdir().expect("isolated temp dir");
+        let admit = format!("tmp:{}", scratch.path().display());
+        let (host_rd, host_wr) = make_cloexec_pipe();
+        let check_fd = format!(
+            concat!(
+                "if [ -d /proc/self/fd ]; then ",
+                "[ -e /proc/self/fd/{fd} ] && echo LEAKED || echo CLEAN; ",
+                "elif [ -d /dev/fd ]; then ",
+                "[ -e /dev/fd/{fd} ] && echo LEAKED || echo CLEAN; ",
+                "else echo CLEAN; fi"
+            ),
+            fd = HOST_WATCH_FD,
+        );
+
+        let mut command = Command::new(HOST_NODE_BIN);
+        command
+            .args([
+                "sandbox-run",
+                "--sh",
+                "--admit",
+                &admit,
+                "--host-fd",
+                &HOST_WATCH_FD.to_string(),
+            ])
+            .arg(dir.path())
+            .arg(&check_fd)
+            .env("TMPDIR", run_tmp.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        attach_inherited_fd(&mut command, host_rd.as_raw_fd(), HOST_WATCH_FD);
+        let child = command.spawn().expect("spawn sandbox-run with --host-fd");
+        drop(host_rd);
+        let out = child.wait_with_output().expect("wait sandbox-run");
+        drop(host_wr);
+        assert!(
+            out.status.success(),
+            "sandbox-run failed: status={:?} stderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let receipt: Value = serde_json::from_slice(&out.stdout).expect("JSON receipt");
+        assert_eq!(receipt["exit"], json!(0), "receipt={receipt}");
+        assert_eq!(
+            receipt["last"],
+            json!("CLEAN"),
+            "host death-watch fd must not leak into guest command: {receipt}"
+        );
+    }
+
+    // 2. Host-pipe EOF teardown: closing ONLY the host death-watch pipe write end (while
+    // `sandbox-run`'s stdin is `/dev/null` and the guest's stdin pipe stays untouched) triggers
+    // immediate teardown of the guest, its `setsid` daemon, and its `set -m` job-control child.
+    {
+        let dir = tempfile::tempdir().expect("workspace tempdir");
+        let scratch = tempfile::tempdir().expect("scratch tempdir");
+        let run_tmp = tempfile::tempdir().expect("isolated temp dir");
+        let admit = format!("tmp:{}", scratch.path().display());
+        let heart_fg = dir.path().join("heart_fg");
+        let heart_setsid = dir.path().join("heart_setsid");
+        let heart_job = dir.path().join("heart_job");
+        let cmd = format!(
+            "{}; {} trap '' TERM; i=0; while [ $i -lt 400 ]; do echo tick >> heart_fg; sleep 0.05; i=$((i + 1)); done",
+            setsid_spawn_snippet("heart_setsid", "ready_setsid"),
+            job_control_spawn_snippet("heart_job"),
+        );
+
+        let (host_rd, host_wr) = make_cloexec_pipe();
+        let mut command = Command::new(HOST_NODE_BIN);
+        command
+            .args([
+                "sandbox-run",
+                "--sh",
+                "--admit",
+                &admit,
+                "--host-fd",
+                &HOST_WATCH_FD.to_string(),
+            ])
+            .arg(dir.path())
+            .arg(&cmd)
+            .env("TMPDIR", run_tmp.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        attach_inherited_fd(&mut command, host_rd.as_raw_fd(), HOST_WATCH_FD);
+        let child = command.spawn().expect("spawn sandbox-run with --host-fd");
+        drop(host_rd);
+        let mut guard = ChildGroupGuard::new(child);
+
+        wait_heart_grows(&heart_fg);
+        wait_heart_grows(&heart_setsid);
+        wait_heart_grows(&heart_job);
+
+        // Simulate instant host death (even if an intermediate watcher shell died simultaneously):
+        // drop ONLY the host pipe write end without sending any signal or closing guest stdin.
+        drop(host_wr);
+
+        let status = guard
+            .wait_within(STOP_WITHIN)
+            .expect("sandbox-run must exit promptly on --host-fd EOF");
+        assert!(
+            !status.success(),
+            "sandbox-run must not exit 0 after --host-fd EOF: {status:?}"
+        );
+        assert_heart_stops_growing(&heart_fg, STOP_WITHIN);
+        assert_heart_stops_growing(&heart_setsid, STOP_WITHIN);
+        assert_heart_stops_growing(&heart_job, STOP_WITHIN);
+
+        let leaked = build_copy_dirs(run_tmp.path());
+        assert!(
+            leaked.is_empty(),
+            "oneiron-build-* dirs leaked after --host-fd EOF: {leaked:?}"
+        );
+    }
 }

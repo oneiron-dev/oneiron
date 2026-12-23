@@ -362,20 +362,41 @@ impl OutsidePort for ProcessPort {
                 let _ = std::fs::remove_dir_all(made);
             }
         };
+        let mut host_death_wr = None;
         let mut command = match (&this, asked.owners, fenced) {
             (_, true, _) => {
                 let mut command = Command::new("sh");
                 command.args(["-c", &asked.command]);
+                command.stdin(Stdio::null());
                 command
             }
             (Some(this), false, true) => {
+                let Ok((host_rd, host_wr)) = crate::sandbox_run::make_host_death_pipe() else {
+                    let _ = std::fs::remove_file(&out_path);
+                    let _ = std::fs::remove_file(&err_path);
+                    removed(&fresh);
+                    return SendOutcome::Failed {
+                        why: "a host death-watch pipe was not made".to_string(),
+                    };
+                };
+                host_death_wr = Some(host_wr);
                 let mut command = Command::new(this);
                 let pairs: Vec<String> = asked.env.iter().map(|(name, value)| format!("{name}={value}")).collect();
-                command.args(["sandbox-run", "--sh", "--keep", &asked.keep.to_string(), "--carry", &carried]);
+                command.args([
+                    "sandbox-run",
+                    "--sh",
+                    "--host-fd",
+                    "0",
+                    "--keep",
+                    &asked.keep.to_string(),
+                    "--carry",
+                    &carried,
+                ]);
                 if !asked.admit.trim().is_empty() {
                     command.args(["--admit", asked.admit.trim()]);
                 }
                 command.args([&asked.worktree, &asked.command]).args(&pairs);
+                command.stdin(Stdio::from(host_rd));
                 command
             }
             (None, false, true) => {
@@ -387,10 +408,11 @@ impl OutsidePort for ProcessPort {
             (_, false, false) => {
                 let mut command = Command::new(BWRAP);
                 command.args(self.confine.args("sh", &["-c", &asked.command], Some(Path::new(&asked.worktree))));
+                command.stdin(Stdio::null());
                 command
             }
         };
-        command.current_dir(&asked.worktree).stdin(Stdio::null()).stdout(out_file).stderr(err_file);
+        command.current_dir(&asked.worktree).stdout(out_file).stderr(err_file);
         if !fenced {
             for (name, value) in &asked.env {
                 command.env(name, value);
@@ -425,6 +447,7 @@ impl OutsidePort for ProcessPort {
             .process_group(0)
             .spawn();
         let status = child.wait();
+        drop(host_death_wr);
         removed(&fresh);
         let millis = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         if let Ok(mut watcher) = watcher {

@@ -906,6 +906,7 @@ struct Prepared<'a> {
     tree: Option<serde_json::Value>,
     files: RunFiles,
     command: Command,
+    host_death_wr: Option<OwnedFd>,
     // Keep `_slot` last so child draining and temp cleanup finish before releasing the slot.
     _slot: SlotGuard<'a>,
 }
@@ -980,8 +981,9 @@ impl Permit {
         };
         let mut files = RunFiles::prepare(act);
         let fenced = asked.fenced && !asked.owners;
-        let command = build_command(port, runner.as_deref(), &worktree, &asked, &mut files)
-            .ok_or_else(|| denied("native run output files were not opened"))?;
+        let (command, host_death_wr) =
+            build_command(port, runner.as_deref(), &worktree, &asked, &mut files)
+                .ok_or_else(|| denied("native run output files were not opened"))?;
         let until = watch
             .refresh()
             .ok_or_else(|| denied("native permit lost or expired before spawn"))?;
@@ -997,6 +999,7 @@ impl Permit {
             tree,
             files,
             command,
+            host_death_wr,
             _slot: slot,
         })
     }
@@ -1011,6 +1014,7 @@ impl Permit {
             tree,
             files,
             mut command,
+            host_death_wr,
         } = match self.prepare(port, act, request) {
             Ok(prepared) => prepared,
             Err(outcome) => return outcome,
@@ -1026,7 +1030,7 @@ impl Permit {
         } else {
             0
         };
-        let Some(mut run) = RunningChild::start(child, watcher_cap_ms) else {
+        let Some(mut run) = RunningChild::start(child, watcher_cap_ms, host_death_wr) else {
             return denied("native parent-loss watcher was not started");
         };
         let Some(status) = run.wait_or_cancel(&mut watch, self, schedule) else {
@@ -1239,14 +1243,16 @@ fn build_command(
     worktree: &Path,
     asked: &Asked,
     files: &mut RunFiles,
-) -> Option<Command> {
+) -> Option<(Command, Option<OwnedFd>)> {
     let out_file = File::create(&files.out).ok()?;
     let err_file = File::create(&files.err).ok()?;
     let fenced = asked.fenced && !asked.owners;
+    let mut host_death_wr = None;
     let mut command = match (runner, asked.owners, fenced) {
         (_, true, _) => {
             let mut command = Command::new("sh");
             command.args(["-c", &asked.command]);
+            command.stdin(Stdio::null());
             command
         }
         (Some(runner), false, true) => {
@@ -1269,6 +1275,8 @@ fn build_command(
             if let Some(scratch) = scratch {
                 carried.push_str(&format!(" tmp:{}", scratch.display()));
             }
+            let (host_rd, host_wr) = crate::sandbox_run::make_host_death_pipe().ok()?;
+            host_death_wr = Some(host_wr);
             let pairs: Vec<String> = asked
                 .env
                 .iter()
@@ -1278,6 +1286,8 @@ fn build_command(
             command.args([
                 "sandbox-run",
                 "--sh",
+                "--host-fd",
+                "0",
                 "--keep",
                 &asked.keep.to_string(),
                 "--carry",
@@ -1287,6 +1297,7 @@ fn build_command(
                 command.args(["--admit", asked.admit.trim()]);
             }
             command.arg(worktree).arg(&asked.command).args(&pairs);
+            command.stdin(Stdio::from(host_rd));
             command
         }
         (None, false, true) => return None,
@@ -1296,12 +1307,12 @@ fn build_command(
                 port.confine
                     .args("sh", &["-c", &asked.command], Some(worktree)),
             );
+            command.stdin(Stdio::null());
             command
         }
     };
     command
         .current_dir(worktree)
-        .stdin(Stdio::null())
         .stdout(out_file)
         .stderr(err_file)
         .process_group(0);
@@ -1314,7 +1325,7 @@ fn build_command(
         }
     }
     close_extra_fds(&mut command);
-    Some(command)
+    Some((command, host_death_wr))
 }
 
 // Detached single-flight reader thread so a blocked or panicking `read` closure can never delay a
@@ -1496,13 +1507,18 @@ struct RunningChild {
     root_pgid: u32,
     pidfd: Option<OwnedFd>,
     watcher: Option<Child>,
+    _host_death_wr: Option<OwnedFd>,
     host_ns: Option<NsId>,
     tracked_host: BTreeMap<u32, TrackedHost>,
     seen_ns: BTreeMap<NsId, File>,
 }
 
 impl RunningChild {
-    fn start(mut child: Child, watcher_cap_ms: u64) -> Option<Self> {
+    fn start(
+        mut child: Child,
+        watcher_cap_ms: u64,
+        host_death_wr: Option<OwnedFd>,
+    ) -> Option<Self> {
         let pid = child.id();
         let pidfd = open_pidfd(pid);
         let Ok(watcher) = spawn_native_watcher(pid, watcher_cap_ms) else {
@@ -1515,6 +1531,7 @@ impl RunningChild {
             root_pgid: pid,
             pidfd,
             watcher: Some(watcher),
+            _host_death_wr: host_death_wr,
             host_ns: ns_of_pid(std::process::id()),
             tracked_host: BTreeMap::new(),
             seen_ns: BTreeMap::new(),
