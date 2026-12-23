@@ -4,6 +4,7 @@
 pub mod admission;
 pub mod boxes;
 pub mod cache;
+pub mod card;
 pub mod disk;
 pub mod history;
 pub mod measured;
@@ -55,7 +56,7 @@ macro_rules! roster {
 }
 
 // The one list of the fleet's parts. A part is a module that declares itself, walks its forms and answers its verbs.
-roster![machine, retire, history, pool, boxes, cache, pick, switch];
+roster![machine, retire, history, pool, card, boxes, cache, pick, switch];
 
 pub const REPORT: Name = Name::new("gpu.machine.report");
 pub const OBSERVE: Name = Name::new("gpu.machine.observe");

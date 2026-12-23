@@ -15,6 +15,7 @@ mod native_stop;
 pub mod paired_job;
 pub mod peaks;
 pub mod pool;
+pub mod pool_worker;
 mod process;
 pub mod rented;
 pub mod retire;

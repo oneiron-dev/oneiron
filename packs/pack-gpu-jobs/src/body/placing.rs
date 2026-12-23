@@ -11,6 +11,7 @@ use super::{orders, place_exit, renting};
 use crate::after::{AfterPick, RetryPolicy, after_rule};
 use crate::decider::{SlotPolicy, ask_for, decided};
 use crate::fleet::cache::Warm;
+use crate::fleet::card;
 use crate::fleet::disk::{self, Book};
 use crate::fleet::window::{self, Terms};
 use crate::forms::{
@@ -835,6 +836,9 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         ) else {
             continue;
         };
+        if write_pooled(call, &mut state, id, &order_state)? {
+            continue;
+        }
         let (scope, company) = cohort(call, &worlds, id, &order);
         let last_placement = call.placements(id).pop();
         let last = last_placement.as_ref().map(|(n, _)| *n);
@@ -1067,6 +1071,9 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         // from the same read never both land.
         let steer_key = part(kinds::STEER, id, &[]);
         state.batch = call.expect_as_read(std::mem::take(&mut state.batch), steer_key.clone());
+        // The same between a placement and a booking: an order goes to a machine or to the pool.
+        let booking = card::booking_key(id);
+        state.batch = call.expect_as_read(std::mem::take(&mut state.batch), booking);
         let steering = call.row::<SteerRow>(&steer_key);
         if let Some(row) = steering.as_ref().filter(|row| row.held) {
             let next = last.map_or(1, |n| n + 1);
@@ -1149,6 +1156,40 @@ fn write_state(
         );
     }
     Ok(())
+}
+
+/// Writes down how the booking of an order stands that is booked on the pool. Such an order is never placed on a
+/// machine of the vault. False: it has no booking, and nothing is written.
+fn write_pooled(
+    call: &Call,
+    state: &mut PassState,
+    id: Id,
+    row: &OrderStateRow,
+) -> Result<bool, Refusal> {
+    let Some(pooled) = card::state_of(call, id)? else {
+        return Ok(false);
+    };
+    let is_open = matches!(pooled, OrderState::Open { .. });
+    let row = OrderStateRow {
+        state: pooled,
+        ..row.clone()
+    };
+    let closed = Terms::of(call, id).and_then(|terms| terms.closed(call));
+    let batch = std::mem::take(&mut state.batch);
+    state.batch = window::record(call, batch, id, closed.as_ref())?;
+    if is_open {
+        write_state(call, &mut state.batch, id, row)?;
+        state.report.waiting += 1;
+        return Ok(true);
+    }
+    let cancel_key = part(kinds::CANCEL, id, &[]);
+    if let Some(cancel) = call.row::<CancelRow>(&cancel_key) {
+        let ended = card::after_its_end(call, id, cancel)?;
+        let ended = call.draft_beside(&RowKey::by_id(kinds::ORDER, id), cancel_key, &ended)?;
+        state.batch = call.put_as_read(std::mem::take(&mut state.batch), ended);
+    }
+    close(call, &mut state.batch, &mut state.report, id, row)?;
+    Ok(true)
 }
 
 /// Closes an order: its last state, and it is open no more.

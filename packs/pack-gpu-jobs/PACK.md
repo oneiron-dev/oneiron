@@ -74,3 +74,22 @@ whoever asked for it, under units that the line's issuer already holds. An ask w
 up by its key and never made again. `gpu.pool.read` shows each account with its grants, each beside the age of its
 reading, and why nothing is asked there now. A grant that ended, an old reading and any chance of a charge in money
 start nothing.
+
+A job its lead authorised (`gpu.order.authorize`) may run on a card of the pool in the place of a machine of the
+vault. The person its ticket names as carrier books it, once (`gpu.card.book`): on a runtime of its own at one
+account; on the card its lane has claimed (`gpu.card.claim`: at once or not at all, for `gpu.card.claim_ms` when it
+names no time); or on any free card the pool holds, when its company's turn comes. The turn is the company's that had
+the least time on those cards, and there the job's that waited longest, for up to `gpu.card.wait_ms`. Only the first
+way asks for a runtime. A refusal is asked again at the same account and nowhere else, and a job whose own runtime
+lacked something it needs asks for no other. The options its lead bound to the ticket hold there too: the hours it
+waits for, its end, and a shorter wait or run. A job that names a machine, a disk, a cap or a role, or that needs an
+open network or a machine to itself, is not booked: no pooled card keeps it to that.
+
+A job starts once, and only where the account is allowed, the worker enforces every bound the workload requires, the
+card fits and lasts, `gpu.card.data` lets the company's files go there, and the state a job saves is kept. Whatever is
+missing holds the job and is named; it is never started under less, and it leaves the card to the others meanwhile.
+`gpu.card.withdraw` takes a job back, with a reason, and `gpu.order.cancel` ends it in the kind it names. One that has
+not started never does. One that runs is over when its worker has stopped it, and is asked to stop at its cutoff too.
+`gpu.pool.read` shows each booking with the rate of its card, how long it held it, its units and what came home. A job
+that never ran has no units of its own; what a runtime cost that was asked for it alone stands beside it, as the issuer
+settled it. Such a runtime is let go once every file is home.

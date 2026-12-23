@@ -44,7 +44,7 @@ impl Rules {
 }
 
 /// The accounts the allowlist names, each with the lines that may pay there, in the refill order.
-pub(super) fn permitted(c: &Call) -> Vec<(Account, Vec<Id>)> {
+pub(in super::super) fn permitted(c: &Call) -> Vec<(Account, Vec<Id>)> {
     let texts = |value: &Value| -> Vec<String> {
         let list = value.as_list().unwrap_or_default();
         list.iter()
@@ -73,7 +73,7 @@ pub(super) fn permitted(c: &Call) -> Vec<(Account, Vec<Id>)> {
 }
 
 /// Whether some account may be asked for it, at a rate that is known.
-pub(super) fn has_a_price(c: &Call, ask: &Ask) -> bool {
+pub(in super::super) fn has_a_price(c: &Call, ask: &Ask) -> bool {
     let rules = Rules::read(c);
     permitted(c).iter().any(|(account, _)| {
         let named = ask.account.as_ref().is_none_or(|name| name == account);
@@ -138,7 +138,7 @@ pub(super) struct Book {
 }
 
 /// Every row of one of the pool's tables.
-pub(super) fn all<T: Serialize + DeserializeOwned>(
+pub(in super::super) fn all<T: Serialize + DeserializeOwned>(
     c: &Call,
     table: &Name,
 ) -> Result<Vec<T>, Refusal> {

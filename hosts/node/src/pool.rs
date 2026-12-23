@@ -7,6 +7,8 @@
 //! started under that hold, and then the provider is asked. A claim whose start was never applied was never sent. One
 //! that was started is looked up by its exact key and never asked again.
 
+pub mod booking;
+
 use crate::outside::pool::{Answer, Ask, Provider};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
@@ -38,9 +40,29 @@ const NOT_COVERED: Name = Name::new("host.pool_not_covered");
 /// Lets this host carry the pool as `generation` of its machine. The vault decides whether it does: only the
 /// machine, and the generation, that a round is bound to takes the round up.
 pub fn install(opening: &mut crate::Opening, generation: Generation, provider: Arc<dyn Provider>) {
+    install_carrier(opening, generation, provider, None);
+}
+
+/// The same for a host that also runs the jobs booked on the pool's cards, through the worker of its desk.
+pub fn install_with_desk(
+    opening: &mut crate::Opening,
+    generation: Generation,
+    provider: Arc<dyn Provider>,
+    desk: booking::Desk,
+) {
+    install_carrier(opening, generation, provider, Some(desk));
+}
+
+fn install_carrier(
+    opening: &mut crate::Opening,
+    generation: Generation,
+    provider: Arc<dyn Provider>,
+    desk: Option<booking::Desk>,
+) {
     let carrier = Carrier {
         generation,
         provider,
+        desk,
         clock: opening.clock.clone(),
         rested_at: Mutex::new(None),
     };
@@ -50,6 +72,8 @@ pub fn install(opening: &mut crate::Opening, generation: Generation, provider: A
 struct Carrier {
     generation: Generation,
     provider: Arc<dyn Provider>,
+    /// None: this host starts no job.
+    desk: Option<booking::Desk>,
     clock: Arc<dyn Clock + Send + Sync>,
     /// Where the store stood after the last pass. All that calls a pass is written there.
     rested_at: Mutex<Option<u64>>,
@@ -120,6 +144,8 @@ impl Carrier {
             // Another machine, or this one as it was enrolled before, carries the pool.
             _ => return,
         };
+        self.look_at_jobs(gate, now);
+        let view = gate.store_snapshot();
         // A direct want is taken up at once and then at each round, not at every tick a gate stays closed.
         let new_want = |want: &pool::Want| {
             let is_new = reported.as_ref().is_none_or(|stamp| want.at >= stamp.at);
@@ -140,6 +166,7 @@ impl Carrier {
             self.ask_one(gate, choices, now);
         }
         self.settle_what_ended(gate, now);
+        self.see_to_jobs(gate, now);
     }
 
     /// Calls the vault as this machine, at the place of the pool's own rows; the output of an act that was applied.
@@ -148,6 +175,19 @@ impl Carrier {
         gate: &mut Gate,
         verb: Name,
         args: &T,
+        now: Times,
+    ) -> Option<Vec<u8>> {
+        self.call_at(gate, verb, args, None, log_place(), now)
+    }
+
+    /// The same at a place of the vault, and for a booker when the act is theirs.
+    fn call_at<T: Serialize>(
+        &self,
+        gate: &mut Gate,
+        verb: Name,
+        args: &T,
+        for_whom: Option<Holder>,
+        place: Place,
         now: Times,
     ) -> Option<Vec<u8>> {
         let args = postcard::to_allocvec(args).ok()?;
@@ -161,7 +201,7 @@ impl Carrier {
             &at,
             &args,
         ]);
-        let req = request(gate, call, verb, args, None, log_place(), now)?;
+        let req = request(gate, call, verb, args, for_whom, place, now)?;
         match gate.call(req, now) {
             CallAnswer::Done { output, .. } => Some(output),
             _ => None,

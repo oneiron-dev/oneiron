@@ -23,6 +23,7 @@ mod seen;
 #[cfg(test)]
 mod tests;
 
+pub(super) use book::{all, has_a_price, permitted};
 pub use seen::{AccountSeen, Booked, Grant, KindSeen, Pool, RuntimeSeen, WantSeen};
 
 use super::super::body::{Call, answer, encode, refuse};
@@ -495,7 +496,8 @@ pub struct Settled {
     pub charged: u64,
 }
 
-/// `gpu.pool.read`: how many of the newest assignments and refusals of each kind it shows.
+/// `gpu.pool.read`: how many of the newest assignments and refusals of each kind it shows, and of the bookings that
+/// are over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PoolAsk {
     pub history: u32,
@@ -642,12 +644,12 @@ fn observation_key(reading: &Reading) -> RowKey {
     RowKey::new(OBSERVATION, key)
 }
 
-fn id_of(text: &str) -> Option<Id> {
+pub(super) fn id_of(text: &str) -> Option<Id> {
     hex::decode::<33>(text).and_then(|raw| Id::from_stored(&raw))
 }
 
 /// The machine the Setting registers, in the generation it is enrolled under now.
-fn registered(c: &Call) -> Option<(Id, Generation)> {
+pub(super) fn registered(c: &Call) -> Option<(Id, Generation)> {
     let machine = c
         .setting(&CARRIER)
         .and_then(Value::as_text)
@@ -656,7 +658,7 @@ fn registered(c: &Call) -> Option<(Id, Generation)> {
     Some((machine, marker?.highest_generation))
 }
 
-fn by_the_carrier(c: &Call, generation: Generation) -> Result<Id, Refusal> {
+pub(super) fn by_the_carrier(c: &Call, generation: Generation) -> Result<Id, Refusal> {
     registered(c)
         .filter(|(machine, enrolled)| {
             c.cx.actor == Holder::machine(*machine)
@@ -673,7 +675,7 @@ fn by_the_carrier(c: &Call, generation: Generation) -> Result<Id, Refusal> {
 }
 
 /// The person who calls, for themselves and directly.
-fn booker(c: &Call) -> Result<Id, Refusal> {
+pub(super) fn booker(c: &Call) -> Result<Id, Refusal> {
     c.cx.actor
         .person_id()
         .filter(|_| c.cx.for_whom == c.cx.actor && !c.core.called_by_a_body())
@@ -862,13 +864,13 @@ fn wrote(batch: Batch) -> Result<Answer, Refusal> {
 }
 
 /// Holds the act to the row as it was read, without a write of it.
-fn expect_as_read(c: &Call, batch: Batch, key: RowKey) -> Batch {
+pub(super) fn expect_as_read(c: &Call, batch: Batch, key: RowKey) -> Batch {
     let read = c.view.get(&key).map(|row| Expected::Version(row.version()));
     batch.expect(key, read.unwrap_or(Expected::Absent))
 }
 
 /// `value` at `key`, where the row already lies; nothing when the row holds it.
-fn put<T>(c: &Call, batch: Batch, key: RowKey, value: &T) -> Result<Batch, Refusal>
+pub(super) fn put<T>(c: &Call, batch: Batch, key: RowKey, value: &T) -> Result<Batch, Refusal>
 where
     T: Serialize + serde::de::DeserializeOwned + PartialEq,
 {

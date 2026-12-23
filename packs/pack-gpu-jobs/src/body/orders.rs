@@ -415,6 +415,12 @@ pub(crate) fn bound_ticket(call: &Call, id: Id) -> Option<JobTicket> {
     order_binding(call, id).map(|bound| bound.ticket)
 }
 
+/// The same at whatever place the order lies, for an act that weighs the jobs of several companies.
+pub(crate) fn ticket_anywhere(call: &Call, id: Id) -> Option<JobTicket> {
+    let row = call.view.get(&binding_key(id))?;
+    Some(row.read_in_form::<Binding>().ok()?.ticket)
+}
+
 pub(crate) fn can_access_bound(call: &Call, id: Id) -> Result<bool, Refusal> {
     let Some(authority) = order_binding(call, id) else {
         return Ok(wake::can_access(call, id)?.unwrap_or(true));
@@ -884,6 +890,22 @@ fn redeemable(call: &Call, redemption: &Redemption) -> Result<(Id, Binding), Ref
     Ok((id, authority))
 }
 
+/// The order a ticket of this place names, for the one its lead named as its carrier and under the request it answers.
+/// It gives what redeeming the ticket would check, and redeems nothing.
+pub(crate) fn of_its_carrier(
+    call: &Call,
+    ticket: Id,
+    request: Id,
+) -> Result<(Id, JobTicket), Refusal> {
+    let redemption = Redemption {
+        ticket,
+        request,
+        expected: None,
+    };
+    let (order, authority) = redeemable(call, &redemption)?;
+    Ok((order, authority.ticket))
+}
+
 fn place_bound(call: &Call) -> Result<Answer, Refusal> {
     use crate::fleet::wake::BoundInput;
     let redemption = match BoundInput::decode(&call.input.args).ok_or_else(invalid)? {
@@ -1012,12 +1034,14 @@ pub(super) fn cancel(call: &Call) -> Result<Answer, Refusal> {
         return Err(refuse(words::ORDER_CLOSED, "the order is closed already"));
     }
     let last = call.placements(id).last().map(|(n, _)| *n);
-    let attempt_open = last.is_some_and(|n| {
-        call.attempts(id)
-            .into_iter()
-            .find(|(m, _)| *m == n)
-            .is_none_or(|(_, attempt)| attempt.end.is_none())
-    });
+    // An order that the pool has is open in the same way until its booking is over.
+    let attempt_open = crate::fleet::card::stands(call, id)?
+        || last.is_some_and(|n| {
+            call.attempts(id)
+                .into_iter()
+                .find(|(m, _)| *m == n)
+                .is_none_or(|(_, attempt)| attempt.end.is_none())
+        });
     let cancel_key = part(kinds::CANCEL, id, &[]);
     let standing = call.row::<CancelRow>(&cancel_key);
     // Once the job ended there is nothing left to end: a stronger request changes nothing either.

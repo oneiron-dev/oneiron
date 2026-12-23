@@ -6,7 +6,7 @@
 //! only ever narrow what the ticket says. The kinds a Setting lists wait for the hours, and hold no device and no
 //! money meanwhile. One rule answers the redemption, every placing pass, and the serving machine before a launch.
 
-use super::super::body::{Call, bound_ticket, encode, part, refuse};
+use super::super::body::{Call, bound_ticket, encode, part, refuse, ticket_anywhere};
 use super::disk::serves;
 use super::read_head_unchecked;
 use crate::forms::{
@@ -98,6 +98,13 @@ impl JobOptions {
             timeout_ms: None,
             note: String::new(),
         }
+    }
+
+    /// The shorter of the wait and the cutoff that a ticket gives and of these.
+    fn narrow(&self, wait: &mut Wait, cutoff_ms: &mut Option<u64>) {
+        *wait = shorter(wait, &self.wait);
+        let timeout = self.timeout_ms.map(NonZeroU64::get);
+        *cutoff_ms = cutoff_ms.iter().copied().chain(timeout).min();
     }
 }
 
@@ -439,9 +446,17 @@ pub(crate) enum Terms {
 impl Terms {
     /// `None`: the order has no options, as an ordinary one has none.
     pub(crate) fn of(c: &Call, order: Id) -> Option<Terms> {
+        Terms::under(c, order, bound_ticket)
+    }
+
+    /// The same at whatever place the order lies, for an act that weighs the jobs of several companies.
+    pub(super) fn anywhere(c: &Call, order: Id) -> Option<Terms> {
+        Terms::under(c, order, ticket_anywhere)
+    }
+
+    fn under(c: &Call, order: Id, its: fn(&Call, Id) -> Option<JobTicket>) -> Option<Terms> {
         let row = c.view.get(&options_key(order))?;
-        let (Ok(bound), Some(ticket)) = (row.read_in_form::<Bound>(), bound_ticket(c, order))
-        else {
+        let (Ok(bound), Some(ticket)) = (row.read_in_form::<Bound>(), its(c, order)) else {
             return Some(Terms::Unproved);
         };
         if bound.ticket != digest(&ticket) {
@@ -604,18 +619,54 @@ pub(crate) fn redeem(c: &Call, id: Id, row: &mut OrderRow) -> Result<Option<Bloc
         return Err(refuse(word, "the job is over: no order of it is made"));
     }
     let Terms::Bound { options, .. } = &terms else {
-        return Err(refuse(
-            words::INVALID_BINDING,
-            "the job's options are not the ones bound with its ticket",
-        ));
+        return Err(unproved());
     };
-    row.wait = shorter(&row.wait, &options.wait);
+    options.narrow(&mut row.wait, &mut row.cutoff_ms);
     if matches!(row.wait, Wait::Until(until) if until <= c.cx.at) {
         return Err(wait_over());
     }
-    let timeout = options.timeout_ms.map(NonZeroU64::get);
-    row.cutoff_ms = row.cutoff_ms.into_iter().chain(timeout).min();
     Ok(terms.closed(c))
+}
+
+/// What a ticket leaves a job that is booked on a card of the pool, where no machine of the vault has it.
+pub(super) struct Left {
+    pub wait: Wait,
+    pub cutoff_ms: Option<u64>,
+    /// How long its lead thinks it runs, when they said.
+    pub estimate_ms: Option<NonZeroU64>,
+    /// The moment it is over.
+    pub end: Moment,
+    /// It needs storage that only a machine of the vault shows.
+    pub needs_storage: bool,
+}
+
+/// The ticket, narrowed to the options its lead bound with it. The order may not be placed yet.
+pub(super) fn left(c: &Call, order: Id, ticket: &JobTicket) -> Result<Left, Refusal> {
+    let mut left = Left {
+        wait: ticket.order.wait.clone(),
+        cutoff_ms: ticket.order.cutoff_ms,
+        estimate_ms: None,
+        end: ticket.deadline,
+        needs_storage: false,
+    };
+    match Terms::of(c, order) {
+        None => {}
+        Some(Terms::Unproved) => return Err(unproved()),
+        Some(Terms::Bound { options, end }) => {
+            options.narrow(&mut left.wait, &mut left.cutoff_ms);
+            left.estimate_ms = options.estimate_ms;
+            left.end = end;
+            left.needs_storage = options.storage.is_some();
+        }
+    }
+    Ok(left)
+}
+
+fn unproved() -> Refusal {
+    refuse(
+        words::INVALID_BINDING,
+        "the job's options are not the ones bound with its ticket",
+    )
 }
 
 fn shorter(one: &Wait, other: &Wait) -> Wait {

@@ -5,6 +5,7 @@ use super::orders::{self, Binding};
 use super::results;
 use super::serving::{self, MeterSuspension};
 use super::{Call, answer, encode, part, refuse};
+use crate::fleet::card;
 use crate::fleet::disk::Book;
 use crate::fleet::window::{self, Terms};
 use crate::forms::{
@@ -319,6 +320,7 @@ fn order_observed_moment(
     bump(&part(kinds::OPEN, order, &[]));
     bump(&part(kinds::STEER, order, &[]));
     bump(&part(kinds::CANCEL, order, &[]));
+    bump(&card::standing_key(order));
     bump(&orders::binding_key(order));
     bump(&results::result_key(order));
     bump(&results::report_key(order));
@@ -587,6 +589,15 @@ pub(super) fn order_status(call: &Call) -> Result<Answer, Refusal> {
             .unwrap_or(bound.ticket.deadline),
         call.cx.at,
     );
+
+    // A job on a card of the pool has no attempt: its booking says how it stands.
+    let (phase, blocker, reason, remaining_ms) = match card::told(call, id)? {
+        Some((phase, left_ms)) => {
+            let why = cancel_row.as_ref().map(|cancel| cancel.why.clone());
+            (phase, None, why, Some(left_ms))
+        }
+        None => (phase, blocker, reason, remaining_ms),
+    };
 
     let result_record = call.row::<ResultRecord>(&results::result_key(id));
     let report_row = if result_record.is_some() {

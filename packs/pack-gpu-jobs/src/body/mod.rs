@@ -16,13 +16,14 @@ mod tests;
 mod waits;
 
 pub(crate) use orders::{
-    bound_ticket, can_access_bound, order_id_by_key_of, unplaced, visible_state,
+    bound_ticket, can_access_bound, of_its_carrier, order_id_by_key_of, ticket_anywhere, unplaced,
+    visible_state,
 };
 pub(crate) use place_exit::{blockers_at, rented_from};
 pub(crate) use placing::attempt_key;
 pub(crate) use renting::claim::is_paid_box;
 pub(crate) use renting::{history as box_history, refusal_seen};
-pub(crate) use results::home_identity;
+pub(crate) use results::{METER_SETTLEMENT, MeterSettlement, call_gate, home_identity};
 pub(crate) use waits::{proved_starts, waits_of};
 
 use crate::declaration::declaration;

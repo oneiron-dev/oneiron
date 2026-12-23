@@ -220,7 +220,7 @@ pub mod effects {
 
 /// Its Setting keys. The risky keys are listed in `RISKY`.
 pub mod keys {
-    use crate::fleet::pool;
+    use crate::fleet::{card, pool};
     use core_pack_api::base::register::Name;
     /// RISKY. `on` (default), `off`, `paused`, `draining`: a paired machine runs work until the Owner says otherwise.
     pub const MACHINE_EXECUTION: Name = Name::new("gpu.machine.execution");
@@ -266,6 +266,7 @@ pub mod keys {
         pool::REFUSED_ROUNDS,
         pool::FULL_MS,
         pool::READING_STALE_MS,
+        card::DATA,
     ];
 
     pub const MACHINE_KEEP_FREE: Name = Name::new("gpu.machine.keep_free");
@@ -379,6 +380,8 @@ pub mod purposes {
     pub const RETIRE_STEP: Purpose = Purpose::new("gpu.retire_step");
     /// A set of files, from every name, length and content in it.
     pub const RETIRE_FILES: Purpose = Purpose::new("gpu.retire_files");
+    /// The want a direct booking asks the pool with: from its order and the number of the ask.
+    pub const CARD_WANT: Purpose = Purpose::new("gpu.card_want");
     pub const ALL: &[Purpose] = &[
         ORDER,
         ORDER_BY_KEY,
@@ -392,6 +395,7 @@ pub mod purposes {
         RETIRE,
         RETIRE_STEP,
         RETIRE_FILES,
+        CARD_WANT,
     ];
 }
 

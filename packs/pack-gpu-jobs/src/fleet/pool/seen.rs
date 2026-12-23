@@ -2,6 +2,7 @@
 
 use super::book::{Book, all};
 use super::*;
+use crate::fleet::card::{self, BookingSeen, CardSeen};
 use std::collections::BTreeMap;
 
 /// The units one booker has of one grant. `None`: bookers this reader is not shown, together.
@@ -76,6 +77,10 @@ pub struct Pool {
     /// In the refill order; an account that is no longer permitted comes last, while something is open there.
     pub accounts: Vec<AccountSeen>,
     pub wants: Vec<WantSeen>,
+    /// The runtimes attached now, in the order they came: whose turn a job or a lane may take there.
+    pub cards: Vec<CardSeen>,
+    /// The jobs booked on them, the first one first: every one that stands, and the newest of those that are over.
+    pub bookings: Vec<BookingSeen>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +135,7 @@ pub(super) fn read(c: &Call) -> Result<Answer, Refusal> {
         .collect();
     let mine = |place: &Place| reader.whole || place.is_inside(reader.place);
     let wants = book.wants.iter().filter(|open| mine(&open.place));
+    let (cards, bookings) = card::seen(c, mine, reader.history)?;
     Ok(answer(&Pool {
         at: book.now,
         carrier,
@@ -143,6 +149,8 @@ pub(super) fn read(c: &Call) -> Result<Answer, Refusal> {
                 rests_until: book.rests_until(open.id),
             })
             .collect(),
+        cards,
+        bookings,
     }))
 }
 

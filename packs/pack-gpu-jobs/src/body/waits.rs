@@ -7,6 +7,7 @@
 //! notice owed to a bound order's return destination is a row that another part delivers.
 
 use super::{Call, answer, encode, numbered, part, parted};
+use crate::fleet::card;
 use crate::forms::waits::{
     AFTER_MS, AFTER_MS_DEFAULT, CHANGE, CURSOR, HISTORY, NOTICE, ORDER_SPELL, QUEUE_SPELL,
 };
@@ -346,7 +347,11 @@ fn observe(call: &Call, after: &After, id: Id, now: Moment) -> Seen {
     let cursor = call.row::<OrderWaitCursor>(&cursor_key(id));
     let placements = after.assignments(id, cursor.as_ref());
     let attempts = placements.keys().copied().collect();
-    let starts = starts(call, id, &placements);
+    let mut starts = starts(call, id, &placements);
+    // A job on a card of the pool has no attempt, and starts there once: that is its first start.
+    if let Some(run) = card::run_of(call, id) {
+        starts.insert(1, run.at);
+    }
     let order: Option<OrderRow> = after.row(&order_key(id));
     let state: Option<OrderStateRow> = after.row(&part(kinds::ORDER_STATE, id, &[]));
     let open: Option<OpenRow> = after.row(&part(kinds::OPEN, id, &[]));
@@ -393,6 +398,10 @@ fn stand(
     let placed_now = after
         .under(&kinds::PLACEMENT, id)
         .any(|(_, draft)| draft.is_some());
+    // A start with no placement is one on a card of the pool: the order is open until that job is over.
+    if placements.is_empty() && !starts.is_empty() {
+        return Stand::Running;
+    }
     if let Some((n, placement)) = placements.last_key_value() {
         let attempt: Option<AttemptRow> = after.row(&numbered(kinds::ATTEMPT, id, *n));
         if attempt.as_ref().is_none_or(|attempt| attempt.end.is_none()) {
@@ -526,6 +535,7 @@ fn guarded(call: &Call, batch: Batch, seen: &Seen) -> Batch {
         part(kinds::OPEN, id, &[]),
         part(kinds::CANCEL, id, &[]),
         part(kinds::ORDER_STATE, id, &[]),
+        card::standing_key(id),
     ];
     let attempts = seen.attempts.iter().flat_map(|n| {
         [

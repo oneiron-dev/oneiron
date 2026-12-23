@@ -160,6 +160,21 @@ impl Booking {
         }
     }
 
+    /// A booking whose start was written down before this process had it in hand: it is watched, and never started
+    /// again.
+    pub fn resumed(id: &str, mode: Mode, device: Device, started_at: u64) -> Booking {
+        let state = ActiveState {
+            started_at,
+            last_beat: started_at,
+            recoveries: 0,
+            usage_s: 0,
+        };
+        Booking {
+            phase: Phase::Active(state),
+            ..Booking::new(id, mode, device, started_at)
+        }
+    }
+
     /// Advances independent stdout and stderr stream byte offsets monotonically.
     pub fn received(&mut self, out: u64, err: u64) {
         self.out = self.out.max(out);

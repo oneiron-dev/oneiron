@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const HOME_IDENTITY: Name = Name::new("gate.internal.home_identity");
-const METER_SETTLEMENT: Name = Name::new("gate.internal.meter_settlement");
+pub(crate) const METER_SETTLEMENT: Name = Name::new("gate.internal.meter_settlement");
 const NAMED_CALL: Name = Name::new("gate.internal.named_call");
 const TALK_PACK: Name = Name::new("talk");
 const TALK_JOB_END: Name = Name::new("talk.turn.job_end");
@@ -29,17 +29,17 @@ const PURPOSE_TALK_CONVERSATION: Purpose = Purpose::new("talk.conversation");
 const VERDICT_MAX_BYTES: usize = 256;
 
 #[derive(Deserialize)]
-struct SettledMeasure {
-    evidence: Id,
-    start: Moment,
-    empty: Moment,
-    charged: u64,
-    receipt: Id,
+pub(crate) struct SettledMeasure {
+    pub(crate) evidence: Id,
+    pub(crate) start: Moment,
+    pub(crate) empty: Moment,
+    pub(crate) charged: u64,
+    pub(crate) receipt: Id,
     cash: Option<u64>,
 }
 
 #[derive(Deserialize)]
-struct MeterSettlement {
+pub(crate) struct MeterSettlement {
     line: Id,
     generation: u64,
     hold: Id,
@@ -49,7 +49,7 @@ struct MeterSettlement {
     compute_seconds: bool,
     quantum_ms: u64,
     units: u64,
-    settled: Option<SettledMeasure>,
+    pub(crate) settled: Option<SettledMeasure>,
 }
 
 #[derive(Serialize)]
@@ -138,7 +138,7 @@ pub(super) fn unread_key(order: Id) -> RowKey {
     part(kinds::RESULT_UNREAD, order, &[])
 }
 
-pub(super) fn call_gate<T: Serialize, O: serde::de::DeserializeOwned>(
+pub(crate) fn call_gate<T: Serialize, O: serde::de::DeserializeOwned>(
     call: &Call,
     verb: &Name,
     args: &T,
