@@ -23,6 +23,7 @@ pub mod linear_blend;
 pub mod match_rank;
 pub mod next_read_policy;
 pub mod passage;
+pub mod plan;
 pub mod ranking_numbers;
 pub mod reply_presentation;
 pub mod rerank_order;
@@ -64,6 +65,18 @@ pub mod verbs {
     pub const RUN_RECORD: Name = Name::new("recall.run.record");
 }
 
+/// The pack's own reads, by the names a leg of a plan calls them (`plan::Leg::read`). They are functions of the body and
+/// no verbs: nothing calls one but a plan, over the view of its ask.
+pub mod arms {
+    use core_pack_api::base::register::Name;
+    pub const WORDS: Name = Name::new("recall.arm.words");
+    pub const VECTOR: Name = Name::new("recall.arm.vector");
+    /// The rows whose clocks meet a window.
+    pub const TIME: Name = Name::new("recall.arm.time");
+    /// The graph, from the seeds; its own word is `links`, how many links it goes.
+    pub const WALK: Name = Name::new("recall.arm.walk");
+}
+
 /// The kinds of rows the pack keeps.
 pub mod kinds {
     use core_pack_api::base::register::Name;
@@ -85,8 +98,8 @@ pub fn run_of(act: core_pack_api::base::Id) -> core_pack_api::base::Id {
 }
 
 /// Its Setting keys. All are NORMAL (the brief's ruling (a)): none stands before one of the four losses. A key is
-/// declared only where code honours it: `recall.effort.profiles` waits for the time rounds, the policy steps and
-/// the rerank (G141, G41); `recall.deadline_ms.call` and `.default` are not declared yet (`NOTES.md`).
+/// declared only where code honours it: an effort is a plan of the code (`plan::Plan::of_effort`), and no key names
+/// another yet; `recall.deadline_ms.call` and `.default` are not declared yet (`NOTES.md`).
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// The effort when the caller names none: `light`, `medium`, `high`, `xhigh`, `max`.
@@ -131,5 +144,10 @@ pub mod words {
     pub const NO_SUCH_HANDLE: Name = Name::new("recall.no_such_handle");
     /// A deadline of zero milliseconds, or an input past a ceiling of the code.
     pub const INPUT_REFUSED: Name = Name::new("recall.input_refused");
-    pub const ERRORS: [Name; 4] = [UNKNOWN_EFFORT, UNKNOWN_FORM, NO_SUCH_HANDLE, INPUT_REFUSED];
+    /// A plan that does not hold together; the refusal says the round and the reason, and nothing was read.
+    pub const PLAN_UNFIT: Name = Name::new("recall.plan_unfit");
+    /// A step of a plan that this body does not run: a reply names it (`plan::NotRun`) and stands without it.
+    pub const STEP_NOT_RUN: Name = Name::new("recall.step_not_run");
+    pub const ERRORS: [Name; 6] =
+        [UNKNOWN_EFFORT, UNKNOWN_FORM, NO_SUCH_HANDLE, INPUT_REFUSED, PLAN_UNFIT, STEP_NOT_RUN];
 }

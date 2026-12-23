@@ -49,8 +49,15 @@ pub struct BlendInput<I> {
 /// The union of every list's candidates, in id order, each with its channel relevance and neutral modulators.
 /// `sparse` names lists scored as a list of `list_length` whose other places are non-hits at 0.
 pub fn candidates_from_ranked_lists<I: Copy + Ord + Hash>(lists: &[Vec<(I, f32)>], sparse: &[usize], list_length: usize) -> Vec<BlendInput<I>> {
+    candidates_from_weighted_lists(lists, &[], sparse, list_length)
+}
+
+/// [`candidates_from_ranked_lists`], where each z of a list counts for the list's weight in the relevance sum; a list
+/// `weights` does not reach counts for 1.
+pub fn candidates_from_weighted_lists<I: Copy + Ord + Hash>(lists: &[Vec<(I, f32)>], weights: &[f64], sparse: &[usize], list_length: usize) -> Vec<BlendInput<I>> {
     let candidates: BTreeSet<I> = lists.iter().flatten().map(|(id, _)| *id).collect();
-    let channels: Vec<(HashMap<I, f64>, f64)> = lists
+    let weight_of = |index: usize| weights.get(index).copied().unwrap_or(1.0);
+    let channels: Vec<(HashMap<I, f64>, f64, f64)> = lists
         .iter()
         .enumerate()
         .filter(|(_, list)| !list.is_empty())
@@ -73,7 +80,7 @@ pub fn candidates_from_ranked_lists<I: Copy + Ord + Hash>(lists: &[Vec<(I, f32)>
                 });
                 let z = |score: f64| scale.map_or(0.0, |(mean, stddev)| (score - mean) / stddev);
                 by_id.values_mut().for_each(|value| *value = z(*value));
-                return (by_id, z(0.0));
+                return (by_id, z(0.0), weight_of(index));
             }
             let mut scores: Vec<f64> = list.iter().map(|(_, score)| f64::from(*score)).collect();
             scores.sort_unstable_by(|left, right| right.total_cmp(left));
@@ -84,14 +91,14 @@ pub fn candidates_from_ranked_lists<I: Copy + Ord + Hash>(lists: &[Vec<(I, f32)>
             let z = |score: f64| scale.map_or(0.0, |(mean, stddev)| (score - mean) / stddev);
             let floor = list.iter().map(|(_, score)| z(f64::from(*score))).fold(f64::INFINITY, f64::min);
             by_id.values_mut().for_each(|value| *value = z(*value));
-            (by_id, floor)
+            (by_id, floor, weight_of(index))
         })
         .collect();
     candidates
         .into_iter()
         .map(|id| BlendInput {
             id,
-            relevance: channels.iter().map(|(by_id, floor)| by_id.get(&id).copied().unwrap_or(*floor)).sum(),
+            relevance: channels.iter().map(|(by_id, floor, weight)| weight * by_id.get(&id).copied().unwrap_or(*floor)).sum(),
             recency: 0.0,
             salience: 0.0,
             confidence: 0.0,
@@ -197,6 +204,26 @@ mod tests {
         text.push((0, 1.0));
         let inputs = candidates_from_ranked_lists(&[hits, text], &[0], LENGTH);
         assert!(relevance_of(&inputs, 0) < relevance_of(&inputs, 1));
+    }
+
+    /// A list counts for its weight: twice the weight of one is that list handed in twice, and weight 0 is no list.
+    #[test]
+    fn a_list_counts_for_its_weight() {
+        let words = vec![(1_u16, 9.0), (2, 4.0), (3, 2.0)];
+        let vector = vec![(1_u16, 0.2), (2, 0.9), (3, 0.4)];
+        let both = [words.clone(), vector.clone()];
+        let of = |weights: &[f64]| candidates_from_weighted_lists(&both, weights, &[], LENGTH);
+        let plain = |lists: &[Vec<(u16, f32)>]| candidates_from_ranked_lists(lists, &[], LENGTH);
+        assert_eq!(of(&[1.0, 1.0]), plain(&both));
+        let twice = plain(&[words.clone(), vector.clone(), vector]);
+        let alone = plain(&[words]);
+        for (weights, same_as) in [([1.0, 2.0], twice), ([1.0, 0.0], alone)] {
+            let weighted = of(&weights);
+            for id in 1..=3 {
+                let apart = relevance_of(&weighted, id) - relevance_of(&same_as, id);
+                assert!(apart.abs() < 1e-12, "row {id} at {weights:?}");
+            }
+        }
     }
 
     proptest! {

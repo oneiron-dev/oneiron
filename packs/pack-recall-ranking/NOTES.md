@@ -58,6 +58,40 @@ against a stand-in of the core for what no test vault holds (`src/body/stand_in_
 the fold cap, the read by time's ceiling, the rows' ceiling, a message hit folded into its turn, the critical row
 kept first by the reader's budget.
 
+## An ask runs by a plan that is data (row an-ask-runs-by-a-plan-that-is-data)
+`src/plan.rs` is the form of a plan and what makes one hold together (`Plan::check`): rounds, each of legs (reads) and a
+process, whose decision is the operations on the set and what comes next. The five efforts are plans too
+(`src/plans/*.json`, read once in the life of the process). `body/plan_of.rs` chooses: the caller's
+(`AskArgs::plan`), else the effort's own. `body/run_plan.rs` is the one runner of every plan, with the operations in
+`body/run_plan/operations.rs`; what follows under "What the body does" is what the legs (steps 3 and 4) and the
+operations (5 to 7) of an effort's plan do, in its order.
+- No part of a plan, and no word in it: the act's view, the status gate, each row once, the ceilings of the code, the
+  rule that a message folds into its turn. Of each number the caller's word stands first, then the plan's, then the
+  Setting's; a plan's tokens never pass the reader's budget in force. A plan that says no cut or no budget is cut to the
+  rows asked and to that budget all the same.
+- The spread over time a caller asks for is made in `Cut`, before the last one cuts, and a row too long is served as its
+  passage in `Pack`, whatever plan is run; a passage bears on the question of the ask and on those its legs say of
+  their own. A leg that says its own number of rows reads by it, however the rows are to be spread.
+- A vector leg reads by the caller's vector, which is of the ask's own words and of no leg's; where the caller hands
+  none, by the one the vault's own embedder makes (`CoreCalls::question_vector`) of the words the leg asks by, the same
+  words once. So the vectors of one ask are of one space, and one set of floors judges them.
+- A plan that does not hold together is refused `recall.plan_unfit` with the round and the reason before anything is
+  read: `Plan::check`, and in `plan_of.rs` the words only one of this body's reads understands (`links`).
+- The deadline is asked before each leg after the first. Past it no leg starts, and what was gathered goes through the
+  operations of the effort's own plan (`partial`). No number of rounds is refused.
+- The reply says the plan its caller handed in (`Reply::plan`: its name, how many rows each leg found, what was not
+  run), and nothing of an effort's own.
+- `body::replies_of_today` holds an effort's own plan to the body it took the place of: 490 asks, with spreads,
+  passages, documents and the vault's own embedder among them, each with the hash of its reply and every read it asked
+  of the core, recorded on that body.
+- NOT BUILT here: a `Program` and a leg of another pack's read (named `recall.step_not_run`: the leg is left out, for a
+  process the effort's own plan answers the whole ask, `degraded`); a saved plan (`PlanAsked::Saved` is refused, no vault
+  keeps one) and a Setting that names one. Another pack's read, asked through the window, needs every holder on the way
+  to hold that read.
+- LEFT OUT by name, while the form keeps their places: learned weights (`Blend::weights` and `Leg::weight` say them by
+  hand), the learned choice of the next read (`Next`), the rerank (`Rerank` is said and not started, G41), the second
+  question (`Leg::question`).
+
 ## What the body does (the design's 3.8, as far as `MemoryCalls` reads today)
 1. Reads the frame (place from the input), the args (ceilings in code: 1 MiB of question, 65,536 dimensions, 1,024
    kinds, 1,024 seeds, 2 MiB of handle), the keys in force (a value it cannot take leaves today's value).
@@ -86,8 +120,8 @@ kept first by the reader's budget.
    one, the best at the list's depth kept. Where the window reads the occurred clock, a claim whose time is over is
    what was asked for: its access factor (step 6) is its age's, not zero.
    Then, from medium effort up, the walk of the graph (`body/walk.rs` over the core's `MemoryCalls::graph_walk`; row
-   recall-walks-the-graph-from-seeds), as many links deep as the effort's `EffortProfile::walk_depth` says (1, 2, 4,
-   10; light walks nowhere). A link is one stored edge between two entities, of a kind that indexes its edges for the
+   recall-walks-the-graph-from-seeds), as many links deep as its leg's `links` says (in the efforts' own plans 1, 2, 4,
+   10; light has no such leg). A link is one stored edge between two entities, of a kind that indexes its edges for the
    graph. The walk starts from the caller's `seeds` that the reader is given, or, when the caller names none, from the
    word read's best rows, as many as the reply may serve. An entity's row seeds itself and a claim its subject; a row
    with no entity (a record) seeds nothing. Its finds are the row of each entity reached (the seeds' own over no link)
@@ -213,10 +247,10 @@ holds the caller's question and the keys of the rows served to it); it is never 
   `recall.partial` is declared. What waits: a deadline in the act's frame (RANK-N2's other half), and the keys
   `recall.deadline_ms.call` and `recall.deadline_ms.default`, still NOT DECLARED (today's 100 and 5,000 ms stand in
   code; declaring them is the next run's first small piece); a caller's zero is still refused.
-- The key `recall.effort.profiles` is NOT DECLARED (the mend run of 3 Dec): none of its numbers changed a read then.
-  `walk_depth` does now (the walk); `time_rounds` waits for the widening of a window by rounds (not built),
-  `policy_steps` for the loop of reads (RANK-N1, G141), `rerank_block` for the rerank (G41). Today's table
-  (`EffortProfile::today`) stands in code.
+- The key `recall.effort.profiles` is NOT DECLARED: what it was to hold is an effort's plan, which is data in the code
+  (`src/plans/*.json`: the walk's links, the rerank's rows). Its two numbers no plan says wait beside what will read
+  them: `time_score::TIME_ROUNDS` for the widening of a window by rounds (not built), `next_read_policy::POLICY_STEPS`
+  for the loop of reads (RANK-N1, G141). The old table (`EffortProfile::today`) is read by tests alone.
 - The walk has no edge to cross in real use yet: `code.edge` (`pack-code-history`), the one kind of edges a shipped
   pack declares, is not indexed for the graph, and no verb writes Memory's own `memory.edge`. Until a pack's edges
   are, a walk adds only the seeds' own entities and what is said about them. It has no ceiling of its own on the edges
@@ -256,11 +290,15 @@ holds the caller's question and the keys of the rows served to it); it is never 
 ## Names other packs lean on
 `recall.ask` and `recall.step`, with their forms field by field: `src/forms.rs` (written out in the job's NAMES.md).
 The reply form `recall.form.reply` (`Reply`, `Why`) is FROZEN, as before the CHANGED (2) lines: eleven fields, seven
-Why values; a caller's exact copy reads every reply (`tests::an_older_callers_copy_of_the_reply`). After them a reply
-may have a tail, `served_as` (the row `recall-packs-passages-and-spreads-by-time`), written only where a text is a
-passage or the rows are spread: a copy of eleven fields reads such a reply by `postcard::from_bytes`, which leaves the
-rest, and one that takes no byte left over has to read past it (`voice`'s `read_answer`; `agent-loop` reads the head
-alone). An ask is twelve fields and a tail, `spread_stretches`, that may be left off. A served row
+Why values; a caller's exact copy reads every reply (`tests::an_older_callers_copy_of_the_reply`). After them, as after
+the twelve fields of an ask, comes a TAIL: the fields added since, in the order their rows landed, written up to the
+last that says something (`forms::ends_in_a_tail`) and each read as saying nothing where the bytes end before it
+(`forms::read_tail`). An ask's: `spread_stretches`, then `plan`. A reply's: `served_as` (the row
+`recall-packs-passages-and-spreads-by-time`), said only where a text is a passage or the rows are spread, then `plan`,
+said only to a caller who handed one in. A copy of eleven fields reads such a reply by `postcard::from_bytes`, which
+leaves the rest, and one that takes no byte left over has to read past it (`voice`'s `read_answer`; `agent-loop` reads
+the head alone). A tail is read only at the end of all, so a step's handle, which holds an ask before other fields, ends
+in the ask's tail itself. A served row
 (`Served`) has eleven fields: `occurred` and `learned` came at its end with the row
 `recall-reads-a-claims-occurred-clock`, in one change with both copies in this tree (`agent-loop`'s `RecallServed`,
 `voice`'s `called::Served`). A copy of nine fields misreads a reply that holds a row; no reply is stored. `Signal`,

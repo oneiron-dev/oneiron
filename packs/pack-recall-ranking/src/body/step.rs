@@ -8,7 +8,8 @@ use super::{Keys, refused};
 use crate::document_ladder::{LadderRef, parse_ladder_ref};
 use crate::empty_reply::empty_reason;
 use crate::forms::{AskArgs, Mark, Read, Reply, Served, Step, StepArgs, Why};
-use crate::forms::{ReadMade, TimeWindow, read_tail};
+use crate::forms::{ReadMade, TimeWindow, ends_in_a_tail, read_tail};
+use crate::plan::PlanAsked;
 use crate::words;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::base::{Id, hex};
@@ -16,7 +17,7 @@ use core_pack_api::rows::memory::{TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
 use core_pack_api::{ActContext, CoreCalls};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 /// Ceiling of the code on a handle's bytes (rule 5).
 pub const HANDLE_BYTES_AT_MOST: usize = 1 << 21;
@@ -24,19 +25,23 @@ pub const HANDLE_BYTES_AT_MOST: usize = 1 << 21;
 /// What a handle holds: the ask and the rows passed over for good: each row served so far, and each row longer than
 /// the reader's whole budget on its own. A row the budget cut only because the rows ranked above it filled the budget
 /// is not passed over: the next step offers it again, in its rank order.
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct Handle {
     #[serde(with = "AskWithoutItsTail")]
     ask: AskArgs,
     passed_over: BTreeSet<RowKey>,
-    /// The tail of the ask, the handle's own tail here: the handle of an ask that names no spread is what it was before
-    /// an ask had one.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_tail")]
+    /// The tail of the ask, the handle's own tail here: the handle of an ask that says nothing in it is what it was
+    /// before an ask had one.
+    #[serde(default, deserialize_with = "read_tail")]
     spread_stretches: Option<u32>,
+    #[serde(default, deserialize_with = "read_tail")]
+    plan: Option<PlanAsked>,
 }
 
+ends_in_a_tail!(Handle { ask, passed_over } then spread_stretches, plan);
+
 /// An ask where more bytes follow it: a tail is read only at the end of all.
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(remote = "AskArgs")]
 struct AskWithoutItsTail {
     question: String,
@@ -53,11 +58,21 @@ struct AskWithoutItsTail {
     form: Option<String>,
     #[serde(skip)]
     spread_stretches: Option<u32>,
+    #[serde(skip)]
+    plan: Option<PlanAsked>,
 }
 
 impl Handle {
-    fn of(ask: AskArgs, passed_over: BTreeSet<RowKey>) -> Handle {
-        Handle { spread_stretches: ask.spread_stretches, ask, passed_over }
+    /// The ask hands its tail to the handle: what is left of it is written as its twelve fields and no byte more.
+    fn of(mut ask: AskArgs, passed_over: BTreeSet<RowKey>) -> Handle {
+        let (spread_stretches, plan) = (ask.spread_stretches.take(), ask.plan.take());
+        Handle { ask, passed_over, spread_stretches, plan }
+    }
+
+    /// The ask, whole again, and the rows passed over.
+    fn opened(self) -> (AskArgs, BTreeSet<RowKey>) {
+        let Handle { ask, passed_over, spread_stretches, plan } = self;
+        (AskArgs { spread_stretches, plan, ..ask }, passed_over)
     }
 }
 
@@ -67,25 +82,23 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
         if bytes.len() > HANDLE_BYTES_AT_MOST {
             return Err(refused(words::NO_SUCH_HANDLE, format!("a handle passes the ceiling of {HANDLE_BYTES_AT_MOST} bytes")));
         }
-        let read: Handle = postcard::from_bytes(bytes).map_err(|_| {
-            refused(words::NO_SUCH_HANDLE, "the handle does not read: start again with a search")
-        })?;
-        let ask = AskArgs { spread_stretches: read.spread_stretches, ..read.ask };
-        Ok(Handle { ask, ..read })
+        postcard::from_bytes(bytes).map_err(|_| refused(words::NO_SUCH_HANDLE, "the handle does not read: start again with a search"))
     };
     let (asked, skip) = match &args.step {
         Step::Stop => return Ok(Reply { mark: Mark::Stopped, ..Reply::default() }),
         Step::Search(asked) => (asked.clone(), BTreeSet::new()),
-        Step::Continue => {
-            let h = handle()?;
-            (h.ask, h.passed_over)
-        }
+        Step::Continue => handle()?.opened(),
         Step::Widen => {
-            let h = handle()?;
-            // From the rows the ask was served under (`recall.rows.default` when it named none); 0 is no cut, and
-            // twice no cut stays no cut.
-            let rows = h.ask.rows.unwrap_or(Keys::read(&cx.settings).rows_default).saturating_mul(2);
-            (AskArgs { rows: Some(rows), ..h.ask }, BTreeSet::new())
+            let (ask, _) = handle()?.opened();
+            // From the rows the ask was served under (its plan's, or `recall.rows.default`, when it named none); 0 is
+            // no cut, and twice no cut stays no cut.
+            let of_plan = match &ask.plan {
+                Some(PlanAsked::Written(plan)) => plan.rows(),
+                _ => None,
+            };
+            let said = ask.rows.or(of_plan);
+            let rows = said.unwrap_or(Keys::read(&cx.settings).rows_default).saturating_mul(2);
+            (AskArgs { rows: Some(rows), ..ask }, BTreeSet::new())
         }
         Step::Drill { row } => return drill(view, core, row, handle()?),
         Step::Expand { reference } => {

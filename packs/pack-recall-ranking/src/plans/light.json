@@ -1,0 +1,44 @@
+{
+  "name": "light",
+  "rounds": [
+    {
+      "gather": [
+        {
+          "read": "recall.arm.words"
+        },
+        {
+          "read": "recall.arm.vector"
+        },
+        {
+          "read": "recall.arm.time"
+        }
+      ],
+      "process": {
+        "Fixed": {
+          "operations": [
+            "Floors",
+            {
+              "NearestNow": {
+                "both_clocks": false
+              }
+            },
+            {
+              "Blend": {}
+            },
+            {
+              "Cut": {
+                "rows": null
+              }
+            },
+            {
+              "Pack": {
+                "tokens": null
+              }
+            }
+          ],
+          "next": "Return"
+        }
+      }
+    }
+  ]
+}

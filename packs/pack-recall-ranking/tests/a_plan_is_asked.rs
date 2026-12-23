@@ -1,0 +1,490 @@
+//! An ask that hands in its plan as data (`pack_recall_ranking::plan`), in a real vault through the base host and the
+//! Gate: the calls are those of the suite beside this one (`recall_ranking/set_up.rs`).
+
+#[path = "recall_ranking/set_up.rs"]
+#[allow(dead_code)]
+mod set_up;
+
+use core_gate::types::CallAnswer;
+use core_pack_api::ActInput;
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::Value as Set;
+use core_pack_api::rows::store::RowKey;
+use pack_recall_ranking::forms::{AskArgs, CutWhy, Mark, Reply, ServedText, Step, StepArgs};
+use pack_recall_ranking::plan::{LegMade, NotRun, PlanRan};
+use pack_recall_ranking::{keys, verbs, words};
+use proofs_host::linking_pack::{link, node};
+use proofs_host::{Vault, decode, done, refused};
+use serde_json::{Value, json};
+use set_up::*;
+
+const TODAY: u64 = 1_797_984_000_000;
+const DAY: u64 = 86_400_000;
+
+/// `question` asked at medium by the plan of these rounds, written out in the call as an agent writes it.
+fn by(question: &str, rounds: Value) -> AskArgs {
+    let plan = json!({ "Written": { "name": "mine", "rounds": rounds } });
+    AskArgs {
+        question: question.into(),
+        effort: Some("medium".into()),
+        plan: Some(serde_json::from_value(plan).expect("a plan reads")),
+        ..AskArgs::default()
+    }
+}
+
+/// One round that makes these legs, does these operations and answers.
+fn once(gather: Value, operations: Value) -> Value {
+    json!([{ "gather": gather, "process": { "Fixed": { "operations": operations, "next": "Return" } } }])
+}
+
+fn words_alone(operations: Value) -> Value {
+    once(json!([{ "read": "recall.arm.words" }]), operations)
+}
+
+fn served(reply: &Reply) -> Vec<&RowKey> {
+    reply.rows.iter().map(|row| &row.key).collect()
+}
+
+fn made(round: u32, leg: &str, hits: u32) -> LegMade {
+    LegMade {
+        round,
+        leg: leg.into(),
+        hits,
+    }
+}
+
+fn ran(reply: &Reply) -> &PlanRan {
+    reply
+        .plan
+        .as_ref()
+        .expect("the reply names the plan it was asked by")
+}
+
+/// Four rows, each linked to the next, written a month before the ask, so that none is among the rows nearest now.
+fn chain() -> (Vault, [RowKey; 4]) {
+    let mut vault = opened_with_links();
+    vault.machine.at(TODAY - 30 * DAY);
+    let nodes = [
+        ("n1", "a heron by the weir"),
+        ("n2", "the old mill"),
+        ("n3", "the orchard gate"),
+        ("n4", "a barn"),
+    ];
+    let rows = nodes.map(|(origin, label)| node(&mut vault, origin, label, home()));
+    for ends in rows.windows(2) {
+        link(&mut vault, &ends[0], &ends[1], home());
+    }
+    vault.machine.at(TODAY);
+    (vault, rows)
+}
+
+#[test]
+fn the_same_question_reaches_as_far_as_the_plan_handed_in_says() {
+    let (mut vault, [a, b, c, d]) = chain();
+    let own = AskArgs {
+        effort: Some("medium".into()),
+        ..light("heron")
+    };
+    let plain = ask(&mut vault, &own);
+    assert_eq!(
+        (served(&plain), &plain.plan),
+        (vec![&a, &b], &None),
+        "{plain:?}"
+    );
+
+    let mut medium: Value =
+        serde_json::from_str(include_str!("../src/plans/medium.json")).expect("json");
+    let written = |plan: &Value| {
+        let plan = serde_json::from_value(json!({ "Written": plan })).expect("a plan reads");
+        AskArgs {
+            plan: Some(plan),
+            ..own.clone()
+        }
+    };
+    let as_it_is = ask(&mut vault, &written(&medium));
+    assert_eq!(
+        Reply {
+            plan: None,
+            ..as_it_is
+        },
+        plain,
+        "medium's own plan, handed in"
+    );
+
+    medium["rounds"][0]["gather"][3]["with"]["links"] = json!("3");
+    let further = ask(&mut vault, &written(&medium));
+    let mut found = served(&further);
+    assert_eq!(found.remove(0), &a, "the match stands first");
+    found.sort();
+    let mut linked = [&b, &c, &d];
+    linked.sort();
+    assert_eq!(found, linked, "{further:?}");
+    let legs = vec![
+        made(1, "recall.arm.words", 1),
+        made(1, "recall.arm.walk", 3),
+    ];
+    let said = PlanRan {
+        name: "medium".into(),
+        version: None,
+        legs,
+        not_run: Vec::new(),
+    };
+    assert_eq!((ran(&further), further.mark), (&said, Mark::Full));
+
+    let gather = medium["rounds"][0]["gather"].as_array_mut().expect("legs");
+    gather.truncate(1);
+    let of_words = ask(&mut vault, &written(&medium));
+    assert_eq!(served(&of_words), [&a]);
+    assert_eq!(ran(&of_words).legs, [made(1, "recall.arm.words", 1)]);
+}
+
+/// The refusal at the door; that nothing was read is held beside the body (`run_plan_tests`).
+#[test]
+fn a_plan_that_does_not_hold_together_is_refused_at_the_door_with_its_round() {
+    let mut vault = opened();
+    let words = json!({ "read": "recall.arm.words" });
+    let args = by("heron", once(json!([words, words]), json!([])));
+    let refusal = refused(ask_answer(&mut vault, None, &args, home()));
+    assert_eq!(refusal.word, words::PLAN_UNFIT);
+    assert!(
+        refusal.why.contains("round 1: two legs are named"),
+        "{refusal:?}"
+    );
+}
+
+/// A leg says its own question, kinds, places and rows, and may only narrow what the ask looks in.
+#[test]
+fn a_leg_reads_by_what_it_says_and_never_wider_than_its_ask() {
+    let mut vault = opened();
+    let heron = record(&mut vault, "r1", "a heron by the weir");
+    let mill = record(&mut vault, "r2", "the old mill, seen from the weir");
+    let away = record_at(&mut vault, "r3", "a heron far from here", elsewhere());
+    let leg = |name: &str, more: Value| {
+        let mut leg = json!({ "read": "recall.arm.words", "named": name });
+        leg.as_object_mut()
+            .expect("a leg")
+            .append(&mut more.as_object().expect("fields").clone());
+        leg
+    };
+    let legs = json!([
+        leg("here", json!({ "inside": [home()] })),
+        leg("mills", json!({ "question": "mill" })),
+        leg("one", json!({ "question": "weir", "rows": 1 })),
+        leg("claims", json!({ "kinds": ["memory.claim"] })),
+    ]);
+    let reply = ask(&mut vault, &by("heron", once(legs.clone(), json!([]))));
+    assert_eq!(
+        served(&reply),
+        [&heron, &mill],
+        "each once, as the legs found them: {reply:?}"
+    );
+    let hits = [("here", 1), ("mills", 1), ("one", 1), ("claims", 0)];
+    assert_eq!(ran(&reply).legs, hits.map(|(leg, hits)| made(1, leg, hits)));
+
+    // The ask looks for claims alone: a leg that names records finds none.
+    let records = json!([leg("records", json!({ "kinds": ["memory.record"] }))]);
+    let kinds = vec![Name::new("memory.claim")];
+    let narrow = AskArgs {
+        kinds,
+        ..by("heron", once(records, json!([])))
+    };
+    assert_eq!(ran(&ask(&mut vault, &narrow)).legs, [made(1, "records", 0)]);
+    let everywhere = ask(&mut vault, &by("heron", words_alone(json!([]))));
+    assert!(served(&everywhere).contains(&&away), "{everywhere:?}");
+}
+
+/// The first round keeps its best row, and the second walks from that one alone.
+#[test]
+fn a_round_goes_on_from_the_set_the_round_before_it_left() {
+    let mut vault = opened_with_links();
+    let near = node(&mut vault, "n1", "heron", home());
+    let far = node(
+        &mut vault,
+        "n2",
+        "a heron seen once from the long road by the weir",
+        home(),
+    );
+    let mill = node(&mut vault, "n3", "the old mill", home());
+    let barn = node(&mut vault, "n4", "a barn", home());
+    link(&mut vault, &near, &mill, home());
+    link(&mut vault, &far, &barn, home());
+    let blend = json!({ "Blend": {} });
+    let rounds = json!([
+        {
+            "gather": [{ "read": "recall.arm.words" }],
+            "process": { "Fixed": {
+                "operations": ["Floors", blend, { "Cut": { "rows": 1 } }],
+                "next": { "Again": { "gather": [{ "read": "recall.arm.walk" }] } }
+            } }
+        },
+        { "process": { "Fixed": { "operations": [blend, { "Cut": { "rows": 9 } }], "next": "Return" } } }
+    ]);
+    let reply = ask(&mut vault, &by("heron", rounds));
+    assert_eq!(served(&reply), [&near, &mill], "{reply:?}");
+    let legs = [
+        made(1, "recall.arm.words", 2),
+        made(2, "recall.arm.walk", 1),
+    ];
+    assert_eq!(ran(&reply).legs, legs);
+    let cut: Vec<(&RowKey, CutWhy)> = reply.cut.iter().map(|cut| (&cut.key, cut.why)).collect();
+    assert_eq!(
+        cut,
+        [(&far, CutWhy::Rows)],
+        "what the first round cut is named"
+    );
+}
+
+/// Nobody's question goes unanswered because of a plan: a leg this body does not make is left out and named; for a
+/// process it does not run, the effort's own plan answers.
+#[test]
+fn a_step_that_is_not_run_is_named_and_the_question_is_answered() {
+    let (mut vault, [a, b, _, _]) = chain();
+    let not_run = |round, step: &str| NotRun {
+        round,
+        step: step.into(),
+        word: words::STEP_NOT_RUN,
+    };
+
+    let legs = json!([{ "read": "notes.near", "named": "notes" }, { "read": "recall.arm.words" }]);
+    let left_out = ask(
+        &mut vault,
+        &by("heron", once(legs, json!([{ "Blend": {} }]))),
+    );
+    assert_eq!(
+        (served(&left_out), left_out.mark),
+        (vec![&a], Mark::Degraded)
+    );
+    assert_eq!(ran(&left_out).legs, [made(1, "recall.arm.words", 1)]);
+    assert_eq!(ran(&left_out).not_run, [not_run(1, "notes")]);
+
+    let program = json!([{ "process": { "Program": { "code": "finish(null)" } } }]);
+    let answered = ask(&mut vault, &by("heron", program));
+    assert_eq!(
+        (served(&answered), answered.mark),
+        (vec![&a, &b], Mark::Degraded)
+    );
+    let said = PlanRan {
+        name: "mine".into(),
+        version: None,
+        legs: vec![],
+        not_run: vec![not_run(1, "process")],
+    };
+    assert_eq!(ran(&answered), &said);
+}
+
+/// Of each number the caller's word stands before the plan's, and the plan's before the Setting's; no plan passes the
+/// reader's budget in force.
+#[test]
+fn a_number_is_the_callers_then_the_plans_then_the_settings() {
+    let mut vault = opened();
+    for n in 1..=3 {
+        record(
+            &mut vault,
+            &format!("r{n}"),
+            &format!("a heron, number {n}"),
+        );
+    }
+    let plan = |rows: Value, tokens: Value| {
+        by(
+            "heron",
+            words_alone(
+                json!([{ "Blend": {} }, { "Cut": { "rows": rows } }, { "Pack": { "tokens": tokens } }]),
+            ),
+        )
+    };
+    let mut count = |args: &AskArgs| ask(&mut vault, args).rows.len();
+    assert_eq!(
+        count(&plan(json!(null), json!(null))),
+        3,
+        "the Setting's twenty"
+    );
+    assert_eq!(count(&plan(json!(1), json!(null))), 1, "the plan's one");
+    assert_eq!(
+        count(&AskArgs {
+            rows: Some(2),
+            ..plan(json!(1), json!(null))
+        }),
+        2
+    );
+    assert_eq!(
+        count(&plan(json!(null), json!(10))),
+        1,
+        "ten tokens hold one row"
+    );
+    assert_eq!(
+        count(&AskArgs {
+            reader_tokens: Some(0),
+            ..plan(json!(null), json!(10))
+        }),
+        3
+    );
+    let ten_tokens = Set::Map([("default".to_owned(), Set::Int(10))].into());
+    done(
+        vault.set(None, keys::READER_BUDGET, ten_tokens),
+        &core_gate::core_body::part_a::setting::SET,
+    );
+    assert_eq!(
+        ask(&mut vault, &plan(json!(null), json!(9_000))).rows.len(),
+        1
+    );
+    let no_pack = by("heron", words_alone(json!([])));
+    assert_eq!(
+        ask(&mut vault, &no_pack).rows.len(),
+        1,
+        "nor does one that says nothing of it"
+    );
+}
+
+/// A pack with nothing left to serve says why as the one before it did, in its round or the round before.
+#[test]
+fn what_an_earlier_pack_cut_is_still_why_nothing_is_served() {
+    let mut vault = opened();
+    record(&mut vault, "r1", "a heron by the weir");
+    done(
+        vault.set(None, keys::PASSAGE_TOKENS, Set::Int(0)),
+        &core_gate::core_body::part_a::setting::SET,
+    );
+    let words = json!([{ "read": "recall.arm.words" }]);
+    let one = json!({ "Pack": { "tokens": 1 } });
+    let all = json!({ "Pack": { "tokens": null } });
+    let in_its_round = once(words.clone(), json!([one, all]));
+    let first = json!({ "operations": [one], "next": { "Again": {} } });
+    let second = json!({ "operations": [all], "next": "Return" });
+    let in_the_round_before = json!([
+        { "gather": words, "process": { "Fixed": first } },
+        { "process": { "Fixed": second } }
+    ]);
+    for rounds in [in_its_round, in_the_round_before] {
+        let reply = ask(&mut vault, &by("heron", rounds));
+        let cut: Vec<CutWhy> = reply.cut.iter().map(|cut| cut.why).collect();
+        assert_eq!(
+            (reply.mark, cut),
+            (Mark::Degraded, vec![CutWhy::ReaderBudget])
+        );
+        let empty = reply.empty.expect("why nothing is served");
+        assert!(empty.hint.contains("token_budget"), "{empty:?}");
+    }
+}
+
+/// What the caller asks of time, and what the vault says of long rows, hold whatever plan is run: the rows are spread
+/// before the last cut, and a long one is served as the piece that bears on what was asked, here by a leg alone.
+#[test]
+fn a_plans_rows_are_spread_over_time_and_a_long_one_is_served_as_its_passage() {
+    let mut vault = opened();
+    vault.machine.at(TODAY - 30 * DAY);
+    let field = " Water stood in the lower field and nothing was sown there.".repeat(40);
+    let words = format!("Minutes of the day.{field} A heron by the weir.{field}");
+    let long = record(&mut vault, "long", &words);
+    vault.machine.at(TODAY - DAY);
+    for n in 1..=3 {
+        record(&mut vault, &format!("r{n}"), "a heron, a heron");
+    }
+    vault.machine.at(TODAY);
+    let legs = json!([{ "read": "recall.arm.words", "question": "heron" }]);
+    let best_first = by(
+        "",
+        once(legs, json!([{ "Blend": {} }, { "Cut": { "rows": 2 } }])),
+    );
+    let plain = ask(&mut vault, &best_first);
+    assert!(
+        plain.rows.len() == 2 && !served(&plain).contains(&&long),
+        "the rows of one day fill it: {plain:?}"
+    );
+
+    let spread = AskArgs {
+        spread_stretches: Some(2),
+        ..best_first
+    };
+    let reply = ask(&mut vault, &spread);
+    let at = served(&reply).iter().position(|key| **key == long);
+    let at = at.expect("the row of a month before has its turn");
+    let said = reply.served_as.as_ref().expect("a passage and a spread");
+    assert_eq!((reply.rows.len(), said.spread_stretches), (2, Some(2)));
+    assert!(matches!(said.texts[at], ServedText::Passage { .. }));
+    let text = &reply.rows[at].text;
+    assert!(text.contains("A heron by the weir"), "{text}");
+    assert!(!text.contains("Minutes"), "not its head: {text}");
+}
+
+/// An order names rows by their number as the set stands: each once, the rest not served; `ByTime` then puts what is
+/// served in the order of its time, and `Nothing` serves none of it.
+#[test]
+fn an_order_places_rows_by_number_and_time_and_nothing_abstains() {
+    let mut vault = opened();
+    for n in 1..=3 {
+        vault.machine.at(TODAY + n * DAY);
+        record(&mut vault, &format!("r{n}"), "a heron");
+    }
+    let found = ask(&mut vault, &by("heron", words_alone(json!([]))));
+    let [newest, between, oldest] = served(&found)[..] else {
+        panic!("three rows: {found:?}")
+    };
+    let at = |row: u32, score: f32| json!({ "row": row, "score": score });
+    let order = json!({ "Order": { "rows": [at(2, 0.5), at(0, 0.25), at(2, 0.125), at(7, 0.1)] } });
+    let ordered = ask(&mut vault, &by("heron", words_alone(json!([order]))));
+    assert_eq!(served(&ordered), [oldest, newest]);
+    let scores: Vec<f32> = ordered.rows.iter().map(|row| row.score).collect();
+    assert_eq!(scores, [0.5, 0.25]);
+
+    let by_time = ask(
+        &mut vault,
+        &by(
+            "heron",
+            words_alone(json!([{ "Cut": { "rows": 2 } }, "ByTime"])),
+        ),
+    );
+    assert_eq!(
+        served(&by_time),
+        [between, newest],
+        "cut by rank, then put by time"
+    );
+    let mut nothing = words_alone(json!([]));
+    nothing[0]["process"]["Fixed"]["next"] = json!("Nothing");
+    let abstained = ask(&mut vault, &by("heron", nothing));
+    assert_eq!((abstained.mark, abstained.rows.len()), (Mark::Abstained, 0));
+}
+
+/// The handle of a step holds the plan: each step goes by it, from the rows it says to serve.
+#[test]
+fn a_step_goes_on_by_the_plan_of_its_ask() {
+    let mut vault = opened();
+    for n in 1..=3 {
+        record(
+            &mut vault,
+            &format!("r{n}"),
+            &format!("a heron, number {n}"),
+        );
+    }
+    let mut step = |handle: Option<Vec<u8>>, step: Step| -> Reply {
+        let args = postcard::to_allocvec(&StepArgs { handle, step }).expect("plain data");
+        let frame = ActInput {
+            place: Some(home()),
+            args,
+            ..ActInput::default()
+        };
+        match vault.call(None, verbs::STEP, frame, home()) {
+            CallAnswer::Done { output, .. } => decode(&output),
+            other => panic!("the step was not answered: {other:?}"),
+        }
+    };
+    let one = by(
+        "heron",
+        words_alone(json!([{ "Blend": {} }, { "Cut": { "rows": 1 } }])),
+    );
+    let first = step(None, Step::Search(one));
+    let second = step(first.handle.clone(), Step::Continue);
+    let third = step(second.handle.clone(), Step::Continue);
+    let mut rows: Vec<&RowKey> = [&first, &second, &third]
+        .into_iter()
+        .flat_map(served)
+        .collect();
+    rows.sort();
+    rows.dedup();
+    assert_eq!(rows.len(), 3, "one row a step, none twice");
+    assert_eq!(ran(&third).legs, [made(1, "recall.arm.words", 3)]);
+    assert_eq!(
+        step(first.handle, Step::Widen).rows.len(),
+        2,
+        "twice the plan's one"
+    );
+}

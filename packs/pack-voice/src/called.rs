@@ -160,8 +160,8 @@ pub struct TurnPosted {
     pub turn: Id,
 }
 
-// NAMES[recall-ranking]: `recall.form.ask_args`, its twelve fields in order. Its tail, a spread of the rows over time, is
-// not asked for here: an ask without it ends at these.
+// NAMES[recall-ranking]: `recall.form.ask_args`, its twelve fields in order. Its tail, a spread of the rows over time and
+// a plan, is not asked for here: an ask without it ends at these.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AskArgs {
     pub question: String,
@@ -194,7 +194,7 @@ pub enum Clock {
 }
 
 // NAMES[recall-ranking]: `recall.form.reply`, its eleven fields in order. This pack reads `mark` and `text`; the
-// rest is spelt so that the bytes read. A reply may say more after them, its tail: [`ServedAs`].
+// rest is spelt so that the bytes read. A reply may say more after them, its tail: [`ServedAs`], then [`PlanRan`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reply {
     pub mark: Mark,
@@ -221,6 +221,36 @@ pub struct ServedAs {
 pub enum ServedText {
     Whole,
     Passage { whole: String },
+}
+
+/// The end of the tail of a reply made by a plan that was handed in, and not by its effort's own. This pack reads past it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanRan {
+    pub name: String,
+    pub version: Option<PlanVersion>,
+    pub legs: Vec<LegMade>,
+    pub not_run: Vec<NotRun>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanVersion {
+    pub plan: Id,
+    pub version: u32,
+    pub row: RowKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegMade {
+    pub round: u32,
+    pub leg: String,
+    pub hits: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotRun {
+    pub round: u32,
+    pub step: String,
+    pub word: Name,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -16,6 +16,46 @@ Ranked search: the rows of the vault that bear on a question, best first, and wh
 - The reply has a mark: `full`; `degraded` (a read or a model stage was not made: the reply names which and why);
   `abstained` (nothing bears on the question: no row is served, never an invented one);
   `skipped` (the reader's budget is `none`). Nothing found is an empty list with its reason.
+- An ask runs by a plan. Each effort is one; hand in `plan` to have the question searched by yours instead. It is data,
+  written out in the call and kept nowhere, so you can try one. This one finds rows by the question and by words of its
+  own, walks three links from the five best, and serves ten:
+
+```json
+{"Written": {
+  "name": "two questions, then three links",
+  "rounds": [
+    {"gather": [
+       {"read": "recall.arm.words"},
+       {"read": "recall.arm.words", "named": "the boat", "question": "boat mooring", "weight": 500}],
+     "process": {"Fixed": {
+       "operations": ["Floors", {"Blend": {}}, {"Cut": {"rows": 5}}],
+       "next": {"Again": {}}}}},
+    {"gather": [{"read": "recall.arm.walk", "with": {"links": "3"}}],
+     "process": {"Fixed": {
+       "operations": [{"Blend": {}}, {"Cut": {"rows": 10}}, {"Pack": {"tokens": null}}],
+       "next": "Return"}}}
+  ]
+}}
+```
+
+  - A round makes its legs in order (`gather`); what they find joins one set. Its process says what is done to the set,
+    in order, and what comes `next`: `"Return"`, `"Nothing"` (the reply abstains) or `{"Again": {}}` (the next round).
+  - The reads: `recall.arm.words`, `recall.arm.vector` (by the vector you hand in, else by the one the vault's own
+    embedder makes of the words), `recall.arm.time` (in a window), `recall.arm.walk` (its own word is `links`). A leg
+    may say its own `question`, `kinds`, `inside` (places), `seeds`, `window`, `rows` and `weight` (thousandths); what
+    it leaves out is the ask's, and it never looks wider than the ask. Two legs of one read in one round need names of
+    their own (`named`).
+  - The operations: `"Floors"`, `{"NearestNow": {"both_clocks": false}}`, `{"Blend": {}}`, `{"Rerank": {"rows": 30}}`,
+    `{"Order": {"rows": [..]}}`, `{"Cut": {"rows": 10}}`, `{"Pack": {"tokens": 2000}}`, `"ByTime"`. A number you say in the
+    call wins over the plan's, the plan's over the vault's; none passes the reader's budget. A spread over time you ask
+    for is made before the last cut.
+  - The reply's `plan` names it and says how many rows each leg found. A plan that does not hold together is refused
+    `recall.plan_unfit` with the round and the reason, and nothing is read.
+  - Not run yet: the read of another pack (the leg is left out) and a `Program` (the effort's own plan answers); the
+    reply is then `degraded` and names the step under `not_run`. A saved plan is refused. Another pack's read will need
+    every holder on the way to hold that read: you, the agent whose window the ask is made in, and this pack.
+  - Left out, by name, while the form keeps their places: weights learned from use (`Blend`), a learned choice of the next
+    read (`next`), the rerank (`Rerank`), a second question written by a model (a leg's `question`).
 - `recall.step` is one step of your own loop: search, continue (the next rows), widen (twice the rows), drill (the
   rows a served row was written from), expand (the whole words of a row served as a passage), stop. Hand each step the
   handle the last one answered.

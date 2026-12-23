@@ -2,9 +2,15 @@
 //! and `core.memory()`, ranks what it is handed and never widens. It writes nothing: both verbs are reads.
 
 mod ask;
+mod plan_of;
 mod render;
+mod run_plan;
 mod step;
 mod walk;
+#[cfg(test)]
+mod replies_of_today;
+#[cfg(test)]
+mod run_plan_tests;
 #[cfg(test)]
 mod stand_in_tests;
 

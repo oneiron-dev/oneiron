@@ -13,10 +13,11 @@ and 5.0 s cold. The tests take 0.57 to 0.74 s after a one-line edit (build and r
 ## Which modules the body calls (the mend run of 3 Dec 2026)
 
 Called by the body (`src/body.rs`, `src/body/`): `blend_signals` (`recency`), `budget_cut` (`select_critical_first`,
-the cut to the reader's budget), `claim_decay` (`access_factor`, `AgingPolicies`), `effort_plan` (`plan_reads`),
+the cut to the reader's budget), `claim_decay` (`access_factor`, `AgingPolicies`), `effort_plan` (`Effort`, `NowAnchor`;
+which reads an effort makes is its plan, `src/plans/*.json`, which a test holds against `plan_reads`),
 `empty_reply`, `evidence_floors` (`reply_abstains`, the floors), `linear_blend`, `match_rank`, `reply_presentation`
 (efforts, forms, the deadline's zero), `time_score` (the read by time, `fusion_fetch_limit`, `scoped_word_read_limit`),
-`turn_fold` (`AskedKinds`, `fold_messages_into_turns`). The status gate of old `pipeline/filters.rs` lines 23 to 156
+`turn_fold` (`AskedKinds`, `fold_messages_into_turns`). `plan` is no port: it is the form of an ask's plan. The status gate of old `pipeline/filters.rs` lines 23 to 156
 is ported in the body itself (`body/ask.rs` `status_cut`): it reads a claim row, so it is not a pure module.
 
 Ported, not called (one line each, with what it waits for):
@@ -27,7 +28,7 @@ Ported, not called (one line each, with what it waits for):
 - `document_ladder`: `parse_ladder_ref` is called for a row's own key (`Step::Expand` opens the whole of a row served as
   a passage); the rest waits for a read of a document's rungs (their references are answered NEW).
 - `next_read_policy`: ported, not called: waits for the loop of reads over run rows (RANK-N1) and the learned fit
-  (G141).
+  (G141). The steps an effort may take are kept beside it (`POLICY_STEPS`).
 - `ranking_numbers`: ported, not called: waits for the scoring numbers as one Setting written on each run row
   (RANK-N1); the body reads the two numbers it uses as constants of `evidence_floors`.
 - `rerank_order`: ported, not called: waits for the rerank, a model stage (G41).
@@ -72,7 +73,7 @@ Each entry gives: the old lines, the module, its public functions, the rules tha
   `pipeline/support.rs` lines 113 to 214 (about 270 old lines; 250 new).
   `proximity_weights(now, anchor_end, alpha_base, alpha_range, alpha_tau_secs) -> (f64, f64)`;
   `learned_window(clock, anchor, learned) -> Result<(u64, u64), LearnedWindowMissing>`;
-  `next_round_sigma(sigma) -> u64`;
+  `next_round_sigma(sigma) -> u64` and `TIME_ROUNDS` (nothing widens a window by rounds yet);
   `score_by_time<I>(row: I, clocks: RowClocks, scoring: &TimeScoring) -> TimeScore<I>`;
   `compare_time_scores`, `sort_time_scores`, `retain_best_time_scores(scores, keep)`;
   `normalize_range`, `midpoint`, `effective_range_width`, `window_radius(range_width, sigma)`,
@@ -90,7 +91,8 @@ Each entry gives: the old lines, the module, its public functions, the rules tha
 - **`effort_plan`** stands for `pipeline/builder_effort.rs` lines 59 to 98, the effort table of
   `crates/oneiron-verb-wire/src/memory/recall/mod.rs` lines 20 to 83, and `pipeline/types.rs` lines 46 to 86
   (about 145 old lines; 171 new: the two tables are kept whole as defaults of Settings).
-  `Effort::{name, from_name, reranks}`; `EffortProfile::today(effort)`;
+  `Effort::{name, from_name, reranks}`; `NowAnchor::of(both_clocks, at, rows)`; and, read by tests alone since an
+  effort is a plan that is data: `EffortProfile::today(effort)`,
   `plan_reads(effort, profile, caller_named_window, now, rows) -> ReadPlan`;
   `half_life_days(table, kind) -> f32`; `HALF_LIFE_DAYS_BY_KIND`.
   - Open: the kind names in `HALF_LIFE_DAYS_BY_KIND` are the old engine's (`// NAMES[memory]`).

@@ -135,6 +135,7 @@ fn an_ask_of_recall_is_written_and_its_reply_read_byte_for_byte_as_recall_does()
         deadline_ms: Some(5),
         form: Some("txt".to_string()),
         spread_stretches: None,
+        plan: None,
     };
     assert_eq!(bytes(&ours), bytes(&theirs));
 
@@ -176,6 +177,7 @@ fn an_ask_of_recall_is_written_and_its_reply_read_byte_for_byte_as_recall_does()
         text: Some("the text".to_string()),
         handle: Some(vec![11]),
         served_as: None,
+        plan: None,
     };
     let read: mine::Reply =
         postcard::from_bytes(&bytes(&reply)).expect("this crate reads recall's reply");
@@ -194,4 +196,43 @@ fn an_ask_of_recall_is_written_and_its_reply_read_byte_for_byte_as_recall_does()
         postcard::from_bytes(&bytes(&reply)).expect("this crate reads the tail of recall's reply");
     assert!(read.1.is_some());
     assert_eq!(bytes(&read), bytes(&reply));
+}
+
+/// The end of a reply made by a plan, as recall writes it: after what it says of its passages, or that it says nothing.
+#[test]
+fn the_plan_a_reply_of_recall_was_made_by_reads_byte_for_byte() {
+    use pack_recall_ranking::forms::{Reply, ServedAs, ServedText};
+    use pack_recall_ranking::plan::{LegMade, NotRun, PlanRan, PlanVersion};
+    let ran = PlanRan {
+        name: "three links".to_string(),
+        version: Some(PlanVersion {
+            plan: Id::of(Purpose::new("voice.tests"), &[b"plan"]),
+            version: 2,
+            row: RowKey::new(Name::new("memory.record"), vec![4]),
+        }),
+        legs: vec![LegMade {
+            round: 1,
+            leg: "recall.arm.words".to_string(),
+            hits: 3,
+        }],
+        not_run: vec![NotRun {
+            round: 1,
+            step: "process".to_string(),
+            word: pack_recall_ranking::words::STEP_NOT_RUN,
+        }],
+    };
+    let spread = ServedAs {
+        texts: vec![ServedText::Whole],
+        spread_stretches: Some(12),
+    };
+    for served_as in [None, Some(spread)] {
+        let reply = Reply {
+            served_as,
+            plan: Some(ran.clone()),
+            ..Reply::default()
+        };
+        let read: (mine::Reply, Option<mine::ServedAs>, Option<mine::PlanRan>) =
+            postcard::from_bytes(&bytes(&reply)).expect("this crate reads the whole tail");
+        assert_eq!(bytes(&read), bytes(&reply));
+    }
 }

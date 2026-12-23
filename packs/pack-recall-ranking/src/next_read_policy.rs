@@ -5,6 +5,10 @@
 //! set of moves a learned choice may pick from. A learned pick cannot buy steps, pass over a weak reply's
 //! abstention or widen a filter the caller set: it only ever picks among the moves the seeded rule allows.
 
+/// How many steps the choice of the next read may take at each effort, from light to max. Nothing takes one yet: it
+/// waits for the body to ask this rule between two rounds of a plan.
+pub const POLICY_STEPS: [usize; 5] = [1, 2, 3, 5, 12];
+
 /// A move of the loop of reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NextRead {

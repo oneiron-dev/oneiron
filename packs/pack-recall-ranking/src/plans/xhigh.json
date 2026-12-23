@@ -1,0 +1,55 @@
+{
+  "name": "xhigh",
+  "rounds": [
+    {
+      "gather": [
+        {
+          "read": "recall.arm.words"
+        },
+        {
+          "read": "recall.arm.vector"
+        },
+        {
+          "read": "recall.arm.time"
+        },
+        {
+          "read": "recall.arm.walk",
+          "with": {
+            "links": "4"
+          }
+        }
+      ],
+      "process": {
+        "Fixed": {
+          "operations": [
+            "Floors",
+            {
+              "NearestNow": {
+                "both_clocks": false
+              }
+            },
+            {
+              "Blend": {}
+            },
+            {
+              "Rerank": {
+                "rows": 50
+              }
+            },
+            {
+              "Cut": {
+                "rows": null
+              }
+            },
+            {
+              "Pack": {
+                "tokens": null
+              }
+            }
+          ],
+          "next": "Return"
+        }
+      }
+    }
+  ]
+}

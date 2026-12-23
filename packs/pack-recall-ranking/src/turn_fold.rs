@@ -9,8 +9,6 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
-use crate::match_rank::ScorePart;
-
 /// What a row stands as once folded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Folded<I> {
@@ -25,10 +23,10 @@ pub enum Folded<I> {
 /// Puts each message's turn in its place and keeps one row per turn, at the best place any of them held;
 /// answers the messages each turn took in, best first, so its item can quote the words that matched. The
 /// turn takes in each message's evidence too, the better score on a read both carry, so the no-match check
-/// and the run row see the words that matched on the row that now holds them.
-pub fn fold_messages_into_turns<I: Copy + Eq + Hash>(
+/// and the run row see the words that matched on the row that now holds them. `P` names the read a score came from.
+pub fn fold_messages_into_turns<I: Copy + Eq + Hash, P: Copy + PartialEq>(
     rows: &mut Vec<(I, f32)>,
-    evidence: &mut HashMap<I, Vec<(ScorePart, f32)>>,
+    evidence: &mut HashMap<I, Vec<(P, f32)>>,
     mut fold_of: impl FnMut(&I) -> Folded<I>,
 ) -> HashMap<I, Vec<I>> {
     let mut cited: HashMap<I, Vec<I>> = HashMap::new();
@@ -55,7 +53,7 @@ pub fn fold_messages_into_turns<I: Copy + Eq + Hash>(
 }
 
 /// Adds a message's evidence to its turn's, keeping the better score on a read both carry.
-pub fn carry_evidence(turn: &mut Vec<(ScorePart, f32)>, message: &[(ScorePart, f32)]) {
+pub fn carry_evidence<P: Copy + PartialEq>(turn: &mut Vec<(P, f32)>, message: &[(P, f32)]) {
     for &(part, score) in message {
         match turn.iter_mut().find(|(held, _)| *held == part) {
             Some(held) if score > held.1 => held.1 = score,

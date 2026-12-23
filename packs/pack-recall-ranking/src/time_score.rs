@@ -79,6 +79,10 @@ pub fn learned_window(
     }
 }
 
+/// How many rounds a window by time widens, by the old table. Nothing widens one yet: it waits beside the sigma of the
+/// next round.
+pub const TIME_ROUNDS: usize = 3;
+
 /// The sigma of the next round of a widening window: twice this one, never zero.
 pub fn next_round_sigma(sigma: u64) -> u64 {
     sigma.saturating_mul(2).max(1)

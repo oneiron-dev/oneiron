@@ -2,10 +2,12 @@
 //! bytes), in postcard. Frozen for the packs that call them (`context-board`, `meetings`, `voice`): a field is never
 //! added in the middle, a value of an enum only at its end; the core never reads them. `Served` took its two times at
 //! its end in one change with every copy of it in this tree (`agent-loop`, `voice`): postcard reads the fields in order,
-//! so a copy without them misreads a reply that holds a row. `AskArgs` and `Reply` each end in a TAIL (`read_tail`), a
-//! last field that writes no byte where it says nothing: such an ask or reply is the bytes of the form before it, and
-//! one that ends before its tail is read as saying nothing there.
+//! so a copy without them misreads a reply that holds a row. `AskArgs` and `Reply` each end in a TAIL, the fields added
+//! since, in the order they came: it is written up to the last of them that says something (`ends_in_a_tail`), so an ask
+//! or reply that says nothing there is the bytes of the form before it, and one that ends before a field of its tail is
+//! read as saying nothing there (`read_tail`).
 
+use crate::plan::{PlanAsked, PlanRan};
 use core_pack_api::base::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
@@ -39,7 +41,7 @@ pub struct RunRow {
 }
 
 /// `recall.ask`: a question, how hard to work on it, and how much of an answer the reader can take.
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Default, Deserialize)]
 pub struct AskArgs {
     /// The question's words. Empty with a `vector`: a search by the vector alone.
     pub question: String,
@@ -75,8 +77,12 @@ pub struct AskArgs {
     /// what it says occurred, else when the vault learned it. A `window` is cut into so many equal parts; with none the
     /// stretches are made where the rows are. `None` (the tail not sent) or 0: the rows stand best first, wherever they
     /// are in time.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_tail")]
+    #[serde(default, deserialize_with = "read_tail")]
     pub spread_stretches: Option<u32>,
+    /// How the question is searched, as data (`crate::plan`): which reads, how far, and what is done with what they
+    /// find. `None`: the effort's own plan. One that does not hold together: `recall.plan_unfit`.
+    #[serde(default, deserialize_with = "read_tail")]
+    pub plan: Option<PlanAsked>,
 }
 
 /// A window by time on a row's clocks, in milliseconds since the epoch.
@@ -132,7 +138,7 @@ pub enum Step {
 }
 
 /// What `recall.ask` and `recall.step` answer.
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Default, Deserialize)]
 pub struct Reply {
     pub mark: Mark,
     /// Why the mark is not `Full`; also what a full reply left out by plan (a read the core lacks). A reply whose
@@ -161,8 +167,11 @@ pub struct Reply {
     pub handle: Option<Vec<u8>>,
     /// Which texts are passages and what opens the whole of each, and whether the rows are spread over time. `None`
     /// (the tail not written): every text is whole, and the rows are not spread.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_tail")]
+    #[serde(default, deserialize_with = "read_tail")]
     pub served_as: Option<ServedAs>,
+    /// The plan the caller handed in, and what each leg of it found; `None`: the effort's own plan made the reply.
+    #[serde(default, deserialize_with = "read_tail")]
+    pub plan: Option<PlanRan>,
 }
 
 /// How the rows of a reply are served, where that is not each whole and all best first.
@@ -189,7 +198,8 @@ pub enum ServedText {
 pub enum Mark {
     #[default]
     Full,
-    /// A stage was not made (a model, a route, a read the core lacks); the rows are those of the other stages. Also
+    /// A stage was not made (a model, a route, a read the core lacks); the rows are those of the other stages. Also a
+    /// reply of a plan with a step that was not run (`Reply::plan` names it), and
     /// a reply whose every row the reader's budget cut: that is said in `empty` (its reason and hint) and in each
     /// `cut` (`ReaderBudget`), not in `why`.
     Degraded,
@@ -331,8 +341,45 @@ pub struct ReadMade {
     pub hits: u32,
 }
 
-/// Reads the last field of a form, its tail: nothing said where the form's bytes end before it (postcard says there that
-/// no element is left). A tail that is begun is read whole or refused. In JSON it is a key like any other.
+/// Writes a form that ends in a tail: its head whole, then each field of its tail that says something or that one after
+/// it does, so that every field is read where it stands. It names each field of the form: one that is added and not
+/// written here does not build.
+macro_rules! ends_in_a_tail {
+    ($form:ident { $($head:ident),+ } then $($tail:ident),+) => {
+        impl serde::Serialize for $form {
+            fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeStruct;
+                let $form { $($head,)+ $($tail),+ } = self;
+                let fields = [$(stringify!($head),)+ $(stringify!($tail)),+].len();
+                let mut out = to.serialize_struct(stringify!($form), fields)?;
+                $(out.serialize_field(stringify!($head), $head)?;)+
+                crate::forms::ends_in_a_tail!(@write out $($tail)+);
+                out.end()
+            }
+        }
+    };
+    (@write $to:ident $field:ident $($after:ident)*) => {
+        if $field.is_some() $(|| $after.is_some())* {
+            $to.serialize_field(stringify!($field), $field)?;
+        } else {
+            $to.skip_field(stringify!($field))?;
+        }
+        crate::forms::ends_in_a_tail!(@write $to $($after)*);
+    };
+    (@write $to:ident) => {};
+}
+pub(crate) use ends_in_a_tail;
+
+ends_in_a_tail!(AskArgs {
+    question, vector, vector_space, kinds, seeds, window, effort, rows, reader, reader_tokens,
+    deadline_ms, form
+} then spread_stretches, plan);
+ends_in_a_tail!(Reply {
+    mark, why, effort, rows, cut, withheld_by_floor, empty, reads, run, text, handle
+} then served_as, plan);
+
+/// Reads a field of a form's tail: nothing said where the form's bytes end before it (postcard says there that no element
+/// is left). A field that is begun is read whole or refused. In JSON it is a key like any other.
 pub(crate) fn read_tail<'de, D, T>(from: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -414,5 +461,36 @@ mod tail {
         assert_eq!(longer, [twelve, vec![1, 5]].concat(), "the tail comes after every field");
         assert_eq!(read(&longer).as_ref(), Ok(&spread));
         assert!(read(&longer[..longer.len() - 1]).is_err());
+    }
+
+    /// A field said after one that is not: the one before is written as nothing, so each is read where it stands. Neither
+    /// said, no byte of either. A field broken off is refused.
+    #[test]
+    fn a_tail_is_written_up_to_the_last_field_that_says_something() {
+        use crate::plan::Plan;
+        let bytes = |ask: &AskArgs| postcard::to_allocvec(ask).expect("plain data");
+        let read = |bytes: &[u8]| postcard::from_bytes::<AskArgs>(bytes);
+        let plan = Plan { name: "own".into(), rounds: Vec::new() };
+        let plain = AskArgs { question: "heron".into(), ..AskArgs::default() };
+        let head = bytes(&plain);
+        let planned = AskArgs { plan: Some(PlanAsked::Written(plan)), ..plain };
+        let written = [1, 1, 3, b'o', b'w', b'n', 0];
+        for (spread_stretches, before) in [(None, vec![0]), (Some(5), vec![1, 5])] {
+            let ask = AskArgs { spread_stretches, ..planned.clone() };
+            let whole = bytes(&ask);
+            assert_eq!(whole, [&head[..], &before, &written].concat());
+            assert_eq!(read(&whole).as_ref(), Ok(&ask));
+            for end in head.len() + before.len() + 1..whole.len() {
+                assert!(read(&whole[..end]).is_err(), "a plan broken off at byte {end}");
+            }
+        }
+
+        let bytes = |reply: &Reply| postcard::to_allocvec(reply).expect("plain data");
+        let (name, version) = ("own".into(), None);
+        let ran = PlanRan { name, version, legs: Vec::new(), not_run: Vec::new() };
+        let reply = Reply { plan: Some(ran), ..Reply::default() };
+        let said_after_nothing = vec![0, 1, 3, b'o', b'w', b'n', 0, 0, 0];
+        assert_eq!(bytes(&reply), [bytes(&Reply::default()), said_after_nothing].concat());
+        assert_eq!(postcard::from_bytes(&bytes(&reply)).as_ref(), Ok(&reply));
     }
 }

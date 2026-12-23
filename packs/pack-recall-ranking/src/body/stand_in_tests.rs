@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 const TEST: Purpose = Purpose::new("recall.stand_in_test");
 const NOW_MS: u64 = 1_000_000_000;
 
-fn id(of: &[u8]) -> Id {
+pub(super) fn id(of: &[u8]) -> Id {
     Id::of(TEST, &[of])
 }
 
@@ -26,7 +26,7 @@ fn not_made() -> Refusal {
     Refusal::new(crate::words::INPUT_REFUSED, "the stand-in of the core makes no such move")
 }
 
-struct NoRows;
+pub(super) struct NoRows;
 
 impl View for NoRows {
     fn get(&self, _key: &RowKey) -> Option<Row> {
@@ -43,9 +43,9 @@ impl View for NoRows {
 /// A core whose Memory hands out `hits` in order (each a hit of any question, inside any window) and reads the
 /// rows of `given` by key; it keeps the limit of every read it is asked. Every row has `sources` as its sources,
 /// and every entity `document` as its document.
-struct Records {
+pub(super) struct Records {
     hits: Vec<(RowKey, Row)>,
-    given: BTreeMap<RowKey, Row>,
+    pub(super) given: BTreeMap<RowKey, Row>,
     sources: Vec<RowKey>,
     document: Option<String>,
     /// The time the act has spent, in microseconds; `None`: this core measures none.
@@ -58,7 +58,7 @@ fn stamp(when: u64) -> Stamp {
     Stamp { who: id(b"member-a"), when: Moment(when), basis: id(b"an act"), machine: id(b"a machine") }
 }
 
-fn place() -> Place {
+pub(super) fn place() -> Place {
     Place::whole_world(id(b"a world"))
 }
 
@@ -67,7 +67,7 @@ impl Records {
         let record = |n: usize| (RowKey::new(TABLE_RECORD, (n as u64).to_be_bytes().to_vec()), Row::new(Name::new("memory.record"), place(), stamp(NOW_MS - 1_000 - n as u64), Vec::new()));
         Records::handing(BTreeMap::new(), (0..records).map(record).collect())
     }
-    fn handing(given: BTreeMap<RowKey, Row>, hits: Vec<(RowKey, Row)>) -> Records {
+    pub(super) fn handing(given: BTreeMap<RowKey, Row>, hits: Vec<(RowKey, Row)>) -> Records {
         Records { hits, given, sources: Vec::new(), document: None, spent: None, searches: RefCell::new(Vec::new()), reads: RefCell::new(Vec::new()) }
     }
     fn first(&self, limit: usize) -> impl Iterator<Item = (usize, &(RowKey, Row))> {
@@ -129,7 +129,7 @@ impl CoreCalls for Records {
     }
 }
 
-fn cx() -> ActContext {
+pub(super) fn cx() -> ActContext {
     let actor = Holder::person(id(b"member-a"));
     ActContext { actor, for_whom: actor, place: place(), settings: Default::default(), at: Moment(NOW_MS), act: id(b"this act"), scope: ScopeValue::nothing(actor.id, Moment(NOW_MS)) }
 }
@@ -166,7 +166,7 @@ fn the_rows_asked_have_a_ceiling_and_a_reply_that_meets_it_says_so() {
     assert!(!reply.why.iter().any(|why| matches!(why, Why::RowsCeiling { .. })), "{:?}", reply.why);
 }
 
-fn entity(kind: &'static str, label: &str, fields: &[(&str, String)]) -> Row {
+pub(super) fn entity(kind: &'static str, label: &str, fields: &[(&str, String)]) -> Row {
     let mut body = EntityBody::new(Name::new(kind), label);
     body.fields = fields.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect();
     Row::new(Name::new(kind), place(), stamp(NOW_MS - 1_000), postcard::to_allocvec(&body).expect("an entity encodes"))
