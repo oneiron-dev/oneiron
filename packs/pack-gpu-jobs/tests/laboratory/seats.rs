@@ -18,6 +18,7 @@ use pack_tasks::{self as tasks, forms as task};
 use proofs_host::{Build, LetIn, Vault, decode, done, refused};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// The place of the work, and one beside it where the lead has nothing.
@@ -158,6 +159,18 @@ impl Seats {
 
     /// `taken`: the carrier accepts the task before the ticket names its try.
     pub fn job_of(&mut self, lead: LetIn, grant: Id, tag: &str, taken: bool) -> Job {
+        self.job_with(lead, grant, tag, taken, |_| {})
+    }
+
+    /// The same, with what the test changes in the workload before the lead pins it.
+    pub fn job_with(
+        &mut self,
+        lead: LetIn,
+        grant: Id,
+        tag: &str,
+        taken: bool,
+        change: impl FnOnce(&mut WorkloadPin),
+    ) -> Job {
         let create = task::CreateArgs::line(tag);
         let task::Created { task, .. } = self.v.owner(tasks::verbs::CREATE, &create, place());
         let to = self.carrier.person.0;
@@ -190,6 +203,7 @@ impl Seats {
         pin.args.push(hex::encode(&input.1));
         pin.outputs = vec!["verdict.txt".into()];
         pin.retry_safe = false;
+        change(&mut pin);
         let WorkloadRef { workload } = self.call(lead, verbs::WORKLOAD_PIN, &pin);
         let now = self.v.now();
         let ticket = JobTicket {
@@ -283,6 +297,11 @@ impl Seats {
 
 /// The Grant a lead works under at the place, and its id.
 pub fn lead_grant(v: &mut Vault, lead: LetIn) -> Id {
+    lead_grant_on(v, lead, BTreeMap::new())
+}
+
+/// The same with the most it may spend on each line it names.
+pub fn lead_grant_on(v: &mut Vault, lead: LetIn, maxima: BTreeMap<Id, u64>) -> Id {
     let powers = [
         powers::READ,
         tasks::verbs::GET,
@@ -297,7 +316,9 @@ pub fn lead_grant(v: &mut Vault, lead: LetIn) -> Id {
         verbs::ORDER_CANCEL,
     ];
     let holder = Holder::person(lead.person);
-    v.grant(holder, None, &powers, Reach::At(place())).0
+    let reach = Reach::At(place());
+    v.give_with_line_maxima(holder, None, &powers, reach, maxima)
+        .0
 }
 
 /// The Owner accepts the upgrade of each of these packs to the build the vault is opened with now.

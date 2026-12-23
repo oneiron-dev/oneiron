@@ -61,6 +61,7 @@ zstd = { version = "0.13", default-features = false }
 [dev-dependencies]
 core-checkin = { workspace = true }
 pack-context-board = { path = "../../packs/pack-context-board" }
+pack-linux-scope = { path = "../../packs/pack-linux-scope" }
 pack-notes = { path = "../../packs/pack-notes" }
 pack-program = { path = "../../packs/pack-program" }
 pack-room-participation = { path = "../../packs/pack-room-participation" }

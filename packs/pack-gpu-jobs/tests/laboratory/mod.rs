@@ -35,6 +35,7 @@ use pack_gpu_jobs::fleet::snapshot::{
     Capacity, Disk, Load, Mount, Reading, Sample, Snapshot, Stamp, State,
 };
 use pack_gpu_jobs::fleet::{self, ADMISSION, HEAD, REPORT};
+use pack_gpu_jobs::forms::all_in::{self, Ask, Offer, Up};
 use pack_gpu_jobs::forms::{names as form, *};
 use pack_gpu_jobs::{
     PACK, body, declaration, jobs, keys, kinds, ports, scope_bounds, verbs, words,
@@ -471,6 +472,9 @@ impl Known {
     fn rent(&mut self, op: &str, cx: &ActContext, args: &[u8]) -> Result<Vec<u8>, Refusal> {
         let state = match op {
             "quote" => {
+                if let Some(ask) = all_in::decode::<Ask>(args) {
+                    return Ok(all_in::encode(&offer_for(ask, cx.at)));
+                }
                 let ask: RentQuoteAsk = decode(args);
                 let or = |asked: String, own: &str| match asked.is_empty() {
                     true => own.to_string(),
@@ -489,7 +493,7 @@ impl Known {
                 }));
             }
             "up" => {
-                let up: RentUp = decode(args);
+                let up = up_of(args);
                 let told = UpTold {
                     key: up.key,
                     sent: true,
@@ -547,6 +551,41 @@ impl Known {
     }
 }
 
+/// The provider's exact offer for one box: its whole run at the stand-in's price, and the box until the job is over.
+fn offer_for(ask: Ask, now: Moment) -> Offer {
+    Offer {
+        pack: STAND_IN,
+        class: "one-card".into(),
+        region: "region-one".into(),
+        read_at: now,
+        expires: Moment(now.0 + 300_000),
+        ends_at: ask.limit,
+        tariff: id("the price list"),
+        opening: 0,
+        maximum: RATE * ask.span.div_ceil(1_000),
+        supported: true,
+        custody_until: ask.limit,
+        terms: Vec::new(),
+        ask,
+    }
+}
+
+/// What a create asks for, in the ordinary form or as the exact offer handed back.
+fn up_of(args: &[u8]) -> RentUp {
+    let Some(Up { key, offer }) = all_in::decode(args) else {
+        return decode(args);
+    };
+    RentUp {
+        key,
+        account: offer.ask.rent.account,
+        class: offer.class,
+        region: offer.region,
+        ends_at: offer.ends_at,
+        link: Vec::new(),
+        terms: None,
+    }
+}
+
 pub struct StandIn(Declaration, Scope);
 
 impl CompiledBody for StandIn {
@@ -575,7 +614,7 @@ impl CompiledBody for StandIn {
         let output = self.1.answer(op, machine, cx, &args)?;
         let mut batch = Batch::new();
         if op == "up" {
-            let key = decode::<RentUp>(&args).key;
+            let key = up_of(&args).key;
             batch = batch.put(Draft::of(RowKey::by_id(BOX, key), BOX, cx.place, &key));
         }
         Ok(Answer {

@@ -171,9 +171,10 @@ fn ample_home_short_person_room_suspends_visibly_without_send() {
 }
 
 /// Only the limits of this line, place, person and moment count: past windows, pauses and ceilings elsewhere stop
-/// nobody, and a limit elsewhere pays for nobody. An order that is bound to no one machine is never launched here.
-/// A launch whose answer was lost is asked about and never sent twice, and a lost receipts file strands neither a
-/// stop nor a hold.
+/// nobody, and a limit elsewhere pays for nobody. An order that waits until no moment, or whose list leaves this
+/// machine out, is never launched here; one for any machine, or whose list names this one, is launched once. A launch
+/// whose answer was lost is asked about and never sent twice, and a lost receipts file strands neither a stop nor a
+/// hold.
 #[test]
 fn seat_gpu_loop_hold_fixes() {
     let c = Company::open(linked);
@@ -213,20 +214,26 @@ fn seat_gpu_loop_hold_fixes() {
 
     let mut c = Company::open(linked);
     c.ample();
-    let (none, two) = (json!([]), json!([c.status["machine"], id("a second")]));
-    for (at, value) in [
-        ("/wait", json!("No")),
-        ("/limits/machines", none),
-        ("/limits/machines", two),
-    ] {
+    let ordered = |c: &Company, at: &str, value: Value| {
         let label = format!("{at} {value}");
-        let unbound = c.ticket(&c.team, &label, 6_000, |_, order| {
+        let ticket = c.ticket(&c.team, &label, 6_000, |_, order| {
             *order.pointer_mut(at).unwrap() = value
         });
-        c.order_of(&c.team, &unbound);
-    }
+        c.order_of(&c.team, &ticket)
+    };
+    let (here, second) = (c.status["machine"].clone(), json!(id("a second")));
+    ordered(&c, "/wait", json!("No"));
+    ordered(&c, "/limits/machines", json!([second]));
     c.passes(6);
     assert_eq!(launches(&c), 0);
+    for (n, machines) in [json!([]), json!([here, second])].into_iter().enumerate() {
+        let order = ordered(&c, "/limits/machines", machines);
+        let attempt = c.running(&order);
+        c.passes(4);
+        assert_eq!((launches(&c), c.line()), (n + 1, (6, 2 * n as u64)));
+        c.finish(attempt, 0, 1_100);
+        c.reach(&order, "Ended");
+    }
 
     c.unit.loses_the_next_answer();
     let order = c.order(&c.team, "lost answer", 6_000);
@@ -250,5 +257,5 @@ fn seat_gpu_loop_hold_fixes() {
         assert_eq!(c.metered(attempt).unwrap().stage, Stage::Settled);
         c.wakes("resumed");
     }
-    assert_eq!((launches(&c), c.line()), (2, (0, 4)));
+    assert_eq!((launches(&c), c.line()), (4, (0, 8)));
 }

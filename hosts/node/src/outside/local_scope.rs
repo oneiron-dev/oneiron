@@ -2261,7 +2261,7 @@ fn find_bound_placement(
             .map_err(|_| invalid("binding row unreadable"))?;
         if !valid_local_binding(&binding, machine, place, room) {
             return Err(invalid(
-                "binding place, room, placed state, rent_from, machine pin, or wait bound mismatch",
+                "binding place, room, placed state, machine limit, or wait bound mismatch",
             ));
         }
         return Ok((order_id, n, binding.ticket));
@@ -2269,12 +2269,15 @@ fn find_bound_placement(
     Err(invalid("no bound placement found for attempt key"))
 }
 
+/// Whether this home launches an attempt whose stored placement names this machine. The placement is the one word on
+/// who won it: that the order may also rent is no reason against the home. The machines the order is limited to are
+/// taken as they are written, and an empty list is any machine.
 fn valid_local_binding(binding: &StoredBinding, machine: Id, place: Place, room: Id) -> bool {
+    let machines = &binding.ticket.order.limits.machines;
     binding.placed
         && binding.ticket.target.place == place
         && binding.ticket.target.room == room
-        && binding.ticket.order.rent_from.is_none()
-        && binding.ticket.order.limits.machines == vec![machine]
+        && (machines.is_empty() || machines.contains(&machine))
         && matches!(binding.ticket.order.wait, Wait::Until(_))
 }
 
@@ -4237,6 +4240,9 @@ fn read_mem_total_mib() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pack_gpu_jobs::forms::{
+        Difficulty, DispatchSeen, Limits, OrderClass, PlaceArgs, ReturnPath, Wishes,
+    };
 
     fn tid(label: &str) -> Id {
         Id::of(
@@ -4662,5 +4668,107 @@ mod tests {
         };
         assert_eq!(due(&told, true, 24_999), None);
         assert_eq!(due(&told, true, 25_000), Some(graceful));
+    }
+
+    /// The binding of a placed order that waits until a moment.
+    fn bound(place: Place, room: Id, rent_from: Option<Id>, machines: Vec<Id>) -> StoredBinding {
+        let (lead, carrier, request) = (tid("lead"), tid("carrier"), tid("request"));
+        let (task, given) = (tid("task"), tid("given"));
+        StoredBinding {
+            ticket: JobTicket {
+                ticket: tid("ticket"),
+                target: ReturnPath {
+                    place,
+                    lead,
+                    carrier,
+                    room,
+                    request,
+                    task,
+                    dispatch: given,
+                    attempt: None,
+                    grant: tid("grant"),
+                },
+                assignment: DispatchSeen {
+                    task,
+                    place,
+                    given,
+                    by: lead,
+                    to: carrier,
+                    attempt: None,
+                    revision: 1,
+                    digest: [0; 32],
+                    versions: Vec::new(),
+                },
+                need: "a result".into(),
+                prompt: "make it".into(),
+                difficulty: Difficulty::Hard,
+                deliverable: "RESULT".into(),
+                budget: 6,
+                unit: "second".into(),
+                deadline: Moment(20_000),
+                entry: "bin/worker".into(),
+                inputs: Vec::new(),
+                model: "local-unit".into(),
+                revision: "1".into(),
+                rule: "exact".into(),
+                verdict_file: "VERDICT".into(),
+                recipient: lead,
+                order: PlaceArgs {
+                    workload: tid("workload"),
+                    request: None,
+                    cutoff_ms: Some(6_000),
+                    limits: Limits {
+                        machines,
+                        ..Limits::default()
+                    },
+                    wishes: Wishes::default(),
+                    class: OrderClass::Normal,
+                    wait: Wait::Until(Moment(10_000)),
+                    retry_on: Vec::new(),
+                    rent_from,
+                    after: None,
+                    output_to: Some(request),
+                },
+            },
+            authorised_by: tid("authorised"),
+            placed: true,
+        }
+    }
+
+    /// An order placed on this machine is launched whether or not it may also rent, unless its own list of machines
+    /// leaves this one out. The mark that it was placed, its place, its room and a wait with an end are asked of both.
+    #[test]
+    fn an_order_that_may_also_rent_is_launched_on_the_machines_it_allows() {
+        let (here, other) = (tid("machine"), tid("another machine"));
+        let (place, room) = (Place::whole_world(tid("world")), tid("room"));
+        for rent_from in [None, Some(tid("line"))] {
+            for (machines, launched) in [
+                (vec![], true),
+                (vec![here], true),
+                (vec![other, here], true),
+                (vec![other], false),
+            ] {
+                let binding = bound(place, room, rent_from, machines);
+                let limits = &binding.ticket.order.limits;
+                assert_eq!(
+                    valid_local_binding(&binding, here, place, room),
+                    launched,
+                    "{rent_from:?} {limits:?}"
+                );
+            }
+            let changes: [fn(&mut StoredBinding); 5] = [
+                |binding| binding.placed = false,
+                |binding| binding.ticket.target.place = Place::whole_world(tid("another world")),
+                |binding| binding.ticket.target.room = tid("another room"),
+                |binding| binding.ticket.order.wait = Wait::No,
+                |binding| binding.ticket.order.wait = Wait::Open,
+            ];
+            for (n, change) in changes.into_iter().enumerate() {
+                let mut binding = bound(place, room, rent_from, vec![]);
+                change(&mut binding);
+                let launched = valid_local_binding(&binding, here, place, room);
+                assert!(!launched, "{rent_from:?}, change {n}");
+            }
+        }
     }
 }
