@@ -115,10 +115,10 @@ pub use erase_steps::{
 };
 pub use goes_with::{KIND_GOES_WITH, TABLE_GOES_WITH, bind_goes_with, goes_with_erase_of};
 pub use holders::{
-    birth_source_of, has_other_held_dependency, held_from, held_rows_carried_by, holders_key,
-    holders_of, holders_without, is_held, may_open_held, owner_access_key, owner_access_of,
-    owner_access_step, owner_act_of_step, readers_only_named, row_named_by, row_of_holders_key,
-    rows_with_holders, shown_ignoring_archive,
+    birth_source_of, has_other_held_dependency, has_other_held_dependency_outside, held_from,
+    held_rows_carried_by, holders_key, holders_of, holders_without, is_held, may_open_held,
+    owner_access_key, owner_access_of, owner_access_step, owner_act_of_step, readers_only_named,
+    row_named_by, row_of_holders_key, rows_with_holders, shown_ignoring_archive,
 };
 pub use indexing::{enters_shared_index, index_arrived, index_arrived_many};
 pub use keys::{

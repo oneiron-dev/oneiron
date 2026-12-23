@@ -773,7 +773,7 @@ fn changes_nothing(view: &dyn View, taken: &Taken) -> bool {
         _ => false,
     });
     let batch_same = taken.batch.wants.iter().all(|w| match w {
-        Want::Put(d) => view.get(&d.key).is_some_and(|r| r.kind == d.kind && r.place == d.place && r.body == d.body),
+        Want::Put(d) => view.get(&d.key).is_some_and(|r| r.kind == d.kind && r.place == d.place && r.body == d.body && r.readers == d.readers),
         Want::Delete(key) => view.get(key).is_none(),
         Want::Owe { .. } => false,
     });

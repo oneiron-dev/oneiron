@@ -648,6 +648,19 @@ fn provenance_binds_exact_revision(
         if text_receipt.end == ReceiptEnd::Received {
             return true;
         }
+        if text_receipt.verb == crate::core_body::part_a::memory::OPEN_HELD
+            && text_receipt.end == ReceiptEnd::Applied
+        {
+            if text_receipt.changed.contains(row) {
+                return source_row.stamp.basis == text_row.stamp.basis
+                    && source_row.stamp.machine == gate.machine
+                    && source_row.stamp.when <= text_row.stamp.when;
+            }
+            let source_not_after =
+                crate::commit::read_receipt(snap, &ReceiptId(source_row.stamp.basis))
+                    .is_none_or(|sr| sr.at <= text_receipt.at);
+            return source_row.stamp.when <= text_row.stamp.when && source_not_after;
+        }
         let same_commit_in_feed = feed
             .last_seq(row)
             .zip(feed.last_seq(text_row_key))

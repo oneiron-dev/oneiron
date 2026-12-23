@@ -32,19 +32,39 @@ use core_rows::store::{Batch, DocumentForm, Draft, KindDecl, ReaderRule, RowKey,
 use core_secret::{KeyHandle, Keystore};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const P: Purpose = Purpose::new("test.gate.open_held");
 const PACK: Name = Name::new("vaultnotes");
 const KIND_OPEN: Name = Name::new("vaultnotes.note");
 const KIND_HELD: Name = Name::new("vaultnotes.private_note");
+const KIND_VEC_OPEN: Name = Name::new("vaultnotes.vec_note");
+const KIND_VEC_HELD: Name = Name::new("vaultnotes.vec_private_note");
+const KIND_COMP: Name = Name::new("vaultnotes.comp");
+const TABLE_COMP: Name = Name::new("vaultnotes.comp");
+const KIND_TABLE_HELD: Name = Name::new("vaultnotes.held_table");
+const KIND_TABLE_OPEN: Name = Name::new("vaultnotes.open_table");
+const TABLE_HELD_PLAIN: Name = Name::new("vaultnotes.held_table");
 const VERB_WRITE: Name = Name::new("vaultnotes.write");
+const VERB_WRITE_VEC: Name = Name::new("vaultnotes.write_vec");
+const VERB_PUT_COMP: Name = Name::new("vaultnotes.put_comp");
 const VERB_FORGE_OPEN: Name = Name::new("vaultnotes.forge_open");
 const VERB_FORGE_DEL_HOLDERS: Name = Name::new("vaultnotes.forge_del_holders");
+const VERB_NESTED_OPEN: Name = Name::new("vaultnotes.nested_open");
+const VERB_PROGRAM_OPEN: Name = Name::new("vaultnotes.program_open");
 const EFFECT_ROWS: Name = Name::new("vaultnotes.rows");
 const FORM_WRITE: Name = Name::new("vaultnotes.write_args");
+const FORM_COMP: Name = Name::new("vaultnotes.comp_args");
 const FORM_KEY: Name = Name::new("vaultnotes.key");
+const FORM_OPEN: Name = Name::new("vaultnotes.open_args");
+
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
+struct PutCompArgs {
+    key: RowKey,
+    text: String,
+    written_from: Vec<RowKey>,
+}
 
 #[derive(Clone, Debug, Serialize, serde::Deserialize)]
 struct WriteArgs {
@@ -81,7 +101,8 @@ fn test_pack_decl() -> Declaration {
         },
     );
     open.indexed.words = true;
-    let held = KindDecl::new(
+    open.erased_with = vec![KIND_COMP];
+    let mut held = KindDecl::new(
         KIND_HELD,
         TABLE_ENTITY,
         Shape::Entity {
@@ -89,10 +110,32 @@ fn test_pack_decl() -> Declaration {
         },
     )
     .read_by(ReaderRule::Holders);
+    held.erased_with = vec![KIND_COMP];
+
+    let mut vec_open = KindDecl::new(
+        KIND_VEC_OPEN,
+        TABLE_ENTITY,
+        Shape::Entity {
+            document: Some(DocumentForm::Text),
+        },
+    );
+    vec_open.indexed.words = true;
+    vec_open.indexed.vector = true;
+    let vec_held = KindDecl::new(
+        KIND_VEC_HELD,
+        TABLE_ENTITY,
+        Shape::Entity {
+            document: Some(DocumentForm::Text),
+        },
+    )
+    .read_by(ReaderRule::Holders);
+
+    let comp =
+        KindDecl::new(KIND_COMP, TABLE_COMP, Shape::Table).read_by(ReaderRule::ReadersOfSources);
 
     let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![open, held];
+    d.kinds = vec![open, held, vec_open, vec_held, comp];
     d.effects = vec![core_pack_api::EffectDecl {
         name: EFFECT_ROWS,
         guarded: false,
@@ -102,6 +145,22 @@ fn test_pack_decl() -> Declaration {
         VerbDecl::write(
             VERB_WRITE,
             FORM_WRITE,
+            FORM_KEY,
+            core_checkin::classes::REVERSIBLE_WORK,
+            core_pack_api::Undo::Unstated,
+            &fx,
+        ),
+        VerbDecl::write(
+            VERB_WRITE_VEC,
+            FORM_WRITE,
+            FORM_KEY,
+            core_checkin::classes::REVERSIBLE_WORK,
+            core_pack_api::Undo::Unstated,
+            &fx,
+        ),
+        VerbDecl::write(
+            VERB_PUT_COMP,
+            FORM_COMP,
             FORM_KEY,
             core_checkin::classes::REVERSIBLE_WORK,
             core_pack_api::Undo::Unstated,
@@ -123,10 +182,35 @@ fn test_pack_decl() -> Declaration {
             core_pack_api::Undo::Unstated,
             &fx,
         ),
+        VerbDecl::write(
+            VERB_NESTED_OPEN,
+            FORM_OPEN,
+            FORM_KEY,
+            core_checkin::classes::REVERSIBLE_WORK,
+            core_pack_api::Undo::Unstated,
+            &fx,
+        ),
+        VerbDecl::write(
+            VERB_PROGRAM_OPEN,
+            FORM_OPEN,
+            FORM_KEY,
+            core_checkin::classes::REVERSIBLE_WORK,
+            core_pack_api::Undo::Unstated,
+            &fx,
+        ),
     ];
+    d.runs_caller_program = vec![VERB_PROGRAM_OPEN];
     d.words.role_presets = vec![core_pack_api::RolePreset {
         role: roles::MEMBER,
-        powers: vec![VERB_WRITE, VERB_FORGE_OPEN, VERB_FORGE_DEL_HOLDERS],
+        powers: vec![
+            VERB_WRITE,
+            VERB_WRITE_VEC,
+            VERB_PUT_COMP,
+            VERB_FORGE_OPEN,
+            VERB_FORGE_DEL_HOLDERS,
+            VERB_NESTED_OPEN,
+            VERB_PROGRAM_OPEN,
+        ],
     }];
     d
 }
@@ -213,6 +297,68 @@ impl CompiledBody for TestPackBody {
                 ..Answer::default()
             });
         }
+        if *verb == VERB_WRITE_VEC {
+            let a: WriteArgs = postcard::from_bytes(&args_bytes).expect("write args");
+            let kind_name = if a.held { KIND_VEC_HELD } else { KIND_VEC_OPEN };
+            let mut decl = KindDecl::new(
+                kind_name,
+                TABLE_ENTITY,
+                Shape::Entity {
+                    document: Some(DocumentForm::Text),
+                },
+            );
+            if a.held {
+                decl = decl.read_by(ReaderRule::Holders);
+            } else {
+                decl.indexed.words = true;
+                decl.indexed.vector = true;
+            }
+            let wcx = core_rows::memory::WriteContext {
+                writer: core_rows::memory::Writer {
+                    id: cx.actor.id,
+                    class: core_rows::memory::WriterClass::Human,
+                },
+                at: cx.at,
+            };
+            let new = NewEntity {
+                origin: a.origin.into_bytes(),
+                place: cx.place,
+                label: a.title,
+                fields: a.fields,
+                level: level::PRIVATE,
+                document: Some(a.text),
+                source: a.source,
+                written_from: a.written_from,
+            };
+            let (EntityId(eid), batch) = core.memory().put_entity(view, &decl, &wcx, new)?;
+            let key = RowKey::by_id(TABLE_ENTITY, eid);
+            return Ok(Answer {
+                output: postcard::to_allocvec(&key).expect("key encodes"),
+                batch,
+                ..Answer::default()
+            });
+        }
+        if *verb == VERB_PUT_COMP {
+            let a: PutCompArgs = postcard::from_bytes(&args_bytes).expect("comp args");
+            let decl = KindDecl::new(KIND_COMP, TABLE_COMP, Shape::Table)
+                .read_by(ReaderRule::ReadersOfSources);
+            let wcx = core_rows::memory::WriteContext {
+                writer: core_rows::memory::Writer {
+                    id: cx.actor.id,
+                    class: core_rows::memory::WriterClass::Human,
+                },
+                at: cx.at,
+            };
+            let draft = Draft::of(a.key.clone(), KIND_COMP, cx.place, &a.text);
+            let batch = core
+                .memory()
+                .put_table_row(view, &decl, &wcx, draft, &a.written_from)?;
+            return Ok(Answer {
+                output: postcard::to_allocvec(&a.key).expect("key encodes"),
+                batch,
+                ..Answer::default()
+            });
+        }
         if *verb == VERB_FORGE_DEL_HOLDERS {
             // An ordinary pack batch trying to delete `memory.holders`.
             let key: RowKey = postcard::from_bytes(&args_bytes).expect("key");
@@ -222,6 +368,27 @@ impl CompiledBody for TestPackBody {
                 batch: Batch::new().delete(hkey),
                 ..Answer::default()
             });
+        }
+        if *verb == VERB_NESTED_OPEN || *verb == VERB_PROGRAM_OPEN {
+            let inner_frame = ActInput {
+                place: Some(cx.place),
+                args: args_bytes,
+                ..ActInput::default()
+            }
+            .encode();
+            let res = if *verb == VERB_PROGRAM_OPEN {
+                core.call_as_caller(&OPEN_HELD, &inner_frame)
+            } else {
+                core.call_verb(&OPEN_HELD, &inner_frame)
+            };
+            return match res {
+                core_pack_api::InnerCall::Done(out) => Ok(Answer {
+                    output: out,
+                    ..Answer::default()
+                }),
+                core_pack_api::InnerCall::Refused(r) => Err(r),
+                other => panic!("unexpected inner result: {other:?}"),
+            };
         }
         unreachable!("unexpected verb {verb}")
     }
@@ -303,8 +470,24 @@ impl Bench {
 
     fn call_raw(&mut self, key: KeyHandle, verb: Name, args: Vec<u8>, place: Place) -> CallAnswer {
         let ms = self.next_ms();
-        let t = at(ms);
-        let call = CallId::of(&[verb.as_str().as_bytes(), &ms.to_le_bytes()]);
+        self.call_at(key, verb, args, place, None, at(ms))
+    }
+
+    fn build_req(
+        &mut self,
+        key: KeyHandle,
+        verb: Name,
+        args: Vec<u8>,
+        place: Place,
+        for_whom: Option<Holder>,
+        t: Times,
+    ) -> CallReq {
+        let seq = self.next_ms();
+        let call = CallId::of(&[
+            verb.as_str().as_bytes(),
+            &t.recording.0.to_le_bytes(),
+            &seq.to_le_bytes(),
+        ]);
         let message = self.gate.challenge_for(call, t).message();
         let presented = Presented::Key {
             key: self.gate.keystore.public(&key).expect("public key"),
@@ -326,17 +509,51 @@ impl Bench {
             ..ActInput::default()
         }
         .encode();
-        self.gate.call(
-            CallReq {
-                call,
-                verb,
-                input,
-                presented,
-                for_whom: None,
+        CallReq {
+            call,
+            verb,
+            input,
+            presented,
+            for_whom,
+            place,
+        }
+    }
+
+    fn call_at(
+        &mut self,
+        key: KeyHandle,
+        verb: Name,
+        args: Vec<u8>,
+        place: Place,
+        for_whom: Option<Holder>,
+        t: Times,
+    ) -> CallAnswer {
+        let req = self.build_req(key, verb, args, place, for_whom, t);
+        self.gate.call(req, t)
+    }
+
+    fn commit_setup(&mut self, label: &str, batch: Batch, actor: Holder, place: Place) {
+        let t = at(self.next_ms());
+        let plan = CommitPlan {
+            header: crate::types::ActHeader {
+                call: CallId::of(&[label.as_bytes(), &t.recording.0.to_le_bytes()]),
+                verb: Name::new("test.setup"),
+                actor,
+                for_whom: actor,
                 place,
+                under: Vec::new(),
+                origin: Origin::Host,
+                proved: None,
             },
-            t,
-        )
+            end: ReceiptEnd::Applied,
+            word: None,
+            batch,
+            arrived: Vec::new(),
+            acts: Vec::new(),
+            clear: Vec::new(),
+            keep_answer: None,
+        };
+        land(&mut self.gate, plan, t, None).expect("setup commit lands");
     }
 
     fn done_as<T: DeserializeOwned>(ans: CallAnswer) -> (T, Receipt) {
@@ -671,4 +888,1158 @@ fn ordinary_pack_batches_still_cannot_widen_readers_or_mutate_or_delete_holders(
     )
     .expect_err("forged memory.holders must be refused");
     assert_eq!(err.word, crate::words::NOT_YOUR_TABLE);
+}
+
+#[test]
+fn non_writer_cannot_mutate_already_open_entity_via_clear_writer_only_field() {
+    let mut b = Bench::open();
+    let (alice_id, alice) = b.invite_member("Alice", home());
+    let (_, bob) = b.invite_member("Bob", home());
+
+    // Alice writes an ALREADY-OPEN entity whose field happens to equal `"writer_only"`.
+    let key = b.write_note(
+        alice,
+        WriteArgs {
+            origin: "alice-open-note".into(),
+            title: "Open Note".into(),
+            text: "Shared note with a field named writer_only".into(),
+            held: false,
+            source: Source::UserStated,
+            fields: BTreeMap::from([("level".into(), "writer_only".into())]),
+            written_from: Vec::new(),
+        },
+    );
+    let before = b.gate.store.snapshot().get(&key).expect("open entity");
+
+    // Non-writer member Bob tries to clear `"level"` via `memory.open_held` with `open_kind: None`.
+    let done: OpenHeldDone = Bench::done_as(b.call(
+        bob,
+        OPEN_HELD,
+        &OpenHeldArgs {
+            key: key.clone(),
+            open_kind: None,
+            clear_writer_only_field: Some("level".into()),
+            only_if_source: None,
+            only_if_field_in: None,
+        },
+        home(),
+    ))
+    .0;
+    assert!(
+        !done.opened,
+        "already-open entity must return opened: false"
+    );
+
+    let after = b.gate.store.snapshot().get(&key).expect("open entity");
+    assert_eq!(
+        after.version(),
+        before.version(),
+        "row must not be rewritten"
+    );
+    assert_eq!(after.stamp.who, alice_id.0);
+    let body = after
+        .body::<core_rows::memory::EntityBody>()
+        .expect("entity body");
+    assert_eq!(
+        body.fields.get("level").map(String::as_str),
+        Some("writer_only"),
+        "field must remain untouched"
+    );
+}
+
+#[test]
+fn held_dependency_on_document_edit_or_erased_with_companion_is_refused() {
+    use crate::core_body::part_a::memory::{DocumentEditForm, EDIT_DOCUMENT};
+
+    let mut b = Bench::open();
+    let (_, alice) = b.invite_member("Alice", home());
+    let (_, bob) = b.invite_member("Bob", home());
+
+    // Held source row `h_src` that stays held.
+    let h_src = b.write_note(
+        alice,
+        WriteArgs {
+            origin: "alice-secret-src".into(),
+            title: "Secret Source".into(),
+            text: "Top secret passphrase".into(),
+            held: true,
+            source: Source::UserStated,
+            fields: BTreeMap::new(),
+            written_from: Vec::new(),
+        },
+    );
+
+    // Part A: Held note `h_doc_dep` gets a document edit with `written_from = [h_src]`.
+    let h_doc_dep = b.write_note(
+        alice,
+        WriteArgs {
+            origin: "alice-doc-dep".into(),
+            title: "Doc Dep".into(),
+            text: "Initial".into(),
+            held: true,
+            source: Source::Imported,
+            fields: BTreeMap::new(),
+            written_from: Vec::new(),
+        },
+    );
+    let eid_doc = EntityId(Id::from_stored(&h_doc_dep.key).expect("eid"));
+    let edit_ans = b.call(
+        alice,
+        EDIT_DOCUMENT,
+        &DocumentEditForm::splice(
+            eid_doc,
+            7,
+            0,
+            " carrying secret passphrase".into(),
+            Source::UserStated,
+            vec![h_src.clone()],
+        ),
+        home(),
+    );
+    assert!(matches!(edit_ans, CallAnswer::Done { .. }), "{edit_ans:?}");
+
+    let open_doc_dep = b.call(
+        alice,
+        OPEN_HELD,
+        &OpenHeldArgs {
+            key: h_doc_dep.clone(),
+            open_kind: Some(KIND_OPEN),
+            clear_writer_only_field: None,
+            only_if_source: None,
+            only_if_field_in: None,
+        },
+        home(),
+    );
+    match open_doc_dep {
+        CallAnswer::Refused { refusal, .. } => {
+            assert_eq!(refusal.word, core_memory::words::SOURCE_NOT_SHOWN);
+        }
+        other => panic!("expected SOURCE_NOT_SHOWN for doc-edit held dependency, got {other:?}"),
+    }
+    assert_eq!(
+        b.gate.store.snapshot().get(&h_doc_dep).expect("row").kind,
+        KIND_HELD
+    );
+
+    // Part B: Held note `h_comp_dep` has an `erased_with` companion whose lineage points to `h_src`.
+    let h_comp_dep = b.write_note(
+        alice,
+        WriteArgs {
+            origin: "alice-comp-dep".into(),
+            title: "Comp Dep".into(),
+            text: "Clean text".into(),
+            held: true,
+            source: Source::Imported,
+            fields: BTreeMap::new(),
+            written_from: Vec::new(),
+        },
+    );
+    let comp_key = RowKey::new(TABLE_COMP, [h_comp_dep.key.as_slice(), b"/1"].concat());
+    let put_comp = b.call(
+        alice,
+        VERB_PUT_COMP,
+        &PutCompArgs {
+            key: comp_key.clone(),
+            text: "companion derived from secret".into(),
+            written_from: vec![h_comp_dep.clone(), h_src.clone()],
+        },
+        home(),
+    );
+    assert!(matches!(put_comp, CallAnswer::Done { .. }), "{put_comp:?}");
+
+    let open_comp_dep = b.call(
+        alice,
+        OPEN_HELD,
+        &OpenHeldArgs {
+            key: h_comp_dep.clone(),
+            open_kind: Some(KIND_OPEN),
+            clear_writer_only_field: None,
+            only_if_source: None,
+            only_if_field_in: None,
+        },
+        home(),
+    );
+    match open_comp_dep {
+        CallAnswer::Refused { refusal, .. } => {
+            assert_eq!(refusal.word, core_memory::words::SOURCE_NOT_SHOWN);
+        }
+        other => panic!("expected SOURCE_NOT_SHOWN for companion held dependency, got {other:?}"),
+    }
+    assert!(
+        b.gate
+            .store
+            .snapshot()
+            .get(&comp_key)
+            .expect("comp")
+            .readers
+            .is_some()
+    );
+
+    // Part C: Held note `h_self` with an `erased_with` companion referencing ONLY `h_self`
+    // (self-reference inside the opening set) opens cleanly together with its companion.
+    let h_self = b.write_note(
+        alice,
+        WriteArgs {
+            origin: "alice-self-comp".into(),
+            title: "Self Comp".into(),
+            text: "Clean note".into(),
+            held: true,
+            source: Source::Imported,
+            fields: BTreeMap::new(),
+            written_from: Vec::new(),
+        },
+    );
+    let self_comp_key = RowKey::new(TABLE_COMP, [h_self.key.as_slice(), b"/1"].concat());
+    let put_self = b.call(
+        alice,
+        VERB_PUT_COMP,
+        &PutCompArgs {
+            key: self_comp_key.clone(),
+            text: "companion of h_self alone".into(),
+            written_from: vec![h_self.clone()],
+        },
+        home(),
+    );
+    assert!(matches!(put_self, CallAnswer::Done { .. }), "{put_self:?}");
+
+    let open_self: OpenHeldDone = Bench::done_as(b.call(
+        alice,
+        OPEN_HELD,
+        &OpenHeldArgs {
+            key: h_self.clone(),
+            open_kind: Some(KIND_OPEN),
+            clear_writer_only_field: None,
+            only_if_source: None,
+            only_if_field_in: None,
+        },
+        home(),
+    ))
+    .0;
+    assert!(open_self.opened);
+    let snap = b.gate.store.snapshot();
+    assert_eq!(snap.get(&h_self).expect("h_self").readers, None);
+    assert_eq!(snap.get(&self_comp_key).expect("comp").readers, None);
+    let bob_seen: Option<SeenRow> = Bench::done_as(b.call(bob, READ_ROW, &h_self, home())).0;
+    assert!(bob_seen.is_some());
+}
+
+#[test]
+fn opening_vector_indexed_held_row_writes_text_revision_witness_and_stamps_text_at_or_after_source()
+{
+    let mut b = Bench::open();
+    let (_, alice) = b.invite_member("Alice", home());
+    let owner = b.owner;
+
+    // Case 1: Owner opens Alice's vector-indexed held row when `stands.stamp.when >= times.recording`.
+    let write_args = WriteArgs {
+        origin: "alice-vec-owner".into(),
+        title: "Vector Note".into(),
+        text: "Semantic vector indexed content".into(),
+        held: true,
+        source: Source::Imported,
+        fields: BTreeMap::new(),
+        written_from: Vec::new(),
+    };
+    let future_t = at(90_000);
+    let key_owner: RowKey = Bench::done_as(b.call_at(
+        alice,
+        VERB_WRITE_VEC,
+        postcard::to_allocvec(&write_args).expect("args"),
+        home(),
+        None,
+        future_t,
+    ))
+    .0;
+    let stands_before = b.gate.store.snapshot().get(&key_owner).expect("row");
+    assert_eq!(stands_before.stamp.when, Moment(90_000));
+
+    // Call `memory.open_held` at an EARLIER `times.recording` (50_000 < 90_000)!
+    let open_args_owner = OpenHeldArgs {
+        key: key_owner.clone(),
+        open_kind: Some(KIND_VEC_OPEN),
+        clear_writer_only_field: None,
+        only_if_source: None,
+        only_if_field_in: None,
+    };
+    let earlier_t = at(50_000);
+    let done_owner: OpenHeldDone = Bench::done_as(b.call_at(
+        owner,
+        OPEN_HELD,
+        postcard::to_allocvec(&open_args_owner).expect("args"),
+        home(),
+        None,
+        earlier_t,
+    ))
+    .0;
+    assert!(done_owner.opened);
+
+    let snap = b.gate.store.snapshot();
+    let encoded = core_memory::index::encode_row_key(&key_owner);
+    let source_row = snap.get(&key_owner).expect("opened source row");
+    let text_row = snap
+        .get(&core_memory::index::text_key(&encoded))
+        .expect("TABLE_TEXT written on open");
+    let text_entry = text_row
+        .body::<core_memory::index::TextEntry>()
+        .expect("TextEntry decodes");
+    assert!(
+        text_row.stamp.when >= source_row.stamp.when,
+        "TABLE_TEXT stamp ({:?}) must be >= source_row stamp ({:?})",
+        text_row.stamp.when,
+        source_row.stamp.when
+    );
+    let entity_id = EntityId(Id::from_stored(&key_owner.key).expect("eid"));
+    assert!(entity_docs_not_newer(&snap, entity_id, text_row.stamp.when));
+    assert!(
+        live_source_row_in_view(
+            &snap,
+            &b.gate.tables.kinds,
+            &key_owner,
+            &text_row,
+            &text_entry
+        )
+        .is_some(),
+        "live_source_row_in_view must hold after open_held"
+    );
+    assert!(
+        matches_live_content(&snap, &key_owner, &source_row, &text_row, &text_entry),
+        "matches_live_content must hold after open_held"
+    );
+    let expected_witness = snapshot_revision_witness(&snap, &key_owner, &text_row, &source_row)
+        .expect("witness snapshot");
+    assert_eq!(
+        read_text_revision_witness(&snap, &encoded),
+        Some(expected_witness),
+        "durable TextRevisionWitness must be written for Owner-opened vector row"
+    );
+
+    // Case 2: Holder (Alice) opens her OWN vector-indexed held row (`text_row.stamp == source_row.stamp`).
+    let write_args_self = WriteArgs {
+        origin: "alice-vec-self".into(),
+        title: "Self Vector Note".into(),
+        text: "Holder opens own vector note".into(),
+        held: true,
+        source: Source::UserStated,
+        fields: BTreeMap::new(),
+        written_from: Vec::new(),
+    };
+    let key_self: RowKey =
+        Bench::done_as(b.call(alice, VERB_WRITE_VEC, &write_args_self, home())).0;
+    let done_self: OpenHeldDone = Bench::done_as(b.call(
+        alice,
+        OPEN_HELD,
+        &OpenHeldArgs {
+            key: key_self.clone(),
+            open_kind: Some(KIND_VEC_OPEN),
+            clear_writer_only_field: None,
+            only_if_source: None,
+            only_if_field_in: None,
+        },
+        home(),
+    ))
+    .0;
+    assert!(done_self.opened);
+    let snap2 = b.gate.store.snapshot();
+    let enc2 = core_memory::index::encode_row_key(&key_self);
+    let src2 = snap2.get(&key_self).expect("src2");
+    let txt2 = snap2
+        .get(&core_memory::index::text_key(&enc2))
+        .expect("txt2");
+    assert_eq!(
+        read_text_revision_witness(&snap2, &enc2),
+        snapshot_revision_witness(&snap2, &key_self, &txt2, &src2),
+        "durable TextRevisionWitness must be written when holder opens own vector row"
+    );
+}
+
+#[test]
+fn open_held_refuses_nested_pack_calls_enforces_all_readers_and_run_cut_bounds() {
+    use core_decls::grant::powers;
+    use core_pack_api::carry::RunCut;
+
+    let mut b = Bench::open();
+    let (alice_id, alice) = b.invite_member("Alice", home());
+    let (bob_id, _bob) = b.invite_member("Bob", home());
+    let owner = b.owner;
+
+    // Give the pack `powers::SHARE_OWN` so `VERB_NESTED_OPEN` reaches `open_held_step`
+    // (proving `Origin::Nested` refusal rather than a missing Grant).
+    let give_pack = b.call(
+        owner,
+        crate::core_body::part_b::grant::GIVE,
+        &core_grant::fold::Give {
+            holder: core_decls::grant::pack_holder(&PACK),
+            role: None,
+            powers: [powers::SHARE_OWN, powers::READ].into_iter().collect(),
+            reach: Reach::At(home()),
+            kind: core_grant::GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        },
+        vault_place(),
+    );
+    assert!(
+        matches!(give_pack, CallAnswer::Done { .. }),
+        "{give_pack:?}"
+    );
+
+    let held_key = b.write_note(
+        alice,
+        WriteArgs {
+            origin: "alice-nested-check".into(),
+            title: "Guarded".into(),
+            text: "Must not open via nested pack call or narrowed reader".into(),
+            held: true,
+            source: Source::UserStated,
+            fields: BTreeMap::new(),
+            written_from: Vec::new(),
+        },
+    );
+    let open_args = OpenHeldArgs {
+        key: held_key.clone(),
+        open_kind: Some(KIND_OPEN),
+        clear_writer_only_field: None,
+        only_if_source: None,
+        only_if_field_in: None,
+    };
+
+    // 1. Nested pack call via `CoreCalls::call_verb` is refused with `gate.direct_only`.
+    for caller in [alice, owner] {
+        let nested_ans = b.call(caller, VERB_NESTED_OPEN, &open_args, home());
+        match nested_ans {
+            CallAnswer::Refused { refusal, .. } => {
+                assert_eq!(refusal.word, core_gate_read::carry::words::DIRECT_ONLY);
+            }
+            other => panic!("expected Refused(DIRECT_ONLY) for nested call_verb, got {other:?}"),
+        }
+        // 2. Nested `runs_caller_program` call via `CoreCalls::call_as_caller` is also refused!
+        let prog_ans = b.call(caller, VERB_PROGRAM_OPEN, &open_args, home());
+        match prog_ans {
+            CallAnswer::Refused { refusal, .. } => {
+                assert_eq!(refusal.word, core_gate_read::carry::words::DIRECT_ONLY);
+            }
+            other => {
+                panic!("expected Refused(DIRECT_ONLY) for runs_caller_program, got {other:?}")
+            }
+        }
+    }
+    assert_eq!(
+        b.gate.store.snapshot().get(&held_key).expect("row").kind,
+        KIND_HELD
+    );
+
+    // 3. Multi-reader narrowing: Owner (or holder Alice) calling `OPEN_HELD` with
+    //    `for_whom = Bob` (a non-holder in `judged.readers[1..]`) is refused with `NOT_SHOWN`.
+    let t = at(b.next_ms());
+    let for_bob = b.call_at(
+        owner,
+        OPEN_HELD,
+        postcard::to_allocvec(&open_args).expect("args"),
+        home(),
+        Some(Holder::person(bob_id)),
+        t,
+    );
+    match for_bob {
+        CallAnswer::Refused { refusal, .. } => {
+            assert_eq!(refusal.word, core_memory::words::NOT_SHOWN);
+        }
+        other => panic!("expected Refused(NOT_SHOWN) when for_whom is non-holder, got {other:?}"),
+    }
+    assert_eq!(
+        b.gate.store.snapshot().get(&held_key).expect("row").kind,
+        KIND_HELD
+    );
+
+    // 4. Active `run_cut` sight and write bounds across companions and `memory.holders` deletion.
+    let sub_a = Place {
+        world: home().world,
+        facet: core_rows::scope::Axis::One(id("facet-a")),
+        relationship: core_rows::scope::Axis::Whole,
+        project: core_rows::scope::Axis::Whole,
+    };
+    let sub_b = Place {
+        world: home().world,
+        facet: core_rows::scope::Axis::One(id("facet-b")),
+        relationship: core_rows::scope::Axis::Whole,
+        project: core_rows::scope::Axis::Whole,
+    };
+
+    // Helper: install a live `RunCutRecord` + running `core_run` try restricting places to `sub_a`.
+    let make_cut = |b: &mut Bench, label: &str, allowed_places: BTreeSet<Place>| {
+        let t = at(b.next_ms());
+        let read = b.gate.read_state(t);
+        let opening_act = id(&format!("open-act-{label}"));
+        let work_kind = Name::new("vaultnotes.work");
+        let work_key_bytes = label.as_bytes();
+        let work = core_run::pack_work_id(&PACK, &work_kind, work_key_bytes);
+        let binding = crate::call::run_cut::binding_id(work, opening_act);
+        let here = crate::open::run_here(&b.gate, t);
+        let cut_batch = crate::call::run_cut::open_cut(
+            &read,
+            crate::call::run_cut::OpenCutArgs {
+                work,
+                opening_act,
+                opening_request: id(&format!("req-{label}")),
+                pack: &PACK,
+                work_kind: &work_kind,
+                launch_place: home(),
+                starter: Holder::person(alice_id),
+                agent: alice_id.0,
+                session: None,
+                cut: RunCut {
+                    places: Some(allowed_places),
+                    ..RunCut::default()
+                },
+                powers: None,
+                seat: None,
+                run_id_override: None,
+                spawn: None,
+                preserve_child_agent: false,
+                parent: None,
+                prior: None,
+                hold_ceiling: None,
+            },
+        )
+        .expect("open_cut");
+        let enq_batch = core_run::NewPackWork {
+            pack: &PACK,
+            kind: &work_kind,
+            may_be_taken_again: false,
+            tried_again_on: &[],
+            key: work_key_bytes,
+            bytes: &[],
+            place: home(),
+            started_under: core_run::StartedUnder {
+                act: opening_act,
+                grant: None,
+            },
+            asker: None,
+            started_by: Some(Holder::person(alice_id)),
+        }
+        .enqueue_about_with_cut(&read.snapshot, &here, &[], Some(binding), 60_000)
+        .expect("enqueue");
+        b.commit_setup(
+            &format!("cut-enq-{label}"),
+            cut_batch.and(enq_batch),
+            Holder::person(alice_id),
+            home(),
+        );
+        let snap_after = b.gate.store.snapshot();
+        let try_id = core_run::open_try_of(&snap_after, work)
+            .expect("ready try")
+            .id();
+        let claim_batch = core_run::claim_and_start(
+            &snap_after,
+            &crate::open::run_here(&b.gate, t),
+            try_id,
+            core_run::Holder::worker(
+                core_machine::MachineId(b.gate.machine),
+                alice_id.0,
+                b.gate.boot,
+            ),
+            60_000,
+            true,
+            None,
+        )
+        .expect("claim_and_start");
+        b.commit_setup(
+            &format!("cut-start-{label}"),
+            claim_batch,
+            Holder::person(alice_id),
+            home(),
+        );
+        crate::call::run_cut::RunCutRef {
+            work: work.0,
+            opening_act,
+            binding,
+        }
+    };
+
+    let cut_a = make_cut(&mut b, "sub-a", BTreeSet::from([sub_a]));
+
+    // 4a. Sight check: row sitting at `sub_b` (outside `cut_a`'s `sub_a`) is refused with `NOT_SHOWN`.
+    let key_b: RowKey = Bench::done_as(b.call(
+        alice,
+        VERB_WRITE,
+        &WriteArgs {
+            origin: "alice-sub-b".into(),
+            title: "In B".into(),
+            text: "Outside cut".into(),
+            held: true,
+            source: Source::UserStated,
+            fields: BTreeMap::new(),
+            written_from: Vec::new(),
+        },
+        sub_b,
+    ))
+    .0;
+    let t = at(b.next_ms());
+    let req_b = b.build_req(
+        alice,
+        OPEN_HELD,
+        postcard::to_allocvec(&OpenHeldArgs {
+            key: key_b.clone(),
+            open_kind: Some(KIND_OPEN),
+            clear_writer_only_field: None,
+            only_if_source: None,
+            only_if_field_in: None,
+        })
+        .expect("args"),
+        sub_a,
+        None,
+        t,
+    );
+    match crate::call::run_with_cut(&mut b.gate, req_b, cut_a, t) {
+        CallAnswer::Refused { refusal, .. } => {
+            assert_eq!(refusal.word, core_memory::words::NOT_SHOWN);
+        }
+        other => panic!("expected NOT_SHOWN for row outside cut sight, got {other:?}"),
+    }
+    assert_eq!(
+        b.gate.store.snapshot().get(&key_b).expect("row").kind,
+        KIND_HELD
+    );
+
+    // 4b. Write bounds across companions: row sits at `sub_a` (inside `cut_a`), while its
+    //     `erased_with` companion sits at `sub_b` (outside `cut_a`) -> refused with `RUN_NARROWED`.
+    let key_a_comp: RowKey = Bench::done_as(b.call(
+        alice,
+        VERB_WRITE,
+        &WriteArgs {
+            origin: "alice-sub-a-with-comp-b".into(),
+            title: "In A".into(),
+            text: "Inside cut".into(),
+            held: true,
+            source: Source::UserStated,
+            fields: BTreeMap::new(),
+            written_from: Vec::new(),
+        },
+        sub_a,
+    ))
+    .0;
+    let comp_outside = RowKey::new(TABLE_COMP, [key_a_comp.key.as_slice(), b"/b"].concat());
+    let comp_draft = Draft::of(
+        comp_outside.clone(),
+        KIND_COMP,
+        sub_b,
+        &"companion outside cut".to_string(),
+    )
+    .with_readers(Some(Readers::named([alice_id.0])));
+    b.commit_setup(
+        "comp-outside",
+        Batch::new().put(comp_draft),
+        Holder::person(alice_id),
+        sub_b,
+    );
+    let t = at(b.next_ms());
+    let req_comp_out = b.build_req(
+        alice,
+        OPEN_HELD,
+        postcard::to_allocvec(&OpenHeldArgs {
+            key: key_a_comp.clone(),
+            open_kind: Some(KIND_OPEN),
+            clear_writer_only_field: None,
+            only_if_source: None,
+            only_if_field_in: None,
+        })
+        .expect("args"),
+        sub_a,
+        None,
+        t,
+    );
+    match crate::call::run_with_cut(&mut b.gate, req_comp_out, cut_a, t) {
+        CallAnswer::Refused { refusal, .. } => {
+            assert_eq!(refusal.word, core_gate_read::carry::words::RUN_NARROWED);
+        }
+        other => panic!("expected RUN_NARROWED for companion outside cut, got {other:?}"),
+    }
+    assert_eq!(
+        b.gate.store.snapshot().get(&key_a_comp).expect("row").kind,
+        KIND_HELD
+    );
+
+    // 4c. Write bounds on `memory.holders` deletion: row sits at `sub_a`, while its
+    //     `memory.holders` row sits at `sub_b` -> refused with `RUN_NARROWED`.
+    let key_a_holders: RowKey = Bench::done_as(b.call(
+        alice,
+        VERB_WRITE,
+        &WriteArgs {
+            origin: "alice-sub-a-holders-b".into(),
+            title: "Holders Outside".into(),
+            text: "Inside cut".into(),
+            held: true,
+            source: Source::UserStated,
+            fields: BTreeMap::new(),
+            written_from: Vec::new(),
+        },
+        sub_a,
+    ))
+    .0;
+    let hkey_b = core_memory::holders_key(&key_a_holders);
+    let hrow_b = Draft::of(
+        hkey_b.clone(),
+        KIND_HOLDERS,
+        sub_b,
+        &Holders::of_writer(alice_id.0),
+    )
+    .with_readers(Some(Readers::named([alice_id.0])));
+    b.commit_setup(
+        "holders-outside",
+        Batch::new().put(hrow_b),
+        Holder::person(alice_id),
+        sub_b,
+    );
+    let t = at(b.next_ms());
+    let req_holders_out = b.build_req(
+        alice,
+        OPEN_HELD,
+        postcard::to_allocvec(&OpenHeldArgs {
+            key: key_a_holders.clone(),
+            open_kind: Some(KIND_OPEN),
+            clear_writer_only_field: None,
+            only_if_source: None,
+            only_if_field_in: None,
+        })
+        .expect("args"),
+        sub_a,
+        None,
+        t,
+    );
+    match crate::call::run_with_cut(&mut b.gate, req_holders_out, cut_a, t) {
+        CallAnswer::Refused { refusal, .. } => {
+            assert_eq!(refusal.word, core_gate_read::carry::words::RUN_NARROWED);
+        }
+        other => panic!("expected RUN_NARROWED for memory.holders outside cut, got {other:?}"),
+    }
+    assert_eq!(
+        b.gate
+            .store
+            .snapshot()
+            .get(&key_a_holders)
+            .expect("row")
+            .kind,
+        KIND_HELD
+    );
+
+    // 4d. Target + companions + `memory.holders` all inside `sub_a`: succeeds under `cut_a`.
+    let key_a_ok: RowKey = Bench::done_as(b.call(
+        alice,
+        VERB_WRITE,
+        &WriteArgs {
+            origin: "alice-sub-a-ok".into(),
+            title: "Inside Cut OK".into(),
+            text: "All within sub_a".into(),
+            held: true,
+            source: Source::UserStated,
+            fields: BTreeMap::new(),
+            written_from: Vec::new(),
+        },
+        sub_a,
+    ))
+    .0;
+    let t = at(b.next_ms());
+    let req_ok = b.build_req(
+        alice,
+        OPEN_HELD,
+        postcard::to_allocvec(&OpenHeldArgs {
+            key: key_a_ok.clone(),
+            open_kind: Some(KIND_OPEN),
+            clear_writer_only_field: None,
+            only_if_source: None,
+            only_if_field_in: None,
+        })
+        .expect("args"),
+        sub_a,
+        None,
+        t,
+    );
+    let done_ok: OpenHeldDone =
+        Bench::done_as(crate::call::run_with_cut(&mut b.gate, req_ok, cut_a, t)).0;
+    assert!(done_ok.opened);
+    assert_eq!(
+        b.gate.store.snapshot().get(&key_a_ok).expect("row").kind,
+        KIND_OPEN
+    );
+}
+
+#[test]
+fn non_content_holders_row_seal_refusal_idempotency_and_holders_erased_with_companion() {
+    use core_base::register::RegisterBuilder;
+    use core_rows::scope::{Sight, Window};
+    use core_rows::store::{Change, Stamp};
+    use core_scope::reader::{Proved, reader_scope};
+
+    let (store, mut writer) = core_store::Store::open_in_memory();
+    let place = home();
+    let alice = id("alice");
+    let owner = id("owner");
+    let machine = id("machine-1");
+    let named_alice = Some(Readers::named([alice]));
+
+    let mut reg = RegisterBuilder::<KindDecl>::new("kind");
+    for k in core_memory::kinds() {
+        reg.declare(&core_pack::CORE, k.name.clone(), k)
+            .expect("core kind");
+    }
+    let mut open_ent = KindDecl::new(
+        KIND_OPEN,
+        TABLE_ENTITY,
+        Shape::Entity {
+            document: Some(DocumentForm::Text),
+        },
+    );
+    open_ent.indexed.words = true;
+    open_ent.erased_with = vec![KIND_TABLE_HELD];
+    let mut held_ent = KindDecl::new(
+        KIND_HELD,
+        TABLE_ENTITY,
+        Shape::Entity {
+            document: Some(DocumentForm::Text),
+        },
+    )
+    .read_by(ReaderRule::Holders);
+    held_ent.erased_with = vec![KIND_TABLE_HELD];
+    let table_held =
+        KindDecl::new(KIND_TABLE_HELD, TABLE_HELD_PLAIN, Shape::Table).read_by(ReaderRule::Holders);
+    let table_open = KindDecl::new(KIND_TABLE_OPEN, TABLE_HELD_PLAIN, Shape::Table)
+        .read_by(ReaderRule::AnyoneInThePlace);
+    for k in [open_ent, held_ent, table_held, table_open] {
+        reg.declare(&PACK, k.name.clone(), k).expect("pack kind");
+    }
+    let kinds = reg.close();
+
+    let alice_reader = crate::view::Reader::Value(reader_scope(
+        alice,
+        Moment(5_000),
+        Proved::Sights(&[Sight {
+            place,
+            window: Window::ALWAYS,
+            floor: level::RESTRICTED,
+        }]),
+    ));
+    let owner_reader = crate::view::Reader::Everything {
+        reader: owner,
+        at: Moment(5_000),
+    };
+    let setup_stamp = Stamp {
+        who: alice,
+        when: Moment(1_000),
+        basis: id("setup"),
+        machine,
+    };
+
+    let apply_plan =
+        |writer: &mut core_store::WriteHandle, plan: open_held::OpenHeldPlan, at_ms: u64| {
+            let mut ops = plan.gate_ops;
+            let stamped = Change::from_batch(
+                plan.bound,
+                &Stamp {
+                    who: alice,
+                    when: Moment(at_ms),
+                    basis: id(&format!("open-basis-{at_ms}")),
+                    machine,
+                },
+            );
+            ops.extend(stamped.ops);
+            writer
+                .apply(Change {
+                    expects: stamped.expects,
+                    ops,
+                })
+                .expect("open plan applies");
+        };
+
+    // 1. Sealed non-content `ReaderRule::Holders` row is refused even for holder and Owner.
+    let sealed_key = RowKey::by_id(TABLE_HELD_PLAIN, id("plain-sealed"));
+    writer
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(
+                    Draft::of(
+                        sealed_key.clone(),
+                        KIND_TABLE_HELD,
+                        place,
+                        &"sealed plain".to_string(),
+                    )
+                    .with_readers(named_alice.clone()),
+                )
+                .put(
+                    Draft::of(
+                        core_memory::holders_key(&sealed_key),
+                        KIND_HOLDERS,
+                        place,
+                        &Holders::of_writer(alice),
+                    )
+                    .with_readers(named_alice.clone()),
+                )
+                .put(Draft::of(
+                    core_memory::lineage_key(&sealed_key),
+                    core_memory::shapes::KIND_LINEAGE,
+                    place,
+                    &core_memory::Lineage {
+                        sealed: Some(core_memory::SealCause::SourceRedacted),
+                        ..core_memory::Lineage::default()
+                    },
+                )),
+            &setup_stamp,
+        ))
+        .expect("sealed setup");
+    for reader in [&alice_reader, &owner_reader] {
+        let err = plan_open_held(
+            &store.snapshot(),
+            &kinds,
+            machine,
+            id("try-sealed"),
+            Moment(2_000),
+            place,
+            std::slice::from_ref(reader),
+            true,
+            &OpenHeldArgs {
+                key: sealed_key.clone(),
+                open_kind: Some(KIND_TABLE_OPEN),
+                clear_writer_only_field: None,
+                only_if_source: None,
+                only_if_field_in: None,
+            },
+        )
+        .err()
+        .expect("sealed non-content row must be refused");
+        assert_eq!(err.word, core_memory::words::NOT_SHOWN);
+    }
+
+    // 2. Redacted non-content `ReaderRule::Holders` row is refused even for holder and Owner.
+    let redacted_key = RowKey::by_id(TABLE_HELD_PLAIN, id("plain-redacted"));
+    writer
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(
+                    Draft::of(
+                        redacted_key.clone(),
+                        KIND_TABLE_HELD,
+                        place,
+                        &"redacted plain".to_string(),
+                    )
+                    .with_readers(named_alice.clone()),
+                )
+                .put(
+                    Draft::of(
+                        core_memory::holders_key(&redacted_key),
+                        KIND_HOLDERS,
+                        place,
+                        &Holders::of_writer(alice),
+                    )
+                    .with_readers(named_alice.clone()),
+                )
+                .put(Draft::of(
+                    core_memory::mark_key_of(&redacted_key),
+                    core_memory::shapes::KIND_REDACTION_MARK,
+                    place,
+                    &core_memory::Mark::Redacted { at: Moment(1_500) },
+                )),
+            &setup_stamp,
+        ))
+        .expect("redacted setup");
+    for reader in [&alice_reader, &owner_reader] {
+        let err = plan_open_held(
+            &store.snapshot(),
+            &kinds,
+            machine,
+            id("try-redacted"),
+            Moment(2_100),
+            place,
+            std::slice::from_ref(reader),
+            true,
+            &OpenHeldArgs {
+                key: redacted_key.clone(),
+                open_kind: Some(KIND_TABLE_OPEN),
+                clear_writer_only_field: None,
+                only_if_source: None,
+                only_if_field_in: None,
+            },
+        )
+        .err()
+        .expect("redacted non-content row must be refused");
+        assert_eq!(err.word, core_memory::words::NOT_SHOWN);
+    }
+
+    // 3. Unsealed non-content `ReaderRule::Holders` row: first open -> `opened: true`,
+    //    second open -> idempotent `opened: false` with identical row version.
+    let plain_key = RowKey::by_id(TABLE_HELD_PLAIN, id("plain-unsealed"));
+    writer
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(
+                    Draft::of(
+                        plain_key.clone(),
+                        KIND_TABLE_HELD,
+                        place,
+                        &"openable plain".to_string(),
+                    )
+                    .with_readers(named_alice.clone()),
+                )
+                .put(
+                    Draft::of(
+                        core_memory::holders_key(&plain_key),
+                        KIND_HOLDERS,
+                        place,
+                        &Holders::of_writer(alice),
+                    )
+                    .with_readers(named_alice.clone()),
+                ),
+            &setup_stamp,
+        ))
+        .expect("unsealed setup");
+    let open_plain = OpenHeldArgs {
+        key: plain_key.clone(),
+        open_kind: Some(KIND_TABLE_OPEN),
+        clear_writer_only_field: None,
+        only_if_source: None,
+        only_if_field_in: None,
+    };
+    let first = plan_open_held(
+        &store.snapshot(),
+        &kinds,
+        machine,
+        id("open-1"),
+        Moment(2_200),
+        place,
+        std::slice::from_ref(&alice_reader),
+        true,
+        &open_plain,
+    )
+    .expect("first open succeeds");
+    assert!(first.opened);
+    apply_plan(&mut writer, first, 2_200);
+    let snap_after_first = store.snapshot();
+    let opened_row = snap_after_first.get(&plain_key).expect("opened plain row");
+    assert_eq!(opened_row.kind, KIND_TABLE_OPEN);
+    assert_eq!(opened_row.readers, None);
+    assert_eq!(opened_row.stamp.who, alice);
+    assert!(
+        snap_after_first
+            .get(&core_memory::holders_key(&plain_key))
+            .is_none()
+    );
+
+    let second = plan_open_held(
+        &store.snapshot(),
+        &kinds,
+        machine,
+        id("open-2"),
+        Moment(2_300),
+        place,
+        std::slice::from_ref(&alice_reader),
+        true,
+        &open_plain,
+    )
+    .expect("second open is idempotent");
+    assert!(
+        !second.opened,
+        "second open on already-opened non-content row must return opened: false"
+    );
+    assert!(second.gate_ops.is_empty());
+    assert!(second.bound.wants.is_empty());
+
+    // 4. Held entity with a `ReaderRule::Holders` `erased_with` companion: opening the entity
+    //    NEVER leaves the `ReaderRule::Holders` companion half-opened.
+    let parent_id = EntityId(id("parent-ent"));
+    let parent_key = core_memory::entity_key(parent_id);
+    let parent_body = core_rows::memory::EntityBody {
+        kind: KIND_HELD,
+        label: "Parent".into(),
+        fields: BTreeMap::new(),
+        level: level::PRIVATE,
+    };
+    let holders_comp_key = RowKey::new(
+        TABLE_HELD_PLAIN,
+        [parent_key.key.as_slice(), b"/secret"].concat(),
+    );
+    let holders_comp_lkey = core_memory::lineage_key(&holders_comp_key);
+    let holders_comp_hkey = core_memory::holders_key(&holders_comp_key);
+    writer
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(
+                    Draft::of(parent_key.clone(), KIND_HELD, place, &parent_body)
+                        .with_readers(named_alice.clone()),
+                )
+                .put(
+                    Draft::of(
+                        core_memory::holders_key(&parent_key),
+                        KIND_HOLDERS,
+                        place,
+                        &Holders::of_writer(alice),
+                    )
+                    .with_readers(named_alice.clone()),
+                )
+                .put(
+                    Draft::of(
+                        holders_comp_key.clone(),
+                        KIND_TABLE_HELD,
+                        place,
+                        &"independently held companion".to_string(),
+                    )
+                    .with_readers(named_alice.clone()),
+                )
+                .put(
+                    Draft::of(
+                        holders_comp_hkey.clone(),
+                        KIND_HOLDERS,
+                        place,
+                        &Holders::of_writer(alice),
+                    )
+                    .with_readers(named_alice.clone()),
+                )
+                .put(
+                    Draft::of(
+                        holders_comp_lkey.clone(),
+                        core_memory::shapes::KIND_LINEAGE,
+                        place,
+                        &core_memory::Lineage::default(),
+                    )
+                    .with_readers(named_alice),
+                ),
+            &setup_stamp,
+        ))
+        .expect("parent + holders comp setup");
+
+    let opened_parent = plan_open_held(
+        &store.snapshot(),
+        &kinds,
+        machine,
+        id("open-parent"),
+        Moment(2_400),
+        place,
+        std::slice::from_ref(&alice_reader),
+        true,
+        &OpenHeldArgs {
+            key: parent_key.clone(),
+            open_kind: Some(KIND_OPEN),
+            clear_writer_only_field: None,
+            only_if_source: None,
+            only_if_field_in: None,
+        },
+    )
+    .expect("parent opens cleanly");
+    assert!(opened_parent.opened);
+    apply_plan(&mut writer, opened_parent, 2_400);
+    let snap = store.snapshot();
+    assert_eq!(snap.get(&parent_key).expect("parent").kind, KIND_OPEN);
+    let comp_row = snap.get(&holders_comp_key).expect("companion still stands");
+    assert_eq!(comp_row.kind, KIND_TABLE_HELD);
+    assert!(
+        comp_row.readers.is_some(),
+        "ReaderRule::Holders erased_with companion must not have its readers stripped"
+    );
+    assert!(
+        snap.get(&holders_comp_lkey)
+            .expect("comp lineage")
+            .readers
+            .is_some(),
+        "companion lineage readers must stay intact"
+    );
+    assert!(
+        snap.get(&holders_comp_hkey).is_some(),
+        "companion memory.holders row must stay intact"
+    );
 }

@@ -12,7 +12,7 @@ use core_base::register::Name;
 use core_rows::memory::{Holder, Holders, KIND_HOLDERS, KIND_OWNER_ACCESS, OwnerAccess, OwnerAct, TABLE_HOLDERS, TABLE_OWNER_ACCESS};
 use core_rows::scope::{Place, level};
 use core_rows::store::{Batch, Expected, KindDecl, ReaderRule, Row, RowKey, View, Want};
-use core_scope::{ScopeValue, ScopeValueRules};
+use core_scope::ScopeValue;
 use core_scope::reader::Asked;
 
 /// The key of a row's holders row: the row's own key under [`TABLE_HOLDERS`], as its lineage row is keyed.
@@ -129,41 +129,139 @@ pub fn shown_ignoring_archive(view: &dyn View, own: &ScopeValue, key: &RowKey) -
 
 /// True when `own` (one reader's own value) may open the row at `key`: whoever reads a held row
 /// today, its holders and the Owner (never a non-holder non-Owner, and never a side row, a
-/// document row, an index row, or a deleted or erased row).
+/// document row, an index row, a sealed or redacted non-content row, or a deleted or erased row).
+/// Already-open rows visible to `own` also return `true` so callers reach the idempotent
+/// `unchanged` path without mutating them.
 pub fn may_open_held(view: &dyn View, own: &ScopeValue, key: &RowKey) -> bool {
-    if crate::shapes::is_content_table(&key.table)
-        && key.table != crate::shapes::TABLE_DOCUMENT
+    if key.table == crate::shapes::TABLE_DOCUMENT
+        || crate::shapes::is_side_table(&key.table)
+        || core_rows::store::core_only_table(&key.table).is_some()
     {
+        return false;
+    }
+    if crate::shapes::is_content_table(&key.table) {
         return shown_ignoring_archive(view, own, key);
     }
     let Some(row) = view.get(key) else {
         return false;
     };
-    if view.kind_of(&row.kind) != Some(ReaderRule::Holders) {
+    if !matches!(
+        crate::marks::presence(view, key),
+        Some(crate::life::PresenceState::Shown | crate::life::PresenceState::Archived)
+    ) {
+        return false;
+    }
+    if view.get(&crate::marks::mark_key(key)).is_some() {
+        return false;
+    }
+    let lineage = crate::lineage::lineage_held(view, key);
+    match &lineage {
+        Held::Ground => {}
+        Held::Lineage(l) if l.sealed.is_none() => {}
+        Held::Lineage(_) | Held::Unreadable => return false,
+    }
+    let Some(own_band) = crate::word_band::plain_own_band(view, key, &row) else {
+        return false;
+    };
+    if own_band >= level::SEALED {
+        return false;
+    }
+    if !crate::lineage::admits(own, &row, own_band, &lineage) {
         return false;
     }
     if !crate::read::readers_field_admits(view, own, &row) {
         return false;
     }
-    let named = holders_of(view, key).is_some_and(|h| h.names_person(own.reader));
-    let owner = core_scope::reader::owner_access(own, &row.place, row.stamp.when);
-    (named || owner) && own.admits(&row.place, row.stamp.when, level::PUBLIC)
+    let way = on_the_way(view, key, &lineage);
+    if !held_admits(own, &row, own_band, &lineage, &way) {
+        return false;
+    }
+    let rosters = crate::kept_readers::Rosters::of(view, own.reader);
+    if crate::kept_readers::names_kept(key, &lineage)
+        && !crate::kept_readers::roster_admits(&rosters, own, key, &row, &lineage)
+    {
+        return false;
+    }
+    match view.kind_of(&row.kind) {
+        Some(ReaderRule::Holders) => {
+            let named = holders_of(view, key).is_some_and(|h| h.names_person(own.reader));
+            let owner = core_scope::reader::owner_access(own, &row.place, row.stamp.when);
+            named || owner
+        }
+        Some(ReaderRule::SubjectAndOwner) => {
+            let subject = core_rows::store::subject_of_key(&key.key);
+            let owner = core_scope::reader::owner_access(own, &row.place, row.stamp.when);
+            owner || (subject == Some(own.reader) && !own.sights.is_empty())
+        }
+        Some(ReaderRule::ReadersOfSources) => {
+            let owner = core_scope::reader::owner_access(own, &row.place, row.stamp.when);
+            let has_sources = matches!(&lineage, Held::Lineage(l) if !l.sources.is_empty());
+            owner || has_sources
+        }
+        Some(ReaderRule::AnyoneInThePlace | ReaderRule::Undeclared) => true,
+        None => false,
+    }
 }
 
-/// True when `key` depends on ANOTHER row (a claim's subject entity, or a source in its
-/// lineage) that is still held or carries a `readers` field. Opening `key` alone would expose
-/// words carried from that still-held row.
-pub fn has_other_held_dependency(view: &dyn View, key: &RowKey) -> bool {
+/// True when `key` depends on ANOTHER row outside `opening` (a claim's subject entity, or a source
+/// in its lineage) that is still held or carries a `readers` field, or when `key`'s lineage is
+/// unreadable, sealed, or unproved. Opening `key` alone would expose words carried from that
+/// still-held or sealed source.
+pub fn has_other_held_dependency_outside(
+    view: &dyn View,
+    key: &RowKey,
+    opening: &std::collections::BTreeSet<RowKey>,
+) -> bool {
     let subject =
         core_rows::memory::claim_of_key(key).map(|(entity, _)| crate::entity_key(entity));
     let sources: Vec<RowKey> = match crate::lineage::lineage_held(view, key) {
-        Held::Lineage(lineage) => lineage.sources.keys().cloned().collect(),
+        Held::Lineage(lineage) => {
+            if lineage.sealed.is_some()
+                || lineage
+                    .sources
+                    .values()
+                    .any(|m| matches!(m, crate::lineage::SourceMark::Unknown))
+            {
+                return true;
+            }
+            lineage
+                .sources
+                .keys()
+                .chain(&lineage.written_from)
+                .cloned()
+                .collect()
+        }
         Held::Ground => Vec::new(),
         Held::Unreadable => return true,
     };
-    subject.into_iter().chain(sources).filter(|on| on != key).any(|on| {
-        is_held(view, &on) || view.get(&on).is_some_and(|row| row.readers.is_some())
-    })
+    subject
+        .into_iter()
+        .chain(sources)
+        .filter(|on| on != key && !opening.contains(on))
+        .any(|on| {
+            let named = row_named_by(&on);
+            (!opening.contains(&named) && is_held(view, &named))
+                || is_held(view, &on)
+                || view.get(&on).is_some_and(|row| row.readers.is_some())
+        })
+}
+
+/// True when `key` (or, for an entity, any edit/op of its document) depends on ANOTHER row (a
+/// claim's subject entity, or a source in its lineage) that is still held or carries a `readers`
+/// field, or has an unreadable, sealed, or unproved lineage. Opening `key` alone would expose
+/// words carried from that still-held row.
+pub fn has_other_held_dependency(view: &dyn View, key: &RowKey) -> bool {
+    let mut opening = std::collections::BTreeSet::from([key.clone()]);
+    if key.table == core_rows::memory::TABLE_ENTITY
+        && let Some(id) = Id::from_stored(&key.key)
+    {
+        for (dkey, _) in crate::moves::document_rows(view, core_rows::memory::EntityId(id)) {
+            opening.insert(dkey);
+        }
+    }
+    opening
+        .iter()
+        .any(|k| has_other_held_dependency_outside(view, k, &opening))
 }
 
 /// True when `row.readers` carries no term narrower than a named-holders lock (`None`, or only

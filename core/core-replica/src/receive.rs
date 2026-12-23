@@ -691,6 +691,11 @@ impl Stands {
 /// Every row that rides beside a unit's own row ([`take_companion`]), and whether any of them changes what is
 /// held (its row's index entries then follow).
 fn take_companions(view: &dyn View, mut taken: Taken, c: &CarriedRow, kind: Option<&KindDecl>, standing: Stands, cuts: Cuts<'_>) -> Result<(Taken, bool), Refusal> {
+    let hkey = core_memory::holders_key(&c.key);
+    let parent_opened = standing == Stands::Arriving
+        && kind.is_some_and(|k| k.readers != ReaderRule::Holders)
+        && c.row.readers.is_none()
+        && !c.with.iter().any(|(k, _)| *k == hkey);
     let mut changed = false;
     for (k, r) in &c.with {
         let before = taken.carried.len() + taken.batch.wants.len();
@@ -701,20 +706,14 @@ fn take_companions(view: &dyn View, mut taken: Taken, c: &CarriedRow, kind: Opti
                 _ => take_list_on_the_way(view, taken, k, r),
             }
         } else {
-            take_companion(view, taken, k, r, standing, cuts)
+            take_companion(view, taken, k, r, standing, parent_opened, cuts)
         };
         changed |= taken.carried.len() + taken.batch.wants.len() != before;
     }
     // An arriving row that replaces a held row with an open kind and no `readers` field
     // (opened on its peer by the Gate's open-held-row move) carries no holders list beside it:
     // drop any stale holders row standing here so both machines converge and reindex as shared.
-    let hkey = core_memory::holders_key(&c.key);
-    if standing == Stands::Arriving
-        && kind.is_some_and(|k| k.readers != ReaderRule::Holders)
-        && c.row.readers.is_none()
-        && !c.with.iter().any(|(k, _)| *k == hkey)
-        && let Some(stale) = view.get(&hkey)
-    {
+    if parent_opened && let Some(stale) = view.get(&hkey) {
         taken.batch = taken
             .batch
             .expect(hkey.clone(), Expected::Version(stale.version()))
@@ -742,7 +741,7 @@ fn take_companions(view: &dyn View, mut taken: Taken, c: &CarriedRow, kind: Opti
 /// this machine's own and is written in the batch; one taken as it came keeps its stamp. It reaches no table but
 /// Memory's lineage, at the key the unit's own row names.
 // TRIAL[replica-17]: the lineage travels inside its row's unit; a lineage sealed on arrival is written under this machine's stamp, so lineage rows may differ by machine (ME-7).
-fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, standing: Stands, cuts: Cuts<'_>) -> Taken {
+fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, standing: Stands, parent_opened: bool, cuts: Cuts<'_>) -> Taken {
     // `may_ride` lets nothing through beside a row but a lineage that reads and a holders list (taken apart).
     let Some(carried) = row.read::<Lineage>() else { return taken };
     let believed = cuts.believes(&row.stamp);
@@ -761,14 +760,33 @@ fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, st
         Some(held) if standing == Stands::Arriving && held.sealed.is_none() => (here, false),
         Some(held) => (grown(held, here), true),
     };
-    if held.as_ref() == Some(&here) {
+    let opens_named_only = parent_opened
+        && believed
+        && row.readers.is_none()
+        && held_row
+            .as_ref()
+            .is_some_and(|h| h.readers.is_some() && core_memory::readers_only_named(h));
+    let readers_changed = standing == Stands::Arriving
+        && held_row.as_ref().is_some_and(|h| h.readers != row.readers)
+        && (opens_named_only || row.readers.is_some());
+    if held.as_ref() == Some(&here) && !readers_changed {
         return taken;
     }
-    if here == carried && believed && !joined {
+    let keeps_held_floor = held_row.as_ref().is_some_and(|h| {
+        h.readers.is_some()
+            && !opens_named_only
+            && core_rows::readers::Readers::meet_fields(h.readers.as_ref(), row.readers.as_ref())
+                != row.readers
+    });
+    if here == carried && believed && !joined && !keeps_held_floor {
         taken.batch = taken.batch.expect(key.clone(), held_row.map_or(Expected::Absent, |h| Expected::Version(h.version())));
         taken.carried.push(Op::Put { key: key.clone(), row: row.clone() });
     } else {
-        let readers = core_rows::readers::Readers::meet_fields(held_row.as_ref().and_then(|h| h.readers.as_ref()), row.readers.as_ref());
+        let readers = if opens_named_only {
+            None
+        } else {
+            core_rows::readers::Readers::meet_fields(held_row.as_ref().and_then(|h| h.readers.as_ref()), row.readers.as_ref())
+        };
         taken.batch = expect_as_now(taken.batch, view, key).put(Draft::of(key.clone(), row.kind.clone(), row.place, &here).with_readers(readers));
     }
     taken
@@ -785,6 +803,9 @@ fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, st
 /// names.
 fn take_holders(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, standing: Stands) -> Taken {
     let Some(arrived) = row.body::<Holders>() else { return taken };
+    if standing == Stands::Held {
+        return taken;
+    }
     let held = view.get(key);
     let keeps_held = match standing {
         Stands::Held => true,

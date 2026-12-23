@@ -255,8 +255,9 @@ fn collect_companions(
     key: &RowKey,
     stands: &Row,
     old_decl: &KindDecl,
-) -> BTreeMap<RowKey, Row> {
+) -> (BTreeMap<RowKey, Row>, Vec<RowKey>) {
     let mut out = BTreeMap::new();
+    let mut primary_companions = Vec::new();
     insert_if_held(view, key, &mut out, core_memory::lineage_key(key));
     insert_if_held(view, key, &mut out, core_memory::archive_key_of(key));
     if key.table == TABLE_ENTITY
@@ -274,26 +275,27 @@ fn collect_companions(
             let Some(dep_decl) = kinds.get(dep_kind) else {
                 continue;
             };
-            if dep_decl.table.is_under(&MEMORY_PREFIX) {
+            if dep_decl.table.is_under(&MEMORY_PREFIX) || dep_decl.readers == ReaderRule::Holders {
                 continue;
             }
             for (raw_k, hrow) in view.scan(&dep_decl.table, &key.key) {
                 if hrow.kind == *dep_kind && hrow.readers == stands.readers {
                     let hkey = RowKey::new(dep_decl.table.clone(), raw_k);
-                    if hkey != *key {
+                    if hkey != *key && core_memory::holders_of(view, &hkey).is_none() {
                         let lkey = core_memory::lineage_key(&hkey);
                         if let Some(lrow) = view.get(&lkey)
                             && lrow.readers == stands.readers
                         {
                             out.insert(lkey, lrow);
                         }
+                        primary_companions.push(hkey.clone());
                         out.insert(hkey, hrow);
                     }
                 }
             }
         }
     }
-    out
+    (out, primary_companions)
 }
 
 /// Plans the Gate's open-held-row move for `args`, validating authorization, invariants, guards,
@@ -306,11 +308,11 @@ pub(crate) fn plan_open_held(
     next_basis: Id,
     now: Moment,
     act_place: Place,
-    caller: &crate::view::Reader,
+    readers: &[crate::view::Reader],
     caller_is_person: bool,
     args: &OpenHeldArgs,
 ) -> Result<OpenHeldPlan, Refusal> {
-    if !caller_is_person {
+    if !caller_is_person || readers.is_empty() {
         return Err(Refusal::new(
             crate::core_body::part_a::words::ACTOR_NOT_A_PERSON,
             "only a person (a holder or the Owner) may open a held row",
@@ -321,6 +323,7 @@ pub(crate) fn plan_open_held(
         || args.key.table == core_rows::memory::TABLE_HOLDERS
         || args.key.table == core_rows::memory::TABLE_OWNER_ACCESS
         || args.key.table.is_under(&core_memory::index::INDEX_PREFIX)
+        || core_memory::keys::row_of_side_key(&args.key).is_some()
     {
         return Err(not_shown());
     }
@@ -336,8 +339,10 @@ pub(crate) fn plan_open_held(
         return Err(not_shown());
     }
     let worlds = worlds_of_row(&view, &args.key, &stands);
-    let caller_scope = caller.value_over(&worlds);
-    if !core_memory::may_open_held(&view, &caller_scope, &args.key) {
+    if !readers
+        .iter()
+        .all(|reader| core_memory::may_open_held(&view, &reader.value_over(&worlds), &args.key))
+    {
         return Err(not_shown());
     }
 
@@ -366,23 +371,49 @@ pub(crate) fn plan_open_held(
         ));
     };
     let target_kind = target_open_kind(kinds, &stands, old_decl, args.open_kind.as_ref())?;
-    let new_body = open_body(
-        &args.key,
-        &stands,
-        &target_kind,
-        args.clear_writer_only_field.as_deref(),
-    )?;
-    let companions = collect_companions(&view, kinds, &args.key, &stands, old_decl);
+    let (companions, companion_primary_keys) =
+        collect_companions(&view, kinds, &args.key, &stands, old_decl);
     let hkey = core_memory::holders_key(&args.key);
     let existing_holders = view.get(&hkey);
 
-    let target_changes =
-        target_kind != stands.kind || new_body != stands.body || stands.readers.is_some();
-    if existing_holders.is_none() && !target_changes && companions.is_empty() {
+    // Check whether the row is actually held BEFORE mutating `body` (such as
+    // `clear_writer_only_field`) or rewriting the row, so already-open rows return `unchanged`.
+    let row_itself_held = existing_holders.is_some()
+        || old_decl.readers == ReaderRule::Holders
+        || stands.readers.is_some();
+    if !row_itself_held && companions.is_empty() {
         return Ok(OpenHeldPlan::unchanged(args.key.clone()));
     }
 
-    if core_memory::has_other_held_dependency(&view, &args.key) {
+    for (ckey, crow) in &companions {
+        let cworlds = worlds_of_row(&view, ckey, crow);
+        if !readers.iter().all(|reader| {
+            core_memory::readers_field_admits(&view, &reader.value_over(&cworlds), crow)
+        }) {
+            return Err(not_shown());
+        }
+    }
+
+    let mut opening_set: BTreeSet<RowKey> = BTreeSet::from([args.key.clone()]);
+    let mut dependency_targets: Vec<RowKey> = vec![args.key.clone()];
+    if args.key.table == TABLE_ENTITY
+        && let Some(id) = Id::from_stored(&args.key.key)
+    {
+        for (dkey, _) in core_memory::document_rows(&view, EntityId(id)) {
+            if opening_set.insert(dkey.clone()) {
+                dependency_targets.push(dkey);
+            }
+        }
+    }
+    for hkey_dep in companion_primary_keys {
+        if opening_set.insert(hkey_dep.clone()) {
+            dependency_targets.push(hkey_dep);
+        }
+    }
+    if dependency_targets
+        .iter()
+        .any(|k| core_memory::has_other_held_dependency_outside(&view, k, &opening_set))
+    {
         return Err(Refusal::new(
             core_memory::words::SOURCE_NOT_SHOWN,
             "cannot open a row that depends on another held row",
@@ -398,6 +429,15 @@ pub(crate) fn plan_open_held(
             "opening a held row clears named-holder locks only and cannot strip a roster or band floor",
         ));
     }
+
+    let clear_field = if row_itself_held {
+        args.clear_writer_only_field.as_deref()
+    } else {
+        None
+    };
+    let new_body = open_body(&args.key, &stands, &target_kind, clear_field)?;
+    let target_changes =
+        target_kind != stands.kind || new_body != stands.body || stands.readers.is_some();
 
     // Choose a strictly newer stamp moment so two-machine replication (`MergeRule::LaterStamp`)
     // deterministically prefers the opened row over the prior held copy on every peer machine.

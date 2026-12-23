@@ -1761,6 +1761,14 @@ pub(crate) fn judge_flight(
     }
     let active_cut = run_cut::cut_for(read, f)?;
     let verb = f.row.entry.decl.clone();
+    if verb.name == crate::core_body::part_a::memory::OPEN_HELD
+        && matches!(f.origin, Origin::Nested { .. })
+    {
+        return Err(Refusal::new(
+            core_gate_read::carry::words::DIRECT_ONLY,
+            "memory.open_held may only be called directly, never from a nested pack call",
+        ));
+    }
     judge::copy_may_act(read, &verb)?;
     let input = judge::read_input(&verb, &f.as_request())?;
     let firing = judge::firing_power(read, &f.origin, &verb, &input.place);
@@ -3062,6 +3070,59 @@ enum Ran {
 /// The Gate's own step for `memory.open_held`: validates the input frame and any active run cut,
 /// plans the move through [`commit::plan_open_held`], and returns pre-stamped ops in `gate_ops`
 /// beside atomic expectations, `memory.holders` deletion, and shared index upkeep in `bound`.
+fn body_write_batch<'a>(
+    batch: &'a Batch,
+    bound: &Batch,
+    gate_ops: &[core_rows::store::Op],
+) -> std::borrow::Cow<'a, Batch> {
+    if gate_ops.is_empty() && bound.wants.is_empty() && bound.uses.is_empty() {
+        return std::borrow::Cow::Borrowed(batch);
+    }
+    let mut combined = batch.clone().and(bound.clone());
+    for op in gate_ops {
+        match op {
+            core_rows::store::Op::Put { key, row } => {
+                combined = combined.put(core_rows::store::Draft::new(
+                    key.clone(),
+                    row.kind.clone(),
+                    row.place,
+                    Vec::new(),
+                ));
+            }
+            core_rows::store::Op::Delete { key } => {
+                combined = combined.delete(key.clone());
+            }
+            _ => {}
+        }
+    }
+    std::borrow::Cow::Owned(combined)
+}
+
+#[cfg(test)]
+pub(crate) fn run_with_cut(
+    gate: &mut Gate,
+    req: CallReq,
+    cut_ref: run_cut::RunCutRef,
+    times: Times,
+) -> CallAnswer {
+    let from_outer = FromOuter {
+        run_cut: Some(cut_ref),
+        ..FromOuter::default()
+    };
+    match admit_with_outer(
+        gate,
+        req,
+        Origin::Host,
+        FirstProof::default(),
+        None,
+        from_outer,
+        times,
+    ) {
+        Ok(flight) => through_the_door(gate, flight, times, &mut Vec::new()),
+        Err(turned) => turned.answer,
+    }
+}
+
 fn open_held_step(
     gate: &Gate,
     read: &ReadState,
@@ -3069,6 +3130,12 @@ fn open_held_step(
     f: &Flight,
     times: Times,
 ) -> Result<BodyOut, Refusal> {
+    if matches!(f.origin, Origin::Nested { .. }) {
+        return Err(Refusal::new(
+            core_gate_read::carry::words::DIRECT_ONLY,
+            "memory.open_held may only be called directly, never from a nested pack call",
+        ));
+    }
     let frame = core_pack_api::read_input(&judged.verb, &judged.input.place, &f.input)?;
     let args: crate::core_body::part_a::memory::OpenHeldArgs = postcard::from_bytes(&frame.args)
         .map_err(|_| {
@@ -3083,31 +3150,40 @@ fn open_held_step(
             "a bound seat fill writes no rows",
         ));
     }
-    if let Some(active) = run_cut::cut_for(read, f)? {
-        if active.is_dispatch_seat_fill(f) {
-            return Err(Refusal::new(
-                core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT,
-                "a bound seat fill writes no rows",
-            ));
-        }
-        if let Some(row) = read.snapshot.get(&args.key) {
-            let probe = Batch::new().put(core_rows::store::Draft::new(
-                args.key.clone(),
-                row.kind,
-                row.place,
-                Vec::new(),
-            ));
-            run_cut::check_body_writes(read, f, &probe)?;
-        }
+    let active_cut = run_cut::cut_for(read, f)?;
+    if let Some(active) = &active_cut
+        && active.is_dispatch_seat_fill(f)
+    {
+        return Err(Refusal::new(
+            core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT,
+            "a bound seat fill writes no rows",
+        ));
     }
-    let caller = judged.readers.first().ok_or_else(|| {
-        Refusal::new(
+    let sight_view = active_cut
+        .as_ref()
+        .map(|active| run_cut::apply_sight(judged.view(read), Some(active)));
+    if let Some(sight) = &sight_view
+        && sight.get(&args.key).is_none()
+    {
+        return Err(Refusal::new(
+            core_memory::words::NOT_SHOWN,
+            "no such held row is shown to this caller",
+        ));
+    }
+    if judged.readers.is_empty() {
+        return Err(Refusal::new(
             crate::core_body::part_a::words::ACTOR_NOT_A_PERSON,
             "only a person (a holder or the Owner) may open a held row",
-        )
-    })?;
+        ));
+    }
     let caller_is_person = judged.actor.holder().person_id().is_some();
     let next_basis = commit::basis_of_next(gate, &f.call, ReceiptEnd::Applied);
+    let all_readers: Vec<crate::view::Reader> = judged
+        .readers
+        .iter()
+        .chain(&judged.audience.readers)
+        .cloned()
+        .collect();
     let plan = commit::plan_open_held(
         &read.snapshot,
         &read.tables.kinds,
@@ -3115,10 +3191,66 @@ fn open_held_step(
         next_basis,
         times.recording,
         judged.input.place,
-        caller,
+        &all_readers,
         caller_is_person,
         &args,
     )?;
+    if active_cut.is_some() && plan.opened {
+        let mut probe = Batch::new();
+        if let Some(old_row) = read.snapshot.get(&args.key) {
+            probe = probe.put(core_rows::store::Draft::new(
+                args.key.clone(),
+                old_row.kind,
+                old_row.place,
+                Vec::new(),
+            ));
+        }
+        for op in &plan.gate_ops {
+            match op {
+                core_rows::store::Op::Put { key, row } => {
+                    probe = probe.put(core_rows::store::Draft::new(
+                        key.clone(),
+                        row.kind.clone(),
+                        row.place,
+                        Vec::new(),
+                    ));
+                }
+                core_rows::store::Op::Delete { key } => {
+                    probe = probe.delete(key.clone());
+                }
+                _ => {}
+            }
+        }
+        probe = probe.and(plan.bound.clone());
+        run_cut::check_body_writes(read, f, &probe)?;
+        if let Some(sight) = &sight_view {
+            for op in &plan.gate_ops {
+                if let core_rows::store::Op::Put { key, .. } = op
+                    && key != &args.key
+                    && sight.get(key).is_none()
+                {
+                    return Err(Refusal::new(
+                        core_memory::words::NOT_SHOWN,
+                        "a companion of this held row is outside the active run sight",
+                    ));
+                }
+            }
+            if args.key.table == core_rows::memory::TABLE_ENTITY
+                && let Some(id) = Id::from_stored(&args.key.key)
+            {
+                for (dkey, _) in
+                    core_memory::document_rows(&read.snapshot, core_rows::memory::EntityId(id))
+                {
+                    if sight.get(&dkey).is_none() {
+                        return Err(Refusal::new(
+                            core_memory::words::NOT_SHOWN,
+                            "a document edit of this held entity is outside the active run sight",
+                        ));
+                    }
+                }
+            }
+        }
+    }
     let output = plan.output();
     Ok(BodyOut {
         output,
@@ -4128,7 +4260,8 @@ fn write(
     // pack cannot archive another pack's record (TRIAL[gate-j7c-2]).
     let seen = gate.store.snapshot();
     let seen_read = gate.read_state(times);
-    let active_seen = match run_cut::check_body_writes(&seen_read, f, &out.batch) {
+    let write_probe = body_write_batch(&out.batch, &out.bound, &out.gate_ops);
+    let active_seen = match run_cut::check_body_writes(&seen_read, f, &write_probe) {
         Ok(active) => active,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
@@ -4297,12 +4430,13 @@ fn write(
         Ok(checked) => checked,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };
+    let pre_write_probe = body_write_batch(&out.batch, &out.bound, &out.gate_ops);
     let active_pre = match run_cut::check_pre_commit_cut(
         &read,
         f,
         judged,
         &allowed,
-        &out.batch,
+        &pre_write_probe,
         &output,
         out.owner_access,
     ) {

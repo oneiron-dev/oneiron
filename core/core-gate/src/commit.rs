@@ -704,8 +704,34 @@ fn land_with_outcomes(
     // The stamp's moment, raised for the whole batch whatever door made it (an act, a tick, an open, an arrival): past
     // a delete mark ordered by stamps at a key it puts under and past the row held there (need ART-N5,
     // `core_replica::stamp_from`), so a row written again after its delete is not taken away on any machine.
+    let mut stamp_when =
+        core_replica::stamp_from(&before, &gate.tables.kinds, &batch, times.recording);
+    if plan.header.verb == crate::core_body::part_a::memory::OPEN_HELD {
+        for op in &ops {
+            if let Op::Put { row, .. } = op {
+                stamp_when = stamp_when.max(row.stamp.when);
+            }
+        }
+        for want in &batch.wants {
+            if let Want::Put(draft) = want
+                && draft.key.table == core_memory::index::TABLE_TEXT
+                && let Some(row_key) = core_memory::index::decode_row_key(&draft.key.key)
+            {
+                if let Some(src) = before.get(&row_key) {
+                    stamp_when = stamp_when.max(src.stamp.when);
+                }
+                if row_key.table == core_memory::TABLE_ENTITY
+                    && let Some(id) = Id::from_stored(&row_key.key).map(core_memory::EntityId)
+                {
+                    for (_, drow) in entity_all_document_rows(&before, id) {
+                        stamp_when = stamp_when.max(drow.stamp.when);
+                    }
+                }
+            }
+        }
+    }
     let stamp = Stamp {
-        when: core_replica::stamp_from(&before, &gate.tables.kinds, &batch, times.recording),
+        when: stamp_when,
         ..stamp
     };
     let stamped = Change::from_batch(batch, &stamp);
@@ -1448,6 +1474,23 @@ fn commit_proves_text_witness(
     } else {
         None
     };
+
+    if *verb == crate::core_body::part_a::memory::OPEN_HELD && end == ReceiptEnd::Applied {
+        let opened_in_commit = actually_changed.contains(row)
+            || entity_id
+                .is_some_and(|id| actually_changed.iter().any(|k| is_entity_doc_change(k, id)))
+            || actually_changed
+                .iter()
+                .any(|k| core_memory::keys::row_of_side_key(k).as_ref() == Some(row));
+        let basis_matches_or_older = if actually_changed.contains(row) {
+            source_row.stamp.basis == text_row.stamp.basis && source_row.stamp.machine == machine
+        } else {
+            true
+        };
+        return opened_in_commit
+            && basis_matches_or_older
+            && source_row.stamp.when <= text_row.stamp.when;
+    }
 
     if text_row.stamp == source_row.stamp {
         return last_put_from_stamped.contains(row);
