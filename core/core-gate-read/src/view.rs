@@ -792,6 +792,7 @@ impl NarrowedView {
         }
         let before = std::mem::replace(&mut *self.base.borrow_mut(), now.shown());
         self.earlier.borrow_mut().push(before);
+        self.summing.borrow_mut().take();
         self.index_rows_now.borrow_mut().clear();
         self.shown_kept.borrow_mut().take();
         self.documents_given.borrow_mut().clear();
@@ -1778,19 +1779,35 @@ impl NarrowedView {
             .map(|(k, row)| (k.clone(), self.handed(&RowKey::new(table.clone(), k), row)))
             .collect()
     }
+
+    /// Gives up any sum being computed for [`View::kept`], so later reads are recorded as rows and
+    /// the base snapshot stops noting read tables.
+    fn abandon_sum(&self) {
+        if self.summing.borrow_mut().take().is_some()
+            && let Ok(mut base) = self.base.try_borrow_mut()
+        {
+            base.reads_noted();
+        }
+    }
 }
 
 impl View for NarrowedView {
     /// Asked of the clock until it said yes once: that yes cut a read, and every later one is cut with it. A sum that
-    /// was being taken is given up there, so the rows given from then on are recorded as rows and not as parts of it.
+    /// was being taken is given up on the first cut and on every later look too, so the rows given from then on are
+    /// recorded as rows and not as parts of it.
     fn past_deadline(&self) -> bool {
-        let ends = self.ends.borrow();
-        let past = |(clock, end): &(StepClock, u64)| clock() >= *end;
-        if !self.cut.get() && ends.as_ref().is_some_and(past) {
-            self.cut.set(true);
-            self.summing.borrow_mut().take();
+        if !self.cut.get() {
+            let ends = self.ends.borrow();
+            let past = |(clock, end): &(StepClock, u64)| clock() >= *end;
+            if ends.as_ref().is_some_and(past) {
+                self.cut.set(true);
+            }
         }
-        self.cut.get()
+        if self.cut.get() {
+            self.abandon_sum();
+            return true;
+        }
+        false
     }
 
     /// Under a deadline the rows are read and narrowed a few at a time, the clock asked before each lot.
@@ -1871,9 +1888,14 @@ impl View for NarrowedView {
     }
 
     /// The sum kept under `what` for this view's body and readers, when no table it was read from has changed
-    /// (`core_store::Snapshot::kept`). `None`: from here the tables the store is read from are noted, until `keep`.
+    /// (`core_store::Snapshot::kept`). `None`: from here the tables the store is read from are noted, until `keep`
+    /// (unless the view is already past its deadline, when no sum is opened).
     fn kept(&self, what: &[u8]) -> Option<Vec<u8>> {
         if self.run_sight.is_some() || !self.heard_rows.is_empty() {
+            return None;
+        }
+        if self.cut.get() {
+            self.abandon_sum();
             return None;
         }
         let kept = self
@@ -1890,8 +1912,10 @@ impl View for NarrowedView {
                 Some(kept.sum.clone())
             }
             None => {
-                self.base.borrow_mut().note_reads();
-                *self.summing.borrow_mut() = Some(Vec::new());
+                if !self.past_deadline() {
+                    self.base.borrow_mut().note_reads();
+                    *self.summing.borrow_mut() = Some(Vec::new());
+                }
                 None
             }
         }
@@ -1907,6 +1931,9 @@ impl View for NarrowedView {
         let Some(read) = self.base.borrow_mut().reads_noted() else {
             return;
         };
+        if self.cut.get() {
+            return;
+        }
         self.base.borrow().keep(
             &self.kept_name(what),
             &read,
@@ -2693,6 +2720,67 @@ mod tests {
             assert!(cut.iter().all(only_known), "{name}: rows of the whole");
             let a_part = |given: &Vec<RowKey>| !given.is_empty() && given.len() < ROWS;
             assert!(cut.iter().any(a_part), "{name}: some look finds a part");
+        }
+    }
+
+    /// Row an-acts-deadline-cuts-the-cores-reads-fix-hold: a second search hitting `corpus` on an
+    /// already-cut view must never leave `summing` open, or subsequent unheld `get()` reads are
+    /// returned to the body yet omitted from `served()`, `shown()`, and `sources()`.
+    #[test]
+    fn a_second_search_after_a_cut_still_records_later_unheld_gets_as_served() {
+        use core_rows::memory::MemoryCalls;
+
+        let mut v = vault();
+        let note = put(
+            &mut v,
+            owner(),
+            world("home"),
+            level::PRIVATE,
+            "a heron",
+            "origin 1",
+        )
+        .expect("a note");
+
+        let view = view(&v, owner());
+        view.end_reads_at(Arc::new(|| 0), 0);
+
+        let query = Query {
+            words: Some("heron".into()),
+            vector: Some(vec![1.0]),
+            ..Query::default()
+        };
+
+        // 1. Cut a first read so `self.cut` becomes true.
+        let first = view.memory().plain_search(&view, &query);
+        assert!(first.is_empty());
+        assert!(view.reads_were_cut());
+
+        // 2. Run a second search on the same cut view that hits `corpus` with no cached sum.
+        let second = narrowed::plain_search(&view, &query);
+        assert!(second.is_empty());
+        assert!(view.reads_were_cut());
+        assert!(view.summing.borrow().is_none());
+
+        // 3. Call `get()` on a row with no `readers` field.
+        let got = view.get(&note).expect("one row is read whatever the time");
+        assert!(got.readers.is_none(), "row has no readers field");
+
+        // 4. The row is recorded in `served()`, `shown()`, and `sources()`.
+        assert!(
+            view.served().iter().any(|s| s.key == note),
+            "unheld row read after a second cut search must appear in served()"
+        );
+        let expected_shown = shown_id(&note);
+        assert!(
+            view.shown().iter().any(|s| s.row == expected_shown),
+            "unheld row read after a second cut search must appear in shown()"
+        );
+        match view.sources() {
+            Sources::Proved(sources) => assert!(
+                sources.iter().any(|s| s.shown.row == expected_shown),
+                "unheld row read after a second cut search must appear in sources()"
+            ),
+            Sources::Unproved => panic!("expected proved sources for served row"),
         }
     }
 
