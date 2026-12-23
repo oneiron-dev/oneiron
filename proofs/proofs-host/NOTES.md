@@ -28,6 +28,7 @@ or of a pack names it outside its tests.
 | `stored_rows`, `rows_of`, `tables_holding`: the scan of every stored row | `src/vault.rs` | the mail and notes packs' tests, `tests/set_up.rs` |
 | `let_in`: a person invited, accepted, their key enrolled, a member's role given | `src/people.rs` | the mail and notes packs' tests, `tests/set_up.rs` |
 | `pair_a_second_machine`, `exchange_with`, `exchange_after_an_erase_with`, `this_machine`, `as_this_machine` | `src/second_machine.rs` | `packs/pack-mail/tests/mail/fetch_callers.rs`, `tests/set_up.rs` |
+| `joined::Joined`: two machines of one vault, each served by the program, the second joined at the level every joining machine starts with; `cut` and `mend` the link, `member` (a person both machines answer), `named` (wait until the second names a thing by its title) | `src/joined.rs` | `hosts/home/tests/mac_engine_join_and_serve.rs` |
 | `calling_pack::calling(verb)`: a pack whose one verb (and job) calls a verb by name | `src/calling_pack.rs` | `packs/pack-mail/tests/mail/fetch_callers.rs`, `tests/set_up.rs` |
 | `linking_pack::linking()`: a pack of entities linked by edges of its own, indexed for the graph; `node`, `held_node` (its holders alone read it) and `link` put them as the Owner | `src/linking_pack.rs` | `packs/pack-recall-ranking/tests/recall_ranking/walk.rs` |
 | `keep_login`: a bearer login the Owner keeps for an account, bound to one host and the verbs named | `src/kept_login.rs` | `hosts/home/tests/limits_outside_packs.rs` |

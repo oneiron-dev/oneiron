@@ -609,17 +609,12 @@ fn connect_one(
     until: Instant,
     wake: &ConnectWake<'_>,
 ) -> Result<TcpStream, ConnectError> {
-    let _ = &wake.reader;
-    if wake.line.dropped() {
-        return Err(ConnectError::Cancelled);
-    }
-    let Some(wait) = left(until) else {
-        return Err(ConnectError::Io(std::io::ErrorKind::TimedOut.into()));
-    };
-    let socket = TcpStream::connect_timeout(&address, wait).map_err(ConnectError::Io)?;
-    match wake.line.dropped() {
+    use std::os::fd::AsFd;
+    let dropped = || wake.line.dropped();
+    let made = super::connect::connect_one(address, until, wake.reader.as_fd(), dropped);
+    match dropped() {
         true => Err(ConnectError::Cancelled),
-        false => Ok(socket),
+        false => made.map_err(ConnectError::Io),
     }
 }
 

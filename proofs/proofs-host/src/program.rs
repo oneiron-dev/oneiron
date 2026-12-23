@@ -232,7 +232,7 @@ pub(crate) fn given(done: &Value) -> String {
     key.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// An agent of the vault with a key folder of its own.
+/// An agent or a person of the vault with a key folder of their own.
 #[derive(Clone, Debug)]
 pub struct Seat {
     pub id: Value,
@@ -290,7 +290,7 @@ pub struct Home {
     /// What the vault says of itself: its id, its machine, its first person.
     pub status: Value,
     env: Vec<(String, String)>,
-    flags: Vec<String>,
+    pub(crate) flags: Vec<String>,
     host: Option<Child>,
 }
 
@@ -671,24 +671,42 @@ impl Home {
 
     /// An agent invited, accepted, named on this machine, its key enrolled. It holds no Grant yet.
     pub fn seat(&self, label: &str) -> Seat {
-        let invite = self.owner("people.invite", json!({"kind": "Agent", "label": label, "lasts": 86_400_000, "by_link": false, "asks_account": false}));
+        self.keyed(label, &self.let_in("Agent", label))
+    }
+
+    /// A person invited, accepted, their key enrolled: they are named on no machine and may call at each. They hold
+    /// no Grant yet.
+    pub fn person(&self, label: &str) -> Seat {
+        self.enrolled(label, &self.let_in("Human", label))
+    }
+
+    fn let_in(&self, kind: &str, label: &str) -> Value {
+        let invite = json!({
+            "kind": kind, "label": label, "lasts": 86_400_000,
+            "by_link": false, "asks_account": false,
+        });
+        let mut invite = self.owner("people.invite", invite);
         self.owner("people.accept", json!({"invitation": invite["invitation"]}));
-        self.keyed(label, &invite["person"])
+        invite["person"].take()
     }
 
     /// An agent of the vault named on this machine, with a new key in a folder of this name.
     pub fn keyed(&self, folder: &str, agent: &Value) -> Seat {
-        let seat = Seat {
-            id: agent.clone(),
-            folder: self.file(folder),
-        };
         self.owner(
             "machine.name_agent",
             json!({"agent": agent, "machine": self.status["machine"], "moved_from": null}),
         );
+        self.enrolled(folder, agent)
+    }
+
+    fn enrolled(&self, folder: &str, who: &Value) -> Seat {
+        let seat = Seat {
+            id: who.clone(),
+            folder: self.file(folder),
+        };
         let args = OwnKey::make(&seat.folder)
             .expect("a key folder")
-            .enrol_args(read(&self.status["vault"]), read(agent));
+            .enrol_args(read(&self.status["vault"]), read(who));
         self.owner("people.enrol_key", json!(args));
         seat
     }

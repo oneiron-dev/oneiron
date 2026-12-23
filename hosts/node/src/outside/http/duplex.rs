@@ -1411,19 +1411,28 @@ use linux_poll::{connect_to, poll_socket_or_wake};
 
 #[cfg(not(target_os = "linux"))]
 mod fallback_poll {
+    use super::super::connect::connect_one;
     use super::{PollReady, left};
     use std::io::{self, PipeReader, Read};
     use std::net::{SocketAddr, TcpStream};
+    use std::os::fd::AsFd;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     pub(super) fn connect_to(
         addresses: &[SocketAddr],
         until: Instant,
-        _wake_rx: &mut PipeReader,
-        _wake_pending: &AtomicBool,
+        wake_rx: &mut PipeReader,
+        wake_pending: &AtomicBool,
         cancelled: &AtomicBool,
     ) -> Result<TcpStream, String> {
+        let wake_rx = &*wake_rx;
+        // A wake for a queued message is taken, and the connect goes on.
+        let stopped = || {
+            let _ = (&*wake_rx).read(&mut [0; 64]);
+            wake_pending.store(false, Ordering::SeqCst);
+            cancelled.load(Ordering::Acquire)
+        };
         let mut why = String::from("no connection");
         for (tried, &address) in addresses.iter().enumerate() {
             if cancelled.load(Ordering::Acquire) {
@@ -1432,8 +1441,8 @@ mod fallback_poll {
             let remaining =
                 left(until).ok_or_else(|| "the deadline ran out before connecting".to_string())?;
             let left_count = u32::try_from(addresses.len() - tried).unwrap_or(u32::MAX);
-            let wait = (remaining / left_count).max(Duration::from_millis(1));
-            match TcpStream::connect_timeout(&address, wait) {
+            let attempt_until = (Instant::now() + remaining / left_count).min(until);
+            match connect_one(address, attempt_until, wake_rx.as_fd(), stopped) {
                 Ok(stream) => return Ok(stream),
                 Err(e) if cancelled.load(Ordering::Acquire) => {
                     return Err(format!("cancelled before connect ({})", e.kind()));

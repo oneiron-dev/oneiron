@@ -233,6 +233,7 @@ fn finish_remote(
             // or caching any Replica units.
             judged.audience.bind_sources(&sources, times.authority)?;
             let shown = shown.into_iter().map(Into::into).collect();
+            let served = served.into_iter().map(Into::into).collect();
             Ok(remote_body_out(
                 output,
                 sources,
@@ -727,7 +728,7 @@ impl Gate {
                 let outcome = PeerReadOutcome::Done {
                     output: out.output,
                     sources: SourcesWire::from(&out.sources),
-                    served: out.served,
+                    served: out.served.into_iter().map(Into::into).collect(),
                     read_inside: out.read_inside,
                     shown: out.shown.iter().map(ShownWire::from).collect(),
                     floor: out.floor,

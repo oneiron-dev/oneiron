@@ -77,6 +77,7 @@ pub fn give_back() {
 }
 
 /// Allocations of this size and above get pages of their own from the system, given back whole when freed.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 const APART: std::ffi::c_int = 64 * 1024;
 
 /// Keeps the large allocations apart from the many small ones: glibc's allocator raises the size above which an

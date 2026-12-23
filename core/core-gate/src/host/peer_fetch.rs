@@ -239,13 +239,51 @@ impl From<SourcesWire> for Sources {
     }
 }
 
+/// Serializable wire mirror of [`ServedRow`]. A stored one leaves out what it has not; the link's form names no
+/// field, so there each is said.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServedWire {
+    pub key: RowKey,
+    pub version: Id,
+    pub place: Place,
+    pub written: Moment,
+    pub part: Option<(u64, u64)>,
+    pub readers: Option<Readers>,
+}
+
+impl From<ServedRow> for ServedWire {
+    fn from(s: ServedRow) -> Self {
+        Self {
+            key: s.key,
+            version: s.version,
+            place: s.place,
+            written: s.written,
+            part: s.part,
+            readers: s.readers,
+        }
+    }
+}
+
+impl From<ServedWire> for ServedRow {
+    fn from(w: ServedWire) -> Self {
+        Self {
+            key: w.key,
+            version: w.version,
+            place: w.place,
+            written: w.written,
+            part: w.part,
+            readers: w.readers,
+        }
+    }
+}
+
 /// The outcome of the authorized read on the serving peer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PeerReadOutcome {
     Done {
         output: Vec<u8>,
         sources: SourcesWire,
-        served: Vec<ServedRow>,
+        served: Vec<ServedWire>,
         read_inside: Vec<RowKey>,
         shown: Vec<ShownWire>,
         floor: Option<Readers>,
@@ -279,4 +317,39 @@ pub trait PeerFetchPort: Send + Sync {
         to: MachineId,
         request: &PeerReadRequest,
     ) -> Result<PeerReadResponse, Refusal>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_base::fingerprint::Purpose;
+
+    /// An answer is read back as it was sent, its served rows with a part and readers of their own or without.
+    #[test]
+    fn an_answer_crosses_the_link_whole() {
+        let id = |label: &[u8]| Id::of(Purpose::new("test.gate.peer_fetch"), &[label]);
+        let row = |part, readers| ServedRow {
+            key: RowKey::new(Name::new("test.row"), b"key".to_vec()),
+            version: id(b"version"),
+            place: Place::whole_world(id(b"world")),
+            written: Moment(7),
+            part,
+            readers,
+        };
+        let served = [row(None, None), row(Some((0, 4)), Some(Readers::level(2)))];
+        let sent = PeerReadResponse {
+            outcome: PeerReadOutcome::Done {
+                output: b"an answer".to_vec(),
+                sources: SourcesWire::Unproved,
+                served: served.map(Into::into).to_vec(),
+                read_inside: Vec::new(),
+                shown: Vec::new(),
+                floor: None,
+            },
+            units: vec![b"a unit".to_vec()],
+            opened: Vec::new(),
+        };
+        let bytes = postcard::to_allocvec(&sent).expect("an answer encodes");
+        assert_eq!(postcard::from_bytes(&bytes), Ok(sent));
+    }
 }

@@ -51,6 +51,8 @@
 //! address of a row [`Address::Fixed`] too, and the read connects to those addresses and asks nobody again. One
 //! that the floor holds refuses the read with the floor's word: nobody was connected to.
 
+#[cfg(not(target_os = "linux"))]
+mod connect;
 mod duplex;
 mod named;
 
