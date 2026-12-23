@@ -18,6 +18,8 @@ const LIST: &str = include_str!("core_names_no_pack.tsv");
 /// In place of a text: every such text of the file.
 const ANY: &str = "*";
 const SAID: &str = "const PACK: Name = Name::new(\"";
+/// The feature that opens the Gate to core-gate-tests. No shipped build has it on (tools/lint_boundaries.py, rule j).
+const OPENED: &str = "opened_for_its_tests";
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -53,13 +55,31 @@ fn packs() -> BTreeSet<String> {
     names
 }
 
-/// True for an attribute that keeps its item out of a shipped build.
+/// True for an attribute that keeps its item out of a shipped build, and for a condition of its `cfg` that holds in
+/// tests alone. One this does not know (`unix`, a `not(..)`, another feature) may hold in a shipped build too.
 fn is_of_tests(attribute: &TokenStream) -> bool {
-    let mut text = attribute.to_string();
-    text.retain(|c| !c.is_whitespace());
-    ["cfg(test", "cfg(any(test", "cfg(all(test"]
-        .iter()
-        .any(|start| text.starts_with(start))
+    let tokens: Vec<TokenTree> = attribute.clone().into_iter().collect();
+    match &tokens[..] {
+        [TokenTree::Ident(name)] => name == "test",
+        [
+            TokenTree::Ident(name),
+            TokenTree::Punct(_),
+            TokenTree::Literal(value),
+        ] => name == "feature" && between_quotes(&value.to_string()) == Some(OPENED),
+        [TokenTree::Ident(name), TokenTree::Group(group)] => {
+            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+            let mut conditions = inner
+                .split(|token| matches!(token, TokenTree::Punct(mark) if mark.as_char() == ','))
+                .filter(|condition| !condition.is_empty())
+                .map(|condition| is_of_tests(&condition.iter().cloned().collect()));
+            match name.to_string().as_str() {
+                "cfg" | "all" => conditions.any(|of_tests| of_tests),
+                "any" => conditions.all(|of_tests| of_tests),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
 }
 
 /// What a text or a byte text holds between its quotes. Escapes stay as they are written: no pack's name holds one.
@@ -68,54 +88,127 @@ fn between_quotes(literal: &str) -> Option<&str> {
     (first < last).then(|| &literal[first + 1..last])
 }
 
-/// The texts of `code`, those inside its macros too, and the modules it names for tests alone (`#[cfg(test)] mod x;`),
-/// whose files are read apart. A comment holds none, and an item for tests alone is passed over.
-fn texts(code: TokenStream, found: &mut Vec<String>, of_tests: &mut Vec<String>) {
-    let mut tokens = code.into_iter().peekable();
-    while let Some(token) = tokens.next() {
-        match token {
-            TokenTree::Punct(mark) if mark.as_char() == '#' => {
-                let whole_file = tokens
-                    .next_if(|next| matches!(next, TokenTree::Punct(p) if p.as_char() == '!'))
-                    .is_some();
-                let bracket = tokens.next_if(
-                    |next| matches!(next, TokenTree::Group(g) if g.delimiter() == Delimiter::Bracket),
-                );
-                let Some(TokenTree::Group(attribute)) = bracket else {
-                    continue;
-                };
-                let attribute = attribute.stream();
-                if !is_of_tests(&attribute) {
-                    if !attribute.to_string().starts_with("doc") {
-                        texts(attribute, found, of_tests);
-                    }
-                    continue;
-                }
-                if whole_file {
-                    return;
-                }
-                // The item ends with its body or with a `;`.
-                let (mut before, mut last) = (String::new(), String::new());
-                for next in tokens.by_ref() {
-                    match next {
-                        TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => break,
-                        TokenTree::Punct(p) if p.as_char() == ';' => {
-                            if before == "mod" {
-                                of_tests.push(last);
-                            }
-                            break;
-                        }
-                        other => before = std::mem::replace(&mut last, other.to_string()),
-                    }
-                }
-            }
-            TokenTree::Group(group) => texts(group.stream(), found, of_tests),
-            TokenTree::Literal(literal) => {
-                found.extend(between_quotes(&literal.to_string()).map(str::to_string));
-            }
+/// A token as a word: a group is its brackets, a literal a quote.
+fn word(token: &TokenTree) -> String {
+    match token {
+        TokenTree::Group(group) => match group.delimiter() {
+            Delimiter::Brace => "{}".to_string(),
+            Delimiter::Bracket => "[]".to_string(),
+            _ => "()".to_string(),
+        },
+        TokenTree::Literal(_) => "\"".to_string(),
+        name_or_mark => name_or_mark.to_string(),
+    }
+}
+
+/// How many of `words` their first piece takes: an item, a statement, a field, a variant, a parameter or an arm, with
+/// its attributes. An item ends with its body or a `;`, whatever `,` stands in its generics. A `const` or a `let` ends
+/// only with a `;`, as its value may hold a block. The rest ends as [`member`] says.
+fn length(words: &[&str]) -> usize {
+    let past = |ends: &[&str]| {
+        let end = words.iter().position(|word| ends.contains(word));
+        end.map_or(words.len(), |at| at + 1)
+    };
+    match words {
+        ["#", "!", "[]", ..] => 3,
+        ["#", "[]", rest @ ..] | ["pub", "()", rest @ ..] | ["extern", "\"", rest @ ..] => {
+            2 + length(rest)
+        }
+        ["'", _, ":", rest @ ..] => 3 + length(rest),
+        ["let" | "static" | "type" | "use", ..]
+        | ["const", _, ":", ..]
+        | ["extern", "crate", ..] => past(&[";"]),
+        ["pub" | "const" | "async" | "unsafe" | "extern", rest @ ..] => 1 + length(rest),
+        // No function: the type `fn(A, B)`.
+        ["fn", "()", ..] => member(words),
+        [
+            "fn" | "struct" | "enum" | "trait" | "impl" | "mod" | "macro_rules",
+            ..,
+        ] => past(&[";", "{}"]),
+        _ => member(words),
+    }
+}
+
+/// [`length`] of a piece that is no item. It ends with its `,` or its `;`, or with braces that nothing goes on behind:
+/// a block, an `if` with its `else`, the body of an arm, a macro. Where this cannot tell (the `,` of a type's
+/// `Map<A, B>`), a piece ends too soon and not too late, so that no text behind it is missed.
+fn member(words: &[&str]) -> usize {
+    let block = matches!(
+        words,
+        ["{}" | "if" | "match" | "for" | "while" | "loop", ..]
+    );
+    // In `x::<A, B>()` and `|a, b| ..` a `,` ends nothing. Behind a value a `<` compares and a `|` joins.
+    let (mut angles, mut bars) = (0, false);
+    for (at, word) in words.iter().enumerate() {
+        let before = if at == 0 { "" } else { words[at - 1] };
+        let next = &words[at + 1..];
+        let opens = matches!(before, "" | ":" | "=" | "&" | "mut" | "move" | "return");
+        let goes_on = match next {
+            [".", ".", ..] => false,
+            ["else" | "in" | "=" | "?" | ".", ..] => true,
+            // Behind a pattern or a value in braces. Behind a block they begin the next piece.
+            ["if" | "|" | ":", ..] => !block && before != "!",
+            _ => false,
+        };
+        match *word {
+            ">" if before == "=" => return at + 1 + length(next),
+            "<" if opens || angles > 0 => angles += 1,
+            ">" if angles > 0 && before != "-" => angles -= 1,
+            "|" if opens || bars => bars = !bars,
+            "," | "{}" | "#" if angles > 0 || bars => {}
+            "," | ";" => return at + 1,
+            "#" if at > 0 => return at,
+            "{}" if !goes_on => return at + 1,
             _ => {}
         }
     }
+    words.len()
+}
+
+/// The texts of `code`, those inside its macros too, and the modules it names for tests alone (`#[cfg(test)] mod x;`),
+/// whose files are read apart. A comment holds none, and a piece for tests alone is passed over.
+fn texts(code: TokenStream, found: &mut Vec<String>, of_tests: &mut Vec<String>) {
+    let tokens: Vec<TokenTree> = code.into_iter().collect();
+    let words: Vec<String> = tokens.iter().map(word).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let inside = |at: usize| match &tokens[at] {
+        TokenTree::Group(group) => group.stream(),
+        _ => TokenStream::new(),
+    };
+    let (mut at, mut alone, mut shipped) = (0, Vec::new(), Vec::new());
+    while at < tokens.len() {
+        let piece = at..at + length(&words[at..]);
+        at = piece.end;
+        if words[piece.clone()] == ["#", "!", "[]"] && is_of_tests(&inside(at - 1)) {
+            return;
+        }
+        let mut attributes = piece
+            .clone()
+            .step_by(2)
+            .take_while(|&at| words[at..].starts_with(&["#", "[]"]));
+        let for_tests = attributes.any(|at| is_of_tests(&inside(at + 1)));
+        if let [.., "mod", module, ";"] = words[piece.clone()] {
+            let named = if for_tests { &mut alone } else { &mut shipped };
+            named.push(module);
+        }
+        if for_tests {
+            continue;
+        }
+        for at in piece {
+            let is_doc = matches!(words[..at], [.., "#"] | [.., "#", "!"])
+                && inside(at).to_string().starts_with("doc");
+            match &tokens[at] {
+                TokenTree::Group(group) if !is_doc => texts(group.stream(), found, of_tests),
+                TokenTree::Literal(literal) => {
+                    found.extend(between_quotes(&literal.to_string()).map(str::to_string));
+                }
+                _ => {}
+            }
+        }
+    }
+    // The Gate names some modules twice, opened for its tests and shut: a shipped build has those too.
+    alone.retain(|module| !shipped.contains(module));
+    of_tests.extend(alone.into_iter().map(str::to_string));
 }
 
 fn names_a_pack(text: &str, packs: &BTreeSet<String>) -> bool {
@@ -140,14 +233,18 @@ fn spelled(packs: &BTreeSet<String>) -> BTreeSet<(String, String)> {
         texts(code, &mut found, &mut of_tests);
         let own = path.with_extension("");
         let folder = match own.file_name().and_then(|name| name.to_str()) {
-            Some("lib" | "main" | "mod") => own.parent().expect("a file has a folder").to_path_buf(),
+            Some("lib" | "main" | "mod") => {
+                own.parent().expect("a file has a folder").to_path_buf()
+            }
             _ => own.clone(),
         };
         modules.extend(of_tests.into_iter().map(|module| folder.join(module)));
         read_in.push((path, own, found));
     }
     let for_tests = |own: &Path| {
-        let name = own.file_name().map(|name| name.to_string_lossy().into_owned());
+        let name = own
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
         let name = name.unwrap_or_default();
         name == "tests"
             || name.starts_with("tests_")
@@ -197,7 +294,11 @@ fn the_core_names_no_pack() {
         .collect();
     let gone: Vec<_> = listed
         .keys()
-        .filter(|(file, text)| !spelled.iter().any(|(f, t)| f == file && (*text == ANY || t == text)))
+        .filter(|(file, text)| {
+            !spelled
+                .iter()
+                .any(|(f, t)| f == file && (*text == ANY || t == text))
+        })
         .collect();
     assert!(
         new.is_empty(),
@@ -229,5 +330,84 @@ fn a_name_is_found_in_a_macro_and_not_in_a_comment_or_a_test() {
     texts(code.parse().unwrap(), &mut found, &mut of_tests);
     found.retain(|text| names_a_pack(text, &packs));
     let seen = ["talk", "tools.x", "gpu", "notes", "model.offer", "tasks"];
-    assert_eq!((found, of_tests), (seen.map(str::to_string).to_vec(), vec!["two".to_string()]));
+    assert_eq!(
+        (found, of_tests),
+        (seen.map(str::to_string).to_vec(), vec!["two".to_string()])
+    );
+}
+
+/// The names of the packs `probe` and `talk` in `code`, and the modules it names for tests alone.
+fn seen(code: &str) -> (Vec<String>, Vec<String>) {
+    let packs: BTreeSet<String> = ["probe", "talk"].map(str::to_string).into();
+    let (mut found, mut of_tests) = (Vec::new(), Vec::new());
+    texts(code.parse().unwrap(), &mut found, &mut of_tests);
+    found.retain(|text| names_a_pack(text, &packs));
+    (found, of_tests)
+}
+
+#[test]
+fn what_stands_behind_a_piece_for_tests_alone_is_read() {
+    for code in [
+        // An arm, the fields of a value, of a struct and of a tuple, a variant, and parameters.
+        r#"match pack { #[cfg(test)] "probe" => 0, "talk" => 1, _ => 2 }"#,
+        r#"Rule { #[cfg(any(test, feature = "opened_for_its_tests"))] probe: None, pack: "talk" }"#,
+        r#"struct A { #[cfg(test)] #[name = "probe"] a: Map<A, B>, #[name = "talk"] b: B }"#,
+        r#"struct A(#[cfg(test)] #[name = "probe"] fn(A, B) -> A, #[name = "talk"] B);"#,
+        r#"enum A { #[cfg(test)] #[name = "probe"] B { b: B }, #[name = "talk"] C }"#,
+        r#"fn a(#[cfg(test)] #[name = "probe"] a: A) -> &str { "talk" }"#,
+        r#"fn a<A, #[cfg(test)] B>(a: A) -> &str { "talk" }"#,
+        r#"rule(|a, #[cfg(test)] b| "talk")"#,
+        // Arms with a `,`, a `<` or braces of their own, and one that no `,` ends.
+        r#"match a { #[cfg(test)] A { a, b } | B { a, b } => "probe", _ => "talk" }"#,
+        r#"match a { #[cfg(test)] a if a < 1 => "probe", a if a > 1 => "talk", _ => "" }"#,
+        r#"match a { #[cfg(test)] A => |a, b| of::<A, B>("probe"), B => "talk" }"#,
+        r#"match a { #[cfg(test)] A => if b { "probe" } else { "probe" } B => "talk" }"#,
+        // A value that holds blocks, and a macro that ends with its braces.
+        r#"#[cfg(test)] const A: &str = if B { "probe" } else { "probe" }; rule("talk")"#,
+        r#"#[cfg(test)] rule! { "probe" } const P: &str = "talk";"#,
+    ] {
+        assert_eq!(seen(code).0, ["talk"], "{code}");
+    }
+}
+
+#[test]
+fn a_comma_in_the_head_of_an_item_for_tests_does_not_end_it() {
+    let code = r#"#[cfg(test)] fn helper<A, B>() where A: Copy, B: Copy { let _ = "talk"; }"#;
+    assert!(seen(code).0.is_empty());
+}
+
+#[test]
+fn a_condition_that_a_shipped_build_can_meet_is_not_of_tests() {
+    let found = |condition: &str| seen(&format!("#[cfg({condition})] const P: &str = \"talk\";")).0;
+    for shipped in [
+        "any(test, unix)",
+        "not(test)",
+        "all(unix, any(test, windows))",
+    ] {
+        assert_eq!(found(shipped), ["talk"], "{shipped}");
+    }
+    let opened = "feature = \"opened_for_its_tests\"";
+    for of_tests in [
+        "test",
+        opened,
+        "all(unix, test)",
+        &format!("any(all(unix, test), {opened})"),
+    ] {
+        assert!(found(of_tests).is_empty(), "{of_tests}");
+    }
+}
+
+#[test]
+fn a_module_that_a_shipped_build_names_too_is_not_of_tests() {
+    let code = r#"
+        #[cfg(feature = "opened_for_its_tests")]
+        pub mod nested;
+        #[cfg(not(feature = "opened_for_its_tests"))]
+        pub(crate) mod nested;
+        #[cfg(any(test, unix))]
+        mod one;
+        #[cfg(test)]
+        mod two;
+    "#;
+    assert_eq!(seen(code).1, ["two"]);
 }

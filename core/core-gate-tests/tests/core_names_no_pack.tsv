@@ -126,6 +126,7 @@ core/core-grant/src/fold.rs	talk.turn.post	the two powers an agent has in the ho
 core/core-machine/src/lib.rs	phone	the core's own word, no pack: a class of device
 core/core-memory/src/kinds.rs	talk.session.ingest	the one power another pack writes this kind of the core's under (KindDecl::writer_admission)
 core/core-pack-api/src/body/calls_agent.rs	board.layout	the key rule of the board's layout rows, written once for the pack and the Gate
+core/core-pack-api/src/definition.rs	documents	the one pack that writes the branches of a text another pack ships (KindDecl::writer_admission)
 core/core-pack-api/src/definition.rs	program	the core's own word, no pack: a field of a definition
 core/core-pack-api/src/runner.rs	sandbox.fence.in_program	the core's own word, no pack: the fence of a guest, a port of the core
 core/core-pack-api/src/runner.rs	sandbox.fence.js_in_program	the core's own word, no pack: the fence of a guest, a port of the core
