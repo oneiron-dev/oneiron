@@ -15,6 +15,7 @@ mod second_reading;
 mod sign_in;
 mod sudo_mode;
 
+use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder};
@@ -22,6 +23,7 @@ use core_pack_api::rows::scope::Place;
 use core_people::{PersonId, PersonKind};
 use core_gate::core_body::part_a::memory::SearchQuery;
 use core_gate::core_body::part_b::secret::{self as secret_verbs, PutArgs, PutDone, UseArgs};
+use core_gate::types::CallId;
 use core_secret::broker::{Binding, Destination, OutsideRequest, Placement};
 use core_pack_api::rows::memory::TABLE_RECORD;
 use proofs_host::{Answer, Authority, Build, Route, Service, Vault, done, holds};
@@ -53,6 +55,19 @@ fn a_members_grant_is_in_force_on_a_paired_machine_once_the_copies_rest() {
     let (_, receipt) = done(second.call_as(&ben.key, Name::new("memory.search"), &search, a_world()), &Name::new("memory.search"));
     assert_eq!(receipt.actor, Holder::person(ben.person), "the call on the second machine is the member's");
     assert!(!receipt.under.is_empty(), "and it runs under their Grant");
+}
+
+/// Each call is 10 ms later than the act before it, whoever names its id: a pack's test that sets the clock 10 ms
+/// short of a moment has its call fall on that moment.
+#[test]
+fn a_call_moves_the_clock_ten_milliseconds_on_whoever_names_its_id() {
+    let mut vault = Vault::open(Build::default());
+    let (read, start) = (Name::new("people.read"), vault.now());
+    done(vault.call(None, read.clone(), ActInput::default(), vault_place()), &read);
+    assert_eq!(vault.now(), start + 10, "a call under the vault's next id");
+    let named = CallId::of(&[b"an id the test names"]);
+    done(vault.call_with_id(None, named, read.clone(), ActInput::default(), vault_place()), &read);
+    assert_eq!(vault.now(), start + 20, "a call under an id the test names");
 }
 
 /// The Owner keeps a made-up login for "mail.example" and uses it once: `POST /send` leaves as an intent.

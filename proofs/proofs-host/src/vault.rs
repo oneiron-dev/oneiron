@@ -297,14 +297,21 @@ impl Vault {
             return self.call_signed_in(owner, verb, frame, place);
         }
         let call = self.step();
-        self.call_with_id(who, call, verb, frame, place)
+        self.dispatch_call(who, call, verb, frame, place)
     }
 
     /// One telling of an act with caller-chosen `call` id (for retelling a held or completed call).
     pub fn call_with_id(&mut self, who: Option<KeyHandle>, call: CallId, verb: Name, frame: ActInput, place: Place) -> CallAnswer {
         self.machine.later(10);
-        let Some(key) = who else { return self.host().call_with_this_machines_key(call, verb, frame.encode(), place).expect("this machine keeps a key it signs with") };
-        self.tell(call, &key, verb, frame.encode(), place)
+        self.dispatch_call(who, call, verb, frame, place)
+    }
+
+    /// One telling of the call `call` at the moment its caller has made: it does NOT move the clock.
+    fn dispatch_call(&mut self, who: Option<KeyHandle>, call: CallId, verb: Name, frame: ActInput, place: Place) -> CallAnswer {
+        match who {
+            Some(key) => self.tell(call, &key, verb, frame.encode(), place),
+            None => self.host().call_with_this_machines_key(call, verb, frame.encode(), place).expect("this machine keeps a key it signs with"),
+        }
     }
 
     /// One telling of the call `call`, proved by `key` on the device over a challenge made for it now.
