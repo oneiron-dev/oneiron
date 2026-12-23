@@ -10,8 +10,8 @@ fixed probes, and keeps the result as "kept, unproved": nothing binds from it un
 and scored it. `train.result.file` reads a stretch (`from`, `len`) of one file of a taken result by its `name`,
 for the run's starter and the Owner, at the run's own place alone. With it comes what the run holds: the digest of the
 whole result, the pins of the training part and of the file, and `foreign_source`, true when words that are not the
-starter's own joined in the cut. A `len` of 0 asks for these alone. NOT BUILT YET (they refuse): `train.bind` (an
-Owner's power: sets the seat's key to this exact result) and `train.unbind`. A yes to train is not a yes to serve.
+starter's own joined in the cut. A `len` of 0 asks for these alone. `train.bind` puts a tested result to work in the
+seat it was trained for, and `train.unbind` takes it back. A yes to train is not a yes to serve.
 
 ## Start by a skill
 
@@ -73,3 +73,25 @@ winner. A score is a fresh confirmation, or a measurement when an earlier test h
 of each version to each case, and the evaluator's own frames, are records of Memory (`train.test.output`) that the test
 links, sealed as the parts of the set are. An erase of a case takes its answers and leaves the score. A run that was
 tested is the Owner's to discard, and all that its tests wrote goes with it.
+
+## Bind a result, and take it back
+
+`train.bind` points the run's seat at its result: the role `judge.rung.decision_wire` in `model.roles`, at the run's
+project or for the whole vault, names the offer `train/<digest>` alone, the digest being the result's. No other seat is
+bound yet, nor a run inside a facet or a relationship (`train.seat_unfit`). The call names the `run` and the
+`checkpoint`, the digest that `train.read` shows. A result that did not win is refused `train.not_better`, unless the
+call says `against_the_score`. `train.unbind` gives the role back exactly what it held: the same offers in the same
+order, or nothing of its own when it inherited them. When someone changed the role since the bind, their value stays.
+
+Whoever holds these powers at the run's own place may use them, the run's starter or not; a bind asks for both. The
+change itself is a Setting's, signed by the caller (the core's `setting.seat_slot`), so anyone but the Owner holds
+`setting.set` for the whole vault as well. When the caller's key is not with this host the answer says `Binding`, and
+the caller signs the change by a call of their own and asks again. `oneiron --as <folder> train-seat <run>` does all of
+it: it follows a win by itself, and binds another choice with `--checkpoint <id>` and `--against-the-score`; `--undo`
+takes it back.
+
+Soon after a test the pack lists its scored result in the catalogue by itself, at the run's place, as a model and as an
+offer of the provider `this-machine`. It serves once a local server on this machine says that it holds the file ready. A
+bind after which the role's route does not begin with the result is refused `train.not_served` and undone. `train.read`
+shows the last `binding`: the slot, what it held, and its signed heads before the bind, after it and after the undo. The
+two rows of the catalogue stay when the run is discarded; whoever keeps the catalogue removes them.

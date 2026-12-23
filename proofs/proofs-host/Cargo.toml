@@ -31,6 +31,8 @@ core-secret = { workspace = true }
 core-setting = { workspace = true }
 core-store = { workspace = true }
 core-vault = { workspace = true }
+forms-model-call = { path = "../../packs/forms-model-call" }
+forms-model-slot = { path = "../../packs/forms-model-slot" }
 postcard = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

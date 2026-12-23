@@ -2,8 +2,10 @@
 //! the model's place, whose rules are read from what a body asked of a port and from the plan of a window. No Gate
 //! judges such a call; what is stored, held or allowed is a test's on [`crate::Vault`]. [`recorded_worker`] is a
 //! model's worker played back for a host that starts one, [`decision_worker`] one that computes its answers, and
-//! [`live_worker`] the released one itself.
+//! [`live_worker`] the released one itself. [`decision_server`] is a pack that serves such decisions to the calls that
+//! are routed to this machine.
 
+pub mod decision_server;
 pub mod decision_worker;
 pub mod live_worker;
 pub mod recorded_worker;

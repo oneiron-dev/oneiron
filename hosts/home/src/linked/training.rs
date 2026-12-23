@@ -55,6 +55,9 @@ pub(super) fn train<W: FormWalker>(w: &mut W) {
     w.form::<StartInput<StartArgs>>(names::START_ARGS);
     w.form::<StartInput<StartOutsideArgs>>(names::START_OUTSIDE_ARGS);
     w.form::<BindArgs>(names::BIND_ARGS);
+    w.form::<SeatOutcome>(names::SEAT_OUTCOME);
+    w.form::<PinSeatArgs>(names::PIN_SEAT_ARGS);
+    w.form::<HeardChanges>(names::HEARD);
     w.form::<TestArgs>(names::TEST_ARGS);
     w.form::<PinTestArgs>(names::PIN_TEST_ARGS);
     w.form::<PinDispatchArgs>(names::PIN_DISPATCH_ARGS);

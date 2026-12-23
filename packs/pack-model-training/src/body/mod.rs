@@ -8,6 +8,7 @@ mod inputs;
 mod receipt;
 mod recipe;
 mod returned;
+mod seat;
 mod sources;
 mod take;
 mod ticket;
@@ -151,6 +152,12 @@ pub(crate) fn beside_run(run: Id, rest: &[u8]) -> RowKey {
     RowKey::new(kinds::TABLE_RUN, key)
 }
 
+/// The score a test gave the run's result.
+fn score_beside(view: &dyn View, run: Id) -> Option<Score> {
+    let row = view.get(&beside_run(run, b"score"))?;
+    row.read_in_form().ok()
+}
+
 /// The id of the record of one part of a run's set.
 fn part_origin(run: Id, part: &str) -> Vec<u8> {
     [run.to_stored().as_slice(), b"/", part.as_bytes()].concat()
@@ -207,8 +214,8 @@ impl<'a> RunAccess<'a> {
     }
 }
 
-/// How a private inner continuation (`train.pin_dispatch`, `train.pin_test` or `train.mark_discarding`) was
-/// authorized by its same-pack outer verb.
+/// How a private inner continuation (`train.pin_dispatch`, `train.pin_test`, `train.pin_seat` or
+/// `train.mark_discarding`) was authorized by its same-pack outer verb.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ContinuationAuth {
     /// Synchronous same-stack nested call from the outer verb, which just verified `RunAccess`.
@@ -218,7 +225,7 @@ enum ContinuationAuth {
     ResumedHeld,
 }
 
-/// One checked start, test or discard authorizes just its own synchronous inner commit via `PENDING`.
+/// One checked start, test, bind or discard authorizes just its own synchronous inner commit via `PENDING`.
 /// When Check-in holds the inner act, nothing is cached in process RAM: on resume, the Gate
 /// verifies the durable `gate.waiting` row against this exact act, actor, `for_whom`, place,
 /// verb, and arguments, and the inner verb re-evaluates live `RunAccess`.
@@ -1476,7 +1483,7 @@ impl TrainBody {
         )
     }
 
-    /// `train.read`: one run at the call's place, with its score, the files of its result and its tests.
+    /// `train.read`: one run at the call's place, with its score, the files of its result, its tests and its last bind.
     fn read(
         &self,
         cx: &ActContext,
@@ -1485,16 +1492,14 @@ impl TrainBody {
         run: Id,
     ) -> Result<Answer, Refusal> {
         let (_, row) = self.run_row(cx, view, core, run)?;
-        let score = view
-            .get(&beside_run(run, b"score"))
-            .and_then(|r| r.read_in_form::<Score>().ok());
         let files = receipt::files_beside(view, run);
         let seen = RunSeen {
             run,
             row,
-            score,
+            score: score_beside(view, run),
             files,
             tests: assess::tests_beside(view, run),
+            binding: seat::binding_beside(view, run),
         };
         done(&seen, Batch::new())
     }
@@ -1572,9 +1577,14 @@ impl CompiledBody for TrainBody {
             self.inputs(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::RESULT_FILE {
             self.result_file(cx, view, core, self.args(name, cx, input)?)
-        } else if [verbs::BIND, verbs::UNBIND].contains(name) {
-            // Not built in this run: a bind's nested set needs the core's setting forms in the contract (TRAIN-N1).
-            refuse(words::NO_SUCH_ENTRY, format!("{name} is not built yet"))
+        } else if name == &verbs::BIND {
+            self.bind(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::UNBIND {
+            self.unbind(cx, view, core, run_ref(self)?)
+        } else if name == &verbs::PIN_SEAT {
+            self.pin_seat(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::HEARD {
+            seat::heard(view, core, input)
         } else {
             refuse(words::NO_SUCH_ENTRY, format!("no entry {name}"))
         }

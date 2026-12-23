@@ -4,7 +4,8 @@
 //! `gpu-jobs` on the owner's own machines (or, through the port `train.compute`, a service on the
 //! owner's key); what comes back is checked file by file against its hash; the result is scored on a
 //! held-out part the compute never saw; and a trained model serves only after an explicit `train.bind`
-//! by an Owner, or by one whose Grant names it. A yes to train is not a yes to serve.
+//! by one who holds that power where the run stands. A yes to train is not a yes to serve. `train.unbind`
+//! gives the seat back what the bind replaced.
 //!
 //! Every name the pack declares is a constant here. The forms are in [`forms`], the declaration in
 //! [`declaration()`], the body in [`body`].
@@ -46,6 +47,8 @@ pub mod kinds {
     pub const SCORE: Name = Name::new("train.score");
     /// One test of a result: what it pinned, and what it found.
     pub const TEST: Name = Name::new("train.test");
+    /// What a bind changed and how the seat goes back: the last bind of a run ([`crate::forms::Binding`]).
+    pub const BINDING: Name = Name::new("train.binding");
     /// What a version answered on one held-out case, and what the evaluator said of a test: records of Memory's.
     pub const TEST_OUTPUT: Name = Name::new("train.test.output");
     /// A kept base's manifest, and each of its files with its large bytes, in a table of their own.
@@ -68,6 +71,7 @@ pub mod verbs {
     pub const START_OUTSIDE: Name = Name::new("train.start.outside");
     pub const TAKE: Name = Name::new("train.take");
     pub const TEST: Name = Name::new("train.test");
+    /// Point the run's seat at its result, and give the seat back what it held.
     pub const BIND: Name = Name::new("train.bind");
     pub const UNBIND: Name = Name::new("train.unbind");
     pub const CANCEL: Name = Name::new("train.cancel");
@@ -76,6 +80,11 @@ pub mod verbs {
     pub const PIN_DISPATCH: Name = Name::new("train.pin_dispatch");
     /// Reached from `train.test` alone: commits what a test is made of before anything is scored.
     pub const PIN_TEST: Name = Name::new("train.pin_test");
+    /// Reached from `train.bind` alone: commits what the seat held before the bind changes it, or that it is back.
+    pub const PIN_SEAT: Name = Name::new("train.pin_seat");
+    /// The entry that hears: the core alone calls it, with the scores that were written. It lists a scored result in
+    /// the catalogue, where a bind points the seat.
+    pub const HEARD: Name = Name::new("train.heard");
     /// Reached from `train.discard` alone: commits the state `Discarding` before the discard's first delete.
     pub const MARK_DISCARDING: Name = Name::new("train.mark_discarding");
     /// The Owner ends a run that is dispatching or sent outside and cannot be settled: one-way, the copy at the
@@ -171,11 +180,26 @@ pub mod skills {
     pub const GET: Name = Name::new("skills.get");
 }
 
-/// The two Setting keys a bind sets, byte for byte from `model-routing` and `typed-judgments`.
+/// Where a trained model takes its seat, byte for byte from `model-routing` and `typed-judgments`.
 pub mod seat_keys {
     use core_pack_api::base::register::Name;
+    /// For each role the offers that serve it, in order: what a bind of a role's seat changes.
     pub const MODEL_ROLES: Name = Name::new("model.roles");
+    /// The role of the decision wire, the one seat a bind changes today.
+    pub const DECISION_ROLE: &str = "judge.rung.decision_wire";
+    /// The head of a question's seat. Nothing here binds one yet.
     pub const JUDGE_HEAD: Name = Name::new("judge.head");
+}
+
+/// The names of `model-routing` this pack calls, byte for byte from its published names.
+pub mod models {
+    use core_pack_api::base::register::Name;
+    /// The offers that can serve a role for the caller, and for each that cannot, why.
+    pub const OFFERS: Name = Name::new("model.offers");
+    pub const MODEL_PUT: Name = Name::new("model.model.put");
+    pub const OFFER_PUT: Name = Name::new("model.offer.put");
+    /// The provider of the models that this machine serves itself.
+    pub const THIS_MACHINE: &str = "this-machine";
 }
 
 /// The words a receipt or a refusal of this pack ends in.
@@ -217,6 +241,11 @@ pub mod words {
     pub const INSUFFICIENT_MEMORY: Name = Name::new("train.insufficient_memory");
     /// The evaluator did not answer for both versions of a test, whole and as it was asked: nothing was scored.
     pub const NOT_EVALUATED: Name = Name::new("train.not_evaluated");
+    /// The seat's role does not reach the result here, so a bind of it would leave the role without an answer, or with
+    /// another model's: nothing stays bound.
+    pub const NOT_SERVED: Name = Name::new("train.not_served");
+    /// The run's seat is not one a bind can change, or its entry in `model.roles` is not a list of offers.
+    pub const SEAT_UNFIT: Name = Name::new("train.seat_unfit");
 
     pub const ERROR_WORDS: &[Name] = &[
         CUSTODY_FAILED,
@@ -239,6 +268,8 @@ pub mod words {
         PIN_MISMATCH,
         INSUFFICIENT_MEMORY,
         NOT_EVALUATED,
+        NOT_SERVED,
+        SEAT_UNFIT,
     ];
     pub const RECEIPT_WORDS: &[Name] = &[RETURNED, GIVEN_UP, GIVEN_UP_ORDER_MAY_STAND];
 }

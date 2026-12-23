@@ -363,7 +363,7 @@ pub fn trial_wins(t: &Trial) -> bool {
 }
 
 /// A result may be bound (TRAIN-I5): a scored run with no overlap; against a score that did not pass only by the
-/// Owner's explicit choice. Overlap, a custody failure and every other state refuse whatever the choice.
+/// caller's explicit choice. Overlap, a custody failure and every other state refuse whatever the choice.
 pub fn may_bind(state: &RunState, exact_overlaps: u64, against_the_score: bool) -> Result<(), Name> {
     if exact_overlaps > 0 {
         return Err(words::OVERLAP);
@@ -385,8 +385,8 @@ pub fn settle_binding(seat_names_result: bool, passed: bool) -> RunState {
 
 /// What `train.unbind` puts back: the value the bind replaced, only while the seat still names this result; after
 /// someone changed the seat, nothing is set back.
-pub fn unbind_value(seat_now: &[String], offer: &str, replaced: &[String]) -> Option<Vec<String>> {
-    (seat_now.len() == 1 && seat_now[0] == offer).then(|| replaced.to_vec())
+pub fn unbind_value<T: Clone>(seat_now: &[String], offer: &str, replaced: &T) -> Option<T> {
+    (seat_now.len() == 1 && seat_now[0] == offer).then(|| replaced.clone())
 }
 
 /// The offer name a bound result is served under, by the checkpoint's digest. // NAMES[local-inference]

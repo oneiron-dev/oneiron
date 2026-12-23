@@ -4,6 +4,7 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::{SeatSlotPrevious, SettingPlace};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey};
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,10 @@ pub mod names {
     pub const START_ARGS: Name = Name::new("train.form.start_args");
     pub const START_OUTSIDE_ARGS: Name = Name::new("train.form.start_outside_args");
     pub const BIND_ARGS: Name = Name::new("train.form.bind_args");
+    pub const PIN_SEAT_ARGS: Name = Name::new("train.form.pin_seat_args");
+    pub const SEAT_OUTCOME: Name = Name::new("train.form.seat_outcome");
+    /// The core's own frame of what changed ([`core_pack_api::HeardChanges`]).
+    pub const HEARD: Name = Name::new("train.form.heard");
     pub const PIN_DISPATCH_ARGS: Name = Name::new("train.form.pin_dispatch_args");
     pub const TEST_ARGS: Name = Name::new("train.form.test_args");
     pub const PIN_TEST_ARGS: Name = Name::new("train.form.pin_test_args");
@@ -450,13 +455,52 @@ pub struct PinDispatchArgs {
     pub plan: Option<PinnedPlan>,
 }
 
-/// `train.bind`: bind THIS result (its checkpoint's hash) to the run's seat. `against_the_score`: the Owner's
+/// `train.bind`: bind THIS result (its checkpoint's hash) to the run's seat. `against_the_score`: the caller's
 /// explicit choice to bind a result whose paired trial did not win.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindArgs {
     pub run: Id,
     pub checkpoint: Id,
     pub against_the_score: bool,
+}
+
+/// The last bind of a run: which slot of `model.roles` it changed, what stood there, and how the change went. It is
+/// written before the seat is changed, so that the way back is known whatever happens next, and never taken away: the
+/// run's next bind writes its own over it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Binding {
+    /// Where the slot stands: the run's project, or the vault.
+    pub slot: SettingPlace,
+    pub role: String,
+    /// The offer the result is served under (`pure::offer_of`).
+    pub offer: String,
+    /// What the role's entry held before the bind: the very value `train.unbind` gives back, an absence too.
+    pub previous: SeatSlotPrevious,
+    /// The slot's signed heads before the bind.
+    pub revision: Vec<Id>,
+    /// Its heads with the bind in place. `None`: the seat has not been seen with the result in it.
+    pub swapped: Option<Vec<Id>>,
+    /// Its heads once the bind was over: given back, or found changed by someone else.
+    pub undone: Option<Vec<Id>>,
+}
+
+/// What `train.bind` and `train.unbind` answer: a [`RunOutcome`], then the binding they left. The core changes a seat
+/// by an act the caller signs. While the state is still the one before the end (`Binding` after a bind; after an unbind
+/// `Bound` or `Binding`), the change waits for that signature, for the caller's key is not with this host: they make
+/// the change with the core's `setting.seat_slot` as `binding` says it, and ask again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatOutcome {
+    pub run: Id,
+    pub state: RunState,
+    pub binding: Binding,
+}
+
+/// `train.pin_seat` (reached from `train.bind` alone): the bind asked for, and the binding to write before the seat is
+/// changed; or, with `undone` in it, once that bind did not hold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinSeatArgs {
+    pub bind: BindArgs,
+    pub binding: Binding,
 }
 
 /// The stored form of a `train.run` row: ids, hashes, states; no content of a person.
@@ -478,7 +522,8 @@ pub struct RunRow {
     pub state: RunState,
     /// The checkpoint's digest of the result taken (`train.result`).
     pub checkpoint: Option<Id>,
-    /// The seat's value before a bind, put back by `train.unbind`.
+    /// The offers the seat named before the last bind; `None` when it inherited them. The value `train.unbind` gives
+    /// back is in the [`Binding`].
     pub replaced: Option<Vec<String>>,
     /// The records of the set's parts (training, then held-out; a training-only cut has the first alone); a part an
     /// erase took is gone from Memory.
@@ -509,6 +554,8 @@ pub struct RunSeen {
     pub files: Vec<FilePin>,
     /// Every test of the result, the earliest first. `score` is the last one's that has a score.
     pub tests: Vec<TestSeen>,
+    /// The last bind of the result, and whether it was undone.
+    pub binding: Option<Binding>,
 }
 
 /// `train.list`'s answer: the runs the caller is shown at the call's place.

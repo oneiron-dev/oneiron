@@ -4,12 +4,14 @@
 //! `oneiron session-messages <session>` prints a stored session as one Messages history, its secrets taken out
 //! ([`session_out`]). `oneiron --as <folder> train-stage <run> --local-scope <file>` lays out the files a training run
 //! pinned for the unit that trains it ([`training`]). Told of a local runtime, it also evaluates the results of such
-//! runs ([`training_serve`]).
+//! runs ([`training_serve`]). `oneiron --as <folder> train-seat <run>` puts a result that won to work in its seat, or
+//! takes it back ([`seat_choice`]).
 
 mod inference;
 #[cfg(target_os = "linux")]
 mod native;
 mod resident_command;
+mod seat_choice;
 mod session_out;
 pub mod start_judgment;
 mod start_rank;
@@ -49,6 +51,9 @@ fn main() -> ExitCode {
         return code;
     }
     if let Some(code) = training::command(&args) {
+        return code;
+    }
+    if let Some(code) = seat_choice::command(&args) {
         return code;
     }
     if let Some(code) = host_mcp::command(&args, || linked::linked().forms) {

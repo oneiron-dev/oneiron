@@ -10,6 +10,7 @@
 
 use core_pack_api::base::fingerprint::{FileHasher, Id};
 use core_pack_api::base::hex;
+use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::{BlobHash, ByteRange};
 use host_node::door::{self, OwnKey};
 use host_node::hook::AS_VAR;
@@ -17,6 +18,8 @@ use host_node::outside::local_scope::LocalScope;
 use host_node::outside::local_scope::training::{ENTRY, FOLDER, START, files_in, mountable, stage};
 use pack_model_training::forms::{FilePin, InputsAsk, InputsSeen};
 use pack_model_training::verbs;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
@@ -64,15 +67,8 @@ fn staged(key: Option<PathBuf>, run: &str, scope: &Path) -> Result<PathBuf, Stri
     let text = fs::read_to_string(scope).map_err(|e| failed(scope, &e))?;
     let scope: LocalScope = serde_json::from_str(&text).map_err(|e| failed(scope, &e))?;
     let run = serde_json::from_value(json!(run)).map_err(|_| "a run is named by its full id")?;
-    let door = door::found_door().ok_or_else(|| {
-        let var = door::DOOR_VAR;
-        format!("host.no_door: set {var} to the socket of a seat that `run <data> <keys>` serves")
-    })?;
-    let from_env = || std::env::var_os(AS_VAR).filter(|folder| !folder.is_empty());
-    let key = key.or_else(|| from_env().map(PathBuf::from));
     let inputs = Inputs {
-        door,
-        key: key.map(|folder| OwnKey::open(&folder)).transpose()?,
+        caller: Caller::found(key)?,
         place: json!(scope.place),
         run,
     };
@@ -102,10 +98,60 @@ fn failed(at: &Path, why: &dyn std::fmt::Display) -> String {
     format!("{}: {why}", at.display())
 }
 
-/// What one run pinned, read at the door as its starter reads it.
-struct Inputs {
+/// Who calls, and the door they call at.
+pub(crate) struct Caller {
     door: PathBuf,
     key: Option<OwnKey>,
+}
+
+impl Caller {
+    /// The door of this seat, and the caller whose key stands in `folder` or in the one that [`AS_VAR`] names. With
+    /// neither, the door's own caller.
+    pub(crate) fn found(folder: Option<PathBuf>) -> Result<Caller, String> {
+        let door = door::found_door().ok_or_else(|| {
+            let var = door::DOOR_VAR;
+            format!(
+                "host.no_door: set {var} to the socket of a seat that `run <data> <keys>` serves"
+            )
+        })?;
+        let from_env = || std::env::var_os(AS_VAR).filter(|folder| !folder.is_empty());
+        let folder = folder.or_else(|| from_env().map(PathBuf::from));
+        let key = folder.map(|folder| OwnKey::open(&folder)).transpose()?;
+        Ok(Caller { door, key })
+    }
+
+    /// What a verb answers this caller at `place`.
+    pub(crate) fn ask<T: DeserializeOwned>(
+        &self,
+        verb: &Name,
+        place: &Value,
+        args: &impl Serialize,
+    ) -> Result<T, String> {
+        let args = hex::encode(&postcard::to_allocvec(args).expect("an ask encodes"));
+        let call = json!({"verb": verb, "place": place, "args_raw": args});
+        let told = match &self.key {
+            Some(key) => door::call_as(&self.door, key, &call.to_string()).map(|told| told.0),
+            None => door::ask(&self.door, "call", &call),
+        };
+        let reply = told.map_err(|e| failed(&self.door, &e))?;
+        if reply["result"]["answer"] == "held" {
+            return Err(format!("the door holds {verb} until it is approved"));
+        }
+        let refused = &reply["error"]["data"];
+        if let (Some(word), Some(why)) = (refused["word"].as_str(), refused["why"].as_str()) {
+            return Err(format!("{word}: {why}"));
+        }
+        let output = reply["result"]["output_raw"].as_str();
+        output
+            .and_then(hex::decode_vec_any_case)
+            .and_then(|bytes| postcard::from_bytes(&bytes).ok())
+            .ok_or_else(|| "the door's answer is none this program knows".into())
+    }
+}
+
+/// What one run pinned, read at the door as its starter reads it.
+struct Inputs {
+    caller: Caller,
     place: Value,
     run: Id,
 }
@@ -118,25 +164,7 @@ impl Inputs {
             input: input.map(str::to_string),
             range,
         };
-        let ask = hex::encode(&postcard::to_allocvec(&ask).expect("an ask encodes"));
-        let call = json!({"verb": verbs::INPUTS, "place": self.place, "args_raw": ask});
-        let told = match &self.key {
-            Some(key) => door::call_as(&self.door, key, &call.to_string()).map(|told| told.0),
-            None => door::ask(&self.door, "call", &call),
-        };
-        let reply = told.map_err(|e| failed(&self.door, &e))?;
-        if reply["result"]["answer"] == "held" {
-            return Err("the door holds the read until it is approved".into());
-        }
-        let refused = &reply["error"]["data"];
-        if let (Some(word), Some(why)) = (refused["word"].as_str(), refused["why"].as_str()) {
-            return Err(format!("{word}: {why}"));
-        }
-        let output = reply["result"]["output_raw"].as_str();
-        output
-            .and_then(hex::decode_vec_any_case)
-            .and_then(|bytes| postcard::from_bytes(&bytes).ok())
-            .ok_or_else(|| "the door's answer is none this program knows".into())
+        self.caller.ask(&verbs::INPUTS, &self.place, &ask)
     }
 
     /// Writes these files and the unit's entry into `making`, a folder below the mirror that is not there yet.

@@ -1,16 +1,17 @@
 //! The declaration of the train pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{PACK, assessment, effects, gpu, keys, kinds, ports, skills, verbs, words};
+use crate::{PACK, assessment, effects, gpu, keys, kinds, models, ports, skills, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::owner_open_key;
+use core_pack_api::decls::schedule::JobDecl;
 use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Loss, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
-    BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach,
-    RolePreset, Undo, VerbDecl, Version, Words,
+    BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation,
+    Reach, RolePreset, Undo, VerbDecl, Version, Words,
 };
 
 pub const VERSION: Version = Version::new(0, 8, 0);
@@ -40,8 +41,12 @@ pub fn declaration() -> Declaration {
     ];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    // NOT YET: the entry that hears `gpu.order_state` (the order's end wakes the take). An install refuses a heard
-    // kind that nobody in the build declares, and `gpu-jobs` has not landed: `train.take` is called by hand until then.
+    // A scored result is listed in the catalogue by an act of the pack's own, so that whoever may bind it needs no
+    // power over the catalogue.
+    d.hears = vec![kinds::SCORE];
+    d.jobs = vec![JobDecl::hearing(verbs::HEARD).under_power(verbs::HEARD)];
+    // NOT YET: hearing `gpu.order_state` too (the order's end wakes the take). An install refuses a heard kind that
+    // nobody in the build declares, and `gpu-jobs` has not landed: `train.take` is called by hand until then.
     d.ports_offered = vec![compute_port(), evaluator_port()];
     d.words = Words {
         purposes: [
@@ -65,8 +70,11 @@ pub fn declaration() -> Declaration {
     use core_pack_api::decls::grant::powers::{DELETE, READ};
     // The Grant it asks for itself: the entry that hears, the take and the test it runs, the order verbs of
     // `gpu-jobs` those reach, Memory's read, and Memory's delete (a discard deletes the set's records by it, and the
-    // pack is on the way of that nested act). The set of `model.roles` and `judge.head` is NOT here: a bind's
-    // nested set runs under the caller's own power (an Owner's, or a Grant of his that names it).
+    // pack is on the way of that nested act). `train.bind` is NOT here: no act of the pack's own binds a result. A
+    // bind and an unbind pass through the pack to the core's change of one seat and to the read of the route it gives,
+    // so those two powers stand here beside `train.unbind`, under which a bind pins its way back; the caller is asked
+    // for each of them too, and the caller's own key signs the change. The two puts of the catalogue are for the entry
+    // that hears.
     // `gpu.order.by_key` (gpu-jobs' twelfth issue): a cancel's and a give-up's read of a run still dispatching, by
     // the run's key; it places nothing. `skills.get`: a start reads the versions it names. The two reads of a
     // ticket's order and the withdraw: a run whose order a ticket places is followed, and ended, by them.
@@ -90,6 +98,12 @@ pub fn declaration() -> Declaration {
             gpu::ORDER_BOUND,
             gpu::WORKLOAD_WITHDRAW,
             skills::GET,
+            verbs::HEARD,
+            models::MODEL_PUT,
+            models::OFFER_PUT,
+            verbs::UNBIND,
+            SET_SEAT,
+            models::OFFERS,
         ]
         .into_iter()
         .collect(),
@@ -103,6 +117,9 @@ pub fn declaration() -> Declaration {
     d
 }
 
+/// The core's power to change a Setting, which its change of one seat asks (`setting.seat_slot`).
+const SET_SEAT: Name = Name::new("setting.set");
+
 /// Why a part of a set stays on the machine that cut it.
 pub const SET_STAYS: &str =
     "a part of a set holds people's words cut for one training on this machine";
@@ -114,8 +131,9 @@ pub const TEST_OUTPUT_STAYS: &str =
 /// the part and its large bytes. A result (one row per returned file, with its large bytes) and a score hold no word
 /// of a person: they are rows beside the run in the pack's own table (`<run>/result/<file>`, `<run>/score`), and go
 /// with the run's row. Under the owner's ruling (TRAIN-Q1, 30 Nov) a model is not deleted for an erased row, so no
-/// erase of a source reaches them. A test's row (`<run>/test/<comparison>`) is such a row too. What a version answered
-/// in a test may say again what its case or its training said: it is a record made from them, and an erase takes it.
+/// erase of a source reaches them. A test's row (`<run>/test/<comparison>`) is such a row too, and so is the one that
+/// says how the seat goes back (`<run>/binding`). What a version answered in a test may say again what its case or its
+/// training said: it is a record made from them, and an erase takes it.
 fn declared_kinds() -> Vec<KindDecl> {
     // A part holds people's words cut for one training: the brief (section 2) does not say that it travels, so it
     // stays on the machine that cut it, its large bytes with it.
@@ -130,7 +148,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     }
     .stays_on_one_machine(TEST_OUTPUT_STAYS);
     let run = KindDecl {
-        erased_with: vec![kinds::RESULT, kinds::SCORE, kinds::TEST],
+        erased_with: vec![kinds::RESULT, kinds::SCORE, kinds::TEST, kinds::BINDING],
         ..KindDecl::new(kinds::RUN, kinds::TABLE_RUN, Shape::Table)
     };
     let base = |name: Name| KindDecl::new(name, kinds::TABLE_BASE, Shape::Table);
@@ -141,6 +159,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         KindDecl::new(kinds::RESULT, kinds::TABLE_RUN, Shape::Table),
         KindDecl::new(kinds::SCORE, kinds::TABLE_RUN, Shape::Table),
         KindDecl::new(kinds::TEST, kinds::TABLE_RUN, Shape::Table),
+        KindDecl::new(kinds::BINDING, kinds::TABLE_RUN, Shape::Table),
         base(kinds::BASE),
         base(kinds::BASE_FILE),
     ]
@@ -188,6 +207,17 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(name, input, form::RUN_OUTCOME, REVERSIBLE_WORK, undo, &rows)
     };
     let by = |verb: Name| Undo::ByVerb { verb };
+    let seat = |name: Name, input: Name, undo: Name| {
+        let undo = by(undo);
+        VerbDecl::write(
+            name,
+            input,
+            form::SEAT_OUTCOME,
+            REVERSIBLE_WORK,
+            undo,
+            &rows,
+        )
+    };
     // One-way: the port `train.compute` has no stop, so `train.cancel` cannot tell the service, and a run sent out
     // goes on (and is billed) until the service ends it. The money is the nested paying verb's (the connector's),
     // which holds on the payer's line: this verb declares no loss of its own.
@@ -223,9 +253,24 @@ fn declared_verbs() -> Vec<VerbDecl> {
             .calling(ports::EVALUATOR, ports::EVALUATOR_RUN),
         // What a test is made of, committed before anything is scored: a later look cannot choose it again.
         work(verbs::PIN_TEST, form::PIN_TEST_ARGS, Undo::OneWay),
-        // Not built: both refuse every call, so neither promises the other as its undo until they are.
-        work(verbs::BIND, form::BIND_ARGS, Undo::Unstated),
-        work(verbs::UNBIND, form::RUN_REF, Undo::Unstated),
+        seat(verbs::BIND, form::BIND_ARGS, verbs::UNBIND),
+        seat(verbs::UNBIND, form::RUN_REF, verbs::BIND),
+        // A bind commits its own way back before it changes the seat, so it asks the power to go back.
+        VerbDecl {
+            power: verbs::UNBIND,
+            ..work(verbs::PIN_SEAT, form::PIN_SEAT_ARGS, by(verbs::UNBIND))
+        },
+        VerbDecl {
+            callers: Callers::CoreOnly,
+            ..VerbDecl::write(
+                verbs::HEARD,
+                form::HEARD,
+                form::NOTHING,
+                STANDING_GRANT_WORK,
+                Undo::Unstated,
+                &rows,
+            )
+        },
         // A cancel ends an order that cannot be placed again under the same act: it is one-way.
         work(verbs::CANCEL, form::RUN_REF, Undo::OneWay),
         // A start's binding (filler or order, spec, key), committed before the dispatch: never chosen again.

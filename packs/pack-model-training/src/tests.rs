@@ -6,6 +6,7 @@ use crate::{declaration, keys, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::setting::{SeatSlotPrevious, Value};
 use core_pack_api::rows::store::BlobHash;
 use core_pack_api::{Access, Undo};
 use proptest::prelude::*;
@@ -148,6 +149,23 @@ proptest! {
     #[test]
     fn an_overlap_is_never_bound(overlaps in 1u64..100, against in any::<bool>(), better in any::<bool>()) {
         prop_assert_eq!(pure::may_bind(&RunState::Scored { better }, overlaps, against), Err(words::OVERLAP));
+    }
+
+    /// Whatever the seat held before a bind, an absence too, the undo gives back that very value, and only while the
+    /// seat names the bound offer alone.
+    #[test]
+    fn an_undo_gives_back_what_the_seat_held_and_only_while_it_names_the_result(
+        held in prop_oneof![
+            Just(SeatSlotPrevious::SlotAbsent),
+            Just(SeatSlotPrevious::RoleAbsent),
+            prop::collection::vec("[a-c]{1,2}".prop_map(Value::Text), 0..4)
+                .prop_map(SeatSlotPrevious::Offers),
+        ],
+        seat in prop::collection::vec(prop_oneof![Just("train/ab"), Just("other")], 0..3),
+    ) {
+        let now: Vec<String> = seat.iter().map(|name| name.to_string()).collect();
+        let back = pure::unbind_value(&now, "train/ab", &held);
+        prop_assert_eq!(back, (seat == ["train/ab"]).then_some(held));
     }
 }
 

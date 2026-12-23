@@ -86,7 +86,8 @@ then to 0.125, then to 0.5625.
 - Keep the new weight only when the gain is more than twice its noise. Otherwise keep the old one and say that no
   difference was seen. The error can improve while the answers do not.
 - In the vault `train.test` runs this evaluation on a result that `train.take` kept, against its base or another kept
-  version. `train.bind` is not built yet, and nothing here puts a weight in use.
+  version. `train.bind` then puts a result that won to work, and `train.unbind` takes it back. Nothing else here puts a
+  weight in use.
 
 ## Fork it
 

@@ -3,7 +3,9 @@
 use super::{CallKind, Locality, LoginHandle, ModelHere};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
-pub use forms_model_call::{CooldownWhy, HealReport, PaidBy};
+pub use forms_model_call::{
+    CooldownWhy, HealReport, Model, ModelAbility, Offer, PaidBy, Prices, Scored,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -40,82 +42,6 @@ pub struct Provider {
     /// Its own ceiling of output tokens, 0 for none stated: sent also when the caller asked none (old
     /// `models/output_cap.rs`), beside the model's `max_output_tokens`.
     pub max_output_tokens: u64,
-}
-
-/// The price of each unit of a model, in [`crate::UNIT_MICRO_USD`] for a million tokens.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Prices {
-    pub input: u64,
-    pub output: u64,
-    /// Cached tokens at their own price.
-    pub cache_read: u64,
-    pub cache_write: u64,
-    /// For one image made, one second of audio in and one second of audio out.
-    pub image: u64,
-    pub audio_in_second: u64,
-    pub audio_out_second: u64,
-}
-
-/// One score of a model, with where it comes from.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Scored {
-    pub name: String,
-    /// The score in thousandths.
-    pub milli: i64,
-    pub source: String,
-    /// The day it was measured, `YYYY-MM-DD`.
-    pub date: String,
-}
-
-/// A row of `model.model`, keyed by `id` and the place that wrote it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Model {
-    /// `family/name` or `family/name@revision`.
-    pub id: String,
-    pub kinds: Vec<CallKind>,
-    /// It reads images, and it reads audio.
-    pub takes_images: bool,
-    pub takes_audio: bool,
-    pub context_tokens: u64,
-    pub max_output_tokens: u64,
-    pub prices: Prices,
-    /// Its description in four ranks, the shortest first: routing is by description.
-    pub descriptions: [String; 4],
-    pub scores: Vec<Scored>,
-    /// The moment it retires; none when no day is known.
-    pub retires_at: Option<Moment>,
-    /// What it can do beside the kinds of call: a filler is handed them as [`ModelLimits`].
-    pub abilities: Vec<ModelAbility>,
-}
-
-/// One thing a model can do, as its row says (the old capabilities of a catalogue entry).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum ModelAbility {
-    Streaming,
-    ToolCalling,
-    ToolResults,
-    JsonResponse,
-    Reasoning,
-    /// It continues a trailing assistant message as its own answer (old `LlmCapability::AssistantPrefill`).
-    Prefill,
-    /// It reads an assistant message's reasoning back as a field of its own, apart from the content (old
-    /// `LlmCapability::ReasoningContentHistory`): how history is sent, never a request to reason.
-    ReasoningHistory,
-}
-
-/// An offer, keyed by `name` and the place that wrote it: the six fields other packs write in full. A row of
-/// `model.offer` is an [`OfferRow`], whose bytes are these when the offer is not marked.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Offer {
-    pub name: String,
-    /// The id of its `model.model` row.
-    pub model: String,
-    /// The name of its `model.provider` row.
-    pub provider: String,
-    /// The provider's own name for the model.
-    pub wire_model: String,
-    pub kinds: Vec<CallKind>,
-    pub paid: PaidBy,
 }
 
 /// A row of `model.offer` as it is stored and as `model.offer.put` takes it: the six fields of its [`Offer`], then

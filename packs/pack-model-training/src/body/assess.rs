@@ -93,6 +93,7 @@ fn result_of(cx: &ActContext, row: &Row, body: &RunRow) -> Result<Id, Refusal> {
             | RunState::TestFailed { .. }
             | RunState::Scored { .. }
             | RunState::Overlap
+            | RunState::Unbound
     );
     let result = body.checkpoint.filter(|_| taken);
     result.ok_or_else(|| {

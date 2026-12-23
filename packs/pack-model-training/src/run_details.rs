@@ -4,8 +4,8 @@
 //! answer is read by position, so what it gained since its first form stands at its end ([`Tails`]).
 
 use super::{
-    CheckpointPin, FileKind, FilePin, Measure, PartPin, PinnedPlan, ProbeOutcome, ProbePlan,
-    RunRow, RunSeen, RunState, RunsOn, Score, Seat, TestSeen,
+    Binding, CheckpointPin, FileKind, FilePin, Measure, PartPin, PinnedPlan, ProbeOutcome,
+    ProbePlan, RunRow, RunSeen, RunState, RunsOn, Score, Seat, TestSeen,
 };
 use crate::timeline::DataTimeline;
 use core_pack_api::SettingsInForce;
@@ -184,6 +184,7 @@ struct Tails {
     /// The evidence of its take.
     evidence: Option<Evidence>,
     tests: Vec<TestSeen>,
+    binding: Option<Binding>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -258,6 +259,7 @@ impl From<RunSeen> for Answered {
             score,
             files,
             tests,
+            binding,
         } = seen;
         let mut receipt = row.receipt.take();
         let (plan, evidence) = receipt.as_mut().map_or((None, None), |receipt| {
@@ -274,6 +276,7 @@ impl From<RunSeen> for Answered {
                 plan,
                 evidence,
                 tests,
+                binding,
             },
         }
     }
@@ -287,6 +290,7 @@ impl From<Answered> for RunSeen {
             plan,
             evidence,
             tests,
+            binding,
         } = sent.tails;
         let receipt = receipt.map(|ReceiptSent(mut receipt)| {
             receipt.launch.plan = plan;
@@ -302,6 +306,7 @@ impl From<Answered> for RunSeen {
             score: sent.score,
             files,
             tests,
+            binding,
         }
     }
 }

@@ -10,8 +10,8 @@ stands for: about 4,500 of the 8,196 the brief counts (the table below); the res
 The pack `train`: a set cut from the vault's rows through the caller's view (`train.prepare`), a run on the owner's own
 machines as an order of `gpu-jobs` (`train.start`) or at a service on the owner's key through the port `train.compute`
 (`train.start.outside`, a send), the take of what comes back with every file checked against its pin (`train.take`),
-the paired test of a result on its held-out part (`train.test`), the cancel and the discard, and the reads. `train.bind`
-and `train.unbind` are declared and refuse `train.no_such_entry` in this build (see "Not done").
+the paired test of a result on its held-out part (`train.test`), the bind of a result to its seat and the way back
+(`train.bind`, `train.unbind`: see "The bind"), the cancel and the discard, and the reads.
 
 ## The gate (the brief's section 6), sentence by sentence
 | # | Sentence (short) | State | Test, or why not |
@@ -19,10 +19,10 @@ and `train.unbind` are declared and refuse `train.no_such_entry` in this build (
 | 1 | twenty rows, twenty sources, no shared item or source (its last words, "others left out while off", are withdrawn: `train.sources.others` is gone) | PASSED | a source stays on one side and a line stands once on it (`tests::a_source_stays_on_one_side_and_a_line_once_per_side`); the rows one lineage connects are one source (`body::sources::tests::families_are_the_connected_lineages_and_nothing_sealed_enters`; through the Gate, `train_ordered_rows`: a row written from a row of each of two agents sits with both in the one part their family's side names); another writer's rows enter and the run names their sources (`train_ordered_rows`) |
 | 2 | a run through an order of `gpu-jobs`: only the training hash handed; a wrong file hash or a flipped probe ends in `train.custody_failed` | NOT PASSED | a real base is kept now, in parts of 64 MiB (the sixth follow-up run, the owner's ruling S71); a RETURNED file is too, by its declared kind and from the attempt that succeeded (`train_file_custody`); the pack's own replay of the pinned probes is `train.test`'s (`hosts/home/tests/train_paired_result.rs`); waits for the entry that hears the order's end (not declared; TRAIN-N2 is withdrawn). Against the real `gpu-jobs` (landed): one order under the run's key, the same arguments answered that order, a stopped start placed later from the stored workload, every form byte for byte with the crate (`gpu::*`); the workload names the recipe's files as its outputs, and they come home kept through a full serve on a stand-in of the trainer's scope (`gpu::a_local_order_of_an_adapter_recipe_names_the_adapters_files_as_its_outputs_not_the_bases`, `gpu::an_adapter_recipes_order_served_to_its_end_comes_home_with_the_adapters_files_kept`); the base is kept by the pack and checked before a dispatch (`base::*`); the report covers exactly the pack's pinned probes (`take::a_probe_report_with_a_probe_the_pack_did_not_pin_fails_the_custody_and_keeps_nothing`); only the recipe's load files are admitted (`take::a_returned_file_the_recipe_does_not_write_fails_the_custody_and_keeps_nothing`). Proved in part, on the outside path: a wrong file hash, a flipped probe and an end for another spec end in `train.custody_failed` (`take::a_returned_file_with_one_wrong_hash_ends_the_run_in_train_custody_failed_and_keeps_nothing`, `take::a_flipped_probe_or_an_end_for_another_spec_fails_the_custody_and_keeps_nothing`); the trainer's workload names its outputs and the base and never the held-out part (`tests::the_trainers_workload_names_its_outputs_and_the_base_and_never_the_held_out_part`). A custody that holds ends `KeptUnproved`, never `Returned` |
 | 3 | `train.test` writes `train.score`; an overlap is `train.overlap` and cannot be bound | PASSED | `train_paired_result` (Home's tests) scores a taken result in pairs at the supervised evaluator and reads it back; its rules are in `assessment::tests`; an overlap ends in the state `Overlap`, and the rule is a property, `tests::an_overlap_is_never_bound` |
-| 4 | an Owner's `train.bind` sets `model.roles` with no ask; a member is refused | NOT PASSED | TRAIN-N1: the forms landed (LANDING 31) and the pack tap landed (LANDING 70), but the tap admits agents only; a body's nested `setting.set` of `model.roles` (a key that travels) is still `gate.no_key_here` (the fifth follow-up run) |
-| 5 | closed between "binding" and the nested set; settled at the next read; unbind only while the seat names this result | NOT PASSED | TRAIN-N1, as sentence 4; the rules are pure and proved: `tests::a_bind_settles_from_the_seat_and_an_unbind_puts_back_only_while_the_seat_names_it` |
+| 4 | an Owner's `train.bind` sets `model.roles` with no ask; a member is refused | PASSED | `train_winning_seat` (Home's tests): the Owner's bind changes the seat in one call; an agent with the powers binds too, for no Owner's yes stands beside the power. The power is in no role preset (`tests::the_declaration_is_stable_and_marks_its_keys_and_classes_truly`), so a member who was not given it is refused by the core |
+| 5 | closed between "binding" and the nested set; settled at the next read; unbind only while the seat names this result | PASSED IN PART | `train_winning_seat`: an agent's bind stands at `Binding` until the change they sign is made, and their next call settles it from the route; the rules are pure and proved (`tests::a_bind_settles_from_the_seat_and_an_unbind_puts_back_only_while_the_seat_names_it`, `tests::an_undo_gives_back_what_the_seat_held_and_only_while_it_names_the_result`). A real stop between the two commits is not tried: no door makes the core stop there |
 | 6 | a member who did not start a run reads no row of it | PASSED IN PART | `owed::a_member_with_the_read_power_who_did_not_start_the_run_does_not_see_it_and_its_starter_does`: the body shows a run to its starter and an Owner (`body::sees`; G95); the parts of a set are written SEALED from the person's own act; a member who did not start the Owner's run, and a SECOND member who did not start a member's run, are told there is no such run and are given neither of its two parts by the core's `memory.read_row`. A score and a test are beside the run and shown with it alone; what a version answered in a test is sealed like the parts. The starter's OWN read of her sealed parts is NOT PASSED with OWN-SEALED: probed in this run, the core's `memory.read_row` gives her no row of them today |
-| 7 | (as the owner's ruling of 30 Nov replaced it) an erase of a row: its words leave the set; the result, score and seat stay | NOT PASSED | the set half and the result half are proved by `owed::an_erase_of_a_cut_row_takes_its_words_and_its_part_of_the_set_and_leaves_the_run` and `take::a_returned_result_stays_after_an_erase_of_a_row_its_set_was_cut_from`; the score and the seat are not built |
+| 7 | (as the owner's ruling of 30 Nov replaced it) an erase of a row: its words leave the set; the result, score and seat stay | NOT PASSED | the set half and the result half are proved by `owed::an_erase_of_a_cut_row_takes_its_words_and_its_part_of_the_set_and_leaves_the_run` and `take::a_returned_result_stays_after_an_erase_of_a_row_its_set_was_cut_from`; no erase reaches the score (a row beside the run) or the seat (a Setting), and no test tries it |
 | 8 | `train.start.outside` asks as a send and the nested paying verb holds; `train.start` reaches no verb that declares money | NOT PASSED | no connector pack of a service is designed, so no paying verb exists. MW-1 is NOT a blanket lack of holds (see "What the core gives today"). Proved halves: a member's `train.start.outside` asks as a send while the Owner's row lets reversible work go (`take::a_members_start_outside_asks_as_a_send_and_the_run_stays_prepared_until_the_owners_word`); `train.start` declares no money, no loss and no port (`tests::the_declaration_is_stable_and_marks_its_keys_and_classes_truly`) |
 | 9 | a member's change of `train.sources.others` is refused; an Owner's is taken and leaves its row | WITHDRAWN | the setting is gone: a row the caller can read needs no switch. Beside the keys that open its verbs, the pack's one risky key is `train.data_rights_confirmed` (`tests::the_declaration_is_stable_and_marks_its_keys_and_classes_truly`) |
 
@@ -38,7 +38,7 @@ erase with the body switched off is not tried yet).
 | the cut: `training_pack/export.rs`, `detector_corpus.rs` | PORT | 636 | `pure::cut`, `held_out`, `line_of`; `body::prepare` (about 170) | DONE for rows of Memory; the detector corpus's own ingress is not carried (a question's rows come through the same cut) |
 | the custody: `custody.rs`, `custody/stream.rs` | PORT | 478 | `formats.rs`, `pure::checkpoint_*`, `file_matches`; `body/returned.rs`, `body/take.rs` | PART: a returned file is read in stretches and staged in parts of 64 MiB as it arrives; the base is kept file by file, one act each (`body/base.rs`, about 70), and checked before a dispatch |
 | the compute port and what a run trains: `connector.rs`, `target.rs`, `types.rs` | PORT | 801 | `forms.rs` (the port's forms, `Seat`) | DONE as forms; the paid admission is Line's and is not here |
-| the held-out test and the rules before a bind: `promotion.rs`, `question_trials.rs`, `question_heads.rs` | PORT | 1,624 | `pure::score_counts`, `trial_wins`, `may_bind`, `settle_binding`, `unbind_value` (about 90) | PART: the rules are built and proved, and `train.test`; the verbs `train.bind`, `train.unbind` are not |
+| the held-out test and the rules before a bind: `promotion.rs`, `question_trials.rs`, `question_heads.rs` | PORT | 1,624 | `pure::score_counts`, `trial_wins`, `may_bind`, `settle_binding`, `unbind_value` (about 90) | PART: the rules are built and proved, and `train.test`, `train.bind`, `train.unbind`; a question's head is not bound |
 | scoring: `role_evaluation.rs`, `question_evaluation.rs`, `question_trial.rs`, `parity.rs` | PORT | 1,310 | `pure::probes_matched`, `scoring.rs` (about 110) | PART: the probe comparison and a role's score from its margins (criterion, accuracy, calibration on the training side); a question's evaluation and the paired trial's reads are not built |
 | the drafter's evaluation (`models/drafter_evaluator.rs` and two more) | PORT | 1,383 | `drafter.rs` (about 60) | PART: the fixed seed, the first divergence and the allowed tie; the evaluation's run of cases, its activation and the way back to the stock drafter wait for `local-inference` (it serves a drafter) |
 | the fit of a temperature: `question_evaluation/calibration.rs` | COPY | 133 | `calibration.rs` (137) | DONE |
@@ -200,7 +200,8 @@ erase with the body switched off is not tried yet).
   left-outs; `detector_corpus.rs` lines 216 to 268) and the seat's question pins (old `target.rs` lines 84 to 99).
 - The byte identity of #8773 (old `training_pack/mod.rs` lines 75 to 78, `custody.rs` lines 226 to 243): the new spec
   is a different tuple; no golden vector is kept: a version break.
-- The question heads' recheck and the override's reason (old `question_heads.rs` lines 228 to 254): bind is not built.
+- The question heads' recheck and the override's reason (old `question_heads.rs` lines 228 to 254): a question's seat is
+  not bound, and a bind against the score keeps no reason.
 - The promotion's verifier logs (old `promotion.rs` lines 247 to 294) as a form of their own: `train.test` keeps the
   evaluator's frames. Its held-out exposure is the standing of a test (`forms::Standing`), its calibration in the score.
 - The trial's typed, unique held-out ids and failed reads as unknown (old `ai_host/training_pack/question_trial.rs`
@@ -336,7 +337,7 @@ erase with the body switched off is not tried yet).
   The tap (LANDING 70) lets a body admit the AGENTS its declaration brings (`d.agents`, `pack.admit_agent`); it signs no
   other nested act. A body's nested `setting.set` is signed with no key (core-gate `call/sign.rs`: a pack's or a
   carried actor's act gets no acting key), so a set of `model.roles`, which model-routing declares with the default
-  sync (the vault: it travels), ends `gate.no_key_here`. `train.bind` and `train.unbind` stay NOT BUILT with TRAIN-N1.
+  sync (the vault: it travels), ends `gate.no_key_here`. TRAIN-N1 is answered since (see "The bind").
   No part of the tap serves this pack: it brings no agent. What of LANDING 70 serves it is the binds above.
 - `core.act_random()` and `core.calling_pack()`: the notes name no lack either answers; neither is used. (A line for
   the lead: `train.pin_dispatch` and `train.mark_discarding` are reached "from train.start / train.discard alone" and
@@ -363,3 +364,24 @@ erase with the body switched off is not tried yet).
 ## Names other packs lean on
 `NAMES.md` in the builder's folder: the verbs with their forms, the port `train.compute` with its three operations, the
 kinds, the keys, the words.
+
+## The bind (`body/seat.rs`)
+- TWO COMMITS. The core signs one change of a seat for a body, by the caller's own key (`setting.seat_slot`), and reads
+  one slot with its signed heads (`setting.read_slot`). A bind first writes what the slot held and its heads
+  (`forms::Binding`, the row `<run>/binding`) with the state `Binding`, in an act of its own (`train.pin_seat`). Then it
+  asks for the change against those heads, reads the role's route (`model.offers`) and writes `Bound`. A change that is
+  refused, or a route that does not begin with the result, is undone, and the run says what its last test said of it.
+- NO KEY HERE. The host keeps the Owner's key and no agent's. An agent's bind stands at `Binding`, and its unbind at the
+  state before: the answer says what to sign, the agent's own call of `setting.seat_slot` makes the change, and the same
+  verb asked again settles it. `train-seat` (`hosts/home/src/seat_choice.rs`) does the three steps.
+- POWERS. No Owner's yes stands beside `train.bind`. `train.pin_seat` asks the power `train.unbind`: who commits a way
+  back can take it. The core asks `setting.set` for the whole vault of every signer but the Owner.
+- THE CATALOGUE. `train.heard` hears `train.score` and puts the model's and the offer's row at the run's place as the
+  pack's own act: a bind under the caller's powers would need those of the catalogue. Every put there ends the fills that
+  wait for a yes, so nothing else puts them again but the next test of the run. A result that was scored before the pack
+  heard is listed by its next test.
+- PLACES. The core lets that act name the place of the row it heard and no wider one. A slot of `model.roles` is a
+  project's or the vault's, so a run inside a facet or a relationship is not bound (`train.seat_unfit`): callers outside
+  it would find the role pointed at an offer that is not in their catalogue.
+- NOT DONE. No local server in this tree takes a kept result yet: `train_winning_seat` serves it from the laboratory's
+  (`proofs-host`, `models::decision_server`). Until one does, a bind is refused `train.not_served`.

@@ -1,6 +1,6 @@
 [package]
 name = "pack-model-training"
-description = "The vault makes and proves a model of its own: the set cut through the caller's view, the run as an order on compute, the held-out test, the custody of the result, and the bind by an Owner."
+description = "The vault makes and proves a model of its own: the set cut through the caller's view, the run as an order on compute, the held-out test, the custody of the result, and its bind to the seat it was trained for."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -11,6 +11,7 @@ layer = "pack"
 [dependencies]
 core-pack-api = { workspace = true }
 forms-gpu = { path = "../forms-gpu" }
+forms-model-call = { path = "../forms-model-call" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # The rows and the evaluator's frames of a test, each number read from its own text (`raw_value`).

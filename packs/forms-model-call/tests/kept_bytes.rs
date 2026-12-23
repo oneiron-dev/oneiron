@@ -38,6 +38,11 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::InputUsage, published::InputUsage>("InputUsage");
     kept.holds::<Vec<forms::Locality>, Vec<published::Locality>>("Locality, every case");
     kept.holds::<forms::Message, published::Message>("Message");
+    kept.holds::<forms::Model, published::Model>("Model");
+    kept.holds::<Vec<forms::ModelAbility>, Vec<published::ModelAbility>>(
+        "ModelAbility, every case",
+    );
+    kept.holds::<forms::Offer, published::Offer>("Offer");
     kept.holds::<forms::OfferAble, published::OfferAble>("OfferAble");
     kept.holds::<forms::OfferRoute, published::OfferRoute>("OfferRoute");
     kept.holds::<forms::OffersAsked, published::OffersAsked>("OffersAsked");
@@ -48,10 +53,12 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<Vec<forms::PaidBy>, Vec<published::PaidBy>>("PaidBy, every case");
     kept.holds::<Vec<forms::Part>, Vec<published::Part>>("Part, every case");
     kept.holds::<forms::PassedOver, published::PassedOver>("PassedOver");
+    kept.holds::<forms::Prices, published::Prices>("Prices");
     kept.holds::<Vec<forms::ReasoningKind>, Vec<published::ReasoningKind>>(
         "ReasoningKind, every case",
     );
     kept.holds::<Vec<forms::Role>, Vec<published::Role>>("Role, every case");
+    kept.holds::<forms::Scored, published::Scored>("Scored");
     kept.holds::<forms::ServedBy, published::ServedBy>("ServedBy");
     kept.holds::<Vec<forms::SlotAnswer>, Vec<published::SlotAnswer>>("SlotAnswer, every case");
     kept.holds::<Vec<forms::SpentKind>, Vec<published::SpentKind>>("SpentKind, every case");
