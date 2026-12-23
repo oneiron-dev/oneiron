@@ -1862,7 +1862,7 @@ impl View for NarrowedView {
             return Some(combined);
         };
         let mut worlds = BTreeSet::from([row.place.world]);
-        add_source_worlds(&self.base.borrow(), key, &mut worlds);
+        add_source_worlds(&*self.base.borrow(), key, &mut worlds);
         Some(state.sight.narrow_scope(combined, &worlds))
     }
 
@@ -1992,7 +1992,7 @@ pub fn shown_id(key: &RowKey) -> Id {
     )
 }
 
-fn add_source_worlds(base: &Snapshot, key: &RowKey, into: &mut BTreeSet<Id>) {
+fn add_source_worlds(base: &dyn View, key: &RowKey, into: &mut BTreeSet<Id>) {
     if let Some(lineage) = core_memory::lineage_of(base, key) {
         for mark in lineage.sources.values() {
             if let SourceMark::Seen { place, .. } = mark {
@@ -2035,20 +2035,17 @@ impl<'a> VersionOverlay<'a> {
         }
     }
 
-    /// Each reader's own value over the worlds this version speaks of.
+    /// Each reader's own value over the worlds this version speaks of: a row of a document speaks of its whole document's.
     fn values(&self, readers: &[Reader]) -> Vec<ScopeValue> {
         let mut extra_worlds = BTreeSet::from([self.version_row.place.world]);
-        if let Some(lineage) = core_memory::lineage_of(self, self.row_key) {
-            for mark in lineage.sources.values() {
-                if let SourceMark::Seen { place, .. } = mark {
-                    extra_worlds.insert(place.world);
-                }
-            }
-        }
+        add_source_worlds(self, self.row_key, &mut extra_worlds);
         if let Some((entity, _)) = core_rows::memory::claim_of_key(self.row_key)
             && let Some(erow) = self.get(&core_memory::entity_key(entity))
         {
             extra_worlds.insert(erow.place.world);
+        }
+        if let Some(entity) = core_memory::entity_of_document_key(self.row_key) {
+            extra_worlds.extend(run_sight::worlds_of_document(self, true, entity));
         }
         let empty_worlds = BTreeSet::new();
         readers
@@ -2088,17 +2085,31 @@ impl View for VersionOverlay<'_> {
     }
 
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        self.base.scan(table, prefix)
+        let mut rows = self.base.scan(table, prefix);
+        if *table == self.row_key.table && self.row_key.key.starts_with(prefix) {
+            let version = (self.row_key.key.clone(), self.version_row.clone());
+            match rows.binary_search_by(|(key, _)| key.cmp(&self.row_key.key)) {
+                Ok(at) => rows[at] = version,
+                Err(at) => rows.insert(at, version),
+            }
+        }
+        rows
     }
 
     fn seq(&self) -> u64 {
         self.base.seq()
+    }
+
+    fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
+        self.base.kind_of(kind)
     }
 }
 
 /// True when EVERY reader in `readers` may read `version_row` (belonging to `row_key`, stored
 /// either live at `storage_key == row_key` or in `replica.version_beside` at `storage_key`),
 /// respecting place, window, band, readers field, holders list, and lineage (including seals).
+/// A version of a row of a document is read where the document is given whole with that version at
+/// the row's key, as the row itself is.
 ///
 /// `judged_place`: when `Some(place)`, admits a plain table whose `ReaderRule` is `Undeclared`
 /// (or whose kind is unknown on this machine) at places inside `place` (used when the caller
@@ -2127,9 +2138,11 @@ pub fn version_readable_by(
         return false;
     }
     if core_memory::shapes::is_content_table(&row_key.table) {
-        return values
-            .iter()
-            .all(|v| core_memory::read_row_by_one_reader(&overlay, v, row_key).is_some());
+        let document = core_memory::keys::entity_of_document_row(row_key, version_row);
+        return values.iter().all(|v| match document {
+            Some(entity) => core_memory::document_given_to_one_reader(&overlay, v, entity),
+            None => core_memory::read_row_by_one_reader(&overlay, v, row_key).is_some(),
+        });
     }
     if let Some(kind) = tables.kinds.get(&version_row.kind)
         && !kind.readers.is_undeclared()

@@ -22,12 +22,13 @@ mod openings;
 mod owner_keys;
 mod packs;
 mod pacts;
+mod pages;
 mod phone;
 mod projects;
 #[allow(unused_imports)]
 pub use {
-    calls::*, law::*, model_channels::*, openings::*, owner_keys::*, packs::*, pacts::*, phone::*,
-    projects::*,
+    calls::*, law::*, model_channels::*, openings::*, owner_keys::*, packs::*, pacts::*, pages::*,
+    phone::*, projects::*,
 };
 
 use core_base::fingerprint::{Id, Purpose};

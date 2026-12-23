@@ -436,18 +436,23 @@ pub fn read_named_text_by_each_reader(
     let view = &crate::text_ops::scanned_once(view, entity);
     let key = crate::entity_key(entity);
     let named = view.get(&key)?.body::<EntityBody>()?.text_version?;
-    let given = |own: &ScopeValue| {
-        let row = one_reader(view, own, &key, HoldersOf::Itself);
-        document_admitted(view, entity, row, &|edit, level, lineage| {
-            edit_admits_one_reader(view, own, own, edit, level, lineage)
-        })
-        .is_some()
-    };
+    let given = |own: &ScopeValue| document_given_to_one_reader(view, own, entity);
     if readers.is_empty() || !readers.iter().all(given) {
         return None;
     }
     let head = core_rows::document::DocumentId::head(entity);
     crate::text_ops::read_at(view, head, Some(&named)).map(|read| read.text)
+}
+
+/// True where [`read_document_by_one_reader`]'s rule gives this ONE reader the document whole, judged with no fold: also
+/// a document that has no head to read, since an operation of it was erased. What the Gate asks for one version of a row
+/// of a document, handed as if it stood at the row's key.
+pub fn document_given_to_one_reader(view: &dyn View, own: &ScopeValue, entity: EntityId) -> bool {
+    let given = one_reader(view, own, &crate::entity_key(entity), HoldersOf::Itself);
+    document_admitted(view, entity, given, &|edit, level, lineage| {
+        edit_admits_one_reader(view, own, own, edit, level, lineage)
+    })
+    .is_some()
 }
 
 /// The rule of one edit for ONE reader's own value, the edit's sources judged against `roster_who`.

@@ -663,7 +663,12 @@ fn worlds_of_row(base: &Snapshot, every_world: bool, key: &RowKey, row: &Row) ->
     worlds
 }
 
-fn worlds_of_document(base: &Snapshot, every_world: bool, entity: EntityId) -> BTreeSet<Id> {
+/// The worlds the document of `entity` speaks of: the entity's, each of its rows', and those of all their sources.
+pub(super) fn worlds_of_document(
+    base: &dyn View,
+    every_world: bool,
+    entity: EntityId,
+) -> BTreeSet<Id> {
     let mut worlds = BTreeSet::new();
     if every_world {
         let ekey = RowKey::by_id(TABLE_ENTITY, entity.0);

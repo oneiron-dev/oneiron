@@ -26,8 +26,8 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Register};
 use core_memory::shapes::TABLE_MARK;
 use core_memory::{
-    Body, Lineage, Mark, SourceMark, holders_key, lineage_key, lineage_of, mark_key_of,
-    seal_arrival,
+    Body, Lineage, Mark, SourceMark, entities_of_part, entity_key, holders_key, lineage_key,
+    lineage_of, mark_key_of, seal_arrival,
 };
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Expected, KindDecl, Op, Row, RowKey, Stamp, View, Want};
@@ -685,7 +685,9 @@ pub fn for_local_commit(
 }
 
 /// Removes every `versions_seen`, `version_beside` (plus each version beside's lineage and holders
-/// list) belonging to any key in `erased`, AND any `version_beside` whose own lineage derives from
+/// list) belonging to any key in `erased`, any `version_beside` of a part of an entity in `erased`
+/// (a part deleted earlier, an edit of a document say, is no row the erase walks, while a version
+/// its delete had not seen stands beside), AND any `version_beside` whose own lineage derives from
 /// a key in `erased`.
 ///
 /// Costs nothing when `erased` is empty; when `TABLE_VERSION_BESIDE` is empty, scans zero rows.
@@ -722,7 +724,8 @@ pub fn erased_with(
         }
     }
 
-    // Any version_beside whose lineage names an erased source goes too (DERIVED_ON_ERASE).
+    // Any version_beside of a part of an erased entity goes too, and any whose lineage names an
+    // erased source (DERIVED_ON_ERASE).
     if !view
         .scan_range(&TABLE_VERSION_BESIDE, &[], None, 1)
         .is_empty()
@@ -732,8 +735,13 @@ pub fn erased_with(
             if done.contains(&vb_key) {
                 continue;
             }
-            if let Some(lin) = lineage_of(view, &vb_key)
-                && lin.sources.keys().any(|src| erased_set.contains(src))
+            let mut part_of = parse_version_beside_key(&vb_key)
+                .into_iter()
+                .flat_map(|(target, _)| entities_of_part(&target))
+                .map(entity_key);
+            if part_of.any(|entity| erased_set.contains(&entity))
+                || lineage_of(view, &vb_key)
+                    .is_some_and(|lin| lin.sources.keys().any(|src| erased_set.contains(src)))
             {
                 delete_one(&mut batch, &mut done, &vb_key);
                 delete_one(&mut batch, &mut done, &lineage_key(&vb_key));
@@ -752,14 +760,16 @@ pub fn is_delete_mark_row(key: &RowKey, row: &Row) -> bool {
 
 /// True when `table` may hold rows settled by `replica.settle_versions`: rejects every core-only
 /// table (`gate.*`, `replica.*`, `vault.*`, `grant.*`, etc.) and every Memory side/system/record/
-/// edge/document table (`memory.mark`, `memory.lineage`, `memory.holders`, `memory.index.*`,
+/// edge table (`memory.mark`, `memory.lineage`, `memory.holders`, `memory.index.*`,
 /// `memory.record`, etc.), admitting only user pack tables and Memory content tables that can hold
-/// `BothStand` kinds (`memory.entity` and `memory.claim`).
+/// `BothStand` kinds (`memory.entity`, `memory.claim`, and `memory.document` for its edits of the
+/// old form alone: [`settle_kind_allowed`] refuses its text and layout operations).
 pub fn settle_table_allowed(table: &Name) -> bool {
     core_rows::store::core_only_table(table).is_none()
         && (!table.is_under(&core_rows::memory::MEMORY)
             || *table == core_rows::memory::TABLE_ENTITY
-            || *table == core_rows::memory::TABLE_CLAIM)
+            || *table == core_rows::memory::TABLE_CLAIM
+            || *table == core_memory::shapes::TABLE_DOCUMENT)
 }
 
 /// True when `kind` is declared in `kinds` for `table` with `WrittenApart::BothStand` and

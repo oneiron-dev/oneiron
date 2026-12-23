@@ -8,7 +8,8 @@ use core_base::register::{Name, Refusal};
 use core_checkin::classes::REVERSIBLE_WORK;
 use core_decls::grant::powers;
 use core_gate::core_body::part_a::memory::{
-    ERASE, PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput, REDACT, Redaction,
+    DELETE, DocumentEditForm, EDIT_DOCUMENT, ERASE, PUT_ENTITY, PUT_RECORD, PutEntityInput,
+    PutRecordInput, READ_DOCUMENT, REDACT, Redaction, SEARCH, SearchHit, SearchQuery,
 };
 use core_gate::core_body::part_b::replica_versions::{
     SETTLE_VERSIONS, SettleVersionsArgs, SettleVersionsDone, VERSIONS_BESIDE, VersionsBesideArgs,
@@ -21,14 +22,18 @@ use core_pack_api::{
     Access, ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
     EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
 };
-use core_replica::versions_beside::{TABLE_VERSION_BESIDE, TABLE_VERSIONS_SEEN, seen_key};
+use core_replica::versions_beside::{
+    TABLE_VERSION_BESIDE, TABLE_VERSIONS_SEEN, VersionId, erased_with, is_versions_beside_table,
+    seen_key,
+};
 use core_rows::memory::{Source, TABLE_ENTITY, TABLE_RECORD};
 use core_rows::scope::{Place, level};
 use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Shape, View};
+use core_store::ReadTrace;
 use laboratory::*;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 const PACK_NAME: Name = Name::new("bstand");
 const KIND_BOTH: Name = Name::new("bstand.note");
@@ -1716,4 +1721,252 @@ fn settle_versions_refuses_later_stands_records_undeclared_and_core_tables() {
         place,
     ));
     assert_eq!(err.word, core_memory::words::WRONG_SHAPE);
+}
+
+/// The text of a page and the rows its read marks as having a version beside, alike on both machines.
+fn read_page(
+    desks: &mut Desks,
+    who: Option<&Device>,
+    name: &str,
+    place: Place,
+) -> (Option<String>, Vec<RowKey>) {
+    let [here, there] = desks
+        .both(who, READ_DOCUMENT, &page(name), place)
+        .map(|(text, receipt)| (decode(&text), receipt.versions_beside));
+    assert_eq!(here, there, "both machines read {name:?} alike");
+    here
+}
+
+/// Whether a search by `word` finds a page, alike on both machines.
+fn finds_page(desks: &mut Desks, name: &str, word: &str, place: Place) -> bool {
+    let query = SearchQuery {
+        words: Some(word.into()),
+        vector: None,
+        tables: vec![TABLE_ENTITY],
+        limit: 0,
+    };
+    let key = core_memory::entity_key(page(name));
+    let [here, there] = desks.both(OWNER, SEARCH, &query, place).map(|(hits, _)| {
+        let hits: Vec<SearchHit> = decode(&hits);
+        hits.iter().any(|hit| hit.key == key)
+    });
+    assert_eq!(here, there, "both machines find {name:?} alike by {word:?}");
+    here
+}
+
+/// The versions of one edit (or of every row) that `who` is told of, alike on both machines, each with its words.
+fn edits_beside(
+    desks: &mut Desks,
+    who: Option<&Device>,
+    edit: Option<&RowKey>,
+    place: Place,
+) -> Vec<(VersionId, String)> {
+    let args = VersionsBesideArgs { row: edit.cloned() };
+    let [here, there] = desks
+        .both(who, VERSIONS_BESIDE, &args, place)
+        .map(|(seen, _)| decode::<VersionsBesideSeen>(&seen));
+    assert_eq!(here, there, "both machines list alike");
+    let versions = here.rows.into_iter().flat_map(|row| row.versions);
+    versions
+        .map(|v| (v.id, decode::<core_memory::DocumentEdit>(&v.body).insert))
+        .collect()
+}
+
+/// The key of the edit of the old form the Owner's page of this name is born with, on each of his machines.
+fn born_edit(desks: &Desks, name: &str) -> RowKey {
+    core_memory::document_key(page(name), 0, desks.lab.owner.0)
+}
+
+/// Row old-form-document-edit-versions-can-settle: one person's page is born on two machines before they meet, and
+/// either of the two texts is kept.
+#[test]
+fn an_edit_of_the_old_form_written_apart_settles_and_its_text_is_indexed_anew() {
+    let mut desks = Desks::with_pages();
+    let place = test_world("pages");
+    let mina = desks.lab.let_in("Mina", &[PUT_PAGE, powers::READ]);
+    let reader = desks.lab.let_in("Reader", &[powers::READ]);
+    desks.meet();
+    // The version kept, as they are listed (the one at the key first), and where and by whom it is settled.
+    for (name, kept, desk, who) in [
+        ("earlier", 1, Desk::Here, OWNER),
+        ("later", 0, Desk::There, Some(&mina)),
+    ] {
+        let edit = born_edit(&desks, name);
+        desks.put(Desk::Here, name, Some("lantern"), place);
+        desks.put(Desk::There, name, Some("compass"), place);
+        desks.meet();
+        let listed = edits_beside(&mut desks, OWNER, None, place);
+        let (ids, words): (Vec<_>, Vec<_>) = listed.into_iter().unzip();
+        assert_eq!(words, ["compass", "lantern"]);
+        let marked = (Some(words[0].clone()), vec![edit.clone()]);
+        assert_eq!(read_page(&mut desks, OWNER, name, place), marked);
+        assert!(finds_page(&mut desks, name, &words[0], place));
+        assert!(!finds_page(&mut desks, name, &words[1], place));
+
+        let (keep, let_go) = (kept, 1 - kept);
+        let settle = SettleVersionsArgs {
+            row: edit,
+            keep: Some(ids[keep]),
+            let_go: vec![ids[let_go]],
+        };
+        let powerless = desks.call_at(desk, Some(&reader), SETTLE_VERSIONS, &settle, place);
+        assert_eq!(refused(powerless).word, core_grant::words::MISSING_POWER);
+        done(desks.call_at(desk, who, SETTLE_VERSIONS, &settle, place));
+        desks.meet();
+        assert!(edits_beside(&mut desks, OWNER, None, place).is_empty());
+        let settled = (Some(words[keep].clone()), Vec::new());
+        assert_eq!(read_page(&mut desks, OWNER, name, place), settled);
+        assert!(finds_page(&mut desks, name, &words[keep], place));
+        assert!(!finds_page(&mut desks, name, &words[let_go], place));
+    }
+}
+
+/// The operations of a document stand in the table of its edits of the old form, and are never settled.
+#[test]
+fn settle_versions_refuses_a_text_and_a_layout_operation() {
+    let mut lab = Lab::with_packs(vec![pages()]);
+    let place = test_world("operations");
+    done(lab.call_at(OWNER, PUT_PAGE, &("typed", None::<&str>), place));
+    done(lab.call_at(OWNER, EDIT_DOCUMENT, &typed("typed", "words"), place));
+    done(lab.call_at(OWNER, TITLE_PAGE, &("typed", Some("Words")), place));
+    let rows = core_memory::document_rows(&lab.rows(), page("typed"));
+    let kinds: BTreeSet<&str> = rows.iter().map(|(_, row)| row.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        BTreeSet::from(["memory.document_op", "memory.layout_op"])
+    );
+    for (key, row) in rows {
+        let settle = SettleVersionsArgs {
+            row: key.clone(),
+            keep: Some(VersionId::of_row(&row)),
+            let_go: Vec::new(),
+        };
+        let answer = refused(lab.call_at(OWNER, SETTLE_VERSIONS, &settle, place));
+        assert_eq!(answer.word, core_memory::words::WRONG_SHAPE, "{}", row.kind);
+        assert_eq!(lab.rows().get(&key), Some(row));
+    }
+}
+
+/// Words typed at the start of a page's text: a text operation, with a key of its own.
+fn typed(name: &str, words: &str) -> DocumentEditForm {
+    DocumentEditForm::splice(
+        page(name),
+        0,
+        0,
+        words.into(),
+        Source::UserStated,
+        Vec::new(),
+    )
+}
+
+/// The edit of the first page is deleted here before the other machine's version of it has come: that version then
+/// stands beside the delete, where no walk of the page's rows meets it.
+#[test]
+fn an_erase_of_a_page_or_of_its_edit_takes_every_version_of_the_edit() {
+    let mut desks = Desks::with_pages();
+    let place = test_world("erased pages");
+    for (name, stand) in [("a deleted edit", 1), ("its edit", 2), ("the page", 2)] {
+        let edit = born_edit(&desks, name);
+        desks.put(Desk::Here, name, Some("lantern"), place);
+        desks.put(Desk::There, name, Some("compass"), place);
+        if stand == 1 {
+            let deleted = desks.lab.call_at(OWNER, DELETE, &edit, place);
+            desks.lab.settled(deleted);
+        }
+        desks.meet();
+        let beside = edits_beside(&mut desks, OWNER, None, place);
+        assert_eq!(beside.len(), stand, "{name}: {beside:?}");
+
+        let erased = match name {
+            "its edit" => edit,
+            _ => core_memory::entity_key(page(name)),
+        };
+        desks.erase(&erased, place);
+        let listed = edits_beside(&mut desks, OWNER, None, place);
+        assert!(listed.is_empty(), "{name}: {listed:?}");
+        for gate in [&desks.lab.gate, &desks.there] {
+            let beside = gate.store.snapshot().scan(&TABLE_VERSION_BESIDE, &[]);
+            assert!(beside.is_empty(), "{name}: {beside:?}");
+        }
+    }
+}
+
+/// A version of an edit is shown as its document is, whole: neither where that version itself, nor where another edit
+/// of the page, stands in a place the reader does not read.
+#[test]
+fn a_version_of_an_edit_is_shown_only_with_its_whole_document() {
+    let mut desks = Desks::with_pages();
+    let (open, closed) = (test_world("open pages"), test_world("closed pages"));
+    let mina = desks.lab.let_in("Mina", &[PUT_PAGE, powers::READ]);
+    let alice = desks.lab.let_in("Alice", &[]);
+    let of_the_open = [PUT_PAGE, powers::READ];
+    desks.lab.give_at(alice.holder(), &of_the_open, open);
+    let mut third = desks.lab.pair_in_full_with_packs(&[pages()]);
+    desks.lab.exchange(&mut third);
+    desks.meet();
+
+    let another = ("another's edit", Some("ledger"));
+    let (lab, mina) = (&mut desks.lab, Some(&mina));
+    done(lab.call_on_peer_at(&mut third, mina, PUT_PAGE, &another, closed));
+    for (name, here) in [("the version", closed), ("another's edit", open)] {
+        desks.put(Desk::Here, name, Some("lantern"), here);
+        desks.put(Desk::There, name, Some("compass"), open);
+    }
+    desks.lab.exchange(&mut third);
+    desks.meet();
+    for (name, text) in [("the version", Some("compass")), ("another's edit", None)] {
+        let edit = born_edit(&desks, name);
+        let owners = edits_beside(&mut desks, OWNER, Some(&edit), open);
+        assert_eq!(owners.len(), 2, "{name}");
+        let alice = Some(&alice);
+        let read = (text.map(String::from), Vec::new());
+        assert_eq!(read_page(&mut desks, alice, name, open), read);
+        assert!(edits_beside(&mut desks, alice, Some(&edit), open).is_empty());
+        let settle = SettleVersionsArgs {
+            row: edit,
+            keep: Some(owners[0].0),
+            let_go: vec![owners[1].0],
+        };
+        let answer = desks.call_at(Desk::Here, alice, SETTLE_VERSIONS, &settle, open);
+        assert_eq!(refused(answer).word, core_memory::words::NOT_SHOWN);
+    }
+}
+
+/// A page typed into on two machines apart, with no edit of the old form: no version stands beside and nothing is
+/// marked, and an erase asks for the versions of its rows in Replica's own two tables alone.
+#[test]
+fn a_page_typed_into_apart_has_no_version_beside_and_reads_no_more() {
+    let mut desks = Desks::with_pages();
+    let place = test_world("typed pages");
+    desks.put(Desk::Here, "typed", None, place);
+    desks.meet();
+    for (desk, words) in [(Desk::Here, "lantern "), (Desk::There, "compass ")] {
+        done(desks.call_at(desk, OWNER, EDIT_DOCUMENT, &typed("typed", words), place));
+    }
+    desks.meet();
+    let (text, marked) = read_page(&mut desks, OWNER, "typed", place);
+    let text = text.expect("the page reads");
+    assert!(
+        text.contains("lantern") && text.contains("compass"),
+        "{text:?}"
+    );
+    assert!(marked.is_empty());
+    assert!(edits_beside(&mut desks, OWNER, None, place).is_empty());
+    for gate in [&desks.lab.gate, &desks.there] {
+        let mut rows = gate.store.snapshot();
+        assert!(rows.scan(&TABLE_VERSION_BESIDE, &[]).is_empty());
+        assert!(rows.scan(&TABLE_VERSIONS_SEEN, &[]).is_empty());
+        let parts = core_memory::document_rows(&rows, page("typed"));
+        let mut erased: Vec<RowKey> = parts.into_iter().map(|(key, _)| key).collect();
+        erased.push(core_memory::entity_key(page("typed")));
+        let trace = Arc::new(Mutex::new(ReadTrace::default()));
+        rows.attach_trace(trace.clone());
+        assert!(erased_with(&rows, &erased, &BTreeSet::new()).is_empty());
+        let read = trace.lock().unwrap();
+        let tables = read.keys.iter().map(|key| &key.table);
+        let tables = tables.chain(read.prefixes.iter().map(|(table, _)| table));
+        let mut tables = tables.chain(&read.tables);
+        assert!(tables.all(is_versions_beside_table), "{read:?}");
+        assert!(read.ranges.is_empty() && !read.whole, "{read:?}");
+    }
 }
