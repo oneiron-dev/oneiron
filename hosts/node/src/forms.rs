@@ -34,9 +34,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 mod model_ids;
-mod recall_help;
 mod setting_help;
+mod unit_help;
 mod view_sources;
+
+pub use unit_help::{FormUnits, UNITS};
 
 /// The word of a line whose arguments are not the verb's form: nothing reaches the Gate.
 pub const DOOR_FRAME: &str = "host.door_frame";
@@ -313,18 +315,28 @@ impl Forms {
     /// The JSON Schema of the form `form` as the door reads it from JSON text: the fields of its type, each with its
     /// type, and which are required; a form that is bytes is their hex text or a list of numbers. `None`: this host
     /// walked no such form. The forms of Setting's two writes also say which keys are about claims, and show one
-    /// whole call ([`setting_help`]); the forms that hold a plan of recall's say the unit of its weights
-    /// ([`recall_help`]).
+    /// whole call ([`setting_help`]); in every form each number that has a unit says it ([`unit_help`]).
     pub fn schema(&self, form: &Name) -> Option<Value> {
         if self.bytes.contains(form) {
             return Some(
                 serde_json::json!({"anyOf": [{"type": "string", "description": "the bytes as hex text"}, {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}}]}),
             );
         }
-        let fields = self.typed.get(form)?.fields().clone();
+        let fields = self.type_schema(form)?.clone();
         let fields = setting_help::annotated(form, fields);
-        let fields = recall_help::annotated(form, fields);
+        let fields = unit_help::annotated(form, fields);
         Some(view_sources::annotated(form, fields))
+    }
+
+    /// The name of every form this host walked, typed or bytes.
+    pub fn names(&self) -> impl Iterator<Item = &Name> {
+        self.typed.keys().chain(&self.bytes)
+    }
+
+    /// [`Forms::schema`] as the type of the form `form` alone gives it, without what is said beside it there. `None`:
+    /// this host walked no such form, or it is bytes.
+    pub fn type_schema(&self, form: &Name) -> Option<&Value> {
+        self.typed.get(form).map(Typed::fields)
     }
 
     /// A row's body as the JSON of its kind's open form; `None` when the kind declares none here or the body does not
