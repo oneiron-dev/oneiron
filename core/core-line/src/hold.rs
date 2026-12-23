@@ -17,7 +17,7 @@ use crate::{HoldId, HoldSummary, LineId, Unit, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Life, Refusal, Row};
 use core_rows::scope::Moment;
-use core_rows::store::{Batch, Expected, View};
+use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
 
 /// The states of step 3's table 1.11 for a hold. [`crate::HoldState`] (the fixed summary) has
@@ -386,31 +386,39 @@ fn close(view: &dyn View, here: &ThisMachine, seen: &core_rows::store::Row, row:
 /// puts over its cap holds nothing new (LN-2).
 pub fn record_charge(view: &dyn View, here: &ThisMachine, line: &LineId, amount: u64, act: Id) -> Result<Batch, Refusal> {
     HOLD_LIFE.go(HoldStage::NoHold, HoldMove::RecordCharge, HoldStage::Spent)?;
-    already_out(view, here, line, amount, act, HoldStage::Spent)
+    already_out(view, here, line, amount, (act, 0), HoldStage::Spent)
 }
 
 /// An amount that is out already, written on the line with no hold before it and past any cap: spent
-/// ([`record_charge`]), or still held for work another writer started ([`crate::import_exposure`]). The caller's
-/// table says which of the two it may be. The same act with the same amount again writes nothing.
+/// ([`record_charge`]), or still held for work another writer started ([`crate::import_hold`]). The caller's
+/// table says which of the two it may be. The same act with the same amount again writes nothing. An earlier take
+/// of the act that was given back is written over, as when the act itself takes its hold again (CHOICE C75).
 pub(crate) fn already_out(
     view: &dyn View,
     here: &ThisMachine,
     line: &LineId,
     amount: u64,
-    act: Id,
+    (act, take): (Id, u32),
     stage: HoldStage,
 ) -> Result<Batch, Refusal> {
     let charged = if stage == HoldStage::Spent { amount } else { 0 };
     let (line_seen, line) = load_line(view, line)?;
     let held_for = HeldFor::Act(act);
     let id = held_for.hold_id();
-    if let Some(seen) = view.get(&hold_key(&id)) {
-        let existing = hold_row_of(&seen).ok_or_else(|| unreadable("the entry of this act"))?;
+    let hold_seen = view.get(&hold_key(&id));
+    if let Some(seen) = &hold_seen {
+        let existing = hold_row_of(seen).ok_or_else(|| unreadable("the entry of this act"))?;
         let same = (existing.line, existing.stage, existing.charged) == (line.line, stage, charged);
-        if same && (stage == HoldStage::Spent || existing.amount == amount) {
+        let alike = (existing.amount, existing.take) == (amount, take);
+        if same && (stage == HoldStage::Spent || alike) {
             return Ok(Batch::new());
         }
-        return Err(Refusal::new(words::ACT_HAS_A_HOLD, "this act already has another hold (LN-6)"));
+        if existing.stage != HoldStage::GivenBack || existing.take >= take {
+            return Err(Refusal::new(
+                words::ACT_HAS_A_HOLD,
+                "this act already has another hold (LN-6)",
+            ));
+        }
     }
     must_be_here(line.issuer, here)?;
     let (count_seen, mut count) = load_count(view, &line.line, line.generation)?;
@@ -430,12 +438,12 @@ pub(crate) fn already_out(
         charged,
         reported: (stage == HoldStage::Spent).then_some(amount),
         given_back: None,
-        take: 0,
+        take,
     };
     Ok(Batch::new()
         .expect(line_key(&line.line), as_seen(Some(&line_seen)))
         .expect(count_key(&line.line, line.generation), as_seen(Some(&count_seen)))
-        .expect(hold_key(&id), Expected::Absent)
+        .expect(hold_key(&id), as_seen(hold_seen.as_ref()))
         .put(count_draft(&count, line.place))
         .put(hold_draft(&row, line.place)))
 }

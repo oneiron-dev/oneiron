@@ -129,3 +129,44 @@ fn a_part_of_a_cut_opens_nothing_and_each_event_comes_in_once() {
     let reopened = w.book(a, |v, h| open_book(v, h, &line, cut, 4));
     assert_eq!(word(reopened), words::BOOK_NOT_FROZEN);
 }
+
+/// Work that an act holds for itself comes in on that act's one hold, at the take the other writer
+/// has it at. An earlier take gives way once it was given back; no hold that stands or ended does.
+#[test]
+fn an_acts_own_hold_comes_in_at_its_take() {
+    let mut w = World::new();
+    let a = w.a;
+    let line = w.open(credit(), Some(a));
+    let act = id("the act");
+    let hold = HeldFor::Act(act).hold_id();
+    let import = |w: &World, amount: u64, take: u32| {
+        w.with(a, |v, h| import_hold(v, h, &line, amount, (act, take)))
+    };
+    let is = |w: &World| {
+        let row = read_hold_row(&w.view(), &hold).expect("the act's hold");
+        (row.take, row.stage, row.amount, w.count(&line))
+    };
+    let held = |held: u64| LineCount { held, spent: 0 };
+    assert_eq!(word(import(&w, 7, 1)), words::BOOK_NOT_FROZEN);
+    w.book(a, |v, h| freeze_book(v, h, &line)).expect("frozen");
+
+    let first = import(&w, 7, 1).expect("a take this line never had");
+    w.apply(first, a).expect("held");
+    assert_eq!(is(&w), (1, HoldStage::Held, 7, held(7)));
+    assert!(import(&w, 7, 1).expect("the same take").wants.is_empty());
+    for (amount, take) in [(8, 1), (7, 0), (7, 2)] {
+        let other = import(&w, amount, take);
+        assert_eq!(word(other), words::ACT_HAS_A_HOLD, "{amount} at {take}");
+    }
+
+    let why = NotHappened::SurelyNotSent;
+    w.book(a, |v, h| give_back(v, h, &hold, why))
+        .expect("given back");
+    assert_eq!(word(import(&w, 7, 1)), words::ACT_HAS_A_HOLD);
+    let later = import(&w, 9, 2).expect("the act held again after that");
+    w.apply(later, a).expect("held again");
+    assert_eq!(is(&w), (2, HoldStage::Held, 9, held(9)));
+    w.book(a, |v, h| settle(v, h, &hold, Some(4)))
+        .expect("spent like any other hold");
+    assert_eq!(word(import(&w, 9, 3)), words::ACT_HAS_A_HOLD);
+}

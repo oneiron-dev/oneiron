@@ -15,7 +15,7 @@
 
 use crate::hold::{HoldStage, already_out};
 use crate::issuer::{ThisMachine, must_be_here};
-use crate::rows::{LineRow, as_seen, load_line, unreadable};
+use crate::rows::{HeldFor, LineRow, as_seen, load_line, read_hold_row, unreadable};
 use crate::{LineId, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Life, Name, Refusal, Row};
@@ -111,12 +111,21 @@ pub static BOOK_LIFE: Life<BookStage, BookMove> = Life {
 /// counted as free", not a new spend that the cap could refuse.
 pub static IMPORT_LIFE: Life<HoldStage, BookMove> = Life {
     of: "Line, the switch of a book (a hold it brings in)",
-    rows: &[Row {
-        from: HoldStage::NoHold,
-        by: BookMove::Import,
-        to: HoldStage::Held,
-        keeps: &["LN-1", "LN-2", "LN-5"],
-    }],
+    rows: &[
+        Row {
+            from: HoldStage::NoHold,
+            by: BookMove::Import,
+            to: HoldStage::Held,
+            keeps: &["LN-1", "LN-2", "LN-5"],
+        },
+        // The act took its hold again at the other writer (CHOICE C75), after the take that is here.
+        Row {
+            from: HoldStage::GivenBack,
+            by: BookMove::Import,
+            to: HoldStage::Held,
+            keeps: &["LN-1", "LN-2", "LN-5", "LN-6"],
+        },
+    ],
 };
 
 /// The book of a line under a switch. A line that has none was never under one.
@@ -357,6 +366,19 @@ pub fn import_exposure(
     amount: u64,
     act: Id,
 ) -> Result<Batch, Refusal> {
+    import_hold(view, here, line, amount, (act, 0))
+}
+
+/// [`import_exposure`] for the hold that the act itself has at the other writer, at the take it has
+/// it there: the act has that one hold here too (LN-6). An earlier take makes room for it once it
+/// was given back; any other hold of the act refuses it.
+pub fn import_hold(
+    view: &dyn View,
+    here: &ThisMachine,
+    line: &LineId,
+    amount: u64,
+    (act, take): (Id, u32),
+) -> Result<Batch, Refusal> {
     let (_, book) = load(view, here, line)?;
     frozen(book)?;
     if amount == 0 {
@@ -365,8 +387,11 @@ pub fn import_exposure(
             "work that is out with no amount is not known to cost nothing",
         ));
     }
-    let to = IMPORT_LIFE.go(HoldStage::NoHold, BookMove::Import, HoldStage::Held)?;
-    Ok(already_out(view, here, line, amount, act, to)?.and(pinned(view, line)))
+    let from = read_hold_row(view, &HeldFor::Act(act).hold_id())
+        .filter(|row| row.stage == HoldStage::GivenBack)
+        .map_or(HoldStage::NoHold, |row| row.stage);
+    let to = IMPORT_LIFE.go(from, BookMove::Import, HoldStage::Held)?;
+    Ok(already_out(view, here, line, amount, (act, take), to)?.and(pinned(view, line)))
 }
 
 /// Opens a frozen book for the line's issuer, at an epoch this copy never opened before, once

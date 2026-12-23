@@ -15,6 +15,12 @@
 //! What was billed or is out is brought in through the issuer's meter ([`crate::meter`]), past
 //! today's cap where it must be; nothing brought in is ever sent. The host maps authenticated
 //! documents to the plain values below; nothing here reads a provider's form.
+//!
+//! A line also carries what no metered operation accounts for: the hold of ordinary work, and money
+//! charged by hand. The book tells each of them by its hold and its take. It comes in as that very
+//! hold and never as an operation of a provider: its act has no second hold here, the Owner ends it
+//! like any other, and the line goes on with the provider it has. The book opens only where the
+//! line has those very rows, so it always adds up to the line's count.
 use crate::core_body::part_b::line::{LineSeen, SpendAsk, SpendEntry, SpendPage, Transition};
 use crate::meter::{self, Attested, Beside, End, Incoming, Mode, Operation, Reconciliation};
 use crate::types::{CallId, Origin, Receipt, ReceiptEnd, ReceiptId, Times};
@@ -22,8 +28,8 @@ use crate::{Gate, commit, effect};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_decls::grant::Holder;
-use core_line::{BookStage, CutRow, EventId, HoldId, HoldRow, HoldStage};
-use core_line::{LineCount, LineId, LineRow, Unit};
+use core_line::{BookStage, CutRow, EventId, HeldFor, HoldId, HoldRow, HoldStage};
+use core_line::{LineCount, LineId, LineRow, NotHappened, ThisMachine, Unit};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
@@ -45,6 +51,8 @@ pub fn receipt_words() -> Vec<Name> {
 /// Who numbers the operations this issuer reserved itself: their effect ids, whatever machine,
 /// generation or day they came by.
 const OWN_SOURCE: &str = "gate.meter";
+/// Who numbers what stands on the line with no such operation: the hold's id and its take.
+const LINE_SOURCE: &str = "gate.line";
 /// The largest page of the spend history asked at once.
 const PAGE: u32 = 100;
 
@@ -442,6 +450,8 @@ pub struct Frontier {
     /// The open operations, and whether both books say that nothing of one ever left.
     open: BTreeMap<Id, bool>,
     suspended: BTreeSet<Id>,
+    /// What the old book has on the line itself, with no operation here that accounts for it.
+    ordinary: BTreeMap<HoldId, Counted>,
 }
 
 impl Frontier {
@@ -521,6 +531,9 @@ struct Entry {
     shares: Vec<Share>,
 }
 
+/// What a hold counts for on its line: its take, its amount and, once it ended, its cost.
+type Counted = (u32, u64, Option<u64>);
+
 struct Event {
     source: String,
     name: String,
@@ -542,6 +555,16 @@ impl Entry {
     fn scope(&self) -> (&str, &str) {
         (&self.booking.provider, &self.booking.account)
     }
+    /// What the book has on the line itself, where this is ordinary work that holds or cost anything.
+    fn counted(&self) -> Option<(HoldId, Counted)> {
+        let (hold, take) = self.booking.ordinary()?;
+        let paid = match self.bill {
+            Bill::Returned | Bill::Spent(0) => return None,
+            Bill::Open(_) => None,
+            Bill::Spent(paid) => Some(paid),
+        };
+        Some((hold, (take, self.booking.reserved, paid)))
+    }
     /// What proves the money: the provider's last line about it, else the booking itself.
     fn evidence(&self) -> Id {
         self.events.last().map_or(self.booking.effect, |e| e.id().0)
@@ -559,6 +582,46 @@ impl Entry {
 }
 
 impl Booking {
+    /// What stands on a line with no operation of its issuer's record: the hold of ordinary work or
+    /// a charge by hand. No provider's bill names it, so its row is all there is to tell, and every
+    /// issuer tells it alike.
+    fn of_row(row: &HoldRow, at: Moment) -> Booking {
+        Booking {
+            source: LINE_SOURCE.to_owned(),
+            operation: format!("{}/{}", row.hold.0.to_hex(), row.take),
+            effect: digest(b"hold", &(row.hold, row.take)),
+            provider: String::new(),
+            account: String::new(),
+            person: None,
+            parents: vec![],
+            policy: row.held_for.id(),
+            resources: vec![],
+            reserved: row.amount,
+            at,
+            expires: None,
+            job: false,
+            hold: Some(row.hold),
+            outside: false,
+            state: state_of(row),
+        }
+    }
+    /// The hold and the take of the ordinary work it tells of. It has none if it says anything that
+    /// [`Booking::of_row`] does not: only its amount, its time and its end are its own.
+    fn ordinary(&self) -> Option<(HoldId, u32)> {
+        let (_, take) = self.operation.rsplit_once('/')?;
+        let (act, take) = (self.policy, take.parse().ok()?);
+        let hold = HeldFor::Act(act).hold_id();
+        let plain = self.source == LINE_SOURCE
+            && self.operation == format!("{}/{take}", hold.0.to_hex())
+            && self.effect == digest(b"hold", &(hold, take))
+            && (self.provider.as_str(), self.account.as_str()) == ("", "")
+            && (self.person, self.expires) == (None, None)
+            && self.hold.is_none_or(|told| told == hold)
+            && (self.job, self.outside) == (false, false)
+            && self.parents.is_empty()
+            && self.resources.is_empty();
+        plain.then_some((hold, take))
+    }
     /// What may never change under the operation's id, whoever tells of it. A resource nobody
     /// booked has no reservation and no policy of its own that could.
     fn identity(&self) -> Id {
@@ -766,11 +829,17 @@ impl<'a> Joining<'a> {
         let (mut effects, mut names) = (BTreeSet::new(), BTreeSet::new());
         for booking in &proof.bookings {
             let of = (booking.provider.as_str(), booking.account.as_str());
+            // With nothing reserved it can only be one that cost nothing and is over.
+            let over = matches!(booking.state, State::Returned | State::Ended { spent: 0 });
             if !effects.insert(booking.effect)
                 || !names.insert((&booking.source, &booking.operation))
-                || (booking.reserved == 0 && booking.state != State::Returned)
+                || (booking.reserved == 0 && !over)
             {
                 self.found.say(Finding::Corrupt, of, &booking.operation);
+            }
+            if booking.source == LINE_SOURCE {
+                self.on_the_line(booking);
+                continue;
             }
             let Some(known) = self.names.get(&of) else {
                 self.found
@@ -795,6 +864,37 @@ impl<'a> Joining<'a> {
             }
             self.entry(booking, &billed);
         }
+    }
+
+    /// What stands on the line itself has no provider, so the book alone says what it holds or cost.
+    fn on_the_line(&mut self, booking: &Booking) {
+        let bill = match booking.state {
+            State::Sent => Some(Bill::Open(booking.reserved)),
+            State::Ended { spent } if spent <= booking.reserved => Some(Bill::Spent(spent)),
+            State::Returned => Some(Bill::Returned),
+            State::Reserved | State::Ended { .. } => None,
+        };
+        let Some(bill) = bill.filter(|_| booking.ordinary().is_some()) else {
+            let of = (booking.provider.as_str(), booking.account.as_str());
+            self.found.say(Finding::Corrupt, of, &booking.operation);
+            return;
+        };
+        self.entries.push(Entry {
+            booking: booking.clone(),
+            bill,
+            events: vec![booking.event()],
+            // No signed interval is about it, so it stands in all of them.
+            period: Period {
+                label: LINE_SOURCE.to_owned(),
+                from: Moment(0),
+                until: Moment(u64::MAX),
+                policy: booking.policy,
+                revision: 0,
+            },
+            from: booking.at,
+            until: matches!(bill, Bill::Spent(_)).then_some(booking.at),
+            shares: vec![],
+        });
     }
 
     /// What the bills have and no book does.
@@ -866,6 +966,13 @@ impl<'a> Joining<'a> {
                 Bill::Open(booking.reserved)
             }
         };
+        if booking.reserved == 0 && !booking.outside && matches!(bill, Bill::Spent(1..)) {
+            // What was reserved is part of its identity, and no book can tell a cost over nothing.
+            let of = (booking.provider.as_str(), booking.account.as_str());
+            let (here, there) = (Some(0), Some(total));
+            self.found
+                .numbers(Finding::Amount, of, &booking.operation, here, there);
+        }
         // The provider's last line about it proves it, in whatever order a page has them.
         let mut charges: Vec<&Charge> = billed.iter().flat_map(|b| b.charges.clone()).collect();
         charges.sort_by_key(|c| (c.terminal, c.until, &c.event));
@@ -922,6 +1029,9 @@ impl<'a> Joining<'a> {
 /// page of this issuer's own book. Where they agree about every operation, live and ended, and
 /// about the count over every generation, it gives the frontier a book may be opened from; else it
 /// says what differs, and that scope stays blocked. It changes nothing.
+///
+/// The spend history has no page for ordinary work, so here its holds only have to add up to the
+/// count; [`Gate::open_book`] compares the rows themselves.
 pub fn readback(proof: &CutProof, statement: &Statement, spend: &ScopedSpend) -> Readback {
     let (entries, differences) = join(proof, statement);
     let mut found = Found(differences);
@@ -931,6 +1041,7 @@ pub fn readback(proof: &CutProof, statement: &Statement, spend: &ScopedSpend) ->
     }
     let mut own = spend.operations();
     let (mut open, mut suspended) = (BTreeMap::new(), BTreeSet::new());
+    let mut ordinary = BTreeMap::new();
     let mut added = LineCount::default();
     for own in own.values().filter(|o| !o.ended) {
         added.held = added.held.saturating_add(own.amount);
@@ -941,7 +1052,17 @@ pub fn readback(proof: &CutProof, statement: &Statement, spend: &ScopedSpend) ->
     for entry in &entries {
         let what = entry.booking.operation.as_str();
         let Some(ours) = own.remove(&entry.booking.effect) else {
-            if entry.bill != Bill::Returned {
+            if let Some((hold, counted)) = entry.counted() {
+                let (_, amount, paid) = counted;
+                match paid {
+                    Some(paid) => added.spent = added.spent.saturating_add(paid),
+                    None => {
+                        added.held = added.held.saturating_add(amount);
+                        open.insert(entry.booking.effect, false);
+                    }
+                }
+                ordinary.insert(hold, counted);
+            } else if entry.bill != Bill::Returned && entry.booking.ordinary().is_none() {
                 found.say(Finding::Missing, entry.scope(), what);
             }
             continue;
@@ -995,6 +1116,7 @@ pub fn readback(proof: &CutProof, statement: &Statement, spend: &ScopedSpend) ->
         count: spend.count,
         open,
         suspended,
+        ordinary,
     });
     Readback {
         frontier,
@@ -1191,7 +1313,8 @@ impl Gate {
     /// Brings a cut in: every operation of the old book and of the providers' bills, each with its
     /// evidence in the one commit that changes its count. Nothing is written unless the proof from
     /// outside names this very book as the last one and the two documents join without a
-    /// difference. The same cut again writes nothing and gives the receipts it gave at first.
+    /// difference; nor is anything added to a line with a hold or a charge that nothing accounts
+    /// for. The same cut again writes nothing and gives the receipts it gave at first.
     pub fn import_cut(
         &mut self,
         proof: &CutProof,
@@ -1223,7 +1346,7 @@ impl Gate {
         let cut = cut_id(proof, statement);
         let mut owed = 0;
         for entry in &entries {
-            reachable(&view, line, entry)?;
+            reachable(&view, &effect::this_machine(self), line, entry)?;
             for event in &entry.events {
                 match core_line::read_event(&view, &event.id())? {
                     None => owed += 1,
@@ -1238,6 +1361,7 @@ impl Gate {
                 }
             }
         }
+        let charged = charged_before(&view, &line, &entries)?;
         let batch = core_line::begin_cut(&view, &effect::this_machine(self), &line, cut, owed)?;
         if !batch.wants.is_empty() {
             let call = CallId(digest(b"begin", &(line, cut, view.seq())));
@@ -1245,7 +1369,8 @@ impl Gate {
         }
         let mut receipts = Vec::new();
         for entry in &entries {
-            self.import_entry(&row, entry, cut, times)?;
+            let charged = charged.get(&entry.booking.effect).copied();
+            self.import_entry(&row, entry, charged, cut, times)?;
             let view = self.store.snapshot();
             for event in &entry.events {
                 let landed = core_line::read_event(&view, &event.id())?;
@@ -1263,21 +1388,31 @@ impl Gate {
         &mut self,
         line: &LineRow,
         entry: &Entry,
+        charged: Option<Id>,
         cut: Id,
         times: Times,
     ) -> Result<(), Refusal> {
+        if let Some(of) = entry.booking.ordinary() {
+            return self.import_ordinary(line.line, entry, of, cut, times);
+        }
         let effect = entry.booking.effect;
-        let own = meter::operation(&self.store.snapshot(), effect)?;
-        if own.is_none() && entry.bill != Bill::Returned {
+        let view = self.store.snapshot();
+        if meter::operation(&view, effect)?.is_none() && entry.bill != Bill::Returned {
             // More than was reserved is a correction of its own, after the reservation itself; and
             // a hold that is here from the start is linked first and then closed by its bill.
-            let original = original(&self.store.snapshot(), line.line, &entry.booking);
+            let original = original(&view, line.line, &entry.booking);
             let most = entry.booking.reserved;
             let paid = match entry.bill {
-                Bill::Spent(paid) if paid <= most && original.is_none() => Some(paid),
+                // Nothing can be held of nothing: that comes in as paid, and its cost on top.
+                Bill::Spent(paid) if original.is_none() && (paid <= most || most == 0) => {
+                    Some(paid.min(most))
+                }
                 _ => None,
             };
-            let whole = paid.is_some() || matches!(entry.bill, Bill::Open(_));
+            let whole = match entry.bill {
+                Bill::Spent(cost) => paid == Some(cost),
+                _ => true,
+            };
             let events = if whole {
                 &entry.events[..]
             } else {
@@ -1286,7 +1421,13 @@ impl Gate {
             self.bring_in(line, entry, (original, paid, events), cut, times)?;
         }
         let view = self.store.snapshot();
-        let mut due = false;
+        let own = meter::operation(&view, effect)?;
+        // Every event can be here and the record still behind them: the line brought them along.
+        let mut due = match (&own, entry.bill) {
+            (Some(own), Bill::Spent(paid)) => own.spent != Some(paid),
+            (Some(own), Bill::Returned) => own.spent.is_none(),
+            _ => false,
+        };
         for event in &entry.events {
             due |= core_line::read_event(&view, &event.id())?.is_none();
         }
@@ -1301,14 +1442,14 @@ impl Gate {
         let beside = Beside {
             attested: &told,
             evidence: &evidence,
+            charged: charged.is_some(),
         };
-        let own = meter::operation(&view, effect)?;
         let id = entry.evidence();
         match (own, entry.bill) {
             (Some(own), Bill::Spent(paid)) if own.spent != Some(paid) => {
                 if paid > own.amount {
                     let report = Reconciliation::Excess {
-                        evidence: id,
+                        evidence: charged.unwrap_or(id),
                         reported: paid,
                     };
                     self.reconcile_beside(&own.lease, &report, times, Some(&beside))?;
@@ -1338,6 +1479,35 @@ impl Gate {
         Ok(())
     }
 
+    /// Brings ordinary work in as the very hold it has in the book. Its event lands with the last of
+    /// the moves, so a book that got only part of the way still owes it and opens nothing.
+    fn import_ordinary(
+        &mut self,
+        line: LineId,
+        entry: &Entry,
+        of: (HoldId, u32),
+        cut: Id,
+        times: Times,
+    ) -> Result<(), Refusal> {
+        let (call, end) = (CallId(entry.events[0].id().0), ReceiptEnd::OutcomeRecorded);
+        loop {
+            let view = self.store.snapshot();
+            let here = effect::this_machine(self);
+            let (mut batch, there) = toward(&view, &here, line, &entry.booking, of)?;
+            if there {
+                let receipt = ReceiptId(commit::basis_of_next(self, &call, end));
+                let rows = rows_of(entry, &entry.events, line, cut, receipt);
+                batch = batch.and(core_line::land(&view, &here, &rows)?);
+            }
+            if !batch.wants.is_empty() {
+                self.book_step((VERB_CUT, call, end), batch, times)?;
+            }
+            if there {
+                return Ok(());
+            }
+        }
+    }
+
     fn bring_in(
         &mut self,
         line: &LineRow,
@@ -1357,6 +1527,7 @@ impl Gate {
         if paid.is_none() {
             attested.until = None;
         }
+        let amount = bound(booking, original.as_ref());
         let period = &entry.period;
         let mode = if booking.job {
             // What it can cost is bounded, how long it runs is not known.
@@ -1371,18 +1542,15 @@ impl Gate {
             line: line.clone(),
             effect: booking.effect,
             event,
-            // A hold that ended before its bill is linked by the booking alone.
-            evidence: if original.is_some() {
-                event
-            } else {
-                entry.evidence()
-            },
+            // The last of what comes in with it: a hold that ended before its bill is linked by the
+            // booking alone.
+            evidence: events.last().map_or(event, |e| e.id().0),
             provider: booking.provider.clone(),
             account: booking.account.clone(),
             person: booking.person.unwrap_or_else(nobody),
             parents: booking.parents.clone(),
             mode,
-            amount: booking.reserved,
+            amount,
             paid,
             original,
             policy: booking.policy,
@@ -1422,6 +1590,17 @@ impl Gate {
             return Err(differs("the book changed since it was compared"));
         }
         let mut muted = BTreeSet::new();
+        let mut ordinary = BTreeMap::new();
+        // Nothing here says that a request of ordinary work never left, so none of it goes on.
+        for (row, _) in unmetered(&view, &line)? {
+            muted.insert((row.hold, row.take));
+            ordinary.extend(counted(&row).map(|counted| (row.hold, counted)));
+        }
+        if ordinary != frontier.ordinary {
+            return Err(differs(
+                "the line has other ordinary holds or charges than the book that was compared",
+            ));
+        }
         let mut adopted = BTreeSet::new();
         for op in meter::operations(&view, &line)? {
             if op.spent.is_some() {
@@ -1454,8 +1633,9 @@ impl Gate {
     }
 
     /// The last book of this writer, for the next one: every operation with its original identity,
-    /// what is unresolved too. Only a frozen book is exported. `resources` are the provider's ids
-    /// of what each effect ran as, which the host keeps.
+    /// what is unresolved too, and every hold or charge the line has beside them. Only a frozen book
+    /// is exported, and only one that came in whole and adds up to the line's count. `resources` are
+    /// the provider's ids of what each effect ran as, which the host keeps.
     pub fn export_book(
         &self,
         line: &LineId,
@@ -1475,6 +1655,12 @@ impl Gate {
                     "freeze the book before it is exported",
                 )
             })?;
+        if book.owed != 0 {
+            return Err(Refusal::new(
+                core_line::words::CUT_OWED,
+                "a cut came in here in part: what is still owed is in no book of this writer",
+            ));
+        }
         let mut bookings = Vec::new();
         for op in meter::operations(&view, line)? {
             let ran = resources.get(&op.lease.effect);
@@ -1485,6 +1671,22 @@ impl Gate {
                 return Err(differs("an account of the book is not in the inventory"));
             }
             bookings.push(booking);
+        }
+        for (hold, at) in unmetered(&view, line)? {
+            let booking = Booking::of_row(&hold, at);
+            // Of a row that another issuer wrote only that issuer can say whose operation it is.
+            let known = hold.generation == row.generation
+                || core_line::read_event(&view, &booking.event().id())?.is_some();
+            if known {
+                bookings.push(booking);
+            } else if counted(&hold).is_some() {
+                return Err(differs(
+                    "the line has a hold or a charge that this book cannot tell the origin of",
+                ));
+            }
+        }
+        if count_of(&bookings) != core_line::read_line_count(&view, line)? {
+            return Err(differs("the book does not add up to the line's count"));
         }
         Ok(CutProof {
             line: *line,
@@ -1501,8 +1703,9 @@ impl Gate {
     }
 
     /// Leaves the frozen book to another writer, once its own inventory (`theirs`) has every
-    /// operation as this book exported it. The authority outside has to have shut this Gate out
-    /// at that export, and enables the other writer only after this.
+    /// operation, and every hold or charge beside them, as this book exported it. The authority
+    /// outside has to have shut this Gate out at that export, and enables the other writer only
+    /// after this.
     pub fn hand_back_book(
         &mut self,
         export: &CutProof,
@@ -1548,24 +1751,274 @@ impl Gate {
     }
 }
 
-/// The hold a booking stands on, where the line brought its row along from another issuer. One
-/// that was given back holds nothing, so nothing is linked to it.
+/// The hold a booking stands on, where the line brought its row along from another issuer: the one
+/// its book names, or the one this very operation was brought in on there. One that was given back
+/// holds nothing, so nothing is linked to it.
 fn original(view: &dyn View, line: LineId, booking: &Booking) -> Option<HoldRow> {
-    let row = core_line::read_hold_row(view, &booking.hold?)?;
-    (row.line == line && row.stage != HoldStage::GivenBack).then_some(row)
+    let event = EventId::at(&booking.source, &booking.operation);
+    let brought_in = HeldFor::Act(event.0).hold_id();
+    let holds = booking.hold.into_iter().chain([brought_in]);
+    let mut rows = holds.filter_map(|hold| core_line::read_hold_row(view, &hold));
+    rows.find(|row| row.line == line && row.stage != HoldStage::GivenBack)
+}
+
+/// What the issuer's record has as the most an operation may be charged on its hold. Nobody
+/// reserved a resource that the provider alone told of: where its hold came along, that says it.
+fn bound(booking: &Booking, original: Option<&HoldRow>) -> u64 {
+    let hold = original.filter(|_| booking.outside);
+    hold.map_or(booking.reserved, |row| row.amount)
+}
+
+/// How the work of a row stands, as a book tells it.
+fn state_of(row: &HoldRow) -> State {
+    match row.stage {
+        // The row does not say whether the request left, so it is told as one that may have.
+        HoldStage::NoHold | HoldStage::Held | HoldStage::HeldOutcomeUnknown => State::Sent,
+        HoldStage::Spent | HoldStage::WrittenOff => State::Ended { spent: row.charged },
+        HoldStage::GivenBack => State::Returned,
+    }
+}
+
+/// What a row counts for. One that holds nothing and cost nothing counts for nothing.
+fn counted(row: &HoldRow) -> Option<Counted> {
+    match row.stage {
+        HoldStage::Held => Some((row.take, row.amount, None)),
+        HoldStage::Spent if row.charged > 0 => Some((row.take, row.amount, Some(row.charged))),
+        _ => None,
+    }
+}
+
+/// What a book adds up to.
+fn count_of(bookings: &[Booking]) -> LineCount {
+    let mut count = LineCount::default();
+    for booking in bookings {
+        match booking.state {
+            State::Reserved | State::Sent => {
+                count.held = count.held.saturating_add(booking.reserved);
+            }
+            State::Ended { spent } => count.spent = count.spent.saturating_add(spent),
+            State::Returned => {}
+        }
+    }
+    count
+}
+
+/// The rows of a line that no operation of the issuer's record accounts for, and when each was
+/// written: holds of ordinary work, charges by hand, and what another issuer metered and nobody
+/// brought in here. All rows of the line have to add up to its count, so none is missed. A row of
+/// nothing is no work's: use that was billed at nothing left it, and it has nothing to tell.
+fn unmetered(view: &dyn View, line: &LineId) -> Result<Vec<(HoldRow, Moment)>, Refusal> {
+    let mut metered = BTreeSet::new();
+    for op in meter::operations(view, line)? {
+        metered.insert((op.lease.hold, op.lease.take));
+        metered.extend(op.excess.map(|hold| (hold, 0)));
+    }
+    let mut count = LineCount::default();
+    let mut rows = Vec::new();
+    for (_, seen) in view.scan(&core_line::TABLE_HOLD, b"") {
+        let row = core_line::hold_row_of(&seen);
+        let Some(row) = row.filter(|r| r.line == *line && r.amount > 0) else {
+            continue;
+        };
+        match counted(&row) {
+            Some((_, amount, None)) => count.held = count.held.saturating_add(amount),
+            Some((_, _, Some(paid))) => count.spent = count.spent.saturating_add(paid),
+            None => {}
+        }
+        if !metered.contains(&(row.hold, row.take)) {
+            rows.push((row, seen.stamp.when));
+        }
+    }
+    if count != core_line::read_line_count(view, line)? {
+        return Err(differs("the holds of the line do not add up to its count"));
+    }
+    Ok(rows)
+}
+
+/// One move of the line nearer to where the book has this ordinary work, on the very hold it has
+/// there, and whether the line is there with that move. A take that the line never had is held
+/// first, and then ended as the book has it ended. What ended here is never opened again.
+fn toward(
+    view: &dyn View,
+    here: &ThisMachine,
+    line: LineId,
+    told: &Booking,
+    (hold, take): (HoldId, u32),
+) -> Result<(Batch, bool), Refusal> {
+    let behind = |row: &HoldRow| row.stage == HoldStage::GivenBack && row.take < take;
+    let row = core_line::read_hold_row(view, &hold).filter(|row| !behind(row));
+    let Some(row) = row else {
+        let of = (told.policy, take);
+        let held = core_line::import_hold(view, here, &line, told.reserved, of)?;
+        return Ok((held, told.state == State::Sent));
+    };
+    let alike = (row.line, row.take, row.amount) == (line, take, told.reserved);
+    // Work that was given back may have been asked for again since, on this line or on another.
+    let again = told.state == State::Returned && row.take > take;
+    if again || alike && state_of(&row) == told.state {
+        return Ok((Batch::new(), true));
+    }
+    let open = row.stage == HoldStage::Held && (alike || row.take < take);
+    if !open || meter::metered_hold(view, &hold) {
+        return Err(differs(
+            "the line has this ordinary hold at another take, amount or end than the book",
+        ));
+    }
+    let ended = match told.state {
+        State::Ended { spent } if alike => core_line::settle(view, here, &hold, Some(spent))?,
+        // Told as given back, or told at a later take, which it only has after this one was.
+        _ => core_line::give_back_take(view, here, &hold, row.take, NotHappened::SurelyNotSent)?,
+    };
+    Ok((core_run::settled_in(view, hold, ended), alike))
+}
+
+/// An operation whose hold ended on the line below its bill, which is past its reservation.
+struct Over<'a> {
+    entry: &'a Entry,
+    paid: u64,
+    /// What its hold was charged, and when that was.
+    base: u64,
+    ended: Moment,
+}
+
+/// What an entry adds to the money of the line.
+enum Adds<'a> {
+    Nothing,
+    /// A hold or a charge that the line does not have.
+    New,
+    /// A charge over its reservation, unless an issuer before this one made it.
+    Over(Over<'a>),
+}
+
+fn adds<'a>(view: &dyn View, line: LineId, entry: &'a Entry) -> Result<Adds<'a>, Refusal> {
+    let or_nothing = |new: bool| if new { Adds::New } else { Adds::Nothing };
+    if let Some((hold, take)) = entry.booking.ordinary() {
+        let row = core_line::read_hold_row(view, &hold);
+        let here = row.is_some_and(|row| (row.line, row.take) == (line, take));
+        return Ok(or_nothing(!here && entry.counted().is_some()));
+    }
+    let own = meter::operation(view, entry.booking.effect)?;
+    let (hold, most) = match (own, original(view, line, &entry.booking)) {
+        (Some(own), _) if own.returned || own.excess.is_some() => return Ok(Adds::Nothing),
+        (Some(own), _) => (own.lease.hold, own.amount),
+        (None, Some(row)) => (row.hold, bound(&entry.booking, Some(&row))),
+        (None, None) => {
+            let money = matches!(entry.bill, Bill::Open(1..) | Bill::Spent(1..));
+            return Ok(or_nothing(money));
+        }
+    };
+    let paid = match entry.bill {
+        Bill::Spent(paid) if paid > most => paid,
+        _ => return Ok(Adds::Nothing),
+    };
+    let ended = view.get(&core_line::hold_key(&hold)).and_then(|seen| {
+        let row = core_line::hold_row_of(&seen)?;
+        (row.stage == HoldStage::Spent).then_some((row.charged, seen.stamp.when))
+    });
+    Ok(ended.map_or(Adds::New, |(base, ended)| {
+        Adds::Over(Over {
+            entry,
+            paid,
+            base,
+            ended,
+        })
+    }))
+}
+
+/// Joins operations with what an issuer before this one charged over their reservations, by the act
+/// of that charge: by the bill's own event where a cut brought it in there; else, where that issuer
+/// took the report itself, by the cost its book tells. Of charges that are alike it is the one that
+/// was written nearest to the end of the hold.
+fn joined(over: &[Over<'_>], left: &[(HoldRow, Moment)]) -> Result<BTreeMap<Id, Id>, Refusal> {
+    let mut pairs = Vec::new();
+    for (one, of) in over.iter().enumerate() {
+        for (other, (row, at)) in left.iter().enumerate() {
+            let act = row.held_for.id();
+            let billed = of.entry.events[1..].iter().any(|e| e.id().0 == act);
+            let spent = of.base.saturating_add(row.charged);
+            let told = of.entry.booking.state == State::Ended { spent };
+            let charge = row.stage == HoldStage::Spent && row.held_for == HeldFor::Act(act);
+            if charge && (billed || told) {
+                pairs.push((!billed, at.0.abs_diff(of.ended.0), one, other));
+            }
+        }
+    }
+    pairs.sort_unstable();
+    let (mut joined, mut used) = (BTreeMap::new(), BTreeSet::new());
+    for (_, _, one, other) in pairs {
+        let (of, (row, _)) = (&over[one], &left[other]);
+        let effect = of.entry.booking.effect;
+        if joined.contains_key(&effect) || !used.insert(other) {
+            continue;
+        }
+        if of.base.checked_add(row.charged) != Some(of.paid) {
+            return Err(differs(
+                "the line has a charge over this reservation that its bill does not agree with",
+            ));
+        }
+        joined.insert(effect, row.held_for.id());
+    }
+    Ok(joined)
+}
+
+/// The charges over a reservation that came along on the line, by the operation they are of. The
+/// record that joined the two did not come along, so they are linked here and never made again.
+///
+/// While the line has a hold or a charge that neither this issuer's record nor the book accounts
+/// for, nothing new is held or charged beside it: it may be that very one, and no book opens a line
+/// with a count that it does not add up to.
+fn charged_before(
+    view: &dyn View,
+    line: &LineId,
+    entries: &[Entry],
+) -> Result<BTreeMap<Id, Id>, Refusal> {
+    let (mut over, mut new) = (Vec::new(), false);
+    let mut told = BTreeMap::new();
+    for entry in entries {
+        let stands = || original(view, *line, &entry.booking).map(|row| (row.hold, row.take));
+        told.extend(entry.booking.ordinary().or_else(stands));
+        match adds(view, *line, entry)? {
+            Adds::Nothing => {}
+            Adds::New => new = true,
+            Adds::Over(one) => over.push(one),
+        }
+    }
+    let mut left = unmetered(view, line)?;
+    left.retain(|(row, _)| {
+        // The take that is told accounts for every take before it: they were given back.
+        let told = told.get(&row.hold).is_some_and(|take| row.take <= *take);
+        counted(row).is_some() && !told
+    });
+    let charged = joined(&over, &left)?;
+    new |= charged.len() < over.len();
+    if new && charged.len() < left.len() {
+        return Err(differs(
+            "the line has a hold or a charge that nothing accounts for: nothing is added beside it",
+        ));
+    }
+    Ok(charged)
 }
 
 /// Whether the issuer's record of an operation can be brought to where the bill has it. It is
 /// asked of every entry before the first is written.
-fn reachable(view: &dyn View, line: LineId, entry: &Entry) -> Result<(), Refusal> {
+fn reachable(
+    view: &dyn View,
+    here: &ThisMachine,
+    line: LineId,
+    entry: &Entry,
+) -> Result<(), Refusal> {
+    if let Some(of) = entry.booking.ordinary() {
+        return toward(view, here, line, &entry.booking, of).map(|_| ());
+    }
     let Some(own) = meter::operation(view, entry.booking.effect)? else {
-        let reserved = entry.booking.reserved;
-        let stands = original(view, line, &entry.booking).is_none_or(|row| match entry.bill {
+        let original = original(view, line, &entry.booking);
+        let most = bound(&entry.booking, original.as_ref());
+        let stands = original.is_none_or(|row| match entry.bill {
             Bill::Returned => false,
-            Bill::Open(_) => row.stage == HoldStage::Held && row.amount == reserved,
-            Bill::Spent(_) if row.stage == HoldStage::Held => row.amount == reserved,
+            Bill::Open(open) => row.stage == HoldStage::Held && row.amount == most && most >= open,
+            Bill::Spent(_) if row.stage == HoldStage::Held => row.amount == most,
             Bill::Spent(cost) => {
-                row.stage == HoldStage::Spent && (row.charged == cost || cost > reserved)
+                row.stage == HoldStage::Spent && (row.charged == cost || cost > most)
             }
         });
         return if stands {
@@ -1648,8 +2101,14 @@ fn exported(view: &dyn View, op: Operation, ran: &[String]) -> Result<Booking, R
         None if op.left || op.event.is_some() => State::Sent,
         None => State::Reserved,
     };
+    let outside = source.ends_with("#resource");
+    let reserved = match state {
+        // Nobody reserved it and its first bill was nothing: at most it costs what it did cost.
+        State::Ended { spent } if outside && op.amount == 0 => spent,
+        _ => op.amount,
+    };
     Ok(Booking {
-        outside: source.ends_with("#resource"),
+        outside,
         source,
         operation,
         effect: op.lease.effect,
@@ -1659,7 +2118,7 @@ fn exported(view: &dyn View, op: Operation, ran: &[String]) -> Result<Booking, R
         parents: op.parents,
         policy: op.policy,
         resources,
-        reserved: op.amount,
+        reserved,
         at: known.as_ref().map_or(op.reserved, |row| row.from),
         expires,
         job: !matches!(op.mode, Mode::Measured),

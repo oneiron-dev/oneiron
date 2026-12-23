@@ -24,7 +24,7 @@
 //! - the issuer check from values handed in ([`issuer_is`], [`check_issuer`]) and the request
 //!   to the issuer as data ([`IssuerRequest`]);
 //! - a line's one book while its writer is switched, and the evidence a switch brings in ([`BOOK_LIFE`],
-//!   [`import_exposure`], [`land`]).
+//!   [`import_exposure`], [`import_hold`], [`land`]).
 //!
 //! Presets for lines, warnings, views of what is left and bills are a pack's (step 2, 3.1), and
 //! nothing of them is here.
@@ -50,7 +50,7 @@ mod tests;
 pub use cut::{
     BOOK_LIFE, BookMove, BookRow, BookStage, CutRow, EventId, IMPORT_LIFE, KIND_BOOK, KIND_CUT,
     TABLE_BOOK, TABLE_CUT, begin_cut, book_key, cut_key, cut_kinds, events_of, freeze_book,
-    hand_back_book, import_exposure, land, open_book, read_book, read_event,
+    hand_back_book, import_exposure, import_hold, land, open_book, read_book, read_event,
 };
 pub use hold::{
     CallerHoldAnswer, HOLD_LIFE, HoldAnswer, HoldMove, HoldRequest, HoldStage, give_back, give_back_take, hold, hold_as, on_unknown_outcome, record_charge,

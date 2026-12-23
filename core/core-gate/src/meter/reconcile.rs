@@ -2,6 +2,7 @@
 //! suspension and the evidence claim with the first leg so a retry can
 //! complete just the missing debit after a crash.
 use super::*;
+use core_line::ThisMachine;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Dispute {
@@ -100,9 +101,13 @@ impl Meter {
             return stored(&view, &id);
         }
         let line = self.admission.lease.line;
-        check_act(&view, d.evidence)?;
         let here = effect::this_machine(gate);
-        let debit = core_line::record_charge(&view, &here, &line, d.difference, d.evidence)?;
+        let debit = if linked(beside) {
+            already_charged(&view, &here, &line, d)?
+        } else {
+            check_act(&view, d.evidence)?;
+            core_line::record_charge(&view, &here, &line, d.difference, d.evidence)?
+        };
         let receipt = next(gate, self.call);
         d.adjustment = Some(receipt);
         if self.quote.request.hold.unit.class == UnitClass::Cash {
@@ -134,7 +139,9 @@ impl Meter {
         let view = gate.store.snapshot();
         // Reject an already billed act or reused evidence before claiming the
         // report or closing the lease. Otherwise a colliding act could strand a capped debit.
-        check_act(&view, evidence)?;
+        if !linked(beside) {
+            check_act(&view, evidence)?;
+        }
         let proof = self.claim_evidence(&view, evidence)?;
         let amount = self.quote.request.hold.amount;
         if reported <= amount {
@@ -207,6 +214,26 @@ fn check_act(view: &dyn View, evidence: Id) -> Result<(), Refusal> {
         return Err(conflict());
     }
     Ok(())
+}
+
+fn linked(beside: Option<&Beside<'_>>) -> bool {
+    beside.is_some_and(|b| b.charged)
+}
+
+/// The difference where an issuer before this one charged it: Line knows the act and the amount and
+/// writes nothing, and the entry is pinned as it was read. Any other answer is no link.
+fn already_charged(
+    view: &dyn View,
+    here: &ThisMachine,
+    line: &LineId,
+    d: &Dispute,
+) -> Result<Batch, Refusal> {
+    let again = core_line::record_charge(view, here, line, d.difference, d.evidence)?;
+    if !again.wants.is_empty() {
+        return Err(conflict());
+    }
+    let entry = HeldFor::Act(d.evidence).hold_id();
+    Ok(budget::pin(view, core_line::hold_key(&entry)))
 }
 
 pub(super) fn next(gate: &Gate, call: CallId) -> ReceiptId {

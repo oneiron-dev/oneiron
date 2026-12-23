@@ -62,6 +62,9 @@ pub(crate) struct Incoming {
 pub(crate) struct Beside<'a> {
     pub attested: &'a Attested,
     pub evidence: &'a dyn Fn(&Gate, ReceiptId) -> Result<Batch, Refusal>,
+    /// What it cost over its reservation is on the line already, charged under the evidence that
+    /// is named: that charge is linked to the operation, and never made a second time.
+    pub charged: bool,
 }
 
 /// An operation of a line as the issuer's record has it.
@@ -79,6 +82,8 @@ pub(crate) struct Operation {
     pub reserved: Moment,
     /// What it cost, once it ended.
     pub spent: Option<u64>,
+    /// The line's own entry for what it cost over its reservation, once that was charged.
+    pub excess: Option<HoldId>,
     pub returned: bool,
     /// Its request may have left this machine.
     pub left: bool,
@@ -321,8 +326,10 @@ impl Meter {
     fn operation_of(self, view: &dyn View) -> Result<Operation, Refusal> {
         let intent = self.intent(view)?;
         let left = !matches!(self.stage(intent.as_ref()), Stage::Held | Stage::Intended);
+        let charged = self.dispute.as_ref().filter(|d| d.adjustment.is_some());
         Ok(Operation {
             spent: self.spent(),
+            excess: charged.map(|d| HeldFor::Act(d.evidence).hold_id()),
             returned: matches!(self.closed, Some((End::NotSent { .. }, _))),
             left: left || self.started.is_some(),
             policy: self.booking.as_ref().map_or(self.request, |b| b.policy),
