@@ -406,7 +406,8 @@ The four every pack owes, for the rows this build writes (a stream's):
 
 Also through the base host: `a_stream_that_saved_no_text_ends_with_no_turn_its_row_is_dropped_and_its_deadline_never_fires`,
 `until_the_core_admits_the_keeper_a_post_and_a_read_run_their_own_checks_then_refuse_with_one_word_and_write_nothing`,
-and against the real context board `the_forms_of_the_boards_port_spelt_in_this_pack_are_the_boards_own_byte_for_byte`
+and against the real context board `the_port_this_pack_fills_and_its_operation_are_the_boards_own_names` (the port's
+forms are the types of the crate `forms-board`, which keeps their bytes)
 and `the_real_board_builds_a_frame_through_this_packs_entry_and_the_rooms_section_holds_no_row_while_no_turn_exists`.
 
 ## What the core has today of the brief's section 5
@@ -427,7 +428,7 @@ and `the_real_board_builds_a_frame_through_this_packs_entry_and_the_rooms_sectio
 | `stream_text.rs`, `body/stream.rs` | 199 | `memory/witness/stream/` (18 files) | 5,144 |
 | `turn_plan.rs` | 441 | `conversation/turn_actions.rs` and `turn_actions/`, `conversation/session.rs` | 1,397 |
 | `body/mod.rs`, `body/kept.rs` | 195 | the edge of the old doors (no single file) | - |
-| `board_section.rs` | 92 | the board's forms, spelt again (no old code) | - |
+| `board_section.rs` | 92 | the board's forms, which stand now in the crate `forms-board` (no old code) | - |
 
 The declaration with its forms is larger than the old files named for it: the forms of seventeen verbs sat in other
 crates of the old tree.

@@ -40,7 +40,7 @@ pub mod names {
     pub const FOLD_DESCRIPTION: Name = Name::new("fold.form.fold_description");
     pub const OUTPUT_READ_ARGS: Name = Name::new("fold.form.output_read_args");
     pub const OUTPUT_BYTES: Name = Name::new("fold.form.output_bytes");
-    /// The board's forms of its port, spelt as the board publishes them.
+    /// The names of the board's two forms of its port, as the board publishes them.
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
     /// The input of `fold.land`, the act of the work `fold.write` (no other caller).
@@ -648,108 +648,13 @@ pub struct OutputBytes {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The board's forms this pack is handed and answers, spelt as `context-board` publishes them (a pack's crate names
-// no other pack's crate). A test compares their bytes with the board's own crate.
+// The board's forms this pack is handed, sends and answers, from the crate of the forms `context-board` publishes.
 // ---------------------------------------------------------------------------------------------
 
 pub mod board_forms {
-    use core_pack_api::base::fingerprint::Id;
-    use core_pack_api::base::register::Name;
-    use core_pack_api::rows::scope::Moment;
-    use core_pack_api::rows::store::RowKey;
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-    pub enum Part {
-        State,
-        Query,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct SectionRequest {
-        pub part: Part,
-        pub message: Option<String>,
-        pub budget_tokens: u32,
-        pub rows_max: u32,
-        pub after: Option<RowKey>,
-        pub layout: SectionLayoutState,
-    }
-
-    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct SectionLayoutState {
-        pub folded: bool,
-        pub keep: Vec<RowKey>,
-        pub who: Option<WhoFilter>,
-        pub status: Vec<String>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum WhoFilter {
-        Mine,
-        Actor(Id),
-        Class(ActorClass),
-        Group(Id),
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum ActorClass {
-        Human,
-        Agent,
-        System,
-    }
-
-    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct SectionAnswer {
-        pub rows: Vec<TypedRow>,
-        pub total: u64,
-        pub counts: Vec<Count>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Count {
-        pub label: String,
-        pub count: u64,
-        pub rows: Vec<RowKey>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct TypedRow {
-        pub key: RowKey,
-        pub cells: Vec<Cell>,
-        pub verbs: Vec<Name>,
-        pub pinned: bool,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Cell {
-        pub label: String,
-        pub value: CellValue,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum CellValue {
-        Text(String),
-        Int(i64),
-        Flag(bool),
-        At(Moment),
-        Row(RowKey),
-        Person(Id),
-        Word(Name),
-    }
-
-    /// The input of `board.frame.fold`.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct FoldArgs {
-        pub reader: Option<Id>,
-        pub run: Id,
-        pub turns: Vec<RowKey>,
-    }
-
-    /// The answer of `board.frame.fold`.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Folded {
-        pub frames: u32,
-    }
+    pub use forms_board::{
+        Cell, CellValue, Count, FoldArgs, Part, SectionAnswer, SectionRequest, TypedRow,
+    };
 }
 
 /// Walks every form `pack-context-folding` declares, once each, with its Rust type.

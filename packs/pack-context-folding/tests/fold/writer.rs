@@ -242,29 +242,3 @@ fn a_board_step_that_finds_no_epoch_ends_the_work_and_folds_no_frame_past_the_cu
     let read: board::Frame = vault.owner(pack_context_board::verbs::FRAME_READ, &frame, home());
     assert_eq!(read, kept, "the frame of t6, past the cut, is not folded on the uncut order's word");
 }
-
-#[test]
-fn the_hub_forms_this_pack_spells_again_read_the_bytes_of_the_hubs_own_crate() {
-    use pack_context_folding::model_forms as ours;
-    use pack_model_routing::forms as theirs;
-    let asked = ours::CallAsked {
-        bind: ours::Bind::Role("compaction".into()),
-        messages: vec![ours::Message { role: ours::Role::System, parts: vec![ours::Part::Text { text: "fold".into(), signature: None }] }, ours::Message { role: ours::Role::User, parts: vec![ours::Part::Text { text: "{}".into(), signature: Some("sig".into()) }] }],
-        tools: vec![ours::ToolSpec { name: "t".into(), description: "d".into(), input_schema: "{}".into() }],
-        params: BTreeMap::from([("k".to_string(), "v".to_string())]),
-        schema: None,
-        deadline: Some(core_pack_api::rows::scope::Moment(7)),
-        nobody_waits: true,
-        voice: None,
-    };
-    let bytes = postcard::to_allocvec(&asked).unwrap();
-    let read: theirs::CallAsked = postcard::from_bytes(&bytes).expect("the hub reads our call");
-    assert_eq!(postcard::to_allocvec(&read).unwrap(), bytes, "and writes the same bytes");
-    let served = theirs::ServedBy { offer: "offer-writer".into(), model: "family/writer".into(), locality: Locality::ThirdParty, passed_over: Vec::new(), cost: None, attempt: run(), model_answered: None };
-    let text = Part::Text { text: "{\"summary\": 1}".into(), signature: None };
-    let reasoning = Part::Reasoning { text: "r".into(), signature: None, kind: pack_model_routing::forms::ReasoningKind::Summary, data: None };
-    let answered = theirs::CallAnswered { parts: vec![text, reasoning], finish: Finish::Length, usage: None, served, partial: None };
-    let head: ours::CallAnsweredHead = postcard::from_bytes(&postcard::to_allocvec(&answered).unwrap()).expect("we read the head of the hub's answer");
-    assert_eq!((head.parts.len(), head.finish), (2, ours::Finish::Length));
-    assert!(matches!(&head.parts[0], ours::Part::Text { text, .. } if text == "{\"summary\": 1}"));
-}

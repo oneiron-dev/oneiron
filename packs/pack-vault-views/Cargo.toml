@@ -10,6 +10,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-board = { path = "../forms-board" }
 serde = { workspace = true }
 postcard = { workspace = true }
 
@@ -21,7 +22,6 @@ core-grant = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-test-client = { path = "../../proofs/proofs-test-client" }
-pack-context-board = { path = "../pack-context-board" }
 pack-lens = { path = "../pack-lens" }
 serde_json = { workspace = true }
 host-node = { workspace = true }

@@ -27,12 +27,14 @@ use core_pack_api::rows::memory::{
 };
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{RowKey, View};
+use forms_agentdef::VersionRef;
+use forms_talk::{End, MessageKept, TurnKept};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 // ---------------------------------------------------------------------------------------------
-// Spelled forms of `loop.step` (`packs/pack-agent-loop/src/forms.rs`) for canonical `read_in_form`.
-// A pack crate names no other pack crate; tests compare these bytes with `pack-agent-loop`.
+// Spelled forms of `loop.step` (`packs/pack-agent-loop/src/forms.rs`) for canonical `read_in_form`: that pack's forms
+// have no crate yet, and a pack crate names no other pack crate. Tests compare these bytes with `pack-agent-loop`.
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,16 +44,10 @@ pub(crate) enum StepHalf {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireVersionRef {
-    definition: Id,
-    version: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct WireContextMade {
     kind: String,
     prefix: Id,
-    chain: Vec<WireVersionRef>,
+    chain: Vec<VersionRef>,
     change: Option<Id>,
     models: Option<Vec<String>>,
     connectors: Vec<String>,
@@ -159,86 +155,6 @@ impl From<WireStepEnd> for ClosedStepEnd {
             WireStepEnd::Failed { word } => Self::Failed { word },
         }
     }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Spelled Talk keeper `kept` payloads (`packs/pack-talk/src/kept_forms.rs`) so incomplete turns
-// (`End::Incomplete`) are never treated as complete Talk turns.
-// ---------------------------------------------------------------------------------------------
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum WireTalkEnd {
-    Complete,
-    Incomplete,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum WireTurnMark {
-    JobEnd,
-    Carried,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum WireOnceScope {
-    Author,
-    All,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireOnceFor {
-    turn: Id,
-    scope: WireOnceScope,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum WireAskHow {
-    GoOn,
-    MakeAgain,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireAskAgain {
-    turn: Id,
-    how: WireAskHow,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireQuoteArgs {
-    message: Id,
-    start: u32,
-    end: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireTurnKept {
-    room: Id,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    answers: Option<Id>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    addressed_to: Vec<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    once_for: Option<WireOnceFor>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    regenerates: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    asks_again: Option<WireAskAgain>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    started_session: Option<Id>,
-    end: WireTalkEnd,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    mark: Option<WireTurnMark>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireMessageKept {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    parent: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    answers: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    quote: Option<WireQuoteArgs>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    end: Option<WireTalkEnd>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -605,7 +521,8 @@ fn message_own_id(key: &RowKey) -> Option<Id> {
     Id::from_stored(&key.key[66..99])
 }
 
-/// Checks whether a Talk turn's `kept` bytes prove a complete, unbroken turn:
+/// Checks whether a Talk turn's `kept` bytes (`TurnKept` and `MessageKept` of the crate `forms-talk`) prove a complete,
+/// unbroken turn, so that an incomplete one (`End::Incomplete`) is never treated as complete:
 /// - Empty `kept` on the turn and every message (synthetic non-Talk rows) returns `Some(false)`
 ///   meaning completion still requires a matching `View::scan`.
 /// - Real `pack-talk` rows (non-empty `kept`) must decode cleanly on the turn header and every
@@ -619,13 +536,13 @@ fn talk_turn_kept_complete(turn: &TurnBody, keys: &[RowKey], kept_bytes: &[&[u8]
     if turn.kept.is_empty() && kept_bytes.iter().all(|k| k.is_empty()) {
         return Some(false);
     }
-    if form::decode::<WireTurnKept>(&turn.kept).is_err() {
+    if form::decode::<TurnKept>(&turn.kept).is_err() {
         return None;
     }
     let mut ends = Vec::with_capacity(kept_bytes.len());
     let mut prev_id: Option<Id> = None;
     for (idx, (key, raw_kept)) in keys.iter().zip(kept_bytes).enumerate() {
-        let msg_kept: WireMessageKept = form::decode(raw_kept).ok()?;
+        let msg_kept: MessageKept = form::decode(raw_kept).ok()?;
         let own_id = message_own_id(key)?;
         if idx == 0 {
             if msg_kept.parent.is_some() {
@@ -638,11 +555,8 @@ fn talk_turn_kept_complete(turn: &TurnBody, keys: &[RowKey], kept_bytes: &[&[u8]
         ends.push(msg_kept.end);
     }
     let (last, earlier) = ends.split_last()?;
-    (*last == Some(WireTalkEnd::Complete)
-        && earlier
-            .iter()
-            .all(|end| *end != Some(WireTalkEnd::Complete)))
-    .then_some(true)
+    (*last == Some(End::Complete) && earlier.iter().all(|end| *end != Some(End::Complete)))
+        .then_some(true)
 }
 
 /// Inspects every key in `turns` through `call.view` once, classifying Talk message groups,
@@ -1110,8 +1024,8 @@ mod tests {
             level: level::PUBLIC,
             kept,
         };
-        let encode_turn_kept = |end: WireTalkEnd| {
-            form::encode(&WireTurnKept {
+        let encode_turn_kept = |end: End| {
+            form::encode(&TurnKept {
                 room,
                 answers: None,
                 addressed_to: Vec::new(),
@@ -1124,8 +1038,8 @@ mod tests {
             })
             .unwrap()
         };
-        let encode_msg_kept = |parent: Option<Id>, end: Option<WireTalkEnd>| {
-            form::encode(&WireMessageKept {
+        let encode_msg_kept = |parent: Option<Id>, end: Option<End>| {
+            form::encode(&MessageKept {
                 parent,
                 answers: None,
                 quote: None,
@@ -1134,13 +1048,13 @@ mod tests {
             .unwrap()
         };
 
-        let complete_turn = make_turn(encode_turn_kept(WireTalkEnd::Complete));
-        let incomplete_turn = make_turn(encode_turn_kept(WireTalkEnd::Incomplete));
+        let complete_turn = make_turn(encode_turn_kept(End::Complete));
+        let incomplete_turn = make_turn(encode_turn_kept(End::Incomplete));
         let k0_none = encode_msg_kept(None, None);
-        let k0_inc = encode_msg_kept(None, Some(WireTalkEnd::Incomplete));
-        let k0_done = encode_msg_kept(None, Some(WireTalkEnd::Complete));
-        let k1_done = encode_msg_kept(Some(m0_id.0), Some(WireTalkEnd::Complete));
-        let k1_orphan = encode_msg_kept(None, Some(WireTalkEnd::Complete));
+        let k0_inc = encode_msg_kept(None, Some(End::Incomplete));
+        let k0_done = encode_msg_kept(None, Some(End::Complete));
+        let k1_done = encode_msg_kept(Some(m0_id.0), Some(End::Complete));
+        let k1_orphan = encode_msg_kept(None, Some(End::Complete));
 
         assert_eq!(
             talk_turn_kept_complete(&complete_turn, &[m0_key.clone()], &[k0_done.as_slice()]),

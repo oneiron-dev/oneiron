@@ -12,6 +12,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-board = { path = "../forms-board" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # A callable's argument and return contracts are JSON, read as the old code read them (serde_json 1). Already in

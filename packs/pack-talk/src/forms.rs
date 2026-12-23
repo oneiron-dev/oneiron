@@ -1,11 +1,17 @@
 //! The pack's forms: the arguments inside the core's frame and the output bytes of each verb, and the rows other
-//! packs read. All are postcard, fields in the order written here. A caller in another pack spells a form again
-//! from `NOTES.md` (its crate cannot name this one). Ten packs call the post and the reads: a field is only ever
-//! ADDED, last, with `#[serde(default)]`.
+//! packs read. All are postcard, fields in the order written here. A caller in another pack names the crate `forms-talk`
+//! for the forms that are written there, and spells any other again from `NOTES.md` (its crate cannot name this one).
+//! Ten packs call the post and the reads: a field is only ever ADDED, last, with `#[serde(default)]`.
 
 use core_pack_api::base::fingerprint::Id;
 pub use core_pack_api::reaction_chain::Reactor;
 use core_pack_api::rows::scope::Moment;
+use forms_talk::RoomFromBytes;
+pub use forms_talk::{
+    Addressed, AnsweredLink, AskAgain, AskHow, End, Message, OnceFor, OnceScope, PartArgs,
+    PostArgs, QuoteArgs, ReadSpanArgs, ReadTurnArgs, RelaySource, RoomAfter, RoomOrder, Turn,
+    TurnMark, TurnPlacing,
+};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the declaration lists them.
@@ -67,98 +73,6 @@ pub mod names {
     pub const RELAY_PRESS_ARGS: Name = Name::new("talk.form.relay_press_args");
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
-}
-
-/// How a turn ends: on its last message. `Incomplete` is an interrupted reply that holds only what arrived.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum End {
-    Complete,
-    Incomplete,
-}
-
-/// A named mark on a turn's row. `JobEnd`: the turn is a job's end, written by `talk.turn.job_end` alone; a reader
-/// finds a job's end by this mark, never by the turn's words.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TurnMark {
-    JobEnd,
-    /// The Owner's answer CARRIED by a carrier (`talk.turn.carry_answer`, q84): the words of an answer on one ask,
-    /// written and signed by the carrier's own key as carrier, never by the Owner's. Every read shows it as carried,
-    /// not signed by the Owner; it confers no standing.
-    Carried,
-}
-
-/// The scope of `once_for`: one answer of this author, or one answer in all.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum OnceScope {
-    Author,
-    All,
-}
-
-/// "This post is the one answer to `turn`": of its author (scope author), or of anybody (scope all).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OnceFor {
-    pub turn: Id,
-    pub scope: OnceScope,
-}
-
-/// One of the people a turn addresses: by id, or by a handle as it was typed (resolved under the room's roster: the
-/// name People shows for a member; a handle that names no one member refuses the post `talk.not_in_room`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Addressed {
-    Person(Id),
-    Handle(String),
-}
-
-/// A selection of an earlier message's text, kept as a reference: half-open Unicode scalar indices.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QuoteArgs {
-    pub message: Id,
-    pub start: u32,
-    pub end: u32,
-}
-
-/// One part of a post: one message of the turn. A text longer than `talk.message.split_at` goes on in further
-/// messages of the same turn.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PartArgs {
-    pub text: String,
-    pub quote: Option<QuoteArgs>,
-}
-
-/// Where a turn is written. The place of the act is the room's place.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnPlacing {
-    /// The room (Scope's): the conversation is keyed by it and is born with its first turn.
-    pub room: Id,
-    /// The trunk turn whose thread it is written in; `None`: on the trunk.
-    pub thread: Option<Id>,
-    /// The head the writer read: the turn this one follows. `None`: the conversation is empty. In a thread: the
-    /// thread's last turn, or the trunk turn itself for the first reply. When this machine's head is still that
-    /// turn the head moves to the new turn; else the turn lands as a second child and no head moves.
-    pub head: Option<Id>,
-    /// The message it answers.
-    pub answers: Option<Id>,
-    /// The people it addresses.
-    pub addressed: Vec<Addressed>,
-    pub once_for: Option<OnceFor>,
-    /// The writer's own incomplete turn this post goes on with: its messages join THAT turn, no new turn.
-    pub continues: Option<Id>,
-    /// The turn this one is made again from. The old turn stays.
-    pub regenerates: Option<Id>,
-    /// The session of a child run this turn started (a link, never a copy).
-    pub started_session: Option<Id>,
-}
-
-/// `talk.turn.post`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PostArgs {
-    pub placing: TurnPlacing,
-    pub parts: Vec<PartArgs>,
-    pub end: End,
-    /// The band the author states for the turn (`core_pack_api::rows::scope::level`; `None`: the place's
-    /// default, PRIVATE). It is a floor the author sets, never a ceiling: the turn is stamped no lower than the
-    /// strictest band of what the act was served (`kept_forms::stamped_level`).
-    pub level: Option<u8>,
 }
 
 /// Extended input for a bound `talk.turn.job_end`: plain `PostArgs` followed by the four bound ids.
@@ -266,20 +180,6 @@ pub struct Posted {
     pub end: End,
 }
 
-/// What `talk.turn.ask_again` asks of the author.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AskHow {
-    GoOn,
-    MakeAgain,
-}
-
-/// The mark on a request turn: which turn its author is asked about, and how.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AskAgain {
-    pub turn: Id,
-    pub how: AskHow,
-}
-
 /// `talk.turn.ask_again`: answers `Posted` (the request turn, no message).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskAgainArgs {
@@ -363,50 +263,6 @@ pub struct LinkOriginArgs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Linked {
     pub room: Id,
-}
-
-/// The row of the kind `talk.turn`, as a hearer reads it with `view.get(&change.key)`: the key's stored id is the
-/// turn's id. Written once; it holds no word of the turn's text.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Turn {
-    pub room: Id,
-    pub session: Id,
-    pub author: Id,
-    pub at: Moment,
-    /// The turn it follows.
-    pub follows: Option<Id>,
-    /// The trunk turn whose thread it sits in.
-    pub thread: Option<Id>,
-    /// The message it answers.
-    pub answers: Option<Id>,
-    /// The people it addresses, resolved under the room's roster.
-    pub addressed_to: Vec<Id>,
-    pub once_for: Option<OnceFor>,
-    pub regenerates: Option<Id>,
-    /// Set on a request turn of `talk.turn.ask_again`.
-    pub asks_again: Option<AskAgain>,
-    pub started_session: Option<Id>,
-    /// The end it was first written with. A later post that `continues` it writes messages; the newest end is on
-    /// the turn's last message.
-    pub end: End,
-    /// Its named mark: `JobEnd` on a turn of `talk.turn.job_end`; `None` on every other turn.
-    pub mark: Option<TurnMark>,
-}
-
-/// The row of the kind `talk.message`: one ordered part of a turn, written once.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Message {
-    pub turn: Id,
-    /// Its place in the turn, from 0.
-    pub order: u32,
-    /// The message before it in the turn.
-    pub parent: Option<Id>,
-    /// The message it answers.
-    pub answers: Option<Id>,
-    /// What it quotes, as a reference (the text is read again under each reader's own view).
-    pub quote: Option<QuoteArgs>,
-    /// Set on the last message a write gave the turn.
-    pub end: Option<End>,
 }
 
 /// `talk.reaction.put` and `talk.reaction.take_back`: the caller's own mark on `turn`, or on one message of it. Whose
@@ -502,24 +358,6 @@ pub struct TurnSeen {
     pub reactions: Vec<ReactionSeen>,
 }
 
-/// Where a page of a room starts: after this time and turn.
-// CHOICE[TALK-Q1]: A, a room is read by time and id, not by walking the head, so no branch hides.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomAfter {
-    pub at: Moment,
-    pub turn: Id,
-}
-
-/// The order a room is read in. `None` in a read: `OldestFirst`, the order every read had before it could choose.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RoomOrder {
-    /// The oldest turn first; `after` a turn: the turns written after it.
-    #[default]
-    OldestFirst,
-    /// The newest turn first (`rows: 1` gives the latest turn); `after` a turn: the turns written before it.
-    NewestFirst,
-}
-
 /// Where a read of a room goes on from: the value a read gave (`read_on`, or `next_after`) unchanged, or a turn's id.
 /// In JSON (the door's text) it is either of them as it is: the object `{"at": .., "turn": ..}` or the id's text;
 /// in the form's bytes, a variant of this enum.
@@ -539,13 +377,6 @@ impl RoomFrom {
             RoomFrom::Turn(turn) => turn,
         }
     }
-}
-
-/// The bytes of a [`RoomFrom`]: a plain enum.
-#[derive(Serialize, Deserialize)]
-enum RoomFromBytes {
-    Read(RoomAfter),
-    Turn(Id),
 }
 
 const ROOM_FROM_SAYS: &str = "any of two values: the value `read_on` (or `next_after`) a read of the room gave, unchanged \
@@ -689,14 +520,6 @@ impl<'de> Deserialize<'de> for BodyLimit {
         }
         u64::deserialize(from).map(BodyLimit)
     }
-}
-
-/// A visible message of a room ask, the turn it belongs to and who asked it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AnsweredLink {
-    pub message: Id,
-    pub turn: Id,
-    pub author: Id,
 }
 
 /// A turn as a read of a room with `limit` gives it: where it stands and what it holds, its bodies cut.
@@ -1176,12 +999,6 @@ pub struct RepliesPage {
     pub next_after: Option<Id>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReadTurnArgs {
-    pub room: Id,
-    pub turn: Id,
-}
-
 /// `None`: no such turn in the reader's view (not there and out of reach read the same).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnRead {
@@ -1241,16 +1058,6 @@ impl Serialize for ExchangePart {
         }
         part.end()
     }
-}
-
-/// `talk.read.span`: the turns after `after` through `through` on one branch, oldest first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReadSpanArgs {
-    pub room: Id,
-    pub after: Id,
-    pub through: Id,
-    pub session: Option<Id>,
-    pub include_forks: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1547,13 +1354,6 @@ pub struct Sample {
 pub struct Sampled {
     pub accepted: bool,
     pub current: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelaySource {
-    pub route: String,
-    pub id: String,
-    pub at: Moment,
 }
 
 // Keep a malformed door source inside the typed call, so the Gate can give

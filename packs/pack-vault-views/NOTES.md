@@ -50,13 +50,12 @@ The section's bounds: `section::a_row_of_the_section_quotes_a_bounded_line_a_cou
   row served: a position, valid when that row is gone. The answer holds no total: a total costs the whole table.
   KNOWN COST, the core's: the Gate's narrowed view reads a range whole from the cursor, narrows it, and only then
   cuts at the limit; the body decodes and marks one window (VIEWS-N5).
-- THE BOARD'S SECTION is PART: one request and one answer are compared byte for byte with the bytes the board's
-  published names give, written out in the test (`section::the_request_and_the_answer_of_the_boards_section_are_the_published_bytes`);
-  the same comparison with the board's own crate as a dev-dependency is OWED after its landing. The filler keeps the
-  board's rules for a filler: a read entry that writes no row and keeps no answer; the entry's name and the core's
-  read power asked for the pack itself; a cell's text is content of the row at the line's key only; the kind of the
-  rows it shows declares a reader rule. A row's line is cut at `views.section.reason_bytes` (160); the rows a count
-  names stop at `rows_max`; `after` is a position. One fill reads one bounded window past `after`; its total and counts are of that window.
+- THE BOARD'S SECTION is PART: its request and its answer are the types of the crate `forms-board`, which keeps their
+  bytes. The filler keeps the board's rules for a filler: a read entry that writes no row and keeps no answer; the
+  entry's name and the core's read power asked for the pack itself; a cell's text is content of the row at the line's
+  key only; the kind of the rows it shows declares a reader rule. A row's line is cut at `views.section.reason_bytes`
+  (160); the rows a count names stop at `rows_max`; `after` is a position. One fill reads one bounded window past
+  `after`; its total and counts are of that window.
 
 ## What the second mend run changed, and why
 
@@ -119,7 +118,7 @@ The section's bounds: `section::a_row_of_the_section_quotes_a_bounded_line_a_cou
 | Who read a sealed row | `context_board/readers.rs` (151) | none | NOT STARTED: VIEWS-N2 |
 | The declaration and the marks' life | `IB/tables.rs` (9) | `declaration.rs`, `lib.rs`, `forms.rs` | REWRITE, DONE |
 | The taps as buttons of a lens file | `IB/actions.rs` (563) | `ViewItem::verbs` names `views.mark` only | REWRITE, NOT STARTED: waits for the pack lens |
-| The INBOX section | `context_board/inbox.rs` (151), `notifications.rs` (6) | `body/section.rs` (82) | REWRITE, PART: called through the Gate by a stand-in of the board's call; the forms are the board crate's own, byte for byte (`section::the_request_and_the_answer_of_the_boards_section_are_the_board_crates_own_forms_byte_for_byte`); the call through the board's own `board.frame.build` is not proved (third mend run) |
+| The INBOX section | `context_board/inbox.rs` (151), `notifications.rs` (6) | `body/section.rs` (82) | REWRITE, PART: called through the Gate by a stand-in of the board's call; the forms are the types of the crate `forms-board`; the call through the board's own `board.frame.build` is not proved (third mend run) |
 | Answer, reopen, the dial | `IB/resolve.rs` (779), `compilation_target.rs` (4) | none | DROP: hiding answers nothing (a mark is the pack's only write) |
 
 Rules of the old files kept: the item's id from the producer and the event (with the place and the row it is
@@ -175,9 +174,9 @@ content: VIEWS-N1, what is left of it). A delete of an item alone leaves the mar
 - The read of a thread's newest event reads that thread's rows whole (no ceiling on the events of one thread).
 - One lens file for each of the four views: not shipped (the pack `lens` gives no place where a pack ships its
   file for a slot of its own). The buttons through `lens.action.resolve` are proved with a card a test proposes.
-- The filler's request and answer are the board crate's own forms, byte for byte (a test with `pack-context-board`
-  as a dev-dependency). The board's own `board.frame.build` draws no line of this section today (VIEWS-N8), so the
-  section's other tests call the filler through a stand-in of the board's call (`tests/vault_views/board_caller.rs`).
+- The filler's request and answer are the types of the crate `forms-board`. The board's own `board.frame.build` draws
+  no line of this section today (VIEWS-N8), so the section's tests call the filler through a stand-in of the board's
+  call (`tests/vault_views/board_caller.rs`).
   The board's names give the section key `vault-views`; the board keys a section by the filler's declared name,
   `views`: a line for the lead.
 - The events of an agent's identity in `views.agent_inbox`: `channels.read` gives threads, and its names say the

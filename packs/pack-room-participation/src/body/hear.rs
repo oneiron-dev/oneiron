@@ -5,7 +5,7 @@
 use super::claim::{line_of, line_rows};
 use super::{RoomBody, encode, id_of_key, over_bound};
 use crate::claim_line::{PostOnALine, PostRead, SkipFor, guard_agent_post};
-use crate::forms::{Cause, PlacingHead, Turn, WakeArgs, Wakes};
+use crate::forms::{Cause, Turn, TurnPlacing, WakeArgs, Wakes};
 use crate::wake_plan::{HeardTurn, RoomValues, wakes_of_a_stretch};
 use crate::{keys, leans_on, receipts, words};
 use core_pack_api::base::fingerprint::Id;
@@ -79,7 +79,8 @@ pub(crate) fn guard_speech(body: &RoomBody, cx: &ActContext, view: &dyn View, po
     // host or takes part; `speech_grounds::ground_to_speak`) is judged from the roster's read and skips with
     // `room.not_in_thread`; until it is there this hook guards the line and the slot's scope only.
     let rows;
-    let read = match postcard::take_from_bytes::<PlacingHead>(&args).map(|(placing, _)| placing.once_for) {
+    // Both verbs' arguments begin with the whole placing.
+    let read = match postcard::take_from_bytes::<TurnPlacing>(&args).map(|(placing, _)| placing.once_for) {
         Err(_) => PostRead::Unreadable,
         Ok(None) => PostRead::NoOnceFor,
         Ok(Some(once_for)) => match line_rows(view, None, &once_for.turn).and_then(|read| line_of(&read).map(|line| (read, line))) {

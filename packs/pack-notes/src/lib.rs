@@ -33,9 +33,11 @@ mod tests;
 
 pub use body::NotesBody;
 
-/// The forms of the port `board.section` as this pack spells them: a test compares them with the offerer's.
+/// The forms of the port `board.section`, from the crate of the forms the pack `context-board` publishes.
 pub mod board_section_forms {
-    pub use crate::body::pad::{Cell, CellValue, Count, Part, SectionAnswer, SectionLayoutState, SectionRequest, TypedRow};
+    pub use forms_board::{
+        Cell, CellValue, Count, Part, SectionAnswer, SectionLayoutState, SectionRequest, TypedRow,
+    };
 }
 pub use declaration::{VERSION, declaration};
 

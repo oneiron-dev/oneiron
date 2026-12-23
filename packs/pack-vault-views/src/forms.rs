@@ -1,10 +1,14 @@
 //! The pack's input and output forms, encoded with postcard, fields in the order written. The names of the forms
-//! are [`names`]. The forms of `board.section` are spelt again from the board's published names (commit fee4aaee).
+//! are [`names`]. The forms of `board.section` are the board's, from the crate `forms-board`.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
+pub use forms_board::{
+    Cell, CellValue, Count, Part, SectionAnswer, SectionLayoutState, SectionRequest, TypedRow,
+    WhoFilter,
+};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -162,86 +166,6 @@ pub struct AgentInboxArgs {
     pub agent: Id,
     pub page: Option<u32>,
     pub after: Option<RowKey>,
-}
-
-// ---- The forms of `board.section`, spelt again from the board's names (fields and variants in its order). ----
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Part {
-    State,
-    Query,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ActorClass {
-    Human,
-    Agent,
-    System,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum WhoFilter {
-    Mine,
-    Actor(Id),
-    Class(ActorClass),
-    Group(Id),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct SectionLayoutState {
-    pub folded: bool,
-    pub keep: Vec<RowKey>,
-    pub who: Option<WhoFilter>,
-    pub status: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SectionRequest {
-    pub part: Part,
-    pub message: Option<String>,
-    pub budget_tokens: u32,
-    pub rows_max: u32,
-    pub after: Option<RowKey>,
-    pub layout: SectionLayoutState,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CellValue {
-    Text(String),
-    Int(i64),
-    Flag(bool),
-    At(Moment),
-    Row(RowKey),
-    Person(Id),
-    Word(Name),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Cell {
-    pub label: String,
-    pub value: CellValue,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TypedRow {
-    pub key: RowKey,
-    pub cells: Vec<Cell>,
-    pub verbs: Vec<Name>,
-    pub pinned: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Count {
-    pub label: String,
-    pub count: u64,
-    pub rows: Vec<RowKey>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct SectionAnswer {
-    pub rows: Vec<TypedRow>,
-    pub total: u64,
-    pub counts: Vec<Count>,
 }
 
 /// Walks every form the declaration names, once each, with the

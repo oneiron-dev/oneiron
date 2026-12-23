@@ -6,7 +6,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
 use pack_context_board::forms::{BuildArgs, Frame, Part};
-use pack_skills::board_section as spelt;
+use pack_skills::board_section::{FILL, PORT};
 use pack_skills::forms::Saved;
 use pack_skills::{PACK, body, declaration, verbs};
 use proofs_host::{Build, Vault};
@@ -22,28 +22,10 @@ fn step(name: &str, part: Part, message: Option<&str>) -> BuildArgs {
     BuildArgs { run: Id::of(TEST, &[b"a run"]), step: Id::of(TEST, &[b"step", name.as_bytes()]), turn: None, part, message: message.map(str::to_owned), budget_tokens: None, base: None, filler: Some(PACK) }
 }
 
-/// The forms this pack spells again are the board's own, byte for byte: one request and one answer.
+/// The port this pack fills and its operation are the board's own, by name.
 #[test]
-fn the_forms_of_the_boards_port_spelt_in_this_pack_are_the_boards_own_byte_for_byte() {
-    use pack_context_board::forms as board;
-    let key = RowKey::by_id(TABLE_ENTITY, Id::of(TEST, &[b"a row"]));
-    let theirs = board::SectionRequest { part: board::Part::Query, message: Some("seeds".into()), budget_tokens: 400, rows_max: 7, after: Some(key.clone()), layout: board::SectionLayoutState { folded: true, keep: vec![key.clone()], who: Some(board::WhoFilter::Class(board::ActorClass::Agent)), status: vec!["in_use".into()] } };
-    let ours = spelt::SectionRequest { part: spelt::Part::Query, message: Some("seeds".into()), budget_tokens: 400, rows_max: 7, after: Some(key.clone()), layout: spelt::SectionLayoutState { folded: true, keep: vec![key.clone()], who: Some(spelt::WhoFilter::Class(spelt::ActorClass::Agent)), status: vec!["in_use".into()] } };
-    assert_eq!(postcard::to_allocvec(&ours).unwrap(), postcard::to_allocvec(&theirs).unwrap());
-    let cells = |text: &str| (text.to_owned(), 7i64, true, key.clone(), Id::of(TEST, &[b"a person"]), verbs::GET);
-    let (text, int, flag, row, person, word) = cells("a skill");
-    let theirs = board::SectionAnswer {
-        rows: vec![board::TypedRow { key: key.clone(), cells: vec![board::Cell { label: "skill".into(), value: board::CellValue::Text(text.clone()) }, board::Cell { label: "n".into(), value: board::CellValue::Int(int) }, board::Cell { label: "f".into(), value: board::CellValue::Flag(flag) }, board::Cell { label: "r".into(), value: board::CellValue::Row(row.clone()) }, board::Cell { label: "p".into(), value: board::CellValue::Person(person) }, board::Cell { label: "w".into(), value: board::CellValue::Word(word.clone()) }], verbs: vec![verbs::GET, verbs::LOAD], pinned: true }],
-        total: 3,
-        counts: vec![board::Count { label: "in_use".into(), count: 3, rows: vec![key.clone()] }],
-    };
-    let ours = spelt::SectionAnswer {
-        rows: vec![spelt::TypedRow { key: key.clone(), cells: vec![spelt::Cell { label: "skill".into(), value: spelt::CellValue::Text(text) }, spelt::Cell { label: "n".into(), value: spelt::CellValue::Int(int) }, spelt::Cell { label: "f".into(), value: spelt::CellValue::Flag(flag) }, spelt::Cell { label: "r".into(), value: spelt::CellValue::Row(row) }, spelt::Cell { label: "p".into(), value: spelt::CellValue::Person(person) }, spelt::Cell { label: "w".into(), value: spelt::CellValue::Word(word) }], verbs: vec![verbs::GET, verbs::LOAD], pinned: true }],
-        total: 3,
-        counts: vec![spelt::Count { label: "in_use".into(), count: 3, rows: vec![key] }],
-    };
-    assert_eq!(postcard::to_allocvec(&ours).unwrap(), postcard::to_allocvec(&theirs).unwrap());
-    assert_eq!((spelt::PORT, spelt::FILL), (pack_context_board::port::SECTION, pack_context_board::port::FILL));
+fn the_port_this_pack_fills_and_its_operation_are_the_boards_own_names() {
+    assert_eq!((PORT, FILL), (pack_context_board::port::SECTION, pack_context_board::port::FILL));
 }
 
 /// The board section of found skills: the real board builds the query part of a frame for a turn's message, and

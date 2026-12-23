@@ -248,6 +248,9 @@ before G50.
 - `Who` gained `cards_refused: Option<Name>` AT ITS END (third run): `Some(room.over_bound)` when the vault holds
   more cards than one read takes; `cards` is then empty. The pack's own Grant asks for `tasks.list` (third run).
 - `room.who`, the card's five verbs, the kinds, the five keys and every form: `src/forms.rs` and `src/lib.rs`.
-- It leans on: `talk` (the kind `talk.turn` and its form `Turn`; the first fields of `TurnPlacing`; the verbs
-  `talk.turn.post`, `talk.stream.begin`), `agent-dispatch` (`dispatch.wake`, `WakeArgs`), `tasks` (`tasks.list`, `ListArgs` with its cursor `after`; of `TasksSeen` the length of its list and, where it is empty, `next`), each spelt again in
-  `src/forms.rs` and marked `NAMES[...]`. The bytes of `ListArgs` and of an empty `TasksSeen` are compared with `tasks`' own forms in the tests; `talk`'s and `agent-dispatch`'s are not yet.
+- It leans on: `talk` (the kind `talk.turn` and its form `Turn`; `TurnPlacing`, which both posts begin with; the verbs
+  `talk.turn.post`, `talk.stream.begin`) and `agent-dispatch` (`dispatch.wake`, `WakeArgs`), whose forms are the types of
+  the crates `forms-talk` and `forms-dispatch`; and on `tasks` (`tasks.list`, `ListArgs` with its cursor `after`; of
+  `TasksSeen` the length of its list and, where it is empty, `next`), whose two forms the crate `forms-tasks` does not
+  hold yet: they are spelt again in `src/forms.rs`, marked `NAMES[tasks]`, and the bytes of `ListArgs` and of an empty
+  `TasksSeen` are compared with `tasks`' own forms in the tests.

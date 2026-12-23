@@ -15,7 +15,7 @@ use crate::declaration::{WRITER_FILE, WRITER_TEXT};
 use crate::fold_ledger::FoldRecord;
 use crate::forms::board_forms::FoldArgs;
 use crate::forms::{CompactArgs, CompactAsked, LandOrder, Landing, StubPut, WriteOrder, Written};
-use crate::model_forms::{Bind, CallAnsweredHead, CallAsked, Finish, Message, Part, Role};
+use crate::model_forms::{Bind, CallAnswered, CallAsked, Finish, Message, Part, Role};
 use crate::summary_checks::{self, CheckPolicy, SealedSpan, SummaryCheck};
 use crate::{board, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -917,8 +917,12 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
         }
         .encode(),
     ) {
-        InnerCall::Done(bytes) => postcard::from_bytes::<CallAnsweredHead>(&bytes)
-            .map_err(|_| unreadable("the writer's answer"))?,
+        // The Gate keeps no answer of this verb: what is handed here was written in this run, whole.
+        InnerCall::Done(bytes) => {
+            postcard::take_from_bytes::<CallAnswered>(&bytes)
+                .map_err(|_| unreadable("the writer's answer"))?
+                .0
+        }
         InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
         InnerCall::DoneNotAtHand(_) | InnerCall::Refused(_) => {
             return give_up(words::WRITER_UNREACHABLE);

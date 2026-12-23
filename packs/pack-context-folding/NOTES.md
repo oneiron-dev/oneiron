@@ -164,9 +164,9 @@ Beside the gate:
   `after_a_close_a_reopen_and_a_tick_the_mark_stands_once_and_an_overlapping_mark_is_refused`,
   `a_reader_without_the_power_and_a_member_of_another_place_neither_mark_nor_see_the_run`,
   `with_the_body_switched_off_an_erase_of_a_turn_takes_the_mark_and_its_note_from_every_stored_row`.
-- The port `board.section` of the landed board: `a_frame_built_with_the_filler_fold_shows_the_readers_pending_marks_by_handle_and_no_note`;
-  the copied forms byte for byte: `the_board_forms_this_pack_spells_again_read_the_bytes_of_the_boards_own_crate`,
-  `the_hub_forms_this_pack_spells_again_read_the_bytes_of_the_hubs_own_crate`.
+- The port `board.section` of the landed board: `a_frame_built_with_the_filler_fold_shows_the_readers_pending_marks_by_handle_and_no_note`.
+  The board's forms and the hub's are the types of the crates `forms-board` and `forms-model-call`, which keep their
+  bytes (`kept_bytes.tsv`).
 - One fold in flight, not one fold ever (mend; old `compaction/driver/mod.rs` 609 to 615):
   `one_run_folds_twice_one_fold_after_the_other_the_second_epoch_past_the_first`,
   `a_run_whose_fold_ended_kept_raw_folds_again_at_its_next_ask`,
@@ -319,8 +319,9 @@ Beside the gate:
 | its own due rows (DROP): `idle_fold/tables.rs` (39); the wait rows and the weekly pass's writes: `idle_fold/mod.rs` lines 136 to 224 | 128 | `body/idle.rs` |
 | its own receipts and index (DROP): `compaction/tables.rs` (45) | 45 | none: receipts are the Gate's |
 | the declaration (REWRITE, no old file) | 0 | `declaration.rs`, `lib.rs`, `forms.rs` |
-The spine is 1,721 lines (of them 100 are the board's forms and 100 the hub's call forms spelt again) for about
-1,915 old lines of storage, answers, driver and landing, plus a declaration the old code did not have.
+The spine was 1,721 lines when they were counted (of them 100 the board's forms and 100 the hub's call forms, which
+stand now in the crates `forms-board` and `forms-model-call`) for about 1,915 old lines of storage, answers, driver
+and landing, plus a declaration the old code did not have.
 
 ## What stays after an erase, and why
 - An erase of a turn takes every row of this pack that names it: a pending mark, a stub, an ask (rows of tables with
@@ -408,9 +409,8 @@ The spine is 1,721 lines (of them 100 are the board's forms and 100 the hub's ca
   `talk.read.turn`): the log is handed in as row keys; its texts are read as Memory records of the fixture.
 
 ### The outside reading's lines not reached in the eighth run, each with its reason
-- MED 28 (the hub's `partial` dropped): to read it the pack would spell three more of the hub's forms again (`Usage`,
-  `ServedBy`, `Failure`) before it; not reached in the run's minutes. Until then a partial answer that passes the
-  checks may land.
+- MED 28 (the hub's `partial` dropped): the pack reads the hub's whole answer now (`CallAnswered` of the crate
+  `forms-model-call`), `partial` with it, and does not look at it yet: a partial answer that passes the checks may land.
 - MED 31 (a cancelled work key enqueued again makes nothing): FOLD-WORK-CANCELLED stays filed; with the flight row
   now content-free, the Owner's next ask after a cancel still finds the ask in flight. Not reached.
 - MED 29 (unmark's declared undo `fold.mark` makes a new handle): (run 11) MENDED: `fold.unmark` declares `Unstated`

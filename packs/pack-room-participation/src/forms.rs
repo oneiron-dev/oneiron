@@ -5,6 +5,8 @@
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
+pub use forms_dispatch::{Cause, WakeArgs};
+pub use forms_talk::{OnceFor, OnceScope, Turn, TurnPlacing};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -36,22 +38,6 @@ pub const ROWS_READ_CEILING: usize = 4096;
 
 /// The id of a card: ONE current card for each agent and thread of a room.
 pub const PURPOSE_CARD: Purpose = Purpose::new("room.offer.id");
-
-// ---- `talk`'s forms, spelt again: NAMES[talk] ----
-
-/// `talk`'s `OnceScope`: the one answer of its author, or of anybody.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum OnceScope {
-    Author,
-    All,
-}
-
-/// `talk`'s `OnceFor`: "this post is the one answer to `turn`".
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct OnceFor {
-    pub turn: Id,
-    pub scope: OnceScope,
-}
 
 // ---- the claim line ----
 
@@ -297,64 +283,7 @@ pub struct Wakes {
     pub wakes: u32,
 }
 
-// ---- the forms of other packs this pack reads or sends, spelt again ----
-
-/// `talk`'s `End`. NAMES[talk]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum End {
-    Complete,
-    Incomplete,
-}
-
-/// `talk`'s `AskHow` and `AskAgain`. NAMES[talk]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AskHow {
-    GoOn,
-    MakeAgain,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AskAgain {
-    pub turn: Id,
-    pub how: AskHow,
-}
-
-/// `talk`'s row of one turn, as a hearer reads it: the stamped fields, no word of the text. NAMES[talk]
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Turn {
-    pub room: Id,
-    pub session: Id,
-    pub author: Id,
-    pub at: Moment,
-    pub follows: Option<Id>,
-    pub thread: Option<Id>,
-    pub answers: Option<Id>,
-    pub addressed_to: Vec<Id>,
-    pub once_for: Option<OnceFor>,
-    pub regenerates: Option<Id>,
-    pub asks_again: Option<AskAgain>,
-    pub started_session: Option<Id>,
-    pub end: End,
-}
-
-/// `talk`'s `Addressed`. NAMES[talk]
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Addressed {
-    Person(Id),
-    Handle(String),
-}
-
-/// The first fields of `talk`'s `TurnPlacing`, which both `PostArgs` and `StreamBeginArgs` begin with: what the hook
-/// reads of a post, up to its `once_for`. NAMES[talk]
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlacingHead {
-    pub room: Id,
-    pub thread: Option<Id>,
-    pub head: Option<Id>,
-    pub answers: Option<Id>,
-    pub addressed: Vec<Addressed>,
-    pub once_for: Option<OnceFor>,
-}
+// ---- the two forms of `tasks.list`, spelt again: the crate `forms-tasks` does not hold them yet ----
 
 /// `tasks`' `ListArgs`: the open tasks of one person made from one thread. `role` is that pack's `Role` by its
 /// number in the form ([`TASKS_ROLE_TASK`]). NAMES[tasks]
@@ -386,23 +315,4 @@ pub fn task_page(seen: &[u8]) -> Option<crate::claim_line::TaskPage<Id>> {
     }
     let (_more, _unreadable, next) = postcard::from_bytes::<(bool, u32, Option<Id>)>(rest).ok()?;
     Some(next.map_or(TaskPage::End, TaskPage::GoOnAfter))
-}
-
-/// `agent-dispatch`'s `Cause` and `WakeArgs`. This pack names the agent and the cause; the line, the class, the
-/// job and `from` are left `None` (their forms are that pack's; `None` is one byte whatever the form).
-/// NAMES[agent-dispatch]
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Cause {
-    pub kind: core_pack_api::base::register::Name,
-    pub row: RowKey,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WakeArgs {
-    pub agent: Id,
-    pub cause: Cause,
-    pub line: Option<RowKey>,
-    pub class: Option<u8>,
-    pub job: Option<u8>,
-    pub from: Option<RowKey>,
 }

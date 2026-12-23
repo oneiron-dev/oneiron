@@ -1,8 +1,7 @@
 //! The filler of `board.section` through the Gate: the reader's slice as typed rows, called as the board calls.
 
 use crate::*;
-use pack_vault_views::forms::{ActorClass, Cell, CellValue, Count, Part, SectionAnswer, SectionLayoutState, SectionRequest, TypedRow, WhoFilter};
-use core_pack_api::rows::scope::Moment;
+use pack_vault_views::forms::{Part, SectionAnswer, SectionLayoutState, SectionRequest};
 
 fn request(part: Part) -> SectionRequest {
     SectionRequest { part, message: None, budget_tokens: 1_000, rows_max: 16, after: None, layout: SectionLayoutState::default() }
@@ -34,37 +33,4 @@ fn a_fill_of_the_section_counts_the_whole_slice_whatever_the_window_and_after_re
         fills += 1;
     }
     assert_eq!((read, fills), (items, 3), "five rows in three fills, each row once, in the order of the keys");
-}
-
-/// The port's two forms are the board crate's own, byte for byte: a request and an answer that use every field
-/// and a case of each enum written by this crate read as the board's types, and the board's bytes of them are this
-/// crate's bytes.
-#[test]
-fn the_request_and_the_answer_of_the_boards_section_are_the_board_crates_own_forms_byte_for_byte() {
-    use pack_context_board::forms as board;
-    let key = RowKey::new(Name::new("views.activity_item"), vec![1, 2]);
-    let request = SectionRequest {
-        part: Part::Query,
-        message: Some("hi".into()),
-        budget_tokens: 1_200,
-        rows_max: 16,
-        after: Some(key.clone()),
-        layout: SectionLayoutState { folded: true, keep: vec![key.clone()], who: Some(WhoFilter::Class(ActorClass::Agent)), status: vec!["new".into()] },
-    };
-    let ours = postcard::to_allocvec(&request).expect("plain data");
-    let theirs: board::SectionRequest = postcard::from_bytes(&ours).expect("the board reads this crate's request");
-    assert_eq!(postcard::to_allocvec(&theirs).expect("plain data"), ours, "the request, byte for byte");
-    let answer = SectionAnswer {
-        rows: vec![TypedRow {
-            key: key.clone(),
-            cells: vec![Cell { label: "at".into(), value: CellValue::At(Moment(7)) }, Cell { label: "line".into(), value: CellValue::Text("x".into()) }],
-            verbs: vec![verbs::MARK],
-            pinned: true,
-        }],
-        total: 3,
-        counts: vec![Count { label: "new".into(), count: 2, rows: vec![key] }],
-    };
-    let ours = postcard::to_allocvec(&answer).expect("plain data");
-    let theirs: board::SectionAnswer = postcard::from_bytes(&ours).expect("the board reads this crate's answer");
-    assert_eq!(postcard::to_allocvec(&theirs).expect("plain data"), ours, "the answer, byte for byte");
 }

@@ -34,8 +34,9 @@ a file's path and the content hash, after asserting where they sat; and the same
 through a held act (an_erase_of_a_version_an_agent_saved_through_a_held_act_leaves_no_word_of_it).
 
 Other doors proved through the base host: THE BOARD'S SECTION OF FOUND SKILLS AGAINST THE REAL BOARD
-(the_real_board_builds_a_frame_whose_skills_section_shows_the_skill_in_use_that_the_turns_message_finds, with the
-board's forms compared byte for byte: the_forms_of_the_boards_port_spelt_in_this_pack_are_the_boards_own_byte_for_byte);
+(the_real_board_builds_a_frame_whose_skills_section_shows_the_skill_in_use_that_the_turns_message_finds; the port's forms
+are the types of the crate `forms-board`, which keeps their bytes, and its two names are the board's:
+the_port_this_pack_fills_and_its_operation_are_the_boards_own_names);
 every move of the life in one walk, one version in use at most after each
 (after_every_move_of_a_walk_through_the_life_the_name_has_one_version_in_use_at_most); design choice 9 on two machines
 (below); the fork law (a_fork_takes_its_own_name_names_its_parent_keeps_the_text_the_needs_and_the_tier_and_the_parent_stands);
@@ -116,7 +117,7 @@ an_erase_of_one_loads_record_takes_the_row_it_is_looked_up_by_and_that_runs_next
 | the declaration, the names, the forms, the life (`declaration.rs`, `lib.rs`, `forms.rs`, `life.rs`) | 695 | the REWRITE row: `skill/tables.rs` 81, `skill/mod.rs` 99, `skill_convert/tables.rs` 8, `skill_convert/mod.rs` 90, `oneiron-store/src/write_envelope/skill_record/` 1,577, `oneiron-verb-wire/src/skill/` 150, `oneiron-records/src/skill/` 112: 2,117 |
 | save, fork, the state after the fit, the life moves, the settle of two versions in use, the load and its Record, the hook, the tier of a name (`body/mod.rs`, `body/write.rs`) | about 790 | `skill/doors.rs` 622, `skill_hub/install_transition.rs` 269, of the load `skill/loaded_revision.rs` 136 and the exact-load door of `skill/pack_load.rs` (about 150 of 729), the file check of `store/skill_package/folder.rs` 550-565 (16): about 1,200 |
 | get, list, find with the site filter and the port, loads, call (`body/read.rs`) | 191 | the read doors of `skill_hub/site.rs` (about 250 of 385) and of `skill/call.rs` (about 250 of 487, the resolve; the run is the runner's): about 500 |
-| the board's section of found skills: the port's forms spelt again, the window, the entry (`board_section.rs` 114 of code, and 38 lines of `body/read.rs`) | 152 | `context_board/capabilities.rs` 161 |
+| the board's section of found skills: the port's forms (then 114 lines of `board_section.rs` with the window; now the crate `forms-board`), the window, the entry (38 lines of `body/read.rs`) | 152 | `context_board/capabilities.rs` 161 |
 | total | about 3,680 (the files' lines; the budget tool counts 3,672 as code) | about 6,140 |
 
 ## Rules of the old files, and where they stand

@@ -1,5 +1,6 @@
-//! The list of tasks a block may show: the forms of `tasks.list`, spelled again from its published names, byte for byte
-//! (a pack's crate names no other pack's crate). `hosts/home/tests/context_definition.rs` reads
+//! The list of tasks a block may show: the pages of `tasks.list`, each task of them the published `TaskSeen` of the crate
+//! `forms-tasks`. That crate holds neither the verb's input nor what stands around a page's tasks yet: both are spelled
+//! here from `packs/pack-tasks/src/forms.rs` (`ListQuery`, `TasksSeen`). `hosts/home/tests/context_definition.rs` reads
 //! an answer of the real verb.
 
 use super::sources::encoded;
@@ -8,10 +9,10 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::definition::{CellTest, Query};
 use core_pack_api::rows::memory::TABLE_ENTITY;
-use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
+use forms_tasks::TaskSeen;
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 
 pub(super) const LIST: Name = Name::new("tasks.list");
 
@@ -21,7 +22,7 @@ const LIVE: &str = "live";
 /// asked to: the cell is a task's number in it, and the first one made has the lowest.
 const MADE: &str = "made";
 
-/// The input of the list.
+/// The input of the list: `tasks`' `ListQuery`.
 #[derive(Serialize)]
 struct Input {
     asked: Option<Id>,
@@ -157,169 +158,6 @@ pub(super) fn whole(
     Ok(list)
 }
 
-#[derive(Clone, Copy, Deserialize)]
-enum Role {
-    Task,
-    Goal,
-    Milestone,
-    Habit,
-    Checkin,
-    Ask,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-enum State {
-    Open,
-    Assigned,
-    Taken,
-    Blocked,
-    Unconfirmed,
-    Done,
-    Failed,
-    Cancelled,
-    Forked,
-    Asked,
-    Settled,
-    Withdrawn,
-}
-
-type AskOption = (String, String);
-type Judged = (u32, Id);
-
-#[derive(Deserialize)]
-enum Decide {
-    First,
-    All { _answer: String },
-    AtLeast { _count: u16, _answer: String },
-}
-
-#[derive(Deserialize)]
-struct AskSpec {
-    _what: String,
-    _options: Vec<AskOption>,
-    _rec: Option<AskOption>,
-    _who: Vec<Id>,
-    _need: u16,
-    _decide: Option<Decide>,
-    _until: Option<Moment>,
-    _default: Branch,
-    _consult: bool,
-}
-
-#[derive(Deserialize)]
-enum Branch {
-    Proceed,
-    Hold,
-    AskMe,
-}
-
-#[derive(Deserialize)]
-enum Settled {
-    Decided { _option: String },
-    Collected { _words: Vec<(Id, String)> },
-    ByDefault { _branch: Branch },
-    NoAnswer,
-    No,
-    Conflict,
-}
-
-#[derive(Deserialize)]
-struct Brief {
-    _objective: String,
-    _intent: String,
-    _limits: Vec<String>,
-    _read_first: Vec<String>,
-    _done_means: Vec<String>,
-    _ask_when: Vec<String>,
-}
-
-#[derive(Deserialize)]
-enum Outcome {
-    Done,
-    Failed,
-}
-
-#[derive(Deserialize)]
-struct ResultSeen {
-    _outcome: Outcome,
-    _text: String,
-    _attempt: Option<Id>,
-    _by: Id,
-    _behind: Option<Id>,
-    _judged: Option<Judged>,
-}
-
-#[derive(Deserialize)]
-struct WordSeen {
-    _by: Id,
-    _option: String,
-    _evidence: Vec<Id>,
-    _counted: bool,
-}
-
-#[derive(Deserialize)]
-struct AskSeen {
-    _asker: Id,
-    _spec: AskSpec,
-    _words: Vec<WordSeen>,
-    _settlement: Option<Settled>,
-}
-
-#[derive(Deserialize)]
-struct TaskSeen {
-    _task: Id,
-    line: String,
-    role: Role,
-    state: State,
-    ready: bool,
-    parent: Option<Id>,
-    waits_on: Vec<Id>,
-    due: Option<Moment>,
-    _type_ref: Option<Id>,
-    owner: Option<Id>,
-    assignee: Option<Id>,
-    _holder: Option<Id>,
-    _attempt: Option<Id>,
-    _partner: Option<Id>,
-    _open_to_take: bool,
-    _watch: bool,
-    blocked_on: Vec<Id>,
-    _fork: Option<(Id, Id)>,
-    _brief: Option<Brief>,
-    _result: Option<ResultSeen>,
-    _ask: Option<AskSeen>,
-    key: RowKey,
-    _done_at: Option<Moment>,
-}
-
-fn role(role: Role) -> Name {
-    match role {
-        Role::Task => Name::new("task"),
-        Role::Goal => Name::new("goal"),
-        Role::Milestone => Name::new("milestone"),
-        Role::Habit => Name::new("habit"),
-        Role::Checkin => Name::new("checkin"),
-        Role::Ask => Name::new("ask"),
-    }
-}
-
-fn state(state: State) -> Name {
-    match state {
-        State::Open => Name::new("open"),
-        State::Assigned => Name::new("assigned"),
-        State::Taken => Name::new("taken"),
-        State::Blocked => Name::new("blocked"),
-        State::Unconfirmed => Name::new("unconfirmed"),
-        State::Done => Name::new("done"),
-        State::Failed => Name::new("failed"),
-        State::Cancelled => Name::new("cancelled"),
-        State::Forked => Name::new("forked"),
-        State::Asked => Name::new("asked"),
-        State::Settled => Name::new("settled"),
-        State::Withdrawn => Name::new("withdrawn"),
-    }
-}
-
 fn cell(label: &str, value: CellValue) -> Cell {
     Cell {
         label: label.to_owned(),
@@ -329,16 +167,12 @@ fn cell(label: &str, value: CellValue) -> Cell {
 
 /// The task the list gave these bytes of.
 fn task(seen: TaskSeen, given: &[u8]) -> Task {
-    let ended = matches!(
-        seen.state,
-        State::Done | State::Failed | State::Cancelled | State::Settled | State::Withdrawn
-    );
     let mut cells = vec![
         cell("line", CellValue::Text(seen.line)),
-        cell("state", CellValue::Word(state(seen.state))),
-        cell("role", CellValue::Word(role(seen.role))),
+        cell("state", CellValue::Word(Name::new(seen.state.word()))),
+        cell("role", CellValue::Word(Name::new(seen.role.word()))),
         cell("ready", CellValue::Flag(seen.ready)),
-        cell(LIVE, CellValue::Flag(!ended)),
+        cell(LIVE, CellValue::Flag(!seen.state.is_end())),
     ];
     cells.extend(seen.due.map(|due| cell("due", CellValue::At(due))));
     let people = [("owner", seen.owner), ("assignee", seen.assignee)];
@@ -376,6 +210,7 @@ fn page(answer: &[u8]) -> Option<Page> {
         tasks.push(task(seen, &rest[..rest.len() - after.len()]));
         rest = after;
     }
+    // What `TasksSeen` says after its tasks: `more`, `unreadable` and `next`.
     type End = (bool, u32, Option<Id>);
     let ((_, unreadable, next), _) = postcard::take_from_bytes::<End>(rest).ok()?;
     Some(Page {
@@ -390,6 +225,7 @@ mod tests {
     use super::*;
     use core_pack_api::base::fingerprint::Purpose;
     use core_pack_api::definition::SortKey;
+    use forms_tasks::{AskSeen, AskSpecFirst, DefaultBranch, Settled};
 
     fn id(number: u8) -> Id {
         Id::of(Purpose::new("board.tests"), &[&[number]])
@@ -449,5 +285,32 @@ mod tests {
             .map(|state| CellValue::Flag(![5, 6, 7, 10, 11].contains(&state)))
             .collect();
         assert_eq!((cells(MADE), cells(LIVE)), (made, live));
+    }
+
+    /// An ask that was answered in words, with no option picked, is a task of the list as any other: the page that
+    /// holds it reads.
+    #[test]
+    fn a_page_that_holds_an_ask_settled_in_words_reads() {
+        let bytes = answer(10..11, None);
+        let (mut tasks, end) =
+            postcard::take_from_bytes::<Vec<(u32, TaskSeen)>>(&bytes).expect("one task");
+        tasks[0].1.ask = Some(AskSeen {
+            asker: id(1),
+            spec: AskSpecFirst {
+                what: "Which bed first?".to_owned(),
+                options: Vec::new(),
+                rec: None,
+                who: vec![id(2)],
+                need: 0,
+                decide: None,
+                until: None,
+                default: DefaultBranch::Hold,
+                consult: false,
+            },
+            words: Vec::new(),
+            settlement: Some(Settled::InWords),
+        });
+        let page = page(&[encoded(&tasks), end.to_vec()].concat()).expect("the page reads");
+        assert_eq!(page.tasks.len(), 1);
     }
 }

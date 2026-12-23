@@ -12,6 +12,7 @@ use core_pack_api::document::{OpId, TextCursor, Version};
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
+pub use forms_talk::RelaySource;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -365,13 +366,6 @@ pub struct CarryFields {
     pub not_shown: u32,
     /// Whether it is sealed. An archived note's status does not say.
     pub sealed: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelaySource {
-    pub route: String,
-    pub id: String,
-    pub at: Moment,
 }
 
 // Keep a malformed door source inside the typed call, so the Gate can give

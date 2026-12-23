@@ -11,6 +11,8 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-board = { path = "../forms-board" }
+forms-talk = { path = "../forms-talk" }
 serde = { workspace = true }
 postcard = { workspace = true }
 

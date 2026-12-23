@@ -1,15 +1,15 @@
 //! The pack's turns and messages as the core's kept rows (need G50, landed): the four kinds `memory.conversation`,
 //! `memory.session`, `memory.turn` and `memory.message` carry the fields the core reads; the brief's other fields
-//! travel in each row's `kept`, this pack's own stored form, which the core never reads. Pure values: nothing here
-//! reads a row or a clock.
+//! travel in each row's `kept`, this pack's own stored form (`TurnKept`, `MessageKept` of the crate `forms-talk`), which
+//! the core never reads. Pure values: nothing here reads a row or a clock.
 
-use crate::forms::{AskAgain, End, Message, OnceFor, QuoteArgs, Turn, TurnMark};
+use crate::forms::{Message, Turn};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::conversation::{ConversationId, MessageBody, MessageId, SessionId, TurnBody, TurnId, conversation_key, message_key, turn_key};
 use core_pack_api::rows::form::{decode, encode};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Row, RowKey};
-use serde::{Deserialize, Serialize};
+pub use forms_talk::{MessageKept, TurnKept};
 
 /// The purpose a room's conversation id is made under: one conversation for each room, from the room's id alone.
 pub const PURPOSE_CONVERSATION: Purpose = Purpose::new("talk.conversation");
@@ -22,42 +22,6 @@ pub fn conversation_of(room: Id) -> ConversationId {
 /// The prefix every kept row of a room's conversation starts with (a scan of one table by it reads that room's).
 pub fn conversation_prefix(room: Id) -> Vec<u8> {
     conversation_of(room).0.to_stored().to_vec()
-}
-
-/// What a turn keeps beside the core's fields: the brief's fields the core does not read.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnKept {
-    pub room: Id,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answers: Option<Id>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub addressed_to: Vec<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub once_for: Option<OnceFor>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub regenerates: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asks_again: Option<AskAgain>,
-    /// A child run's session, as a link (the brief's section 2): a session of the runner's, not a row of the four.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_session: Option<Id>,
-    pub end: End,
-    /// The turn's named mark (`talk.turn.job_end`); a turn written before the mark reads `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mark: Option<TurnMark>,
-}
-
-/// What a message keeps beside the core's fields.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MessageKept {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answers: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quote: Option<QuoteArgs>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end: Option<End>,
 }
 
 /// The band a turn and its messages are stamped at: the author's stated band (one of the four the core names; any
