@@ -20,7 +20,7 @@ use core_pack_api::{
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 4, 0);
+pub const VERSION: Version = Version::new(0, 5, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");

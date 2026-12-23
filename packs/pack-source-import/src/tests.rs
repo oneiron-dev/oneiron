@@ -500,7 +500,7 @@ fn history_file_preserves_helper_parent_and_antigravity_format_gathers() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.4.0 225dbfc9e7a1fe4fa74814c59a7e7d4ebd1026af8f29caf3877299f804c4559d",
+        "0.5.0 f74a4a6ef27a9c67fe0c599b4ff02f35aa6c42f9fd8157e53fbedd54a0dd7f24",
     );
 }
 
