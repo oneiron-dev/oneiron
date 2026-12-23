@@ -3,10 +3,11 @@
 use core_pack_api::decls::schedule::Trigger;
 use host_home::linked::linked;
 use host_node::door;
-use proofs_host::program::{Seat, now_ms, read, text, wait_for, with};
+use host_node::hook::REPLY_VIEW_VAR;
+use proofs_host::program::{Seat, now_ms, read, said, text, wait_for, with};
 use proofs_host::seats::clock::Clock;
 use proofs_host::seats::{Company, id, key_of, shows};
-use proofs_host::{refuses, shows};
+use proofs_host::{output_of, refuses, shows};
 use serde_json::{Value, json};
 
 fn status(c: &Company, order: &Value) -> Value {
@@ -274,7 +275,10 @@ fn other_seat_sees_no_ids_amounts_or_handles() {
     }
     let result = json!({"order": order});
     refuses!(c.refused(other, "gpu.result.read", result) => "gpu.result_denied");
-    let briefing = c.briefing(other, &c.team.room, "other", "");
+    // Asked for full ids: what leaked would stand in it as it is looked for here.
+    let args = ["start", "--session", "other", "--query", ""];
+    let mut start = c.hook(other, &c.team.room, &args);
+    let briefing = said(output_of(start.env(REPLY_VIEW_VAR, "whole")));
     for hidden in [&order, &item["report"], &item["handle"], request, &hold] {
         assert!(!briefing.contains(text(hidden)), "{briefing}");
     }

@@ -75,6 +75,9 @@ fn start(i: &Input<'_>) -> Result<String, String> {
     let output = Command::new(i.program)
         .env_clear()
         .env(door::DOOR_VAR, i.door)
+        // Read here before a model reads it: the recall's heading and the reads its lines name
+        // are found by full ids, which a start shows only when asked.
+        .env(hook::REPLY_VIEW_VAR, hook::FULL_VIEWS[0])
         .envs(handoff.map(|choice| (hook::HANDOFF_VAR, choice.word())))
         .arg("--as")
         .arg(i.key)

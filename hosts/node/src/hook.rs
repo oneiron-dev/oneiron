@@ -107,7 +107,8 @@
 //!   count (the handover by its title, the memory notes, the kept turns, each by its ids). Once the turn is opened the
 //!   folder notes the room, so a later start of the session posts in its last request as before and reads no sign. A
 //!   start with no key folder does as before: its opening is posted before the carried block is read.
-//!   THE SHORT NUMBERS OF THE VAULT (row start-names-vault-ids-once): with [`REPLY_VIEW_VAR`] `model`, every call asks
+//!   THE SHORT NUMBERS OF THE VAULT (row start-names-vault-ids-once; with nothing set since row
+//!   mcp-and-start-show-the-model-view): unless [`REPLY_VIEW_VAR`] asks for full ids ([`FULL_VIEWS`]), every call asks
 //!   the door for its short numbers beside the full ids, and the lines are printed with them: a person, a room or a
 //!   note is `Name (number)` where the opening first names it and the number alone after that; a number stands alone
 //!   in the JSON of a call. What the start keeps, posts and asks for holds full ids in every view ([`model_start`]).
@@ -122,7 +123,9 @@
 //!   recall (the door's `calls`: the search, the plans, one page of the room as headers, the asks), and the plan's
 //!   text read with the post that opens the turn (`calls` again). Only when the page holds a turn the start may show
 //!   (one the words may find, or the person's own whose end was not kept) are two more: the proofs for those turns
-//!   and their reads whole; a turn it cannot show is never read past its header.
+//!   and their reads whole; a turn it cannot show is never read past its header. Unless full ids are asked for
+//!   ([`FULL_VIEWS`]), the names of the people and the rooms are read too: with the recall, in its request, by a start
+//!   that names no session; in two requests more by one that names its session, when its lines show anybody unnamed.
 //! - `[--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>]`: the turn from the standard input (plain text, or
 //!   Claude Code's `Stop` JSON, whose `transcript_path` gives what was asked and what was said) is kept as a turn of
 //!   the person in the room (`talk.turn.post`): it goes on with the open turn its OWN session's last start opened
@@ -237,10 +240,14 @@ pub const TABLE_VAR: &str = "ONEIRON_TABLE";
 /// (row tasks-repeat-shows-result-and-check): `result` (as when unset), `none` or `history`. A word this host does not
 /// know shows what `result` shows: it never widens the start.
 pub const HANDOFF_VAR: &str = "ONEIRON_TASK_HANDOFF";
-/// The variable that says how a seat is shown what the vault holds: `model` for the vault's short numbers, each with
-/// its name where a start first shows it (row start-names-vault-ids-once). With any other word, or none, a start is
-/// shown with full ids, as before.
+/// The variable that says how a seat is shown what the vault holds. With nothing set, `model`, or a word this host does
+/// not know, a start shows the vault's short numbers, each with its name where it first stands (rows
+/// start-names-vault-ids-once, mcp-and-start-show-the-model-view). Full ids are what somebody asks for, by one of
+/// [`FULL_VIEWS`].
 pub const REPLY_VIEW_VAR: &str = "ONEIRON_REPLY_VIEW";
+/// The words that ask for full ids: a start and the MCP server's replies read the same ones, and the server tells the
+/// start it runs its session's view by one of them.
+pub const FULL_VIEWS: [&str; 2] = ["whole", "full"];
 /// The variable by which an MCP server tells the start it runs itself whether it lists every verb (`--full`): `true`,
 /// and it has no tool `help` to read the Code Mode guide by.
 pub const MCP_FULL_VAR: &str = "ONEIRON_MCP_FULL";
@@ -1172,7 +1179,9 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
     };
     match event {
         "start" => {
-            view::open(std::env::var(REPLY_VIEW_VAR).ok().as_deref());
+            let asked = std::env::var(REPLY_VIEW_VAR).ok();
+            let full = asked.is_some_and(|word| FULL_VIEWS.contains(&word.as_str()));
+            view::open((!full).then_some("model"));
             let input = if query.is_none() {
                 match start_stdin() {
                     Ok(input) => input,
@@ -4851,10 +4860,20 @@ impl Hook {
         } else {
             told_n
         };
-        let mut told = match self.told(told_n + arrived_n) {
+        // THE NAMES IN THE SAME LINE (row mcp-and-start-show-the-model-view): what names the people and the rooms a
+        // sessionless start shows is read after its calls, in this line, its proofs with theirs: one that shows the
+        // vault's short numbers asks no more often than one with full ids. A named start isolates this read as it does
+        // its other optional ones ([`Hook::read_names`]).
+        let names_n = if session.is_none() {
+            view::name_reads()
+        } else {
+            0
+        };
+        let mut told = match self.told(told_n + arrived_n + names_n) {
             Ok(told) => told,
             Err(e) => return self.start_failed(&e),
         };
+        let names_told = told.split_off(told_n + arrived_n);
         let arrived_told = told.split_off(told_n);
         let arrived_args = match (room, arrived_kept) {
             (Some(room), Some(kept)) => Some(self.arrived_params(room, kept, &arrived_told)),
@@ -4875,13 +4894,15 @@ impl Hook {
                     Some(told),
                 )
             })
+            .chain(self.name_params(&names_told))
             .collect();
         let reading = Instant::now();
         let reply = door::ask_calls_with(&self.door, &params, arrived_args.as_ref());
-        let (answers, arrived_asked) = match reply {
+        let (mut answers, arrived_asked) = match reply {
             Ok(answers) => answers,
             Err(e) => return self.start_failed(&e.to_string()),
         };
+        self.take_names(&names_told, answers.split_off(calls.len()));
         let mut answered: BTreeMap<&str, Result<Value, String>> = calls
             .iter()
             .zip(&told)

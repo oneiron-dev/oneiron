@@ -102,6 +102,9 @@ impl Input<'_> {
         command
             .env_clear()
             .env(door::DOOR_VAR, self.door)
+            // The fit is proved against its receipt, which names full ids: a start shows them only
+            // when asked.
+            .env(hook::REPLY_VIEW_VAR, hook::FULL_VIEWS[0])
             .arg("--as")
             .arg(self.key)
             .args([
