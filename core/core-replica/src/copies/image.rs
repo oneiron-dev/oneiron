@@ -407,7 +407,7 @@ pub(crate) fn restore_opened(
     let mut marks = Vec::new();
     let mut acts = Vec::new();
     // Collect BothStand target keys that exist in BOTH live and imaged (or carry versions_seen /
-    // version_beside in either) so they join by the BothStand rule rather than overwriting blindly.
+    // version_beside in either) so they respect OverLive and join cleanly by the BothStand rule.
     let mut both_stand_targets: BTreeSet<RowKey> = BTreeSet::new();
     for (k, r) in live.iter().chain(imaged.iter()) {
         if let Some(target) = crate::versions_beside::row_of_seen_key(k) {
@@ -422,11 +422,145 @@ pub(crate) fn restore_opened(
             both_stand_targets.insert(k.clone());
         }
     }
-    both_stand_targets
-        .retain(|k| core_memory::admit_way_in(view, k, WayIn::RestoreFromBackup).is_ok());
 
     let mut handled_both_stand: BTreeSet<RowKey> = BTreeSet::new();
+    let mut removed_both_stand: Vec<RowKey> = Vec::new();
     for target in &both_stand_targets {
+        let sk = crate::versions_beside::seen_key(target);
+        let prefix = crate::versions_beside::version_beside_prefix(target);
+        let all_vb_keys: BTreeSet<RowKey> = live
+            .keys()
+            .chain(imaged.keys())
+            .filter(|k| {
+                k.table == crate::versions_beside::TABLE_VERSION_BESIDE
+                    && k.key.starts_with(&prefix)
+                    && crate::versions_beside::parse_version_beside_key(k)
+                        .is_some_and(|(t, _)| t == *target)
+            })
+            .cloned()
+            .collect();
+        let mem_mk = core_memory::mark_key_of(target);
+        let rep_mk = crate::unit::mark_key_in(crate::TABLE_DELETE_MARK, target);
+        let imaged_delete_mark = imaged
+            .get(&mem_mk)
+            .filter(|r| {
+                matches!(
+                    r.read::<core_memory::Mark>(),
+                    Some(core_memory::Mark::Deleted { .. })
+                )
+            })
+            .or_else(|| imaged.get(&rep_mk));
+        let target_kind: Option<Name> = imaged
+            .get(target)
+            .or_else(|| live.get(target))
+            .map(|r| r.kind.clone())
+            .or_else(|| {
+                all_vb_keys.iter().find_map(|vk| {
+                    imaged
+                        .get(vk)
+                        .or_else(|| live.get(vk))
+                        .and_then(|r| {
+                            r.read_in_form::<crate::versions_beside::VersionBeside>()
+                                .ok()
+                        })
+                        .filter(|vb| vb.key == *target)
+                        .map(|vb| vb.row.kind)
+                })
+            })
+            .or_else(|| {
+                imaged
+                    .get(&mem_mk)
+                    .or_else(|| live.get(&mem_mk))
+                    .and_then(|r| r.read::<core_memory::Mark>())
+                    .and_then(|m| m.kept_kind().cloned())
+            });
+        let decl = target_kind
+            .as_ref()
+            .and_then(|k| declaration(facts.kinds, &[], k));
+        let mark_all_handled = |handled: &mut BTreeSet<RowKey>, include_companions: bool| {
+            handled.insert(target.clone());
+            handled.insert(sk.clone());
+            for vk in &all_vb_keys {
+                handled.insert(vk.clone());
+                if include_companions {
+                    handled.insert(core_memory::lineage_key(vk));
+                    handled.insert(core_memory::holders_key(vk));
+                }
+            }
+        };
+
+        // Respect OverLive before running the BothStand join.
+        match decl.map(|d| d.over_live).unwrap_or(OverLive::Refuse) {
+            OverLive::Refuse => {
+                if core_memory::admit_way_in(view, target, WayIn::RestoreFromBackup).is_ok() {
+                    let target_differs = differs(imaged.get(target), live.get(target))
+                        && !imaged
+                            .get(target)
+                            .or_else(|| live.get(target))
+                            .is_some_and(|r| kept(target, &r.stamp));
+                    let meta_differs = differs(imaged.get(&sk), live.get(&sk))
+                        || all_vb_keys
+                            .iter()
+                            .any(|vk| differs(imaged.get(vk), live.get(vk)));
+                    if target_differs || meta_differs {
+                        return Err(refuse(
+                            words::RESTORE_REFUSED,
+                            format!("a row of {} differs from the image", target.table),
+                        ));
+                    }
+                }
+                mark_all_handled(&mut handled_both_stand, true);
+                continue;
+            }
+            OverLive::NotImaged => {
+                if let Some(ref k) = target_kind {
+                    count(&mut report.made_again, k);
+                }
+                mark_all_handled(&mut handled_both_stand, true);
+                continue;
+            }
+            OverLive::Live => {
+                if let Some(ref k) = target_kind {
+                    if live.contains_key(target) {
+                        count(&mut report.stood, k);
+                    } else if imaged.contains_key(target) {
+                        count(&mut report.image_only_left_out, k);
+                    }
+                }
+                mark_all_handled(&mut handled_both_stand, true);
+                continue;
+            }
+            OverLive::Content => {}
+        }
+
+        if decl.is_some_and(|d| !d.travels()) && !same_install {
+            if let Some(ref k) = target_kind
+                && imaged.contains_key(target)
+            {
+                count(&mut report.install_choices_left_out, k);
+            }
+            mark_all_handled(&mut handled_both_stand, true);
+            continue;
+        }
+        let imaged_erased = imaged.get(&mem_mk).is_some_and(|r| {
+            matches!(
+                r.read::<core_memory::Mark>(),
+                Some(core_memory::Mark::Erased { .. })
+            )
+        });
+        if imaged_erased
+            || core_memory::admit_way_in(view, target, WayIn::RestoreFromBackup).is_err()
+        {
+            if !imaged_erased
+                && let Some(ir) = imaged.get(target)
+                && differs(Some(ir), live.get(target))
+            {
+                count(&mut report.erased_since, &ir.kind);
+            }
+            mark_all_handled(&mut handled_both_stand, true);
+            continue;
+        }
+
         let live_state = crate::versions_beside::read_local_state(view, target);
         let mut img_state = crate::versions_beside::KeyState::default();
         if let Some(ir) = imaged.get(target)
@@ -436,7 +570,6 @@ pub(crate) fn restore_opened(
             img_state.record(vid.machine, vid.moment);
             img_state.versions.insert(vid, ir.clone());
         }
-        let sk = crate::versions_beside::seen_key(target);
         if let Some(sr) = imaged.get(&sk)
             && let Ok(vs) = sr.read_in_form::<crate::versions_beside::VersionsSeen>()
         {
@@ -447,11 +580,15 @@ pub(crate) fn restore_opened(
                 img_state.record(d.machine, d.moment);
                 img_state.deletes.insert(d);
             }
+        } else if imaged.get(target).is_none()
+            && let Some(mrow) = imaged_delete_mark
+        {
+            let did = crate::versions_beside::VersionId::of_stamp(&mrow.stamp);
+            img_state.record(did.machine, did.moment);
+            img_state.deletes.insert(did);
         }
-        let prefix = crate::versions_beside::version_beside_prefix(target);
-        for (ik, ir) in &imaged {
-            if ik.table == crate::versions_beside::TABLE_VERSION_BESIDE
-                && ik.key.starts_with(&prefix)
+        for ik in &all_vb_keys {
+            if let Some(ir) = imaged.get(ik)
                 && let Ok(vb) = ir.read_in_form::<crate::versions_beside::VersionBeside>()
                 && vb.key == *target
             {
@@ -460,49 +597,98 @@ pub(crate) fn restore_opened(
                 img_state.versions.insert(vid, vb.row);
             }
         }
-        if img_state.versions.is_empty() && img_state.deletes.is_empty() && img_state.seen.is_empty() {
+        if img_state.versions.is_empty()
+            && img_state.deletes.is_empty()
+            && img_state.seen.is_empty()
+        {
             continue;
         }
         let joined = crate::versions_beside::join_states(&live_state, &img_state, |_| true);
         let (winner, beside) = crate::versions_beside::winner_and_beside(&joined);
-        handled_both_stand.insert(target.clone());
-        handled_both_stand.insert(sk.clone());
-        for (k, _) in live.iter().chain(imaged.iter()) {
-            if k.table == crate::versions_beside::TABLE_VERSION_BESIDE && k.key.starts_with(&prefix) {
-                handled_both_stand.insert(k.clone());
+        mark_all_handled(&mut handled_both_stand, false);
+
+        if let Some((_, win_row)) = winner {
+            if differs(Some(win_row), live.get(target)) {
+                count(&mut report.taken, &win_row.kind);
+                puts.push((
+                    target.clone(),
+                    win_row.clone(),
+                    live.get(target).map(Row::version),
+                ));
             }
+        } else {
+            if live.contains_key(target) {
+                removed_both_stand.push(target.clone());
+            }
+            handled_both_stand.insert(core_memory::lineage_key(target));
+            handled_both_stand.insert(core_memory::holders_key(target));
         }
-        if let Some((_, win_row)) = winner
-            && differs(Some(win_row), live.get(target))
-        {
-            count(&mut report.taken, &win_row.kind);
-            puts.push((target.clone(), win_row.clone(), live.get(target).map(Row::version)));
-        }
+
+        let mut kept_vb_keys: BTreeSet<RowKey> = BTreeSet::new();
         for (_, brow) in &beside {
             let (vb_key, vb_outer) = crate::versions_beside::version_beside_row(target, brow);
+            kept_vb_keys.insert(vb_key.clone());
+            handled_both_stand.insert(vb_key.clone());
             if live.get(&vb_key) != Some(&vb_outer) {
                 count(&mut report.taken, &vb_outer.kind);
                 let prev_ver = live.get(&vb_key).map(Row::version);
                 puts.push((vb_key, vb_outer, prev_ver));
             }
         }
+        // Delete superseded live version_beside rows (and their companion lineage/holders), and
+        // suppress restoring companions of superseded imaged version_beside rows.
+        for vk in &all_vb_keys {
+            if !kept_vb_keys.contains(vk) {
+                let lk = core_memory::lineage_key(vk);
+                let hk = core_memory::holders_key(vk);
+                handled_both_stand.insert(lk.clone());
+                handled_both_stand.insert(hk.clone());
+                if live.contains_key(vk) || live.contains_key(&lk) || live.contains_key(&hk) {
+                    removed_both_stand.push(vk.clone());
+                }
+            }
+        }
+
         let vs = joined.to_versions_seen();
-        if !vs.is_implicit_for(winner.map(|(_, r)| r), !beside.is_empty()) {
+        if vs.is_implicit_for(winner.map(|(_, r)| r), !beside.is_empty()) {
+            if live.contains_key(&sk) {
+                removed_both_stand.push(sk.clone());
+            }
+        } else {
+            let live_delete_mark = crate::versions_beside::delete_mark_row_here(view, target);
             let place = winner
                 .map(|(_, r)| r.place)
                 .or_else(|| live.get(&sk).map(|r| r.place))
                 .or_else(|| imaged.get(&sk).map(|r| r.place))
-                .unwrap_or_else(|| live.get(target).or_else(|| imaged.get(target)).unwrap().place);
+                .or_else(|| beside.first().map(|(_, r)| r.place))
+                .or_else(|| live.get(target).map(|r| r.place))
+                .or_else(|| imaged.get(target).map(|r| r.place))
+                .or_else(|| live_delete_mark.as_ref().map(|(_, r)| r.place))
+                .or_else(|| imaged_delete_mark.map(|r| r.place));
             let stamp = winner
                 .map(|(_, r)| r.stamp)
                 .or_else(|| imaged.get(&sk).map(|r| r.stamp))
                 .or_else(|| live.get(&sk).map(|r| r.stamp))
-                .unwrap_or_else(|| live.get(target).or_else(|| imaged.get(target)).unwrap().stamp);
-            let d = crate::versions_beside::seen_draft(target, place, &vs);
-            let srow = Row::new(d.kind, d.place, stamp, d.body);
-            if live.get(&sk).and_then(|r| r.read_in_form::<crate::versions_beside::VersionsSeen>().ok()).as_ref() != Some(&vs) {
-                count(&mut report.taken, &srow.kind);
-                puts.push((sk.clone(), srow, live.get(&sk).map(Row::version)));
+                .or_else(|| beside.first().map(|(_, r)| r.stamp))
+                .or_else(|| live.get(target).map(|r| r.stamp))
+                .or_else(|| imaged.get(target).map(|r| r.stamp))
+                .or_else(|| live_delete_mark.as_ref().map(|(_, r)| r.stamp))
+                .or_else(|| imaged_delete_mark.map(|r| r.stamp));
+            if let (Some(place), Some(stamp)) = (place, stamp) {
+                let d = crate::versions_beside::seen_draft(target, place, &vs);
+                let srow = Row::new(d.kind, d.place, stamp, d.body);
+                if live
+                    .get(&sk)
+                    .and_then(|r| {
+                        r.read_in_form::<crate::versions_beside::VersionsSeen>()
+                            .ok()
+                    })
+                    .as_ref()
+                    != Some(&vs)
+                {
+                    count(&mut report.taken, &srow.kind);
+                    puts.push((sk.clone(), srow, live.get(&sk).map(Row::version)));
+                }
             }
         }
     }
@@ -601,7 +787,14 @@ pub(crate) fn restore_opened(
             first_stamps.insert(key.clone(), s);
         }
     }
-    steps.push((RestoreStep::Rows, p.take(b.and(chain.finish(|_| {})))));
+    steps.push((
+        RestoreStep::Rows,
+        p.take(b.and(chain.finish(|r| {
+            for k in &removed_both_stand {
+                r.remove_with_holders(k);
+            }
+        }))),
+    ));
     steps.push((RestoreStep::IndexMarkers, p.take(index_markers(&landed, facts.kinds, &[]))));
     steps.push((RestoreStep::Schedules, p.take(core_schedule::rebase_with_zones(&p, facts.now, facts.zones)?)));
     let draft = brought_back_draft(&rec);

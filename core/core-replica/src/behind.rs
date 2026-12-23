@@ -495,6 +495,7 @@ fn both_stand_with(
         let sk = seen_key(target);
         let (seen_place, seen_stamp) = snapshot
             .get(&sk)
+            .filter(|r| peer.carriage.admits(&r.place))
             .map(|r| (r.place, r.stamp))
             .unwrap_or((seen_fallback_place, seen_fallback_stamp));
         let d = seen_draft(target, seen_place, &vs);
@@ -998,12 +999,225 @@ fn replacement_taken(
     let marked_here = |k: &RowKey, row: &Row| marked.keeps_out(k, &row.stamp) || reached.contains(k) || kept_out_here(snapshot, k, &row.stamp, WayIn::Arrival).is_err();
     let owes = |row: &Row, key: &RowKey| owes_index(snapshot.kind(&row.kind), &key.table);
     let (mut unindexed, mut removed) = (Vec::new(), Vec::new());
+    let mut removed_with_holders = Vec::new();
     let mut carried = Vec::new();
+    let mut handled_both_stand: BTreeSet<RowKey> = BTreeSet::new();
+
+    // Pre-pass: merge every BothStand target with an unsent local write atomically with its
+    // `replica.versions_seen` and `replica.version_beside` entries BEFORE visiting remaining rows,
+    // so table sort order (e.g. `tasks.*` / `work.*` sorting after `replica.versions_seen`),
+    // stale `old_sk` stamps, and superseded `fresh` `version_beside` keys never corrupt the join.
+    let both_stand_unsent: Vec<(RowKey, Row)> = snapshot
+        .rows_kept()
+        .filter_map(|(key, row)| {
+            let travels = snapshot.kind(&row.kind).is_none_or(|k| k.travels());
+            let part = row.place == log_place() || carriage.admits(&row.place);
+            if !travels
+                || !part
+                || is_mark_table(key)
+                || key.table == TABLE_ACT
+                || index::INDEX_TABLES.contains(&key.table)
+                || is_versions_beside_table(&key.table)
+            {
+                return None;
+            }
+            if !unsent.contains(key) || reached.contains(key) || marked_here(key, row) {
+                return None;
+            }
+            let is_both_stand = snapshot
+                .kind(&row.kind)
+                .or_else(|| kinds.and_then(|ks| ks.get(&row.kind)))
+                .is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand)
+                || fresh.contains_key(&seen_key(key))
+                || snapshot.get(&seen_key(key)).is_some()
+                || !read_beside(snapshot, key).is_empty();
+            is_both_stand.then(|| (key.clone(), row.clone()))
+        })
+        .collect();
+
+    for (key, row) in both_stand_unsent {
+        let sk = seen_key(&key);
+        let prefix = crate::versions_beside::version_beside_prefix(&key);
+        let fresh_live = fresh
+            .get(&key)
+            .filter(|new| !marked_here(&key, new))
+            .cloned();
+        let fresh_sk = fresh.get(&sk).cloned();
+        let fresh_beside_keys: Vec<RowKey> = fresh
+            .keys()
+            .filter(|fk| {
+                fk.table == TABLE_VERSION_BESIDE
+                    && fk.key.starts_with(&prefix)
+                    && parse_version_beside_key(fk).is_some_and(|(t, _)| t == key)
+            })
+            .cloned()
+            .collect();
+
+        let local_state = read_local_state(snapshot, &key);
+        let mut fresh_state = KeyState::default();
+        if let Some(ref new) = fresh_live {
+            let nid = VersionId::of_row(new);
+            fresh_state.record(nid.machine, nid.moment);
+            fresh_state.versions.insert(nid, new.clone());
+        }
+        if let Some(ref srow) = fresh_sk
+            && let Ok(vs) = srow.read_in_form::<VersionsSeen>()
+        {
+            for (m, t) in vs.seen {
+                fresh_state.record(m, t);
+            }
+            for d in vs.deletes {
+                fresh_state.record(d.machine, d.moment);
+                fresh_state.deletes.insert(d);
+            }
+        }
+        for fk in &fresh_beside_keys {
+            if let Some(fr) = fresh.get(fk)
+                && let Ok(vb) = fr.read_in_form::<crate::versions_beside::VersionBeside>()
+                && vb.key == key
+            {
+                let vid = VersionId::of_row(&vb.row);
+                fresh_state.record(vid.machine, vid.moment);
+                fresh_state.versions.insert(vid, vb.row);
+            }
+        }
+
+        let joined = join_states(&local_state, &fresh_state, |p| carriage.admits(p));
+        let (winner, beside) = winner_and_beside(&joined);
+
+        handled_both_stand.insert(key.clone());
+        handled_both_stand.insert(sk.clone());
+        fresh.remove(&key);
+        fresh.remove(&sk);
+
+        if let Some((_, win_row)) = winner {
+            if win_row != &row {
+                batch = batch.expect(key.clone(), Expected::Version(row.version()));
+                carried.push(Op::Put {
+                    key: key.clone(),
+                    row: win_row.clone(),
+                });
+                if fresh_live.as_ref() == Some(win_row) {
+                    carried.extend(ends.remove(&key).unwrap_or_default());
+                }
+                unindexed.push(key.clone());
+                if owes(win_row, &key) {
+                    batch = index_marker(batch, &key);
+                }
+            }
+        } else {
+            removed_with_holders.push(key.clone());
+        }
+
+        let mut kept_beside_keys: BTreeSet<RowKey> = BTreeSet::new();
+        for (_, brow) in &beside {
+            let (vb_key, vb_outer) = version_beside_row(&key, brow);
+            kept_beside_keys.insert(vb_key.clone());
+            handled_both_stand.insert(vb_key.clone());
+            match snapshot.get(&vb_key) {
+                Some(ref old_vb) if old_vb == &vb_outer => {}
+                Some(old_vb) => {
+                    batch = batch.expect(vb_key.clone(), Expected::Version(old_vb.version()));
+                    carried.push(Op::Put {
+                        key: vb_key,
+                        row: vb_outer,
+                    });
+                }
+                None => {
+                    batch = batch.expect(vb_key.clone(), Expected::Absent);
+                    carried.push(Op::Put {
+                        key: vb_key,
+                        row: vb_outer,
+                    });
+                }
+            }
+        }
+        // Remove all fresh version_beside keys for `key` so superseded ones are never written
+        // back, along with companions of superseded fresh version_beside keys.
+        for fk in &fresh_beside_keys {
+            handled_both_stand.insert(fk.clone());
+            fresh.remove(fk);
+            if !kept_beside_keys.contains(fk) {
+                let lk = lineage_key(fk);
+                let hk = holders_key(fk);
+                fresh.remove(&lk);
+                fresh.remove(&hk);
+                handled_both_stand.insert(lk);
+                handled_both_stand.insert(hk);
+            }
+        }
+        // Remove superseded local version_beside keys (with their lineage and holders).
+        for (old_vb_key, _, _) in read_beside(snapshot, &key) {
+            handled_both_stand.insert(old_vb_key.clone());
+            if !kept_beside_keys.contains(&old_vb_key) {
+                handled_both_stand.insert(lineage_key(&old_vb_key));
+                handled_both_stand.insert(holders_key(&old_vb_key));
+                removed_with_holders.push(old_vb_key);
+            }
+        }
+
+        let vs = joined.to_versions_seen();
+        let old_sk = snapshot.get(&sk);
+        if vs.is_implicit_for(winner.map(|(_, r)| r), !beside.is_empty()) {
+            if old_sk.is_some() {
+                removed.push(sk);
+            }
+        } else if old_sk
+            .as_ref()
+            .and_then(|r| r.read_in_form::<VersionsSeen>().ok())
+            .as_ref()
+            != Some(&vs)
+        {
+            let seen_place = winner
+                .map(|(_, r)| r.place)
+                .or_else(|| beside.first().map(|(_, r)| r.place))
+                .unwrap_or(row.place);
+            let seen_stamp = [
+                old_sk.as_ref(),
+                fresh_sk.as_ref(),
+                winner.map(|(_, r)| r),
+                fresh_live.as_ref(),
+                Some(&row),
+            ]
+            .into_iter()
+            .flatten()
+            .max_by(|a, b| later(a, b))
+            .map(|r| r.stamp)
+            .unwrap_or(row.stamp);
+            let d = seen_draft(&key, seen_place, &vs);
+            let merged_sk = Row::new(d.kind, d.place, seen_stamp, d.body);
+            match old_sk {
+                Some(old) => {
+                    batch = batch.expect(sk.clone(), Expected::Version(old.version()));
+                    carried.push(Op::Put {
+                        key: sk,
+                        row: merged_sk,
+                    });
+                }
+                None => {
+                    batch = batch.expect(sk.clone(), Expected::Absent);
+                    carried.push(Op::Put {
+                        key: sk,
+                        row: merged_sk,
+                    });
+                }
+            }
+        }
+    }
+
     // The old copy of the part: every row that travels, in the part, that is not a mark.
     for (key, row) in snapshot.rows_kept() {
+        if handled_both_stand.contains(key) {
+            continue;
+        }
         let travels = snapshot.kind(&row.kind).is_none_or(|k| k.travels());
         let part = row.place == log_place() || carriage.admits(&row.place);
-        if !travels || !part || is_mark_table(key) || key.table == TABLE_ACT || index::INDEX_TABLES.contains(&key.table) {
+        if !travels
+            || !part
+            || is_mark_table(key)
+            || key.table == TABLE_ACT
+            || index::INDEX_TABLES.contains(&key.table)
+        {
             continue;
         }
         let own_unsent = unsent.contains(key);
@@ -1020,65 +1234,6 @@ fn replacement_taken(
         match fresh.get(key).filter(|new| !marked_here(key, new)).cloned() {
             Some(ref new) if new == row => {}
             Some(ref new) => {
-                let is_both_stand = snapshot
-                    .kind(&row.kind)
-                    .or_else(|| kinds.and_then(|ks| ks.get(&row.kind)))
-                    .is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand)
-                    || fresh.contains_key(&seen_key(key))
-                    || snapshot.get(&seen_key(key)).is_some();
-                if own_unsent && is_both_stand && !marked_here(key, row) {
-                    // For a BothStand row with an unsent local write, keep both versions by the BothStand join
-                    // rather than displacing the losing one to TABLE_CONFLICT.
-                    let local_state = read_local_state(snapshot, key);
-                    let mut fresh_state = KeyState::default();
-                    let nid = VersionId::of_row(new);
-                    fresh_state.record(nid.machine, nid.moment);
-                    fresh_state.versions.insert(nid, new.clone());
-                    if let Some(srow) = fresh.get(&seen_key(key))
-                        && let Ok(vs) = srow.read_in_form::<VersionsSeen>()
-                    {
-                        for (m, t) in vs.seen {
-                            fresh_state.record(m, t);
-                        }
-                        for d in vs.deletes {
-                            fresh_state.record(d.machine, d.moment);
-                            fresh_state.deletes.insert(d);
-                        }
-                    }
-                    let prefix = crate::versions_beside::version_beside_prefix(key);
-                    for (fk, fr) in &fresh {
-                        if fk.table == TABLE_VERSION_BESIDE
-                            && fk.key.starts_with(&prefix)
-                            && let Ok(vb) = fr.read_in_form::<crate::versions_beside::VersionBeside>()
-                            && vb.key == *key
-                        {
-                            let vid = VersionId::of_row(&vb.row);
-                            fresh_state.record(vid.machine, vid.moment);
-                            fresh_state.versions.insert(vid, vb.row);
-                        }
-                    }
-                    let joined = join_states(&local_state, &fresh_state, |p| carriage.admits(p));
-                    let (winner, beside) = winner_and_beside(&joined);
-                    if let Some((_, win_row)) = winner
-                        && win_row != row
-                    {
-                        batch = batch.expect(key.clone(), Expected::Version(row.version()));
-                        carried.push(Op::Put { key: key.clone(), row: win_row.clone() });
-                        unindexed.push(key.clone());
-                        if owes(win_row, key) {
-                            batch = index_marker(batch, key);
-                        }
-                    }
-                    for (_, brow) in &beside {
-                        let (vb_key, vb_outer) = version_beside_row(key, brow);
-                        fresh.insert(vb_key, vb_outer);
-                    }
-                    let vs = joined.to_versions_seen();
-                    let sk = seen_key(key);
-                    let d = seen_draft(key, row.place, &vs);
-                    fresh.insert(sk, Row::new(d.kind, d.place, new.stamp, d.body));
-                    continue;
-                }
                 if own_unsent && !marked_here(key, row) && later(row, new) == Ordering::Greater {
                     // Provably wins: it stays, and a fresh exchange sends it on.
                     continue;
@@ -1108,6 +1263,9 @@ fn replacement_taken(
     let removals = chain.finish(|r| {
         unindexed.iter().for_each(|k| r.unindex(k));
         removed.iter().for_each(|k| r.remove(k));
+        removed_with_holders
+            .iter()
+            .for_each(|k| r.remove_with_holders(k));
     });
     // The fresh state's marks against the marks held here: the stronger stands (RP-3).
     for (key, new) in fresh.iter().filter(|(k, _)| is_mark_table(k)) {
@@ -1115,7 +1273,9 @@ fn replacement_taken(
             && taken_by_an_erase(key)
         {
             // The fresh state gives this mark itself, so the chain's removal of it is not kept: it goes here.
-            batch = batch.expect(key.clone(), Expected::Version(held.version())).delete(key.clone());
+            batch = batch
+                .expect(key.clone(), Expected::Version(held.version()))
+                .delete(key.clone());
         } else if let Some(held) = snapshot.get(key)
             && !taken_by_an_erase(key)
             && let Merged::Take(row) = merge_rows(MergeRule::StrongerMark, key, &held, new)?
@@ -1126,9 +1286,18 @@ fn replacement_taken(
     }
     // What the fresh state has that the old copy lacks; a row a mark here keeps out stays out.
     for (key, row) in &fresh {
-        if snapshot.get(key).is_none() && !taken_by_an_erase(key) && (is_mark_table(key) || !marked_here(key, row)) {
+        if handled_both_stand.contains(key) {
+            continue;
+        }
+        if snapshot.get(key).is_none()
+            && !taken_by_an_erase(key)
+            && (is_mark_table(key) || !marked_here(key, row))
+        {
             batch = batch.expect(key.clone(), Expected::Absent);
-            carried.push(Op::Put { key: key.clone(), row: row.clone() });
+            carried.push(Op::Put {
+                key: key.clone(),
+                row: row.clone(),
+            });
             if owes(row, key) {
                 batch = index_marker(batch, key);
             }

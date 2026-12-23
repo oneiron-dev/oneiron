@@ -1242,9 +1242,13 @@ fn take_mark(
             return refuse(words::PURGE_UNDER_HOLD, "a row this erase reaches here is under a hold of the engine's own; the purge waits until the hold ends");
         }
     }
-    // Replica's delete mark of a row whose erase stands here orders nothing: it is not landed beside the erase, which
-    // took the mark of this machine with it (`reach::delete_mark_an_erase_takes`).
-    if matches!(mark, AnyMark::Replica(_)) && matches!(core_memory::mark_of(view, &marked), Some(Mark::Erased { .. })) {
+    // Any delete mark (Replica's or Memory's) of a row whose erase stands here (or whose owning
+    // entity or parent row was erased here) orders nothing: it must never land or write
+    // `version_beside` / `versions_seen` back into a store that erased the row.
+    if !erase
+        && (matches!(core_memory::mark_of(view, &marked), Some(Mark::Erased { .. }))
+            || core_memory::admit_way_in(view, &marked, WayIn::RestoreFromBackup).is_err())
+    {
         ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Unchanged)?;
         return Ok(Taken::unchanged());
     }
@@ -1539,7 +1543,144 @@ fn arriving_uses_for<'a>(
         .map_or(&[], |(_, u)| u.as_slice())
 }
 
-/// Lands or migrates the lineage row for `storage_key` (either `target` or `vb_key`).
+fn version_standing(local_src: Option<&RowKey>, in_arriving: bool) -> Stands {
+    if local_src.is_some() && in_arriving {
+        Stands::Same
+    } else if local_src.is_some() {
+        Stands::Held
+    } else {
+        Stands::Arriving
+    }
+}
+
+fn check_same_write_holders(
+    view: &dyn View,
+    existing_key: &RowKey,
+    arriving_row: &Row,
+) -> Result<(), Refusal> {
+    let Some(held) = view.get(existing_key) else {
+        return Ok(());
+    };
+    let Some(list) = arriving_row.body::<Holders>() else {
+        return Err(Refusal::new(
+            words::HOLDERS_NOT_AS_MEMORY_MADE,
+            "a holders list rides beside its own row, at that row's key",
+        ));
+    };
+    let changed = held.body::<Holders>().map_or(true, |here| {
+        without_the_erased(view, &list) != without_the_erased(view, &here)
+    });
+    if changed && crate::merge::later(&held, arriving_row) == std::cmp::Ordering::Less {
+        return Err(Refusal::new(
+            words::HOLDERS_NOT_AS_MEMORY_MADE,
+            "a later holders list differs from the one held here by more than a person erased here",
+        ));
+    }
+    Ok(())
+}
+
+/// Validates every `TABLE_HOLDERS` companion arriving beside a `BothStand` row or delete mark
+/// through `holders_as_memory_made` (including version_beside lists, same-write list checks across
+/// migrated storage locations, and on-the-way source holders lists of version_beside lineages).
+fn validate_both_stand_holders(
+    view: &dyn View,
+    target: &RowKey,
+    with: &[(RowKey, Row)],
+    main: Option<(&CarriedRow, Option<&KindDecl>)>,
+    local_live_id: Option<VersionId>,
+    local_beside_map: &BTreeMap<VersionId, (RowKey, Row)>,
+    kinds: &Register<KindDecl>,
+) -> Result<(), Refusal> {
+    for (k, r) in with {
+        if k.table != TABLE_HOLDERS {
+            continue;
+        }
+        let Some(about) = core_memory::row_of_holders_key(k) else {
+            return Err(Refusal::new(
+                words::HOLDERS_NOT_AS_MEMORY_MADE,
+                "a holders list rides beside its own row, at that row's key",
+            ));
+        };
+        if let Some((t, vid)) = parse_version_beside_key(&about)
+            && t == *target
+        {
+            let Some((_, vb_outer)) = with.iter().find(|(vk, _)| *vk == about) else {
+                return Err(Refusal::new(
+                    words::HOLDERS_NOT_AS_MEMORY_MADE,
+                    "a holders list rides beside its own row, at that row's key",
+                ));
+            };
+            let Ok(vb) = vb_outer.read_in_form::<VersionBeside>() else {
+                return Err(Refusal::new(
+                    words::HOLDERS_NOT_AS_MEMORY_MADE,
+                    "a holders list rides beside its own row, at that row's key",
+                ));
+            };
+            let synth = CarriedRow::new(
+                about.clone(),
+                vb.row.clone(),
+                MergeRule::BothStand,
+                Vec::new(),
+            );
+            let vb_kind = kinds.get(&vb.row.kind);
+            if local_beside_map.contains_key(&vid) {
+                holders_as_memory_made(Some((view, Stands::Same)), &synth, vb_kind, k, r)?;
+            } else {
+                holders_as_memory_made(None, &synth, vb_kind, k, r)?;
+                if local_live_id == Some(vid) {
+                    check_same_write_holders(view, &holders_key(target), r)?;
+                }
+            }
+        } else if let Some((c, kind)) = main
+            && list_rides_for(c, k).is_some()
+        {
+            let arr_main_id = VersionId::of_row(&c.row);
+            if about == c.key {
+                let standing = if local_live_id == Some(arr_main_id) {
+                    Stands::Same
+                } else {
+                    Stands::Arriving
+                };
+                holders_as_memory_made(Some((view, standing)), c, kind, k, r)?;
+                if let Some((local_vb_key, _)) = local_beside_map.get(&arr_main_id) {
+                    check_same_write_holders(view, &holders_key(local_vb_key), r)?;
+                }
+            } else {
+                holders_as_memory_made(Some((view, Stands::Arriving)), c, kind, k, r)?;
+            }
+        } else {
+            let found = with.iter().find_map(|(lk, lr)| {
+                if !is_lineage_of_beside(with, target, lk, lr) {
+                    return None;
+                }
+                if !lr
+                    .read::<Lineage>()
+                    .is_some_and(|l| l.sources.contains_key(&about))
+                {
+                    return None;
+                }
+                let vb_key = core_memory::row_of_lineage_key(lk)?;
+                let (_, vb_outer) = with.iter().find(|(vk, _)| *vk == vb_key)?;
+                let vb = vb_outer.read_in_form::<VersionBeside>().ok()?;
+                Some((vb_key, vb.row, lk.clone(), lr.clone()))
+            });
+            let Some((vb_key, vb_row, lk, lr)) = found else {
+                return Err(Refusal::new(
+                    words::HOLDERS_NOT_AS_MEMORY_MADE,
+                    "a holders list rides beside its own row, at that row's key",
+                ));
+            };
+            let synth = CarriedRow::new(vb_key, vb_row, MergeRule::BothStand, vec![(lk, lr)]);
+            holders_as_memory_made(None, &synth, None, k, r)?;
+        }
+    }
+    Ok(())
+}
+
+/// Lands or migrates the lineage row for `storage_key` (either `target` or `vb_key`), strictly
+/// isolated to THIS version's own local lineage (`local_source_key`) so an independent version
+/// never inherits a seal, sources, or readers floor from another version that previously occupied
+/// `storage_key`.
 #[allow(clippy::too_many_arguments)]
 fn place_lineage(
     view: &dyn View,
@@ -1552,27 +1693,92 @@ fn place_lineage(
 ) -> (Taken, bool) {
     let dest_key = lineage_key(storage_key);
     let before_len = taken.carried.len() + taken.batch.wants.len();
-    if let Some(src_key) = local_source_key {
-        if src_key != storage_key {
-            if let Some(src_lin) = view.get(&lineage_key(src_key)) {
-                let held_dest = view.get(&dest_key);
-                if held_dest.as_ref() != Some(&src_lin) {
-                    taken.batch = expect_as_now(taken.batch, view, &dest_key);
-                    taken.carried.push(Op::Put { key: dest_key.clone(), row: src_lin });
+    let own_held_row = local_source_key.and_then(|src| view.get(&lineage_key(src)));
+    let dest_before = view.get(&dest_key);
+
+    let put_exact = |taken: &mut Taken, row: Row| {
+        if dest_before.as_ref() != Some(&row) {
+            taken.batch = expect_as_now(std::mem::take(&mut taken.batch), view, &dest_key);
+            taken.carried.push(Op::Put {
+                key: dest_key.clone(),
+                row,
+            });
+        }
+    };
+
+    let delete_dest = |taken: &mut Taken| {
+        if let Some(ref old_dest) = dest_before {
+            taken.batch = std::mem::take(&mut taken.batch)
+                .expect(dest_key.clone(), Expected::Version(old_dest.version()))
+                .delete(dest_key.clone());
+        }
+    };
+
+    let arr_carried = arriving_lineage
+        .filter(|_| standing != Stands::Held)
+        .and_then(|arr| arr.read::<Lineage>().map(|lin| (arr, lin)));
+
+    if let Some((arr, carried)) = arr_carried {
+        let believed = cuts.believes(&arr.stamp);
+        let own_held = own_held_row.as_ref().and_then(|r| r.read::<Lineage>());
+        if standing == Stands::Same && !believed && own_held.is_some() {
+            if let Some(ref src_lin) = own_held_row {
+                put_exact(&mut taken, src_lin.clone());
+            }
+        } else {
+            let mut here = seal_arrival(view, &carried);
+            if !believed {
+                here.sealed = here.sealed.max(Some(SealCause::SourceRedacted));
+            }
+            let (here, joined) = match own_held.clone() {
+                None => (here, false),
+                Some(held) if !believed => (held.grown_by(here), true),
+                Some(held) if standing == Stands::Arriving && held.sealed.is_none() => {
+                    (here, false)
+                }
+                Some(held) => (grown(held, here), true),
+            };
+            let readers_changed = standing == Stands::Arriving
+                && own_held_row.as_ref().is_some_and(|h| h.readers != arr.readers)
+                && arr.readers.is_some();
+            if own_held.as_ref() == Some(&here) && !readers_changed {
+                if let Some(ref src_lin) = own_held_row {
+                    put_exact(&mut taken, src_lin.clone());
+                }
+            } else {
+                let keeps_held_floor = own_held_row.as_ref().is_some_and(|h| {
+                    h.readers.is_some()
+                        && core_rows::readers::Readers::meet_fields(
+                            h.readers.as_ref(),
+                            arr.readers.as_ref(),
+                        ) != arr.readers
+                });
+                if here == carried && believed && !joined && !keeps_held_floor {
+                    put_exact(&mut taken, arr.clone());
+                } else {
+                    let readers = core_rows::readers::Readers::meet_fields(
+                        own_held_row.as_ref().and_then(|h| h.readers.as_ref()),
+                        arr.readers.as_ref(),
+                    );
+                    taken.batch = expect_as_now(taken.batch, view, &dest_key).put(
+                        Draft::of(dest_key.clone(), arr.kind.clone(), arr.place, &here)
+                            .with_readers(readers),
+                    );
                 }
             }
         }
-        if let Some(arr) = arriving_lineage {
-            taken = take_companion(view, taken, &dest_key, arr, standing, false, cuts);
-        }
-    } else if let Some(arr) = arriving_lineage {
-        taken = take_companion(view, taken, &dest_key, arr, Stands::Arriving, false, cuts);
+    } else if let Some(ref src_lin) = own_held_row {
+        put_exact(&mut taken, src_lin.clone());
+    } else {
+        delete_dest(&mut taken);
     }
+
     let changed = taken.carried.len() + taken.batch.wants.len() != before_len;
     (taken, changed)
 }
 
-/// Lands or migrates the holders list for `storage_key` (either `target` or `vb_key`).
+/// Lands or migrates the holders list for `storage_key` (either `target` or `vb_key`), strictly
+/// isolated to THIS version's own local holders list (`local_source_key`).
 fn place_holders(
     view: &dyn View,
     mut taken: Taken,
@@ -1583,22 +1789,66 @@ fn place_holders(
 ) -> (Taken, bool) {
     let dest_key = holders_key(storage_key);
     let before_len = taken.carried.len() + taken.batch.wants.len();
-    if let Some(src_key) = local_source_key {
-        if src_key != storage_key
-            && let Some(src_h) = view.get(&holders_key(src_key))
-        {
-            let held_dest = view.get(&dest_key);
-            if held_dest.as_ref() != Some(&src_h) {
-                taken.batch = expect_as_now(taken.batch, view, &dest_key);
-                taken.carried.push(Op::Put { key: dest_key.clone(), row: src_h });
+    let own_held = local_source_key.and_then(|src| view.get(&holders_key(src)));
+    let dest_before = view.get(&dest_key);
+
+    let put_exact = |taken: &mut Taken, row: Row| {
+        if dest_before.as_ref() != Some(&row) {
+            taken.batch = expect_as_now(std::mem::take(&mut taken.batch), view, &dest_key);
+            taken.carried.push(Op::Put {
+                key: dest_key.clone(),
+                row,
+            });
+        }
+    };
+
+    let delete_dest = |taken: &mut Taken| {
+        if let Some(ref old_dest) = dest_before {
+            taken.batch = std::mem::take(&mut taken.batch)
+                .expect(dest_key.clone(), Expected::Version(old_dest.version()))
+                .delete(dest_key.clone());
+        }
+    };
+
+    let arr_list = arriving_holders
+        .filter(|_| standing != Stands::Held)
+        .and_then(|arr| arr.body::<Holders>().map(|list| (arr, list)));
+
+    if let Some((arr, arrived)) = arr_list {
+        let keeps_held = matches!(standing, Stands::Same | Stands::Both)
+            && own_held
+                .as_ref()
+                .is_some_and(|h| crate::merge::later(h, arr) != std::cmp::Ordering::Less);
+        if keeps_held && let Some(ref src_h) = own_held {
+            put_exact(&mut taken, src_h.clone());
+        } else {
+            let carried = without_the_erased(view, &arrived);
+            if own_held
+                .as_ref()
+                .and_then(|h| h.body::<Holders>())
+                .is_some_and(|here| here == carried)
+                && let Some(ref src_h) = own_held
+            {
+                put_exact(&mut taken, src_h.clone());
+            } else if carried == arrived {
+                put_exact(&mut taken, arr.clone());
+            } else {
+                let readers = core_rows::readers::Readers::meet_fields(
+                    own_held.as_ref().and_then(|h| h.readers.as_ref()),
+                    arr.readers.as_ref(),
+                );
+                taken.batch = expect_as_now(taken.batch, view, &dest_key).put(
+                    Draft::of(dest_key.clone(), KIND_HOLDERS, arr.place, &carried)
+                        .with_readers(readers),
+                );
             }
         }
-        if let Some(arr) = arriving_holders {
-            taken = take_holders(view, taken, &dest_key, arr, standing);
-        }
-    } else if let Some(arr) = arriving_holders {
-        taken = take_holders(view, taken, &dest_key, arr, Stands::Arriving);
+    } else if let Some(ref src_h) = own_held {
+        put_exact(&mut taken, src_h.clone());
+    } else {
+        delete_dest(&mut taken);
     }
+
     let changed = taken.carried.len() + taken.batch.wants.len() != before_len;
     (taken, changed)
 }
@@ -1614,31 +1864,6 @@ fn take_both_stand_row(
     used_beside: Option<&BTreeMap<RowKey, Vec<BlobHash>>>,
     lacking: &mut Vec<CarriedUse>,
 ) -> Result<Taken, Refusal> {
-    for (k, r) in &c.with {
-        if k.table == TABLE_HOLDERS
-            && let Some(about) = core_memory::row_of_holders_key(k)
-        {
-            if let Some((t, _)) = parse_version_beside_key(&about)
-                && t == c.key
-            {
-                if let Some((_, vb_outer)) = c.with.iter().find(|(vk, _)| *vk == about)
-                    && let Ok(vb) = vb_outer.read_in_form::<VersionBeside>()
-                {
-                    let synth = CarriedRow::new(
-                        about.clone(),
-                        vb.row.clone(),
-                        MergeRule::BothStand,
-                        Vec::new(),
-                    );
-                    let vb_kind = h.kinds.get(&vb.row.kind);
-                    holders_as_memory_made(None, &synth, vb_kind, k, r)?;
-                }
-            } else if list_rides_for(c, k).is_some() {
-                holders_as_memory_made(Some((view, Stands::Arriving)), c, kind, k, r)?;
-            }
-        }
-    }
-
     let held = view.get(&c.key);
     let local_live_id = held.as_ref().map(VersionId::of_row);
     let local_beside: Vec<(RowKey, VersionId, Row)> = read_beside(view, &c.key);
@@ -1646,6 +1871,16 @@ fn take_both_stand_row(
         .iter()
         .map(|(k, vid, r)| (*vid, (k.clone(), r.clone())))
         .collect();
+
+    validate_both_stand_holders(
+        view,
+        &c.key,
+        &c.with,
+        Some((c, kind)),
+        local_live_id,
+        &local_beside_map,
+        h.kinds,
+    )?;
     let local = read_local_state(view, &c.key);
     let arriving = arriving_state_from_row(c);
     let arr_main_id = VersionId::of_row(&c.row);
@@ -1762,48 +1997,16 @@ fn take_both_stand_row(
                 taken.carried.push(Op::Put { key: c.key.clone(), row: win_row.clone() });
                 live_changed = true;
             }
-            let standing = if local_live_id == Some(win_id) && arriving.versions.contains_key(&win_id) {
-                Stands::Same
-            } else if local_src.is_some() {
-                Stands::Held
-            } else {
-                Stands::Arriving
-            };
+            let standing = version_standing(local_src, arriving.versions.contains_key(&win_id));
             let arr_lin = arriving_lineage_for(&c.with, &c.key, Some(arr_main_id), win_id);
-            let has_new_lin = arr_lin.is_some()
-                || local_src.is_some_and(|src| view.get(&lineage_key(src)).is_some());
-            if live_changed && local_live_id != Some(win_id) && !has_new_lin {
-                let lk = lineage_key(&c.key);
-                if let Some(old_lin) = view.get(&lk) {
-                    taken.batch = taken
-                        .batch
-                        .expect(lk.clone(), Expected::Version(old_lin.version()))
-                        .delete(lk);
-                    lineage_changed = true;
-                }
-            } else {
-                let (t, lc) =
-                    place_lineage(view, taken, &c.key, local_src, arr_lin, standing, cuts);
-                taken = t;
-                lineage_changed |= lc;
-            }
+            let (t, lc) =
+                place_lineage(view, taken, &c.key, local_src, arr_lin, standing, cuts);
+            taken = t;
+            lineage_changed |= lc;
             let arr_h = arriving_holders_for(&c.with, &c.key, Some(arr_main_id), win_id);
-            let has_new_h = arr_h.is_some()
-                || local_src.is_some_and(|src| view.get(&holders_key(src)).is_some());
-            if live_changed && local_live_id != Some(win_id) && !has_new_h {
-                let hk = holders_key(&c.key);
-                if let Some(old_h) = view.get(&hk) {
-                    taken.batch = taken
-                        .batch
-                        .expect(hk.clone(), Expected::Version(old_h.version()))
-                        .delete(hk);
-                    lineage_changed = true;
-                }
-            } else {
-                let (t, hc) = place_holders(view, taken, &c.key, local_src, arr_h, standing);
-                taken = t;
-                lineage_changed |= hc;
-            }
+            let (t, hc) = place_holders(view, taken, &c.key, local_src, arr_h, standing);
+            taken = t;
+            lineage_changed |= hc;
         }
     }
 
@@ -1820,13 +2023,7 @@ fn take_both_stand_row(
             taken.batch = expect_as_now(taken.batch, view, &vb_key);
             taken.carried.push(Op::Put { key: vb_key.clone(), row: vb_outer });
         }
-        let standing = if local_beside_map.contains_key(vid) && arriving.versions.contains_key(vid) {
-            Stands::Same
-        } else if local_src.is_some() {
-            Stands::Held
-        } else {
-            Stands::Arriving
-        };
+        let standing = version_standing(local_src, arriving.versions.contains_key(vid));
         let arr_lin = arriving_lineage_for(&c.with, &c.key, Some(arr_main_id), *vid);
         let (t, _) = place_lineage(view, taken, &vb_key, local_src, arr_lin, standing, cuts);
         taken = t;
@@ -1937,6 +2134,15 @@ fn take_both_stand_delete_mark(
         .iter()
         .map(|(k, vid, r)| (*vid, (k.clone(), r.clone())))
         .collect();
+    validate_both_stand_holders(
+        view,
+        marked,
+        &m.with,
+        None,
+        local_live_id,
+        &local_beside_map,
+        h.kinds,
+    )?;
     let local = read_local_state(view, marked);
     let arriving = arriving_state_from_mark(m, marked);
     let joined = join_states(&local, &arriving, |place| h.sender_carries.admits(place));
@@ -2042,13 +2248,7 @@ fn take_both_stand_delete_mark(
                 taken.batch = expect_as_now(taken.batch, view, &vb_key);
                 taken.carried.push(Op::Put { key: vb_key.clone(), row: vb_outer });
             }
-            let standing = if local_beside_map.contains_key(vid) && arriving.versions.contains_key(vid) {
-                Stands::Same
-            } else if local_src.is_some() {
-                Stands::Held
-            } else {
-                Stands::Arriving
-            };
+            let standing = version_standing(local_src, arriving.versions.contains_key(vid));
             let arr_lin = arriving_lineage_for(&m.with, marked, None, *vid);
             let (t, _) = place_lineage(view, taken, &vb_key, local_src, arr_lin, standing, cuts);
             taken = t;
@@ -2102,48 +2302,16 @@ fn take_both_stand_delete_mark(
                 taken.carried.push(Op::Put { key: marked.clone(), row: win_row.clone() });
                 live_changed = true;
             }
-            let standing = if local_live_id == Some(win_id) && arriving.versions.contains_key(&win_id) {
-                Stands::Same
-            } else if local_src.is_some() {
-                Stands::Held
-            } else {
-                Stands::Arriving
-            };
+            let standing = version_standing(local_src, arriving.versions.contains_key(&win_id));
             let arr_lin = arriving_lineage_for(&m.with, marked, None, win_id);
-            let has_new_lin = arr_lin.is_some()
-                || local_src.is_some_and(|src| view.get(&lineage_key(src)).is_some());
-            if live_changed && local_live_id != Some(win_id) && !has_new_lin {
-                let lk = lineage_key(marked);
-                if let Some(old_lin) = view.get(&lk) {
-                    taken.batch = taken
-                        .batch
-                        .expect(lk.clone(), Expected::Version(old_lin.version()))
-                        .delete(lk);
-                    lineage_changed = true;
-                }
-            } else {
-                let (t, lc) =
-                    place_lineage(view, taken, marked, local_src, arr_lin, standing, cuts);
-                taken = t;
-                lineage_changed |= lc;
-            }
+            let (t, lc) =
+                place_lineage(view, taken, marked, local_src, arr_lin, standing, cuts);
+            taken = t;
+            lineage_changed |= lc;
             let arr_h = arriving_holders_for(&m.with, marked, None, win_id);
-            let has_new_h = arr_h.is_some()
-                || local_src.is_some_and(|src| view.get(&holders_key(src)).is_some());
-            if live_changed && local_live_id != Some(win_id) && !has_new_h {
-                let hk = holders_key(marked);
-                if let Some(old_h) = view.get(&hk) {
-                    taken.batch = taken
-                        .batch
-                        .expect(hk.clone(), Expected::Version(old_h.version()))
-                        .delete(hk);
-                    lineage_changed = true;
-                }
-            } else {
-                let (t, hc) = place_holders(view, taken, marked, local_src, arr_h, standing);
-                taken = t;
-                lineage_changed |= hc;
-            }
+            let (t, hc) = place_holders(view, taken, marked, local_src, arr_h, standing);
+            taken = t;
+            lineage_changed |= hc;
         }
         for (vid, vrow) in &new_beside {
             let (vb_key, vb_outer) = version_beside_row(marked, vrow);
@@ -2156,13 +2324,7 @@ fn take_both_stand_delete_mark(
                 taken.batch = expect_as_now(taken.batch, view, &vb_key);
                 taken.carried.push(Op::Put { key: vb_key.clone(), row: vb_outer });
             }
-            let standing = if local_beside_map.contains_key(vid) && arriving.versions.contains_key(vid) {
-                Stands::Same
-            } else if local_src.is_some() {
-                Stands::Held
-            } else {
-                Stands::Arriving
-            };
+            let standing = version_standing(local_src, arriving.versions.contains_key(vid));
             let arr_lin = arriving_lineage_for(&m.with, marked, None, *vid);
             let (t, _) = place_lineage(view, taken, &vb_key, local_src, arr_lin, standing, cuts);
             taken = t;
@@ -2197,6 +2359,17 @@ fn take_both_stand_delete_mark(
                     .expect(hk.clone(), Expected::Version(hr.version()))
                     .delete(hk);
             }
+        }
+    }
+
+    // Take any on-the-way holders lists (of sources of version_beside lineages) carried in m.with.
+    for (k, r) in &m.with {
+        if k.table == TABLE_HOLDERS
+            && let Some(about) = core_memory::row_of_holders_key(k)
+            && about != *marked
+            && parse_version_beside_key(&about).is_none()
+        {
+            taken = take_list_on_the_way(view, taken, k, r);
         }
     }
 

@@ -13,7 +13,8 @@ use core_grant::Reach;
 use core_pack::CORE;
 use core_pack_api::{InputRead, VerbDecl};
 use core_replica::versions_beside::{
-    SettleVersionsArgs, VersionBeside, VersionId, delete_mark_row_here, version_beside_key,
+    SettleVersionsArgs, VersionBeside, VersionId, delete_mark_row_here, settle_kind_allowed,
+    settle_table_allowed, table_has_settleable_kind, version_beside_key,
 };
 use core_rows::store::{Row, RowKey, View};
 
@@ -79,6 +80,39 @@ pub(super) fn judge_call(
             "the arguments of replica.settle_versions do not decode",
         )
     })?;
+    if !settle_table_allowed(&args.row.table) {
+        return Err(Refusal::new(
+            core_memory::words::NOT_SHOWN,
+            "replica.settle_versions does not apply to core or system tables",
+        ));
+    }
+    if !table_has_settleable_kind(&read.tables.kinds, &args.row.table) {
+        return Err(Refusal::new(
+            core_memory::words::WRONG_SHAPE,
+            "replica.settle_versions applies only to declared BothStand non-Record kinds",
+        ));
+    }
+    if let Some(live) = read.snapshot.get(&args.row)
+        && !settle_kind_allowed(&read.tables.kinds, &args.row.table, &live.kind)
+    {
+        return Err(Refusal::new(
+            core_memory::words::WRONG_SHAPE,
+            "replica.settle_versions applies only to declared BothStand non-Record kinds",
+        ));
+    }
+    let standing_delete = delete_mark_row_here(&read.snapshot, &args.row);
+    if let Some((ref mk, ref mrow)) = standing_delete
+        && mk.table == core_memory::shapes::TABLE_MARK
+        && let Some(k) = mrow
+            .read::<core_memory::Mark>()
+            .and_then(|m| m.kept_kind().cloned())
+        && !settle_kind_allowed(&read.tables.kinds, &args.row.table, &k)
+    {
+        return Err(Refusal::new(
+            core_memory::words::WRONG_SHAPE,
+            "replica.settle_versions applies only to declared BothStand non-Record kinds",
+        ));
+    }
     let named_ids: Vec<VersionId> = args
         .keep
         .into_iter()
@@ -93,6 +127,12 @@ pub(super) fn judge_call(
         let Some((storage_key, version_row)) = find_version(read, &args.row, id) else {
             return super::judge_power(read, verb, actor, for_whom, &input.place);
         };
+        if !settle_kind_allowed(&read.tables.kinds, &args.row.table, &version_row.kind) {
+            return Err(Refusal::new(
+                core_memory::words::WRONG_SHAPE,
+                "replica.settle_versions applies only to declared BothStand non-Record kinds",
+            ));
+        }
         found.push((storage_key, version_row));
     }
 
@@ -116,7 +156,7 @@ pub(super) fn judge_call(
             candidate_powers.push(p);
         }
     }
-    if let Some((_, mrow)) = delete_mark_row_here(&read.snapshot, &args.row) {
+    if let Some((_, mrow)) = standing_delete {
         let p = power_that_wrote(read, &mrow);
         if !candidate_powers.contains(&p) {
             candidate_powers.push(p);

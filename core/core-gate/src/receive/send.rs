@@ -13,8 +13,9 @@ use core_pack::TABLE_CATALOGUE;
 use core_replica::behind::{StoredBehind, peer_copy};
 use crate::tables::keys;
 use core_base::register::{Name, Refusal};
+use core_replica::versions_beside::{VersionBeside, VersionId, version_beside_key};
 use core_replica::{BytesBound, CarriedUse, Piece, Unit};
-use core_rows::store::RowKey;
+use core_rows::store::{RowKey, View};
 use core_store::Snapshot;
 use core_vault::{ActId, Ancestry, SignedAct};
 use std::collections::{BTreeMap, BTreeSet};
@@ -269,7 +270,21 @@ fn uses_read(
     };
     let (unit_key, with) = match unit {
         Unit::Row(c) => {
-            let Some(main_uses) = read_one(&c.key) else { return false };
+            let main_storage = if View::get(snapshot, &c.key).as_ref() == Some(&c.row) {
+                Some(c.key.clone())
+            } else {
+                let vb_key = version_beside_key(&c.key, VersionId::of_row(&c.row));
+                View::get(snapshot, &vb_key)
+                    .and_then(|r| r.read_in_form::<VersionBeside>().ok())
+                    .filter(|vb| vb.key == c.key && vb.row == c.row)
+                    .map(|_| vb_key)
+            };
+            let Some(main_uses) = (match main_storage {
+                Some(ref k) => read_one(k),
+                None => Some(Vec::new()),
+            }) else {
+                return false;
+            };
             if !main_uses.is_empty() {
                 uses.insert(c.key.clone(), main_uses);
             }

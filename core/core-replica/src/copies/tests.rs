@@ -828,3 +828,500 @@ fn a_sealed_copy_for_a_legal_order_holds_exactly_what_the_order_covers() {
     let nothing = LegalOrder { order: id("order 2"), rows: BTreeSet::new(), places: vec![Place::whole_world(id("no such world"))] };
     assert_eq!(make_sealed_copy(&s.store.snapshot(), &nothing, &SealForTheOwner(&owner), Moment(8)).unwrap_err().word, words::ORDER_COVERS_NOTHING);
 }
+
+/// Finding 6: `restore_opened` must respect `OverLive::Live`, `OverLive::Refuse`, and
+/// `OverLive::NotImaged` on `BothStand` kinds, emit deletes for superseded live `version_beside`
+/// rows (and their companion lineage/holders) and for `live`'s target row when `winner.is_none()`,
+/// and never panic when `live`/`imaged` lack `target` and `sk`.
+#[test]
+fn restore_opened_respects_over_live_deletes_superseded_beside_and_never_panics() {
+    use crate::versions_beside::{
+        VersionId, VersionsSeen, read_beside, read_seen, seen_draft, seen_key, version_beside_row,
+    };
+    use core_memory::shapes::KIND_LINEAGE;
+    use core_memory::{Lineage, holders_key, lineage_key};
+    use core_rows::memory::{Holder, Holders, KIND_HOLDERS};
+    use core_rows::store::Row;
+
+    const BS_CONTENT: Name = Name::new("test.bs_content");
+    const BS_LIVE: Name = Name::new("test.bs_live");
+    const BS_REFUSE: Name = Name::new("test.bs_refuse");
+    const BS_NOT_IMAGED: Name = Name::new("test.bs_not_imaged");
+
+    let mut kinds = kinds_here();
+    kinds.extend(crate::kinds());
+    kinds.push(KindDecl::new(BS_CONTENT, BS_CONTENT, Shape::Table).both_stand());
+    let mut bs_live = KindDecl::new(BS_LIVE, BS_LIVE, Shape::Table).both_stand();
+    bs_live.over_live = OverLive::Live;
+    kinds.push(bs_live);
+    let mut bs_refuse = KindDecl::new(BS_REFUSE, BS_REFUSE, Shape::Table).both_stand();
+    bs_refuse.over_live = OverLive::Refuse;
+    kinds.push(bs_refuse);
+    let mut bs_not_imaged = KindDecl::new(BS_NOT_IMAGED, BS_NOT_IMAGED, Shape::Table).both_stand();
+    bs_not_imaged.over_live = OverLive::NotImaged;
+    kinds.push(bs_not_imaged);
+
+    let mk_stamp = |m: &str, when: u64| Stamp {
+        who: id("owner"),
+        when: Moment(when),
+        basis: id(&format!("act-{m}-{when}")),
+        machine: id(m),
+    };
+    let custody = KeyCustody::default();
+    let facts = RestoreFacts {
+        kinds: &kinds,
+        custody: &custody,
+        now: Moment(100),
+        by: id("owner"),
+        zones: &core_schedule::NO_ZONE,
+    };
+    let fkey = FileKey::generate();
+
+    // --- 6a. OverLive::Refuse must refuse when live and image differ on a BothStand row ---
+    {
+        let (img_store, mut iwh) = new_store("refuse-img");
+        let k = RowKey::new(BS_REFUSE, b"r1".to_vec());
+        land(
+            &mut iwh,
+            Batch::new().put(Draft::new(k.clone(), BS_REFUSE, place(), b"img".to_vec())),
+            &mk_stamp("a", 10),
+        );
+        let image = seal_image(
+            &img_store.snapshot(),
+            ImageForm::Backup,
+            &kinds,
+            &fkey,
+            None,
+            Moment(11),
+        )
+        .expect("image");
+
+        let (live_store, mut lwh) = new_store("refuse-live");
+        land(
+            &mut lwh,
+            Batch::new().put(Draft::new(k, BS_REFUSE, place(), b"live".to_vec())),
+            &mk_stamp("b", 20),
+        );
+        let err = restore_over_live(&live_store.snapshot(), &image, &fkey, &facts)
+            .expect_err("OverLive::Refuse BothStand kind must refuse restore");
+        assert_eq!(err.word, words::RESTORE_REFUSED);
+    }
+
+    // --- 6b. OverLive::Live & OverLive::NotImaged must not pull imaged state ---
+    {
+        let (img_store, mut iwh) = new_store("ol-img");
+        let kl = RowKey::new(BS_LIVE, b"l1".to_vec());
+        let kn = RowKey::new(BS_NOT_IMAGED, b"n1".to_vec());
+        let img_l_extra = Row::new(BS_LIVE, place(), mk_stamp("c", 5), b"img-beside".to_vec());
+        let (vbl_key, vbl_outer) = version_beside_row(&kl, &img_l_extra);
+        let mut vsl = VersionsSeen::default();
+        vsl.record(id("a"), Moment(10));
+        vsl.record(id("c"), Moment(5));
+        land(
+            &mut iwh,
+            Batch::new()
+                .put(Draft::new(
+                    kl.clone(),
+                    BS_LIVE,
+                    place(),
+                    b"img-live".to_vec(),
+                ))
+                .put(Draft::new(
+                    vbl_key.clone(),
+                    vbl_outer.kind,
+                    vbl_outer.place,
+                    vbl_outer.body,
+                ))
+                .put(seen_draft(&kl, place(), &vsl))
+                .put(Draft::new(
+                    kn.clone(),
+                    BS_NOT_IMAGED,
+                    place(),
+                    b"img-ni".to_vec(),
+                )),
+            &mk_stamp("a", 10),
+        );
+        let mut seal_kinds = kinds.clone();
+        for d in &mut seal_kinds {
+            if d.name == BS_NOT_IMAGED {
+                d.over_live = OverLive::Content;
+            }
+        }
+        let image = seal_image(
+            &img_store.snapshot(),
+            ImageForm::Backup,
+            &seal_kinds,
+            &fkey,
+            None,
+            Moment(11),
+        )
+        .expect("image");
+
+        let (live_store, mut lwh) = new_store("ol-live");
+        land(
+            &mut lwh,
+            Batch::new()
+                .put(Draft::new(
+                    kl.clone(),
+                    BS_LIVE,
+                    place(),
+                    b"live-stands".to_vec(),
+                ))
+                .put(Draft::new(
+                    kn.clone(),
+                    BS_NOT_IMAGED,
+                    place(),
+                    b"live-ni".to_vec(),
+                )),
+            &mk_stamp("b", 20),
+        );
+        let restored = restore_over_live(&live_store.snapshot(), &image, &fkey, &facts)
+            .expect("restore succeeds");
+        lwh.apply(restored.into_change(&mk_stamp("b", 30)))
+            .expect("applies");
+        let after = live_store.snapshot();
+        assert_eq!(after.get(&kl).unwrap().body, b"live-stands");
+        assert!(
+            after.get(&vbl_key).is_none(),
+            "OverLive::Live must not pull imaged version_beside"
+        );
+        assert!(
+            after.get(&seen_key(&kl)).is_none(),
+            "OverLive::Live must not pull imaged versions_seen"
+        );
+        assert_eq!(after.get(&kn).unwrap().body, b"live-ni");
+        assert!(
+            restored
+                .report
+                .made_again
+                .get(&BS_NOT_IMAGED)
+                .copied()
+                .unwrap_or(0)
+                >= 1
+        );
+    }
+
+    // --- 6c. Superseded live version_beside deleted & live target deleted when winner is None ---
+    {
+        let k_sup = RowKey::new(BS_CONTENT, b"superseded-vb".to_vec());
+        let k_del = RowKey::new(BS_CONTENT, b"deleted-target".to_vec());
+
+        let (live_store, mut lwh) = new_store("sup-live");
+        let v_old = Row::new(BS_CONTENT, place(), mk_stamp("c", 5), b"old-c".to_vec());
+        let (vb_old_key, vb_old_outer) = version_beside_row(&k_sup, &v_old);
+        let mut live_vs = VersionsSeen::default();
+        live_vs.record(id("a"), Moment(10));
+        live_vs.record(id("c"), Moment(5));
+        land(
+            &mut lwh,
+            Batch::new()
+                .put(Draft::new(k_sup.clone(), BS_CONTENT, place(), b"v1".to_vec()))
+                .put(seen_draft(&k_sup, place(), &live_vs))
+                .put(Draft::new(
+                    k_del.clone(),
+                    BS_CONTENT,
+                    place(),
+                    b"to-delete".to_vec(),
+                )),
+            &mk_stamp("a", 10),
+        );
+        land(
+            &mut lwh,
+            Batch::new()
+                .put(Draft::new(
+                    vb_old_key.clone(),
+                    vb_old_outer.kind,
+                    vb_old_outer.place,
+                    vb_old_outer.body,
+                ))
+                .put(Draft::of(
+                    lineage_key(&vb_old_key),
+                    KIND_LINEAGE,
+                    place(),
+                    &Lineage::default(),
+                ))
+                .put(Draft::of(
+                    holders_key(&vb_old_key),
+                    KIND_HOLDERS,
+                    place(),
+                    &Holders {
+                        named: vec![Holder::Person(id("owner"))],
+                    },
+                )),
+            &mk_stamp("c", 5),
+        );
+
+        let (img_store, mut iwh) = new_store("sup-img");
+        let mut img_sup_vs = VersionsSeen::default();
+        img_sup_vs.record(id("a"), Moment(10));
+        img_sup_vs.record(id("b"), Moment(20));
+        img_sup_vs.record(id("c"), Moment(5));
+        let mut img_del_vs = VersionsSeen::default();
+        img_del_vs.record(id("a"), Moment(10));
+        img_del_vs.record(id("b"), Moment(25));
+        img_del_vs.deletes.insert(VersionId {
+            machine: id("b"),
+            moment: Moment(25),
+        });
+        land(
+            &mut iwh,
+            Batch::new()
+                .put(Draft::new(
+                    k_sup.clone(),
+                    BS_CONTENT,
+                    place(),
+                    b"v2-settled".to_vec(),
+                ))
+                .put(seen_draft(&k_sup, place(), &img_sup_vs)),
+            &mk_stamp("b", 20),
+        );
+        land(
+            &mut iwh,
+            Batch::new()
+                .put(crate::draft_in_form(
+                    crate::unit::mark_key_in(crate::TABLE_DELETE_MARK, &k_del),
+                    crate::KIND_DELETE_MARK,
+                    place(),
+                    &crate::merge::DeleteMark {
+                        at: Moment(25),
+                        by_stamp: true,
+                    },
+                ))
+                .put(seen_draft(&k_del, place(), &img_del_vs)),
+            &mk_stamp("b", 25),
+        );
+        let image = seal_image(
+            &img_store.snapshot(),
+            ImageForm::Backup,
+            &kinds,
+            &fkey,
+            None,
+            Moment(26),
+        )
+        .expect("image");
+
+        let restored = restore_over_live(&live_store.snapshot(), &image, &fkey, &facts)
+            .expect("restore succeeds");
+        lwh.apply(restored.into_change(&mk_stamp("b", 30)))
+            .expect("applies");
+        let after = live_store.snapshot();
+        assert_eq!(after.get(&k_sup).unwrap().body, b"v2-settled");
+        assert!(
+            after.get(&vb_old_key).is_none(),
+            "superseded live version_beside must be deleted"
+        );
+        assert!(
+            after.get(&lineage_key(&vb_old_key)).is_none(),
+            "superseded version_beside lineage must be deleted"
+        );
+        assert!(
+            after.get(&holders_key(&vb_old_key)).is_none(),
+            "superseded version_beside holders must be deleted"
+        );
+        assert!(
+            after.get(&k_del).is_none(),
+            "live target row must be deleted when winner is None"
+        );
+    }
+
+    // --- 6d. No panic when live and imaged both lack target and sk ---
+    {
+        let k_np = RowKey::new(BS_CONTENT, b"no-panic".to_vec());
+        let (live_store, mut lwh) = new_store("np-live");
+        land(
+            &mut lwh,
+            Batch::new().put(crate::draft_in_form(
+                crate::unit::mark_key_in(crate::TABLE_DELETE_MARK, &k_np),
+                crate::KIND_DELETE_MARK,
+                place(),
+                &crate::merge::DeleteMark {
+                    at: Moment(15),
+                    by_stamp: true,
+                },
+            )),
+            &mk_stamp("a", 15),
+        );
+
+        let (img_store, mut iwh) = new_store("np-img");
+        let v_unseen = Row::new(
+            BS_CONTENT,
+            place(),
+            mk_stamp("b", 12),
+            b"unseen-edit".to_vec(),
+        );
+        let (vb_key, vb_outer) = version_beside_row(&k_np, &v_unseen);
+        land(
+            &mut iwh,
+            Batch::new().put(Draft::new(
+                vb_key.clone(),
+                vb_outer.kind,
+                vb_outer.place,
+                vb_outer.body,
+            )),
+            &mk_stamp("b", 12),
+        );
+        let image = seal_image(
+            &img_store.snapshot(),
+            ImageForm::Backup,
+            &kinds,
+            &fkey,
+            None,
+            Moment(16),
+        )
+        .expect("image");
+
+        let restored = restore_over_live(&live_store.snapshot(), &image, &fkey, &facts)
+            .expect("must not panic when target and sk are absent in both live and imaged");
+        lwh.apply(restored.into_change(&mk_stamp("a", 30)))
+            .expect("applies");
+        let after = live_store.snapshot();
+        assert!(after.get(&k_np).is_none());
+        assert_eq!(read_beside(&after, &k_np).len(), 1);
+        assert!(after.get(&vb_key).is_some());
+        let vs = read_seen(&after, &k_np).expect("versions_seen written without panicking");
+        assert!(vs.seen.contains_key(&id("a")));
+        assert!(vs.seen.contains_key(&id("b")));
+    }
+}
+
+/// Finding 7: `approve_retained` must include the archive's `versions_seen` and `version_beside`
+/// rows when joining a live `BothStand` row, and skip emitting raw unmerged `put`s for handled
+/// `KIND_VERSIONS_SEEN` / `TABLE_VERSION_BESIDE` entries so joined `versions_seen` is never
+/// clobbered and superseded `version_beside` rows are never restored.
+#[test]
+fn approve_retained_joins_archive_versions_seen_and_drops_superseded_beside() {
+    use crate::versions_beside::{
+        VersionId, VersionsSeen, read_beside, read_seen, seen_draft, version_beside_row,
+    };
+    use core_rows::store::Row;
+
+    const BS_ITEM: Name = Name::new("test.bs_arch_item");
+    let mut kinds = kinds_here();
+    kinds.extend(crate::kinds());
+    kinds.push(KindDecl::new(BS_ITEM, BS_ITEM, Shape::Table).both_stand());
+
+    let mk_stamp = |m: &str, when: u64| Stamp {
+        who: id("owner"),
+        when: Moment(when),
+        basis: id(&format!("act-arch-{m}-{when}")),
+        machine: id(m),
+    };
+    let key = RowKey::new(BS_ITEM, b"item-1".to_vec());
+
+    let mut s = source();
+    let v_a = Row::new(BS_ITEM, place(), mk_stamp("a", 20), b"arch-a".to_vec());
+    let v_c = Row::new(
+        BS_ITEM,
+        place(),
+        mk_stamp("c", 10),
+        b"superseded-c".to_vec(),
+    );
+    let v_d = Row::new(
+        BS_ITEM,
+        place(),
+        mk_stamp("d", 15),
+        b"concurrent-d".to_vec(),
+    );
+    let (vbc_key, vbc_outer) = version_beside_row(&key, &v_c);
+    let (vbd_key, vbd_outer) = version_beside_row(&key, &v_d);
+    let mut arch_vs = VersionsSeen::default();
+    arch_vs.record(id("a"), Moment(20));
+    arch_vs.record(id("c"), Moment(10));
+    arch_vs.record(id("d"), Moment(15));
+    land(
+        &mut s.wh,
+        Batch::new()
+            .put(Draft::new(key.clone(), BS_ITEM, place(), v_a.body.clone()))
+            .put(seen_draft(&key, place(), &arch_vs)),
+        &mk_stamp("a", 20),
+    );
+    land(
+        &mut s.wh,
+        Batch::new().put(Draft::new(
+            vbc_key.clone(),
+            vbc_outer.kind,
+            vbc_outer.place,
+            vbc_outer.body,
+        )),
+        &mk_stamp("c", 10),
+    );
+    land(
+        &mut s.wh,
+        Batch::new().put(Draft::new(
+            vbd_key.clone(),
+            vbd_outer.kind,
+            vbd_outer.place,
+            vbd_outer.body,
+        )),
+        &mk_stamp("d", 15),
+    );
+
+    let out = TakeOut {
+        kinds: &kinds,
+        open_forms: &NoteForm,
+        secrets: &[],
+        secrets_not_opened: &[],
+        attached: &[],
+        fullness: Fullness::ProvedFull,
+        at: Moment(25),
+        by: id("owner"),
+    };
+    let archive = take_out(&s.store.snapshot(), &out, &s.ks, &s.owner)
+        .expect("archive exports")
+        .0;
+
+    let (target, mut twh) = new_store("arch-target");
+    let mut live_vs = VersionsSeen::default();
+    live_vs.record(id("b"), Moment(30));
+    live_vs.record(id("c"), Moment(10));
+    land(
+        &mut twh,
+        Batch::new()
+            .put(Draft::new(key.clone(), BS_ITEM, place(), b"live-b".to_vec()))
+            .put(seen_draft(&key, place(), &live_vs)),
+        &mk_stamp("b", 30),
+    );
+
+    let nobody = BTreeSet::new();
+    let cx = BringIn {
+        kinds: &kinds,
+        owner_keys: &nobody,
+        now: Moment(40),
+        by: id("owner"),
+    };
+    let brought = bring_in(&target.snapshot(), &archive, &cx).expect("retained");
+    land(&mut twh, brought.batch(), &mk_stamp("b", 40));
+    let approved = approve_retained(&target.snapshot(), brought.report.brought_back, &kinds)
+        .expect("approve retained");
+    twh.apply(approved.into_change(&mk_stamp("b", 41)))
+        .expect("approved batch applies");
+
+    let after = target.snapshot();
+    assert_eq!(
+        after.get(&key).unwrap().body,
+        b"live-b",
+        "later live version stands as winner"
+    );
+    let beside_ids: BTreeSet<VersionId> = read_beside(&after, &key)
+        .into_iter()
+        .map(|(_, vid, _)| vid)
+        .collect();
+    assert_eq!(
+        beside_ids,
+        BTreeSet::from([VersionId::of_row(&v_a), VersionId::of_row(&v_d)]),
+        "must keep archive's v_a and unseen v_d, and drop superseded v_c: {beside_ids:?}"
+    );
+    assert!(
+        after.get(&vbc_key).is_none(),
+        "superseded archive version_beside v_c must NOT be restored"
+    );
+    assert!(
+        after.get(&vbd_key).is_some(),
+        "unseen archive version_beside v_d must be joined in"
+    );
+    let merged_vs = read_seen(&after, &key).expect("joined versions_seen must stand");
+    assert_eq!(merged_vs.seen.get(&id("a")), Some(&Moment(20)));
+    assert_eq!(merged_vs.seen.get(&id("b")), Some(&Moment(30)));
+    assert_eq!(merged_vs.seen.get(&id("c")), Some(&Moment(10)));
+    assert_eq!(merged_vs.seen.get(&id("d")), Some(&Moment(15)));
+}

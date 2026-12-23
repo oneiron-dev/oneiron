@@ -324,6 +324,12 @@ impl<'v> Removal<'v> {
         self.beside(key, first);
     }
 
+    /// [`Removal::remove`], also deleting any `memory.holders` row keyed by `key`.
+    pub(crate) fn remove_with_holders(&mut self, key: &RowKey) {
+        self.remove(key);
+        self.delete_if_held(&core_memory::holders_key(key));
+    }
+
     /// [`Removal::remove`], also dropping any `replica.versions_seen` and `replica.version_beside`
     /// rows (plus each version beside's lineage and holders list): used by eviction and erase.
     pub(crate) fn remove_including_versions(&mut self, key: &RowKey) {

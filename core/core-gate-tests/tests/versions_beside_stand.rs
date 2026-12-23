@@ -36,6 +36,7 @@ const TABLE_BOTH: Name = Name::new("bstand.note");
 const KIND_PLAIN: Name = Name::new("bstand.plain");
 const TABLE_PLAIN: Name = Name::new("bstand.plain");
 const KIND_ENTITY_BOTH: Name = Name::new("bstand.card");
+const KIND_ENTITY_LATER: Name = Name::new("bstand.card_later");
 const KIND_SRC_RECORD: Name = Name::new("bstand.source_rec");
 
 const VERB_WRITE: Name = Name::new("bstand.write");
@@ -43,6 +44,7 @@ const VERB_READ: Name = Name::new("bstand.read");
 const VERB_DELETE: Name = Name::new("bstand.delete");
 const VERB_WRITE_PLAIN: Name = Name::new("bstand.write_plain");
 const VERB_READ_PLAIN: Name = Name::new("bstand.read_plain");
+const VERB_WRITE_BLOB: Name = Name::new("bstand.write_blob");
 
 const EFF_NOTES: Name = Name::new("bstand.notes");
 
@@ -50,6 +52,13 @@ const EFF_NOTES: Name = Name::new("bstand.notes");
 struct WriteArgs {
     id: String,
     text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct WriteBlobArgs {
+    id: String,
+    text: String,
+    blob: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -143,6 +152,25 @@ impl CompiledBody for BothStandPackBody {
                 ..Answer::default()
             });
         }
+        if *verb == VERB_WRITE_BLOB {
+            let a: WriteBlobArgs = postcard::from_bytes(args).map_err(|_| bad())?;
+            let key = note_key(&a.id);
+            let _ = view.get(&key);
+            let hash = _core.stage_blob(&a.blob)?;
+            let batch = Batch::new()
+                .put(Draft::new(
+                    key.clone(),
+                    KIND_BOTH,
+                    cx.place,
+                    a.text.into_bytes(),
+                ))
+                .use_blob(key, hash);
+            return Ok(Answer {
+                output: postcard::to_allocvec(&hash).unwrap(),
+                batch,
+                ..Answer::default()
+            });
+        }
         Err(bad())
     }
 
@@ -175,6 +203,11 @@ fn both_stand_pack() -> Pack {
             Shape::Entity { document: None },
         )
         .both_stand(),
+        KindDecl::new(
+            KIND_ENTITY_LATER,
+            TABLE_ENTITY,
+            Shape::Entity { document: None },
+        ),
         KindDecl::new(KIND_SRC_RECORD, TABLE_RECORD, Shape::Record),
     ];
     let f = Name::new("bstand.form");
@@ -192,6 +225,7 @@ fn both_stand_pack() -> Pack {
         write_decl(VERB_DELETE),
         write_decl(VERB_WRITE_PLAIN),
         VerbDecl::read(VERB_READ_PLAIN, f.clone(), f.clone()),
+        write_decl(VERB_WRITE_BLOB),
     ];
     let body = Arc::new(BothStandPackBody(d.pin()));
     Pack(d, body)
@@ -1321,4 +1355,365 @@ fn measure_real_vault_byte_cost_1_vs_2_machines() {
         full_stored_bytes
     );
     assert!(body_bytes > 0 && body_bytes < 130);
+}
+
+/// Finding 1 (+ Finding 8 end-to-end): when a `BothStand` row's winning live version sits in a
+/// place a peer's carriage does not admit, promoting an admitted `version_beside` must attach and
+/// serve ONLY the promoted version's own large bytes and NEVER attach or serve the unadmitted
+/// live row's large bytes (and never leak the unadmitted place in `versions_seen`).
+#[test]
+fn promoted_version_beside_serves_own_blob_and_never_leaks_unadmitted_blob() {
+    let pack = both_stand_pack();
+    let mut lab = Lab::open(Rooting::Rooted, vec![pack.clone()]);
+    let place_shared = test_world("blob-shared");
+    let place_secret = test_world("blob-secret");
+    let mut b = lab.pair_in_full_with_packs(&[pack]);
+    let mut c = lab.pair_shallow(
+        core_grant::Reach::At(place_shared),
+        core_gate::Ports::default(),
+    );
+    let c_machine = MachineId(c.machine());
+    // Let C carry vault-level Setting defaults so C reads the vault's accepted byte bounds,
+    // while its carriage still admits `place_shared` and NEVER `place_secret`.
+    lab.owner(
+        core_gate::core_body::part_b::grant::GIVE,
+        &core_grant::fold::Give::new(
+            core_grant::Holder::machine(c.machine()),
+            None,
+            [core_machine::powers::HOLD].into_iter().collect(),
+            core_grant::Reach::At(core_setting::store_place(
+                &core_setting::SettingPlace::Vault,
+            )),
+            core_decls::grant::GrantKind::Ordinary,
+        ),
+    );
+    lab.owner(
+        core_gate::core_body::part_b::machine::SET_RESIDENCE,
+        &core_gate::core_body::part_b::machine::ResidenceArgs {
+            machine: c_machine,
+            level: core_machine::ResidenceLevel::FollowWorlds,
+        },
+    );
+
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+    assert!(exchange_until_quiet(&mut lab.gate, &mut c, t, 12).quiet);
+    c.say_follows(
+        core_gate::core_body::part_b::replica::SayFollowsArgs {
+            worlds: [place_shared.world].into_iter().collect(),
+            since: None,
+            opened: Default::default(),
+        },
+        t,
+    )
+    .expect("c follows place_shared");
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut c, t, 12).quiet);
+
+    let key = note_key("cross-place-blob");
+    let shared_bytes = b"shared-blob-payload-visible-to-c".to_vec();
+    let secret_bytes = b"secret-blob-payload-forbidden-to-c".to_vec();
+
+    // A writes admitted version in `place_shared` with `shared_bytes` (earlier stamp).
+    let (h_shared_raw, _) = done(lab.call_at(
+        OWNER,
+        VERB_WRITE_BLOB,
+        &WriteBlobArgs {
+            id: "cross-place-blob".into(),
+            text: "shared-text".into(),
+            blob: shared_bytes.clone(),
+        },
+        place_shared,
+    ));
+    let h_shared: core_rows::store::BlobHash = decode(&h_shared_raw);
+
+    // B concurrently writes unadmitted version in `place_secret` with `secret_bytes` (later stamp).
+    let _ = lab.next();
+    let (h_secret_raw, _) = done(lab.call_on_peer_at(
+        &mut b,
+        OWNER,
+        VERB_WRITE_BLOB,
+        &WriteBlobArgs {
+            id: "cross-place-blob".into(),
+            text: "secret-text".into(),
+            blob: secret_bytes.clone(),
+        },
+        place_secret,
+    ));
+    let h_secret: core_rows::store::BlobHash = decode(&h_secret_raw);
+
+    // Sync A <-> B: on A, live winner at `key` is in `place_secret` (using `h_secret`),
+    // while `place_shared` (using `h_shared`) sits in `replica.version_beside`.
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+    let snap_a = lab.gate.store.snapshot();
+    assert_eq!(snap_a.get(&key).unwrap().place, place_secret);
+    assert_eq!(snap_a.blobs_of_row(&key), vec![h_secret]);
+
+    // Check outgoing unit from A for peer C (admitted ONLY to `place_shared`).
+    let raw_units = lab.gate.units_for(c_machine, t);
+    let promoted = raw_units
+        .iter()
+        .map(|bytes| core_replica::decode(bytes).expect("unit decodes"))
+        .find_map(|u| match u {
+            core_replica::Unit::Row(cr) if cr.key == key => Some(cr),
+            _ => None,
+        })
+        .expect("A must send promoted admitted version to C");
+    assert_eq!(promoted.row.place, place_shared);
+    assert!(
+        promoted.uses.iter().any(|u| u.hash == h_shared),
+        "promoted version must carry its own blob hash: {:?}",
+        promoted.uses
+    );
+    assert!(
+        !promoted.uses.iter().any(|u| u.hash == h_secret),
+        "promoted version must NEVER carry unadmitted live row's blob hash: {:?}",
+        promoted.uses
+    );
+    for (wk, wr) in &promoted.with {
+        if wk.table == TABLE_VERSIONS_SEEN {
+            assert_ne!(
+                wr.place, place_secret,
+                "versions_seen companion must never leak unadmitted place"
+            );
+        }
+    }
+
+    // `piece_for` MUST refuse asking for the unadmitted live row's blob `h_secret`.
+    let bad_ask = core_replica::encode_ask(&core_replica::PieceAsk {
+        row: key.clone(),
+        hash: h_secret,
+        from: 0,
+        len: 1024,
+    });
+    let err = lab
+        .gate
+        .piece_for(c_machine, &bad_ask, t)
+        .expect_err("unadmitted live blob must never be served to C");
+    assert_eq!(err.word, core_replica::words::NO_SUCH_LARGE_BYTES);
+
+    // `piece_for` MUST serve the promoted version's own blob `h_shared`.
+    let good_ask = core_replica::encode_ask(&core_replica::PieceAsk {
+        row: key.clone(),
+        hash: h_shared,
+        from: 0,
+        len: 1024,
+    });
+    let piece = core_replica::decode_piece(
+        &lab.gate
+            .piece_for(c_machine, &good_ask, t)
+            .expect("promoted version's own blob must be served to C"),
+    )
+    .expect("piece decodes");
+    assert_eq!(piece.bytes, shared_bytes);
+
+    // End-to-end exchange A <-> C delivers the promoted version AND its blob, never `h_secret`.
+    let ex = exchange_until_quiet(&mut lab.gate, &mut c, t, 12);
+    assert!(ex.quiet);
+    let snap_c = c.store.snapshot();
+    let row_c = snap_c
+        .get(&key)
+        .unwrap_or_else(|| panic!("c did not receive key; reports={:?}", ex.reports));
+    assert_eq!(row_c.place, place_shared);
+    assert_eq!(snap_c.blobs_of_row(&key), vec![h_shared]);
+    assert_eq!(
+        c.store
+            .blob_range(
+                &h_shared,
+                core_rows::store::ByteRange {
+                    from: 0,
+                    len: shared_bytes.len() as u64,
+                },
+            )
+            .unwrap(),
+        Some(shared_bytes)
+    );
+    assert_eq!(c.store.blob_len(&h_secret).unwrap(), None);
+}
+
+/// Finding 2: `replica.settle_versions` must refuse `LaterStands` kinds, `Shape::Record`,
+/// undeclared kinds/tables, and core/side tables (`memory.mark`, `memory.lineage`, `memory.holders`,
+/// `gate.receipt`, `replica.version_beside`, `replica.versions_seen`, `memory.index.*`) at BOTH
+/// power judgement and commit planning.
+#[test]
+fn settle_versions_refuses_later_stands_records_undeclared_and_core_tables() {
+    let pack = both_stand_pack();
+    let mut lab = Lab::open(Rooting::Rooted, vec![pack]);
+    let place = test_world("settle-guard");
+
+    // 1. `LaterStands` plain table row (`KIND_PLAIN`).
+    let (_, plain_receipt) = done(lab.call_at(
+        OWNER,
+        VERB_WRITE_PLAIN,
+        &WriteArgs {
+            id: "plain-1".into(),
+            text: "only-later-stands".into(),
+        },
+        place,
+    ));
+    let pkey = plain_key("plain-1");
+    let prow_before = lab.gate.store.snapshot().get(&pkey).unwrap();
+    let pvid = core_replica::versions_beside::VersionId::of_row(&prow_before);
+    let err = refused(lab.call_at(
+        OWNER,
+        SETTLE_VERSIONS,
+        &SettleVersionsArgs {
+            row: pkey.clone(),
+            keep: Some(pvid),
+            let_go: Vec::new(),
+        },
+        place,
+    ));
+    assert_eq!(err.word, core_memory::words::WRONG_SHAPE);
+    assert_eq!(lab.gate.store.snapshot().get(&pkey), Some(prow_before));
+
+    // 2. `Shape::Record` row (`KIND_SRC_RECORD`).
+    let (rec_raw, _) = done(lab.call_at(
+        OWNER,
+        PUT_RECORD,
+        &PutRecordInput {
+            kind: KIND_SRC_RECORD,
+            text: "immutable-record".into(),
+            fields: BTreeMap::new(),
+            source: Source::UserStated,
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+            origin: b"rec-settle-guard".to_vec(),
+        },
+        place,
+    ));
+    let rkey: RowKey = decode(&rec_raw);
+    let rrow_before = lab.gate.store.snapshot().get(&rkey).unwrap();
+    let rvid = core_replica::versions_beside::VersionId::of_row(&rrow_before);
+    let err = refused(lab.call_at(
+        OWNER,
+        SETTLE_VERSIONS,
+        &SettleVersionsArgs {
+            row: rkey.clone(),
+            keep: Some(rvid),
+            let_go: Vec::new(),
+        },
+        place,
+    ));
+    assert_eq!(err.word, core_memory::words::NOT_SHOWN);
+    assert_eq!(lab.gate.store.snapshot().get(&rkey), Some(rrow_before));
+
+    // 3. Derived `BothStand` Entity so a real `memory.lineage` row exists, plus a deleted one for
+    //    `memory.mark`, plus `gate.receipt`, `memory.holders`, `replica.version_beside`,
+    //    `replica.versions_seen`, `memory.index.*`, and an undeclared table.
+    let e_origin = b"ent-settle-guard".to_vec();
+    let eid = core_memory::entity_id(&KIND_ENTITY_BOTH, &e_origin);
+    let ekey = core_memory::entity_key(eid);
+    done(lab.call_at(
+        OWNER,
+        PUT_ENTITY,
+        &PutEntityInput {
+            kind: KIND_ENTITY_BOTH,
+            origin: e_origin,
+            label: "ent-with-lineage".into(),
+            fields: BTreeMap::new(),
+            level: level::PRIVATE,
+            written_from: vec![rkey],
+        },
+        place,
+    ));
+    let lkey = core_memory::lineage_key(&ekey);
+    let lrow_before = lab
+        .gate
+        .store
+        .snapshot()
+        .get(&lkey)
+        .expect("lineage exists");
+    let lvid = core_replica::versions_beside::VersionId::of_row(&lrow_before);
+    let receipt_key = RowKey::by_id(Name::new("gate.receipt"), plain_receipt.id.0);
+    let receipt_row = lab
+        .gate
+        .store
+        .snapshot()
+        .get(&receipt_key)
+        .expect("receipt exists");
+    let receipt_vid = core_replica::versions_beside::VersionId::of_row(&receipt_row);
+
+    let forbidden_core_or_side: Vec<(RowKey, core_replica::versions_beside::VersionId)> = vec![
+        (lkey.clone(), lvid),
+        (receipt_key.clone(), receipt_vid),
+        (core_memory::mark_key_of(&ekey), lvid),
+        (core_memory::holders_key(&ekey), lvid),
+        (seen_key(&ekey), lvid),
+        (
+            core_replica::versions_beside::version_beside_key(&ekey, lvid),
+            lvid,
+        ),
+        (
+            RowKey::new(Name::new("memory.index.row"), b"x".to_vec()),
+            lvid,
+        ),
+    ];
+    for (target, vid) in forbidden_core_or_side {
+        let before = lab.gate.store.snapshot().get(&target);
+        let err = refused(lab.call_at(
+            OWNER,
+            SETTLE_VERSIONS,
+            &SettleVersionsArgs {
+                row: target.clone(),
+                keep: Some(vid),
+                let_go: Vec::new(),
+            },
+            place,
+        ));
+        assert_eq!(
+            err.word,
+            core_memory::words::NOT_SHOWN,
+            "core/side table {:?} must be refused",
+            target.table
+        );
+        assert_eq!(lab.gate.store.snapshot().get(&target), before);
+    }
+
+    // 4. LaterStands Entity in `memory.entity` (shares table with a BothStand Entity kind!).
+    let later_ent_origin = b"ent-later-stands".to_vec();
+    let later_eid = core_memory::entity_id(&KIND_ENTITY_LATER, &later_ent_origin);
+    let later_ekey = core_memory::entity_key(later_eid);
+    done(lab.call_at(
+        OWNER,
+        PUT_ENTITY,
+        &PutEntityInput {
+            kind: KIND_ENTITY_LATER,
+            origin: later_ent_origin,
+            label: "later-entity".into(),
+            fields: BTreeMap::new(),
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+        },
+        place,
+    ));
+    let later_erow = lab.gate.store.snapshot().get(&later_ekey).unwrap();
+    let later_evid = core_replica::versions_beside::VersionId::of_row(&later_erow);
+    let err = refused(lab.call_at(
+        OWNER,
+        SETTLE_VERSIONS,
+        &SettleVersionsArgs {
+            row: later_ekey.clone(),
+            keep: Some(later_evid),
+            let_go: Vec::new(),
+        },
+        place,
+    ));
+    assert_eq!(err.word, core_memory::words::WRONG_SHAPE);
+    assert_eq!(lab.gate.store.snapshot().get(&later_ekey), Some(later_erow));
+
+    // 5. Undeclared user table / kind.
+    let unknown_key = RowKey::new(Name::new("unknown.table"), b"k".to_vec());
+    let err = refused(lab.call_at(
+        OWNER,
+        SETTLE_VERSIONS,
+        &SettleVersionsArgs {
+            row: unknown_key,
+            keep: Some(pvid),
+            let_go: Vec::new(),
+        },
+        place,
+    ));
+    assert_eq!(err.word, core_memory::words::WRONG_SHAPE);
 }

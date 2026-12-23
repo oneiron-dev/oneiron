@@ -747,6 +747,39 @@ pub fn is_delete_mark_row(key: &RowKey, row: &Row) -> bool {
     matches!(AnyMark::read(row, &key.table), Some(m) if m.keeps_out() && !m.is_erase())
 }
 
+/// True when `table` may hold rows settled by `replica.settle_versions`: rejects every core-only
+/// table (`gate.*`, `replica.*`, `vault.*`, `grant.*`, etc.) and every Memory side/system/record/
+/// edge/document table (`memory.mark`, `memory.lineage`, `memory.holders`, `memory.index.*`,
+/// `memory.record`, etc.), admitting only user pack tables and Memory content tables that can hold
+/// `BothStand` kinds (`memory.entity` and `memory.claim`).
+pub fn settle_table_allowed(table: &Name) -> bool {
+    core_rows::store::core_only_table(table).is_none()
+        && (!table.is_under(&core_rows::memory::MEMORY)
+            || *table == core_rows::memory::TABLE_ENTITY
+            || *table == core_rows::memory::TABLE_CLAIM)
+}
+
+/// True when `kind` is declared in `kinds` for `table` with `WrittenApart::BothStand` and
+/// `Shape != Shape::Record` (i.e. a valid travelling Table, Entity, or Claim `BothStand` kind).
+pub fn settle_kind_allowed(kinds: &Register<KindDecl>, table: &Name, kind: &Name) -> bool {
+    kinds.get(kind).is_some_and(|decl| {
+        decl.table == *table
+            && decl.written_apart == core_rows::store::WrittenApart::BothStand
+            && decl.shape != core_rows::store::Shape::Record
+            && decl.written_apart_fits()
+    })
+}
+
+/// True when at least one declared kind in `kinds` for `table` satisfies [`settle_kind_allowed`].
+pub fn table_has_settleable_kind(kinds: &Register<KindDecl>, table: &Name) -> bool {
+    kinds.iter().any(|d| {
+        d.what.table == *table
+            && d.what.written_apart == core_rows::store::WrittenApart::BothStand
+            && d.what.shape != core_rows::store::Shape::Record
+            && d.what.written_apart_fits()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

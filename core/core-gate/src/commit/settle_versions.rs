@@ -14,7 +14,8 @@ use core_pack::Tables;
 use core_replica::TABLE_DELETE_MARK;
 use core_replica::versions_beside::{
     VersionId, delete_mark_row_here, next_moment, read_beside, read_local_state, seen_draft,
-    seen_key, version_beside_row,
+    seen_key, settle_kind_allowed, settle_table_allowed, table_has_settleable_kind,
+    version_beside_row,
 };
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{
@@ -48,6 +49,10 @@ fn not_shown(why: &str) -> Refusal {
 
 fn bad_input(why: &str) -> Refusal {
     Refusal::new(crate::core_body::part_a::words::INPUT_UNREADABLE, why)
+}
+
+fn wrong_shape(why: &str) -> Refusal {
+    Refusal::new(core_memory::words::WRONG_SHAPE, why)
 }
 
 struct KindedView<'a> {
@@ -125,6 +130,16 @@ pub(crate) fn plan_settle_versions(
     args: &SettleVersionsArgs,
     extra_admit: impl Fn(&RowKey, &Row) -> bool,
 ) -> Result<SettleVersionsPlan, Refusal> {
+    if !settle_table_allowed(&args.row.table) {
+        return Err(not_shown(
+            "replica.settle_versions does not apply to core or system tables",
+        ));
+    }
+    if !table_has_settleable_kind(&tables.kinds, &args.row.table) {
+        return Err(wrong_shape(
+            "replica.settle_versions applies only to declared BothStand non-Record kinds",
+        ));
+    }
     if args.keep.is_none() && args.let_go.is_empty() {
         return Err(bad_input(
             "replica.settle_versions must name at least one version to keep or let go",
@@ -146,7 +161,25 @@ pub(crate) fn plan_settle_versions(
         .into_iter()
         .map(|(k, vid, r)| (vid, (k, r)))
         .collect();
+    if let Some(ref lrow) = live
+        && !settle_kind_allowed(&tables.kinds, &args.row.table, &lrow.kind)
+    {
+        return Err(wrong_shape(
+            "replica.settle_versions applies only to declared BothStand non-Record kinds",
+        ));
+    }
     let delete_mark = delete_mark_row_here(before, &args.row);
+    if let Some((ref mk, ref mrow)) = delete_mark
+        && mk.table == core_memory::shapes::TABLE_MARK
+        && let Some(k) = mrow
+            .read::<core_memory::Mark>()
+            .and_then(|m| m.kept_kind().cloned())
+        && !settle_kind_allowed(&tables.kinds, &args.row.table, &k)
+    {
+        return Err(wrong_shape(
+            "replica.settle_versions applies only to declared BothStand non-Record kinds",
+        ));
+    }
     let local_state = read_local_state(before, &args.row);
     let is_deleted = !local_state.deletes.is_empty() || (live.is_none() && delete_mark.is_some());
 
@@ -173,6 +206,11 @@ pub(crate) fn plan_settle_versions(
                 "a version named by replica.settle_versions does not stand",
             ));
         };
+        if !settle_kind_allowed(&tables.kinds, &args.row.table, &vrow.kind) {
+            return Err(wrong_shape(
+                "replica.settle_versions applies only to declared BothStand non-Record kinds",
+            ));
+        }
         if !extra_admit(&args.row, &vrow)
             || !version_readable_by(
                 before,
