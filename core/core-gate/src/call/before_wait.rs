@@ -39,7 +39,7 @@ use core_pack_api::outside::named;
 use core_pack_api::run_evidence::{EvidenceRef, ProducerFact, RunPage, RunWindow};
 use core_pack_api::{
     ActContext, ActRun, BoundEnvelope, CarrySessionId, ChildPick, CompiledBody, CoreCalls,
-    InnerCall, ModelOfAct, Narrowing, PortAnswer, PortCall, SettingOrigin,
+    InnerCall, ModelOfAct, Narrowing, PortAnswer, PortCall, SettingOrigin, VerbMark,
 };
 use core_rows::act::MadeWith;
 use core_rows::document::{DocumentId, DocumentRead, TextChange, TextCursor, Version};
@@ -953,9 +953,8 @@ impl CoreCalls for PackProbeCalls<'_> {
     }
 
     fn person_is_live_agent(&self, agent: Id) -> bool {
-        if self.judged.owner.as_str() != "agentdef"
-            || self.judged.verb.name.as_str() != "agentdef.bind"
-        {
+        let marks = &self.f.row.entry.marks;
+        if !marks.contains(&VerbMark::AsksLiveAgent) {
             return false;
         }
         let pid = core_people::PersonId(agent);

@@ -11,18 +11,16 @@ use std::collections::{BTreeMap, BTreeSet};
 /// True when `value` is of the key's type and of the shape its rule compares. A list read as a set holds no entry
 /// twice; how many entries it holds is never a reason to refuse it (SG12).
 pub fn value_fits(decl: &KeyDecl, value: &Value) -> bool {
-    // This map carries definition names only. Validate the whole slot on writes and
-    // reads, including imports: a malformed row is unreadable, not a missing kind.
-    if decl.name == crate::KEY_FORK_TEMPLATE {
-        return value.as_map().is_some_and(|map| {
-            map.values()
-                .all(|v| v.as_text().is_some_and(|name| !name.trim().is_empty()))
-        });
-    }
     if *value == Value::Absent {
         return decl.absent.is_some();
     }
     if ValueType::of(value) != decl.value_type {
+        return false;
+    }
+    // A map of names is judged whole on writes and on reads, imports too: a malformed row is unreadable, never a
+    // missing name.
+    let is_name = |v: &Value| v.as_text().is_some_and(|name| !name.trim().is_empty());
+    if decl.map_holds_names && !value.as_map().is_some_and(|map| map.values().all(is_name)) {
         return false;
     }
     let is_set = |v: &Value| v.as_list().is_some_and(|l| l.iter().collect::<BTreeSet<_>>().len() == l.len());

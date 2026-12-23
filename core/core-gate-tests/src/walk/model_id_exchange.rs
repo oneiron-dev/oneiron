@@ -42,7 +42,7 @@ fn is_canonical(word: &str, prefix: &str) -> bool {
 /// The thing the row at `key` is.
 fn thing(gate: &Gate, key: &RowKey) -> Id {
     let row = gate.store_snapshot().get(key).expect("the row is here");
-    let subject = Gate::model_subject(&row.kind, key);
+    let subject = Gate::model_subject(&gate.tables, &row.kind, key);
     subject.expect("a thing a model cites").1
 }
 
@@ -61,7 +61,7 @@ fn rows_of_numbers(gate: &Gate) -> BTreeMap<RowKey, Vec<u8>> {
 fn assert_numbered_once(gate: &Gate) {
     let view = gate.store_snapshot();
     for (key, row) in view.raw_rows() {
-        if let Some((prefix, id)) = Gate::model_subject(&row.kind, key) {
+        if let Some((prefix, id)) = Gate::model_subject(&gate.tables, &row.kind, key) {
             let word = number(gate, id).unwrap_or_else(|| panic!("{key:?} has no number"));
             assert!(is_canonical(&word, prefix), "{word} for {prefix}");
         }

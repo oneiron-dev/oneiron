@@ -8,7 +8,9 @@ use core_gate::HeldId;
 use core_gate::call::invitee::accept_on_own_proof;
 use core_gate::call::read_held;
 use core_gate::commit::commit_at;
-use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+use core_gate::core_body::part_a::memory::{
+    PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput,
+};
 use core_gate::core_body::part_b::checkin::{ANSWER, AnswerArgs};
 use core_gate::core_body::part_b::grant::GIVE;
 use core_gate::core_body::part_b::people::Invited;
@@ -72,6 +74,25 @@ impl Lab {
     ) -> RowKey {
         let record = record(kind, text, self.clock);
         decode(&done(self.call_at(who, PUT_RECORD, &record, place)).0)
+    }
+
+    /// An entity of `kind` with this name, open to whoever reads `place`, kept there by `who`: its key.
+    pub fn keep_entity<'a>(
+        &mut self,
+        who: impl Into<Option<&'a Device>>,
+        kind: Name,
+        label: &str,
+        place: Place,
+    ) -> RowKey {
+        let entity = PutEntityInput {
+            kind,
+            origin: self.clock.to_le_bytes().to_vec(),
+            label: label.into(),
+            fields: Default::default(),
+            level: level::PUBLIC,
+            written_from: Vec::new(),
+        };
+        decode(&done(self.call_at(who, PUT_ENTITY, &entity, place)).0)
     }
 
     /// The Owner's yes by hand to the ask of a held act, where the ask wants no key.

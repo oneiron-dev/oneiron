@@ -223,6 +223,20 @@ pub fn fills_since(row: &Row, body: &CatalogueRow, port: &Name) -> Option<(core_
     }
 }
 
+/// When the pack of `row` first came into force, `(moment, machine)`: the earliest stamp of CF-13's rows
+/// ([`TABLE_VERSION_HASH`]) of the versions that were in force on it. Such a row is written once, in the commit that
+/// makes its version stand, so no upgrade, switch or removal moves the answer, and it is the same on every machine
+/// that holds the rows. `None`, which stands before every moment: a version of it was in force before the vault kept
+/// such rows, or none ever was ([`CatalogueRow::was_in_force`] tells the two apart).
+pub fn first_in_force(view: &dyn View, row: &CatalogueRow) -> Option<(core_rows::scope::Moment, Id)> {
+    let since = |hash| {
+        let version = row.declaration(&hash).ok()?.version;
+        let kept = view.get(&version_hash_key(row.name(), version))?;
+        Some((kept.stamp.when, kept.stamp.machine))
+    };
+    row.was_in_force().into_iter().map(since).min().flatten()
+}
+
 impl CatalogueRow {
     pub fn name(&self) -> &Name {
         &self.choice.pin.name

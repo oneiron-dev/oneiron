@@ -29,7 +29,8 @@ use crate::verbs::VerbBody;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_machine::MachineId;
-use core_pack_api::Access;
+use core_pack::VerbEntry;
+use core_pack_api::{Access, VerbMark};
 use core_replica::Carriage;
 use core_rows::conversation::{
     KEPT_TABLES, TABLE_CONVERSATION, TABLE_MESSAGE, TABLE_SESSION, TABLE_TURN, conversation_of,
@@ -59,17 +60,13 @@ fn may_read_content(owner: &Name, verb: &Name) -> bool {
     )
 }
 
-fn is_collection_list_verb(verb: &Name) -> bool {
-    matches!(
-        verb.as_str(),
-        "tasks.list"
-            | "tasks.tree"
-            | "tasks.questions"
-            | "notes.list"
-            | "memory.read_by_kind"
-            | "memory.read_by_place"
-            | "memory.read_by_time"
-    )
+/// True for a verb that lists rows: one its pack marks so (`VerbMark::ListsRows`), or a list of Memory's own.
+fn lists_rows(verb: &VerbEntry) -> bool {
+    verb.marks.contains(&VerbMark::ListsRows)
+        || matches!(
+            verb.decl.name.as_str(),
+            "memory.read_by_kind" | "memory.read_by_place" | "memory.read_by_time"
+        )
 }
 
 fn has_content_row(served: &[ServedRow]) -> bool {
@@ -304,7 +301,7 @@ fn run_shallow_body_or_fetch(
         Err(refusal) => !refusal.word.as_str().ends_with("input_unreadable"),
         Ok(Ran::Answered(out)) => {
             !has_content_row(&out.served)
-                || (is_collection_list_verb(&judged.verb.name)
+                || (lists_rows(&f.row.entry)
                     && has_unopened_thin_index(
                         &read.snapshot,
                         &f.row.owner,

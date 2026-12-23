@@ -9,6 +9,7 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
 use core_pack_api::{ActorClass, BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words};
+use core_pack_api::Citation;
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 3, 0);
@@ -41,6 +42,8 @@ pub fn declaration() -> Declaration {
     d.ports_filled = vec![crate::board_section::PORT];
     d.grant_asked = GrantAsked { powers: [verbs::BOARD_SECTION, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    // Book-keeping: a run was shown a version of a skill. The skill itself is cited.
+    d.cited = vec![(kinds::LOAD, Citation::NotAThing)];
     d
 }
 

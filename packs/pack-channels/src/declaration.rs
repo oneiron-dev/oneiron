@@ -9,6 +9,7 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::Citation;
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
@@ -46,6 +47,8 @@ pub fn declaration() -> Declaration {
     // of another pack a send calls: who speaks in a thread is `identity.select`'s answer.
     d.grant_asked = GrantAsked { powers: [verbs::LOOK_UP, core_pack_api::decls::grant::powers::READ, crate::identity::SELECT].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    // A channel's transport handle: it holds no words and no field, only its binding hangs on it.
+    d.cited = vec![(kinds::THREAD, Citation::NotAThing)];
     d
 }
 

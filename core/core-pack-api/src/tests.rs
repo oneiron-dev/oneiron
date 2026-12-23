@@ -502,6 +502,36 @@ fn a_declaration_that_names_no_sealed_format_keeps_its_bytes_and_one_that_names_
     assert_eq!(reordered.encode(), sealing.encode());
 }
 
+/// The plain facts a pack says of its verbs and its kinds are items that say nothing when empty, so a declaration that
+/// says none keeps its bytes and its pin (the golden bytes above); one that says some reads back in one order, whatever
+/// order they were written in.
+#[test]
+fn a_declaration_that_says_no_plain_fact_keeps_its_bytes_and_one_that_says_some_reads_back_in_one_order() {
+    let plain = golden_declaration().encode();
+    for item in [&b"verb_marks"[..], b"cited"] {
+        let says = plain.windows(item.len()).any(|w| w == item);
+        assert!(!says, "an item is in the bytes of a declaration that does not say it");
+    }
+    let marks = [
+        (n("mail.find"), VerbMark::WatchedLive),
+        (n("mail.list"), VerbMark::ListsRows),
+        (n("mail.list"), VerbMark::ReadBeside),
+    ];
+    let cited = [
+        (n("mail.handle"), Citation::NotAThing),
+        (n("mail.message"), Citation::As("ml".into())),
+    ];
+    let mut says = golden_declaration();
+    (says.verb_marks, says.cited) = (marks.to_vec(), cited.to_vec());
+    let mut reordered = says.clone();
+    reordered.verb_marks.reverse();
+    reordered.cited.reverse();
+    assert_eq!(reordered.encode(), says.encode());
+    let back = Declaration::decode_pinned(&reordered.encode(), &says.content_hash());
+    let back = back.expect("it reads back under its own pin");
+    assert_eq!((&back.verb_marks[..], &back.cited[..]), (&marks[..], &cited[..]));
+}
+
 #[test]
 fn payer_line_of_place_if_present_reads_without_input_payer_and_rejects_explicit_payer() {
     let mut verb = VerbDecl::write(

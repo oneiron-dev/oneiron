@@ -377,6 +377,11 @@ pub struct KeyDecl {
     /// bytes when empty, so a declaration written before it keeps its bytes and its pin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub row_kinds: Vec<Name>,
+    /// Each value of the key's map is one name: a text that is not blank. A list, a map or a blank under an entry is
+    /// refused, and a stored value that holds one is unreadable. Added last and left out of the bytes when it is not
+    /// said, so a declaration written before it keeps its bytes and its pin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub map_holds_names: bool,
     /// Its pack keeps the choice no longer as a Setting but as a field of a preset it ships
     /// (`core_pack_api::Declaration::retired_keys`): the name is a route to that field for the callers that still use
     /// it. The table of keys sets it, from the list the key was declared in; it is no part of a declaration's bytes.
@@ -413,6 +418,7 @@ impl KeyDecl {
             absent: None,
             supplied_rule: None,
             row_kinds: Vec::new(),
+            map_holds_names: false,
             retired: false,
         }
     }
@@ -462,6 +468,12 @@ impl KeyDecl {
     /// holds one value ([`PlaceKind::Row`]), one per person ([`PlaceKind::PersonAtRow`]) or both.
     pub fn rows_of(mut self, kinds: &[Name]) -> KeyDecl {
         self.row_kinds = kinds.to_vec();
+        self
+    }
+
+    /// Each value of the key's map is one name, and no list, map or blank stands under one.
+    pub fn map_holds_names(mut self) -> KeyDecl {
+        self.map_holds_names = true;
         self
     }
 
@@ -825,6 +837,20 @@ mod tests {
         let back = decode::<KeyDecl>(&encode(&per_account).unwrap()).unwrap();
         assert_eq!(back, per_account);
         assert!(back.admits(PlaceKind::Row) && back.admits(PlaceKind::PersonAtRow) && back.row_kinds == [Name::new("mail.account")]);
+    }
+
+    /// The door: a key's word that its map holds names travels in a declaration's stored form, and a key that does not
+    /// say it keeps the bytes it had before the item existed.
+    #[test]
+    fn a_key_whose_map_holds_names_says_so_in_its_stored_form_and_older_keys_keep_their_bytes() {
+        let (name, empty) = (Name::new("sundial.keeper"), || Value::Map(Default::default()));
+        let plain = KeyDecl::new(name, empty(), empty(), CompareRule::NotComparable);
+        let bytes = encode(&plain).unwrap();
+        let says = bytes.windows(15).any(|w| w == b"map_holds_names");
+        assert!(!says, "a key that does not say it is stored as before the item");
+        assert_eq!(decode::<KeyDecl>(&bytes).unwrap(), plain);
+        let names = plain.map_holds_names();
+        assert_eq!(decode::<KeyDecl>(&encode(&names).unwrap()).unwrap(), names);
     }
 
     /// The door: a rule across keys has a stored form of its own; it reads back as written and names its keys. No

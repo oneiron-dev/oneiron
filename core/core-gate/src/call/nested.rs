@@ -36,7 +36,8 @@ use core_base::register::{Name, Refusal};
 use core_decls::grant::Holder;
 use core_gate_read::carry;
 use core_pack_api::{
-    ActInput, BoundEnvelope, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall, Reach, RequestKey,
+    ActInput, BoundEnvelope, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall, Reach,
+    RequestKey, VerbMark,
 };
 use core_rows::scope::Place;
 use core_rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey, View};
@@ -1322,10 +1323,14 @@ impl<'g> GateCalls<'g> {
         if self.stopped.borrow().is_some() {
             return Some(false);
         }
-        if self.pack.as_str() != "agentdef" || self.header.act.verb.as_str() != "agentdef.bind" {
+        let gate = self.gate.try_borrow().ok()?;
+        // The mark is the word of the verb's own pack: a hook of another pack in this act has none.
+        let may_ask = gate.verbs.get(&self.header.act.verb).is_some_and(|row| {
+            row.owner == self.pack && row.entry.marks.contains(&VerbMark::AsksLiveAgent)
+        });
+        if !may_ask {
             return Some(false);
         }
-        let gate = self.gate.try_borrow().ok()?;
         let pid = core_people::PersonId(agent);
         Some(
             gate.folded.people.is_in(&pid)

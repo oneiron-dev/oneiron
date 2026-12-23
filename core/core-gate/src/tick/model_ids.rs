@@ -112,23 +112,29 @@ fn term_here(gate: &Gate, view: &dyn View) -> Option<Id> {
 }
 
 /// What a stored row names: a thing, under the prefix of its number, or the row's own place as a whole.
-enum Named {
-    Thing(&'static str, Id),
+enum Named<'t> {
+    Thing(&'t str, Id),
     Place,
 }
 
 /// What the row of `kind` at `key` and `place` names that has no number in `view`. Only the pairs are read, never a
 /// high water. A receipt and a number name nothing of their own, and of the rows that stay on this machine only a
 /// thing does: the rest are its bookkeeping.
-fn unnumbered(gate: &Gate, view: &dyn View, kind: &Name, key: &RowKey, place: Place) -> Vec<Named> {
+fn unnumbered<'t>(
+    gate: &'t Gate,
+    view: &dyn View,
+    kind: &Name,
+    key: &RowKey,
+    place: Place,
+) -> Vec<Named<'t>> {
     let stays = || gate.tables.kinds.get(kind).is_some_and(|k| !k.travels());
     if kinds::is_receipt_kind(kind)
         || model_numbers::tables().contains(&key.table)
-        || (Gate::model_subject(kind, key).is_none() && stays())
+        || (Gate::model_subject(&gate.tables, kind, key).is_none() && stays())
     {
         return Vec::new();
     }
-    let things = Gate::model_subjects(kind, key, place).into_iter();
+    let things = Gate::model_subjects(&gate.tables, kind, key, place).into_iter();
     let things = things.filter(|(_, id)| Gate::model_id(view, *id).is_none());
     let whole = Gate::model_place(view, place).is_none();
     things
@@ -234,7 +240,7 @@ fn beside(view: &dyn View, key: &RowKey, row: &Row) -> (Place, Option<Readers>) 
 /// The batch that numbers what the row at `key` names, where the rows in `view` allow it. A world stands at its whole
 /// self and a facet at the whole of the facet. A project or a room stands where its own row does, and where that row
 /// is not here, no wider than the row that names it.
-fn plan(view: &dyn View, named: &Named, key: &RowKey, row: &Row) -> Option<Batch> {
+fn plan(view: &dyn View, named: &Named<'_>, key: &RowKey, row: &Row) -> Option<Batch> {
     let Named::Thing(prefix, id) = *named else {
         return Gate::number_place(view, row.place);
     };

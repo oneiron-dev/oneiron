@@ -197,6 +197,7 @@ fn model() -> Pack {
     let run = PortOperation::new(ASK, Reach::Inside, MODEL, MODEL);
     d.ports_offered = vec![PortDecl::new(SLOT, MODEL, MODEL).with(run)];
     d.verbs = vec![writes(&MODEL, &GENERATE).calling(SLOT, ASK)];
+    d.verb_marks = vec![(GENERATE, VerbMark::WatchedLive)];
     d.grant_asked.powers.insert(GENERATE);
     pack_of(d, |run| {
         let slot = PortCall::new(SLOT, ASK).filled_by(WIRE);

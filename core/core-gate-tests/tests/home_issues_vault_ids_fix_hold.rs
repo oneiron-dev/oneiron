@@ -208,7 +208,7 @@ fn keep_by(owner: &PurposeSigner, gate: &mut Gate, place: Place, ms: u64) -> Row
 /// The number of the record at `key`, read back to the record by the same snapshot.
 fn number(gate: &Gate, key: &RowKey) -> Option<String> {
     let view = gate.store_snapshot();
-    let (_, id) = Gate::model_subject(&KIND_RECORD, key).unwrap();
+    let (_, id) = Gate::model_subject(&gate.tables, &KIND_RECORD, key).unwrap();
     let word = Gate::model_id(&view, id)?;
     assert_eq!(Gate::resolve_model_id(&view, &word), Some(id), "{word}");
     Some(word)

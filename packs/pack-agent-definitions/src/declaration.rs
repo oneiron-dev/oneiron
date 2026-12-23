@@ -17,7 +17,7 @@ use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY}
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{
     BodyForm, Declaration, DefinitionDecl, EffectDecl, FileDecl, RolePreset, ShownTo, Undo,
-    VerbDecl, Version, Words,
+    VerbDecl, VerbMark, Version, Words,
 };
 use std::collections::BTreeMap;
 
@@ -57,6 +57,7 @@ pub fn declaration() -> Declaration {
     // caller's act, never a power of the pack's own act (the core refuses the admission in an act the pack started).
     d.grant_asked.powers = [verbs::TAKE_FETCHED, INVITE].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d.verb_marks = vec![(verbs::BIND, VerbMark::AsksLiveAgent)];
     d
 }
 

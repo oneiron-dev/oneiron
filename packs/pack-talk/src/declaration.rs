@@ -10,7 +10,8 @@ use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape, Travel};
 use core_pack_api::{
-    BodyForm, Declaration, EffectDecl, PlaceFrom, RolePreset, ShownTo, Undo, VerbDecl, Version,
+    BodyForm, Declaration, EffectDecl, PlaceFrom, RolePreset, ShownTo, Undo, VerbDecl, VerbMark,
+    Version,
 };
 
 /// The version of this pack's declaration.
@@ -109,6 +110,11 @@ pub fn declaration() -> Declaration {
         RolePreset { role, powers }
     })
     .collect();
+    // A turn of an old room may need the room's roster, so it is tried on the Gate's own thread first.
+    d.verb_marks = vec![
+        (verbs::READ_ROOM, VerbMark::ReadBeside),
+        (verbs::READ_TURN, VerbMark::ReadBesideOnTheGatesThread),
+    ];
     d
 }
 

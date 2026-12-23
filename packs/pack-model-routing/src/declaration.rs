@@ -12,6 +12,7 @@ use core_pack_api::decls::setting::{
 };
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::VerbMark;
 use std::collections::BTreeMap;
 
 pub const VERSION: Version = Version::new(0, 5, 0);
@@ -81,6 +82,7 @@ pub fn declaration() -> Declaration {
     d.grant_asked = GrantAsked { powers: [verbs::HERE_REPORT, verbs::GENERATE, verbs::BIND].into_iter().chain(verbs::ATTEMPTS).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     // The table of outside requests is empty: this pack makes no request outside the vault.
+    d.verb_marks = vec![(verbs::GENERATE, VerbMark::WatchedLive)];
     d
 }
 

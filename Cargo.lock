@@ -817,6 +817,8 @@ dependencies = [
  "core-setting",
  "core-store",
  "core-vault",
+ "pack-notes",
+ "pack-skills",
  "pack-tasks",
  "postcard",
  "proc-macro2",

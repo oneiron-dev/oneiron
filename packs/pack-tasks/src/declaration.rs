@@ -10,6 +10,7 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape, Travel};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{Citation, VerbMark};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 9, 0);
@@ -66,6 +67,9 @@ pub fn declaration() -> Declaration {
     // A task names its parent task by its id in hex (`Meta::fields`): Memory's delete and erase of a parent take
     // the person's pick for its children (cascade or promote), and a leaf goes at once with no pick.
     d.parent_fields = vec![(kinds::TASK, "parent".to_string())];
+    let lists = |verb| (verb, VerbMark::ListsRows);
+    d.verb_marks = [verbs::LIST, verbs::TREE, verbs::QUESTIONS].map(lists).to_vec();
+    d.cited = vec![(kinds::TASK, Citation::As("tk".to_string()))];
     d
 }
 

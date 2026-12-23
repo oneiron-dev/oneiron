@@ -218,6 +218,31 @@ fn validate_refuses_a_form_that_is_not_the_packs_own_or_is_declared_twice() {
     }
 }
 
+/// A pack says plain facts of its own verbs and its own kinds, each once: a mark on another's verb, or letters for
+/// another's kind, would speak for their owner.
+#[test]
+fn validate_refuses_a_mark_or_a_citation_that_is_not_of_the_packs_own_or_is_said_twice() {
+    use core_pack_api::{Citation, VerbMark};
+    let saying = |marks: &[(&'static str, VerbMark)], cited: &[(&'static str, Citation)]| {
+        let mut d = notes();
+        d.verb_marks = marks.iter().map(|(verb, mark)| (n(verb), *mark)).collect();
+        d.cited = cited.iter().map(|(kind, citation)| (n(kind), citation.clone())).collect();
+        validate(&d)
+    };
+    let (lists, beside) = (VerbMark::ListsRows, VerbMark::ReadBeside);
+    let letters = Citation::As("no".into());
+    let marks = [("notes.list", lists), ("notes.list", beside)];
+    let own = saying(&marks, &[("notes.note", letters.clone())]);
+    own.expect("facts of the pack's own");
+    for not_its_own in ["memory.record", "mail.message", "notes2.note"] {
+        refused_with(saying(&[(not_its_own, lists)], &[]), words::NOT_UNDER_OWN_NAME);
+        refused_with(saying(&[], &[(not_its_own, letters.clone())]), words::NOT_UNDER_OWN_NAME);
+    }
+    refused_with(saying(&[("notes.list", lists); 2], &[]), words::DECLARED_TWICE);
+    let two_ways = [("notes.note", letters), ("notes.note", Citation::NotAThing)];
+    refused_with(saying(&[], &two_ways), words::DECLARED_TWICE);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Putting a build together
 // ---------------------------------------------------------------------------------------------

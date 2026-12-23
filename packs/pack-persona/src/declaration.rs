@@ -11,6 +11,7 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
+use core_pack_api::Citation;
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 2, 0);
@@ -55,6 +56,9 @@ pub fn declaration() -> Declaration {
     // body of this pack makes: the verdict an admit reads, the offers and the attempt a probe's run asks.
     d.grant_asked = GrantAsked { powers: [verbs::BOARD_SECTION, READ, verbs::SEAT_MAKE, verbs::SEAT_RUN, verbs::SEAT_COMPARE, experiment::VERDICT_GET, crate::model_forms::OFFERS, crate::model_forms::ATTEMPT_FREE_UNKEPT].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    // Book-keeping: the mark on an act whose model its person is not admitted on; and what a persona's claims hang on,
+    // made from the id of a person who is cited as a person.
+    d.cited = vec![(kinds::UNADMITTED, Citation::NotAThing), (kinds::SUBJECT, Citation::NotAThing)];
     d
 }
 

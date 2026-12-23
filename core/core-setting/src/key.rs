@@ -8,6 +8,7 @@ use crate::compare::{no_wider_of, no_wider_under, value_fits};
 use crate::words;
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_decls::setting::{AbsentEnd, Carrier, CompareRule, KeyDecl, PlaceKind, SuppliedRule, Value};
+use core_decls::setting::ValueType;
 use std::collections::BTreeMap;
 
 /// The checks of one declaration, made when the table of keys is put together.
@@ -31,6 +32,9 @@ impl KeyDeclRules for KeyDecl {
             if t != self.value_type {
                 return invalid("its compare rule does not take a value of its type");
             }
+        }
+        if self.map_holds_names && self.value_type != ValueType::Map {
+            return invalid("it says that its map holds names, and its value is no map");
         }
         if !value_fits(self, &self.default) {
             return invalid("its default is not of its type");

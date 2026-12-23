@@ -286,7 +286,7 @@ fn a_private_things_number_goes_to_its_holders_alone() {
     let mut lab = talk();
     let diary = lab.keep(OWNER, DIARY, "mine alone", room());
     let rows = lab.rows();
-    let (_, id) = Gate::model_subject(&DIARY, &diary).unwrap();
+    let (_, id) = Gate::model_subject(&lab.gate.tables, &DIARY, &diary).unwrap();
     let word = number(&lab.gate, id).expect("numbered by its own commit");
     let pair = rows.get(&RowKey::new(LONG, word)).unwrap();
     assert_eq!(pair.readers, Some(Readers::named([lab.owner.0])));
@@ -324,7 +324,7 @@ fn a_machine_that_gives_no_numbers_waits_for_the_home() {
     let ms = lab.next().recording.0;
     let key = keep_on(&mut peer, &owner, KIND_RECORD, "kept there", ms);
     peer.tick(lab.next(), TickBudget::default());
-    let (_, id) = Gate::model_subject(&KIND_RECORD, &key).unwrap();
+    let (_, id) = Gate::model_subject(&peer.tables, &KIND_RECORD, &key).unwrap();
     assert_eq!(number(&peer, id), None);
     assert_eq!((numbers(&peer), owed(&peer)), (stood, vec![]));
 

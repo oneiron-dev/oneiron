@@ -83,6 +83,12 @@ impl fmt::Display for Token<'_> {
     }
 }
 
+/// True when tokens of `letters` name things: any run of `a-z` but [`PLACE`].
+pub(crate) fn name_a_thing(letters: &str) -> bool {
+    let run = !letters.is_empty() && letters.bytes().all(|b| b.is_ascii_lowercase());
+    run && letters != PLACE
+}
+
 /// What a token names: a thing by its id, or a place by all four of its axes.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Named {
@@ -93,8 +99,10 @@ enum Named {
 impl Named {
     /// True when tokens of `prefix` name this sort: [`PLACE`] names places alone, any other run of `a-z` things alone.
     fn takes(&self, prefix: &str) -> bool {
-        let letters = !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_lowercase());
-        letters && matches!(self, Named::Place(_)) == (prefix == PLACE)
+        match self {
+            Named::Thing(_) => name_a_thing(prefix),
+            Named::Place(_) => prefix == PLACE,
+        }
     }
 
     /// The key of its row in `gate.model_short`: the canonical bytes of the whole value, its sort first. So a thing and

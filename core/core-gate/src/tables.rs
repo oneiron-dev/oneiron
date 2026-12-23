@@ -782,19 +782,29 @@ pub fn core_decl() -> Result<Declaration, Refusal> {
     check_core(&decls)
 }
 
-/// What a removed pack leaves in the tables: its kinds, so that the Store still carries its rows (PK-1), and
-/// nothing else of it: no verb, no job, no key, no body. The kinds are those of every declaration the row still
-/// holds rows of (`core_pack::catalogue::live_held`), then those of the row's pin. A removed row may be a removed
-/// candidate's: its pin was never in force, and the rows it is kept for are read by the older declarations it holds.
+/// What a removed pack leaves in the tables: its kinds, so that the Store still carries its rows (PK-1), with how
+/// they are cited, and nothing else of it: no verb, no job, no key, no body. The kinds are those of every declaration
+/// the row still holds rows of (`core_pack::catalogue::live_held`), then those of the row's pin; each is cited as the
+/// newest of those declarations says that says anything of it. A removed row may be a removed candidate's: its pin
+/// was never in force, and the rows it is kept for are read by the older declarations it holds.
 fn kinds_a_removed_pack_leaves(catalogue: &dyn View, row: &core_pack::catalogue::CatalogueRow) -> Result<Option<Declaration>, Refusal> {
     let pin = &row.choice.pin;
     let live = core_pack::catalogue::live_held(catalogue, row)?;
     let mut kept = Declaration::new(pin.name.clone(), pin.version.clone());
+    let mut said = Vec::new();
     for hash in live.iter().chain(row.pin_in_force().as_ref().map(|p| &p.hash)) {
-        for kind in row.declaration(hash)?.kinds {
+        let decl = row.declaration(hash)?;
+        for kind in decl.kinds {
             if !kept.kinds.iter().any(|k| k.name == kind.name) {
                 kept.kinds.push(kind);
             }
+        }
+        said.push((decl.version, decl.cited));
+    }
+    said.sort_by_key(|(version, _)| std::cmp::Reverse(*version));
+    for (kind, citation) in said.into_iter().flat_map(|(_, cited)| cited) {
+        if !kept.cited.iter().any(|(k, _)| *k == kind) {
+            kept.cited.push((kind, citation));
         }
     }
     Ok((!kept.kinds.is_empty()).then_some(kept))
@@ -1017,7 +1027,8 @@ pub fn build_tables(core: &Declaration, compiled: &[Declaration], catalogue: &dy
 ///    kinds); a candidate is not in force; a compiled pack's row stands for the build's
 ///    declaration, which is taken instead, but for its kinds: once the catalogue has installed
 ///    the pack, its kinds are those its row puts in force (`with_catalogue_kinds`), so a build
-///    that links another declaration of it changes no kind before the Owner accepts that one;
+///    that links another declaration of it changes no kind before the Owner accepts that one
+///    (how a kind is cited is the build's word at once: `model_subjects::cited`);
 /// 3. each of them that fits is taken, in name order, until no more fits; one that clashes or
 ///    names what nobody declares is left out with its refusal and the vault still opens (PK-5).
 pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue: &dyn View) -> Result<OpenedTables, Refusal> {
@@ -1030,6 +1041,8 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
     let mut left_out: Vec<(Pin, Refusal)> = Vec::new();
     let mut no_pin_in_force = Vec::new();
     let mut kept_kinds: Vec<(Name, KindDecl)> = Vec::new();
+    // How the declarations the rows hold cite their kinds, for a kind that no declaration in use declares.
+    let mut cited_by_held: Vec<model_subjects::Held> = Vec::new();
     // Each compiled pack the catalogue has installed, with the kinds its row puts in force.
     let mut catalogue_kinds: BTreeMap<Name, Vec<KindDecl>> = BTreeMap::new();
     // The texts the packs in force ship, each as the pin in force declares it: never as the build does.
@@ -1056,7 +1069,12 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
         // Store, apart from the declaration used for dispatch (a candidate that holds an older live declaration,
         // an active row that holds one). A row whose held declarations do not read feeds none and is told.
         match core_pack::catalogue::live_held(catalogue, &row).and_then(|live| live.iter().map(|hash| row.declaration(hash)).collect::<Result<Vec<_>, _>>()) {
-            Ok(held) => kept_kinds.extend(held.into_iter().flat_map(|d| d.kinds).map(|kind| (name.clone(), kind))),
+            Ok(held) => {
+                for decl in held {
+                    cited_by_held.push((name.clone(), decl.version, decl.cited));
+                    kept_kinds.extend(decl.kinds.into_iter().map(|kind| (name.clone(), kind)));
+                }
+            }
             Err(refusal) => left_out.push((row.choice.pin.clone(), refusal)),
         }
         if !matches!(row.state, PackState::Active | PackState::Off) {
@@ -1081,11 +1099,15 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
             Err(refusal) => left_out.push((pin, refusal)),
         }
     }
-    // A compiled pack's declaration in force gives its kinds alone; the rest of it is the build's.
+    // A compiled pack's declaration in force gives its kinds alone, and how it cites one the build's no longer declares;
+    // the rest of it is the build's.
     let (of_compiled, mut pending): (Vec<Declaration>, Vec<Declaration>) = pending
         .into_iter()
         .partition(|d| catalogue_kinds.contains_key(&d.name));
-    catalogue_kinds.extend(of_compiled.into_iter().map(|d| (d.name, d.kinds)));
+    for d in of_compiled {
+        cited_by_held.push((d.name.clone(), d.version, d.cited));
+        catalogue_kinds.insert(d.name, d.kinds);
+    }
     pending.sort_by(|a, b| a.name.cmp(&b.name));
     let keeper_ports: Vec<&Name> = core.kinds.iter().filter_map(|k| k.keeper_port.as_ref().map(|p| &p.port)).collect();
     for port in &keeper_ports {
@@ -1130,6 +1152,7 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
     left_out.extend(more);
     let in_force = with_catalogue_kinds(&tables.kinds, compiled, catalogue_kinds);
     tables.kinds = with_kept_kinds(&in_force, kept_kinds);
+    tables.cited = model_subjects::cited(compiled.iter().chain(&taken), cited_by_held, catalogue);
     tables.texts = texts;
     left_out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(OpenedTables { tables, left_out, unreadable, no_pin_in_force, core_row })

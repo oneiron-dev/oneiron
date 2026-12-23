@@ -19,7 +19,8 @@ fn decl(name: Name) -> KeyDecl {
 }
 
 fn vault() -> (Store, WriteHandle, KeyTable) {
-    let keys = KeyTable::build([(TASKS, decl(KEY)), (CORE, decl(ONE))]).unwrap();
+    let keys = [(TASKS, decl(KEY).map_holds_names()), (CORE, decl(ONE))];
+    let keys = KeyTable::build(keys).unwrap();
     let (store, mut w) = Store::open_in_memory();
     apply(&mut w, first_commit(&keys), "defaults");
     (store, w, keys)

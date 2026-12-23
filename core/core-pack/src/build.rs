@@ -45,6 +45,8 @@ pub struct VerbEntry {
     pub direct_only_in_program: bool,
     /// This verb may call on behalf of its caller without adding this pack to the chain.
     pub runs_caller_program: bool,
+    /// The plain facts its pack says of it (`Declaration::verb_marks`); most verbs have none.
+    pub marks: BTreeSet<core_pack_api::VerbMark>,
 }
 
 /// A hook in the order the Gate runs hooks at one point: higher priority first; ties break on the
@@ -108,6 +110,10 @@ pub struct Tables {
     /// The texts the packs in force ship for a vault to fork, and the bytes this build holds of them. The Gate sets them
     /// from the catalogue and the bodies it opened with; empty here, from declarations alone.
     pub texts: crate::files::text::Texts,
+    /// How the rows of the packs' kinds are cited to a model (`Declaration::cited`), by the kind: a kind that is not
+    /// here is cited by the ordinary letters of its table. The Gate sets it from the declarations it opened with and
+    /// the catalogue, which says whose letters are whose; empty here, from declarations alone.
+    pub cited: BTreeMap<Name, core_pack_api::Citation>,
 }
 
 /// The tables of names, read off the lists of a build (card T15): a class resolves in Check-in's one list
@@ -637,6 +643,7 @@ impl TablesBuilder {
                         || decl.direct_only.contains(&v.name)
                         || (*owner == CORE && is_a_cores_direct_only_write(v)),
                     runs_caller_program: decl.runs_caller_program(&v.name),
+                    marks: decl.verb_marks.iter().filter(|(verb, _)| *verb == v.name).map(|(_, mark)| *mark).collect(),
                     decl: v.clone(),
                 };
                 (v.name.clone(), entry)
@@ -930,6 +937,7 @@ impl TablesBuilder {
             line_raise_allowed: false,
             keepers: self.keepers,
             texts: crate::files::text::Texts::default(),
+            cited: BTreeMap::new(),
         })
     }
 

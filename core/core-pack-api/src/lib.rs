@@ -2,6 +2,8 @@
 //!
 //! - [`declaration`]: the pack's declaration, one type (kinds, verbs, keys, jobs, hooks, ports, words, the Grant it
 //!   asks) and its pin.
+//! - [`facts`]: plain facts a pack says of its own verbs and kinds, read by the core where it would otherwise have to
+//!   know the pack by its name (what a verb's call may do beside the ordinary, how a kind is cited to a model).
 //! - [`definition`]: what a pack says of the definitions it understands (a board, a start), and the shared operations
 //!   on one: read at an exact cut, edited by block id, forked, compared, and resolved over others into one plan.
 //! - [`body`]: the one context a body is called with (with the reader's scope), the frame around a verb's input
@@ -31,6 +33,7 @@ pub mod body;
 pub mod carry;
 pub mod declaration;
 pub mod definition;
+pub mod facts;
 pub mod forms;
 pub mod leave;
 pub mod outside;
@@ -79,6 +82,7 @@ pub use declaration::{
     WorkDecl, run_before, verb_run_before,
 };
 pub use definition::{BlockKind, DefinitionDecl, PolicyDecl, shipped_texts};
+pub use facts::{Citation, VerbMark};
 pub use forms::{FormNames, FormWalker, named_by};
 pub use outside::{
     FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey,

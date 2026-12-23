@@ -35,8 +35,6 @@ core/core-gate/src/call.rs	talk.relay.press	a seat bound to a room: goes when th
 core/core-gate/src/call.rs	talk.relay.read	a seat bound to a room: goes when the pack that keeps the binding declares it
 core/core-gate/src/call.rs	talk.relay.say	a seat bound to a room: goes when the pack that keeps the binding declares it
 core/core-gate/src/call.rs	talk.wake.clock	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
-core/core-gate/src/call/before_wait.rs	agentdef	a fact the pack can say of itself: goes when its declaration says it
-core/core-gate/src/call/before_wait.rs	agentdef.bind	a fact the pack can say of itself: goes when its declaration says it
 core/core-gate/src/call/inward.rs	notes	a seat bound to a room: goes when the pack that keeps the binding declares it
 core/core-gate/src/call/inward.rs	notes.note	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
 core/core-gate/src/call/inward.rs	notes.relay.evidence	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
@@ -44,8 +42,6 @@ core/core-gate/src/call/inward.rs	notes.relay_stop	the pause of a wake is proved
 core/core-gate/src/call/inward.rs	talk	a seat bound to a room: goes when the pack that keeps the binding declares it
 core/core-gate/src/call/inward.rs	talk.relay.press	a seat bound to a room: goes when the pack that keeps the binding declares it
 core/core-gate/src/call/inward.rs	talk.relay.say	a seat bound to a room: goes when the pack that keeps the binding declares it
-core/core-gate/src/call/nested.rs	agentdef	a fact the pack can say of itself: goes when its declaration says it
-core/core-gate/src/call/nested.rs	agentdef.bind	a fact the pack can say of itself: goes when its declaration says it
 core/core-gate/src/call/nested.rs	notes.note	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
 core/core-gate/src/call/nested.rs	notes.private_note	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
 core/core-gate/src/call/nested/calls_talk.rs	talk	the pause of a wake is proved from the note, its evidence and the wake clock of a place together: no one fact says it yet
@@ -65,11 +61,6 @@ core/core-gate/src/call/nested/home_reads.rs	talk	the side door of the gpu pack:
 core/core-gate/src/call/nested/home_reads.rs	talk.carry	the side door of the gpu pack: goes when each of its reads is a declared line of a port
 core/core-gate/src/call/nested/home_reads.rs	talk.conversation	the side door of the gpu pack: goes when each of its reads is a declared line of a port
 core/core-gate/src/call/nested/home_reads.rs	talk.turn.post	the side door of the gpu pack: goes when each of its reads is a declared line of a port
-core/core-gate/src/call/recall.rs	notes	a fact the pack can say of itself: goes when its declaration says it
-core/core-gate/src/call/recall.rs	notes.list	a fact the pack can say of itself: goes when its declaration says it
-core/core-gate/src/call/recall.rs	talk	a fact the pack can say of itself: goes when its declaration says it
-core/core-gate/src/call/recall.rs	talk.read.room	a fact the pack can say of itself: goes when its declaration says it
-core/core-gate/src/call/recall.rs	talk.read.turn	a fact the pack can say of itself: goes when its declaration says it
 core/core-gate/src/call/run_cut/forks.rs	agentdef.definition	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
 core/core-gate/src/call/run_cut/forks.rs	agentdef.no_such_definition	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
 core/core-gate/src/call/run_cut/forks.rs	agentdef.resolve	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
@@ -94,10 +85,6 @@ core/core-gate/src/call/session_evidence.rs	talk	the original bytes of an import
 core/core-gate/src/call/session_evidence.rs	talk.import	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
 core/core-gate/src/call/session_evidence.rs	talk.read.session	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
 core/core-gate/src/call/session_evidence.rs	talk.session.ingest	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
-core/core-gate/src/call/shallow_read.rs	notes.list	a fact the pack can say of itself: goes when its declaration says it
-core/core-gate/src/call/shallow_read.rs	tasks.list	a fact the pack can say of itself: goes when its declaration says it
-core/core-gate/src/call/shallow_read.rs	tasks.questions	a fact the pack can say of itself: goes when its declaration says it
-core/core-gate/src/call/shallow_read.rs	tasks.tree	a fact the pack can say of itself: goes when its declaration says it
 core/core-gate/src/commit/run_measure.rs	plan.alone	the core's own word, no pack: how a run's work was shared
 core/core-gate/src/commit/run_measure.rs	plan.exclusive	the core's own word, no pack: how a run's work was shared
 core/core-gate/src/commit/run_measure.rs	plan.planned	the core's own word, no pack: how a run's work was shared
@@ -106,21 +93,12 @@ core/core-gate/src/commit/run_measure/joins.rs	plan	a field of a run's measure, 
 core/core-gate/src/effect/step/named.rs	budget.limits	a paid step reads the limits through their pack and shuts when one is hidden from it
 core/core-gate/src/effect/step/named.rs	budget.limits.read	a paid step reads the limits through their pack and shuts when one is hidden from it
 core/core-gate/src/lib.rs	gpu.order.authorize	the side door of the gpu pack: goes when each of its reads is a declared line of a port
-core/core-gate/src/live.rs	model.generate	a fact the pack can say of itself: goes when its declaration says it
 core/core-gate/src/meter.rs	gpu	the side door of the gpu pack: goes when each of its reads is a declared line of a port
 core/core-gate/src/meter.rs	linux-scope.host	the side door of the gpu pack: goes when each of its reads is a declared line of a port
 core/core-gate/src/meter.rs	linux-scope.host.launch	the side door of the gpu pack: goes when each of its reads is a declared line of a port
 core/core-gate/src/meter/decision.rs	budget.limits	the limits a paid step was decided under
 core/core-gate/src/switch.rs	booking	the core's own word, no pack: what a digest is of
 core/core-gate/src/tables.rs	model.slot	the port whose answer names the model that made an act's words
-core/core-gate/src/tables/model_subjects.rs	channels.thread	a fact the pack can say of itself: goes when its declaration says it
-core/core-gate/src/tables/model_subjects.rs	codemode.run	a fact the pack can say of itself: goes when its declaration says it
-core/core-gate/src/tables/model_subjects.rs	notes.note	a fact the pack can say of itself: goes when its declaration says it
-core/core-gate/src/tables/model_subjects.rs	notes.private_note	a fact the pack can say of itself: goes when its declaration says it
-core/core-gate/src/tables/model_subjects.rs	persona.subject	a fact the pack can say of itself: goes when its declaration says it
-core/core-gate/src/tables/model_subjects.rs	persona.unadmitted	a fact the pack can say of itself: goes when its declaration says it
-core/core-gate/src/tables/model_subjects.rs	skills.load	a fact the pack can say of itself: goes when its declaration says it
-core/core-gate/src/tables/model_subjects.rs	tasks.task	a fact the pack can say of itself: goes when its declaration says it
 core/core-grant/src/fold.rs	talk.read.room	the two powers an agent has in the house room from its admission
 core/core-grant/src/fold.rs	talk.turn.post	the two powers an agent has in the house room from its admission
 core/core-machine/src/lib.rs	phone	the core's own word, no pack: a class of device

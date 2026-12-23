@@ -17,6 +17,7 @@ pub(crate) fn key() -> KeyDecl {
     )
     .at(&[Vault, Project, Person, Row])
     .rows_of(&[kinds::TASK])
+    .map_holds_names()
     .sync(Sync::Install)
 }
 

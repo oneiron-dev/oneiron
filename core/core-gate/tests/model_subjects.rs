@@ -5,6 +5,9 @@
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_gate::Gate;
+use core_gate::tables::{build_tables, core_decl};
+use core_pack::Tables;
+use core_pack_api::{Citation, Declaration, Version};
 use core_people::person::KIND_PERSON;
 use core_project::revision::home_room_of;
 use core_project::{KIND_PROJECT, ProjectId};
@@ -13,12 +16,13 @@ use core_rows::conversation::{
     TABLE_TURN, TurnId, conversation_key, message_key, session_key, turn_key,
 };
 use core_rows::memory::{
-    ClaimId, EntityId, RecordId, TABLE_CLAIM, TABLE_ENTITY, claim_key, record_key,
+    ClaimId, EntityId, RecordId, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, claim_key, record_key,
 };
 use core_rows::scope::{Axis, Place};
-use core_rows::store::RowKey;
+use core_rows::store::{KindDecl, RowKey, Shape};
 use core_run::{KIND_WORK, WorkId, work_key};
 use core_scope::{KIND_ROOM_ROSTER, KIND_THREAD_AUDIENCE, TABLE_ROOM, TABLE_THREAD};
+use core_store::Store;
 use proofs_harness::proptest::array::uniform3;
 use proofs_harness::proptest::option;
 use proofs_harness::{claim, hold};
@@ -31,6 +35,40 @@ const CODE_RUN: Name = Name::new("codemode.run");
 
 fn id(name: &str) -> Id {
     Id::of(Purpose::new("test.model_subjects"), &[name.as_bytes()])
+}
+
+/// The tables of a program with the packs of these kinds, each of which says the letters its kinds are cited by.
+fn tables() -> Tables {
+    let entity = Shape::Entity { document: None };
+    let says = [
+        (
+            "notes",
+            TABLE_ENTITY,
+            entity,
+            "no",
+            vec![NOTE, PRIVATE_NOTE],
+        ),
+        ("tasks", TABLE_ENTITY, entity, "tk", vec![TASK]),
+        (
+            "codemode",
+            TABLE_RECORD,
+            Shape::Record,
+            "rn",
+            vec![CODE_RUN],
+        ),
+    ];
+    let packs = says.map(|(pack, table, shape, letters, kinds)| {
+        let mut d = Declaration::new(Name::new(pack), Version::new(1, 0, 0));
+        for kind in kinds {
+            d.kinds
+                .push(KindDecl::new(kind.clone(), table.clone(), shape));
+            d.cited.push((kind, Citation::As(letters.into())));
+        }
+        d
+    });
+    let (nothing_installed, _) = Store::open_in_memory();
+    let core = core_decl().unwrap();
+    build_tables(&core, &packs, &nothing_installed.snapshot()).unwrap()
 }
 
 fn entity(own: Id) -> RowKey {
@@ -107,37 +145,47 @@ fn ordinary() -> Vec<(Name, RowKey, &'static str, Id)> {
 /// and in no other shared table does one pass for an ordinary thing of that table.
 #[test]
 fn known_memory_kinds_in_wrong_table_name_nothing() {
+    let tables = tables();
     let (own, subject) = (id("own"), id("subject"));
     let on_entity = entity(own);
     let on_record = record_key(RecordId(own));
     let on_claim = claim_key(EntityId(subject), ClaimId(own));
 
     let kind = Name::new("memory.claim");
-    assert_eq!(Gate::model_subject(&kind, &on_claim), Some(("cl", own)));
-    assert_eq!(Gate::model_subject(&kind, &entity(subject)), None);
-    assert_eq!(Gate::model_subject(&kind, &on_entity), None);
-    assert_eq!(Gate::model_subject(&kind, &on_record), None);
+    assert_eq!(
+        Gate::model_subject(&tables, &kind, &on_claim),
+        Some(("cl", own))
+    );
+    assert_eq!(Gate::model_subject(&tables, &kind, &entity(subject)), None);
+    assert_eq!(Gate::model_subject(&tables, &kind, &on_entity), None);
+    assert_eq!(Gate::model_subject(&tables, &kind, &on_record), None);
     let one_id = RowKey::by_id(TABLE_CLAIM, own);
-    assert_eq!(Gate::model_subject(&kind, &one_id), None);
+    assert_eq!(Gate::model_subject(&tables, &kind, &one_id), None);
 
     let kind = Name::new("memory.record");
-    assert_eq!(Gate::model_subject(&kind, &on_record), Some(("rc", own)));
-    assert_eq!(Gate::model_subject(&kind, &on_entity), None);
-    assert_eq!(Gate::model_subject(&kind, &on_claim), None);
+    assert_eq!(
+        Gate::model_subject(&tables, &kind, &on_record),
+        Some(("rc", own))
+    );
+    assert_eq!(Gate::model_subject(&tables, &kind, &on_entity), None);
+    assert_eq!(Gate::model_subject(&tables, &kind, &on_claim), None);
 
     let kind = Name::new("memory.contact");
-    assert_eq!(Gate::model_subject(&kind, &on_entity), Some(("en", own)));
-    assert_eq!(Gate::model_subject(&kind, &on_record), None);
-    assert_eq!(Gate::model_subject(&kind, &on_claim), None);
+    assert_eq!(
+        Gate::model_subject(&tables, &kind, &on_entity),
+        Some(("en", own))
+    );
+    assert_eq!(Gate::model_subject(&tables, &kind, &on_record), None);
+    assert_eq!(Gate::model_subject(&tables, &kind, &on_claim), None);
 }
 
 #[test]
 fn a_place_gives_each_part_it_holds_and_a_whole_axis_gives_nothing() {
     let [world, facet, relationship, project] =
         ["world", "facet", "relationship", "project"].map(id);
-    let note = id("note");
+    let (tables, note) = (tables(), id("note"));
     let whole = Place::whole_world(world);
-    let named = |place| Gate::model_subjects(&NOTE, &entity(note), place);
+    let named = |place| Gate::model_subjects(&tables, &NOTE, &entity(note), place);
     assert_eq!(named(whole), [("no", note), ("wd", world)]);
     let at_facet = Place {
         facet: Axis::One(facet),
@@ -172,7 +220,7 @@ fn a_place_gives_each_part_it_holds_and_a_whole_axis_gives_nothing() {
         relationship: Axis::One(relationship),
         ..on_two
     };
-    let parts = Gate::model_subjects(&Name::new("grant.grant"), &grant, on_all);
+    let parts = Gate::model_subjects(&tables, &Name::new("grant.grant"), &grant, on_all);
     assert_eq!(parts, [("wd", world), ("fc", facet), ("pj", project)]);
 }
 
@@ -182,6 +230,7 @@ fn a_place_gives_each_part_it_holds_and_a_whole_axis_gives_nothing() {
 /// hold the project.
 #[test]
 fn unresolved_room_on_relationship_axis_is_deferred() {
+    let tables = tables();
     let (note, room, world) = (id("note"), id("room"), id("world"));
     let project = ProjectId(id("project"));
     let home = home_room_of(project);
@@ -190,19 +239,19 @@ fn unresolved_room_on_relationship_axis_is_deferred() {
         ..Place::whole_world(world)
     };
 
-    let named = Gate::model_subjects(&NOTE, &entity(note), holding(room));
+    let named = Gate::model_subjects(&tables, &NOTE, &entity(note), holding(room));
     assert_eq!(named, [("no", note), ("wd", world)]);
     let row = RowKey::by_id(TABLE_ROOM, room);
-    let named = Gate::model_subjects(&KIND_ROOM_ROSTER, &row, holding(room));
+    let named = Gate::model_subjects(&tables, &KIND_ROOM_ROSTER, &row, holding(room));
     assert_eq!(named, [("rm", room), ("wd", world)]);
 
-    let named = Gate::model_subjects(&NOTE, &entity(note), holding(home));
+    let named = Gate::model_subjects(&tables, &NOTE, &entity(note), holding(home));
     assert_eq!(named, [("no", note), ("wd", world)]);
     let in_project = Place {
         project: Axis::One(project.0),
         ..holding(home)
     };
-    let named = Gate::model_subjects(&NOTE, &entity(note), in_project);
+    let named = Gate::model_subjects(&tables, &NOTE, &entity(note), in_project);
     assert_eq!(
         named,
         [("no", note), ("wd", world), ("pj", project.0), ("rm", home)]
@@ -214,6 +263,7 @@ fn unresolved_room_on_relationship_axis_is_deferred() {
 /// nothing left out but an id on the relationship axis that nothing else explains: it is no `rl`.
 #[test]
 fn each_id_is_named_once_and_a_reference_never_hides_what_is_known() {
+    let tables = tables();
     let homes = ["a", "b"].map(|name| home_room_of(ProjectId(id(name))));
     let pool = [id("a"), id("b"), id("c"), id("d"), homes[0], homes[1]];
     let kinds = reserved().into_iter().chain(ordinary()).collect::<Vec<_>>();
@@ -239,7 +289,7 @@ fn each_id_is_named_once_and_a_reference_never_hides_what_is_known() {
             project,
         };
 
-        let named = Gate::model_subjects(kind, &key, place);
+        let named = Gate::model_subjects(&tables, kind, &key, place);
         claim(
             named.first() == Some(&(*prefix, own)),
             "the row's own answer comes first",

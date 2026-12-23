@@ -11,6 +11,7 @@ use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::runner;
 use core_pack_api::{PortDecl, PortOperation, Reach};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::Citation;
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 10, 0);
@@ -58,6 +59,7 @@ pub fn declaration() -> Declaration {
         role_presets: vec![RolePreset { role: MEMBER, powers: [verbs::EXECUTE, verbs::RESUME, verbs::CANCEL, verbs::STATUS, verbs::RESULT_READ, verbs::VIEW].into_iter().collect() }],
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d.cited = vec![(kinds::RUN, Citation::As("rn".to_string()))];
     d
 }
 

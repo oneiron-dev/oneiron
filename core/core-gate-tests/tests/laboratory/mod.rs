@@ -22,10 +22,11 @@ mod openings;
 mod owner_keys;
 mod packs;
 mod pacts;
+mod phone;
 mod projects;
 #[allow(unused_imports)]
 pub use {
-    calls::*, law::*, model_channels::*, openings::*, owner_keys::*, packs::*, pacts::*,
+    calls::*, law::*, model_channels::*, openings::*, owner_keys::*, packs::*, pacts::*, phone::*,
     projects::*,
 };
 

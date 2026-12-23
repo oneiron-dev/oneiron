@@ -4,7 +4,7 @@
 use super::*;
 use crate::core_body::part_a::memory;
 use crate::view::NarrowedView;
-use core_pack_api::{BoundEnvelope, CoreCalls, InnerCall, Phase, PortAnswer, PortCall};
+use core_pack_api::{BoundEnvelope, CoreCalls, InnerCall, Phase, PortAnswer, PortCall, VerbMark};
 use core_rows::store::{BlobHash, ByteRange};
 use std::cell::Cell;
 
@@ -13,22 +13,20 @@ impl Gate {
     /// Keep the bound independent of line length.
     pub const MAX_RECALL_READS: usize = 10;
 
-    /// Only these entries can use the read port. A turn can need the roster;
-    /// it stays on the Gate thread. No logged read, hook or missing body is crossed.
+    /// Only the reads their pack marks ([`VerbMark::ReadBeside`]), and the core's own of a document, can use the
+    /// read port. One that can need an inner call stays on the Gate thread
+    /// ([`VerbMark::ReadBesideOnTheGatesThread`]). No logged read, hook or missing body is crossed.
     pub fn recall_read(&self, name: &Name) -> bool {
         let Some(row) = self.verbs.get(name) else {
             return false;
         };
-        let known = matches!(
-            (row.owner.as_str(), name.as_str(), &row.body),
-            ("notes", "notes.list", VerbBody::Pack(_))
-                | (
-                    "talk",
-                    "talk.read.room" | "talk.read.turn",
-                    VerbBody::Pack(_)
-                )
-                | (_, "memory.read_document_at", VerbBody::Core(_))
-        );
+        let known = match row.body {
+            VerbBody::Pack(_) => {
+                row.entry.marks.contains(&VerbMark::ReadBeside) || first_on_the_gates_thread(row)
+            }
+            VerbBody::Core(_) => name.as_str() == "memory.read_document_at",
+            VerbBody::NotHere => false,
+        };
         known
             && !row.entry.decl.is_write()
             && row.entry.decl.logged_in.is_none()
@@ -95,7 +93,7 @@ impl Gate {
                             stop();
                             result
                         };
-                        let task = Task::start(scope, &req.verb, read_body);
+                        let task = Task::start(scope, first_on_the_gates_thread(&f.row), read_body);
                         boundary = matches!(task, Task::Gate);
                         (j, task)
                     });
@@ -137,6 +135,12 @@ impl Gate {
     }
 }
 
+fn first_on_the_gates_thread(row: &VerbRow) -> bool {
+    row.entry
+        .marks
+        .contains(&VerbMark::ReadBesideOnTheGatesThread)
+}
+
 enum Task<'scope> {
     Gate,
     Ready(Box<Result<Lookup, Refusal>>),
@@ -146,13 +150,13 @@ enum Task<'scope> {
 impl<'scope> Task<'scope> {
     fn start(
         scope: &'scope std::thread::Scope<'scope, '_>,
-        verb: &Name,
+        first_here: bool,
         read: impl FnOnce(&Cell<bool>) -> Result<Lookup, Refusal> + Send + 'scope,
     ) -> Self {
-        if verb.as_str() != "talk.read.turn" {
+        if !first_here {
             return Self::Worker(scope.spawn(move || read(&Cell::new(false))));
         }
-        // Indexed turns need no inner act. On an old room the pack may ask
+        // An indexed turn needs no inner act; on an old room its pack may ask
         // for a roster. Detect that on the Gate thread before admitting any
         // later call. The read port made no such act, so in that case discard
         // the probe and run the body with the ordinary Gate in its own slot.

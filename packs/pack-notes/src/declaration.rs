@@ -12,6 +12,7 @@ use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY}
 use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
 use core_pack_api::declaration::run_before;
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version};
+use core_pack_api::{Citation, VerbMark};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 9, 0);
@@ -64,6 +65,10 @@ pub fn declaration() -> Declaration {
         .collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    let of_the_list = |mark| (verbs::LIST, mark);
+    d.verb_marks = [VerbMark::ListsRows, VerbMark::ReadBeside].map(of_the_list).to_vec();
+    let as_a_note = |kind| (kind, Citation::As("no".to_string()));
+    d.cited = [kinds::NOTE, kinds::PRIVATE_NOTE].map(as_a_note).to_vec();
     d
 }
 

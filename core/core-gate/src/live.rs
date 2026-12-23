@@ -8,8 +8,8 @@ use crate::{
 };
 use core_base::Id;
 use core_base::register::Refusal;
-use core_pack_api::FarAnswer;
 use core_pack_api::outside::named::{Frame, Outcome, Piece, Reader};
+use core_pack_api::{FarAnswer, VerbMark};
 use core_rows::store::{RowKey, View};
 use core_secret::broker::{PlacedRequest, ReleasePrefix};
 use std::collections::{BTreeMap, VecDeque};
@@ -39,7 +39,8 @@ pub fn call_observing(
     times: Times,
 ) -> (CallAnswer, Option<Receiver>) {
     let call = req.call;
-    let is_generate = req.verb.as_str() == "model.generate";
+    let row = gate.verbs.get(&req.verb);
+    let watched = row.is_some_and(|row| row.entry.marks.contains(&VerbMark::WatchedLive));
     let fresh = commit::find_call(&gate.store.snapshot(), &call).is_none();
     let answer = gate.call_asked_at(req, asked, times);
     let duplex_wait = |gate: &Gate, call: CallId| {
@@ -50,7 +51,7 @@ pub fn call_observing(
     };
     let receiver = match &answer {
         CallAnswer::Held { receipt, .. }
-            if fresh && receipt.call == call && (is_generate || duplex_wait(gate, call)) =>
+            if fresh && receipt.call == call && (watched || duplex_wait(gate, call)) =>
         {
             bind(gate, call)
         }

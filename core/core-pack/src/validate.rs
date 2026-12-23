@@ -76,6 +76,7 @@ pub fn check_format(format: u8) -> Result<(), Refusal> {
 /// - a sealed format's purpose is under the pack's own name, is a purpose the pack declares, and is named once.
 /// - a definition is kept as a text entity of the pack's own laid out as a tree, and names declared files alone.
 /// - a form it declares is under the pack's own name, and is declared once.
+/// - it marks verbs and cites kinds under its own name alone, says a mark once, and cites a kind one way.
 ///
 /// A verb that names no way to be undone is not refused: it holds on silence, and the table of
 /// verbs carries that as data (`VerbEntry::holds_on_silence`).
@@ -208,6 +209,22 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
             return not_own("agent", &agent.name);
         }
         seen.once("agent", &agent.name)?;
+    }
+    // A pack marks its own verbs and cites its own kinds: a mark or letters said for another's would speak for that owner.
+    let mut marks = BTreeSet::new();
+    for (verb, mark) in &decl.verb_marks {
+        if !under_own(&prefixes, verb) {
+            return not_own("mark of the verb", verb);
+        }
+        if !marks.insert((verb, mark)) {
+            return Err(seen.twice(&format!("mark {mark:?} of the verb {verb}")));
+        }
+    }
+    for (kind, _) in &decl.cited {
+        if !under_own(&prefixes, kind) {
+            return not_own("citation of the kind", kind);
+        }
+        seen.once("citation of the kind", kind)?;
     }
     check_hearing(decl)?;
     // The encryption switch, join line C8: a sealed format's purpose is the pack's own, one the pack declares among

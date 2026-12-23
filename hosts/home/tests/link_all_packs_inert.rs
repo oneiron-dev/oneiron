@@ -1,7 +1,10 @@
 //! The program links every pack of the repository, each inert: a vault that installed none of them answers their
 //! verbs as unknown and holds no row of theirs, and the door can read every form they name before they are installed.
+use core_gate::tables::{build_tables, core_decl};
 use core_pack_api::Declaration;
 use core_pack_api::base::hex;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::store::{Row, RowKey, View};
 use proofs_host::program::{Home, text, word};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -18,6 +21,36 @@ fn linked(home: &Home) -> Vec<Declaration> {
                 .unwrap()
         })
         .collect()
+}
+
+/// The rows of a vault that installed no pack.
+struct NoRows;
+
+impl View for NoRows {
+    fn get(&self, _: &RowKey) -> Option<Row> {
+        None
+    }
+
+    fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        Vec::new()
+    }
+
+    fn seq(&self) -> u64 {
+        0
+    }
+}
+
+/// Letters that two packs ask for, or that the core has, are refused to nobody: one pack's things would be cited as
+/// ordinary ones and no vault would say why. So it is told here: each pack has the letters it asks for.
+#[test]
+fn no_two_shipped_packs_ask_for_the_same_letters() {
+    let packs = host_home::linked::linked().compiled;
+    let tables = build_tables(&core_decl().unwrap(), &packs, &NoRows).unwrap();
+    let asked: Vec<_> = packs.iter().flat_map(|pack| &pack.cited).collect();
+    assert!(!asked.is_empty());
+    for (kind, citation) in asked {
+        assert_eq!(tables.cited.get(kind), Some(citation), "{kind}");
+    }
 }
 
 #[test]
