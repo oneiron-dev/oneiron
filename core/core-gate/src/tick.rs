@@ -193,6 +193,25 @@ pub(crate) fn lease_ms(gate: &Gate) -> Result<u64, Refusal> {
     number_in_force(gate, &lease_key(gate), crate::tables::TRY_LEASE_DEFAULT_MS)
 }
 
+/// How long a non-home machine waits after an executor's lease ends before taking work over.
+pub(crate) fn take_over_wait_ms(gate: &Gate) -> Result<u64, Refusal> {
+    if gate.tables.keys.get(&core_run::KEY_TAKE_OVER_WAIT_MS).is_none() {
+        return Ok(core_run::TAKE_OVER_WAIT_MS_DEFAULT as u64);
+    }
+    let at = core_setting::ReadAt {
+        machine: Some(gate.machine),
+        ..core_setting::ReadAt::vault()
+    };
+    let in_force = core_setting::value_in_force(
+        &gate.store.snapshot(),
+        &gate.tables.keys,
+        &core_run::KEY_TAKE_OVER_WAIT_MS,
+        &at,
+    )?
+    .value;
+    core_run::take_over_wait_ms_of(&in_force)
+}
+
 /// The verb named on the receipt of the tick's own bookkeeping (the feed reader's cursor).
 pub const VERB_TICK: Name = Name::new("gate.tick");
 

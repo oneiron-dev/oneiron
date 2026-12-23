@@ -141,6 +141,32 @@ pub(super) fn next_wake(gate: &mut Gate, pass: &mut Pass<'_>) {
             .find(|at| *at > now),
     );
     later.extend(tries_here(gate).into_iter().filter(|tr| tr.state().is_open()).filter_map(|tr| tr.lease_end()));
+    let me = core_machine::MachineId(gate.machine);
+    let home = super::due::run_home(gate, &view);
+    let others_wait = super::take_over_wait_ms(gate)
+        .unwrap_or(core_run::TAKE_OVER_WAIT_MS_DEFAULT as u64);
+    let take_over_wait = core_run::take_over_wait(home, others_wait);
+    for (work, _, pw) in core_run::pack_work_queued(&view) {
+        let Some(run) = core_run::read_work(&view, work) else {
+            continue;
+        };
+        if run.outcome().is_some() || gate.verbs.get(&pw.kind).is_none() {
+            continue;
+        }
+        if let Some(exec) = run.executor() {
+            if exec.machine == me {
+                later.extend(pw.not_before);
+                let peer_grace = home != core_run::Home::ThisMachine
+                    && run.named().len() > 1
+                    && exec.lease_end <= now;
+                if peer_grace {
+                    later.push(Moment(exec.lease_end.0.saturating_add(others_wait)));
+                }
+            } else if copy.joined && run.kind().may_be_taken_again && run.named().contains(&me) {
+                later.push(Moment(exec.lease_end.0.saturating_add(take_over_wait)));
+            }
+        }
+    }
     later.extend(
         view.scan(&TABLE_LEND, &[])
             .into_iter()

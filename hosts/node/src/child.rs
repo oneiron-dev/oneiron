@@ -44,7 +44,9 @@ use core_pack_api::ContentHash;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+#[cfg(not(target_os = "macos"))]
+use std::process::Stdio;
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -75,20 +77,59 @@ pub const LANDLOCK_RUN_FENCE: Name = Name::new("host.fence.linux_landlock_run");
 
 /// The bytes of the tag before each request and its answer.
 const TAG: usize = 16;
+#[cfg(unix)]
+const SIGKILL: usize = libc::SIGKILL as usize;
+#[cfg(unix)]
+const SIGCONT: usize = libc::SIGCONT as usize;
+#[cfg(unix)]
+const SIGSTOP: usize = libc::SIGSTOP as usize;
+#[cfg(not(unix))]
 const SIGKILL: usize = 9;
+#[cfg(not(unix))]
 const SIGCONT: usize = 18;
+#[cfg(not(unix))]
 const SIGSTOP: usize = 19;
 
 pub mod native;
+pub mod seatbelt;
 
-#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub use seatbelt::{
+    FENCE_UNPROVEN_BADGE, FenceProof, FenceRecord, SEATBELT_FENCE, SEATBELT_RUN_FENCE,
+};
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod linux;
-#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-use linux::{Confinement, ProcessHandle, ended_unreaped, enter, landlock_version, process_handle, read_sealed, sealed_copy, signal_group, wait_ended};
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+use linux::{
+    Confinement, ProcessHandle, ended_unreaped, enter, landlock_version, process_handle,
+    read_sealed, sealed_copy, signal_group, wait_ended,
+};
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+struct RunCleanup;
 
-/// Elsewhere nothing starts: there is no sealed copy, no close at the exec and no group kill. Off Unix the launch
-/// itself is not compiled ([`command`]), and what calls it here is unused.
-#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::{
+    ProcessHandle, RunCleanup, ended_unreaped, landlock_version, read_sealed, sealed_copy,
+    signal_group, wait_ended,
+};
+
+/// Elsewhere (neither Linux x86_64/aarch64 nor macOS) nothing starts: there is no sealed copy,
+/// no close at the exec and no group kill.
+#[cfg(not(any(
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
+    target_os = "macos"
+)))]
 #[cfg_attr(not(unix), allow(dead_code))]
 mod elsewhere {
     use std::path::Path;
@@ -96,6 +137,7 @@ mod elsewhere {
     fn unsupported<T>() -> io::Result<T> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    pub(super) struct RunCleanup;
     pub(super) fn sealed_copy(_: &[u8]) -> io::Result<File> {
         unsupported()
     }
@@ -105,7 +147,19 @@ mod elsewhere {
     pub(super) struct Confinement;
     impl Confinement {
         #[allow(clippy::too_many_arguments)]
-        pub(super) fn new(_: &[PathBuf], _: &[PathBuf], _: bool, _: bool, _: Option<&Path>, _: &[PathBuf], _: i32, _: Vec<CString>, _: u64, _: u32, _: u32) -> io::Result<(Confinement, File)> {
+        pub(super) fn new(
+            _: &[PathBuf],
+            _: &[PathBuf],
+            _: bool,
+            _: bool,
+            _: Option<&Path>,
+            _: &[PathBuf],
+            _: i32,
+            _: Vec<CString>,
+            _: u64,
+            _: u32,
+            _: u32,
+        ) -> io::Result<(Confinement, File)> {
             unsupported()
         }
         pub(super) fn ending_with_starter(self) -> Confinement {
@@ -128,8 +182,14 @@ mod elsewhere {
     }
     pub(super) fn wait_ended(_: &ProcessHandle) {}
 }
-#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
-use elsewhere::{Confinement, ProcessHandle, ended_unreaped, enter, landlock_version, process_handle, read_sealed, sealed_copy, signal_group, wait_ended};
+#[cfg(not(any(
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
+    target_os = "macos"
+)))]
+use elsewhere::{
+    Confinement, ProcessHandle, RunCleanup, ended_unreaped, enter, landlock_version,
+    process_handle, read_sealed, sealed_copy, signal_group, wait_ended,
+};
 
 /// One build this host may start: the program's path on this machine, pinned by the plain hash of its bytes (an
 /// organ's `OrganBuild::hash`), and the host's own arguments for it. Declared when the supervisor is made; a call
@@ -158,89 +218,438 @@ pub struct Fence {
     /// The Owner admitted sockets of the local family too.
     sockets: bool,
     /// The scratch folder the Owner admitted as the run's own /tmp (one of `writable`).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     tmp: Option<PathBuf>,
     /// THE SEAT'S CARRIAGE (row seat-sandbox-green-behind-fence): single files bound alone into the private root at
     /// their own paths, a regular file read and run (the program that speaks at the door), a socket connected to (the
     /// seats' side of the door); nothing beside them in their folders is seen.
     files: Vec<PathBuf>,
+    /// Whether this fence was proved active on this machine or carries an unproven-fence badge.
+    proof: FenceProof,
+    /// Reason recorded on [`FenceRecord`] when `proof == FenceProof::Unproven`.
+    unproven_reason: Option<String>,
+    /// Optional override path for macOS `sandbox-exec` (defaults to `/usr/bin/sandbox-exec`).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    sandbox_exec: Option<PathBuf>,
 }
 
 impl Fence {
+    fn base(
+        name: Name,
+        readable: Option<Vec<PathBuf>>,
+        writable: Vec<PathBuf>,
+        wide: bool,
+        sockets: bool,
+        tmp: Option<PathBuf>,
+        files: Vec<PathBuf>,
+    ) -> Fence {
+        Fence {
+            name,
+            readable,
+            writable,
+            wide,
+            sockets,
+            tmp,
+            files,
+            proof: FenceProof::Proved,
+            unproven_reason: None,
+            sandbox_exec: None,
+        }
+    }
+
     /// The process fence: a process of its own, in a process group of its own, with no environment, the working
     /// folder `/`, standard error to nowhere, and none of the host's handles. It confines nothing (the module's
     /// doc says what it does not do), so it holds an organ and never a guest.
     pub fn process() -> Fence {
-        Fence { name: PROCESS_FENCE, readable: None, writable: Vec::new(), wide: false, sockets: false, tmp: None, files: Vec::new() }
+        Fence::base(PROCESS_FENCE, None, Vec::new(), false, false, None, Vec::new())
     }
 
-    /// The Landlock fence of Linux, when it is proved on this machine: the process fence, and the child sees, reads
-    /// and runs only what lies beneath `readable` (its root is a private one that holds only those folders) and its
-    /// own sealed program, makes only the system calls of an allow-list (no socket of any family among them, and no
-    /// call that names a process outside its own process-id namespace, where it is the first process), writes no
-    /// file, changes no file's metadata, reaches no network, signals no process outside its own domain, leaves not
-    /// its process group, gains no privilege, holds no more address space in one process and no more processes than
-    /// its budget names, runs no instruction of its program before its first request, and runs only while a request
-    /// waits (`child/linux.rs` says what it does not stop). Its user is the host's own user, mapped to itself in a
-    /// user namespace of its own: this kernel gives an unprivileged process no other user to map.
-    /// Proved by starting `probe` (a build of the host's that waits on its input) behind it: every step of the fence
-    /// must succeed, and the probe must wait in a network, a mount and a process-id namespace of its own, with no new
-    /// privileges and under the system-call filter. `None` where any of it fails: Landlock older than version 6 or
-    /// absent, no user namespace, another system or processor.
+    /// The Landlock fence of Linux, when it is proved on this machine.
     pub fn landlock(probe: &PinnedBuild, readable: Vec<PathBuf>) -> Option<Fence> {
-        Fence::proved(probe, Fence { name: LANDLOCK_FENCE, readable: Some(readable), writable: Vec::new(), wide: false, sockets: false, tmp: None, files: Vec::new() })
+        Fence::proved(
+            probe,
+            Fence::base(
+                LANDLOCK_FENCE,
+                Some(readable),
+                Vec::new(),
+                false,
+                false,
+                None,
+                Vec::new(),
+            ),
+        )
     }
 
-    /// The Landlock fence with one run's own folder (the sandbox runner's, `crate::sandbox_run`): all of
-    /// [`Fence::landlock`], and the child may also read, run and write files beneath `run` (and nowhere else: a
-    /// write outside it is refused by Landlock, a socket by the filter). Proved as [`Fence::landlock`] is, with
-    /// the folder in place; `None` where that fails.
+    /// The Landlock fence with one run's own folder (the sandbox runner's, `crate::sandbox_run`).
     pub fn landlock_run(probe: &PinnedBuild, readable: Vec<PathBuf>, run: PathBuf) -> Option<Fence> {
-        Fence::proved(probe, Fence { name: LANDLOCK_RUN_FENCE, readable: Some(readable), writable: vec![run], wide: false, sockets: false, tmp: None, files: Vec::new() })
+        Fence::proved(
+            probe,
+            Fence::base(
+                LANDLOCK_RUN_FENCE,
+                Some(readable),
+                vec![run],
+                false,
+                false,
+                None,
+                Vec::new(),
+            ),
+        )
     }
 
-    /// The Landlock run fence widened by the Owner's admitted set (row fence-carries-real-done-command): all of
-    /// [`Fence::landlock_run`], and the child also reads beneath `reads`, writes beneath `writes`, makes, renames and
-    /// removes files and folders beneath the writable ones (Landlock still refuses a write anywhere else), reads and
-    /// writes the null, zero and random devices, and, with `sockets`, makes sockets of the local family alone (its
-    /// network namespace is its own, with a loopback that is down). Proved as [`Fence::landlock`] is; `None` where that fails.
-    /// With `tmp`, that folder (writable too) is also the child's own `/tmp`.
-    pub fn landlock_run_admitting(probe: &PinnedBuild, readable: Vec<PathBuf>, run: PathBuf, writes: Vec<PathBuf>, sockets: bool, tmp: Option<PathBuf>) -> Option<Fence> {
+    /// The Landlock run fence widened by the Owner's admitted set.
+    pub fn landlock_run_admitting(
+        probe: &PinnedBuild,
+        readable: Vec<PathBuf>,
+        run: PathBuf,
+        writes: Vec<PathBuf>,
+        sockets: bool,
+        tmp: Option<PathBuf>,
+    ) -> Option<Fence> {
         let writable = std::iter::once(run).chain(writes).chain(tmp.clone()).collect();
-        Fence::proved(probe, Fence { name: LANDLOCK_RUN_FENCE, readable: Some(readable), writable, wide: true, sockets, tmp, files: Vec::new() })
+        Fence::proved(
+            probe,
+            Fence::base(
+                LANDLOCK_RUN_FENCE,
+                Some(readable),
+                writable,
+                true,
+                sockets,
+                tmp,
+                Vec::new(),
+            ),
+        )
     }
 
-    /// The run fence of a SEAT's run with its carriage (row seat-sandbox-green-behind-fence; q69, direction 4): all of
-    /// [`Fence::landlock_run`] with the wide filter (a commit makes, renames and removes files beneath the writable
-    /// folders alone), the null, zero and random devices and sockets of the local family alone; the child also reads
-    /// beneath `reads` (the git folder its worktree commits into, the seat's own key folder), writes beneath `writes`
-    /// (that git folder's entry of the worktree, its objects, refs and logs) and sees each of `files` alone (the
-    /// program that speaks at the door, the seats' socket). Its network namespace stays its own with a loopback that is
-    /// down, so the only socket it reaches is a file it was handed. Proved as [`Fence::landlock`] is; `None` where
-    /// that fails.
-    /// With `tmp` (the Owner's admitted scratch), that folder (writable too) is also the child's own `/tmp`.
-    pub fn landlock_run_carrying(probe: &PinnedBuild, readable: Vec<PathBuf>, run: PathBuf, writes: Vec<PathBuf>, files: Vec<PathBuf>, tmp: Option<PathBuf>) -> Option<Fence> {
+    /// The run fence of a SEAT's run with its carriage.
+    pub fn landlock_run_carrying(
+        probe: &PinnedBuild,
+        readable: Vec<PathBuf>,
+        run: PathBuf,
+        writes: Vec<PathBuf>,
+        files: Vec<PathBuf>,
+        tmp: Option<PathBuf>,
+    ) -> Option<Fence> {
         let writable = std::iter::once(run).chain(writes).chain(tmp.clone()).collect();
-        Fence::proved(probe, Fence { name: LANDLOCK_RUN_FENCE, readable: Some(readable), writable, wide: true, sockets: true, tmp, files })
+        Fence::proved(
+            probe,
+            Fence::base(
+                LANDLOCK_RUN_FENCE,
+                Some(readable),
+                writable,
+                true,
+                true,
+                tmp,
+                files,
+            ),
+        )
     }
 
+    /// The macOS Seatbelt fence (`sandbox-exec`), when proved on this machine; `None` off macOS
+    /// or when Seatbelt cannot be proved.
+    pub fn seatbelt(probe: &PinnedBuild, readable: Vec<PathBuf>) -> Option<Fence> {
+        let _ = probe;
+        Fence::prove_seatbelt_fence(
+            std::path::Path::new(seatbelt::DEFAULT_SANDBOX_EXEC),
+            Fence::base(
+                SEATBELT_FENCE,
+                Some(readable),
+                Vec::new(),
+                false,
+                false,
+                None,
+                Vec::new(),
+            ),
+        )
+        .ok()
+    }
+
+    /// The macOS Seatbelt fence with a run's writable folder, when proved on this machine.
+    pub fn seatbelt_run(probe: &PinnedBuild, readable: Vec<PathBuf>, run: PathBuf) -> Option<Fence> {
+        let _ = probe;
+        Fence::prove_seatbelt_fence(
+            std::path::Path::new(seatbelt::DEFAULT_SANDBOX_EXEC),
+            Fence::base(
+                SEATBELT_RUN_FENCE,
+                Some(readable),
+                vec![run],
+                false,
+                false,
+                None,
+                Vec::new(),
+            ),
+        )
+        .ok()
+    }
+
+    /// The macOS Seatbelt fence admitting extra reads, writes, scratch, and local Unix sockets.
+    pub fn seatbelt_run_admitting(
+        probe: &PinnedBuild,
+        readable: Vec<PathBuf>,
+        run: PathBuf,
+        writes: Vec<PathBuf>,
+        sockets: bool,
+        tmp: Option<PathBuf>,
+    ) -> Option<Fence> {
+        let _ = probe;
+        let writable = std::iter::once(run).chain(writes).chain(tmp.clone()).collect();
+        Fence::prove_seatbelt_fence(
+            std::path::Path::new(seatbelt::DEFAULT_SANDBOX_EXEC),
+            Fence::base(
+                SEATBELT_RUN_FENCE,
+                Some(readable),
+                writable,
+                true,
+                sockets,
+                tmp,
+                Vec::new(),
+            ),
+        )
+        .ok()
+    }
+
+    /// The macOS Seatbelt fence for a seat's run with its carriage.
+    pub fn seatbelt_run_carrying(
+        probe: &PinnedBuild,
+        readable: Vec<PathBuf>,
+        run: PathBuf,
+        writes: Vec<PathBuf>,
+        files: Vec<PathBuf>,
+        tmp: Option<PathBuf>,
+    ) -> Option<Fence> {
+        let _ = probe;
+        let writable = std::iter::once(run).chain(writes).chain(tmp.clone()).collect();
+        Fence::prove_seatbelt_fence(
+            std::path::Path::new(seatbelt::DEFAULT_SANDBOX_EXEC),
+            Fence::base(
+                SEATBELT_RUN_FENCE,
+                Some(readable),
+                writable,
+                true,
+                true,
+                tmp,
+                files,
+            ),
+        )
+        .ok()
+    }
+
+    /// The macOS Seatbelt fence that NEVER refuses a start when Seatbelt cannot be proved
+    /// (`oneiron-arch-0066-self-healing-v1.md:196`): proceeds with [`FenceProof::Unproven`] and
+    /// records [`FENCE_UNPROVEN_BADGE`] on the run record.
+    pub fn seatbelt_or_unproven(probe: &PinnedBuild, readable: Vec<PathBuf>) -> Fence {
+        let _ = probe;
+        Fence::seatbelt_or_unproven_with(
+            std::path::Path::new(seatbelt::DEFAULT_SANDBOX_EXEC),
+            Fence::base(
+                SEATBELT_FENCE,
+                Some(readable),
+                Vec::new(),
+                false,
+                false,
+                None,
+                Vec::new(),
+            ),
+        )
+    }
+
+    /// [`Fence::seatbelt_run`] that proceeds with a visible [`FENCE_UNPROVEN_BADGE`] when
+    /// Seatbelt cannot be proved on the host.
+    pub fn seatbelt_run_or_unproven(
+        probe: &PinnedBuild,
+        readable: Vec<PathBuf>,
+        run: PathBuf,
+    ) -> Fence {
+        Fence::seatbelt_run_with_sandbox_exec_or_unproven(
+            std::path::Path::new(seatbelt::DEFAULT_SANDBOX_EXEC),
+            probe,
+            readable,
+            run,
+        )
+    }
+
+    /// [`Fence::seatbelt_run_or_unproven`] using an explicit `sandbox_exec` launcher path (used by
+    /// tests to exercise the unproven-fence badge deterministically without touching system paths).
+    pub fn seatbelt_run_with_sandbox_exec_or_unproven(
+        sandbox_exec: &std::path::Path,
+        probe: &PinnedBuild,
+        readable: Vec<PathBuf>,
+        run: PathBuf,
+    ) -> Fence {
+        let _ = probe;
+        Fence::seatbelt_or_unproven_with(
+            sandbox_exec,
+            Fence::base(
+                SEATBELT_RUN_FENCE,
+                Some(readable),
+                vec![run],
+                false,
+                false,
+                None,
+                Vec::new(),
+            ),
+        )
+    }
+
+    /// [`Fence::seatbelt_run_admitting`] that proceeds with [`FENCE_UNPROVEN_BADGE`] when
+    /// Seatbelt cannot be proved.
+    pub fn seatbelt_run_admitting_or_unproven(
+        probe: &PinnedBuild,
+        readable: Vec<PathBuf>,
+        run: PathBuf,
+        writes: Vec<PathBuf>,
+        sockets: bool,
+        tmp: Option<PathBuf>,
+    ) -> Fence {
+        Fence::seatbelt_run_admitting_with_sandbox_exec_or_unproven(
+            std::path::Path::new(seatbelt::DEFAULT_SANDBOX_EXEC),
+            probe,
+            readable,
+            run,
+            writes,
+            sockets,
+            tmp,
+        )
+    }
+
+    /// [`Fence::seatbelt_run_admitting_or_unproven`] using an explicit `sandbox_exec` launcher.
+    pub fn seatbelt_run_admitting_with_sandbox_exec_or_unproven(
+        sandbox_exec: &std::path::Path,
+        probe: &PinnedBuild,
+        readable: Vec<PathBuf>,
+        run: PathBuf,
+        writes: Vec<PathBuf>,
+        sockets: bool,
+        tmp: Option<PathBuf>,
+    ) -> Fence {
+        let _ = probe;
+        let writable = std::iter::once(run).chain(writes).chain(tmp.clone()).collect();
+        Fence::seatbelt_or_unproven_with(
+            sandbox_exec,
+            Fence::base(
+                SEATBELT_RUN_FENCE,
+                Some(readable),
+                writable,
+                true,
+                sockets,
+                tmp,
+                Vec::new(),
+            ),
+        )
+    }
+
+    /// [`Fence::seatbelt_run_carrying`] that proceeds with [`FENCE_UNPROVEN_BADGE`] when
+    /// Seatbelt cannot be proved.
+    pub fn seatbelt_run_carrying_or_unproven(
+        probe: &PinnedBuild,
+        readable: Vec<PathBuf>,
+        run: PathBuf,
+        writes: Vec<PathBuf>,
+        files: Vec<PathBuf>,
+        tmp: Option<PathBuf>,
+    ) -> Fence {
+        let _ = probe;
+        let writable = std::iter::once(run).chain(writes).chain(tmp.clone()).collect();
+        Fence::seatbelt_or_unproven_with(
+            std::path::Path::new(seatbelt::DEFAULT_SANDBOX_EXEC),
+            Fence::base(
+                SEATBELT_RUN_FENCE,
+                Some(readable),
+                writable,
+                true,
+                true,
+                tmp,
+                files,
+            ),
+        )
+    }
+
+    fn seatbelt_or_unproven_with(sandbox_exec: &std::path::Path, fence: Fence) -> Fence {
+        match Fence::prove_seatbelt_fence(sandbox_exec, fence.clone()) {
+            Ok(proved) => proved,
+            Err(why) => Fence {
+                proof: FenceProof::Unproven,
+                unproven_reason: Some(why),
+                sandbox_exec: Some(sandbox_exec.to_path_buf()),
+                ..fence
+            },
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn prove_seatbelt_fence(
+        sandbox_exec: &std::path::Path,
+        mut fence: Fence,
+    ) -> Result<Fence, String> {
+        let readable = fence.readable.as_deref().unwrap_or(&[]);
+        macos::prove_seatbelt(
+            sandbox_exec,
+            readable,
+            &fence.writable,
+            &fence.files,
+            fence.wide,
+            fence.sockets,
+        )?;
+        fence.proof = FenceProof::Proved;
+        fence.unproven_reason = None;
+        fence.sandbox_exec = Some(sandbox_exec.to_path_buf());
+        Ok(fence)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn prove_seatbelt_fence(
+        _sandbox_exec: &std::path::Path,
+        _fence: Fence,
+    ) -> Result<Fence, String> {
+        Err("macOS Seatbelt is not available on this operating system".into())
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     fn proved(probe: &PinnedBuild, fence: Fence) -> Option<Fence> {
         let name = fence.name.clone();
         let supervisor = Supervisor::new(vec![probe.clone()], vec![fence.clone()]);
-        let budget = ChildBudget { step: Duration::from_secs(5), answer_bytes: 0, frame_bytes: 1, memory_bytes: 1 << 30, processes: 1, descriptors: 64, setting: LANDLOCK_FENCE };
+        let budget = ChildBudget {
+            step: Duration::from_secs(5),
+            answer_bytes: 0,
+            frame_bytes: 1,
+            memory_bytes: 1 << 30,
+            processes: 1,
+            descriptors: 64,
+            setting: LANDLOCK_FENCE,
+        };
         let grant = Id::of(core_base::fingerprint::Purpose::new("host.fence_proof"), &[]);
-        let spec = ChildSpec { policy: ChildPolicy::Guest, build: probe.hash, fence: name, grant, budget };
+        let spec = ChildSpec {
+            policy: ChildPolicy::Guest,
+            build: probe.hash,
+            fence: name,
+            grant,
+            budget,
+        };
         let lease = supervisor.start(&spec).ok()?;
         let read = |pid: &str, what: &str| std::fs::read_link(format!("/proc/{pid}/ns/{what}")).ok();
         let pid = lease.guest_id()?.to_string();
         let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
         let holds = |field: [&str; 2]| status.lines().any(|line| line.split_whitespace().eq(field));
         let own = |what: &str| read(&pid, what).is_some_and(|ns| Some(ns) != read("self", what));
-        (holds(["NoNewPrivs:", "1"]) && holds(["Seccomp:", "2"]) && own("net") && own("mnt") && own("pid")).then_some(fence)
+        (holds(["NoNewPrivs:", "1"])
+            && holds(["Seccomp:", "2"])
+            && own("net")
+            && own("mnt")
+            && own("pid"))
+        .then_some(fence)
     }
 
-    /// The version of Landlock this machine's kernel gives (`None`: none). Where it is 6 or later and user namespaces
-    /// are open, [`Fence::landlock`] must be proved: a test on such a machine that finds it not proved has found a
-    /// broken fence.
+    #[cfg(not(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
+    fn proved(_probe: &PinnedBuild, _fence: Fence) -> Option<Fence> {
+        None
+    }
+
+    /// The version of Landlock this machine's kernel gives (`None`: none).
     pub fn landlock_version() -> Option<u32> {
         landlock_version()
     }
@@ -249,9 +658,35 @@ impl Fence {
         &self.name
     }
 
-    /// Whether it keeps a child from what the host's user may reach: only such a fence holds a guest.
+    /// Whether it keeps a child from what the host's user may reach (or is a macOS Seatbelt fence
+    /// carrying a visible unproven badge): only such a fence holds a guest.
     pub fn confines(&self) -> bool {
         self.readable.is_some()
+    }
+
+    /// Whether the platform fence was proved active on this machine.
+    pub fn is_proved(&self) -> bool {
+        self.proof == FenceProof::Proved
+    }
+
+    /// Visible record of the fence posture (including [`FENCE_UNPROVEN_BADGE`] when unproven).
+    pub fn record(&self) -> FenceRecord {
+        match self.proof {
+            FenceProof::Proved => FenceRecord::proved(self.name.clone()),
+            FenceProof::Unproven => FenceRecord::unproven(
+                self.name.clone(),
+                self.unproven_reason
+                    .clone()
+                    .unwrap_or_else(|| "platform fence could not be proved".into()),
+            ),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn sandbox_exec_path(&self) -> &std::path::Path {
+        self.sandbox_exec
+            .as_deref()
+            .unwrap_or_else(|| std::path::Path::new(seatbelt::DEFAULT_SANDBOX_EXEC))
     }
 }
 
@@ -260,22 +695,65 @@ impl Fence {
 /// (behind every fence the close of the host's descriptors at the exec; behind one that confines, the steps of its
 /// confinement, which run the sealed copy with the build's arguments themselves); behind one that confines, also the
 /// gate of its guest, which the host opens at the first request.
-#[cfg(unix)]
-fn command(build: &PinnedBuild, copy: &std::fs::File, fence: &Fence, budget: &ChildBudget, policy: ChildPolicy) -> std::io::Result<(Command, Option<std::fs::File>)> {
+#[cfg(target_os = "macos")]
+fn command(
+    build: &PinnedBuild,
+    copy: macos::SealedCopy,
+    fence: &Fence,
+    budget: &ChildBudget,
+    policy: ChildPolicy,
+) -> std::io::Result<(Command, Option<std::fs::File>, RunCleanup)> {
+    macos::build_command(build, copy, fence, budget, policy)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn command(
+    build: &PinnedBuild,
+    copy: &std::fs::File,
+    fence: &Fence,
+    budget: &ChildBudget,
+    policy: ChildPolicy,
+) -> std::io::Result<(Command, Option<std::fs::File>, RunCleanup)> {
     use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::process::CommandExt;
     let mut command = Command::new(format!("/proc/self/fd/{}", copy.as_raw_fd()));
-    command.args(&build.args).env_clear().current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
+    command
+        .args(&build.args)
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0);
     let name = build.program.file_name().unwrap_or(build.program.as_os_str());
     command.arg0(name);
     let (confinement, gate) = match &fence.readable {
         Some(readable) => {
-            let args = std::iter::once(name.as_bytes()).chain(build.args.iter().map(|a| a.as_bytes()));
-            let args = args.map(|a| std::ffi::CString::new(a).map_err(std::io::Error::other)).collect::<std::io::Result<_>>()?;
-            let (confinement, gate) = Confinement::new(readable, &fence.writable, fence.wide, fence.sockets, fence.tmp.as_deref(), &fence.files, copy.as_raw_fd(), args, budget.memory_bytes, budget.processes, budget.descriptors)?;
+            let args =
+                std::iter::once(name.as_bytes()).chain(build.args.iter().map(|a| a.as_bytes()));
+            let args = args
+                .map(|a| std::ffi::CString::new(a).map_err(std::io::Error::other))
+                .collect::<std::io::Result<_>>()?;
+            let (confinement, gate) = Confinement::new(
+                readable,
+                &fence.writable,
+                fence.wide,
+                fence.sockets,
+                fence.tmp.as_deref(),
+                &fence.files,
+                copy.as_raw_fd(),
+                args,
+                budget.memory_bytes,
+                budget.processes,
+                budget.descriptors,
+            )?;
             // a guest does not outlive the thread that started it (row hole-run-beside-red-on-head)
-            let confinement = if policy == ChildPolicy::Guest { confinement.ending_with_starter() } else { confinement };
+            let confinement = if policy == ChildPolicy::Guest {
+                confinement.ending_with_starter()
+            } else {
+                confinement
+            };
             (Some(confinement), Some(gate))
         }
         None => (None, None),
@@ -286,12 +764,18 @@ fn command(build: &PinnedBuild, copy: &std::fs::File, fence: &Fence, budget: &Ch
     unsafe {
         command.pre_exec(move || enter(confinement.as_ref()));
     }
-    Ok((command, gate))
+    Ok((command, gate, RunCleanup))
 }
 
 /// Off Unix no process is started (a start is refused before it reaches here: there is no sealed copy).
 #[cfg(not(unix))]
-fn command(_: &PinnedBuild, _: &std::fs::File, _: &Fence, _: &ChildBudget, _: ChildPolicy) -> std::io::Result<(Command, Option<std::fs::File>)> {
+fn command(
+    _: &PinnedBuild,
+    _: &std::fs::File,
+    _: &Fence,
+    _: &ChildBudget,
+    _: ChildPolicy,
+) -> std::io::Result<(Command, Option<std::fs::File>, RunCleanup)> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
@@ -352,6 +836,8 @@ struct Running {
     revoked: AtomicBool,
     /// Whether the child was reaped: from then on its number is not its own, and its group is killed no more.
     reaped: AtomicBool,
+    /// Platform cleanup guard (keeps macOS sealed executable dir alive until the child ends).
+    _cleanup: RunCleanup,
 }
 
 impl Running {
@@ -466,25 +952,56 @@ impl Supervisor {
         if ContentHash::of(&read_sealed(&mut copy).map_err(not_started)?) != build.hash {
             return Err(Refusal::new(CHILD_BUILD_NOT_PINNED, format!("the program of the build {} is not the pinned bytes", build.hash.short())));
         }
-        let (mut command, gate) = command(build, &copy, fence, &spec.budget, spec.policy).map_err(not_started)?;
+        let fence_record = fence.record();
+        #[cfg(target_os = "macos")]
+        let (mut command, gate, cleanup) =
+            command(build, copy, fence, &spec.budget, spec.policy).map_err(not_started)?;
+        #[cfg(not(target_os = "macos"))]
+        let (mut command, gate, cleanup) =
+            command(build, &copy, fence, &spec.budget, spec.policy).map_err(not_started)?;
         let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
         if children.revoked.contains(&spec.grant) {
             return Err(revoked());
         }
         let mut child = command.spawn().map_err(not_started)?;
-        drop((copy, command));
+        #[cfg(not(target_os = "macos"))]
+        drop(copy);
+        drop(command);
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
         let held = fence.confines();
         // A held child's guest waits at its gate, its program not run, until its first request: it is alive, so the
         // number the child's record gives is its own.
         let gate = Mutex::new(gate);
         let pid = child.id();
-        let record = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
-        let guest = record.split_whitespace().next().and_then(|g| g.parse().ok()).and_then(|g| Some((g, process_handle(g)?))).filter(|_| held);
+        #[cfg(target_os = "macos")]
+        let guest = macos::find_guest(pid).filter(|_| held);
+        #[cfg(not(target_os = "macos"))]
+        let guest = {
+            let record = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+                .unwrap_or_default();
+            record
+                .split_whitespace()
+                .next()
+                .and_then(|g| g.parse().ok())
+                .and_then(|g| Some((g, process_handle(g)?)))
+                .filter(|_| held)
+        };
         let found = guest.is_some() || !held;
-        let running = Arc::new(Running { child: Mutex::new(child), grant: spec.grant, held, gate, guest, revoked: AtomicBool::new(false), reaped: AtomicBool::new(false) });
+        let running = Arc::new(Running {
+            child: Mutex::new(child),
+            grant: spec.grant,
+            held,
+            gate,
+            guest,
+            revoked: AtomicBool::new(false),
+            reaped: AtomicBool::new(false),
+            _cleanup: cleanup,
+        });
         if !found {
-            return Err(Refusal::new(CHILD_NOT_STARTED, "the guest behind the fence was not found waiting at its gate"));
+            return Err(Refusal::new(
+                CHILD_NOT_STARTED,
+                "the guest behind the fence was not found waiting at its gate",
+            ));
         }
         children.running.retain(|r| r.strong_count() > 0);
         children.running.push(Arc::downgrade(&running));
@@ -493,7 +1010,13 @@ impl Supervisor {
             return Err(Refusal::new(CHILD_NOT_STARTED, "the child's pipe was not made"));
         };
         let pipe = Pipe::start(stdin, stdout, &spec.budget).map_err(not_started)?;
-        Ok(ChildLease { running, pipe: Some(pipe), budget: spec.budget.clone(), ended: None })
+        Ok(ChildLease {
+            running,
+            pipe: Some(pipe),
+            budget: spec.budget.clone(),
+            fence_record,
+            ended: None,
+        })
     }
 
     /// Takes back the Grant `grant` on this supervisor: every child that runs under it is killed and reaped before
@@ -601,6 +1124,7 @@ pub struct ChildLease {
     running: Arc<Running>,
     pipe: Option<Pipe>,
     budget: ChildBudget,
+    fence_record: FenceRecord,
     ended: Option<Refusal>,
 }
 
@@ -668,6 +1192,12 @@ impl ChildLease {
     /// namespace), as this host numbers it; `None` behind one that does not.
     pub fn guest_id(&self) -> Option<u32> {
         self.running.guest.as_ref().map(|(pid, _)| *pid)
+    }
+
+    /// Visible record of the fence posture this child runs under (including
+    /// [`FENCE_UNPROVEN_BADGE`] when a macOS fence could not be proved).
+    pub fn fence_record(&self) -> &FenceRecord {
+        &self.fence_record
     }
 
     /// Ends the child now: killed and reaped before this returns.

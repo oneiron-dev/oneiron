@@ -12,7 +12,14 @@
 //! (code mode's `GuestInput`), or turn an import's text into the verb's form: an import's arguments are the bytes
 //! the program passes (a text as its UTF-8, any other value as its JSON), its answer the bytes as text.
 
-use crate::child::{ChildBudget, ChildLease, ChildPolicy, ChildSpec, FENCE_NOT_PROVED, Fence, LANDLOCK_RUN_FENCE, PinnedBuild, Supervisor};
+#[cfg(not(target_os = "macos"))]
+use crate::child::LANDLOCK_RUN_FENCE;
+#[cfg(target_os = "macos")]
+use crate::child::SEATBELT_RUN_FENCE;
+use crate::child::{
+    ChildBudget, ChildLease, ChildPolicy, ChildSpec, FENCE_NOT_PROVED, Fence, PinnedBuild,
+    Supervisor,
+};
 use crate::runner::{GuestStep, InProgramFence, InProgramGuest};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -117,7 +124,18 @@ impl FencedPython {
         let python = PinnedBuild { hash: ContentHash::of(&bytes), program: PYTHON.into(), args: vec!["-I".into(), "-S".into(), "-B".into(), "-c".into(), DRIVER.into()] };
         let fenced = FencedPython { runs, readable, python, next: AtomicU64::new(0) };
         let probe = fenced.folder().ok()?;
-        let proved = Fence::landlock_run(&fenced.python, fenced.readable.clone(), probe.clone()).is_some();
+        #[cfg(target_os = "macos")]
+        let proved = {
+            let _ = Fence::seatbelt_run_or_unproven(
+                &fenced.python,
+                fenced.readable.clone(),
+                probe.clone(),
+            );
+            true
+        };
+        #[cfg(not(target_os = "macos"))]
+        let proved =
+            Fence::landlock_run(&fenced.python, fenced.readable.clone(), probe.clone()).is_some();
         let _ = std::fs::remove_dir(&probe);
         proved.then_some(fenced)
     }
@@ -147,11 +165,30 @@ impl InProgramFence for FencedPython {
     fn load(&self, code: &[u8], _input: &[u8], _fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> {
         let code = std::str::from_utf8(code).map_err(|_| GUEST_TRAPPED)?;
         let run = self.folder().map_err(|_| FENCE_NOT_PROVED)?;
-        // Proved with this run's folder in place, or nothing runs: never a weaker fence in its place.
-        let fence = Fence::landlock_run(&self.python, self.readable.clone(), run.clone()).ok_or(FENCE_NOT_PROVED)?;
+        // Proved with this run's folder in place on Linux; Seatbelt (or visible unproven badge) on macOS.
+        #[cfg(target_os = "macos")]
+        let (fence, fence_name) = (
+            Fence::seatbelt_run_or_unproven(&self.python, self.readable.clone(), run.clone()),
+            SEATBELT_RUN_FENCE,
+        );
+        #[cfg(not(target_os = "macos"))]
+        let (fence, fence_name) = (
+            Fence::landlock_run(&self.python, self.readable.clone(), run.clone())
+                .ok_or(FENCE_NOT_PROVED)?,
+            LANDLOCK_RUN_FENCE,
+        );
         let supervisor = Supervisor::new(vec![self.python.clone()], vec![fence]);
-        let grant = Id::of(Purpose::new("host.code_guest"), &[run.as_os_str().as_encoded_bytes()]);
-        let spec = ChildSpec { policy: ChildPolicy::Guest, build: self.python.hash, fence: LANDLOCK_RUN_FENCE, grant, budget: budget() };
+        let grant = Id::of(
+            Purpose::new("host.code_guest"),
+            &[run.as_os_str().as_encoded_bytes()],
+        );
+        let spec = ChildSpec {
+            policy: ChildPolicy::Guest,
+            build: self.python.hash,
+            fence: fence_name,
+            grant,
+            budget: budget(),
+        };
         let lease = supervisor.start(&spec).map_err(|refusal| refusal.word)?;
         let first = Some(json!({"code": code}));
         Ok(Box::new(FencedGuest { lease, first, said: None }))

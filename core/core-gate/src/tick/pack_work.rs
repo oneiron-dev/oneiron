@@ -61,12 +61,70 @@ fn one(
         )?);
         return Ok(true);
     }
-    // RN-13: only the executor's machine makes and runs tries of the work.
-    if run.executor().is_none_or(|e| e.machine != here.machine) {
-        return Ok(true);
-    }
     let removed = core_pack::catalogue::read_row(&view, &row.pack)?
         .is_none_or(|(_, r)| r.state == core_pack::catalogue::PackState::Removed);
+    let available_here = !removed
+        && !row.erased()
+        && gate.verbs.get(&row.kind).is_some()
+        && gate.tables.work.contains_key(&row.kind);
+    let home = super::due::run_home(gate, &view);
+    let lease_ms = super::lease_ms(gate)?;
+    // RN-13: only the executor's machine makes and runs tries of the work.
+    // When another machine is the executor and its lease has expired past this machine's handover
+    // wait (`take_over_wait`: 0 for the home machine, `run.take_over_wait_ms` for peers), take
+    // the work over under `fence + 1` so multi-step runs continue from their last finished step.
+    if run.executor().is_none_or(|e| e.machine != here.machine) {
+        if !available_here
+            || !here.copy.joined
+            || !run.kind().may_be_taken_again
+            || run.outcome().is_some()
+            || !run.named().contains(&here.machine)
+        {
+            return Ok(true);
+        }
+        let wait_ms = core_run::take_over_wait(home, super::take_over_wait_ms(gate)?);
+        let judged_at = Moment(here.now.0.saturating_sub(wait_ms));
+        if core_run::executor_state(&run, judged_at) != core_run::ExecutorState::Free {
+            return Ok(true);
+        }
+        let taken = match core_run::take_over_as(
+            &view,
+            &here,
+            home,
+            work,
+            &gate.folded.machine,
+            wait_ms,
+            lease_ms,
+        ) {
+            Ok((_, batch)) => batch,
+            Err(r)
+                if [
+                    core_run::words::LEASE_LIVE,
+                    core_run::words::UNCONFIRMED,
+                    core_run::words::NEEDS_A_PERSON,
+                    core_run::words::NOT_NAMED,
+                    core_run::words::HOME_MACHINE_ONLY,
+                    core_run::words::HAS_OUTCOME,
+                    core_run::words::CANCELLED,
+                    core_run::words::ALREADY_THE_EXECUTOR,
+                ]
+                .contains(&r.word) =>
+            {
+                return Ok(true);
+            }
+            Err(r) => return Err(r),
+        };
+        drop(view);
+        if !pass.take() {
+            return Ok(false);
+        }
+        pass.landed(land(
+            gate,
+            CoreCommit::new(gate, PACK_WORK, &subject(b"take over")).batch(taken),
+            pass.times,
+        )?);
+        return one(gate, pass, work, place, row);
+    }
     // Need MQ-N2: work an erase of a row it was about marked (`PackWorkRow::erased`) is ended before its entry runs.
     if removed || row.erased() {
         if !pass.take() {
@@ -94,18 +152,21 @@ fn one(
         return Ok(true);
     }
     let holder = worker(gate);
-    let lease_ms = super::lease_ms(gate)?;
     // The executor's own lease ran out while the work waited (the machine was closed, the pack was off, a wait
     // between two tries): Run's "take again" first, under the next fence number. It closes a try that never
     // started and makes the next; a try that started is Run's to settle (unconfirmed, or lapsed), not this step's.
     if core_run::executor_state(&run, here.now) == core_run::ExecutorState::Free {
-        let taken = match core_run::take_again_as(
-            &view,
-            &here,
-            super::due::run_home(gate, &view),
-            work,
-            lease_ms,
-        ) {
+        // On a multi-machine vault, a non-home machine whose lease expired waits the handover
+        // grace before re-claiming so the home machine can take over and a woken peer stands down
+        // on return instead of running the wake a second time.
+        if home != core_run::Home::ThisMachine && run.named().len() > 1 {
+            let others_wait = super::take_over_wait_ms(gate)?;
+            let judged_at = Moment(here.now.0.saturating_sub(others_wait));
+            if core_run::executor_state(&run, judged_at) != core_run::ExecutorState::Free {
+                return Ok(true);
+            }
+        }
+        let taken = match core_run::take_again_as(&view, &here, home, work, lease_ms) {
             Ok((_, batch)) => batch,
             Err(r)
                 if [

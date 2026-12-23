@@ -20,10 +20,12 @@ use crate::tries::{Asker, Closing, cancel, deleted_if_here, end, ended, enqueue,
 use crate::{EndHow, Here, Holder, WorkId, WorkOutcome, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
+use core_machine::MachineId;
 use core_rows::form;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// The queued work of packs' own kinds, by the work's id. It travels with the work's row.
 pub const TABLE_PACK_WORK: Name = Name::new("run.pack_work");
@@ -178,6 +180,29 @@ impl NewPackWork<'_> {
         run_cut: Option<Id>,
         lease_ms: u64,
     ) -> Result<Batch, Refusal> {
+        self.enqueue_about_with_cut_for(
+            view,
+            here,
+            about,
+            run_cut,
+            [here.machine].into_iter().collect(),
+            lease_ms,
+        )
+    }
+
+    /// [`Self::enqueue_about_with_cut`] naming `named` machines as eligible executors (always
+    /// including `here.machine`) so another named machine such as the home machine may take over
+    /// after a lease expires.
+    pub fn enqueue_about_with_cut_for(
+        self,
+        view: &dyn View,
+        here: &Here,
+        about: &[RowKey],
+        run_cut: Option<Id>,
+        mut named: BTreeSet<MachineId>,
+        lease_ms: u64,
+    ) -> Result<Batch, Refusal> {
+        named.insert(here.machine);
         let work = pack_work_id(self.pack, self.kind, self.key);
         let key = queued_key(work);
         let queued = |batch: Batch,
@@ -226,7 +251,7 @@ impl NewPackWork<'_> {
             kind,
             place: self.place,
             paid: false,
-            named: [here.machine].into_iter().collect(),
+            named,
             root: None,
             started_under: self.started_under,
             parent: None,

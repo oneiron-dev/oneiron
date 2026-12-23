@@ -227,11 +227,15 @@ fn enqueue_one(
         asker,
         started_by: Some(actor),
     };
-    new.enqueue_about_with_cut(
+    let mut named: std::collections::BTreeSet<MachineId> =
+        gate.folded.machine.everyone_in().into_iter().collect();
+    named.insert(here.machine);
+    new.enqueue_about_with_cut_for(
         &read.snapshot,
         here,
         about,
         run_cut,
+        named,
         crate::tick::lease_ms(gate)?,
     )
 }

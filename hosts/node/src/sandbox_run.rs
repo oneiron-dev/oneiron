@@ -44,7 +44,13 @@
 //! than 0 after an access was refused gets one more last line of output, `host.fence.refused: <the first such line of
 //! its error output>`: the receipt names the first path and access refused, not the cleanup error after it.
 
-use crate::child::{ChildBudget, ChildPolicy, ChildSpec, Fence, LANDLOCK_RUN_FENCE, PROCESS_FENCE, PinnedBuild, Supervisor};
+#[cfg(not(target_os = "macos"))]
+use crate::child::LANDLOCK_RUN_FENCE;
+#[cfg(target_os = "macos")]
+use crate::child::SEATBELT_RUN_FENCE;
+use crate::child::{
+    ChildBudget, ChildPolicy, ChildSpec, Fence, FenceRecord, PROCESS_FENCE, PinnedBuild, Supervisor,
+};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_pack::organ::{FRAME_HEADER, frames};
@@ -72,8 +78,19 @@ fn budget() -> ChildBudget {
 
 /// The system's readable folders, each once (a link such as `/lib` to `/usr/lib` is no folder of its own).
 pub(crate) fn readable() -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    const FOLDERS: &[&str] = &[
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/System/Library",
+        "/System/Volumes/Preboot/Cryptexes",
+        "/Library/Apple",
+    ];
+    #[cfg(not(target_os = "macos"))]
+    const FOLDERS: &[&str] = &READABLE;
     let mut roots: Vec<PathBuf> = Vec::new();
-    for folder in READABLE {
+    for folder in FOLDERS {
         let Ok(real) = std::fs::canonicalize(folder) else { continue };
         if !roots.iter().any(|root| real.starts_with(root)) {
             roots.push(real);
@@ -264,6 +281,8 @@ pub struct ShellReceipt {
     pub admitted: String,
     /// What the fence carried for a seat (row seat-sandbox-green-behind-fence), as its words; empty: nothing.
     pub carried: String,
+    /// Visible fence posture record (carries `host.fence.unproven` if a macOS fence could not be proved).
+    pub fence_record: FenceRecord,
 }
 
 /// Runs one command line with `sh -c` behind the Landlock fence with `run` as the run's folder, in the pairs given;
@@ -325,25 +344,103 @@ pub fn fenced_shell_carrying(run: &Path, line: &str, pairs: &[&str], keep: usize
         named.push(format!("tmp:{}", scratch.display()));
         tmp = Some(scratch);
     }
-    let (fence, budget) = if !carry.is_empty() {
-        (Fence::landlock_run_carrying(&runner, reads, run.to_path_buf(), writes, files, tmp), admitted_budget())
+    #[cfg(target_os = "macos")]
+    let (fence, fence_name, budget) = if !carry.is_empty() {
+        (
+            Some(Fence::seatbelt_run_carrying_or_unproven(
+                &runner,
+                reads,
+                run.to_path_buf(),
+                writes,
+                files,
+                tmp,
+            )),
+            SEATBELT_RUN_FENCE,
+            admitted_budget(),
+        )
     } else if admit.is_empty() {
-        (Fence::landlock_run(&runner, readable(), run.to_path_buf()), shell_budget())
+        (
+            Some(Fence::seatbelt_run_or_unproven(
+                &runner,
+                readable(),
+                run.to_path_buf(),
+            )),
+            SEATBELT_RUN_FENCE,
+            shell_budget(),
+        )
     } else {
-        (Fence::landlock_run_admitting(&runner, reads, run.to_path_buf(), writes, admit.sockets, tmp), admitted_budget())
+        (
+            Some(Fence::seatbelt_run_admitting_or_unproven(
+                &runner,
+                reads,
+                run.to_path_buf(),
+                writes,
+                admit.sockets,
+                tmp,
+            )),
+            SEATBELT_RUN_FENCE,
+            admitted_budget(),
+        )
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (fence, fence_name, budget) = if !carry.is_empty() {
+        (
+            Fence::landlock_run_carrying(&runner, reads, run.to_path_buf(), writes, files, tmp),
+            LANDLOCK_RUN_FENCE,
+            admitted_budget(),
+        )
+    } else if admit.is_empty() {
+        (
+            Fence::landlock_run(&runner, readable(), run.to_path_buf()),
+            LANDLOCK_RUN_FENCE,
+            shell_budget(),
+        )
+    } else {
+        (
+            Fence::landlock_run_admitting(
+                &runner,
+                reads,
+                run.to_path_buf(),
+                writes,
+                admit.sockets,
+                tmp,
+            ),
+            LANDLOCK_RUN_FENCE,
+            admitted_budget(),
+        )
     };
     let supervisor = Supervisor::new(vec![runner.clone()], fence.into_iter().collect());
-    let grant = Id::of(Purpose::new("host.sandbox_run"), &[run.as_os_str().as_encoded_bytes()]);
-    let spec = ChildSpec { policy: ChildPolicy::Guest, build: runner.hash, fence: LANDLOCK_RUN_FENCE, grant, budget };
+    let grant = Id::of(
+        Purpose::new("host.sandbox_run"),
+        &[run.as_os_str().as_encoded_bytes()],
+    );
+    let spec = ChildSpec {
+        policy: ChildPolicy::Guest,
+        build: runner.hash,
+        fence: fence_name.clone(),
+        grant,
+        budget,
+    };
     let mut lease = supervisor.start(&spec)?;
+    let fence_record = lease.fence_record().clone();
     let keep = keep.to_string();
-    let message = [keep.as_str(), line].into_iter().chain(pairs.iter().copied()).collect::<Vec<_>>().join("\0");
+    let message = [keep.as_str(), line]
+        .into_iter()
+        .chain(pairs.iter().copied())
+        .collect::<Vec<_>>()
+        .join("\0");
     let answer = lease.step(message.as_bytes())?;
     let _ = lease.reap();
-    let receipt: serde_json::Value = serde_json::from_slice(&answer).unwrap_or_else(|_| json!({"exit": null, "last": String::from_utf8_lossy(&answer)}));
-    let lines = |key: &str| receipt[key].as_array().map(|all| all.iter().filter_map(|l| l.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let receipt: serde_json::Value = serde_json::from_slice(&answer)
+        .unwrap_or_else(|_| json!({"exit": null, "last": String::from_utf8_lossy(&answer)}));
+    let lines = |key: &str| {
+        receipt[key]
+            .as_array()
+            .map(|all| all.iter().filter_map(|l| l.as_str().map(str::to_string)).collect())
+            .unwrap_or_default()
+    };
     Ok(ShellReceipt {
-        fence: LANDLOCK_RUN_FENCE,
+        fence: fence_name,
         exit: receipt["exit"].as_i64().and_then(|c| i32::try_from(c).ok()),
         signal: receipt["exit"].as_str().map(str::to_string),
         last: receipt["last"].as_str().unwrap_or_default().to_string(),
@@ -351,6 +448,7 @@ pub fn fenced_shell_carrying(run: &Path, line: &str, pairs: &[&str], keep: usize
         err: lines("err"),
         admitted: admit.text(),
         carried: named.join(" "),
+        fence_record,
     })
 }
 
@@ -381,8 +479,33 @@ fn shell_main(shell: &Shell) -> ExitCode {
             }
         }
         Ok(receipt) => {
-            let exit = receipt.exit.map_or_else(|| receipt.signal.clone().map_or(serde_json::Value::Null, serde_json::Value::from), serde_json::Value::from);
-            println!("{}", json!({"fence": receipt.fence.as_str(), "admitted": receipt.admitted, "carried": receipt.carried, "command": shell.line, "exit": exit, "last": receipt.last, "out": receipt.out, "err": receipt.err}));
+            let exit = receipt.exit.map_or_else(
+                || {
+                    receipt
+                        .signal
+                        .clone()
+                        .map_or(serde_json::Value::Null, serde_json::Value::from)
+                },
+                serde_json::Value::from,
+            );
+            let mut out = json!({
+                "fence": receipt.fence.as_str(),
+                "fence_proved": receipt.fence_record.is_proved(),
+                "admitted": receipt.admitted,
+                "carried": receipt.carried,
+                "command": shell.line,
+                "exit": exit,
+                "last": receipt.last,
+                "out": receipt.out,
+                "err": receipt.err,
+            });
+            if let Some(badge) = receipt.fence_record.badge() {
+                out["fence_badge"] = json!(badge.as_str());
+            }
+            if let Some(reason) = receipt.fence_record.reason() {
+                out["fence_reason"] = json!(reason);
+            }
+            println!("{out}");
             ExitCode::SUCCESS
         }
     }
@@ -423,23 +546,67 @@ pub fn main(rest: &[&str]) -> ExitCode {
     let (fence, name) = if process {
         (Some(Fence::process()), PROCESS_FENCE)
     } else {
-        (Fence::landlock_run(&runner, readable(), run.clone()), LANDLOCK_RUN_FENCE)
+        #[cfg(target_os = "macos")]
+        {
+            (
+                Some(Fence::seatbelt_run_or_unproven(
+                    &runner,
+                    readable(),
+                    run.clone(),
+                )),
+                SEATBELT_RUN_FENCE,
+            )
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            (
+                Fence::landlock_run(&runner, readable(), run.clone()),
+                LANDLOCK_RUN_FENCE,
+            )
+        }
     };
     let supervisor = Supervisor::new(vec![runner.clone()], fence.into_iter().collect());
-    let grant = Id::of(Purpose::new("host.sandbox_run"), &[run.as_os_str().as_encoded_bytes()]);
-    let spec = ChildSpec { policy: ChildPolicy::Guest, build: runner.hash, fence: name.clone(), grant, budget: budget() };
+    let grant = Id::of(
+        Purpose::new("host.sandbox_run"),
+        &[run.as_os_str().as_encoded_bytes()],
+    );
+    let spec = ChildSpec {
+        policy: ChildPolicy::Guest,
+        build: runner.hash,
+        fence: name.clone(),
+        grant,
+        budget: budget(),
+    };
     let mut lease = match supervisor.start(&spec) {
         Ok(lease) => lease,
         Err(refusal) => return refused(&refusal),
     };
-    let message = std::iter::once(*command).chain(args.iter().copied()).collect::<Vec<_>>().join("\0");
+    let fence_record = lease.fence_record().clone();
+    let message = std::iter::once(*command)
+        .chain(args.iter().copied())
+        .collect::<Vec<_>>()
+        .join("\0");
     let answer = match lease.step(message.as_bytes()) {
         Ok(answer) => answer,
         Err(refusal) => return refused(&refusal),
     };
     let _ = lease.reap();
-    let receipt: serde_json::Value = serde_json::from_slice(&answer).unwrap_or_else(|_| json!({"exit": null, "last": String::from_utf8_lossy(&answer)}));
-    println!("{}", json!({"fence": name.as_str(), "command": command, "exit": receipt["exit"], "last": receipt["last"]}));
+    let receipt: serde_json::Value = serde_json::from_slice(&answer)
+        .unwrap_or_else(|_| json!({"exit": null, "last": String::from_utf8_lossy(&answer)}));
+    let mut out = json!({
+        "fence": name.as_str(),
+        "fence_proved": fence_record.is_proved(),
+        "command": command,
+        "exit": receipt["exit"],
+        "last": receipt["last"],
+    });
+    if let Some(badge) = fence_record.badge() {
+        out["fence_badge"] = json!(badge.as_str());
+    }
+    if let Some(reason) = fence_record.reason() {
+        out["fence_reason"] = json!(reason);
+    }
+    println!("{out}");
     ExitCode::SUCCESS
 }
 

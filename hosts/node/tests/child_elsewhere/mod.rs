@@ -1,5 +1,7 @@
-//! The supervisor on a system or processor where it cannot hold to its word (no sealed copy, no close of the host's
-//! descriptors at the exec, no group kill): every start is refused, and nothing runs.
+//! The supervisor on a system or processor that is neither Linux (`x86_64` / `aarch64`) nor macOS,
+//! where it cannot hold to its word (no sealed copy, no close of the host's descriptors at the
+//! exec, no group kill): every start is refused, and nothing runs. On macOS, Seatbelt confinement
+//! (`hosts/home/tests/mac_seatbelt_and_failover.rs`) replaces this blanket refusal.
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;

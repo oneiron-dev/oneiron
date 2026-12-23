@@ -217,9 +217,28 @@ fn fenced_answer(out_path: &Path, err_path: &Path, runner_exit: Option<i32>, mil
             "exit": null, "millis": millis, "out": [], "err": [format!("{}: {}", r["refused"].as_str().unwrap_or_default(), r["why"].as_str().unwrap_or_default())],
             "tree": tree, "refused": format!("{}: {}", r["refused"].as_str().unwrap_or_default(), r["why"].as_str().unwrap_or_default()),
         }),
-        Some(r) => serde_json::json!({
-            "exit": r["exit"].as_i64(), "millis": millis, "out": r["out"], "err": r["err"], "tree": tree, "fence": r["fence"], "admitted": r["admitted"], "carried": r["carried"],
-        }),
+        Some(r) => {
+            let mut body = serde_json::json!({
+                "exit": r["exit"].as_i64(),
+                "millis": millis,
+                "out": r["out"],
+                "err": r["err"],
+                "tree": tree,
+                "fence": r["fence"],
+                "admitted": r["admitted"],
+                "carried": r["carried"],
+            });
+            if let Some(proved) = r.get("fence_proved") {
+                body["fence_proved"] = proved.clone();
+            }
+            if let Some(badge) = r.get("fence_badge") {
+                body["fence_badge"] = badge.clone();
+            }
+            if let Some(reason) = r.get("fence_reason") {
+                body["fence_reason"] = reason.clone();
+            }
+            body
+        }
         None => {
             let why = last_lines(err_path, 1).pop().unwrap_or_else(|| format!("the sandbox runner exited {runner_exit:?} with no receipt"));
             let refused = format!("{}: the sandbox runner gave no receipt: {why}", crate::child::FENCE_NOT_PROVED);

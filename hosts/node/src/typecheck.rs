@@ -1,9 +1,12 @@
 //! TypeScript feedback for code mode. Only the separately supplied JavaScript runs
 //! in the local runner; the checker's answer never decides whether to start it.
 
+#[cfg(not(target_os = "macos"))]
+use crate::child::LANDLOCK_RUN_FENCE;
+#[cfg(target_os = "macos")]
+use crate::child::SEATBELT_RUN_FENCE;
 use crate::child::{
-    CHILD_OUT_OF_BUDGET, ChildBudget, ChildPolicy, ChildSpec, Fence, LANDLOCK_RUN_FENCE,
-    PinnedBuild, Supervisor,
+    CHILD_OUT_OF_BUDGET, ChildBudget, ChildPolicy, ChildSpec, Fence, PinnedBuild, Supervisor,
 };
 use crate::{fenced_code::PYTHON, sandbox_run};
 use core_base::fingerprint::{Id, Purpose};
@@ -352,8 +355,24 @@ fn run_checker(
             .ok_or_else(|| unavailable("no tsrs directory"))?
             .to_owned(),
     );
-    let fence = Fence::landlock_run_admitting(&guest, reads, run.to_owned(), vec![], false, None)
-        .ok_or_else(|| failed("could not prove the Landlock run fence"))?;
+    #[cfg(target_os = "macos")]
+    let (fence, fence_name) = (
+        Fence::seatbelt_run_admitting_or_unproven(
+            &guest,
+            reads,
+            run.to_owned(),
+            vec![],
+            false,
+            None,
+        ),
+        SEATBELT_RUN_FENCE,
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (fence, fence_name) = (
+        Fence::landlock_run_admitting(&guest, reads, run.to_owned(), vec![], false, None)
+            .ok_or_else(|| failed("could not prove the Landlock run fence"))?,
+        LANDLOCK_RUN_FENCE,
+    );
     let grant = Id::of(
         Purpose::new("host.typecheck"),
         &[run.as_os_str().as_encoded_bytes()],
@@ -361,7 +380,7 @@ fn run_checker(
     let spec = ChildSpec {
         policy: ChildPolicy::Guest,
         build: guest.hash,
-        fence: LANDLOCK_RUN_FENCE,
+        fence: fence_name,
         grant,
         budget: ChildBudget {
             step: timeout,

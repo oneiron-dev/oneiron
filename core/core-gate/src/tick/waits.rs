@@ -174,6 +174,9 @@ pub(super) fn lapsed_claims(gate: &mut Gate, pass: &mut Pass<'_>) {
     if !grants_rechecked(gate, pass, &open).is_empty() {
         super::due::answer_started(gate, pass);
     }
+    // Stand down tries whose fence already lost to a higher fence (RN-12) before `earlier_boots`
+    // and `lease_over` so a returning peer closes obsolete tries cleanly as `ClosedAs::StoodDown`.
+    stand_down(gate, pass, now);
     earlier_boots(gate, pass);
     // A send its port runs beside the loop is live while the far side has not answered: its try is the effect step's.
     let beside = crate::effect::beside_now(gate);
@@ -201,7 +204,6 @@ pub(super) fn lapsed_claims(gate: &mut Gate, pass: &mut Pass<'_>) {
             Err(r) => pass.refuse(r),
         }
     }
-    stand_down(gate, pass, now);
 }
 
 /// The recheck of the Grants alone, for `open` (`tick::recheck_grants`), which runs it before Run's

@@ -1046,3 +1046,74 @@ fn the_purposes_the_tick_makes_ids_under_are_in_the_cores_declaration() {
         assert!(declared.iter().any(|(_, q)| *q == p), "{p:?} is declared");
     }
 }
+
+#[test]
+fn stood_down_open_try_closes_cleanly_before_earlier_boot_and_lapsed_recovery() {
+    let mut g = gate();
+    let peer = MachineId(id("home peer"));
+    let work = core_run::WorkId(id("stood down work"));
+    let here = super::due::run_here(&g, Moment(1));
+    let old_boot = id("earlier boot");
+    let holder = core_run::Holder::worker(MachineId(g.machine), id("worker"), old_boot);
+    let new = core_run::NewWork {
+        work,
+        kind: core_run::WorkKind::new(Name::new("gate.trial_work")).may_be_taken_again(),
+        place: place(),
+        paid: false,
+        named: BTreeSet::from([MachineId(g.machine), peer]),
+        root: None,
+        started_under: core_run::StartedUnder {
+            act: id("stood down act"),
+            grant: None,
+        },
+        parent: None,
+    };
+    let (try_id, batch) = core_run::enqueue(&g.store.snapshot(), &here, new, 50).expect("enqueued");
+    write(&mut g, batch, 1);
+    let batch =
+        core_run::claim_under_grant(&g.store.snapshot(), &here, try_id, holder, 50, true, None)
+            .expect("claimed");
+    write(&mut g, batch, 1);
+    let fence = core_run::read_try(&g.store.snapshot(), try_id)
+        .expect("the try")
+        .fence();
+    let at = TryRef { try_id, fence };
+    let core_run::Started::Running(batch) =
+        core_run::start(&g.store.snapshot(), &here, at, &holder, true, None).expect("started")
+    else {
+        panic!("expected running");
+    };
+    write(&mut g, batch, 1);
+
+    // Peer takes over at fence 2 after lease expiry; its WorkRow arrives here.
+    let peer_here = core_run::Here {
+        machine: peer,
+        copy: g.copy,
+        now: Moment(100),
+    };
+    let (_, taken) = core_run::take_over(
+        &g.store.snapshot(),
+        &peer_here,
+        work,
+        &core_machine::MachinePart::default(),
+        0,
+        50,
+    )
+    .expect("peer takes over");
+    let work_key = core_run::work_key(work);
+    let work_put = taken
+        .wants
+        .into_iter()
+        .find(|w| matches!(w, core_rows::store::Want::Put(d) if d.key == work_key))
+        .expect("take_over writes WorkRow");
+    let core_rows::store::Want::Put(work_draft) = work_put else {
+        unreachable!()
+    };
+    write(&mut g, Batch::new().put(work_draft), 100);
+
+    let report = tick(&mut g, 100);
+    quiet(&report);
+    let tr = core_run::read_try(&g.store.snapshot(), try_id).expect("the try");
+    assert_eq!(tr.state(), TryState::Closed);
+    assert_eq!(tr.closed_as(), Some(&core_run::ClosedAs::StoodDown));
+}

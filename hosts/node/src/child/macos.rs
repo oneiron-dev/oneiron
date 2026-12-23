@@ -1,0 +1,434 @@
+//! macOS child supervision and Seatbelt (`sandbox-exec`) confinement primitives.
+//!
+//! Mirrors `child/linux.rs` without Linux-only `/proc`, `memfd_create`, or Landlock syscalls:
+//! - Sealed executable copy: private `0700` directory holding a `0500` (read + execute, no write)
+//!   file verified by `(dev, ino, uid, mode)` and kept alive until the child exits/is reaped.
+//! - Confinement: macOS Seatbelt SBPL profile rendered by [`super::seatbelt`] and enforced via
+//!   `/usr/bin/sandbox-exec -p <profile> -- <copy> <args...>`.
+//! - Close-on-exec hygiene: `pre_exec` marks every host descriptor `>= 3` as `FD_CLOEXEC` and
+//!   sets `RLIMIT_CORE = 0` (and caps `RLIMIT_NOFILE` safely).
+//! - Group kill and non-reaping exit probe: POSIX `kill(-pgid, sig)` and `waitid(P_PID, WNOWAIT)`.
+
+use super::seatbelt::{FenceProof, SeatbeltPolicy, render_profile};
+use super::{ChildBudget, ChildPolicy, Fence, PinnedBuild};
+use std::fs::{DirBuilder, File, OpenOptions};
+use std::io::{self, Read, Seek, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub(super) fn current_euid() -> u32 {
+    #[allow(unsafe_code)]
+    // SAFETY: POSIX `geteuid` has no preconditions or side effects.
+    unsafe {
+        libc::geteuid()
+    }
+}
+
+/// Private `0700` directory holding a single `0500` executable copy of a pinned build.
+/// Removed automatically when dropped (held by `Running` / `NativeRunning` until reap/kill so
+/// `sandbox-exec` never races with cleanup before `execvp`).
+pub(super) struct SealedCopy {
+    file: File,
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl SealedCopy {
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for SealedCopy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Keeps the macOS sealed executable directory alive for the lifetime of the child process.
+pub(super) struct RunCleanup(#[allow(dead_code)] Option<SealedCopy>);
+
+struct TempDirGuard(Option<PathBuf>);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+fn create_private_temp_dir(prefix: &str) -> io::Result<PathBuf> {
+    let base =
+        std::fs::canonicalize(std::env::temp_dir()).or_else(|_| std::fs::canonicalize("/tmp"))?;
+    let euid = current_euid();
+    for _ in 0..64 {
+        let mut rand = [0u8; 6];
+        getrandom::getrandom(&mut rand)
+            .map_err(|why| io::Error::other(format!("random temp dir name failed: {why}")))?;
+        let mut name = String::with_capacity(prefix.len() + 13);
+        name.push_str(prefix);
+        name.push('-');
+        for byte in rand {
+            use std::fmt::Write as _;
+            let _ = write!(&mut name, "{byte:02x}");
+        }
+        let candidate = base.join(name);
+        match DirBuilder::new().mode(0o700).create(&candidate) {
+            Ok(()) => {
+                let canon = std::fs::canonicalize(&candidate)?;
+                let meta = std::fs::symlink_metadata(&canon)?;
+                if !meta.is_dir() || (meta.mode() & 0o777) != 0o700 || meta.uid() != euid {
+                    let _ = std::fs::remove_dir(&canon);
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "private directory failed mode/owner verification",
+                    ));
+                }
+                return Ok(canon);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate unique private directory",
+    ))
+}
+
+/// Writes `bytes` into a private `0700` directory as a `0500` (read+exec, non-writable) file,
+/// reopens it strictly `O_RDONLY | O_NOFOLLOW`, and verifies `(dev, ino, uid, mode)`.
+pub(super) fn sealed_copy(bytes: &[u8]) -> io::Result<SealedCopy> {
+    let dir = create_private_temp_dir("oneiron-build")?;
+    let mut guard = TempDirGuard(Some(dir.clone()));
+    let path = dir.join("build");
+    let mut writer = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    writer.write_all(bytes)?;
+    writer.flush()?;
+    let created_meta = writer.metadata()?;
+    #[allow(unsafe_code)]
+    // SAFETY: `writer` is a live open file descriptor owned exclusively here.
+    let rc = unsafe { libc::fchmod(writer.as_raw_fd(), 0o500) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    drop(writer);
+
+    let ro = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)?;
+    let ro_meta = ro.metadata()?;
+    let euid = current_euid();
+    if ro_meta.dev() != created_meta.dev()
+        || ro_meta.ino() != created_meta.ino()
+        || ro_meta.uid() != euid
+        || (ro_meta.mode() & 0o777) != 0o500
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "sealed build copy failed inode/owner/mode verification",
+        ));
+    }
+    let canon_path = std::fs::canonicalize(&path)?;
+    let _ = guard.0.take();
+    Ok(SealedCopy {
+        file: ro,
+        dir,
+        path: canon_path,
+    })
+}
+
+/// Reads the whole of a sealed copy from its start.
+pub(super) fn read_sealed(copy: &mut SealedCopy) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    copy.file.rewind()?;
+    copy.file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Computes an upper bound on open file descriptors in the parent before `fork`, so `pre_exec`
+/// can mark all descriptors `>= 3` as `FD_CLOEXEC` without allocating or blocking.
+pub(super) fn parent_fd_limit() -> i32 {
+    let mut highest: i32 = 256;
+    if let Ok(entries) = std::fs::read_dir("/dev/fd") {
+        for entry in entries.flatten() {
+            if let Some(fd) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<i32>().ok())
+            {
+                highest = highest.max(fd + 1);
+            }
+        }
+    }
+    (highest.saturating_add(64)).clamp(1024, 65536)
+}
+
+/// Async-signal-safe `pre_exec` hook for macOS children: marks every descriptor `3..fd_limit`
+/// close-on-exec (preserving Rust's internal `Command` error pipe until `exec`), disables core
+/// dumps, and safely applies `RLIMIT_NOFILE` when confined.
+pub(super) fn enter_child(fd_limit: i32, descriptors: Option<u32>) -> io::Result<()> {
+    for fd in 3..fd_limit {
+        #[allow(unsafe_code)]
+        // SAFETY: POSIX `fcntl(F_SETFD, FD_CLOEXEC)` is async-signal-safe; `EBADF` is ignored.
+        unsafe {
+            let _ = libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+    }
+    let zero_core = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    #[allow(unsafe_code)]
+    // SAFETY: `setrlimit(RLIMIT_CORE)` takes a valid stack struct and is async-signal-safe.
+    unsafe {
+        let _ = libc::setrlimit(libc::RLIMIT_CORE, &zero_core);
+    }
+    if let Some(desc) = descriptors {
+        let mut cur = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: `getrlimit`/`setrlimit` take valid stack structs.
+        unsafe {
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut cur) == 0 {
+                let target = u64::from(desc).max(64).min(cur.rlim_max);
+                let next = libc::rlimit {
+                    rlim_cur: target,
+                    rlim_max: cur.rlim_max,
+                };
+                let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &next);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn canonicalize_all(paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
+    paths.iter().map(std::fs::canonicalize).collect()
+}
+
+fn split_carried_files(files: &[PathBuf]) -> io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let mut regular = Vec::new();
+    let mut sockets = Vec::new();
+    for file in files {
+        let canon = std::fs::canonicalize(file)?;
+        let meta = std::fs::symlink_metadata(&canon)?;
+        if meta.file_type().is_socket() {
+            sockets.push(canon);
+        } else {
+            regular.push(canon);
+        }
+    }
+    Ok((regular, sockets))
+}
+
+/// Probes Seatbelt (`sandbox_exec`) on this macOS machine using ONLY a fresh canary file inside
+/// a temporary folder owned by this process (never targeting any real system or user path).
+///
+/// Proves two properties:
+/// 1. `sandbox_exec` accepts the generated SBPL profile and runs a clean allowed probe (`/bin/sh`).
+/// 2. `sandbox_exec` actively denies reading our fresh temp canary file outside the allowed paths.
+pub(super) fn prove_seatbelt(
+    sandbox_exec: &Path,
+    readable: &[PathBuf],
+    writable: &[PathBuf],
+    files: &[PathBuf],
+    wide: bool,
+    sockets: bool,
+) -> Result<(), String> {
+    let meta = std::fs::metadata(sandbox_exec).map_err(|why| {
+        format!(
+            "seatbelt launcher {} is unavailable: {why}",
+            sandbox_exec.display()
+        )
+    })?;
+    if !meta.is_file() || (meta.mode() & 0o111) == 0 {
+        return Err(format!(
+            "seatbelt launcher {} is not an executable file",
+            sandbox_exec.display()
+        ));
+    }
+
+    let probe_dir = create_private_temp_dir("oneiron-sb-probe")
+        .map_err(|why| format!("could not create seatbelt probe dir: {why}"))?;
+    let _guard = TempDirGuard(Some(probe_dir.clone()));
+    let canary_dir = probe_dir.join("canary");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&canary_dir)
+        .map_err(|why| format!("could not create seatbelt canary dir: {why}"))?;
+    let canary_file = canary_dir.join("secret.txt");
+    std::fs::write(&canary_file, b"seatbelt-probe-canary")
+        .map_err(|why| format!("could not write seatbelt canary file: {why}"))?;
+
+    let sh = std::fs::canonicalize("/bin/sh").unwrap_or_else(|_| PathBuf::from("/bin/sh"));
+    let mut probe_readable = canonicalize_all(readable)
+        .map_err(|why| format!("could not canonicalize readable paths: {why}"))?;
+    for base in ["/bin", "/usr"] {
+        if let Ok(canon) = std::fs::canonicalize(base)
+            && !probe_readable.contains(&canon)
+        {
+            probe_readable.push(canon);
+        }
+    }
+    let canon_writable = canonicalize_all(writable)
+        .map_err(|why| format!("could not canonicalize writable paths: {why}"))?;
+    let (regular_files, socket_files) = split_carried_files(files)
+        .map_err(|why| format!("could not canonicalize carried files: {why}"))?;
+
+    let policy = SeatbeltPolicy::for_child(
+        sh.clone(),
+        probe_readable,
+        canon_writable,
+        regular_files,
+        socket_files,
+        wide,
+        sockets,
+    );
+    let profile = render_profile(&policy)
+        .map_err(|why| format!("could not render seatbelt profile: {why}"))?;
+
+    // 1. Verify allowed execution succeeds under the rendered profile.
+    let ok_out = Command::new(sandbox_exec)
+        .args(["-p", &profile, "--"])
+        .arg(&sh)
+        .args(["-c", "exit 0"])
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|why| format!("failed to run seatbelt probe: {why}"))?;
+    if !ok_out.status.success() {
+        return Err(format!(
+            "seatbelt profile failed allowed probe ({}): {}",
+            ok_out.status,
+            String::from_utf8_lossy(&ok_out.stderr).trim()
+        ));
+    }
+
+    // 2. Verify Seatbelt actively denies reading the fresh temp canary file outside allowed paths.
+    let deny_out = Command::new(sandbox_exec)
+        .args(["-p", &profile, "--"])
+        .arg(&sh)
+        .args(["-c", "/bin/cat \"$1\" >/dev/null 2>&1", "_"])
+        .arg(&canary_file)
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|why| format!("failed to run seatbelt denial probe: {why}"))?;
+    if deny_out.status.success() {
+        return Err("seatbelt did not deny reading temp canary file outside workspace".into());
+    }
+    Ok(())
+}
+
+/// Builds the macOS command for starting `build` from its sealed `0500` copy behind `fence`.
+///
+/// When `fence` is a proved Seatbelt fence, spawns `<sandbox-exec> -p <profile> -- <copy> <args>`.
+/// When `fence` is `Fence::process()` or an unproven macOS Seatbelt fallback (which carries
+/// `FENCE_UNPROVEN_BADGE` on the lease), spawns `<copy> <args>` directly with clean environment,
+/// `/` working directory, `process_group(0)`, and `FD_CLOEXEC` cleanup.
+pub(super) fn build_command(
+    build: &PinnedBuild,
+    copy: SealedCopy,
+    fence: &Fence,
+    budget: &ChildBudget,
+    _policy: ChildPolicy,
+) -> io::Result<(Command, Option<File>, RunCleanup)> {
+    let fd_limit = parent_fd_limit();
+    let name = build
+        .program
+        .file_name()
+        .unwrap_or(build.program.as_os_str());
+    let mut command = if let (Some(readable), FenceProof::Proved) = (&fence.readable, fence.proof) {
+        let canon_readable = canonicalize_all(readable)?;
+        let canon_writable = canonicalize_all(&fence.writable)?;
+        let (regular_files, socket_files) = split_carried_files(&fence.files)?;
+        let sb_policy = SeatbeltPolicy::for_child(
+            copy.path().to_path_buf(),
+            canon_readable,
+            canon_writable,
+            regular_files,
+            socket_files,
+            fence.wide,
+            fence.sockets,
+        );
+        let profile = render_profile(&sb_policy)?;
+        let mut cmd = Command::new(fence.sandbox_exec_path());
+        cmd.args(["-p", &profile, "--"])
+            .arg(copy.path())
+            .args(&build.args);
+        cmd
+    } else {
+        let mut cmd = Command::new(copy.path());
+        cmd.args(&build.args);
+        cmd.arg0(name);
+        cmd
+    };
+    command
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let desc_limit = fence.readable.as_ref().map(|_| budget.descriptors);
+    #[allow(unsafe_code)]
+    // SAFETY: `enter_child` calls only async-signal-safe POSIX functions (`fcntl`, `setrlimit`).
+    unsafe {
+        command.pre_exec(move || enter_child(fd_limit, desc_limit));
+    }
+    Ok((command, None, RunCleanup(Some(copy))))
+}
+
+/// Sends `signal` to every process in process group `group`.
+pub(super) fn signal_group(group: u32, signal: usize) {
+    #[allow(unsafe_code)]
+    // SAFETY: POSIX `kill(-pgid, sig)` signals the child's own process group.
+    unsafe {
+        let _ = libc::kill(-(group as libc::pid_t), signal as libc::c_int);
+    }
+}
+
+/// Landlock is Linux-only; macOS uses Seatbelt.
+pub(super) fn landlock_version() -> Option<u32> {
+    None
+}
+
+/// Handle on a macOS supervised child process.
+pub(super) struct ProcessHandle(#[allow(dead_code)] pub(super) u32);
+
+pub(super) fn wait_ended(_: &ProcessHandle) {}
+
+/// On macOS `sandbox-exec` execs the guest in-place in `child_pid`.
+pub(super) fn find_guest(child_pid: u32) -> Option<(u32, ProcessHandle)> {
+    Some((child_pid, ProcessHandle(child_pid)))
+}
+
+/// Non-reaping check whether child `pid` has exited (`waitid(P_PID, WEXITED | WNOHANG | WNOWAIT)`).
+pub(super) fn ended_unreaped(pid: u32) -> bool {
+    #[allow(unsafe_code)]
+    // SAFETY: `siginfo_t` is a plain C struct; `waitid` writes to it and checks without reaping.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let ret = libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        );
+        ret == 0 && info.si_pid != 0
+    }
+}

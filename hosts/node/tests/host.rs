@@ -13,9 +13,12 @@ mod carriage;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod child;
-#[cfg(not(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 )))]
 mod child_elsewhere;
 mod door;

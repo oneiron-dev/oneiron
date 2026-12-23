@@ -9,7 +9,8 @@ use super::super::linux::{
     Confinement, ProcessHandle, ended_unreaped, enter, process_handle, read_sealed, sealed_copy,
     signal_group, wait_ended,
 };
-use super::super::{ChildBudget, Fence, PinnedBuild};
+use super::super::{ChildBudget, FENCE_NOT_PROVED, Fence, PinnedBuild};
+use core_base::register::Refusal;
 use std::ffi::{CString, OsStr};
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Write};
@@ -240,11 +241,13 @@ impl SealedReadOnlyFd {
     }
 }
 
-pub(super) fn seal_executable(bytes: &[u8]) -> io::Result<File> {
+pub(super) type SealedExecutable = File;
+
+pub(super) fn seal_executable(bytes: &[u8]) -> io::Result<SealedExecutable> {
     sealed_copy(bytes)
 }
 
-pub(super) fn read_sealed_executable(copy: &mut File) -> io::Result<Vec<u8>> {
+pub(super) fn read_sealed_executable(copy: &mut SealedExecutable) -> io::Result<Vec<u8>> {
     read_sealed(copy)
 }
 
@@ -315,7 +318,11 @@ pub(super) fn socket_path_for(run_dir: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-pub(super) fn prove_fence(build: &PinnedBuild, run_dir: &Path) -> Option<Fence> {
+pub(super) fn prepare_fence(
+    build: &PinnedBuild,
+    run_dir: &Path,
+    _sandbox_exec: Option<&Path>,
+) -> Result<Fence, Refusal> {
     let readable = crate::sandbox_run::readable();
     let probe = PinnedBuild {
         hash: build.hash,
@@ -330,16 +337,22 @@ pub(super) fn prove_fence(build: &PinnedBuild, run_dir: &Path) -> Option<Fence> 
         true,
         None,
     )
+    .ok_or_else(|| {
+        Refusal::new(
+            FENCE_NOT_PROVED,
+            "Linux Landlock run fence with local sockets is not proved on this machine",
+        )
+    })
 }
 
 pub(super) fn build_confined_command(
     build: &PinnedBuild,
-    copy: &File,
+    copy: &SealedExecutable,
     fence: &Fence,
     budget: &ChildBudget,
     mode_args: &[&OsStr],
     model_fd: SealedReadOnlyFd,
-) -> io::Result<(Command, File)> {
+) -> io::Result<(Command, Option<File>)> {
     let readable = fence
         .readable
         .as_deref()
@@ -388,7 +401,7 @@ pub(super) fn build_confined_command(
     unsafe {
         command.pre_exec(move || enter(Some(&confinement)));
     }
-    Ok((command, gate))
+    Ok((command, Some(gate)))
 }
 
 pub(super) type NativeProcessHandle = ProcessHandle;
@@ -405,8 +418,22 @@ pub(super) fn kill_group(pgid: u32, sig: usize) {
     signal_group(pgid, sig);
 }
 
-pub(super) fn wait_guest_ended(handle: &NativeProcessHandle) {
-    wait_ended(handle);
+pub(super) fn wait_guest_reaped(guest: &(u32, NativeProcessHandle)) {
+    wait_ended(&guest.1);
+    // A pidfd signals readability as soon as the guest enters EXIT_ZOMBIE, before init or a
+    // subreaper finishes reaping the reparented grandchild. Wait briefly while `/proc/<pid>`
+    // still reports a zombie/dead task so callers observe the child tree fully reaped.
+    let stat_path = format!("/proc/{}/stat", guest.0);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while let Ok(stat) = std::fs::read_to_string(&stat_path) {
+        let state = stat
+            .rsplit_once(") ")
+            .and_then(|(_, rest)| rest.bytes().next());
+        if !matches!(state, Some(b'Z' | b'X' | b'x')) || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 pub(super) fn child_ended_unreaped(pid: u32) -> bool {

@@ -1,71 +1,92 @@
-//! Fenced Linux native child lease for Codec v1 inference workers.
+//! Fenced native child lease for Codec v1 inference workers (Neon channel).
 //!
-//! Launches a pinned native executable from a sealed in-memory copy behind Linux
-//! [`Fence::landlock_run_admitting`] (`sockets: true`) with a private `0700` run directory,
-//! strict config JSON, read-only sealed model descriptor on fd 0, stdout line handshake
-//! (`observe` identity JSON / `serve` `ready`), peer-authenticated `AF_UNIX` stream, and framed
-//! Codec v1 / `SCM_RIGHTS` exchange.
+//! Launches a pinned native executable from a sealed copy behind Linux
+//! [`Fence::landlock_run_admitting`] (`sockets: true`) on Linux (`x86_64` / `aarch64`) or macOS
+//! Seatbelt (`sandbox-exec`, carrying a visible [`super::FENCE_UNPROVEN_BADGE`] if Seatbelt
+//! cannot be proved on the host) with a private `0700` run directory, strict config JSON,
+//! read-only sealed model descriptor on fd 0, stdout line handshake (`observe` identity JSON /
+//! `serve` `ready`), peer-authenticated `AF_UNIX` stream, and framed Codec v1 / `SCM_RIGHTS`
+//! exchange.
 //!
-//! Off Linux (`x86_64` / `aarch64`), every native lease launch is refused with
+//! Off Linux (`x86_64` / `aarch64`) and macOS, every native lease launch is refused with
 //! [`FENCE_NOT_PROVED`].
 
-#[cfg(not(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 )))]
-use super::FENCE_NOT_PROVED;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
 use super::FENCE_NOT_PROVED;
 use super::{
     CHILD_BUILD_NOT_DECLARED, CHILD_BUILD_NOT_PINNED, CHILD_ENDED, CHILD_NOT_STARTED,
-    CHILD_OUT_OF_BUDGET, ChildBudget, PinnedBuild, SIGKILL, revoked,
+    CHILD_OUT_OF_BUDGET, ChildBudget, FenceRecord, PinnedBuild, SIGKILL, revoked,
 };
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_pack_api::ContentHash;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 ))]
 use core_pack_api::runner::limit_wait;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 ))]
 use std::ffi::OsStr;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 ))]
 use std::io::Write;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 ))]
 use std::os::fd::AsRawFd;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 ))]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 ))]
 use std::process::Child;
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 ))]
 use std::time::Instant;
 
@@ -74,6 +95,16 @@ use std::time::Instant;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod linux;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+use linux as platform;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as platform;
 
 /// The sole input region encoding admitted for keepsake native launches.
 pub const INPUT_ENCODING_TEXT_JSON: &str = "text_json";
@@ -190,17 +221,23 @@ fn strip_single_line(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 ))]
 struct RunDirGuard {
     path: Option<PathBuf>,
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 ))]
 impl RunDirGuard {
     fn new(path: PathBuf) -> Self {
@@ -216,9 +253,12 @@ impl RunDirGuard {
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 ))]
 impl Drop for RunDirGuard {
     fn drop(&mut self) {
@@ -228,26 +268,33 @@ impl Drop for RunDirGuard {
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 ))]
 struct NativeRunning {
     child: Mutex<Child>,
     grant: Id,
     gate: Mutex<Option<std::fs::File>>,
-    guest: (u32, linux::NativeProcessHandle),
+    guest: (u32, platform::NativeProcessHandle),
     run_dir: PathBuf,
     config_path: PathBuf,
     socket_path: Option<PathBuf>,
     revoked: AtomicBool,
     reaped: AtomicBool,
     cleaned: Mutex<bool>,
+    _copy: Mutex<Option<platform::SealedExecutable>>,
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 ))]
 impl NativeRunning {
     fn child(&self) -> std::sync::MutexGuard<'_, Child> {
@@ -286,26 +333,17 @@ impl NativeRunning {
             }
             let _ = std::fs::remove_file(&self.config_path);
             let _ = std::fs::remove_dir_all(&self.run_dir);
+            let _ = self
+                ._copy
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
             *cleaned = true;
         }
     }
 
     fn wait_guest_reaped(&self) {
-        linux::wait_guest_ended(&self.guest.1);
-        // A pidfd signals readability as soon as the guest enters EXIT_ZOMBIE, before init or a
-        // subreaper finishes reaping the reparented grandchild. Wait briefly while `/proc/<pid>`
-        // still reports a zombie/dead task so callers observe the child tree fully reaped.
-        let stat_path = format!("/proc/{}/stat", self.guest.0);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while let Ok(stat) = std::fs::read_to_string(&stat_path) {
-            let state = stat
-                .rsplit_once(") ")
-                .and_then(|(_, rest)| rest.bytes().next());
-            if !matches!(state, Some(b'Z' | b'X' | b'x')) || Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        platform::wait_guest_reaped(&self.guest);
     }
 
     fn kill_and_cleanup(&self) {
@@ -313,7 +351,7 @@ impl NativeRunning {
         {
             let mut child = self.child();
             if !self.reaped.swap(true, Ordering::SeqCst) {
-                linux::kill_group(child.id(), SIGKILL);
+                platform::kill_group(child.id(), SIGKILL);
                 let _ = child.kill();
                 let _ = child.wait();
                 self.wait_guest_reaped();
@@ -327,10 +365,10 @@ impl NativeRunning {
         if self.reaped.load(Ordering::SeqCst) {
             return child.try_wait().ok().flatten();
         }
-        if !linux::child_ended_unreaped(child.id()) {
+        if !platform::child_ended_unreaped(child.id()) {
             return None;
         }
-        linux::kill_group(child.id(), SIGKILL);
+        platform::kill_group(child.id(), SIGKILL);
         self.reaped.store(true, Ordering::SeqCst);
         let status = child.wait().ok();
         self.wait_guest_reaped();
@@ -339,13 +377,16 @@ impl NativeRunning {
 
     fn still_alive(&self) -> bool {
         let child = self.child();
-        !self.reaped.load(Ordering::SeqCst) && !linux::child_ended_unreaped(child.id())
+        !self.reaped.load(Ordering::SeqCst) && !platform::child_ended_unreaped(child.id())
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 ))]
 impl Drop for NativeRunning {
     fn drop(&mut self) {
@@ -353,18 +394,24 @@ impl Drop for NativeRunning {
     }
 }
 
-#[cfg(not(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 )))]
 struct NativeRunning {
     grant: Id,
     revoked: AtomicBool,
 }
 
-#[cfg(not(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
 )))]
 impl NativeRunning {
     fn kill_and_cleanup(&self) {}
@@ -380,6 +427,7 @@ struct NativeChildren {
 pub struct NativeSupervisor {
     builds: BTreeMap<ContentHash, Option<PinnedBuild>>,
     children: Mutex<NativeChildren>,
+    sandbox_exec: Option<PathBuf>,
 }
 
 impl NativeSupervisor {
@@ -403,12 +451,23 @@ impl NativeSupervisor {
         NativeSupervisor {
             builds: declared,
             children: Mutex::new(NativeChildren::default()),
+            sandbox_exec: None,
         }
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    /// Configures an explicit Seatbelt launcher path on macOS (used by tests to exercise the
+    /// unproven-fence badge path deterministically without modifying `/usr/bin/sandbox-exec`).
+    pub fn with_sandbox_exec(mut self, path: PathBuf) -> Self {
+        self.sandbox_exec = Some(path);
+        self
+    }
+
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     ))]
     fn lookup_build(&self, hash: ContentHash) -> Result<&PinnedBuild, Refusal> {
         let declared = self.builds.get(&hash).ok_or_else(|| {
@@ -428,11 +487,14 @@ impl NativeSupervisor {
         })
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     ))]
-    fn seal_and_verify(&self, build: &PinnedBuild) -> Result<std::fs::File, Refusal> {
+    fn seal_and_verify(&self, build: &PinnedBuild) -> Result<platform::SealedExecutable, Refusal> {
         let not_started = |why: std::io::Error| {
             Refusal::new(
                 CHILD_NOT_STARTED,
@@ -443,8 +505,8 @@ impl NativeSupervisor {
             )
         };
         let bytes = std::fs::read(&build.program).map_err(not_started)?;
-        let mut copy = linux::seal_executable(&bytes).map_err(not_started)?;
-        let verified = linux::read_sealed_executable(&mut copy).map_err(not_started)?;
+        let mut copy = platform::seal_executable(&bytes).map_err(not_started)?;
+        let verified = platform::read_sealed_executable(&mut copy).map_err(not_started)?;
         if ContentHash::of(&verified) != build.hash {
             return Err(Refusal::new(
                 CHILD_BUILD_NOT_PINNED,
@@ -459,11 +521,33 @@ impl NativeSupervisor {
 
     /// Runs `<program> observe <config>` behind the proved Linux Landlock fence with `model_bytes`
     /// inherited strictly read-only on fd 0, returning the worker's single-line JSON output bytes.
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     ))]
     pub fn observe(&self, spec: &NativeLaunchSpec, model_bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+        self.observe_recorded(spec, model_bytes)
+            .map(|(line, _)| line)
+    }
+
+    /// Runs `<program> observe <config>` and returns both the worker's single-line JSON identity
+    /// and its visible [`FenceRecord`] (carrying [`super::FENCE_UNPROVEN_BADGE`] if macOS
+    /// Seatbelt could not be proved).
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
+    ))]
+    pub fn observe_recorded(
+        &self,
+        spec: &NativeLaunchSpec,
+        model_bytes: &[u8],
+    ) -> Result<(Vec<u8>, FenceRecord), Refusal> {
         validate_spec(spec)?;
         let build = self.lookup_build(spec.build)?;
         let copy = self.seal_and_verify(build)?;
@@ -475,7 +559,7 @@ impl NativeSupervisor {
             )
         };
         let mut dir_guard = RunDirGuard::new(
-            linux::create_private_run_dir(spec.run_root.as_deref()).map_err(not_started)?,
+            platform::create_private_run_dir(spec.run_root.as_deref()).map_err(not_started)?,
         );
         let config_json = serde_json::to_vec(&ObserveConfig {
             pages: spec.pages,
@@ -489,18 +573,20 @@ impl NativeSupervisor {
             )
         })?;
         let config_path =
-            linux::write_strict_config(dir_guard.path(), &config_json).map_err(not_started)?;
-        let fence = linux::prove_fence(build, dir_guard.path()).ok_or_else(|| {
-            Refusal::new(
-                FENCE_NOT_PROVED,
-                "Linux Landlock run fence with local sockets is not proved on this machine",
-            )
-        })?;
-        let model_fd = linux::SealedReadOnlyFd::from_bytes(model_bytes).map_err(not_started)?;
+            platform::write_strict_config(dir_guard.path(), &config_json).map_err(not_started)?;
+        let fence = platform::prepare_fence(build, dir_guard.path(), self.sandbox_exec.as_deref())?;
+        let fence_record = fence.record();
+        let model_fd = platform::SealedReadOnlyFd::from_bytes(model_bytes).map_err(not_started)?;
         let mode_args = [OsStr::new("observe"), config_path.as_os_str()];
-        let (mut command, gate) =
-            linux::build_confined_command(build, &copy, &fence, &spec.budget, &mode_args, model_fd)
-                .map_err(not_started)?;
+        let (mut command, gate) = platform::build_confined_command(
+            build,
+            &copy,
+            &fence,
+            &spec.budget,
+            &mode_args,
+            model_fd,
+        )
+        .map_err(not_started)?;
 
         let (running, stdout) = {
             let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
@@ -508,13 +594,20 @@ impl NativeSupervisor {
                 return Err(revoked());
             }
             let mut child = command.spawn().map_err(not_started)?;
-            drop((copy, command));
+            drop(command);
+            #[cfg(target_os = "macos")]
+            let kept_copy = Some(copy);
+            #[cfg(not(target_os = "macos"))]
+            let kept_copy = {
+                drop(copy);
+                None
+            };
             let stdout = child.stdout.take();
             let pid = child.id();
-            let guest = linux::find_guest(pid);
+            let guest = platform::find_guest(pid);
             let Some(guest) = guest else {
                 drop(gate);
-                linux::kill_group(pid, SIGKILL);
+                platform::kill_group(pid, SIGKILL);
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(Refusal::new(
@@ -526,7 +619,7 @@ impl NativeSupervisor {
             let running = Arc::new(NativeRunning {
                 child: Mutex::new(child),
                 grant: spec.grant,
-                gate: Mutex::new(Some(gate)),
+                gate: Mutex::new(gate),
                 guest,
                 run_dir,
                 config_path,
@@ -534,6 +627,7 @@ impl NativeSupervisor {
                 revoked: AtomicBool::new(false),
                 reaped: AtomicBool::new(false),
                 cleaned: Mutex::new(false),
+                _copy: Mutex::new(kept_copy),
             });
             let Some(stdout) = stdout else {
                 running.kill_and_cleanup();
@@ -550,7 +644,7 @@ impl NativeSupervisor {
         let deadline = Instant::now() + limit_wait(spec.budget.step);
         running.open_gate();
 
-        let raw = linux::read_stdout(
+        let raw = platform::read_stdout(
             stdout.as_raw_fd(),
             false,
             spec.budget.answer_bytes,
@@ -569,12 +663,12 @@ impl NativeSupervisor {
             }
             Err(err) => {
                 running.kill_and_cleanup();
-                if running.is_revoked() || matches!(err, linux::IoError::Revoked) {
+                if running.is_revoked() || matches!(err, platform::IoError::Revoked) {
                     return Err(revoked());
                 }
                 return Err(match err {
-                    linux::IoError::Revoked => revoked(),
-                    linux::IoError::Timeout => Refusal::new(
+                    platform::IoError::Revoked => revoked(),
+                    platform::IoError::Timeout => Refusal::new(
                         CHILD_OUT_OF_BUDGET,
                         format!(
                             "{}: native observe exceeded {} ms",
@@ -582,18 +676,18 @@ impl NativeSupervisor {
                             spec.budget.step.as_millis()
                         ),
                     ),
-                    linux::IoError::TooLarge => Refusal::new(
+                    platform::IoError::TooLarge => Refusal::new(
                         CHILD_OUT_OF_BUDGET,
                         format!(
                             "{}: native observe output exceeded {} bytes",
                             spec.budget.setting, spec.budget.answer_bytes
                         ),
                     ),
-                    linux::IoError::Eof | linux::IoError::ControlTruncated => Refusal::new(
+                    platform::IoError::Eof | platform::IoError::ControlTruncated => Refusal::new(
                         CHILD_ENDED,
                         "native observe child closed stdout unexpectedly",
                     ),
-                    linux::IoError::Os(why) => Refusal::new(
+                    platform::IoError::Os(why) => Refusal::new(
                         CHILD_ENDED,
                         format!("native observe stdout read failed: {why}"),
                     ),
@@ -673,15 +767,18 @@ impl NativeSupervisor {
             running.kill_and_cleanup();
             return Err(revoked());
         }
-        Ok(line)
+        Ok((line, fence_record))
     }
 
     /// Runs `<program> serve <config> <socket>` behind the proved Linux Landlock fence with
     /// `model_bytes` inherited strictly read-only on fd 0, waits for the exact line `ready`,
     /// verifies socket permissions/ownership and `SO_PEERCRED`, and returns the active lease.
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     ))]
     pub fn serve(
         &self,
@@ -700,9 +797,9 @@ impl NativeSupervisor {
             )
         };
         let mut dir_guard = RunDirGuard::new(
-            linux::create_private_run_dir(spec.run_root.as_deref()).map_err(not_started)?,
+            platform::create_private_run_dir(spec.run_root.as_deref()).map_err(not_started)?,
         );
-        let socket_path = linux::socket_path_for(dir_guard.path()).map_err(not_started)?;
+        let socket_path = platform::socket_path_for(dir_guard.path()).map_err(not_started)?;
         let config_json = serde_json::to_vec(&ServeConfig {
             pages: spec.pages,
             input_encoding: &spec.input_encoding,
@@ -716,22 +813,24 @@ impl NativeSupervisor {
             )
         })?;
         let config_path =
-            linux::write_strict_config(dir_guard.path(), &config_json).map_err(not_started)?;
-        let fence = linux::prove_fence(build, dir_guard.path()).ok_or_else(|| {
-            Refusal::new(
-                FENCE_NOT_PROVED,
-                "Linux Landlock run fence with local sockets is not proved on this machine",
-            )
-        })?;
-        let model_fd = linux::SealedReadOnlyFd::from_bytes(model_bytes).map_err(not_started)?;
+            platform::write_strict_config(dir_guard.path(), &config_json).map_err(not_started)?;
+        let fence = platform::prepare_fence(build, dir_guard.path(), self.sandbox_exec.as_deref())?;
+        let fence_record = fence.record();
+        let model_fd = platform::SealedReadOnlyFd::from_bytes(model_bytes).map_err(not_started)?;
         let mode_args = [
             OsStr::new("serve"),
             config_path.as_os_str(),
             socket_path.as_os_str(),
         ];
-        let (mut command, gate) =
-            linux::build_confined_command(build, &copy, &fence, &spec.budget, &mode_args, model_fd)
-                .map_err(not_started)?;
+        let (mut command, gate) = platform::build_confined_command(
+            build,
+            &copy,
+            &fence,
+            &spec.budget,
+            &mode_args,
+            model_fd,
+        )
+        .map_err(not_started)?;
 
         let (running, stdout, run_dir) = {
             let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
@@ -739,13 +838,20 @@ impl NativeSupervisor {
                 return Err(revoked());
             }
             let mut child = command.spawn().map_err(not_started)?;
-            drop((copy, command));
+            drop(command);
+            #[cfg(target_os = "macos")]
+            let kept_copy = Some(copy);
+            #[cfg(not(target_os = "macos"))]
+            let kept_copy = {
+                drop(copy);
+                None
+            };
             let stdout = child.stdout.take();
             let pid = child.id();
-            let guest = linux::find_guest(pid);
+            let guest = platform::find_guest(pid);
             let Some(guest) = guest else {
                 drop(gate);
-                linux::kill_group(pid, SIGKILL);
+                platform::kill_group(pid, SIGKILL);
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(Refusal::new(
@@ -757,7 +863,7 @@ impl NativeSupervisor {
             let running = Arc::new(NativeRunning {
                 child: Mutex::new(child),
                 grant: spec.grant,
-                gate: Mutex::new(Some(gate)),
+                gate: Mutex::new(gate),
                 guest,
                 run_dir: run_dir.clone(),
                 config_path,
@@ -765,6 +871,7 @@ impl NativeSupervisor {
                 revoked: AtomicBool::new(false),
                 reaped: AtomicBool::new(false),
                 cleaned: Mutex::new(false),
+                _copy: Mutex::new(kept_copy),
             });
             let Some(stdout) = stdout else {
                 running.kill_and_cleanup();
@@ -781,7 +888,7 @@ impl NativeSupervisor {
         let deadline = Instant::now() + limit_wait(spec.budget.step);
         running.open_gate();
 
-        let ready_raw = linux::read_stdout(
+        let ready_raw = platform::read_stdout(
             stdout.as_raw_fd(),
             true,
             spec.budget.answer_bytes,
@@ -800,12 +907,12 @@ impl NativeSupervisor {
             }
             Err(err) => {
                 running.kill_and_cleanup();
-                if running.is_revoked() || matches!(err, linux::IoError::Revoked) {
+                if running.is_revoked() || matches!(err, platform::IoError::Revoked) {
                     return Err(revoked());
                 }
                 return Err(match err {
-                    linux::IoError::Revoked => revoked(),
-                    linux::IoError::Timeout => Refusal::new(
+                    platform::IoError::Revoked => revoked(),
+                    platform::IoError::Timeout => Refusal::new(
                         CHILD_OUT_OF_BUDGET,
                         format!(
                             "{}: native child did not signal ready within {} ms",
@@ -813,18 +920,18 @@ impl NativeSupervisor {
                             spec.budget.step.as_millis()
                         ),
                     ),
-                    linux::IoError::TooLarge => Refusal::new(
+                    platform::IoError::TooLarge => Refusal::new(
                         CHILD_OUT_OF_BUDGET,
                         format!(
                             "{}: native ready line exceeded {} bytes",
                             spec.budget.setting, spec.budget.answer_bytes
                         ),
                     ),
-                    linux::IoError::Eof | linux::IoError::ControlTruncated => Refusal::new(
+                    platform::IoError::Eof | platform::IoError::ControlTruncated => Refusal::new(
                         CHILD_NOT_STARTED,
                         "native child closed stdout before printing ready",
                     ),
-                    linux::IoError::Os(why) => Refusal::new(
+                    platform::IoError::Os(why) => Refusal::new(
                         CHILD_NOT_STARTED,
                         format!("reading native child ready line failed: {why}"),
                     ),
@@ -877,7 +984,7 @@ impl NativeSupervisor {
 
         let guest_pid = running.guest.0;
         let stream =
-            match linux::verify_socket_and_connect(&run_dir, &socket_path, guest_pid, || {
+            match platform::verify_socket_and_connect(&run_dir, &socket_path, guest_pid, || {
                 !running.is_revoked() && running.still_alive()
             }) {
                 Ok(stream) => stream,
@@ -902,29 +1009,48 @@ impl NativeSupervisor {
             budget: spec.budget.clone(),
             run_dir,
             socket_path,
+            fence_record,
             ended: None,
         })
     }
 
-    #[cfg(not(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(not(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     )))]
-    pub fn observe(
+    pub fn observe(&self, spec: &NativeLaunchSpec, model_bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+        self.observe_recorded(spec, model_bytes)
+            .map(|(line, _)| line)
+    }
+
+    #[cfg(not(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
+    )))]
+    pub fn observe_recorded(
         &self,
         _spec: &NativeLaunchSpec,
         _model_bytes: &[u8],
-    ) -> Result<Vec<u8>, Refusal> {
-        let _ = &self.builds;
+    ) -> Result<(Vec<u8>, FenceRecord), Refusal> {
+        let _ = (&self.builds, &self.sandbox_exec);
         Err(Refusal::new(
             FENCE_NOT_PROVED,
-            "native child confinement is only supported on Linux x86_64/aarch64",
+            "native child confinement is only supported on Linux x86_64/aarch64 and macOS",
         ))
     }
 
-    #[cfg(not(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(not(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     )))]
     pub fn serve(
         &self,
@@ -935,7 +1061,7 @@ impl NativeSupervisor {
         let _ = &self.builds;
         Err(Refusal::new(
             FENCE_NOT_PROVED,
-            "native child confinement is only supported on Linux x86_64/aarch64",
+            "native child confinement is only supported on Linux x86_64/aarch64 and macOS",
         ))
     }
 
@@ -973,21 +1099,28 @@ impl NativeSupervisor {
 /// process tree, and remove the config file, socket, and private `0700` run directory.
 pub struct NativeChildLease {
     running: Arc<NativeRunning>,
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     ))]
     stream: Option<UnixStream>,
     budget: ChildBudget,
     run_dir: PathBuf,
     socket_path: PathBuf,
+    fence_record: FenceRecord,
     ended: Option<Refusal>,
 }
 
 impl NativeChildLease {
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     ))]
     fn fail(&mut self, refusal: Refusal) -> Refusal {
         self.stream = None;
@@ -1001,9 +1134,12 @@ impl NativeChildLease {
         refusal
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     ))]
     fn check_open(&mut self) -> Result<(), Refusal> {
         if self.running.is_revoked() {
@@ -1018,17 +1154,20 @@ impl NativeChildLease {
         Ok(())
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     ))]
-    fn map_io_err(&mut self, err: linux::IoError, context: &str, timeout: Duration) -> Refusal {
+    fn map_io_err(&mut self, err: platform::IoError, context: &str, timeout: Duration) -> Refusal {
         if self.running.is_revoked() {
             return self.fail(revoked());
         }
         let refusal = match err {
-            linux::IoError::Revoked => revoked(),
-            linux::IoError::Timeout => Refusal::new(
+            platform::IoError::Revoked => revoked(),
+            platform::IoError::Timeout => Refusal::new(
                 CHILD_OUT_OF_BUDGET,
                 format!(
                     "{}: native {context} exceeded {} ms",
@@ -1036,22 +1175,22 @@ impl NativeChildLease {
                     timeout.as_millis()
                 ),
             ),
-            linux::IoError::TooLarge => Refusal::new(
+            platform::IoError::TooLarge => Refusal::new(
                 CHILD_OUT_OF_BUDGET,
                 format!(
                     "{}: native {context} exceeded {} bytes",
                     self.budget.setting, self.budget.answer_bytes
                 ),
             ),
-            linux::IoError::ControlTruncated => Refusal::new(
+            platform::IoError::ControlTruncated => Refusal::new(
                 CHILD_ENDED,
                 format!("native {context} encountered truncated control message"),
             ),
-            linux::IoError::Eof => Refusal::new(
+            platform::IoError::Eof => Refusal::new(
                 CHILD_ENDED,
                 format!("native child closed socket during {context}"),
             ),
-            linux::IoError::Os(why) => {
+            platform::IoError::Os(why) => {
                 Refusal::new(CHILD_ENDED, format!("native {context} failed: {why}"))
             }
         };
@@ -1060,9 +1199,12 @@ impl NativeChildLease {
 
     /// Sends one Codec v1 frame (`[u64 BE length][payload]`) over the authenticated `AF_UNIX`
     /// stream.
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     ))]
     pub fn send_frame(&mut self, payload: &[u8]) -> Result<(), Refusal> {
         self.check_open()?;
@@ -1086,7 +1228,7 @@ impl NativeChildLease {
         let timeout = limit_wait(self.budget.step);
         let deadline = Instant::now() + timeout;
         let running = Arc::clone(&self.running);
-        linux::send_frame_io(fd, &header, payload, None, deadline, || {
+        platform::send_frame_io(fd, &header, payload, None, deadline, || {
             running.is_revoked()
         })
         .map_err(|err| self.map_io_err(err, "send_frame", timeout))?;
@@ -1098,9 +1240,12 @@ impl NativeChildLease {
 
     /// Sends one Codec v1 frame carrying a sealed read-only Linux memfd of exact `region_bytes`
     /// via `SCM_RIGHTS` attached to the first non-empty frame byte write.
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     ))]
     pub fn send_frame_with_region(
         &mut self,
@@ -1118,7 +1263,7 @@ impl NativeChildLease {
                 }));
             }
         };
-        let region_fd = linux::SealedReadOnlyFd::from_bytes(region_bytes).map_err(|why| {
+        let region_fd = platform::SealedReadOnlyFd::from_bytes(region_bytes).map_err(|why| {
             let refusal = if self.running.is_revoked() {
                 revoked()
             } else {
@@ -1139,7 +1284,7 @@ impl NativeChildLease {
         let timeout = limit_wait(self.budget.step);
         let deadline = Instant::now() + timeout;
         let running = Arc::clone(&self.running);
-        linux::send_frame_io(fd, &header, payload, Some(&region_fd), deadline, || {
+        platform::send_frame_io(fd, &header, payload, Some(&region_fd), deadline, || {
             running.is_revoked()
         })
         .map_err(|err| self.map_io_err(err, "send_frame_with_region", timeout))?;
@@ -1151,9 +1296,12 @@ impl NativeChildLease {
 
     /// Receives one Codec v1 frame payload directly (no second JSON codec) within `timeout`,
     /// closing any unexpected peer descriptors received via `SCM_RIGHTS`.
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     ))]
     pub fn recv_frame(&mut self, timeout: Duration) -> Result<Vec<u8>, Refusal> {
         self.check_open()?;
@@ -1168,7 +1316,7 @@ impl NativeChildLease {
         let deadline = Instant::now() + wait;
         let running = Arc::clone(&self.running);
         let mut header = [0u8; FRAME_HEADER_BYTES];
-        linux::recv_exact_io(fd, &mut header, deadline, || running.is_revoked())
+        platform::recv_exact_io(fd, &mut header, deadline, || running.is_revoked())
             .map_err(|err| self.map_io_err(err, "recv_frame", wait))?;
         let len = u64::from_be_bytes(header);
         let payload_len =
@@ -1186,7 +1334,7 @@ impl NativeChildLease {
             return Err(self.fail(revoked()));
         }
         let mut payload = vec![0u8; payload_len];
-        linux::recv_exact_io(fd, &mut payload, deadline, || running.is_revoked())
+        platform::recv_exact_io(fd, &mut payload, deadline, || running.is_revoked())
             .map_err(|err| self.map_io_err(err, "recv_frame", wait))?;
         if self.running.is_revoked() {
             return Err(self.fail(revoked()));
@@ -1194,18 +1342,24 @@ impl NativeChildLease {
         Ok(payload)
     }
 
-    #[cfg(not(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(not(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     )))]
     pub fn send_frame(&mut self, _payload: &[u8]) -> Result<(), Refusal> {
         let _ = (&self.budget, &self.ended);
         Err(Refusal::new(FENCE_NOT_PROVED, "unsupported platform"))
     }
 
-    #[cfg(not(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(not(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     )))]
     pub fn send_frame_with_region(
         &mut self,
@@ -1215,9 +1369,12 @@ impl NativeChildLease {
         Err(Refusal::new(FENCE_NOT_PROVED, "unsupported platform"))
     }
 
-    #[cfg(not(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(not(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     )))]
     pub fn recv_frame(&mut self, _timeout: Duration) -> Result<Vec<u8>, Refusal> {
         Err(Refusal::new(FENCE_NOT_PROVED, "unsupported platform"))
@@ -1249,16 +1406,22 @@ impl NativeChildLease {
 
     /// Host process ID of the supervised child (process-group leader / watcher).
     pub fn process_id(&self) -> u32 {
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
+        #[cfg(any(
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ),
+            target_os = "macos"
         ))]
         {
             self.running.child().id()
         }
-        #[cfg(not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
+        #[cfg(not(any(
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ),
+            target_os = "macos"
         )))]
         {
             0
@@ -1267,16 +1430,22 @@ impl NativeChildLease {
 
     /// Host-namespace process ID of the confined guest (PID 1 in its private PID namespace).
     pub fn guest_id(&self) -> Option<u32> {
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
+        #[cfg(any(
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ),
+            target_os = "macos"
         ))]
         {
             Some(self.running.guest.0)
         }
-        #[cfg(not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
+        #[cfg(not(any(
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ),
+            target_os = "macos"
         )))]
         {
             None
@@ -1293,15 +1462,24 @@ impl NativeChildLease {
         &self.socket_path
     }
 
+    /// Visible record of the fence posture this native worker runs under (including
+    /// [`super::FENCE_UNPROVEN_BADGE`] when macOS Seatbelt could not be proved).
+    pub fn fence_record(&self) -> &FenceRecord {
+        &self.fence_record
+    }
+
     /// Immediately closes the channel, kills and reaps the child tree, and removes all run files.
     pub fn cancel(self) {}
 
     /// Closes the channel and waits up to `budget.step` for the child to exit cleanly, reaping it
     /// and removing all run files. Kills and returns [`CHILD_OUT_OF_BUDGET`] if it does not exit
     /// in time.
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     ))]
     pub fn reap(mut self) -> Result<ExitStatus, Refusal> {
         self.stream = None;
@@ -1359,9 +1537,12 @@ impl NativeChildLease {
         }
     }
 
-    #[cfg(not(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(not(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     )))]
     pub fn reap(self) -> Result<ExitStatus, Refusal> {
         Err(Refusal::new(FENCE_NOT_PROVED, "unsupported platform"))
@@ -1370,9 +1551,12 @@ impl NativeChildLease {
 
 impl Drop for NativeChildLease {
     fn drop(&mut self) {
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
+        #[cfg(any(
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ),
+            target_os = "macos"
         ))]
         {
             self.stream = None;
@@ -1572,5 +1756,39 @@ mod tests {
             ));
             assert!(linux::parse_scm_rights_fds(&[0xff; 40]).is_empty());
         }
+    }
+
+    #[test]
+    fn neon_seatbelt_profile_and_unproven_badge_hold_cross_platform() {
+        use super::super::seatbelt::{
+            FENCE_UNPROVEN_BADGE, SEATBELT_RUN_FENCE, SeatbeltPolicy, render_profile,
+        };
+        let run_dir = PathBuf::from("/private/tmp/nf-010203040506");
+        let policy = SeatbeltPolicy::for_neon_worker(
+            PathBuf::from("/private/tmp/oneiron-build-112233/build"),
+            vec![PathBuf::from("/usr"), PathBuf::from("/bin")],
+            run_dir,
+        );
+        let profile = render_profile(&policy).expect("render neon seatbelt profile");
+        assert!(profile.contains("(deny default)"));
+        assert!(profile.contains("(deny network*)"));
+        assert!(
+            profile.contains(r#"(allow file-write* (subpath "/private/tmp/nf-010203040506"))"#)
+        );
+        assert!(
+            profile.contains(r#"(allow network-bind (subpath "/private/tmp/nf-010203040506"))"#)
+        );
+        assert!(profile.contains("(deny network-outbound (remote ip))"));
+
+        let sup = NativeSupervisor::new(Vec::new())
+            .with_sandbox_exec(PathBuf::from("/nonexistent/sandbox-exec"));
+        assert_eq!(
+            sup.sandbox_exec.as_deref(),
+            Some(Path::new("/nonexistent/sandbox-exec"))
+        );
+
+        let rec = FenceRecord::unproven(SEATBELT_RUN_FENCE, "sandbox-exec missing");
+        assert!(rec.is_unproven());
+        assert_eq!(rec.badge(), Some(&FENCE_UNPROVEN_BADGE));
     }
 }
