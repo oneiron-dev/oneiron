@@ -105,8 +105,8 @@ impl Run<'_> {
         if reply_abstains(&candidates, &raw, &evidence, question, floors, kind_of) {
             return true;
         }
-        let mut withheld = 0_u32;
-        set.retain(|_, c| {
+        let withheld = &mut self.withheld;
+        set.retain(|key, c| {
             if c.is_near_now() {
                 return true;
             }
@@ -121,10 +121,11 @@ impl Run<'_> {
                 c.finds.retain(|(at, _)| !of_vector(*at));
                 return true;
             }
-            withheld += u32::from(weak);
+            if weak {
+                withheld.insert(key.clone());
+            }
             !weak
         });
-        self.withheld += withheld;
         self.drop_places();
         false
     }
@@ -169,6 +170,9 @@ impl Run<'_> {
         near.retain(|key, _| !self.set.contains_key(key) && more(key));
         let nearest = as_found(near.iter()).into_iter().take(room);
         let nearest: Vec<RowKey> = nearest.map(|(key, _, _, _)| key.clone()).collect();
+        // A set packed before is packed again with them. It is not cut again, which would spread it anew over time:
+        // they take no more than the room under the rows asked.
+        self.packed &= nearest.is_empty();
         self.set
             .extend(nearest.iter().filter_map(|key| near.remove_entry(key)));
     }

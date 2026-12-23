@@ -6,17 +6,25 @@
 mod set_up;
 
 use core_gate::types::CallAnswer;
-use core_pack_api::ActInput;
-use core_pack_api::base::register::Name;
+use core_pack_api::base::Id;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value as Set;
-use core_pack_api::rows::store::RowKey;
-use pack_recall_ranking::forms::{AskArgs, CutWhy, Mark, Reply, ServedText, Step, StepArgs};
+use core_pack_api::rows::memory::{
+    Filter, Found, Hit, MemoryCalls, NewRecord, Query, RecordId, Seen, WriteContext,
+};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, View};
+use core_pack_api::{ActInput, BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
+use pack_recall_ranking::forms::{
+    AskArgs, Cut, CutWhy, Mark, Reply, ServedText, Signal, Step, StepArgs, Why,
+};
 use pack_recall_ranking::plan::{LegMade, NotRun, PlanRan};
-use pack_recall_ranking::{keys, verbs, words};
+use pack_recall_ranking::{body, declaration, keys, verbs, words};
 use proofs_host::linking_pack::{link, node};
-use proofs_host::{Vault, decode, done, refused};
+use proofs_host::models::id;
+use proofs_host::{Build, Steered, Steps, Vault, decode, done, refused};
 use serde_json::{Value, json};
 use set_up::*;
+use std::cell::Cell;
 
 const TODAY: u64 = 1_797_984_000_000;
 const DAY: u64 = 86_400_000;
@@ -35,6 +43,12 @@ fn by(question: &str, rounds: Value) -> AskArgs {
 /// One round that makes these legs, does these operations and answers.
 fn once(gather: Value, operations: Value) -> Value {
     json!([{ "gather": gather, "process": { "Fixed": { "operations": operations, "next": "Return" } } }])
+}
+
+/// A round that makes these legs, does these operations and goes where `next` says.
+fn round(gather: Value, operations: Value, next: Value) -> Value {
+    let fixed = json!({ "operations": operations, "next": next });
+    json!({ "gather": gather, "process": { "Fixed": fixed } })
 }
 
 fn words_alone(operations: Value) -> Value {
@@ -76,6 +90,122 @@ fn chain() -> (Vault, [RowKey; 4]) {
     }
     vault.machine.at(TODAY);
     (vault, rows)
+}
+
+/// One step of the Owner's loop.
+fn step(vault: &mut Vault, handle: Option<Vec<u8>>, step: Step) -> Reply {
+    let args = postcard::to_allocvec(&StepArgs { handle, step }).expect("plain data");
+    let frame = ActInput {
+        place: Some(home()),
+        args,
+        ..ActInput::default()
+    };
+    match vault.call(None, verbs::STEP, frame, home()) {
+        CallAnswer::Done { output, .. } => decode(&output),
+        other => panic!("the step was not answered: {other:?}"),
+    }
+}
+
+/// [`opened`] with the pack's body behind `steps`.
+fn opened_behind(steps: &Steps) -> Vault {
+    let body = Steered::new(body(), steps.clone());
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body));
+    vault.install(&declaration());
+    vault
+}
+
+/// The next call of `verb` runs over a core that finds `near` by any vector, and whose embedder says `embedded`.
+fn script(steps: &Steps, verb: Name, near: &[(RowKey, f32)], embedded: Option<(Vec<f32>, Id)>) {
+    let near = near.to_vec();
+    steps.next(verb, move |call| {
+        let core = Scripted {
+            core: call.core,
+            near,
+            embedded,
+            late: Cell::new(false),
+        };
+        let mut call = call;
+        call.core = &core;
+        call.answer()
+    });
+}
+
+/// The vault's own core, but for what no vault of the laboratory has: what a read by a vector finds, best first, and an
+/// embedder, which is asked until every deadline is past.
+struct Scripted<'a> {
+    core: &'a dyn CoreCalls,
+    near: Vec<(RowKey, f32)>,
+    embedded: Option<(Vec<f32>, Id)>,
+    late: Cell<bool>,
+}
+
+impl CoreCalls for Scripted<'_> {
+    fn question_vector(&self, _question: &str, _within_ms: u64) -> Option<(Vec<f32>, Id)> {
+        self.late.set(true);
+        self.embedded.clone()
+    }
+    fn act_spent_micros(&self) -> Result<u64, Refusal> {
+        Ok(if self.late.get() { u64::MAX } else { 0 })
+    }
+    fn memory(&self) -> &dyn MemoryCalls {
+        self
+    }
+    fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
+        self.core.call_verb(verb, input)
+    }
+    fn call_port(&self, call: &PortCall, ask: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer {
+        self.core.call_port(call, ask, bound)
+    }
+    fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer> {
+        self.core.fill_outcome(call)
+    }
+    fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
+        self.core.stage_blob(bytes)
+    }
+    fn read_blob(
+        &self,
+        view: &dyn View,
+        row: &RowKey,
+        hash: &BlobHash,
+        range: ByteRange,
+    ) -> Result<Vec<u8>, Refusal> {
+        self.core.read_blob(view, row, hash, range)
+    }
+}
+
+impl MemoryCalls for Scripted<'_> {
+    fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
+        if query.vector.is_none() {
+            return self.core.memory().plain_search(view, query);
+        }
+        let found = |(key, score): &(RowKey, f32)| {
+            let row = self.read_row(view, key)?;
+            let hit = Hit {
+                row: key.clone(),
+                score: *score,
+            };
+            Some(Found { hit, row })
+        };
+        self.near.iter().filter_map(found).collect()
+    }
+    fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
+        self.core.memory().read_row(view, key)
+    }
+    fn read_rows(&self, view: &dyn View, table: &Name, of: &Filter, limit: usize) -> Vec<Seen> {
+        self.core.memory().read_rows(view, table, of, limit)
+    }
+    fn put_record(
+        &self,
+        view: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        new: NewRecord,
+    ) -> Result<(RecordId, Batch), Refusal> {
+        self.core.memory().put_record(view, kind, cx, new)
+    }
+    fn archive(&self, view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
+        self.core.memory().archive(view, cx, key)
+    }
 }
 
 #[test]
@@ -487,4 +617,194 @@ fn a_step_goes_on_by_the_plan_of_its_ask() {
         2,
         "twice the plan's one"
     );
+}
+
+/// A row under its floor is counted once, however many rounds find it so. Where a later round finds it by its words it
+/// is withheld no more: it is served, or named in `cut`. A step after the one that served it does not count it either.
+#[test]
+fn a_row_a_floor_withholds_is_counted_once_and_not_where_it_is_served() {
+    let steps = Steps::default();
+    let mut vault = opened_behind(&steps);
+    let heron = record(&mut vault, "r1", "a heron by the weir");
+    let mill = record(&mut vault, "r2", "the old mill");
+    let near = [(heron.clone(), 0.9), (mill.clone(), 0.1)];
+    let mut scripted = |handle: Option<Vec<u8>>, say: Step| {
+        script(&steps, verbs::STEP, &near, None);
+        step(&mut vault, handle, say)
+    };
+    let by_vector = json!({ "read": "recall.arm.vector" });
+    let mills = json!({ "read": "recall.arm.words", "named": "mills", "question": "mill" });
+    let search = |second: &Value, operations: Value| {
+        let first = json!([{ "read": "recall.arm.words" }, by_vector]);
+        let rounds = json!([
+            round(first, json!(["Floors"]), json!({ "Again": {} })),
+            round(json!([second]), operations, json!("Return"))
+        ]);
+        Step::Search(AskArgs {
+            vector: Some(vec![1.0]),
+            ..by("heron", rounds)
+        })
+    };
+
+    let twice = scripted(None, search(&by_vector, json!(["Floors"])));
+    assert_eq!(
+        (served(&twice), twice.withheld_by_floor),
+        (vec![&heron], 1),
+        "withheld in both rounds"
+    );
+
+    let one_row = json!(["Floors", { "Cut": { "rows": 1 } }]);
+    let past_the_rows = scripted(None, search(&mills, one_row));
+    let named = Cut {
+        key: mill.clone(),
+        why: CutWhy::Rows,
+    };
+    assert_eq!(
+        (served(&past_the_rows), &past_the_rows.cut),
+        (vec![&heron], &vec![named])
+    );
+    assert_eq!(past_the_rows.withheld_by_floor, 0, "named, not counted");
+
+    let found = scripted(None, search(&mills, json!(["Floors"])));
+    assert_eq!(
+        (served(&found), found.withheld_by_floor),
+        (vec![&heron, &mill], 0),
+        "served, not counted"
+    );
+    let next = scripted(found.handle, Step::Continue);
+    assert_eq!(
+        (next.rows.len(), next.withheld_by_floor),
+        (0, 0),
+        "served by the step before: {next:?}"
+    );
+}
+
+/// The rows nearest now stand below the matches where they are found after the cut and the pack too: served, or named
+/// in `cut` past the reader's budget. A row cut before it is found so is named once, and not where it is served.
+#[test]
+fn rows_nearest_now_found_after_the_cut_and_the_pack_are_served_or_named_in_cut() {
+    let mut vault = opened();
+    vault.machine.at(TODAY);
+    let heron = record(&mut vault, "r1", "a heron");
+    let far = record(
+        &mut vault,
+        "r2",
+        "a heron seen once from the long road by the weir",
+    );
+    let mill = record(
+        &mut vault,
+        "r3",
+        "the old mill stands empty beside the long road",
+    );
+    let [blend, one, cut, pack, now] = [
+        json!({ "Blend": {} }),
+        json!({ "Cut": { "rows": 1 } }),
+        json!({ "Cut": { "rows": null } }),
+        json!({ "Pack": { "tokens": null } }),
+        json!({ "NearestNow": { "both_clocks": false } }),
+    ];
+
+    let after_both = by("heron", words_alone(json!([blend, cut, pack, now])));
+    let reply = ask(&mut vault, &after_both);
+    assert_eq!(
+        (served(&reply), reply.cut.len()),
+        (vec![&heron, &far, &mill], 0),
+        "{reply:?}"
+    );
+
+    let few_tokens = AskArgs {
+        reader_tokens: Some(5),
+        ..after_both
+    };
+    let reply = ask(&mut vault, &few_tokens);
+    let mut named: Vec<(&RowKey, CutWhy)> =
+        reply.cut.iter().map(|cut| (&cut.key, cut.why)).collect();
+    named.sort_by_key(|(key, _)| *key);
+    let mut past_it = [&far, &mill].map(|key| (key, CutWhy::ReaderBudget));
+    past_it.sort_by_key(|(key, _)| *key);
+    assert_eq!((served(&reply), named), (vec![&heron], past_it.to_vec()));
+
+    let after_a_cut = by("heron", words_alone(json!([blend, one, now, cut])));
+    let reply = ask(&mut vault, &after_a_cut);
+    assert_eq!(
+        (reply.rows.len(), reply.cut.len()),
+        (3, 0),
+        "the row the first cut left out is served: {reply:?}"
+    );
+}
+
+/// A deadline that passes while the question is embedded leaves that leg not made, the last of its round or not: what
+/// was gathered goes through the operations of the effort's own plan, whose blend these plans do not say, and is served
+/// whatever their own end is. The act's first read is made all the same, by a later leg or in a later round.
+#[test]
+fn past_the_deadline_in_the_embedder_the_efforts_own_operations_answer() {
+    let steps = Steps::default();
+    let mut vault = opened_behind(&steps);
+    let heron = record(&mut vault, "r1", "a heron by the weir");
+    let words = json!({ "read": "recall.arm.words" });
+    let vector = json!({ "read": "recall.arm.vector" });
+    let ends = |legs: Value, next: &str| json!([round(legs, json!([]), json!(next))]);
+    let goes_again = json!([
+        round(json!([vector]), json!([]), json!({ "Again": {} })),
+        round(json!([words]), json!([{ "Blend": {} }]), json!("Return"))
+    ]);
+    let too_late = Some((vec![1.0], id("a space")));
+    for (rounds, embedded) in [
+        (ends(json!([words, vector]), "Return"), too_late.clone()),
+        (ends(json!([words, vector]), "Nothing"), too_late),
+        (ends(json!([words, vector]), "Nothing"), None),
+        (ends(json!([vector, words]), "Nothing"), None),
+        (goes_again, None),
+    ] {
+        script(&steps, verbs::ASK, &[], embedded);
+        let said = rounds.to_string();
+        let asked = AskArgs {
+            deadline_ms: Some(1_000),
+            ..by("heron", rounds)
+        };
+        let reply = ask(&mut vault, &asked);
+        assert_eq!(
+            (served(&reply), reply.mark),
+            (vec![&heron], Mark::Partial),
+            "{said}"
+        );
+        assert_eq!(reply.why, [Why::Deadline { deadline_ms: 1_000 }], "{said}");
+        let mut parts = reply.rows[0].parts.iter();
+        assert!(
+            parts.any(|part| part.signal == Signal::Fused),
+            "blended: {said}"
+        );
+    }
+}
+
+/// A row that one round cuts and the next finds again is served by the first step. The step after it goes the same way
+/// and does not name it in `cut`.
+#[test]
+fn a_row_served_by_an_earlier_step_is_not_named_in_cut() {
+    let mut vault = opened();
+    for (origin, text) in [
+        ("r1", "a heron"),
+        ("r2", "a heron by the weir"),
+        ("r3", "a heron seen once from the long road by the weir"),
+    ] {
+        record(&mut vault, origin, text);
+    }
+    let leg = |named: &str| json!([{ "read": "recall.arm.words", "named": named }]);
+    let cut = |rows: u32| json!([{ "Cut": { "rows": rows } }]);
+    let rounds = json!([
+        round(leg("first"), cut(1), json!({ "Again": {} })),
+        round(leg("again"), cut(2), json!("Return"))
+    ]);
+    let first = step(&mut vault, None, Step::Search(by("heron", rounds)));
+    let next = step(&mut vault, first.handle.clone(), Step::Continue);
+    let left = Cut {
+        key: next.rows[0].key.clone(),
+        why: CutWhy::Rows,
+    };
+    assert_eq!(
+        (first.rows.len(), &first.cut),
+        (2, &vec![left]),
+        "the third row alone is left out"
+    );
+    assert_eq!((next.rows.len(), &next.cut), (1, &vec![]), "{next:?}");
 }

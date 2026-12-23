@@ -83,6 +83,7 @@ impl Ask<'_> {
             read_wanted: rows.saturating_add(self.passed_over.len()),
             words: vec![question],
             embedded: HashMap::new(),
+            late: false,
             space: self.args.vector_space,
             question_named: !question.is_empty() || self.args.vector.is_some(),
             // A window on the clock of when a thing happened asks for what held then: that its time is over closes
@@ -97,7 +98,7 @@ impl Ask<'_> {
             packed: false,
             by_time: false,
             ranked: 0,
-            withheld: 0,
+            withheld: BTreeSet::new(),
             dropped: None,
             gated: BTreeMap::new(),
             cuts: Vec::new(),
@@ -163,6 +164,8 @@ struct Run<'a> {
     words: Vec<&'a str>,
     /// What the vault's own embedder made of the words it was asked for, each asked once.
     embedded: HashMap<&'a str, Option<(Vec<f32>, Id)>>,
+    /// The deadline passed while the question of a leg of this round was embedded, and that leg was not made.
+    late: bool,
     /// The space of the vectors the legs read by.
     space: Option<Id>,
     /// Somebody asked by words, a vector, a window or a seed.
@@ -183,7 +186,8 @@ struct Run<'a> {
     by_time: bool,
     /// The most rows that stood in an order.
     ranked: usize,
-    withheld: u32,
+    /// The rows the floors withheld, each once, however many rounds found it.
+    withheld: BTreeSet<RowKey>,
     dropped: Option<DroppedFor>,
     /// The claims the status gate kept out of every read, each with its reason.
     gated: BTreeMap<RowKey, Gated>,
@@ -203,7 +207,12 @@ impl<'a> Run<'a> {
             let n = u32::try_from(at).unwrap_or(u32::MAX);
             let legs = instead.take().unwrap_or(&round.gather);
             let decision = match &round.process {
-                Process::Fixed(decision) => self.gather(n, legs).then_some(decision),
+                Process::Fixed(decision) => {
+                    // Past the deadline with nothing read yet, the plan goes on to the act's first read.
+                    let goes_on = self.gather(n, legs)
+                        || self.reads.is_empty() && matches!(decision.next, Next::Again { .. });
+                    goes_on.then_some(decision)
+                }
                 Process::Program(_) if self.out_of_time() => None,
                 Process::Program(_) => {
                     self.not_run(n, PROCESS);
@@ -243,7 +252,7 @@ impl<'a> Run<'a> {
     }
 
     /// Makes the legs of a round, in order, and joins what each finds to the set. `false`: the deadline was past
-    /// before one of them, which was not made, nor any after it.
+    /// before one of them, or once its question was embedded: it was not made, nor any after it but a first read.
     fn gather(&mut self, round: u32, legs: &'a [Leg]) -> bool {
         let unseeded = |leg: &Leg| own_read(&leg.read) == Some(Read::Walk) && leg.seeds.is_empty();
         let from_best = self.asked.args.seeds.is_empty() && legs.iter().any(unseeded);
@@ -294,7 +303,7 @@ impl<'a> Run<'a> {
                 candidate.find(at, score);
             }
         }
-        true
+        !std::mem::take(&mut self.late)
     }
 
     /// The words a leg asks by: its own, else the ask's. `None`: there are none.
@@ -314,7 +323,7 @@ impl<'a> Run<'a> {
     /// The vector a leg reads by: the caller's, which is of the ask's own words and of no leg's; where the caller hands
     /// none, the one the vault's own embedder makes of the words the leg asks by, where one is bound. So all vectors of
     /// an ask are of one space. The wait for it takes at most half of what the deadline leaves, so that the reads after
-    /// it have their time.
+    /// it have their time; one that took all of it leaves the round `late`.
     fn vector_of(&mut self, leg: &'a Leg) -> Option<Vec<f32>> {
         let words = self.question_of(leg);
         if let Some(vector) = &self.asked.args.vector {
@@ -322,9 +331,14 @@ impl<'a> Run<'a> {
         }
         let (words, core, deadline) = (words?, self.asked.core, self.asked.deadline);
         let embed = || core.question_vector(words, millis_left(core, deadline) / 2);
-        let (vector, space) = self.embedded.entry(words).or_insert_with(embed).clone()?;
+        let made = self.embedded.entry(words).or_insert_with(embed).clone();
+        // An act's first read is made whatever it has spent, by a vector that came late too.
+        let late = (made.is_none() || !self.reads.is_empty())
+            && past_deadline(core, deadline, &mut self.why);
+        self.late |= late;
+        let (vector, space) = made.filter(|_| !late)?;
         self.space = Some(space);
-        (!self.out_of_time()).then_some(vector)
+        Some(vector)
     }
 
     /// What one leg finds, best first; `None`: it needs what the ask does not hold (words, a vector, a window), and is
@@ -503,11 +517,14 @@ impl<'a> Run<'a> {
         let (rows, texts): (Vec<Served>, Vec<ServedText>) = served.unzip();
         let mut cut = cut_of_the_gate(self.gated);
         cut.extend(self.cuts);
-        if rounds > 1 {
-            // A row a round before cut may be found again: it is named once, and not where it is served.
-            let mut named: HashSet<RowKey> = rows.iter().map(|row| row.key.clone()).collect();
-            cut.retain(|cut| named.insert(cut.key.clone()));
-        }
+        // A row cut or withheld may be found again. The reply tells of it once: where it is served, in this step or in
+        // one before it, else in `cut`, else in the count of the withheld. After one round alone a withheld row is found
+        // again only as one of the rows nearest now, and stays counted, as the efforts have always counted it.
+        let before = &self.asked.passed_over;
+        let mut named: HashSet<RowKey> = rows.iter().map(|row| row.key.clone()).collect();
+        cut.retain(|cut| !before.contains(&cut.key) && named.insert(cut.key.clone()));
+        let mut withheld = self.withheld;
+        withheld.retain(|key| !before.contains(key) && (rounds == 1 || !named.contains(key)));
         let empty = empty_reason(!rows.is_empty(), None, self.ranked);
         let mark = match () {
             _ if self
@@ -531,7 +548,7 @@ impl<'a> Run<'a> {
             served_as: said_of(texts, self.spread),
             rows,
             cut,
-            withheld_by_floor: self.withheld,
+            withheld_by_floor: withheld.len() as u32,
             empty: empty.map(|reason| empty_of(reason, self.dropped)),
             reads: self.reads,
             ..Reply::default()
