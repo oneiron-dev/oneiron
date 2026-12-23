@@ -34,6 +34,15 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
     }
 }
 
+/// Every form the declaration names is walked once, and nothing it does not name is walked: at the door a verb is read
+/// by its forms, and one whose form is left out is handed text its body does not read.
+#[test]
+fn every_form_the_declaration_names_is_walked_once() {
+    let mut walked = core_pack_api::FormNames::default();
+    crate::forms(&mut walked);
+    assert_eq!(walked.against(&declaration()), Ok(32));
+}
+
 /// The three keys that guard outside text steering an agent, a secret leaving and data with no copy are RISKY, each
 /// with its strictest value as its default; the parsers' bounds are normal, name the three nesting depths alone, and
 /// hold the old code's nine numbers where their row does not read.

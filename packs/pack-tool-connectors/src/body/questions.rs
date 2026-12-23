@@ -72,11 +72,11 @@ pub(crate) const VERB_ASK_READ: Name = Name::new("tools.ask.read");
 /// Direct human Owner lift verb admitting one flagged quarantined batch by exact digest.
 pub(crate) const VERB_ASK_ADMIT: Name = Name::new("tools.ask.admit");
 
-const FORM_ASK_CALL_REPLY: Name = Name::new("tools.form.ask_call_reply");
-const FORM_ASK_READ_ARGS: Name = Name::new("tools.form.ask_read_args");
-const FORM_ASK_REVIEW: Name = Name::new("tools.form.ask_review");
-const FORM_ASK_ADMIT_ARGS: Name = Name::new("tools.form.ask_admit_args");
-const FORM_ASK_NOTICE: Name = Name::new("tools.form.ask_notice");
+pub(crate) const FORM_ASK_CALL_REPLY: Name = Name::new("tools.form.ask_call_reply");
+pub(crate) const FORM_ASK_READ_ARGS: Name = Name::new("tools.form.ask_read_args");
+pub(crate) const FORM_ASK_REVIEW: Name = Name::new("tools.form.ask_review");
+pub(crate) const FORM_ASK_ADMIT_ARGS: Name = Name::new("tools.form.ask_admit_args");
+pub(crate) const FORM_ASK_NOTICE: Name = Name::new("tools.form.ask_notice");
 
 const PURPOSE_ASK_REQUEST: Purpose = Purpose::new("tools.ask_request_digest");
 const PURPOSE_ASK_BATCH: Purpose = Purpose::new("tools.ask_batch_digest");

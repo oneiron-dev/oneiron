@@ -471,7 +471,7 @@ fn rest_of_the_tree() -> Linked {
         .pack(
             pack_tool_connectors::declaration(),
             pack_tool_connectors::body(),
-            no_forms,
+            pack_tool_connectors::forms,
         )
         .pack(
             pack_training_share::declaration(),

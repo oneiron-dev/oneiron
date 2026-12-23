@@ -54,6 +54,8 @@ const EACH_LINES_UNIT: &str = "each in the unit of its line: for `usd`, `100` is
 const A_QUANTUM_IN_LINES_UNIT: &str = "for one quantum, in the unit of the line that pays";
 const A_QUANTUM_IN_ITS_UNIT: &str = "for one quantum, in the unit that `unit` names";
 const A_SECOND_IN_LINES_UNIT: &str = "for one second, in the unit of the line that pays";
+const A_CALL_IN_LINES_MILLIONTHS: &str =
+    "for one call, in millionths of the unit of the line that pays";
 
 // A machine's own.
 const MILLIWATTS: &str = "in milliwatts";
@@ -2269,6 +2271,18 @@ pub static UNITS: &[FormUnits] = &[
             ("tries.at", UNIX_MS),
             ("tries.ended.at", UNIX_MS),
         ],
+    ),
+    (
+        "tools.form.catalog",
+        &[("tools.price_micros", A_CALL_IN_LINES_MILLIONTHS)],
+    ),
+    (
+        "tools.form.mcp_status",
+        &[("drift.detected_at_ms", UNIX_MS)],
+    ),
+    (
+        "tools.form.module_described",
+        &[("tools.price_micros", A_CALL_IN_LINES_MILLIONTHS)],
     ),
     ("train.form.base_file_in", &[("file.bytes", BYTES)]),
     ("train.form.base_manifest", &[("files.1.bytes", BYTES)]),

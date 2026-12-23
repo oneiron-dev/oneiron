@@ -6,10 +6,10 @@
 //! with the hash of exactly that; a call names the hash it was planned against and is refused when the row has
 //! moved on. The direction is outward only.
 //!
-//! A host adds the pack with two calls: [`declaration`] and [`body`]. Where to look: [`kinds`], [`verbs`], [`keys`],
-//! [`ports`] and [`words`] are every name the pack declares; `declaration.rs` is the declaration item by item;
-//! `forms.rs` is every input, output, row and port form; `body/` is one module per group of verbs; the other
-//! modules are the pure parts (`PORTED.md` lists them with the old files they stand for).
+//! A host adds the pack with two calls, [`declaration`] and [`body`], and reads its forms with [`forms()`]. Where to
+//! look: [`kinds`], [`verbs`], [`keys`], [`ports`] and [`words`] are every name the pack declares; `declaration.rs` is
+//! the declaration item by item; `forms.rs` is every input, output, row and port form; `body/` is one module per group
+//! of verbs; the other modules are the pure parts (`PORTED.md` lists them with the old files they stand for).
 
 mod body;
 pub mod bounds;
@@ -44,6 +44,47 @@ pub const PACK: Name = Name::new("tools");
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> ToolsBody {
     ToolsBody::new()
+}
+
+/// Every form the declaration names, with its Rust type: the door reads the verbs' arguments as JSON through them.
+/// `tools.ask.call` answers a [`forms::CallReply`] or, where the server asked back, a [`forms::mcp::AskNotice`]. Its
+/// bytes do not say which, so they are given as they come.
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    use body::modern::{FORM_MCP_STATUS, questions as ask};
+    use form_names as names;
+    use forms::{events, mcp};
+    w.form::<()>(names::NOTHING);
+    w.form::<forms::RegisterArgs>(names::REGISTER_ARGS);
+    w.form::<forms::ServerRef>(names::SERVER_REF);
+    w.form::<forms::ServerAnswer>(names::SERVER_ANSWER);
+    w.form::<forms::AdmitArgs>(names::ADMIT_ARGS);
+    w.form::<forms::AdmitFlaggedArgs>(names::ADMIT_FLAGGED_ARGS);
+    w.form::<forms::ToolAnswer>(names::TOOL_ANSWER);
+    w.form::<forms::AttestArgs>(names::ATTEST_ARGS);
+    w.form::<forms::RefreshArgs>(names::REFRESH_ARGS);
+    w.form::<forms::CallArgs>(names::CALL_ARGS);
+    w.form::<forms::CallReply>(names::CALL_REPLY);
+    w.form::<forms::CallAnswer>(names::CALL_ANSWER);
+    w.form::<forms::CatalogArgs>(names::CATALOG_ARGS);
+    w.form::<forms::Catalog>(names::CATALOG);
+    w.form::<forms::ToolRef>(names::TOOL_REF);
+    w.form::<forms::ToolDescribed>(names::TOOL_DESCRIBED);
+    w.form::<forms::ModuleDescribe>(names::MODULE_DESCRIBE);
+    w.form::<forms::ModuleDescribed>(names::MODULE_DESCRIBED);
+    w.form::<forms::ModulePlan>(names::MODULE_PLAN);
+    w.form::<forms::ModulePlanned>(names::MODULE_PLANNED);
+    w.form::<forms::ModuleReadBack>(names::MODULE_READ_BACK);
+    w.form::<forms::ModuleReadBackAnswer>(names::MODULE_READ_BACK_ANSWER);
+    w.form::<core_pack_api::RequestFrame>(names::REQUEST_FRAME);
+    w.form::<core_pack_api::FarAnswer>(names::FAR_ANSWER);
+    w.form::<events::EventsRead>(events::STATUS);
+    w.form::<events::BindArgs>(events::BIND_ARGS);
+    w.form::<mcp::McpStatus>(FORM_MCP_STATUS);
+    w.bytes(ask::FORM_ASK_CALL_REPLY);
+    w.form::<mcp::AskReadArgs>(ask::FORM_ASK_READ_ARGS);
+    w.form::<mcp::AskReview>(ask::FORM_ASK_REVIEW);
+    w.form::<mcp::AskAdmitArgs>(ask::FORM_ASK_ADMIT_ARGS);
+    w.form::<mcp::AskNotice>(ask::FORM_ASK_NOTICE);
 }
 
 /// Its kinds of row. Each is a table of the pack's own, named as the kind.

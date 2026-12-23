@@ -210,13 +210,17 @@ impl House {
     /// A resident leads P from now on: made from a definition with these dials, it holds these powers at P's place and
     /// no role. The profile by which a native clock wakes it ([`delivered`]).
     pub fn led_by_a_resident(&mut self, dials: Value, powers: &[&str]) -> PathBuf {
+        self.led_by(definition(powers, dials), powers)
+    }
+
+    /// The same, made from a definition with these fields, which may bind it to more than it holds.
+    pub fn led_by(&mut self, fields: Value, powers: &[&str]) -> PathBuf {
         self.vault.install("agentdef");
         let folder = self.file("native");
         fs::create_dir(&folder).expect("the operator's folder");
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).expect("it is private");
         // A clock takes P's lead by a key folder of this name, and the first lead's lies in the house itself.
-        let definition = definition(powers, dials);
-        let (lead, known) = self.vault.resident("native/lead-P", definition);
+        let (lead, known) = self.vault.resident("native/lead-P", fields);
         self.vault.give(lead.holder(), powers);
         self.vault.enters(&self.p.room, &lead);
         record("P", &lead, &self.p.room, &self.p.place);

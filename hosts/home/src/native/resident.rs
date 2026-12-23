@@ -418,7 +418,10 @@ fn check_digest_and_capabilities(
     if ContentHash::of(&encoded) != reference.digest {
         return Err("definition digest does not match reference".into());
     }
-    if !fields.connectors.is_empty() {
+    // A program calls a connector's tools by their own verbs, and the Gate and the connector judge each call. The
+    // harness's menu has no act for one.
+    let line = Line::of(&fields.dials)?;
+    if line.act == Act::OneActionAStep && !fields.connectors.is_empty() {
         return Err("definition names unserved connectors".into());
     }
     if !fields.bound.places.is_empty() || fields.bound.propose_only {

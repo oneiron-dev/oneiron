@@ -12,7 +12,7 @@
 //!
 //! Values are the door's JSON. Every step is a verb of the vault's, called as the program's users call it.
 
-use crate::{Machine, output_of};
+use crate::{Machine, Service, output_of};
 use core_checkin::{Author, Mode, Subject, Whom, classes, mode_row_id};
 use core_grant::Reach;
 use core_pack_api::ContentHash;
@@ -575,6 +575,13 @@ impl Home {
         self.stop();
         self.open();
         self.status = self.ask("status", json!({}))["result"].take();
+    }
+
+    /// The host is started again and leads this name to the stand-in service from now on.
+    pub fn reaching(&mut self, name: &str, service: &Service) {
+        let led = format!("{name}={}", service.address());
+        self.flags.extend(["--reach".to_string(), led]);
+        self.restart();
     }
 
     /// The calls answered with a receipt since the program started, oldest first. They are read from the door's own
