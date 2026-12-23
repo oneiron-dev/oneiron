@@ -1297,7 +1297,12 @@ pub(super) fn run(
                 })
                 .collect();
             Ok(plain(
-                part_b::output(&pack_verbs::listing_here(&view, &gate.verbs, &bodies)),
+                part_b::output(&pack_verbs::listing_here_with_compiled(
+                    &view,
+                    &gate.verbs,
+                    &bodies,
+                    &gate.compiled,
+                )),
                 Batch::new(),
                 &view,
             ))

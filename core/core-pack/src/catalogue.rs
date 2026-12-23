@@ -548,9 +548,9 @@ pub fn read_auto_landed(view: &dyn View) -> Vec<AutoLanded> {
     entries
 }
 
-/// True when `new` loosens (or changes incompatibly) the [`core_rows::store::ReaderRule`] of any
-/// kind that `old` declared.
-pub fn kind_readers_widened(old: &Declaration, new: &Declaration) -> bool {
+/// Kinds declared by `old` whose [`core_rows::store::ReaderRule`] `new` loosens or changes
+/// incompatibly.
+pub fn widened_kind_readers(old: &Declaration, new: &Declaration) -> Vec<Name> {
     use core_rows::store::ReaderRule;
     let same_or_narrower = |was: ReaderRule, now: ReaderRule| -> bool {
         was == now
@@ -564,47 +564,181 @@ pub fn kind_readers_widened(old: &Declaration, new: &Declaration) -> bool {
                 )
             )
     };
-    old.kinds.iter().any(|was| {
-        new.kinds
-            .iter()
-            .find(|now| now.name == was.name)
-            .is_some_and(|now| !same_or_narrower(was.readers, now.readers))
-    })
+    old.kinds
+        .iter()
+        .filter(|was| {
+            new.kinds
+                .iter()
+                .find(|now| now.name == was.name)
+                .is_some_and(|now| !same_or_narrower(was.readers, now.readers))
+        })
+        .map(|was| was.name.clone())
+        .collect()
+}
+
+/// True when `new` loosens (or changes incompatibly) the [`core_rows::store::ReaderRule`] of any
+/// kind that `old` declared.
+pub fn kind_readers_widened(old: &Declaration, new: &Declaration) -> bool {
+    !widened_kind_readers(old, new).is_empty()
+}
+
+/// Shipped Owner-only text paths from `old` that `new` alters, drops, renames the kind of, or
+/// clears `owner_only` on.
+pub fn changed_owner_only_texts(old: &Declaration, new: &Declaration) -> Vec<String> {
+    use crate::files::text::{OwnerBring, judge_non_owner_bring, shipped_files};
+    let brought = shipped_files(new);
+    shipped_files(old)
+        .iter()
+        .filter(|kept| judge_non_owner_bring(kept, &brought) != OwnerBring::Allowed)
+        .map(|kept| kept.file.path.clone())
+        .collect()
 }
 
 /// True when `new` alters, drops, renames the kind of, or clears `owner_only` on any shipped text
 /// `old` kept for the Owners.
 pub fn owner_only_texts_changed(old: &Declaration, new: &Declaration) -> bool {
-    use crate::files::text::{OwnerBring, judge_non_owner_bring, shipped_files};
-    let brought = shipped_files(new);
-    shipped_files(old)
-        .iter()
-        .any(|kept| judge_non_owner_bring(kept, &brought) != OwnerBring::Allowed)
+    !changed_owner_only_texts(old, new).is_empty()
+}
+
+/// Descriptions of every execution or forwarding surface widening in `new` relative to `old`.
+pub fn widened_surface_items(old: &Declaration, new: &Declaration) -> Vec<String> {
+    let mut items = Vec::new();
+    if old.body != new.body {
+        items.push(format!("body changed from {:?} to {:?}", old.body, new.body));
+    }
+    for verb in &new.runs_caller_program {
+        if !old.runs_caller_program.contains(verb) {
+            items.push(format!("runs_caller_program added {verb}"));
+        }
+    }
+    for carry in &new.carries {
+        if !old.carries.contains(carry) {
+            items.push(format!("carries added {carry:?}"));
+        }
+    }
+    for verb in &old.direct_only {
+        if new.verbs.iter().any(|decl| decl.name == *verb) && !new.direct_only.contains(verb) {
+            items.push(format!("direct_only removed for {verb}"));
+        }
+    }
+    for kind in &new.hears {
+        if !old.hears.contains(kind) {
+            items.push(format!("hears added {kind}"));
+        }
+    }
+    items
 }
 
 /// True when `new` widens execution or forwarding surface beyond [`Widening`]: changing `body` form,
 /// adding a verb to `runs_caller_program`, adding a bridge `carries` entry, removing a verb from
 /// `direct_only` while keeping the verb, or subscribing to a newly heard kind.
-fn surface_widened(old: &Declaration, new: &Declaration) -> bool {
-    if old.body != new.body {
-        return true;
+pub fn surface_widened(old: &Declaration, new: &Declaration) -> bool {
+    !widened_surface_items(old, new).is_empty()
+}
+
+/// What `new` asks beyond `old` across every clause of [`can_auto_land`]: the [`Widening`] diff
+/// plus any loosened kind reader rules, altered Owner-only shipped texts, or widened execution
+/// surface. Empty iff all four widening clauses of [`can_auto_land`] pass.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpgradeAsks {
+    pub widening: Widening,
+    pub kind_readers_widened: Vec<Name>,
+    pub owner_only_texts_changed: Vec<String>,
+    pub surface_widened: Vec<String>,
+}
+
+impl UpgradeAsks {
+    pub fn is_empty(&self) -> bool {
+        self.widening.is_empty()
+            && self.kind_readers_widened.is_empty()
+            && self.owner_only_texts_changed.is_empty()
+            && self.surface_widened.is_empty()
     }
-    if new
-        .runs_caller_program
-        .iter()
-        .any(|verb| !old.runs_caller_program.contains(verb))
-    {
-        return true;
+
+    /// Plain-text summary naming every widening clause present, for Owner-facing answers.
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        let w = &self.widening;
+        if !w.powers.is_empty() {
+            let names: Vec<_> = w.powers.iter().map(Name::as_str).collect();
+            parts.push(format!("new powers: {}", names.join(", ")));
+        }
+        if !w.setting_classes.is_empty() {
+            let names: Vec<_> = w.setting_classes.iter().map(Name::as_str).collect();
+            parts.push(format!("new setting classes: {}", names.join(", ")));
+        }
+        if !w.effects.is_empty() {
+            let names: Vec<_> = w.effects.iter().map(|(v, e)| format!("{v}->{e}")).collect();
+            parts.push(format!("new effects: {}", names.join(", ")));
+        }
+        if !w.losses.is_empty() {
+            let names: Vec<_> = w.losses.iter().map(|(v, l)| format!("{v}:{l:?}")).collect();
+            parts.push(format!("new losses: {}", names.join(", ")));
+        }
+        if !w.presets.is_empty() {
+            let names: Vec<_> = w.presets.iter().map(|(r, p)| format!("{r}:{p}")).collect();
+            parts.push(format!("new role presets: {}", names.join(", ")));
+        }
+        if !w.requests.is_empty() {
+            parts.push(format!("{} new outside request(s)", w.requests.len()));
+        }
+        if !w.hooks.is_empty() {
+            let names: Vec<_> = w.hooks.iter().map(|(h, o)| format!("{h}:{o:?}")).collect();
+            parts.push(format!("new hooks: {}", names.join(", ")));
+        }
+        if !w.ports_filled.is_empty() {
+            let names: Vec<_> = w.ports_filled.iter().map(Name::as_str).collect();
+            parts.push(format!("newly filled ports: {}", names.join(", ")));
+        }
+        if !w.risky_asked.is_empty() {
+            let names: Vec<_> = w.risky_asked.iter().map(Name::as_str).collect();
+            parts.push(format!("risky settings asked: {}", names.join(", ")));
+        }
+        if !w.port_calls.is_empty() {
+            let names: Vec<_> = w
+                .port_calls
+                .iter()
+                .map(|(v, p, o)| format!("{v}->{p}.{o}"))
+                .collect();
+            parts.push(format!("new port calls: {}", names.join(", ")));
+        }
+        if !w.callers.is_empty() {
+            let names: Vec<_> = w.callers.iter().map(Name::as_str).collect();
+            parts.push(format!("changed callers: {}", names.join(", ")));
+        }
+        if !w.reach.is_empty() {
+            parts.push(format!("{} widened port operation(s)", w.reach.len()));
+        }
+        if !w.agents.is_empty() {
+            let names: Vec<_> = w.agents.iter().map(Name::as_str).collect();
+            parts.push(format!("new agents: {}", names.join(", ")));
+        }
+        if !self.kind_readers_widened.is_empty() {
+            let names: Vec<_> = self.kind_readers_widened.iter().map(Name::as_str).collect();
+            parts.push(format!("looser reader rules on kinds: {}", names.join(", ")));
+        }
+        if !self.owner_only_texts_changed.is_empty() {
+            parts.push(format!(
+                "changed Owner-only texts: {}",
+                self.owner_only_texts_changed.join(", ")
+            ));
+        }
+        if !self.surface_widened.is_empty() {
+            parts.push(format!("wider surface: {}", self.surface_widened.join(", ")));
+        }
+        parts.join("; ")
     }
-    if new.carries.iter().any(|carry| !old.carries.contains(carry)) {
-        return true;
+}
+
+/// Computes [`UpgradeAsks`] between `old` and `new`, using the exact same checks as
+/// [`can_auto_land`].
+pub fn upgrade_asks(old: &Declaration, new: &Declaration) -> UpgradeAsks {
+    UpgradeAsks {
+        widening: widening(old, new),
+        kind_readers_widened: widened_kind_readers(old, new),
+        owner_only_texts_changed: changed_owner_only_texts(old, new),
+        surface_widened: widened_surface_items(old, new),
     }
-    if old.direct_only.iter().any(|verb| {
-        new.verbs.iter().any(|decl| decl.name == *verb) && !new.direct_only.contains(verb)
-    }) {
-        return true;
-    }
-    new.hears.iter().any(|kind| !old.hears.contains(kind))
 }
 
 /// Whether `new` may land automatically over `old` when `pack.ask_on_every_upgrade` is off:
@@ -1098,6 +1232,27 @@ pub fn auto_land_upgrade(
     new: &Declaration,
     place: Place,
 ) -> Result<(AutoLanded, Batch), Refusal> {
+    land_non_widening(view, new, place, true)
+}
+
+/// Moves an active pack's pin to a strictly newer, non-widening compiled declaration on the
+/// Owner's explicit batch act (`pack.accept_non_widening_upgrades`): identical rule and move to
+/// [`auto_land_upgrade`] (judged strictly by [`can_auto_land`], Grant kept, test run owed),
+/// without recording an automatic landing entry in [`TABLE_AUTO_LANDED`].
+pub fn accept_non_widening(
+    view: &dyn View,
+    new: &Declaration,
+    place: Place,
+) -> Result<(AutoLanded, Batch), Refusal> {
+    land_non_widening(view, new, place, false)
+}
+
+fn land_non_widening(
+    view: &dyn View,
+    new: &Declaration,
+    place: Place,
+    record_auto_landed: bool,
+) -> Result<(AutoLanded, Batch), Refusal> {
     if is_reserved(&new.name) {
         return Err(Refusal::new(
             words::RESERVED_NAME,
@@ -1187,13 +1342,16 @@ pub fn auto_land_upgrade(
         from: old.version,
         to: new.version,
     };
-    let record_key = auto_landed_key(&record.pack, record.from, record.to);
-    let record_expected = view
-        .get(&record_key)
-        .map_or(Expected::Absent, |r| Expected::Version(r.version()));
-    let batch = owing_test_run(write(Some(&found), &mut row, place, true), new)
-        .expect(record_key.clone(), record_expected)
-        .put(Draft::of(record_key, KIND_AUTO_LANDED, place, &record));
+    let mut batch = owing_test_run(write(Some(&found), &mut row, place, true), new);
+    if record_auto_landed {
+        let record_key = auto_landed_key(&record.pack, record.from, record.to);
+        let record_expected = view
+            .get(&record_key)
+            .map_or(Expected::Absent, |r| Expected::Version(r.version()));
+        batch = batch
+            .expect(record_key.clone(), record_expected)
+            .put(Draft::of(record_key, KIND_AUTO_LANDED, place, &record));
+    }
     Ok((record, batch))
 }
 

@@ -962,7 +962,7 @@ fn dispatch(
         Some(KindOwner::Secret) => fold_secret(next, act),
         Some(KindOwner::Replica) => fold_replica(next, act),
         Some(KindOwner::Scope) => fold_scope(next, view, cx, act, parts),
-        Some(KindOwner::Pack) => fold_pack(next, view, act),
+        Some(KindOwner::Pack) => fold_pack(next, view, cx, act),
         Some(KindOwner::Checkin) => once_yes::fold_checkin(next, view, cx, act),
         None => Err(Refusal::new(
             KIND_NOT_OWNED,
@@ -2560,7 +2560,12 @@ fn fold_replica(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
 /// named for each pack, so that a catalogue row that arrives is proved by the installer's signed word and not by the
 /// machine that sent it. Its signer acts as an Owner, or holds the power of a verb that drafts it, as the act knew
 /// the Grants; else it counts for nothing and Pack's part is unchanged.
-fn fold_pack(f: &mut Folded, view: &dyn View, act: &SignedAct) -> Result<(), Refusal> {
+fn fold_pack(
+    f: &mut Folded,
+    view: &dyn View,
+    cx: &FoldContext<'_>,
+    act: &SignedAct,
+) -> Result<(), Refusal> {
     let core_pack::InstallAct { pin } = postcard::from_bytes(&act.body.payload).map_err(|_| {
         Refusal::new(
             core_pack::words::NOT_PROVED,
@@ -2568,27 +2573,53 @@ fn fold_pack(f: &mut Folded, view: &dyn View, act: &SignedAct) -> Result<(), Ref
         )
     })?;
     let owner = signer_proves(f, act).is_some_and(|p| owner_grade_at(f, act, &p));
+    let opened = signer_act_power_opened_at(
+        f,
+        view,
+        cx,
+        act,
+        &core_pack::verbs::ACCEPT_UPGRADE,
+        &Reach::Vault,
+    )
+    .is_granted();
     let digest = crate::opening::OnceTarget::PackInstall { pin: pin.clone() }.digest();
-    let consumed_once = [
-        core_pack::verbs::INSTALL,
-        core_pack::verbs::UPGRADE,
-        core_pack::verbs::ACCEPT_UPGRADE,
-    ]
-    .iter()
-    .find_map(|verb| {
-        once_yes::matching_direct_power_once_yes(
+    let consumed_once = if owner || opened {
+        None
+    } else {
+        once_yes::matching_opening_once_yes(
             &f.once_yes,
             f,
             view,
+            cx,
             act,
-            verb,
-            verb,
-            verb,
+            &core_pack::verbs::ACCEPT_UPGRADE,
             &Reach::Vault,
             digest,
         )
-    });
+        .or_else(|| {
+            [
+                core_pack::verbs::INSTALL,
+                core_pack::verbs::UPGRADE,
+                core_pack::verbs::ACCEPT_UPGRADE,
+            ]
+            .iter()
+            .find_map(|verb| {
+                once_yes::matching_direct_power_once_yes(
+                    &f.once_yes,
+                    f,
+                    view,
+                    act,
+                    verb,
+                    verb,
+                    verb,
+                    &Reach::Vault,
+                    digest,
+                )
+            })
+        })
+    };
     if !owner
+        && !opened
         && consumed_once.is_none()
         && !INSTALL_POWERS
             .iter()

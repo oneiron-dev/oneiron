@@ -480,30 +480,37 @@ impl Folded {
     }
 
     /// Looks up the active registered [`core_grant::ActPowerDescriptor`] for `verb`, if in force.
+    /// `pack.accept_non_widening_upgrades` shares `pack.accept_upgrade`'s exact act power so
+    /// authorization is identical without introducing a separate power.
     pub fn act_power_descriptor(
         &self,
         tables: &Tables,
         verb: &Name,
     ) -> Option<core_grant::ActPowerDescriptor> {
+        let lookup = if *verb == core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES {
+            &core_pack::verbs::ACCEPT_UPGRADE
+        } else {
+            verb
+        };
         if self.values.catalogue_loaded {
             return self
                 .values
                 .active_descriptors_by_verb
-                .get(verb)
+                .get(lookup)
                 .map(|&idx| self.values.active_descriptors[idx].clone());
         }
         let has_core_act_power = tables
             .act_powers
             .iter()
-            .any(|d| d.owner == core_pack::CORE && d.what.verb == *verb);
+            .any(|d| d.owner == core_pack::CORE && d.what.verb == *lookup);
         if !has_core_act_power
-            && core_decls::grant::owner_open_key(verb.as_str())
+            && core_decls::grant::owner_open_key(lookup.as_str())
                 .is_none_or(|k| tables.keys.get(&k).is_none())
         {
             return None;
         }
         self.active_act_power_descriptors(tables)
-            .find(|d| d.verb() == verb)
+            .find(|d| d.verb() == lookup)
     }
 
     /// In-force pinned declarations currently folded on this state.

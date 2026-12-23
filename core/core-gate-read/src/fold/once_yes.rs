@@ -86,7 +86,10 @@ pub(super) fn fold_checkin(
                 approver_step_up,
             )?;
         }
-        None if act_power_name(once.verb.as_str()).as_ref() == Some(&once.power) => {
+        None if act_power_name(once.verb.as_str()).as_ref() == Some(&once.power)
+            || f.act_power_descriptor(cx.tables, &once.verb)
+                .is_some_and(|d| *d.branch_power() == once.power) =>
+        {
             check_act_power_once_yes(f, cx, act, &proves, &once, is_owner_grade, approver_step_up)?;
         }
         None => {

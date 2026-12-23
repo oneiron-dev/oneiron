@@ -3,11 +3,11 @@
 
 use super::{
     AutoLanded, CatalogueMerge, CatalogueRow, PackState, PinChoice, Verdict, WORK_TEST_RUN,
-    apply_proved_to_auto_landed, auto_land_upgrade, can_auto_land, carry_give, drop_upgrade,
-    grant_came_with, grant_counts, install_given, is_non_widening_over_proved,
+    accept_non_widening, apply_proved_to_auto_landed, auto_land_upgrade, can_auto_land, carry_give,
+    drop_upgrade, grant_came_with, grant_counts, install_given, is_non_widening_over_proved,
     merge_catalogue_rows, pick, project_auto_landed_commit, project_auto_landed_to_proved,
     proved_by_installs, read_auto_landed, read_body, read_row, record_verdict, remove, row_key,
-    switch_off, switch_on, upgrade,
+    switch_off, switch_on, upgrade, upgrade_asks,
 };
 use crate::declaration::{BodyForm, Declaration, FileDecl, Version};
 use crate::tests::{apply, installer, mail, place, refused_with, store_with_core};
@@ -1051,6 +1051,82 @@ proptest! {
         if (shape_a == 4 && shape_b == 5) || (shape_a == 5 && shape_b == 4) {
             prop_assert!(body.apart.is_none(), "pick seeing both v2 and v3 resolves split-pin");
             prop_assert_eq!(body.pin_in_force(), Some(v3.pin()));
+        }
+    }
+}
+
+proptest! {
+    /// Law of ONE judge: for every pair of same-pack strictly-newer declarations,
+    /// `can_auto_land`, `upgrade_asks().is_empty()`, `auto_land_upgrade`, and
+    /// `accept_non_widening` agree identically on admissibility, and every non-admissible pair
+    /// produces a non-empty `UpgradeAsks::summary()`.
+    #[test]
+    fn accept_non_widening_matches_auto_land_upgrade_and_upgrade_asks_for_every_pair(
+        p1 in 0u8..8,
+        p2 in 0u8..8,
+        r1 in prop_oneof![
+            Just(ReaderRule::Undeclared),
+            Just(ReaderRule::AnyoneInThePlace),
+            Just(ReaderRule::ReadersOfSources),
+        ],
+        r2 in prop_oneof![
+            Just(ReaderRule::Undeclared),
+            Just(ReaderRule::AnyoneInThePlace),
+            Just(ReaderRule::ReadersOfSources),
+        ],
+        owner_text_changed in any::<bool>(),
+        add_hears in any::<bool>(),
+    ) {
+        let mut a = decl_with(1, 0, 0, p1, r1);
+        let mut b = decl_with(1, 1, 0, p2, r2);
+        let (text_kind, text_def) = shipped_texts(Name::new("mail.policy"), &[]);
+        let owner_def = text_def.for_owners(Name::new("mail.policy.rules"), "rules.txt");
+        a.kinds.push(text_kind.clone());
+        b.kinds.push(text_kind);
+        a.definitions.push(owner_def.clone());
+        b.definitions.push(owner_def);
+        a.files.push(FileDecl::of("rules.txt", b"v1\n"));
+        b.files.push(FileDecl::of(
+            "rules.txt",
+            if owner_text_changed { b"v2\n" } else { b"v1\n" },
+        ));
+        if add_hears {
+            b.hears.push(Name::new("mail.note"));
+        }
+
+        let allowed = can_auto_land(&a, &b);
+        let asks = upgrade_asks(&a, &b);
+        prop_assert_eq!(allowed, asks.is_empty());
+        if !allowed {
+            prop_assert!(!asks.summary().is_empty(), "widening must explain what it asks");
+        }
+
+        let grant = Id::of(Purpose::new("test.pack.parity"), &[b"g"]);
+        let (store_auto, mut w_auto) = store_with_core();
+        let (_, b_auto) = install_given(&store_auto.snapshot(), &a, false, place()).unwrap();
+        apply(&mut w_auto, grant_came_with(b_auto, &a.name, a.content_hash(), grant));
+        let (store_batch, mut w_batch) = store_with_core();
+        let (_, b_batch) = install_given(&store_batch.snapshot(), &a, false, place()).unwrap();
+        apply(&mut w_batch, grant_came_with(b_batch, &a.name, a.content_hash(), grant));
+
+        let res_auto = auto_land_upgrade(&store_auto.snapshot(), &b, place());
+        let res_batch = accept_non_widening(&store_batch.snapshot(), &b, place());
+        prop_assert_eq!(res_auto.is_ok(), allowed);
+        prop_assert_eq!(res_batch.is_ok(), allowed);
+        if let (Ok((rec_a, batch_a)), Ok((rec_b, batch_b))) = (res_auto, res_batch) {
+            prop_assert_eq!(rec_a, rec_b);
+            apply(&mut w_auto, batch_a);
+            apply(&mut w_batch, batch_b);
+            let (_, row_a) = read_row(&store_auto.snapshot(), &a.name).unwrap().unwrap();
+            let (_, row_b) = read_row(&store_batch.snapshot(), &a.name).unwrap().unwrap();
+            prop_assert_eq!(row_a.pin_in_force(), Some(b.pin()));
+            prop_assert_eq!(row_b.pin_in_force(), Some(b.pin()));
+            prop_assert!(grant_counts(&row_a, grant));
+            prop_assert!(grant_counts(&row_b, grant));
+            prop_assert_eq!(store_auto.markers(&WORK_TEST_RUN).len(), 1);
+            prop_assert_eq!(store_batch.markers(&WORK_TEST_RUN).len(), 1);
+            prop_assert_eq!(read_auto_landed(&store_auto.snapshot()).len(), 1);
+            prop_assert!(read_auto_landed(&store_batch.snapshot()).is_empty());
         }
     }
 }

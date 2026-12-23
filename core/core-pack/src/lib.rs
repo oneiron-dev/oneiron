@@ -71,15 +71,18 @@ pub use catalogue::{
     ACT_INSTALL, AutoLanded, BodyHere, CarriedGive, CatalogueMerge, CatalogueRow, Here,
     InstallAct, KIND_AUTO_LANDED, KIND_CATALOGUE,
     KIND_VERSION_HASH, PACK_LIFE, PackMove, PackState, PinChoice, PinsMeet, TABLE_AUTO_LANDED, TABLE_CATALOGUE,
-    TABLE_VERSION_HASH, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, Widening, accept_declared,
-    accept_upgrade, accept_upgrade_given, agent_tapped_in, apply_proved_to_auto_landed, auto_land_upgrade, auto_landed_key,
+    TABLE_VERSION_HASH, UpgradeAsks, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE,
+    WORK_TEST_RUN, Widening, accept_declared, accept_non_widening, accept_upgrade,
+    accept_upgrade_given, agent_tapped_in, apply_proved_to_auto_landed, auto_land_upgrade,
+    auto_landed_key,
     can_auto_land, carry_give, check_proof, drop_upgrade, drop_upgrade_given, first_commit, forget, grant_came_with,
     grant_counts, here, install, install_given, is_non_widening_over_proved, kept_kinds, kind_readers_widened, lift_hold,
     live_held, live_held_for, meet, merge_catalogue_rows, owner_only_texts_changed, pick,
     pins_owed_a_test_run, project_auto_landed_commit, project_auto_landed_to_proved,
     proved_by_installs, read_auto_landed, read_body, read_catalogue, read_row, record_verdict,
-    remove, remove_given, replace, replace_given, row_key, row_written, rows_remain, signed_give_came_with, switch_off,
-    switch_on, upgrade, upgrade_given, widening,
+    remove, remove_given, replace, replace_given, row_key, row_written, rows_remain,
+    signed_give_came_with, surface_widened, switch_off, switch_on, upgrade, upgrade_asks,
+    upgrade_given, widening,
 };
 pub use declaration::{
     Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl, GrantAsked,
@@ -278,6 +281,11 @@ pub mod verbs {
     /// The Owner takes a pack's changed declaration in ONE act (PK-6, need CODEH-N4): the input is the new declaration,
     /// as `pack.install` takes one; the pin moves to it and the Grant that came with the old pin counts under it.
     pub const ACCEPT_UPGRADE: Name = Name::new("pack.accept_upgrade");
+    /// The Owner takes every named waiting non-widening compiled pack upgrade in ONE act (PK-6):
+    /// each pack is named by exact `(pack, pin)` (version + hash), judged strictly by
+    /// [`crate::can_auto_land`]; widening or pin-mismatched upgrades stay waiting and are named in
+    /// the answer with why.
+    pub const ACCEPT_NON_WIDENING_UPGRADES: Name = Name::new("pack.accept_non_widening_upgrades");
 }
 
 /// Pack's Setting: whether code an install or an upgrade brings waits as a candidate until its own tests pass. A
@@ -313,8 +321,19 @@ pub fn declaration_part() -> Declaration {
     let form_decl = Name::new("pack.declaration");
     let form_name = Name::new("pack.name");
     let form_row = Name::new("pack.catalogue_row");
+    let form_batch_args = Name::new("pack.accept_non_widening_upgrades_args");
+    let form_batch_answer = Name::new("pack.accept_non_widening_upgrades_answer");
     let fx = [EFFECT_CATALOGUE];
     let w = |name: Name, input: &Name, undo: Undo| VerbDecl::write(name, input.clone(), form_row.clone(), reversible.clone(), undo, &fx);
+    let mut accept_batch = VerbDecl::write(
+        ACCEPT_NON_WIDENING_UPGRADES,
+        form_batch_args,
+        form_batch_answer,
+        reversible.clone(),
+        Undo::Unstated,
+        &fx,
+    );
+    accept_batch.power = ACCEPT_UPGRADE;
     let mut d = Declaration::new(CORE, Version::new(0, 0, 1));
     d.body = BodyForm::Compiled;
     d.kinds = kinds();
@@ -324,6 +343,7 @@ pub fn declaration_part() -> Declaration {
         w(REPLACE, &form_decl, Undo::Unstated),
         w(UPGRADE, &form_decl, Undo::Unstated),
         w(ACCEPT_UPGRADE, &form_decl, Undo::Unstated),
+        accept_batch,
         w(LIFT_HOLD, &form_name, Undo::Unstated),
         w(SWITCH_OFF, &form_name, Undo::ByVerb { verb: SWITCH_ON }),
         w(SWITCH_ON, &form_name, Undo::ByVerb { verb: SWITCH_OFF }),

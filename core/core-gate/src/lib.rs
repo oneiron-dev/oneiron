@@ -429,11 +429,21 @@ impl Gate {
                 .iter()
                 .find(|d| &d.name == row.name())
                 .filter(|d| d.pin() != pin)?;
-            let asks = core_pack::widening(&row.declaration(&pin.hash).ok()?, linked);
+            let old = row.declaration(&pin.hash).ok()?;
+            let asks = core_pack::widening(&old, linked);
+            let can_auto_land = row.state == core_pack::PackState::Active
+                && row.apart.is_none()
+                && !core_pack::is_reserved(row.name())
+                && old.pin() == pin
+                && (!linked.body.carries_code()
+                    || self.bodies.iter().any(|b| b.pin() == linked.pin()))
+                && core_pack::can_auto_land(&old, linked);
             Some(ChangedPack {
                 pack: linked.name.clone(),
                 in_force: pin.version,
                 linked: linked.version,
+                linked_pin: linked.pin(),
+                can_auto_land,
                 asks,
             })
         });
@@ -741,6 +751,10 @@ pub struct ChangedPack {
     pub pack: core_base::register::Name,
     pub in_force: core_pack_api::Version,
     pub linked: core_pack_api::Version,
+    /// Exact `(pack, version, hash)` pin of the linked declaration waiting in this build.
+    pub linked_pin: core_pack_api::Pin,
+    /// True when this waiting upgrade is eligible to land without asking more (`core_pack::can_auto_land`).
+    pub can_auto_land: bool,
     /// What the linked declaration asks beyond the one in force.
     pub asks: core_pack::Widening,
 }

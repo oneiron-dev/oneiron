@@ -814,6 +814,26 @@ fn select_core_power(
             }
             Ok(PowerRequirement::act_power())
         }
+        "pack.accept_non_widening_upgrades" => {
+            let frame = core_pack_api::read_input(verb, &cx.place, &f.input)?;
+            let _: crate::core_body::part_a::pack::AcceptNonWideningUpgradesArgs =
+                postcard::take_from_bytes(&frame.args)
+                    .ok()
+                    .and_then(|(v, rest)| rest.is_empty().then_some(v))
+                    .ok_or_else(|| {
+                        Refusal::new(
+                            crate::core_body::part_a::words::INPUT_UNREADABLE,
+                            "pack.accept_non_widening_upgrades: unreadable arguments",
+                        )
+                    })?;
+            if f.from_outer.by_pack.is_some() {
+                return Err(Refusal::new(
+                    core_pack::words::UPGRADE_WAITS,
+                    "changed declarations of packs wait for the Owner: only the Owner's own pack.accept_non_widening_upgrades takes them",
+                ));
+            }
+            Ok(PowerRequirement::act_power())
+        }
         "grant.pact_disconnect" | "grant.pact_resign" => {
             if holder_person(&cx.actor).is_none() {
                 return Err(Refusal::new(

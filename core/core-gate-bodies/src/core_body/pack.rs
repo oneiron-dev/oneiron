@@ -29,7 +29,8 @@ use core_decls::setting::{CompareRule, PlaceKind, SetBy, SlotStanding, Value, Va
 use core_grant::{HolderPerson, Reach, judge::OwnerAccessIn};
 use core_pack::verbs as pv;
 use core_pack::{
-    AutoLanded, BodyHere, CarriedGive, CatalogueRow, Here, PackState, Verdict, Widening,
+    AutoLanded, BodyHere, CarriedGive, CatalogueRow, Here, PackState, UpgradeAsks, Verdict,
+    Widening,
 };
 use core_pack_api::{ActContext, Declaration, Pin, PlaceFrom, VerbDecl};
 use core_rows::store::{Batch, RowKey, View, Want};
@@ -68,6 +69,10 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb {
             decl: pack_verb(&pv::ACCEPT_UPGRADE),
             run: accept_upgrade,
+        },
+        CoreVerb {
+            decl: pack_verb(&pv::ACCEPT_NON_WIDENING_UPGRADES),
+            run: accept_non_widening_upgrades,
         },
         CoreVerb {
             decl: pack_verb(&pv::LIFT_HOLD),
@@ -316,6 +321,85 @@ impl From<Here> for BodyHereAnswer {
     }
 }
 
+/// Compiled declaration linked into this build that differs from `pin_in_force` and waits for
+/// acceptance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingCompiledUpgrade {
+    /// Exact `(pack, version, hash)` pin of the waiting compiled declaration.
+    pub pin: Pin,
+    /// True iff this waiting upgrade is eligible to land without asking more (`core_pack::can_auto_land`
+    /// on an active, non-split-pin pack whose compiled body is present here).
+    pub can_auto_land: bool,
+    /// What the waiting declaration asks beyond the pin in force (empty when `can_auto_land` holds).
+    pub asks: UpgradeAsks,
+}
+
+/// Input of `pack.accept_non_widening_upgrades`: exact `(pack, pin)` entries as the list read gave
+/// them. Only named packs whose waiting compiled pin matches `(name, version, hash)` and passes
+/// `core_pack::can_auto_land` are landed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptNonWideningUpgradesArgs {
+    pub upgrades: Vec<Pin>,
+}
+
+/// One pack upgrade landed by `pack.accept_non_widening_upgrades`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandedUpgrade {
+    pub pack: Name,
+    pub from: core_pack_api::Version,
+    pub to: core_pack_api::Version,
+    pub pin: Pin,
+}
+
+/// Why a named `(pack, pin)` in `pack.accept_non_widening_upgrades` was NOT landed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpgradeSkipReason {
+    /// The same pack was named more than once in one act.
+    Duplicate,
+    /// Reserved core or notion name.
+    ReservedName,
+    /// The pack is not installed in this vault.
+    NotInstalled,
+    /// The pack's catalogue row or held declaration cannot be read or proved.
+    RowUnreadable,
+    /// The pack is not active (`Off`, `Removed`, or `Candidate`).
+    NotActive,
+    /// The pack has pins standing apart; explicit `pack.accept_upgrade` is required.
+    SplitPin,
+    /// This build links no compiled declaration for this pack.
+    NotLinkedHere,
+    /// The pack is not waiting for an upgrade on this build (the linked pin is already in force).
+    NotWaiting,
+    /// The waiting compiled declaration linked in this build does not match the named `(pack, version, hash)`.
+    PinMismatch { waiting: Pin },
+    /// The linked declaration is not strictly newer than the version in force.
+    NotNewer { in_force: core_pack_api::Version },
+    /// The compiled body for the named pin is not present on this machine.
+    BodyNotHere,
+    /// The upgrade asks beyond the version in force (`!core_pack::can_auto_land`); stays waiting
+    /// for `pack.accept_upgrade`.
+    Widening { asks: UpgradeAsks },
+    /// Failed catalogue or table install check.
+    CheckFailed,
+}
+
+/// One named `(pack, pin)` left unlanded by `pack.accept_non_widening_upgrades`, with why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedUpgrade {
+    pub pack: Name,
+    pub named: Pin,
+    pub reason: UpgradeSkipReason,
+    pub why: String,
+}
+
+/// Output of `pack.accept_non_widening_upgrades`: every pack landed (`from -> to`) and every named
+/// pack left waiting or skipped (with why, and with what it asks when widening).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptNonWideningUpgradesAnswer {
+    pub landed: Vec<LandedUpgrade>,
+    pub skipped: Vec<SkippedUpgrade>,
+}
+
 /// One pack of the catalogue, as an agent is told it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogueEntry {
@@ -334,6 +418,10 @@ pub struct CatalogueEntry {
     /// machine (`from -> to`), sorted by version.
     #[serde(default)]
     pub auto_landed: Vec<AutoLanded>,
+    /// Compiled pack declaration linked into this build that differs from `pin_in_force` and waits
+    /// for acceptance (gives the exact `(pack, pin)` for `pack.accept_non_widening_upgrades`).
+    #[serde(default)]
+    pub waiting_compiled_upgrade: Option<WaitingCompiledUpgrade>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -414,18 +502,53 @@ impl NotHereListed {
 }
 
 /// The catalogue as an agent is told it. With the bodies this machine has, each pack says whether
-/// its verbs run here (PK-4); without them, `here` is not known.
-pub(crate) fn listing(view: &dyn View, bodies: Option<&[BodyHere]>) -> CatalogueListing {
+/// its verbs run here (PK-4); with the compiled declarations this build links, waiting upgrades
+/// expose their exact `(pack, pin)` and whether `core_pack::can_auto_land` admits them.
+pub(crate) fn listing(
+    view: &dyn View,
+    bodies: Option<&[BodyHere]>,
+    compiled: Option<&[Declaration]>,
+) -> CatalogueListing {
     let (rows, unreadable) = core_pack::read_catalogue(view);
     let auto_landed_all = core_pack::read_auto_landed(view);
     let packs = rows
         .into_iter()
         .map(|row| {
             let pin_in_force = row.pin_in_force();
-            let setting_classes_asked = pin_in_force
+            let in_force_decl = pin_in_force
                 .as_ref()
-                .and_then(|pin| row.declaration(&pin.hash).ok())
-                .map(|decl| decl.trust_asked.setting_classes.into_iter().collect());
+                .and_then(|pin| row.declaration(&pin.hash).ok());
+            let setting_classes_asked = in_force_decl
+                .as_ref()
+                .map(|decl| decl.trust_asked.setting_classes.iter().cloned().collect());
+            let waiting_compiled_upgrade = compiled
+                .filter(|_| matches!(row.state, PackState::Active | PackState::Off))
+                .and_then(|cs| {
+                    let pin = pin_in_force.as_ref()?;
+                    let old = in_force_decl.as_ref()?;
+                    let linked = cs
+                        .iter()
+                        .find(|d| d.name == *row.name() && d.pin() != *pin)?;
+                    let body_ok = !linked.body.carries_code()
+                        || bodies.is_none_or(|bs| {
+                            bs.iter().any(|b| {
+                                b.name == linked.name
+                                    && b.version == linked.version
+                                    && b.hash == linked.content_hash()
+                            })
+                        });
+                    let can_auto_land = row.state == PackState::Active
+                        && row.apart.is_none()
+                        && !core_pack::is_reserved(row.name())
+                        && old.pin() == *pin
+                        && body_ok
+                        && core_pack::can_auto_land(old, linked);
+                    Some(WaitingCompiledUpgrade {
+                        pin: linked.pin(),
+                        can_auto_land,
+                        asks: core_pack::upgrade_asks(old, linked),
+                    })
+                });
             let in_force_versions: BTreeSet<_> = row
                 .was_in_force()
                 .into_iter()
@@ -450,6 +573,7 @@ pub(crate) fn listing(view: &dyn View, bodies: Option<&[BodyHere]>) -> Catalogue
                 here: bodies.map(|b| core_pack::here(&row, b).into()),
                 setting_classes_asked,
                 auto_landed,
+                waiting_compiled_upgrade,
             }
         })
         .collect();
@@ -1088,6 +1212,408 @@ fn accepted(
     })
 }
 
+fn decode_batch_args(
+    cx: &ActContext,
+    input: &[u8],
+) -> Result<AcceptNonWideningUpgradesArgs, Refusal> {
+    let raw = frame_args(&pack_verb(&pv::ACCEPT_NON_WIDENING_UPGRADES), cx, input)?;
+    postcard::take_from_bytes(&raw)
+        .ok()
+        .and_then(|(v, rest)| rest.is_empty().then_some(v))
+        .ok_or_else(|| {
+            Refusal::new(
+                super::words::INPUT_UNREADABLE,
+                "pack.accept_non_widening_upgrades: unreadable arguments",
+            )
+        })
+}
+
+fn describe_upgrade_asks(
+    pack: &Name,
+    to: core_pack_api::Version,
+    from: core_pack_api::Version,
+    asks: &UpgradeAsks,
+) -> String {
+    let detail = asks.summary();
+    if detail.is_empty() {
+        format!("the upgrade of {pack} {to} asks beyond {from} and waits for pack.accept_upgrade")
+    } else {
+        format!(
+            "the upgrade of {pack} {to} asks beyond {from} ({detail}) and waits for pack.accept_upgrade"
+        )
+    }
+}
+
+/// Gate-less bench body of `pack.accept_non_widening_upgrades`; through `Gate::call`,
+/// [`accept_non_widening_upgrades_with`] runs with the build's compiled declarations and bodies.
+fn accept_non_widening_upgrades(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    accept_non_widening_upgrades_with(
+        cx,
+        view,
+        input,
+        facts,
+        &[],
+        &[],
+        |_| None,
+        |_| Ok(facts.tables.clone()),
+    )
+}
+
+fn skipped_upgrade(
+    named: Pin,
+    reason: UpgradeSkipReason,
+    why: impl Into<String>,
+) -> SkippedUpgrade {
+    SkippedUpgrade {
+        pack: named.name.clone(),
+        named,
+        reason,
+        why: why.into(),
+    }
+}
+
+fn check_proved_catalogue_base(
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    named: &Pin,
+    linked: &Declaration,
+    saved_proved: &impl Fn(&Name) -> Option<core_rows::store::Row>,
+) -> Result<(), SkippedUpgrade> {
+    if !facts.folded.rooted {
+        return Ok(());
+    }
+    let row_key = core_pack::row_key(&named.name);
+    let current_proved = view.get(&row_key).is_some_and(|current| {
+        facts
+            .folded
+            .pins
+            .get(&named.name)
+            .is_some_and(|pins| core_pack::proved_by_installs(&row_key, &current, pins))
+    });
+    if current_proved {
+        return Ok(());
+    }
+    let Some(saved) = saved_proved(&named.name) else {
+        return Ok(());
+    };
+    let Some(base_decl) = core_pack::read_body(&saved.body).and_then(|saved_body| {
+        saved_body
+            .declaration(&saved_body.choice.pin.hash)
+            .ok()
+            .filter(|d| d.pin() == saved_body.choice.pin)
+    }) else {
+        return Err(skipped_upgrade(
+            named.clone(),
+            UpgradeSkipReason::RowUnreadable,
+            "saved Owner-proved catalogue row is unreadable",
+        ));
+    };
+    if !core_pack::can_auto_land(&base_decl, linked) {
+        let asks = core_pack::upgrade_asks(&base_decl, linked);
+        let why = format!(
+            "widens beyond last Owner-proved declaration ({}): {}",
+            base_decl.version,
+            describe_upgrade_asks(&linked.name, linked.version, base_decl.version, &asks)
+        );
+        return Err(skipped_upgrade(
+            named.clone(),
+            UpgradeSkipReason::Widening { asks },
+            why,
+        ));
+    }
+    Ok(())
+}
+
+fn classify_named_upgrade<'a>(
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    named: &Pin,
+    seen_packs: &mut BTreeSet<Name>,
+    compiled: &'a [Declaration],
+    bodies: &[Pin],
+    saved_proved: &impl Fn(&Name) -> Option<core_rows::store::Row>,
+) -> Result<&'a Declaration, SkippedUpgrade> {
+    if !seen_packs.insert(named.name.clone()) {
+        return Err(skipped_upgrade(
+            named.clone(),
+            UpgradeSkipReason::Duplicate,
+            "pack was named more than once in the same act",
+        ));
+    }
+    if core_pack::is_reserved(&named.name) {
+        return Err(skipped_upgrade(
+            named.clone(),
+            UpgradeSkipReason::ReservedName,
+            "core or notion name cannot be upgraded as a pack",
+        ));
+    }
+    let row = match core_pack::read_row(view, &named.name) {
+        Ok(Some((_, row))) => row,
+        Ok(None) => {
+            return Err(skipped_upgrade(
+                named.clone(),
+                UpgradeSkipReason::NotInstalled,
+                "pack is not installed in this vault",
+            ));
+        }
+        Err(r) => {
+            return Err(skipped_upgrade(
+                named.clone(),
+                UpgradeSkipReason::RowUnreadable,
+                r.why,
+            ));
+        }
+    };
+    if row.state != PackState::Active {
+        return Err(skipped_upgrade(
+            named.clone(),
+            UpgradeSkipReason::NotActive,
+            format!("pack is {:?}, not active", row.state),
+        ));
+    }
+    if row.apart.is_some() {
+        return Err(skipped_upgrade(
+            named.clone(),
+            UpgradeSkipReason::SplitPin,
+            "pack has pins standing apart; use pack.accept_upgrade to pick explicitly",
+        ));
+    }
+    let Some(pin_in_force) = row.pin_in_force() else {
+        return Err(skipped_upgrade(
+            named.clone(),
+            UpgradeSkipReason::NotActive,
+            "pack has no pin in force",
+        ));
+    };
+    let Some(linked) = compiled.iter().find(|d| d.name == named.name) else {
+        return Err(skipped_upgrade(
+            named.clone(),
+            UpgradeSkipReason::NotLinkedHere,
+            "this build links no compiled declaration for this pack",
+        ));
+    };
+    let linked_pin = linked.pin();
+    if linked_pin == pin_in_force {
+        let why = if *named == pin_in_force {
+            format!(
+                "{} {} is already in force and not waiting",
+                named.name, pin_in_force.version
+            )
+        } else {
+            format!(
+                "{} is not waiting on this build ({} is in force and linked; named {} {})",
+                named.name,
+                pin_in_force.version,
+                named.version,
+                named.hash.short()
+            )
+        };
+        return Err(skipped_upgrade(
+            named.clone(),
+            UpgradeSkipReason::NotWaiting,
+            why,
+        ));
+    }
+    if linked_pin != *named {
+        return Err(skipped_upgrade(
+            named.clone(),
+            UpgradeSkipReason::PinMismatch {
+                waiting: linked_pin.clone(),
+            },
+            format!(
+                "waiting declaration for {} is {} ({}), which does not match named {} ({})",
+                named.name,
+                linked_pin.version,
+                linked_pin.hash.short(),
+                named.version,
+                named.hash.short()
+            ),
+        ));
+    }
+    if linked.version <= pin_in_force.version {
+        return Err(skipped_upgrade(
+            named.clone(),
+            UpgradeSkipReason::NotNewer {
+                in_force: pin_in_force.version,
+            },
+            format!(
+                "{} {} is not newer than version in force {}",
+                linked.name, linked.version, pin_in_force.version
+            ),
+        ));
+    }
+    if linked.body.carries_code() && !bodies.iter().any(|b| *b == linked_pin) {
+        return Err(skipped_upgrade(
+            named.clone(),
+            UpgradeSkipReason::BodyNotHere,
+            format!(
+                "compiled body for {} {} is not on this machine",
+                linked.name, linked.version
+            ),
+        ));
+    }
+    let old = match row.declaration(&pin_in_force.hash) {
+        Ok(d) if d.pin() == pin_in_force => d,
+        _ => {
+            return Err(skipped_upgrade(
+                named.clone(),
+                UpgradeSkipReason::RowUnreadable,
+                "held declaration does not match pin in force",
+            ));
+        }
+    };
+    if !core_pack::can_auto_land(&old, linked) {
+        let asks = core_pack::upgrade_asks(&old, linked);
+        let why = describe_upgrade_asks(&linked.name, linked.version, old.version, &asks);
+        return Err(skipped_upgrade(
+            named.clone(),
+            UpgradeSkipReason::Widening { asks },
+            why,
+        ));
+    }
+    check_proved_catalogue_base(view, facts, named, linked, saved_proved)?;
+    Ok(linked)
+}
+
+fn facts_with_tables<'a>(facts: &CoreFacts<'a>, tables: &'a core_pack::Tables) -> CoreFacts<'a> {
+    CoreFacts {
+        folded: facts.folded,
+        tables,
+        machine: facts.machine,
+        copy: facts.copy,
+        times: facts.times,
+        signer: facts.signer,
+        large_bytes_of: facts.large_bytes_of,
+        called_by: facts.called_by,
+        parent_fields: facts.parent_fields,
+        children_in_vault: facts.children_in_vault,
+        grant_basis: facts.grant_basis.clone(),
+        heard_rows: facts.heard_rows,
+    }
+}
+
+fn land_one_in_batch(
+    cx: &ActContext,
+    over: &mut core_gate_read::overlay::Overlay<'_>,
+    pass_facts: &CoreFacts<'_>,
+    linked: &Declaration,
+) -> Result<(LandedUpgrade, Batch, Option<crate::types::ActDraft>), Refusal> {
+    let (record, pack_batch) = core_pack::accept_non_widening(over, linked, cx.place)?;
+    let due = first_due_rows(over, pass_facts, linked)?;
+    let staged = text_update::staged(cx, over, pass_facts, linked);
+    let taken = over.take_in(pack_batch.and(due).and(staged));
+    let landed = LandedUpgrade {
+        pack: record.pack,
+        from: record.from,
+        to: record.to,
+        pin: linked.pin(),
+    };
+    Ok((landed, taken, install_act(pass_facts, Some(linked.pin()))))
+}
+
+/// `pack.accept_non_widening_upgrades`: in ONE act, takes every named waiting compiled pack
+/// upgrade whose exact `(pack, pin)` (version + hash) matches the build's waiting declaration and
+/// passes `core_pack::can_auto_land` (the exact same judge as `auto_land_packs`). Widening,
+/// pin-mismatched, or otherwise ineligible packs stay waiting and are named in the answer with
+/// why; unnamed waiting packs are never touched.
+#[allow(clippy::too_many_arguments)]
+pub fn accept_non_widening_upgrades_with(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+    compiled: &[Declaration],
+    bodies: &[Pin],
+    saved_proved: impl Fn(&Name) -> Option<core_rows::store::Row>,
+    rebuild_tables: impl Fn(&dyn View) -> Result<core_pack::Tables, Refusal>,
+) -> Result<CoreAnswer, Refusal> {
+    let args = decode_batch_args(cx, input)?;
+    if facts.called_by.is_some() || !facts.grant_basis().is_granted() {
+        return Err(Refusal::new(
+            core_pack::words::UPGRADE_WAITS,
+            "changed declarations of packs wait for the Owner: only the Owner's own pack.accept_non_widening_upgrades takes them",
+        ));
+    }
+
+    let mut over = core_gate_read::overlay::Overlay::new(view);
+    let mut seen_packs: BTreeSet<Name> = BTreeSet::new();
+    let mut skipped = Vec::new();
+    let mut pending: Vec<(Pin, &Declaration)> = Vec::new();
+    for named in args.upgrades {
+        match classify_named_upgrade(
+            &over,
+            facts,
+            &named,
+            &mut seen_packs,
+            compiled,
+            bodies,
+            &saved_proved,
+        ) {
+            Ok(linked) => pending.push((named, linked)),
+            Err(skip) => skipped.push(skip),
+        }
+    }
+
+    let mut total_batch = Batch::new();
+    let mut total_acts = Vec::new();
+    let mut landed = Vec::new();
+    let mut owned_tables: Option<core_pack::Tables> = None;
+    let mut last_errors: Vec<(Pin, String)> = Vec::new();
+    for _pass in 0..pending.len().max(1) {
+        if pending.is_empty() {
+            break;
+        }
+        let mut next_pending = Vec::new();
+        let mut next_errors = Vec::new();
+        let mut landed_in_pass = false;
+        for (named, linked) in pending {
+            let pass_facts =
+                facts_with_tables(facts, owned_tables.as_ref().unwrap_or(facts.tables));
+            if let Err(r) = check_install(&over, &pass_facts, linked) {
+                next_errors.push((named.clone(), r.why));
+                next_pending.push((named, linked));
+                continue;
+            }
+            match land_one_in_batch(cx, &mut over, &pass_facts, linked) {
+                Ok((entry, taken, act)) => {
+                    total_batch = total_batch.and(taken);
+                    total_acts.extend(act);
+                    landed.push(entry);
+                    landed_in_pass = true;
+                }
+                Err(r) => skipped.push(skipped_upgrade(
+                    named,
+                    UpgradeSkipReason::CheckFailed,
+                    r.why,
+                )),
+            }
+        }
+        pending = next_pending;
+        last_errors = next_errors;
+        if !landed_in_pass || pending.is_empty() {
+            break;
+        }
+        match rebuild_tables(&over) {
+            Ok(rebuilt) => owned_tables = Some(rebuilt),
+            Err(_) => break,
+        }
+    }
+    for (named, why) in last_errors {
+        skipped.push(skipped_upgrade(named, UpgradeSkipReason::CheckFailed, why));
+    }
+
+    let seen = AcceptNonWideningUpgradesAnswer { landed, skipped };
+    Ok(CoreAnswer {
+        acts: total_acts,
+        ..answer(&seen, total_batch)
+    })
+}
+
 fn lift_hold(
     cx: &ActContext,
     view: &dyn View,
@@ -1178,7 +1704,27 @@ pub fn listing_here(
     verbs: &crate::verbs::VerbTable,
     bodies: &[BodyHere],
 ) -> CatalogueListing {
-    let mut out = listing(view, Some(bodies));
+    listing_here_inner(view, verbs, bodies, None)
+}
+
+/// [`listing_here`] enriched with this build's linked compiled declarations so each waiting
+/// upgrade carries its exact `(pack, pin)` and `can_auto_land` / `asks` status.
+pub fn listing_here_with_compiled(
+    view: &dyn View,
+    verbs: &crate::verbs::VerbTable,
+    bodies: &[BodyHere],
+    compiled: &[Declaration],
+) -> CatalogueListing {
+    listing_here_inner(view, verbs, bodies, Some(compiled))
+}
+
+fn listing_here_inner(
+    view: &dyn View,
+    verbs: &crate::verbs::VerbTable,
+    bodies: &[BodyHere],
+    compiled: Option<&[Declaration]>,
+) -> CatalogueListing {
+    let mut out = listing(view, Some(bodies), compiled);
     for entry in &mut out.packs {
         if let Some(here) = verbs.here_of(&entry.name) {
             entry.here = Some(here.into());
@@ -1351,7 +1897,7 @@ fn list_catalogue(
     _facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let Nothing = args(&list_catalogue_decl(), cx, input)?;
-    Ok(read_answer(&listing(view, None)))
+    Ok(read_answer(&listing(view, None, None)))
 }
 
 // Outside the Gate step the body has the actor's signer, not the judged proof.
@@ -1739,6 +2285,39 @@ mod tests {
         assert_eq!(install.owner, core_pack::CORE);
         assert!(install.writes);
     }
+
+    #[test]
+    fn batch_accept_body_requires_direct_granted_caller_and_valid_args() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        let member = b.person("member", PersonKind::Human);
+        b.owner(owner);
+        let empty = AcceptNonWideningUpgradesArgs {
+            upgrades: Vec::new(),
+        };
+        assert_eq!(
+            b.call(&pv::ACCEPT_NON_WIDENING_UPGRADES, member, world(), &empty)
+                .unwrap_err()
+                .word,
+            core_pack::words::UPGRADE_WAITS
+        );
+        assert_eq!(
+            b.call_raw(
+                &pv::ACCEPT_NON_WIDENING_UPGRADES,
+                owner,
+                world(),
+                vec![9, 8, 7]
+            )
+            .unwrap_err()
+            .word,
+            super::super::words::INPUT_UNREADABLE
+        );
+        let ans: AcceptNonWideningUpgradesAnswer = output(
+            &b.call(&pv::ACCEPT_NON_WIDENING_UPGRADES, owner, world(), &empty)
+                .unwrap(),
+        );
+        assert!(ans.landed.is_empty() && ans.skipped.is_empty());
+    }
 }
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
@@ -1747,6 +2326,10 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     // A declaration's canonical bytes (`Declaration::decode`), taken as they come: the door's `linked` gives them.
     w.bytes(Name::new("pack.declaration"));
     w.form::<CatalogueAnswer>(Name::new("pack.catalogue_row"));
+    w.form::<AcceptNonWideningUpgradesArgs>(Name::new("pack.accept_non_widening_upgrades_args"));
+    w.form::<AcceptNonWideningUpgradesAnswer>(Name::new(
+        "pack.accept_non_widening_upgrades_answer",
+    ));
     w.form::<Name>(Name::new("pack.name"));
     w.form::<CatalogueListing>(F_CATALOGUE);
     w.form::<Vec<VerbListed>>(F_VERBS);

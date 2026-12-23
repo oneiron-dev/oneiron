@@ -3908,6 +3908,25 @@ fn run_body_with_input(
             } else if *verb == crate::core_body::part_a::memory::VECTOR_STATUS {
                 let bound = gate.bound_index_space();
                 crate::core_body::part_a::memory::vector_status(&view, bound)
+            } else if *verb == core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES {
+                let bodies: Vec<core_pack_api::Pin> = gate.bodies.iter().map(|b| b.pin()).collect();
+                crate::core_body::part_a::pack::accept_non_widening_upgrades_with(
+                    &cx,
+                    &view,
+                    &f.input,
+                    &facts,
+                    &gate.compiled,
+                    &bodies,
+                    |pack| crate::open::read_proved_catalogue(&read.snapshot, pack),
+                    |over| {
+                        let core = crate::tables::core_decl()?;
+                        let mut tables =
+                            crate::tables::open_tables_from(&core, &gate.compiled, over)?.tables;
+                        tables.line_raise_allowed = gate.line_raise_allowed;
+                        tables.texts.linked = gate.tables.texts.linked.clone();
+                        Ok(tables)
+                    },
+                )?
             } else {
                 body(&cx, &view, &f.input, &facts)?
             };

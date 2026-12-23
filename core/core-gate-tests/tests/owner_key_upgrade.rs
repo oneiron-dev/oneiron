@@ -9,17 +9,20 @@ use core_decls::pack::keys::ASK_ON_EVERY_UPGRADE;
 use core_decls::schedule::{JobDecl, LapseAfter, When};
 use core_decls::setting::{CompareRule, KeyDecl, Value};
 use core_gate::core_body::part_a::pack::{
-    CatalogueAnswer, CatalogueEntry, CatalogueListing, LIST_CATALOGUE, Nothing, RECORD_VERDICT,
-    VerdictArgs,
+    AcceptNonWideningUpgradesAnswer, AcceptNonWideningUpgradesArgs, CatalogueAnswer,
+    CatalogueEntry, CatalogueListing, LIST_CATALOGUE, LandedUpgrade, Nothing, RECORD_VERDICT,
+    UpgradeSkipReason, VerdictArgs,
 };
-use core_gate::words::{NO_SUCH_VERB, NOT_AVAILABLE_HERE};
+use core_gate::words::{INPUT_UNREADABLE, NO_SUCH_VERB, NOT_AVAILABLE_HERE};
 use core_gate::{CallAnswer, CallReq};
 use core_grant::Giver;
-use core_pack::verbs::{ACCEPT_UPGRADE, REMOVE, SWITCH_OFF, SWITCH_ON, UPGRADE};
-use core_pack::words::{DECLARATION_UNREADABLE, VERSION_NOT_NEWER};
+use core_pack::verbs::{
+    ACCEPT_NON_WIDENING_UPGRADES, ACCEPT_UPGRADE, REMOVE, SWITCH_OFF, SWITCH_ON, UPGRADE,
+};
+use core_pack::words::{DECLARATION_UNREADABLE, UPGRADE_WAITS, VERSION_NOT_NEWER};
 use core_pack::{AutoLanded, PackState, Verdict, WORK_TEST_RUN, grant_counts, read_row};
-use core_pack_api::{ActInput, Version};
-use core_rows::store::View;
+use core_pack_api::{ActInput, FileDecl, Pin, Version, shipped_texts};
+use core_rows::store::{KindDecl, ReaderRule, Shape, View};
 use core_schedule::{DueKey, DueRow, Trigger};
 use core_setting::{DefaultRead, read_default};
 use laboratory::*;
@@ -1393,4 +1396,698 @@ fn auto_landed_peer_preserves_choice_saw_union_in_both_stamp_directions() {
             assert_eq!(d_row.pin_in_force(), Some(v3.0.pin()));
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Obj 47 Row 3 Edge 2: one act takes every named waiting non-widening pack upgrade
+// ---------------------------------------------------------------------------------------------
+
+fn named_pack(pack: &'static str, verb: &'static str, minor: u32, asks: &[Name]) -> Pack {
+    let mut d = declared(Name::new(pack), &[Name::new(verb)]);
+    d.version = Version::new(1, minor, 0);
+    d.grant_asked.powers.insert(powers::READ);
+    d.grant_asked.powers.extend(asks.iter().cloned());
+    pack_of(d, move |_| Ok(says(&minor)))
+}
+
+fn read_u32(lab: &mut Lab, who: &Device, verb: Name) -> Option<u32> {
+    match lab.call(who, verb, &()) {
+        CallAnswer::Refused { refusal, .. } if refusal.word == NOT_AVAILABLE_HERE => None,
+        answer => Some(decode(&done(answer).0)),
+    }
+}
+
+fn batch_accept_req(lab: &mut Lab, upgrades: Vec<Pin>) -> CallReq {
+    let args = AcceptNonWideningUpgradesArgs { upgrades };
+    let frame = ActInput {
+        args: encode(&args),
+        ..ActInput::default()
+    };
+    lab.request(
+        ACCEPT_NON_WIDENING_UPGRADES,
+        frame.encode(),
+        core_gate::open::vault_place(),
+    )
+}
+
+fn batch_accepted(answer: CallAnswer) -> (AcceptNonWideningUpgradesAnswer, usize) {
+    let (output, receipt) = done(answer);
+    (decode(&output), receipt.acts.len())
+}
+
+fn waiting_pins_from_catalogue(lab: &mut Lab, who: Option<&Device>) -> Vec<(Name, Pin, bool)> {
+    let listing: CatalogueListing = lab.read(who, LIST_CATALOGUE, &Nothing);
+    listing
+        .packs
+        .into_iter()
+        .filter_map(|entry| {
+            let waiting = entry.waiting_compiled_upgrade?;
+            Some((entry.name, waiting.pin, waiting.can_auto_land))
+        })
+        .collect()
+}
+
+/// MUST PROVE 1 & 6: with `pack.ask_on_every_upgrade` on and three+ newer non-widening compiled
+/// packs, ONE act takes all named packs (leaving any unnamed waiting pack untouched), names each
+/// pack with the version it left and took, keeps each pack's Grant (no new Grant given), owes
+/// `WORK_TEST_RUN` whose verdict lands on each active row on tick, and replicates cleanly to peers.
+#[test]
+fn batch_accept_lands_three_non_widening_upgrades_in_one_act_preserving_grants_and_test_runs() {
+    const P1: Name = Name::new("beacon");
+    const V1: Name = Name::new("beacon.ver");
+    const P2: Name = Name::new("compass");
+    const V2: Name = Name::new("compass.ver");
+    const P3: Name = Name::new("harbor");
+    const V3: Name = Name::new("harbor.ver");
+    const P4: Name = Name::new("anchor");
+    const V4: Name = Name::new("anchor.ver");
+
+    let initial = vec![
+        named_pack("beacon", "beacon.ver", 1, &[]),
+        named_pack("compass", "compass.ver", 1, &[]),
+        named_pack("harbor", "harbor.ver", 1, &[]),
+        named_pack("anchor", "anchor.ver", 1, &[]),
+    ];
+    let mut lab = Lab::with_packs(initial);
+    let mina = lab.let_in("Mina", &[V1, V2, V3, V4, powers::READ]);
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    let peer = lab.pair_in_folder();
+
+    let old_grants: Vec<(Name, core_base::fingerprint::Id)> = [P1, P2, P3, P4]
+        .into_iter()
+        .map(|pack| {
+            let standing = lab.gate.folded.grant.standing_of(&pack_holder(&pack));
+            assert_eq!(standing.len(), 1);
+            (pack, standing[0].id.0)
+        })
+        .collect();
+
+    let next_build = vec![
+        named_pack("beacon", "beacon.ver", 2, &[]),
+        named_pack("compass", "compass.ver", 2, &[]),
+        named_pack("harbor", "harbor.ver", 2, &[]),
+        named_pack("anchor", "anchor.ver", 2, &[]),
+    ];
+    let mut lab = lab.reopen_with(next_build.clone());
+    assert_eq!(lab.gate.changed_packs().len(), 4);
+    for verb in [V1, V2, V3, V4] {
+        assert_eq!(read_u32(&mut lab, &mina, verb), None);
+    }
+
+    // Read the exact (pack, pin) entries from `pack.list_catalogue`.
+    let listed = waiting_pins_from_catalogue(&mut lab, OWNER);
+    assert_eq!(listed.len(), 4);
+    assert!(listed.iter().all(|(_, _, ok)| *ok));
+
+    // Name only three of the four packs (leave `anchor` unnamed to verify strict naming).
+    let named_three: Vec<Pin> = listed
+        .iter()
+        .filter(|(name, _, _)| *name != P4)
+        .map(|(_, pin, _)| pin.clone())
+        .collect();
+    assert_eq!(named_three.len(), 3);
+
+    let req = batch_accept_req(&mut lab, named_three.clone());
+    let (ans, acts) = batch_accepted(lab.tell(OWNER, &req));
+    assert_eq!(
+        acts, 3,
+        "one Owner-signed ACT_INSTALL per landed pack in the one commit"
+    );
+    assert!(
+        ans.skipped.is_empty(),
+        "expected no skipped: {:?}",
+        ans.skipped
+    );
+    assert_eq!(
+        ans.landed,
+        vec![
+            LandedUpgrade {
+                pack: P1,
+                from: Version::new(1, 1, 0),
+                to: Version::new(1, 2, 0),
+                pin: next_build[0].0.pin(),
+            },
+            LandedUpgrade {
+                pack: P2,
+                from: Version::new(1, 1, 0),
+                to: Version::new(1, 2, 0),
+                pin: next_build[1].0.pin(),
+            },
+            LandedUpgrade {
+                pack: P3,
+                from: Version::new(1, 1, 0),
+                to: Version::new(1, 2, 0),
+                pin: next_build[2].0.pin(),
+            },
+        ]
+    );
+
+    // All three named packs run at v2 immediately; unnamed `anchor` stays waiting at v1.
+    assert_eq!(read_u32(&mut lab, &mina, V1), Some(2));
+    assert_eq!(read_u32(&mut lab, &mina, V2), Some(2));
+    assert_eq!(read_u32(&mut lab, &mina, V3), Some(2));
+    assert_eq!(read_u32(&mut lab, &mina, V4), None);
+    let still_waiting = lab.gate.changed_packs();
+    assert_eq!(still_waiting.len(), 1);
+    assert_eq!(still_waiting[0].pack, P4);
+
+    // Grants preserved (PK-6, no new Grant given) and WORK_TEST_RUN owed for each landed pack.
+    let markers = lab.gate.store.markers(&WORK_TEST_RUN);
+    for (pack, old_grant_id) in &old_grants[..3] {
+        let standing = lab.gate.folded.grant.standing_of(&pack_holder(pack));
+        assert_eq!(standing.len(), 1, "{pack}: no new Grant given");
+        let (_, row) = read_row(&lab.gate.store.snapshot(), pack).unwrap().unwrap();
+        assert!(
+            grant_counts(&row, *old_grant_id),
+            "{pack}: old pin Grant counts under new pin"
+        );
+        assert!(
+            markers.iter().any(|m| m.key == pack.as_str().as_bytes()),
+            "{pack}: owes WORK_TEST_RUN"
+        );
+    }
+
+    // Tick runs owed tests and records passing verdicts on all three active rows.
+    let ticked = lab.tick();
+    assert!(ticked.refused.is_empty(), "{:?}", ticked.refused);
+    assert!(lab.gate.store.markers(&WORK_TEST_RUN).is_empty());
+    let listing: CatalogueListing = lab.read(OWNER, LIST_CATALOGUE, &Nothing);
+    for (idx, pack) in [P1, P2, P3].into_iter().enumerate() {
+        let entry = listing.packs.iter().find(|p| p.name == pack).unwrap();
+        assert_eq!(entry.pin_in_force, Some(next_build[idx].0.pin()));
+        assert_eq!(entry.waiting_compiled_upgrade, None);
+        assert!(entry.auto_landed.is_empty());
+        assert_eq!(
+            entry.verdict,
+            Some(Verdict {
+                hash: next_build[idx].0.content_hash(),
+                passed: true,
+            })
+        );
+    }
+
+    // Replicates cleanly to a peer opening the same build with no split-pins.
+    let mut peer = peer.reopen_with(next_build.clone());
+    lab.exchange(&mut peer.gate);
+    assert_eq!(read_u32(&mut peer, &mina, V1), Some(2));
+    assert_eq!(read_u32(&mut peer, &mina, V2), Some(2));
+    assert_eq!(read_u32(&mut peer, &mina, V3), Some(2));
+    assert_eq!(read_u32(&mut peer, &mina, V4), None);
+
+    // Accepting the 4th waiting pack leaves nothing waiting anywhere.
+    let anchor_pin = still_waiting[0].linked_pin.clone();
+    let req4 = batch_accept_req(&mut lab, vec![anchor_pin]);
+    let (ans4, acts4) = batch_accepted(lab.tell(OWNER, &req4));
+    assert_eq!((ans4.landed.len(), ans4.skipped.len(), acts4), (1, 0, 1));
+    assert!(lab.gate.changed_packs().is_empty());
+    assert!(waiting_pins_from_catalogue(&mut lab, OWNER).is_empty());
+}
+
+/// MUST PROVE 2: exact `(pack, pin)` TOCTOU safety — version mismatch (newer build opened in
+/// between), same-version different-hash mismatch, another machine running another build,
+/// not-waiting pack, uninstalled pack, and duplicate pack entries are NEVER landed and are each
+/// named in the answer with why.
+#[test]
+fn batch_accept_toctou_pin_mismatch_and_not_waiting_stay_unlanded() {
+    const P1: Name = Name::new("beacon");
+    const V1: Name = Name::new("beacon.ver");
+    const P2: Name = Name::new("compass");
+    const V2: Name = Name::new("compass.ver");
+    const P3: Name = Name::new("harbor");
+    const V3: Name = Name::new("harbor.ver");
+    const GHOST: Name = Name::new("ghost");
+
+    let build_v1 = vec![
+        named_pack("beacon", "beacon.ver", 1, &[]),
+        named_pack("compass", "compass.ver", 1, &[]),
+        named_pack("harbor", "harbor.ver", 1, &[]),
+    ];
+    let mut lab = Lab::with_packs(build_v1.clone());
+    let mina = lab.let_in("Mina", &[V1, V2, V3, powers::READ]);
+    let owner_dev = lab.next_owner_device();
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    let mut peer_on_v1 = lab.pair_in_folder();
+
+    // Machine A opens build_v2: Owner reads waiting pins for beacon@1.2, compass@1.2, harbor@1.2.
+    let build_v2 = vec![
+        named_pack("beacon", "beacon.ver", 2, &[]),
+        named_pack("compass", "compass.ver", 2, &[]),
+        named_pack("harbor", "harbor.ver", 2, &[]),
+    ];
+    let mut lab = lab.reopen_with(build_v2.clone());
+    let saw_at_v2 = waiting_pins_from_catalogue(&mut lab, OWNER);
+    let pin_p1_v2 = saw_at_v2
+        .iter()
+        .find(|(n, _, _)| *n == P1)
+        .unwrap()
+        .1
+        .clone();
+    let pin_p2_v2 = saw_at_v2
+        .iter()
+        .find(|(n, _, _)| *n == P2)
+        .unwrap()
+        .1
+        .clone();
+    let pin_p3_v2 = saw_at_v2
+        .iter()
+        .find(|(n, _, _)| *n == P3)
+        .unwrap()
+        .1
+        .clone();
+
+    // Before the act lands, Machine A reopens with a NEW build:
+    // - beacon moved on to 1.3 (version mismatch against named 1.2)
+    // - compass stayed at 1.2 but has a DIFFERENT declaration hash (same version, different hash)
+    // - harbor is still the exact 1.2 pin the Owner saw
+    let mut compass_v2_alt_decl = build_v2[1].0.clone();
+    compass_v2_alt_decl.kinds.push(KindDecl::new(
+        Name::new("compass.extra"),
+        Name::new("compass.extra"),
+        Shape::Table,
+    ));
+    let compass_v2_alt = pack_of(compass_v2_alt_decl, |_| Ok(says(&2u32)));
+    assert_eq!(compass_v2_alt.0.version, pin_p2_v2.version);
+    assert_ne!(compass_v2_alt.0.pin().hash, pin_p2_v2.hash);
+
+    let build_v3 = vec![
+        named_pack("beacon", "beacon.ver", 3, &[]),
+        compass_v2_alt.clone(),
+        build_v2[2].clone(),
+    ];
+    let mut lab = lab.reopen_with(build_v3.clone());
+
+    let ghost_pin = Pin {
+        name: GHOST,
+        version: Version::new(1, 2, 0),
+        hash: pin_p3_v2.hash,
+    };
+    let req = batch_accept_req(
+        &mut lab,
+        vec![
+            pin_p1_v2.clone(),
+            pin_p2_v2.clone(),
+            pin_p3_v2.clone(),
+            pin_p3_v2.clone(), // duplicate
+            ghost_pin.clone(),
+        ],
+    );
+    let (ans, acts) = batch_accepted(lab.tell(OWNER, &req));
+    assert_eq!(acts, 1, "only exact-matching harbor@1.2 lands");
+    assert_eq!(ans.landed.len(), 1);
+    assert_eq!(ans.landed[0].pack, P3);
+    assert_eq!(ans.landed[0].from, Version::new(1, 1, 0));
+    assert_eq!(ans.landed[0].to, Version::new(1, 2, 0));
+
+    // Check every skipped reason.
+    assert_eq!(ans.skipped.len(), 4);
+    let skip_of = |pack: Name| ans.skipped.iter().find(|s| s.pack == pack).unwrap();
+    assert_eq!(
+        skip_of(P1).reason,
+        UpgradeSkipReason::PinMismatch {
+            waiting: build_v3[0].0.pin()
+        }
+    );
+    assert_eq!(
+        skip_of(P2).reason,
+        UpgradeSkipReason::PinMismatch {
+            waiting: compass_v2_alt.0.pin()
+        }
+    );
+    assert_eq!(skip_of(P3).reason, UpgradeSkipReason::Duplicate);
+    assert_eq!(skip_of(GHOST).reason, UpgradeSkipReason::NotInstalled);
+
+    // harbor runs at 2; beacon & compass stay waiting at v1.
+    assert_eq!(read_u32(&mut lab, &mina, V3), Some(2));
+    assert_eq!(read_u32(&mut lab, &mina, V1), None);
+    assert_eq!(read_u32(&mut lab, &mina, V2), None);
+
+    // Naming harbor@1.2 again now reports NotWaiting.
+    let again = batch_accept_req(&mut lab, vec![pin_p3_v2.clone()]);
+    let (ans_again, acts_again) = batch_accepted(lab.tell(OWNER, &again));
+    assert_eq!((ans_again.landed.len(), acts_again), (0, 0));
+    assert_eq!(ans_again.skipped.len(), 1);
+    assert_eq!(ans_again.skipped[0].reason, UpgradeSkipReason::NotWaiting);
+
+    // Another machine running the older build (v1, not waiting) lands nothing when handed v2 pins.
+    let peer_req = batch_accept_req(&mut peer_on_v1, vec![pin_p1_v2.clone()]);
+    let (peer_ans, peer_acts) = batch_accepted(peer_on_v1.tell(&owner_dev, &peer_req));
+    assert_eq!((peer_ans.landed.len(), peer_acts), (0, 0));
+    assert_eq!(peer_ans.skipped.len(), 1);
+    assert_eq!(peer_ans.skipped[0].reason, UpgradeSkipReason::NotWaiting);
+    assert_eq!(read_u32(&mut peer_on_v1, &mina, V1), Some(1));
+}
+
+/// MUST PROVE 3: widening upgrades of ALL four `can_auto_land` classes (new power, looser reader
+/// rule, changed Owner-only shipped text, wider surface) stay waiting and are named in the answer
+/// with what they ask, while non-widening packs in the same batch land cleanly; `pack.accept_upgrade`
+/// lands a widening upgrade as today.
+#[test]
+fn batch_accept_leaves_all_four_widening_kinds_waiting_with_asks() {
+    const SAFE: Name = Name::new("safe");
+    const SAFE_V: Name = Name::new("safe.ver");
+    const WPOWER: Name = Name::new("wpower");
+    const WPOWER_V: Name = Name::new("wpower.ver");
+    const WREADER: Name = Name::new("wreader");
+    const WREADER_V: Name = Name::new("wreader.ver");
+    const WTEXT: Name = Name::new("wtext");
+    const WTEXT_V: Name = Name::new("wtext.ver");
+    const WSURFACE: Name = Name::new("wsurface");
+    const WSURFACE_V: Name = Name::new("wsurface.ver");
+
+    let make_wreader = |minor: u32, rule: ReaderRule| {
+        let mut d = declared(WREADER, &[WREADER_V]);
+        d.version = Version::new(1, minor, 0);
+        d.grant_asked.powers.insert(powers::READ);
+        let mut kind = KindDecl::new(
+            Name::new("wreader.note"),
+            Name::new("wreader.note"),
+            Shape::Table,
+        );
+        kind.readers = rule;
+        d.kinds.push(kind);
+        pack_of(d, move |_| Ok(says(&minor)))
+    };
+    let make_wtext = |minor: u32, body: &'static [u8]| {
+        let mut d = declared(WTEXT, &[WTEXT_V]);
+        d.version = Version::new(1, minor, 0);
+        d.grant_asked.powers.insert(powers::READ);
+        let (text_kind, text_def) = shipped_texts(Name::new("wtext.text"), &[]);
+        d.kinds.push(text_kind);
+        d.definitions
+            .push(text_def.for_owners(Name::new("wtext.policy.rules"), "rules.txt"));
+        d.files.push(FileDecl::of("rules.txt", body));
+        pack_of(d, move |_| Ok(says(&minor)))
+    };
+    let make_wsurface = |minor: u32, direct_only: bool| {
+        let mut d = declared(WSURFACE, &[WSURFACE_V]);
+        d.version = Version::new(1, minor, 0);
+        d.grant_asked.powers.insert(powers::READ);
+        if direct_only {
+            d.direct_only.push(WSURFACE_V);
+        }
+        pack_of(d, move |_| Ok(says(&minor)))
+    };
+
+    let build_v1 = vec![
+        named_pack("safe", "safe.ver", 1, &[]),
+        named_pack("wpower", "wpower.ver", 1, &[]),
+        make_wreader(1, ReaderRule::ReadersOfSources),
+        make_wtext(
+            1, b"v1
+",
+        ),
+        make_wsurface(1, true),
+    ];
+    let mut lab = Lab::with_packs(build_v1);
+    let mina = lab.let_in(
+        "Mina",
+        &[
+            SAFE_V,
+            WPOWER_V,
+            WREADER_V,
+            WTEXT_V,
+            WSURFACE_V,
+            powers::READ,
+        ],
+    );
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+
+    let wpower_v2 = named_pack("wpower", "wpower.ver", 2, &[powers::WORK]);
+    let build_v2 = vec![
+        named_pack("safe", "safe.ver", 2, &[]),
+        wpower_v2.clone(),
+        make_wreader(2, ReaderRule::AnyoneInThePlace),
+        make_wtext(
+            2, b"v2
+",
+        ),
+        make_wsurface(2, false),
+    ];
+    let mut lab = lab.reopen_with(build_v2.clone());
+
+    let listed = waiting_pins_from_catalogue(&mut lab, OWNER);
+    assert_eq!(listed.len(), 5);
+    let all_pins: Vec<Pin> = listed.iter().map(|(_, pin, _)| pin.clone()).collect();
+
+    let req = batch_accept_req(&mut lab, all_pins);
+    let (ans, acts) = batch_accepted(lab.tell(OWNER, &req));
+    assert_eq!((ans.landed.len(), ans.skipped.len(), acts), (1, 4, 1));
+    assert_eq!(ans.landed[0].pack, SAFE);
+    assert_eq!(read_u32(&mut lab, &mina, SAFE_V), Some(2));
+
+    let skip_asks = |pack: Name| match &ans.skipped.iter().find(|s| s.pack == pack).unwrap().reason
+    {
+        UpgradeSkipReason::Widening { asks } => asks.clone(),
+        other => panic!("{pack}: expected Widening, got {other:?}"),
+    };
+    assert!(skip_asks(WPOWER).widening.powers.contains(&powers::WORK));
+    assert_eq!(
+        skip_asks(WREADER).kind_readers_widened,
+        vec![Name::new("wreader.note")]
+    );
+    assert_eq!(
+        skip_asks(WTEXT).owner_only_texts_changed,
+        vec!["rules.txt".to_string()]
+    );
+    assert!(!skip_asks(WSURFACE).surface_widened.is_empty());
+    for s in &ans.skipped {
+        assert!(
+            !s.why.is_empty(),
+            "{}: why must describe what it asks",
+            s.pack
+        );
+    }
+
+    // All 4 widening packs are still waiting; `pack.accept_upgrade` lands `wpower` as today.
+    assert_eq!(lab.gate.changed_packs().len(), 4);
+    for verb in [WPOWER_V, WREADER_V, WTEXT_V, WSURFACE_V] {
+        assert_eq!(read_u32(&mut lab, &mina, verb), None);
+    }
+    let single = accept(&mut lab, &wpower_v2);
+    accepted(lab.tell(OWNER, &single));
+    assert_eq!(read_u32(&mut lab, &mina, WPOWER_V), Some(2));
+    assert_eq!(lab.gate.changed_packs().len(), 3);
+}
+
+/// MUST PROVE 4: ONE judge (`core_pack::can_auto_land`) — for the exact same suite of pack
+/// upgrades (non-widening, all widening categories, older/downgrade, switched-off pack), the
+/// batch act (Setting on) and automatic landing (Setting off) land the exact same set of packs.
+#[test]
+fn batch_accept_and_auto_land_judge_exact_same_set_via_can_auto_land() {
+    const OK1: Name = Name::new("okone");
+    const OK2: Name = Name::new("oktwo");
+    const WIDER: Name = Name::new("wider");
+    const OLDER: Name = Name::new("older");
+    const TURNED_OFF: Name = Name::new("turnedoff");
+
+    let make_suite_v1 = || {
+        let mut old_pack = named_pack("older", "older.ver", 3, &[]);
+        old_pack.0.version = Version::new(1, 3, 0);
+        vec![
+            named_pack("okone", "okone.ver", 1, &[]),
+            named_pack("oktwo", "oktwo.ver", 1, &[]),
+            named_pack("wider", "wider.ver", 1, &[]),
+            old_pack,
+            named_pack("turnedoff", "turnedoff.ver", 1, &[]),
+        ]
+    };
+    let make_suite_v2 = || {
+        vec![
+            named_pack("okone", "okone.ver", 2, &[]),
+            named_pack("oktwo", "oktwo.ver", 2, &[]),
+            named_pack("wider", "wider.ver", 2, &[powers::WORK]),
+            named_pack("older", "older.ver", 2, &[]),
+            named_pack("turnedoff", "turnedoff.ver", 2, &[]),
+        ]
+    };
+
+    // Vault A: Setting OFF -> automatic landing at open.
+    let mut vault_auto = Lab::with_packs(make_suite_v1());
+    vault_auto.owner(SWITCH_OFF, &TURNED_OFF);
+    let vault_auto = vault_auto.reopen_with(make_suite_v2());
+
+    // Vault B: Setting ON -> ONE batch accept act naming all waiting packs from `pack.list_catalogue`.
+    let mut vault_batch = Lab::with_packs(make_suite_v1());
+    vault_batch.owner(SWITCH_OFF, &TURNED_OFF);
+    vault_batch.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    let mut vault_batch = vault_batch.reopen_with(make_suite_v2());
+    let waiting_pins: Vec<Pin> = waiting_pins_from_catalogue(&mut vault_batch, OWNER)
+        .into_iter()
+        .map(|(_, pin, _)| pin)
+        .collect();
+    assert_eq!(waiting_pins.len(), 5);
+    let req = batch_accept_req(&mut vault_batch, waiting_pins);
+    batch_accepted(vault_batch.tell(OWNER, &req));
+
+    // Compare the exact set of packs at v2 (landed) vs still waiting across both vaults.
+    let landed_set = |lab: &Lab| -> std::collections::BTreeSet<Name> {
+        let snap = lab.gate.store.snapshot();
+        [OK1, OK2, WIDER, OLDER, TURNED_OFF]
+            .into_iter()
+            .filter(|pack| {
+                read_row(&snap, pack)
+                    .unwrap()
+                    .unwrap()
+                    .1
+                    .pin_in_force()
+                    .is_some_and(|p| p.version == Version::new(1, 2, 0))
+            })
+            .collect()
+    };
+    let expected: std::collections::BTreeSet<Name> = [OK1, OK2].into_iter().collect();
+    assert_eq!(landed_set(&vault_auto), expected);
+    assert_eq!(landed_set(&vault_batch), expected);
+    assert_eq!(
+        vault_auto
+            .gate
+            .changed_packs()
+            .iter()
+            .map(|c| c.pack.clone())
+            .collect::<std::collections::BTreeSet<_>>(),
+        vault_batch
+            .gate
+            .changed_packs()
+            .iter()
+            .map(|c| c.pack.clone())
+            .collect::<std::collections::BTreeSet<_>>(),
+    );
+}
+
+/// MUST PROVE 5: authorization of `pack.accept_non_widening_upgrades` is IDENTICAL to
+/// `pack.accept_upgrade` (unreadable input refused before hold; ungranted non-Owner holds for
+/// `pack.power.accept_upgrade`; holder of `pack.power.accept_upgrade` alone succeeds even without
+/// ordinary `pack.accept_upgrade`; nested call from a pack is refused with `UPGRADE_WAITS`, even
+/// when invoked by Owner).
+#[test]
+fn batch_accept_authorization_matches_accept_upgrade_identically() {
+    let mut lab = Lab::with_packs(vec![lantern(1, &[]), probe()]);
+    // Notice Mina holds ONLY `LIT` (not even ordinary `pack.accept_upgrade`) and `RELAY`.
+    let mina = lab.let_in("Mina", &[LIT, RELAY]);
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+
+    let v2 = lantern(2, &[]);
+    let mut lab = lab.reopen_with(vec![v2.clone(), probe()]);
+    let v2_pin = v2.0.pin();
+
+    // 1. Unreadable input by non-Owner is refused before any hold (zero state change).
+    let before = lab.footprint();
+    let mut unreadable = batch_accept_req(&mut lab, vec![v2_pin.clone()]);
+    unreadable.input = ActInput {
+        args: vec![9, 8, 7],
+        ..ActInput::default()
+    }
+    .encode();
+    assert_eq!(refused(lab.tell(&mina, &unreadable)).word, INPUT_UNREADABLE);
+    assert_eq!(lab.footprint(), before);
+
+    // 2. Non-Owner without `pack.power.accept_upgrade` holds for missing power; denying lands nothing.
+    let closed_req = batch_accept_req(&mut lab, vec![v2_pin.clone()]);
+    let _ = held(lab.tell(&mina, &closed_req));
+    let ask_id = lab.asks(OWNER)[0].ask;
+    lab.deny_ask(ask_id);
+    assert_eq!(lit(&mut lab, &mina), None);
+
+    // 3. Nested call through a pack (`called_by.is_some()`), EVEN by Owner and even if the probe
+    // pack holds `pack.accept_upgrade` and its opening, is refused with `UPGRADE_WAITS` — exact
+    // same refusal word as `pack.accept_upgrade`.
+    lab.give(
+        pack_holder(&PROBE),
+        &[ACCEPT_UPGRADE, opening_of(&ACCEPT_UPGRADE).1],
+    );
+    let single_frame = ActInput {
+        args: v2.0.encode(),
+        ..ActInput::default()
+    }
+    .encode();
+    let nested_single: Inner = lab.read(
+        OWNER,
+        RELAY,
+        &(ACCEPT_UPGRADE.as_str().to_string(), single_frame),
+    );
+    let nested_batch = lab.through_a_pack(
+        OWNER,
+        ACCEPT_NON_WIDENING_UPGRADES,
+        &AcceptNonWideningUpgradesArgs {
+            upgrades: vec![v2_pin.clone()],
+        },
+    );
+    assert_eq!(nested_single, Inner::Refused(UPGRADE_WAITS));
+    assert_eq!(nested_batch, Inner::Refused(UPGRADE_WAITS));
+    assert_eq!(lit(&mut lab, &mina), None);
+
+    // 4. For-another call (`call_for`) fails with the exact same refusal word as `pack.accept_upgrade`.
+    let for_other_batch = lab.call_for(
+        &mina,
+        core_decls::grant::Holder::person(lab.owner),
+        ACCEPT_NON_WIDENING_UPGRADES,
+        &AcceptNonWideningUpgradesArgs {
+            upgrades: vec![v2_pin.clone()],
+        },
+    );
+    assert_eq!(
+        refused(for_other_batch).word,
+        core_grant::words::MISSING_POWER
+    );
+
+    // 5. Opening `pack.accept_upgrade`'s exact act power (`pack.power.accept_upgrade`) to Mina
+    // lets her call `pack.accept_non_widening_upgrades` and fold `ACT_INSTALL` in a rooted vault.
+    lab.open_to(&mina, &ACCEPT_UPGRADE);
+    let opened_req = batch_accept_req(&mut lab, vec![v2_pin.clone()]);
+    let (ans, acts) = batch_accepted(lab.tell(&mina, &opened_req));
+    assert_eq!((ans.landed.len(), ans.skipped.len(), acts), (1, 0, 1));
+    assert_eq!(lit(&mut lab, &mina), Some(2));
+}
+
+/// Security invariant (parity with `auto_land_candidate`): after a local unproved auto-land
+/// (`v1 -> v2`, where `v2` dropped a `direct_only` verb `V`), turning `pack.ask_on_every_upgrade`
+/// on and invoking `pack.accept_non_widening_upgrades` for `v3` (which re-adds `V` WITHOUT
+/// `direct_only` — non-widening over `v2` but widening over last Owner-proved `v1`) MUST keep `v3`
+/// waiting as `Widening` against `v1`.
+#[test]
+fn batch_accept_refuses_to_smuggle_widening_past_last_owner_proved_declaration() {
+    const GUARD: Name = Name::new("guard");
+    const KEEP: Name = Name::new("guard.keep");
+    const SENSITIVE: Name = Name::new("guard.sensitive");
+
+    let mut d1 = declared(GUARD, &[KEEP, SENSITIVE]);
+    d1.version = Version::new(1, 1, 0);
+    d1.direct_only.push(SENSITIVE);
+    let v1 = pack_of(d1, |_| Ok(says(&1u32)));
+
+    let mut d2 = declared(GUARD, &[KEEP]);
+    d2.version = Version::new(1, 2, 0);
+    let v2 = pack_of(d2, |_| Ok(says(&2u32)));
+
+    let mut d3 = declared(GUARD, &[KEEP, SENSITIVE]);
+    d3.version = Version::new(1, 3, 0);
+    // `SENSITIVE` is NOT in `direct_only` in v3!
+    let v3 = pack_of(d3, |_| Ok(says(&3u32)));
+
+    assert!(core_pack::can_auto_land(&v1.0, &v2.0));
+    assert!(core_pack::can_auto_land(&v2.0, &v3.0));
+    assert!(
+        !core_pack::can_auto_land(&v1.0, &v3.0),
+        "v3 removes direct_only on SENSITIVE relative to Owner-proved v1"
+    );
+
+    // 1. Start on v1 (Owner-proved), auto-land v2 with Setting off (saves proved_catalogue = v1).
+    let lab = Lab::with_packs(vec![v1]);
+    let mut lab = lab.reopen_with(vec![v2]);
+    assert!(lab.gate.changed_packs().is_empty());
+
+    // 2. Turn Setting ON and open v3.
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    let mut lab = lab.reopen_with(vec![v3.clone()]);
+    assert_eq!(lab.gate.changed_packs().len(), 1);
+
+    let req = batch_accept_req(&mut lab, vec![v3.0.pin()]);
+    let (ans, acts) = batch_accepted(lab.tell(OWNER, &req));
+    assert_eq!((ans.landed.len(), acts), (0, 0));
+    assert_eq!(ans.skipped.len(), 1);
+    assert!(
+        matches!(ans.skipped[0].reason, UpgradeSkipReason::Widening { .. }),
+        "expected Widening against Owner-proved v1, got {:?}",
+        ans.skipped[0]
+    );
+    assert_eq!(lab.gate.changed_packs().len(), 1);
 }
