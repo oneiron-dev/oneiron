@@ -1,0 +1,7 @@
+[package]
+name = "neon-decode-room-turn"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false

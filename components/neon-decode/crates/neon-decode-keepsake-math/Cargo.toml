@@ -1,0 +1,7 @@
+[package]
+name = "neon-decode-keepsake-math"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Hot F32 arithmetic kernels for the CPU keepsake forward pass"
+publish = false

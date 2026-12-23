@@ -1,0 +1,22 @@
+[package]
+name = "neon-decode-qwen35-gguf"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "Recipe G GGUF v3 reader, F32 reference and native Apple Metal kernels"
+publish = false
+
+[features]
+default = []
+# Development builds only: the Metal bridge then reads the seven NEON_QWEN35_*
+# tuning and math environment variables (build.rs passes
+# -DNEON_QWEN35_ALLOW_TUNING_ENV=1). Without it they are ignored.
+metal-tuning-env = []
+
+[dependencies]
+neon-decode-keepsake-math = { path = "../neon-decode-keepsake-math" }
+
+# Same pinned implementation the worker already uses for kernel identity.
+[target.'cfg(target_os = "macos")'.dependencies]
+sha2 = "0.10"

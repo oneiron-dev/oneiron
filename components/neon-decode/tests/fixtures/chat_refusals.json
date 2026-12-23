@@ -1,0 +1,113 @@
+[
+  {
+    "chat": {
+      "messages": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "image"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "test"
+        }
+      ]
+    },
+    "error": "System message cannot contain images."
+  },
+  {
+    "chat": {
+      "messages": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "video"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "test"
+        }
+      ]
+    },
+    "error": "System message cannot contain videos."
+  },
+  {
+    "chat": {
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "other"
+            }
+          ]
+        }
+      ]
+    },
+    "error": "Unexpected item type in content."
+  },
+  {
+    "chat": {
+      "messages": [
+        {
+          "role": "user",
+          "content": 17
+        }
+      ]
+    },
+    "error": "Unexpected content type."
+  },
+  {
+    "chat": {
+      "messages": []
+    },
+    "error": "No messages provided."
+  },
+  {
+    "chat": {
+      "messages": [
+        {
+          "role": "system",
+          "content": "test"
+        }
+      ]
+    },
+    "error": "No user query found in messages."
+  },
+  {
+    "chat": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "test"
+        },
+        {
+          "role": "system",
+          "content": "test"
+        }
+      ]
+    },
+    "error": "System message must be at the beginning."
+  },
+  {
+    "chat": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "test"
+        },
+        {
+          "role": "alien",
+          "content": "bad"
+        }
+      ]
+    },
+    "error": "Unexpected message role."
+  }
+]

@@ -1,0 +1,19 @@
+[graph]
+all-features = true
+
+[licenses]
+confidence-threshold = 0.95
+allow = ["Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib"]
+
+[bans]
+deny = [
+    { name = "hf-hub" }, { name = "ureq" }, { name = "reqwest" },
+    { name = "hyper" }, { name = "curl" }, { name = "curl-sys" },
+    { name = "rustls" }, { name = "openssl" }, { name = "native-tls" },
+    { name = "onig" }, { name = "onig_sys" }, { name = "socket2" },
+    { name = "tokio" }, { name = "http" }, { name = "mio" }
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

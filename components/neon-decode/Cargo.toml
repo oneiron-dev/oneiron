@@ -1,0 +1,105 @@
+[package]
+name = "neon-decode"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "Codec v1.3 local decode worker with CPU GGUF keepsakes"
+publish = false
+
+[workspace]
+resolver = "2"
+members = ["crates/neon-decode-keepsake-math", "crates/neon-decode-room-turn", "crates/neon-metal-3abc", "crates/neon-decode-qwen35-gguf"]
+default-members = ["."]
+
+[dependencies]
+neon-decode-qwen35-gguf = { path = "crates/neon-decode-qwen35-gguf", optional = true }
+neon-decode-keepsake-math = { path = "crates/neon-decode-keepsake-math", optional = true }
+neon-decode-room-turn = { path = "crates/neon-decode-room-turn", optional = true }
+neon-metal-3abc = { path = "crates/neon-metal-3abc", optional = true }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1.0.140", features = ["preserve_order"] }
+sha2 = "0.10"
+blake2b_simd = { version = "1.0", default-features = false }
+minijinja = { version = "=2.12.0", default-features = false, features = ["builtins", "macros", "adjacent_loop_items", "serde", "deserialization", "preserve_order"], optional = true }
+minijinja-contrib = { version = "=2.12.0", default-features = false, features = ["pycompat"], optional = true }
+unicode-normalization = { version = "0.1", optional = true }
+unicode-general-category = { version = "1", optional = true }
+tokenizers = { version = "=0.22.2", default-features = false, features = ["fancy-regex"], optional = true }
+
+[features]
+default = []
+qwen35 = ["dep:neon-decode-qwen35-gguf", "mini", "lean"]
+# hf is the offline parity oracle, never in the shipping binary.
+mini = ["dep:minijinja", "dep:minijinja-contrib"]
+lean = ["dep:unicode-normalization", "dep:unicode-general-category"]
+hf = ["dep:tokenizers"]
+keepsake = ["dep:neon-decode-keepsake-math"]
+room-turn = ["dep:neon-decode-room-turn"]
+metal = ["dep:neon-metal-3abc", "room-turn"]
+# Development only: the Qwen3.5 Metal bridge reads its tuning environment
+# variables. Named in `features`, so such a build never carries release pins.
+metal-tuning-env = ["qwen35", "neon-decode-qwen35-gguf/metal-tuning-env"]
+
+[[example]]
+name = "s7_g"
+required-features = ["qwen35"]
+
+[[example]]
+name = "specimen"
+required-features = ["keepsake"]
+
+[[example]]
+name = "record_answer10_wire"
+required-features = ["keepsake"]
+
+[[example]]
+name = "record_answer11_talking_wire"
+required-features = ["keepsake", "qwen35"]
+
+[[example]]
+name = "record_answer13_talking_wire"
+required-features = ["keepsake", "qwen35"]
+
+[[example]]
+name = "make_qwen35_above_pack"
+required-features = ["qwen35"]
+
+# Keep the component suite at the same optimization level as its own workspace.
+[profile.test.package.neon-decode-qwen35-gguf]
+opt-level = 2
+
+[profile.test.package.neon-decode-keepsake-math]
+opt-level = 2
+
+[profile.test.package.neon-decode-room-turn]
+opt-level = 2
+
+[profile.test.package.neon-metal-3abc]
+opt-level = 2
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# The arithmetic of the CPU decode paths. Everything else stays small.
+[profile.release.package.neon-decode-keepsake-math]
+opt-level = 3
+
+[profile.release.package.neon-decode-qwen35-gguf]
+opt-level = 3
+
+# At "z" every SHA instruction becomes a function call; loading a model hashes
+# the file and this executable.
+[profile.release.package.sha2]
+opt-level = 3
+
+[profile.release-hot]
+inherits = "release"
+
+[profile.release-hot.package.neon-decode-keepsake-math]
+opt-level = 3

@@ -1,0 +1,84 @@
+{
+  "compat": {
+    "attention": "example-attention-digest",
+    "backend": "ref-stub",
+    "kv": {
+      "k_bits": 4,
+      "layout": "quant",
+      "page_tokens": 256,
+      "v_bits": 4
+    },
+    "model": "example-model-0",
+    "runtime": "example-runtime-0",
+    "state_kinds": [
+      "quant-kv",
+      "recurrent"
+    ],
+    "template": "example-template-é",
+    "tokenizer": "example-tokenizer-0"
+  },
+  "extra_dtypes": [],
+  "meta": {
+    "checkpoint": {
+      "digest": "example-token-digest",
+      "frontier_tokens": 5,
+      "head": 7,
+      "parent": 3
+    },
+    "kv": {
+      "last_page_tokens": 5,
+      "pages": 1
+    },
+    "state": {
+      "kind": "recurrent",
+      "note": "café ✓",
+      "position": 5
+    },
+    "token_count": 5
+  },
+  "snapshot_file": "snapshot_golden_1.bin",
+  "snapshot_len": 985,
+  "snapshot_sha256": "a8d44180403a40f5c9fc5b5d445c3e64614acdeafc4ce0221d3bed8f9909ee95",
+  "tensors": [
+    {
+      "data_hex": "0a0000000000000014000000000000001e0000000000000028000000000000003200000000000000",
+      "dtype": "int64",
+      "name": "tokens",
+      "shape": [
+        5
+      ]
+    },
+    {
+      "data_hex": "0000c03f000010c0",
+      "dtype": "float32",
+      "name": "scale",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "data_hex": "f9ffffff",
+      "dtype": "int32",
+      "name": "scalar",
+      "shape": []
+    },
+    {
+      "data_hex": "1415161718191a1b1c1d1e1f2021222324252627",
+      "dtype": "float16",
+      "name": "kv.0.qv",
+      "shape": [
+        5,
+        2
+      ]
+    },
+    {
+      "data_hex": "000102030405060708090a0b0c0d0e0f10111213",
+      "dtype": "bfloat16",
+      "name": "kv.0.qk",
+      "shape": [
+        5,
+        2
+      ]
+    }
+  ]
+}
