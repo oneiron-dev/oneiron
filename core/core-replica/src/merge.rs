@@ -62,7 +62,7 @@ pub fn rule_for(kind: Option<&KindDecl>, table: &Name, carried: MergeRule) -> Me
     if *table == TABLE_MARK || *table == TABLE_DELETE_MARK {
         return MergeRule::StrongerMark;
     }
-    // TRIAL[replica-3]: Memory rewrites a record (a redaction) and a claim (a close, an approval) in place, so "by identity" would set aside every close; both merge by the later stamp.
+    // TRIAL[replica-3]: Memory rewrites a record (a redaction) and a claim (a close, an approval) in place, so "by identity" would set aside every close; a record merges by the later stamp, and of a claim both versions stand.
     if *table == TABLE_RECORD {
         return MergeRule::LaterStamp;
     }

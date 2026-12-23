@@ -105,9 +105,9 @@ fn declared_kinds() -> Vec<KindDecl> {
     };
     vec![
         promise,
-        own(kinds::OCCURRENCE),
+        own(kinds::OCCURRENCE).both_stand(),
         derived(kinds::DUE),
-        own(kinds::STATE),
+        own(kinds::STATE).both_stand(),
         derived(kinds::EVIDENCE),
     ]
 }

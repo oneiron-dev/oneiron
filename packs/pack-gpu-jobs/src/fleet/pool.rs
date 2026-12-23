@@ -522,19 +522,11 @@ pub(super) fn declare(d: &mut Declaration) {
         let fx = [effects::ROWS];
         VerbDecl::write(name, input, output, REVERSIBLE_WORK, Undo::Unstated, &fx)
     };
-    d.kinds.extend(
-        [
-            ACCOUNT,
-            OBSERVATION,
-            ASSIGNMENT,
-            REFUSAL,
-            WANT,
-            STARTED,
-            DUE,
-            ROUND,
-        ]
-        .map(|name| KindDecl::new(name.clone(), name, Shape::Table)),
-    );
+    let table = |name: Name| KindDecl::new(name.clone(), name, Shape::Table);
+    d.kinds
+        .extend([ACCOUNT, OBSERVATION, ASSIGNMENT, REFUSAL].map(table));
+    d.kinds.push(table(WANT).both_stand());
+    d.kinds.extend([STARTED, DUE, ROUND].map(table));
     d.verbs.extend([
         VerbDecl::read(READ, READ_FORM, POOL_FORM),
         write(ASK, ASK_FORM, WANT_REF_FORM),

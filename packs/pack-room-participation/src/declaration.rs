@@ -80,7 +80,12 @@ pub fn declared_kinds() -> Vec<KindDecl> {
     let table = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     // A card, its answers and its votes are keyed under their agent's id: an erase of the agent takes them.
     let of_an_agent = |kind: Name| table(kind).goes_with(&[PERSON]);
-    vec![table(kinds::CLAIM), of_an_agent(kinds::OFFER), of_an_agent(kinds::OFFER_ANSWER), of_an_agent(kinds::VOTE)]
+    vec![
+        table(kinds::CLAIM),
+        of_an_agent(kinds::OFFER).both_stand(),
+        of_an_agent(kinds::OFFER_ANSWER).both_stand(),
+        of_an_agent(kinds::VOTE),
+    ]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

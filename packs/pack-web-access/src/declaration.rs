@@ -29,7 +29,8 @@ pub fn declaration() -> Declaration {
         indexed: Indexed { words: true, vector: false, graph: false },
         erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK],
         ..KindDecl::new(kinds::PAGE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) })
-    }, KindDecl::new(kinds::PROVIDER_ACCOUNT, kinds::PROVIDER_ACCOUNT, Shape::Table)];
+    }, KindDecl::new(kinds::PROVIDER_ACCOUNT, kinds::PROVIDER_ACCOUNT, Shape::Table)
+        .both_stand()];
     d.effects = [EFFECT_PAGE_ROWS, EFFECT_ACCOUNT_ROWS, EFFECT_PAGE_REQUEST, EFFECT_SEARCH_REQUEST].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
     d.verbs = declared_verbs();
     d.keys = declared_keys();

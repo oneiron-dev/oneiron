@@ -59,7 +59,7 @@ pub fn declared_kinds() -> Vec<KindDecl> {
     vec![
         derived(kinds::ROUND, kinds::TABLE_ROUND),
         marker(kinds::CONFLICT_OPEN),
-        marker(kinds::CONFLICT_RESOLVED),
+        marker(kinds::CONFLICT_RESOLVED).both_stand(),
         derived(kinds::STRENGTH, kinds::TABLE_STRENGTH).stays_on_one_machine(COUNTED_HERE),
         // The cursor holds a moment and two totals, and while one pass takes more than one run the stored key of the
         // last claim it counted (an id, no word): no source, no reader rule (it is given to this pack's body alone and

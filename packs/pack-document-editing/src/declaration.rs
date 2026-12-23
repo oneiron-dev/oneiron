@@ -56,7 +56,10 @@ pub fn declaration() -> Declaration {
 // CHOICE[DOCED-3]: a pending proposal is a held `documents.accept` of Check-in's; no table of bundles, verdicts or
 // settlements.
 pub fn declared_kinds() -> Vec<KindDecl> {
-    [kinds::FORK, kinds::PROPOSAL, kinds::HEAD_MOVE].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources)).collect()
+    let beside = |kind: Name| {
+        KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources)
+    };
+    vec![beside(kinds::FORK).both_stand(), beside(kinds::PROPOSAL), beside(kinds::HEAD_MOVE)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

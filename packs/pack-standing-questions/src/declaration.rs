@@ -60,14 +60,14 @@ pub fn declared_kinds() -> Vec<KindDecl> {
     let beside = |name: Name| KindDecl::new(name.clone(), name, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     vec![
         question,
-        beside(kinds::VERSION),
-        beside(kinds::HEAD),
-        fact(kinds::ANSWER_TYPE),
-        fact(kinds::OPTION),
-        fact(kinds::YES_IF_ALL),
-        fact(kinds::NO_IF_ANY),
-        fact(kinds::NOT_A_REASON_TO_SAY_NO),
-        fact(kinds::ANSWER),
+        beside(kinds::VERSION).both_stand(),
+        beside(kinds::HEAD).both_stand(),
+        fact(kinds::ANSWER_TYPE).both_stand(),
+        fact(kinds::OPTION).both_stand(),
+        fact(kinds::YES_IF_ALL).both_stand(),
+        fact(kinds::NO_IF_ANY).both_stand(),
+        fact(kinds::NOT_A_REASON_TO_SAY_NO).both_stand(),
+        fact(kinds::ANSWER).both_stand(),
         KindDecl::new(kinds::LABEL, kinds::TABLE_LABEL, Shape::Table).read_by(ReaderRule::ReadersOfSources),
         KindDecl::new(kinds::WINDOW, kinds::TABLE_WINDOW, Shape::Table).read_by(ReaderRule::ReadersOfSources),
     ]

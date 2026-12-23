@@ -79,7 +79,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     // a text document written from the covers, so the newest composing replaces the last.
     let mut proposal = KindDecl::new(kinds::PROPOSAL, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     proposal.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    vec![span, cover_list, proposal]
+    vec![span.both_stand(), cover_list, proposal.both_stand()]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

@@ -78,11 +78,20 @@ pub fn declaration() -> Declaration {
 /// repository takes it. A check's LOG is content: it is a record of Memory's, in Memory's own table, written from
 /// the repository's row too, so an erase reaches its words with this pack's body switched off.
 fn declared_kinds() -> Vec<KindDecl> {
-    let mut declared: Vec<KindDecl> = [kinds::PROPOSAL, kinds::BATCH, kinds::VERDICT, kinds::HOLD, kinds::CONTRACT, kinds::PACE].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources)).collect();
+    let of_its_repository = |kind: Name| {
+        KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources)
+    };
     let mut log = KindDecl::new(kinds::VERDICT_LOG, TABLE_RECORD, Shape::Record);
     log.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    declared.push(log);
-    declared
+    vec![
+        of_its_repository(kinds::PROPOSAL).both_stand(),
+        of_its_repository(kinds::BATCH),
+        of_its_repository(kinds::VERDICT),
+        of_its_repository(kinds::HOLD).both_stand(),
+        of_its_repository(kinds::CONTRACT),
+        of_its_repository(kinds::PACE),
+        log,
+    ]
 }
 
 /// The verbs. Every one reads its place from the input's frame: it is called AT the repository's project.

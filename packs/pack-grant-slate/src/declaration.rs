@@ -46,7 +46,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     // or an agent) names that person's row as its source, so the person's erase takes it (SLATE-CR-2).
     let mut description = KindDecl::new(kinds::DESCRIPTION, TABLE_RECORD, Shape::Record).goes_with(&[kinds::PERSON]);
     description.erased_with = vec![kinds::SLATE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    let slate = KindDecl::new(kinds::SLATE, kinds::TABLE_SLATE, Shape::Table);
+    let slate = KindDecl::new(kinds::SLATE, kinds::TABLE_SLATE, Shape::Table).both_stand();
     // The charter: an entity whose document is its text; its compiled rows go with it. It names its agent's row as
     // its source, so the agent's erase takes it (SLATE-CR-2).
     let mut charter = KindDecl::new(kinds::CHARTER, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }).goes_with(&[kinds::PERSON]);
@@ -54,7 +54,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     let charter_rows = KindDecl::new(kinds::CHARTER_ROWS, kinds::TABLE_CHARTER_ROWS, Shape::Table);
     // `slate.ruling` (a Claim over accepted slates) is not declared: the drafter counts the earlier answers from the
     // accepted slates at each draft, and no code would write the claim (the brief's section 9 doubts it too).
-    vec![description, slate, charter, charter_rows]
+    vec![description, slate, charter.both_stand(), charter_rows]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

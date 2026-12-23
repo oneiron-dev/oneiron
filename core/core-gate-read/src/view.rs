@@ -1904,6 +1904,55 @@ struct VersionOverlay<'a> {
     row_mark: RowKey,
 }
 
+impl<'a> VersionOverlay<'a> {
+    fn of(
+        base: &'a dyn View,
+        row_key: &'a RowKey,
+        storage_key: &RowKey,
+        version_row: &'a Row,
+    ) -> VersionOverlay<'a> {
+        VersionOverlay {
+            base,
+            row_key,
+            version_row,
+            row_lineage: core_memory::lineage_key(row_key),
+            src_lineage: core_memory::lineage_key(storage_key),
+            row_holders: core_memory::holders_key(row_key),
+            src_holders: core_memory::holders_key(storage_key),
+            row_mark: core_memory::mark_key_of(row_key),
+        }
+    }
+
+    /// Each reader's own value over the worlds this version speaks of.
+    fn values(&self, readers: &[Reader]) -> Vec<ScopeValue> {
+        let mut extra_worlds = BTreeSet::from([self.version_row.place.world]);
+        if let Some(lineage) = core_memory::lineage_of(self, self.row_key) {
+            for mark in lineage.sources.values() {
+                if let SourceMark::Seen { place, .. } = mark {
+                    extra_worlds.insert(place.world);
+                }
+            }
+        }
+        if let Some((entity, _)) = core_rows::memory::claim_of_key(self.row_key)
+            && let Some(erow) = self.get(&core_memory::entity_key(entity))
+        {
+            extra_worlds.insert(erow.place.world);
+        }
+        let empty_worlds = BTreeSet::new();
+        readers
+            .iter()
+            .map(|reader| {
+                let worlds = if reader.over_every_world() {
+                    &extra_worlds
+                } else {
+                    &empty_worlds
+                };
+                reader.value_over(worlds)
+            })
+            .collect()
+    }
+}
+
 impl View for VersionOverlay<'_> {
     fn get(&self, key: &RowKey) -> Option<Row> {
         if key == self.row_key {
@@ -1955,42 +2004,8 @@ pub fn version_readable_by(
     if readers.is_empty() {
         return false;
     }
-    let overlay = VersionOverlay {
-        base: snapshot,
-        row_key,
-        version_row,
-        row_lineage: core_memory::lineage_key(row_key),
-        src_lineage: core_memory::lineage_key(storage_key),
-        row_holders: core_memory::holders_key(row_key),
-        src_holders: core_memory::holders_key(storage_key),
-        row_mark: core_memory::mark_key_of(row_key),
-    };
-    let mut extra_worlds = BTreeSet::new();
-    extra_worlds.insert(version_row.place.world);
-    if let Some(lineage) = core_memory::lineage_of(&overlay, row_key) {
-        for mark in lineage.sources.values() {
-            if let SourceMark::Seen { place, .. } = mark {
-                extra_worlds.insert(place.world);
-            }
-        }
-    }
-    if let Some((entity, _)) = core_rows::memory::claim_of_key(row_key)
-        && let Some(erow) = overlay.get(&core_memory::entity_key(entity))
-    {
-        extra_worlds.insert(erow.place.world);
-    }
-    let empty_worlds = BTreeSet::new();
-    let values: Vec<ScopeValue> = readers
-        .iter()
-        .map(|reader| {
-            let worlds = if reader.over_every_world() {
-                &extra_worlds
-            } else {
-                &empty_worlds
-            };
-            reader.value_over(worlds)
-        })
-        .collect();
+    let overlay = VersionOverlay::of(snapshot, row_key, storage_key, version_row);
+    let values = overlay.values(readers);
 
     if version_row.readers.is_some()
         && !values
@@ -2056,6 +2071,30 @@ pub fn version_readable_by(
             level::PUBLIC,
         )
     })
+}
+
+/// The words of one standing version (`storage_key` and `version_row` as [`version_readable_by`] takes them) of a row
+/// whose kind is an entity with a text document: the text that version was put with. Given only where EVERY reader is
+/// given that version and the document whole. `None` for any other kind (one this machine does not know too), for a
+/// version that names no text, and where that text is not all here.
+pub fn version_text(
+    snapshot: &dyn View,
+    tables: &Tables,
+    readers: &[Reader],
+    row_key: &RowKey,
+    storage_key: &RowKey,
+    version_row: &Row,
+) -> Option<String> {
+    let kind = tables.kinds.get(&version_row.kind)?;
+    let core_rows::store::Shape::Entity { document } = kind.shape else {
+        return None;
+    };
+    if document != Some(core_rows::store::DocumentForm::Text) {
+        return None;
+    }
+    let entity = EntityId(Id::from_stored(&row_key.key)?);
+    let overlay = VersionOverlay::of(snapshot, row_key, storage_key, version_row);
+    core_memory::read_named_text_by_each_reader(&overlay, &overlay.values(readers), entity)
 }
 
 /// The band of a served row, for Scope's `Shown`. A row of a pack's plain table carries none and is

@@ -50,7 +50,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     let record = |name: Name, erased_with: Vec<Name>| KindDecl { indexed: Indexed { words: true, vector: false, graph: false }, erased_with, ..KindDecl::new(name, TABLE_RECORD, Shape::Record) };
     let table = |name: Name, table: Name| KindDecl::new(name, table, Shape::Table);
     vec![
-        table(kinds::ACCOUNT, kinds::TABLE_ACCOUNT),
+        table(kinds::ACCOUNT, kinds::TABLE_ACCOUNT).both_stand(),
         table(kinds::CURSOR, kinds::TABLE_CURSOR),
         // A message is a record of Memory's: found by the core's search, reached by an erase with the body absent.
         // Everything of a message that is content sits in the record (the descriptions of its attachments too): as
@@ -65,7 +65,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         // An outgoing row is read by the readers of its sources: it is written from its account's row, so whoever
         // may read the account at the row's place may read the row, and a pack that hears the kind is told of its
         // changes (its send's end too) only where its own act may read it.
-        KindDecl { erased_with: vec![kinds::DRAFT_PARTS], readers: ReaderRule::ReadersOfSources, ..table(kinds::OUTGOING, kinds::TABLE_OUTGOING) },
+        KindDecl { erased_with: vec![kinds::DRAFT_PARTS], readers: ReaderRule::ReadersOfSources, ..table(kinds::OUTGOING, kinds::TABLE_OUTGOING).both_stand() },
         table(kinds::DRAFT_PARTS, kinds::TABLE_DRAFT_PARTS),
         table(kinds::IMPORT, kinds::TABLE_IMPORT),
         table(kinds::SEARCH_LOG, kinds::TABLE_SEARCH_LOG),

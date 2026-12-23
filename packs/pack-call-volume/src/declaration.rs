@@ -30,7 +30,9 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     d.kinds = vec![
         // A caller's question is keyed by the caller's id: it goes with the erase of that person or agent.
-        KindDecl::new(kinds::QUESTION, kinds::TABLE_QUESTION, Shape::Table).goes_with(&[kinds::PERSON]),
+        KindDecl::new(kinds::QUESTION, kinds::TABLE_QUESTION, Shape::Table)
+            .goes_with(&[kinds::PERSON])
+            .both_stand(),
         KindDecl::new(kinds::SWEEP_PLACE, kinds::TABLE_SWEEP_PLACE, Shape::Table),
     ];
     d.effects = vec![EffectDecl { name: EFFECT_QUESTION_ROWS, guarded: false }];

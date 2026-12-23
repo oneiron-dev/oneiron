@@ -67,7 +67,12 @@ pub fn declaration() -> Declaration {
 /// The four kinds: plain tables of the pack's own, keyed by the person, going with that person's erase.
 fn declared_kinds() -> Vec<KindDecl> {
     let personal = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).goes_with(&[other::PERSON]);
-    vec![personal(kinds::CLIP), personal(kinds::LABEL), personal(kinds::ADAPTER), personal(kinds::RUN)]
+    vec![
+        personal(kinds::CLIP),
+        personal(kinds::LABEL).both_stand(),
+        personal(kinds::ADAPTER).both_stand(),
+        personal(kinds::RUN),
+    ]
 }
 
 /// The port a host fills with the machine's model runtime (need ASR-N1). Both operations stay inside the vault.

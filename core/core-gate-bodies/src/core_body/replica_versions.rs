@@ -1,7 +1,7 @@
 //! Verbs for inspecting and settling concurrent versions of `WrittenApart::BothStand` rows:
 //! - `replica.versions_beside`: a read under `memory.read`, listing every row with a version
 //!   beside at the call's place and inside it (or for one named row), filtered to the versions
-//!   this caller may read.
+//!   this caller may read. A version of an entity with a text document comes with its words.
 //! - `replica.settle_versions`: writes the kept version anew at the key with its FIRST writer kept
 //!   in `stamp.who` (as `memory.open_held` does), drops the named `let_go` versions, and leaves
 //!   any unnamed version (e.g. one that arrived meanwhile) standing beside. Also settles unseen
@@ -17,13 +17,14 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_checkin::classes;
 use core_decls::grant::powers;
-use core_gate_read::view::{Reader, version_readable_by};
+use core_gate_read::view::{Reader, version_readable_by, version_text};
 use core_pack::Tables;
 use core_pack_api::{ActContext, Undo};
 use core_replica::merge::later;
 use core_replica::versions_beside::{
     TABLE_VERSION_BESIDE, VersionId, delete_mark_row_here, parse_version_beside_key, read_beside,
 };
+use core_rows::memory::EntityId;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -59,6 +60,11 @@ pub struct VersionEntry {
     pub moment: Moment,
     pub place: Place,
     pub body: Vec<u8>,
+    /// The words of this version, where its kind is an entity with a text document: the text the row was put
+    /// with, read at the version the row names. `None` for any other kind, for a row that names no text, where
+    /// that text is not all on this machine, and for a caller who is not given the document.
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
 /// All standing versions visible to the caller for one row that has a version beside.
@@ -176,19 +182,18 @@ pub fn read_versions_beside(
         if beside_raw.is_empty() {
             continue;
         }
-        let mut visible_beside: Vec<(VersionId, Row)> = beside_raw
+        let mut visible_beside: Vec<(RowKey, VersionId, Row)> = beside_raw
             .into_iter()
             .filter(|(vb_key, _, vrow)| {
                 (!require_inside_place || vrow.place.is_inside(&act_place))
                     && extra_admit(&target, vrow)
                     && version_readable_by(snapshot, tables, readers, &target, vb_key, vrow, None)
             })
-            .map(|(_, vid, vrow)| (vid, vrow))
             .collect();
         if visible_beside.is_empty() {
             continue;
         }
-        visible_beside.sort_by(|(_, a), (_, b)| later(b, a));
+        visible_beside.sort_by(|(_, _, a), (_, _, b)| later(b, a));
 
         let live = snapshot.get(&target).filter(|lrow| {
             (!require_inside_place || lrow.place.is_inside(&act_place))
@@ -200,8 +205,12 @@ pub fn read_versions_beside(
         let kind = live
             .as_ref()
             .map(|r| r.kind.clone())
-            .unwrap_or_else(|| visible_beside[0].1.kind.clone());
+            .unwrap_or_else(|| visible_beside[0].2.kind.clone());
 
+        let words = |storage: &RowKey, row: &Row| {
+            version_text(snapshot, tables, readers, &target, storage, row)
+                .filter(|_| document_admitted(snapshot, &target, &extra_admit))
+        };
         let mut versions = Vec::with_capacity(visible_beside.len() + usize::from(live.is_some()));
         if let Some(lrow) = live {
             versions.push(VersionEntry {
@@ -211,10 +220,11 @@ pub fn read_versions_beside(
                 machine: lrow.stamp.machine,
                 moment: lrow.stamp.when,
                 place: lrow.place,
+                text: words(&target, &lrow),
                 body: lrow.body,
             });
         }
-        for (vid, vrow) in visible_beside {
+        for (vb_key, vid, vrow) in visible_beside {
             versions.push(VersionEntry {
                 id: vid,
                 at_key: false,
@@ -222,6 +232,7 @@ pub fn read_versions_beside(
                 machine: vrow.stamp.machine,
                 moment: vrow.stamp.when,
                 place: vrow.place,
+                text: words(&vb_key, &vrow),
                 body: vrow.body,
             });
         }
@@ -233,6 +244,20 @@ pub fn read_versions_beside(
         });
     }
     VersionsBesideSeen { rows }
+}
+
+/// True when the Gate's own filter admits every edit of the document of the entity at `key`: an edit
+/// it cuts withholds the text whole, as at `memory.open_held`.
+fn document_admitted(
+    snapshot: &dyn View,
+    key: &RowKey,
+    extra_admit: &impl Fn(&RowKey, &Row) -> bool,
+) -> bool {
+    Id::from_stored(&key.key).is_some_and(|id| {
+        core_memory::document_rows(snapshot, EntityId(id))
+            .iter()
+            .all(|(key, row)| extra_admit(key, row))
+    })
 }
 
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {

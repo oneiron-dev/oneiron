@@ -24,7 +24,7 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     // CHOICE[APP-2]: one pack for the handler and the state.
-    d.kinds = vec![app_kind(kinds::BACKEND), app_kind(kinds::STATE)];
+    d.kinds = vec![app_kind(kinds::BACKEND).both_stand(), app_kind(kinds::STATE).both_stand()];
     d.effects = vec![EffectDecl { name: EFFECT_APP_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     // No Setting: which runner and fence serve the core's runner port is the core's and the host's (J1), never a

@@ -26,7 +26,7 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = vec![
-        KindDecl::new(kinds::ACCOUNT, kinds::ACCOUNT, Shape::Table),
+        KindDecl::new(kinds::ACCOUNT, kinds::ACCOUNT, Shape::Table).both_stand(),
         KindDecl::new(kinds::CREATE, kinds::CREATE, Shape::Table),
         KindDecl::new(kinds::DELETE_ASKED, kinds::DELETE_ASKED, Shape::Table),
         KindDecl::new(kinds::BOX_STOPPED, kinds::BOX_STOPPED, Shape::Table),

@@ -15,6 +15,8 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::document::DocumentId;
 use core_pack_api::layout::DocumentCut;
+use core_pack_api::leave::WindowCodec;
+use core_pack_api::outside::{duplex, named};
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint, LookUpVerdict,
@@ -108,7 +110,7 @@ impl Aside {
 /// A pack's body that takes its [`Steps`] first.
 pub struct Steered {
     pin: Pin,
-    body: Box<dyn CompiledBody + Send + Sync>,
+    body: Arc<dyn CompiledBody + Send + Sync>,
     steps: Steps,
     /// The files this build holds of the pack, where they are not the body's own.
     files: Option<Vec<(&'static str, &'static [u8])>>,
@@ -127,7 +129,18 @@ impl Steered {
     ) -> Steered {
         Steered {
             pin,
-            body: Box::new(body),
+            body: Arc::new(body),
+            steps,
+            files: None,
+        }
+    }
+
+    /// A body a build holds already, under the pin of an earlier declaration (`Build::linked_before`).
+    pub(crate) fn of_a_build(pin: Pin, body: Arc<dyn CompiledBody + Send + Sync>) -> Steered {
+        let steps = Steps::default();
+        Steered {
+            pin,
+            body,
             steps,
             files: None,
         }
@@ -218,6 +231,14 @@ impl CompiledBody for Steered {
         self.body.reads_input(verb, input)
     }
 
+    fn named_reader(&self, frame: &named::Frame) -> Option<Box<dyn named::Reader>> {
+        self.body.named_reader(frame)
+    }
+
+    fn session_step(&self, input: duplex::StepInput<'_>) -> Result<duplex::StepOutput, Refusal> {
+        self.body.session_step(input)
+    }
+
     fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
         self.files
             .clone()
@@ -234,5 +255,9 @@ impl CompiledBody for Steered {
 
     fn words_of(&self, view: &dyn View, kept: Id) -> Vec<RowKey> {
         self.body.words_of(view, kept)
+    }
+
+    fn window_codec(&self) -> Option<&dyn WindowCodec> {
+        self.body.window_codec()
     }
 }

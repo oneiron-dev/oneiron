@@ -28,7 +28,7 @@ pub fn kinds() -> Vec<KindDecl> {
     };
     record.erased_with = with_any_row.clone();
 
-    let mut claim = KindDecl::new(KIND_CLAIM, TABLE_CLAIM, Shape::Claim);
+    let mut claim = KindDecl::new(KIND_CLAIM, TABLE_CLAIM, Shape::Claim).both_stand();
     claim.indexed = Indexed {
         words: true,
         vector: false,
@@ -36,7 +36,8 @@ pub fn kinds() -> Vec<KindDecl> {
     };
     claim.erased_with = with_any_row.clone();
 
-    let mut contact = KindDecl::new(KIND_CONTACT, TABLE_ENTITY, Shape::Entity { document: None });
+    let mut contact =
+        KindDecl::new(KIND_CONTACT, TABLE_ENTITY, Shape::Entity { document: None }).both_stand();
     contact.indexed = Indexed {
         words: true,
         vector: false,
@@ -54,7 +55,7 @@ pub fn kinds() -> Vec<KindDecl> {
     ]
     .concat();
 
-    let mut edit = KindDecl::new(KIND_DOCUMENT_EDIT, TABLE_DOCUMENT, Shape::Table);
+    let mut edit = KindDecl::new(KIND_DOCUMENT_EDIT, TABLE_DOCUMENT, Shape::Table).both_stand();
     edit.erased_with = with_any_row.clone();
     // Need G37: a text operation is a row of the same table, and goes as an edit goes.
     let mut op = KindDecl::new(

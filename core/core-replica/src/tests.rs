@@ -370,7 +370,10 @@ fn the_merge_rule_is_one_small_rule_per_shape() {
     assert_eq!(rule(&RECEIPT, &RECEIPT), MergeRule::ByIdentity, "an immutable row merges by identity");
     assert_eq!(rule(&core_vault::log::KIND_SIGNED_ACT, &core_vault::log::TABLE_ACT), MergeRule::ByIdentity);
     assert_eq!(rule(&NOTE, &NOTE), MergeRule::LaterStamp, "a row written in place: the later stamp");
-    assert_eq!(rule(&core_memory::shapes::KIND_CLAIM, &core_rows::memory::TABLE_CLAIM), MergeRule::LaterStamp);
+    assert_eq!(
+        rule(&core_memory::shapes::KIND_CLAIM, &core_rows::memory::TABLE_CLAIM),
+        MergeRule::BothStand
+    );
     assert_eq!(rule(&MEMO, &TABLE_RECORD), MergeRule::LaterStamp, "Memory's records take a redaction in place");
     assert_eq!(rule(&core_memory::shapes::KIND_ERASE_MARK, &TABLE_MARK), MergeRule::StrongerMark);
     assert_eq!(rule(&KIND_DELETE_MARK, &TABLE_DELETE_MARK), MergeRule::StrongerMark);

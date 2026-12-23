@@ -50,7 +50,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     // that puts it: the erase of the intent takes it (no reader rule: this pack alone reads it).
     intent.erased_with = vec![kinds::INTENT_LINK, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let link = KindDecl::new(kinds::INTENT_LINK, kinds::INTENT_LINK, Shape::Table);
-    vec![slot, KindDecl::new(kinds::PROPOSER, kinds::PROPOSER, Shape::Table), intent, link]
+    vec![slot, KindDecl::new(kinds::PROPOSER, kinds::PROPOSER, Shape::Table), intent.both_stand(), link]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

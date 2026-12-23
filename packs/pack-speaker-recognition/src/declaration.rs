@@ -55,7 +55,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     let print = KindDecl::new(kinds::PRINT, kinds::PRINT, Shape::Table).goes_with(&ABOUT_KINDS.map(Name::new));
     // A roster holds no vector and no score; it travels with the session it names.
     let roster = KindDecl::new(kinds::ROSTER, kinds::ROSTER, Shape::Table);
-    vec![print, roster]
+    vec![print.both_stand(), roster.both_stand()]
 }
 
 /// The verbs. A write answers ids, counts and states; a match answers no score and is not kept.

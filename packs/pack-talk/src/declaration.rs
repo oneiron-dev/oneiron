@@ -56,7 +56,8 @@ pub fn declaration() -> Declaration {
     );
     d.kinds.push(
         KindDecl::new(kinds::CHOICE_WINNER, kinds::CHOICE_WINNER, Shape::Table)
-            .goes_with(&[core_pack_api::rows::conversation::TABLE_TURN]),
+            .goes_with(&[core_pack_api::rows::conversation::TABLE_TURN])
+            .both_stand(),
     );
     d.kinds.push(reaction());
     d.effects = vec![EffectDecl {

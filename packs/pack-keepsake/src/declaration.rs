@@ -29,11 +29,11 @@ pub(crate) fn kind_kept() -> KindDecl {
     let mut kept =
         KindDecl::new(kinds::KEPT, kinds::KEPT, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
     kept.erased_with = vec![kinds::DECISION];
-    kept
+    kept.both_stand()
 }
 
 pub(crate) fn kind_decision() -> KindDecl {
-    KindDecl::new(kinds::DECISION, kinds::DECISION, Shape::Table)
+    KindDecl::new(kinds::DECISION, kinds::DECISION, Shape::Table).both_stand()
 }
 
 pub fn declaration() -> Declaration {

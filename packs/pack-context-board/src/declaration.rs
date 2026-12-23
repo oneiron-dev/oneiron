@@ -41,13 +41,20 @@ pub fn declaration() -> Declaration {
     let person = [Name::new("people.person")];
     d.kinds = vec![
         shown_to_readers_of_sources(kinds::FRAME).goes_with(&person),
-        KindDecl::new(kinds::LAYOUT, kinds::LAYOUT, Shape::Table).goes_with(&person),
-        shown_to_readers_of_sources(kinds::PIN).goes_with(&person),
-        shown_to_readers_of_sources(kinds::ROOM_PIN).goes_with(&[Name::new("scope.room_roster")]),
+        KindDecl::new(kinds::LAYOUT, kinds::LAYOUT, Shape::Table)
+            .goes_with(&person)
+            .both_stand(),
+        shown_to_readers_of_sources(kinds::PIN)
+            .goes_with(&person)
+            .both_stand(),
+        shown_to_readers_of_sources(kinds::ROOM_PIN)
+            .goes_with(&[Name::new("scope.room_roster")])
+            .both_stand(),
         KindDecl::new(kinds::ROOM_PIN_POLICY, kinds::ROOM_PIN_POLICY, Shape::Table)
-            .goes_with(&[Name::new("scope.room_roster")]),
-        view_kind(kinds::TURN_VIEW),
-        view_kind(kinds::START_VIEW),
+            .goes_with(&[Name::new("scope.room_roster")])
+            .both_stand(),
+        view_kind(kinds::TURN_VIEW).both_stand(),
+        view_kind(kinds::START_VIEW).both_stand(),
     ];
     d.definitions = [
         (kinds::TURN_VIEW, presets::TURN_PATH),

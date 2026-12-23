@@ -16,7 +16,7 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::None;
-    d.kinds = vec![claim(kinds::ASSUMPTION), claim(kinds::CALL)];
+    d.kinds = vec![claim(kinds::ASSUMPTION).both_stand(), claim(kinds::CALL).both_stand()];
     d.files = files::ALL.iter().map(|(path, bytes)| FileDecl::of(path, bytes)).collect();
     // NEED[G22]: `d.jobs = vec![watch_job()]` the day a bodyless pack may declare a job that calls another pack's verb.
     d

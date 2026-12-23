@@ -77,17 +77,17 @@ fn declared_kinds() -> Vec<KindDecl> {
     };
     let text = Some(DocumentForm::Text);
     // Of a version saved before its definition had a document, the instructions are its own text: the shape stays.
-    let mut definition = words(kinds::DEFINITION, text);
+    let mut definition = words(kinds::DEFINITION, text).both_stand();
     definition.erased_with.insert(0, kinds::FORM);
     let document = words(kinds::DOCUMENT, text).laid_out_as(DocumentLayout::Tree);
     let labels = words(kinds::MODEL_LABELS, None);
     // Beside a version: a row keyed by the version's stored id, so an erase of the version takes it. It holds no word
     // of content. It names the version as its source (`put_table_row_in_batch`, the core's page 14): its readers are
     // the version's.
-    let form = KindDecl::new(kinds::FORM, kinds::FORM, Shape::Table);
+    let form = KindDecl::new(kinds::FORM, kinds::FORM, Shape::Table).both_stand();
     // Ids, numbers, cuts and states only: no word of a definition. Cut to the call's place by the body.
     let version = KindDecl::new(kinds::VERSION, kinds::VERSION, Shape::Table);
-    let state = KindDecl::new(kinds::STATE, kinds::STATE, Shape::Table);
+    let state = KindDecl::new(kinds::STATE, kinds::STATE, Shape::Table).both_stand();
     let made = KindDecl::new(kinds::MADE, kinds::MADE, Shape::Table);
     vec![definition, document, labels, form, version, state, made]
 }

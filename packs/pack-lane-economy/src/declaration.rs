@@ -79,6 +79,11 @@ pub fn declaration() -> Declaration {
         if kind.name == kinds::SEAT {
             kind = kind.goes_with(&[PROJECT_KIND]);
         }
+        // What a person or an agent wrote or decided. A period, a claim and a notice are the lane's own upkeep.
+        let written = [kinds::SEAT, kinds::ARM, kinds::REVIEW, kinds::PROPOSAL];
+        if written.contains(&kind.name) {
+            kind = kind.both_stand();
+        }
         kind
     })
     .collect();

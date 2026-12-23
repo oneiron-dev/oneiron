@@ -18,8 +18,8 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     d.files = vec![FileDecl::of("PACK.md", include_bytes!("../PACK.md"))];
     d.kinds = vec![
-        KindDecl::new(HEAD, HEAD, Shape::Table),
-        KindDecl::new(REVISION, REVISION, Shape::Table),
+        KindDecl::new(HEAD, HEAD, Shape::Table).both_stand(),
+        KindDecl::new(REVISION, REVISION, Shape::Table).both_stand(),
         KindDecl::new(JOB, JOB, Shape::Table),
     ];
     d.effects = vec![EffectDecl {

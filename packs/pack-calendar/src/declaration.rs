@@ -69,10 +69,15 @@ fn declared_kinds() -> Vec<KindDecl> {
     let mut event = KindDecl::new(kinds::EVENT, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     event.indexed.words = true;
     event.erased_with = kinds::CLAIMS.iter().cloned().chain([kinds::SOURCE_TEXT, kinds::PUSH_STATE, kinds::INVITE_STATE, KIND_LINEAGE, KIND_ARCHIVE_MARK]).collect();
-    let claim = |name: &Name| KindDecl::new(name.clone(), TABLE_CLAIM, Shape::Claim);
+    // What is stated of an event stands beside what another machine stated; its origin and its passports are the
+    // import's own upkeep.
+    let claim = |name: &Name| {
+        let claim = KindDecl::new(name.clone(), TABLE_CLAIM, Shape::Claim);
+        if [kinds::ORIGIN, kinds::PASSPORT].contains(name) { claim } else { claim.both_stand() }
+    };
     let table = |name: Name| KindDecl::new(name.clone(), name, Shape::Table);
     let from_its_event = |name: Name| table(name).read_by(ReaderRule::ReadersOfSources);
-    std::iter::once(event).chain(kinds::CLAIMS.iter().map(claim)).chain([from_its_event(kinds::SOURCE_TEXT), from_its_event(kinds::PUSH_STATE), from_its_event(kinds::INVITE_STATE), table(kinds::ACCOUNT)]).collect()
+    std::iter::once(event.both_stand()).chain(kinds::CLAIMS.iter().map(claim)).chain([from_its_event(kinds::SOURCE_TEXT), from_its_event(kinds::PUSH_STATE), from_its_event(kinds::INVITE_STATE), table(kinds::ACCOUNT).both_stand()]).collect()
 }
 
 /// The port a connector pack fills. Every member answers inside the vault, while the caller's body runs; the

@@ -423,6 +423,46 @@ pub fn read_document_acting_for_its_holder(view: &dyn View, own: &ScopeValue, en
     document_by_one_reader(view, own, entity, HoldersOf::OwnJob)
 }
 
+/// The words ONE VERSION of an entity's row was put with: the text the row names (`EntityBody::text_version`), as `view`
+/// gives that row, read at the named version and not as the document's line stands, whatever text was put after it.
+/// Given only where EVERY one of `readers`, each with its own value, is given the document whole
+/// ([`read_document_by_one_reader`]'s rule). `None` too where the row names no text, and where an operation of that
+/// text is erased or not on this machine. The document's rows are scanned once.
+pub fn read_named_text_by_each_reader(
+    view: &dyn View,
+    readers: &[ScopeValue],
+    entity: EntityId,
+) -> Option<String> {
+    let view = &crate::text_ops::scanned_once(view, entity);
+    let key = crate::entity_key(entity);
+    let named = view.get(&key)?.body::<EntityBody>()?.text_version?;
+    let given = |own: &ScopeValue| {
+        let row = one_reader(view, own, &key, HoldersOf::Itself);
+        document_admitted(view, entity, row, &|edit, level, lineage| {
+            edit_admits_one_reader(view, own, own, edit, level, lineage)
+        })
+        .is_some()
+    };
+    if readers.is_empty() || !readers.iter().all(given) {
+        return None;
+    }
+    let head = core_rows::document::DocumentId::head(entity);
+    crate::text_ops::read_at(view, head, Some(&named)).map(|read| read.text)
+}
+
+/// The rule of one edit for ONE reader's own value, the edit's sources judged against `roster_who`.
+fn edit_admits_one_reader(
+    view: &dyn View,
+    own: &ScopeValue,
+    roster_who: &ScopeValue,
+    edit: &Row,
+    level: u8,
+    lineage: &crate::lineage::Held,
+) -> bool {
+    crate::lineage::admits_one_reader(own, edit, level, lineage)
+        && sources_admit(&Rosters::of(view, roster_who.reader), roster_who, edit, lineage)
+}
+
 fn document_by_one_reader(
     view: &dyn View,
     own: &ScopeValue,
@@ -435,13 +475,7 @@ fn document_by_one_reader(
         HoldersOf::Itself | HoldersOf::OwnJob => own,
     };
     document_where(view, entity, given, &|edit, level, lineage| {
-        crate::lineage::admits_one_reader(own, edit, level, lineage)
-            && sources_admit(
-                &Rosters::of(view, roster_who.reader),
-                roster_who,
-                edit,
-                lineage,
-            )
+        edit_admits_one_reader(view, own, roster_who, edit, level, lineage)
     })
 }
 

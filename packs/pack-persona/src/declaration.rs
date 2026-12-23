@@ -69,7 +69,18 @@ fn declared_kinds() -> Vec<KindDecl> {
     let record = |name: Name| KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(name, TABLE_RECORD, Shape::Record) };
     // A seat, a seat's candidate version, a probe, a probe's answer and the mark of an unadmitted answer are records.
     let seat_kinds = [kinds::SEAT, kinds::SEAT_VERSION, kinds::PROBE, kinds::PROBE_ANSWER, kinds::UNADMITTED].map(record);
-    [claim(kinds::STANDING), claim(kinds::EXPRESSION), snapshot, subject, record(kinds::EXCHANGE), claim(kinds::CASE), record(kinds::RULING)].into_iter().chain(seat_kinds).collect()
+    [
+        claim(kinds::STANDING).both_stand(),
+        claim(kinds::EXPRESSION).both_stand(),
+        snapshot,
+        subject,
+        record(kinds::EXCHANGE),
+        claim(kinds::CASE).both_stand(),
+        record(kinds::RULING),
+    ]
+    .into_iter()
+    .chain(seat_kinds)
+    .collect()
 }
 
 /// The verbs. A write acts at the place its input's frame names (the world, the person's place).

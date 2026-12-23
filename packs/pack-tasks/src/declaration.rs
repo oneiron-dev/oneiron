@@ -96,8 +96,12 @@ fn declared_kinds() -> Vec<KindDecl> {
     let of_a_task = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
     let mut streak = of_a_task(kinds::STREAK);
     streak.travel = Travel::StaysOnOneMachine { reason: "a habit's streak is made again from its check-in children".into() };
-    let mut kinds = vec![task];
-    kinds.extend(TABLE_PARTS.map(of_a_task));
+    let mut kinds = vec![task.both_stand()];
+    // The words a holder handed in stand beside another machine's; every other part is a mark of the task's course.
+    kinds.extend(TABLE_PARTS.map(|part| {
+        let part = of_a_task(part);
+        if part.name == kinds::RESULT { part.both_stand() } else { part }
+    }));
     kinds.push(streak);
     kinds
 }

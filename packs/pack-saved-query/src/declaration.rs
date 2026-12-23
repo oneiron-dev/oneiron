@@ -60,7 +60,7 @@ pub fn declared_kinds() -> Vec<KindDecl> {
         .stays_on_one_machine("a verdict is worked out again from its evidence on each machine");
     let change = KindDecl::new(kinds::CHANGE, kinds::CHANGE, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     let watch = KindDecl::new(kinds::WATCH, kinds::WATCH, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    vec![query, verdict, change, watch]
+    vec![query.both_stand(), verdict, change, watch.both_stand()]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

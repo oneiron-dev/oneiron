@@ -79,7 +79,8 @@ fn declared_kinds() -> Vec<KindDecl> {
     // its sources and is read only by who may read them (HEALTH-I2: its reader opens the refs under their own Grant).
     let card = KindDecl::new(kinds::CARD, kinds::TABLE_CARD, Shape::Table)
         .goes_with(&[Name::new("people.person")])
-        .read_by(ReaderRule::ReadersOfSources);
+        .read_by(ReaderRule::ReadersOfSources)
+        .both_stand();
     // The seal's words are a record of Memory's, written once; its check is keyed under it and goes with it.
     let mut seal = KindDecl::new(kinds::SEAL, TABLE_RECORD, Shape::Record);
     seal.erased_with = vec![kinds::CHECK, KIND_LINEAGE, KIND_ARCHIVE_MARK];

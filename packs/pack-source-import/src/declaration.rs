@@ -142,11 +142,11 @@ fn declared_kinds() -> Vec<KindDecl> {
     let mut source = plain(kinds::SOURCE);
     source.erased_with = vec![kinds::ITEM, kinds::DOCUMENT, kinds::UPLOAD];
     vec![
-        document,
+        document.both_stand(),
         plain(kinds::LANDED),
         plain(kinds::FOUND_CALL),
         upload,
-        source,
+        source.both_stand(),
         plain(kinds::BATCH),
         plain(kinds::ITEM),
         plain(kinds::SESSION_LEDGER),

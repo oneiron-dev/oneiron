@@ -123,7 +123,7 @@ fn seal_port() -> PortDecl {
 // CHOICE[SIGN-2]: the events are the one record of who did what; there is no second audit table.
 fn declared_kinds() -> Vec<KindDecl> {
     use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
-    let mut request = KindDecl::new(kinds::REQUEST, kinds::REQUEST, Shape::Table);
+    let mut request = KindDecl::new(kinds::REQUEST, kinds::REQUEST, Shape::Table).both_stand();
     // What goes with a request: its first event's record, which stands at the request's own id (and with that
     // record every event written from it), and the rows keyed under the request's stored id.
     request.erased_with = vec![
@@ -155,7 +155,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         request,
         event,
         table(kinds::EVENT_REF),
-        table(kinds::ITEM),
+        table(kinds::ITEM).both_stand(),
         table(kinds::SEALED),
         table(kinds::SIGNATURE_IMAGE),
         table(kinds::LINK),

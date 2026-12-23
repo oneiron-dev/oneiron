@@ -6,6 +6,8 @@ use core_base::fingerprint::Id;
 use core_decls::grant::powers;
 use core_gate::core_body::part_a::memory::{SEARCH, SearchHit, SearchQuery};
 use core_gate::core_body::part_b::machine::{ResidenceArgs, SET_RESIDENCE};
+use core_gate::core_body::part_b::replica_versions::{VersionsBesideArgs, read_versions_beside};
+use core_gate::view::Reader;
 use core_gate::{Gate, Ports};
 use core_machine::{MachineId, ResidenceLevel};
 use core_memory::text_ops::read_at;
@@ -219,4 +221,38 @@ fn whole_text_from_two_machines() {
         (seen.brief.objective.as_str(), seen.newest),
         ("the newer brief", 2)
     );
+}
+
+/// Row what-people-write-keeps-both-versions: whoever is not given every edit of the brief is told that two versions of
+/// the task stand, and gets the words of neither.
+#[test]
+fn a_sight_that_cuts_one_edit_lists_both_versions_without_their_words() {
+    let mut two = Two::new();
+    let task = two.task(false);
+    two.on_the_laptop(false, &objective(task, "written on the laptop"));
+    two.on_the_mac(verbs::REVISE, &objective(task, "written on the Mac"));
+    two.laptop.exchange(&mut two.mac);
+
+    let (reader, at) = (two.laptop.owner.0, two.laptop.next().recording);
+    let readers = [Reader::Everything { reader, at }];
+    let (gate, place) = (&two.laptop.gate, two.place);
+    let words_without = |cut: Option<&RowKey>| -> Vec<Option<String>> {
+        let seen = read_versions_beside(
+            &gate.store.snapshot(),
+            &gate.tables,
+            &readers,
+            place,
+            &VersionsBesideArgs::default(),
+            |key, _| Some(key) != cut,
+        );
+        let [row] = &seen.rows[..] else {
+            panic!("the task alone: {seen:?}")
+        };
+        let versions = row.versions.iter();
+        versions.map(|version| version.text.clone()).collect()
+    };
+    assert_eq!(words_without(None).iter().flatten().count(), 2);
+    let edits = core_memory::document_rows(&gate.store.snapshot(), EntityId(task));
+    let (first, _) = edits.first().expect("the brief's first edit");
+    assert_eq!(words_without(Some(first)), [None, None]);
 }

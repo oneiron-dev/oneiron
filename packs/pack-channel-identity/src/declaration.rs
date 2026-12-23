@@ -57,13 +57,15 @@ pub fn declaration() -> Declaration {
 fn declared_kinds() -> Vec<KindDecl> {
     // An address: one row per platform and address, so an address has one holder (the row's key is the address).
     // Its signals sit under its key and go with it, on an erase and on a delete.
-    let mut address = KindDecl::new(kinds::ADDRESS, kinds::ADDRESS, Shape::Table);
+    let mut address = KindDecl::new(kinds::ADDRESS, kinds::ADDRESS, Shape::Table).both_stand();
     address.erased_with = vec![kinds::SIGNAL];
     // The passport is written from the thread's row: it is read by who reads the thread, and an erase of the
     // thread takes it. One row per thread, under a key made from the thread's key.
     // CHOICE[chid-passport-row]: a row of a table, not a Claim: a thread is another pack's row, and one key per
     // thread is what makes "one passport" hold when two machines write first.
-    let passport = KindDecl::new(kinds::PASSPORT, kinds::PASSPORT, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    let passport = KindDecl::new(kinds::PASSPORT, kinds::PASSPORT, Shape::Table)
+        .read_by(ReaderRule::ReadersOfSources)
+        .both_stand();
     let signal = KindDecl::new(kinds::SIGNAL, kinds::SIGNAL, Shape::Table);
     // The row by an address's text is written from the address's row: an erase of the address takes it and its
     // key stays shut, so the text of an erased address is given to nobody again (the old fence at admission).

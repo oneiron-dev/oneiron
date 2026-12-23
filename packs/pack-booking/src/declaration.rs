@@ -219,23 +219,28 @@ fn declared_kinds() -> Vec<KindDecl> {
         claim
     };
     vec![
-        entity(kinds::EVENT_TYPE, &[]),
+        entity(kinds::EVENT_TYPE, &[]).both_stand(),
         // The page's published state and its holds are keyed under the page's stored id: they go with it.
         entity(
             kinds::PAGE,
             &[kinds::PAGE_STATE, kinds::HOLD, kinds::DEPOSIT],
-        ),
-        KindDecl::new(kinds::PAGE_STATE, kinds::PAGE_STATE, Shape::Table),
-        claim(kinds::STATUS),
+        )
+        .both_stand(),
+        KindDecl::new(kinds::PAGE_STATE, kinds::PAGE_STATE, Shape::Table).both_stand(),
+        claim(kinds::STATUS).both_stand(),
         claim(kinds::EVENT_TYPE_REF),
         claim(kinds::BOOKER),
         claim(kinds::SOURCE_PAGE),
-        KindDecl::new(kinds::BOOKING, kinds::BOOKING, Shape::Table).goes_with(&[calendar::EVENT]),
+        KindDecl::new(kinds::BOOKING, kinds::BOOKING, Shape::Table)
+            .goes_with(&[calendar::EVENT])
+            .both_stand(),
         KindDecl::new(kinds::TOKEN, kinds::TOKEN, Shape::Table).goes_with(&[calendar::EVENT]),
         KindDecl::new(kinds::HOLD, kinds::HOLD, Shape::Table),
         // A checkout's row is keyed under its page, a booking's deposit under its event: each goes with its own.
-        KindDecl::new(kinds::DEPOSIT, kinds::DEPOSIT, Shape::Table).goes_with(&[calendar::EVENT]),
-        KindDecl::new(kinds::PAYMENT_FILLER, kinds::PAYMENT_FILLER, Shape::Table),
+        KindDecl::new(kinds::DEPOSIT, kinds::DEPOSIT, Shape::Table)
+            .goes_with(&[calendar::EVENT])
+            .both_stand(),
+        KindDecl::new(kinds::PAYMENT_FILLER, kinds::PAYMENT_FILLER, Shape::Table).both_stand(),
     ]
 }
 

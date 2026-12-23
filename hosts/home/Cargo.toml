@@ -140,6 +140,8 @@ serde_json = { workspace = true }
 core-memory = { workspace = true }
 core-pack = { workspace = true }
 host-job-unit = { path = "../job-unit" }
+# Not linked (`src/linked.rs` says why): a test reads what it declares.
+pack-room-participation = { path = "../../packs/pack-room-participation" }
 proofs-host = { workspace = true }
 proofs-outside-service = { workspace = true }
 tempfile = { workspace = true }

@@ -25,7 +25,12 @@ pub fn declaration() -> Declaration {
     // A relation: keyed under its person and written from its contact's row; read by whoever reaches its place AND
     // reads the contact's row. That is WIDER than its two parties: a member at that place who is shown the contact
     // is given the row (a rule of the two parties alone waits for TRUST-N1, G95). Taken by an erase of either party.
-    d.kinds = vec![KindDecl::new(kinds::RELATION, kinds::RELATION, Shape::Table).read_by(ReaderRule::ReadersOfSources).goes_with(&[others::PERSON, others::CONTACT])];
+    d.kinds = vec![
+        KindDecl::new(kinds::RELATION, kinds::RELATION, Shape::Table)
+            .read_by(ReaderRule::ReadersOfSources)
+            .goes_with(&[others::PERSON, others::CONTACT])
+            .both_stand(),
+    ];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     // The ONE job that hears: a route to help, and a person's standing (a put-out ends their relations).

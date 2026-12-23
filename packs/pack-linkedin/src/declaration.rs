@@ -30,7 +30,10 @@ pub fn declaration() -> Declaration {
     // The seat's mapping is the member's own. The rule that says so, `SubjectAndOwner`, does not fit a plain table
     // yet (`pack.reader_rule_unfit`; need G95): the kind declares no rule, so no read but this pack's body is given
     // its rows, and the body reads only the row keyed by the member the act is for (its key's first id).
-    d.kinds = vec![KindDecl::new(kinds::SEAT, kinds::SEAT, Shape::Table), KindDecl::new(kinds::SEND, kinds::SEND, Shape::Table).read_by(ReaderRule::ReadersOfSources)];
+    d.kinds = vec![
+        KindDecl::new(kinds::SEAT, kinds::SEAT, Shape::Table).both_stand(),
+        KindDecl::new(kinds::SEND, kinds::SEND, Shape::Table).read_by(ReaderRule::ReadersOfSources),
+    ];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     d.verbs = vec![
         VerbDecl::write(verbs::SEAT_SET, form::SEAT_ARGS, form::SEAT_SET, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),

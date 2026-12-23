@@ -100,13 +100,15 @@ fn declared_kinds() -> Vec<KindDecl> {
     private_note.erased_with = note.erased_with.clone();
     let hangs_on_its_note = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     vec![
-        note,
-        private_note,
-        KindDecl::new(kinds::KIND, kinds::KIND, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
+        note.both_stand(),
+        private_note.both_stand(),
+        KindDecl::new(kinds::KIND, kinds::KIND, Shape::Table)
+            .read_by(ReaderRule::AnyoneInThePlace)
+            .both_stand(),
         hangs_on_its_note(kinds::SEAL),
         hangs_on_its_note(kinds::RELAY_EVIDENCE),
         hangs_on_its_note(kinds::CITATION),
-        hangs_on_its_note(kinds::REVIEW),
+        hangs_on_its_note(kinds::REVIEW).both_stand(),
         // Read while its note is archived, by the pack's own job: ids and moments only, no reader rule.
         KindDecl::new(kinds::AGED, kinds::AGED, Shape::Table),
         // The Gate's own row of a recorded read: a plain table, keyed by the act.

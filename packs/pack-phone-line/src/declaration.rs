@@ -59,7 +59,9 @@ pub fn declaration() -> Declaration {
 
 /// One row per call, keyed by the line's agent: it goes with that agent's erase (`people.person`).
 fn call_kind() -> KindDecl {
-    KindDecl::new(kinds::CALL, kinds::CALL, Shape::Table).goes_with(&[Name::new("people.person")])
+    KindDecl::new(kinds::CALL, kinds::CALL, Shape::Table)
+        .goes_with(&[Name::new("people.person")])
+        .both_stand()
 }
 
 fn own_verbs() -> Vec<VerbDecl> {

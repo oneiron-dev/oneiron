@@ -97,7 +97,9 @@ fn declared_kinds() -> Vec<KindDecl> {
             } else {
                 Vec::new()
             };
-            KindDecl { erased_with, ..KindDecl::new(name.clone(), name, Shape::Table) }
+            let kind = KindDecl { erased_with, ..KindDecl::new(name.clone(), name, Shape::Table) };
+            // A steer is what a person or an agent told a running order; every other row is upkeep.
+            if kind.name == kinds::STEER { kind.both_stand() } else { kind }
         })
         .collect()
 }

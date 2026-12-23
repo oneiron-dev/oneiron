@@ -66,7 +66,7 @@ Old paths are in the old repository; `TV/` is `crates/oneiron/src/task_verb/`. L
 | --- | --- | --- | --- | --- | --- |
 | The moves of a task (PORT) | `TV/highway*.rs` and folders, `lifecycle_facade.rs`, `cancel_settlement.rs`, `query_facade*`, `task_continuation.rs`, `external_attempt.rs` | 9,101 | `src/body/moves.rs`, `rows.rs`, `read.rs`, `mod.rs` | 862 | the table of moves is built; the old files were NOT compared line by line (see below) |
 | The fold of the facts (PORT) | `task_authority/mod.rs`, `binding_generation.rs`, `consult_executor.rs` | 1,165 | `src/facts.rs` | 210 | ported; second reading owed |
-| The brief (PORT) | `TV/brief.rs`, `brief_history.rs` | 680 | `src/revisions.rs`, `moves.rs` (`revise`, `brief`), `forms::Brief` | 61 and about 60 | done: the brief is the text document of the task's entity and sits nowhere else; `tasks.revise` appends a revision, `tasks.brief` reads one by its number; the pins of the old files are not carried (Memory's edits are the history) |
+| The brief (PORT) | `TV/brief.rs`, `brief_history.rs` | 680 | `src/revisions.rs`, `moves.rs` (`revise`, `brief`), `forms::Brief` | 61 and about 60 | done: the brief is the text document of the task's entity and sits nowhere else; `tasks.revise` appends a revision, `tasks.brief` reads one by its number; the pins of the old files are not carried (Memory's edits are the history). ONE brief revised on two machines that have not met: both stand, each whole. The later one reads on both machines, and the read's receipt names the task as a row with a version beside; `replica.versions_beside` at the project gives each brief's words, who wrote it, on which machine and when, and one `replica.settle_versions` keeps one of them (a third written with `tasks.revise` or `tasks.steer` is kept the same way). The revisions are counted from the document that reads, never from the number on the task's row |
 | The ask's rule (PORT) | `TV/ask_types.rs` and folder, `ask_settlement.rs` and folder, `ask_guard.rs` | 2,217 | `src/ask_rule.rs` | 259 | ported from the reducers and compared with them line by line in the second run (one dropped rule found and mended: WHEN an ask settles); ask classes are not carried (below) |
 | The guard on an ask's text (PORT) | `TV/ask_label_guard.rs` | 205 | `src/ask_label_guard.rs` | 87 | ported whole and compared word for word in the second run: the 12 kinds with their phrases and the 57 function words in the old order, the matching, the four texts checked |
 | The consult's answer (PORT) | `TV/consult_result.rs`, `consult_payload.rs`, `setting_keys.rs` | 514 | `src/consult.rs` | 194 with its tests | ported by a second builder and merged; the recovery menu is read by no verb yet |
@@ -253,10 +253,6 @@ words with the body switched off. What does stay:
 - The walk's ceilings (4,096 tasks loaded by one `tasks.list`, 65,536 by a tree or a section, 1,048,576 rows
   passed) are not walked by a test: a door test of hundreds of calls is not written. The cursor itself is proved
   with the count's cut, which answers the same `next`.
-- ONE brief revised on two machines that have not met: Memory keeps both texts, each whole, and the task's later row
-  says which reads on both machines (row a-text-rewritten-on-two-machines-is-kept). The other is reached by its pin
-  alone, and no verb of this pack names it. The revisions are counted from the document that reads, never from the
-  number on the task's row.
 - The losing take of two machines keeps its Accepted fact as a row. It counts for nothing while another holds the
   task; if its writer is assigned the task later by the owner, that old try counts again as an open try.
 

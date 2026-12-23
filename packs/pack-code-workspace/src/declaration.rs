@@ -61,7 +61,10 @@ pub fn declaration() -> Declaration {
     // The area is written FROM its repository's row: a reader not shown the repository is not shown the area, and
     // the repository's erase takes the row.
     // A folder area's row declares no reader rule: no read of another pack is given it, only this pack's verbs.
-    d.kinds = vec![KindDecl::new(kinds::AREA, kinds::AREA, Shape::Table).read_by(ReaderRule::ReadersOfSources), KindDecl::new(kinds::FOLDER, kinds::FOLDER, Shape::Table)];
+    d.kinds = vec![
+        KindDecl::new(kinds::AREA, kinds::AREA, Shape::Table).read_by(ReaderRule::ReadersOfSources),
+        KindDecl::new(kinds::FOLDER, kinds::FOLDER, Shape::Table).both_stand(),
+    ];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }, EffectDecl { name: EFFECT_UNSAVED_DELETED, guarded: false }];
     d.verbs = declared_verbs();
     // Ruling (a) of the brief: every key is NORMAL; no value of a key deletes unsaved work. `workspace.disk.share`

@@ -63,7 +63,13 @@ pub(crate) fn declared_kinds() -> Vec<KindDecl> {
         k.indexed = Indexed { words: false, vector: false, graph: true };
         k
     };
-    vec![rule, in_force, claim(kinds::GOVERNED), claim(kinds::BASIS), claim(kinds::PLACE)]
+    vec![
+        rule,
+        in_force.both_stand(),
+        claim(kinds::GOVERNED).both_stand(),
+        claim(kinds::BASIS).both_stand(),
+        claim(kinds::PLACE).both_stand(),
+    ]
 }
 
 pub(crate) fn declared_verbs() -> Vec<VerbDecl> {

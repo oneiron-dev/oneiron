@@ -31,7 +31,7 @@ pub fn declaration() -> Declaration {
     // change `policy::import` accepted. No reader rule: the rows go to this pack's body only, whoever calls.
     d.kinds = vec![
         KindDecl::new(kinds::TOLD, kinds::TABLE_TOLD, Shape::Table),
-        KindDecl::new(kinds::LIMITS, kinds::TABLE_LIMITS, Shape::Table),
+        KindDecl::new(kinds::LIMITS, kinds::TABLE_LIMITS, Shape::Table).both_stand(),
     ];
     d.effects = vec![
         EffectDecl { name: EFFECT_TOLD_ROWS, guarded: false },

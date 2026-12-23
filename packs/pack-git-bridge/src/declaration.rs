@@ -131,12 +131,15 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     // Each row is written FROM its repository's row: a reader not shown the repository is shown none of them, and
     // the repository's erase takes them.
-    d.kinds = [kinds::ORIGIN, kinds::REF, kinds::KEEP, kinds::LFS]
-        .into_iter()
-        .map(|kind| {
-            KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources)
-        })
-        .collect();
+    let from_its_repository = |kind: Name| {
+        KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources)
+    };
+    d.kinds = vec![
+        from_its_repository(kinds::ORIGIN).both_stand(),
+        from_its_repository(kinds::REF),
+        from_its_repository(kinds::KEEP),
+        from_its_repository(kinds::LFS),
+    ];
     // A worktree is kept at the place of the act that asked for it.
     d.kinds.extend(
         [kinds::WORKTREE, kinds::WORKTREE_SENT]

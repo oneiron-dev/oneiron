@@ -138,6 +138,7 @@ fn declared_kinds() -> Vec<KindDecl> {
                     document: Some(DocumentForm::Text),
                 },
             )
+            .both_stand()
         },
         KindDecl {
             indexed: Indexed {

@@ -63,7 +63,7 @@ pub fn declaration() -> Declaration {
 fn declared_kinds() -> Vec<KindDecl> {
     let derived = |name: Name| KindDecl::new(name.clone(), name, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     let question = KindDecl::new(kinds::RETIRE, kinds::RETIRE, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
-    vec![derived(kinds::USE), derived(kinds::JUDGMENT), question]
+    vec![derived(kinds::USE).both_stand(), derived(kinds::JUDGMENT).both_stand(), question]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

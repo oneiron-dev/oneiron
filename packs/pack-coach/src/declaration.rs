@@ -68,7 +68,7 @@ fn note() -> KindDecl {
     let mut note = KindDecl::new(kinds::NOTE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     note.indexed = Indexed { words: true, ..Indexed::default() };
     note.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    note
+    note.both_stand()
 }
 
 /// A cadence as Schedule reads it from a key (`Trigger::Every`).

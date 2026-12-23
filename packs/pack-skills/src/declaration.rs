@@ -74,7 +74,13 @@ fn declared_kinds() -> Vec<KindDecl> {
     skill.erased_with = vec![kinds::STATE, kinds::LOAD_ROW, kinds::FILE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let beside = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     let load = KindDecl::new(kinds::LOAD, TABLE_RECORD, Shape::Record);
-    vec![skill, load, beside(kinds::STATE), beside(kinds::LOAD_ROW), beside(kinds::FILE)]
+    vec![
+        skill,
+        load,
+        beside(kinds::STATE).both_stand(),
+        beside(kinds::LOAD_ROW),
+        beside(kinds::FILE),
+    ]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

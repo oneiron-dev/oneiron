@@ -112,13 +112,22 @@ fn declared_kinds() -> Vec<KindDecl> {
     let claim = |name: &Name| {
         let mut kind = KindDecl::new(name.clone(), TABLE_CLAIM, Shape::Claim);
         kind.indexed.graph = true;
-        kind
+        // The moment of the last contact is upkeep; every other claim is what a person or an agent stated.
+        if *name == kinds::LAST_CONTACT { kind } else { kind.both_stand() }
     };
     let mut ladder = KindDecl::new(kinds::LADDER, TABLE_RECORD, Shape::Record);
     ladder.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let from_its_source = |name: Name, table: Name| KindDecl::new(name, table, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     let (entry, life) = (from_its_source(kinds::ENTRY, kinds::TABLE_ENTRY), from_its_source(kinds::CAMPAIGN_LIFE, kinds::TABLE_CAMPAIGN_LIFE));
-    [campaign, entity(kinds::PROGRAM, None), entity(kinds::STEP, Some(DocumentForm::Text))].into_iter().chain(kinds::CLAIMS.iter().map(claim)).chain([ladder, entry, life]).collect()
+    [
+        campaign.both_stand(),
+        entity(kinds::PROGRAM, None).both_stand(),
+        entity(kinds::STEP, Some(DocumentForm::Text)).both_stand(),
+    ]
+    .into_iter()
+    .chain(kinds::CLAIMS.iter().map(claim))
+    .chain([ladder, entry, life.both_stand()])
+    .collect()
 }
 
 /// The verbs. Every one acts at the call's place.

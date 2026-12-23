@@ -113,7 +113,7 @@ fn detail_kind() -> KindDecl {
 }
 
 fn head_kind() -> KindDecl {
-    KindDecl::new(HEAD, HEAD, Shape::Table)
+    KindDecl::new(HEAD, HEAD, Shape::Table).both_stand()
 }
 
 /// The three release kinds in declaration order: record, detail, and head.

@@ -137,8 +137,8 @@ fn declared_kinds() -> Vec<KindDecl> {
         record
     };
     vec![
-        claim(kinds::OUTCOME),
-        claim(kinds::OPT_IN),
+        claim(kinds::OUTCOME).both_stand(),
+        claim(kinds::OPT_IN).both_stand(),
         derived(kinds::BRIEF, &[]),
         // Keyed `<event stored id>/watch`: the erase and the delete of the event take it.
         KindDecl::new(kinds::WATCH, kinds::WATCH, Shape::Table).goes_with(&[calendar::EVENT]),

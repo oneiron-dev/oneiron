@@ -2813,6 +2813,7 @@ dependencies = [
  "pack-recall-ranking",
  "pack-release",
  "pack-rented-machine-providers",
+ "pack-room-participation",
  "pack-sandbox-runner",
  "pack-saved-query",
  "pack-search-visibility",

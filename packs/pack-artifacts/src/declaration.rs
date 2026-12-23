@@ -51,15 +51,15 @@ fn declared_kinds() -> Vec<KindDecl> {
     let derived = |kind, table| KindDecl::new(kind, table, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     vec![
         file,
-        derived(kinds::VERSION, tables::VERSION),
+        derived(kinds::VERSION, tables::VERSION).both_stand(),
         derived(kinds::NUMBERING, tables::VERSION),
-        derived(kinds::THREAD, tables::THREAD),
-        derived(kinds::COMMENT, tables::COMMENT),
+        derived(kinds::THREAD, tables::THREAD).both_stand(),
+        derived(kinds::COMMENT, tables::COMMENT).both_stand(),
         // A pointer is given to the artifact's readers; the body judges its tier at every serve (a private pointer
         // is served to its publisher alone).
-        derived(kinds::POINTER, tables::POINTER),
+        derived(kinds::POINTER, tables::POINTER).both_stand(),
         // A pointer's tree: read only through its pointer, after the tier let the reader through.
-        derived(kinds::POINTER_TREE, tables::POINTER),
+        derived(kinds::POINTER_TREE, tables::POINTER).both_stand(),
     ]
 }
 

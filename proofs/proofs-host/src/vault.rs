@@ -1,7 +1,7 @@
 //! One machine with its vault opened through the base host, and the calls a test makes. Everything goes through
 //! `Host::open`, `call` and `tick`.
 
-use crate::{Authority, Machine, Service, decode, done, frame_of, holds, open};
+use crate::{Authority, Machine, Service, Steered, decode, done, frame_of, holds, open};
 use core_checkin::{
     AskId, Author, Mode, ModeRow, ModeRowId, ProofKind, Reply, Subject, Whom, classes, mode_row_id,
 };
@@ -98,6 +98,25 @@ impl Build {
     pub fn with_declaration(mut self, declaration: Declaration) -> Build {
         self.compiled.push(declaration);
         self
+    }
+
+    /// The packs as an EARLIER program linked them: each declaration as `was` leaves it, and the body of every pack it
+    /// changes under that declaration's pin. A vault opened with it, closed and opened with `self` goes the way of
+    /// every vault whose program is replaced by a newer one. The bodies' code is today's: it can NOT show what an
+    /// older body did.
+    pub fn linked_before(&self, was: impl Fn(&mut Declaration)) -> Build {
+        let mut before = self.clone();
+        for declaration in &mut before.compiled {
+            let now = declaration.pin();
+            was(declaration);
+            if declaration.pin() == now {
+                continue;
+            }
+            for body in before.bodies.iter_mut().filter(|body| body.pin() == now) {
+                *body = Arc::new(Steered::of_a_build(declaration.pin(), body.clone()));
+            }
+        }
+        before
     }
 
     /// The same build with the outside port `port` filled by `with`, which is handed every request that leaves through
@@ -780,6 +799,11 @@ impl Vault {
     /// The Owner names the agent `person` on this machine: from then on what it does here is an agent's own work.
     pub fn name_agent(&mut self, person: PersonId) {
         let machine = self.host().gate().machine();
+        self.name_agent_on(person, machine);
+    }
+
+    /// The same for another machine of the vault: that one knows it once the two exchanged.
+    pub fn name_agent_on(&mut self, person: PersonId, machine: Id) {
         let named = self.owner_answer(NAME_AGENT, &(person, machine, None::<Id>), core_vault::log::log_place());
         self.done_or_confirmed(named, &NAME_AGENT);
     }

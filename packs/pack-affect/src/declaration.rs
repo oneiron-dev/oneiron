@@ -65,12 +65,14 @@ pub fn declaration() -> Declaration {
 
 fn declared_kinds() -> Vec<KindDecl> {
     // A reading by hand: read by the readers of the turn it is on; goes with an erase of the turn (named source).
-    let vad = KindDecl::new(kinds::VAD, kinds::VAD, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    let vad = KindDecl::new(kinds::VAD, kinds::VAD, Shape::Table)
+        .read_by(ReaderRule::ReadersOfSources)
+        .both_stand();
     // A claim's rating: read by whoever reads the claim AND every evidence turn in its mean; goes with an erase of any.
     let claim_vad = KindDecl::new(kinds::CLAIM_VAD, kinds::CLAIM_VAD, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     // `// CHOICE[AFFECT-processed]`: the processed mark stays here as the brief gives it.
     let processed = KindDecl::new(kinds::PROCESSED, kinds::PROCESSED, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    let mut coping = KindDecl::new(kinds::COPING, TABLE_CLAIM, Shape::Claim);
+    let mut coping = KindDecl::new(kinds::COPING, TABLE_CLAIM, Shape::Claim).both_stand();
     coping.indexed = Indexed { words: false, vector: false, graph: true };
     vec![vad, claim_vad, processed, coping]
 }

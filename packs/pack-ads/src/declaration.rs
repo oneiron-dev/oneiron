@@ -49,7 +49,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     // Each goes with its lineage and archive mark, as Memory's own kinds do.
     let kind = |name, table, shape| KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(name, table, shape) };
     // A creative is found by its subject through the graph; no words of it are indexed. Records are indexed nowhere.
-    let mut creative = kind(kinds::CREATIVE, TABLE_CLAIM, Shape::Claim);
+    let mut creative = kind(kinds::CREATIVE, TABLE_CLAIM, Shape::Claim).both_stand();
     creative.indexed = Indexed { words: false, vector: false, graph: true };
     vec![creative, kind(kinds::RESULT, TABLE_RECORD, Shape::Record), kind(kinds::REFERENCE, TABLE_RECORD, Shape::Record)]
 }

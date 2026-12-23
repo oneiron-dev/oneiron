@@ -158,10 +158,10 @@ fn declared_kinds() -> Vec<KindDecl> {
                 events::CATALOG,
                 events::TYPE,
             ],
-            ..table(kinds::SERVER)
+            ..table(kinds::SERVER).both_stand()
         },
-        table(kinds::TOOL),
-        table(kinds::QUALIFICATION),
+        table(kinds::TOOL).both_stand(),
+        table(kinds::QUALIFICATION).both_stand(),
         table(events::CATALOG),
         table(events::TYPE),
         evidence,

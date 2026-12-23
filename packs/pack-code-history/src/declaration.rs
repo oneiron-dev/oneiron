@@ -33,11 +33,13 @@ pub fn declared_kinds() -> Vec<KindDecl> {
         record(kinds::PATH_NAME),
         record(kinds::COMMIT),
         record(kinds::CHANGE),
-        KindDecl::new(kinds::CONFLICT, TABLE_CLAIM, Shape::Claim),
+        KindDecl::new(kinds::CONFLICT, TABLE_CLAIM, Shape::Claim).both_stand(),
         // CHOICE[CODEH-4]: a symbol is written from its repository and goes with it; its edges go with either end.
         KindDecl::new(kinds::SYMBOL, TABLE_ENTITY, Shape::Entity { document: None }),
         KindDecl::new(kinds::EDGE, TABLE_EDGE, Shape::Table),
-        KindDecl::new(kinds::POINTER, kinds::POINTER, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
+        KindDecl::new(kinds::POINTER, kinds::POINTER, Shape::Table)
+            .read_by(ReaderRule::AnyoneInThePlace)
+            .both_stand(),
         // No reader rule on the two below: a rule would hand a file's length and bytes, or what the ingest made, to
         // any pack that lists the kind in `hears`. They are given to this pack's body alone; a verb's read of a
         // file is cut to its caller by the repository's row, the commit and the snapshot, which Memory judges.
@@ -45,7 +47,7 @@ pub fn declared_kinds() -> Vec<KindDecl> {
         KindDecl::new(kinds::BLOB, kinds::BLOB, Shape::Table),
         // A file as a document: the pack `documents` is admitted to its text (edit, fork, accept) and to nothing
         // else of it; its row is written from the repository, so the repository's erase takes it.
-        KindDecl { writer_admission: vec![crate::FILE_WRITERS], ..KindDecl::new(kinds::FILE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) },
+        KindDecl { writer_admission: vec![crate::FILE_WRITERS], ..KindDecl::new(kinds::FILE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }).both_stand() },
     ]
 }
 

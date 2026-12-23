@@ -40,7 +40,7 @@ pub fn declaration() -> Declaration {
 fn profile() -> KindDecl {
     let mut profile = KindDecl::new(kinds::PROFILE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }).goes_with(&[PERSON]);
     profile.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    profile
+    profile.both_stand()
 }
 
 /// The six keys, every one NORMAL (the brief's ruling (a): a profile stays in the vault and stands before none of the

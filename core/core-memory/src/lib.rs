@@ -155,9 +155,10 @@ pub use read::{
     ChainEnd, Cursor, Filter, Found, Seen, believed_about, claims_about, count_rows, erase_target,
     narrow_hits, plain_search, read_by_kind, read_by_place, read_by_time, read_claim,
     read_document, read_document_acting_for_its_holder, read_document_at,
-    read_document_by_one_reader, read_document_for_its_caller, read_entity_seen, read_page,
-    read_record, read_row, read_row_acting_for_its_holder, read_row_by_one_reader,
-    read_row_for_its_caller, read_row_ignoring_archive, read_rows, readers_field_admits,
+    read_document_by_one_reader, read_document_for_its_caller, read_entity_seen,
+    read_named_text_by_each_reader, read_page, read_record, read_row,
+    read_row_acting_for_its_holder, read_row_by_one_reader, read_row_for_its_caller,
+    read_row_ignoring_archive, read_rows, readers_field_admits,
     readers_field_admits_acting_for_its_holder, readers_field_admits_as, succession, write_target,
 };
 pub use shapes::{

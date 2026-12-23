@@ -78,7 +78,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     let mut of_actor = KindDecl::new(kinds::DIAGNOSTIC_OF_ACTOR, kinds::DIAGNOSTIC_OF_ACTOR, Shape::Table).goes_with(&[Name::new("people.person")]).read_by(ReaderRule::ReadersOfSources);
     of_actor.travel = Travel::StaysOnOneMachine { reason: "a diagnostic is read on the machine that observed it (design choice 6)".into() };
     let place = KindDecl::new(kinds::PLACE, kinds::PLACE, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
-    vec![diagnostic, of_actor, place, case, issue, repair, label]
+    vec![diagnostic, of_actor, place, case.both_stand(), issue.both_stand(), repair, label]
 }
 
 /// The verbs. Every one acts at the call's place and reaches the one effect `heal.rows`; none reaches a guarded

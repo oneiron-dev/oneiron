@@ -113,7 +113,7 @@ pub(crate) fn extend(d: &mut Declaration) {
         }
     }
     d.kinds
-        .push(KindDecl::new(KIND_ASK, KIND_ASK, Shape::Table));
+        .push(KindDecl::new(KIND_ASK, KIND_ASK, Shape::Table).both_stand());
 
     let ask_call = VerbDecl::write(
         VERB_ASK_CALL,

@@ -97,7 +97,7 @@ fn note() -> KindDecl {
     let mut note = KindDecl::new(kinds::NOTE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     note.indexed.words = true;
     note.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    note
+    note.both_stand()
 }
 
 /// One thing found: a claim of Memory's, a node of the graph walk by its subject. ERASE: as a note's, and the erase
@@ -108,7 +108,7 @@ fn finding() -> KindDecl {
     let mut finding = KindDecl::new(kinds::FINDING, TABLE_CLAIM, Shape::Claim);
     finding.indexed.graph = true;
     finding.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    finding
+    finding.both_stand()
 }
 
 /// One proposal: an entity of Memory's with no document, not indexed (it is listed, not searched). ERASE: as a
@@ -118,7 +118,7 @@ fn finding() -> KindDecl {
 fn suggestion() -> KindDecl {
     let mut suggestion = KindDecl::new(kinds::SUGGESTION, TABLE_ENTITY, Shape::Entity { document: None });
     suggestion.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    suggestion
+    suggestion.both_stand()
 }
 
 /// The keys a wake's recipe reads, every one NORMAL (the brief's ruling (a): a plan refuses nothing, and the guard on

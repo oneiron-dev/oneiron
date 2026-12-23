@@ -876,9 +876,10 @@ kept as they were.
   way.
 - **replica-3** The brief says an immutable row (record, claim) merges by identity. Memory rewrites a record in place for a
   redaction and a claim for a close or an approval (ME-1 allows three such changes), so by identity would set aside every
-  close and could bring redacted words back. Built: Memory's records and claims by the later stamp; by identity for other
-  `Shape::Record` kinds (a pack's own record table, the signed act). Two concurrent in-place changes of one claim (a close here,
-  an approval there) lose one: a field-wise merge would be needed.
+  close and could bring redacted words back. Built: Memory's records by the later stamp; by identity for other
+  `Shape::Record` kinds (a pack's own record table, the signed act). Of two concurrent in-place changes of one claim (a close
+  here, an approval there) both versions stand and the later reads (row what-people-write-keeps-both-versions): a person
+  keeps one by `replica.settle_versions`; a field-wise merge would be needed to join them.
 - **replica-4** Memory's `mark_key` and `key_bytes` are private; Replica re-derives the layout (the postcard form of the
   marked row's key) to find and send marks.
 - **replica-5** A body's `Want::Delete` writes no mark, so the delete of a travelling row outside Memory's tables would not

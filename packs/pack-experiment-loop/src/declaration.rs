@@ -135,17 +135,17 @@ fn declared_kinds() -> Vec<KindDecl> {
     // held-out cases were erased must not come back as development cases. It goes with the thing it is a family for.
     let from_sources = |kind: Name| table(kind).read_by(ReaderRule::ReadersOfSources);
     vec![
-        campaign,
+        campaign.both_stand(),
         goal_axes,
         table(kinds::GOAL_AXES_AT),
         heard(kinds::CANDIDATE),
-        cohort,
-        from_sources(kinds::CASE),
+        cohort.both_stand(),
+        from_sources(kinds::CASE).both_stand(),
         from_sources(kinds::FLAG),
         from_sources(kinds::FAMILY),
         from_sources(kinds::SOURCE),
         table(kinds::EXPOSURE),
-        heard(kinds::VERDICT),
+        heard(kinds::VERDICT).both_stand(),
         from_sources(kinds::PICK),
         table(kinds::WAITING),
         from_sources(kinds::RUN),

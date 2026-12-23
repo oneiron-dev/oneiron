@@ -60,7 +60,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         KindDecl { erased_with: vec![kinds::BINDING, KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(kinds::THREAD, TABLE_RECORD, Shape::Record) },
         // A binding is a destination and its contacts' addresses; the body gives it only beside its thread's record,
         // which Memory narrows.
-        KindDecl::new(kinds::BINDING, kinds::TABLE_BINDING, Shape::Table),
+        KindDecl::new(kinds::BINDING, kinds::TABLE_BINDING, Shape::Table).both_stand(),
         // A delivery names its turn as a source: the turn's readers read it, and the turn's erase takes it.
         KindDecl::new(kinds::DELIVERY, kinds::TABLE_DELIVERY, Shape::Table).read_by(ReaderRule::ReadersOfSources),
     ]

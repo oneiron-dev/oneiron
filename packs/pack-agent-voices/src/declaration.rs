@@ -32,9 +32,12 @@ pub fn declaration() -> Declaration {
     // CHOICE[AVOICE-designed-reader]: a designed or generated pack has no person to name as its source (Memory refuses
     // such a row of this rule, `memory.no_source_named`), so it sits in a table of its own read by anyone in its place.
     d.kinds = vec![
-        KindDecl::new(kinds::REF, kinds::REF, Shape::Table).read_by(ReaderRule::ReadersOfSources),
+        KindDecl::new(kinds::REF, kinds::REF, Shape::Table)
+            .read_by(ReaderRule::ReadersOfSources)
+            .both_stand(),
         KindDecl::new(kinds::DESIGNED_REF, kinds::DESIGNED_REF, Shape::Table)
-            .read_by(ReaderRule::AnyoneInThePlace),
+            .read_by(ReaderRule::AnyoneInThePlace)
+            .both_stand(),
         KindDecl::new(kinds::TARGET, kinds::TARGET, Shape::Table)
             .read_by(ReaderRule::ReadersOfSources),
         KindDecl::new(kinds::DESIGNED_TARGET, kinds::DESIGNED_TARGET, Shape::Table)

@@ -127,12 +127,12 @@ fn declared_kinds() -> Vec<KindDecl> {
     };
     vec![
         plan,
-        from_a_source(kinds::MARK),
+        from_a_source(kinds::MARK).both_stand(),
         from_a_source(kinds::LAUNCH),
         from_a_source(kinds::TEAM),
-        from_a_source(kinds::BALLOT),
+        from_a_source(kinds::BALLOT).both_stand(),
         submission,
-        workflow,
+        workflow.both_stand(),
     ]
 }
 

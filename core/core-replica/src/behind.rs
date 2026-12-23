@@ -585,13 +585,18 @@ fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catal
         _ if kind.is_none() && has_versions_meta() => MergeRule::BothStand,
         other => other,
     };
+    // No version is ever kept beside a row without what was seen of that row: where this is not here, the row stands
+    // alone, and one look-up has said so. Judging one row scans no table.
+    let one_of_many = || {
+        rule == MergeRule::BothStand && snapshot.get(&seen_key(key)).is_some()
+    };
     if kept_out(snapshot, key, row) {
         return None;
     }
     if !peer.carriage.admits(&row.place) {
         // For a BothStand row whose winning version sits in an unadmitted place, still send any
         // admitted versions beside (with unadmitted versions stripped from both unit and seen).
-        if rule == MergeRule::BothStand {
+        if one_of_many() {
             let raw_state = read_local_state(snapshot, key);
             let filtered = filter_for_peer(&raw_state, |p| peer.carriage.admits(p));
             if let (Some((win_id, win_row)), _) = winner_and_beside(&filtered)
@@ -642,7 +647,7 @@ fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catal
         return None;
     }
     let mut with = row_companions(snapshot, key, key);
-    if rule == MergeRule::BothStand {
+    if one_of_many() {
         let raw_state = read_local_state(snapshot, key);
         with.extend(both_stand_with(
             snapshot, peer, key, Some(row), row.place, row.stamp, &raw_state,

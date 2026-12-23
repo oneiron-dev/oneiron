@@ -50,10 +50,13 @@ fn servedfloor_a_held_row_travels_and_comes_back_through_an_image_and_a_bring_in
     let on_a = a.store.snapshot().get(&key).expect("the held row stands on machine A");
     assert_eq!(on_a.readers, Some(three_terms()));
 
-    // To the second machine: in format 4, and it lands with its bytes and its version.
+    // To the second machine: in format 5 (two versions of a contact both stand), which a build from before refuses and
+    // which says who may read the row; and it lands with its bytes and its version.
     let sent = a.units_for(m, at(4_100));
     let unit = sent.iter().find(|u| matches!(core_replica::decode(u), Ok(Unit::Row(c)) if c.key == key)).expect("A sends the held row");
-    assert_eq!(unit[0], core_replica::unit::UNIT_FORMAT_NAMES_READERS);
+    assert_eq!(unit[0], core_replica::unit::UNIT_FORMAT_VERSIONS_BESIDE);
+    let Ok(Unit::Row(carried)) = core_replica::decode(unit) else { unreachable!() };
+    assert_eq!(carried.row.readers, Some(three_terms()), "the unit says who may read it");
     in_step(&mut a, &mut b.gate, 4_200);
     let on_b = b.gate.store.snapshot().get(&key).expect("the held row reached machine B");
     assert_eq!(on_b.to_stored(), on_a.to_stored(), "its bytes, readers and stamp unchanged");

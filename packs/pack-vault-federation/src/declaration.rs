@@ -29,10 +29,15 @@ pub fn declaration() -> Declaration {
     // off. An invite holds a hash and a state, no id of a person or a place; one made at a project is written from
     // that project's row, one at the vault's own level from nothing.
     d.kinds = vec![
-        KindDecl::new(kinds::OFFER, kinds::OFFER, Shape::Table).goes_with(&[others::PROJECT]),
-        KindDecl::new(kinds::INVITE, kinds::INVITE, Shape::Table).goes_with(&[others::PROJECT]),
+        KindDecl::new(kinds::OFFER, kinds::OFFER, Shape::Table)
+            .goes_with(&[others::PROJECT])
+            .both_stand(),
+        KindDecl::new(kinds::INVITE, kinds::INVITE, Shape::Table)
+            .goes_with(&[others::PROJECT])
+            .both_stand(),
         KindDecl::new(kinds::PERSON_LINK, kinds::PERSON_LINK, Shape::Table)
-            .goes_with(&[others::PERSON]),
+            .goes_with(&[others::PERSON])
+            .both_stand(),
     ];
     d.effects = vec![EffectDecl {
         name: EFFECT_ROWS,

@@ -67,3 +67,4 @@ mod third_pass;
 mod third_reading;
 mod unknown_reading;
 mod whole_texts;
+mod words_of_a_version;
