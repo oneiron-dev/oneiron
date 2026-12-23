@@ -13,11 +13,19 @@
 //! promptly, drains everything before releasing the slot, and attaches a matching parent-loss
 //! watcher.
 
-use super::{Asked, BWRAP, Confine, FarAnswer, Id, ProcessPort, SendOutcome, WireRequest};
+use super::confine::{BWRAP, Confine};
+use super::process::{self, Asked, ProcessPort};
+use core_base::fingerprint::Id;
+use core_gate::effect::{SendOutcome, WireRequest};
+use core_pack_api::FarAnswer;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, c_long, c_ulong};
+use std::ffi::OsStr;
+#[cfg(target_os = "linux")]
+use std::ffi::c_long;
 use std::fs::{self, File};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::OwnedFd;
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -41,19 +49,66 @@ const GIT_CANCEL_GRACE: Duration = Duration::from_millis(1200);
 
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
+#[cfg(target_os = "linux")]
 const SIGCONT: i32 = 18;
+#[cfg(target_os = "linux")]
 const SIGSTOP: i32 = 19;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const SIGCONT: i32 = 19;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const SIGSTOP: i32 = 17;
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+)))]
+const SIGCONT: i32 = libc::SIGCONT;
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+)))]
+const SIGSTOP: i32 = libc::SIGSTOP;
 const SIGTERM_MASK: u64 = 1u64 << (SIGTERM - 1);
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const POLLIN: i16 = 1;
 const EPERM: i32 = 1;
 const ESRCH: i32 = 3;
 const EINTR: i32 = 4;
-const P_PIDFD: u32 = 3;
 const WNOHANG: i32 = 1;
+#[cfg(target_os = "linux")]
+const P_PIDFD: u32 = 3;
+#[cfg(target_os = "linux")]
 const WEXITED: i32 = 4;
+#[cfg(target_os = "linux")]
 const CLOSE_RANGE_CLOEXEC: c_long = 4;
+#[cfg(target_os = "linux")]
 const SYS_PIDFD_SEND_SIGNAL: c_long = 424;
+#[cfg(target_os = "linux")]
 const SYS_PIDFD_OPEN: c_long = 434;
+#[cfg(target_os = "linux")]
 const SYS_CLOSE_RANGE: c_long = 436;
 
 static RUN_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -983,7 +1038,7 @@ impl Permit {
             return SendOutcome::Unknown;
         }
         let body = if fenced {
-            let body = super::fenced_answer(&files.out, &files.err, status.code(), millis, tree);
+            let body = process::fenced_answer(&files.out, &files.err, status.code(), millis, tree);
             if let Some(refused) = body.get("refused").and_then(|v| v.as_str()) {
                 return denied(refused);
             }
@@ -992,8 +1047,8 @@ impl Permit {
             serde_json::json!({
                 "exit": status.code(),
                 "millis": millis,
-                "out": super::last_lines(&files.out, keep),
-                "err": super::last_lines(&files.err, keep),
+                "out": process::last_lines(&files.out, keep),
+                "err": process::last_lines(&files.err, keep),
                 "tree": tree,
             })
         };
@@ -1194,10 +1249,10 @@ fn build_command(
             // doors/keys, validated read-only toolchain parts, and an isolated per-run `/tmp`
             // scratch removed on drop).
             let mut carried = port.carriage(&asked.env, &asked.actor);
-            for tool in super::toolchain(&asked.env, &port.confine.hidden_now()) {
+            for tool in process::toolchain(&asked.env, &port.confine.hidden_now()) {
                 carried.push_str(&format!(" tool:{}", tool.display()));
             }
-            let scratch = super::scratch_given(&asked.env, worktree).or_else(|| {
+            let scratch = process::scratch_given(&asked.env, worktree).or_else(|| {
                 let made =
                     std::env::temp_dir().join(format!("host-node-native-scratch-{}", files.tag));
                 fs::DirBuilder::new().mode(0o700).create(&made).ok()?;
@@ -1743,6 +1798,7 @@ fn spawn_native_watcher(pgid: u32, max_lifetime_ms: u64) -> std::io::Result<Chil
     command.spawn()
 }
 
+#[cfg(target_os = "linux")]
 fn close_extra_fds(command: &mut Command) {
     #[allow(unsafe_code)]
     // SAFETY: `close_range` is a raw syscall with scalar arguments only (no allocation or locks).
@@ -1754,6 +1810,31 @@ fn close_extra_fds(command: &mut Command) {
                 u32::MAX as c_long,
                 CLOSE_RANGE_CLOEXEC,
             );
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn close_extra_fds(command: &mut Command) {
+    let highest = fs::read_dir("/dev/fd")
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+        .map(|fd| fd + 1)
+        .max()
+        .unwrap_or(256);
+    let fd_limit = highest.saturating_add(64).clamp(1024, 65536);
+    #[allow(unsafe_code)]
+    // SAFETY: POSIX `fcntl(F_SETFD, FD_CLOEXEC)` is async-signal-safe and takes scalar arguments
+    // only (no allocation or locks); Rust's internal exec error pipe stays open until `exec`.
+    unsafe {
+        command.pre_exec(move || {
+            for fd in 3..fd_limit {
+                let _ = libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
             Ok(())
         });
     }
@@ -1915,7 +1996,7 @@ fn track_host_descendants_from(
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(all(test, target_os = "linux"))]
 fn track_host_descendants(
     root: u32,
     host_ns: Option<NsId>,
@@ -2368,6 +2449,7 @@ fn signal_in_ns(pid: u32, expected: NsId, sig: i32) {
     }
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[repr(C)]
 struct PollFd {
     fd: i32,
@@ -2375,6 +2457,7 @@ struct PollFd {
     revents: i16,
 }
 
+#[cfg(target_os = "linux")]
 #[repr(C, align(8))]
 struct SigInfo {
     si_signo: i32,
@@ -2385,10 +2468,16 @@ struct SigInfo {
 }
 
 unsafe extern "C" {
-    fn syscall(number: c_long, ...) -> c_long;
     fn kill(pid: i32, sig: i32) -> i32;
-    fn poll(fds: *mut PollFd, count: c_ulong, timeout: i32) -> i32;
+    #[allow(clashing_extern_declarations)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn poll(fds: *mut PollFd, count: libc::nfds_t, timeout: i32) -> i32;
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
+    fn syscall(number: c_long, ...) -> c_long;
     fn waitid(idtype: u32, id: u32, infop: *mut SigInfo, options: i32) -> i32;
 }
 
@@ -2396,15 +2485,23 @@ fn reap_specific(pid: u32) {
     let Ok(pid) = i32::try_from(pid) else {
         return;
     };
+    if pid <= 0 {
+        return;
+    }
     let mut status = 0i32;
-    #[allow(unsafe_code)]
-    // SAFETY: `status` is a valid stack pointer; called only for a verified zombie reparented
-    // to this process from this run's pinned namespace.
-    unsafe {
-        waitpid(pid, &raw mut status, WNOHANG);
+    loop {
+        #[allow(unsafe_code)]
+        // SAFETY: `status` is a valid stack pointer; called only for a verified zombie reparented
+        // to this process from this run's pinned namespace.
+        let rc = unsafe { waitpid(pid, &raw mut status, WNOHANG) };
+        if rc < 0 && std::io::Error::last_os_error().raw_os_error() == Some(EINTR) {
+            continue;
+        }
+        return;
     }
 }
 
+#[cfg(target_os = "linux")]
 fn reap_pidfd(fd: &OwnedFd) -> bool {
     let Ok(raw) = u32::try_from(fd.as_raw_fd()) else {
         return false;
@@ -2428,6 +2525,11 @@ fn reap_pidfd(fd: &OwnedFd) -> bool {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn reap_pidfd(_fd: &OwnedFd) -> bool {
+    false
+}
+
 fn pgid_alive(pgid: u32) -> bool {
     let Ok(group) = i32::try_from(pgid) else {
         return false;
@@ -2448,6 +2550,7 @@ fn pgid_alive(pgid: u32) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn open_pidfd(pid: u32) -> Option<OwnedFd> {
     #[allow(unsafe_code)]
     // SAFETY: `pidfd_open` takes a numeric pid and flags (0); on success it returns a fresh
@@ -2461,6 +2564,12 @@ fn open_pidfd(pid: u32) -> Option<OwnedFd> {
     Some(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
 }
 
+#[cfg(not(target_os = "linux"))]
+fn open_pidfd(_pid: u32) -> Option<OwnedFd> {
+    None
+}
+
+#[cfg(target_os = "linux")]
 fn pidfd_exited(fd: &OwnedFd) -> bool {
     let mut pfd = PollFd {
         fd: fd.as_raw_fd(),
@@ -2478,6 +2587,13 @@ fn pidfd_exited(fd: &OwnedFd) -> bool {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn pidfd_exited(_fd: &OwnedFd) -> bool {
+    // Non-Linux has no pidfds; treat any descriptor as not live-tracked so drain loops never hang.
+    true
+}
+
+#[cfg(target_os = "linux")]
 fn pidfd_signal(fd: &OwnedFd, sig: i32) {
     #[allow(unsafe_code)]
     // SAFETY: `fd` is an open pidfd owned by the caller; `siginfo` is null and `flags` is 0.
@@ -2492,10 +2608,16 @@ fn pidfd_signal(fd: &OwnedFd, sig: i32) {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn pidfd_signal(_fd: &OwnedFd, _sig: i32) {}
+
 fn signal_group(pgid: u32, sig: i32) {
     let Ok(group) = i32::try_from(pgid) else {
         return;
     };
+    if group <= 0 {
+        return;
+    }
     #[allow(unsafe_code)]
     // SAFETY: Called only while `pgid` is an unreaped child leading its own process group.
     unsafe {
@@ -2503,6 +2625,7 @@ fn signal_group(pgid: u32, sig: i32) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn wait_pidfd_ref(fd: &OwnedFd, limit: Duration) {
     let whole = limit.as_millis();
     let rounded = if limit.subsec_nanos() % 1_000_000 != 0 {
@@ -2521,6 +2644,11 @@ fn wait_pidfd_ref(fd: &OwnedFd, limit: Duration) {
     unsafe {
         poll(&raw mut pfd, 1, ms);
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn wait_pidfd_ref(_fd: &OwnedFd, limit: Duration) {
+    thread::sleep(limit.min(Duration::from_millis(10)));
 }
 
 fn wait_pidfd(pidfd: &Option<OwnedFd>, limit: Duration) {
@@ -2666,6 +2794,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn shell(script: &str) -> std::process::Child {
         let mut shell = Command::new("/bin/sh");
         shell
@@ -2685,6 +2814,7 @@ mod tests {
     }
 
     /// The handle of a process that has ended and was reaped: its number may be another's now.
+    #[cfg(target_os = "linux")]
     fn stale() -> TrackedHost {
         let mut ended = shell("exit 0");
         let handle = open_pidfd(ended.id()).unwrap();
@@ -2694,6 +2824,7 @@ mod tests {
     }
 
     /// A number that was used again is tracked and signalled as the new process, and one that ended is tracked no longer.
+    #[cfg(target_os = "linux")]
     #[test]
     fn tracked_host_pruning_and_reused_pid_replacement() {
         let mut root = shell("sleep 30 & wait; read dummy");
@@ -2714,6 +2845,7 @@ mod tests {
     }
 
     /// The drain reaps the very process its handle is of, and never another one under the same number.
+    #[cfg(target_os = "linux")]
     #[test]
     fn drain_tracked_children_reaps_only_pidfd_bound_instance() {
         for its_own in [false, true] {
@@ -2729,6 +2861,449 @@ mod tests {
             drain_tracked_children(&mut tracked);
             assert!(tracked.is_empty());
             assert_eq!(child.try_wait().is_err(), its_own);
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Tok {
+        Ident(String),
+        Str(String),
+        Punct(char),
+    }
+
+    fn lex_raw_str(bytes: &[u8], start: usize, line: &mut usize) -> Option<(usize, String)> {
+        let mut j = start;
+        let mut hashes = 0usize;
+        while bytes.get(j) == Some(&b'#') {
+            hashes += 1;
+            j += 1;
+        }
+        if bytes.get(j) != Some(&b'"') {
+            return None;
+        }
+        j += 1;
+        let content = j;
+        while j < bytes.len() {
+            if bytes[j] == b'\n' {
+                *line += 1;
+            }
+            if bytes[j] == b'"' && (0..hashes).all(|k| bytes.get(j + 1 + k) == Some(&b'#')) {
+                let text = String::from_utf8_lossy(&bytes[content..j]).into_owned();
+                return Some((j + 1 + hashes, text));
+            }
+            j += 1;
+        }
+        Some((j, String::from_utf8_lossy(&bytes[content..j]).into_owned()))
+    }
+
+    fn lex_quoted_str(bytes: &[u8], mut j: usize, line: &mut usize) -> (usize, String) {
+        let mut text = String::new();
+        while j < bytes.len() {
+            let c = bytes[j];
+            if c == b'\n' {
+                *line += 1;
+            }
+            if c == b'\\' && j + 1 < bytes.len() {
+                if bytes[j + 1] == b'\n' {
+                    *line += 1;
+                }
+                text.push(bytes[j + 1] as char);
+                j += 2;
+                continue;
+            }
+            if c == b'"' {
+                return (j + 1, text);
+            }
+            text.push(c as char);
+            j += 1;
+        }
+        (j, text)
+    }
+
+    fn skip_char_lit(src: &str, bytes: &[u8], start: usize) -> Option<usize> {
+        if bytes.get(start + 1) == Some(&b'\\') {
+            let mut j = start + 2;
+            if j < bytes.len() {
+                j += 1;
+            }
+            while j < bytes.len() && bytes[j] != b'\'' && bytes[j] != b'\n' {
+                j += 1;
+            }
+            return (bytes.get(j) == Some(&b'\'')).then_some(j + 1);
+        }
+        let ch = src.get(start + 1..)?.chars().next()?;
+        if ch == '\'' || ch == '\n' {
+            return None;
+        }
+        let after = start + 1 + ch.len_utf8();
+        (bytes.get(after) == Some(&b'\'')).then_some(after + 1)
+    }
+
+    fn lex_rust(src: &str) -> Vec<(usize, Tok)> {
+        let bytes = src.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0usize;
+        let mut line = 1usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'\n' {
+                line += 1;
+                i += 1;
+                continue;
+            }
+            if b.is_ascii_whitespace() {
+                i += 1;
+                continue;
+            }
+            if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                let mut depth = 1usize;
+                i += 2;
+                while i < bytes.len() && depth > 0 {
+                    if bytes[i] == b'\n' {
+                        line += 1;
+                        i += 1;
+                    } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                        depth += 1;
+                        i += 2;
+                    } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            let raw_start = if b == b'r' {
+                Some(i + 1)
+            } else if (b == b'b' || b == b'c') && bytes.get(i + 1) == Some(&b'r') {
+                Some(i + 2)
+            } else {
+                None
+            };
+            if let Some(start) = raw_start {
+                let tok_line = line;
+                if let Some((next, text)) = lex_raw_str(bytes, start, &mut line) {
+                    out.push((tok_line, Tok::Str(text)));
+                    i = next;
+                    continue;
+                }
+            }
+            let str_start = if b == b'"' {
+                Some(i + 1)
+            } else if (b == b'b' || b == b'c') && bytes.get(i + 1) == Some(&b'"') {
+                Some(i + 2)
+            } else {
+                None
+            };
+            if let Some(start) = str_start {
+                let tok_line = line;
+                let (next, text) = lex_quoted_str(bytes, start, &mut line);
+                out.push((tok_line, Tok::Str(text)));
+                i = next;
+                continue;
+            }
+            if b == b'b'
+                && bytes.get(i + 1) == Some(&b'\'')
+                && let Some(next) = skip_char_lit(src, bytes, i + 1)
+            {
+                i = next;
+                continue;
+            }
+            if b == b'\'' {
+                if let Some(next) = skip_char_lit(src, bytes, i) {
+                    i = next;
+                    continue;
+                }
+                out.push((line, Tok::Punct('\'')));
+                i += 1;
+                continue;
+            }
+            if b.is_ascii_alphabetic() || b == b'_' {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                out.push((line, Tok::Ident(src[start..i].to_string())));
+                continue;
+            }
+            if b.is_ascii_digit() {
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                continue;
+            }
+            let ch = src[i..].chars().next().unwrap();
+            out.push((line, Tok::Punct(ch)));
+            i += ch.len_utf8();
+        }
+        out
+    }
+
+    fn paren_wraps_all(tokens: &[(usize, Tok)]) -> bool {
+        if !matches!(tokens.first(), Some((_, Tok::Punct('('))))
+            || !matches!(tokens.last(), Some((_, Tok::Punct(')'))))
+        {
+            return false;
+        }
+        let mut depth = 0usize;
+        for (idx, (_, tok)) in tokens.iter().enumerate() {
+            match tok {
+                Tok::Punct('(') => depth += 1,
+                Tok::Punct(')') => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 && idx + 1 != tokens.len() {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        depth == 0
+    }
+
+    fn cfg_pred_is_linux(tokens: &[(usize, Tok)]) -> bool {
+        if matches!(
+            tokens,
+            [(_, Tok::Ident(k)), (_, Tok::Punct('=')), (_, Tok::Str(v))]
+                if k == "target_os" && v == "linux"
+        ) {
+            return true;
+        }
+        if matches!(tokens.first(), Some((_, Tok::Ident(k))) if k == "all")
+            && paren_wraps_all(&tokens[1..])
+        {
+            let inner = &tokens[2..tokens.len() - 1];
+            let mut depth = 0usize;
+            let mut start = 0usize;
+            for (idx, (_, tok)) in inner.iter().enumerate() {
+                match tok {
+                    Tok::Punct('(') => depth += 1,
+                    Tok::Punct(')') => depth = depth.saturating_sub(1),
+                    Tok::Punct(',') if depth == 0 => {
+                        if cfg_pred_is_linux(&inner[start..idx]) {
+                            return true;
+                        }
+                        start = idx + 1;
+                    }
+                    _ => {}
+                }
+            }
+            return start < inner.len() && cfg_pred_is_linux(&inner[start..]);
+        }
+        false
+    }
+
+    fn cfg_attr_is_linux(tokens: &[(usize, Tok)]) -> bool {
+        matches!(tokens.first(), Some((_, Tok::Ident(k))) if k == "cfg")
+            && paren_wraps_all(&tokens[1..])
+            && cfg_pred_is_linux(&tokens[2..tokens.len() - 1])
+    }
+
+    fn find_matching_bracket(tokens: &[(usize, Tok)], open: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        for (idx, (_, tok)) in tokens.iter().enumerate().skip(open) {
+            match tok {
+                Tok::Punct('[') => depth += 1,
+                Tok::Punct(']') => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(idx);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn scan_linux_syscalls(src: &str) -> (usize, Vec<(usize, String)>) {
+        let tokens = lex_rust(src);
+        let mut brace_stack: Vec<bool> = Vec::new();
+        let mut pending_linux_cfg = false;
+        let mut paren_depth = 0usize;
+        let mut bracket_depth = 0usize;
+        let mut gated = 0usize;
+        let mut ungated = Vec::new();
+        let mut i = 0usize;
+        while i < tokens.len() {
+            if matches!(tokens[i].1, Tok::Punct('#'))
+                && matches!(tokens.get(i + 1), Some((_, Tok::Punct('['))))
+                && let Some(close) = find_matching_bracket(&tokens, i + 1)
+            {
+                if cfg_attr_is_linux(&tokens[i + 2..close]) {
+                    pending_linux_cfg = true;
+                }
+                i = close + 1;
+                continue;
+            }
+            if matches!(tokens[i].1, Tok::Punct('#'))
+                && matches!(tokens.get(i + 1), Some((_, Tok::Punct('!'))))
+                && matches!(tokens.get(i + 2), Some((_, Tok::Punct('['))))
+                && let Some(close) = find_matching_bracket(&tokens, i + 2)
+            {
+                i = close + 1;
+                continue;
+            }
+            let in_linux = brace_stack.last().copied().unwrap_or(false) || pending_linux_cfg;
+            match &tokens[i] {
+                (_, Tok::Punct('(')) => paren_depth += 1,
+                (_, Tok::Punct(')')) => paren_depth = paren_depth.saturating_sub(1),
+                (_, Tok::Punct('[')) => bracket_depth += 1,
+                (_, Tok::Punct(']')) => bracket_depth = bracket_depth.saturating_sub(1),
+                (_, Tok::Punct('{')) => {
+                    let enclosing = brace_stack.last().copied().unwrap_or(false);
+                    brace_stack.push(enclosing || pending_linux_cfg);
+                    pending_linux_cfg = false;
+                }
+                (_, Tok::Punct('}')) => {
+                    brace_stack.pop();
+                    pending_linux_cfg = false;
+                }
+                (_, Tok::Punct(';' | ',')) if paren_depth == 0 && bracket_depth == 0 => {
+                    pending_linux_cfg = false;
+                }
+                (line, Tok::Ident(name)) => {
+                    let forbidden = matches!(
+                        name.as_str(),
+                        "SYS_PIDFD_OPEN"
+                            | "SYS_PIDFD_SEND_SIGNAL"
+                            | "SYS_CLOSE_RANGE"
+                            | "CLOSE_RANGE_CLOEXEC"
+                            | "P_PIDFD"
+                            | "WEXITED"
+                            | "SigInfo"
+                    );
+                    let forbidden_call = matches!(name.as_str(), "syscall" | "waitid")
+                        && matches!(tokens.get(i + 1), Some((_, Tok::Punct('('))));
+                    if forbidden || forbidden_call {
+                        if in_linux {
+                            gated += 1;
+                        } else {
+                            let label = if forbidden_call {
+                                format!("{name}(")
+                            } else {
+                                name.clone()
+                            };
+                            ungated.push((*line, label));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        (gated, ungated)
+    }
+
+    /// Linux-only syscalls and constants stay strictly under `#[cfg(target_os = "linux")]`,
+    /// signal numbers match the host OS, and non-Linux process-group stop runs without raw syscalls.
+    #[test]
+    fn native_stop_gates_linux_syscalls_and_uses_platform_signals() {
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(SIGCONT, 18);
+            assert_eq!(SIGSTOP, 19);
+        }
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        {
+            assert_eq!(SIGCONT, 19);
+            assert_eq!(SIGSTOP, 17);
+        }
+        assert_eq!(SIGCONT, libc::SIGCONT);
+        assert_eq!(SIGSTOP, libc::SIGSTOP);
+        assert_eq!(SIGTERM, libc::SIGTERM);
+        assert_eq!(SIGKILL, libc::SIGKILL);
+        assert_eq!(POLLIN, libc::POLLIN);
+        assert_eq!(EPERM, libc::EPERM);
+        assert_eq!(ESRCH, libc::ESRCH);
+        assert_eq!(EINTR, libc::EINTR);
+        assert_eq!(WNOHANG, libc::WNOHANG);
+
+        let (gated, ungated) = scan_linux_syscalls(include_str!("native_stop.rs"));
+        assert!(
+            ungated.is_empty(),
+            "ungated Linux syscall symbols in native_stop.rs: {ungated:?}"
+        );
+        assert!(
+            gated >= 20,
+            "expected structural scan to verify all gated Linux syscall sites, saw {gated}"
+        );
+
+        // Prove the structural scanner catches ungated sites and ignores comments/strings.
+        assert!(
+            !scan_linux_syscalls("fn f() { syscall(SYS_PIDFD_OPEN); }")
+                .1
+                .is_empty()
+        );
+        assert!(
+            !scan_linux_syscalls(
+                r#"#[cfg(not(target_os = "linux"))] fn f() { waitid(P_PIDFD); }"#,
+            )
+            .1
+            .is_empty()
+        );
+        assert!(
+            !scan_linux_syscalls(
+                r#"#[cfg(any(target_os = "linux", target_os = "macos"))] const SYS_CLOSE_RANGE: i64 = 436;"#,
+            )
+            .1
+            .is_empty()
+        );
+        assert!(
+            !scan_linux_syscalls(
+                r#"#[cfg(target_os = "linux")] const SYS_PIDFD_OPEN: i64 = 434;
+fn after() { let _ = SYS_PIDFD_SEND_SIGNAL; }"#,
+            )
+            .1
+            .is_empty()
+        );
+        assert!(
+            scan_linux_syscalls(
+                r#"// syscall(SYS_PIDFD_OPEN)
+/* waitid(P_PIDFD) */
+const S: &str = "SYS_CLOSE_RANGE syscall(";"#,
+            )
+            .1
+            .is_empty()
+        );
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert!(open_pidfd(std::process::id()).is_none());
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "sleep 30 & wait"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0);
+            close_extra_fds(&mut cmd);
+            let mut child = cmd.spawn().unwrap();
+            let pid = child.id();
+            assert!(open_pidfd(pid).is_none());
+            assert!(pgid_alive(pid));
+            wait_pidfd(&None, Duration::from_millis(1));
+            let mut tracked = BTreeMap::new();
+            drain_tracked_children(&mut tracked);
+            assert!(tracked.is_empty());
+            signal_group(pid, SIGTERM);
+            until(|| matches!(child.try_wait(), Ok(Some(_))));
+            until(|| !pgid_alive(pid));
         }
     }
 }

@@ -11,6 +11,7 @@ mod http;
 pub mod job_journal;
 pub mod local_scope;
 pub mod machine_switch;
+mod native_stop;
 pub mod paired_job;
 pub mod peaks;
 pub mod pool;

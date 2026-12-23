@@ -22,9 +22,6 @@
 //! starts, the commit the worktree stands at and whether its tracked files differ from it (`git`), and answers it as
 //! `{"commit","changed"}`: the tree the run is a receipt of. Null: the worktree is no git tree.
 
-#[path = "native_stop.rs"]
-mod native_stop;
-
 use super::confine::{BWRAP, Confine};
 use core_base::fingerprint::Id;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
@@ -72,7 +69,7 @@ pub struct ProcessPort {
     pub doors: Vec<std::path::PathBuf>,
     /// Who each key speaks for: a key folder is carried into a seat's run only for the person its key speaks for.
     pub speakers: Speakers,
-    native: Option<Arc<native_stop::Permit>>,
+    pub(super) native: Option<Arc<super::native_stop::Permit>>,
 }
 
 impl ProcessPort {
@@ -100,7 +97,7 @@ impl ProcessPort {
     /// folder of the vault's nor holds one (the data, the keys and each folder hidden from a seat), AND whose key
     /// speaks for `actor`, the person who asked the run (row carriage-carries-own-key-only): another seat's key
     /// folder named in the env, or a key bound to nobody, is not carried, and the fence keeps the run out of it.
-    fn carriage(&self, env: &[(String, String)], actor: &str) -> String {
+    pub(super) fn carriage(&self, env: &[(String, String)], actor: &str) -> String {
         let hidden = self.confine.hidden_now();
         let doors = self.doors.iter().filter_map(|d| std::fs::canonicalize(d).ok()).map(|d| format!("door:{}", d.display()));
         let mut keys: Vec<String> = Vec::new();
@@ -137,7 +134,10 @@ fn carriable(path: &Path, home: Option<&Path>, hidden: &[std::path::PathBuf]) ->
 }
 
 /// The parts of the installed toolchain a seat's run is given in its pairs ([`TOOLCHAINS`]), each real and carriable.
-fn toolchain(env: &[(String, String)], hidden: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+pub(super) fn toolchain(
+    env: &[(String, String)],
+    hidden: &[std::path::PathBuf],
+) -> Vec<std::path::PathBuf> {
     let home = std::env::var_os("HOME").and_then(|h| std::fs::canonicalize(h).ok());
     let mut parts = Vec::new();
     for (name, value) in env {
@@ -157,7 +157,10 @@ fn toolchain(env: &[(String, String)], hidden: &[std::path::PathBuf]) -> Vec<std
 }
 
 /// The seat's own scratch its pairs name (`TMPDIR`, the last one): a folder beneath its worktree; none else.
-fn scratch_given(env: &[(String, String)], worktree: &Path) -> Option<std::path::PathBuf> {
+pub(super) fn scratch_given(
+    env: &[(String, String)],
+    worktree: &Path,
+) -> Option<std::path::PathBuf> {
     let worktree = std::fs::canonicalize(worktree).ok()?;
     let (_, value) = env.iter().rev().find(|(name, _)| name == "TMPDIR")?;
     std::fs::canonicalize(value).ok().filter(|s| s.is_dir() && s.starts_with(&worktree) && !s.to_string_lossy().contains(char::is_whitespace))
@@ -168,26 +171,26 @@ const WATCH: &str = r#"read line; kill -TERM -- "-$1" 2>/dev/null; sleep 5; kill
 
 /// What one request asks for, in its body's JSON.
 #[derive(Deserialize)]
-struct Asked {
-    worktree: String,
-    command: String,
-    env: Vec<(String, String)>,
-    keep: usize,
+pub(super) struct Asked {
+    pub(super) worktree: String,
+    pub(super) command: String,
+    pub(super) env: Vec<(String, String)>,
+    pub(super) keep: usize,
     #[serde(default)]
-    tree: bool,
+    pub(super) tree: bool,
     /// The Owner's own program, by his own hand: it runs as the host's user, unconfined.
     #[serde(default)]
-    owners: bool,
+    pub(super) owners: bool,
     /// Run behind the fence (a seat's `program.run`): the sandbox runner, not bwrap. Not said: as before.
     #[serde(default)]
-    fenced: bool,
+    pub(super) fenced: bool,
     /// What the Owner admitted beyond the fence (row fence-carries-real-done-command): the Setting
     /// `program.run.admit` at the act's place, as the pack read it; empty: nothing.
     #[serde(default)]
-    admit: String,
+    pub(super) admit: String,
     /// Who asked the run, as hex (the act's proved actor): a key folder is carried for this person's own key alone.
     #[serde(default)]
-    actor: String,
+    pub(super) actor: String,
 }
 
 /// The commit the worktree stands at and whether its tracked files differ from it; none when it is no git tree.
@@ -200,7 +203,7 @@ fn tree_of(worktree: &str) -> Option<serde_json::Value> {
 
 /// The last `keep` lines of the file at `path`; bytes that are no text are read as if they were text, with a
 /// mark where they are not.
-fn last_lines(path: &Path, keep: usize) -> Vec<String> {
+pub(super) fn last_lines(path: &Path, keep: usize) -> Vec<String> {
     let bytes = std::fs::read(path).unwrap_or_default();
     let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<String> = text.lines().map(str::to_string).collect();
@@ -209,7 +212,13 @@ fn last_lines(path: &Path, keep: usize) -> Vec<String> {
 
 /// The answer of a run behind the fence, from the runner's one line of JSON: the command's exit and last lines with the
 /// fence's name; or, when nothing ran, the refusal by its name (the fence not proved here), never a bare run.
-fn fenced_answer(out_path: &Path, err_path: &Path, runner_exit: Option<i32>, millis: u64, tree: Option<serde_json::Value>) -> serde_json::Value {
+pub(super) fn fenced_answer(
+    out_path: &Path,
+    err_path: &Path,
+    runner_exit: Option<i32>,
+    millis: u64,
+    tree: Option<serde_json::Value>,
+) -> serde_json::Value {
     let line = std::fs::read_to_string(out_path).unwrap_or_default();
     let receipt: Option<serde_json::Value> = line.lines().rev().find_map(|l| serde_json::from_str(l).ok());
     match receipt {
