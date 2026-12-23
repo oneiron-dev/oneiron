@@ -11,11 +11,11 @@
 mod tests;
 
 use super::hedge::{self, KeyContext, PartContext};
-use super::{ENVELOPE_FORMAT, SEAL_ID_LEN, associated_data, under_a_key};
+use super::{ENVELOPE_FORMAT, SEAL_ID_LEN, associated_data, open_part, under_a_key};
 use crate::keystore::PURPOSE_FILE_PIECE;
-use leaf_crypto::{Kek, MAX_PLAINTEXT_LEN, SealKey, TAG_LEN};
+use leaf_crypto::{Kek, MAX_PLAINTEXT_LEN, ONEV_HEADER_PREFIX_MAX, SealKey, TAG_LEN};
 use rand_core::TryCryptoRng;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use zeroize::Zeroizing;
 
 pub(crate) fn seal(
@@ -137,5 +137,99 @@ impl<R: TryCryptoRng + ?Sized> Write for Parts<'_, R> {
     fn flush(&mut self) -> io::Result<()> {
         // Only the producer's end can close a short part.
         self.out.flush()
+    }
+}
+
+/// The plain bytes of one sealed piece, opened a part at a time as they are read: what `open_with` gives for the same
+/// bytes, and an error where it gives `None`. Bytes of a part are handed out only once the whole part is authenticated
+/// under its number and the number of the parts. A caller that stops before the end has not learned that the piece ends
+/// there.
+pub(crate) struct Opened<R> {
+    from: R,
+    key: Kek,
+    binding: [u8; 8],
+    /// The sealed bytes not yet read.
+    left: usize,
+    /// The id of the seal, then the parts it says it has: known once the first part's frame is.
+    id: Option<[u8; SEAL_ID_LEN]>,
+    part: usize,
+    parts: Option<usize>,
+    frame: Vec<u8>,
+    plain: Zeroizing<Vec<u8>>,
+    at: usize,
+}
+
+/// The piece `piece`, sealed in the next `len` bytes of `from`.
+pub(crate) fn open<R: Read>(key: &[u8; 32], piece: u64, len: usize, from: R) -> Opened<R> {
+    Opened {
+        from,
+        key: Kek::from_bytes_ref(key),
+        binding: piece.to_le_bytes(),
+        left: len,
+        id: None,
+        part: 0,
+        parts: None,
+        frame: Vec::new(),
+        plain: Zeroizing::default(),
+        at: 0,
+    }
+}
+
+impl<R: Read> Opened<R> {
+    fn take<const N: usize>(&mut self) -> io::Result<[u8; N]> {
+        self.left = self.left.checked_sub(N).ok_or_else(does_not_open)?;
+        let mut bytes = [0; N];
+        self.from.read_exact(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn next_part(&mut self) -> io::Result<()> {
+        let id = match self.id {
+            Some(id) => id,
+            None => {
+                let [format] = self.take()?;
+                if format != ENVELOPE_FORMAT {
+                    return Err(does_not_open());
+                }
+                let id = self.take()?;
+                *self.id.insert(id)
+            }
+        };
+        let framed = self.left;
+        let len = u32::from_le_bytes(self.take()?) as usize;
+        let longest = ONEV_HEADER_PREFIX_MAX + MAX_PLAINTEXT_LEN + TAG_LEN;
+        if len == 0 || len > longest || len > self.left {
+            return Err(does_not_open());
+        }
+        // Every part but the last is as long as the first, so its frame says how many there are. A wrong count opens
+        // no part: the count is authenticated in each.
+        let parts = *self.parts.get_or_insert_with(|| framed.div_ceil(4 + len));
+        self.frame.resize(len, 0);
+        self.from.read_exact(&mut self.frame)?;
+        self.left -= len;
+        let aad = associated_data(&id, PURPOSE_FILE_PIECE, &self.binding, self.part, parts);
+        self.plain = open_part(&self.key, &self.frame, &aad).ok_or_else(does_not_open)?;
+        self.at = 0;
+        self.part += 1;
+        if (self.left == 0) == (self.part == parts) { Ok(()) } else { Err(does_not_open()) }
+    }
+}
+
+fn does_not_open() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "the sealed bytes do not open")
+}
+
+impl<R: Read> Read for Opened<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        while self.at == self.plain.len() {
+            if out.is_empty() || (self.left == 0 && self.part > 0) {
+                return Ok(0);
+            }
+            self.next_part()?;
+        }
+        let n = out.len().min(self.plain.len() - self.at);
+        out[..n].copy_from_slice(&self.plain[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
     }
 }

@@ -5,7 +5,8 @@ use crate::files::{FolderFiles, StoreFiles};
 use crate::journal::JournalEngine;
 use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, STORE_LIFE, StoreMove, StoreState};
-use crate::shared::{SharedMap, TableMap};
+use crate::rows::{Made, Rows};
+use crate::shared::SharedMap;
 use crate::state::{Cursor, Filed, MarkerKey, Record, State};
 use crate::carriers::{Carrier, Scrubbed};
 use crate::constraints::Relaxed;
@@ -76,6 +77,8 @@ pub struct WriteHandle {
     /// bytes as the image itself, so the bytes a compaction writes for each byte of log stay flat however large
     /// the vault grows. The log's bytes are counted as kept too.
     image_bytes: u64,
+    /// The next compaction of the tick waits for no length of the log ([`Opened::image_due`]).
+    image_due: bool,
     /// The keystore's witness key, once the Gate handed it in at open (store-15, fourth pass):
     /// every proof of a commit then carries a tag only this handle can make.
     witness: Option<CommitWitnessKey>,
@@ -146,18 +149,18 @@ pub enum SnapshotMode {
 #[derive(Clone)]
 pub struct Snapshot {
     seq: u64,
-    rows: TableMap<Row>,
+    rows: Rows,
+    /// The rows the words stand for, made when somebody asks for every row ([`Snapshot::raw_rows`]).
+    made: Made,
     markers: SharedMap<MarkerKey, Marker>,
     kinds: Option<Arc<BTreeMap<Name, KindDecl>>>,
     mode: SnapshotMode,
     blob_uses: SharedMap<BlobHash, u64>,
     blob_rows: SharedMap<RowKey, BTreeSet<BlobHash>>,
-    commit_of_row: TableMap<u64>,
     changed: SharedMap<Name, u64>,
     kept: Arc<crate::kept::Kept>,
     indexes: Arc<Vec<RowIndex>>,
     filed: SharedMap<Filed, ()>,
-    sums: crate::sums::Sums,
     /// The tables read from this snapshot since [`Snapshot::note_reads`]; `None`: reads are not noted.
     reads: Option<Arc<Mutex<crate::kept::Reads>>>,
     /// Optional subscription read trace (`None` for ordinary calls).
@@ -172,17 +175,16 @@ impl Snapshot {
         Snapshot {
             seq: state.seq,
             rows: state.rows.clone(),
+            made: Made::new(),
             markers: state.markers.clone(),
             kinds: state.kinds.clone(),
             mode,
             blob_uses: state.blob_uses.clone(),
             blob_rows: state.blob_rows.clone(),
-            commit_of_row: state.commit_of_row.clone(),
             changed: state.changed.clone(),
             kept: state.kept.clone(),
             indexes: state.indexes.clone(),
             filed: state.filed.clone(),
-            sums: state.sums.clone(),
             reads: None,
             trace: None,
             steps: None,
@@ -296,7 +298,7 @@ impl Snapshot {
     /// erase of the row must see gone. Empty for a row this snapshot does not show.
     pub fn blobs_of_row(&self, key: &RowKey) -> Vec<BlobHash> {
         self.note_whole();
-        if self.rows.get(key).is_some_and(|r| !self.admits(r)) {
+        if self.rows.get(key).is_some_and(|r| !self.admits(&r)) {
             return Vec::new();
         }
         self.blob_rows.get(key).map(|used| used.iter().copied().collect()).unwrap_or_default()
@@ -329,10 +331,29 @@ impl Snapshot {
     }
 
     /// Every row of this moment whatever its kind and whatever the mode, in key order, bytes
-    /// untouched: what Replica sends and export writes (ST-7).
+    /// untouched: what export writes (ST-7). The rows that follow from a list of the word index are made
+    /// for it, about 170 a long turn, and stay with this snapshot: a reader of a vault that needs none of them
+    /// reads [`Snapshot::rows_kept`].
     pub fn raw_rows(&self) -> impl Iterator<Item = (&RowKey, &Row)> {
         self.note_whole();
-        self.rows.iter()
+        let made = self.made.get_or_init(|| {
+            let mut made = self.rows.of_words();
+            made.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            Arc::new(made)
+        });
+        let (mut kept, mut made) = (self.rows.kept().iter().map(|(k, kept)| (k, &kept.row)).peekable(), made.iter().map(|(k, r)| (k, r)).peekable());
+        std::iter::from_fn(move || match (kept.peek(), made.peek()) {
+            (Some(a), Some(b)) if b.0 < a.0 => made.next(),
+            (None, _) => made.next(),
+            _ => kept.next(),
+        })
+    }
+
+    /// Every row but those that follow from the lists of the word index (a list, its word document, its postings),
+    /// which stay on one machine and are made again on each: what Replica looks through.
+    pub fn rows_kept(&self) -> impl Iterator<Item = (&RowKey, &Row)> {
+        self.note_whole();
+        self.rows.kept().iter().map(|(key, kept)| (key, &kept.row))
     }
 
     /// The markers of work owed for `work` at this moment, in key order.
@@ -351,8 +372,10 @@ impl Snapshot {
 
 impl WholeView for Snapshot {
     fn raw_rows<'a>(&'a self) -> Box<dyn Iterator<Item = (&'a RowKey, &'a Row)> + 'a> {
-        self.note_whole();
-        Box::new(self.rows.iter())
+        Box::new(Snapshot::raw_rows(self))
+    }
+    fn rows_kept<'a>(&'a self) -> Box<dyn Iterator<Item = (&'a RowKey, &'a Row)> + 'a> {
+        Box::new(Snapshot::rows_kept(self))
     }
     fn kind(&self, kind: &Name) -> Option<&KindDecl> {
         Snapshot::kind(self, kind)
@@ -362,7 +385,7 @@ impl WholeView for Snapshot {
     fn written_at(&self, key: &RowKey) -> Option<u64> {
         self.note(&key.table);
         self.trace_key(key);
-        self.commit_of_row.get(key).copied()
+        self.rows.written_at(key)
     }
 }
 
@@ -514,14 +537,14 @@ impl View for Snapshot {
             return None;
         }
         self.note_whole();
-        self.sums.index()
+        self.rows.words.index()
     }
 
     fn get(&self, key: &RowKey) -> Option<Row> {
         let _span = self.read_span();
         self.note(&key.table);
         self.trace_key(key);
-        let row = self.rows.get(key).filter(|r| self.admits(r)).cloned();
+        let row = self.rows.get(key).filter(|r| self.admits(r)).map(std::borrow::Cow::into_owned);
         if row.is_some() {
             ROWS_READ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -534,8 +557,7 @@ impl View for Snapshot {
         let _span = self.read_span();
         self.note(table);
         self.trace_prefix(table, prefix);
-        let start = RowKey { table: table.clone(), key: prefix.to_vec() };
-        counted(self.rows.range_from(&start).take_while(|(k, _)| &k.table == table && k.key.starts_with(prefix)).filter(|(_, r)| self.admits(r)).map(|(k, r)| (k.key.clone(), r.clone())).collect())
+        counted(self.rows.scan(table, prefix, &|_| true, &|row| self.admits(row), usize::MAX))
     }
     /// A real range read: it starts at `from` and stops at `to` or after `limit` rows shown,
     /// whichever comes first, and reads nothing else (schedule-8).
@@ -543,8 +565,7 @@ impl View for Snapshot {
         let _span = self.read_span();
         self.note(table);
         self.trace_range(table, from, to);
-        let start = RowKey { table: table.clone(), key: from.to_vec() };
-        counted(self.rows.range_from(&start).take_while(|(k, _)| &k.table == table && to.is_none_or(|to| k.key.as_slice() < to)).filter(|(_, r)| self.admits(r)).take(limit).map(|(k, r)| (k.key.clone(), r.clone())).collect())
+        counted(self.rows.range(table, from, to, &|row| self.admits(row), limit))
     }
     /// The rows an index kept at this moment ([`WriteHandle::keep_index`]) files under `key`, in key order: only those
     /// are read, each by its key, and each row given counts as read, as a scan's do.
@@ -563,7 +584,7 @@ impl View for Snapshot {
         for (_, _, at) in filed {
             let row = self.rows.get(&RowKey::new(index.table.clone(), at.clone()));
             if let Some(row) = row.filter(|row| self.admits(row)) {
-                rows.push((at.clone(), row.clone()));
+                rows.push((at.clone(), row.into_owned()));
             }
         }
         Some(counted(rows))
@@ -585,7 +606,7 @@ impl View for Snapshot {
         let mut end = hi.map(bound);
         let read = |(_, key, at): &Filed| {
             let row = self.rows.get(&RowKey::new(index.table.clone(), at.clone()))?;
-            self.admits(row).then(|| (key.clone(), row.clone()))
+            self.admits(&row).then(|| (key.clone(), row.into_owned()))
         };
         if !newest {
             let entries = self.filed_between(&first, end.as_ref());
@@ -637,6 +658,7 @@ impl Store {
         let handle = WriteHandle {
             inner: inner.clone(),
             image_bytes: 0,
+            image_due: false,
             witness: None,
             relaxed: Relaxed::default(),
             open_stagings: BTreeMap::new(),
@@ -729,24 +751,17 @@ impl Store {
         Store::from_opened(Box::new(engine), opened)
     }
 
-    /// The moment an engine on disk holds: its image, then every record after it, applied with
-    /// the same code as a live commit; then the large bytes no row uses are swept.
+    /// The store over the moment an engine on disk holds; the large bytes no row uses are swept.
     fn from_opened(engine: Box<dyn Engine>, opened: Opened) -> Result<(Store, WriteHandle), Refusal> {
-        let mut state = match &opened.image {
-            Some(plain) => State::from_image(plain)?,
-            None => State::default(),
-        };
-        for (i, plain) in opened.records.iter().enumerate() {
-            state = state.replay(plain, opened.first_record + i as u64)?;
-        }
+        let Opened { state, image_bytes, next_record, image_due } = opened;
         // A reader beside the writer removes nothing: a blob it sees unused may be staged by the writer.
         let writes = !engine.seam().reads_only();
         if writes {
             engine.sweep_blobs(&|h| state.blob_uses.contains_key(h))?;
         }
-        let next_record = opened.first_record + opened.records.len() as u64;
         let (store, mut w) = Store::over(engine, state, next_record);
-        w.image_bytes = opened.image_bytes;
+        w.image_bytes = image_bytes;
+        w.image_due = image_due && writes;
         if writes {
             w.open_folders()?;
         }
@@ -1054,7 +1069,7 @@ impl WriteHandle {
         // The debt of the erase is durable before the delete lands (need G38): a crash after the
         // record, or a reach that fails, leaves it owed for the next tick or open. A row the
         // change puts back is not erased.
-        self.owe_erase(&deleted.iter().filter(|key| !built.next.rows.contains_key(*key)).cloned().collect())?;
+        self.owe_erase(&deleted.iter().filter(|key| !built.next.rows.contains(key)).cloned().collect())?;
         let any_token = self.relaxed.token_used_twice;
         let commit = crate::state::Grouped { seq, ops: change.ops, any_token };
         let waits = self.commit_change(commit, built.next, steps, may_wait)?;
@@ -1104,10 +1119,10 @@ impl WriteHandle {
         let current = hold(&self.inner.state).clone();
         let log_bytes_before = self.inner.engine.log_bytes();
         let image_bytes = timed_part(3, || {
-            let image = current.image();
-            self.inner.engine.compact(tail.next_record, &image)
+            self.inner.engine.compact(tail.next_record, &current)
         })?;
         self.image_bytes = image_bytes;
+        self.image_due = false;
         Ok(Compacted { seq: current.seq, log_bytes_before, image_bytes })
     }
 
@@ -1159,7 +1174,12 @@ impl WriteHandle {
     /// grew; with the image as the limit, the bytes written whole stay within those of the log written since.
     /// An erase still compacts at once with [`WriteHandle::compact_when_larger`] and a limit of 0.
     pub fn compact_past_image(&mut self, floor: u64) -> Result<Option<Compacted>, Refusal> {
-        self.compact_when_larger(floor.max(self.image_bytes))
+        self.compact_when_larger(self.log_kept(floor))
+    }
+
+    /// How many bytes of log the tick's compaction leaves standing.
+    fn log_kept(&self, floor: u64) -> u64 {
+        if self.image_due { 0 } else { floor.max(self.image_bytes) }
     }
 
     /// [`WriteHandle::compact_past_image`] with the image written beside the writer's thread (q178): the moment is
@@ -1179,7 +1199,7 @@ impl WriteHandle {
         }
         let _call = WritingCall(self.inner.clone());
         let log_bytes_before = self.inner.engine.log_bytes();
-        if log_bytes_before <= floor.max(self.image_bytes) {
+        if log_bytes_before <= self.log_kept(floor) {
             return Ok(None);
         }
         self.inner.engine.seam().alive()?;
@@ -1238,6 +1258,7 @@ impl WriteHandle {
             Err(Refusal::new(words::STOPPED, "the thread that wrote the image beside ended in a panic".to_string()))
         })?;
         self.image_bytes = done.image_bytes;
+        self.image_due = false;
         Ok(Some(done))
     }
 

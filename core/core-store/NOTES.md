@@ -622,3 +622,25 @@ a folder of the third pass is refused `store.format_mismatch`; nothing outside t
 Code 3,426 lines (`src/*.rs` without the four test files; `carriers.rs` 77), tests 2,087 lines (`tests_fourth_pass.rs` 441):
 47 tests, 51 with `lmdb`, one measurement under `--ignored`, one `compile_fail` doc test. `nice -n 10 cargo test -p core-store
 --features lmdb,crash-points` 1.4 s after a build. The pilot: 2,196 lines, 8 tests; 2,000 cases in 48 s on tmpfs.
+
+# The words of a row said once, and an open that streams (row a-vault-of-10000-long-turns-fits-512-mib, 23 Dec 2026)
+
+At 10,000 long turns the word index was nine tenths of what an open store held: a row a word a turn, and beside each a feed
+line, a commit number and an entry in the sums. An open then decoded the image whole and wrote it again to compare: nine
+times its plain size for a moment.
+
+- **`rows.rs`, `word_rows.rs`**: Memory writes one row for the words of a row, its list. The store keeps it packed (a term is a
+  number of one dictionary, a frequency four bytes) and MAKES the postings and the word document when a view reads them, byte
+  for byte as they were stored before. No reader can tell. A posting written as a row of its own is taken in the same way.
+- **The inverted index** is segments that never change over stretches of documents; the newest 256 documents are read one by
+  one. It is made at open in milliseconds and is in no image.
+- **`state/image/read.rs`** reads the v1 image from a stream, a value at a time, with the strictness of the canonical reader
+  (`reference.rs` holds the two to one judgement on every changed byte). `FileKey::open_stream` opens a sealed piece part by
+  part. The image's hash is known at its last byte: an image that is not the one named gives no store.
+- **Format `core-store journal 7`.** A folder of version 6 opens and is stamped 7; the tick after it writes a new image. A
+  build of version 6 refuses the folder from then on: copy the folder first where a way back is wanted.
+- **What an old image held and is let go**: the feed lines of postings and word documents. Their kinds stay on one machine, so
+  no peer is told of them; the list's own line stands.
+- **Accepted**: `raw_rows` makes every posting, so an export of every row still costs what it did; a reader that needs none asks
+  `rows_kept`. The dictionary only grows while a store is open. Where the postings of one row came apart into several documents
+  and the first is withheld from a reader, a search may name that row twice; no store Memory wrote has one.

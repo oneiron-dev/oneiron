@@ -26,9 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The purpose of a term's fingerprint, the first part of a posting's key.
 pub const PURPOSE_TERM: Purpose = Purpose::new("memory.index.term");
-/// The purpose of the fingerprint of a list of sources' marks, the last part of the key of a
-/// partition of derived rows.
-pub const PURPOSE_SOURCES: Purpose = Purpose::new("memory.index.sources");
+pub use core_rows::words::PURPOSE_SOURCES;
 
 /// The term-frequency saturation of the word score, one for the weighted sum of all channels.
 pub const BM25_K1: f64 = 1.2;
@@ -154,10 +152,7 @@ pub fn posting_key(term: &Id, row: &[u8]) -> RowKey {
 /// The key of a partition's counts, and the prefix of its word documents' keys: the table of the
 /// indexed rows, the place (postcard, which no other place's form starts with), the level.
 pub fn partition_key(table: &Name, place: &Place, level: u8) -> Vec<u8> {
-    let mut key = table_prefix(table);
-    key.extend(postcard::to_allocvec(place).expect("a place encodes"));
-    key.push(level);
-    key
+    core_rows::words::partition_key(table, place, level, None)
 }
 
 /// The fingerprint of a list of sources' marks (in the stored form of the list).
@@ -174,12 +169,8 @@ pub fn partition_key_of(of: &IndexedRow) -> Vec<u8> {
 }
 
 pub(super) fn partition_key_with(table: &Name, place: &Place, level: u8, sources: &[SourceMark]) -> Vec<u8> {
-    let mut key = partition_key(table, place, level);
-    if !sources.is_empty() {
-        key.push(0);
-        key.extend_from_slice(&sources_id(sources).to_stored());
-    }
-    key
+    let marks = (!sources.is_empty()).then(|| postcard::to_allocvec(sources).expect("a list of marks encodes"));
+    core_rows::words::partition_key(table, place, level, marks.as_deref())
 }
 
 /// The key of the word document of an indexed row (the partition first, then the row).

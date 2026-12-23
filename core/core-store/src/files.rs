@@ -35,6 +35,11 @@ const BLOB_PIECE_BIT: u64 = 1 << 63;
 pub trait StoreFiles: std::any::Any + Send + Sync {
     /// The whole file `name`, or `None` when it is not there.
     fn read(&self, name: &str) -> io::Result<Option<Vec<u8>>>;
+    /// The file `name` from its beginning, to be read a block at a time, or `None` when it is not there. A file replaced
+    /// or removed meanwhile reads on as it was. By default the whole file, read first.
+    fn read_in_blocks(&self, name: &str) -> io::Result<Option<Box<dyn Read + Send>>> {
+        Ok(self.read(name)?.map(|bytes| Box::new(io::Cursor::new(bytes)) as Box<dyn Read + Send>))
+    }
     /// True when the file `name` is there.
     fn exists(&self, name: &str) -> io::Result<bool>;
     /// The names of the files in the store's folder (`under` empty) or in its folder `under`.
@@ -232,6 +237,13 @@ impl StoreFiles for FolderFiles {
     fn read(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
         match fs::read(self.path(name)) {
             Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    fn read_in_blocks(&self, name: &str) -> io::Result<Option<Box<dyn Read + Send>>> {
+        match File::open(self.path(name)) {
+            Ok(file) => Ok(Some(Box::new(file))),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
@@ -573,11 +585,16 @@ pub(crate) fn check_stamp_text(format_stamp: &str) -> Result<(), Refusal> {
 /// ST-4: the stamp on disk is exactly `engine_format` and this build's `format_stamp`, in both
 /// directions. A store with data and no stamp is refused, never stamped anew; an empty folder
 /// is stamped. Conversion, if ever, belongs to an import.
-pub(crate) fn check_format_stamp(files: &dyn StoreFiles, engine_format: &str, format_stamp: &str, has_data: bool) -> Result<(), Refusal> {
+/// `before`: the engine's forms this build opens and writes on in its own: a writer stamps such a store anew.
+pub(crate) fn check_format_stamp(files: &dyn StoreFiles, engine_format: &str, before: &[&str], format_stamp: &str, has_data: bool, writes: bool) -> Result<(), Refusal> {
     check_stamp_text(format_stamp)?;
     let expected = format!("{engine_format}\nbuild {format_stamp}\n");
     match (files.read(FORMAT_FILE).map_err(|e| io("read the format stamp", e))?, has_data) {
         (Some(found), _) => {
+            let of_before = |form: &&str| found == format!("{form}\nbuild {format_stamp}\n").as_bytes();
+            if before.iter().any(of_before) {
+                return if writes { write_whole(files, "", FORMAT_FILE, expected.as_bytes()) } else { Ok(()) };
+            }
             if found != expected.as_bytes() {
                 return Err(Refusal::new(
                     words::FORMAT_MISMATCH,

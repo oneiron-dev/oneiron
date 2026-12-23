@@ -943,11 +943,14 @@ mod tests {
         let t = tables();
         let (store, mut w, note, _) = store(&t);
         let batch = core_memory::archive(&store.snapshot(), &cx(), &note).expect("Memory's archive");
-        assert!(batch.wants.iter().any(|w| matches!(w, Want::Delete(k) if k.table == ix::TABLE_POSTING)), "its index entries go");
+        // Its list takes its postings and its word document with it: they follow from it.
+        assert!(batch.wants.iter().any(|w| matches!(w, Want::Delete(k) if k.table == ix::TABLE_ROW)), "its index entries go");
         check_batch(&NOTES, &write_verb(), &batch, &t).expect("the archive mark and the index upkeep of its own note");
         check_side_rows_over(&store.snapshot(), Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &batch, &t, &|_| true, &Default::default(), Moment(50), &[], false).expect("and its kind, read from the store");
         apply(&mut w, batch).expect("the archive lands");
         assert!(core_memory::is_archived(&store.snapshot(), &note));
+        let of_note = |table: &Name| store.snapshot().scan(table, b"").into_iter().filter(|(k, _)| k.ends_with(&encode_row_key(&note))).count();
+        assert_eq!((of_note(&ix::TABLE_ROW), of_note(&ix::TABLE_POSTING), of_note(&ix::TABLE_DOCUMENT)), (0, 0, 0), "none of its words stays");
     }
 
     #[test]
@@ -971,11 +974,17 @@ mod tests {
         let lineage = Draft::of(core_memory::lineage_key(&note), KIND_LINEAGE, Place::whole_world(id("home")), &0u8);
         refused(check_batch(&NOTES, &write_verb(), &Batch::new().put(lineage), &t));
 
-        // The own note's archive with the letter's index entries taken out beside it.
-        let mut mixed = core_memory::archive(&snap, &cx(), &note).expect("Memory's archive");
+        // The own note's archive with the letter's index entries taken out beside it: its list, or a posting by hand.
         let letters = core_memory::index::remove_entries(&snap, &letter);
-        mixed.wants.extend(letters.wants.iter().filter(|w| matches!(w, Want::Delete(k) if k.table == ix::TABLE_POSTING)).cloned());
-        refused(check_batch(&NOTES, &write_verb(), &mixed, &t));
+        let list = letters.wants.iter().filter(|w| matches!(w, Want::Delete(k) if k.table == ix::TABLE_ROW));
+        let postings = snap.scan(&ix::TABLE_POSTING, b"").into_iter().map(|(k, _)| k).filter(|k| k.ends_with(&encode_row_key(&letter)));
+        let postings: Vec<Want> = postings.map(|k| Want::Delete(RowKey::new(ix::TABLE_POSTING, k))).collect();
+        assert!(!postings.is_empty(), "the letter has postings");
+        for taken in [list.cloned().collect::<Vec<Want>>(), postings] {
+            let mut mixed = core_memory::archive(&snap, &cx(), &note).expect("Memory's archive");
+            mixed.wants.extend(taken);
+            refused(check_batch(&NOTES, &write_verb(), &mixed, &t));
+        }
 
         // A posting put by hand that names the letter, beside the archive of the note.
         let posting = snap

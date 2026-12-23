@@ -15,9 +15,10 @@ use crate::stored::Body;
 use super::graph::{EdgeEntry, edge_key, edges_of};
 use super::vector::{TextEntry, VectorEntry, text_fingerprint, text_key, vector_key};
 use super::vector_rows::node_gone;
-use super::words::{Posting, WordDocument, document_key, posting_key, channel_terms, term_id};
+use super::words::{channel_terms, document_key, posting_key, term_id};
+use core_rows::words::Counted;
 use super::order::{OrderEntries, TABLE_ORDER, TABLE_ORDER_ROW, order_keys};
-use super::{INDEX_PREFIX, IndexDoc, IndexedRow, TABLE_DOCUMENT, TABLE_EDGE, TABLE_POSTING, TABLE_ROW, TABLE_TEXT, WORK_VECTOR, encode_row_key};
+use super::{INDEX_PREFIX, IndexDoc, IndexedRow, TABLE_EDGE, TABLE_ROW, TABLE_TEXT, WORK_VECTOR, encode_row_key};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_rows::store::{Batch, Expectation, Expected, Indexed, RowKey, View, Want};
@@ -40,6 +41,13 @@ pub struct RowEntries {
     pub edges: Vec<(Id, Id)>,
     /// True when it has a text entry (and so may have a vector).
     pub text: bool,
+    /// The row's words: the length of its text and how often each of `terms` stands in it, by channel. The postings
+    /// and the word document follow from this list and are written nowhere: the Store gives them to every reader as
+    /// rows. `None`: the row has no words here, or its list was written before a list held them, when each posting was
+    /// a row of its own.
+    // Written LAST, and read as absent where the body ends before it: a list of before reads as it did.
+    #[serde(deserialize_with = "core_rows::words::counted_or_none")]
+    pub counted: Option<Counted>,
 }
 
 /// The index changes of one batch, for any number of rows.
@@ -161,11 +169,14 @@ impl<'v> Upkeep<'v> {
         let list = self.list_now(&encoded);
         let had_text = list.as_ref().is_some_and(|l| l.text);
         if let Some(list) = list {
-            for term in &list.terms {
-                self.delete(posting_key(term, &encoded));
-            }
-            if list.length.is_some() {
-                self.delete(document_key(&list.of, &encoded));
+            // A list that holds the words takes its postings and its word document with it; one of before names them.
+            if list.counted.is_none() {
+                for term in &list.terms {
+                    self.delete(posting_key(term, &encoded));
+                }
+                if list.length.is_some() {
+                    self.delete(document_key(&list.of, &encoded));
+                }
             }
             for (from, to) in &list.edges {
                 self.delete(edge_key(from, to, true, &encoded));
@@ -212,19 +223,14 @@ impl<'v> Upkeep<'v> {
         self.remove(&doc.row);
 
         let of = IndexedRow::of(doc);
-        let mut list = RowEntries { of: of.clone(), terms: Vec::new(), length: None, edges: Vec::new(), text: false };
+        let mut list = RowEntries { of: of.clone(), terms: Vec::new(), length: None, edges: Vec::new(), text: false, counted: None };
         if indexed.words
             && let Some(text) = text
         {
             let (terms, length) = channel_terms(text);
-            for (term, frequency) in &terms {
-                let term = term_id(term);
-                let posting = Posting { of: of.clone(), frequency: *frequency, length };
-                self.put(posting_key(&term, &encoded), &TABLE_POSTING, &of, &posting);
-                list.terms.push(term);
-            }
-            // TRIAL[memory-25]: the word document is the count of its one row; no shared count row is written or read (gate-j7c-1).
-            self.put(document_key(&of, &encoded), &TABLE_DOCUMENT, &of, &WordDocument { of: of.clone(), length });
+            // TRIAL[memory-25]: the list is the count of its one row; no shared count row is written or read (gate-j7c-1).
+            list.terms.extend(terms.keys().map(|term| term_id(term)));
+            list.counted = Some(Counted { length, frequency: terms.into_values().collect() });
             list.length = Some(length.iter().fold(0u32, |a, b| a.saturating_add(*b)));
         }
         if let (Some(fingerprint), Some(text)) = (fingerprint, text) {

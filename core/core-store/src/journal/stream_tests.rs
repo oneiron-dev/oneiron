@@ -11,8 +11,12 @@ use core_rows::layout::DocumentLayout;
 use core_rows::readers::Readers;
 use core_rows::scope::{Axis, Moment};
 
+/// The counting pass and the writing pass agree, and the strict reader takes the bytes for the one form of the moment
+/// they hold: every map in its order, every field in its place, nothing lost.
 fn check_bytes(state: &State) {
     let expected = state.image();
+    let read = State::read_image(&mut &expected[..]).unwrap();
+    assert!(read.image() == expected);
     assert_eq!(state.stream_image(None).unwrap(), expected.len());
     let mut bytes = Vec::new();
     state.stream_image(Some(&mut bytes)).unwrap();
@@ -82,7 +86,8 @@ fn ordered_pages_match_the_reference_across_partitions() {
     for n in 0..65_537u64 {
         let mut bytes = n.to_be_bytes().to_vec();
         bytes.resize(8 + n as usize % 3, 0);
-        state.commit_of_row.insert(RowKey::new(T, bytes), n);
+        let row = Row::new(K, place(), stamp(), Vec::new());
+        state.rows.put(None, &RowKey::new(T, bytes), row, n);
     }
     check_bytes(&state);
 }
@@ -147,4 +152,41 @@ fn v1_parity_includes_a_kind_that_keeps_frozen_versions() {
     let kind = KindDecl::new(K, T, Shape::Table).laid_out_as(DocumentLayout::Tree);
     let kinds = [(K, kind.keeping_frozen_versions())];
     check_bytes(&State::default().with_kinds(kinds.into()));
+}
+
+/// An image is read as it streams by, so what is wrong with its file may show at any byte. A changed byte, a cut or a byte
+/// too many refuses the open as damage, compressed or not, and leaves every file as it was.
+#[test]
+fn an_image_file_that_is_not_the_one_named_refuses_the_open() {
+    for compressed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let fk = Arc::new(FileKey::generate());
+        let (store, mut w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
+        w.keep_compressed(compressed);
+        for name in ["a", "b", "c"] {
+            crate::tests::commit(&mut w, crate::tests::put(name, &"tea ".repeat(40)));
+        }
+        w.compact().unwrap();
+        drop((store, w));
+        let path = dir.path().join(image_file(1));
+        let whole = std::fs::read(&path).unwrap();
+        let refused = |bytes: &[u8], what: &str| {
+            std::fs::write(&path, bytes).unwrap();
+            let refusal = Store::open(dir.path(), fk.clone(), BUILD).err().unwrap_or_else(|| panic!("{what} opened"));
+            assert_eq!(refusal.word, words::DAMAGED, "{what}");
+            assert!(std::fs::read(&path).unwrap() == bytes);
+        };
+        for at in 0..whole.len() {
+            let mut changed = whole.clone();
+            changed[at] ^= 0x20;
+            refused(&changed, &format!("byte {at} changed"));
+            refused(&whole[..at], &format!("cut at {at}"));
+        }
+        refused(&[&whole[..], &[0]].concat(), "a byte too many");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(Store::open(dir.path(), fk.clone(), BUILD).err().unwrap().word, words::DAMAGED);
+        std::fs::write(&path, &whole).unwrap();
+        let (store, _w) = Store::open(dir.path(), fk, BUILD).unwrap();
+        assert_eq!(crate::tests::value(&store.snapshot(), "b"), Some("tea ".repeat(40)));
+    }
 }

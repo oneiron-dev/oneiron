@@ -15,7 +15,7 @@ fn name_heap(name: &Name) -> usize {
     name.as_str().len()
 }
 
-fn key_heap(key: &RowKey) -> usize {
+pub(crate) fn key_heap(key: &RowKey) -> usize {
     name_heap(&key.table) + key.key.capacity()
 }
 
@@ -36,15 +36,11 @@ fn row_heap(row: &Row) -> usize {
 pub(crate) fn census(state: &State) -> Vec<(String, Held)> {
     let mut out: Vec<(String, Held)> = state
         .rows
-        .held_by_table(|k, r| key_heap(k) + row_heap(r))
+        .kept()
+        .held_by_table(|k, kept| key_heap(k) + row_heap(&kept.row))
         .into_iter()
         .map(|(table, held)| (format!("rows {table}"), held))
         .collect();
-    let mut commits = Held::default();
-    for (_, held) in state.commit_of_row.held_by_table(|k, _| key_heap(k)) {
-        commits.add(held);
-    }
-    out.push(("commit of each row".into(), commits));
     out.push(("feed kept".into(), state.feed.held(|f| key_heap(&f.entry.key) + name_heap(&f.entry.kind))));
     out.push(("markers".into(), state.markers.held(|(w, k), m| name_heap(w) + k.capacity() + name_heap(&m.work) + m.key.capacity())));
     out.push(("cursors".into(), state.cursors.held(|k, _| k.capacity())));
@@ -53,5 +49,6 @@ pub(crate) fn census(state: &State) -> Vec<(String, Held)> {
     out.push(("changed marks".into(), state.changed.held(|n, _| name_heap(n))));
     let entry = |(n, k, r): &Filed, _: &()| name_heap(n) + k.capacity() + r.capacity();
     out.push(("index entries".into(), state.filed.held(entry)));
+    out.extend(state.rows.words.census());
     out
 }

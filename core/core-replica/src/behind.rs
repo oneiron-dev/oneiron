@@ -245,7 +245,7 @@ pub fn units_for_peer_counted(snapshot: &dyn WholeView, machines: &MachinePart, 
     let want = wants_of(snapshot, peer);
     let mut looked = 0;
     let units = snapshot
-        .raw_rows()
+        .rows_kept()
         .filter_map(|(key, row)| {
             looked += 1;
             unit_for_peer(snapshot, peer, &want, catalogue_table, key, row)
@@ -1000,7 +1000,7 @@ fn replacement_taken(
     let (mut unindexed, mut removed) = (Vec::new(), Vec::new());
     let mut carried = Vec::new();
     // The old copy of the part: every row that travels, in the part, that is not a mark.
-    for (key, row) in snapshot.raw_rows() {
+    for (key, row) in snapshot.rows_kept() {
         let travels = snapshot.kind(&row.kind).is_none_or(|k| k.travels());
         let part = row.place == log_place() || carriage.admits(&row.place);
         if !travels || !part || is_mark_table(key) || key.table == TABLE_ACT || index::INDEX_TABLES.contains(&key.table) {

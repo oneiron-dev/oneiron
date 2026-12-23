@@ -7,7 +7,8 @@
 use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMove, FeedPlace};
 use crate::constraints::{self, Relaxed};
-use crate::shared::{SharedList, SharedMap, TableMap};
+use crate::rows::Rows;
+use crate::shared::{SharedList, SharedMap};
 use crate::{BlobHash, Change, Expected, FeedEntry, Marker, Op, PURPOSE_MARKER, Row, RowKey, words};
 use core_rows::store::{Expectation, RowIndex};
 use core_base::fingerprint::Id;
@@ -18,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 mod image;
+pub(crate) use image::read::Unread;
 
 pub(crate) type MarkerKey = (Name, Vec<u8>);
 
@@ -51,7 +53,8 @@ pub struct Cursor {
 #[derive(Clone, Default)]
 pub(crate) struct State {
     pub seq: u64,
-    pub rows: TableMap<Row>,
+    /// Every row, with the commit that last put it; those of the word index are kept packed ([`crate::word_rows`]).
+    pub rows: Rows,
     pub markers: SharedMap<MarkerKey, Marker>,
     /// The feed that is kept, in commit order.
     pub feed: SharedList<FeedItem>,
@@ -67,8 +70,6 @@ pub(crate) struct State {
     /// Each such use is also counted in `blob_uses`; a delete of the row drops them (store-10,
     /// replica-28, fourth pass).
     pub blob_rows: SharedMap<RowKey, BTreeSet<BlobHash>>,
-    /// The commit that last put each row (for [`core_rows::store::WholeView::written_at`]).
-    pub commit_of_row: TableMap<u64>,
     /// For each table, the mark of the last change that put or deleted a row of it since this state was opened
     /// or read from an image ([`crate::kept::change_mark`]). In memory only.
     pub changed: SharedMap<Name, u64>,
@@ -79,7 +80,6 @@ pub(crate) struct State {
     /// Their entries, `(index, key, the row's key in the index's table)`, kept at every put and delete of a row of an
     /// indexed table by the same code live and at replay. In memory only, never in the image or a record.
     pub filed: SharedMap<Filed, ()>,
-    pub sums: crate::sums::Sums,
 }
 
 /// One entry of an index: the index's name, the key it files the row under, the row's key in its table.
@@ -116,38 +116,6 @@ pub(crate) struct Grouped {
     pub ops: Vec<Op>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub any_token: bool,
-}
-
-/// The whole moment as one image, as a compaction keeps it in place of every record before it.
-/// It holds the kept feed, the cursors, the prune floor and the markers with their tokens, so
-/// that ST-3 and ST-8 read the same before and after a compaction.
-#[derive(Serialize)]
-struct ImageOut<'a> {
-    seq: u64,
-    rows: &'a TableMap<Row>,
-    markers: &'a SharedMap<MarkerKey, Marker>,
-    feed: &'a SharedList<FeedItem>,
-    pruned_through: u64,
-    cursors: &'a SharedMap<Vec<u8>, Cursor>,
-    kinds: Option<&'a BTreeMap<Name, KindDecl>>,
-    blob_uses: &'a SharedMap<BlobHash, u64>,
-    blob_rows: &'a SharedMap<RowKey, BTreeSet<BlobHash>>,
-    commit_of_row: &'a TableMap<u64>,
-}
-
-/// The same layout, read back.
-#[derive(Serialize, Deserialize)]
-struct ImageIn {
-    seq: u64,
-    rows: BTreeMap<RowKey, Row>,
-    markers: BTreeMap<MarkerKey, Marker>,
-    feed: Vec<FeedItem>,
-    pruned_through: u64,
-    cursors: BTreeMap<Vec<u8>, Cursor>,
-    kinds: Option<BTreeMap<Name, KindDecl>>,
-    blob_uses: BTreeMap<BlobHash, u64>,
-    blob_rows: BTreeMap<RowKey, BTreeSet<BlobHash>>,
-    commit_of_row: BTreeMap<RowKey, u64>,
 }
 
 /// A change checked and applied to a copy of the moment, not yet made durable.
@@ -201,7 +169,8 @@ impl State {
             return Ok(());
         }
         for e in expects {
-            let holds = match (&e.is, self.rows.get(&e.key)) {
+            let row = self.rows.get(&e.key);
+            let holds = match (&e.is, row.as_deref()) {
                 (Expected::Absent, None) => true,
                 (Expected::Present, Some(_)) => true,
                 (Expected::Version(v), Some(r)) => &r.version() == v,
@@ -233,9 +202,8 @@ impl State {
                     // Card T8 (PF-1, form 1, widened): a reader that was told of the row under its old kind or
                     // place must hear that it left there, so a put that changes either is told as a removal
                     // under the old, then the put under the new, in this one commit.
-                    if let Some(old) = next.rows.get(key)
-                        && (old.kind != row.kind || old.place != row.place)
-                    {
+                    let moved = next.rows.get(key).filter(|old| old.kind != row.kind || old.place != row.place).map(std::borrow::Cow::into_owned);
+                    if let Some(old) = moved {
                         let gone = FeedItem {
                             entry: FeedEntry { seq, key: key.clone(), kind: old.kind.clone(), deleted: true },
                             place: old.place,
@@ -249,16 +217,14 @@ impl State {
                         written: row.stamp.when,
                     });
                     next.refile(key, Some(row));
-                    next.rows.insert(key.clone(), row.clone());
-                    next.commit_of_row.insert(key.clone(), seq);
+                    next.rows.put(next.kinds.as_deref(), key, row.clone(), seq);
                     next.changed.insert(key.table.clone(), mark);
                 }
                 Op::Delete { key } => {
                     next.refile(key, None);
-                    if next.rows.contains_key(key)
-                        && let Some(old) = next.rows.remove(key)
-                    {
-                        next.commit_of_row.remove(key);
+                    let old = next.rows.get(key).map(std::borrow::Cow::into_owned);
+                    if let Some(old) = old {
+                        next.rows.remove(next.kinds.as_deref(), key);
                         next.changed.insert(key.table.clone(), mark);
                         next.feed.push(FeedItem {
                             entry: FeedEntry { seq, key: key.clone(), kind: old.kind, deleted: true },
@@ -360,7 +326,7 @@ impl State {
                     next.drop_one_use(hash, &mut dropped);
                 }
                 Op::UseBlobFor { key, hash } => {
-                    if !next.rows.contains_key(key) {
+                    if !next.rows.contains(key) {
                         return Err(Refusal::new(
                             words::BLOB_ROW_MISSING,
                             format!("a use of large bytes names the row {:?}, which is not there", key.table),
@@ -422,9 +388,8 @@ impl State {
     /// Files the row at `key` again in each index of its table, before the step changes it: out from under the keys
     /// its row there now gives, in under those `new` gives (a delete gives none).
     fn refile(&mut self, key: &RowKey, new: Option<&Row>) {
-        self.sums.refile(&self.rows, self.kinds.as_deref(), key, new);
         for index in self.indexes.iter().filter(|index| index.table == key.table) {
-            let was = self.rows.get(key).map(index.keys).unwrap_or_default();
+            let was = self.rows.get(key).map(|row| (index.keys)(&row)).unwrap_or_default();
             let now = new.map(index.keys).unwrap_or_default();
             for gone in was.difference(&now) {
                 self.filed.remove(&(index.name.clone(), gone.clone(), key.key.clone()));
@@ -443,8 +408,8 @@ impl State {
         }
         let mut next = self.clone();
         let first = RowKey { table: index.table.clone(), key: Vec::new() };
-        for (key, row) in self.rows.range_from(&first).take_while(|(key, _)| key.table == index.table) {
-            for filed in (index.keys)(row) {
+        for (key, kept) in self.rows.kept().range_from(&first).take_while(|(key, _)| key.table == index.table) {
+            for filed in (index.keys)(&kept.row) {
                 next.filed.insert((index.name.clone(), filed, key.key.clone()), ());
             }
         }
@@ -458,7 +423,7 @@ impl State {
     pub fn with_kinds(&self, table: BTreeMap<Name, KindDecl>) -> State {
         let mut next = self.clone();
         // A kind whose reader rule changed refiles its rows' word entries in this same moment.
-        next.sums.refile_kinds(&next.rows, self.kinds.as_deref(), &table);
+        next.rows.kinds_replaced(self.kinds.as_deref(), &table);
         next.kinds = Some(Arc::new(table));
         next.kept = Arc::default();
         next
@@ -526,57 +491,9 @@ impl State {
             .map_err(|r| damaged(format!("does not apply again ({})", r.word)))
     }
 
-    /// The whole moment as the plain bytes of one image. The maps are ordered, so the same
-    /// moment always gives the same bytes.
-    pub fn image(&self) -> Vec<u8> {
-        let out = ImageOut {
-            seq: self.seq,
-            rows: &self.rows,
-            markers: &self.markers,
-            feed: &self.feed,
-            pruned_through: self.pruned_through,
-            cursors: &self.cursors,
-            kinds: self.kinds.as_deref(),
-            blob_uses: &self.blob_uses,
-            blob_rows: &self.blob_rows,
-            commit_of_row: &self.commit_of_row,
-        };
-        core_rows::form::encode(&out).expect("a moment of the store encodes")
-    }
-
-    /// The moment an image holds. Refused with [`words::DAMAGED`] when the bytes are not an
-    /// image, or when its feed, prune floor and commit number do not fit together.
-    pub fn from_image(plain: &[u8]) -> Result<State, Refusal> {
-        let damaged = |why: &str| Refusal::new(words::DAMAGED, format!("the image of the store {why}"));
-        let image: ImageIn = core_rows::form::decode(plain).map_err(|_| damaged("cannot be read"))?;
-        let feed_fits = image.feed.windows(2).all(|w| w[0].entry.seq <= w[1].entry.seq)
-            && image.feed.iter().all(|i| i.entry.seq > image.pruned_through && i.entry.seq <= image.seq);
-        if image.pruned_through > image.seq || !feed_fits {
-            return Err(damaged("holds a feed that does not fit its commit number"));
-        }
-        let mut state = State {
-            seq: image.seq,
-            rows: TableMap::default(),
-            markers: image.markers.into(),
-            feed: image.feed.into(),
-            pruned_through: image.pruned_through,
-            cursors: image.cursors.into(),
-            kinds: image.kinds.map(Arc::new),
-            blob_uses: image.blob_uses.into(),
-            blob_rows: image.blob_rows.into(),
-            commit_of_row: image.commit_of_row.into(),
-            changed: SharedMap::default(),
-            kept: Arc::default(),
-            indexes: Arc::default(),
-            filed: SharedMap::default(),
-            sums: crate::sums::Sums::default(),
-        };
-        // The kinds are in place before the first row: word entries file by their kind's rule.
-        for (key, row) in image.rows {
-            state.refile(&key, Some(&row));
-            state.rows.insert(key, row);
-        }
-        Ok(state)
+    /// The length of the plain image of this moment ([`State::stream_image`]).
+    pub fn image_len(&self) -> usize {
+        self.stream_image(None).expect("a moment of the store encodes")
     }
 
     /// One reader's next page (ST-8). Every entry is told, whatever its kind (card T8): what

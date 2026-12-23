@@ -1277,6 +1277,33 @@ impl NarrowedView {
         })
     }
 
+    /// The search by words of this view, over the counts its snapshot keeps ([`core_memory::index::walk_words`]): for a
+    /// pack's body narrowed to the act's readers, for a core body, whose reads are its own to judge, by the `scope` it
+    /// names. `None` for a pack's body that names one, and where the snapshot keeps no counts.
+    fn search_words(
+        &self,
+        query: &core_rows::memory::Query,
+        scope: Option<&ScopeValue>,
+        each: &mut dyn FnMut(core_rows::memory::Hit) -> bool,
+    ) -> Option<()> {
+        use core_memory::index::{sights_reach, walk_words, whole_sight};
+        let base = self.whole();
+        match (&self.body, scope) {
+            (BodyOf::Pack(_), None) => {
+                let possible = |place: &Place| self.possible_word_ground(place);
+                let whole = |facet: &_| self.whole_word_facet(&base, facet);
+                walk_words(&base, self, query, None, &possible, &whole, each)
+            }
+            (BodyOf::Core, Some(scope)) => {
+                let whole = |facet: &core_rows::words::Facet| {
+                    whole_sight(scope, facet) && self.counts_word_facet(&base, facet)
+                };
+                walk_words(&base, self, query, Some(scope), &sights_reach(scope), &whole, each)
+            }
+            _ => None,
+        }
+    }
+
     /// Every reader must have an unbounded sight of the row and each source.
     /// Test each reader separately, just as for an individual index entry.
     pub(crate) fn whole_word_facet(
@@ -1284,6 +1311,16 @@ impl NarrowedView {
         base: &Snapshot,
         facet: &core_rows::words::Facet,
     ) -> bool {
+        let (_, place, _) = &facet.ground;
+        let mut worlds = BTreeSet::from([place.world]);
+        worlds.extend(facet.sources.iter().map(|(p, _)| p.world));
+        let sees = |r: &Reader| core_memory::index::whole_sight(&r.value_over(&worlds), facet);
+        self.readers.iter().all(sees) && self.counts_word_facet(base, facet)
+    }
+
+    /// Whether the documents of `facet` may be counted by its sums, whoever reads: this act's run sight and inputs cut
+    /// none of them, and no kind that stands at its place holds its rows (or it always did).
+    fn counts_word_facet(&self, base: &Snapshot, facet: &core_rows::words::Facet) -> bool {
         let excl = self.effective_case_exclusion(base);
         if !self.inputs.is_empty()
             || self
@@ -1294,15 +1331,11 @@ impl NarrowedView {
             return false;
         }
         let (table, place, _) = &facet.ground;
-        let mut worlds = BTreeSet::from([place.world]);
-        worlds.extend(facet.sources.iter().map(|(p, _)| p.world));
-        let sees = |r: &Reader| core_memory::index::whole_sight(&r.value_over(&worlds), facet);
-        self.readers.iter().all(sees)
-            && base.word_index().is_some_and(|index| {
-                index.kinds_at(table, *place).into_iter().all(|kind| {
-                    base.kind_of(kind) != Some(ReaderRule::Holders) || self.always_held(base, kind)
-                })
+        base.word_index().is_some_and(|index| {
+            index.kinds_at(table, *place).into_iter().all(|kind| {
+                base.kind_of(kind) != Some(ReaderRule::Holders) || self.always_held(base, kind)
             })
+        })
     }
 
     /// The proof depends on the catalogue row, not on any word count. A pin
@@ -1574,6 +1607,15 @@ impl NarrowedView {
 }
 
 impl View for NarrowedView {
+    fn find_words(
+        &self,
+        query: &core_rows::memory::Query,
+        scope: Option<&ScopeValue>,
+        each: &mut dyn FnMut(core_rows::memory::Hit) -> bool,
+    ) -> Option<()> {
+        self.search_words(query, scope, each)
+    }
+
     fn get(&self, key: &RowKey) -> Option<Row> {
         let row = self.base.borrow().get(key)?;
         if !self.gives(key, &row) {

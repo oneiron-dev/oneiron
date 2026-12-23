@@ -16,7 +16,8 @@
 
 use core_rows::form::FORM_V1;
 use std::borrow::Cow;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Write};
+use zstd::stream::read::Decoder;
 use zstd::stream::write::Encoder;
 
 /// The first byte of compressed bytes. The versions of the stored form count up from 1;
@@ -30,6 +31,9 @@ const LEVEL: i32 = 3;
 /// The encoder is handed whole blocks of zstd's own size, never the few bytes at a time
 /// that the image's writer gives.
 const BLOCK: usize = 128 * 1024;
+
+/// No header of a zstd frame is longer (`ZSTD_FRAMEHEADERSIZE_MAX`).
+const FRAME_HEADER_MOST: u64 = 18;
 
 /// What is sealed for the stored form `plain`: its compressed form when `compress` says so
 /// and that is the smaller of the two, else `plain` itself.
@@ -66,6 +70,23 @@ pub(super) fn stored_form(opened: Vec<u8>) -> Option<Vec<u8>> {
     let mut decoder = zstd::bulk::Decompressor::new().ok()?;
     let read = decoder.decompress_to_buffer(frame, &mut plain).ok()?;
     (read == len).then_some(plain)
+}
+
+/// The stored form in the bytes the key opens, as they come: what [`stored_form`] gives, never held whole. A frame that
+/// does not decompress to exactly the length it names fails the read.
+pub(super) fn stored_stream<'r>(mut opened: impl Read + 'r) -> io::Result<Box<dyn Read + 'r>> {
+    let mut first = [0; 1];
+    let n = opened.read(&mut first)?;
+    if first[..n] != [COMPRESSED] {
+        return Ok(Box::new(io::Cursor::new(first).take(n as u64).chain(opened)));
+    }
+    let mut head = Vec::new();
+    opened.by_ref().take(FRAME_HEADER_MOST).read_to_end(&mut head)?;
+    // The decoder holds a frame to the length it names; one that names none is not one this store wrote.
+    if !matches!(zstd::zstd_safe::get_frame_content_size(&head), Ok(Some(_))) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "a compressed frame names no length"));
+    }
+    Ok(Box::new(Decoder::new(io::Cursor::new(head).chain(opened))?))
 }
 
 /// Writes the compressed form of the `plain_len` bytes that `produce` writes, and gives its

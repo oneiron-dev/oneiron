@@ -70,9 +70,10 @@ mod life;
 mod shared;
 mod state;
 mod step_files;
-mod sums;
+mod rows;
 #[cfg(test)]
 mod sums_tests;
+mod word_rows;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

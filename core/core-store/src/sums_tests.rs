@@ -1,5 +1,5 @@
 //! In-memory word sums must follow the same writes live, from an image and on replay.
-use crate::sums::Mark;
+use crate::word_rows::Mark;
 use crate::tests::*;
 use crate::{Batch, Draft, RowKey, View};
 use core_base::fingerprint::Id;

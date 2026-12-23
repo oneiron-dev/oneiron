@@ -64,7 +64,7 @@ impl Gate {
             .into_iter()
             .any(|(key, _)| self.owes_key(snapshot, peer, &RowKey::new(TABLE_ACT, key)))
             || snapshot
-                .raw_rows()
+                .rows_kept()
                 .any(|(key, _)| self.owes_key(snapshot, peer, key))
     }
 
@@ -140,7 +140,7 @@ impl Gate {
                     start(snapshot.seq());
                 }
                 let keys: Vec<_> = if admitted {
-                    snapshot.raw_rows().map(|(key, _)| key.clone()).collect()
+                    snapshot.rows_kept().map(|(key, _)| key.clone()).collect()
                 } else {
                     Vec::new()
                 };

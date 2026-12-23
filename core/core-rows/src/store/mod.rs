@@ -380,6 +380,19 @@ pub trait View {
     fn word_index(&self) -> Option<&dyn crate::words::WordIndex> {
         None
     }
+    /// The rows the words of `query` find, best first (its limit is the caller's to keep: `each` says false when it has
+    /// enough), by the counts kept beside the rows and narrowed as this view narrows, or, with a `scope`, to what that
+    /// value admits: the same rows, order and scores as a search over the index rows this view gives. `None`, and
+    /// `each` not called: this view keeps none, or cannot answer this query so; the caller reads the index rows.
+    fn find_words(
+        &self,
+        query: &crate::memory::Query,
+        scope: Option<&crate::scope::ScopeValue>,
+        each: &mut dyn FnMut(crate::memory::Hit) -> bool,
+    ) -> Option<()> {
+        let _ = (query, scope, each);
+        None
+    }
 
     fn get(&self, key: &RowKey) -> Option<Row>;
     /// The rows of `table` whose key starts with `prefix`, in key order.
@@ -467,6 +480,12 @@ pub trait View {
 pub trait WholeView: View {
     /// Every row of this moment, whatever its kind, in key order, bytes untouched.
     fn raw_rows<'a>(&'a self) -> Box<dyn Iterator<Item = (&'a RowKey, &'a Row)> + 'a>;
+    /// Every row but those that follow from the lists of the word index (a list, its word document, its postings: about
+    /// 170 a long turn), which stay on one machine and are made again on each: what a reader that looks for rows that
+    /// travel asks instead of [`WholeView::raw_rows`].
+    fn rows_kept<'a>(&'a self) -> Box<dyn Iterator<Item = (&'a RowKey, &'a Row)> + 'a> {
+        self.raw_rows()
+    }
     /// The declaration of a kind, as handed to the Store. Its travel class is data the Store only keeps.
     fn kind(&self, kind: &Name) -> Option<&KindDecl>;
     /// The number of the commit that last put the row at `key`; `None` when no row is there, or when this view

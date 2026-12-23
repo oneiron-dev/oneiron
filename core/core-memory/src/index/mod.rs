@@ -35,7 +35,7 @@
 
 mod graph;
 mod impact;
-pub use impact::{walk_words, whole_sight};
+pub use impact::{sights_reach, walk_words, whole_sight};
 mod order;
 mod upkeep;
 mod vector;
@@ -243,10 +243,18 @@ pub fn remove_entries(view: &dyn View, row: &RowKey) -> Batch {
 // CHOICE[C71]: the core narrows before any cut, count or score; a pack ranks only what it is handed.
 // OPEN[S1-Q2]: under B this search and its narrowing leave the core; reranking, expansion and folding are a pack's under A.
 pub fn search(view: &dyn View, scope: &ScopeValue, query: &Query) -> Vec<Hit> {
-    if query.limit > 0
-        && let Some(hits) = impact::scoped(view, scope, query)
-    {
-        return hits;
+    if query.limit > 0 {
+        let mut hits = Vec::new();
+        let mut take = |hit: Hit| {
+            hits.push(hit);
+            hits.len() < query.limit
+        };
+        if view.find_words(query, Some(scope), &mut take).is_some() {
+            return hits;
+        }
+        if let Some(hits) = impact::scoped(view, scope, query) {
+            return hits;
+        }
     }
     search_by(view, Narrowing::Scope(scope), query)
 }

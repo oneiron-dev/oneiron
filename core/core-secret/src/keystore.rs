@@ -1662,6 +1662,13 @@ impl FileKey {
         )
     }
 
+    /// The plain bytes of one piece sealed in the next `len` bytes of `from`, opened a part at a time as they are read:
+    /// what [`FileKey::open`] gives, never held whole. A read that fails where `open` gives `None` says
+    /// [`std::io::ErrorKind::InvalidData`]. Keep nothing made from the bytes until the last of them is read.
+    pub fn open_stream<R: std::io::Read>(&self, piece: u64, len: usize, from: R) -> impl std::io::Read + use<R> {
+        crate::envelope::stream::open(&self.key, piece, len, from)
+    }
+
     /// Opens one sealed piece. `None` when the bytes were changed, belong to another piece or
     /// another key, or are of an unknown format.
     pub fn open(&self, piece: u64, sealed: &[u8]) -> Option<Vec<u8>> {

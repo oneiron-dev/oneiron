@@ -347,6 +347,9 @@ now writes the same row twice (stale) and another row of the partition (it lands
   run the pack that derived the row.
 - **TRIAL[memory-25]** (`index/words.rs`, `corpus`; `index/upkeep.rs`). No shared count row: the word document is the count of
   its row, and every search sums the documents. The cost is measured above.
+  Since row a-vault-of-10000-long-turns-fits-512-mib the list (`RowEntries::counted`) is that count: the word document and the
+  postings follow from it, the Store gives them as rows and none is written. Both reasons of gate-j7c-1 stand: no writer
+  expects a row another writer shares, and a search counts only what its reader is given.
 
 ### Size of this pass
 

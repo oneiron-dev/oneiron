@@ -1,17 +1,21 @@
-//! A search by words on a snapshot with local counts. A run has one exact BM25
-//! contribution at this moment's corpus means. Merge the runs best first; for a
-//! single term the consumer can stop even in the middle of a tie.
+//! A search by words over the packed index a snapshot keeps ([`WordIndex`]): the documents in columns, the postings of
+//! each term as numbers. It adds up each document's score term by term, in the order of the terms, and gives the hits
+//! best first until its consumer has enough.
+//!
+//! It narrows before any count. A facet (every document of one table, place, level, sources, kind and holder) that its
+//! reader sees whole is counted by its sums; of any other, each document is asked of the view by a row that stands for
+//! it, once, before it is counted, and one the view does not give adds nothing to any number. A hit of a facet seen
+//! whole is asked of the view as it is served.
 
-use super::words::{channel_terms, contribution, idf, means, partition_key, posting_key, term_id};
-use super::{Hit, Narrowing, Posting, Query, TABLE_DOCUMENT, WordDocument, admitted_now};
-use super::{RowEntries, TABLE_ROW, encode_row_key, finish_hits};
-use crate::lineage::SourceMark;
+use super::words::{add_document, channel_terms, contribution, idf, means, term_id};
+use super::{Hit, Narrowing, Query, admitted_now, entry_of};
 use core_base::fingerprint::Id;
 use core_rows::scope::{Moment, Place, ScopeValue, Window};
 use core_rows::store::{ReaderRule, RowKey, View};
-use core_rows::words::{ByChannel, Corpus, Counts, Facet, Ground, Run, WordIndex};
+use core_rows::words::{Corpus, Facet, Impact, LARGE, Lot, NO_FACET, PAGE, Page, WordIndex, unpacked};
+use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::BinaryHeap;
 
 pub fn whole_sight(scope: &ScopeValue, facet: &Facet) -> bool {
     let sees = |(place, level): &(Place, u8)| {
@@ -23,338 +27,206 @@ pub fn whole_sight(scope: &ScopeValue, facet: &Facet) -> bool {
     sees(&(facet.ground.1, facet.ground.2)) && facet.sources.iter().all(sees)
 }
 
+/// The search of a whole snapshot for one reader's scope value; `None`: the snapshot keeps no counts, or the query asks
+/// for a vector too.
 pub(super) fn scoped(view: &dyn View, scope: &ScopeValue, query: &Query) -> Option<Vec<Hit>> {
     let mut hits = Vec::new();
     let index = view.word_index()?;
     // A scoped call without the Gate has no declaration history to prove a
     // current Holders kind was always held.
-    let whole = |f: &Facet| {
-        whole_sight(scope, f)
-            && index
-                .kinds_at(&f.ground.0, f.ground.1)
-                .into_iter()
-                .all(|kind| view.kind_of(kind) != Some(ReaderRule::Holders))
-    };
-    let search = Search {
-        index,
-        base: view,
-        view,
-        narrowing: Narrowing::Scope(scope),
-        possible: &|place| scope.sights.iter().any(|s| place.is_inside(&s.place)),
-    };
-    search.walk(query, &whole, &mut |hit| {
+    let whole = |f: &Facet| whole_sight(scope, f) && index.kinds_at(&f.ground.0, f.ground.1).into_iter().all(|kind| view.kind_of(kind) != Some(ReaderRule::Holders));
+    walk_words(view, view, query, Some(scope), &sights_reach(scope), &whole, &mut |hit| {
         hits.push(hit);
         hits.len() < query.limit
     })?;
     Some(hits)
 }
 
-/// The Gate supplies its whole snapshot and its proof for each facet. Only
-/// the act's narrowed view can supply a posting to the answer.
+/// Whether some sight of `scope` covers a place: necessary for a row there to be shown, not sufficient.
+pub fn sights_reach(scope: &ScopeValue) -> impl Fn(&Place) -> bool + '_ {
+    |place| scope.sights.iter().any(|s| place.is_inside(&s.place))
+}
+
+/// The search over the counts of `base`, a whole snapshot, for a reader the Gate narrows `view` to: `possible` says
+/// where the reader may see anything, `whole` which facets it sees whole. Only `view` gives a row to the answer. With a
+/// `scope` a document is judged by that value also, as [`super::search`] judges it.
 pub fn walk_words(
     base: &dyn View,
     view: &dyn View,
     query: &Query,
+    scope: Option<&ScopeValue>,
     possible: &dyn Fn(&Place) -> bool,
     whole: &dyn Fn(&Facet) -> bool,
     each: &mut dyn FnMut(Hit) -> bool,
 ) -> Option<()> {
     let index = base.word_index()?;
-    Search {
-        index,
-        base,
-        view,
-        narrowing: Narrowing::View,
-        possible,
-    }
-    .walk(query, whole, each)
+    let words = channel_terms(query.words.as_deref().filter(|_| query.vector.is_none())?).0;
+    let terms: Vec<Id> = words.keys().map(|word| term_id(word)).collect();
+    let narrowing = scope.map_or(Narrowing::View, Narrowing::Scope);
+    let search = Search { index, base, view, narrowing, pages: index.pages(), judged: RefCell::default() };
+    search.walk(query, &terms, possible, whole, each);
+    Some(())
 }
+
+/// How the documents of one facet are counted.
+#[derive(Clone, Copy, PartialEq)]
+enum Count {
+    /// Not at all: of a table the query does not name, or in a place its reader sees nothing of.
+    Not,
+    /// By the facet's sums: its reader sees it whole.
+    Whole,
+    /// One by one, each as the view gives it.
+    Each,
+}
+
+const UNASKED: u8 = 0;
+const GIVEN: u8 = 1;
+const WITHHELD: u8 = 2;
 
 struct Search<'a> {
     index: &'a dyn WordIndex,
     base: &'a dyn View,
     view: &'a dyn View,
     narrowing: Narrowing<'a>,
-    possible: &'a dyn Fn(&Place) -> bool,
-}
-
-struct Plan<'a> {
-    corpus: Corpus,
-    groups: Vec<(&'a Facet, &'a dyn Counts, bool)>,
-}
-
-struct Match<'a> {
-    term: Id,
-    facet: &'a Facet,
-    when: Moment,
-    length: ByChannel,
-    score: f64,
-}
-
-impl Match<'_> {
-    fn agrees(&self, list: &RowEntries) -> bool {
-        let of = &list.of;
-        let (table, place, level) = &self.facet.ground;
-        // Whole sights cover all moments, including those of document edits.
-        let sources = of.sources.iter().map(|mark| match mark {
-            SourceMark::Seen { place, level, .. } => Some((*place, *level)),
-            SourceMark::Unknown => None,
-        });
-        *table == of.row.table
-            && *place == of.place
-            && *level == of.level
-            && self.when == of.written
-            && self.facet.kind.is_some()
-            && sources.collect::<Option<BTreeSet<_>>>().as_ref() == Some(&self.facet.sources)
-            && list.length == Some(self.length.into_iter().fold(0u32, u32::saturating_add))
-    }
-
-    fn same_document(&self, other: &Self) -> bool {
-        self.when == other.when && self.facet == other.facet && self.length == other.length
-    }
+    pages: Vec<&'a Page>,
+    /// What the view said of each document asked of it.
+    judged: RefCell<Vec<u8>>,
 }
 
 impl Search<'_> {
-    fn plan(&self, query: &Query, whole: &dyn Fn(&Facet) -> bool) -> Plan<'_> {
-        let groups: Vec<_> = self
-            .index
-            .facets()
-            .filter(|(f, _)| query.tables.is_empty() || query.tables.contains(&f.ground.0))
-            .filter(|(f, _)| (self.possible)(&f.ground.1))
-            .collect();
-        // A document prefix covers the entire ground, including all derived
-        // facets. Replace *all* its sums together so none is counted twice.
-        let mut scan = BTreeSet::new();
-        for (facet, _) in &groups {
-            if !self.usable(facet) || !whole(facet) {
-                scan.insert(&facet.ground);
-            }
-        }
-        let mut corpus = Corpus::default();
-        for ground in &scan {
-            self.documents(ground, &mut corpus);
-        }
-        let mut plan = Plan {
-            corpus,
-            groups: Vec::new(),
-        };
-        for (facet, group) in groups {
-            let counted = !scan.contains(&facet.ground);
-            if counted {
-                let sum = group.corpus();
-                plan.corpus.documents += sum.documents;
-                for c in 0..4 {
-                    plan.corpus.with[c] += sum.with[c];
-                    plan.corpus.length[c] += sum.length[c];
-                }
-            }
-            plan.groups.push((facet, group, counted));
-        }
-        plan
-    }
-
     fn usable(&self, facet: &Facet) -> bool {
         !facet.individual
             && facet.held_by.is_none()
             && !core_rows::conversation::KEPT_TABLES.contains(&facet.ground.0)
-            && !facet
-                .kind
-                .as_ref()
-                .is_some_and(|k| self.base.kind_of(k) == Some(ReaderRule::Holders))
+            && !facet.kind.as_ref().is_some_and(|k| self.base.kind_of(k) == Some(ReaderRule::Holders))
     }
 
-    fn documents(&self, (table, place, level): &Ground, corpus: &mut Corpus) {
-        let prefix = partition_key(table, place, *level);
-        for (_, row) in self.view.scan(&TABLE_DOCUMENT, &prefix) {
-            let Some(doc) = row.read::<WordDocument>() else {
-                continue;
+    /// Whether the view gives `document` to its reader: asked once, of one row that stands for it. Every index row of a
+    /// document carries the same place, moment, level, sources and readers, so it speaks for all of them.
+    fn gives(&self, document: u32) -> bool {
+        let mut judged = self.judged.borrow_mut();
+        if judged.is_empty() {
+            judged.resize(self.pages.len() * PAGE, UNASKED);
+        }
+        let said = &mut judged[document as usize];
+        if *said == UNASKED {
+            let row = self.index.witness(document).and_then(|(key, _)| Some((self.view.get(&key)?, key)));
+            let of = row.and_then(|(row, key)| entry_of(&key, &row));
+            *said = if of.is_some_and(|of| admitted_now(self.view, self.narrowing, &of)) { GIVEN } else { WITHHELD };
+        }
+        *said == GIVEN
+    }
+
+    /// How each facet is counted, by its number, and the corpus the reader sees.
+    fn plan(&self, query: &Query, possible: &dyn Fn(&Place) -> bool, whole: &dyn Fn(&Facet) -> bool) -> (Vec<Count>, Corpus) {
+        let mut counts = Vec::new();
+        let mut corpus = Corpus::default();
+        for (number, facet, sum) in self.index.numbered() {
+            let count = match () {
+                () if !query.tables.is_empty() && !query.tables.contains(&facet.ground.0) => Count::Not,
+                () if !possible(&facet.ground.1) => Count::Not,
+                () if self.usable(facet) && whole(facet) => Count::Whole,
+                () => Count::Each,
             };
-            if admitted_now(self.view, self.narrowing, &doc.of) {
-                super::words::add_document(corpus, doc.length);
+            if counts.len() <= number as usize {
+                counts.resize(number as usize + 1, Count::Not);
+            }
+            counts[number as usize] = count;
+            if count == Count::Whole {
+                corpus.documents += sum.documents;
+                for c in 0..4 {
+                    corpus.with[c] += sum.with[c];
+                    corpus.length[c] += sum.length[c];
+                }
             }
         }
-    }
-
-    fn admits(&self, term: &Id, key: &RowKey) -> bool {
-        let at = posting_key(term, &encode_row_key(key));
-        self.view
-            .get(&at)
-            .and_then(|row| row.read::<Posting>())
-            .is_some_and(|p| admitted_now(self.view, self.narrowing, &p.of))
-    }
-
-    fn postings<'a>(&self, plan: &'a Plan<'_>, term: &Id) -> (u64, Vec<(&'a Facet, Run<'a>)>) {
-        let mut df = 0;
-        let mut runs = Vec::new();
-        for &(facet, group, counted) in &plan.groups {
-            if counted {
-                df += group.frequency(term);
-                runs.extend(group.runs(term).into_iter().map(|run| (facet, run)));
-                continue;
-            }
-            for run in group.runs(term) {
-                let rows: Vec<_> = run.rows.filter(|(_, k)| self.admits(term, k)).collect();
-                df += rows.len() as u64;
-                runs.push((
-                    facet,
-                    Run {
-                        impact: run.impact,
-                        rows: Box::new(rows.into_iter()),
-                    },
-                ));
+        if counts.contains(&Count::Each) {
+            for (p, page) in self.pages.iter().enumerate() {
+                for at in (0..PAGE).filter(|at| counted(&counts, page.facet[*at]) == Count::Each) {
+                    let document = (p * PAGE + at) as u32;
+                    if self.index.witness(document).is_some_and(|(_, counts)| counts) && self.gives(document) {
+                        add_document(&mut corpus, page.length[at]);
+                    }
+                }
             }
         }
-        (df, runs)
+        (counts, corpus)
     }
 
-    // Only the Store's whole, usable runs can share admission. They prove there is no
-    // individual reader field, holder or standing lineage. Check the row list as a
-    // consistency witness for the projected posting marks, never as a grant.
-    fn listed(&self, key: &RowKey, matches: &[Match<'_>]) -> bool {
-        let at = RowKey::new(TABLE_ROW, encode_row_key(key));
-        let Some(row) = self.base.get(&at) else {
-            return false;
-        };
-        let Some(list) = row.read::<RowEntries>() else {
-            return false;
-        };
-        let first = &matches[0];
-        row.kind == TABLE_ROW
-            && row.readers.is_none()
-            && row.place == list.of.place
-            && list.of.row == *key
-            && first.agrees(&list)
-            && matches
-                .iter()
-                .all(|m| first.same_document(m) && list.terms.contains(&m.term))
+    /// The postings of a term that count, one lot a segment.
+    fn kept<'b>(&self, lot: &'b Lot<'_>, counts: &'b [Count]) -> impl Iterator<Item = (u32, u32, &Page, usize)> {
+        lot.documents.iter().zip(lot.frequency.iter()).filter_map(move |(document, frequency)| {
+            let (page, at) = (self.pages[*document as usize / PAGE], *document as usize % PAGE);
+            let counts = match counted(counts, page.facet[at]) {
+                Count::Not => false,
+                Count::Whole => true,
+                Count::Each => self.gives(*document),
+            };
+            counts.then_some((*document, *frequency, page, at))
+        })
     }
 
-    fn candidates<'a>(
-        &self,
-        plan: &'a Plan<'_>,
-        terms: Vec<Id>,
-        mean: &[f64; 4],
-    ) -> BTreeMap<&'a RowKey, Vec<Match<'a>>> {
-        // Keep each row's contributions in lexical term order. Round only at the cut.
-        let mut candidates = BTreeMap::new();
+    fn walk(&self, query: &Query, terms: &[Id], possible: &dyn Fn(&Place) -> bool, whole: &dyn Fn(&Facet) -> bool, each: &mut dyn FnMut(Hit) -> bool) {
+        let (counts, corpus) = self.plan(query, possible, whole);
+        let mean = means(&corpus);
+        let mut scores = vec![0f64; self.pages.len() * PAGE];
+        let mut found = Vec::new();
         for term in terms {
-            let (df, runs) = self.postings(plan, &term);
-            let weight = idf(plan.corpus.documents, df);
-            for (facet, run) in runs {
-                let score = contribution(run.impact, weight, mean);
-                if score <= 0.0 || !score.is_finite() {
-                    continue;
-                }
-                for (Reverse(when), key) in run.rows {
-                    candidates.entry(key).or_insert_with(Vec::new).push(Match {
-                        term,
-                        facet,
-                        when: *when,
-                        length: run.impact.length,
-                        score,
-                    });
+            let lots = self.index.lots(term);
+            let df: usize = lots.iter().map(|lot| self.kept(lot, &counts).count()).sum();
+            let weight = idf(corpus.documents, df as u64);
+            for lot in &lots {
+                for (document, frequency, page, at) in self.kept(lot, &counts) {
+                    let frequency = match frequency {
+                        LARGE => self.index.frequency_in(document, term),
+                        packed => unpacked(packed),
+                    };
+                    let score = contribution(Impact { frequency, length: page.length[at] }, weight, &mean);
+                    // Postings of one row in more than one document score as one; each is asked of the view first.
+                    let first = page.scored_as[at];
+                    let into = if first != document && self.gives(first) { first } else { document };
+                    if score <= 0.0 || !score.is_finite() || (into != document && !self.gives(document)) {
+                        continue;
+                    }
+                    let sum = &mut scores[into as usize];
+                    if *sum == 0.0 {
+                        found.push(into);
+                    }
+                    *sum += score;
                 }
             }
         }
-        candidates
+        self.give(&scores, found, each);
     }
 
-    fn multi(&self, plan: &Plan<'_>, terms: Vec<Id>, mean: &[f64; 4]) -> Vec<Hit> {
-        let covered = matches!(self.narrowing, Narrowing::View)
-            && plan.groups.iter().all(|(_, _, counted)| *counted);
-        let mut scores = BTreeMap::new();
-        let mut written = BTreeMap::new();
-        for (key, matches) in self.candidates(plan, terms, mean) {
-            // Serve an actual posting through the narrowed view, including its current
-            // side-row checks. Without proof of equivalence, ask for every posting.
-            let shared =
-                covered && self.listed(key, &matches) && self.admits(&matches[0].term, key);
-            for m in matches {
-                if shared || self.admits(&m.term, key) {
-                    written.insert(key.clone(), m.when);
-                    *scores.entry(key.clone()).or_default() += m.score;
+    /// The hits best first: by the score at the answer's precision, then the newest, then the smallest key.
+    fn give(&self, scores: &[f64], found: Vec<u32>, each: &mut dyn FnMut(Hit) -> bool) {
+        // Positive finite scores have the same order as their bits.
+        let ranked = found.into_iter().map(|document| ((scores[document as usize] as f32).to_bits(), document));
+        let mut ranked: BinaryHeap<(u32, u32)> = ranked.collect();
+        let mut tied: Vec<(Moment, Reverse<&RowKey>, u32)> = Vec::new();
+        while let Some((bits, document)) = ranked.pop() {
+            tied.clear();
+            let mut next = Some(document);
+            while let Some(document) = next {
+                if let Some((row, written)) = self.index.named(document) {
+                    tied.push((written, Reverse(row), document));
+                }
+                next = ranked.peek().is_some_and(|(more, _)| *more == bits).then(|| ranked.pop()).flatten().map(|(_, document)| document);
+            }
+            tied.sort_unstable_by(|a, b| b.cmp(a));
+            for (_, Reverse(row), document) in &tied {
+                if self.gives(*document) && !each(Hit { row: (*row).clone(), score: f32::from_bits(bits) }) {
+                    return;
                 }
             }
-        }
-        finish_hits(scores, written, usize::MAX)
-    }
-
-    fn walk(
-        &self,
-        query: &Query,
-        whole: &dyn Fn(&Facet) -> bool,
-        each: &mut dyn FnMut(Hit) -> bool,
-    ) -> Option<()> {
-        if query.vector.is_some() {
-            return None;
-        }
-        let words = channel_terms(query.words.as_deref()?).0;
-        let terms: Vec<_> = words.keys().map(|word| term_id(word)).collect();
-        let plan = self.plan(query, whole);
-        let mean = means(&plan.corpus);
-        if let [term] = terms.as_slice() {
-            let (df, runs) = self.postings(&plan, term);
-            let weight = idf(plan.corpus.documents, df);
-            for (key, _, score) in Order::new(runs, weight, &mean) {
-                if self.admits(term, key)
-                    && !each(Hit {
-                        row: key.clone(),
-                        score: score as f32,
-                    })
-                {
-                    break;
-                }
-            }
-        } else {
-            for hit in self.multi(&plan, terms, &mean) {
-                if !each(hit) {
-                    break;
-                }
-            }
-        }
-        Some(())
-    }
-}
-
-// Positive finite scores have the same order as their bits. Compare at the
-// answer's f32 precision before breaking ties by newest, then smallest key.
-struct Order<'a> {
-    heads: BinaryHeap<(u32, Moment, Reverse<&'a RowKey>, usize)>,
-    runs: Vec<(Run<'a>, f64)>,
-}
-
-impl<'a> Order<'a> {
-    fn new(runs: Vec<(&Facet, Run<'a>)>, weight: f64, mean: &[f64; 4]) -> Self {
-        let mut order = Self {
-            heads: BinaryHeap::new(),
-            runs: Vec::new(),
-        };
-        for (_, run) in runs {
-            let score = contribution(run.impact, weight, mean);
-            if score > 0.0 && score.is_finite() {
-                let at = order.runs.len();
-                order.runs.push((run, score));
-                order.advance(at);
-            }
-        }
-        order
-    }
-
-    fn advance(&mut self, at: usize) {
-        let (run, score) = &mut self.runs[at];
-        if let Some((Reverse(when), key)) = run.rows.next() {
-            self.heads
-                .push(((*score as f32).to_bits(), *when, Reverse(key), at));
         }
     }
 }
 
-impl<'a> Iterator for Order<'a> {
-    type Item = (&'a RowKey, Moment, f64);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let (_, when, Reverse(key), at) = self.heads.pop()?;
-        self.advance(at);
-        Some((key, when, self.runs[at].1))
+fn counted(counts: &[Count], facet: u32) -> Count {
+    match facet {
+        NO_FACET => Count::Not,
+        number => counts.get(number as usize).copied().unwrap_or(Count::Not),
     }
 }

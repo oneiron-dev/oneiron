@@ -19,7 +19,8 @@
 //! refused with `store.io` while the store goes on; the file does not shrink after a compaction
 //! (LMDB keeps the freed pages for reuse).
 
-use crate::engine::{CommitStep, CompactionStep, Engine, EngineFacts, LogHead, Opened, Seam, hold, image_piece};
+use crate::state::State;
+use crate::engine::{CommitStep, CompactionStep, Counted, Engine, EngineFacts, LogHead, Opened, Opening, Seam, hold, image_piece};
 use crate::files::{BlobFiles, StoreFiles, WriterLock, check_format_stamp, check_stamp_text, io};
 use crate::{BlobHash, words};
 use core_base::register::Refusal;
@@ -187,8 +188,7 @@ pub(crate) struct LmdbEngine {
 }
 
 impl LmdbEngine {
-    /// Opens (or makes) the store in `folder`. Gives the engine, the image and the plain bytes
-    /// of every record after it, in order, for the door to apply again.
+    /// Opens (or makes) the store in `folder`. Gives the engine and the moment it holds.
     pub fn open(files: Arc<dyn StoreFiles>, key: Arc<FileKey>, format_stamp: &str) -> Result<(LmdbEngine, Opened), Refusal> {
         check_stamp_text(format_stamp)?;
         let folder = files
@@ -200,7 +200,7 @@ impl LmdbEngine {
         let lock = files.lock_writer().map_err(second_writer)?;
         let env_path = folder.join(LMDB_FOLDER);
         let has_data = fs::exists(env_path.join("data.mdb")).map_err(|e| io("look for the LMDB file", e))?;
-        check_format_stamp(files.as_ref(), ENGINE_FORMAT, format_stamp, has_data)?;
+        check_format_stamp(files.as_ref(), ENGINE_FORMAT, &[], format_stamp, has_data, true)?;
         fs::create_dir_all(&env_path).map_err(|e| io("make the LMDB folder", e))?;
         // Before anything maps or replaces the file: the Store's own lock on this folder.
         let map_lock = WriterLock::take(&env_path).map_err(second_writer)?;
@@ -231,8 +231,9 @@ impl LmdbEngine {
                 head
             }
         };
-        let image = match head.image {
-            None => None,
+        let mut opening = Opening::default();
+        let image_bytes = match head.image {
+            None => 0,
             Some(hash) => {
                 let generation = head.generation;
                 let sealed = meta
@@ -242,13 +243,12 @@ impl LmdbEngine {
                 if core_base::fingerprint::file_hash(sealed) != hash {
                     return Err(damaged(format!("the image {generation} is not the one the head names")));
                 }
-                Some(
-                    key.open(image_piece(generation), sealed)
-                        .ok_or_else(|| damaged(format!("the image {generation} does not open under its own number")))?,
-                )
+                let mut plain = Counted { from: key.open_stream(image_piece(generation), sealed.len(), sealed), bytes: 0 };
+                opening.image(generation, &mut plain)?;
+                plain.bytes
             }
         };
-        let mut plain_records = Vec::new();
+        let mut next_record = head.first_record;
         let mut log_bytes = 0u64;
         for (i, item) in records.iter(&txn).map_err(|e| lmdb("read the records", e))?.enumerate() {
             let (number_bytes, sealed) = item.map_err(|e| lmdb("read a record", e))?;
@@ -260,7 +260,8 @@ impl LmdbEngine {
                 .open(number, sealed)
                 .ok_or_else(|| damaged(format!("record {number} of the LMDB log does not open under its own number")))?;
             log_bytes += sealed.len() as u64;
-            plain_records.push(plain);
+            opening.record(number, &plain)?;
+            next_record = number + 1;
         }
         txn.commit().map_err(|e| lmdb("finish the open", e))?;
         let blobs = BlobFiles::open(files.clone(), key.clone(), true)?;
@@ -275,9 +276,7 @@ impl LmdbEngine {
             _map_lock: map_lock,
             _lock: lock,
         };
-        let image_bytes = image.as_ref().map_or(0, |plain| plain.len() as u64);
-        let first_record = head.first_record;
-        Ok((engine, Opened { image, image_bytes, first_record, records: plain_records }))
+        Ok((engine, opening.end(image_bytes, next_record)))
     }
 }
 
@@ -303,11 +302,15 @@ impl Engine for LmdbEngine {
         self.seam.reached(CommitStep::Synced)
     }
 
-    fn compact(&self, first_record: u64, image: &[u8]) -> Result<u64, Refusal> {
+    fn compact(&self, first_record: u64, image: &State) -> Result<u64, Refusal> {
         self.seam.alive()?;
         let old = *hold(&self.head);
         let generation = old.generation + 1;
-        let sealed = self.key.seal(image_piece(generation), image);
+        let len = image.image_len();
+        let mut sealed = Vec::new();
+        self.key
+            .seal_stream(image_piece(generation), len, &mut sealed, |out| image.stream_image(Some(out)).map(|_| ()))
+            .map_err(|e| io("seal the image", e))?;
         let head = LogHead { generation, first_record, image: Some(core_base::fingerprint::file_hash(&sealed)) };
         let sealed_head = self.key.seal(0, &head.plain());
         self.seam.reached(CompactionStep::ImageSealed)?;
@@ -331,7 +334,7 @@ impl Engine for LmdbEngine {
         self.seam.reached(CompactionStep::LogInPlace)?;
         // The old image was replaced inside the same transaction: nothing is left to remove.
         self.seam.reached(CompactionStep::OldImageRemoved)?;
-        Ok(image.len() as u64)
+        Ok(len as u64)
     }
 
     fn log_bytes(&self) -> u64 {

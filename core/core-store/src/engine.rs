@@ -8,10 +8,12 @@
 //! holds the crash seam of ST-2.
 
 use crate::files::StoreFiles;
+use crate::state::{State, Unread};
 use crate::{BlobHash, words};
 use core_base::register::Refusal;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -38,11 +40,11 @@ pub(crate) trait Engine: Send + Sync {
         let _ = steps;
         self.append(number, plain)
     }
-    /// Keeps `image` (the whole state, as the door encodes it) as the store's one image, and
+    /// Keeps the whole state `image` as the store's one image, and
     /// starts a fresh log after it whose first record will be `first_record`. Interrupted at any
     /// step, the store opens to the image and log before it or to the ones after it, never a mix.
     /// Gives the bytes of the image as kept ([`ImageWritten::kept_bytes`]).
-    fn compact(&self, first_record: u64, image: &[u8]) -> Result<u64, Refusal>;
+    fn compact(&self, first_record: u64, image: &State) -> Result<u64, Refusal>;
     /// Whether each record and each image written from here on is compressed before it is sealed (the Setting
     /// `store.compression`, which the Gate reads). An engine starts without; one that keeps no compressed form (in
     /// memory, LMDB) goes on without, and says so in [`Engine::keeps_compressed`].
@@ -69,7 +71,7 @@ pub(crate) trait Engine: Send + Sync {
     }
     /// Beside the writer: writes the image of the next generation whole on the disk (written, synced, in place). The
     /// log is not touched: interrupted here, the store opens to the old image and its whole log.
-    fn write_image(&self, image: &crate::state::State) -> Result<ImageWritten, Refusal> {
+    fn write_image(&self, image: &State) -> Result<ImageWritten, Refusal> {
         let _ = image;
         Err(Refusal::new(words::STOPPED, "this engine writes its image only whole".to_string()))
     }
@@ -130,14 +132,72 @@ pub(crate) struct EngineFacts {
     pub free_page_bytes: Option<u64>,
 }
 
-/// What an engine on disk gives the door at open: the image (when a compaction made one) and
-/// the plain bytes of every record after it, in order, numbered from `first_record`.
+/// What an engine on disk gives the door at open.
 pub(crate) struct Opened {
-    pub image: Option<Vec<u8>>,
-    /// The bytes of that image as kept ([`ImageWritten::kept_bytes`]; 0: no image).
+    /// The moment on the disk: the image's (when a compaction made one), then every record after it applied to it.
+    pub state: State,
+    /// The bytes of the image as kept ([`ImageWritten::kept_bytes`]; 0: no image).
     pub image_bytes: u64,
-    pub first_record: u64,
-    pub records: Vec<Vec<u8>>,
+    /// The number the next record gets.
+    pub next_record: u64,
+    /// The words of a vault of before the lists held them were packed as it was read: what is on the disk is many times
+    /// what a new image would hold, and every open reads it again until one is written.
+    pub image_due: bool,
+}
+
+/// The moment of an open while it is read: its image first, a part at a time, then its records, one at a time. What was
+/// read is let go before the next is, so an open holds little beside the moment it makes.
+#[derive(Default)]
+pub(crate) struct Opening {
+    state: State,
+}
+
+impl Opening {
+    /// The image `generation` as `plain` gives it, to its last byte. A moment read before it is dropped.
+    pub fn image(&mut self, generation: u64, plain: &mut dyn Read) -> Result<(), Refusal> {
+        self.state = State::default();
+        self.state = State::read_image(plain).map_err(|why| damaged_image(generation, why))?;
+        let State { rows, kinds, .. } = &mut self.state;
+        rows.settle(kinds.as_deref());
+        Ok(())
+    }
+
+    /// The next record, numbered `number`.
+    pub fn record(&mut self, number: u64, plain: &[u8]) -> Result<(), Refusal> {
+        self.state = std::mem::take(&mut self.state).replay(plain, number)?;
+        Ok(())
+    }
+
+    /// Everything is read: the store's moment, given to the engine's open.
+    pub fn end(mut self, image_bytes: u64, next_record: u64) -> Opened {
+        // A vault of before the lists held the words: its postings are packed, and the next image holds none.
+        let State { rows, kinds, .. } = &mut self.state;
+        let image_due = rows.pack_lists(kinds.as_deref());
+        Opened { state: self.state, image_bytes, next_record, image_due }
+    }
+}
+
+fn damaged_image(generation: u64, why: Unread) -> Refusal {
+    let why = match why {
+        Unread::Stream(e) => format!("does not open, or does not decompress to what it names ({e})"),
+        Unread::Form(why) => format!("cannot be read ({why})"),
+        Unread::Feed => "holds a feed that does not fit its commit number".into(),
+    };
+    Refusal::new(words::DAMAGED, format!("the image {generation} of the store {why}"))
+}
+
+/// A stream with the count of the bytes it gave.
+pub(crate) struct Counted<R> {
+    pub from: R,
+    pub bytes: u64,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.from.read(out)?;
+        self.bytes += n as u64;
+        Ok(n)
+    }
 }
 
 /// The head of a log, sealed as piece 0: which image the log follows and the number of its first
@@ -390,7 +450,7 @@ impl Engine for MemoryEngine {
         self.log_bytes.fetch_add(plain.len() as u64, Ordering::SeqCst);
         Ok(())
     }
-    fn compact(&self, _first_record: u64, image: &[u8]) -> Result<u64, Refusal> {
+    fn compact(&self, _first_record: u64, image: &State) -> Result<u64, Refusal> {
         self.seam.alive()?;
         for step in [
             CompactionStep::ImageSealed,
@@ -404,7 +464,7 @@ impl Engine for MemoryEngine {
         self.log_bytes.store(0, Ordering::SeqCst);
         self.seam.reached(CompactionStep::LogInPlace)?;
         self.seam.reached(CompactionStep::OldImageRemoved)?;
-        Ok(image.len() as u64)
+        Ok(image.image_len() as u64)
     }
     fn log_bytes(&self) -> u64 {
         self.log_bytes.load(Ordering::SeqCst)

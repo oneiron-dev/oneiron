@@ -456,6 +456,19 @@ pub(crate) fn open_with(key: &[u8; 32], purpose: Purpose, binding: &[u8], sealed
     open_parts(UNDER_A_KEY, leaf_crypto::WrapType::SymmetricKek, PAIR, None, &with_key(&key_of), purpose, binding, sealed)
 }
 
+/// Opens one part of an envelope sealed under `key`, held to what [`open_with`] holds each part to. `aad` is the
+/// associated data of its place in the seal.
+fn open_part(key: &leaf_crypto::Kek, part: &[u8], aad: &[u8]) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    let seen = leaf_crypto::HeaderRef::parse_prefix(part).ok()?;
+    if seen.envelope_len() != part.len() || !is_opened_here(&seen) {
+        return None;
+    }
+    let part = leaf_crypto::Envelope::parse(part).ok()?;
+    with_open_policy(UNDER_A_KEY, leaf_crypto::WrapType::SymmetricKek, PAIR, |policy| {
+        part.open_with_aad(leaf_crypto::OpenKey::SymmetricKek(key), policy, aad).ok()
+    })?
+}
+
 /// A machine's public key to receive what is sealed for it (card T26; format 1: the docs' hybrid
 /// key agreement, X25519 with ML-KEM-1024). Safe to store, show and send: it stands in the
 /// machine's signed profile. In a binary form it writes itself as one binary.

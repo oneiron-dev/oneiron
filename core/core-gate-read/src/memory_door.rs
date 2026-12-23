@@ -1406,6 +1406,17 @@ impl MemoryCalls for ActMemory<'_> {
     }
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
         self.0.note_searched();
+        let mut found = Vec::new();
+        if std::ptr::addr_eq(view, self.0 as &dyn View)
+            && self
+                .find_each(query, &mut |one| {
+                    found.push(one);
+                    true
+                })
+                .is_some()
+        {
+            return found;
+        }
         narrowed::plain_search(view, query)
     }
     fn graph_walk(&self, view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
@@ -1414,28 +1425,8 @@ impl MemoryCalls for ActMemory<'_> {
     }
     fn search_each(&self, view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
         self.0.note_searched();
-        if matches!(self.0.body(), BodyOf::Pack(_)) && std::ptr::addr_eq(view, self.0 as &dyn View)
-        {
-            let base = self.0.whole();
-            let possible = |place: &_| self.0.possible_word_ground(place);
-            let whole = |facet: &_| self.0.whole_word_facet(&base, facet);
-            let mut remaining = if query.limit == 0 {
-                usize::MAX
-            } else {
-                query.limit
-            };
-            let mut give = |hit: core_rows::memory::Hit| {
-                let Some(row) = narrowed::read_row(self.0, &hit.row) else {
-                    return true;
-                };
-                remaining -= 1;
-                each(Found { hit, row }) && remaining > 0
-            };
-            if core_memory::index::walk_words(&base, self.0, query, &possible, &whole, &mut give)
-                .is_some()
-            {
-                return;
-            }
+        if std::ptr::addr_eq(view, self.0 as &dyn View) && self.find_each(query, each).is_some() {
+            return;
         }
         narrowed::search_each(view, query, each)
     }
@@ -1452,6 +1443,25 @@ impl MemoryCalls for ActMemory<'_> {
                     narrowed::read_row(view, key)
                 })
             })
+        })
+    }
+}
+
+impl ActMemory<'_> {
+    /// The hits of a search by words over the counts kept beside the rows, each with its row, as the view gives both,
+    /// until `each` has enough or the query's limit (0: none) is reached. `None`: this view answers it otherwise.
+    fn find_each(&self, query: &Query, each: &mut dyn FnMut(Found) -> bool) -> Option<()> {
+        let mut remaining = if query.limit == 0 {
+            usize::MAX
+        } else {
+            query.limit
+        };
+        self.0.find_words(query, None, &mut |hit| {
+            let Some(row) = narrowed::read_row(self.0, &hit.row) else {
+                return true;
+            };
+            remaining -= 1;
+            each(Found { hit, row }) && remaining > 0
         })
     }
 }

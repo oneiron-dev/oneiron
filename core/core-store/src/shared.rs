@@ -83,6 +83,7 @@ impl<C> Chunks<C> {
         self.groups.get(g).and_then(|group| group.get(i))
     }
 
+    #[cfg(test)]
     pub fn last(&self) -> Option<&C> {
         self.groups.last().and_then(|group| group.last())
     }
@@ -426,14 +427,6 @@ pub(crate) struct Held {
     pub spare: u64,
 }
 
-impl Held {
-    pub fn add(&mut self, other: Held) {
-        self.entries += other.entries;
-        self.bytes += other.bytes;
-        self.spare += other.spare;
-    }
-}
-
 /// The header of an `Arc` beside its value (two counts).
 const ARC_HEADER: usize = 16;
 
@@ -509,6 +502,7 @@ impl<V> Default for TableMap<V> {
 }
 
 impl<V: Clone> TableMap<V> {
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.len
     }
@@ -528,6 +522,13 @@ impl<V: Clone> TableMap<V> {
 
     pub fn contains_key(&self, key: &RowKey) -> bool {
         self.get(key).is_some()
+    }
+
+    /// The value at `key` to change in place.
+    pub fn get_mut(&mut self, key: &RowKey) -> Option<&mut V> {
+        let at = self.table_at(key.table.as_str()).ok()?;
+        self.tables[at].1.contains_key(key).then_some(())?;
+        Arc::make_mut(&mut self.tables)[at].1.get_mut(key)
     }
 
     pub fn insert(&mut self, key: RowKey, value: V) -> Option<V> {
