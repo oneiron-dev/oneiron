@@ -355,6 +355,18 @@ impl CompiledBody for PersonaBody {
         if name == &verbs::EXCHANGE_ADD {
             let args: crate::forms::ExchangeArgs = self.args(name, cx, input)?;
             let writer_id = pick.writer().map_or(actor, |w| w.id);
+            if args.person != writer_id && nested {
+                return Err(Refusal::new(
+                    words::NOT_THE_SUBJECT,
+                    "requires a direct call",
+                ));
+            }
+            if args.signal != crate::forms::Signal::Unmarked && args.next.is_none() {
+                return Err(Refusal::new(
+                    words::SIGNAL_IS_THE_OWNERS,
+                    "a signal says what the owner's next message meant: an Owner states it, with that message named in `next`; anyone else adds the exchange unmarked",
+                ));
+            }
             let needs = args.person != writer_id || args.signal != crate::forms::Signal::Unmarked;
             if !needs {
                 return Ok(PowerRequirement::ordinary());
@@ -369,7 +381,30 @@ impl CompiledBody for PersonaBody {
         }
         if name == &verbs::EXCHANGE_ADD_ALL {
             let args: crate::forms::ExchangesArgs = self.args(name, cx, input)?;
+            if args.exchanges.len() > continuity::EXCHANGES_MAX {
+                return Err(Refusal::new(
+                    words::VALUE_REFUSED,
+                    format!(
+                        "one call adds at most {} exchanges (the ceiling EXCHANGES_MAX)",
+                        continuity::EXCHANGES_MAX
+                    ),
+                ));
+            }
             let writer_id = pick.writer().map_or(actor, |w| w.id);
+            for e in &args.exchanges {
+                if e.person != writer_id && nested {
+                    return Err(Refusal::new(
+                        words::NOT_THE_SUBJECT,
+                        "requires a direct call",
+                    ));
+                }
+                if e.signal != crate::forms::Signal::Unmarked && e.next.is_none() {
+                    return Err(Refusal::new(
+                        words::SIGNAL_IS_THE_OWNERS,
+                        "a signal says what the owner's next message meant: an Owner states it, with that message named in `next`; anyone else adds the exchange unmarked",
+                    ));
+                }
+            }
             let needs = args
                 .exchanges
                 .iter()

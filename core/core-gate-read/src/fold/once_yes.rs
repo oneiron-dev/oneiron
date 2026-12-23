@@ -93,7 +93,7 @@ pub(super) fn fold_checkin(
             check_act_power_once_yes(f, cx, act, &proves, &once, is_owner_grade, approver_step_up)?;
         }
         None => {
-            check_ordinary_once_yes(f, view, act, approver, &once, is_owner_grade)?;
+            check_ordinary_once_yes(f, view, cx, act, approver, &once, is_owner_grade)?;
         }
     }
     f.once_yes
@@ -213,6 +213,7 @@ fn check_opening_approver_identity(
 fn check_ordinary_once_yes(
     f: &Folded,
     view: &dyn View,
+    cx: &FoldContext<'_>,
     act: &SignedAct,
     approver: PersonId,
     once: &core_checkin::OnceYes,
@@ -226,6 +227,15 @@ fn check_ordinary_once_yes(
     }
     if !is_owner_grade
         && !holder_may_approve_ordinary(f, view, act, approver, &once.power, &once.reach)
+        && !super::person_holds_act_power_non_proposal_at(
+            f,
+            view,
+            cx,
+            act,
+            approver,
+            &once.verb,
+            &once.reach,
+        )
     {
         return Err(Refusal::new(
             core_checkin::words::ANSWERER_WOULD_ASK,

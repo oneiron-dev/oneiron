@@ -140,6 +140,10 @@ impl LaunchCeiling {
             .collect();
         let project_ancestors = freeze_project_ancestors(read);
         let role_places = role_override_places(read);
+        let descriptors: Vec<core_grant::ActPowerDescriptor> = read
+            .folded
+            .active_act_power_descriptors(&read.tables)
+            .collect();
         let pause_vault = pause_setting_at(read, &ParentChain::default())?;
         let mut target_holders = vec![starter];
         if agent != starter {
@@ -147,7 +151,14 @@ impl LaunchCeiling {
         }
         let mut holders = Vec::with_capacity(target_holders.len());
         for holder in &target_holders {
-            holders.push(freeze_holder(read, *holder, &role_places, &pause_vault)?);
+            holders.push(freeze_holder(
+                read,
+                *holder,
+                &role_places,
+                &descriptors,
+                &project_ancestors,
+                &pause_vault,
+            )?);
         }
         let _ = pack;
         let mut pack_cells = BTreeMap::new();
@@ -158,7 +169,14 @@ impl LaunchCeiling {
             let ph = core_decls::grant::pack_holder(&pin.name);
             let mut cells = Vec::new();
             for grant in read.folded.grant.standing_of(&ph) {
-                if let Some(cell) = freeze_grant_cell(read, grant, &role_places, &pause_vault)? {
+                if let Some(cell) = freeze_grant_cell(
+                    read,
+                    grant,
+                    &role_places,
+                    &descriptors,
+                    &project_ancestors,
+                    &pause_vault,
+                )? {
                     cells.push(cell);
                 }
             }
@@ -168,7 +186,14 @@ impl LaunchCeiling {
         let mh = Holder::machine(machine);
         let mut machine_cells = Vec::new();
         for grant in read.folded.grant.standing_of(&mh) {
-            if let Some(cell) = freeze_grant_cell(read, grant, &role_places, &pause_vault)? {
+            if let Some(cell) = freeze_grant_cell(
+                read,
+                grant,
+                &role_places,
+                &descriptors,
+                &project_ancestors,
+                &pause_vault,
+            )? {
                 machine_cells.push(cell);
             }
         }
@@ -425,6 +450,7 @@ impl LaunchCeiling {
         require_non_proposal: bool,
     ) -> Result<(), Refusal> {
         let live_table = RoleTable::read(&power.role_table);
+        let act_desc = judge::act_power_descriptor_for_power(read, check_power);
         let pause_live = pause_setting_at(read, &power.chain).unwrap_or(Value::Absent);
         for holder in asked {
             let Some(cells) = self.cells_for(holder) else {
@@ -461,31 +487,19 @@ impl LaunchCeiling {
                 // post-launch Grant sorted before this launch-time Grant, prove this launch-time
                 // Grant ALSO still stands, is unpaused, and covers `(check_power, check_reach)` live!
                 let gid = core_grant::GrantId(cell.base_grant);
-                let live_ok = core_grant::judge::judge_under(
+                let live_ok = live_grant_covers(
+                    read,
                     gid,
                     holder,
                     check_power,
                     check_reach,
-                    &read.folded.grant,
-                    live_table.as_ref(),
-                    &read.folded.people,
                     &power.chain,
-                    read.times.authority,
-                )
-                .is_yes();
+                    act_desc.as_ref(),
+                    live_table.as_ref(),
+                    &pause_live,
+                    require_non_proposal,
+                );
                 if !live_ok {
-                    continue;
-                }
-                if let Some((g, _)) = read.folded.grant.grant(&gid)
-                    && core_grant::access::paused(
-                        g,
-                        core_grant::access::last_use_of(&read.snapshot, &gid),
-                        &pause_live,
-                        &read.folded.people,
-                        read.times.recording,
-                    )
-                    .is_err()
-                {
                     continue;
                 }
                 matched = true;
@@ -532,21 +546,76 @@ impl LaunchCeiling {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn live_grant_covers(
+    read: &ReadState,
+    gid: core_grant::GrantId,
+    holder: &Holder,
+    check_power: &Name,
+    check_reach: &Reach,
+    chain: &ParentChain,
+    act_desc: Option<&core_grant::ActPowerDescriptor>,
+    live_table: Result<&RoleTable, &Refusal>,
+    pause_live: &Value,
+    require_non_proposal: bool,
+) -> bool {
+    if let Some(desc) = act_desc {
+        let single = BTreeSet::from([gid]);
+        let query = core_grant::ActPowerQuery {
+            descriptor: desc,
+            holder: *holder,
+            reach: check_reach,
+            chain,
+            route: core_grant::ActPowerRoute::Direct {
+                direct_owner_eligible: true,
+                machine_reach: core_grant::AgentReach::Acts,
+                run_grants: Some(&single),
+            },
+            context: core_grant::ActPowerContext::Live {
+                authority_now: read.times.authority,
+                recording_now: read.times.recording,
+                pause_after: pause_live,
+                last_use_of: &|id| core_grant::access::last_use_of(&read.snapshot, id),
+            },
+            role_presets: Some(read.verbs.role_presets()),
+        };
+        match read.folded.act_power_at(&query) {
+            core_grant::ActPowerJudgement::Allowed(a) => !require_non_proposal || !a.proposal_only,
+            core_grant::ActPowerJudgement::Missing(_) => false,
+        }
+    } else {
+        let ok = core_grant::judge::judge_under(
+            gid,
+            holder,
+            check_power,
+            check_reach,
+            &read.folded.grant,
+            live_table,
+            &read.folded.people,
+            chain,
+            read.times.authority,
+        )
+        .is_yes();
+        ok && read.folded.grant.grant(&gid).is_none_or(|(g, _)| {
+            core_grant::access::paused(
+                g,
+                core_grant::access::last_use_of(&read.snapshot, &gid),
+                pause_live,
+                &read.folded.people,
+                read.times.recording,
+            )
+            .is_ok()
+        })
+    }
+}
+
 impl PowerCell {
-    fn covers(
+    pub(super) fn covers(
         &self,
         power: &Name,
         target: &Reach,
         project_ancestors: &BTreeMap<Id, Vec<Place>>,
     ) -> bool {
-        let has_power = self.is_owner
-            || self.powers.contains(power)
-            || self.role_added_at.iter().any(|(at, added)| {
-                added.contains(power) && reach_covers(&Reach::At(*at), target, project_ancestors)
-            });
-        if !has_power {
-            return false;
-        }
         if !self
             .reaches
             .iter()
@@ -559,12 +628,36 @@ impl PowerCell {
         }) {
             return false;
         }
-        if self.role_removed_at.iter().any(|(at, removed)| {
-            removed.contains(power) && reach_covers(&Reach::At(*at), target, project_ancestors)
+        let base_has = self.is_owner || self.powers.contains(power);
+        let add_places: Vec<Place> = self
+            .role_added_at
+            .iter()
+            .filter(|(at, added)| {
+                added.contains(power) && reach_covers(&Reach::At(*at), target, project_ancestors)
+            })
+            .map(|(at, _)| *at)
+            .collect();
+        let rem_places: Vec<Place> = self
+            .role_removed_at
+            .iter()
+            .filter(|(at, removed)| {
+                removed.contains(power) && reach_covers(&Reach::At(*at), target, project_ancestors)
+            })
+            .map(|(at, _)| *at)
+            .collect();
+        if add_places.is_empty() && rem_places.is_empty() {
+            return base_has;
+        }
+        // Fail closed: any matching removal blocks unless strictly superseded by a more specific
+        // matching addition (never at the same place).
+        if rem_places.iter().any(|rem| {
+            !add_places.iter().any(|add| {
+                add != rem && reach_covers(&Reach::At(*rem), &Reach::At(*add), project_ancestors)
+            })
         }) {
             return false;
         }
-        true
+        base_has || !add_places.is_empty()
     }
 }
 
@@ -634,6 +727,8 @@ fn freeze_holder(
     read: &ReadState,
     holder: Holder,
     role_places: &[Place],
+    descriptors: &[core_grant::ActPowerDescriptor],
+    project_ancestors: &BTreeMap<Id, Vec<Place>>,
     pause_vault: &Value,
 ) -> Result<HolderCeiling, Refusal> {
     let vault_role = role_table_at(read, &ParentChain::default())?;
@@ -647,7 +742,14 @@ fn freeze_holder(
     };
     if standing {
         for grant in read.folded.grant.standing_of(&holder) {
-            if let Some(cell) = freeze_grant_cell(read, grant, role_places, pause_vault)? {
+            if let Some(cell) = freeze_grant_cell(
+                read,
+                grant,
+                role_places,
+                descriptors,
+                project_ancestors,
+                pause_vault,
+            )? {
                 if cell.is_owner {
                     is_owner = true;
                 }
@@ -674,6 +776,8 @@ fn freeze_grant_cell(
     read: &ReadState,
     grant: &Grant,
     role_places: &[Place],
+    descriptors: &[core_grant::ActPowerDescriptor],
+    project_ancestors: &BTreeMap<Id, Vec<Place>>,
     pause_vault: &Value,
 ) -> Result<Option<PowerCell>, Refusal> {
     let now = read.times.authority;
@@ -689,6 +793,11 @@ fn freeze_grant_cell(
     let mut role_removed_at = Vec::new();
     let mut role_added_at: Vec<(Place, BTreeSet<Name>)> = Vec::new();
     let mut added_opt: Option<Vec<(Place, BTreeSet<Name>)>> = None;
+    let mut per_grant: Vec<(
+        BTreeSet<Name>,
+        Vec<(Place, BTreeSet<Name>)>,
+        Vec<(Place, BTreeSet<Name>)>,
+    )> = Vec::new();
 
     for g in &chain_grants {
         reaches.push(g.reach.clone());
@@ -699,7 +808,9 @@ fn freeze_grant_cell(
             continue;
         }
         all_owner = false;
-        let (gp, removed, added) = grant_powers_at_launch(read, g, role_places)?;
+        let (gp, removed, added) =
+            grant_powers_at_launch(read, g, role_places, descriptors, project_ancestors)?;
+        per_grant.push((gp.clone(), removed.clone(), added.clone()));
         role_removed_at.extend(removed);
         added_opt = Some(match added_opt {
             None => added,
@@ -711,7 +822,39 @@ fn freeze_grant_cell(
         });
     }
     if let Some(added) = added_opt {
-        role_added_at = added;
+        if per_grant.len() <= 1 {
+            role_added_at = added;
+        } else {
+            // For delegate chains, keep a place-added power only if every non-Owner grant in the
+            // chain independently allows that power at that place.
+            for (place, set) in added {
+                let kept: BTreeSet<Name> = set
+                    .into_iter()
+                    .filter(|pow| {
+                        per_grant.iter().all(|(gp, rem, add)| {
+                            let probe = PowerCell {
+                                base_grant: Id::of(
+                                    core_base::fingerprint::Purpose::new("gate.run_cut.probe"),
+                                    &[],
+                                ),
+                                reaches: vec![Reach::Vault],
+                                is_owner: false,
+                                is_proposal: false,
+                                powers: gp.clone(),
+                                narrowings: Vec::new(),
+                                line_maxima: BTreeMap::new(),
+                                role_removed_at: rem.clone(),
+                                role_added_at: add.clone(),
+                            };
+                            probe.covers(pow, &Reach::At(place), project_ancestors)
+                        })
+                    })
+                    .collect();
+                if !kept.is_empty() {
+                    role_added_at.push((place, kept));
+                }
+            }
+        }
     }
     let powers = powers_opt.unwrap_or_default();
     if !all_owner && powers.is_empty() && role_added_at.is_empty() {
@@ -825,10 +968,50 @@ fn intersect_place_powers(
     out
 }
 
+fn effective_role_powers_at(
+    read: &ReadState,
+    role: &Name,
+    reach: &Reach,
+    chain: &ParentChain,
+    descriptors: &[core_grant::ActPowerDescriptor],
+) -> Result<BTreeSet<Name>, Refusal> {
+    let val = role_table_at(read, chain)?;
+    let table = RoleTable::read(&val);
+    let mut out = table
+        .as_ref()
+        .ok()
+        .and_then(|t| t.powers_of(role).cloned())
+        .unwrap_or_default();
+    // Strip act powers from the ordinary RoleTable and consult GrantPart::role_power_state so
+    // shipped defaults and Grant-owned RolePowerChange edits (On and Off) govern launch ceilings.
+    out.retain(|p| core_grant::verb_of_act_power(p).is_none());
+    if *role != core_grant::roles::OWNER {
+        for desc in descriptors {
+            if matches!(
+                read.folded.grant.role_power_state(
+                    role,
+                    desc.branch_power(),
+                    reach,
+                    chain,
+                    table.as_ref(),
+                    desc.role_defaults(),
+                    None,
+                ),
+                Ok(Some(core_grant::RoleCellEffective::On { .. }))
+            ) {
+                out.insert(desc.branch_power().clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn grant_powers_at_launch(
     read: &ReadState,
     g: &Grant,
     role_places: &[Place],
+    descriptors: &[core_grant::ActPowerDescriptor],
+    project_ancestors: &BTreeMap<Id, Vec<Place>>,
 ) -> Result<
     (
         BTreeSet<Name>,
@@ -850,40 +1033,62 @@ fn grant_powers_at_launch(
             Err(_) => return Ok((powers, role_removed_at, role_added_at)),
         },
     };
-    let base_val = role_table_at(read, &base_chain)?;
-    let base_role_powers = RoleTable::read(&base_val)
-        .ok()
-        .and_then(|t| t.powers_of(role).cloned())
-        .unwrap_or_default();
+    let base_role_powers =
+        effective_role_powers_at(read, role, &g.reach, &base_chain, descriptors)?;
     powers.extend(base_role_powers.iter().cloned());
 
+    let mut sub_entries: Vec<(Place, BTreeSet<Name>)> = Vec::new();
+    let mut all_role_powers = base_role_powers.clone();
     for place in role_places {
-        let inside = match &g.reach {
-            Reach::Vault => true,
-            Reach::At(outer) => place.is_inside(outer),
-        };
+        let inside = reach_covers(&g.reach, &Reach::At(*place), project_ancestors);
         if !inside {
             continue;
         }
         let Ok(sub_chain) = judge::parent_chain_of(read, place) else {
             continue;
         };
-        let sub_val = role_table_at(read, &sub_chain)?;
-        let sub_powers = RoleTable::read(&sub_val)
-            .ok()
-            .and_then(|t| t.powers_of(role).cloned())
-            .unwrap_or_default();
-        let removed: BTreeSet<Name> = base_role_powers
-            .difference(&sub_powers)
-            .filter(|p| !g.powers.contains(*p))
+        let sub_powers =
+            effective_role_powers_at(read, role, &Reach::At(*place), &sub_chain, descriptors)?;
+        all_role_powers.extend(sub_powers.iter().cloned());
+        sub_entries.push((*place, sub_powers));
+    }
+
+    for (place, sub_powers) in &sub_entries {
+        let removed: BTreeSet<Name> = all_role_powers
+            .difference(sub_powers)
+            .filter(|p| {
+                !g.powers.contains(*p)
+                    && (base_role_powers.contains(*p)
+                        || sub_entries.iter().any(|(anc, anc_powers)| {
+                            anc != place
+                                && reach_covers(
+                                    &Reach::At(*anc),
+                                    &Reach::At(*place),
+                                    project_ancestors,
+                                )
+                                && anc_powers.contains(*p)
+                        }))
+            })
             .cloned()
             .collect();
         if !removed.is_empty() {
             role_removed_at.push((*place, removed));
         }
         let added: BTreeSet<Name> = sub_powers
-            .difference(&base_role_powers)
-            .filter(|p| !g.powers.contains(*p))
+            .iter()
+            .filter(|p| {
+                !g.powers.contains(*p)
+                    && (!base_role_powers.contains(*p)
+                        || sub_entries.iter().any(|(anc, anc_powers)| {
+                            anc != place
+                                && reach_covers(
+                                    &Reach::At(*anc),
+                                    &Reach::At(*place),
+                                    project_ancestors,
+                                )
+                                && !anc_powers.contains(*p)
+                        }))
+            })
             .cloned()
             .collect();
         if !added.is_empty() {
@@ -902,7 +1107,7 @@ fn role_table_at(read: &ReadState, chain: &ParentChain) -> Result<Value, Refusal
         row: None,
     };
     value_in_force(&read.snapshot, &read.tables.keys, &KEY_ROLE_TABLE, &at)
-        .map(|f| core_grant::with_presets(f.value, read.verbs.role_presets()))
+        .map(|f| core_grant::with_presets_ordinary(f.value, read.verbs.ordinary_role_presets()))
 }
 
 fn pause_setting_at(read: &ReadState, chain: &ParentChain) -> Result<Value, Refusal> {
@@ -930,7 +1135,14 @@ fn role_override_places(read: &ReadState) -> Vec<Place> {
         if vr.key != KEY_ROLE_TABLE {
             continue;
         }
-        if let Some(p) = place_of_setting_place(read, vr.place) {
+        if let Some(p) = place_of_setting_place(read, vr.place)
+            && !places.contains(&p)
+        {
+            places.push(p);
+        }
+    }
+    for p in read.folded.grant.role_power_places() {
+        if !places.contains(&p) {
             places.push(p);
         }
     }
@@ -1032,4 +1244,538 @@ fn freeze_roster_sights(read: &ReadState, holder: &Id) -> Vec<(Id, Place, Vec<Si
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Gate;
+    use crate::core_body::part_b::act_switch::{
+        DesiredPower, SET_POWER, SetPowerArgs, SwitchTarget, WHO_MAY, WhoMayAnswer, WhoMayArgs,
+    };
+    use crate::core_body::part_b::grant::{GIVE, GIVE_ROLE, Give, RoleArgs};
+    use crate::core_body::part_b::people::{ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited};
+    use crate::open::{OpenArgs, Start, StoreAt, vault_place};
+    use crate::tick::TickBudget;
+    use crate::types::{CallAnswer, CallId, CallReq, Ports, Times};
+    use core_base::fingerprint::{Id, Purpose};
+    use core_decls::grant::{GrantKind, act_power_name, roles};
+    use core_decls::setting::Loss;
+    use core_pack_api::{
+        ActContext, ActInput, ActPowerDecl, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
+        EffectDecl, HookOutcome, HookPoint, Pin, PlaceFrom, RolePreset, Undo, VerbDecl, Version,
+        Words,
+    };
+    use core_people::{PersonKind, Presented};
+    use core_rows::scope::{Moment, Place};
+    use core_rows::store::View;
+    use core_secret::{KeyHandle, Keystore};
+    use serde::Serialize;
+    use std::sync::Arc;
+
+    const P: Purpose = Purpose::new("test.gate.ceiling.act_power");
+    const PACK: Name = Name::new("ceilact");
+    const VERB_SHIPPED: Name = Name::new("ceilact.shipped");
+    const VERB_SHUT: Name = Name::new("ceilact.shut");
+    const EFFECT_ROWS: Name = Name::new("ceilact.rows");
+
+    fn tid(label: &str) -> Id {
+        Id::of(P, &[label.as_bytes()])
+    }
+
+    fn at(ms: u64) -> Times {
+        Times {
+            recording: Moment(ms),
+            authority: Moment(ms),
+        }
+    }
+
+    struct CeilActBody {
+        pin: Pin,
+    }
+
+    impl CompiledBody for CeilActBody {
+        fn pin(&self) -> Pin {
+            self.pin.clone()
+        }
+
+        fn call(
+            &self,
+            _name: &Name,
+            _cx: &ActContext,
+            _view: &dyn View,
+            _input: &[u8],
+            _core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            Ok(Answer::default())
+        }
+
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn ceil_pack_decl() -> Declaration {
+        let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
+        d.body = BodyForm::Compiled;
+        d.effects = vec![EffectDecl {
+            name: EFFECT_ROWS,
+            guarded: false,
+        }];
+        d.verbs = vec![
+            VerbDecl::write(
+                VERB_SHIPPED,
+                Name::new("ceilact.none"),
+                Name::new("ceilact.none"),
+                core_checkin::classes::REVERSIBLE_WORK,
+                Undo::Unstated,
+                &[EFFECT_ROWS],
+            ),
+            VerbDecl::write(
+                VERB_SHUT,
+                Name::new("ceilact.none"),
+                Name::new("ceilact.none"),
+                core_checkin::classes::REVERSIBLE_WORK,
+                Undo::Unstated,
+                &[EFFECT_ROWS],
+            ),
+        ];
+        d.act_powers = vec![
+            ActPowerDecl::open(VERB_SHIPPED),
+            ActPowerDecl::shut(VERB_SHUT, Loss::SecretLeaving),
+        ];
+        d.words = Words {
+            role_presets: vec![RolePreset {
+                role: roles::MEMBER,
+                powers: [
+                    VERB_SHIPPED,
+                    act_power_name(VERB_SHIPPED.as_str()).expect("shipped act power"),
+                ]
+                .into_iter()
+                .collect(),
+            }],
+            ..Words::default()
+        };
+        d
+    }
+
+    fn call_owner<T: Serialize>(
+        gate: &mut Gate,
+        owner: KeyHandle,
+        seq: &mut u64,
+        verb: Name,
+        args: &T,
+        place: Place,
+    ) -> CallAnswer {
+        *seq += 10;
+        let t = at(*seq);
+        let call = CallId::of(&[verb.as_str().as_bytes(), &seq.to_le_bytes()]);
+        let msg = gate.challenge_for(call, t).message();
+        let presented = Presented::Key {
+            key: gate.keystore.public(&owner).expect("pub"),
+            signature: gate
+                .keystore
+                .sign(&owner, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                .expect("sig"),
+        };
+        let from_input = gate
+            .tables
+            .verbs
+            .get(&verb)
+            .is_some_and(|e| e.decl.place == PlaceFrom::Input);
+        let input = ActInput {
+            place: from_input.then_some(place),
+            args: postcard::to_allocvec(args).expect("args"),
+            ..ActInput::default()
+        }
+        .encode();
+        let req = CallReq {
+            call,
+            verb,
+            input,
+            presented,
+            for_whom: None,
+            place,
+        };
+        gate.call(req, t)
+    }
+
+    fn set_role_power(
+        gate: &mut Gate,
+        owner: KeyHandle,
+        seq: &mut u64,
+        verb: Name,
+        role: Name,
+        reach: Reach,
+        on: bool,
+    ) {
+        let place = match reach {
+            Reach::Vault => vault_place(),
+            Reach::At(p) => p,
+        };
+        let ans = call_owner(
+            gate,
+            owner,
+            seq,
+            WHO_MAY,
+            &WhoMayArgs {
+                verb: Some(verb.clone()),
+            },
+            place,
+        );
+        let CallAnswer::Done { output, .. } = ans else {
+            panic!("who_may failed: {ans:?}");
+        };
+        let who: WhoMayAnswer = postcard::from_bytes(&output).expect("who_may");
+        let observed = who
+            .acts
+            .iter()
+            .find(|a| a.verb == verb)
+            .and_then(|a| a.roles.iter().find(|r| r.role == role))
+            .map(|r| vec![r.switch.source_ref.clone()])
+            .unwrap_or_default();
+        let set_ans = call_owner(
+            gate,
+            owner,
+            seq,
+            SET_POWER,
+            &SetPowerArgs {
+                verb,
+                target: SwitchTarget::Role(role),
+                reach,
+                desired: if on {
+                    DesiredPower::On
+                } else {
+                    DesiredPower::Off
+                },
+                observed,
+            },
+            place,
+        );
+        assert!(
+            matches!(set_ans, CallAnswer::Done { .. }),
+            "set_power failed: {set_ans:?}"
+        );
+    }
+
+    #[test]
+    fn launch_ceiling_tracks_role_power_changes_and_live_act_power_fallback() {
+        let decl = ceil_pack_decl();
+        let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(CeilActBody { pin: decl.pin() });
+        let folder = tempfile::tempdir().expect("tempdir");
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::Folder(folder.path().join("vault")),
+            keystore: Keystore::open(&folder.path().join("keys")).expect("keystore"),
+            compiled: vec![decl.clone()],
+            bodies: vec![body],
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Owner".into(),
+            times: at(1_000),
+        })
+        .expect("gate opens");
+        let owner = gate.signing_key.expect("owner key");
+        let mut seq = 2_000u64;
+
+        // Install pack.
+        seq += 10;
+        let t = at(seq);
+        let install_call = CallId::of(&[b"install"]);
+        let msg = gate.challenge_for(install_call, t).message();
+        let install_req = CallReq {
+            call: install_call,
+            verb: core_pack::verbs::INSTALL,
+            input: ActInput {
+                place: None,
+                args: decl.encode(),
+                ..ActInput::default()
+            }
+            .encode(),
+            presented: Presented::Key {
+                key: gate.keystore.public(&owner).expect("pub"),
+                signature: gate
+                    .keystore
+                    .sign(&owner, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                    .expect("sig"),
+            },
+            for_whom: None,
+            place: vault_place(),
+        };
+        assert!(matches!(gate.call(install_req, t), CallAnswer::Done { .. }));
+        seq += 10;
+        let _ = gate.tick(at(seq), TickBudget::default());
+
+        // Admit Alice with `member` role.
+        let CallAnswer::Done { output, .. } = call_owner(
+            &mut gate,
+            owner,
+            &mut seq,
+            INVITE,
+            &InviteArgs {
+                kind: PersonKind::Human,
+                label: "Alice".into(),
+                lasts: 60_000,
+                by_link: false,
+                asks_account: false,
+            },
+            vault_place(),
+        ) else {
+            panic!("invite failed");
+        };
+        let invited: Invited = postcard::from_bytes(&output).expect("invited");
+        let alice = invited.person;
+        let alice_holder = Holder::person(alice);
+        assert!(matches!(
+            call_owner(
+                &mut gate,
+                owner,
+                &mut seq,
+                ACCEPT,
+                &InvitationArgs {
+                    invitation: invited.invitation,
+                },
+                vault_place(),
+            ),
+            CallAnswer::Done { .. }
+        ));
+        assert!(matches!(
+            call_owner(
+                &mut gate,
+                owner,
+                &mut seq,
+                GIVE_ROLE,
+                &RoleArgs {
+                    holder: alice_holder,
+                    role: roles::MEMBER,
+                    reach: Reach::Vault,
+                },
+                vault_place(),
+            ),
+            CallAnswer::Done { .. }
+        ));
+
+        let owner_person = gate.folded.owners()[0];
+        let owner_holder = Holder::person(owner_person);
+        let place = Place::whole_world(tid("work-world"));
+        let shipped_power = act_power_name(VERB_SHIPPED.as_str()).expect("shipped power");
+        let shut_power = act_power_name(VERB_SHUT.as_str()).expect("shut power");
+
+        let make_power = |read: &ReadState, power_name: Name, cited_grant: core_grant::GrantId| {
+            let chain = judge::parent_chain_of(read, &place).expect("chain");
+            let role_table = judge::role_table_in_force(read, &chain).expect("role_table");
+            let allowed = Allowed {
+                under: vec![core_grant::Under {
+                    holder: alice_holder,
+                    basis: core_grant::Basis::Grant(cited_grant),
+                }],
+                line_maxima: BTreeMap::new(),
+            };
+            let power = judge::Power::from_act_power(
+                power_name,
+                vec![alice_holder],
+                place,
+                Reach::At(place),
+                chain,
+                role_table,
+                allowed.clone(),
+                core_machine::AgentReach::Acts,
+                false,
+                core_decls::grant::GrantBasis::Role {
+                    role: roles::MEMBER,
+                    membership_grant: cited_grant,
+                    giver: None,
+                    from_default: true,
+                },
+                judge::ActPowerJudgedRoute::Direct {
+                    direct_owner_eligible: true,
+                },
+                Vec::new(),
+            );
+            (power, allowed)
+        };
+
+        let alice_member_grant = gate
+            .folded
+            .grant
+            .standing_of(&alice_holder)
+            .into_iter()
+            .find(|g| g.role == Some(roles::MEMBER))
+            .expect("alice member grant")
+            .id;
+
+        // --- Case (a): shipped act power turned OFF pre-launch + widened post-launch -> RUN_NARROWED ---
+        set_role_power(
+            &mut gate,
+            owner,
+            &mut seq,
+            VERB_SHIPPED,
+            roles::MEMBER,
+            Reach::Vault,
+            false,
+        );
+        seq += 10;
+        let read_a = gate.read_state(at(seq));
+        let ceiling_a =
+            LaunchCeiling::freeze(&read_a, owner_holder, alice_holder, None).expect("freeze a");
+        // Widen post-launch by turning shipped act power back ON for member.
+        set_role_power(
+            &mut gate,
+            owner,
+            &mut seq,
+            VERB_SHIPPED,
+            roles::MEMBER,
+            Reach::Vault,
+            true,
+        );
+        seq += 10;
+        let read_a_after = gate.read_state(at(seq));
+        let verb_shipped_decl = read_a_after
+            .verbs
+            .get(&VERB_SHIPPED)
+            .expect("verb shipped")
+            .entry
+            .decl
+            .clone();
+        let (pow_a, allowed_a) =
+            make_power(&read_a_after, shipped_power.clone(), alice_member_grant);
+        let err_a = ceiling_a
+            .admit_act(
+                &read_a_after,
+                &PACK,
+                &verb_shipped_decl,
+                &Origin::Host,
+                &pow_a,
+                &allowed_a,
+                &judge::Money::None,
+            )
+            .expect_err(
+                "post-launch widening of pre-launch turned-off act power must fail RUN_NARROWED",
+            );
+        assert_eq!(err_a.word, RUN_NARROWED);
+
+        // --- Case (b): shut act power turned ON pre-launch via grant.set_power -> allowed in-run ---
+        set_role_power(
+            &mut gate,
+            owner,
+            &mut seq,
+            VERB_SHUT,
+            roles::MEMBER,
+            Reach::Vault,
+            true,
+        );
+        seq += 10;
+        let read_b = gate.read_state(at(seq));
+        let ceiling_b =
+            LaunchCeiling::freeze(&read_b, owner_holder, alice_holder, None).expect("freeze b");
+        let verb_shut_decl = read_b
+            .verbs
+            .get(&VERB_SHUT)
+            .expect("verb shut")
+            .entry
+            .decl
+            .clone();
+        let (pow_b, allowed_b) = make_power(&read_b, shut_power.clone(), alice_member_grant);
+        ceiling_b
+            .admit_act(
+                &read_b,
+                &PACK,
+                &verb_shut_decl,
+                &Origin::Host,
+                &pow_b,
+                &allowed_b,
+                &judge::Money::None,
+            )
+            .expect("pre-launch RolePowerChange ON must be included in LaunchCeiling");
+
+        // --- Case (c): newer post-launch Grant sorting ahead of launch-time role Grant -> live fallback succeeds ---
+        // Grant Alice a new explicit Grant after launch, and cite ONLY that newer Grant in `allowed`
+        // so `check_asked_against` falls through to the live fallback for `alice_member_grant`.
+        assert!(matches!(
+            call_owner(
+                &mut gate,
+                owner,
+                &mut seq,
+                GIVE,
+                &Give::new(
+                    alice_holder,
+                    None,
+                    [shipped_power.clone(), shut_power.clone()]
+                        .into_iter()
+                        .collect(),
+                    Reach::Vault,
+                    GrantKind::Ordinary,
+                ),
+                vault_place(),
+            ),
+            CallAnswer::Done { .. }
+        ));
+        let newer_grant = gate
+            .folded
+            .grant
+            .standing_of(&alice_holder)
+            .into_iter()
+            .find(|g| g.id != alice_member_grant && g.powers.contains(&shipped_power))
+            .expect("newer explicit grant")
+            .id;
+        seq += 10;
+        let read_c = gate.read_state(at(seq));
+        let (pow_c_shipped, allowed_c_shipped) =
+            make_power(&read_c, shipped_power.clone(), newer_grant);
+        ceiling_b
+            .admit_act(
+                &read_c,
+                &PACK,
+                &verb_shipped_decl,
+                &Origin::Host,
+                &pow_c_shipped,
+                &allowed_c_shipped,
+                &judge::Money::None,
+            )
+            .expect("live fallback must evaluate shipped act power with full role defaults");
+        let (pow_c_shut, allowed_c_shut) = make_power(&read_c, shut_power.clone(), newer_grant);
+        ceiling_b
+            .admit_act(
+                &read_c,
+                &PACK,
+                &verb_shut_decl,
+                &Origin::Host,
+                &pow_c_shut,
+                &allowed_c_shut,
+                &judge::Money::None,
+            )
+            .expect("live fallback must evaluate RolePowerChange-enabled act power");
+
+        // Turning the shut role power OFF live makes the launch-time role Grant fail the live
+        // fallback even though the post-launch explicit Grant still stands!
+        set_role_power(
+            &mut gate,
+            owner,
+            &mut seq,
+            VERB_SHUT,
+            roles::MEMBER,
+            Reach::Vault,
+            false,
+        );
+        seq += 10;
+        let read_c_off = gate.read_state(at(seq));
+        let (pow_c_off, allowed_c_off) = make_power(&read_c_off, shut_power, newer_grant);
+        let err_c_off = ceiling_b
+            .admit_act(
+                &read_c_off,
+                &PACK,
+                &verb_shut_decl,
+                &Origin::Host,
+                &pow_c_off,
+                &allowed_c_off,
+                &judge::Money::None,
+            )
+            .expect_err("turning off launch role power live must fail the live fallback");
+        assert_eq!(err_c_off.word, RUN_NARROWED);
+    }
 }

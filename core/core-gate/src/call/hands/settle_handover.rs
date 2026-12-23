@@ -161,6 +161,8 @@ fn ordinary(
         crate::judge::role_table_in_force(read, &chain).unwrap_or_else(|_| f.role_value().clone());
     let power = &verb_row.entry.decl.power;
     let reads_only = !verb_row.entry.decl.is_write();
+    let held_act_power = held.origin.act_power();
+    let act_desc = held_act_power.and_then(|p| judge::act_power_descriptor_for_power(read, p));
     let non_proposal = |allowed: &core_grant::Allowed| {
         reads_only
             || !allowed.under.iter().any(|u| {
@@ -173,6 +175,13 @@ fn ordinary(
     };
     let (holds_power, role) = if is_owner {
         (true, None)
+    } else if held_act_power.is_some() {
+        match &act_desc {
+            Some(desc) => {
+                judge::eval_act_power_candidate(read, desc, by, &ask.act.reach, &chain, reads_only)
+            }
+            None => (false, None),
+        }
     } else {
         let verdict = core_grant::judge(
             &core_decls::grant::Holder::person(by),
@@ -211,27 +220,39 @@ fn ordinary(
         core_grant::owners(&f.grant, &f.people)
             .into_iter()
             .collect();
-    for holder in core_checkin::holders_of_power(
-        &f.grant,
-        power,
-        &ask.act.reach,
-        &role_table,
-        &f.people,
-        &chain,
-        times.authority,
-    ) {
-        let verdict = core_grant::judge(
-            &core_decls::grant::Holder::person(holder),
+    if held_act_power.is_some() {
+        if let Some(desc) = &act_desc {
+            live_holders.extend(judge::holders_of_act_power(
+                read,
+                desc,
+                &ask.act.reach,
+                &chain,
+                reads_only,
+            ));
+        }
+    } else {
+        for holder in core_checkin::holders_of_power(
+            &f.grant,
             power,
             &ask.act.reach,
-            &f.grant,
             &role_table,
             &f.people,
             &chain,
             times.authority,
-        );
-        if matches!(&verdict, core_grant::Verdict::Yes(allowed) if non_proposal(allowed)) {
-            live_holders.insert(holder);
+        ) {
+            let verdict = core_grant::judge(
+                &core_decls::grant::Holder::person(holder),
+                power,
+                &ask.act.reach,
+                &f.grant,
+                &role_table,
+                &f.people,
+                &chain,
+                times.authority,
+            );
+            if matches!(&verdict, core_grant::Verdict::Yes(allowed) if non_proposal(allowed)) {
+                live_holders.insert(holder);
+            }
         }
     }
     let now = core_checkin::AnswererNow {

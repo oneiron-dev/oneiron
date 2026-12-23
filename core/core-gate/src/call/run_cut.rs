@@ -1439,40 +1439,28 @@ fn check_frozen_and_live(
     require_non_proposal: bool,
 ) -> Result<(), Refusal> {
     let live_table = core_grant::RoleTable::read(&power.role_table);
+    let act_desc = judge::act_power_descriptor_for_power(read, check_power);
     let pause_live = pause_value_at(read, &power.chain);
     for cell in cells {
         if (require_non_proposal && cell.is_proposal)
-            || !power_cell_covers(cell, check_power, check_reach, &c.project_ancestors)
+            || !cell.covers(check_power, check_reach, &c.project_ancestors)
             || !line_maxima_ok(cell, money)
         {
             continue;
         }
         let gid = core_grant::GrantId(cell.base_grant);
-        let live_ok = core_grant::judge::judge_under(
+        if !ceiling::live_grant_covers(
+            read,
             gid,
             holder,
             check_power,
             check_reach,
-            &read.folded.grant,
-            live_table.as_ref(),
-            &read.folded.people,
             &power.chain,
-            read.times.authority,
-        )
-        .is_yes();
-        if !live_ok {
-            continue;
-        }
-        if let Some((g, _)) = read.folded.grant.grant(&gid)
-            && core_grant::access::paused(
-                g,
-                core_grant::access::last_use_of(&read.snapshot, &gid),
-                &pause_live,
-                &read.folded.people,
-                read.times.recording,
-            )
-            .is_err()
-        {
+            act_desc.as_ref(),
+            live_table.as_ref(),
+            &pause_live,
+            require_non_proposal,
+        ) {
             continue;
         }
         return Ok(());
@@ -1501,40 +1489,6 @@ fn line_maxima_ok(cell: &PowerCell, money: &judge::Money) -> bool {
         && let Some(max) = cell.line_maxima.get(&line.line.0)
         && amount > max
     {
-        return false;
-    }
-    true
-}
-
-fn power_cell_covers(
-    cell: &PowerCell,
-    power: &Name,
-    target: &Reach,
-    project_ancestors: &BTreeMap<Id, Vec<Place>>,
-) -> bool {
-    let has_power = cell.is_owner
-        || cell.powers.contains(power)
-        || cell.role_added_at.iter().any(|(at, added)| {
-            added.contains(power) && reach_covers_at(&Reach::At(*at), target, project_ancestors)
-        });
-    if !has_power {
-        return false;
-    }
-    if !cell
-        .reaches
-        .iter()
-        .all(|r| reach_covers_at(r, target, project_ancestors))
-    {
-        return false;
-    }
-    if cell.narrowings.iter().any(|(at, removed)| {
-        removed.contains(power) && reach_covers_at(at, target, project_ancestors)
-    }) {
-        return false;
-    }
-    if cell.role_removed_at.iter().any(|(at, removed)| {
-        removed.contains(power) && reach_covers_at(&Reach::At(*at), target, project_ancestors)
-    }) {
         return false;
     }
     true

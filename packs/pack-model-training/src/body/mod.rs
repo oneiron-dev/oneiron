@@ -1565,6 +1565,9 @@ impl CompiledBody for TrainBody {
             return Ok(PowerRequirement::ordinary());
         };
         let Ok((_, body)) = Self::run_at(cx, view, run_id) else {
+            if name == &verbs::START && view.get(&run_key(run_id)).is_none() {
+                return Ok(PowerRequirement::ordinary());
+            }
             return Err(Self::no_run());
         };
         if body.started_by == cx.actor.id {

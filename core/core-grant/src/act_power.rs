@@ -1282,6 +1282,19 @@ impl GrantPart {
             .collect()
     }
 
+    /// Distinct Project places that have at least one folded `RolePowerChange` cell.
+    pub fn role_power_places(&self) -> Vec<Place> {
+        let mut places = Vec::new();
+        for cell in self.role_powers.keys() {
+            if let Reach::At(place) = cell.reach
+                && !places.contains(&place)
+            {
+                places.push(place);
+            }
+        }
+        places
+    }
+
     /// Canonical sorted revision heads of one role-power cell (live or at `act`'s parents).
     pub fn role_power_heads(&self, cell: &RolePowerCell, act: Option<&ActAt<'_>>) -> Vec<ActId> {
         self.role_powers
@@ -1629,38 +1642,33 @@ impl<'a> JudgeCtx<'a> {
     }
 
     fn delegate_parent_ok(&self, ver: &Grant, branch_power: &Name) -> bool {
+        self.delegate_parent_ok_at(ver, branch_power, 0)
+    }
+
+    fn delegate_parent_ok_at(&self, ver: &Grant, branch_power: &Name, depth: u8) -> bool {
         if !ver.kind.is_delegate() {
             return true;
         }
-        ver.parent.is_some_and(|parent| {
-            if matches!(
-                grant_gives(
-                    self.part,
-                    parent,
-                    branch_power,
-                    self.query.reach,
-                    self.effective_table,
-                    self.people,
-                    self.query.chain,
-                    self.now,
-                    false,
-                    1,
-                    self.at_parents,
-                ),
-                Ok(Some((false, _)))
-            ) {
-                return true;
-            }
-            let Some(pver) = version_of(self.part, &parent, self.at_parents) else {
-                return false;
-            };
-            if pver.kind.is_proposal() || !self.grant_reaches_unexpired(&pver, branch_power) {
-                return false;
-            }
-            if pver.powers.contains(branch_power) {
-                return true;
-            }
-            pver.role.as_ref().is_some_and(|role| {
+        if depth >= 8 {
+            return false;
+        }
+        let Some(parent) = ver.parent else {
+            return false;
+        };
+        let Some(pver) = version_of(self.part, &parent, self.at_parents) else {
+            return false;
+        };
+        if let Some(p) = pver.holder.as_person()
+            && !self.people.is_in(&p)
+        {
+            return false;
+        }
+        if pver.kind.is_proposal() || !self.grant_reaches_unexpired(&pver, branch_power) {
+            return false;
+        }
+        let parent_gives = crate::judge::is_owner_grant(&pver)
+            || pver.powers.contains(branch_power)
+            || pver.role.as_ref().is_some_and(|role| {
                 *role != roles::OWNER
                     && matches!(
                         self.part.role_power_state(
@@ -1674,8 +1682,11 @@ impl<'a> JudgeCtx<'a> {
                         ),
                         Ok(Some(RoleCellEffective::On { .. }))
                     )
-            })
-        })
+            });
+        if !parent_gives {
+            return false;
+        }
+        self.delegate_parent_ok_at(&pver, branch_power, depth + 1)
     }
 
     fn eval_direct_or_role(
@@ -4267,5 +4278,385 @@ mod tests {
                 "GrantPart must be identical across all 6 arrival orders (perm index {i})"
             );
         }
+    }
+
+    #[test]
+    fn delegate_parent_removed_person_revokes_explicit_and_role_act_power() {
+        let mut env = Env::new(
+            &[
+                "owner",
+                "parent_explicit",
+                "parent_role",
+                "child_explicit",
+                "child_role",
+            ],
+            &[],
+        );
+        let desc = ActPowerDescriptor::new(
+            Name::new("demo"),
+            Some([9u8; 32]),
+            Name::new("demo.act"),
+            Name::new("demo.act"),
+            Name::new("demo.power.act"),
+            None,
+            [roles::MEMBER].into_iter().collect(),
+            true,
+            None,
+        )
+        .expect("valid descriptor");
+        let power = desc.branch_power().clone();
+        let rt = RoleTable::read(&env.table);
+        let pause = Value::Absent;
+
+        // 1. Explicit parent grant -> delegate grant to child_explicit.
+        let p_exp_id = GrantId(tid("g-parent-explicit"));
+        env.part.insert(
+            Grant {
+                id: p_exp_id,
+                holder: env.holder("parent_explicit"),
+                role: None,
+                powers: [power.clone()].into_iter().collect(),
+                reach: Reach::Vault,
+                giver: Giver::Person(env.person("owner")),
+                parent: None,
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                narrowings: Vec::new(),
+            },
+            GrantState::Standing,
+            None,
+        );
+        env.part.insert(
+            Grant {
+                id: GrantId(tid("g-child-explicit")),
+                holder: env.holder("child_explicit"),
+                role: None,
+                powers: [power.clone()].into_iter().collect(),
+                reach: Reach::Vault,
+                giver: Giver::Person(env.person("parent_explicit")),
+                parent: Some(p_exp_id),
+                kind: GrantKind::Delegate {
+                    ends: Moment(10_000),
+                },
+                line_maxima: BTreeMap::new(),
+                narrowings: Vec::new(),
+            },
+            GrantState::Standing,
+            None,
+        );
+
+        // 2. Role parent grant (member, which has demo.power.act via shipped role default) -> delegate grant to child_role.
+        let p_role_id = GrantId(tid("g-parent-role"));
+        env.part.insert(
+            Grant {
+                id: p_role_id,
+                holder: env.holder("parent_role"),
+                role: Some(roles::MEMBER),
+                powers: BTreeSet::new(),
+                reach: Reach::Vault,
+                giver: Giver::Person(env.person("owner")),
+                parent: None,
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                narrowings: Vec::new(),
+            },
+            GrantState::Standing,
+            None,
+        );
+        env.part.insert(
+            Grant {
+                id: GrantId(tid("g-child-role")),
+                holder: env.holder("child_role"),
+                role: None,
+                powers: [power.clone()].into_iter().collect(),
+                reach: Reach::Vault,
+                giver: Giver::Person(env.person("parent_role")),
+                parent: Some(p_role_id),
+                kind: GrantKind::Delegate {
+                    ends: Moment(10_000),
+                },
+                line_maxima: BTreeMap::new(),
+                narrowings: Vec::new(),
+            },
+            GrantState::Standing,
+            None,
+        );
+
+        let check = |env: &Env, who: &str| {
+            judge_act_power(
+                &env.part,
+                &env.people,
+                rt.as_ref(),
+                &ActPowerQuery {
+                    descriptor: &desc,
+                    holder: env.holder(who),
+                    reach: &Reach::Vault,
+                    chain: &ParentChain::default(),
+                    route: ActPowerRoute::Direct {
+                        direct_owner_eligible: false,
+                        machine_reach: AgentReach::Acts,
+                        run_grants: None,
+                    },
+                    context: ActPowerContext::Live {
+                        authority_now: Moment(100),
+                        recording_now: Moment(100),
+                        pause_after: &pause,
+                        last_use_of: &|_| None,
+                    },
+                    role_presets: None,
+                },
+                true,
+                None,
+            )
+            .is_allowed()
+        };
+
+        assert!(
+            check(&env, "child_explicit"),
+            "explicit delegate stands while parent is in"
+        );
+        assert!(
+            check(&env, "child_role"),
+            "role delegate stands while parent is in"
+        );
+
+        // Removing parent_explicit from PeoplePart immediately revokes child_explicit even though
+        // the parent Grant row remains GrantState::Standing.
+        let pe = env.person("parent_explicit");
+        env.people.put_out(&pe);
+        assert!(
+            !check(&env, "child_explicit"),
+            "removed parent must revoke explicit delegate"
+        );
+        assert!(
+            check(&env, "child_role"),
+            "unrelated role delegate remains unaffected"
+        );
+
+        // Removing parent_role from PeoplePart immediately revokes child_role.
+        let pr = env.person("parent_role");
+        env.people.put_out(&pr);
+        assert!(
+            !check(&env, "child_role"),
+            "removed parent must revoke role delegate"
+        );
+    }
+
+    #[test]
+    fn delegate_multihop_chain_revocation_narrowing_expiry_and_depth() {
+        let mut env = Env::new(&["owner", "p0", "p1", "p2"], &[]);
+        let desc = ActPowerDescriptor::new(
+            Name::new("demo"),
+            Some([11u8; 32]),
+            Name::new("demo.hop"),
+            Name::new("demo.hop"),
+            Name::new("demo.power.hop"),
+            None,
+            [roles::MEMBER].into_iter().collect(),
+            true,
+            None,
+        )
+        .expect("valid descriptor");
+        let power = desc.branch_power().clone();
+        let rt = RoleTable::read(&env.table);
+        let pause = Value::Absent;
+
+        let g0_id = GrantId(tid("g0-root"));
+        let g1_id = GrantId(tid("g1-mid"));
+        let g2_id = GrantId(tid("g2-leaf"));
+
+        env.part.insert(
+            Grant {
+                id: g0_id,
+                holder: env.holder("p0"),
+                role: Some(roles::MEMBER),
+                powers: BTreeSet::new(),
+                reach: Reach::Vault,
+                giver: Giver::Person(env.person("owner")),
+                parent: None,
+                kind: GrantKind::OrdinaryEnding {
+                    end: EndChoice::At(Moment(500)),
+                },
+                line_maxima: BTreeMap::new(),
+                narrowings: Vec::new(),
+            },
+            GrantState::Standing,
+            None,
+        );
+        env.part.insert(
+            Grant {
+                id: g1_id,
+                holder: env.holder("p1"),
+                role: None,
+                powers: [power.clone()].into_iter().collect(),
+                reach: Reach::Vault,
+                giver: Giver::Person(env.person("p0")),
+                parent: Some(g0_id),
+                kind: GrantKind::Delegate {
+                    ends: Moment(1_000),
+                },
+                line_maxima: BTreeMap::new(),
+                narrowings: Vec::new(),
+            },
+            GrantState::Standing,
+            None,
+        );
+        env.part.insert(
+            Grant {
+                id: g2_id,
+                holder: env.holder("p2"),
+                role: None,
+                powers: [power.clone()].into_iter().collect(),
+                reach: Reach::Vault,
+                giver: Giver::Person(env.person("p1")),
+                parent: Some(g1_id),
+                kind: GrantKind::Delegate {
+                    ends: Moment(1_000),
+                },
+                line_maxima: BTreeMap::new(),
+                narrowings: Vec::new(),
+            },
+            GrantState::Standing,
+            None,
+        );
+
+        let check_at = |part: &GrantPart, people: &PeoplePart, who: Holder, now: u64| {
+            judge_act_power(
+                part,
+                people,
+                rt.as_ref(),
+                &ActPowerQuery {
+                    descriptor: &desc,
+                    holder: who,
+                    reach: &Reach::Vault,
+                    chain: &ParentChain::default(),
+                    route: ActPowerRoute::Direct {
+                        direct_owner_eligible: false,
+                        machine_reach: AgentReach::Acts,
+                        run_grants: None,
+                    },
+                    context: ActPowerContext::Live {
+                        authority_now: Moment(now),
+                        recording_now: Moment(now),
+                        pause_after: &pause,
+                        last_use_of: &|_| None,
+                    },
+                    role_presets: None,
+                },
+                true,
+                None,
+            )
+            .is_allowed()
+        };
+
+        assert!(
+            check_at(&env.part, &env.people, env.holder("p2"), 100),
+            "G0 -> G1 -> G2 stands initially"
+        );
+
+        // (a) Expiring grandparent G0 revokes G2 even though G1 and G2 have not expired.
+        assert!(
+            !check_at(&env.part, &env.people, env.holder("p2"), 500),
+            "expired grandparent G0 must revoke G2"
+        );
+
+        // (b) Removing grandparent holder p0 revokes G2.
+        let mut people_removed = env.people.clone();
+        people_removed.put_out(&env.person("p0"));
+        assert!(
+            !check_at(&env.part, &people_removed, env.holder("p2"), 100),
+            "removed grandparent holder must revoke G2"
+        );
+
+        // (c) Narrowing grandparent G0 revokes G2.
+        let mut env_narrow = Env::new(&["owner", "p0", "p1", "p2"], &[]);
+        env_narrow.part = env.part.clone();
+        let narrow_act = env_narrow.sign_tip(
+            "owner",
+            act_kinds::NARROW,
+            payload(&Narrow {
+                grant: g0_id,
+                at: Reach::Vault,
+                removes: [power.clone()].into_iter().collect(),
+                lower_maxima: BTreeMap::new(),
+            }),
+            120,
+        );
+        env_narrow
+            .fold_with_parents(&narrow_act, &ParentChain::default())
+            .expect("narrow g0");
+        assert!(
+            !check_at(
+                &env_narrow.part,
+                &env_narrow.people,
+                env_narrow.holder("p2"),
+                150
+            ),
+            "narrowed grandparent G0 must revoke G2"
+        );
+
+        // (d) Revoking grandparent G0 via TakeBack revokes G2.
+        let mut env_revoked = Env::new(&["owner", "p0", "p1", "p2"], &[]);
+        env_revoked.part = env.part.clone();
+        let tb_act = env_revoked.sign_tip(
+            "owner",
+            act_kinds::TAKE_BACK,
+            payload(&TakeBack { grant: g0_id }),
+            120,
+        );
+        env_revoked
+            .fold_with_parents(&tb_act, &ParentChain::default())
+            .expect("take back g0");
+        assert!(
+            !check_at(
+                &env_revoked.part,
+                &env_revoked.people,
+                env_revoked.holder("p2"),
+                150
+            ),
+            "revoked grandparent G0 must revoke G2"
+        );
+
+        // (e) Depth limit matches GrantPart::stands_with_parents (8 delegate hops allowed, 9 rejected).
+        let mut part_depth = env.part.clone();
+        let mut people_depth = env.people.clone();
+        let mut prev_id = g0_id;
+        let mut prev_person = env.person("p0");
+        let mut hop_holders = Vec::new();
+        for hop in 1u8..=9 {
+            let p = PersonId::of(&[b"hop-person", &[hop]]);
+            people_depth.admit(p, PersonKind::Human);
+            let h = Holder::person(p);
+            let gid = GrantId(Id::of(P, &[b"hop-grant", &[hop]]));
+            part_depth.insert(
+                Grant {
+                    id: gid,
+                    holder: h,
+                    role: None,
+                    powers: [power.clone()].into_iter().collect(),
+                    reach: Reach::Vault,
+                    giver: Giver::Person(prev_person),
+                    parent: Some(prev_id),
+                    kind: GrantKind::Delegate {
+                        ends: Moment(1_000),
+                    },
+                    line_maxima: BTreeMap::new(),
+                    narrowings: Vec::new(),
+                },
+                GrantState::Standing,
+                None,
+            );
+            hop_holders.push(h);
+            prev_id = gid;
+            prev_person = p;
+        }
+        assert!(
+            check_at(&part_depth, &people_depth, hop_holders[7], 100),
+            "8 delegate hops allowed"
+        );
+        assert!(
+            !check_at(&part_depth, &people_depth, hop_holders[8], 100),
+            "9 delegate hops exceed depth 8 limit"
+        );
     }
 }

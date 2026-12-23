@@ -602,7 +602,7 @@ pub(crate) fn try_hold_program_power(
         plan_and_ladder: None,
         caller_view: None,
         callee_view: None,
-        bound_selection: Vec::new(),
+        bound_selection: shortfall.bound.clone(),
     };
     Some(crate::call::held::power::hold_for_power(
         gate,

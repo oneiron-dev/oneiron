@@ -184,6 +184,16 @@ pub(crate) fn verify_program_once_commit(
             "program reach or machine count changed before commit",
         ));
     }
+    if let Some(hold_meta) = held::resolve_power_hold(held, &ask) {
+        for (bound_key, bound_ver) in &hold_meta.bound_selection {
+            if read.snapshot.get(bound_key).map(|r| r.version()) != Some(*bound_ver) {
+                return Err(Refusal::new(
+                    crate::call::words::OWNER_ACCESS_CHANGED,
+                    "a row bound to the power selection changed while held",
+                ));
+            }
+        }
+    }
     let allowed = if matches!(judged.power.grant_basis, core_decls::grant::GrantBasis::Once { ask } if ask == held.ask.0)
     {
         if read.snapshot.seq() < judged.seq {
@@ -747,6 +757,15 @@ fn resume_direct_read(
             "the held read verb no longer pairs with the approved power",
         );
         return refuse(gate, &flight, None, r, Stage::Write, times);
+    }
+    for (bound_key, bound_ver) in &meta.bound_selection {
+        if read.snapshot.get(bound_key).map(|r| r.version()) != Some(*bound_ver) {
+            let r = Refusal::new(
+                crate::call::words::OWNER_ACCESS_CHANGED,
+                "a row bound to the power selection changed while held",
+            );
+            return refuse(gate, &flight, None, r, Stage::Write, times);
+        }
     }
     let judged = match judge_flight(gate, read, &flight, false) {
         Ok(j) => j,

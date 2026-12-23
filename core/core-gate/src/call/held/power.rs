@@ -965,6 +965,14 @@ pub(crate) fn resumed_once_power(
         let Some(meta) = resolve_power_hold(held, &ask) else {
             return Ok(None);
         };
+        for (bound_key, bound_ver) in &meta.bound_selection {
+            if read.snapshot.get(bound_key).map(|r| r.version()) != Some(*bound_ver) {
+                return Err(Refusal::new(
+                    crate::call::words::OWNER_ACCESS_CHANGED,
+                    "a row bound to the power selection changed while held",
+                ));
+            }
+        }
         let holder = Holder::person(ask.asker);
         let chain = judge::parent_chain_of(read, &input.place)?;
         let role_table = judge::role_table_in_force(read, &chain)?;

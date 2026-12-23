@@ -1574,6 +1574,48 @@ pub(super) fn signer_act_power_proposal_at(
     false
 }
 
+/// Non-proposal act-power check for a named `person` evaluated at `act`'s parents and stamp,
+/// including shipped role defaults (used when folding ordinary `checkin.once_yes` approvals signed
+/// by a legitimate non-Owner holder of the verb's act power).
+pub(super) fn person_holds_act_power_non_proposal_at(
+    f: &Folded,
+    view: &dyn View,
+    cx: &FoldContext<'_>,
+    act: &SignedAct,
+    person: PersonId,
+    verb: &Name,
+    reach: &Reach,
+) -> bool {
+    if !f.people.is_in(&person) {
+        return false;
+    }
+    let chain = project_chain_at(view, f, Some(*reach));
+    if let Some(desc) = f.act_power_descriptor(cx.tables, verb) {
+        let id = act.id();
+        let at = act_at(f, id, act);
+        let query = core_grant::ActPowerQuery {
+            descriptor: &desc,
+            holder: Holder::person(person),
+            reach,
+            chain: &chain,
+            route: core_grant::ActPowerRoute::Historical {
+                direct_owner_eligible: false,
+                signer_excluded: false,
+            },
+            context: core_grant::ActPowerContext::Historical {
+                act_moment: act.body.at,
+                act: &at,
+            },
+            role_presets: None,
+        };
+        return matches!(
+            f.act_power_at(&query),
+            core_grant::ActPowerJudgement::Allowed(allowed) if !allowed.proposal_only
+        );
+    }
+    false
+}
+
 pub(super) fn person_act_power_opened_non_proposal_at(
     f: &Folded,
     view: &dyn View,

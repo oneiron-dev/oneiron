@@ -28,15 +28,15 @@
     reason = "reached only through `verbs()`, `words()` and `effect_decls()`, which G2's tables call at the merge, and the functions for G6 and G7 above"
 )]
 
-use core_grant::HolderPerson;
 use crate::types::{ActDraft, CoreFacts, CoreVerb};
 use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
+use core_decls::setting::Loss;
+use core_grant::HolderPerson;
 use core_pack_api::{Access, ActContext, EffectDecl, Undo, VerbDecl};
 use core_people::PersonId;
-use core_base::register::{Name, Refusal};
 use core_rows::scope::Place;
 use core_scope::ParentChain;
-use core_decls::setting::Loss;
 use serde::Serialize;
 
 // Each slice lists its verbs and only the forms it introduces ("name" => Rust type).
@@ -55,26 +55,26 @@ macro_rules! grant_group {
 }
 
 // The notions' files sit beside this one in `core_body/`.
+#[path = "act_switch.rs"]
+pub mod act_switch;
 #[path = "checkin.rs"]
 pub mod checkin;
-#[path = "opening_request.rs"]
-pub mod opening_request;
 #[path = "grant.rs"]
 pub mod grant;
-#[path = "grant_pact_resign.rs"]
-pub mod grant_pact_resign;
-#[path = "grant_pact_scoped.rs"]
-pub mod grant_pact_scoped;
 #[path = "grant_hosted_guests.rs"]
 pub mod grant_hosted_guests;
 #[path = "grant_pact_disconnect.rs"]
 pub mod grant_pact_disconnect;
-#[path = "act_switch.rs"]
-pub mod act_switch;
+#[path = "grant_pact_resign.rs"]
+pub mod grant_pact_resign;
+#[path = "grant_pact_scoped.rs"]
+pub mod grant_pact_scoped;
 #[path = "line.rs"]
 pub mod line;
 #[path = "machine.rs"]
 pub mod machine;
+#[path = "opening_request.rs"]
+pub mod opening_request;
 #[path = "pack_tap.rs"]
 pub mod pack_tap;
 #[path = "people.rs"]
@@ -121,7 +121,8 @@ pub mod words {
     /// The rows of this act need a signed act the Gate has not made yet (signed, not appended).
     pub const BODY_NEEDS_SIGNED_ACT: Name = Name::new("gate.body_needs_signed_act");
     /// The answer would carry an act already signed by someone else, which `CoreAnswer` cannot.
-    pub const ANSWER_CANNOT_CARRY_SIGNED_ACT: Name = Name::new("gate.answer_cannot_carry_signed_act");
+    pub const ANSWER_CANNOT_CARRY_SIGNED_ACT: Name =
+        Name::new("gate.answer_cannot_carry_signed_act");
     /// The act is a signed act of the authority log, and the vault has no root.
     pub const NEEDS_ROOT: Name = Name::new("gate.needs_root");
     /// The verb acts for a person, and the actor is a machine or a pack.
@@ -140,8 +141,18 @@ pub mod words {
     pub const OWNERS_ONLY: Name = Name::new("gate.owners_only");
 
     pub const ALL: &[Name] = &[
-        INPUT_UNREADABLE, BODY_NEEDS_HANDLE, BODY_NEEDS_SIGNED_ACT, ANSWER_CANNOT_CARRY_SIGNED_ACT, NEEDS_ROOT,
-        ACTOR_NOT_A_PERSON, ROW_MISSING, LEAVE_IS_OWN, CUTOFF_NOT_COME, MACHINE_NOT_IN, OWNER_ROLE_OWN_VERB, OWNERS_ONLY,
+        INPUT_UNREADABLE,
+        BODY_NEEDS_HANDLE,
+        BODY_NEEDS_SIGNED_ACT,
+        ANSWER_CANNOT_CARRY_SIGNED_ACT,
+        NEEDS_ROOT,
+        ACTOR_NOT_A_PERSON,
+        ROW_MISSING,
+        LEAVE_IS_OWN,
+        CUTOFF_NOT_COME,
+        MACHINE_NOT_IN,
+        OWNER_ROLE_OWN_VERB,
+        OWNERS_ONLY,
     ];
 }
 
@@ -171,12 +182,31 @@ pub mod effects {
     pub const END: Name = Name::new("vault.end");
     pub const ROOT: Name = Name::new("vault.root");
 
-    pub const ALL: &[Name] = &[ROSTER, KEYS, GRANTS, MACHINES, CUSTODY, OUTSIDE_USE, LINES, ASKS, COPIES, EXPORT, END, ROOT];
+    pub const ALL: &[Name] = &[
+        ROSTER,
+        KEYS,
+        GRANTS,
+        MACHINES,
+        CUSTODY,
+        OUTSIDE_USE,
+        LINES,
+        ASKS,
+        COPIES,
+        EXPORT,
+        END,
+        ROOT,
+    ];
 }
 
 /// Part B's own effects as declarations (none of them guarded).
 pub fn effect_decls() -> Vec<EffectDecl> {
-    effects::ALL.iter().map(|n| EffectDecl { name: n.clone(), guarded: false }).collect()
+    effects::ALL
+        .iter()
+        .map(|n| EffectDecl {
+            name: n.clone(),
+            guarded: false,
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -185,7 +215,10 @@ pub fn effect_decls() -> Vec<EffectDecl> {
 
 /// A read under the named power.
 pub(crate) fn read(name: Name, input: &'static str, output: &'static str, power: Name) -> VerbDecl {
-    VerbDecl { power, ..VerbDecl::read(name, Name::new(input), Name::new(output)) }
+    VerbDecl {
+        power,
+        ..VerbDecl::read(name, Name::new(input), Name::new(output))
+    }
 }
 
 /// A write of a Check-in class, undone as said, reaching the effects and the losses given, under
@@ -225,29 +258,35 @@ pub fn output<T: Serialize>(value: &T) -> Vec<u8> {
 
 /// A lower crate's draft of a signed act (People's form, which Machine uses too) as the Gate's.
 pub fn act(d: core_people::ActDraft) -> ActDraft {
-    ActDraft { kind: d.kind, payload: d.payload }
+    ActDraft {
+        kind: d.kind,
+        payload: d.payload,
+    }
 }
 
 /// A draft of a signed act of the given kind.
 pub(crate) fn draft<T: Serialize>(kind: Name, payload: &T) -> ActDraft {
-    ActDraft { kind, payload: postcard::to_allocvec(payload).expect("a payload of plain data encodes") }
+    ActDraft {
+        kind,
+        payload: postcard::to_allocvec(payload).expect("a payload of plain data encodes"),
+    }
 }
 
 /// The proved actor as a person.
 pub fn person_of(cx: &ActContext) -> Result<PersonId, Refusal> {
-    cx.actor
-        .as_person()
-        .ok_or_else(|| Refusal::new(words::ACTOR_NOT_A_PERSON, "this verb is a person's act, and the actor is a machine or a pack"))
+    cx.actor.as_person().ok_or_else(|| {
+        Refusal::new(
+            words::ACTOR_NOT_A_PERSON,
+            "this verb is a person's act, and the actor is a machine or a pack",
+        )
+    })
 }
 
 /// Pact and guest decisions require a direct call for self with Owner access (as well as the
 /// verb's ordinary power).
 fn pact_owner(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<(), Refusal> {
     let _ = person_of(cx)?;
-    if cx.actor == cx.for_whom
-        && facts.called_by.is_none()
-        && facts.grant_basis().is_granted()
-    {
+    if cx.actor == cx.for_whom && facts.called_by.is_none() && facts.grant_basis().is_granted() {
         Ok(())
     } else {
         Err(Refusal::new(
@@ -268,7 +307,10 @@ pub(crate) fn needs_root(verb: &Name, facts: &CoreFacts<'_>) -> Result<(), Refus
     if facts.folded.rooted {
         Ok(())
     } else {
-        Err(Refusal::new(words::NEEDS_ROOT, format!("{verb} is a signed act of the authority log, and this vault has no root yet")))
+        Err(Refusal::new(
+            words::NEEDS_ROOT,
+            format!("{verb} is a signed act of the authority log, and this vault has no root yet"),
+        ))
     }
 }
 
@@ -300,7 +342,9 @@ pub(crate) fn chain_of(reach: &core_grant::Reach) -> ParentChain {
 pub(crate) fn rooting(facts: &CoreFacts<'_>) -> core_people::Rooting {
     use core_vault::RootedBy;
     match (facts.folded.vault.rooted_by(), facts.folded.vault.root()) {
-        (Some(RootedBy::OwnerKey), Some(root)) => core_people::Rooting::SelfHosted { root: root.key },
+        (Some(RootedBy::OwnerKey), Some(root)) => {
+            core_people::Rooting::SelfHosted { root: root.key }
+        }
         (Some(RootedBy::OurHost), Some(root)) => core_people::Rooting::Hosted { host: root.key },
         _ => core_people::Rooting::None,
     }
@@ -315,7 +359,9 @@ pub(crate) fn this_machine(facts: &CoreFacts<'_>) -> core_machine::MachineId {
 pub(crate) fn needs_handle(verb: &Name, handle: &str, instead: &str) -> Refusal {
     Refusal::new(
         words::BODY_NEEDS_HANDLE,
-        format!("{verb} needs {handle}, which a core verb's body is not handed; the Gate runs {instead} instead"),
+        format!(
+            "{verb} needs {handle}, which a core verb's body is not handed; the Gate runs {instead} instead"
+        ),
     )
 }
 
@@ -328,14 +374,14 @@ pub(crate) fn act_id(cx: &ActContext) -> Id {
 pub(crate) mod testing {
     //! What the tests of part B share: a store, a hand-made folded state, a context, and the
     //! declaration named `core` with part B's verbs.
-    use core_gate_read::folded::Folded;
     use crate::types::{CoreAnswer, CoreFacts, CoreVerb, Times};
     use core_base::fingerprint::{Id, Purpose};
-    use core_decls::grant::Holder;
-    use core_pack_api::{ActContext, ActInput, BodyForm, Declaration, EffectDecl, Version};
-    use core_pack::Tables;
-    use core_people::{PersonId, PersonKind};
     use core_base::register::{Name, Refusal};
+    use core_decls::grant::Holder;
+    use core_gate_read::folded::Folded;
+    use core_pack::Tables;
+    use core_pack_api::{ActContext, ActInput, BodyForm, Declaration, EffectDecl, Version};
+    use core_people::{PersonId, PersonKind};
     use core_rows::scope::{Moment, Place};
     use core_rows::store::{Batch, Change, Committed, Stamp};
     use core_store::{Store, WriteHandle};
@@ -359,13 +405,20 @@ pub(crate) mod testing {
         d.body = BodyForm::Compiled;
         d.verbs = super::verbs().into_iter().map(|v| v.decl).collect();
         d.effects = super::effect_decls();
-        d.effects.extend(core_checkin::GuardedEffect::ALL.iter().map(|g| EffectDecl { name: g.name(), guarded: true }));
+        d.effects
+            .extend(core_checkin::GuardedEffect::ALL.iter().map(|g| EffectDecl {
+                name: g.name(),
+                guarded: true,
+            }));
         d.words.error_words = super::words();
         // People's two deadlines, which the core declares for People (`tables::jobs`).
-        d.jobs = [core_gate_read::jobs::INVITATION_END, core_gate_read::jobs::WAY_BACK_LANDING]
-            .into_iter()
-            .map(|name| core_decls::schedule::JobDecl::new(name, core_decls::schedule::When::Deadline))
-            .collect();
+        d.jobs = [
+            core_gate_read::jobs::INVITATION_END,
+            core_gate_read::jobs::WAY_BACK_LANDING,
+        ]
+        .into_iter()
+        .map(|name| core_decls::schedule::JobDecl::new(name, core_decls::schedule::When::Deadline))
+        .collect();
         d
     }
 
@@ -387,7 +440,14 @@ pub(crate) mod testing {
     impl Bed {
         pub fn new() -> Bed {
             let (store, handle) = Store::open_in_memory();
-            Bed { store, handle, folded: Folded::empty(), tables: tables(), machine: id("machine one"), at: 100 }
+            Bed {
+                store,
+                handle,
+                folded: Folded::empty(),
+                tables: tables(),
+                machine: id("machine one"),
+                at: 100,
+            }
         }
         /// A vault with no root whose first person (an Owner) is `ann`, as the first commit makes it.
         pub fn with_owner(name: &str) -> Bed {
@@ -397,9 +457,15 @@ pub(crate) mod testing {
             let first = core_people::person::first_person(ann, PersonKind::Human, name, place());
             bed.apply(first);
             bed.folded.people = core_people::person::part_from_rows(&bed.store.snapshot()).into();
-            let (grant, batch) =
-                core_grant::rows::first_commit(ann, Vec::new(), [0; 32], &super::vault_place(), id("first"), &bed.folded.people)
-                    .expect("the first commit's Grants");
+            let (grant, batch) = core_grant::rows::first_commit(
+                ann,
+                Vec::new(),
+                [0; 32],
+                &super::vault_place(),
+                id("first"),
+                &bed.folded.people,
+            )
+            .expect("the first commit's Grants");
             bed.apply(batch);
             bed.folded.grant = grant.into();
             bed
@@ -409,8 +475,14 @@ pub(crate) mod testing {
                 folded: &self.folded,
                 tables: &self.tables,
                 machine: self.machine,
-                copy: core_rows::replica::CopyState { storage: id("copy"), joined: true },
-                times: Times { recording: Moment(self.at), authority: Moment(self.at) },
+                copy: core_rows::replica::CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                times: Times {
+                    recording: Moment(self.at),
+                    authority: Moment(self.at),
+                },
                 signer: None,
                 large_bytes_of: &|_| Vec::new(),
                 called_by: None,
@@ -450,7 +522,13 @@ pub(crate) mod testing {
             }
         }
         /// Runs a verb's body against the newest snapshot.
-        pub fn run<T: Serialize>(&self, verb: &CoreVerb, actor: PersonId, act: &str, a: &T) -> Result<CoreAnswer, Refusal> {
+        pub fn run<T: Serialize>(
+            &self,
+            verb: &CoreVerb,
+            actor: PersonId,
+            act: &str,
+            a: &T,
+        ) -> Result<CoreAnswer, Refusal> {
             let snapshot = self.store.snapshot();
             let facts = CoreFacts {
                 grant_basis: self.grant_basis(actor),
@@ -460,17 +538,31 @@ pub(crate) mod testing {
         }
         pub fn apply(&mut self, batch: Batch) -> Committed {
             self.at += 1;
-            let stamp = Stamp { who: id("who"), when: Moment(self.at), basis: id("basis"), machine: self.machine };
-            self.handle.apply(Change::from_batch(batch, &stamp)).expect("the batch applies")
+            let stamp = Stamp {
+                who: id("who"),
+                when: Moment(self.at),
+                basis: id("basis"),
+                machine: self.machine,
+            };
+            self.handle
+                .apply(Change::from_batch(batch, &stamp))
+                .expect("the batch applies")
         }
     }
 
     pub fn frame<T: Serialize>(a: &T) -> Vec<u8> {
-        ActInput { args: postcard::to_allocvec(a).expect("test arguments encode"), ..ActInput::default() }.encode()
+        ActInput {
+            args: postcard::to_allocvec(a).expect("test arguments encode"),
+            ..ActInput::default()
+        }
+        .encode()
     }
 
     pub fn verb(name: &str) -> CoreVerb {
-        super::verbs().into_iter().find(|v| v.decl.name.as_str() == name).unwrap_or_else(|| panic!("no verb {name}"))
+        super::verbs()
+            .into_iter()
+            .find(|v| v.decl.name.as_str() == name)
+            .unwrap_or_else(|| panic!("no verb {name}"))
     }
 
     pub fn word<T: std::fmt::Debug>(r: Result<T, Refusal>) -> Name {
@@ -524,7 +616,9 @@ mod pact_owner_tests {
         ];
         let bases = [
             GrantBasis::None,
-            GrantBasis::Owner { grant: GrantId(id("g0")) },
+            GrantBasis::Owner {
+                grant: GrantId(id("g0")),
+            },
             GrantBasis::Explicit {
                 grant: GrantId(id("g1")),
                 giver: Some(person("ann")),
@@ -567,6 +661,39 @@ mod pact_owner_tests {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::*;
+
+    use core_pack_api::Access;
+
+    #[test]
+    fn every_class_is_one_of_checkins_classes() {
+        for v in super::verbs() {
+            if let Access::Write { class, .. } = &v.decl.access {
+                assert!(
+                    core_checkin::classes::ALL.contains(class),
+                    "{} names the class {class}, which Check-in does not declare",
+                    v.decl.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_read_answers_no_batch() {
+        let bed = Bed::with_owner("ann");
+        for name in ["people.read", "grant.show", "machine.read", "vault.read"] {
+            let v = verb(name);
+            assert!(!v.decl.is_write());
+            let a = bed
+                .run(&v, person("ann"), "read", &())
+                .expect("the read answers");
+            assert!(a.batch.is_empty() && a.acts.is_empty(), "{name} wrote");
         }
     }
 }

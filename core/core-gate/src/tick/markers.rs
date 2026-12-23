@@ -10,17 +10,17 @@
 //! others with it.
 
 use super::{CoreCommit, Pass, land, words};
-use crate::types::{CallAnswer, CallId, CallReq, HeldId, Origin, Times};
 use crate::Gate;
-use core_checkin::{AskId, AskRow, AskState, Reply};
+use crate::types::{CallAnswer, CallId, CallReq, HeldId, Origin, Times};
 use core_base::fingerprint::Id;
+use core_checkin::{AskId, AskRow, AskState, Reply};
 mod model_index;
 
 pub(crate) use model_index::FeedRecency;
 pub(super) use model_index::{has_runnable_vector_work, latch_stale_vector_markers};
 
-use core_memory::index::Embedder;
 use core_base::register::{Name, Refusal};
+use core_memory::index::Embedder;
 use core_rows::store::{Batch, Expected, Marker, RowKey};
 use std::sync::atomic::Ordering;
 
@@ -222,7 +222,10 @@ pub(super) fn copy_joined(gate: &mut Gate, pass: &mut Pass<'_>) {
     let view = gate.store.snapshot();
     let had_joined = gate.copy.joined;
     if let Some((_, row)) = core_replica::copies::copy_state_row(&view) {
-        gate.copy = core_rows::replica::CopyState { storage: row.storage, joined: row.joined };
+        gate.copy = core_rows::replica::CopyState {
+            storage: row.storage,
+            joined: row.joined,
+        };
     }
     // A copy that has just joined may seal to a public key again: the acts parked for the encryption policy are
     // owed their next run at the next tick (`Gate::parked_seals_owed`), whichever way the join landed.
@@ -256,7 +259,9 @@ fn rebuild_verb_table(gate: &mut Gate, pass: &mut Pass<'_>) {
         return;
     }
     // Need G2: a pack the catalogue no longer holds in any state but "removed" keeps no told mark and no place in the feed.
-    if let Err(r) = crate::open::rebuild_tables(gate, pass.times).and_then(|()| super::hear::drop_removed(gate, pass)) {
+    if let Err(r) = crate::open::rebuild_tables(gate, pass.times)
+        .and_then(|()| super::hear::drop_removed(gate, pass))
+    {
         pass.refuse(r);
         return;
     }
@@ -342,7 +347,10 @@ fn is_go(ask: &AskRow) -> bool {
         };
     }
     match ask.state {
-        AskState::Answered => ask.settlement.as_ref().is_some_and(|s| s.reply != Reply::Deny),
+        AskState::Answered => ask
+            .settlement
+            .as_ref()
+            .is_some_and(|s| s.reply != Reply::Deny),
         AskState::WindowPassed | AskState::GoneAhead | AskState::Bound | AskState::Spent => true,
         _ => false,
     }
@@ -352,7 +360,9 @@ fn is_go(ask: &AskRow) -> bool {
 /// core's) or Memory's redaction (`memory.redact`, whose class is the one that deletes items). The fan-out's ruling
 /// REDACTION-SWEEP: a redaction owes what an erase owes.
 fn takes_words_back(view: &dyn core_rows::store::View, ask: &AskRow) -> bool {
-    ask.act.class == core_checkin::classes::ERASE || crate::call::read_held(view, &HeldId(ask.act.held_act)).is_some_and(|(held, _)| held.verb == crate::core_body::part_a::memory::REDACT)
+    ask.act.class == core_checkin::classes::ERASE
+        || crate::call::read_held(view, &HeldId(ask.act.held_act))
+            .is_some_and(|(held, _)| held.verb == crate::core_body::part_a::memory::REDACT)
 }
 
 /// `checkin.settled`: the held act of that ask goes on (`call::resume_held`) on a go, and is
@@ -367,8 +377,17 @@ fn takes_words_back(view: &dyn core_rows::store::View, ask: &AskRow) -> bool {
 /// land (a pack removed while its erase is held), so it is not done here.
 fn settled_asks(gate: &mut Gate, pass: &mut Pass<'_>) {
     let view = gate.store.snapshot();
-    let ask_of = |marker: &Marker| Id::from_stored(&marker.key).and_then(|id| core_checkin::read_ask(&view, AskId(id)).ok()).map(|(ask, _)| ask);
-    let (first, then): (Vec<_>, Vec<_>) = gate.store.markers(&core_checkin::WORK_SETTLED).into_iter().map(|marker| (ask_of(&marker), marker)).partition(|(ask, _)| ask.as_ref().is_some_and(|ask| takes_words_back(&view, ask)));
+    let ask_of = |marker: &Marker| {
+        Id::from_stored(&marker.key)
+            .and_then(|id| core_checkin::read_ask(&view, AskId(id)).ok())
+            .map(|(ask, _)| ask)
+    };
+    let (first, then): (Vec<_>, Vec<_>) = gate
+        .store
+        .markers(&core_checkin::WORK_SETTLED)
+        .into_iter()
+        .map(|marker| (ask_of(&marker), marker))
+        .partition(|(ask, _)| ask.as_ref().is_some_and(|ask| takes_words_back(&view, ask)));
     drop(view);
     for (_, marker) in first.into_iter().chain(then) {
         if !pass.take() {
@@ -424,15 +443,19 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
             return;
         }
         let Some(inner) = Id::from_stored(&marker.key).map(HeldId) else {
-            pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "a decided inner act's marker names no held act"));
+            pass.refuse(Refusal::new(
+                words::MARKER_UNREADABLE,
+                "a decided inner act's marker names no held act",
+            ));
             continue;
         };
         let waiting = crate::call::read_waiting(&gate.store.snapshot(), &inner).map(|(row, _)| row);
         // An answer its verb keeps nowhere stood on the row for this one hand-over (`WaitingAct::handed`).
         let handed_over = waiting.as_ref().is_some_and(|row| row.handed.is_some());
-        let firing = waiting.and_then(|row| match row.origin {
-            crate::call::FrozenOrigin::Job { work, .. } => Some((core_run::WorkId(work), crate::judge::held_of(row.call))),
-            _ => None,
+        let firing = waiting.and_then(|row| {
+            row.origin
+                .job_work()
+                .map(|work| (core_run::WorkId(work), crate::judge::held_of(row.call)))
         });
         // The ruling "a Grant taken back ends a reserved job", and Run's fence, BEFORE the body runs
         // again (the resume itself judges the pack, not the armer): a firing whose try was revoked,
@@ -450,7 +473,14 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
                     if word == core_run::words::GRANT_GONE {
                         super::waits::revoke_firing(gate, pass, work);
                     } else {
-                        super::due::end_held_firing(gate, pass, work, held, core_run::EndHow::Failed { cause: word }, &[]);
+                        super::due::end_held_firing(
+                            gate,
+                            pass,
+                            work,
+                            held,
+                            core_run::EndHow::Failed { cause: word },
+                            &[],
+                        );
                     }
                 }
                 Err(r) => pass.refuse(r),
@@ -480,7 +510,11 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
                 }
                 pass.refuse(refusal);
                 if gone {
-                    match land(gate, CoreCommit::new(gate, work.clone(), &marker.key).clear(marker), pass.times) {
+                    match land(
+                        gate,
+                        CoreCommit::new(gate, work.clone(), &marker.key).clear(marker),
+                        pass.times,
+                    ) {
                         Ok(done) => pass.landed(done),
                         Err(r) => pass.refuse(r),
                     }
@@ -501,14 +535,24 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
 /// A waiting act that may not run again is dropped: its row (as read) and the key of its call
 /// leave, and the marker that owed its continuation is cleared, in ONE commit of the core.
 // TRIAL[join-waiting-drop]: the call door has a drop for a held act (`call::drop_held_clearing`, with a receipt of the act and its key at the stage "ended") and none for a waiting one; until it has, the tick deletes the two rows itself and the act gets no receipt of its own.
-fn drop_waiting(gate: &mut Gate, inner: &HeldId, marker: Marker, times: Times) -> Result<crate::types::CommitDone, Refusal> {
+fn drop_waiting(
+    gate: &mut Gate,
+    inner: &HeldId,
+    marker: Marker,
+    times: Times,
+) -> Result<crate::types::CommitDone, Refusal> {
     crate::effect::duplex::abort_for_wait(gate, *inner);
     let mut batch = Batch::new();
     if let Some((row, version)) = crate::call::read_waiting(&gate.store.snapshot(), inner) {
         let key = RowKey::by_id(crate::kinds::TABLE_WAITING, inner.0);
-        batch = batch.expect(key.clone(), Expected::Version(version)).delete(key).delete(RowKey::by_id(crate::kinds::TABLE_CALL, row.call.0));
+        batch = batch
+            .expect(key.clone(), Expected::Version(version))
+            .delete(key)
+            .delete(RowKey::by_id(crate::kinds::TABLE_CALL, row.call.0));
     }
-    let c = CoreCommit::new(gate, crate::kinds::WORK_INNER_DECIDED, &marker.key).batch(batch).clear(marker);
+    let c = CoreCommit::new(gate, crate::kinds::WORK_INNER_DECIDED, &marker.key)
+        .batch(batch)
+        .clear(marker);
     land(gate, c, times)
 }
 
@@ -526,10 +570,17 @@ fn drop_waiting(gate: &mut Gate, inner: &HeldId, marker: Marker, times: Times) -
 /// A held act that was a due job's firing has its try parked on the held row (j2-14): once the act
 /// is over, the try is woken and ended (done when the act applied, failed with the word
 /// otherwise), so the Schedule's answer at the due step moves the job to its next occurrence.
-pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) -> Result<bool, Refusal> {
-    let id = Id::from_stored(&marker.key)
-        .map(AskId)
-        .ok_or_else(|| Refusal::new(words::MARKER_UNREADABLE, "a settled ask's marker names no ask"))?;
+pub(crate) fn settle_one(
+    gate: &mut Gate,
+    marker: &Marker,
+    pass: &mut Pass<'_>,
+) -> Result<bool, Refusal> {
+    let id = Id::from_stored(&marker.key).map(AskId).ok_or_else(|| {
+        Refusal::new(
+            words::MARKER_UNREADABLE,
+            "a settled ask's marker names no ask",
+        )
+    })?;
     if let Some((_, ask)) = crate::budget::review_of(&gate.store.snapshot(), id)? {
         return acknowledge(gate, marker, pass, ask);
     }
@@ -549,10 +600,8 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
         return Ok(false);
     }
     let held = HeldId(ask.act.held_act);
-    let firing = crate::call::read_held(&gate.store.snapshot(), &held).and_then(|(row, _)| match row.origin {
-        crate::call::FrozenOrigin::Job { work, .. } => Some(core_run::WorkId(work)),
-        _ => None,
-    });
+    let firing = crate::call::read_held(&gate.store.snapshot(), &held)
+        .and_then(|(row, _)| row.origin.job_work().map(core_run::WorkId));
     // Check-in's `owed_markers` (its second pass, item 2; tick-4): the settled marker taken here and
     // the ask's notice marker, if still owed, leave in the act's own commit, not in commits of their own.
     // The ruling "a Grant taken back ends a reserved job": the resume checks the try first. A
@@ -560,8 +609,16 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
     // go on, whatever the ask's answer says (the resume itself judges the pack, not the armer).
     // Its held act is dropped; Check-in withdraws the go that was not bound (CK-12) and owes this
     // marker again, so the next tick finds the act gone and clears the marker alone.
-    if is_go(&ask) && firing.is_some_and(|work| super::waits::firing_revoked(gate, work, pass.times)) {
-        let receipt = crate::call::drop_held_clearing(gate, held, core_run::words::GRANT_GONE, Vec::new(), pass.times)?;
+    if is_go(&ask)
+        && firing.is_some_and(|work| super::waits::firing_revoked(gate, work, pass.times))
+    {
+        let receipt = crate::call::drop_held_clearing(
+            gate,
+            held,
+            core_run::words::GRANT_GONE,
+            Vec::new(),
+            pass.times,
+        )?;
         pass.receipt(receipt);
         return Ok(true);
     }
@@ -569,14 +626,28 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
     // made from a row that was erased or redacted since, does not go on, whatever the ask's answer says. It ends
     // dropped with the word of a changed envelope.
     let read = gate.read_state(pass.times);
-    if is_go(&ask) && crate::call::read_held(&read.snapshot, &held).is_some_and(|(row, _)| !crate::call::held_rows_stand(gate, &read, &row)) {
-        let receipt = crate::call::drop_held_clearing(gate, held, crate::effect::words::ENVELOPE_CHANGED, Vec::new(), pass.times)?;
+    if is_go(&ask)
+        && crate::call::read_held(&read.snapshot, &held)
+            .is_some_and(|(row, _)| !crate::call::held_rows_stand(gate, &read, &row))
+    {
+        let receipt = crate::call::drop_held_clearing(
+            gate,
+            held,
+            crate::effect::words::ENVELOPE_CHANGED,
+            Vec::new(),
+            pass.times,
+        )?;
         pass.receipt(receipt);
         return Ok(true);
     }
     let mut clear = vec![marker.clone()];
     for (work, key) in core_checkin::owed_markers(id) {
-        clear.extend(gate.store.markers(&work).into_iter().filter(|m| m.key == key && m != marker));
+        clear.extend(
+            gate.store
+                .markers(&work)
+                .into_iter()
+                .filter(|m| m.key == key && m != marker),
+        );
     }
     let mut asked = Vec::new();
     let (end, how) = if is_go(&ask) {
@@ -616,7 +687,10 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
         match crate::call::drop_held_clearing(gate, held, word.clone(), clear, pass.times) {
             Ok(receipt) => {
                 pass.receipt(receipt);
-                (Ended::InTheActsCommit, Some(core_run::EndHow::Failed { cause: word }))
+                (
+                    Ended::InTheActsCommit,
+                    Some(core_run::EndHow::Failed { cause: word }),
+                )
             }
             // The act is gone already: the Gate dropped it in the commit that closed its ask (an erase's sweep, the
             // end of its outer act). Nothing is refused: the marker is cleared alone.
@@ -634,7 +708,8 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
         Ended::InTheActsCommit => Ok(true),
         Ended::NotYet => Ok(false),
         Ended::Gone => {
-            let c = CoreCommit::new(gate, core_checkin::WORK_SETTLED, &marker.key).clear(marker.clone());
+            let c = CoreCommit::new(gate, core_checkin::WORK_SETTLED, &marker.key)
+                .clear(marker.clone());
             let done = land(gate, c, pass.times)?;
             pass.landed(done);
             Ok(true)
@@ -655,7 +730,10 @@ enum Ended {
 }
 
 fn acknowledge(
-    gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>, ask: AskRow,
+    gate: &mut Gate,
+    marker: &Marker,
+    pass: &mut Pass<'_>,
+    ask: AskRow,
 ) -> Result<bool, Refusal> {
     if ask.state.is_waiting() {
         return Ok(false);
@@ -665,18 +743,31 @@ fn acknowledge(
     let view = gate.store.snapshot();
     if is_go(&ask) {
         let here = core_checkin::Here {
-            machine: gate.machine, copy: gate.copy.storage, now: pass.times.authority,
+            machine: gate.machine,
+            copy: gate.copy.storage,
+            now: pass.times.authority,
         };
         c.batch = core_checkin::spend(&view, ask.id, ask.act.held_act, ask.act.effect, &here)?;
     }
     let ack = crate::budget::ack_key(ask.id);
     if core_rows::store::View::get(&view, &ack).is_none() {
-        c.batch = c.batch.expect(ack.clone(), Expected::Absent).put(core_rows::store::Draft::of(
-            ack, crate::budget::FACT, c.place, &(ask.id, ask.state),
-        ));
+        c.batch = c
+            .batch
+            .expect(ack.clone(), Expected::Absent)
+            .put(core_rows::store::Draft::of(
+                ack,
+                crate::budget::FACT,
+                c.place,
+                &(ask.id, ask.state),
+            ));
     }
     for (work, key) in core_checkin::owed_markers(ask.id) {
-        c.clear.extend(gate.store.markers(&work).into_iter().filter(|m| m.key == key));
+        c.clear.extend(
+            gate.store
+                .markers(&work)
+                .into_iter()
+                .filter(|m| m.key == key),
+        );
     }
     pass.landed(land(gate, c, pass.times)?);
     Ok(true)
@@ -686,9 +777,14 @@ fn in_app(gate: &Gate, id: AskId) -> Result<bool, Refusal> {
     let Some((_, ask)) = crate::budget::review_of(&gate.store.snapshot(), id)? else {
         return Ok(false);
     };
-    if !ask.reached().iter().any(|p| gate.folded.owners().contains(p)) {
+    if !ask
+        .reached()
+        .iter()
+        .any(|p| gate.folded.owners().contains(p))
+    {
         return Err(Refusal::new(
-            Name::new("gate.budget_no_owner"), "no Owner can reach the budget review",
+            Name::new("gate.budget_no_owner"),
+            "no Owner can reach the budget review",
         ));
     }
     Ok(true)
@@ -703,7 +799,10 @@ fn notices(gate: &mut Gate, pass: &mut Pass<'_>) {
             return;
         }
         let Some(id) = Id::from_stored(&marker.key).map(AskId) else {
-            pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "a notice's marker names no ask"));
+            pass.refuse(Refusal::new(
+                words::MARKER_UNREADABLE,
+                "a notice's marker names no ask",
+            ));
             continue;
         };
         let delivered = match in_app(gate, id) {
@@ -713,13 +812,14 @@ fn notices(gate: &mut Gate, pass: &mut Pass<'_>) {
                 continue;
             }
         };
-        let told = delivered || match core_checkin::notice(&gate.store.snapshot(), id) {
-            None => true,
-            Some(notice) => match &gate.ports.notifier {
+        let told = delivered
+            || match core_checkin::notice(&gate.store.snapshot(), id) {
                 None => true,
-                Some(notifier) => notifier.send(&notice) == core_checkin::port::Delivery::Sent,
-            },
-        };
+                Some(notice) => match &gate.ports.notifier {
+                    None => true,
+                    Some(notifier) => notifier.send(&notice) == core_checkin::port::Delivery::Sent,
+                },
+            };
         if !told {
             continue;
         }
@@ -768,7 +868,11 @@ fn vectors(gate: &mut Gate, pass: &mut Pass<'_>) {
             Ok(Some(done)) => {
                 pass.landed(done);
                 pass.drained(1);
-                if gate.door_waiting.as_ref().is_some_and(|line| line.load(Ordering::SeqCst)) {
+                if gate
+                    .door_waiting
+                    .as_ref()
+                    .is_some_and(|line| line.load(Ordering::SeqCst))
+                {
                     pass.report.more = true;
                     return;
                 }
@@ -821,7 +925,11 @@ fn index_family(gate: &mut Gate, pass: &mut Pass<'_>, work: Name) {
 
 /// One marker of index entries owed. A key that names no row can never be drained: its marker is
 /// cleared alone and the report says so.
-pub(crate) fn index_one(gate: &mut Gate, marker: &Marker, times: Times) -> Result<crate::types::CommitDone, Refusal> {
+pub(crate) fn index_one(
+    gate: &mut Gate,
+    marker: &Marker,
+    times: Times,
+) -> Result<crate::types::CommitDone, Refusal> {
     use core_rows::store::{Expectation, View as _};
     let snap = gate.store.snapshot();
     let decoded = core_memory::index::decode_row_key(&marker.key);
@@ -885,11 +993,17 @@ fn erase_purges(gate: &mut Gate, pass: &mut Pass<'_>) {
             return;
         }
         let Ok(asked) = postcard::from_bytes::<RowKey>(&marker.key) else {
-            pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "an erase's marker names no row"));
+            pass.refuse(Refusal::new(
+                words::MARKER_UNREADABLE,
+                "an erase's marker names no row",
+            ));
             continue;
         };
         let cx = core_rows::memory::WriteContext {
-            writer: core_rows::memory::Writer { id: gate.machine, class: core_rows::memory::WriterClass::Outside },
+            writer: core_rows::memory::Writer {
+                id: gate.machine,
+                class: core_rows::memory::WriterClass::Outside,
+            },
             at: pass.times.recording,
         };
         let batch = match core_memory::purge(&gate.store.snapshot(), &cx, &asked) {
@@ -900,8 +1014,13 @@ fn erase_purges(gate: &mut Gate, pass: &mut Pass<'_>) {
             }
         };
         // Need G2: the told marks of the rows that go, which no stretch will take away, go in this same commit.
-        let marks = crate::call::heard::marks_going_with(&gate.store.snapshot(), &gate.tables, &batch).and(super::hear::untold_marks_of_an_erase(gate, &batch, pass.times));
-        let c = CoreCommit::new(gate, marker.work.clone(), &marker.key).batch(batch.and(marks)).clear(marker.clone());
+        let marks =
+            crate::call::heard::marks_going_with(&gate.store.snapshot(), &gate.tables, &batch).and(
+                super::hear::untold_marks_of_an_erase(gate, &batch, pass.times),
+            );
+        let c = CoreCommit::new(gate, marker.work.clone(), &marker.key)
+            .batch(batch.and(marks))
+            .clear(marker.clone());
         match land(gate, c, pass.times) {
             Ok(done) => {
                 pass.landed(done);
@@ -919,7 +1038,12 @@ fn erase_purges(gate: &mut Gate, pass: &mut Pass<'_>) {
 /// `gate.intent_open` is `effect::work`'s: called once per tick when an intent is open; it claims,
 /// sends, records and clears by itself.
 fn open_intents(gate: &mut Gate, pass: &mut Pass<'_>) {
-    if gate.store.markers(&crate::kinds::WORK_INTENT_OPEN).is_empty() || !pass.take() {
+    if gate
+        .store
+        .markers(&crate::kinds::WORK_INTENT_OPEN)
+        .is_empty()
+        || !pass.take()
+    {
         return;
     }
     for receipt in crate::effect::work(gate, pass.times) {
@@ -930,7 +1054,13 @@ fn open_intents(gate: &mut Gate, pass: &mut Pass<'_>) {
 /// The verb on the receipt of an owed outcome that ended with no delivery because its pack was removed.
 pub(crate) const OUTCOME_PACK_REMOVED: Name = Name::new("gate.outcome_pack_removed");
 /// The verb on the receipt of an owed outcome that a holder let go.
-#[cfg_attr(not(test), allow(dead_code, reason = "no verb lets an owed outcome go yet (TRIAL[join-T12-let-go])"))]
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "no verb lets an owed outcome go yet (TRIAL[join-T12-let-go])"
+    )
+)]
 pub(crate) const OUTCOME_LET_GO: Name = Name::new("gate.outcome_let_go");
 /// The verb on the receipts of the tries of an owed outcome's delivery.
 const OUTCOME_TOLD: Name = Name::new("gate.outcome_told");
@@ -957,32 +1087,65 @@ fn outcomes_owed(gate: &mut Gate, pass: &mut Pass<'_>) {
 /// on any machine and a delivery that runs cannot land. Who may let an outcome go is judged by the
 /// caller before this.
 // TRIAL[join-T12-let-go]: no verb lets an owed outcome go yet (a core verb's body, judged as a guarded act of a holder of the pack's power, would call this with `OUTCOME_LET_GO`); the tick calls it for a removed pack.
-pub(crate) fn end_owed_outcome(gate: &mut Gate, request_key: &[u8], why: Name, times: Times) -> Result<crate::types::CommitDone, Refusal> {
+pub(crate) fn end_owed_outcome(
+    gate: &mut Gate,
+    request_key: &[u8],
+    why: Name,
+    times: Times,
+) -> Result<crate::types::CommitDone, Refusal> {
     let view = gate.store.snapshot();
-    let batch = core_run::let_outcome_go(&view, &super::due::run_here(gate, times.authority), super::due::run_home(gate, &view), request_key).map(core_run::LetGo::batch)?;
+    let batch = core_run::let_outcome_go(
+        &view,
+        &super::due::run_here(gate, times.authority),
+        super::due::run_home(gate, &view),
+        request_key,
+    )
+    .map(core_run::LetGo::batch)?;
     // The mark ends in this commit: what the intent kept for the entry goes with it (card T12).
     let batch = batch.and(crate::effect::mark_ended(gate, &view, request_key));
     drop(view);
-    land(gate, CoreCommit::new(gate, why, request_key).batch(batch), times)
+    land(
+        gate,
+        CoreCommit::new(gate, why, request_key).batch(batch),
+        times,
+    )
 }
 
 /// One owed outcome. False when the budget ran out.
-fn tell_outcome(gate: &mut Gate, pass: &mut Pass<'_>, request_key: &[u8], work: core_run::WorkId) -> Result<bool, Refusal> {
+fn tell_outcome(
+    gate: &mut Gate,
+    pass: &mut Pass<'_>,
+    request_key: &[u8],
+    work: core_run::WorkId,
+) -> Result<bool, Refusal> {
     use core_run::TryState;
     let view = gate.store.snapshot();
     let intent = core_rows::store::View::scan(&view, &crate::kinds::TABLE_INTENT, request_key)
         .into_iter()
         .find_map(|(_, row)| row.read_in_form::<crate::effect::IntentRow>().ok())
-        .ok_or_else(|| Refusal::new(words::MARKER_UNREADABLE, "an outcome is owed for an intent that is not in the store"))?;
-    let (Some(told), Some(outcome)) = (intent.told.clone(), intent.outcome.clone()) else { return Ok(true) };
+        .ok_or_else(|| {
+            Refusal::new(
+                words::MARKER_UNREADABLE,
+                "an outcome is owed for an intent that is not in the store",
+            )
+        })?;
+    let (Some(told), Some(outcome)) = (intent.told.clone(), intent.outcome.clone()) else {
+        return Ok(true);
+    };
     // The second end: the pack was removed (its row says so, or the catalogue holds none).
-    let removed = core_pack::catalogue::read_row(&view, &told.pack)?.is_none_or(|(_, row)| row.state == core_pack::catalogue::PackState::Removed);
+    let removed = core_pack::catalogue::read_row(&view, &told.pack)?
+        .is_none_or(|(_, row)| row.state == core_pack::catalogue::PackState::Removed);
     if removed {
         if !pass.take() {
             return Ok(false);
         }
         drop(view);
-        pass.landed(end_owed_outcome(gate, request_key, OUTCOME_PACK_REMOVED, pass.times)?);
+        pass.landed(end_owed_outcome(
+            gate,
+            request_key,
+            OUTCOME_PACK_REMOVED,
+            pass.times,
+        )?);
         pass.drained(1);
         return Ok(true);
     }
@@ -999,7 +1162,9 @@ fn tell_outcome(gate: &mut Gate, pass: &mut Pass<'_>, request_key: &[u8], work: 
     let lease_ms = super::lease_ms(gate)?;
     let subject = |step: &[u8]| [request_key, step].concat();
     let mut latest = core_run::read_work(&view, work).and_then(|w| w.latest().map(|t| t.id));
-    let closed = latest.and_then(|id| core_run::read_try(&view, id)).is_some_and(|tr| tr.state() == TryState::Closed);
+    let closed = latest
+        .and_then(|id| core_run::read_try(&view, id))
+        .is_some_and(|tr| tr.state() == TryState::Closed);
     let next = match closed.then(|| core_run::next_try(&view, &here, work, core_run::Asker::Core)) {
         // A telling that the entry refused ended its try failed, and Run gives the core no next
         // try of it: the outcome stays owed, with no step spent, until a person asks again, its
@@ -1014,14 +1179,35 @@ fn tell_outcome(gate: &mut Gate, pass: &mut Pass<'_>, request_key: &[u8], work: 
         return Ok(false);
     }
     if let Some((next, batch)) = next {
-        pass.landed(land(gate, CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"next try")).batch(batch), pass.times)?);
+        pass.landed(land(
+            gate,
+            CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"next try")).batch(batch),
+            pass.times,
+        )?);
         latest = Some(next);
     }
-    let Some(try_id) = latest else { return Ok(true) };
-    let state = |gate: &Gate| core_run::read_try(&gate.store.snapshot(), try_id).map(|t| (t.state(), t.holder(), t.reference()));
+    let Some(try_id) = latest else {
+        return Ok(true);
+    };
+    let state = |gate: &Gate| {
+        core_run::read_try(&gate.store.snapshot(), try_id)
+            .map(|t| (t.state(), t.holder(), t.reference()))
+    };
     if matches!(state(gate), Some((TryState::Ready, ..))) {
-        let batch = core_run::claim_under_grant(&gate.store.snapshot(), &here, try_id, holder, lease_ms, true, None)?;
-        pass.landed(land(gate, CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"claim")).batch(batch), pass.times)?);
+        let batch = core_run::claim_under_grant(
+            &gate.store.snapshot(),
+            &here,
+            try_id,
+            holder,
+            lease_ms,
+            true,
+            None,
+        )?;
+        pass.landed(land(
+            gate,
+            CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"claim")).batch(batch),
+            pass.times,
+        )?);
     }
     if let Some((TryState::Claimed, Some(by), at)) = state(gate)
         && by == holder
@@ -1029,9 +1215,15 @@ fn tell_outcome(gate: &mut Gate, pass: &mut Pass<'_>, request_key: &[u8], work: 
         let batch = match core_run::start(&gate.store.snapshot(), &here, at, &holder, true, None)? {
             core_run::Started::Running(batch) | core_run::Started::Revoked(batch) => batch,
         };
-        pass.landed(land(gate, CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"start")).batch(batch), pass.times)?);
+        pass.landed(land(
+            gate,
+            CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"start")).batch(batch),
+            pass.times,
+        )?);
     }
-    let Some((TryState::Running, Some(by), at)) = state(gate) else { return Ok(true) };
+    let Some((TryState::Running, Some(by), at)) = state(gate) else {
+        return Ok(true);
+    };
     if by != holder {
         return Ok(true);
     }
@@ -1041,39 +1233,83 @@ fn tell_outcome(gate: &mut Gate, pass: &mut Pass<'_>, request_key: &[u8], work: 
     // TRIAL[join-T12-one-commit]: the card joins the entry's batch and the end of the owed try in ONE commit; `call::run_clearing` takes marks to clear and no batch to join, and `call.rs` is not this builder's; built: the fence check, the entry's commit, then Run's `outcome_delivered` in the next commit. A stop between the two leaves the outcome owed; the next try calls the entry under the same call id, which answers by its kept call and runs nothing again.
     core_run::fence_check(&gate.store.snapshot(), &here, at)?;
     let outcome = match outcome {
-        crate::effect::IntentOutcome::Sent { answer } => core_pack_api::OutsideOutcome::Sent { answer },
-        crate::effect::IntentOutcome::Failed { word, .. } => core_pack_api::OutsideOutcome::Failed { word },
+        crate::effect::IntentOutcome::Sent { answer } => {
+            core_pack_api::OutsideOutcome::Sent { answer }
+        }
+        crate::effect::IntentOutcome::Failed { word, .. } => {
+            core_pack_api::OutsideOutcome::Failed { word }
+        }
         crate::effect::IntentOutcome::NotConfirmed => core_pack_api::OutsideOutcome::NotConfirmed,
     };
-    let reads_place = gate.verbs.get(&told.entry).is_some_and(|v| v.entry.decl.place == core_pack_api::PlaceFrom::Input);
-    let args = postcard::to_allocvec(&core_pack_api::OutcomeTold { act: intent.key.call.0, request: u32::from(intent.key.number), port: intent.port.clone(), outcome })
-        .expect("an answer encodes: plain data");
+    let reads_place = gate
+        .verbs
+        .get(&told.entry)
+        .is_some_and(|v| v.entry.decl.place == core_pack_api::PlaceFrom::Input);
+    let args = postcard::to_allocvec(&core_pack_api::OutcomeTold {
+        act: intent.key.call.0,
+        request: u32::from(intent.key.number),
+        port: intent.port.clone(),
+        outcome,
+    })
+    .expect("an answer encodes: plain data");
     let req = CallReq {
         call: CallId::of(&[b"outcome told".as_slice(), request_key]),
         verb: told.entry,
         // An entry that reads its place from its input is told at the place of the act that sent.
-        input: core_pack_api::ActInput { args, place: reads_place.then_some(intent.place), ..Default::default() }.encode(),
+        input: core_pack_api::ActInput {
+            args,
+            place: reads_place.then_some(intent.place),
+            ..Default::default()
+        }
+        .encode(),
         presented: core_people::Presented::OneMachine,
         for_whom: None,
         place: intent.place,
     };
-    match crate::call::run_clearing(gate, req, Origin::Outcome { pack: told.pack }, Vec::new(), pass.times) {
+    match crate::call::run_clearing(
+        gate,
+        req,
+        Origin::Outcome { pack: told.pack },
+        Vec::new(),
+        pass.times,
+    ) {
         CallAnswer::Done { receipt, .. } => {
             pass.receipt(receipt);
             // The first end: the entry landed.
             let view = gate.store.snapshot();
-            let batch = core_run::deliver_outcome(&view, &here, super::due::run_home(gate, &view), request_key, at, &holder)?;
+            let batch = core_run::deliver_outcome(
+                &view,
+                &here,
+                super::due::run_home(gate, &view),
+                request_key,
+                at,
+                &holder,
+            )?;
             // The mark ends in this commit: what the intent kept for the entry goes with it (card T12).
             let batch = batch.and(crate::effect::mark_ended(gate, &view, request_key));
             drop(view);
-            pass.landed(land(gate, CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"delivered")).batch(batch), pass.times)?);
+            pass.landed(land(
+                gate,
+                CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"delivered")).batch(batch),
+                pass.times,
+            )?);
             pass.drained(1);
         }
         CallAnswer::Refused { refusal, .. } => {
             let cause = refusal.word.clone();
             pass.refuse(refusal);
-            let batch = core_run::end(&gate.store.snapshot(), &here, at, &holder, core_run::EndHow::Failed { cause })?;
-            pass.landed(land(gate, CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"refused")).batch(batch), pass.times)?);
+            let batch = core_run::end(
+                &gate.store.snapshot(),
+                &here,
+                at,
+                &holder,
+                core_run::EndHow::Failed { cause },
+            )?;
+            pass.landed(land(
+                gate,
+                CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"refused")).batch(batch),
+                pass.times,
+            )?);
         }
         // The entry is held for an ask: its try stays running until the ask settles or its lease runs out.
         CallAnswer::Held { receipt, .. } => pass.receipt(receipt),

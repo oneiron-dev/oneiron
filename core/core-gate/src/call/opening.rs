@@ -412,129 +412,139 @@ fn request_attached(
         hooks_floor: None,
     };
 
-    let (eff_place, eff_reach, reaches, independent_wait, under, seq, caller_view, callee_view) =
-        match super::judge_flight_or_shortfall(gate, read, &target_flight, false) {
-            Ok(mut target_judged) => {
-                let active_cut = match super::run_cut::cut_for(read, &target_flight) {
-                    Ok(active) => active,
-                    Err(r) => {
-                        return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
-                    }
-                };
-                let mut notes = Vec::new();
-                let hooked = hooks::before(
-                    gate,
-                    read,
-                    &mut target_flight,
-                    &mut target_judged,
-                    active_cut.as_ref(),
-                    &mut notes,
-                );
-                target_flight.notes = notes;
-                if let Err(r) = hooked {
+    let (
+        eff_place,
+        eff_reach,
+        reaches,
+        independent_wait,
+        under,
+        seq,
+        caller_view,
+        callee_view,
+        bound_selection,
+    ) = match super::judge_flight_or_shortfall(gate, read, &target_flight, false) {
+        Ok(mut target_judged) => {
+            let active_cut = match super::run_cut::cut_for(read, &target_flight) {
+                Ok(active) => active,
+                Err(r) => {
                     return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
                 }
-                if let Err(r) = decode_canonical_act_input(&target_flight.input) {
-                    return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
-                }
-                if let VerbBody::Pack(body) = &target_flight.row.body
-                    && !body.reads_input(&target_judged.verb.name, &target_flight.input)
-                {
-                    let r = Refusal::new(
-                        crate::words::INPUT_UNREADABLE,
-                        format!(
-                            "the pack of {} cannot read this frame as the verb's input form; nothing of it is held",
-                            target_judged.verb.name
-                        ),
-                    );
-                    return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
-                }
-                if let Some(r) = super::refused_for_a_packs_input(read, &target_flight) {
-                    return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
-                }
-                let eff_place = target_judged.input.place;
-                let eff_reach = normalize_reach(Reach::At(eff_place));
-                if owner_access::is_already_open(read, requester, &key, &eff_place, &eff_reach) {
-                    let r = Refusal::new(
-                        req_words::OPENING_ALREADY_OPEN,
-                        format!("{key} is already open for this caller at this reach"),
-                    );
-                    return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
-                }
-                let target_facts =
-                    match super::act_facts(gate, read, &target_flight, &target_judged) {
-                        Ok(facts) => facts,
-                        Err(r) => {
-                            return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
-                        }
-                    };
-                let target_wait =
-                    match independent_wait_of(gate, read, &target_flight, &target_judged) {
-                        Ok(w) => w,
-                        Err(r) => {
-                            return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
-                        }
-                    };
-                let by_pack = target_flight.from_outer.by_pack.as_ref();
-                (
-                    eff_place,
-                    eff_reach,
-                    target_facts.act.reaches,
-                    matches!(target_wait, Waits::Ask { .. }),
-                    target_judged.under(),
-                    target_judged.seq,
-                    Some(target_judged.callers_view(read, by_pack)),
-                    Some(target_judged.view(read)),
-                )
-            }
-            Err(super::required_power::JudgePowerOutcome::Shortfall(sf)) => {
-                if let VerbBody::Pack(body) = &target_flight.row.body
-                    && !body.reads_input(&target_flight.row.entry.decl.name, &target_flight.input)
-                {
-                    let r = Refusal::new(
-                        crate::words::INPUT_UNREADABLE,
-                        format!(
-                            "the pack of {} cannot read this frame as the verb's input form; nothing of it is held",
-                            target_flight.row.entry.decl.name
-                        ),
-                    );
-                    return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
-                }
-                if let Some(r) = super::refused_for_a_packs_input(read, &target_flight) {
-                    return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
-                }
-                let eff_place = sf.effective_place;
-                let eff_reach = normalize_reach(sf.reach);
-                if owner_access::is_already_open(read, requester, &key, &eff_place, &eff_reach) {
-                    let r = Refusal::new(
-                        req_words::OPENING_ALREADY_OPEN,
-                        format!("{key} is already open for this caller at this reach"),
-                    );
-                    return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
-                }
-                (
-                    eff_place,
-                    eff_reach,
-                    target_flight
-                        .row
-                        .entry
-                        .decl
-                        .effects
-                        .iter()
-                        .cloned()
-                        .collect(),
-                    false,
-                    Vec::new(),
-                    read.snapshot.seq(),
-                    None,
-                    None,
-                )
-            }
-            Err(super::required_power::JudgePowerOutcome::Refused(r)) => {
+            };
+            let mut notes = Vec::new();
+            let hooked = hooks::before(
+                gate,
+                read,
+                &mut target_flight,
+                &mut target_judged,
+                active_cut.as_ref(),
+                &mut notes,
+            );
+            target_flight.notes = notes;
+            if let Err(r) = hooked {
                 return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
             }
-            Err(super::required_power::JudgePowerOutcome::Power(_)) => unreachable!(),
-        };
+            if let Err(r) = decode_canonical_act_input(&target_flight.input) {
+                return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
+            }
+            if let VerbBody::Pack(body) = &target_flight.row.body
+                && !body.reads_input(&target_judged.verb.name, &target_flight.input)
+            {
+                let r = Refusal::new(
+                    crate::words::INPUT_UNREADABLE,
+                    format!(
+                        "the pack of {} cannot read this frame as the verb's input form; nothing of it is held",
+                        target_judged.verb.name
+                    ),
+                );
+                return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
+            }
+            if let Some(r) = super::refused_for_a_packs_input(read, &target_flight) {
+                return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
+            }
+            let eff_place = target_judged.input.place;
+            let eff_reach = normalize_reach(Reach::At(eff_place));
+            if owner_access::is_already_open(read, requester, &key, &eff_place, &eff_reach) {
+                let r = Refusal::new(
+                    req_words::OPENING_ALREADY_OPEN,
+                    format!("{key} is already open for this caller at this reach"),
+                );
+                return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
+            }
+            let target_facts = match super::act_facts(gate, read, &target_flight, &target_judged) {
+                Ok(facts) => facts,
+                Err(r) => {
+                    return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
+                }
+            };
+            let target_wait = match independent_wait_of(gate, read, &target_flight, &target_judged)
+            {
+                Ok(w) => w,
+                Err(r) => {
+                    return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
+                }
+            };
+            let by_pack = target_flight.from_outer.by_pack.as_ref();
+            (
+                eff_place,
+                eff_reach,
+                target_facts.act.reaches,
+                matches!(target_wait, Waits::Ask { .. }),
+                target_judged.under(),
+                target_judged.seq,
+                Some(target_judged.callers_view(read, by_pack)),
+                Some(target_judged.view(read)),
+                target_judged.power.bound_selection,
+            )
+        }
+        Err(super::required_power::JudgePowerOutcome::Shortfall(sf)) => {
+            if let VerbBody::Pack(body) = &target_flight.row.body
+                && !body.reads_input(&target_flight.row.entry.decl.name, &target_flight.input)
+            {
+                let r = Refusal::new(
+                    crate::words::INPUT_UNREADABLE,
+                    format!(
+                        "the pack of {} cannot read this frame as the verb's input form; nothing of it is held",
+                        target_flight.row.entry.decl.name
+                    ),
+                );
+                return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
+            }
+            if let Some(r) = super::refused_for_a_packs_input(read, &target_flight) {
+                return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
+            }
+            let eff_place = sf.effective_place;
+            let eff_reach = normalize_reach(sf.reach);
+            if owner_access::is_already_open(read, requester, &key, &eff_place, &eff_reach) {
+                let r = Refusal::new(
+                    req_words::OPENING_ALREADY_OPEN,
+                    format!("{key} is already open for this caller at this reach"),
+                );
+                return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
+            }
+            (
+                eff_place,
+                eff_reach,
+                target_flight
+                    .row
+                    .entry
+                    .decl
+                    .effects
+                    .iter()
+                    .cloned()
+                    .collect(),
+                false,
+                Vec::new(),
+                read.snapshot.seq(),
+                None,
+                None,
+                sf.bound,
+            )
+        }
+        Err(super::required_power::JudgePowerOutcome::Refused(r)) => {
+            return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
+        }
+        Err(super::required_power::JudgePowerOutcome::Power(_)) => unreachable!(),
+    };
     target_flight.place = eff_place;
 
     let hold = PowerHold {
@@ -556,7 +566,7 @@ fn request_attached(
         plan_and_ladder: None,
         caller_view,
         callee_view,
-        bound_selection: Vec::new(),
+        bound_selection,
     };
     held::hold_for_power(gate, read, &target_flight, &hold, times)
 }
@@ -603,7 +613,7 @@ pub(crate) fn hold_opening(
         plan_and_ladder: None,
         caller_view: Some(judged.callers_view(read, by_pack)),
         callee_view: Some(judged.view(read)),
-        bound_selection: Vec::new(),
+        bound_selection: judged.power.bound_selection.clone(),
     };
     held::hold_for_power(gate, read, f, &power_hold, times)
 }

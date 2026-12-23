@@ -45,7 +45,9 @@ use core_decls::grant::powers;
 use core_decls::grant::{Holder, HolderKind};
 use core_decls::setting::Value;
 use core_grant::HolderPerson;
-use core_grant::{Allowed, KEY_ROLE_TABLE, Reach, Verdict, is_owner, judge, judge_all, owners};
+use core_grant::{
+    Allowed, KEY_ROLE_TABLE, Reach, ReachRule, Verdict, is_owner, judge, judge_all, owners,
+};
 use core_line::{
     Caller, Cap, Charged, HoldNeed, LineId, LineRow, NoHoldBecause, PayerPermission, cap_in_force,
     judge_payer, line_of_place, needs_hold, read_line,
@@ -78,8 +80,8 @@ pub mod proposal;
 pub use proposal::resolve_requested_act_power;
 mod proposal_grant;
 mod rename;
-mod settle_versions;
 pub mod setting_proposal;
+mod settle_versions;
 
 /// The words a refusal of this module can end in (joined into `crate::words::words()` at the merge).
 pub mod words {
@@ -795,7 +797,8 @@ pub fn role_table_in_force(read: &ReadState, chain: &ParentChain) -> Result<Valu
 
 /// The name a value read from Setting is kept under: what it is, and where, for whom and on which machine it is read.
 fn kept_name(what: &[u8], at: &ReadAt) -> Vec<u8> {
-    let read_at = postcard::to_allocvec(&(&at.chain, at.person, at.machine)).expect("a read's place encodes");
+    let read_at =
+        postcard::to_allocvec(&(&at.chain, at.person, at.machine)).expect("a read's place encodes");
     [what, &[0], &read_at].concat()
 }
 
@@ -806,8 +809,14 @@ fn kept_setting<T: Clone + Send + Sync + 'static>(
     what: &[u8],
     make: impl FnOnce(&core_store::Snapshot) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
-    struct Of<T>(std::sync::Arc<core_pack::Tables>, std::sync::Arc<crate::verbs::VerbTable>, T);
-    let fits = |of: &Of<T>| std::sync::Arc::ptr_eq(&of.0, &read.tables) && std::sync::Arc::ptr_eq(&of.1, &read.verbs);
+    struct Of<T>(
+        std::sync::Arc<core_pack::Tables>,
+        std::sync::Arc<crate::verbs::VerbTable>,
+        T,
+    );
+    let fits = |of: &Of<T>| {
+        std::sync::Arc::ptr_eq(&of.0, &read.tables) && std::sync::Arc::ptr_eq(&of.1, &read.verbs)
+    };
     let made = read.snapshot.kept_or_made(what, fits, |now| {
         Ok::<_, Refusal>(Of(read.tables.clone(), read.verbs.clone(), make(now)?))
     })?;
@@ -1683,7 +1692,9 @@ fn room_sights_of(read: &ReadState, holder: &Id) -> Vec<Sight> {
         .scan(&core_scope::TABLE_ROOM, b"")
         .into_iter()
         .filter_map(|(_, row)| RoomRoster::from_bytes(&row.body).ok())
-        .flat_map(|room| room.sights_of_with_implicit(holder, is_house_agent && *room.place() == house_place))
+        .flat_map(|room| {
+            room.sights_of_with_implicit(holder, is_house_agent && *room.place() == house_place)
+        })
         .collect();
     if let Ok(bytes) = postcard::to_allocvec(&sights) {
         read.snapshot.keep_from(&what, &tables, &bytes);
@@ -3016,6 +3027,121 @@ pub fn does_it_wait_paying(
     Ok(Waits::Ask { plan, ladder })
 }
 
+/// Resolves the active [`core_grant::ActPowerDescriptor`] whose `branch_power` equals `power`.
+pub fn act_power_descriptor_for_power(
+    read: &ReadState,
+    power: &Name,
+) -> Option<core_grant::ActPowerDescriptor> {
+    core_grant::verb_of_act_power(power)
+        .and_then(|verb| read.folded.act_power_descriptor(&read.tables, &verb))
+        .filter(|d| *d.branch_power() == *power)
+        .or_else(|| {
+            read.folded
+                .active_act_power_descriptors(&read.tables)
+                .find(|d| *d.branch_power() == *power)
+        })
+}
+
+/// Evaluates whether `person` holds the registered act power `desc` at `(reach, chain)` live,
+/// returning `(holds_power, role)` without ever falling back to the verb's ordinary power.
+pub fn eval_act_power_candidate(
+    read: &ReadState,
+    desc: &core_grant::ActPowerDescriptor,
+    person: PersonId,
+    reach: &Reach,
+    chain: &ParentChain,
+    reads_only: bool,
+) -> (bool, Option<Name>) {
+    if is_owner(person, &read.folded.grant, &read.folded.people) {
+        return (true, None);
+    }
+    let after = pause_after(read, chain).unwrap_or(Value::Absent);
+    let holder = Holder::person(person);
+    let query = core_grant::ActPowerQuery {
+        descriptor: desc,
+        holder,
+        reach,
+        chain,
+        route: core_grant::ActPowerRoute::Direct {
+            direct_owner_eligible: true,
+            machine_reach: core_grant::AgentReach::Acts,
+            run_grants: None,
+        },
+        context: core_grant::ActPowerContext::Live {
+            authority_now: read.times.authority,
+            recording_now: read.times.recording,
+            pause_after: &after,
+            last_use_of: &|id| core_grant::access::last_use_of(&read.snapshot, id),
+        },
+        role_presets: Some(read.verbs.role_presets()),
+    };
+    match read.folded.act_power_at(&query) {
+        core_grant::ActPowerJudgement::Allowed(allowed) => {
+            let holds_power = reads_only || !allowed.proposal_only;
+            if !holds_power {
+                return (false, None);
+            }
+            let role = allowed
+                .sources
+                .iter()
+                .find_map(|s| match s {
+                    core_grant::ActPowerSource::Role { role, .. } => Some(role.clone()),
+                    _ => None,
+                })
+                .or_else(|| role_under(read, &allowed.under, &holder))
+                .or_else(|| {
+                    read.folded
+                        .grant
+                        .standing_of(&holder)
+                        .into_iter()
+                        .find(|g| {
+                            !g.kind.is_proposal()
+                                && g.kind.ends().is_none_or(|e| read.times.authority < e)
+                                && g.reach.reaches(reach, chain)
+                                && g.role
+                                    .as_ref()
+                                    .is_some_and(|r| *r != core_grant::roles::OWNER)
+                        })
+                        .and_then(|g| g.role.clone())
+                });
+            (true, role)
+        }
+        core_grant::ActPowerJudgement::Missing(_) => (false, None),
+    }
+}
+
+/// Non-Owner standing people who currently hold the registered act power `desc` at `(reach, chain)`
+/// (via explicit Grant, active `RolePowerChange`, shipped role default, or translated opening),
+/// excluding proposal-only holders on writes.
+pub fn holders_of_act_power(
+    read: &ReadState,
+    desc: &core_grant::ActPowerDescriptor,
+    reach: &Reach,
+    chain: &ParentChain,
+    reads_only: bool,
+) -> Vec<PersonId> {
+    let grant = &read.folded.grant;
+    let people = &read.folded.people;
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for (g, state) in grant.all() {
+        if state != core_grant::GrantState::Standing {
+            continue;
+        }
+        let Some(person) = g.holder.as_person() else {
+            continue;
+        };
+        if !seen.insert(person) || is_owner(person, grant, people) || !people.is_in(&person) {
+            continue;
+        }
+        if eval_act_power_candidate(read, desc, person, reach, chain, reads_only).0 {
+            out.push(person);
+        }
+    }
+    out.sort();
+    out
+}
+
 /// The ladder of an ask. `pays`: the payer Line says must be asked for the act's pending hold, judged before any hold
 /// is written (the hold itself comes after the payer's yes).
 fn ladder_for(
@@ -3036,15 +3162,7 @@ fn ladder_for(
         .map_or(u64::MAX, |n| u64::try_from(n).unwrap_or(u64::MAX));
     if let Some(standing) = power.setting_proposal() {
         return setting_proposal::ladder_for_proposal(
-            read,
-            facts,
-            power,
-            standing,
-            plan,
-            rows,
-            defaults,
-            pays,
-            rung_wait,
+            read, facts, power, standing, plan, rows, defaults, pays, rung_wait,
         );
     }
     let at = ReadAt {
@@ -3071,23 +3189,24 @@ fn ladder_for(
         Axis::One(p) => core_project::read_seats(&read.snapshot, &ProjectId(p)),
         Axis::Whole => None,
     };
-    let ordinary_power = read
-        .tables
-        .act_powers
-        .get(&power.power)
-        .and_then(|ap| read.tables.verbs.get(&ap.verb))
-        .map_or(&power.power, |e| &e.decl.power);
-    let mut holders = holders_of_power(
-        grant,
-        ordinary_power,
-        &facts.act.reach,
-        &power.role_table,
-        people,
-        &power.chain,
-        now,
-    );
-    if power.power != *ordinary_power {
-        for h in holders_of_power(
+    let is_act_power =
+        power.act_power_route.is_some() || core_grant::verb_of_act_power(&power.power).is_some();
+    let act_desc = is_act_power
+        .then(|| act_power_descriptor_for_power(read, &power.power))
+        .flatten();
+    let holders = if is_act_power {
+        match &act_desc {
+            Some(desc) => holders_of_act_power(
+                read,
+                desc,
+                &facts.act.reach,
+                &power.chain,
+                facts.act.reads_only,
+            ),
+            None => Vec::new(),
+        }
+    } else {
+        holders_of_power(
             grant,
             &power.power,
             &facts.act.reach,
@@ -3095,12 +3214,8 @@ fn ladder_for(
             people,
             &power.chain,
             now,
-        ) {
-            if !holders.contains(&h) {
-                holders.push(h);
-            }
-        }
-    }
+        )
+    };
     let all_owners = owners(grant, people);
     let mut named: BTreeSet<PersonId> = holders.iter().chain(all_owners.iter()).copied().collect();
     if let Some(s) = &seats {
@@ -3113,40 +3228,48 @@ fn ladder_for(
     let mut candidates = BTreeMap::new();
     for p in named {
         let holder = Holder::person(p);
-        let verdict = match judge(
-            &holder,
-            &power.power,
-            &facts.act.reach,
-            grant,
-            &power.role_table,
-            people,
-            &power.chain,
-            now,
-        ) {
-            Verdict::No(_) if power.power != *ordinary_power => judge(
+        let owner_flag = is_owner(p, grant, people);
+        let (holds_power, role) = if is_act_power {
+            if owner_flag {
+                (true, None)
+            } else {
+                match &act_desc {
+                    Some(desc) => eval_act_power_candidate(
+                        read,
+                        desc,
+                        p,
+                        &facts.act.reach,
+                        &power.chain,
+                        facts.act.reads_only,
+                    ),
+                    None => (false, None),
+                }
+            }
+        } else {
+            let verdict = judge(
                 &holder,
-                ordinary_power,
+                &power.power,
                 &facts.act.reach,
                 grant,
                 &power.role_table,
                 people,
                 &power.chain,
                 now,
-            ),
-            other => other,
-        };
-        let role = match &verdict {
-            Verdict::Yes(a) => role_under(read, a, &holder),
-            Verdict::No(_) => None,
+            );
+            let role = match &verdict {
+                Verdict::Yes(a) => role_under(read, a, &holder),
+                Verdict::No(_) => None,
+            };
+            let holds_power =
+                proposal_grant::candidate_holds_power(grant, facts.act.reads_only, &verdict);
+            (holds_power, role)
         };
         let actor = core_checkin::Actor {
             person: p,
             kind: people.kind(&p).unwrap_or(PersonKind::Agent),
             role,
-            is_owner: is_owner(p, grant, people),
+            is_owner: owner_flag,
         };
-        let holds_power =
-            proposal_grant::candidate_holds_power(grant, facts.act.reads_only, &verdict);
         candidates.insert(p, Candidate { actor, holds_power });
     }
     let values = LadderValues {
@@ -3833,12 +3956,16 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
             },
             role_presets: Some(read.verbs.role_presets()),
         };
-        let fresh = read.folded.act_power_at(&query).into_result().map_err(|r| {
-            ended(format!(
-                "the act power was not live at the write ({}): {}",
-                r.word, r.why
-            ))
-        })?;
+        let fresh = read
+            .folded
+            .act_power_at(&query)
+            .into_result()
+            .map_err(|r| {
+                ended(format!(
+                    "the act power was not live at the write ({}): {}",
+                    r.word, r.why
+                ))
+            })?;
         if judged.verb.is_write() && !judged.power.is_proposal_grant() && fresh.proposal_only {
             return Err(ended(
                 "the write now stands on a proposal Grant and must wait as a proposal".into(),

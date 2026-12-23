@@ -57,7 +57,10 @@ pub(crate) fn is_already_open(
         },
         role_presets: Some(read.verbs.role_presets()),
     };
-    read.folded.act_power_at(&query).is_allowed()
+    matches!(
+        read.folded.act_power_at(&query),
+        core_grant::ActPowerJudgement::Allowed(allowed) if !allowed.proposal_only
+    )
 }
 
 /// Kept-answer repeat check delegating to [`required_power::kept_basis_stands`].

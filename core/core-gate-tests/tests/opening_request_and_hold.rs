@@ -262,7 +262,7 @@ fn an_ordinary_wait_of_the_act_is_settled_only_where_it_reaches_the_owner() {
     done(lab.resume(waits));
     assert!(lab.marked("reached").is_some());
 
-    let helper = lab.let_in("Helper", &[GUARDED]);
+    let helper = lab.let_in("Helper", &[opening_of(&GUARDED).1]);
     lab.asks_first(helper.person, false);
     let (_, waits) = lab.asks_opening(&agent, &GUARDED, Some("not reached"));
     let asked = lab.asked(&GUARDED);
