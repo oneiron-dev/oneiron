@@ -319,7 +319,13 @@ impl Carrier {
         // The process that had it in hand before asked for the stop that stands, as far as this one can tell.
         let known = || InHand {
             card: run.card,
-            booking: pool_io::Booking::resumed(&name, mode(next), device(next), since),
+            booking: pool_io::Booking::resumed(
+                &name,
+                mode(next),
+                device(next),
+                since,
+                seconds(now),
+            ),
             stop: next.stop,
         };
         let mut job = desk.take(next.order, run.card).unwrap_or_else(known);

@@ -194,8 +194,11 @@ impl Standing {
     /// Whether the last card lacked something the job needs. Another runtime at the account would lack it too, and
     /// cost units all the same.
     pub(super) fn is_unserved(&self) -> bool {
-        let last = self.missed.last().map(|miss| &miss.why);
-        matches!(last, Some(Missed::Held(why)) if !why.iter().all(may_clear))
+        self.missed.last().is_some_and(|miss| match &miss.why {
+            Missed::NoGpu => true,
+            Missed::Held(why) => !why.iter().all(may_clear),
+            Missed::NotReady | Missed::Gone => false,
+        })
     }
 
     pub(super) fn is_over(&self) -> bool {

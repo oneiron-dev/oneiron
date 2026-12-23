@@ -4,7 +4,10 @@ use super::law::{Fit, Offer, Sight, Waiter, fits, share_out};
 use super::*;
 use crate::forms::{DeviceClaim, REQUIRE_DEFAULT, Request, Sharing, WorkloadPin};
 use crate::scope_bounds::MINIMUM_CONTRACT;
+use core_pack_api::InputRead;
 use core_pack_api::base::fingerprint::Purpose;
+use core_pack_api::rows::store::{Draft, Row};
+use proofs_host::models::{BodyAlone, Rows, call_of_a_person, stamp};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
@@ -346,6 +349,105 @@ fn a_job_asks_for_no_runtime_that_would_lack_the_same() {
     let gone = after_a_hold(None);
     assert_eq!(gone.missed[0].why, Missed::Gone);
     assert!(!gone.is_unserved());
+}
+
+/// A runtime of its own that came without a GPU lacked something the job needs as well. The job is offered no other,
+/// though its order waits.
+#[test]
+fn a_waiting_job_is_offered_no_runtime_after_one_without_a_gpu() {
+    fn row<T: Serialize>(key: RowKey, place: Place, value: &T) -> (RowKey, Row) {
+        let draft = Draft::in_form(key.clone(), key.table, place, value);
+        draft.expect("a form of the pack").stamped(&stamp("a row"))
+    }
+    let (order, card) = (id("order"), id("card"));
+    let (place, at) = (Place::whole_world(id("company")), Moment(NOON));
+    let booking = Booking {
+        waits: true,
+        ..booking()
+    };
+    let mut standing = Standing {
+        stage: Stage::Queued { card },
+        asks: 1,
+        ..Standing::default()
+    };
+    let sight = Sight {
+        now: at,
+        over: None,
+        offer: Offer::Ask,
+        card_stands: true,
+        attached: true,
+    };
+    let why = Missed::NoGpu;
+    let missed = standing.turn(&booking, &sight, Word::Missed { card, why });
+    missed.expect("it was queued there");
+    assert!(standing.is_unserved());
+
+    // The runtime is still attached, and the floor reads all that from the rows.
+    let rate = rate();
+    let choice = pool::Choice {
+        account: rate.account,
+        number: 1,
+        lines: vec![id("line")],
+        cause: pool::Cause::Direct,
+        want: want_id(order, 1),
+        booker: booking.booker,
+        place,
+        kind: rate.kind,
+        period: pool::Period {
+            from: at,
+            until: booking.until,
+        },
+        unit: rate.unit,
+        quantum_ms: rate.quantum_ms,
+        units: rate.units,
+        run_ms: booking.run_ms,
+        amount: 90,
+    };
+    let runtime = pool::Assignment {
+        intent: pool::Intent {
+            id: card,
+            machine: id("machine"),
+            line: id("line"),
+            allowed_by: Vec::new(),
+            at,
+            choice,
+        },
+        runtime: "r1".into(),
+        at,
+        letting_go: false,
+        ended: None,
+        charged: None,
+    };
+    let rows = [
+        row(booking_key(order), place, &booking),
+        row(standing_key(order), place, &standing),
+        row(
+            RowKey::by_id(pool::STARTED, want_id(order, 1)),
+            place,
+            &card,
+        ),
+        row(RowKey::by_id(pool::ASSIGNMENT, card), place, &runtime),
+    ];
+    let body = crate::body();
+    let cx = call_of_a_person(place, NOON, Default::default());
+    let alone = BodyAlone::new(&body, cx, Rows(rows.into()), []);
+    let call = Call {
+        cx: &alone.cx,
+        view: &alone.rows,
+        core: &alone,
+        input: InputRead {
+            place,
+            audience: Vec::new(),
+            money: None,
+            args: Vec::new(),
+            recipients: Vec::new(),
+        },
+        own: false,
+    };
+    let floor = Floor::load(&call).expect("the rows read");
+    let one = floor.at(order, &place).expect("it is booked");
+    let sight = floor.sight(&call, &one).expect("the rows read");
+    assert_eq!(sight.offer, Offer::Never(NotStarted::NoRuntime));
 }
 
 fn pin() -> WorkloadPin {

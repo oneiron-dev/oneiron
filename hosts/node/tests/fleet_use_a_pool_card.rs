@@ -16,7 +16,7 @@ use core_vault::log::log_place;
 use host_node::outside::pool::{Answer, Recording};
 use host_node::outside::pool_worker::{Exchange, Recording as Workers};
 use host_node::pool::booking::Desk;
-use host_node::pool_io::{PortError, Room, Storage};
+use host_node::pool_io::{PortError, Room, Settings, Storage};
 use pack_budget_presets::policy;
 use pack_gpu_jobs::fleet::admission::Generation;
 use pack_gpu_jobs::fleet::card::{
@@ -1317,4 +1317,61 @@ fn a_pooled_job_keeps_its_leads_terms() {
     assert_eq!(home.stops(long), []);
     home.pass(2);
     assert_eq!(home.stops(long), [StopKind::Graceful]);
+}
+
+/// The next process of the host takes up a job that has run for longer than a runner may be silent, and its worker does
+/// not answer at first. The job runs on, and the time it held its card still counts from its start.
+#[test]
+fn reopened_old_job_survives_empty_status_read() {
+    let (mut home, us) = Home::new(&["one"]);
+    home.data_may_go("one", &[us]);
+    home.provider.show(grant("one", 5_000));
+    home.assign("r1");
+    home.workers.show("r1", facts());
+    let order = home.run(us, "old", 8, direct("one"));
+    home.pass(12);
+    let Stage::Started(run) = home.stage(order) else {
+        panic!("it was started");
+    };
+    let age_ms = home.vault.now() - run.at.0;
+    assert!(age_ms > 1_000 * Settings::default().heartbeat_silence_s);
+
+    home.workers.hide("r1");
+    home.vault.reopen();
+    home.pass(1);
+    assert_eq!(home.stage(order), Stage::Started(run));
+    // The new process saw nothing there. It asked the worker to follow the job again, and not to stop it.
+    let last = home.workers.exchanges().pop();
+    assert!(matches!(last, Some(Exchange::Attached(_, job)) if job == order));
+    assert_eq!(home.stops(order), []);
+
+    home.workers.show("r1", facts());
+    home.workers.end(order, 0, &[]);
+    home.pass(2);
+    let (exit, held_ms, ..) = ran(&home.stage(order));
+    assert_eq!(exit, Exit::Code(0));
+    assert!(held_ms > age_ms, "{held_ms} ms of more than {age_ms}");
+}
+
+/// A runtime of its own that came without a GPU is the last a job asks for, though its order waits for hours yet: the
+/// next would lack one too, and cost units all the same.
+#[test]
+fn waiting_direct_order_stops_asking_after_no_gpu() {
+    let (mut home, us) = Home::new(&["one"]);
+    home.data_may_go("one", &[us]);
+    home.provider.show(grant("one", 5_000));
+    home.assign("r1");
+    let mut bare = facts();
+    bare.devices.clear();
+    home.workers.show("r1", bare);
+    let order = home.run(us, "no gpu", 8, direct("one"));
+
+    // The pool asks an account once in ten minutes, so a second ask would have left by now.
+    home.pass(30);
+    let seen = home.booked(order);
+    assert!(seen.booking.waits);
+    assert_eq!(never_started(&seen.standing.stage), NotStarted::NoRuntime);
+    assert_eq!(seen.standing.missed[0].why, Missed::NoGpu);
+    let asks = home.provider.asks().len();
+    assert_eq!((seen.standing.asks, asks), (1, 1));
 }

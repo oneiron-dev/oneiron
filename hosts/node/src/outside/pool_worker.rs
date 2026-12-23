@@ -83,6 +83,11 @@ impl Recording {
         self.kept().facts.insert(runtime.into(), facts);
     }
 
+    /// The runtime cannot be reached from now on, until it is shown again. What runs there runs on.
+    pub fn hide(&self, runtime: &str) {
+        self.kept().facts.remove(runtime);
+    }
+
     /// The job ends with this code, and leaves these files.
     pub fn end(&self, job: Id, code: i32, files: &[(&str, &[u8])]) {
         let file = |(name, bytes): &(&str, &[u8])| {

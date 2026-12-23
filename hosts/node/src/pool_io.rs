@@ -161,11 +161,18 @@ impl Booking {
     }
 
     /// A booking whose start was written down before this process had it in hand: it is watched, and never started
-    /// again.
-    pub fn resumed(id: &str, mode: Mode, device: Device, started_at: u64) -> Booking {
+    /// again. What it used counts from `started_at`. The silence of its runner counts from `resumed_at`, when this
+    /// process took it up: whatever the runner said before, it did not say to this one.
+    pub fn resumed(
+        id: &str,
+        mode: Mode,
+        device: Device,
+        started_at: u64,
+        resumed_at: u64,
+    ) -> Booking {
         let state = ActiveState {
             started_at,
-            last_beat: started_at,
+            last_beat: resumed_at,
             recoveries: 0,
             usage_s: 0,
         };
@@ -428,4 +435,50 @@ fn write_staged<S: Storage + ?Sized>(
         }
     }
     home
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A worker that shows this and does nothing it is asked.
+    struct Shown(Status);
+
+    impl Runtime for Shown {
+        fn status(&mut self, _booking: &str) -> Status {
+            self.0
+        }
+        fn start(&mut self, _booking: &str) -> Result<(), PortError> {
+            panic!("a job that was started before is not started again")
+        }
+        fn attach(&mut self, _booking: &str, _out: u64, _err: u64) -> Result<(), PortError> {
+            Err(PortError)
+        }
+        fn replace_dispatcher(&mut self, _booking: &str) -> Result<(), PortError> {
+            Err(PortError)
+        }
+    }
+
+    /// An old job whose worker does not answer the first question of the process that took it up runs on. A runner is
+    /// given up once it has said nothing to that process for the whole bound, and the job's use counts from its start.
+    #[test]
+    fn a_resumed_job_is_silent_only_since_it_was_taken_up() {
+        let settings = Settings::default();
+        let (started, resumed) = (1_000, 5_000);
+        let mut booking = Booking::resumed("b", Mode::Direct, Device::Gpu, started, resumed);
+        let unreachable = Status::default();
+        let mute = Status {
+            stream: true,
+            ..Status::default()
+        };
+        let last = resumed + settings.heartbeat_silence_s;
+        for (now, status, turn) in [
+            (resumed, unreachable, Turn::Running),
+            (last, mute, Turn::Running),
+            (last + 1, mute, Turn::RunnerError),
+        ] {
+            let answer = recover(&mut booking, &settings, now, &mut Shown(status));
+            assert_eq!((answer, booking.usage_s()), (turn, now - started), "{now}");
+        }
+    }
 }
