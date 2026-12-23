@@ -40,6 +40,7 @@ pub use deposit::{
     DepositsSwept, PURPOSE_TRAVELLING_VALUE, PendingDeposit, PendingHandle, ResolvedDeposit, deposit, deposit_from, deposit_travelled, deposit_travelled_by_records, deposit_travelled_from, put_deposited, put_resolved, resolve_deposit, rotate_deposited, rotate_resolved,
     seal_value_for_custody, seal_value_for_custody_from, seal_value_for_custody_to_records, sweep_deposits,
 };
+pub(crate) use deposit::deposit_borrowed_from;
 pub use erase_after_commit::{ErasePrepared, EraseTicket, KeysRetired, WORK_RETIRE_KEYS, finish_erase, prepare_erase, resume_erases, resume_retires, retire_after};
 pub use export::{
     ArchiveKey, CarriedCustody, CustodySection, ExportAsk, ExportBasis, ExportOpened, ImportAsk, PURPOSE_ARCHIVED_VALUES, PendingExport,

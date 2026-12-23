@@ -8,7 +8,6 @@ use crate::Gate;
 use core_base::register::Refusal;
 use core_rows::store::{RowKey, View};
 use core_secret::custody::{DepositsSwept, TABLE_CUSTODY};
-use std::collections::BTreeSet;
 
 /// Settles this keystore's pending deposits against the committed custody rows, each read by key. A
 /// row that is there and cannot be read stops the sweep with nothing dropped (Secret's rule).
@@ -17,6 +16,7 @@ pub(crate) fn sweep(gate: &mut Gate) -> Result<DepositsSwept, Refusal> {
     if gate.keystore.pending_deposits().is_empty() {
         return Ok(DepositsSwept::default());
     }
+    let waiting = gate.renewed.pending_deposits();
     let view = gate.store.snapshot();
     let record_of = |secret: &core_secret::SecretId| match view.get(&RowKey::by_id(TABLE_CUSTODY, secret.0)) {
         None => Ok(None),
@@ -26,7 +26,7 @@ pub(crate) fn sweep(gate: &mut Gate) -> Result<DepositsSwept, Refusal> {
             None => core_secret::custody::read_custody_record(&row.body).map(Some),
         },
     };
-    core_secret::custody::sweep_deposits(&mut gate.keystore, &BTreeSet::new(), &record_of)
+    core_secret::custody::sweep_deposits(&mut gate.keystore, &waiting, &record_of)
 }
 
 #[cfg(test)]

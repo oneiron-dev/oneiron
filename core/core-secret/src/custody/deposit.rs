@@ -79,6 +79,24 @@ pub fn deposit_from(keystore: &mut Keystore, value: SecretValue, rotates: Option
     deposit_for(keystore, &value, rotates, true, &mut crate::envelope::DrawRng(draw))
 }
 
+/// [`deposit_from`] on a borrowed [`SecretValue`]: seals and saves the deposit without consuming
+/// or copying the caller's value, so a caller that must keep the value on a refused deposit
+/// (such as [`crate::renewal::deposit_replaced`]) clears it only once the deposit succeeds.
+pub(crate) fn deposit_borrowed_from(
+    keystore: &mut Keystore,
+    value: &SecretValue,
+    rotates: Option<SecretId>,
+    draw: &mut crate::Draw<'_>,
+) -> Result<PendingHandle, Refusal> {
+    deposit_for(
+        keystore,
+        value,
+        rotates,
+        true,
+        &mut crate::envelope::DrawRng(draw),
+    )
+}
+
 /// The purpose a put's or a rotation's value is sealed for when its act must travel.
 pub const PURPOSE_TRAVELLING_VALUE: Purpose = Purpose::new("secret.travelling_value");
 

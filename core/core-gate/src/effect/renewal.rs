@@ -22,7 +22,7 @@ use core_secret::CustodyRecord;
 use core_secret::broker::{
     AdmittedUse, PlacedRequest, RenewalRequest, place, place_renewed_for_client, renewal_request,
 };
-use core_secret::custody::TABLE_CUSTODY;
+use core_secret::custody::{PendingHandle, TABLE_CUSTODY};
 use core_secret::renewal::{
     KEY_RENEW_AHEAD_SECONDS, RenewalAnswer, expiry, read_renewal_answer, renew_ahead_in_force,
     renewal_due, renews_after_refusal,
@@ -39,15 +39,24 @@ struct Held {
     ends: Option<Moment>,
 }
 
+/// One replaced refresh value waiting for [`settle`] to deposit and commit it to custody.
+struct PendingReplacement {
+    login: Id,
+    from_version: u32,
+    bought: core_secret::renewal::Bought,
+    deposited: Option<PendingHandle>,
+}
+
 /// The short-lived values bought since this Gate was opened, by the id of the kept login and the version of its
 /// kept value that bought them: a login rotated since then buys again. One value for each login, with its end
-/// beside it. And what [`settle`] commits: the logins the issuer ENDED since the last one, and what each renewal
-/// bought, for a kept value the issuer REPLACED in its answer. In memory only.
+/// beside it. And what [`settle`] commits: the logins the issuer ENDED since the last one (with the custody
+/// version that observed the end), and each pending replaced refresh value the issuer returned in a renewal
+/// answer. In memory only.
 #[derive(Default)]
 pub(crate) struct ShortLived(
     Mutex<BTreeMap<(Id, u32), Held>>,
-    Mutex<BTreeSet<Id>>,
-    Mutex<Vec<(Id, core_secret::renewal::Bought)>>,
+    Mutex<BTreeSet<(Id, u32)>>,
+    Mutex<Vec<PendingReplacement>>,
 );
 
 /// The verb the receipt of the core's own commit names when it keeps a value the issuer replaced.
@@ -80,24 +89,31 @@ impl ShortLived {
                 },
             );
     }
-    /// The login's kept value moved on to `version` (the issuer replaced it): the short-lived value the same answer
-    /// bought stays good, and is held under the new version.
-    fn moved_on(&self, login: Id, version: u32) {
+    /// The login's kept value moved on from `from_version` to `to_version` (the issuer replaced it):
+    /// the short-lived value bought under `from_version` stays good, and is held under `to_version`.
+    fn moved_on(&self, login: Id, from_version: u32, to_version: u32) {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let old: Vec<(Id, u32)> = held.keys().filter(|key| key.0 == login).copied().collect();
-        for key in old {
-            if let Some(value) = held.remove(&key) {
-                held.insert((login, version), value);
-            }
+        if let Some(value) = held.remove(&(login, from_version)) {
+            held.insert((login, to_version), value);
         }
     }
-    /// The issuer ended this login: the value it bought is forgotten, and [`settle`] commits the end.
-    fn ended(&self, login: Id) {
+    /// The issuer ended this login at `from_version`: the value it bought is forgotten, and [`settle`]
+    /// commits the end if custody has not moved on from `from_version`.
+    fn ended(&self, login: Id, from_version: u32) {
         self.forget(&login);
         self.1
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(login);
+            .insert((login, from_version));
+    }
+    /// Pending deposit handles currently held by uncommitted renewal replacements waiting in [`settle`].
+    pub(crate) fn pending_deposits(&self) -> BTreeSet<PendingHandle> {
+        self.2
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter_map(|entry| entry.deposited)
+            .collect()
     }
     fn forget(&self, login: &Id) {
         self.0
@@ -214,11 +230,18 @@ pub(super) fn place_for(
                     now.and_then(|now| expiry(now, bought.lives_seconds)),
                 );
             }
-            gate.renewed
-                .2
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((login.0, bought));
+            if bought.has_replaced() {
+                gate.renewed
+                    .2
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(PendingReplacement {
+                        login: login.0,
+                        from_version: login.1,
+                        bought,
+                        deposited: None,
+                    });
+            }
             placed
         }
         // The issuer ended the login, or refused its client: Secret's word for each. The value this Gate held bought
@@ -227,7 +250,7 @@ pub(super) fn place_for(
         // this send: from its commit on no request is made for the login.
         answer => {
             match answer {
-                RenewalAnswer::LoginEnded => gate.renewed.ended(login.0),
+                RenewalAnswer::LoginEnded => gate.renewed.ended(login.0, login.1),
                 RenewalAnswer::ClientRefused => gate.renewed.forget(&login.0),
                 RenewalAnswer::Bought(_) | RenewalAnswer::NoAnswer => {}
             }
@@ -257,68 +280,19 @@ pub(super) fn place_for(
 /// The next renewal sends the new value. A commit that is refused or lost leaves the old value kept, as Secret's
 /// rule says: the next use sends it once more.
 pub(super) fn settle(gate: &mut Gate, times: crate::types::Times) -> Result<(), Refusal> {
-    let read = |gate: &Gate, login: Id| {
-        let key = RowKey::by_id(TABLE_CUSTODY, login);
-        let row = gate.store.snapshot().get(&key)?;
-        Some((key, row.version(), row.read::<CustodyRecord>()?))
-    };
-    let committed = |key: RowKey, version: Id, next: &CustodyRecord| {
-        core_rows::store::Batch::new()
-            .expect(key, core_rows::store::Expected::Version(version))
-            .put(crate::core_body::part_b::secret::record_draft(next))
-            .owe(
-                core_secret::custody::WORK_RETIRE_KEYS,
-                next.id.0.to_stored().to_vec(),
-            )
-    };
-    // Each entry is settled on its own: one that fails stays in its list for the next settle, and the others behind
-    // it are settled all the same (a replaced value dropped here would be lost for good: the issuer has rotated).
+    // Each entry is settled on its own: a transient failure stays in its list for the next settle, a
+    // permanent custody refusal is surfaced once and dropped so later settles are never poisoned, and
+    // an entry whose custody record moved on (e.g. Owner reconnected) is dropped cleanly.
     let mut first_refusal = None;
-    let bought = std::mem::take(
+    let replacements = std::mem::take(
         &mut *gate
             .renewed
             .2
             .lock()
             .unwrap_or_else(PoisonError::into_inner),
     );
-    for (login, mut bought) in bought {
-        let settled = (|| -> Result<(), Refusal> {
-            let Some((key, version, record)) = read(gate, login) else {
-                return Ok(());
-            };
-            // TRIAL[cw2-g6-joins-2]: the Gate holds no draw of the host's yet (the join's line on the forms without a draw); the deposit draws from Secret's one source of this machine.
-            let drawn = core_secret::renewal::deposit_replaced(
-                &mut gate.keystore,
-                &record,
-                &mut bought,
-                &mut |bytes: &mut [u8]| {
-                    bytes.copy_from_slice(&core_secret::Keystore::random(bytes.len()));
-                    Ok(())
-                },
-            )?;
-            let Some(pending) = drawn else { return Ok(()) };
-            let (next, _) = core_secret::renewal::replace_deposited(
-                &gate.keystore,
-                &record,
-                pending,
-                times.recording,
-            )?;
-            let subject = [login.to_stored().as_slice(), &next.version().to_be_bytes()].concat();
-            crate::tick::land(
-                gate,
-                crate::tick::CoreCommit::new(gate, VERB_LOGIN_REPLACED, &subject)
-                    .batch(committed(key, version, &next)),
-                times,
-            )?;
-            gate.renewed.moved_on(login, next.version());
-            Ok(())
-        })();
-        if let Err(refusal) = settled {
-            gate.renewed
-                .2
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((login, bought));
+    for entry in replacements {
+        if let Err(refusal) = settle_one_replacement(gate, entry, times) {
             first_refusal.get_or_insert(refusal);
         }
     }
@@ -329,26 +303,188 @@ pub(super) fn settle(gate: &mut Gate, times: crate::types::Times) -> Result<(), 
             .lock()
             .unwrap_or_else(PoisonError::into_inner),
     );
-    for login in ended {
-        let settled = (|| -> Result<(), Refusal> {
-            let Some((key, version, record)) = read(gate, login) else {
-                return Ok(());
-            };
-            let (next, _) = core_secret::renewal::end_login(&record)?;
-            crate::tick::land(
-                gate,
-                crate::tick::CoreCommit::new(gate, VERB_LOGIN_ENDED, &login.to_stored())
-                    .batch(committed(key, version, &next)),
-                times,
-            )
-            .map(|_| ())
-        })();
-        if let Err(refusal) = settled {
-            gate.renewed.ended(login);
+    for (login, from_version) in ended {
+        if let Err(refusal) = settle_one_ended(gate, login, from_version, times) {
             first_refusal.get_or_insert(refusal);
         }
     }
     first_refusal.map_or(Ok(()), Err)
+}
+
+fn read_custody(gate: &Gate, login: Id) -> Option<(RowKey, Id, CustodyRecord)> {
+    let key = RowKey::by_id(TABLE_CUSTODY, login);
+    let row = gate.store.snapshot().get(&key)?;
+    Some((key, row.version(), row.read::<CustodyRecord>()?))
+}
+
+fn retire_batch(key: RowKey, version: Id, next: &CustodyRecord) -> core_rows::store::Batch {
+    core_rows::store::Batch::new()
+        .expect(key, core_rows::store::Expected::Version(version))
+        .put(crate::core_body::part_b::secret::record_draft(next))
+        .owe(
+            core_secret::custody::WORK_RETIRE_KEYS,
+            next.id.0.to_stored().to_vec(),
+        )
+}
+
+fn requeue_replacement(gate: &Gate, entry: PendingReplacement) {
+    gate.renewed
+        .2
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(entry);
+}
+
+fn ensure_deposited(
+    gate: &mut Gate,
+    record: &CustodyRecord,
+    entry: &mut PendingReplacement,
+) -> Result<Option<PendingHandle>, Refusal> {
+    if let Some(pending) = entry.deposited {
+        return Ok(Some(pending));
+    }
+    // TRIAL[cw2-g6-joins-2]: the Gate holds no draw of the host's yet (the join's line on the forms without a draw); the deposit draws from Secret's one source of this machine.
+    let drawn = core_secret::renewal::deposit_replaced(
+        &mut gate.keystore,
+        record,
+        &mut entry.bought,
+        &mut |bytes: &mut [u8]| {
+            bytes.copy_from_slice(&core_secret::Keystore::random(bytes.len()));
+            Ok(())
+        },
+    )?;
+    entry.deposited = drawn;
+    Ok(drawn)
+}
+
+fn settle_one_replacement(
+    gate: &mut Gate,
+    mut entry: PendingReplacement,
+    times: crate::types::Times,
+) -> Result<(), Refusal> {
+    let Some((key, version, record)) = read_custody(gate, entry.login) else {
+        return Ok(());
+    };
+    if record.version() != entry.from_version {
+        return Ok(());
+    }
+    let pending = match ensure_deposited(gate, &record, &mut entry) {
+        Ok(Some(pending)) => pending,
+        Ok(None) => return Ok(()),
+        Err(refusal) => {
+            if is_retryable_custody_refusal(&refusal) {
+                requeue_replacement(gate, entry);
+            }
+            return Err(refusal);
+        }
+    };
+    let (next, _) = match core_secret::renewal::replace_deposited(
+        &gate.keystore,
+        &record,
+        pending,
+        times.recording,
+    ) {
+        Ok(replaced) => replaced,
+        Err(refusal) => {
+            if refusal.word == core_secret::words::NO_DEPOSIT && entry.bought.has_replaced() {
+                entry.deposited = None;
+                requeue_replacement(gate, entry);
+            } else if is_retryable_custody_refusal(&refusal) {
+                requeue_replacement(gate, entry);
+            }
+            return Err(refusal);
+        }
+    };
+    let subject = [
+        entry.login.to_stored().as_slice(),
+        &next.version().to_be_bytes(),
+    ]
+    .concat();
+    let landed = crate::tick::land(
+        gate,
+        crate::tick::CoreCommit::new(gate, VERB_LOGIN_REPLACED, &subject)
+            .batch(retire_batch(key, version, &next)),
+        times,
+    );
+    match landed {
+        Ok(_) => {
+            gate.renewed
+                .moved_on(entry.login, entry.from_version, next.version());
+            Ok(())
+        }
+        Err(refusal) => {
+            let still_at_source = read_custody(gate, entry.login)
+                .is_some_and(|(_, _, current)| current.version() == entry.from_version);
+            if !still_at_source {
+                return Ok(());
+            }
+            if is_retryable_land_refusal(&refusal) {
+                requeue_replacement(gate, entry);
+            }
+            Err(refusal)
+        }
+    }
+}
+
+fn settle_one_ended(
+    gate: &mut Gate,
+    login: Id,
+    from_version: u32,
+    times: crate::types::Times,
+) -> Result<(), Refusal> {
+    let Some((key, version, record)) = read_custody(gate, login) else {
+        return Ok(());
+    };
+    if record.version() != from_version
+        || record.versions.last().is_some_and(|v| v.sealed.is_none())
+    {
+        return Ok(());
+    }
+    let (next, _) = core_secret::renewal::end_login(&record)?;
+    let landed = crate::tick::land(
+        gate,
+        crate::tick::CoreCommit::new(gate, VERB_LOGIN_ENDED, &login.to_stored())
+            .batch(retire_batch(key, version, &next)),
+        times,
+    );
+    let Err(refusal) = landed else {
+        return Ok(());
+    };
+    let still_at_source = read_custody(gate, login).is_some_and(|(_, _, current)| {
+        current.version() == from_version
+            && !current.versions.last().is_some_and(|v| v.sealed.is_none())
+    });
+    if !still_at_source {
+        return Ok(());
+    }
+    if is_retryable_land_refusal(&refusal) {
+        gate.renewed
+            .1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((login, from_version));
+    }
+    Err(refusal)
+}
+
+/// True when a custody refusal is transient and safe to retry on the next [`settle`].
+fn is_retryable_custody_refusal(refusal: &Refusal) -> bool {
+    let w = &refusal.word;
+    *w == core_secret::words::KEYSTORE_IO
+        || *w == core_secret::words::KEYSTORE_LOCKED
+        || *w == core_secret::words::DRAW_GAVE_NO_BYTES
+        || *w == core_secret::words::WRAPPING_HANDLE_OCCUPIED
+}
+
+/// True when a [`crate::tick::land`] refusal observed while custody is still at `from_version` is
+/// transient and safe to retry on the next [`settle`].
+fn is_retryable_land_refusal(refusal: &Refusal) -> bool {
+    let w = &refusal.word;
+    *w == crate::words::STALE
+        || *w == core_rows::store::words::STALE
+        || *w == core_rows::store::words::IO
+        || *w == core_rows::store::words::WRITER_LOCKED
+        || *w == core_rows::store::words::STAGING_NOT_WRITTEN
 }
 
 /// True when the request is to be sent once more: Secret's one rule says that the far side's answer to a
@@ -524,5 +660,452 @@ mod tests {
             ),
             Err(withheld) => assert_eq!(withheld.word, core_secret::words::ANSWER_WITHHELD),
         }
+    }
+
+    fn test_id(tag: &str) -> Id {
+        Id::of(PURPOSE_RENEWAL, &[tag.as_bytes()])
+    }
+
+    fn test_times(at: u64) -> crate::types::Times {
+        crate::types::Times {
+            recording: Moment(at),
+            authority: Moment(at),
+        }
+    }
+
+    fn test_place() -> core_rows::scope::Place {
+        core_rows::scope::Place::whole_world(test_id("world"))
+    }
+
+    fn test_binding() -> core_secret::broker::Binding {
+        core_secret::broker::Binding {
+            account: test_id("account"),
+            destination: core_secret::broker::Destination {
+                host: "mail.example".into(),
+                subdomains: false,
+            },
+            purpose: core_base::register::Name::new("mail.send"),
+        }
+    }
+
+    fn renewing_placement() -> core_secret::broker::Placement {
+        core_secret::broker::Placement::BearerRenewedByClient {
+            issuer: core_secret::broker::Destination {
+                host: "issuer.example".into(),
+                subdomains: false,
+            },
+            path: "/token".into(),
+            client: core_secret::renewal::RenewalClient::Public {
+                id: "stand-in-client".into(),
+            },
+        }
+    }
+
+    fn test_gate(keystore: core_secret::Keystore) -> Gate {
+        let (store, handle) = core_store::Store::open_in_memory();
+        let tables = crate::tables::put_together(&crate::tables::core_declaration(&[]), &[])
+            .expect("core tables build");
+        let mut gate = Gate::from_parts(
+            store,
+            handle,
+            keystore,
+            crate::folded::Folded::empty(),
+            std::sync::Arc::new(tables),
+            std::sync::Arc::new(crate::verbs::VerbTable::default()),
+            test_id("machine"),
+            core_rows::replica::CopyState {
+                storage: test_id("copy"),
+                joined: true,
+            },
+            crate::types::Ports::default(),
+        );
+        gate.boot = test_id("boot");
+        gate
+    }
+
+    fn commit_custody_row(
+        gate: &mut Gate,
+        record: &CustodyRecord,
+        expected: core_rows::store::Expected,
+        call: &str,
+        at: u64,
+    ) {
+        let key = RowKey::by_id(TABLE_CUSTODY, record.id.0);
+        let batch = core_rows::store::Batch::new()
+            .expect(key, expected)
+            .put(crate::core_body::part_b::secret::record_draft(record));
+        let actor = core_decls::grant::Holder {
+            kind: core_decls::grant::HolderKind::Person,
+            id: test_id("owner"),
+        };
+        let plan = crate::types::CommitPlan {
+            header: crate::types::ActHeader {
+                call: crate::types::CallId(test_id(call)),
+                verb: core_base::register::Name::new("test.custody"),
+                actor,
+                for_whom: actor,
+                place: test_place(),
+                under: Vec::new(),
+                origin: crate::types::Origin::Host,
+                proved: None,
+            },
+            end: crate::types::ReceiptEnd::Applied,
+            word: None,
+            batch,
+            arrived: Vec::new(),
+            acts: Vec::new(),
+            clear: Vec::new(),
+            keep_answer: None,
+        };
+        crate::commit::commit_at(gate, plan, test_times(at)).expect("custody commit lands");
+    }
+
+    fn put_custody(
+        gate: &mut Gate,
+        value: &str,
+        placement: core_secret::broker::Placement,
+        call: &str,
+        at: u64,
+    ) -> CustodyRecord {
+        let ask = core_secret::custody::PutAsk {
+            place: test_place(),
+            bindings: vec![test_binding()],
+            placement,
+            paid: false,
+            by: core_secret::custody::PutBy::Owner(test_id("owner")),
+            now: Moment(at),
+        };
+        let kept = core_secret::custody::put(
+            &mut gate.keystore,
+            core_secret::SecretValue::from_text(value),
+            ask,
+        )
+        .expect("value is kept");
+        commit_custody_row(
+            gate,
+            &kept.record,
+            core_rows::store::Expected::Absent,
+            call,
+            at,
+        );
+        crate::tick::deposits::sweep(gate).expect("initial deposit settles");
+        kept.record
+    }
+
+    fn read_custody(gate: &Gate, login: Id) -> CustodyRecord {
+        gate.store
+            .snapshot()
+            .get(&RowKey::by_id(TABLE_CUSTODY, login))
+            .expect("custody row exists")
+            .read::<CustodyRecord>()
+            .expect("custody row decodes")
+    }
+
+    fn renewal_body(gate: &Gate, record: &CustodyRecord) -> String {
+        let binding = test_binding();
+        let request = core_secret::broker::OutsideRequest {
+            host: binding.destination.host.clone(),
+            method: "POST".into(),
+            path: "/send".into(),
+        };
+        let admitted = core_secret::broker::admit_use(
+            record,
+            core_secret::broker::UseAsk {
+                granted: Some(binding),
+                request,
+                hold: None,
+            },
+            &core_secret::broker::RequestTable::default(),
+        )
+        .expect("use admitted");
+        let req = renewal_request(&gate.keystore, record, None, &admitted)
+            .expect("renewal request builds")
+            .expect("record renews itself");
+        String::from_utf8(req.body().to_vec()).expect("utf8 body")
+    }
+
+    fn bought_answer(access: &str, refresh: Option<&str>) -> core_secret::renewal::Bought {
+        let refresh = refresh
+            .map(|r| format!(r#","refresh_token":"{r}""#))
+            .unwrap_or_default();
+        let body = format!(r#"{{"access_token":"{access}","expires_in":3600{refresh}}}"#);
+        let RenewalAnswer::Bought(bought) = read_renewal_answer(200, body.as_bytes()) else {
+            panic!("expected RenewalAnswer::Bought");
+        };
+        bought
+    }
+
+    #[test]
+    fn settle_keeps_replaced_value_across_transient_deposit_failure_and_commits_on_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let ks = core_secret::Keystore::open(dir.path()).unwrap();
+        let mut gate = test_gate(ks);
+        let login = put_custody(
+            &mut gate,
+            "stand-in-refresh-0001",
+            renewing_placement(),
+            "put-1",
+            10,
+        );
+        gate.renewed
+            .2
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(PendingReplacement {
+                login: login.id.0,
+                from_version: 1,
+                bought: bought_answer("stand-in-access-0001", Some("stand-in-refresh-0002")),
+                deposited: None,
+            });
+
+        // Blocking `keystore.sealed.next` with a directory makes `Keystore::save` fail with
+        // `KEYSTORE_IO` for every user.
+        let blocker = dir.path().join("keystore.sealed.next");
+        std::fs::create_dir(&blocker).unwrap();
+
+        let err = settle(&mut gate, test_times(100)).unwrap_err();
+        assert_eq!(err.word, core_secret::words::KEYSTORE_IO);
+        assert_eq!(read_custody(&gate, login.id.0).version(), 1);
+        assert!(
+            renewal_body(&gate, &read_custody(&gate, login.id.0)).contains("stand-in-refresh-0001")
+        );
+        {
+            let queued = gate.renewed.2.lock().unwrap();
+            assert_eq!(queued.len(), 1);
+            assert!(queued[0].bought.has_replaced());
+            assert!(queued[0].deposited.is_none());
+        }
+
+        std::fs::remove_dir(&blocker).unwrap();
+        settle(&mut gate, test_times(101)).unwrap();
+
+        let updated = read_custody(&gate, login.id.0);
+        assert_eq!(updated.version(), 2);
+        assert!(renewal_body(&gate, &updated).contains("stand-in-refresh-0002"));
+        assert!(gate.renewed.2.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn settle_preserves_deposited_replacement_across_commit_failure_and_sweep_until_retry() {
+        let mut gate = test_gate(core_secret::Keystore::in_memory());
+        let login = put_custody(
+            &mut gate,
+            "stand-in-refresh-0001",
+            renewing_placement(),
+            "put-commit-retry",
+            10,
+        );
+        gate.renewed
+            .keep((login.id.0, 1), b"stand-in-access-0001", None);
+        gate.renewed
+            .2
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(PendingReplacement {
+                login: login.id.0,
+                from_version: 1,
+                bought: bought_answer("stand-in-access-0001", Some("stand-in-refresh-0002")),
+                deposited: None,
+            });
+
+        // Force `tick::land` to return `gate.stale` while custody remains at version 1.
+        let saved_seq = gate.folded.store_seq;
+        gate.folded.store_seq = saved_seq + 1;
+
+        let err = settle(&mut gate, test_times(100)).unwrap_err();
+        assert_eq!(err.word, crate::words::STALE);
+        assert_eq!(read_custody(&gate, login.id.0).version(), 1);
+        let pending = {
+            let queued = gate.renewed.2.lock().unwrap();
+            assert_eq!(queued.len(), 1);
+            assert!(!queued[0].bought.has_replaced());
+            queued[0].deposited.expect("deposit handle saved for retry")
+        };
+        assert!(gate.renewed.pending_deposits().contains(&pending));
+        assert!(gate.keystore.holds_wrapping_key(&pending.0));
+
+        // A deposit sweep between the failed commit and the retry must leave the pending deposit intact.
+        let swept = crate::tick::deposits::sweep(&mut gate).unwrap();
+        assert_eq!((swept.waiting, swept.dropped), (1, 0));
+        assert!(gate.keystore.holds_wrapping_key(&pending.0));
+
+        // Restore the folded sequence and retry settle: reuses `pending` and commits version 2.
+        gate.folded.store_seq = saved_seq;
+        settle(&mut gate, test_times(101)).unwrap();
+
+        let updated = read_custody(&gate, login.id.0);
+        assert_eq!(updated.version(), 2);
+        assert!(renewal_body(&gate, &updated).contains("stand-in-refresh-0002"));
+        assert!(gate.renewed.2.lock().unwrap().is_empty());
+        assert!(gate.renewed.pending_deposits().is_empty());
+        assert_eq!(
+            gate.renewed.held(&(login.id.0, 2), None, 60),
+            Some(b"stand-in-access-0001".to_vec())
+        );
+
+        let swept_after = crate::tick::deposits::sweep(&mut gate).unwrap();
+        assert_eq!((swept_after.kept, swept_after.dropped), (1, 0));
+    }
+
+    #[test]
+    fn permanent_custody_refusal_does_not_poison_later_settles_or_other_entries() {
+        let mut gate = test_gate(core_secret::Keystore::in_memory());
+        let plain = put_custody(
+            &mut gate,
+            "stand-in-plain-0001",
+            core_secret::broker::Placement::BearerHeader,
+            "put-plain",
+            10,
+        );
+        let missing_dep = put_custody(
+            &mut gate,
+            "stand-in-refresh-missing-1",
+            renewing_placement(),
+            "put-missing-dep",
+            11,
+        );
+        let valid = put_custody(
+            &mut gate,
+            "stand-in-refresh-valid-1",
+            renewing_placement(),
+            "put-valid",
+            12,
+        );
+        let plain_ended = put_custody(
+            &mut gate,
+            "stand-in-plain-0002",
+            core_secret::broker::Placement::BearerHeader,
+            "put-plain-ended",
+            13,
+        );
+        let valid_ended = put_custody(
+            &mut gate,
+            "stand-in-refresh-ended-1",
+            renewing_placement(),
+            "put-valid-ended",
+            14,
+        );
+
+        {
+            let mut queued = gate.renewed.2.lock().unwrap();
+            queued.push(PendingReplacement {
+                login: plain.id.0,
+                from_version: 1,
+                bought: bought_answer("stand-in-access-plain", Some("stand-in-refresh-plain")),
+                deposited: None,
+            });
+            queued.push(PendingReplacement {
+                login: missing_dep.id.0,
+                from_version: 1,
+                bought: bought_answer("stand-in-access-missing", None),
+                deposited: Some(PendingHandle(core_secret::WrapKeyHandle(test_id(
+                    "nonexistent-deposit",
+                )))),
+            });
+            queued.push(PendingReplacement {
+                login: valid.id.0,
+                from_version: 1,
+                bought: bought_answer("stand-in-access-valid", Some("stand-in-refresh-valid-2")),
+                deposited: None,
+            });
+        }
+        gate.renewed.ended(plain_ended.id.0, 1);
+        gate.renewed.ended(valid_ended.id.0, 1);
+
+        let err = settle(&mut gate, test_times(100)).unwrap_err();
+        assert_eq!(err.word, core_secret::words::WRONG_SECRET);
+
+        // Both valid entries settled cleanly in the same call despite the permanent failures ahead of them.
+        let updated_valid = read_custody(&gate, valid.id.0);
+        assert_eq!(updated_valid.version(), 2);
+        assert!(renewal_body(&gate, &updated_valid).contains("stand-in-refresh-valid-2"));
+        assert!(
+            read_custody(&gate, valid_ended.id.0)
+                .versions
+                .last()
+                .unwrap()
+                .sealed
+                .is_none()
+        );
+
+        // All permanent entries were dropped so the next settle succeeds cleanly.
+        assert!(gate.renewed.2.lock().unwrap().is_empty());
+        assert!(gate.renewed.1.lock().unwrap().is_empty());
+        settle(&mut gate, test_times(101)).unwrap();
+    }
+
+    #[test]
+    fn settle_drops_stale_v1_replacement_and_ended_notice_after_owner_reconnect_to_v2() {
+        let mut gate = test_gate(core_secret::Keystore::in_memory());
+        let login_replace = put_custody(
+            &mut gate,
+            "stand-in-refresh-a-v1",
+            renewing_placement(),
+            "put-owner-a",
+            10,
+        );
+        let login_end = put_custody(
+            &mut gate,
+            "stand-in-refresh-b-v1",
+            renewing_placement(),
+            "put-owner-b",
+            11,
+        );
+
+        // Queue v1 replacement and v1 ended notice before the Owner reconnects both logins to v2.
+        gate.renewed
+            .2
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(PendingReplacement {
+                login: login_replace.id.0,
+                from_version: 1,
+                bought: bought_answer("stand-in-access-a", Some("stand-in-refresh-a-stale")),
+                deposited: None,
+            });
+        gate.renewed.ended(login_end.id.0, 1);
+
+        // Owner rotates both logins to version 2 with fresh credentials.
+        for (login, new_val, call) in [
+            (&login_replace, "stand-in-refresh-a-owner-v2", "rot-owner-a"),
+            (&login_end, "stand-in-refresh-b-owner-v2", "rot-owner-b"),
+        ] {
+            let row = gate
+                .store
+                .snapshot()
+                .get(&RowKey::by_id(TABLE_CUSTODY, login.id.0))
+                .unwrap();
+            let (rotated, _) = core_secret::custody::rotate(
+                &mut gate.keystore,
+                login,
+                core_secret::SecretValue::from_text(new_val),
+                test_id("owner"),
+                Moment(50),
+            )
+            .unwrap();
+            commit_custody_row(
+                &mut gate,
+                &rotated,
+                core_rows::store::Expected::Version(row.version()),
+                call,
+                50,
+            );
+            crate::tick::deposits::sweep(&mut gate).unwrap();
+        }
+
+        // Settle must drop both stale v1 entries cleanly and preserve both v2 Owner logins.
+        settle(&mut gate, test_times(100)).unwrap();
+
+        let after_a = read_custody(&gate, login_replace.id.0);
+        assert_eq!(after_a.version(), 2);
+        assert!(renewal_body(&gate, &after_a).contains("stand-in-refresh-a-owner-v2"));
+
+        let after_b = read_custody(&gate, login_end.id.0);
+        assert_eq!(after_b.version(), 2);
+        assert!(after_b.versions.last().unwrap().sealed.is_some());
+        assert!(renewal_body(&gate, &after_b).contains("stand-in-refresh-b-owner-v2"));
+
+        assert!(gate.renewed.2.lock().unwrap().is_empty());
+        assert!(gate.renewed.1.lock().unwrap().is_empty());
     }
 }

@@ -425,3 +425,44 @@ fn a_clients_secret_that_was_taken_back_goes_in_no_renewal() {
     let refused = renewal_request(&ks, &login, Some(&closed), &admitted(&login)).unwrap_err();
     assert_eq!(refused.word, words::CLIENT_NOT_CONNECTED);
 }
+
+#[test]
+fn a_failed_deposit_replaced_keeps_the_new_refresh_value_for_retry() {
+    let mut ks = Keystore::in_memory();
+    let login = kept_as(&mut ks, REFRESH, login_of(public())).record;
+    let plain = keep(&mut ks, "stand-in-plain-value-0004", false);
+
+    assert!(!bought(None).has_replaced());
+    let mut answer = bought(Some(REPLACED));
+    assert!(answer.has_replaced());
+
+    // A non-renewing record fails before touching custody and leaves the replaced value intact.
+    let wrong = deposit_replaced(&mut ks, &plain, &mut answer, &mut os_draw).unwrap_err();
+    assert_eq!(wrong.word, words::WRONG_SECRET);
+    assert!(answer.has_replaced());
+
+    // A transient RNG failure during deposit leaves the replaced value intact in `Bought`.
+    let mut failing_draw = |_: &mut [u8]| Err(leaf_crypto::Error::Rng);
+    let rng_err = deposit_replaced(&mut ks, &login, &mut answer, &mut failing_draw).unwrap_err();
+    assert_eq!(rng_err.word, words::DRAW_GAVE_NO_BYTES);
+    assert!(answer.has_replaced());
+
+    // A subsequent try deposits the preserved value and clears it once deposited.
+    let pending = deposit_replaced(&mut ks, &login, &mut answer, &mut os_draw)
+        .unwrap()
+        .expect("preserved replaced value deposits on retry");
+    assert!(!answer.has_replaced());
+    assert!(
+        deposit_replaced(&mut ks, &login, &mut answer, &mut os_draw)
+            .unwrap()
+            .is_none(),
+        "second call after a successful deposit returns None"
+    );
+
+    let (replaced, _) = replace_deposited(&ks, &login, pending, Moment(30)).unwrap();
+    assert_eq!(replaced.version(), 2);
+    assert_eq!(
+        renewal_body(&ks, &replaced, None),
+        format!("grant_type=refresh_token&refresh_token={REPLACED}&client_id={CLIENT_ID}")
+    );
+}

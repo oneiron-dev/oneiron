@@ -15,6 +15,7 @@ use core_base::hex;
 use core_base::register::Refusal;
 use core_rows::scope::Place;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use zeroize::Zeroizing;
 
 /// Keyed identifier for a matched session span within a place.
@@ -28,7 +29,7 @@ pub const PURPOSE_SESSION_UPLOAD_SEAL: Purpose = Purpose::new("secret.session_up
 const MAX_JSON_NESTING: usize = 4;
 
 /// One non-overlapping Secret match located on an intact session byte stream.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LocatedSpan {
     /// Start byte offset in the original raw byte stream.
     pub start: usize,
@@ -42,6 +43,21 @@ pub struct LocatedSpan {
     /// Depth-0 decoded bytes when the match lies inside a nested JSON string and differs from
     /// `decoded_bytes` (for example `\n` inside JSON-encoded tool arguments).
     pub outer_decoded_bytes: Option<Vec<u8>>,
+}
+
+impl fmt::Debug for LocatedSpan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LocatedSpan")
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .field("raw_len", &self.raw_bytes.len())
+            .field("decoded_len", &self.decoded_bytes.len())
+            .field(
+                "outer_decoded_len",
+                &self.outer_decoded_bytes.as_ref().map(Vec::len),
+            )
+            .finish()
+    }
 }
 
 /// Sealed custody record for one matched span inside imported session evidence.
@@ -69,11 +85,23 @@ pub struct SealedSessionSpan {
 }
 
 /// Opened plaintext of a [`SealedSessionSpan`], wiped on drop.
-#[derive(Debug)]
 pub struct OpenedSpan {
     pub raw: Zeroizing<Vec<u8>>,
     pub decoded: Zeroizing<Vec<u8>>,
     pub outer_decoded: Option<Zeroizing<Vec<u8>>>,
+}
+
+impl fmt::Debug for OpenedSpan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenedSpan")
+            .field("raw_len", &self.raw.len())
+            .field("decoded_len", &self.decoded.len())
+            .field(
+                "outer_decoded_len",
+                &self.outer_decoded.as_ref().map(|bytes| bytes.len()),
+            )
+            .finish()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1005,5 +1033,70 @@ mod tests {
             spans.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>(),
             [(1, 9)]
         );
+    }
+
+    #[test]
+    fn located_and_opened_span_debug_redacts_secret_bytes() {
+        let raw_secret = "sk-raw-secret-0123456789-alpha";
+        let decoded_secret = "sk-dec-secret-9876543210-beta";
+        let outer_secret = "sk-out-secret-1122334455-gamma";
+        let located = LocatedSpan {
+            start: 12,
+            end: 42,
+            raw_bytes: raw_secret.as_bytes().to_vec(),
+            decoded_bytes: decoded_secret.as_bytes().to_vec(),
+            outer_decoded_bytes: Some(outer_secret.as_bytes().to_vec()),
+        };
+        let mut ks = Keystore::in_memory();
+        let place = Place::whole_world(test_id("world-debug"));
+        let ingester = test_id("seat-debug");
+        let id = span_id(
+            &mut ks,
+            place,
+            raw_secret.as_bytes(),
+            decoded_secret.as_bytes(),
+            Some(outer_secret.as_bytes()),
+        )
+        .unwrap();
+        let sealed = seal_span(
+            &mut ks,
+            id,
+            place,
+            ingester,
+            raw_secret.as_bytes(),
+            decoded_secret.as_bytes(),
+            Some(outer_secret.as_bytes()),
+        )
+        .unwrap();
+        let opened = open_span(&ks, &sealed, ingester, false).unwrap();
+
+        let located_dbg = format!("{located:?}");
+        let opened_dbg = format!("{opened:?}");
+        let byte_list = |value: &str| {
+            format!("{:?}", value.as_bytes())
+                .trim_matches(['[', ']'])
+                .to_owned()
+        };
+        for secret in [raw_secret, decoded_secret, outer_secret] {
+            let bytes = byte_list(secret);
+            assert!(
+                !located_dbg.contains(secret) && !located_dbg.contains(&bytes),
+                "LocatedSpan Debug leaked secret bytes: {located_dbg}"
+            );
+            assert!(
+                !opened_dbg.contains(secret) && !opened_dbg.contains(&bytes),
+                "OpenedSpan Debug leaked secret bytes: {opened_dbg}"
+            );
+        }
+        assert!(located_dbg.contains("LocatedSpan"));
+        assert!(located_dbg.contains("start: 12"));
+        assert!(located_dbg.contains("end: 42"));
+        assert!(located_dbg.contains(&format!("raw_len: {}", raw_secret.len())));
+        assert!(located_dbg.contains(&format!("decoded_len: {}", decoded_secret.len())));
+        assert!(located_dbg.contains(&format!("outer_decoded_len: Some({})", outer_secret.len())));
+        assert!(opened_dbg.contains("OpenedSpan"));
+        assert!(opened_dbg.contains(&format!("raw_len: {}", raw_secret.len())));
+        assert!(opened_dbg.contains(&format!("decoded_len: {}", decoded_secret.len())));
+        assert!(opened_dbg.contains(&format!("outer_decoded_len: Some({})", outer_secret.len())));
     }
 }
