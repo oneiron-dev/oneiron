@@ -600,9 +600,6 @@ mod slice_meet_properties {
     }
 
     proptest! {
-    }
-
-    proptest! {
         // The case that broke the order (own at a parent, one ancestor at the chain's own project,
         // another apart) is rare among these slices: 4,096 draws find it.
         #![proptest_config(ProptestConfig::with_cases(4096))]

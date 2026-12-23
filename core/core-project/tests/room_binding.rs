@@ -5,8 +5,10 @@ use core_base::fingerprint::{Id, Purpose};
 use core_grant::{GrantPart, RoleTable};
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_project::fold::Handed;
-use core_project::moves::{draft_seal, first_commit, seal};
-use core_project::{ProjectId, SignedRevision};
+use core_project::moves::{
+    NewCard, StartValues, birth_of_with_home_room, card, confirm, draft_seal, first_commit, propose, seal,
+};
+use core_project::{CardId, ProjectId, SignedRevision, Slice, words};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Change, Stamp};
 use core_secret::{KeyHandle, Keystore};
@@ -85,4 +87,48 @@ fn setup() -> (
     )
 }
 
-proptest::proptest! {}
+fn propose_child(
+    store: &Store,
+    handle: &mut WriteHandle,
+    people: &PeoplePart,
+    root: ProjectId,
+    owner: PersonId,
+    agent: PersonId,
+    name: &str,
+) -> CardId {
+    let proposed = NewCard {
+        name: name.into(),
+        goal: None,
+        lead: Some(agent),
+        board: vec![owner],
+        members: vec![owner, agent],
+        parents: vec![root],
+        world: test_world(),
+        slice: Slice::default(),
+    };
+    let (card_id, batch) = propose(
+        &store.snapshot(),
+        proposed,
+        owner,
+        owner,
+        false,
+        people,
+        Moment(10),
+    )
+    .expect("propose");
+    apply(handle, batch);
+    card_id
+}
+
+/// A home room that is neither the project's own nor Scope's room of the card is refused at the confirm.
+#[test]
+fn another_home_room_than_the_cards_is_refused() {
+    let (store, mut handle, keys, owner_key, people, grant, table, root, owner, agent) = setup();
+    let card_id = propose_child(&store, &mut handle, &people, root, owner, agent, "sub");
+    let row = card(&store.snapshot(), card_id).unwrap();
+    let another = Id::of(TEST_PURPOSE, &[b"another room"]);
+    let birth = SignedRevision::sign(birth_of_with_home_room(&row, another), owner, &keys, &owner_key).unwrap();
+    let values = StartValues { grant: &grant, role_table: Ok(&table), now: Moment(20) };
+    let refused = confirm(&store.snapshot(), card_id, &birth, &values, &Handed::from_grant(&people, &grant, true)).unwrap_err();
+    assert_eq!(refused.word, words::BIRTH_NOT_CARD);
+}

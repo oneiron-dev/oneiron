@@ -1,12 +1,12 @@
 // COPIED FROM crates/oneiron-crypto/tests/parser_props.rs @ fc850abbb26
-//! Bounded property fuzzing of both parsers (runs in the normal test gate): random
-//! bytes and mutations of valid encodings never panic, and anything that parses
+//! Bounded property fuzzing of the envelope parser, and a signature record cut or changed
+//! at every byte (runs in the normal test gate): mutations of valid encodings never panic, and anything that parses
 //! re-encodes to exactly its input (one canonical encoding). The coverage-guided
 //! cargo-fuzz targets for the same parsers live in `fuzz/`.
 
 use leaf_crypto::{
     Argon2Cost, Envelope, HybridSecretKey, Kek, Passphrase, Purpose, RecoverySecret, SealKey,
-    SealParams, SuiteId, seal,
+    SealParams, SigPurpose, SignatureRecord, SigningKey, SuiteId, seal, sign,
 };
 use proptest::prelude::*;
 
@@ -101,10 +101,6 @@ fn apply(bytes: &[u8], mutations: &[Mutation]) -> Vec<u8> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 4096, ..ProptestConfig::default() })]
-}
-
-proptest! {
     #![proptest_config(ProptestConfig { cases: 2048, ..ProptestConfig::default() })]
 
     #[test]
@@ -123,4 +119,23 @@ proptest! {
 fn envelope_corpus_cached() -> &'static [Vec<u8>] {
     static CORPUS: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
     CORPUS.get_or_init(envelope_corpus)
+}
+
+/// A signature record cut at any length is refused, and one changed at any byte never panics and stays canonical.
+#[test]
+fn a_cut_or_changed_signature_record_never_panics_and_stays_canonical() {
+    let key = SigningKey::generate_ed25519(&mut getrandom::SysRng).unwrap();
+    let keys: [(&[u8], &SigningKey); 1] = [(b"e", &key)];
+    let record = sign(SuiteId::SIG_ED25519_V1, SigPurpose::BatchCheckpoint, 1, b"signer", b"subject", &keys, &mut getrandom::SysRng).unwrap().to_bytes();
+    assert!(SignatureRecord::parse(&record).is_ok());
+    for at in 0..record.len() {
+        assert!(SignatureRecord::parse(&record[..at]).is_err(), "cut at {at}");
+        for bit in 0..8 {
+            let mut changed = record.clone();
+            changed[at] ^= 1 << bit;
+            if let Ok(read) = SignatureRecord::parse(&changed) {
+                assert_eq!(read.to_bytes(), changed);
+            }
+        }
+    }
 }

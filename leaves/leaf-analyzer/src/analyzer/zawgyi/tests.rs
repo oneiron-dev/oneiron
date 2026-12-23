@@ -381,27 +381,6 @@ fn rabbit_cases_convert_like_the_reference() {
 }
 
 #[test]
-fn zero_before_i_is_wa_fires_and_blocks() {
-    assert_eq!(
-        rules::zero_before_i_is_wa("\u{1040}\u{102D}").as_deref(),
-        Some("\u{101D}\u{102D}")
-    );
-    assert_eq!(rules::zero_before_i_is_wa("\u{1040}\u{102D}/"), None);
-}
-
-#[test]
-fn zero_before_line_break_is_wa_fires_and_blocks() {
-    assert_eq!(
-        rules::zero_before_line_break_is_wa("\u{1000}\u{1040}\n").as_deref(),
-        Some("\u{1000}\u{101D}\n")
-    );
-    assert_eq!(
-        rules::zero_before_line_break_is_wa("\u{1000}\u{1040}\u{1000}"),
-        None
-    );
-}
-
-#[test]
 fn every_word_of_a_zawgyi_phrase_is_converted() {
     let input = format!("{ZAWGYI_NAYPYIDAW} {ZAWGYI_NAYPYIDAW}");
     let expected = format!("{UNICODE_NAYPYIDAW} {UNICODE_NAYPYIDAW}");

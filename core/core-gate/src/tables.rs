@@ -1555,5 +1555,3 @@ pub(crate) mod tests {
 /// The joins of the bodies and of the read side with Setting and Scope, through the real Gate.
 #[cfg(test)]
 mod joins_bodies;
-#[cfg(test)]
-mod tests_round3;

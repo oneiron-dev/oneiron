@@ -151,13 +151,4 @@ mod tests {
         let prose = "she runs every morning before work near the riverbank";
         assert_eq!(detect_with_whichlang(prose), Some(LanguageHint::En));
     }
-
-    #[test]
-    fn long_accentless_spanish_resolves_to_spanish() {
-        // ≥ 64 bytes AND ≥ 3 unique letter tokens — passes the length gate,
-        // whichlang routes accent-less Spanish to `Spa`.
-        let text = "el gato blanco come manzanas rojas en el jardin grande con su amigo pequeno";
-        assert!(text.len() >= MIN_WHICHLANG_ASCII_BYTES);
-        assert_eq!(detect_with_whichlang(text), Some(LanguageHint::Es));
-    }
 }

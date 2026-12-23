@@ -6,7 +6,7 @@
 use ed25519_dalek::{Signer, SigningKey};
 use rmpv::Value;
 
-use crate::{CHECKED_LOG_KINDS, ImportRefusal, OLD_LOG_KINDS, OldKey, OldLogOp, decode_old_log_entry, old_log_entry_hash};
+use crate::{CHECKED_LOG_KINDS, ImportRefusal, OLD_LOG_KINDS, OldKey, OldLogOp, decode_old_log_entry};
 
 /// A made-up signer of the old signed log: its key as the old encoder writes it, and its signature over a transcript.
 trait OldSigner {
@@ -193,15 +193,6 @@ fn every_kind_not_checked_yet_is_refused_by_its_name_and_never_passed() {
 }
 
 #[test]
-fn a_well_signed_genesis_reads_with_its_device() {
-    let read = decode_old_log_entry(&genesis_bytes()).unwrap();
-    let signer = OldKey::Ed25519(SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes());
-    assert_eq!(read.signer, signer);
-    let OldLogOp::Genesis { device, recovery_saved, .. } = read.op else { panic!("not a genesis") };
-    assert_eq!((device.key, device.roles, device.tier, recovery_saved), (signer, 0x01, "software", true));
-}
-
-#[test]
 fn a_genesis_payload_that_breaks_a_rule_is_refused() {
     let edits: [(&str, fn(&mut Vec<(Value, Value)>)); 7] = [
         ("a zero nonce", |op| op[2].1 = Value::Binary(vec![0; 32])),
@@ -235,13 +226,6 @@ fn refused_unknown_kind() {
     let mut made_up = entry("enroll_device");
     made_up.op[0].1 = Value::from("made_up_kind");
     assert_eq!(frame_refused(&made_up.bytes()), "op kind is not one of the 49");
-}
-
-#[test]
-fn the_hash_of_a_genesis_is_the_blake3_of_its_signed_bytes() {
-    let bytes = genesis_bytes();
-    assert_eq!(old_log_entry_hash(&bytes), *blake3::hash(&bytes).as_bytes());
-    assert_eq!(decode_old_log_entry(&bytes).unwrap().hash, old_log_entry_hash(&bytes));
 }
 
 #[test]

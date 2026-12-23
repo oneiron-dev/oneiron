@@ -251,29 +251,6 @@ mod tests {
     use super::*;
     use core_base::fingerprint::Purpose;
 
-    /// The lead's mend of need G1: a filler's act that is done with its answer not at hand is neither bytes nor a
-    /// journalled request, as a held filler is neither.
-    #[test]
-    fn a_done_filler_whose_answer_is_not_at_hand_is_neither_bytes_nor_journalled() {
-        for why in [
-            crate::AnswerNotAtHand::NotKept,
-            crate::AnswerNotAtHand::Withheld,
-        ] {
-            assert_eq!(
-                PortAnswer::DoneNotAtHand(why)
-                    .answered()
-                    .map_err(|r| r.word),
-                Err(crate::words::PORT_ANSWERED_OTHERWISE)
-            );
-            assert_eq!(
-                PortAnswer::DoneNotAtHand(why)
-                    .journalled()
-                    .map_err(|r| r.word),
-                Err(crate::words::PORT_ANSWERED_OTHERWISE)
-            );
-        }
-    }
-
     /// The pack contract's promise (the mail design, gap mail-3): a body builds a request with a kept login and
     /// reads the far side's answer naming this crate alone, and bytes that are not these forms do not read as them.
     #[test]

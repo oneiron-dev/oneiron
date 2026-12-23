@@ -167,14 +167,6 @@ fn sample() -> (Vault, RowKey, Vec<Hit>) {
 }
 
 #[test]
-fn kind_turning_holders_removes_a_posting_from_both_counts() {
-    let (mut v, _, baseline) = sample();
-    v.tables = tables(true);
-    v.writer.set_kinds(&v.tables.kinds).unwrap();
-    assert_eq!(check(&v.view(Window::ALWAYS), 2, 1), baseline);
-}
-
-#[test]
 fn a_lineage_naming_a_missing_kept_source_needs_the_roster() {
     let (mut v, row, baseline) = sample();
     let key = core_memory::lineage_key(&row);

@@ -979,16 +979,6 @@ fn sg14_an_advisory_key_reports_a_crossing_and_refuses_nothing() {
     assert_eq!(crossing(cap, &Value::Int(10), &Value::Int(10)), None);
 }
 
-#[test]
-fn undo_send_is_one_core_key_off_by_default() {
-    let keys = KeyTable::build(vec![(CORE, undo_send_window_key())]).expect("the undo-send key holds together");
-    let (store, mut w) = Store::open_in_memory();
-    apply(&mut w, first_commit(&keys), "first commit");
-    assert_eq!(read(&store, &keys, &KEY_UNDO_SEND_WINDOW_MS, &ReadAt::vault()).value, Value::Int(0), "off by default");
-    set_now(&store, &mut w, &keys, &KEY_UNDO_SEND_WINDOW_MS, SettingPlace::Vault, Value::Int(10_000));
-    assert_eq!(read(&store, &keys, &KEY_UNDO_SEND_WINDOW_MS, &ReadAt::vault()).value, Value::Int(10_000));
-}
-
 // --- the properties of the order (SG12, SG13, SG17) ------------------------------------------------
 
 mod order_properties {

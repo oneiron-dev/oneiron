@@ -11,14 +11,13 @@
 //! - a compressed frame cut at any byte ends as ST-2 says, and compressed bytes cut under their
 //!   seal refuse the open. Nothing panics.
 
-use core_base::fingerprint::{Id, Purpose, file_hash};
+use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::form::FORM_V1;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::Row;
 use core_secret::FileKey;
 use core_store::{Batch, Change, Draft, RowKey, Stamp, Store, View, WriteHandle};
-use proofs_harness::proptest::prelude::*;
 use std::fs;
 use std::ops::Range;
 use std::path::Path;
@@ -276,18 +275,6 @@ impl Kept {
         Store::open(self.dir.path(), self.key.clone(), "test-build")
     }
 
-    /// The word the open is refused with.
-    fn refused(&self) -> Name {
-        match self.try_open() {
-            Ok(_) => panic!("the open was not refused"),
-            Err(refusal) => refusal.word,
-        }
-    }
-
-    fn journal(&self) -> std::path::PathBuf {
-        self.dir.path().join(JOURNAL)
-    }
-
     /// The one image file and its generation.
     fn image(&self) -> (std::path::PathBuf, u64) {
         let names = files(self.dir.path());
@@ -339,24 +326,6 @@ fn files(dir: &Path) -> Vec<(String, u64)> {
 /// The number an image is sealed under.
 fn image_piece(generation: u64) -> u64 {
     1 << 62 | generation
-}
-
-/// Where each frame of a file lies.
-fn frames(bytes: &[u8]) -> Vec<Range<usize>> {
-    let mut found = Vec::new();
-    let mut at = 0;
-    while at < bytes.len() {
-        let len = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
-        found.push(at..at + FRAME_HEAD + len);
-        at += FRAME_HEAD + len;
-    }
-    found
-}
-
-/// A whole and sound frame around `sealed`.
-fn frame(sealed: &[u8]) -> Vec<u8> {
-    let len = (sealed.len() as u32).to_le_bytes();
-    [&len[..], &file_hash(&len)[..4], &file_hash(sealed), sealed].concat()
 }
 
 /// Every row, byte for byte: its key, kind, place, stamp and body.
@@ -438,17 +407,6 @@ enum Step {
     Reopen,
 }
 
-fn step() -> impl Strategy<Value = Step> {
-    prop_oneof![
-        3 => (0..40u64).prop_map(Step::Act),
-        3 => (0..6u64).prop_map(Step::Note),
-        3 => any::<bool>().prop_map(Step::Switch),
-        1 => Just(Step::Compact),
-        2 => Just(Step::CompactBeside),
-        2 => Just(Step::Reopen),
-    ]
-}
-
 /// One store under the steps of a run. A handle starts uncompressed, so a store that switches says
 /// it again after an open, as the Gate does.
 struct Run {
@@ -495,8 +453,16 @@ impl Run {
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+#[test]
+fn a_store_that_switches_compression_reads_as_one_that_never_compressed() {
+    use Step::*;
+    let steps = [Act(1), Note(1), Switch(true), Act(2), Note(1), CompactBeside, Act(3), Switch(false), Act(4), Compact, Note(2), Switch(true), Compact, Act(5), Reopen];
+    let (mut switches, mut never) = (Run::new(true), Run::new(false));
+    for step in &steps {
+        switches.take(step);
+        never.take(step);
+        assert!(switches.reads() == never.reads(), "after {step:?}");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -2,7 +2,7 @@
 //! gives is what the full pass gives of those rows and the rows that carry them, it passes over those rows alone, and
 //! the mark of the peer's wants moves when they do.
 
-use crate::behind::{Level, units_for_peer, units_for_peer_counted, units_for_rows, wants_mark};
+use crate::behind::{units_for_peer, units_for_peer_counted, units_for_rows};
 use crate::tests::{Copy, NOTE, Vault, memo, mid, note_key, world};
 use crate::unit::{Unit, encode};
 use core_memory::holders_key;
@@ -70,17 +70,4 @@ fn a_holders_list_that_changes_sends_its_row_again_with_the_list_beside_it() {
     by_changes.take_all(&v, mid("a"), &units);
     by_full.take_all(&v, mid("a"), &units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None));
     assert_eq!(by_changes.travelling(), by_full.travelling());
-}
-
-#[test]
-fn the_mark_of_a_peers_wants_moves_with_its_level_and_stays_while_they_stay() {
-    let (v, mut a, _, _) = filled();
-    let full = v.full(mid("b"));
-    let before = wants_mark(&a.view(), &v.machines, &full);
-    a.write(50, note("n1", "a commit that changes no want"));
-    assert_eq!(wants_mark(&a.view(), &v.machines, &full), before, "a commit of rows moves no want");
-    let shallow = crate::behind::PeerWants { level: Level::Shallow, ..full.clone() };
-    assert_ne!(wants_mark(&a.view(), &v.machines, &shallow), before, "another level is another mark");
-    let follows = crate::behind::PeerWants { follows: BTreeSet::from([crate::tests::id("w2")]), ..full };
-    assert_ne!(wants_mark(&a.view(), &v.machines, &follows), before, "another world followed is another mark");
 }

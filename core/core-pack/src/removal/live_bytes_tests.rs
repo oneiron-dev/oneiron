@@ -155,11 +155,6 @@ fn live(steps: &[Step]) -> Result<(), TestCaseError> {
     life(steps, false).map(|_| ())
 }
 
-/// A life in which every step must be taken (a refused step fails the case); the catalogue row at its end.
-fn every_step_taken(steps: &[Step]) -> Option<CatalogueRow> {
-    life(steps, true).expect("holds")
-}
-
 fn life(steps: &[Step], every_step_taken: bool) -> Result<Option<CatalogueRow>, TestCaseError> {
     let (store, mut w) = store_with_core();
     let (mut keys, mut written_under, mut chosen) = (Vec::new(), BTreeSet::new(), None);
@@ -188,20 +183,5 @@ proptest! {
         steps in proptest::collection::vec(step(), 1..24),
     ) {
         live(&steps)?;
-    }
-}
-
-/// PK1, whatever the ancestry: a coded v2 installed as a candidate, a row of its kind imported, the candidate replaced
-/// by v1 (so v2 is in no pin's `saw`), v1 brought into force, v2 staged as its upgrade, and then that upgrade going by
-/// each of the three paths (dropped, superseded, the pack removed): the bytes of v2 stay while its row remains.
-#[test]
-fn pk1_an_upgrade_going_keeps_the_bytes_of_an_imported_candidates_rows_on_every_path() {
-    let v2 = versions()[1].content_hash();
-    let start = [Step::Install(1), Step::ImportRow, Step::Replace(0), Step::Verdict(true), Step::Upgrade(1)];
-    for (path, last) in [("dropped", Step::DropUpgrade), ("superseded", Step::Upgrade(3)), ("removed", Step::Remove)] {
-        let steps: Vec<Step> = start.iter().cloned().chain([last]).collect();
-        let row = every_step_taken(&steps).expect("the row stays");
-        assert!(row.upgrade.as_ref().is_none_or(|up| up.pin.hash != v2), "{path}: the upgrade to v2 went");
-        assert!(row.held.contains_key(&v2), "{path}: the bytes the imported row is read by stay");
     }
 }

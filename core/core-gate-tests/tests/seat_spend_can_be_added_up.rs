@@ -597,6 +597,13 @@ fn evidence_survives_text_removal() {
             Err(Name::new("gate.meter_invalid_end"))
         );
 
+        // Nor is a receipt of this vault's own a bill.
+        let own = Reconciliation::Excess {
+            evidence: a.receipt.0,
+            reported: 8,
+        };
+        assert_eq!(desk.reconcile(&a, &own), Err(Name::new(CONFLICT)));
+
         let started = refused(desk.run(queued, &lease));
         assert_eq!(started.word.as_str(), NO_ROOM);
         let more = desk.order("more", 1, false);

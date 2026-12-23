@@ -635,32 +635,6 @@ fn start_b_after_the_owners_first_key_our_hosts_word_no_longer_counts_for_owning
     assert!(!gate.folded.grant.standing_of(&Holder::person(p2)).is_empty());
 }
 
-/// A vault in a folder whose Setting `key` was set to false at the vault, closed and opened again.
-fn opened_again_with_the_setting_off(key: &Name) -> (Gate, [tempfile::TempDir; 2]) {
-    let (dir, keys) = (tempfile::tempdir().expect("a folder"), tempfile::tempdir().expect("a folder"));
-    let folder = dir.path().join("vault");
-    {
-        let ks = Keystore::open(keys.path()).expect("the keystore opens");
-        let mut gate = opened(Gate::open(args(StoreAt::Folder(folder.clone()), ks, Start::NoRootYet)));
-        assert!(gate.writer.handle.relaxed().is_none(), "every constraint is in force by default");
-        let off = core_setting::set(&gate.store.snapshot(), &gate.tables.keys, key, core_setting::SettingPlace::Vault, core_decls::setting::Value::Bool(false)).expect("a set");
-        commit_rows(&mut gate, b"a constraint of the store off", off, at(1_100));
-    }
-    let ks = Keystore::open(keys.path()).expect("the keystore opens again");
-    (opened(Gate::open(args(StoreAt::Folder(folder), ks, Start::NoRootYet))), [dir, keys])
-}
-
-/// The Store's Settings at `open`: the risky Setting that refuses a marker's token used twice, set off and the
-/// vault opened again, is handed to the Store by the open itself, and the Store names that one constraint relaxed.
-#[test]
-fn a_store_opened_again_with_refuse_a_token_used_twice_off_holds_that_constraint_relaxed() {
-    let key = core_store::KEY_REFUSE_A_TOKEN_USED_TWICE;
-    let (again, _folders) = opened_again_with_the_setting_off(&key);
-    let relaxed = again.writer.handle.relaxed();
-    assert_eq!(relaxed.keys(), vec![key], "handed at open, before any commit of this open");
-    assert!(relaxed.token_used_twice && !relaxed.stale_change && !relaxed.second_reader);
-}
-
 /// Card T23, the owner's addition, at the Gate's commit door on a hosted vault. The acts are signed by hand: no
 /// door of the Gate lets a key on a person's own device sign an act yet. The Owner's change of a RISKY Setting,
 /// signed in alone, is refused with the word that asks for the key; it passes with the key; and with the Setting

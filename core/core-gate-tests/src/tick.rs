@@ -28,8 +28,6 @@ pub(crate) fn tick_until(gate: &mut Gate, times: Times, core_jobs: &[CoreJob], s
 }
 
 #[cfg(test)]
-mod armed_tests;
-#[cfg(test)]
 pub(crate) mod declared_call_tests;
 #[cfg(test)]
 pub(crate) mod hear_tests;

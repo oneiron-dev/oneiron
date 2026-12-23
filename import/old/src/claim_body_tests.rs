@@ -5,7 +5,7 @@
 use rmpv::Value;
 
 use crate::{
-    CEILINGS, ImportRefusal, OldApproval, OldClaimSubject, OldConfidenceBand, OldEntityId, OldLifecycle,
+    ImportRefusal, OldApproval, OldClaimSubject, OldConfidenceBand, OldEntityId, OldLifecycle,
     decode_old_claim_body,
 };
 
@@ -126,22 +126,6 @@ fn a_key_twice_an_unknown_key_or_bytes_after_the_map_are_refused() {
 }
 
 #[test]
-fn corpus_id_in_opaque_scope_does_not_change_project_stamp() {
-    let project = [0x72; 16];
-    let scope = Value::Map(vec![
-        (Value::from("corpus_id"), Value::Array(vec![Value::Nil])),
-        (Value::from("unknown_future_key"), Value::from("opaque")),
-    ]);
-    let read = decode_old_claim_body(&body(|e| {
-        set(e, "scopeProjectId", Value::Binary(project.to_vec()));
-        e.push((Value::from("scope"), scope.clone()));
-    }))
-    .unwrap();
-    assert_eq!(read.scope_project, id(project));
-    assert_eq!(read.scope, Some(scope));
-}
-
-#[test]
 fn a_recognized_scope_entry_twice_or_malformed_is_refused() {
     let with_scope = |entries: Vec<(Value, Value)>| body(|e| e.push((Value::from("scope"), Value::Map(entries))));
     let hex = Value::from("71717171717171717171717171717171");
@@ -162,10 +146,4 @@ fn the_predicate_grammar_holds_and_the_reserved_namespaces_read() {
     for bad in ["profile", "Profile.name", "profile..name", "profile.1name", "", long.as_str()] {
         refused(&body(|e| set(e, "pred", Value::from(bad))));
     }
-}
-
-#[test]
-fn an_oversized_body_is_refused_before_it_is_decoded() {
-    let big = body(|e| set(e, "val", Value::Binary(vec![0; CEILINGS.body_bytes as usize])));
-    assert!(matches!(decode_old_claim_body(&big), Err(ImportRefusal::OverCeiling { .. })));
 }

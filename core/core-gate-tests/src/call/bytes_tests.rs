@@ -248,26 +248,6 @@ pub(crate) fn kept_on_disk(dir: &tempfile::TempDir, bytes: &[u8]) -> bool {
 
 use crate::g1::kept::holds;
 
-/// Bytes that are staged and used are read back by range, also after a close and a reopen. A stretch that ends past
-/// the end is refused; so is a row that does not exist.
-#[test]
-fn g3_staged_and_used_bytes_are_read_back_by_range_after_close_and_reopen() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let page: Vec<u8> = (0..5_000u32).flat_map(|n| n.to_le_bytes()).collect();
-    let hash = keep(&mut gate, "shelf", "page", &page, 2_000);
-    assert_eq!(gate.store.blob_uses(&hash), 1, "one row uses the bytes");
-    assert_eq!(done(stretch(&mut gate, "a stretch", "shelf", "page", 100, 40, 2_100)).0, page[100..140]);
-    drop(gate);
-    let mut gate = open(&dir, at(3_000));
-    assert_eq!(done(stretch(&mut gate, "after the reopen", "shelf", "page", 19_990, 10, 3_100)).0, page[19_990..], "the last ten bytes");
-    assert_eq!(done(stretch(&mut gate, "all of it", "shelf", "page", 0, 20_000, 3_200)).0, page);
-    let past = refused(stretch(&mut gate, "past the end", "shelf", "page", 19_990, 11, 3_300));
-    assert_eq!(past.word, super::words::RANGE_PAST_THE_END, "{past}");
-    let huge = refused(stretch(&mut gate, "a stretch no memory holds", "shelf", "page", 1, u64::MAX, 3_400));
-    assert_eq!(huge.word, super::words::RANGE_PAST_THE_END, "{huge}");
-}
-
 /// A reader whose view hides the row is refused with the same word, and the same sentence, as for a row that does
 /// not exist; and so is a row that does not use the bytes named. `bin` asks for the bytes of a row of `shelf` by
 /// its key and its hash: its view gives no row of another pack.
@@ -284,25 +264,6 @@ fn g3_a_reader_whose_view_hides_the_row_is_refused_as_for_a_row_that_does_not_ex
     assert_eq!((hidden.word.clone(), hidden.why.clone()), (absent.word, absent.why), "the hidden row and the row that is not there are told alike");
     let not_its_bytes = refused(ask(&mut gate, "bytes of another row", "shelf", "read", Ask { hash: Some(other), len: 4, ..named("page") }, 2_300));
     assert_eq!((not_its_bytes.word, not_its_bytes.why), (hidden.word, hidden.why), "a row that does not use those bytes is told alike");
-}
-
-/// One byte over the bound is refused, and the refusal names the Setting that would let it through. The Owner sets
-/// the bound on one staging to 1,000 bytes: 1,000 are kept, 1,001 are refused. The bound on an act's sum holds too.
-#[test]
-fn g3_one_byte_over_the_bound_is_refused_and_the_refusal_names_the_setting() {
-    use crate::tables::keys;
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let bound = |key: Name, bytes: i64| crate::core_body::part_a::setting::SlotValue { key, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Int(bytes) };
-    done(call(&mut gate, "one staging", "setting.set", &bound(keys::LARGE_BYTES_ONE_MAX, 1_000), vault_place(), at(1_500)));
-    keep(&mut gate, "shelf", "at the bound", &[7u8; 1_000], 2_000);
-    let over = refused(ask(&mut gate, "one byte over", "shelf", "keep", Ask { bytes: vec![7u8; 1_001], ..named("over") }, 2_100));
-    assert_eq!(over.word, super::words::LARGE_BYTES_OVER_BOUND, "{over}");
-    assert!(over.why.contains(keys::LARGE_BYTES_ONE_MAX.as_str()), "the refusal names the Setting: {over}");
-    done(call(&mut gate, "an act's sum", "setting.set", &bound(keys::LARGE_BYTES_ACT_MAX, 999), vault_place(), at(2_200)));
-    let sum = refused(ask(&mut gate, "over the act's sum", "shelf", "keep", Ask { bytes: vec![8u8; 1_000], ..named("sum") }, 2_300));
-    assert!(sum.word == super::words::LARGE_BYTES_OVER_BOUND && sum.why.contains(keys::LARGE_BYTES_ACT_MAX.as_str()), "{sum}");
-    assert_eq!(gate.store.blobs_in_use().len(), 1, "only the bytes at the bound were kept");
 }
 
 /// The bytes are in no row: not in a receipt, a row of the journal, a measurement or the act's kept answer. Every

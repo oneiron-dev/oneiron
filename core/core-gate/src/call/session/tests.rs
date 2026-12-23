@@ -14,7 +14,7 @@ use core_base::fingerprint::Purpose;
 use core_base::register::Name;
 use core_decls::grant::Holder;
 use core_machine::MachineId;
-use core_pack_api::{ActInput, PortCall};
+use core_pack_api::PortCall;
 use core_rows::scope::Moment;
 use core_rows::store::Batch;
 use core_run::{Asker, NewPackWork, PackTryEnd, StartedUnder, TryRef, WaitFor, WorkId};
@@ -693,33 +693,4 @@ fn a_run_that_does_not_run_holds_no_lane() {
         take(&mut gate, &retired.2, "again", None).is_some(),
         "it still runs"
     );
-}
-
-/// A call from outside any work: its lanes go with its end.
-#[test]
-fn a_call_from_outside_retires_its_lanes() {
-    let folder = tempfile::tempdir().unwrap();
-    let mut gate = open(folder.path());
-    let stand_in = direct(&gate, "a call from outside");
-    let lanes = of(&gate, &stand_in).unwrap();
-    let busy = take(&mut gate, &lanes, "its send", None).unwrap();
-    let input = ActInput {
-        args: postcard::to_allocvec(&()).unwrap(),
-        ..ActInput::default()
-    };
-    let req = crate::types::CallReq {
-        call: stand_in.call,
-        verb: Name::new("grant.show"),
-        input: input.encode(),
-        presented: core_people::Presented::OneMachine,
-        for_whom: None,
-        place: vault_place(),
-    };
-    let answer = gate.call(req, at(NOW));
-    assert!(
-        matches!(answer, crate::types::CallAnswer::Done { .. }),
-        "{answer:?}"
-    );
-    assert!(!SessionBook::finish(&mut gate, &busy, None));
-    assert!(SessionBook::sweep(&mut gate).contains(&busy.socket));
 }

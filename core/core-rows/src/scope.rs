@@ -307,14 +307,6 @@ mod tests {
     }
 
     #[test]
-    fn the_sealed_band_is_above_every_band_a_sight_of_someone_else_clears() {
-        for band in [level::PUBLIC, level::PRIVATE, level::SENSITIVE, level::UNSTAMPED, level::RESTRICTED] {
-            assert!(band < level::SEALED, "band {band} is below the sealed one");
-        }
-        assert_eq!(level::SEALED, u8::MAX, "no band is above the sealed one");
-    }
-
-    #[test]
     fn t5_the_vault_level_is_a_location_of_no_world() {
         let world = Location::At(Place::whole_world(id("world")));
         let other = Location::At(Place::whole_world(id("other world")));

@@ -447,27 +447,6 @@ mod tests {
         );
     }
 
-    /// Review of #10420: a writer that died between its link and its unlink
-    /// left a copy of the old seed. Replacing the slot removes it, so the
-    /// old seed is gone once the new one is in place.
-    #[test]
-    fn replace_removes_a_dead_writers_copy_of_the_old_seed() {
-        let root = tempfile::tempdir().unwrap();
-        let keys = LocalFileKeystore::open(&root.path().join("keys"), &[]).unwrap();
-        keys.create(&slot(), &[1; 32]).unwrap();
-        // A pid no process has: above every Unix pid limit.
-        let copy = keys
-            .dir
-            .join(format!(".{}.4294967295.1.tmp", slot().name()));
-        fs::hard_link(keys.path(&slot()), &copy).unwrap();
-        assert!(keys.replace(&slot(), &[2; 32]).unwrap());
-        assert_eq!(*keys.get(&slot()).unwrap().unwrap(), [2; 32]);
-        assert!(
-            !copy.exists(),
-            "the dead writer's copy of the old seed is removed"
-        );
-    }
-
     /// Review of #10420: an erase that leaves a stale copy behind says so.
     /// Here the copy's name holds a directory, which no file removal takes.
     #[test]

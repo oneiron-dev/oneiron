@@ -2,7 +2,6 @@
 
 use super::*;
 use core_rows::act::MadeWith;
-use proptest::prelude::*;
 
 fn keep(a: &Bench, t: TryId, model: Option<(&str, Option<&str>)>, kit: Option<Id>, now: u64) -> Result<Batch, Refusal> {
     let model = model.map(|(model, named)| (model.to_string(), named.map(str::to_string)));
@@ -31,7 +30,4 @@ fn a_next_try_says_what_the_try_it_goes_on_from_kept_until_its_own_steps_name_on
     assert_eq!(a.tr(t1).made_with(), says("stand-in/a@1", "kit 1"), "and the row of the first try is as it was");
     let other = a.running(new_work("another", effect()), 6);
     assert_eq!(made_with_so_far(&a.view(), &a.tr(other)), (None, None), "a try of another work says none");
-}
-
-proptest! {
 }

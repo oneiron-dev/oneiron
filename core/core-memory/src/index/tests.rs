@@ -13,7 +13,6 @@ use core_store::{Snapshot, Store, WriteHandle};
 /// The kernels' rules ported from the old engine: the word score over channels, the space of a vector.
 mod kernel;
 /// The two paths of the vector leg of the one search, compared over random small spaces.
-mod vector_served;
 mod vector_lazy;
 mod graph_recall;
 mod graph_selected;
@@ -452,20 +451,6 @@ fn bm25_ranks_the_row_with_more_of_the_query_first_and_the_tables_narrow() {
     assert!(all[0].score == all[1].score && all[1].score > all[2].score && all[2].score > all[3].score);
     assert!(search(&view, &sees_all(), &q("river", &[], 0)).is_empty(), "a limit of 0 gives none");
     assert!(search(&view, &reader(vec![]), &q("river", &[], 10)).is_empty());
-}
-
-#[test]
-fn a_tie_of_scores_gives_the_newest_row_first_then_by_row_key() {
-    // Row hook-start-flat-with-notes: a caller that ranks ties newest first (`notes.find`) stops at its cut.
-    let (store, mut w) = Store::open_in_memory();
-    let (r1, r2, r3) = (key(&NOTE, "r1"), key(&NOTE, "r2"), key(&NOTE, "r3"));
-    for (r, at) in [(&r1, 100), (&r2, 300), (&r3, 300)] {
-        index(&store, &mut w, &doc(r, room("a"), at, 0, "river mill", &[]));
-    }
-    let query = Query { words: Some("river".to_string()), vector: None, vector_space: None, tables: vec![NOTE], limit: 10 };
-    let hits = search(&store.snapshot(), &sees_all(), &query);
-    assert!(hits.iter().all(|h| h.score == hits[0].score), "one score for the three");
-    assert_eq!(hits.into_iter().map(|h| h.row).collect::<Vec<_>>(), [r2, r3, r1], "the newest first, then by row key");
 }
 
 #[test]

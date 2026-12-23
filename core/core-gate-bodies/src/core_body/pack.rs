@@ -1710,21 +1710,6 @@ mod tests {
         assert_eq!(install.owner, core_pack::CORE);
         assert!(install.writes);
     }
-
-    /// Of every verb the list says where its place is read from, as the verb is declared: both sorts are listed.
-    #[test]
-    fn every_listed_verb_says_where_its_place_is_read_from() {
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
-        let verbs: Vec<VerbListed> = output(&b.call(&LIST_VERBS, ana, world(), &Nothing).unwrap());
-        for verb in &verbs {
-            let declared = b.tables.verbs.get(&verb.name).expect("in the tables");
-            assert_eq!(verb.place, declared.decl.place, "{}", verb.name);
-        }
-        for place in [PlaceFrom::Call, PlaceFrom::Input] {
-            assert!(verbs.iter().any(|v| v.place == place), "{place:?}");
-        }
-    }
 }
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).

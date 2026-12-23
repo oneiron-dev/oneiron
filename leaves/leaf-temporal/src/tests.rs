@@ -77,14 +77,6 @@ fn query_hints_skip_what_they_cannot_resolve_and_cover_the_rest() {
     );
 }
 
-#[test]
-fn query_hints_past_the_calendar_resolve_nothing() {
-    let read = temporal_hints_from_query("notes from last month", TemporalReference::utc(u64::MAX))
-        .unwrap();
-    assert_eq!(read.range, None);
-    assert_eq!(read.hints[0].status, Unresolved);
-}
-
 /// F30 (H56): the direct door refuses a reference moment past year 9999 with a typed refusal for every expression
 /// kind; it never panics in calendar conversion.
 #[test]

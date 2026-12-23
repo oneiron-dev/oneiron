@@ -511,6 +511,47 @@ mod tests {
         assert_eq!(refused.unwrap_err().word, words::LOG_LINE_ALTERED);
     }
 
-    proptest::proptest! {
+    /// A roster is one making: its id is the fingerprint of its making, so two acts that make
+    /// one id carry one roster and the first to arrive chooses nothing; a making that names
+    /// the id with another place, or one written after the roster's own acts, counts for
+    /// nothing. The same in every order of arrival.
+    #[test]
+    fn a_roster_is_one_making_in_every_order_of_arrival() {
+        let (owner, member, guest) = (id("owner"), id("member"), id("guest"));
+        let place = |name: &str| Place { relationship: Axis::One(id(name)), ..Place::whole_world(id("world")) };
+        let made = RoomRoster::make_at(place("the room's place"), RoomRoles::shipped(), &human(owner), Moment(1)).unwrap().roster;
+        let room = made.room();
+        let added = made.add(&human(owner), member, History::Full, None, Moment(2)).unwrap();
+        let more = added.roster.add(&human(owner), guest, History::Full, None, Moment(3)).unwrap();
+        let elsewhere = RoomRoster::make(room, place("another place"), RoomRoles::shipped(), &human(owner), Moment(1)).unwrap().roster;
+        // The graph has the shape a vault's log takes: every act is written after an act of
+        // the log (here an act of another notion, `root`), and the numbers of one key rise by
+        // one along its own ancestry, so the acts written without knowing of each other are
+        // by three keys of the one mover.
+        let by_key = |key: &str, seq: u64, a: ActParts| ActParts { signer: id(key), seq, ..a };
+        let root = act(Name::new("test.another.notion"), 0, Vec::new(), &[]);
+        let first = by_key("one key", 1, act(ACT_ROOM_MADE, 1, head_payload(&made), &[&root]));
+        let again = by_key("another key", 1, act(ACT_ROOM_MADE, 2, head_payload(&made), &[&root]));
+        let line = by_key("one key", 2, act(ACT_ROOM_LINE, 3, line_payload(room, &added.line), &[&first]));
+        let after_both = by_key("one key", 3, act(ACT_ROOM_LINE, 4, line_payload(room, &more.line), &[&again, &line]));
+        let at_another_place = by_key("a third key", 1, act(ACT_ROOM_MADE, 5, head_payload(&elsewhere), &[&root]));
+        let made_after_its_line = by_key("another key", 2, act(ACT_ROOM_MADE, 6, head_payload(&made), &[&again, &line]));
+        let acts = [&first, &again, &line, &after_both, &at_another_place, &made_after_its_line];
+        // An act arrives after the acts it names: Vault proves an act's signed parents first.
+        for order in [[0, 1, 2, 3, 4, 5], [5, 4, 3, 2, 1, 0]] {
+            let (mut part, mut arrived) = (Rosters::default(), vec![root.id]);
+            while arrived.len() <= acts.len() {
+                for a in order.iter().map(|n| acts[*n]) {
+                    if !arrived.contains(&a.id) && a.parents.iter().all(|p| arrived.contains(&p.0)) {
+                        let _ = RosterActs.fold_act(&mut part, a, &person(owner));
+                        arrived.push(a.id);
+                    }
+                }
+            }
+            assert_eq!(part.rooms.len(), 1);
+            assert_eq!(&part.rooms[&room], &more.roster, "the room is its one making and the lines after it");
+            assert!(part.counted(&first.id) && part.counted(&again.id), "two acts that carry one making are one making");
+            assert!(!part.counted(&at_another_place.id) && !part.counted(&made_after_its_line.id));
+        }
     }
 }

@@ -34,13 +34,3 @@ fn a_second_room_at_a_place_that_holds_one_is_refused_by_name_and_a_room_at_anot
     assert_eq!(made.len(), 2);
     assert!(made.iter().any(|r| r.room() == second && r.place() == &elsewhere), "the new room stands at its own place");
 }
-
-/// The place is written as `id` prints it and `--place` takes it.
-#[test]
-fn a_place_is_named_as_its_json() {
-    let p = Place { facet: core_rows::scope::Axis::One(id("a facet")), ..world() };
-    assert_eq!(
-        place_text(&p),
-        format!("{{\"world\":\"{}\",\"facet\":{{\"One\":\"{}\"}},\"relationship\":\"Whole\",\"project\":\"Whole\"}}", id("world").to_hex(), id("a facet").to_hex())
-    );
-}

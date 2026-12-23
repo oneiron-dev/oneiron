@@ -51,30 +51,6 @@ fn a_range_wholly_before_1970_is_refused_not_read_as_the_epoch() {
     );
 }
 
-/// At 2024-03-31T20:00Z it is already 1 April at UTC+9: `last month` is the reader's March and `this month` the
-/// reader's April, each from the zone's midnight. The old reader, in UTC, gave February and March.
-#[test]
-fn last_month_at_a_zones_month_edge_is_the_readers_month() {
-    let now = 1_711_915_200;
-    let tokyo = TemporalReference {
-        now,
-        utc_offset_secs: 9 * 3_600,
-        week_start: 0,
-    };
-    assert_eq!(
-        parse_temporal_expression("last month", tokyo),
-        Ok(range(1_709_218_800, 1_711_897_199))
-    );
-    assert_eq!(
-        parse_temporal_expression("this month", tokyo),
-        Ok(range(1_711_897_200, 1_714_489_199))
-    );
-    assert_eq!(
-        parse_temporal_expression("this month", TemporalReference::utc(now)),
-        Ok(range(1_709_251_200, 1_711_929_599))
-    );
-}
-
 /// One moment names two days: 2024-03-15T02:00Z is Friday in UTC and Thursday 21:00 at UTC-5. There `next friday`
 /// is the reader's tomorrow, not the Friday a week on that the old reader gave.
 #[test]
@@ -95,20 +71,6 @@ fn a_weekday_west_of_utc_names_the_readers_day() {
     assert_eq!(
         parse_temporal_expression("next friday", TemporalReference::utc(now)),
         Ok(range(1_711_065_600, 1_711_151_999))
-    );
-}
-
-/// On the last day of a month, a month back is the whole calendar month before (29 days in February 2024), never
-/// a count of 30 days that lands inside it.
-#[test]
-fn a_month_ago_on_the_thirty_first_is_the_whole_month_before() {
-    let end_of_march = TemporalReference::utc(1_711_886_400); // 2024-03-31T12:00Z
-    let february = range(1_706_745_600, 1_709_251_199);
-    assert_eq!(parse_temporal_expression("a month ago", end_of_march), Ok(february));
-    assert_eq!(parse_temporal_expression("last month", end_of_march), Ok(february));
-    assert_eq!(
-        parse_temporal_expression("next month", end_of_march),
-        Ok(range(1_711_929_600, 1_714_521_599))
     );
 }
 

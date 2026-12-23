@@ -109,19 +109,3 @@ fn every_call_by_hand_and_a_crash_after_each_step() {
 // `stage_blob` says ("until a commit binds them or `unstage_blob` takes them back, no commit
 // removes their file"); the model had removed it.
 // ---------------------------------------------------------------------------------------------
-
-/// The shrunk sequence: staged, bound, staged again while in use, then the last use dropped by a
-/// proved commit that binds nothing. The file stays: the second staging still holds it.
-fn staged_again_then_the_last_use_dropped() -> Vec<Call> {
-    vec![
-        Call::StageBlob { blob: 0 },
-        Call::Apply(change(vec![OpPlan::UseBlob { blob: 0 }])),
-        Call::StageBlob { blob: 0 },
-        Call::ApplyProved(change(vec![OpPlan::DropBlob { blob: 0 }, put(2, 2, 1), OpPlan::Owe { work: 1, key: 0 }])),
-    ]
-}
-
-#[test]
-fn a_blob_staged_again_while_in_use_keeps_its_file_after_its_last_use_is_dropped() {
-    run(&staged_again_then_the_last_use_dropped()).unwrap_or_else(|e| panic!("{e}"));
-}

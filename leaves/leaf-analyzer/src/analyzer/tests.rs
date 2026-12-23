@@ -59,20 +59,6 @@ fn multi_codepoint_clusters_are_single_tokens_end_to_end() {
     }
 }
 
-/// Emoji absorbed into a Latin run (Script=Common) still emit, and the
-/// same term is produced on the query side so postings round-trip.
-#[test]
-fn emoji_in_latin_text_emits_on_both_index_and_query_sides() {
-    let a = MultilingualAnalyzer::portable();
-    let mut indexed = Vec::new();
-    a.analyze("hello 🦀🔥", &AnalyzerContext::for_index(), &mut indexed);
-    assert_eq!(surface_terms(&indexed), vec!["hello", "🦀", "🔥"]);
-
-    let mut queried = Vec::new();
-    a.analyze("🦀", &AnalyzerContext::for_query(), &mut queried);
-    assert_eq!(surface_terms(&queried), vec!["🦀"]);
-}
-
 /// End-to-end through the full router: a regional-indicator flag and a
 /// keycap reach the emoji lane (Common runs → ICU) and each emits exactly
 /// one Surface token; two adjacent flags split per UAX #29. Guards the

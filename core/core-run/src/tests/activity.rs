@@ -228,5 +228,3 @@ fn restart_records_a_lapse_or_an_unconfirmed_try_never_the_replacements_lease() 
         assert_eq!(h.review(7).lease_end, None);
     }
 }
-
-proptest::proptest! {}

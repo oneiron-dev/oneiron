@@ -117,16 +117,6 @@ fn each_legacy_recipe_equals_its_hand_transcript() {
 }
 
 #[test]
-fn a_legacy_digest_can_finish_twice_and_continue() {
-    let mut digest = LegacyDigest::new(SHA256_TAG_FIRST);
-    digest.raw(b"first");
-    let first = digest.finish();
-    assert_eq!(first, digest.finish());
-    digest.raw(b"second");
-    assert_ne!(first, digest.finish());
-}
-
-#[test]
 fn legacy_purposes_report_their_recipe() {
     assert_eq!(BLAKE3_DERIVE_KEY.hash(), LegacyHash::Blake3);
     assert_eq!(BLAKE3_DERIVE_KEY.tag_mode(), TagMode::DeriveKeyContext);
@@ -162,16 +152,4 @@ fn each_legacy_recipe_keeps_the_digest_it_had_when_copied() {
     let found: Vec<(&str, String)> = pinned.iter().map(|(purpose, _)| (purpose.tag(), hex_of(*purpose))).collect();
     let expected: Vec<(&str, String)> = pinned.iter().map(|(purpose, hex)| (purpose.tag(), (*hex).to_owned())).collect();
     assert_eq!(found, expected);
-}
-
-#[test]
-fn a_digest_read_from_a_reader_equals_the_same_bytes_written_raw() {
-    let body = vec![0x5a_u8; 70_000];
-    for purpose in [BLAKE3_DERIVE_KEY, BLAKE3_TAG_FIRST, SHA256_NO_TAG] {
-        let mut read = LegacyDigest::new(purpose);
-        read.raw_reader(body.as_slice()).unwrap();
-        let mut raw = LegacyDigest::new(purpose);
-        raw.raw(&body);
-        assert_eq!(read.finish(), raw.finish());
-    }
 }

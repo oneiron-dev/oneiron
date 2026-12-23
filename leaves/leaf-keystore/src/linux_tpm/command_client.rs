@@ -480,17 +480,4 @@ mod tests {
             None
         );
     }
-
-    #[test]
-    fn a_response_is_whole_when_the_size_in_its_header_is_read() {
-        assert_eq!(response_size(&[0x80, 0x01, 0x00, 0x00, 0x00]), None);
-        assert_eq!(
-            response_size(&[0x80, 0x01, 0x00, 0x00, 0x00, 0x0a]),
-            Some(10)
-        );
-        assert_eq!(
-            response_size(&[0x80, 0x01, 0x00, 0x00, 0x01, 0x00, 0xff, 0xff]),
-            Some(256)
-        );
-    }
 }

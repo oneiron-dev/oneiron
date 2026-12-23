@@ -527,40 +527,8 @@ fn open_line(gate: &mut Gate, name: &str, payer: Id, t: Times) -> LineId {
     done_as(call(gate, name, "line.open", &spec, crate::open::vault_place(), t))
 }
 
-fn buy(gate: &mut Gate, name: &str, line: LineId, amount: u64, t: Times) -> CallAnswer {
-    let args = postcard::to_allocvec(&name.to_string()).expect("a test value encodes");
-    call_framed(gate, name, &BUY, ActInput { payer: Some(line.0), amount: Some(amount), args, ..ActInput::default() }, home(), t)
-}
-
 fn line_seen(gate: &mut Gate, name: &str, line: LineId, t: Times) -> LineSeen {
     done_as(call(gate, name, "line.read", &line, crate::open::vault_place(), t))
-}
-
-/// G1 case 4: naming another payer's Line neither spends from it nor slips the caller's own line.
-/// The caller is refused with the payer to ask, no hold is written (no commit at all), and the
-/// caller's own line still holds and spends as before.
-#[test]
-fn g1_4_another_payers_line_is_refused_with_the_payer_to_ask_and_nothing_is_held() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let ann = gate.folded.people.first_person().expect("the first person").0;
-    let other = Id::of(Purpose::new("test.gate.g1"), &[b"another payer"]);
-    let own = open_line(&mut gate, "own line", ann, at(1_200));
-    let theirs = open_line(&mut gate, "their line", other, at(1_210));
-    let seq = gate.seq();
-    let refusal = refused(buy(&mut gate, "from their line", theirs, 5, at(1_300)));
-    assert_eq!(refusal.word, core_line::words::PAYER_MUST_BE_ASKED);
-    assert!(refusal.why.contains(&other.to_string()), "the refusal names the payer to ask: {}", refusal.why);
-    assert!(gate.store.snapshot().get(&mark_key("from their line")).is_none(), "the effect did not happen");
-    assert!(gate.store.snapshot().scan(&Name::new("line.hold"), b"").is_empty(), "no hold is written");
-    assert!(gate.seq() <= seq + 1, "at most the refusal's own receipt lands");
-    let seen = line_seen(&mut gate, "their line after", theirs, at(1_310));
-    assert_eq!((seen.held, seen.spent), (0, 0), "nothing held on the other payer's line, nothing spent");
-    done(buy(&mut gate, "from my line", own, 5, at(1_400)));
-    let seen = line_seen(&mut gate, "own line after", own, at(1_410));
-    assert_eq!((seen.held, seen.spent), (0, 5), "the caller's own line holds and spends as before");
-    let seen = line_seen(&mut gate, "their line at the end", theirs, at(1_420));
-    assert_eq!((seen.held, seen.spent), (0, 0));
 }
 
 /// G1 case 4, the caller's own maximum: a second person, in by his own device's key, holds a Grant

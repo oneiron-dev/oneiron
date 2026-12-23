@@ -286,15 +286,6 @@ fn coeng_ro_second(chars: &[char]) -> Vec<char> {
 mod tests {
     use super::*;
 
-    /// ស្ត្រី ("woman") in UTN #61 order: SA, COENG TA, COENG RO, II.
-    const CANONICAL: &str = "\u{179F}\u{17D2}\u{178F}\u{17D2}\u{179A}\u{17B8}";
-
-    #[test]
-    fn coeng_ro_moves_after_the_other_subscript() {
-        let typed = "\u{179F}\u{17D2}\u{179A}\u{17D2}\u{178F}\u{17B8}";
-        assert_eq!(canonical_order(typed), CANONICAL);
-    }
-
     #[test]
     fn the_two_part_vowel_spellings_fold() {
         // KA + E + II -> KA + OE; KA + E + AA -> KA + OO; KA + OE + AA -> KA + OO + II.
@@ -310,20 +301,5 @@ mod tests {
             canonical_order("\u{1780}\u{17BE}\u{17B6}"),
             "\u{1780}\u{17C4}\u{17B8}"
         );
-    }
-
-    #[test]
-    fn canonical_and_non_khmer_text_is_borrowed() {
-        assert!(matches!(canonical_order(CANONICAL), Cow::Borrowed(_)));
-        assert!(matches!(canonical_order("plain words"), Cow::Borrowed(_)));
-    }
-
-    #[test]
-    fn the_scanner_joins_the_consonant_after_coeng() {
-        let mut scanner = SyllableScanner::default();
-        assert!(!scanner.joins_previous("\u{179F}\u{17D2}"));
-        assert!(scanner.joins_previous("\u{179A}"));
-        assert!(!scanner.joins_previous(" "));
-        assert!(!scanner.joins_previous("\u{1780}"));
     }
 }

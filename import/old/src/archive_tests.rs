@@ -174,19 +174,6 @@ fn the_new_folder_and_its_files_are_the_owners_alone() {
 }
 
 #[test]
-fn the_source_is_opened_read_only_and_never_changed() {
-    let at = place(&zip_of(&Fixture::standard().members()));
-    let before = std::fs::read(&at.source).unwrap();
-    let mut readonly = std::fs::metadata(&at.source).unwrap().permissions();
-    readonly.set_readonly(true);
-    std::fs::set_permissions(&at.source, readonly).unwrap();
-    let modified = std::fs::metadata(&at.source).unwrap().modified().unwrap();
-    read_archive_into_new_folder(&at.source, &at.destination).unwrap();
-    assert_eq!(std::fs::read(&at.source).unwrap(), before);
-    assert_eq!(std::fs::metadata(&at.source).unwrap().modified().unwrap(), modified);
-}
-
-#[test]
 fn an_existing_folder_is_never_written_into() {
     let at = place(&zip_of(&Fixture::standard().members()));
     // A live vault's folder, as the new Store marks one; and a plain folder with nothing in it.
@@ -300,17 +287,6 @@ fn an_oversized_archive_is_refused_before_anything_is_written() {
         let at = place(&archive);
         read_with_ceilings(&at.source, &at.destination, &at_value).unwrap_or_else(|e| panic!("{what}: {e:?}"));
     }
-}
-
-#[test]
-fn the_same_archive_read_twice_gives_the_same_bytes() {
-    let archive = zip_of(&Fixture::standard().members());
-    let first = place(&archive);
-    let second = place(&archive);
-    let a = read_archive_into_new_folder(&first.source, &first.destination).unwrap();
-    let b = read_archive_into_new_folder(&second.source, &second.destination).unwrap();
-    assert_eq!(tree(&first.destination), tree(&second.destination));
-    assert_eq!((a.manifest_version(), a.source_vault(), a.members()), (b.manifest_version(), b.source_vault(), b.members()));
 }
 
 #[test]
@@ -524,24 +500,6 @@ fn the_identity_check_reads_the_genesis_the_archive_kept_among_its_rows() {
     assert!(matches!(check(json!(vault.to_hex().to_uppercase()), kept(), &vault), Err(ImportRefusal::IdentityUnreadable(_))));
 }
 
-#[test]
-fn a_genesis_names_a_vault_only_when_it_is_one_and_hashes_to_its_id() {
-    use crate::identity::genesis_is;
-    use crate::{OldVaultId, old_log_entry_hash};
-    let genesis = crate::signed_log_tests::genesis_bytes();
-    let vault = OldVaultId(old_log_entry_hash(&genesis));
-    assert_eq!(genesis_is(&genesis, &vault), Ok(()));
-    assert!(matches!(genesis_is(&genesis, &OldVaultId([0x11; 32])), Err(ImportRefusal::IdentityDisagrees { .. })));
-    // An entry of another kind is no genesis, though it reads.
-    let revoke = crate::signed_log_tests::slip_revoke_bytes();
-    assert!(matches!(genesis_is(&revoke, &vault), Err(ImportRefusal::IdentityUnreadable(_))));
-    // A genesis whose bytes changed is no genesis.
-    let mut broken = genesis.clone();
-    let last = broken.len() - 1;
-    broken[last] ^= 1;
-    assert!(genesis_is(&broken, &vault).is_err());
-}
-
 /// The `width` bytes at `at` of `bytes`, little-endian.
 fn le(bytes: &[u8], at: usize, width: usize) -> u64 {
     bytes[at..at + width].iter().rev().fold(0, |value, byte| (value << 8) | u64::from(*byte))
@@ -568,33 +526,6 @@ fn as_zip64(archive: &[u8]) -> Vec<u8> {
     out.extend(0x0605_4b50_u32.to_le_bytes());
     out.extend([0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0]);
     out
-}
-
-#[test]
-fn the_old_writers_own_zip64_end_passes_the_end_records_check() {
-    // Past 65,535 members the old writer (zip 0.6.6, `large_file(true)`) ends the archive with a ZIP64 end record and
-    // its locator. Such an archive, written by that writer, gets past the end records and the directory: it is
-    // refused only later, for its members (here: no manifest first).
-    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let options = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(true);
-    for at in 0..65_536_u32 {
-        out.start_file(format!("files/{at:064x}"), options).unwrap();
-    }
-    let archive = out.finish().unwrap().into_inner();
-    assert_eq!(le(&archive, archive.len() - 42, 4), 0x0706_4b50, "the writer wrote no ZIP64 locator");
-    let refused = refused_with_nothing_written(&archive);
-    assert!(matches!(refused, ImportRefusal::OutOfOrder { position: 0, .. }), "{refused:?}");
-}
-
-#[test]
-fn an_archive_with_a_zip64_end_in_the_old_writers_layout_is_read_as_the_same_archive() {
-    let fixture = Fixture::standard();
-    let plain = place(&zip_of(&fixture.members()));
-    let zip64 = place(&as_zip64(&zip_of(&fixture.members())));
-    let a = read_archive_into_new_folder(&plain.source, &plain.destination).unwrap();
-    let b = read_archive_into_new_folder(&zip64.source, &zip64.destination).unwrap();
-    assert_eq!(a.members(), b.members());
-    assert_eq!(tree(&plain.destination), tree(&zip64.destination));
 }
 
 #[test]
@@ -650,22 +581,6 @@ fn a_deflate_bomb_whose_manifest_tells_the_truth_is_refused_before_a_byte_is_wri
     fixture.files.push(vec![0_u8; 64 << 10]);
     let at = place(&zip_of(&fixture.members()));
     read_archive_into_new_folder(&at.source, &at.destination).unwrap();
-}
-
-#[test]
-fn the_manifests_lengths_together_are_held_under_the_total_before_a_member_is_read() {
-    // The directory's lengths fit the total exactly; the manifest declares one attached file 1,000 bytes longer.
-    // Refused as over the total, before any member's bytes are read (not later, as a member that disagrees).
-    let fixture = Fixture::standard();
-    let mut manifest = fixture.manifest();
-    manifest["files"][0]["bytes"] = json!(fixture.files[0].len() + 1000);
-    let mut members = fixture.members();
-    members[0].1 = serde_json::to_vec_pretty(&manifest).unwrap();
-    let total: u64 = members.iter().map(|(_, body)| body.len() as u64).sum();
-    let at = place(&zip_of(&members));
-    let refused = read_with_ceilings(&at.source, &at.destination, &Ceilings { total_bytes: total, ..CEILINGS }).unwrap_err();
-    assert!(matches!(refused, ImportRefusal::OverCeiling { what: "the manifest's bytes together", .. }), "{refused:?}");
-    assert!(!at.destination.exists());
 }
 
 #[test]

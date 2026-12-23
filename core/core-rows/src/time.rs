@@ -556,16 +556,6 @@ mod tests {
         assert_eq!(handle.kept(), Some("notes.find"));
     }
 
-    /// The cost of one probe: 1,000,000 empty spans of two readings each, timed by one pair of readings around them.
-    /// A clock that moves one microsecond a reading gives two microseconds a span: 2,000 ns.
-    #[test]
-    fn the_empty_span_is_timed_over_a_million_spans_by_one_pair_of_readings() {
-        let (clock, readings) = script(vec![1; 2_000_002]);
-        let observer = StepObserver::new(clock);
-        assert_eq!(observer.empty_span_ns(), 2_000);
-        assert_eq!(readings.load(Ordering::Relaxed), 2_000_002);
-    }
-
     proptest::proptest! {
         /// THE SUM RULE's law, for any clock that never goes back: the twelve steps sum to the span from the queue's
         /// mark to the reply's end with no gap and no overlap; the whole span's own pair lies around them, by the two

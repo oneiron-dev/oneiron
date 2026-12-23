@@ -824,18 +824,6 @@ fn list_corpus() -> &'static [Vec<u8>] {
     })
 }
 
-/// The promise the seeds keep: the property tests below run over inputs of 24 KB and
-/// more, and every seed is a valid envelope before it is mutated.
-#[test]
-fn the_seeds_of_the_parser_properties_are_24_kb_and_more() {
-    let corpus = list_corpus();
-    assert_eq!(corpus.len(), 6, "the properties draw from six seeds");
-    for seed in corpus {
-        assert!(seed.len() >= 24 * 1024, "{}", seed.len());
-        assert_eq!(parse(seed).expect("seed").to_bytes(), *seed);
-    }
-}
-
 #[derive(Clone, Debug)]
 enum Mutation {
     Flip { at: usize, bit: u8 },

@@ -433,6 +433,52 @@ fn a_seal_above_its_sources_proves_nothing_once_its_level_is_lowered() {
     }
 }
 
+/// What a row once read of a source stays: neither its next lineage nor the source's own seal in the same batch says less.
+#[test]
+fn an_older_stricter_reading_of_a_source_is_not_lowered() {
+    let mut bench = Bench::new();
+    let source = bench.page("source", level::PUBLIC);
+    let row = card("row");
+    let read_at = |level| lineage(&[(&source, seen(level))]);
+    let strict = level::RESTRICTED;
+    bench
+        .seal(&row, &read_at(level::SENSITIVE), strict)
+        .unwrap();
+    for (mark, sealed) in [
+        (seen(level::PRIVATE), false),
+        (SourceMark::Unknown, false),
+        (seen(level::SENSITIVE), true),
+        (seen(level::RESTRICTED), true),
+    ] {
+        let answer = bench.seal(&row, &lineage(&[(&source, mark)]), strict);
+        assert_eq!(answer.is_ok(), sealed, "{answer:?}");
+    }
+
+    // Both rows written again in one batch, the first sealed as public: the second read it unsealed once.
+    let [first, second] = ["first", "second"].map(card);
+    let written = |at| SourceMark::Seen {
+        place: here(),
+        written: Moment(at),
+        level: level::UNSTAMPED,
+    };
+    let both = |at| {
+        let batch = card_batch(&first, &format!("words {at}"), &Lineage::default());
+        batch.and(card_batch(
+            &second,
+            "words",
+            &lineage(&[(&first, written(at))]),
+        ))
+    };
+    let at = bench.at + 1;
+    bench.apply(both(at));
+    let mut again = both(at + 1);
+    let rows = bench.rows();
+    let mut seal = |key, band| seal_word_band(&rows, &mut again, key, &stamp(at + 1), band);
+    seal(&first, level::PUBLIC).unwrap();
+    assert!(seal(&second, level::PUBLIC).is_err());
+    seal(&second, level::UNSTAMPED).unwrap();
+}
+
 /// Rows written from each other in one batch are sealed in their order, and an unsealed one on the way holds up what
 /// stands on it.
 #[test]

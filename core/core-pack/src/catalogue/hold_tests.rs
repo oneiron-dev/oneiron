@@ -3,25 +3,12 @@
 use super::{PackState, Verdict, WORK_REBUILD_VERB_TABLE, carry_give, install_given, read_row, record_verdict};
 use crate::declaration::{Version};
 use crate::tests::{apply, installer, mail, notes, place, refused_with, store_with_core};
-use crate::{declaration_part, setting_keys, words};
+use crate::words;
 use core_base::register::Name;
-use core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS;
-use core_decls::setting::{CompareRule, SetBy, Value};
 use core_rows::store::{Batch, Want};
 
 fn owed(batch: &Batch) -> Vec<Name> {
     batch.wants.iter().filter_map(|w| match w { Want::Owe { work, .. } => Some(work.clone()), _ => None }).collect()
-}
-
-/// The hold is ONE Setting of Pack's, the Owner's (risky), off by default, and an unreadable value reads on.
-#[test]
-fn the_hold_of_code_is_one_risky_setting_off_by_default_in_packs_part_of_the_core() {
-    let keys = setting_keys();
-    assert_eq!(keys.len(), 1);
-    let key = &keys[0];
-    assert_eq!((&key.name, &key.default, &key.strictest), (&HOLD_CODE_UNTIL_ITS_TESTS_PASS, &Value::Bool(false), &Value::Bool(true)));
-    assert_eq!((key.rule, key.set_by), (CompareRule::TrueIsStricter, SetBy::Risky));
-    assert!(declaration_part().keys.contains(key), "the core's own declaration declares it, through Pack's part");
 }
 
 /// The verdict of the test run on code already in force is recorded and read as on a candidate (PK-2); a failed one

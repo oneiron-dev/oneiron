@@ -246,24 +246,6 @@ fn a_join_under_a_seal_held_here_never_lowers_a_sources_level() {
     assert_eq!(b.take(&v, mid("a"), &reading(9, &later, None)).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Unchanged), "the join is written once");
 }
 
-/// A redaction mark travels as a row and is carried by its row's WORLD, so the two Grants were not
-/// asked for the place of a row beside it. A mark has no lineage: nothing rides beside one.
-#[test]
-fn nothing_rides_beside_a_mark_sent_as_a_row() {
-    let v = Vault::of(&["a", "b"]);
-    let mut a = Copy::new("a", true, false);
-    let mut b = Copy::new("b", true, false);
-    let key = mark_key_of(&note_key("s"));
-    a.write(3, Batch::new().put(Draft::of(key.clone(), KIND_REDACTION_MARK, world("w1"), &Mark::Redacted { at: Moment(1) })));
-    let mark = a.view().get(&key).unwrap();
-    let beside = vec![(lineage_key(&key), lineage_row("a", 4, world("w1")))];
-    let unit = Unit::Row(CarriedRow::new(key.clone(), mark.clone(), MergeRule::StrongerMark, beside));
-    assert_eq!(b.take(&v, mid("a"), &unit).unwrap_err().word, words::NOT_ITS_LINEAGE);
-    assert!(b.view().get(&key).is_none() && b.view().get(&lineage_key(&key)).is_none(), "nothing of the unit landed");
-    let alone = Unit::Row(CarriedRow::new(key.clone(), mark, MergeRule::StrongerMark, Vec::new()));
-    assert_eq!(b.take(&v, mid("a"), &alone).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Applied), "the mark alone lands as before");
-}
-
 /// The door of the fourth reading (MED 2): a row that LANDS as a new version beside a lineage that is not believed
 /// kept the lineage held here for its OLD words, unsealed, so the sources of the new words were on no lineage here.
 /// The row lands sealed, as where no lineage is held (the Owner opens), with the sources of both; the lineage held

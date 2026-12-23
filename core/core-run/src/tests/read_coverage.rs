@@ -2,7 +2,7 @@
 //! one Store.
 
 use super::*;
-use proptest::prelude::*;
+use crate::read_coverage::merged;
 
 fn source(k: &[u8]) -> RowKey {
     RowKey::new(Name::new("memory.row"), k.to_vec())
@@ -35,7 +35,10 @@ fn a_served_entry_written_before_the_part_existed_still_reads_and_a_whole_row_is
     assert_eq!(core_rows::form::decode::<Served>(&part), Ok(shown(b"a", "v", Some((3, 9)))));
 }
 
-proptest! {
+/// Every unit that was served is counted once: the merged ranges are in order and do not touch.
+#[test]
+fn merged_ranges_hold_each_served_unit_exactly_once() {
+    assert_eq!(merged(vec![(5, 7), (2, 4), (0, 2), (6, 9), (3, 3), (12, 13)]), [(0, 4), (5, 9), (12, 13)]);
 }
 
 #[test]

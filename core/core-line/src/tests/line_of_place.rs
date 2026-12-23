@@ -3,9 +3,9 @@
 //! payer to be asked (gate G1's case 4 for a line the act did not name).
 
 use super::*;
+use crate::place::nearest_line;
 use core_rows::scope::Axis;
 use core_rows::store::Draft;
-use proptest::prelude::*;
 
 fn project(name: &str) -> Place {
     Place { project: Axis::One(id(name)), ..Place::whole_world(id("world")) }
@@ -38,8 +38,20 @@ impl World {
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+/// The nearest line of the unit is found, whatever the order of the rows; of two equally near none is picked, and both are named.
+#[test]
+fn the_nearest_line_of_the_unit_is_found_and_two_equally_near_are_refused_by_name() {
+    let (place, above) = chain();
+    let of = |rows: &[LineRow]| nearest_line(rows.to_vec(), &place, &above, &usd().name);
+    let (near, left, right) = (row(0, 1, usd(), 0), row(1, 2, usd(), 1), row(2, 3, usd(), 0));
+    let (other_unit, elsewhere) = (row(3, 0, credit(), 0), row(4, 4, usd(), 0));
+    for rows in [[&left, &near, &other_unit], [&other_unit, &near, &left]] {
+        assert_eq!(of(&rows.map(Clone::clone)).unwrap().unwrap().line, near.line);
+    }
+    let refused = of(&[left.clone(), right.clone()]).unwrap_err();
+    assert_eq!(refused.word, words::TWO_LINES_OF_PLACE);
+    assert!([left, right].iter().all(|l| refused.why.contains(&l.line.0.to_string())), "{}", refused.why);
+    assert_eq!(of(&[other_unit, elsewhere]), Ok(None), "another unit's, and one that is not above the place");
 }
 
 /// The reach of the lookup's refusal for a row that does not read: the lookup reads every line row of the machine,

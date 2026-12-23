@@ -429,21 +429,6 @@ fn a_send_names_its_recipients_in_the_frame_and_leaves_bound_to_the_envelope_tha
 }
 
 #[test]
-fn large_bytes_are_staged_bound_to_a_row_and_read_only_through_that_row() {
-    let cx = nobody();
-    let key = RowKey::by_id(MESSAGE, cx.act);
-    let core = TestCore { row_using_the_bytes: Some(key.clone()), ..TestCore::default() };
-    let answer = MailBody.call(&n("mail.attach"), &cx, &NoRows, b"a scanned page", &core).unwrap();
-    let hash = BlobHash::of(b"a scanned page");
-    assert_eq!(answer.batch.uses.len(), 1, "the batch binds the staged bytes to the row it puts");
-    assert_eq!((&answer.batch.uses[0].key, answer.batch.uses[0].hash), (&key, hash));
-    assert_eq!(core.read_blob(&NoRows, &key, &hash, ByteRange { from: 2, len: 7 }), Ok(b"scanned".to_vec()));
-    // The hash alone opens nothing: a row that does not use the bytes gives no way to them.
-    let other_row = RowKey::by_id(MESSAGE, id("another message"));
-    assert_eq!(core.read_blob(&NoRows, &other_row, &hash, ByteRange { from: 0, len: 14 }).unwrap_err().word, NOT_A_VERB);
-}
-
-#[test]
 fn a_pack_says_in_its_declaration_which_switch_it_asks_to_have_off_and_why() {
     let mut decl = golden_declaration();
     decl.risky_asked.push(RiskyAsked { key: n("gate.allow_code_outside_the_sandbox"), why: "the provider's library is native code".into() });

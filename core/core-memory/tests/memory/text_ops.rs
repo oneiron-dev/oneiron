@@ -9,7 +9,6 @@ use core_memory::text_ops::{KIND_DOCUMENT_OP, OpRow, op_key, read_at};
 use core_memory::*;
 use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
 use core_rows::store::{Batch, View, Want};
-use proptest::prelude::*;
 
 /// A page whose document reads `text`, put through the old door (one edit of the old form).
 pub(super) fn a_page(v: &mut Vault, origin: &str, text: &str) -> DocumentId {
@@ -47,10 +46,6 @@ pub(super) fn two_machines(text: &str) -> (Vault, Vault, DocumentId) {
     let doc = a_page(&mut a, "act-1/page", text);
     assert_eq!(a_page(&mut b, "act-1/page", text), doc);
     (a, b, doc)
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
 }
 
 /// An erase begun on an operation, its row then rewritten emptied (its words gone, its length kept), as an

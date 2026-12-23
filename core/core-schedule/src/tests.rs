@@ -611,35 +611,6 @@ mod switch;
 
 mod install {
     //! Card T17: a pack's declared jobs and their first due rows, a part of the install's one batch.
-
-
-    use proptest::prelude::*;
-
-    #[derive(Clone, Debug)]
-    enum Shape {
-        Every { period_ms: u64, first: Option<i64> },
-        Cadence { period_ms: u64 },
-        Deadline,
-        PerArming,
-    }
-
-    fn shape() -> impl Strategy<Value = Shape> {
-        prop_oneof![
-            (1u64..10_000, proptest::option::of(-5_000i64..5_000))
-                .prop_map(|(period_ms, first)| Shape::Every { period_ms, first }),
-            (1u64..10_000).prop_map(|period_ms| Shape::Cadence { period_ms }),
-            Just(Shape::Deadline),
-            Just(Shape::PerArming),
-        ]
-    }
-
-    /// A pack's declaration of up to six jobs, with what each says of power, place, "paid" and the home machine.
-    fn declared() -> impl Strategy<Value = Vec<(Shape, bool, bool, bool, bool)>> {
-        proptest::collection::vec((shape(), any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()), 0..6)
-    }
-
-    proptest! {
-    }
 }
 
 mod wall_time {

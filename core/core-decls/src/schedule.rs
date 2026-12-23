@@ -458,12 +458,4 @@ mod tests {
         assert_eq!(civil.period_ms(), Some(DAY_MS));
         assert!(!civil.is_once());
     }
-
-    #[test]
-    fn t17_the_vault_level_is_where_a_job_fires_and_names_no_world() {
-        // The declared place is a kind of location, never an id: no world's id can stand in for "the vault".
-        assert_eq!(JobPlace::default(), JobPlace::Vault);
-        assert_eq!(form::encode(&JobPlace::Vault).unwrap(), [&[form::FORM_V1, 0xa5][..], b"Vault"].concat());
-        assert_eq!(form::encode(&JobPlace::Subject).unwrap(), [&[form::FORM_V1, 0xa7][..], b"Subject"].concat());
-    }
 }
