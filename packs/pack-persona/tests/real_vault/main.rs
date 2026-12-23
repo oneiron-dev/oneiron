@@ -95,21 +95,3 @@ fn a_proposed_style_leaves_the_acting_value_unchanged_until_the_person_accepts_i
     let _: ExpressionWritten = did(&mut vault, Some(ada), verbs::EXPRESSION_ACCEPT, &ExpressionRef { claim: terse });
     assert_eq!(values(&mut vault, Some(ada), her), [(ExpressionValue::Style("terse".into()), SaidBy::Inferred)], "from her accept on the proposed style acts");
 }
-
-/// The port's forms are spelt again in this crate (a pack names no other pack): one request and one answer encode
-/// byte for byte as the offering pack's own forms do.
-#[test]
-fn a_section_request_and_a_section_answer_are_byte_for_byte_the_boards_forms() {
-    use pack_context_board::forms as theirs;
-    use pack_persona::forms::board as ours;
-    let key = RowKey::new(Name::new("memory.claim"), vec![7; 66]);
-    let person = Id::of(TEST, &[b"a person"]);
-    let our_request = ours::SectionRequest { part: ours::Part::State, message: Some("hello".into()), budget_tokens: 900, rows_max: 12, after: Some(key.clone()), layout: ours::SectionLayoutState { folded: true, keep: vec![key.clone()], who: Some(ours::WhoFilter::Class(ours::ActorClass::Agent)), status: vec!["open".into()] } };
-    let their_request = theirs::SectionRequest { part: theirs::Part::State, message: Some("hello".into()), budget_tokens: 900, rows_max: 12, after: Some(key.clone()), layout: theirs::SectionLayoutState { folded: true, keep: vec![key.clone()], who: Some(theirs::WhoFilter::Class(theirs::ActorClass::Agent)), status: vec!["open".into()] } };
-    assert_eq!(postcard::to_allocvec(&our_request).unwrap(), postcard::to_allocvec(&their_request).unwrap());
-    let our_cells = vec![ours::Cell { label: "person".into(), value: ours::CellValue::Person(person) }, ours::Cell { label: "language".into(), value: ours::CellValue::Text("ja".into()) }];
-    let their_cells = vec![theirs::Cell { label: "person".into(), value: theirs::CellValue::Person(person) }, theirs::Cell { label: "language".into(), value: theirs::CellValue::Text("ja".into()) }];
-    let our_answer = ours::SectionAnswer { rows: vec![ours::TypedRow { key: key.clone(), cells: our_cells, verbs: vec![verbs::EXPRESSION_GET], pinned: true }], total: 3, counts: vec![ours::Count { label: "open".into(), count: 2, rows: vec![key.clone()] }] };
-    let their_answer = theirs::SectionAnswer { rows: vec![theirs::TypedRow { key: key.clone(), cells: their_cells, verbs: vec![verbs::EXPRESSION_GET], pinned: true }], total: 3, counts: vec![theirs::Count { label: "open".into(), count: 2, rows: vec![key] }] };
-    assert_eq!(postcard::to_allocvec(&our_answer).unwrap(), postcard::to_allocvec(&their_answer).unwrap());
-}

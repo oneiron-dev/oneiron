@@ -1,7 +1,10 @@
 //! `voice.say`, and the two steps a reply of a call shares with it: the agent's own voice and one speech call.
 
 use super::{At, Inner, done, held, refused};
-use crate::called::{Bind, CallAnswered, CallAsked, CallKind, Message, OffersAsked, OffersShown, Role, VoiceFor, VoiceGiven, names};
+use crate::called::{
+    Bind, CallAnswered, CallKind, OffersAsked, OffersShown, Role, VoiceFor, VoiceGiven, call_of,
+    first_audio, names, text_message,
+};
 use crate::forms::{Said, SayAsked, SoundPart, VoiceWanted};
 use crate::heard::MAX_HEARD_CLAUSES;
 use crate::speakable::pieces;
@@ -84,11 +87,14 @@ impl At<'_> {
     pub(super) fn speak(&self, text: &str, voice: Option<&BoundVoice>) -> Result<SpokenSound, Refusal> {
         // NAMES[model-routing]: `model.speak.unkept`, bound by the role the old code bound speech by. Off the
         // record: the Gate keeps no answer of it, so the clip stands in no kept answer.
-        let mut asked = CallAsked::of(Bind::Role(names::ROLE_SPEAK.to_string()), vec![Message::text(Role::User, text)]);
+        let mut asked = call_of(
+            Bind::Role(names::ROLE_SPEAK.to_string()),
+            vec![text_message(Role::User, text)],
+        );
         asked.voice = voice.map(|voice| format!("{}/{}", voice.provider, voice.id));
         let answered: CallAnswered = self.call_or_refuse(&names::MODEL_SPEAK_UNKEPT, &asked)?;
         let no_sound = |why: String| Refusal::new(words::SOUND_REFUSED, format!("the answer of {} holds no sound to hand out: {why}", names::MODEL_SPEAK_UNKEPT));
-        let audio = match answered.first_audio() {
+        let audio = match first_audio(&answered) {
             Some(data) => Some(base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| no_sound("its audio part is not standard base64".into()))?),
             None => None,
         };

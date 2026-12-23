@@ -131,13 +131,13 @@ And ten tests of the pure parts in `src/tests.rs`, four of them properties (the 
 | Piece (the brief's section 3) | Old files | Old lines | New | New lines |
 | --- | --- | --- | --- | --- |
 | PORT the save of a checked answer | `tagging/save.rs` (plain half), `tagging/output.rs` | 425 | `src/check.rs`, `save` in `src/body.rs` | 150 + about 40 |
-| PORT storage, read and staleness | `tagging/tags.rs`, `tagging/freshness.rs` | 1,102 | `src/forms.rs`, `read`, `is_current`, `observation`, `retire` | 292 + about 60 |
+| PORT storage, read and staleness | `tagging/tags.rs`, `tagging/freshness.rs` | 1,102 | `src/forms.rs` (the forms of `tag.read` in `packs/forms-tag`), `read`, `is_current`, `observation`, `retire` | 292 + about 60 |
 | PORT what the tagger is shown | `tagging/input.rs`, `tagging/register.rs` | 1,001 | `src/input.rs`, `src/talk.rs`, `shown` | 108 + 77 + about 20 |
 | PORT tags that came with an import | `tagging/held.rs` | 296 | `turn` in `src/body.rs`, `onto_shown` in `src/check.rs` | about 20 + 35 |
 | REWRITE the declaration and the reads | `tagging/tables.rs`, `mod.rs`, `verbs.rs` | 846 | `src/lib.rs`, `src/declaration.rs`, `status` | 110 + 112 + about 15 |
 | REWRITE the mark and the pay | `tagging/reconciler/call.rs`, `settle.rs` | 473 | `mark`, `pay`, `ask_tagger`, `arm` | about 130 |
 | REWRITE reading again when the tagger changed | `tagging/reconciler/older_sets.rs` | 98 | `remark`, `tagger_now` | about 45 |
-| the tag slot's forms, spelt again | the old tagger wire types and the published forms of the pack `model` | about 350 | `src/slot.rs` | 276 |
+| the tag slot's forms: the tagger's request and answer; those of the call come from `packs/forms-model-call` | the old tagger wire types and the published forms of the pack `model` | about 350 | `src/slot.rs` | 137 |
 | DROP the private outbox, the private trace, the host's worker | 11 files | 2,485 | nothing: the core's arming, Run's tries, the receipt | 0 |
 
 ## What the port kept, and what it did not carry
@@ -272,19 +272,11 @@ NOT carried, each with its reason:
   `CallAnswered`, `OffersAsked`, `OffersShown`), declared as that pack declares them (a write of reversible work that
   is one way; a read), and refuses with its words `model.no_offer` and `model.unpaid`. The JSON of the tag slot's
   request and answer is the old tagger wire's.
-  CHECKED IN THE MEND RUN, field by field, against that pack's names file at its commit 1d3e86e4 (`src/slot.rs`
-  against its parts 1, 2 and 6). Three things differed and were mended: `CallAsked` had no last field `voice`;
-  `Part` had no ninth variant `ImageMask`; the pack bound the tag slot by the purpose `extraction`, where that pack
-  says `tag` (bound by default to the role `extraction_encoder`; `extraction` is not the tag slot). The same:
-  `Bind`, `Message`, `Role`, `ReasoningKind`, `ImageContent`, `ToolSpec`, `Finish`, `CallKind`, `OfferAble`,
-  `Locality`, `PaidBy`, the heads of `CallAnswered` and `OffersShown`. `Usage` is spelt here as two arrays of three
-  numbers where that pack names six fields: the same bytes. The tag slot's own JSON (`TAG-SLOT.md`) is not in that
-  names file ("JSON text"): nothing to compare.
-  DONE IN THE THIRD MEND RUN (`tests/tagging/slot.rs`, with `pack-model-routing` as a dev-dependency, the guide's
-  mistake 15): the request of `model.tag` and of `model.offers` are the serving pack's bytes, and the serving pack
-  reads them; the head this pack reads of `CallAnswered` and of `OffersShown` is the first bytes of that pack's
-  answer with every field filled (among them the fields it gained last: `ServedBy.model_answered`,
-  `CallAnswered.partial`, the two new variants of `Unable`). Nothing of `src/slot.rs` had to change.
+  THE FORMS OF THE CALL ARE NOT SPELT HERE: `src/slot.rs` names the crate of model-routing's published forms
+  (`forms-model-call`), a changed form stops this pack's build, and their bytes are kept there (`kept_bytes.tsv`).
+  Both answers are read whole. The tag slot is bound by the purpose `tag` (by default the role `extraction_encoder`;
+  the purpose `extraction` is not the tag slot): `tests/tagging/slot.rs` holds that name and the two verbs'. The tag
+  slot's own JSON (`TAG-SLOT.md`) is this pack's form and stands in `src/slot.rs`.
   NOT DONE: the stand-in's removal (the tests still run against the stand-in `model`, not that pack's body with
   fillers of its port).
 
@@ -308,7 +300,9 @@ the yes (request TAG-N8). After the yes no stored row holds the words.
 ## The names others lean on
 
 `tag.observation` (the kind three packs hear: a Record of Memory's), `tag.read`, `tag.status`, `tag.turn`,
-`tag.forget`, with their forms in `src/forms.rs` (postcard, fields and variants in the order of that file).
+`tag.forget`, with their forms in `src/forms.rs` (postcard, fields and variants in the order written). The forms of
+`tag.read` and of an observation stand in the crate `packs/forms-tag`, which every pack that reads them names;
+`src/forms.rs` names them from there.
 Changed by the mend run: `tag.turn` with held tags is refused `tag.held_not_owed` unless the turn waits for a
 reading and holds no observation a tagger made; `Envelope.model` of held tags is the caller's word (who landed them
 is the record's writer); `Marked` (the answer of `tag.mark` and `tag.remark`) has a last field `waiting`; receipts
@@ -324,8 +318,8 @@ for the packs that serve the tag slot. A test pins the request's JSON.
 
 ## Marks in the code
 
-`// NAMES[talk]` (`src/talk.rs`, `src/talk/keeper.rs`, `src/lib.rs`), `// NAMES[model-routing]` (`src/slot.rs`,
-`src/lib.rs`). Files opened outside the pack's folder during the build: about 55.
+`// NAMES[talk]` (`src/talk.rs`, `src/talk/keeper.rs`, `src/lib.rs`), `// NAMES[model-routing]` (`src/lib.rs`). Files
+opened outside the pack's folder during the build: about 55.
 
 ## The third mend run of 2 Dec: what changed, and what is open
 
@@ -343,7 +337,8 @@ Changed:
   written again or a person calls `tag.turn` for it. A person's own `tag.turn` that is denied is refused in
   `tag.tagger_refused` and writes nothing.
 - `arm` keeps the reading and the later turns of a row that stands, whoever calls it.
-- The tag slot's forms are compared byte for byte with the pack that serves the slot (`tests/tagging/slot.rs`).
+- The tag slot's forms were compared byte for byte with the pack that serves the slot. They are that pack's own now,
+  from `forms-model-call`; `tests/tagging/slot.rs` compares the names.
 
 Open:
 - TAG-N8, what a person pays for today: on the Owner's yes the Gate runs the held call of `model.tag` with the

@@ -8,6 +8,10 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
+/// A reading: valence from -1 to +1, arousal and dominance from 0 to 1, all finite. It is the `Vad` of
+/// `tag.observation`, from the crate of the forms `tagging` publishes; this pack's own rows hold it too.
+pub use forms_tag::Vad;
+
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -35,15 +39,6 @@ pub const MAX_ASKED: usize = 65_536;
 
 /// The ceiling in code on the bytes of a resolution's text.
 pub const MAX_RESOLUTION_BYTES: usize = 4_096;
-
-/// A reading: valence from -1 to +1, arousal and dominance from 0 to 1, all finite. The same three
-/// numbers, in the same order, as `tag.observation`'s `Vad` (`shared/names/tagging.md`).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Vad {
-    pub valence: f32,
-    pub arousal: f32,
-    pub dominance: f32,
-}
 
 // ---------------------------------------------------------------- affect.read
 

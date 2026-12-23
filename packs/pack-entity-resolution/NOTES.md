@@ -253,11 +253,11 @@ is erased. `resolve.need` does not write it again (open, below). The pack's door
 settled (above); the stored row is the core's to take.
 
 ## What is NOT done, and why
-- FIRST FOR A NEXT RUN: `packs/pack-tagging/` did not stand in the merged tree of the mend run. When it has landed:
-  name it as a dev-dependency and add the ONE test that compares a `tag.read` answer of the real pack with this
-  pack's copy of the forms (`src/tag_forms.rs`), byte for byte. Check with it what a link keeps when the tagger
-  REPLACES a reading: a link whose binding is unchanged is left as it is, so it keeps the earlier observation's key
-  as its source, and so does the provisional row.
+- FIRST FOR A NEXT RUN: `packs/pack-tagging/` did not stand in the merged tree of the mend run. Name it as a
+  dev-dependency and check with it what a link keeps when the tagger REPLACES a reading: a link whose binding is
+  unchanged is left as it is, so it keeps the earlier observation's key as its source, and so does the provisional
+  row. The forms of `tag.read` need no test of a copy: `src/tag_forms.rs` names the crate of the forms `tagging`
+  publishes (`forms-tag`), and their bytes are kept there (`kept_bytes.tsv`).
 - OPEN after the third mend run, each with what it would take:
   - ONE step is kept. After a take-back the answer restored has no step behind it: a second `resolve.unsettle`
     answers `restored: false`, and the person answers again with `resolve.settle` (`Apart`, then a choice). After a

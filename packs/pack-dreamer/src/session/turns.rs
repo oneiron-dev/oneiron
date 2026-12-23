@@ -4,7 +4,8 @@
 // NAMES[talk], NAMES[tag]: this crate cannot name those packs' crates, so what is read of them is spelt here a second
 // time: from Talk's `session.rs` what it keeps beside a turn (`TurnBody.kept`, JSON) and beside a message
 // (`MessageBody.kept`, postcard, read as far as the pins) and the origin of the record it indexes a part by; from the
-// tagger's `forms.rs` the key of a turn's observation and the head of its form.
+// tagger's `forms.rs` the key of a turn's observation. The form of an observation stands in the crate `forms-tag`: of
+// its JSON the pass reads three members, by their names ([`Marks`]).
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
@@ -112,6 +113,8 @@ pub struct Part {
 }
 
 /// What the tagger observed in a turn, as far as the pass shows it.
+// OWN FORM: a view of the tagger's `Observation` (`forms-tag`) with the members and the mentions' parts the pass shows,
+// each read by its name from the JSON of the record: no field is found by its place, so none can be misread.
 #[derive(Deserialize)]
 pub struct Marks {
     pub mentions: Vec<Mention>,

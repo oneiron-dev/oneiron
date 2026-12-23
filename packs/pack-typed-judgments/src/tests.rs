@@ -437,71 +437,62 @@ fn a_label_whose_weight_is_missing_or_negative_makes_the_generated_read_abstain_
     assert_eq!(ask_up(r#"{"q":{"yes":9,"no":1},"ask_up":{"yes":0,"no":1}}"#), Some(0), "a weight of 0 for yes is a reading of 0");
 }
 
-/// The guide's mistake 15: another pack's forms are spelt from its published names and compared byte for byte with
-/// that pack's own crate (landed, a dev-dependency): one request and one answer of each verb this pack calls, each
-/// written by one side and read and written again by the other. The answers carry what was added at the ends of the
-/// forms (`partial`, `model_answered`, the ninth part `ImageMask`) and the two refusals added at the end of `Unable`.
+/// What this pack asks the hub and reads of its answer, in the hub's own forms (the crate `forms-model-call` keeps their
+/// bytes): a request of each kind is made, and the able offer is read from the whole answer of `model.offers`, where the
+/// offers passed over stand after it, whatever the reason, and then the routes and the context rooms.
 #[test]
-fn the_forms_of_model_routing_read_byte_for_byte_as_its_own_crate_writes_them() {
-    use crate::model_forms as ours;
-    use pack_model_routing::forms as theirs;
-    use serde::{Serialize, de::DeserializeOwned};
-    fn same<A: Serialize + DeserializeOwned, B: Serialize + DeserializeOwned>(a: &A, form: &str) -> Vec<u8> {
-        let bytes = postcard::to_allocvec(a).unwrap();
-        let read: B = postcard::from_bytes(&bytes).unwrap_or_else(|e| panic!("{form} does not read on the other side: {e}"));
-        assert_eq!(postcard::to_allocvec(&read).unwrap(), bytes, "{form}");
-        bytes
-    }
-    // The requests, as this pack writes them: `model.score`, `model.generate` (both `CallAsked`), `model.offers`.
-    let score = crate::rung_read::score_request(Rung::Large, &question(AnswerContract::Noul), &[], 256, "{}", "judge.rung.large", Some(Moment(300))).expect("a request");
-    same::<ours::CallAsked, theirs::CallAsked>(&score, "model.score's request");
-    let generate = crate::generated::generate_request(&question(AnswerContract::Noul), "{}", "judge.rung.large", Some(Moment(300)), Some("more?"), Some("a person?")).expect("a request");
-    same::<ours::CallAsked, theirs::CallAsked>(&generate, "model.generate's request");
-    let offers = ours::OffersAsked { bind: ours::Bind::Role("judge.rung.large".into()), kind: ours::CallKind::Score };
-    same::<ours::OffersAsked, theirs::OffersAsked>(&offers, "model.offers' request");
-    let by_purpose = ours::OffersAsked { bind: ours::Bind::Purpose("extraction".into()), kind: ours::CallKind::Generate };
-    same::<ours::OffersAsked, theirs::OffersAsked>(&by_purpose, "model.offers' request by purpose");
-    // The answers, as that pack writes them.
-    let failure = theirs::Failure { class: theirs::FailureClass::Timeout, retry_after_secs: Some(3), resets_at: vec![7], spent: Some(theirs::SpentKind::Credit), detail: "stage".into() };
-    let served = theirs::ServedBy { offer: "o".into(), model: "m".into(), locality: theirs::Locality::OnDevice, passed_over: vec![theirs::PassedOver { offer: "x".into(), why: theirs::Unable::PaidNotCarried }], cost: None, attempt: Id::of(T, &[b"attempt"]), model_answered: Some("m-echo".into()) };
-    let parts = vec![
-        theirs::Part::Score { index: 1, score: 0.5 },
-        theirs::Part::Text { text: r#"{"q":{"yes":1,"no":0}}"#.into(), signature: None },
-        theirs::Part::ImageMask { media_type: "image/png".into(), image: theirs::ImageContent::Url { url: "u".into() } },
-    ];
-    let answered = theirs::CallAnswered { parts, finish: theirs::Finish::Stop, usage: None, served, partial: Some(failure) };
-    let bytes = same::<theirs::CallAnswered, ours::CallAnswered>(&answered, "model.score's and model.generate's answer");
-    let ours_answered: ours::CallAnswered = postcard::from_bytes(&bytes).unwrap();
-    assert_eq!((ours_answered.served.model_answered.as_deref(), ours_answered.partial.map(|f| f.class)), (Some("m-echo"), Some(ours::FailureClass::Timeout)));
-    // An answer stopped at the token cap, with its usage, served by a third party's offer.
-    let usage = theirs::Usage { input: theirs::InputUsage { total: 9, cache_read: 2, cache_write: 1 }, output: theirs::OutputUsage { total: 5, text: 3, reasoning: 2 } };
-    let at_cap = theirs::CallAnswered {
-        parts: vec![],
-        finish: theirs::Finish::Length,
-        usage: Some(usage),
-        served: theirs::ServedBy { offer: "o".into(), model: "m".into(), locality: theirs::Locality::ThirdParty, passed_over: vec![], cost: None, attempt: Id::of(T, &[b"attempt"]), model_answered: None },
-        partial: None,
+fn the_requests_to_the_hub_are_made_and_the_able_offer_is_read_from_its_whole_answer() {
+    use crate::model_forms::{CooldownWhy, OfferAble, OffersShown, PaidBy, PassedOver, Unable};
+    use forms_model_call::{OfferRoute, OffersShownOnRoutes, OffersWithContexts};
+    let (noul, role) = (question(AnswerContract::Noul), "judge.rung.large");
+    let deadline = Some(Moment(300));
+    let score = crate::rung_read::score_request(Rung::Large, &noul, &[], 256, "{}", role, deadline);
+    assert!(score.is_some(), "a request of model.score");
+    let (more, person) = (Some("more?"), Some("a person?"));
+    let generate = crate::generated::generate_request(&noul, "{}", role, deadline, more, person);
+    assert!(generate.is_some(), "a request of model.generate");
+    let able = OfferAble {
+        offer: "plan".into(),
+        model: "m".into(),
+        provider: "p".into(),
+        locality: Locality::OwnServer,
+        paid: PaidBy::Plan,
     };
-    let bytes = same::<theirs::CallAnswered, ours::CallAnswered>(&at_cap, "an answer at the token cap");
-    let ours_at_cap: ours::CallAnswered = postcard::from_bytes(&bytes).unwrap();
-    assert_eq!((ours_at_cap.finish, ours_at_cap.served.locality, ours_at_cap.usage.map(|u| u.output.reasoning)), (ours::Finish::Length, ours::Locality::ThirdParty, Some(2)));
-    // `model.offers` of a role bound to a paid offer and to one that keeps answers only: both refusals read, and the
-    // rung reads "not seated" (no offer able), not a form that does not decode.
-    let shown = theirs::OffersShown {
-        role: "judge.rung.large".into(),
-        able: vec![theirs::OfferAble { offer: "plan".into(), model: "m".into(), provider: "p".into(), locality: theirs::Locality::OwnServer, paid: theirs::PaidBy::Plan }],
+    let passed_over = |offer: &str, why: Unable| PassedOver {
+        offer: offer.into(),
+        why,
+    };
+    let resting = Unable::Cooling {
+        until: Moment(9),
+        why: CooldownWhy::Recovered,
+    };
+    let shown = OffersShown {
+        role: role.into(),
+        able: vec![able.clone()],
         unable: vec![
-            theirs::PassedOver { offer: "paid".into(), why: theirs::Unable::PaidNotCarried },
-            theirs::PassedOver { offer: "kept".into(), why: theirs::Unable::AnswerKept },
-            theirs::PassedOver { offer: "rest".into(), why: theirs::Unable::Cooling { until: Moment(9), why: theirs::CooldownWhy::Recovered } },
+            passed_over("paid", Unable::PaidNotCarried),
+            passed_over("kept", Unable::AnswerKept),
+            passed_over("rest", resting),
+            passed_over("outside", Unable::OutsideAgent),
         ],
     };
-    let bytes = same::<theirs::OffersShown, ours::OffersShown>(&shown, "model.offers' answer");
-    let ours_shown: ours::OffersShown = postcard::from_bytes(&bytes).unwrap();
-    assert_eq!(ours_shown.unable.iter().map(|p| p.why.clone()).take(2).collect::<Vec<_>>(), [ours::Unable::PaidNotCarried, ours::Unable::AnswerKept]);
-    let able = ours::OfferAble { offer: "plan".into(), model: "m".into(), provider: "p".into(), locality: ours::Locality::OwnServer, paid: ours::PaidBy::Plan };
-    assert_eq!(ours_shown.able, [able.clone()]);
-    assert_eq!(ours::able_offers(&bytes), Some(vec![able]), "judge.rungs reads this rung as seated");
+    let route = OfferRoute {
+        offer: "plan".into(),
+        route_name: "plan".into(),
+        host: None,
+    };
+    let answer = OffersWithContexts {
+        offers: OffersShownOnRoutes {
+            offers: shown,
+            routes: vec![route],
+        },
+        contexts: vec![100_000],
+    };
+    assert_eq!(
+        crate::model_forms::able_offers(&postcard::to_allocvec(&answer).unwrap()),
+        Some(vec![able]),
+        "judge.rungs reads this rung as seated"
+    );
 }
 
 fn labelled(i: u32, label: bool, chance: u16) -> LabelledAnswer {

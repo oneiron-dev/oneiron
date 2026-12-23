@@ -20,7 +20,10 @@
 use super::say::{is_absent, sound_part};
 use super::{At, Inner, done, held, refused};
 use crate::clauses::{ClauseCutter, first_sentence};
-use crate::called::{AskArgs, Bind, CallAnswered, CallAsked, Finish, JudgeArgs, Mark, Message, Part, Reply, Role, TurnEnd, TurnPost, TurnPosted, Verdict, WAV, names};
+use crate::called::{
+    AskArgs, Bind, CallAnswered, Finish, JudgeArgs, Mark, Message, Part, Reply, Role, TurnEnd,
+    TurnPost, TurnPosted, Verdict, WAV, call_of, names, text_message, texts,
+};
 use crate::floor::{AudienceRead, Floor, FloorRefusal, FloorWords, WordsKind};
 use crate::forms::{CallRow, CallStart, PartIn, PartOut, SessionPart, SessionParts, call_is_live, call_key, calls_of, read_exactly, roster_of};
 use crate::heard::{HeardBasis, HeardCoverage, HeardLedger, HeardPlayback, heard_note};
@@ -576,13 +579,19 @@ impl At<'_> {
         // The reply's model is told what the person heard of the reply before, then what recall found, then the
         // transcript (the order of the old reply builder: the turn's context stands before the transcript).
         // NAMES[talk]: the call's earlier turns are read from its thread when the pack `talk` is built.
-        let mut messages: Vec<Message> = state.heard_note.take().iter().map(|note| Message::text(Role::System, note)).collect();
-        messages.extend(found.iter().map(|found| Message::text(Role::User, found)));
-        messages.push(Message::text(Role::User, heard));
+        let mut messages: Vec<Message> = state
+            .heard_note
+            .take()
+            .iter()
+            .map(|note| text_message(Role::System, note))
+            .collect();
+        messages.extend(found.iter().map(|found| text_message(Role::User, found)));
+        messages.push(text_message(Role::User, heard));
         // NAMES[model-routing]: `model.generate.unkept`, bound by the purpose `voice`. Off the record: the Gate
         // keeps no answer of it, so the reply's words stand in no kept answer. The hub serves it only by an offer
         // whose filler has reported that it keeps no answer.
-        let answered: CallAnswered = self.call_or_refuse(&names::MODEL_GENERATE_UNKEPT, &CallAsked::of(Bind::Purpose(names::PURPOSE_REPLY.to_string()), messages))?;
+        let asked = call_of(Bind::Purpose(names::PURPOSE_REPLY.to_string()), messages);
+        let answered: CallAnswered = self.call_or_refuse(&names::MODEL_GENERATE_UNKEPT, &asked)?;
         // A model call that was CANCELLED made no reply: nothing of it is spoken (old `voice_cascade/stream.rs`
         // sent a cancel on a cancelled or failed stream). A reply cut short by its length is spoken (FIX 7808).
         if answered.finish == Finish::Cancelled {
@@ -591,7 +600,7 @@ impl At<'_> {
         // NOTHING UNJUDGED LEAVES THE BODY, in sound or in state: every sentence of the reply is judged here, before
         // the reply is in a state, and the state takes only what passed.
         let stopped_itself = answered.finish == Finish::Stop;
-        let (written, pending, cut_by_verdict) = self.judged(answered.texts().collect())?;
+        let (written, pending, cut_by_verdict) = self.judged(texts(&answered).collect())?;
         state.reply = Some(ReplyOut { ledger: HeardLedger::new(epoch), pending, written, cut_by_verdict, stopped_itself, played: None, audience_moved: false, turn_kept: false });
         state.heard.clear();
         state.owed.extend(persons_turn);
@@ -730,8 +739,16 @@ impl At<'_> {
     fn hear(&self, wav: &[u8]) -> Result<HeardWords, Refusal> {
         // NAMES[model-routing]: `model.transcribe.unkept` (no kept answer), bound by the role the old code bound hearing by.
         let clip = Part::Audio { media_type: WAV.to_string(), data: base64::engine::general_purpose::STANDARD.encode(wav) };
-        let asked = CallAsked::of(Bind::Role(names::ROLE_HEAR.to_string()), vec![Message { role: Role::User, parts: vec![clip] }]);
-        Ok(heard_words(self.call_or_refuse::<_, CallAnswered>(&names::MODEL_TRANSCRIBE_UNKEPT, &asked)?.texts()))
+        let asked = call_of(
+            Bind::Role(names::ROLE_HEAR.to_string()),
+            vec![Message {
+                role: Role::User,
+                parts: vec![clip],
+            }],
+        );
+        let answered: CallAnswered =
+            self.call_or_refuse(&names::MODEL_TRANSCRIBE_UNKEPT, &asked)?;
+        Ok(heard_words(texts(&answered)))
     }
 
     /// Whether a sentence may be said, by the verdict of the pack `egress-policy`.

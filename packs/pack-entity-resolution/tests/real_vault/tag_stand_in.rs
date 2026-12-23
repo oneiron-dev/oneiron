@@ -1,5 +1,5 @@
 //! A small pack in the place of `tag` (not landed): it keeps one observation per turn in EXACTLY the form `tag`
-//! publishes (`pack_entity_resolution::tag_forms`, spelt from its names file), in the table `tag.observation`, and
+//! publishes (`pack_entity_resolution::tag_forms`, from the crate `forms-tag`), in the table `tag.observation`, and
 //! answers `tag.read` as that names file says (one entry per asked turn that has an observation the caller is shown,
 //! in the order asked). It also writes, for the tests, a turn of one message as `tag` reads talk (NAMES[talk]: a turn
 //! entity whose field `messages` holds its messages' keys in hex; a message entity whose document is its text), and

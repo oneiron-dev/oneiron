@@ -16,7 +16,10 @@ use crate::forms::{
     TurnObserved, TurnOutput,
 };
 use crate::input::{LABELS, Shown, WindowBounds, live_window};
-use crate::slot::{Bind, CallAnsweredHead, CallAsked, CallKind, Message, NO_TAGGER_WORDS, OffersAsked, OffersShownHead, Part, Role, TagAnswer};
+use crate::slot::{
+    Bind, CallAnswered, CallAsked, CallKind, Message, NO_TAGGER_WORDS, OffersAsked, OffersShown,
+    Part, Role, TagAnswer,
+};
 use crate::talk::keeper::{self, Labels};
 use crate::talk::{TurnSeen, bytes_of_hex, read_turn, to_hex, turn_at, turn_of_message};
 use crate::{PACK, keys, kinds, theirs, verbs, words};
@@ -383,9 +386,12 @@ impl Act<'_> {
         let fill_turn = RowKey::new(Name::new("model.fill"), postcard::to_allocvec(&self.cx.place).expect("plain data"));
         match self.core.call_verb(&theirs::MODEL_TAG, &ActInput { args: postcard::to_allocvec(&asked).expect("plain data"), binds: vec![fill_turn], ..ActInput::default() }.encode()) {
             InnerCall::Done(bytes) => {
-                let (head, _) = postcard::take_from_bytes::<CallAnsweredHead>(&bytes).map_err(|_| unread())?;
-                let Some(Part::Text { text, .. }) = head.parts.first() else { return Err(unread()) };
-                Ok(Ok((head.served_model, serde_json::from_str(text).map_err(|_| unread())?)))
+                let (answered, _) = postcard::take_from_bytes::<CallAnswered>(&bytes)
+                    .map_err(|_| unread())?;
+                let Some(Part::Text { text, .. }) = answered.parts.first() else {
+                    return Err(unread());
+                };
+                Ok(Ok((answered.served.model, serde_json::from_str(text).map_err(|_| unread())?)))
             }
             InnerCall::Held(held) => Ok(Err(held)),
             InnerCall::DoneNotAtHand(_) => Err(for_good(words::TAGGER_REFUSED, "the tagger answered an earlier run of this act and its answer is not at hand; nothing was saved".into())),
@@ -408,8 +414,8 @@ impl Act<'_> {
         let asked = OffersAsked { bind: Bind::Purpose(theirs::TAG_PURPOSE.to_string()), kind: CallKind::Tag };
         let input = ActInput { args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() }.encode();
         let InnerCall::Done(bytes) = self.core.call_verb(&theirs::MODEL_OFFERS, &input) else { return None };
-        let (head, _) = postcard::take_from_bytes::<OffersShownHead>(&bytes).ok()?;
-        head.able.into_iter().next().map(|offer| offer.model)
+        let (shown, _) = postcard::take_from_bytes::<OffersShown>(&bytes).ok()?;
+        shown.able.into_iter().next().map(|offer| offer.model)
     }
 
     /// Checks an answer and saves it as the turn's one observation, replacing the old one whole; a turn that

@@ -12,6 +12,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-model-call = { path = "../forms-model-call" }
 postcard = { workspace = true }
 serde = { workspace = true }
 # An imported message is kept as JSON, and the pass over an import asks and is answered in JSON (`src/session.rs`).

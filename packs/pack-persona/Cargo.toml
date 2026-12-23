@@ -12,14 +12,14 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-board = { path = "../forms-board" }
+forms-model-call = { path = "../forms-model-call" }
 serde = { workspace = true }
 postcard = { workspace = true }
 
 # The tests: the pure parts and the declaration (`src/tests.rs`), and the pack in a real, rooted vault through the
-# base host (`tests/real_vault/`), with the set-up of `proofs-host`; the board's section is proved against the real
-# board, the pack that offers the port.
+# base host (`tests/real_vault/`), with the set-up of `proofs-host`.
 [dev-dependencies]
-pack-context-board = { path = "../pack-context-board" }
 pack-source-import = { path = "../pack-source-import" }
 # The seat's gate is proved against the real experiment loop and the real model pack, with a filler of the model's
 # slot on this machine; the loop asks the pack `tasks`, and a note of the test client stands for a goal.

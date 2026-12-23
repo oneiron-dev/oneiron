@@ -138,133 +138,14 @@ pub mod outside {
     pub const POWERS: [Name; 4] = [MODEL_OFFERS, MODEL_GENERATE_UNKEPT, MODEL_BIND, MODEL_ATTEMPT_FREE_UNKEPT];
 }
 
-/// model-routing's forms the pass reads and writes (NAMES[model-routing], `forms.rs`): fields and variants in its order.
+/// model-routing's forms the pass reads and writes, from the crate of the forms that pack publishes. Of `model.bind`'s
+/// answer the pass reads the first form: the Gate keeps the answer with the act that bound, so that a run again is
+/// handed the SAME moment, and one kept from before the form grew ends there.
 pub mod routing {
-    use core_pack_api::rows::scope::Moment;
-    use serde::{Deserialize, Serialize};
-    use std::collections::BTreeMap;
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Bind {
-        Role(String),
-        Purpose(String),
-    }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum CallKind {
-        Generate,
-        Embed,
-        Rerank,
-        Tag,
-        Score,
-        Transcribe,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct OffersAsked {
-        pub bind: Bind,
-        pub kind: CallKind,
-    }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Locality {
-        OnDevice,
-        OwnServer,
-        ThirdParty,
-    }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum PaidBy {
-        Use,
-        Plan,
-        Free,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct OfferAble {
-        pub offer: String,
-        pub model: String,
-        pub provider: String,
-        pub locality: Locality,
-        pub paid: PaidBy,
-    }
-    /// The head of `model.bind`'s answer: the moment of the bind, then what `model.offers` shows, the role and the
-    /// able offers (what follows is not read). The Gate keeps the answer with the act that bound: a run again of
-    /// that act is handed the SAME moment.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct BoundHead {
-        pub at: Moment,
-        pub role: String,
-        pub able: Vec<OfferAble>,
-    }
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum ReasoningKind {
-        #[default]
-        Full,
-        Summary,
-        Encrypted,
-        Count,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum ImageContent {
-        Base64 { data: String },
-        Url { url: String },
-    }
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub enum Part {
-        Text { text: String, signature: Option<String> },
-        Reasoning { text: String, signature: Option<String>, kind: ReasoningKind, data: Option<String> },
-        ToolCall { call_id: String, name: String, input: String, signature: Option<String> },
-        ToolResult { call_id: String, output: String, is_error: bool },
-        Image { media_type: String, image: ImageContent },
-        Audio { media_type: String, data: String },
-        Vector { values: Vec<f32> },
-        Score { index: u32, score: f32 },
-        ImageMask { media_type: String, image: ImageContent },
-    }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Role {
-        System,
-        User,
-        Assistant,
-        Tool,
-    }
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct Message {
-        pub role: Role,
-        pub parts: Vec<Part>,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ToolSpec {
-        pub name: String,
-        pub description: String,
-        pub input_schema: String,
-    }
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct CallAsked {
-        pub bind: Bind,
-        pub messages: Vec<Message>,
-        pub tools: Vec<ToolSpec>,
-        pub params: BTreeMap<String, String>,
-        pub schema: Option<String>,
-        pub deadline: Option<Moment>,
-        pub nobody_waits: bool,
-        pub voice: Option<String>,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Finish {
-        Stop,
-        Length,
-        ToolCalls,
-        ContentFiltered,
-        Cancelled,
-        Other { name: String },
-        Incomplete,
-    }
-    /// The head of the answer of a model call: the parts, the finish, then what this pass does not read.
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct CallAnsweredHead {
-        pub parts: Vec<Part>,
-        pub finish: Finish,
-        pub usage: Option<[u64; 6]>,
-        pub served_offer: String,
-        pub served_model: String,
-    }
+    pub use forms_model_call::{
+        Bind, BoundFirst, CallAnswered, CallAsked, CallKind, Finish, ImageContent, Locality,
+        Message, OfferAble, OffersAsked, OffersShown, PaidBy, Part, ReasoningKind, Role, ToolSpec,
+    };
 }
 
 /// The instructions the model is asked with as the pack ships them, the pinned file [`crate::files::PASS`]: the ordinary
@@ -472,13 +353,22 @@ pub(crate) fn ask(cx: &ActContext, core: &dyn CoreCalls, over_an_import: bool, l
     // The bind is an act of its own that the Gate keeps with this one: the pass that waited and runs again is handed
     // the binding of its first run, with that run's moment.
     let bound = match core.call_verb(&outside::MODEL_BIND, &framed(&offers_asked)) {
-        InnerCall::Done(bytes) => postcard::take_from_bytes::<routing::BoundHead>(&bytes).map(|(head, _)| head).ok(),
+        InnerCall::Done(bytes) => postcard::take_from_bytes::<routing::BoundFirst>(&bytes)
+            .map(|(bound, _)| bound)
+            .ok(),
         InnerCall::Held(held) => return Ok(Err(held)),
         InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(Name::new("model.not_confirmed"), "this pass was bound before and its binding is not at hand: nothing is asked again")),
         InnerCall::Refused(_) => None,
     };
     let of_the_switch = |able: &routing::OfferAble| able.model == row.model || able.model.ends_with(&format!("/{}", row.model));
-    let Some(bound) = bound.filter(|head| !head.able.is_empty() && head.able.iter().all(|able| able.paid != routing::PaidBy::Use && of_the_switch(able))) else {
+    let Some(bound) = bound.filter(|bound| {
+        !bound.offers.able.is_empty()
+            && bound
+                .offers
+                .able
+                .iter()
+                .all(|able| able.paid != routing::PaidBy::Use && of_the_switch(able))
+    }) else {
         return Err(Refusal::new(words::MODEL_NOT_BOUND, format!("the role {role} binds no able free offer of the switch's model")));
     };
     // 4. ASK ONCE, with the instruction as it is in force now; where it is not to be had nothing is asked.
@@ -516,10 +406,21 @@ pub(crate) fn ask(cx: &ActContext, core: &dyn CoreCalls, over_an_import: bool, l
         InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(Name::new("model.not_confirmed"), "the model call ran before and its answer is not at hand")),
         InnerCall::Refused(refusal) => return Err(refusal),
     };
-    let Ok((head, _)) = postcard::take_from_bytes::<routing::CallAnsweredHead>(&answered) else {
+    let Ok((answer, _)) = postcard::take_from_bytes::<routing::CallAnswered>(&answered) else {
         return Err(Refusal::new(words::ANSWER_UNUSABLE, "the model's answer does not read as its form"));
     };
-    let text: String = head.parts.iter().filter_map(|part| if let routing::Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join("");
+    let text: String = answer
+        .parts
+        .iter()
+        .filter_map(|part| {
+            if let routing::Part::Text { text, .. } = part {
+                Some(text.as_str())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("");
     if text.trim().is_empty() {
         return Err(Refusal::new(words::ANSWER_UNUSABLE, "the model's answer is empty; it is not asked again"));
     }
@@ -599,4 +500,3 @@ fn thousandths(value: u32) -> String {
 fn framed<T: Serialize>(value: &T) -> Vec<u8> {
     ActInput { args: postcard::to_allocvec(value).expect("plain data encodes"), ..ActInput::default() }.encode()
 }
-

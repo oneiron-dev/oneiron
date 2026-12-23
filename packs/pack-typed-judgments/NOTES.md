@@ -38,7 +38,7 @@ No sentence has a stand-in shaped to fit and none is ignored.
 | piece (brief section 3) | mark | old lines | new file(s) | new lines |
 |---|---|---|---|---|
 | the walk of the model rungs (`R/ladder/runner.rs`, `mod.rs`, `slots.rs`) | PORT | 1,480 | `walk.rs` | 264 |
-| a rung as a provider (`R/ladder/providers.rs`, `D/adapters.rs`, `D/big_binding.rs`, `D/native_capture.rs`) and the bodies of the rungs (`R/rules.rs`, `R/local.rs`, `R/seat.rs`, `R/read.rs`, `R/generated.rs`) | PORT | 3,232 | `rung_read.rs`, `generated.rs`, `model_forms.rs` (model-routing's forms, spelt again) | 625 |
+| a rung as a provider (`R/ladder/providers.rs`, `D/adapters.rs`, `D/big_binding.rs`, `D/native_capture.rs`) and the bodies of the rungs (`R/rules.rs`, `R/local.rs`, `R/seat.rs`, `R/read.rs`, `R/generated.rs`) | PORT | 3,232 | `rung_read.rs`, `generated.rs`, `model_forms.rs` (model-routing's forms, from its crate `forms-model-call`) | 482 |
 | the tournament (`R/ladder/tournament.rs`) | PORT | 139 | `tournament.rs` | 77 |
 | the note beside an answer (`D/notes.rs`) | PORT | 271 | `note.rs` | 21 |
 | the value types and the state's fitting (`T/types.rs`, `provider.rs`, `state.rs`, `codec.rs`, `mod.rs`, `questions/`) | COPY | 1,184 | `values.rs`, `state.rs` | 381 |
@@ -193,13 +193,10 @@ rule is `note::note`; the bounds of a review's notes belong to the callers' prom
 Read by its failure and abstention lines and its seat provider only: `decision_host/adapters.rs`. Not compared: the
 numbered fixes 12262, 1586, 1587 (`types.rs`) and 9526, 2181, 303 (`read.rs`).
 
-The forms of `model-routing` (`src/model_forms.rs`) follow its names at its commit 4c5f5bd5: `Unable` ends in
-`PaidNotCarried` and `AnswerKept`, `CooldownWhy` in `Cleared` and `Recovered`, `CallAnswered` in `partial` (a
-`Failure`), `ServedBy` in `model_answered`; `CallAsked` ends in `voice` and `Part` in `ImageMask`. The forms of the
-slot (`SlotRequest`, `Terminal`) are not this pack's: it calls no slot. `pack-model-routing` is a dev-dependency, and
-`the_forms_of_model_routing_read_byte_for_byte_as_its_own_crate_writes_them` writes the requests of `model.score`,
-`model.generate` and `model.offers` with this pack's forms and one answer of each with that crate's, reads each on
-the other side and writes it again, byte for byte. A role bound to a paid offer only (`PaidNotCarried`) or to offers
+The forms of `model-routing` are not spelt here: `src/model_forms.rs` names the crate of the forms that pack publishes
+(`forms-model-call`), a changed form stops this pack's build, and their bytes are kept there (`kept_bytes.tsv`). The
+forms of the slot (`SlotRequest`, `Terminal`) are not this pack's: it calls no slot. `pack-model-routing` is a
+dev-dependency for the door against the real hub. A role bound to a paid offer only (`PaidNotCarried`) or to offers
 that keep answers (`AnswerKept`) decodes, and `judge.rungs` reads the rung as not seated. A sentence that needs a
 paid model call is NOT PASSED with MW-1 (model-routing's need).
 
@@ -229,16 +226,12 @@ carries the single-seat path's rule is a line for the lead.
 
 ## Mend run 4 (the third reading's three MED lines; model-routing's published forms at its commit b28203ca)
 
-- THE COPY OF model-routing's FORMS (`src/model_forms.rs`) follows its published names at b28203ca: `Unable` holds
-  ELEVEN variants and ends in `OutsideAgent` (index 10). `Offer` is a catalogue row and not copied: its
-  `outside_agent` reaches a caller only as that reason. `judge.rungs` read the WHOLE answer of `model.offers` and
-  called the rung unseated when it did not decode, so one passed-over offer with a reason the copy could not read hid
-  an able offer; it now reads `role` and `able` only (`model_forms::able_offers`, the fields before `unable`), so a
-  reason added after the copy hides nothing. Left: an ABLE offer whose `Locality` or `PaidBy` gains a variant still
-  makes the able list unreadable (postcard cannot step over a value it cannot read).
-  `an_offer_passed_over_for_a_reason_this_copy_cannot_read_hides_no_able_offer`; the forms test now compares an able
-  offer, a `Usage`, `Finish::Length`, `Locality::ThirdParty` and `OwnServer` and `Bind::Purpose` byte for byte with
-  the landed crate (whose forms are those from before the eleventh variant).
+- THE COPY OF model-routing's FORMS IS GONE: `src/model_forms.rs` names the crate of the forms that pack publishes
+  (`forms-model-call`). `Offer` is a catalogue row and not named: its `outside_agent` reaches a caller only as the
+  reason `OutsideAgent`. While the pack held a copy, one passed-over offer with a reason the copy could not read made
+  the whole answer of `model.offers` unreadable and hid an able offer, so `judge.rungs` read `role` and `able` alone.
+  A new reason now reaches this pack in the build that gives it, and `model_forms::able_offers` reads the whole form.
+  `the_requests_to_the_hub_are_made_and_the_able_offer_is_read_from_its_whole_answer`.
 - A CALL ANSWERED IN PART is a failed rung at every rung (`Read::Errored`, which ends the walk with work time left and
   is the cut after it, as every rung's error): old `read.rs` failed a readout that was not of its width ("malformed
   decision read"); for the other rungs, where the old files were not found to say, the lead's ruling.
@@ -249,11 +242,10 @@ carries the single-seat path's rule is a line for the lead.
 - THE FIT DELETES ONLY ON A SERVED READ (above). `a_read_of_the_labels_that_was_not_served_deletes_no_fit_and_says_so`.
   Through the host, the job's first firing ends its receipt in `judge.labels_not_served`
   (`installed_and_used_with_no_step_by_hand`).
-- TWIN looked for, NOT mended: an answer of `model.score` or `model.generate` carries `served.passed_over`, a list of
-  `PassedOver` in the MIDDLE of `CallAnswered` (before `cost`, `attempt`, `model_answered` and `partial`), so a reason
-  added after this copy makes the whole answer unreadable, and `read_call` fails the rung. That fails closed (no
-  decision, the walk ends refused), and the copy reads every reason published today; the fields after it cannot be
-  read without it. Each new reason of `Unable` must reach this copy before model-routing gives it.
+- TWIN looked for, MENDED since by the crate of forms: an answer of `model.score` or `model.generate` carries
+  `served.passed_over`, a list of `PassedOver` in the MIDDLE of `CallAnswered` (before `cost`, `attempt`,
+  `model_answered` and `partial`), so a reason the copy did not know made the whole answer unreadable, and `read_call`
+  failed the rung (closed: no decision, the walk ended refused). The pack has no copy left that could miss a reason.
 
 ## Mend run 5 (after landing 43: the hub's inner powers, and the hub's forms page at 8fe32ced)
 
@@ -272,12 +264,11 @@ carries the single-seat path's rule is a line for the lead.
   filler of its port `model.slot` set up as the hub's own tests set one up (`packs/pack-model-routing/tests/
   model_routing/fillers.rs`, cut to the kind `Score`), a free offer bound to the decision wire's role, a provider with
   a bare host. `judge_rungs_seats_the_rung_a_free_offer_of_the_real_hub_is_bound_to`: red before the Grant (the
-  decision wire's rung not seated; inner word `grant.missing_power`), green after; it compares one request and one
-  answer of `model.offers` byte for byte between this pack's copy and the hub's crate.
-- THE COPY OF THE HUB'S FORMS follows its page with the forms at 8fe32ced. Nothing of what changed there is this
-  pack's: it sends no `AttemptAsked` (with `rung_of_walk`), reads no `Bound`, names no retire job, verb or key, and
-  matches no refusal word of a call (`model.failure.timeout`, `model.not_confirmed`, `model.offer_outside_agent` are
-  each a rung's error). The landed crate's `Offer` has no `outside_agent` yet; this pack copies no `Offer`.
+  decision wire's rung not seated; inner word `grant.missing_power`), green after.
+- THE HUB'S FORMS PAGE at 8fe32ced: nothing of what changed there is this pack's: it sends no `AttemptAsked` (with
+  `rung_of_walk`), reads no `Bound`, names no retire job, verb or key, and matches no refusal word of a call
+  (`model.failure.timeout`, `model.not_confirmed`, `model.offer_outside_agent` are each a rung's error). It names no
+  `Offer`.
 - TWIN looked for: every inner call of the body is `model.offers` in `judge.rungs`; the job `judge.fit.run` calls no
   verb today (the read verb of `standing-questions` asks its power when it is wired, as above).
 - Lines of Rust (net): 13 of code (the Grant, two names, the copy's head comment), 143 of tests (the door, the renamed Grant test).

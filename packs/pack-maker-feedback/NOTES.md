@@ -64,9 +64,8 @@ its safe side: turn it round when the core gives a host read from a row),
 `owed::an_erase_of_a_settled_interview_leaves_no_word_and_no_state_of_its_send`,
 `owed::a_member_of_another_world_does_not_read_a_bundle_and_a_member_of_its_world_does`,
 `owed::a_maker_unbound_is_bound_again_and_a_send_waits_while_no_address_stands`,
-`owed::the_copied_forms_of_self_heal_and_hubs_are_those_packs_own_bytes`,
-`body::filter::tests::the_copied_form_of_the_hubs_call_is_the_hubs_own_bytes_and_names` (the hub's call form spelt
-again in the filter, read by the hub's own crate). The four every pack owes: installed and
+`owed::the_copied_forms_of_self_heal_and_hubs_are_those_packs_own_bytes`. The filter spells no form of the hub's call: it
+names the crate of the forms `model-routing` publishes (`forms-model-call`), which keeps their bytes. The four every pack owes: installed and
 used with no step by hand (every test: `pack.install` and one tick); close, reopen and tick with the same result
 once (sentences 1 and 4); a second reader who must not see (the two `owed` tests and the interview's); an erase
 with the body switched off (sentence 7).
@@ -103,7 +102,7 @@ holds the encoding's token and the bundle's bytes as base64 in a fenced block) i
 | The send of a report and its outcome | REWRITE | 1,609 | `body/send.rs` 165 | DONE for a bundle and a digest |
 | The automatic batch | REWRITE | 1,189 | none | NOT STARTED |
 | The interview digest (rung 5) | REWRITE | 243 | `body/interview.rs` 125 | DONE |
-| The filter | REWRITE | 493 | `text_filter.rs` 124 (the pure rule: spans applied to a text, every free text of a bundle, one failure stops the bundle), `body/filter.rs` 166 (the nested `model.tag`, with the hub's forms spelt again) | DONE: a preview is filtered where a tagger is bound, and says `NotFiltered` where the filter cannot run; a preview held first waits on the filter's calls and ends filtered |
+| The filter | REWRITE | 493 | `text_filter.rs` 124 (the pure rule: spans applied to a text, every free text of a bundle, one failure stops the bundle), `body/filter.rs` 97 (the nested `model.tag`, in the hub's forms from its crate `forms-model-call`) | DONE: a preview is filtered where a tagger is bound, and says `NotFiltered` where the filter cannot run; a preview held first waits on the filter's calls and ends filtered |
 
 This build added about 2,000 lines of Rust that are not tests (the body 1,200 with its shared module and the
 filter's call, the declaration 153, the names 231, the forms 299, the filter's pure rule 124, seven in a ported

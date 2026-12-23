@@ -506,6 +506,15 @@ pub struct BoundHead {
     pub at: Moment,
 }
 
+/// The first published form of [`Bound`], which ends at `offers`. An answer that names no first provider ends here, and
+/// so does one the Gate kept from before that field: neither reads as a whole [`Bound`]. A caller that needs the offers
+/// and not the provider reads this form with `postcard::take_from_bytes`, which leaves the rest unread.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoundFirst {
+    pub at: Moment,
+    pub offers: OffersShown,
+}
+
 /// How an offer is paid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum PaidBy {

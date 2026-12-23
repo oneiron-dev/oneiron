@@ -12,7 +12,8 @@ AFTER THE FIFTH RUN (the seat): `cargo check -p pack-persona` after a one-line e
 failed, none ignored (37 of the pure parts and the declaration, 51 in a real vault): 90.8 s with a first build under
 that selection (build 86.5 s, run 4.3 s). Lines of Rust: 6,919 in the crate by `tools/check_budget.py`, 2,909 of them
 tests (5,072 before the run). The run added 1,180 lines of code, 386 of them the forms of two other packs spelt
-again, and 688 of tests. Measured by hand while other builds ran.
+again (254 of those, model-routing's, come from its crate `forms-model-call` now), and 688 of tests. Measured by hand
+while other builds ran.
 
 The pack puts a subject into words for one reader: an agent's standing block, how a person wants to be spoken to, and a
 person's card. Every write goes through one move of Memory's; every read decodes the claims the act's view gives, at
@@ -385,8 +386,8 @@ run. An agent's write is held for a person's confirm; the tests drive it to its 
 
 | Piece (brief, section 3) | Old lines | New lines | State |
 | --- | --- | --- | --- |
-| The seat (the continuity plan, N5; no old code: the study's gate was a script outside the engine) | 0 | 1,180 of code: `body/seat.rs` 354, `seat.rs` 87, the forms 190, names and declaration 121, the dispatch and the kit's choice 42, and the forms of two other packs spelt again 386 (`model_forms.rs` 254, `experiment_forms.rs` 132); 688 of tests | DONE: the seat, the admit behind the verdict, propose, the probes, make, compare, run, the comparator's mark. PART: the axes (2 of 7), the comparator's reach, the telling (see "What is NOT done") |
-| The declaration (REWRITE): `PS/types.rs`, `mod.rs`, `setting_keys.rs`, `tables.rs`, `codec.rs` | 288 | 590 (`lib.rs` 129, `declaration.rs` 109, `forms.rs` 352, of which the board's forms spelt again 85) | DONE but `persona.snapshot.edit`, which is not declared |
+| The seat (the continuity plan, N5; no old code: the study's gate was a script outside the engine) | 0 | 1,180 of code: `body/seat.rs` 354, `seat.rs` 87, the forms 190, names and declaration 121, the dispatch and the kit's choice 42, and the forms of two other packs 386 (`experiment_forms.rs` 132, spelt again; `model_forms.rs` 254, which now names the crate of the forms model-routing publishes, `forms-model-call`); 688 of tests | DONE: the seat, the admit behind the verdict, propose, the probes, make, compare, run, the comparator's mark. PART: the axes (2 of 7), the comparator's reach, the telling (see "What is NOT done") |
+| The declaration (REWRITE): `PS/types.rs`, `mod.rs`, `setting_keys.rs`, `tables.rs`, `codec.rs` | 288 | 590 (`lib.rs` 129, `declaration.rs` 109, `forms.rs` 352, of which the board's forms 85, now from the crate `forms-board`) | DONE but `persona.snapshot.edit`, which is not declared |
 | The standing block (PORT): `PS/standing.rs`, server `context_board/standing.rs` | 734 | 70 (`standing.rs`) + the compile in `body/mod.rs` + the shared writes | DONE: propose, set, accept, compile, the order (salience replaced by the ruling's order) |
 | The card's clamp, strikes and stamp (PORT): `PS/compile.rs` | 782 | 206 (`card.rs`, with the renderings) + 156 (`body/cards.rs`) | PART: the rules; in a vault a card holds the expression values that stand. No row about a third person, no relation, no claim of another pack reaches it |
 | Preview, export, renderings (PORT): `PS/export.rs`, `export_omit.rs`, `copy.rs` | 839 | (in `card.rs` and `body/cards.rs`) | PART: preview, export with the stale check, get with both renderings and the stale hint, struck rows and identity kept as ids and a placeholder. Not built: edit; a card for a contact (refused) |

@@ -1,87 +1,74 @@
-//! The names and forms of other packs that this crate spells again (`src/called.rs`), compared with those packs'
-//! own, byte for byte: a pack's crate cannot name another pack's crate, so only a test can hold them together.
+//! The names of other packs, and the forms of those without a crate of forms, that this crate spells again
+//! (`src/called.rs`), compared with those packs' own, the forms byte for byte: a pack's crate cannot name another pack's
+//! crate, so only a test can hold them together.
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
-use pack_model_routing::forms as hub;
 use pack_voice::called as mine;
 use serde::Serialize;
-use std::collections::BTreeMap;
 
 fn bytes<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
 }
 
+/// The hub's forms are its own here (the crate `forms-model-call` keeps their bytes): what this crate still spells of
+/// the hub are the names of its verbs and of a kind of row, and what it reads of an answer is its words and its sound.
 #[test]
-fn a_call_of_the_hub_is_written_and_its_answer_read_byte_for_byte_as_the_hub_does() {
-    let params = BTreeMap::from([("temperature".to_string(), "0.2".to_string())]);
-    let theirs = hub::CallAsked {
-        bind: hub::Bind::Role("tts_deferred".to_string()),
-        messages: vec![hub::Message { role: hub::Role::User, parts: vec![hub::Part::Text { text: "say this".to_string(), signature: None }, hub::Part::Audio { media_type: "audio/wav".to_string(), data: "UklGRg==".to_string() }] }],
-        tools: Vec::new(),
-        params: params.clone(),
-        schema: Some("{}".to_string()),
-        deadline: Some(Moment(5)),
-        nobody_waits: true,
-        voice: Some("provider-voice-0001".to_string()),
-    };
-    let ours = mine::CallAsked {
-        bind: mine::Bind::Role("tts_deferred".to_string()),
-        messages: vec![mine::Message { role: mine::Role::User, parts: vec![mine::Part::Text { text: "say this".to_string(), signature: None }, mine::Part::Audio { media_type: "audio/wav".to_string(), data: "UklGRg==".to_string() }] }],
-        tools: Vec::new(),
-        params,
-        schema: Some("{}".to_string()),
-        deadline: Some(Moment(5)),
-        nobody_waits: true,
-        voice: Some("provider-voice-0001".to_string()),
-    };
-    assert_eq!(bytes(&ours), bytes(&theirs));
-    assert_eq!(bytes(&mine::Bind::Purpose("voice".to_string())), bytes(&hub::Bind::Purpose("voice".to_string())));
-
-    // An answer with every part of it filled: read as this crate's form and written again, it is the same bytes.
-    let passed = |why| hub::PassedOver { offer: "offer-a".to_string(), why };
-    let answered = hub::CallAnswered {
-        parts: vec![hub::Part::Text { text: "heard words".to_string(), signature: Some("s".to_string()) }, hub::Part::Audio { media_type: "audio/wav".to_string(), data: "UklGRg==".to_string() }],
-        finish: hub::Finish::Other { name: "provider:odd".to_string() },
-        usage: Some(hub::Usage { input: hub::InputUsage { total: 12, cache_read: 4, cache_write: 1 }, output: hub::OutputUsage { total: 5, text: 4, reasoning: 1 } }),
-        served: hub::ServedBy {
-            offer: "offer-b".to_string(),
-            model: "family/model".to_string(),
-            locality: hub::Locality::ThirdParty,
-            passed_over: vec![
-                passed(hub::Unable::Cooling { until: Moment(9), why: hub::CooldownWhy::Cleared }),
-                passed(hub::Unable::Failed(hub::FailureClass::CutAfterSend)),
-                passed(hub::Unable::PaidNotCarried),
-                passed(hub::Unable::AnswerKept),
-            ],
-            cost: Some(7),
-            attempt: Id::of(Purpose::new("voice.tests"), &[b"attempt"]),
-            model_answered: Some("model-echo".to_string()),
-        },
-        partial: Some(hub::Failure { class: hub::FailureClass::QuotaSpent, retry_after_secs: Some(3), resets_at: vec![1, 2], spent: Some(hub::SpentKind::Credit), detail: "code".to_string() }),
-    };
-    let read: mine::CallAnswered = postcard::from_bytes(&bytes(&answered)).expect("this crate reads the hub's answer");
-    assert_eq!(bytes(&read), bytes(&answered));
-    assert_eq!(read.texts().collect::<Vec<_>>(), ["heard words"]);
-    assert_eq!(read.first_audio(), Some("UklGRg=="));
-
+fn the_hubs_verbs_are_named_as_it_names_them_and_its_answers_words_and_sound_are_read() {
+    use mine::names;
     use pack_model_routing::verbs;
     assert_eq!(
-        [mine::names::MODEL_TRANSCRIBE_UNKEPT, mine::names::MODEL_SPEAK_UNKEPT, mine::names::MODEL_GENERATE_UNKEPT, mine::names::MODEL_BIND, mine::names::MODEL_ATTEMPT_FREE_UNKEPT, mine::names::MODEL_OFFERS],
-        [verbs::TRANSCRIBE_UNKEPT, verbs::SPEAK_UNKEPT, verbs::GENERATE_UNKEPT, verbs::BIND, verbs::ATTEMPT_FREE_UNKEPT, verbs::OFFERS]
+        [
+            names::MODEL_TRANSCRIBE_UNKEPT,
+            names::MODEL_SPEAK_UNKEPT,
+            names::MODEL_GENERATE_UNKEPT,
+            names::MODEL_BIND,
+            names::MODEL_ATTEMPT_FREE_UNKEPT,
+            names::MODEL_OFFERS,
+        ],
+        [
+            verbs::TRANSCRIBE_UNKEPT,
+            verbs::SPEAK_UNKEPT,
+            verbs::GENERATE_UNKEPT,
+            verbs::BIND,
+            verbs::ATTEMPT_FREE_UNKEPT,
+            verbs::OFFERS,
+        ]
     );
-
-    assert_eq!(mine::names::MODEL_FILL, pack_model_routing::kinds::FILL, "the row a caller held first names");
-    // The question a bound voice asks before each clause, and its answer (reading line 11): `model.offers`.
-    assert_eq!(bytes(&mine::OffersAsked { bind: mine::Bind::Role("tts_deferred".to_string()), kind: mine::CallKind::Speak }), bytes(&hub::OffersAsked { bind: hub::Bind::Role("tts_deferred".to_string()), kind: hub::CallKind::Speak }));
-    assert_eq!(bytes(&mine::CallKind::Image), bytes(&hub::CallKind::Image), "the kinds of call, to the last, in the hub's order");
-    let able = |paid| hub::OfferAble { offer: "offer-a".to_string(), model: "family/model".to_string(), provider: "provider".to_string(), locality: hub::Locality::OwnServer, paid };
-    let shown = hub::OffersShown { role: "tts_deferred".to_string(), able: vec![able(hub::PaidBy::Use), able(hub::PaidBy::Plan), able(hub::PaidBy::Free)], unable: vec![passed(hub::Unable::KindNotServed)] };
-    let read: mine::OffersShown = postcard::from_bytes(&bytes(&shown)).expect("this crate reads the offers shown");
-    assert_eq!(bytes(&read), bytes(&shown));
-    assert_eq!(read.able[0].provider, "provider");
+    assert_eq!(
+        names::MODEL_FILL,
+        pack_model_routing::kinds::FILL,
+        "the row a caller held first names"
+    );
+    let answered = mine::CallAnswered {
+        parts: vec![
+            mine::Part::Text {
+                text: "heard words".to_string(),
+                signature: Some("s".to_string()),
+            },
+            mine::Part::Audio {
+                media_type: "audio/wav".to_string(),
+                data: "UklGRg==".to_string(),
+            },
+        ],
+        finish: mine::Finish::Stop,
+        usage: None,
+        served: mine::ServedBy {
+            offer: "offer-b".to_string(),
+            model: "family/model".to_string(),
+            locality: mine::Locality::ThirdParty,
+            passed_over: Vec::new(),
+            cost: None,
+            attempt: Id::of(Purpose::new("voice.tests"), &[b"attempt"]),
+            model_answered: None,
+        },
+        partial: None,
+    };
+    let words: Vec<_> = mine::texts(&answered).collect();
+    assert_eq!(words, ["heard words"]);
+    assert_eq!(mine::first_audio(&answered), Some("UklGRg=="));
 }
 
 #[test]

@@ -4,7 +4,9 @@
 use super::{AffectBody, Stop, done, refuse, writer};
 use crate::forms::{AnnotateArgs, AnnotateOutput, RemoveArgs, RemoveOutput, Vad, VadRow};
 use crate::sums::{Reading, out_of_range};
-use crate::tagging_forms::{Freshness, ReadArgs as TagReadArgs, ReadOutput as TagReadOutput};
+use crate::tagging_forms::{
+    Freshness, ReadArgs as TagReadArgs, ReadOutput as TagReadOutput, mood_reading,
+};
 use crate::{kinds, tagging, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -100,7 +102,8 @@ pub(crate) fn tag_answer(call: InnerCall, turn: &RowKey) -> Result<Option<Readin
     };
     let out: TagReadOutput = postcard::from_bytes(&bytes).map_err(|_| refuse(words::INPUT_UNREADABLE, "the answer of tag.read".into()))?;
     Ok(out.turns.into_iter().find(|t| t.turn == *turn).and_then(|t| {
-        let (vad, carried): (Vad, bool) = t.observation.mood.reading().filter(|(v, _)| out_of_range(v).is_none())?;
+        let (vad, carried): (Vad, bool) =
+            mood_reading(&t.observation.mood).filter(|(v, _)| out_of_range(v).is_none())?;
         Some(Reading { vad, stale: carried || t.state == Freshness::Stale, at: t.observation.observed_at })
     }))
 }

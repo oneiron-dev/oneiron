@@ -1,10 +1,10 @@
 # pack-affect: notes (the first build, the mend run after a second reading, and the run after landing 22)
 
 ## What a next run does first
-1. `packs/pack-tagging/` had NOT landed on `rebuild` at landing 22. When it has: name it as a dev-dependency and add
-   the ONE test that compares a `tag.read` answer of the real pack with `src/tagging_forms.rs`, byte for byte. The
-   copies were compared by hand with tagging's names page of its third mend run (commit 0ac81933): every field, in
-   order, and `Freshness::Stale` (answered between an edit and the next pay) is read as a stale reading.
+1. DONE another way: the byte-for-byte test of a copy that stood here as the next step has no copy left to compare.
+   `src/tagging_forms.rs` names the crate of the forms `tagging` publishes (`forms-tag`), a changed form stops this
+   pack's build, and the bytes are kept there (`kept_bytes.tsv`). `Freshness::Stale` (answered between an edit and
+   the next pay) is read as a stale reading.
 2. When AFFECT-N4 is built: declare the entry that hears `tag.observation` (`hears`, `JobDecl::hearing`,
    `affect.mark`). Its code was written and run in the run after landing 22: it reads the observed turn from the
    record's field `turn`, asks `rows_written_from` for that ONE turn, and arms `affect.rate.pay` about each live
@@ -48,9 +48,8 @@ as tagging's names say a turn is read; a person an entity) and a pack `tag` (one
 readers of the turn, answered by `tag.read` in the published form as of tagging's commit f607acda: the place from
 the frame, the two maps in the answer, `Observation.messages`, a carried mood read as stale). As the real pack, the
 stand-in keeps the observation as a derived RECORD of Memory's (kind `tag.observation`, table `memory.record`,
-written from its turn) and the key of a turn's current observation in a table of its own, `tag.current`. What the
-stand-in cannot show is a drift of the real `tag.read` answer from `src/tagging_forms.rs`: the byte-for-byte test
-against the real pack (above) closes that.
+written from its turn) and the key of a turn's current observation in a table of its own, `tag.current`. Its forms
+are the real pack's (`forms-tag`), so the real `tag.read` answer cannot drift from what this pack reads.
 
 ## The table of old lines
 | piece (brief, section 3) | old lines | new | state |
@@ -63,7 +62,7 @@ against the real pack (above) closes that.
 | the declaration and its forms (`mod.rs`, `tables.rs`, REWRITE) | 50 | `lib.rs` 145, `declaration.rs` 106, `forms.rs` 290 | DONE |
 | the read of a person's state (`memory/wellness_doors.rs`, REWRITE) | 155 | 0 | NOT STARTED (with the state) |
 | DROP: `annotation.rs`, `claim_vad.rs`, `trigger.rs`; the worker and the edge's bytes | 103 | 0 | the invariants kept: the scale is a property; the rating is a row of its own |
-| tagging's forms spelt again (`tagging_forms.rs`) | none | 151 | the published form of `tag.read`, no second form of an observation |
+| tagging's forms (`tagging_forms.rs`) | none | 26 | named from the crate of the forms `tagging` publishes (`forms-tag`): no second form of an observation; and the one reading of a mood |
 
 ## Rules kept, by old fix
 - 8222: a reading by hand is written as the proved caller (`written_by = cx.actor.id`; the writer is the proved

@@ -244,10 +244,22 @@ fn a_coping_text_with_a_number_off_its_bounds_is_refused_by_its_own_word() {
 /// into the scale), where the whole turn's mood is absent.
 #[test]
 fn a_mood_with_a_window_off_the_scale_gives_no_reading() {
-    use crate::tagging_forms::{Mood, MoodPart};
+    use crate::tagging_forms::{Mood, MoodPart, mood_reading};
     let part = |valence: f32| MoodPart { message: 0, start: 0, end_message: 0, end: 1, vad: Vad { valence, arousal: 0.5, dominance: 0.5 } };
-    assert_eq!(Mood { whole: None, carried: false, parts: vec![part(0.5), part(f32::INFINITY)] }.reading(), None);
-    assert_eq!(Mood { whole: None, carried: false, parts: vec![part(0.5), part(-0.5)] }.reading(), Some((Vad { valence: 0.0, arousal: 0.5, dominance: 0.5 }, false)));
+    let read = |parts: Vec<MoodPart>| {
+        mood_reading(&Mood {
+            whole: None,
+            carried: false,
+            parts,
+        })
+    };
+    assert_eq!(read(vec![part(0.5), part(f32::INFINITY)]), None);
+    let middle = Vad {
+        valence: 0.0,
+        arousal: 0.5,
+        dominance: 0.5,
+    };
+    assert_eq!(read(vec![part(0.5), part(-0.5)]), Some((middle, false)));
 }
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).

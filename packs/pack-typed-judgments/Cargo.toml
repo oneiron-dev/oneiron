@@ -13,6 +13,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-model-call = { path = "../forms-model-call" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # The generating rung's reply is JSON text, read as the old code read it (`R/generated.rs`, serde_json 1); already in
@@ -23,7 +24,7 @@ serde_json = { workspace = true }
 # in `tests/typed_judgments/` (one binary), with the set-up of `proofs-host`.
 [dev-dependencies]
 core-gate = { workspace = true }
-# Landed: its own forms, to compare this pack's copies with byte for byte (the guide, part 9, mistake 15).
+# Landed: the real hub, in one vault with this pack and a filler of its port (`tests/typed_judgments/real_hub.rs`).
 pack-model-routing = { path = "../pack-model-routing" }
 # Landed: the read `standq.labels` the fit's job calls, installed for real in the base host, and its forms to compare
 # this pack's copies with byte for byte.

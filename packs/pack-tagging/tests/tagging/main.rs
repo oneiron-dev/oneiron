@@ -3,8 +3,8 @@
 //! OUTSIDE tagger: a filler of the port of the real pack `model-routing`, which serves `model.tag` here);
 //! `gate` has one test for each sentence of the
 //! pack's gate, named as the sentence; `rules` the rules beside them (the old code's refusals and fixes, and
-//! what a second reading asked for); `slot` compares this pack's copy of the tag slot's forms, byte for byte, with
-//! the forms of the pack that serves the slot.
+//! what a second reading asked for); `slot` holds the names this pack spells of the pack that serves the tag slot to
+//! that pack's own.
 
 mod gate;
 mod rules;
