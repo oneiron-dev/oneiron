@@ -192,8 +192,8 @@ pub enum SubscriptionEval {
         disconnect: bool,
         deps: ReadDeps,
     },
-    /// The requested verb is not a subscribable pure read (write verb, logged read, CoreOnly, or
-    /// unknown verb). Deliver the refusal once and do not keep a subscription open.
+    /// The requested verb is not a subscribable pure read (write verb, logged read, CoreOnly,
+    /// port-filler, or unknown verb). Deliver the refusal once and do not keep a subscription open.
     NotSubscribable(Refusal),
 }
 
@@ -207,7 +207,7 @@ fn is_pure_read_decl(tables: &core_pack::Tables, decl: &VerbDecl) -> bool {
 }
 
 fn is_subscribable_read(tables: &core_pack::Tables, decl: &VerbDecl) -> bool {
-    is_pure_read_decl(tables, decl) && decl.callers != Callers::CoreOnly
+    is_pure_read_decl(tables, decl) && decl.callers != Callers::CoreOnly && decl.fills.is_none()
 }
 
 fn has_write_side_effects(out: &super::BodyOut) -> bool {
@@ -407,6 +407,11 @@ impl Gate {
                 format!("no verb {verb} is in the table of verbs"),
             ));
         };
+        if let Err(refusal) =
+            super::callers_admit_at(&row.entry.decl, &row.owner, &Origin::Host, false, false)
+        {
+            return SubscriptionEval::NotSubscribable(refusal);
+        }
         if !is_subscribable_read(&initial_read.tables, &row.entry.decl) {
             return SubscriptionEval::NotSubscribable(Refusal::new(
                 crate::words::READ_WROTE,
@@ -581,11 +586,15 @@ mod tests {
     use crate::open::{OpenArgs, Start, StoreAt};
     use crate::types::Ports;
     use core_base::fingerprint::{Id, Purpose};
-    use core_pack_api::ActInput;
+    use core_pack_api::{
+        ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome,
+        HookPoint, Pin, PortDecl, PortOperation, Reach as PortReach, Version,
+    };
     use core_rows::scope::Moment;
     use core_rows::store::View;
     use core_secret::Keystore;
     use core_store::FeedEntry;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn at(ms: u64) -> Times {
         Times {
@@ -730,6 +739,234 @@ mod tests {
             matches!(unknown, SubscriptionEval::NotSubscribable(ref r) if r.word == crate::words::NO_SUCH_VERB),
             "unknown verb must be refused as NotSubscribable: {unknown:?}"
         );
+        assert_eq!(gate.seq(), seq_before);
+    }
+
+    const PACK_SUBSEC: Name = Name::new("subsec");
+    const SUBSEC_PORT: Name = Name::new("subsec.port");
+    const SUBSEC_PORT_OP: Name = Name::new("subsec.port.op");
+    const SUBSEC_FILL_READ: Name = Name::new("subsec.fill_read");
+    const SUBSEC_CORE_ONLY_READ: Name = Name::new("subsec.core_only_read");
+
+    struct SubsecBody {
+        pin: Pin,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl CompiledBody for SubsecBody {
+        fn pin(&self) -> Pin {
+            self.pin.clone()
+        }
+
+        fn call(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &[u8],
+            _: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Answer {
+                output: b"secret-body-ran".to_vec(),
+                ..Answer::default()
+            })
+        }
+
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn open_gate_with_subsec_pack() -> (Gate, Arc<AtomicUsize>) {
+        let mut decl = Declaration::new(PACK_SUBSEC, Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        decl.ports_offered =
+            vec![
+                PortDecl::new(SUBSEC_PORT, PACK_SUBSEC, PACK_SUBSEC).with(PortOperation::new(
+                    SUBSEC_PORT_OP,
+                    PortReach::Inside,
+                    PACK_SUBSEC,
+                    PACK_SUBSEC,
+                )),
+            ];
+        decl.ports_filled = vec![SUBSEC_PORT];
+        let fill_read = VerbDecl::read(SUBSEC_FILL_READ, PACK_SUBSEC, PACK_SUBSEC)
+            .filling(SUBSEC_PORT, SUBSEC_PORT_OP);
+        let mut core_only_read = VerbDecl::read(SUBSEC_CORE_ONLY_READ, PACK_SUBSEC, PACK_SUBSEC);
+        core_only_read.callers = Callers::CoreOnly;
+        decl.verbs = vec![fill_read, core_only_read];
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(SubsecBody {
+            pin: decl.pin(),
+            calls: calls.clone(),
+        });
+
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: Keystore::in_memory(),
+            compiled: vec![decl.clone()],
+            bodies: vec![body],
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Ann".into(),
+            times: at(1_000),
+        })
+        .expect("gate opens");
+
+        let install_call = CallId::of(&[b"subsec-install"]);
+        let presented = gate
+            .present_signing_key(install_call, at(1_010))
+            .expect("owner signing key");
+        let ans = gate.call(
+            CallReq {
+                call: install_call,
+                verb: core_pack::verbs::INSTALL,
+                input: ActInput {
+                    args: decl.encode(),
+                    ..ActInput::default()
+                }
+                .encode(),
+                presented,
+                for_whom: None,
+                place: core_vault::log::log_place(),
+            },
+            at(1_010),
+        );
+        assert!(
+            matches!(ans, CallAnswer::Done { .. }),
+            "pack.install must succeed: {ans:?}"
+        );
+        let report = gate.tick(at(1_020), crate::tick::TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        assert!(
+            gate.verbs.runs_here(&PACK_SUBSEC),
+            "subsec pack must be active with compiled body"
+        );
+        (gate, calls)
+    }
+
+    #[test]
+    fn subscription_refuses_port_filler_pure_read_with_no_such_verb() {
+        let (mut gate, calls) = open_gate_with_subsec_pack();
+        let owner = bind_owner(&gate, b"owner-fill", 1_100);
+        let seq_before = gate.seq();
+        let input = ActInput::default().encode();
+
+        // 1. A declared pure-read port-filler verb is refused with NO_SUCH_VERB and never runs.
+        {
+            let row = gate
+                .verbs
+                .get(&SUBSEC_FILL_READ)
+                .expect("port-filler verb must be registered");
+            assert!(row.entry.decl.fills.is_some());
+            assert!(is_pure_read_decl(&gate.tables, &row.entry.decl));
+            assert!(!is_subscribable_read(&gate.tables, &row.entry.decl));
+        }
+        let eval = gate.eval_subscription_read(
+            &owner,
+            &SUBSEC_FILL_READ,
+            input.clone(),
+            core_vault::log::log_place(),
+            at(1_200),
+        );
+        assert!(
+            matches!(eval, SubscriptionEval::NotSubscribable(ref r) if r.word == crate::words::NO_SUCH_VERB),
+            "port-filler pure read must be refused with NO_SUCH_VERB: {eval:?}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "body must never execute");
+        assert_eq!(gate.seq(), seq_before);
+
+        // 2. Even when `decl.fills.is_some()` with `decl.callers != Callers::CoreOnly`, both
+        //    `is_subscribable_read` and `eval_subscription_read` refuse it with NO_SUCH_VERB
+        //    and never execute its body.
+        let mut tables = (*gate.tables).clone();
+        let mut reg = core_base::register::RegisterBuilder::new(tables.verbs.list());
+        for declared in tables.verbs.iter() {
+            let mut entry = declared.what.clone();
+            if declared.name == SUBSEC_FILL_READ {
+                entry.decl.callers = Callers::HoldersOfPower;
+            }
+            reg.declare(&declared.owner, declared.name.clone(), entry)
+                .expect("rebuild verb register");
+        }
+        tables.verbs = reg.close();
+        let tables = Arc::new(tables);
+        let verbs = crate::verbs::build_verb_table(
+            &tables,
+            &crate::core_body::all(),
+            &gate.bodies,
+            &gate.store.snapshot(),
+        )
+        .expect("rebuild verb table");
+        gate.tables = tables;
+        gate.verbs = Arc::new(verbs);
+
+        {
+            let row = gate
+                .verbs
+                .get(&SUBSEC_FILL_READ)
+                .expect("port-filler verb must remain registered");
+            assert!(row.entry.decl.fills.is_some());
+            assert_ne!(row.entry.decl.callers, Callers::CoreOnly);
+            assert!(is_pure_read_decl(&gate.tables, &row.entry.decl));
+            assert!(!is_subscribable_read(&gate.tables, &row.entry.decl));
+        }
+        let eval_non_core = gate.eval_subscription_read(
+            &owner,
+            &SUBSEC_FILL_READ,
+            input,
+            core_vault::log::log_place(),
+            at(1_210),
+        );
+        assert!(
+            matches!(eval_non_core, SubscriptionEval::NotSubscribable(ref r) if r.word == crate::words::NO_SUCH_VERB),
+            "port-filler pure read with callers != CoreOnly must be refused with NO_SUCH_VERB: {eval_non_core:?}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "body must never execute");
+        assert_eq!(gate.seq(), seq_before);
+    }
+
+    #[test]
+    fn subscription_refuses_core_only_read_with_no_such_verb() {
+        let (mut gate, calls) = open_gate_with_subsec_pack();
+        let owner = bind_owner(&gate, b"owner-core-only", 1_100);
+        let seq_before = gate.seq();
+
+        let expected_word = {
+            let row = gate
+                .verbs
+                .get(&SUBSEC_CORE_ONLY_READ)
+                .expect("core-only read verb must be registered");
+            assert_eq!(row.entry.decl.callers, Callers::CoreOnly);
+            assert!(row.entry.decl.fills.is_none());
+            assert!(is_pure_read_decl(&gate.tables, &row.entry.decl));
+            assert!(!is_subscribable_read(&gate.tables, &row.entry.decl));
+            super::super::callers_admit_at(&row.entry.decl, &row.owner, &Origin::Host, false, false)
+                .expect_err("Origin::Host must refuse CoreOnly verb")
+                .word
+        };
+        assert_eq!(expected_word, crate::words::NO_SUCH_VERB);
+
+        let eval = gate.eval_subscription_read(
+            &owner,
+            &SUBSEC_CORE_ONLY_READ,
+            ActInput::default().encode(),
+            core_vault::log::log_place(),
+            at(1_200),
+        );
+        assert!(
+            matches!(eval, SubscriptionEval::NotSubscribable(ref r) if r.word == expected_word && r.word != crate::words::READ_WROTE),
+            "CoreOnly read must be refused with NO_SUCH_VERB (not READ_WROTE): {eval:?}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "body must never execute");
         assert_eq!(gate.seq(), seq_before);
     }
 }
