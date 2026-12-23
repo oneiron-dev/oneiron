@@ -536,9 +536,12 @@ impl Vault {
         self.answer_as(None, ask);
     }
 
+    /// The same by another person's key (`None`: the Owner's): their device signs the once-yes the Gate asks of it.
     fn answer_as(&mut self, who: Option<KeyHandle>, ask: &OpenAskSeen) {
         let confirm = AnswerArgs { ask: ask.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: ask.effect };
-        done(self.call(who, checkin_verbs::ANSWER, frame_of(&confirm), core_vault::log::log_place()), &checkin_verbs::ANSWER);
+        let place = core_vault::log::log_place();
+        let answer = self.call_frame_signed(who, checkin_verbs::ANSWER, frame_of(&confirm), place);
+        done(answer, &checkin_verbs::ANSWER);
     }
 
     /// The Owner answers `ask` with `reply` (ApproveOnce, Deny, etc.) over its exact effect.
