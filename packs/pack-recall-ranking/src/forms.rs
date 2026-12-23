@@ -2,7 +2,9 @@
 //! bytes), in postcard. Frozen for the packs that call them (`context-board`, `meetings`, `voice`): a field is never
 //! added in the middle, a value of an enum only at its end; the core never reads them. `Served` took its two times at
 //! its end in one change with every copy of it in this tree (`agent-loop`, `voice`): postcard reads the fields in order,
-//! so a copy without them misreads a reply that holds a row.
+//! so a copy without them misreads a reply that holds a row. `AskArgs` and `Reply` each end in a TAIL (`read_tail`), a
+//! last field that writes no byte where it says nothing: such an ask or reply is the bytes of the form before it, and
+//! one that ends before its tail is read as saying nothing there.
 
 use core_pack_api::base::Id;
 use core_pack_api::base::register::Name;
@@ -67,6 +69,13 @@ pub struct AskArgs {
     /// The form the reply's text is written in: `toon`, `md`, `json`, `yaml`, `txt`, `openai-compat`,
     /// `anthropic-messages`, `gemini`; `None`: rows only, no text. Another word: `recall.unknown_form`.
     pub form: Option<String>,
+    /// In how many stretches of time to spread the rows that match the question: each stretch gives its best row in
+    /// its turn, so they come from across the time and not from where the most of them are. The time of a row is when
+    /// what it says occurred, else when the vault learned it. A `window` is cut into so many equal parts; with none the
+    /// stretches are made where the rows are. `None` (the tail not sent) or 0: the rows stand best first, wherever they
+    /// are in time.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_tail")]
+    pub spread_stretches: Option<u32>,
 }
 
 /// A window by time on a row's clocks, in milliseconds since the epoch.
@@ -96,8 +105,8 @@ pub enum Clock {
 /// caller's to keep; it is data and gives no power: every step reads again through the view.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StepArgs {
-    /// The handle of the last step (`Reply::handle`); `None` only with `Step::Search`. One that does not read:
-    /// `recall.no_such_handle`.
+    /// The handle of the last step (`Reply::handle`); `None` only with `Step::Search` and with an `Expand` that opens
+    /// the whole of a served row. One that does not read: `recall.no_such_handle`.
     pub handle: Option<Vec<u8>>,
     pub step: Step,
 }
@@ -113,7 +122,9 @@ pub enum Step {
     Widen,
     /// The rows a served row was written from (its sources), as the reader is shown them.
     Drill { row: RowKey },
-    /// The next rung of a document read back summary first (a reference of the ladder).
+    /// What a reference opens: the whole words of a row served as a passage (`ServedText::Passage`), read again through
+    /// the view and cut to no budget; or the next rung of a document read back summary first (a reference of the
+    /// ladder), a read the core lacks.
     Expand { reference: String },
     /// The loop ends; nothing is read.
     Stop,
@@ -128,8 +139,8 @@ pub struct Reply {
     pub why: Vec<Why>,
     /// The effort the reply was made at, by name.
     pub effort: String,
-    /// The rows that bear on the question, best first. Where no window was named, the rows nearest now take the room
-    /// they leave, after them, each with `Matched` 0.
+    /// The rows that bear on the question, best first (spread over time, the best of each stretch in turn). Where no
+    /// window was named, the rows nearest now take the room they leave, after them, each with `Matched` 0.
     pub rows: Vec<Served>,
     /// Rows ranked but not served, and why.
     pub cut: Vec<Cut>,
@@ -147,6 +158,29 @@ pub struct Reply {
     pub text: Option<String>,
     /// `recall.step`: the handle to hand the next step; `None` from `recall.ask` and after `Step::Stop`.
     pub handle: Option<Vec<u8>>,
+    /// Which texts are passages and what opens the whole of each, and whether the rows are spread over time. `None`
+    /// (the tail not written): every text is whole, and the rows are not spread.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_tail")]
+    pub served_as: Option<ServedAs>,
+}
+
+/// How the rows of a reply are served, where that is not each whole and all best first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServedAs {
+    /// For each of `Reply::rows`, in their order: whether its text is all of its words.
+    pub texts: Vec<ServedText>,
+    /// The rows are spread over time, as asked: over how many stretches (those that hold a row that matches, no more
+    /// than were asked for). `None`: no spread was asked for.
+    pub spread_stretches: Option<u32>,
+}
+
+/// Whether the text of a served row is all of its words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ServedText {
+    Whole,
+    /// The piece of them that bears on the question: they are longer than `recall.passage_tokens`, or than the reader's
+    /// whole budget. `whole` opens them all: the reference of a `Step::Expand`.
+    Passage { whole: String },
 }
 
 /// The quality mark of a reply.
@@ -225,7 +259,8 @@ pub struct Served {
     pub score: f32,
     /// Why it was kept: each signal that made its score.
     pub parts: Vec<Part>,
-    /// Its words as the reader is given them, cut to the reader's budget.
+    /// Its words as the reader is given them, whole or the passage of them that bears on the question
+    /// (`Reply::served_as` says which).
     pub text: String,
     /// When what it says occurred: the start of the time a claim holds, or its end where it names no start. `None` for
     /// a claim that names no time and for a row that is no claim.
@@ -295,6 +330,32 @@ pub struct ReadMade {
     pub hits: u32,
 }
 
+/// Reads the last field of a form, its tail: nothing said where the form's bytes end before it (postcard says there that
+/// no element is left). A tail that is begun is read whole or refused. In JSON it is a key like any other.
+pub(crate) fn read_tail<'de, D, T>(from: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    if from.is_human_readable() {
+        return T::deserialize(from);
+    }
+    struct Tail<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de> + Default> serde::de::Visitor<'de> for Tail<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a tail of the form, or the form's end")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<T, A::Error> {
+            if seq.size_hint().is_none() {
+                return Ok(T::default());
+            }
+            seq.next_element()?.ok_or_else(|| serde::de::Error::missing_field("tail"))
+        }
+    }
+    from.deserialize_tuple(1, Tail(std::marker::PhantomData))
+}
+
 /// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
 /// `core_pack_api::forms`): the ask's and the step's arguments inside the core's frame and their reply; the run
 /// record's work, inside the core's frame of a try, and the run row it answers.
@@ -316,5 +377,41 @@ mod walked {
         crate::forms(&mut walked);
         let count = walked.against(&crate::declaration()).unwrap_or_else(|why| panic!("{why}"));
         println!("forms walked: {count}");
+    }
+}
+
+#[cfg(test)]
+mod tail {
+    use super::*;
+
+    /// A caller that spells the twelve fields an ask had before its tail is read as before, inside a step too; an ask
+    /// that says nothing in its tail is those bytes; and a tail that is begun and not ended is refused.
+    #[test]
+    fn an_ask_that_ends_before_its_tail_is_read_and_one_with_nothing_there_is_the_same_bytes() {
+        let bytes = |ask: &AskArgs| postcard::to_allocvec(ask).expect("plain data");
+        let read = |bytes: &[u8]| postcard::from_bytes::<AskArgs>(bytes);
+        let ask = AskArgs {
+            question: "heron".into(),
+            kinds: vec![Name::new("memory.record")],
+            rows: Some(3),
+            form: Some("txt".into()),
+            ..AskArgs::default()
+        };
+        let a = &ask;
+        let read_by = (&a.vector, &a.vector_space, &a.kinds, &a.seeds, &a.window, &a.effort);
+        let served_to = (&a.rows, &a.reader, &a.reader_tokens, &a.deadline_ms, &a.form);
+        let twelve = postcard::to_allocvec(&(&a.question, read_by, served_to)).expect("plain data");
+        assert_eq!(bytes(&ask), twelve);
+        assert_eq!(read(&twelve).as_ref(), Ok(&ask));
+        let step = StepArgs { handle: None, step: Step::Search(ask.clone()) };
+        let of_a_step = postcard::to_allocvec(&step).expect("plain data");
+        assert_eq!(of_a_step, [vec![0, 0], twelve.clone()].concat());
+        assert_eq!(postcard::from_bytes::<StepArgs>(&of_a_step).as_ref(), Ok(&step));
+
+        let spread = AskArgs { spread_stretches: Some(5), ..ask };
+        let longer = bytes(&spread);
+        assert_eq!(longer, [twelve, vec![1, 5]].concat(), "the tail comes after every field");
+        assert_eq!(read(&longer).as_ref(), Ok(&spread));
+        assert!(read(&longer[..longer.len() - 1]).is_err());
     }
 }

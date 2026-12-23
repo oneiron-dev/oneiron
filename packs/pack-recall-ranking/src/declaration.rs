@@ -18,6 +18,8 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 
 /// How many rows a reply serves by default (the design's 3.3; old `memory/recall/mod.rs`, the default limit).
 pub const ROWS_DEFAULT: i64 = 20;
+/// The longest a row's words are served whole by default, in o200k_base tokens; a longer row is served as a passage.
+pub const PASSAGE_TOKENS: i64 = 256;
 /// The depth of each list in the merge (the design's 3.3, ARCH-0004 `#merge-rule-ruling`).
 pub const FUSION_LIST_DEPTH: i64 = 80;
 /// The floors of a vector score in hundredths: 0.30 weak, 0.50 strong (old `oneiron-base/src/config.rs` 255 to 297).
@@ -95,6 +97,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         key(keys::EFFORT_DEFAULT, Value::Name(Name::new(Effort::default().name()))),
         key(keys::ROWS_DEFAULT, Value::Int(ROWS_DEFAULT)),
         key(keys::READER_BUDGET, map([(DEFAULT_ENTRY.to_owned(), Value::Int(READER_TOKEN_BUDGET as i64))])),
+        key(keys::PASSAGE_TOKENS, Value::Int(PASSAGE_TOKENS)),
         key(keys::FUSION_LIST_DEPTH, Value::Int(FUSION_LIST_DEPTH)),
         key(keys::FLOOR, map([(DEFAULT_ENTRY.to_owned(), floor_pair(FLOOR_WEAK, FLOOR_STRONG))])),
         key(keys::DECAY_HALF_LIFE, half_lives_today()),

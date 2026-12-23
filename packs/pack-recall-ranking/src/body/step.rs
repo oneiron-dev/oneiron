@@ -3,12 +3,18 @@
 //! reader lost since is not served, and a forged handle reaches nothing a fresh ask would not.
 
 use super::ask::{Skip, ask_with_rows_past_budget, cut_of_the_gate, status_gate, times_of};
+use super::ask::{empty_of, passes_status_gate, words_of};
 use super::{Keys, refused};
+use crate::document_ladder::{LadderRef, parse_ladder_ref};
+use crate::empty_reply::empty_reason;
 use crate::forms::{AskArgs, Mark, Read, Reply, Served, Step, StepArgs, Why};
+use crate::forms::{ReadMade, TimeWindow, read_tail};
 use crate::words;
-use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::store::{RowKey, View};
-use std::collections::BTreeSet;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::base::{Id, hex};
+use core_pack_api::rows::memory::{TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::store::{Row, RowKey, View};
+use std::collections::{BTreeMap, BTreeSet};
 use core_pack_api::{ActContext, CoreCalls};
 use serde::{Deserialize, Serialize};
 
@@ -20,8 +26,39 @@ pub const HANDLE_BYTES_AT_MOST: usize = 1 << 21;
 /// is not passed over: the next step offers it again, in its rank order.
 #[derive(Serialize, Deserialize)]
 struct Handle {
+    #[serde(with = "AskWithoutItsTail")]
     ask: AskArgs,
     passed_over: BTreeSet<RowKey>,
+    /// The tail of the ask, the handle's own tail here: the handle of an ask that names no spread is what it was before
+    /// an ask had one.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_tail")]
+    spread_stretches: Option<u32>,
+}
+
+/// An ask where more bytes follow it: a tail is read only at the end of all.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "AskArgs")]
+struct AskWithoutItsTail {
+    question: String,
+    vector: Option<Vec<f32>>,
+    vector_space: Option<Id>,
+    kinds: Vec<Name>,
+    seeds: Vec<RowKey>,
+    window: Option<TimeWindow>,
+    effort: Option<String>,
+    rows: Option<u32>,
+    reader: Option<String>,
+    reader_tokens: Option<u64>,
+    deadline_ms: Option<u64>,
+    form: Option<String>,
+    #[serde(skip)]
+    spread_stretches: Option<u32>,
+}
+
+impl Handle {
+    fn of(ask: AskArgs, passed_over: BTreeSet<RowKey>) -> Handle {
+        Handle { spread_stretches: ask.spread_stretches, ask, passed_over }
+    }
 }
 
 pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepArgs) -> Result<Reply, Refusal> {
@@ -30,7 +67,11 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
         if bytes.len() > HANDLE_BYTES_AT_MOST {
             return Err(refused(words::NO_SUCH_HANDLE, format!("a handle passes the ceiling of {HANDLE_BYTES_AT_MOST} bytes")));
         }
-        postcard::from_bytes(bytes).map_err(|_| refused(words::NO_SUCH_HANDLE, "the handle does not read: start again with a search"))
+        let read: Handle = postcard::from_bytes(bytes).map_err(|_| {
+            refused(words::NO_SUCH_HANDLE, "the handle does not read: start again with a search")
+        })?;
+        let ask = AskArgs { spread_stretches: read.spread_stretches, ..read.ask };
+        Ok(Handle { ask, ..read })
     };
     let (asked, skip) = match &args.step {
         Step::Stop => return Ok(Reply { mark: Mark::Stopped, ..Reply::default() }),
@@ -47,7 +88,12 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
             (AskArgs { rows: Some(rows), ..h.ask }, BTreeSet::new())
         }
         Step::Drill { row } => return drill(view, core, row, handle()?),
-        Step::Expand { .. } => {
+        Step::Expand { reference } => {
+            if let Some(row) = row_of(reference) {
+                // The reference names the row by itself; a handle, where one is given, goes on with the loop.
+                let h = args.handle.is_some().then(handle).transpose()?;
+                return open_whole(view, core, &row, h);
+            }
             let h = handle()?;
             let mut reply = Reply { mark: Mark::Degraded, why: vec![Why::ReadNotMade { read: Read::Ladder, need: "NEW".into() }], ..Reply::default() };
             reply.handle = Some(encode(&h)?);
@@ -61,8 +107,57 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
     // the budget fits it: the next step offers it again, and over the steps every such row is served once.
     passed_over.extend(reply.rows.iter().map(|row| row.key.clone()));
     passed_over.extend(longer_than_budget);
-    reply.handle = Some(encode(&Handle { ask: asked, passed_over })?);
+    reply.handle = Some(encode(&Handle::of(asked, passed_over))?);
     Ok(reply)
+}
+
+/// What names a row in a reply and opens it whole in a `Step::Expand`: its table and its key.
+pub(super) fn reference_of(key: &RowKey) -> String {
+    format!("{}/{}", key.table, hex::encode(&key.key))
+}
+
+/// The row a reference names ([`reference_of`]); `None`: it names no row of a table whose rows are served.
+fn row_of(reference: &str) -> Option<RowKey> {
+    let Ok(LadderRef::Row(row)) = parse_ladder_ref(reference) else { return None };
+    let (table, key) = row.split_once('/')?;
+    let mut served = [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM].into_iter();
+    Some(RowKey::new(served.find(|served| served.as_str() == table)?, hex::decode_vec(key)?))
+}
+
+/// One row with its whole words, as the reader is given them now, whatever its budget. A row that is erased, that never
+/// was or that the reader is not shown is served as nothing, and the answer does not say which it is; a claim the status
+/// gate keeps out goes to `cut`, as in a drill.
+fn open_whole(view: &dyn View, core: &dyn CoreCalls, key: &RowKey, h: Option<Handle>) -> Result<Reply, Refusal> {
+    let mut gated = BTreeMap::new();
+    let row = core.memory().read_row(view, key);
+    let row = row.filter(|row| passes_status_gate(key, row, &mut gated));
+    let whole = |row: Row| Served { text: words_of(key, &row), ..unranked(view, core, key, &row) };
+    let rows: Vec<Served> = row.map(whole).into_iter().collect();
+    let cut = cut_of_the_gate(gated);
+    let empty = empty_reason(!rows.is_empty(), None, cut.len());
+    let empty = empty.map(|reason| empty_of(reason, None));
+    let reads = vec![ReadMade { read: Read::Ladder, hits: rows.len() as u32 }];
+    let handle = h.map(|h| encode(&h)).transpose()?;
+    Ok(Reply { rows, cut, empty, reads, handle, ..Reply::default() })
+}
+
+/// A row read by its key and not ranked: no score, no part of one, and no words of it.
+fn unranked(view: &dyn View, core: &dyn CoreCalls, key: &RowKey, row: &Row) -> Served {
+    let of = core.memory().sources_of(view, key).unwrap_or_default();
+    let (occurred, learned) = times_of(key, row);
+    Served {
+        key: key.clone(),
+        version: row.version(),
+        kind: row.kind.clone(),
+        place: row.place,
+        sources: of.shown,
+        sources_not_shown: of.not_shown as u32,
+        score: 0.0,
+        parts: Vec::new(),
+        text: String::new(),
+        occurred,
+        learned,
+    }
 }
 
 /// The rows a row was written from, as the reader is shown them: each source the view gives, read through it. A
@@ -81,21 +176,7 @@ fn drill(view: &dyn View, core: &dyn CoreCalls, row: &core_pack_api::rows::store
                 gated.insert(key.clone(), gate);
                 return None;
             }
-            let of = memory.sources_of(view, key).unwrap_or_default();
-            let (occurred, learned) = times_of(key, &source);
-            Some(Served {
-                key: key.clone(),
-                version: source.version(),
-                kind: source.kind.clone(),
-                place: source.place,
-                sources: of.shown,
-                sources_not_shown: of.not_shown as u32,
-                score: 0.0,
-                parts: Vec::new(),
-                text: String::new(),
-                occurred,
-                learned,
-            })
+            Some(unranked(view, core, key, &source))
         })
         .collect();
     let reads = vec![crate::forms::ReadMade { read: Read::Sources, hits: rows.len() as u32 }];

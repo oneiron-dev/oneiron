@@ -342,3 +342,22 @@ fn a_plan_past_its_deadline_makes_no_more_reads_and_is_partial() {
     assert_eq!(reply.reads.iter().map(|made| made.read).collect::<Vec<_>>(), vec![Read::Words, Read::Vector, Read::Time], "before the deadline, every read");
     assert!(!reply.why.iter().any(|why| matches!(why, Why::Deadline { .. })), "{:?}", reply.why);
 }
+
+/// A spread over time reads as many times as deep as it has stretches: the rows of one day that match fill a read
+/// alone, and the row of a week before is found and has its turn. With no spread the read is as deep as before.
+#[test]
+fn a_spread_reads_past_the_rows_of_a_day_that_fill_a_read_alone() {
+    let row = |n: u32| {
+        let when = if n < 100 { NOW_MS - 1_000 } else { NOW_MS - 7 * 86_400_000 };
+        let key = RowKey::new(TABLE_RECORD, n.to_be_bytes().to_vec());
+        (key, Row::new(Name::new("memory.record"), place(), stamp(when), Vec::new()))
+    };
+    for (spread_stretches, limit) in [(None, 80), (Some(2), 160)] {
+        let core = Records::handing(BTreeMap::new(), (0..101).map(row).collect());
+        let asked = AskArgs { spread_stretches, rows: Some(2), ..light("heron") };
+        let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("answered");
+        assert_eq!(*core.searches.borrow(), vec![limit]);
+        let of_last_week = reply.rows.iter().any(|served| served.key == row(100).0);
+        assert_eq!(of_last_week, spread_stretches.is_some(), "{:?}", reply.served_as);
+    }
+}

@@ -17,6 +17,9 @@ postcard = { workspace = true }
 # The reader's budget is counted in o200k_base tokens, as the old code counted it (old
 # `crates/oneiron-base/src/tokenizer.rs`; old `crates/oneiron-base/Cargo.toml` names 0.12.0).
 tiktoken-rs = "=0.12.0"
+# The stemmer of the word index (`leaves/leaf-analyzer`): a passage finds the other forms of a word by the stem the index
+# found the row by.
+rust-stemmers = "1.2.0"
 # The `json` reply form, as the old serializer wrote it (old `crates/oneiron/src/serialize/json_format.rs`).
 serde_json = { workspace = true }
 

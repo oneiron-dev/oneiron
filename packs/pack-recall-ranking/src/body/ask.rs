@@ -2,19 +2,22 @@
 //! the core's reads go today). The word read and the vector read are made apart, so each keeps its own raw score
 //! for the floors; from medium effort up the walk of the graph (`walk`) adds the rows linked to the seeds; their lists
 //! are blended by the old linear-log blend (`linear_blend`), rows the question did not match go below those it did,
-//! and the reply is cut to the rows asked.
+//! and the reply is cut to the rows asked, a row too long to serve whole served as its passage (`passage`).
 
+use super::step::reference_of;
 use super::walk::{self, Walk};
 use super::{Keys, refused, render};
 use crate::effort_plan::{EffortProfile, NowAnchor, plan_reads};
 use crate::empty_reply::{DroppedFor, EmptyReason, check_rows_distinct, empty_hint, empty_reason};
 use crate::evidence_floors::{ANOMALOUS_REPEAT_RUN, AbstainQuestion, MIN_VECTOR_SCORE_GAP_RATIO, RawScore, ScoreSource, SpaceEvidence, reply_abstains};
 use crate::forms::{AskArgs, Clock, Cut, CutWhy, Empty, Mark, ModelStage, Part, Read, ReadMade, Reply, Served, Signal, Why};
-use crate::forms::TimeWindow;
+use crate::forms::{ServedAs, ServedText, TimeWindow};
 use crate::match_rank::{MatchRow, ScorePart, matched_by_question, rank_unmatched_below_matches};
+use crate::passage::{Asked, tokens_within};
 use crate::reply_presentation::{AskedEffort, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS, reply_form_from_name, resolve_effort_and_deadline};
 use crate::time_score::{ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS, AnchorClock, DEFAULT_SIGMA_SECS, RECENCY_DECAY_TAU_SECS, RowClocks, TEMPORAL_FLOOR, TimeScoring, fusion_fetch_limit, proximity_weights, scoped_word_read_limit, score_by_time, sort_time_scores};
 use crate::time_score::{TimeScore, effective_range_width, window_radius};
+use crate::time_spread::spread_over_time;
 use crate::budget_cut::select_critical_first;
 use crate::turn_fold::{AskedKinds, FoldMode, Folded, MESSAGE, TURN, fold_messages_into_turns, rows_holding_distinct_results};
 use crate::words;
@@ -27,6 +30,7 @@ use core_pack_api::rows::memory::{ByClocks, Seen};
 use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Ceilings of the code on what a caller hands in (rule 5: they keep the process alive; they are no policy).
@@ -77,8 +81,9 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     ask_with_rows_past_budget(cx, view, core, args, skip).map(|(reply, _)| reply)
 }
 
-/// The ask, and the rows of its `cut` each longer than the reader's WHOLE budget: no later step under that budget
-/// can serve them. A row cut only because the rows ranked above it filled the budget is not among them.
+/// The ask, and the rows of its `cut` each longer than the reader's WHOLE budget (where rows are served as passages, of
+/// which not one word fits it): no later step under that budget can serve them. A row cut only because the rows ranked
+/// above it filled the budget is not among them.
 pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArgs, skip: Option<Skip>) -> Result<(Reply, BTreeSet<RowKey>), Refusal> {
     check_ceilings(args)?;
     let keys = Keys::read(&cx.settings);
@@ -129,6 +134,11 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
     let passed_over = skip.map(|s| s.0).unwrap_or_default();
     let read_wanted = rows_wanted.saturating_add(passed_over.len());
     let limit = fusion_fetch_limit(scoped_word_read_limit(read_wanted, keys.list_depth), keys.list_depth);
+    // Rows to spread over time are read as many times as deep as there are stretches, up to the fold cap: the rows of
+    // one crowded stretch do not fill a read alone.
+    let spread = args.spread_stretches.filter(|stretches| *stretches > 0);
+    let deeper = spread.map_or(1, |most| (most as usize).min(PER_SCAN_CAP_FACTOR));
+    let limit = scoped_word_read_limit(limit.saturating_mul(deeper), keys.list_depth);
     // The word read's best rows, as many as the reply may serve: what the walk starts from when the caller names no
     // seed. The rows a Continue passes over stay among them, so it walks from the rows its ask walked from.
     let mut best: Vec<RowKey> = Vec::new();
@@ -353,6 +363,9 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
         .collect();
     rank_unmatched_below_matches(&mut order, true);
 
+    // The spread over time, on the caller's word only. The rows a step passes over had their turns.
+    let spread = spread.map(|most| spread_matches(&mut order, &ranked, args.window, most));
+
     // (6) Rows and references agree: each key is served once.
     let keys_in_order: Vec<&RowKey> = order.iter().map(|m| &ranked[m.row].0).collect();
     check_rows_distinct(keys_in_order.iter()).map_err(|_| refused(words::INPUT_REFUSED, "a row was ranked twice"))?;
@@ -375,15 +388,13 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
     // row served none of those that matched: the reply is `degraded`, empty for `filter_matched_none` with the ported
     // hint for a budget cut, and names each row in `cut`; the frozen form has no Why value of its own for it.
     let mut dropped = None;
-    let mut past_budget = BTreeSet::new();
-    if tokens != 0 {
-        let (budget_cut, longer_than_budget) = cut_to_reader_budget(&mut served, tokens, &is_critical);
-        past_budget = longer_than_budget;
-        if served.is_empty() && !budget_cut.is_empty() {
-            dropped = Some(DroppedFor::TokenBudget);
-        }
-        cut.extend(budget_cut);
+    let longest = keys.passage_tokens;
+    let (budget_cut, past_budget, texts) =
+        serve_in_budget(&mut served, tokens, longest, question);
+    if served.is_empty() && !budget_cut.is_empty() {
+        dropped = Some(DroppedFor::TokenBudget);
     }
+    cut.extend(budget_cut);
     if rows_lowered && considered >= passed_over.len().saturating_add(rows_wanted) {
         why.push(Why::RowsCeiling { at_most: rows_wanted as u32 });
     }
@@ -394,8 +405,29 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
         _ if why.is_empty() && dropped.is_none() => Mark::Full,
         _ => Mark::Degraded,
     };
-    let text = form.map(|form| render::rows_in_form(form, &served)).transpose()?;
-    Ok((Reply { mark, why, effort: effort.name().into(), rows: served, cut, withheld_by_floor: withheld, empty, reads, run: None, text, handle: None }, past_budget))
+    let text = form.map(|form| render::rows_in_form(form, &served, &texts)).transpose()?;
+    let served_as = said_of(texts, spread);
+    Ok((Reply { mark, why, effort: effort.name().into(), rows: served, cut, withheld_by_floor: withheld, empty, reads, run: None, text, handle: None, served_as }, past_budget))
+}
+
+/// Spreads the ranked rows that match over time (`time_spread`): each stretch gives its best in its turn. The rows below
+/// them stay there; where none matches, all take turns. Over how many stretches.
+fn spread_matches(
+    order: &mut Vec<MatchRow<usize>>,
+    ranked: &[(RowKey, &Candidate, (f64, f64), f32)],
+    window: Option<TimeWindow>,
+    most: u32,
+) -> u32 {
+    let matching = order.partition_point(|m| m.matched);
+    let below = order.split_off(if matching == 0 { order.len() } else { matching });
+    let clocks = |m: &MatchRow<usize>| {
+        let (key, c, _, _) = &ranked[m.row];
+        (occurred(key, &c.row), c.row.stamp.when)
+    };
+    let clocks: Vec<_> = order.iter().map(clocks).collect();
+    let (turns, stretches) = spread_over_time(&clocks, window, most);
+    *order = turns.into_iter().map(|row| order[row]).chain(below).collect();
+    stretches
 }
 
 /// Whether the act has spent its deadline, in the whole milliseconds the core measures; the first time, the reply
@@ -865,12 +897,95 @@ fn is_critical(_row: &Served) -> bool {
 /// is left goes to `cut` and a later, shorter row may still fit (`budget_cut::select_critical_first`). The kept
 /// rows keep their order. It also returns the cut rows each longer than the whole budget on its own.
 pub(super) fn cut_to_reader_budget(served: &mut Vec<Served>, tokens: u64, critical: &dyn Fn(&Served) -> bool) -> (Vec<Cut>, BTreeSet<RowKey>) {
+    cut_by_cost(served, tokens, critical, |row, _| Some(tokens_of(row)))
+}
+
+/// The tokens of a row's whole words.
+fn tokens_of(row: &Served) -> u64 {
+    tiktoken_rs::o200k_base_singleton().count_ordinary(&row.text) as u64
+}
+
+/// The served rows cut to the reader's budget (`tokens`; 0: no cut), which counts what is served of them: whole rows
+/// where `longest` is 0, else a row too long as its passage ([`cut_with_passages`]). What was cut, which of it no step
+/// under this budget can serve, and for each row still served whether its text is all of its words.
+fn serve_in_budget(
+    served: &mut Vec<Served>,
+    tokens: u64,
+    longest: usize,
+    question: &str,
+) -> (Vec<Cut>, BTreeSet<RowKey>, Vec<ServedText>) {
+    let mut passages = HashMap::new();
+    let (cut, past_budget) = match (longest, tokens) {
+        (0, 0) => (Vec::new(), BTreeSet::new()),
+        (0, _) => cut_to_reader_budget(served, tokens, &is_critical),
+        _ => cut_with_passages(served, tokens, longest, question, &mut passages),
+    };
+    let whole_or_passage = |row: &mut Served| match passages.remove(&row.key) {
+        None => ServedText::Whole,
+        Some(passage) => {
+            row.text = passage;
+            ServedText::Passage { whole: reference_of(&row.key) }
+        }
+    };
+    let texts = served.iter_mut().map(whole_or_passage).collect();
+    (cut, past_budget, texts)
+}
+
+/// What a reply says of how its rows are served: nothing where each is whole and they are not spread, so that such a
+/// reply is the form without its tail.
+fn said_of(texts: Vec<ServedText>, spread_stretches: Option<u32>) -> Option<ServedAs> {
+    let all_whole = texts.iter().all(|text| *text == ServedText::Whole);
+    let says = !texts.is_empty() && (spread_stretches.is_some() || !all_whole);
+    says.then_some(ServedAs { texts, spread_stretches })
+}
+
+/// The cut of [`cut_to_reader_budget`] (`tokens` 0: no budget) where a row whose words are longer than `longest`, or than
+/// the whole budget, is served as the passage of them that bears on the question, put in `passages` by the row's key. A
+/// passage is made only for a row that is then served: one that finds no room for it now is cut with no look at its
+/// words, and the next step offers it again. So the only row longer than the whole budget is one of which not one word
+/// fits it; that one is offered whole.
+fn cut_with_passages(
+    served: &mut Vec<Served>,
+    tokens: u64,
+    longest: usize,
+    question: &str,
+    passages: &mut HashMap<RowKey, String>,
+) -> (Vec<Cut>, BTreeSet<RowKey>) {
+    let budget = if tokens == 0 { u64::MAX } else { tokens };
+    let longest = longest.min(usize::try_from(budget).unwrap_or(usize::MAX));
+    let asked = LazyCell::new(|| Asked::of(question));
+    cut_by_cost(served, budget, &is_critical, |row, left| {
+        // No token is shorter than a byte: with no budget to spend, a row so short is not counted.
+        if tokens == 0 && row.text.len() <= longest {
+            return Some(0);
+        }
+        if let Some(cost) = tokens_within(&row.text, longest) {
+            return Some(cost as u64);
+        }
+        if left < longest as u64 {
+            return None;
+        }
+        let (passage, cost) = asked.passage_of(&row.text, longest);
+        if passage.is_empty() {
+            return Some(tokens_of(row));
+        }
+        passages.insert(row.key.clone(), passage.to_owned());
+        Some(cost as u64)
+    })
+}
+
+/// The cut of the served rows to `tokens` by the cost of each, told what is left of them; no cost: no room for it now.
+fn cut_by_cost(
+    served: &mut Vec<Served>,
+    tokens: u64,
+    critical: &dyn Fn(&Served) -> bool,
+    mut cost_of: impl FnMut(&Served, u64) -> Option<u64>,
+) -> (Vec<Cut>, BTreeSet<RowKey>) {
     let before: Vec<RowKey> = served.iter().map(|row| row.key.clone()).collect();
-    let tokenizer = tiktoken_rs::o200k_base_singleton();
     let mut left = tokens;
     let mut longer_than_budget = BTreeSet::new();
     select_critical_first(served, critical, |row| {
-        let cost = tokenizer.count_ordinary(&row.text) as u64;
+        let Some(cost) = cost_of(row, left) else { return false };
         let fits = cost <= left;
         if fits {
             left -= cost;
@@ -915,7 +1030,7 @@ fn served_row(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, c: &Candidate
 /// The words of a row of Memory's content tables, as the view gives them. An entity is served and counted by its
 /// label, its summary rung: a search over documents shows summaries, never expanded source text (the PORT rule of
 /// `document_ladder`); its document is left to a read of its own.
-fn words_of(key: &RowKey, row: &Row) -> String {
+pub(super) fn words_of(key: &RowKey, row: &Row) -> String {
     if key.table == TABLE_RECORD {
         return row.read::<RecordBody>().map(|r| r.text).unwrap_or_default();
     }
@@ -928,7 +1043,7 @@ fn words_of(key: &RowKey, row: &Row) -> String {
     String::new()
 }
 
-fn empty_of(reason: EmptyReason, dropped: Option<DroppedFor>) -> Empty {
+pub(super) fn empty_of(reason: EmptyReason, dropped: Option<DroppedFor>) -> Empty {
     let name = match reason {
         EmptyReason::FilterMatchedNone => "filter_matched_none",
         EmptyReason::NoData => "no_data",

@@ -22,11 +22,13 @@ pub mod evidence_floors;
 pub mod linear_blend;
 pub mod match_rank;
 pub mod next_read_policy;
+pub mod passage;
 pub mod ranking_numbers;
 pub mod reply_presentation;
 pub mod rerank_order;
 pub mod scope_filters;
 pub mod time_score;
+pub mod time_spread;
 pub mod turn_fold;
 
 #[cfg(test)]
@@ -93,6 +95,9 @@ pub mod keys {
     pub const ROWS_DEFAULT: Name = Name::new("recall.rows.default");
     /// The reader's budget in tokens by reader (`default` for any other); `none` skips ranked search, 0 cuts nothing.
     pub const READER_BUDGET: Name = Name::new("recall.reader_budget");
+    /// The longest a row's words are served whole, in tokens: a longer row is served as the passage of them that bears on
+    /// the question. 0: whole rows.
+    pub const PASSAGE_TOKENS: Name = Name::new("recall.passage_tokens");
     /// The depth of each list in the merge of the word and vector reads.
     pub const FUSION_LIST_DEPTH: Name = Name::new("recall.fusion.list_depth");
     /// The weak and strong floors of a vector score, in hundredths, by space and kind (`default` for any other).

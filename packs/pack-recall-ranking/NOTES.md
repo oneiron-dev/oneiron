@@ -22,7 +22,9 @@ pack keeps no row, holds no state between acts, calls no model and sends nothing
 - Outside crates: `tiktoken-rs` 0.12.0 (the reader's budget in o200k_base tokens, as the old
   `oneiron-base/src/tokenizer.rs` counted it; its vocabularies are compiled in, it reads no clock or file at run time,
   opens no socket and starts no thread; first build 2.79 s on the builders' machine, with `bstr` and `fancy-regex`
-  new) and `serde_json` of the workspace (the `json` form, as old `serialize/json_format.rs` wrote it).
+  new), `rust-stemmers` 1.2.0 (the stemmer of the word index, `leaves/leaf-analyzer`, so in the lock before: a passage
+  finds the other forms of a word by the stem the index found the row by) and `serde_json` of the workspace (the
+  `json` form, as old `serialize/json_format.rs` wrote it).
   Dev-dependencies: `proofs-host`, `core-gate`, `core-memory`, `core-pack`, `core-vault`, `core-secret` (the base
   host's set-up and the core's own verbs that put the test rows), `proptest`.
 
@@ -49,7 +51,9 @@ claim through the base host: `gate::a_claim_of_an_ephemeral_class_ranks_below_a_
 The rules of the mend run (3 Dec 2026), each with a door that was red before it: `reads.rs` (a replaced or
 withdrawn claim is never served and the claim that replaced it is, by words and by time; a drill serves no
 withdrawn source; a reply is cut to its reader's budget; `none` wins over a caller's number; a contact ages by the
-half-life of a person), `step.rs` (Widen from the default rows, 0 stays 0; Stop's own mark; the `json` form) and,
+half-life of a person), `step.rs` (Widen from the default rows, 0 stays 0; Stop's own mark; the `json` form),
+`passages.rs` (the row `recall-packs-passages-and-spreads-by-time`: a passage and the step that opens the whole, the
+budget that counts what is served, whole rows as before, the spread over time) and,
 against a stand-in of the core for what no test vault holds (`src/body/stand_in_tests.rs`): a read doubled only to
 the fold cap, the read by time's ceiling, the rows' ceiling, a message hit folded into its turn, the critical row
 kept first by the reader's budget.
@@ -136,12 +140,30 @@ kept first by the reader's budget.
    keys) and the rows each longer than the reader's WHOLE budget on its own (no step under it can serve them); every
    other row the budget cut, for want of room only, is offered again in its rank order, so over the steps each row is
    served once and none is dropped (the fourth mend run; a row was dropped before when cut on two steps running).
-   Text in `txt`, `md` or `json`; the other five forms are refused as not written by this build. `run` is None
+   PASSAGES (the row `recall-packs-passages-and-spreads-by-time`): a row whose words are longer than
+   `recall.passage_tokens` (default 256; 0: whole rows, and all of this step as it was), or than the whole budget, is
+   served as the piece of them that bears on the question (`src/passage.rs`), and the budget counts what is served. The
+   piece is made here, of the rows this step serves and of no other candidate, from the words the view gave; it is
+   stored nowhere and moves no rank and no score. The index says which rows hold the words asked for, not where, so the
+   place is looked for in the words by the index's rule: a word itself, another form of it by the English stem,
+   characters two and two in a script without spaces; a word that merely looks alike is no match; a row that holds none
+   of them (found by the vector, or by a stem of another language) shows its beginning. `Reply::served_as` names each
+   text as whole or a passage, with the reference (`<table>/<key in hex>`) that a step's `Expand` opens whole, read
+   again through the view and cut to no budget. A row is passed over for good only where not one word of it fits the
+   whole budget. An act handed no value of the key (a stand-in of the core: a vault hands one of every declared key)
+   serves whole rows.
+   THE SPREAD, where the caller names `spread_stretches` (`src/time_spread.rs`), before the cut to the rows asked: the
+   rows that match give their best in turn, one for each stretch of time. A window is cut into equal parts, rows outside
+   it last; with none, the stretches are made around the times farthest from each other, as equal parts of the whole
+   span would put a year's sessions in one stretch beside a row of long ago. The reads go up to four times as deep, or
+   one crowded day fills them alone. The rows that match nothing stay below, as they stood.
+   Text in `txt`, `md` or `json` (a passage is marked as one, and `json` names what opens the whole); the other five
+   forms are refused as not written by this build. `run` is None
    unless `recall.capture.runs` is on (off by default until `recall.prune` exists). With it on, a run id may name
    NO row: the Gate lands an act without its work when the hook fails, cannot start or its enqueue is not taken
    (core-gate's `HookWork`); a caller treats a run with no row as never recorded.
-- The mark: `full` when every read of the plan was made; `degraded` when one was not (a step's `Expand`), a model
-  stage was not started (G41) or a read met a ceiling; `abstained`; `skipped`; `stopped` (`Step::Stop`). A receipt
+- The mark: `full` when every read of the plan was made; `degraded` when one was not (a step's `Expand` of a rung of a
+  document), a model stage was not started (G41) or a read met a ceiling; `abstained`; `skipped`; `stopped` (`Step::Stop`). A receipt
   ends in the mark's word (none for `full` and `stopped`).
 
 ## Old lines
@@ -220,8 +242,11 @@ holds the caller's question and the keys of the rows served to it); it is never 
   relationship then still moves).
 - Critical rows first in the reader's budget: wired, but no row is critical until the core can say which claim is
   (RANK-N3: the stake of a claim is an input of `state_claim` and is not stored). The world share (`budget_cut`'s
-  share rules), the per-kind caps, the capability budget and the document ladder (`Step::Expand`) are ported and not
-  called (`PORTED.md` names what each waits for).
+  share rules), the per-kind caps, the capability budget and the rungs of the document ladder (`Step::Expand` opens a
+  served row's own reference and no rung) are ported and not called (`PORTED.md` names what each waits for).
+- A passage says nothing of who spoke or when beside what the row itself says, and a stem of a language other than
+  English is not looked for in it (the index stems every language it detects): such a row shows the passage where a word
+  stands itself, else its beginning.
 - Five of the eight reply forms (toon, yaml, three provider forms): refused as not written by this build.
 - The keys `recall.floor` for the one measured profile (0.15 and 0.25): which space it is was not found in this run.
 - `RankingNumbers::shipped()` (the anomalous repeat run 32, the gap ratio 0.1) are read as constants, not keys yet.
@@ -231,7 +256,11 @@ holds the caller's question and the keys of the rows served to it); it is never 
 ## Names other packs lean on
 `recall.ask` and `recall.step`, with their forms field by field: `src/forms.rs` (written out in the job's NAMES.md).
 The reply form `recall.form.reply` (`Reply`, `Why`) is FROZEN, as before the CHANGED (2) lines: eleven fields, seven
-Why values; a caller's exact copy reads every reply (`tests::an_older_callers_copy_of_the_reply`). A served row
+Why values; a caller's exact copy reads every reply (`tests::an_older_callers_copy_of_the_reply`). After them a reply
+may have a tail, `served_as` (the row `recall-packs-passages-and-spreads-by-time`), written only where a text is a
+passage or the rows are spread: a copy of eleven fields reads such a reply by `postcard::from_bytes`, which leaves the
+rest, and one that takes no byte left over has to read past it (`voice`'s `read_answer`; `agent-loop` reads the head
+alone). An ask is twelve fields and a tail, `spread_stretches`, that may be left off. A served row
 (`Served`) has eleven fields: `occurred` and `learned` came at its end with the row
 `recall-reads-a-claims-occurred-clock`, in one change with both copies in this tree (`agent-loop`'s `RecallServed`,
 `voice`'s `called::Served`). A copy of nine fields misreads a reply that holds a row; no reply is stored. `Signal`,

@@ -134,6 +134,7 @@ fn an_ask_of_recall_is_written_and_its_reply_read_byte_for_byte_as_recall_does()
         reader_tokens: Some(4),
         deadline_ms: Some(5),
         form: Some("txt".to_string()),
+        spread_stretches: None,
     };
     assert_eq!(bytes(&ours), bytes(&theirs));
 
@@ -174,6 +175,7 @@ fn an_ask_of_recall_is_written_and_its_reply_read_byte_for_byte_as_recall_does()
         run: Some(id),
         text: Some("the text".to_string()),
         handle: Some(vec![11]),
+        served_as: None,
     };
     let read: mine::Reply =
         postcard::from_bytes(&bytes(&reply)).expect("this crate reads recall's reply");
@@ -183,4 +185,13 @@ fn an_ask_of_recall_is_written_and_its_reply_read_byte_for_byte_as_recall_does()
         (Some(Moment(6)), Moment(7))
     );
     assert_eq!(mine::names::RECALL_ASK, pack_recall_ranking::verbs::ASK);
+
+    let whole = "memory.claim/010203".to_string();
+    let texts = vec![recall::ServedText::Whole, recall::ServedText::Passage { whole }];
+    let served_as = Some(recall::ServedAs { texts, spread_stretches: Some(12) });
+    let reply = recall::Reply { served_as, ..reply };
+    let read: (mine::Reply, Option<mine::ServedAs>) =
+        postcard::from_bytes(&bytes(&reply)).expect("this crate reads the tail of recall's reply");
+    assert!(read.1.is_some());
+    assert_eq!(bytes(&read), bytes(&reply));
 }

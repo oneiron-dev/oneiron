@@ -10,6 +10,7 @@ mod stand_in_tests;
 
 use crate::time_score::MAX_SEARCH_LIMIT;
 use crate::declaration::{CAPTURE_RUNS, DEFAULT_ENTRY, FLOOR_STRONG, FLOOR_WEAK, FUSION_LIST_DEPTH, NO_SEARCH, ROWS_DEFAULT};
+use crate::declaration::PASSAGE_TOKENS;
 use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort};
 use crate::evidence_floors::{EvidenceFloors, NoMatchFloors};
 use crate::claim_decay::{AccessPolicy, AgingPolicies};
@@ -115,6 +116,8 @@ pub(crate) struct Keys {
     pub effort_default: Effort,
     pub rows_default: u32,
     pub reader_budget: BTreeMap<String, Value>,
+    /// The longest a row's words are served whole, in tokens; 0: whole rows.
+    pub passage_tokens: usize,
     pub list_depth: usize,
     pub floors: NoMatchFloors,
     pub half_lives: BTreeMap<String, Value>,
@@ -142,6 +145,11 @@ impl Keys {
             effort_default: effort_default.unwrap_or_default(),
             rows_default: u32::try_from(int(&keys::ROWS_DEFAULT, ROWS_DEFAULT)).unwrap_or(u32::MAX),
             reader_budget: map(&keys::READER_BUDGET),
+            // The core hands an act a value of every key its pack declares; one that holds none is served as it was
+            // before there was a key, whole rows.
+            passage_tokens: settings.get(&keys::PASSAGE_TOKENS).map_or(0, |_| {
+                usize::try_from(int(&keys::PASSAGE_TOKENS, PASSAGE_TOKENS)).unwrap_or(usize::MAX)
+            }),
             // A depth past the ceiling of the code would lift the ceiling of every read with it: today's value.
             list_depth: usize::try_from(int(&keys::FUSION_LIST_DEPTH, FUSION_LIST_DEPTH)).ok().filter(|depth| *depth <= MAX_SEARCH_LIMIT).unwrap_or(FUSION_LIST_DEPTH as usize),
             floors: floors_of(&map(&keys::FLOOR)),

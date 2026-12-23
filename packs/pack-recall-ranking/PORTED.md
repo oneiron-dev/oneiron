@@ -24,7 +24,8 @@ Ported, not called (one line each, with what it waits for):
   is critical, RANK-N3, and the caller's mood as a rating, a field the frozen `AskArgs` does not carry: the lead's word).
 - `capability_budget`: ported, not called: waits for skills and agent definitions as candidates of a reply (rows of
   those packs' kinds read beside memory's: NAMES[skills], NAMES[agent-definitions]).
-- `document_ladder`: ported, not called: waits for a read of a document's rungs (`Step::Expand` answers NEW).
+- `document_ladder`: `parse_ladder_ref` is called for a row's own key (`Step::Expand` opens the whole of a row served as
+  a passage); the rest waits for a read of a document's rungs (their references are answered NEW).
 - `next_read_policy`: ported, not called: waits for the loop of reads over run rows (RANK-N1) and the learned fit
   (G141).
 - `ranking_numbers`: ported, not called: waits for the scoring numbers as one Setting written on each run row

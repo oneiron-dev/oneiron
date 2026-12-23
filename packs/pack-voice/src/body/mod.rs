@@ -5,7 +5,7 @@
 mod say;
 mod session;
 
-use crate::called::names;
+use crate::called::{ServedAs, names};
 use crate::forms::{CallLive, CallRow, SessionsLive, call_is_live, calls_of, read_exactly};
 use crate::settings::InForce;
 use crate::{PACK, declaration, kinds, verbs, words};
@@ -174,11 +174,16 @@ impl At<'_> {
 }
 
 /// The answer of `verb`, read whole. A kind of call of the hub says after its form where it ran (the host of the offer
-/// that served, or none): that is read past, an answer without it reads as before, and any other end is refused.
+/// that served, or none), and recall which texts of its reply are passages, where any is: that is read past, an answer
+/// without it reads as before, and any other end is refused.
 fn read_answer<O: DeserializeOwned>(verb: &Name, bytes: &[u8]) -> Option<O> {
     let with_host =
         || read_exactly::<(O, Option<String>)>(bytes).filter(|_| names::HUB_CALLS.contains(verb));
-    read_exactly(bytes).or_else(|| with_host().map(|(answered, _)| answered))
+    let with_passages =
+        || read_exactly::<(O, Option<ServedAs>)>(bytes).filter(|_| *verb == names::RECALL_ASK);
+    read_exactly(bytes)
+        .or_else(|| with_host().map(|(answered, _)| answered))
+        .or_else(|| with_passages().map(|(answered, _)| answered))
 }
 
 /// This body's refusal for a nested call that was refused: it names the verb and the inner word.
@@ -206,5 +211,20 @@ mod tests {
             None,
             "another pack's answer ends at its form"
         );
+    }
+
+    #[test]
+    fn a_reply_of_recall_reads_with_what_it_says_of_its_passages_and_with_no_other_end() {
+        use crate::called::ServedText;
+        let words = "what was said".to_string();
+        let whole = "memory.record/0102".to_string();
+        let texts = vec![ServedText::Whole, ServedText::Passage { whole }];
+        let served_as = ServedAs { texts, spread_stretches: None };
+        let reply = postcard::to_allocvec(&(&words, Some(served_as))).unwrap();
+        assert_eq!(read_answer(&names::RECALL_ASK, &reply), Some(words));
+        let and_a_byte = [reply.clone(), vec![0]].concat();
+        for (verb, bytes) in [(&names::RECALL_ASK, &and_a_byte), (&names::VOICE_FOR, &reply)] {
+            assert_eq!(read_answer::<String>(verb, bytes), None);
+        }
     }
 }
